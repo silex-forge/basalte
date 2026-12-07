@@ -15,7 +15,7 @@
     <p class="brand">
       <a href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><path class="logo-stone" d="M5 22 10 9.5 20 6.5 26.5 14.5 23.5 25.5 11.5 27.5Z"/><path class="logo-spark" d="M25 1.5l1.3 3.4 3.4 1.3-3.4 1.3L25 10.9l-1.3-3.4-3.4-1.3 3.4-1.3z"/></svg>Silex</a>
       <span class="sub">Manuel</span>
-      <span class="version">0.0.56</span>
+      <span class="version">0.0.57</span>
     </p>
     <nav class="site-nav" aria-label="Pages du manuel">
       <ul>
@@ -258,21 +258,19 @@ archive : /chemin/du/dépôt/target/dist/silex-&lt;version&gt;-esp.tar.gz</code>
             <thead><tr><th scope="col">Étape</th><th scope="col">Commande</th><th scope="col">Vérifie</th></tr></thead>
             <tbody>
               <tr><td><code>fmt</code></td><td><code>cargo fmt --all --check</code></td><td>le formatage</td></tr>
-              <tr><td><code>clippy-host</code></td><td><code>cargo clippy --workspace --all-targets -- -D warnings</code></td><td>les lints, avertissements traités comme des erreurs</td></tr>
-              <tr><td><code>test-host</code></td><td><code>cargo test</code></td><td>les tests unitaires des bibliothèques et de <code>xtask</code>, sur l'hôte</td></tr>
-              <tr><td><code>miri</code></td><td><code>cargo +nightly-2026-12-06 miri test -p silex-…</code></td><td>les bibliothèques <code>lib/*</code> sous Miri</td></tr>
-              <tr><td><code>clippy-kernel</code></td><td><code>cargo clippy -p silex-kernel --target x86_64-unknown-none -- -D warnings</code></td><td>le noyau, sur sa cible</td></tr>
-              <tr><td><code>clippy-boot</code></td><td><code>cargo clippy -p silex-boot --target x86_64-unknown-uefi -- -D warnings</code></td><td>le chargeur, sur sa cible</td></tr>
-              <tr><td><code>clippy-testos</code></td><td><code>cargo clippy -p silex-testos --target x86_64-unknown-uefi -- -D warnings</code></td><td>l'application de test</td></tr>
-              <tr><td><code>qemu-test</code></td><td><code>cargo run -p xtask -- test</code></td><td>tous les scénarios QEMU</td></tr>
+              <tr><td><code>clippy-host</code></td><td><code>cargo clippy --locked --target-dir target --workspace --all-targets -- -D warnings</code></td><td>les lints, avertissements traités comme des erreurs</td></tr>
+              <tr><td><code>test-host</code></td><td><code>cargo test --locked --target-dir target</code></td><td>les tests unitaires des bibliothèques et de <code>xtask</code>, sur l'hôte</td></tr>
+              <tr><td><code>docs</code></td><td><code>cargo run --locked --target-dir target -p xtask -- docs</code></td><td>ce manuel : version affichée par chaque page, liens internes résolus (page et ancre), aucune ressource externe ; sautée sans <code>docs/manual/</code></td></tr>
+              <tr><td><code>miri</code></td><td><code>cargo +nightly-2026-12-06 miri test --locked --target-dir target -p silex-…</code></td><td>les bibliothèques <code>lib/*</code> sous Miri</td></tr>
+              <tr><td><code>clippy-kernel</code></td><td><code>cargo clippy --locked --target-dir target -p silex-kernel --target x86_64-unknown-none -- -D warnings</code></td><td>le noyau, sur sa cible</td></tr>
+              <tr><td><code>clippy-boot</code></td><td><code>cargo clippy --locked --target-dir target -p silex-boot --target x86_64-unknown-uefi -- -D warnings</code></td><td>le chargeur, sur sa cible</td></tr>
+              <tr><td><code>clippy-testos</code></td><td><code>cargo clippy --locked --target-dir target -p silex-testos --target x86_64-unknown-uefi -- -D warnings</code></td><td>l'application de test</td></tr>
+              <tr><td><code>qemu-test</code></td><td><code>cargo run --locked --target-dir target -p xtask -- test</code></td><td>tous les scénarios QEMU (sauf les lents)</td></tr>
             </tbody>
           </table>
         </div>
-        <p>Chaque étape est annoncée par une ligne <samp>==&gt; &lt;étape&gt; : &lt;commande&gt;</samp> et reçoit une entrée standard fermée (sinon Miri peut attendre sur un terminal interactif).</p>
-        <aside class="callout planned" aria-label="Prévu">
-          <p class="callout-title">Prévu pour 0.1.0</p>
-          <p>Une étape <code>docs</code>, après <code>test-host</code>, vérifiera ce manuel : version affichée, liens internes résolus, aucune ressource externe.</p>
-        </aside>
+        <p>Chaque étape est annoncée par une ligne <samp>==&gt; &lt;étape&gt; : &lt;commande&gt;</samp> et reçoit une entrée standard fermée (sinon Miri peut attendre sur un terminal interactif). <code>target</code> désigne ici le chemin absolu de <code>target/</code> à la racine du dépôt.</p>
+        <p>L'étape <code>docs</code> peut aussi se lancer seule, après une modification du manuel : <code>cargo xtask docs</code> affiche <samp>manuel vérifié : &lt;n&gt; fichiers, version &lt;X.Y.Z&gt;</samp>, ou chaque problème sur sa ligne (<samp>docs/manual/&lt;page&gt; : …</samp>) puis <samp>erreur : &lt;n&gt; problème(s) dans le manuel</samp>, code 1.</p>
         <p>Les scénarios QEMU seuls se lancent par :</p>
 <pre><code><span class="prompt">$ </span>cargo xtask test
 scénario boot ... ok
@@ -336,10 +334,13 @@ panic: &lt;message&gt;
           <li><strong>Jalon 1.<var>N</var> = version 0.<var>N</var>.0.</strong> Pendant le jalon 1.1, les versions 0.0.<var>x</var> restent des commits locaux ; seule la 0.1.0 est poussée, étiquetée et publiée.</li>
           <li><code>git add</code> ciblé, jamais <code>-A</code>. Messages de commit en français.</li>
         </ul>
-        <aside class="callout planned" aria-label="Prévu">
-          <p class="callout-title">Prévu pour 0.1.0</p>
-          <p><code>cargo xtask bump &lt;X.Y.Z&gt;</code> mettra à jour la version du <code>Cargo.toml</code> racine, celle affichée dans chaque page de ce manuel et la ligne d'état du README, et refusera une version qui n'est pas supérieure à l'actuelle. Il ne touchera ni <code>CHANGELOG.md</code> ni <code>Cargo.lock</code>.</p>
-        </aside>
+        <p>Pour changer de version :</p>
+<pre><code><span class="prompt">$ </span>cargo xtask bump 0.1.0
+version écrite : /chemin/du/dépôt/Cargo.toml
+version écrite : /chemin/du/dépôt/README.md
+version écrite : /chemin/du/dépôt/docs/manual/admin.html
+…</code></pre>
+        <p><code>bump</code> écrit la version dans le <code>Cargo.toml</code> racine (<code>[workspace.package] version</code>), dans le <code>&lt;span class="version"&gt;</code> de chaque page de ce manuel et dans la ligne d'état du README (<code>**État : X.Y.Z — …</code>). Il refuse une version mal formée (<samp>version « … » invalide : X.Y.Z attendu (trois nombres)</samp>) ou qui n'est pas supérieure à l'actuelle (<samp>version &lt;X.Y.Z&gt; refusée : elle doit être supérieure à la version actuelle &lt;X.Y.Z&gt;</samp>) ; en cas d'erreur, aucun fichier n'est modifié. Il ne touche ni <code>CHANGELOG.md</code>, dont l'entrée s'écrit à la main, ni <code>Cargo.lock</code>, que le prochain appel de Cargo met à jour.</p>
         <h3 id="ci">Intégration continue</h3>
         <aside class="callout planned" aria-label="Prévu">
           <p class="callout-title">Prévu pour 0.1.0 — aucune CI n'existe encore</p>

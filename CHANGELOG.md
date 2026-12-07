@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.0.57 — 2026-12-07 · « le manuel vérifié, la version en une commande »
+
+- `cargo xtask docs` et nouvelle étape `docs` de `check`, après
+  `test-host` (sautée sans `docs/manual/`) : chaque page du manuel affiche
+  `<span class="version">` avec la version de l'espace de travail ; chaque
+  lien `<a href>` vise une page `.html` relative existante — et, avec
+  `#ancre`, un `id` de cette page — ou une adresse `http(s)://` ; aucune
+  balise ne charge de ressource externe (`src`, `<link href>`, `url(…)`
+  d'un attribut `style`) et la feuille de style non plus (`url(…)`,
+  `@import`). Lecteur de balises et vérification en fonctions pures
+  (`tags`, `check_manual`), testées, plus un test sur le manuel du dépôt.
+- `cargo xtask bump <X.Y.Z>` : écrit la version dans le `Cargo.toml`
+  racine, le `<span class="version">` de chaque page du manuel et la ligne
+  d'état du README ; refuse une version mal formée ou non supérieure à
+  l'actuelle sans rien écrire ; ne touche ni `CHANGELOG.md` ni
+  `Cargo.lock` (fonctions pures `Version`, `set_workspace_version`,
+  `set_manual_version`, `set_readme_version`, `check_bump`, testées). Cette
+  version est la première écrite par `bump`.
+- `check` : une étape est sautée selon ce qui existe (`skip_reason`).
+- Manuel : étapes de `check` avec leurs options réelles, commandes `docs`,
+  `bump` et `test --slow`, arguments acceptés, modules de `xtask` ;
+  encadrés « prévu » correspondants retirés. README et plan à jour.
+
 ## 0.0.56 — 2026-12-07 · « l'archive complète »
 
 - `dist` : l'archive contient, à côté de l'arborescence de l'ESP, les

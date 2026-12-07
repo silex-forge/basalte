@@ -15,7 +15,7 @@
     <p class="brand">
       <a href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><path class="logo-stone" d="M5 22 10 9.5 20 6.5 26.5 14.5 23.5 25.5 11.5 27.5Z"/><path class="logo-spark" d="M25 1.5l1.3 3.4 3.4 1.3-3.4 1.3L25 10.9l-1.3-3.4-3.4-1.3 3.4-1.3z"/></svg>Silex</a>
       <span class="sub">Manuel</span>
-      <span class="version">0.0.56</span>
+      <span class="version">0.0.57</span>
     </p>
     <nav class="site-nav" aria-label="Pages du manuel">
       <ul>
@@ -501,24 +501,26 @@
         <p><code>xtask</code> est un binaire hôte sans dépendance tierce ni <code>unsafe</code>. Ses modules :</p>
         <dl>
           <dt><code>main.rs</code></dt>
-          <dd>Analyse de la commande, orchestration de <code>build</code>, <code>run</code>, <code>test</code>, <code>dist</code> ; copie neuve et inscriptible des variables OVMF par scénario ; choix de KVM (<code>/dev/kvm</code> ouvrable en écriture, sauf <code>SILEX_NO_KVM=1</code>) et processeur virtuel <code>la57=off</code> ; rapport d'échec avec la sortie série.</dd>
+          <dd>Analyse de la commande, orchestration de <code>build</code>, <code>run</code>, <code>test</code> (et <code>--slow</code>), <code>dist</code>, <code>docs</code>, <code>bump</code> ; lecture stricte de <code>SILEX_TEST_TIMEOUT</code> (<code>parse_timeout</code>) ; copie neuve et inscriptible des variables OVMF par scénario ; choix de KVM (<code>/dev/kvm</code> ouvrable en écriture, sauf <code>SILEX_NO_KVM=1</code>) et processeur virtuel <code>la57=off</code> ; rapport d'échec avec la sortie série.</dd>
           <dt><code>build.rs</code></dt>
           <dd>Appels à <code>cargo build --release --locked --target-dir &lt;dossier&gt; -p &lt;paquet&gt; --target &lt;cible&gt;</code> (avec <code>--features</code>), lecture de l'artefact dans <code>&lt;dossier&gt;/&lt;cible&gt;/release/</code> ; le dossier est <code>target/</code> pour une construction sans fonctionnalité, <code>target/variants/&lt;fonctionnalités&gt;/</code> sinon (<code>variant_target_dir</code>) ; assemblage des ESP (dossier vidé puis rempli, échec d'effacement signalé) et vérification de celle de <code>dist</code> (<code>verify_plain_esp</code>).</dd>
           <dt><code>check.rs</code></dt>
-          <dd>Liste des étapes, fonction pure des dossiers <code>lib/*</code> et des crates binaires présentes ; <code>MIRI_TOOLCHAIN</code> ; exécution avec entrée standard fermée.</dd>
+          <dd>Liste des étapes, fonction pure des dossiers <code>lib/*</code> et des crates binaires présentes ; étapes sautées selon ce qui existe (<code>skip_reason</code>) ; <code>MIRI_TOOLCHAIN</code> ; exécution avec entrée standard fermée.</dd>
+          <dt><code>docs.rs</code></dt>
+          <dd>Vérification du manuel (<code>cargo xtask docs</code>, étape <code>docs</code>) : lecture des balises et de leurs attributs (<code>tags</code>), puis <code>check_manual</code> — version de chaque page, liens internes résolus jusqu'à l'ancre, aucune ressource externe.</dd>
+          <dt><code>env.rs</code></dt>
+          <dd>Lecture des variables <code>SILEX_*</code> : une valeur qui n'est pas de l'Unicode valide est une erreur qui nomme la variable.</dd>
           <dt><code>ovmf.rs</code></dt>
           <dd><code>locate_ovmf</code> : variables d'environnement, puis emplacements connus ; l'erreur liste tous les chemins essayés.</dd>
           <dt><code>qemu.rs</code></dt>
           <dd><code>QemuCommand</code>, constructeur qui ne lance rien et produit les arguments.</dd>
           <dt><code>runner.rs</code></dt>
-          <dd><code>run_with_timeout</code> : lecture de la sortie ligne à ligne dans un fil, écriture d'un texte sur l'entrée dès qu'un déclencheur apparaît, arrêt quand le prédicat <code>done</code> est satisfait ou au délai ; le processus est toujours tué et attendu, et la fin de sa sortie recueillie.</dd>
+          <dd><code>run_with_timeout</code> : lecture de la sortie ligne à ligne dans un fil, écriture de chaque texte d'entrée quand son déclencheur apparaît dans une ligne reçue après l'envoi du précédent (et son attente écoulée) ; chaque ligne est remise une fois à un observateur qui répond <code>Watch::Continue</code>, <code>Watch::Stop</code> (arrêt immédiat, <code>RunEnd::Stopped</code>) ou <code>Watch::StopAfter(délai)</code> (arrêt après un délai de grâce, <code>RunEnd::Matched</code>) ; sinon fin du processus (<code>RunEnd::Exited</code>) ou délai (<code>RunEnd::TimedOut</code>). Le processus est toujours tué et attendu, et la fin de sa sortie recueillie (500 ms au plus).</dd>
           <dt><code>scenario.rs</code></dt>
-          <dd>Scénarios, attentes, verdicts ; codes <code>EXIT_SUCCESS</code> (33), <code>EXIT_FAILURE</code> (35), <code>EXIT_TRIPLE_FAULT</code> (0) ; <code>MENU_TITLE</code>.</dd>
+          <dd>Scénarios, attentes, moniteur (<code>Monitor</code> : arrêt sur texte interdit, délai de grâce <code>GRACE</code>), verdicts ; codes <code>EXIT_SUCCESS</code> (33) et <code>EXIT_FAILURE</code> (35), calculés depuis les valeurs écrites sur <code>isa-debug-exit</code> (<code>silex-boot-info</code>), <code>EXIT_TRIPLE_FAULT</code> (0) ; textes attendus repris de <code>silex-bootmenu</code> (<code>MENU_TITLE</code>, <code>render_countdown</code>, <code>LaunchOutcome</code>, module <code>testos</code>).</dd>
+          <dt><code>version.rs</code></dt>
+          <dd><code>Version</code> (<code>X.Y.Z</code>), lecture de la version de l'espace de travail et commande <code>bump</code> : toutes les écritures sont calculées avant la première.</dd>
         </dl>
-        <aside class="callout planned" aria-label="Prévu">
-          <p class="callout-title">Prévu pour 0.1.0</p>
-          <p>Commande <code>bump</code> ; étape <code>docs</code> ; option <code>--slow</code> de <code>test</code> ; archive enrichie ; constantes partagées (port et codes de sortie, titre du menu) définies une seule fois.</p>
-        </aside>
       </section>
 
       <section aria-labelledby="ajouter-crate">
