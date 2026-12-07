@@ -419,15 +419,21 @@ Valeurs fixées :
 - Consumes : `silex_boot_info::{BootInfo, usable_bytes, KERNEL_BASE}`, `silex_uart16550::{Uart, PortIo, COM1}`, `silex_elf::ElfFile` (dans le test xtask).
 - Produces : `kernel.elf`, `ET_EXEC`, lié à `KERNEL_BASE`, segments alignés sur 4 Kio et séparés par permission (RX texte, R données constantes, RW données + bss). Point d'entrée : `extern "sysv64" fn _start(boot_info: *const BootInfo) -> !`, appelé avec `rsp = KERNEL_STACK_TOP − 8` (adresse de retour nulle empilée, `rsp % 16 == 8` comme après un `call`), interruptions coupées, NX actif. Amendé en 0.0.46 : pointeur brut (signature et version lues par des lectures brutes avant toute référence) et `rsp` du contrat de passage de relais (spec § 6.3) ; le texte initial (« `_start(boot_info: &'static BootInfo)` », « appelé avec `rsp = KERNEL_STACK_TOP` ») est caduc. Feature Cargo `selftest-panic`.
 
-Sortie série exacte du noyau, dans l'ordre :
+Sortie série exacte du noyau, dans l'ordre (amendé en 0.0.67 : la liste initiale de trois lignes, `silex`, `memory:`, `boot: ok`, est caduque ; voici les lignes qu'écrit le noyau, entre crochets celles qui n'apparaissent que dans un cas particulier, et sur une même ligne séparées par `|` les variantes d'une même ligne) :
 
 ```
 silex <CARGO_PKG_VERSION>
 memory: <usable_bytes / 1048576> MiB usable
+[memory: map truncated]
+[memory: unmapped regions reserved]
+paging: lower half unmapped
+paging: physmap aliases checked
+paging: physmap excludes non-RAM (0xa0000 unmapped) | paging: physmap non-RAM check skipped (map truncated) | paging: physmap non-RAM check skipped (0xa0000 listed as RAM)
+paging: usable regions mapped
 boot: ok
 ```
 
-puis écriture de `0x10` sur le port `0xf4`, puis boucle `hlt`. Si l'adresse reçue n'est pas alignée ou si la structure n'est pas entièrement dans `[PHYS_OFFSET, KERNEL_BASE)` (`is_boot_info_address`) : `panic!("invalid boot info: bad address")` ; si la signature ou la version lues brutes ne sont pas celles attendues (`is_valid_header`) : `panic!("invalid boot info")` ; si le tableau des régions est mal aligné, trop long ou hors de cette moitié (`are_valid_regions`) : `panic!("invalid boot info: bad regions")`. Amendé en 0.0.46 ; le texte initial (« si `boot_info.is_valid()` est faux ») est caduc. Avec `selftest-panic` : `panic!("selftest")` juste après la bannière. Gestionnaire de panique : écrit `panic: <message>` (message seul, sans emplacement, puis l'emplacement sur une seconde ligne `  at <fichier>:<ligne>`), écrit `0x11` sur `0xf4`, boucle `hlt`.
+puis écriture de `0x10` sur le port `0xf4`, puis boucle `hlt` (avec `selftest-lowhalf`, `lowhalf: probing` remplace `boot: ok` et la lecture qui suit finit en triple faute). Si l'adresse reçue n'est pas alignée ou si la structure n'est pas entièrement dans `[PHYS_OFFSET, KERNEL_BASE)` (`is_boot_info_address`) : `panic!("invalid boot info: bad address")` ; si une de ses pages, ou une page du tableau des régions, n'est pas projetée dans les tables actives (`range_is_mapped`, amendé en 0.0.65) : `panic!("invalid boot info: unmapped")` ; si la signature ou la version lues brutes ne sont pas celles attendues (`is_valid_header`) : `panic!("invalid boot info")` ; si le tableau des régions est mal aligné, trop long ou hors de cette moitié (`are_valid_regions`) : `panic!("invalid boot info: bad regions")`. Amendé en 0.0.46 ; le texte initial (« si `boot_info.is_valid()` est faux ») est caduc. Avec `selftest-panic` : `panic!("selftest")` juste après la bannière. Gestionnaire de panique : écrit `panic: <message>` (message seul, sans emplacement, puis l'emplacement sur une seconde ligne `  at <fichier>:<ligne>`), écrit `0x11` sur `0xf4`, boucle `hlt`.
 
 - [ ] **Step 1 : test qui échoue** dans `xtask/src/build.rs`. Créer d'abord `kernel/Cargo.toml` et un `main.rs` réduit à `#![no_std] #![no_main]` + un gestionnaire de panique vide, pour que le test compile et échoue sur ses assertions.
 

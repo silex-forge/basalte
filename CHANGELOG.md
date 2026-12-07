@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.0.67 — 2026-12-07 · « le plan liste la vraie sortie du noyau »
+
+- Plan du jalon 1.1, tâche 7 : « Sortie série exacte du noyau, dans
+  l'ordre » ne listait que trois lignes ; amendée avec toutes les lignes
+  qu'écrit le noyau, dans l'ordre, les lignes conditionnelles et les
+  variantes du contrôle de `0xA0000` signalées, ainsi que la panique
+  `invalid boot info: unmapped`. L'ancienne liste est déclarée caduque.
+- Rappel : le diagramme de séquence et sa description du guide du
+  développeur (toutes les lignes du noyau, dans l'ordre, dont `paging:
+  physmap excludes non-RAM …`) et l'historique de `BOOT_INFO_VERSION`
+  (aujourd'hui 4, au lieu de « passée à 2 ») ont été corrigés en 0.0.62,
+  avec le changement de contrat qui les touchait.
+
 ## 0.0.66 — 2026-12-07 · « drapeaux du noyau : l'ordre exact de cargo »
 
 - `xtask` (`build::kernel_rustflags`) : les drapeaux hérités pour le
