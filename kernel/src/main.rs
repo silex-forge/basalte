@@ -39,10 +39,16 @@ pub extern "sysv64" fn _start(boot_info: &'static BootInfo) -> ! {
 fn regions(boot_info: &'static BootInfo) -> &'static [MemoryRegion] {
     // `usize` fait 64 bits sur x86_64 : la conversion est exacte.
     let len = boot_info.regions_len as usize;
-    // SAFETY: le chargeur garantit (contrat de `BootInfo`, validé par
-    // `is_valid`) que `regions_ptr` pointe, dans la projection de la mémoire
-    // physique, sur `regions_len` régions initialisées et alignées, jamais
-    // modifiées ni libérées pendant toute la vie du noyau.
+    if len == 0 {
+        return &[];
+    }
+    if boot_info.regions_ptr.is_null() {
+        panic!("invalid boot info: null regions");
+    }
+    // SAFETY: contrat du chargeur (non vérifiable ici ; `is_valid` ne contrôle
+    // que la signature et la version) : `regions_ptr`, non nul, pointe dans la
+    // projection de la mémoire physique sur `regions_len` régions initialisées
+    // et alignées, jamais modifiées ni libérées pendant toute la vie du noyau.
     unsafe { core::slice::from_raw_parts(boot_info.regions_ptr, len) }
 }
 

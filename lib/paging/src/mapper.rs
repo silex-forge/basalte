@@ -14,6 +14,15 @@ const ADDR_MASK: u64 = 0x000F_FFFF_FFFF_F000;
 const SIZE_4K: u64 = 4096;
 const SIZE_2M: u64 = 2 * 1024 * 1024;
 
+/// Bit `LA57` de `CR4` : pagination à 5 niveaux active.
+pub const CR4_LA57: u64 = 1 << 12;
+
+/// Vrai si la valeur `cr4` indique une pagination à 5 niveaux, que ce
+/// constructeur de tables à 4 niveaux ne sait pas prolonger.
+pub const fn uses_five_level_paging(cr4: u64) -> bool {
+    cr4 & CR4_LA57 != 0
+}
+
 /// Une table de pages : 512 entrées de 64 bits.
 pub type Table = [u64; 512];
 

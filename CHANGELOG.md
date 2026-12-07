@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.0.14 — 2026-12-07 · « Pagination à 5 niveaux refusée »
+
+- `silex-paging` : `CR4_LA57` et `uses_five_level_paging(cr4)`, prédicat pur
+  testé sur l'hôte.
+- Chargeur : lit `CR4` avant de construire la nouvelle racine ; un firmware
+  en pagination à 5 niveaux (`CR4.LA57`) donne
+  `boot: error: unsupported paging mode` au lieu d'une faute à la bascule de
+  `CR3`.
+- Chargeur : fin de chaque entrée de la carte UEFI calculée directement, en
+  arithmétique saturée ; doc et justification `SAFETY` d'`IdentityTables`
+  précisées (trames de tables de pages sous la projection identité).
+- Noyau : `panic!("invalid boot info: null regions")` si `regions_ptr` est nul
+  alors que `regions_len` ne l'est pas ; le commentaire `SAFETY` présente le
+  tableau des régions comme un contrat du chargeur (`is_valid` ne contrôle
+  que la signature et la version).
+
 ## 0.0.13 — 2026-12-07 · « Chargeur UEFI »
 
 - Nouvelle crate `silex-boot` (`boot/`, cible `x86_64-unknown-uefi`, seule

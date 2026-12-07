@@ -6,7 +6,10 @@ mod addr;
 mod mapper;
 
 pub use addr::{NonCanonical, PhysAddr, VirtAddr};
-pub use mapper::{FrameAllocator, MapError, Mapper, PageFlags, PageSize, Table, TableAccess};
+pub use mapper::{
+    CR4_LA57, FrameAllocator, MapError, Mapper, PageFlags, PageSize, Table, TableAccess,
+    uses_five_level_paging,
+};
 
 #[cfg(test)]
 extern crate std;

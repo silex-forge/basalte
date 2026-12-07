@@ -1,7 +1,8 @@
 use std::vec::Vec;
 
 use crate::{
-    FrameAllocator, MapError, Mapper, PageFlags, PageSize, PhysAddr, Table, TableAccess, VirtAddr,
+    CR4_LA57, FrameAllocator, MapError, Mapper, PageFlags, PageSize, PhysAddr, Table, TableAccess,
+    VirtAddr, uses_five_level_paging,
 };
 
 /// Double de test (accès aux tables) : la trame `n` vit à l'adresse `n * 4096`.
@@ -403,4 +404,14 @@ fn raw_entries_match_the_x86_64_layout() {
         arena.tables[2][0], 0x0000_0000_0040_0181,
         "PD : feuille 2 Mio"
     );
+}
+
+#[test]
+fn five_level_paging_is_detected_from_cr4_la57() {
+    assert_eq!(CR4_LA57, 1 << 12);
+    assert!(uses_five_level_paging(CR4_LA57));
+    assert!(uses_five_level_paging(CR4_LA57 | 0x20 | (1 << 7)));
+    assert!(!uses_five_level_paging(0));
+    // PAE (bit 5) et PGE (bit 7) seuls : 4 niveaux.
+    assert!(!uses_five_level_paging(0x20 | (1 << 7)));
 }
