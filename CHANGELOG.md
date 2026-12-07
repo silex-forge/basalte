@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.0.19 — 2026-12-07 · « Projection physique sans alias inscriptible du noyau »
+
+- La projection de toute la mémoire physique à `PHYS_OFFSET` ne donne plus
+  d'alias inscriptible du texte et des données constantes du noyau : un bloc
+  de 2 Mio qui contient une trame du noyau (segment ou pile) est projeté en
+  pages de 4 Kio, et une trame du noyau n'y est inscriptible que si son
+  segment l'est ; les autres blocs restent des pages de 2 Mio. Toute la
+  projection reste non exécutable.
+- Décision pure `physmap_page` (et type `KernelRange`) dans `silex-paging`,
+  testée sur l'hôte : bloc sans trame du noyau, trames en lecture seule ou
+  inscriptibles, plage à cheval sur deux blocs, plusieurs plages, plages
+  vides ou en haut de l'espace physique.
+- Le chargeur relève la plage physique de chaque segment non vide et de la
+  pile (16 plages au plus, sinon `cannot map kernel`).
+
 ## 0.0.18 — 2026-12-07 · « Menu de démarrage : chemins courts, chien de garde, sélection visible »
 
 - Entrées en forme courte (`HD(...)/Fichier`, écrites par Windows et

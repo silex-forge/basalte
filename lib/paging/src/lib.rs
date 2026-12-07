@@ -4,12 +4,14 @@
 
 mod addr;
 mod mapper;
+mod physmap;
 
 pub use addr::{NonCanonical, PhysAddr, VirtAddr};
 pub use mapper::{
     CR4_LA57, FrameAllocator, MapError, Mapper, PageFlags, PageSize, Table, TableAccess,
     uses_five_level_paging,
 };
+pub use physmap::{KernelRange, PhysmapPage, physmap_page};
 
 #[cfg(test)]
 extern crate std;
