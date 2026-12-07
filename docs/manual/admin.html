@@ -15,7 +15,7 @@
     <p class="brand">
       <a href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><path class="logo-stone" d="M5 22 10 9.5 20 6.5 26.5 14.5 23.5 25.5 11.5 27.5Z"/><path class="logo-spark" d="M25 1.5l1.3 3.4 3.4 1.3-3.4 1.3L25 10.9l-1.3-3.4-3.4-1.3 3.4-1.3z"/></svg>Silex</a>
       <span class="sub">Manuel</span>
-      <span class="version">0.0.103</span>
+      <span class="version">0.0.104</span>
     </p>
     <nav class="site-nav" aria-label="Pages du manuel">
       <ul>
@@ -75,7 +75,7 @@
       <section aria-labelledby="hote">
         <h2 id="hote">Hôte pris en charge</h2>
         <p>L'outillage (<code>cargo xtask</code>) est écrit pour un hôte <strong>Linux x86_64</strong> : il utilise les permissions de fichiers Unix, la commande <code>tar</code>, <code>qemu-system-x86_64</code> et teste <code>/dev/kvm</code>. Aucun autre système hôte n'est pris en charge.</p>
-        <p>Les emplacements d'OVMF que l'outillage connaît correspondent à <strong>Arch Linux</strong> et à <strong>Debian/Ubuntu</strong>. Le seul hôte réellement exercé à ce jour est la machine de développement, sous Arch Linux. Ubuntu 24.04 est la machine de l'<a href="admin.html#ci">intégration continue</a>, en émulation (sans KVM). Les autres distributions ne sont pas testées : elles fonctionnent si QEMU et OVMF y sont installés et si l'on indique l'emplacement d'OVMF par les <a href="admin.html#environnement">variables d'environnement</a>.</p>
+        <p>Les emplacements d'OVMF que l'outillage connaît correspondent à <strong>Arch Linux</strong>, à <strong>Debian/Ubuntu</strong> et à <strong>Fedora</strong> (chemins de Fedora non vérifiés sur une machine Fedora). Le seul hôte réellement exercé à ce jour est la machine de développement, sous Arch Linux. Ubuntu 24.04 est la machine de l'<a href="admin.html#ci">intégration continue</a>, en émulation (sans KVM). Les autres distributions ne sont pas testées : elles fonctionnent si QEMU et OVMF y sont installés et si l'on indique l'emplacement d'OVMF par les <a href="admin.html#environnement">variables d'environnement</a>.</p>
       </section>
 
       <section aria-labelledby="prerequis">
@@ -123,8 +123,8 @@
     --component rustfmt --component clippy \
     --target x86_64-unknown-none --target x86_64-unknown-uefi</code></pre>
         <p><strong>Miri</strong> (détection de comportements indéfinis dans les bibliothèques) n'existe que sur la chaîne nightly. C'est le seul usage du nightly dans le projet, sur une date figée (constante <code>MIRI_TOOLCHAIN</code> de <code>xtask/src/check.rs</code>) :</p>
-<pre><code><span class="prompt">$ </span>rustup toolchain install nightly-2026-12-06 --profile minimal --component miri</code></pre>
-        <p>Si <code>cargo miri</code> réclame le composant <code>rust-src</code>, ajoutez-le à la même chaîne (<code>rustup component add rust-src --toolchain nightly-2026-12-06</code>). Aucune fonctionnalité nightly n'est utilisée par le code : Silex se construit entièrement en stable.</p>
+<pre><code><span class="prompt">$ </span>rustup toolchain install nightly-2026-12-06 --profile minimal --component miri,rust-src</code></pre>
+        <p>Les mêmes composants que l'intégration continue : <code>miri</code>, et <code>rust-src</code>, dont Miri a besoin pour préparer sa bibliothèque standard (au premier lancement, ou par <code>cargo +nightly-2026-12-06 miri setup</code>). Aucune fonctionnalité nightly n'est utilisée par le code : Silex se construit entièrement en stable.</p>
         <p>Dépendances tierces : le noyau et <code>xtask</code> n'en ont aucune ; le chargeur n'utilise que la crate <code>uefi</code> 0.42.0, sans fonctionnalité optionnelle. La liste complète et ses raisons sont dans <code>docs/dependencies.md</code>. Cargo les télécharge à la première construction ; <code>Cargo.lock</code> est versionné.</p>
       </section>
 
@@ -427,7 +427,7 @@ version écrite : /chemin/du/dépôt/docs/manual/admin.html
               <tr><td><samp>erreur : micrologiciel OVMF introuvable ; chemins essayés :</samp> suivi des chemins, puis de <samp>définir SILEX_OVMF_CODE et SILEX_OVMF_VARS pour indiquer un autre emplacement</samp> ; même texte sous <code>run</code>, <code>test</code> et <code>check</code>, avant toute compilation, code de sortie 1</td><td>OVMF absent, ou installé ailleurs que dans les emplacements connus.</td><td>Installer <code>edk2-ovmf</code> ou <code>ovmf</code> ; sinon définir <code>SILEX_OVMF_CODE</code> <em>et</em> <code>SILEX_OVMF_VARS</code>.</td></tr>
               <tr><td><samp>erreur : No such file or directory (os error 2)</samp> après la construction, ou <samp>lancement de QEMU impossible : …</samp></td><td><code>qemu-system-x86_64</code> introuvable dans le <code>PATH</code>.</td><td>Installer <code>qemu-system-x86</code>.</td></tr>
               <tr><td><samp>erreur : la compilation de silex-kernel a échoué</samp> (ou <code>silex-boot</code>, <code>silex-testos</code>)</td><td>Erreur de Cargo affichée juste au-dessus ; souvent une cible absente de la chaîne d'outils.</td><td>Installer la chaîne avec ses cibles (<a href="admin.html#chaine-outils">voir plus haut</a>).</td></tr>
-              <tr><td><samp>étape miri en échec (exit status: &lt;n&gt;)</samp></td><td>Nightly <code>nightly-2026-12-06</code> ou composant <code>miri</code> absent, ou vrai comportement indéfini détecté.</td><td>Installer le nightly figé avec <code>miri</code> ; sinon lire le rapport de Miri.</td></tr>
+              <tr><td><samp>étape miri en échec (exit status: &lt;n&gt;)</samp></td><td>Nightly <code>nightly-2026-12-06</code> ou composant <code>miri</code> ou <code>rust-src</code> absent, ou vrai comportement indéfini détecté.</td><td>Installer le nightly figé avec <code>miri,rust-src</code> ; sinon lire le rapport de Miri.</td></tr>
               <tr><td><samp>délai dépassé (délai : 60 s)</samp></td><td>Machine lente ou sans KVM ; ou démarrage bloqué.</td><td>Augmenter <code>SILEX_TEST_TIMEOUT</code> ; si la sortie s'arrête net, lire sa dernière ligne.</td></tr>
               <tr><td><samp>boot: error: kernel not found</samp></td><td><code>\silex\kernel.elf</code> absent du volume d'où le chargeur a démarré.</td><td>Reconstruire avec <code>cargo xtask build</code> ; sur une partition copiée à la main, vérifier le chemin.</td></tr>
               <tr><td><samp>boot: error: cannot read kernel</samp></td><td>Lecture du fichier interrompue.</td><td>Recopier le fichier ; vérifier le support.</td></tr>

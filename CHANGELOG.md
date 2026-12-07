@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.0.104 — 2026-12-07 · « mêmes commandes partout »
+
+- Emplacements d'OVMF connus : le guide de l'administrateur et le README
+  citent aussi Fedora (chemins toujours marqués non vérifiés), comme le
+  code et le tableau des emplacements.
+- Miri : le README, le guide de l'administrateur et
+  `docs/dependencies.md` installent le nightly figé avec les mêmes
+  composants que l'intégration continue, `miri,rust-src` ; la note qui
+  présentait `rust-src` comme facultatif disparaît, et la cause d'échec
+  de l'étape `miri` le cite.
+
 ## 0.0.103 — 2026-12-07 · « partitions imbriquées et chemins complets »
 
 - Forme courte : chaque nœud « Hard Drive » du chemin d'un volume est

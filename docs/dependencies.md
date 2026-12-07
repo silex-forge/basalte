@@ -55,5 +55,5 @@ tierce elles-mêmes, testées sur l'hôte et sous Miri par `cargo xtask check`.
   `xtask/src/check.rs`) : seul usage du nightly, pour exécuter Miri sur les
   crates `lib/*` dans `cargo xtask check`. Miri n'existe que sur nightly ; la
   date est figée pour des vérifications reproductibles. Installation :
-  `rustup toolchain install nightly-2026-12-06 --profile minimal --component miri`.
+  `rustup toolchain install nightly-2026-12-06 --profile minimal --component miri,rust-src`.
   Aucune fonctionnalité nightly n'est utilisée par le code du projet.
