@@ -2,9 +2,24 @@
 
 ## Dépendances tierces
 
-Aucune pour le moment. Toute dépendance tierce ajoutée plus tard est listée
-ici avec sa raison (le chargeur n'aura que `uefi` ; le noyau et `xtask` n'en
-ont aucune).
+Toute dépendance tierce est listée ici avec sa raison. Le noyau et `xtask`
+n'en ont aucune.
+
+### `uefi` 0.42.0 — chargeur (`silex-boot`) uniquement
+
+- **Raison :** interface UEFI du chargeur (table système, services de
+  démarrage, système de fichiers de l'ESP, GOP, table de configuration ACPI,
+  carte mémoire, sortie des services de démarrage). Elle est absente du
+  système une fois le noyau lancé : rien de cette crate ne s'exécute après le
+  passage de relais.
+- **Fonctionnalités :** aucune (`default-features = false`) — ni allocateur
+  global, ni journal, ni gestionnaire de panique fournis par la crate.
+- **Dépendances transitives** (`cargo tree -p silex-boot --target
+  x86_64-unknown-uefi`) : `uefi-raw` 0.18.0, `uguid` 2.2.1, `bitflags`
+  2.13.2, `log` 0.4.35, `ptr_meta` 0.3.2, `ucs2` 0.3.3 (→ `bit_field`
+  0.10.4) ; macros procédurales, exécutées à la compilation seulement :
+  `uefi-macros` 0.20.0, `ptr_meta_derive` 0.3.2, `syn` 3.0.10, `quote`
+  1.0.47, `proc-macro2` 1.0.107, `unicode-ident` 1.0.27.
 
 ## Chaînes d'outils
 

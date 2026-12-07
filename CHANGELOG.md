@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.0.13 — 2026-12-07 · « Chargeur UEFI »
+
+- Nouvelle crate `silex-boot` (`boot/`, cible `x86_64-unknown-uefi`, seule
+  dépendance tierce : `uefi` 0.42.0 sans fonctionnalité) ; membre de l'espace
+  de travail mais pas de `default-members`. Silex démarre pour la première
+  fois : les scénarios QEMU `boot`, `panic` et `corrupt-kernel` passent.
+- Lecture de `\silex\kernel.elf` sur le volume de démarrage, validation par
+  `silex-elf` ; en cas d'échec, `boot: error: <raison>` sur la console UEFI
+  (`kernel not found`, `cannot read kernel`, texte de l'erreur ELF,
+  `out of memory`, `cannot map kernel`) et retour `LOAD_ERROR`.
+- Segments copiés dans des pages d'un type UEFI propre au noyau
+  (`0x80000000`, signalé `Kernel`), reste mis à zéro jusqu'à la fin de la
+  dernière page (`.bss`) ; fin de segment vérifiée en arithmétique contrôlée.
+- Tables de pages neuves en mémoire `LOADER_DATA` : moitié basse recopiée du
+  firmware, segments du noyau en pages de 4 Kio avec leurs permissions
+  (`global`), pile de 16 pages RW NX sous `KERNEL_STACK_TOP` avec page de
+  garde, toute la mémoire physique à `PHYS_OFFSET` en pages de 2 Mio RW NX.
+- Tampon GOP (ouvert sans exclusivité) et RSDP ACPI 2.0 relevés ; `BootInfo`
+  et tableau des régions (entrées de la carte + 8) réservés avant la sortie
+  des services de démarrage ; carte UEFI convertie puis normalisée.
+- Passage de relais en un seul bloc `asm!` : `cli`, `EFER.NXE`, `CR0.WP`,
+  `CR3`, `rsp = KERNEL_STACK_TOP`, adresse de retour nulle empilée,
+  `rdi = BootInfo` (projection physique), saut au point d'entrée.
+- `docs/dependencies.md` : `uefi`, sa raison et ses dépendances transitives.
+
 ## 0.0.12 — 2026-12-07 · « Noyau minimal »
 
 - Nouvelle crate `silex-kernel` (`kernel/`, `no_std`, `no_main`, sans
