@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.0.74 — 2026-12-07 · « les disques que le micrologiciel n'a pas connectés »
+
+- Une entrée en forme courte dont la partition est introuvable n'échoue
+  plus aussitôt : le chargeur connecte une fois les pilotes de tous les
+  contrôleurs (`locate_handle_buffer(AllHandles)` puis
+  `connect_controller(…, récursif)`, échecs par poignée ignorés) et cherche
+  une seconde et dernière fois. Un micrologiciel en démarrage « rapide » ne
+  connecte que le disque de démarrage : la partition de Windows sur un
+  autre disque n'avait pas encore de volume.
+- Décision pure dans `silex-bootmenu` : `find_partition` sur le trait
+  `PartitionSearch` (`search`, `connect_all`), tests de l'hôte avec une
+  simulation qui enregistre les appels (trouvée d'emblée : rien connecté ;
+  introuvable : connexion puis seconde recherche ; jamais plus d'une
+  connexion).
+- Nouveau scénario QEMU `reconnect` : `silex-testos`, inscrit avec la
+  fonctionnalité `register-disconnect` (options `silex-testos-disconnect`),
+  déconnecte les pilotes de son volume, vérifie qu'il n'offre plus de
+  système de fichiers et rend la main ; relancé depuis le menu, il n'est
+  trouvé qu'après la connexion de tous les contrôleurs. Avec le chargeur
+  précédent, le second lancement échouait (`boot: error: cannot start
+  Silex test OS`).
+- README (nombre de scénarios), conception, guide de l'administrateur
+  (chemins courts, liste des scénarios), guide du développeur (tableau des
+  scénarios) et référence (messages de `silex-testos`) mis à jour.
+
 ## 0.0.73 — 2026-12-07 · « partitions reconnues comme le micrologiciel les reconnaît »
 
 - `same_partition` (`silex-bootmenu`) suit la règle d'EDK2 : mêmes numéro

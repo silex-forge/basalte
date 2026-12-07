@@ -10,7 +10,7 @@ isolés qui ne peuvent agir que sur ce qu'on leur a explicitement confié.
 Le but à long terme : démarrer sur un bureau graphique avec gestionnaire de
 fichiers, terminal, réseau, SSH et compilateur Rust.
 
-**État : 0.0.73 — jalon 1.1 en cours.** Le jalon 1.1, premier des huit de
+**État : 0.0.74 — jalon 1.1 en cours.** Le jalon 1.1, premier des huit de
 l'étape 1, est achevé dans le code et sera publié en 0.1.0. Silex démarre
 sous QEMU, se vérifie lui-même, écrit sur le port série et sait passer la
 main à un autre système. Il n'y a pas encore de bureau, ni de processus, ni
@@ -38,8 +38,8 @@ de fichiers : le noyau affiche ses contrôles puis arrête la machine.
   port série et arrête QEMU en échec.
 - **Vérification automatique** : une commande, `cargo xtask check`, enchaîne
   formatage, clippy, tests sur l'hôte, vérification du manuel, Miri et
-  15 scénarios QEMU qui démarrent réellement Silex et lisent sa sortie
-  série ; un 16e scénario, lent, éprouve le chien de garde du
+  16 scénarios QEMU qui démarrent réellement Silex et lisent sa sortie
+  série ; un 17e scénario, lent, éprouve le chien de garde du
   micrologiciel.
 - **Intégration continue** sur GitHub Actions, et archive de la partition
   de démarrage (`cargo xtask dist`).
