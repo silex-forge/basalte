@@ -7,15 +7,15 @@
 > `CHANGELOG.md` pour le détail de chaque version, le manuel
 > (`docs/manual/`) pour le comportement, les commandes et les messages.
 
-**Goal:** `cargo xtask test` démarre Silex dans QEMU par UEFI, le noyau écrit sa bannière et la mémoire utilisable sur le port série, puis QEMU s'arrête avec le code de succès ; le tout publié en version 0.1.0.
+**Objectif :** `cargo xtask test` démarre Silex dans QEMU par UEFI, le noyau écrit sa bannière et la mémoire utilisable sur le port série, puis QEMU s'arrête avec le code de succès ; le tout publié en version 0.1.0.
 
-**Architecture:** Un chargeur UEFI maison lit `kernel.elf`, construit les tables de pages (noyau en moitié haute, mémoire vive projetée à `PHYS_OFFSET` — amendé en 0.0.45 : seule la mémoire vive est projetée, ses trous ne le sont pas ; le texte initial « mémoire physique projetée d'un bloc » est caduc), puis saute dans le noyau en lui passant un `BootInfo`. Toute la logique (lecture ELF, régions mémoire, tables de pages, UART) vit dans des crates `no_std` sans `unsafe`, testées sur l'hôte ; le chargeur et le noyau n'en sont que l'assemblage. `xtask` construit, lance QEMU et vérifie la sortie série.
+**Architecture :** Un chargeur UEFI maison lit `kernel.elf`, construit les tables de pages (noyau en moitié haute, mémoire vive projetée à `PHYS_OFFSET` — amendé en 0.0.45 : seule la mémoire vive est projetée, ses trous ne le sont pas ; le texte initial « mémoire physique projetée d'un bloc » est caduc), puis saute dans le noyau en lui passant un `BootInfo`. Toute la logique (lecture ELF, régions mémoire, tables de pages, UART) vit dans des crates `no_std` sans `unsafe`, testées sur l'hôte ; le chargeur et le noyau n'en sont que l'assemblage. `xtask` construit, lance QEMU et vérifie la sortie série.
 
-**Tech Stack:** Rust 1.96.0 stable, cibles `x86_64-unknown-uefi` et `x86_64-unknown-none`, crate `uefi` (chargeur seulement), QEMU `q35` + OVMF, GitHub Actions.
+**Technologies :** Rust 1.96.0 stable, cibles `x86_64-unknown-uefi` et `x86_64-unknown-none`, crate `uefi` (chargeur seulement), QEMU `q35` + OVMF, GitHub Actions.
 
-**Spec:** `docs/design/2026-12-07-silex-os-design.md` (sections 4.6, 4.7, 4.8, 6.2 jalon 1.1, 6.3, 7).
+**Conception :** `docs/design/2026-12-07-silex-os-design.md` (sections 4.6, 4.7, 4.8, 6.2 jalon 1.1, 6.3, 7).
 
-## Global Constraints
+## Contraintes générales
 
 - Rust stable `1.96.0` figé dans `rust-toolchain.toml`. Aucune fonctionnalité nightly. Seule exception : Miri, sur un nightly figé, lancé par `cargo xtask check`.
 - Le noyau n'a **aucune** dépendance tierce. Le chargeur n'a que `uefi`. `xtask` n'a aucune dépendance tierce. Toute dépendance tierce est listée dans `docs/dependencies.md` avec sa raison.
@@ -28,7 +28,7 @@
 - Patrons (spec §7) : types enveloppes pour adresses, inversion de dépendance par traits pour tout accès matériel, cœur fonctionnel / bord impératif, erreurs typées (une énumération par crate), constructeur pour la commande QEMU.
 - Avant chaque commit : `cargo xtask check` passe.
 
-## Review Focus
+## Points de relecture
 
 1. **`kernel.elf` corrompu ou tronqué** — le chargeur affiche `boot: error: …` et ne saute pas. Tests : tâche 2 (erreurs typées), tâche 8 (scénario `corrupt-kernel`).
 2. **Panique du noyau** — le message sort sur le port série et QEMU s'arrête tout de suite en échec, sans attendre le délai. Test : tâche 8 (scénario `panic`).
@@ -60,16 +60,16 @@ docs/dependencies.md          dépendances tierces et leur raison
 
 ---
 
-### Task 1 : espace de travail et `cargo xtask check`
+### Tâche 1 : espace de travail et `cargo xtask check`
 
-**Files:**
-- Create: `Cargo.toml`, `rust-toolchain.toml`, `.cargo/config.toml`, `xtask/Cargo.toml`, `xtask/src/main.rs`, `xtask/src/check.rs`, `docs/dependencies.md`
-- Modify: `CHANGELOG.md`, `.gitignore`
+**Fichiers :**
+- Créer : `Cargo.toml`, `rust-toolchain.toml`, `.cargo/config.toml`, `xtask/Cargo.toml`, `xtask/src/main.rs`, `xtask/src/check.rs`, `docs/dependencies.md`
+- Modifier : `CHANGELOG.md`, `.gitignore`
 
-**Interfaces:**
-- Produces : commande `cargo xtask <build|run|test|check|dist>` (seul `check` existe ici ; les autres renvoient « commande inconnue » jusqu'à la tâche 6). `check::steps() -> Vec<Step>` où `Step { name: &'static str, program: &'static str, args: Vec<String> }`. Constante `check::MIRI_TOOLCHAIN: &str`.
+**Interfaces :**
+- Fournit : commande `cargo xtask <build|run|test|check|dist>` (seul `check` existe ici ; les autres renvoient « commande inconnue » jusqu'à la tâche 6). `check::steps() -> Vec<Step>` où `Step { name: &'static str, program: &'static str, args: Vec<String> }`. Constante `check::MIRI_TOOLCHAIN: &str`.
 
-- [x] **Step 1 : test qui échoue** dans `xtask/src/check.rs`
+- [x] **Étape 1 : test qui échoue** dans `xtask/src/check.rs`
 
 ```rust
 #[test]
@@ -87,21 +87,21 @@ fn miri_is_the_only_step_using_nightly() {
 }
 ```
 
-- [x] **Step 2 :** `cargo test -p xtask` → échec de compilation (`steps` absent).
-- [x] **Step 3 : implémenter.** `Cargo.toml` : `[workspace] resolver = "3"`, `members = ["xtask"]`, `default-members = ["xtask"]`, `[workspace.package] version = "0.0.4"`, `edition = "2024"`, `license = "MIT OR Apache-2.0"`, `[workspace.lints]` selon les contraintes globales. `rust-toolchain.toml` : `channel = "1.96.0"`, `components = ["rustfmt", "clippy"]`, `targets = ["x86_64-unknown-none", "x86_64-unknown-uefi"]`. `.cargo/config.toml` : `[alias] xtask = "run -p xtask --"`. Étapes : `cargo fmt --all --check` ; `cargo clippy --workspace --all-targets -- -D warnings` (membres par défaut) ; `cargo test` ; `cargo +<MIRI_TOOLCHAIN> miri test` sur les crates `lib/*` (liste vide pour l'instant → étape sautée si aucune crate). `MIRI_TOOLCHAIN` = le nightly daté le plus récent qui fournit le composant `miri` ; l'installer avec `rustup toolchain install <date> --component miri` et noter la date dans `docs/dependencies.md`. `main` exécute chaque étape, s'arrête à la première qui échoue, sort avec un code non nul. Amendé en 0.0.54 : chaque appel de cargo lancé par `xtask` qui compile (étapes de `check` sauf `fmt`, constructions des binaires) passe `--locked` et `--target-dir <racine>/target` ; une construction avec fonctionnalités écrit dans `target/variants/<fonctionnalités>` ; `dist` compile ses binaires sans fonctionnalité juste avant d'archiver et vérifie l'ESP qu'il archive. Amendé en 0.0.57 : étape `docs` après `test-host` (`cargo xtask docs` : version de chaque page du manuel, liens internes résolus, aucune ressource externe ; sautée sans `docs/manual/`) et commande `cargo xtask bump <X.Y.Z>` (version du `Cargo.toml` racine, des pages du manuel et de la ligne d'état du README ; refus d'une version non supérieure).
-- [x] **Step 4 :** `cargo xtask check` → les quatre étapes passent.
-- [x] **Step 5 : commit** (version patch suivante) — « Espace de travail Cargo et commande de vérification ».
+- [x] **Étape 2 :** `cargo test -p xtask` → échec de compilation (`steps` absent).
+- [x] **Étape 3 : implémenter.** `Cargo.toml` : `[workspace] resolver = "3"`, `members = ["xtask"]`, `default-members = ["xtask"]`, `[workspace.package] version = "0.0.4"`, `edition = "2024"`, `license = "MIT OR Apache-2.0"`, `[workspace.lints]` selon les contraintes globales. `rust-toolchain.toml` : `channel = "1.96.0"`, `components = ["rustfmt", "clippy"]`, `targets = ["x86_64-unknown-none", "x86_64-unknown-uefi"]`. `.cargo/config.toml` : `[alias] xtask = "run -p xtask --"`. Étapes : `cargo fmt --all --check` ; `cargo clippy --workspace --all-targets -- -D warnings` (membres par défaut) ; `cargo test` ; `cargo +<MIRI_TOOLCHAIN> miri test` sur les crates `lib/*` (liste vide pour l'instant → étape sautée si aucune crate). `MIRI_TOOLCHAIN` = le nightly daté le plus récent qui fournit le composant `miri` ; l'installer avec `rustup toolchain install <date> --component miri` et noter la date dans `docs/dependencies.md`. `main` exécute chaque étape, s'arrête à la première qui échoue, sort avec un code non nul. Amendé en 0.0.54 : chaque appel de cargo lancé par `xtask` qui compile (étapes de `check` sauf `fmt`, constructions des binaires) passe `--locked` et `--target-dir <racine>/target` ; une construction avec fonctionnalités écrit dans `target/variants/<fonctionnalités>` ; `dist` compile ses binaires sans fonctionnalité juste avant d'archiver et vérifie l'ESP qu'il archive. Amendé en 0.0.57 : étape `docs` après `test-host` (`cargo xtask docs` : version de chaque page du manuel, liens internes résolus, aucune ressource externe ; sautée sans `docs/manual/`) et commande `cargo xtask bump <X.Y.Z>` (version du `Cargo.toml` racine, des pages du manuel et de la ligne d'état du README ; refus d'une version non supérieure).
+- [x] **Étape 4 :** `cargo xtask check` → les quatre étapes passent.
+- [x] **Étape 5 : commit** (version patch suivante) — « Espace de travail Cargo et commande de vérification ».
 
 ---
 
-### Task 2 : `silex-elf`
+### Tâche 2 : `silex-elf`
 
-**Files:**
-- Create: `lib/elf/Cargo.toml`, `lib/elf/src/lib.rs`, `lib/elf/src/tests.rs`
-- Modify: `Cargo.toml` (membres), `xtask/src/check.rs` (crate ajoutée à Miri), `CHANGELOG.md`
+**Fichiers :**
+- Créer : `lib/elf/Cargo.toml`, `lib/elf/src/lib.rs`, `lib/elf/src/tests.rs`
+- Modifier : `Cargo.toml` (membres), `xtask/src/check.rs` (crate ajoutée à Miri), `CHANGELOG.md`
 
-**Interfaces:**
-- Produces :
+**Interfaces :**
+- Fournit :
 
 ```rust
 pub struct ElfFile<'a> { /* privé */ }
@@ -119,7 +119,7 @@ pub enum ElfError { TooShort, BadMagic, Not64Bit, NotLittleEndian, NotX86_64, No
 
 `NotExecutable` : tout type autre que `ET_EXEC`. `MisalignedSegment` : `virt_addr` non multiple de 4096. `ElfError` implémente `Display` avec un texte anglais court (ex. `bad ELF magic`), réutilisé tel quel par le chargeur.
 
-- [x] **Step 1 : tests qui échouent.** Un utilitaire de test `fn elf(segments: &[TestSegment]) -> Vec<u8>` fabrique un ELF64 minimal. Tests, un par variante d'erreur plus le cas nominal :
+- [x] **Étape 1 : tests qui échouent.** Un utilitaire de test `fn elf(segments: &[TestSegment]) -> Vec<u8>` fabrique un ELF64 minimal. Tests, un par variante d'erreur plus le cas nominal :
 
 ```rust
 #[test] fn parses_entry_and_load_segments() {
@@ -144,21 +144,21 @@ pub enum ElfError { TooShort, BadMagic, Not64Bit, NotLittleEndian, NotX86_64, No
 #[test] fn ignores_non_load_segments()     { /* un PT_NOTE → 0 segment renvoyé */ }
 ```
 
-- [x] **Step 2 :** `cargo test -p silex-elf` → échec.
-- [x] **Step 3 : implémenter.** `#![no_std]`, `#![forbid(unsafe_code)]`. Lecture par `u64::from_le_bytes` sur des tranches vérifiées ; toute arithmétique d'offset en `checked_add`. Aucune indexation pouvant paniquer.
-- [x] **Step 4 :** `cargo test -p silex-elf` → 12 tests passent ; `cargo xtask check` passe (Miri inclus).
-- [x] **Step 5 : commit** (version patch suivante) — « Lecture des exécutables ELF64 ».
+- [x] **Étape 2 :** `cargo test -p silex-elf` → échec.
+- [x] **Étape 3 : implémenter.** `#![no_std]`, `#![forbid(unsafe_code)]`. Lecture par `u64::from_le_bytes` sur des tranches vérifiées ; toute arithmétique d'offset en `checked_add`. Aucune indexation pouvant paniquer.
+- [x] **Étape 4 :** `cargo test -p silex-elf` → 12 tests passent ; `cargo xtask check` passe (Miri inclus).
+- [x] **Étape 5 : commit** (version patch suivante) — « Lecture des exécutables ELF64 ».
 
 ---
 
-### Task 3 : `silex-boot-info`
+### Tâche 3 : `silex-boot-info`
 
-**Files:**
-- Create: `lib/boot-info/Cargo.toml`, `lib/boot-info/src/lib.rs`
-- Modify: `Cargo.toml`, `xtask/src/check.rs`, `CHANGELOG.md`
+**Fichiers :**
+- Créer : `lib/boot-info/Cargo.toml`, `lib/boot-info/src/lib.rs`
+- Modifier : `Cargo.toml`, `xtask/src/check.rs`, `CHANGELOG.md`
 
-**Interfaces:**
-- Produces :
+**Interfaces :**
+- Fournit :
 
 ```rust
 pub const BOOT_INFO_MAGIC: u64 = 0x5349_4C45_585F_4249;       // "SILEX_BI"
@@ -192,7 +192,7 @@ pub fn highest_address(regions: &[MemoryRegion]) -> u64;         // fin de la r�
 
 Amendé en 0.0.24 (`truncated`, `BOOT_INFO_VERSION` 2), 0.0.32 (`truncated: bool` devient `flags: u32`, bit 0 `BOOT_INFO_TRUNCATED` lu par `is_truncated`, au décalage 12 ; `BOOT_INFO_VERSION` 3 ; `BootInfo::is_valid` remplacée par la fonction pure `is_valid_header(magic, version)`, que le noyau applique à deux lectures brutes avant toute référence) et 0.0.50 (`highest_address`, sans appelant, retirée avec son test `highest_address_is_end_of_last_region`) ; l'interface et les tests ci-dessus sont, sur ces points, caducs.
 
-- [x] **Step 1 : tests qui échouent**
+- [x] **Étape 1 : tests qui échouent**
 
 ```rust
 #[test] fn usable_bytes_counts_only_usable() {
@@ -211,21 +211,21 @@ Amendé en 0.0.24 (`truncated`, `BOOT_INFO_VERSION` 2), 0.0.32 (`truncated: bool
 #[test] fn layout_is_stable() { assert_eq!(core::mem::size_of::<MemoryRegion>(), 24); }
 ```
 
-- [x] **Step 2 :** `cargo test -p silex-boot-info` → échec.
-- [x] **Step 3 : implémenter.** `#![no_std]`, `#![forbid(unsafe_code)]`. `normalize` : `sort_unstable_by_key` puis fusion en place.
-- [x] **Step 4 :** tests et `cargo xtask check` passent.
-- [x] **Step 5 : commit** (version patch suivante) — « Contrat de démarrage entre chargeur et noyau ».
+- [x] **Étape 2 :** `cargo test -p silex-boot-info` → échec.
+- [x] **Étape 3 : implémenter.** `#![no_std]`, `#![forbid(unsafe_code)]`. `normalize` : `sort_unstable_by_key` puis fusion en place.
+- [x] **Étape 4 :** tests et `cargo xtask check` passent.
+- [x] **Étape 5 : commit** (version patch suivante) — « Contrat de démarrage entre chargeur et noyau ».
 
 ---
 
-### Task 4 : `silex-paging`
+### Tâche 4 : `silex-paging`
 
-**Files:**
-- Create: `lib/paging/Cargo.toml`, `lib/paging/src/lib.rs`, `lib/paging/src/addr.rs`, `lib/paging/src/mapper.rs`, `lib/paging/src/tests.rs`
-- Modify: `Cargo.toml`, `xtask/src/check.rs`, `CHANGELOG.md`
+**Fichiers :**
+- Créer : `lib/paging/Cargo.toml`, `lib/paging/src/lib.rs`, `lib/paging/src/addr.rs`, `lib/paging/src/mapper.rs`, `lib/paging/src/tests.rs`
+- Modifier : `Cargo.toml`, `xtask/src/check.rs`, `CHANGELOG.md`
 
-**Interfaces:**
-- Produces :
+**Interfaces :**
+- Fournit :
 
 ```rust
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)] pub struct PhysAddr(u64);
@@ -255,7 +255,7 @@ pub enum MapError { OutOfFrames, AlreadyMapped, Misaligned, WritableExecutable }
 
 Le `Mapper` met à zéro chaque table intermédiaire qu'il alloue. Les entrées intermédiaires sont présentes + inscriptibles (+ utilisateur si `flags.user`) ; les restrictions vivent sur la feuille. `executable == false` pose le bit NX (bit 63). `map_range` exige `len` multiple de la taille de page.
 
-- [x] **Step 1 : tests qui échouent.** Double de test : `Arena { tables: Vec<Table>, next: usize }` qui implémente les deux traits (trame n ↔ adresse `n * 4096`).
+- [x] **Étape 1 : tests qui échouent.** Double de test : `Arena { tables: Vec<Table>, next: usize }` qui implémente les deux traits (trame n ↔ adresse `n * 4096`).
 
 ```rust
 #[test] fn virt_addr_rejects_non_canonical() { assert!(VirtAddr::new(0x0000_8000_0000_0000).is_err()); }
@@ -273,21 +273,21 @@ Le `Mapper` met à zéro chaque table intermédiaire qu'il alloue. Les entrées 
 
 (`map_2m_uses_three_levels_only` : après une projection 2M dans une arène neuve, exactement 2 tables intermédiaires ont été allouées — PDPT et PD.)
 
-- [x] **Step 2 :** `cargo test -p silex-paging` → échec.
-- [x] **Step 3 : implémenter.** `#![no_std]`, `#![forbid(unsafe_code)]`.
-- [x] **Step 4 :** tests et `cargo xtask check` passent.
-- [x] **Step 5 : commit** (version patch suivante) — « Adresses typées et construction des tables de pages ».
+- [x] **Étape 2 :** `cargo test -p silex-paging` → échec.
+- [x] **Étape 3 : implémenter.** `#![no_std]`, `#![forbid(unsafe_code)]`.
+- [x] **Étape 4 :** tests et `cargo xtask check` passent.
+- [x] **Étape 5 : commit** (version patch suivante) — « Adresses typées et construction des tables de pages ».
 
 ---
 
-### Task 5 : `silex-uart16550`
+### Tâche 5 : `silex-uart16550`
 
-**Files:**
-- Create: `lib/uart16550/Cargo.toml`, `lib/uart16550/src/lib.rs`
-- Modify: `Cargo.toml`, `xtask/src/check.rs`, `CHANGELOG.md`
+**Fichiers :**
+- Créer : `lib/uart16550/Cargo.toml`, `lib/uart16550/src/lib.rs`
+- Modifier : `Cargo.toml`, `xtask/src/check.rs`, `CHANGELOG.md`
 
-**Interfaces:**
-- Produces :
+**Interfaces :**
+- Fournit :
 
 ```rust
 pub trait PortIo { fn read(&mut self, port: u16) -> u8; fn write(&mut self, port: u16, value: u8); }
@@ -300,7 +300,7 @@ impl<P: PortIo> Uart<P> {
 impl<P: PortIo> core::fmt::Write for Uart<P> { /* '\n' émis comme "\r\n" */ }
 ```
 
-- [x] **Step 1 : tests qui échouent.** Double `FakePorts { writes: Vec<(u16, u8)>, lsr: VecDeque<u8> }`.
+- [x] **Étape 1 : tests qui échouent.** Double `FakePorts { writes: Vec<(u16, u8)>, lsr: VecDeque<u8> }`.
 
 ```rust
 #[test] fn new_programs_115200_8n1() {
@@ -310,22 +310,22 @@ impl<P: PortIo> core::fmt::Write for Uart<P> { /* '\n' émis comme "\r\n" */ }
 #[test] fn newline_is_sent_as_crlf() { /* write_str("a\n") → 'a', '\r', '\n' sur le port de données */ }
 ```
 
-- [x] **Step 2 :** `cargo test -p silex-uart16550` → échec.
-- [x] **Step 3 : implémenter.** `#![no_std]`, `#![forbid(unsafe_code)]`.
-- [x] **Step 4 :** tests et `cargo xtask check` passent.
-- [x] **Step 5 : commit** (version patch suivante) — « Pilote UART générique pour la sortie série ».
+- [x] **Étape 2 :** `cargo test -p silex-uart16550` → échec.
+- [x] **Étape 3 : implémenter.** `#![no_std]`, `#![forbid(unsafe_code)]`.
+- [x] **Étape 4 :** tests et `cargo xtask check` passent.
+- [x] **Étape 5 : commit** (version patch suivante) — « Pilote UART générique pour la sortie série ».
 
 ---
 
-### Task 6 : banc de test QEMU dans `xtask`
+### Tâche 6 : banc de test QEMU dans `xtask`
 
-**Files:**
-- Create: `xtask/src/qemu.rs`, `xtask/src/ovmf.rs`, `xtask/src/runner.rs`, `xtask/src/scenario.rs`, `xtask/src/build.rs`
-- Modify: `xtask/src/main.rs`, `xtask/src/check.rs`, `CHANGELOG.md`
+**Fichiers :**
+- Créer : `xtask/src/qemu.rs`, `xtask/src/ovmf.rs`, `xtask/src/runner.rs`, `xtask/src/scenario.rs`, `xtask/src/build.rs`
+- Modifier : `xtask/src/main.rs`, `xtask/src/check.rs`, `CHANGELOG.md`
 
-**Interfaces:**
-- Consumes : rien des tâches 2 à 5.
-- Produces :
+**Interfaces :**
+- Utilise : rien des tâches 2 à 5.
+- Fournit :
 
 ```rust
 // ovmf.rs
@@ -371,7 +371,7 @@ Valeurs fixées :
 - Tout scénario échoue si la sortie contient `panic:` sans que le scénario l'attende.
 - Commandes : `build` (compile `silex-boot` et `silex-kernel` en `--release` avec leur cible, assemble l'ESP), `run` (scénario `boot`, avec fenêtre), `test` (tous les scénarios, headless), `dist` (`target/dist/silex-<version>-esp.tar.gz` de l'ESP `boot`, par la commande `tar`). Amendé en 0.0.56 : l'archive contient aussi `LICENSE-MIT`, `LICENSE-APACHE`, `README.md`, `CHANGELOG.md` et `docs/manual/`, à côté de l'arborescence de l'ESP (assemblée dans `target/dist/esp`, voir l'amendement 0.0.54). `check` gagne trois étapes à la fin : `clippy-kernel`, `clippy-boot` (avec leur `--target`), `qemu-test` ; le test `check_runs_fmt_clippy_tests_then_miri_in_order` de la tâche 1 est mis à jour avec ces sept noms.
 
-- [x] **Step 1 : tests qui échouent**
+- [x] **Étape 1 : tests qui échouent**
 
 ```rust
 #[test] fn locate_ovmf_prefers_environment() { /* SILEX_OVMF_CODE et _VARS définies et existantes → renvoyées */ }
@@ -409,22 +409,22 @@ Valeurs fixées :
 #[test] fn scenarios_embed_the_version() { /* scenarios("9.9.9")[0] attend "silex 9.9.9" */ }
 ```
 
-- [x] **Step 2 :** `cargo test -p xtask` → échec.
-- [x] **Step 3 : implémenter.** `run_with_timeout` : un fil lit la sortie standard ligne à ligne et l'envoie par canal ; la boucle principale appelle `done` avec la sortie cumulée, tue l'enfant au délai ou quand `done` renvoie vrai. Copier `OVMF_VARS` dans `target/ovmf-vars-<scénario>.fd` avant chaque lancement.
-- [x] **Step 4 :** `cargo test -p xtask` passe. `cargo xtask test` **échoue** avec un message clair (les crates `silex-kernel` / `silex-boot` n'existent pas encore) : c'est le test d'intégration rouge des tâches 7 et 8. `check` saute `clippy-kernel`, `clippy-boot` et `qemu-test` tant que `kernel/Cargo.toml` et `boot/Cargo.toml` n'existent pas tous deux.
-- [x] **Step 5 : commit** (version patch suivante) — « Banc de test QEMU : construction, lancement, vérification de la sortie série ».
+- [x] **Étape 2 :** `cargo test -p xtask` → échec.
+- [x] **Étape 3 : implémenter.** `run_with_timeout` : un fil lit la sortie standard ligne à ligne et l'envoie par canal ; la boucle principale appelle `done` avec la sortie cumulée, tue l'enfant au délai ou quand `done` renvoie vrai. Copier `OVMF_VARS` dans `target/ovmf-vars-<scénario>.fd` avant chaque lancement.
+- [x] **Étape 4 :** `cargo test -p xtask` passe. `cargo xtask test` **échoue** avec un message clair (les crates `silex-kernel` / `silex-boot` n'existent pas encore) : c'est le test d'intégration rouge des tâches 7 et 8. `check` saute `clippy-kernel`, `clippy-boot` et `qemu-test` tant que `kernel/Cargo.toml` et `boot/Cargo.toml` n'existent pas tous deux.
+- [x] **Étape 5 : commit** (version patch suivante) — « Banc de test QEMU : construction, lancement, vérification de la sortie série ».
 
 ---
 
-### Task 7 : `silex-kernel`
+### Tâche 7 : `silex-kernel`
 
-**Files:**
-- Create: `kernel/Cargo.toml`, `kernel/build.rs`, `kernel/linker.ld`, `kernel/src/main.rs`, `kernel/src/port.rs`, `kernel/src/console.rs`, `kernel/src/exit.rs`
-- Modify: `Cargo.toml` (membre, hors `default-members`), `.cargo/config.toml`, `xtask/src/build.rs` (test ELF), `CHANGELOG.md`
+**Fichiers :**
+- Créer : `kernel/Cargo.toml`, `kernel/build.rs`, `kernel/linker.ld`, `kernel/src/main.rs`, `kernel/src/port.rs`, `kernel/src/console.rs`, `kernel/src/exit.rs`
+- Modifier : `Cargo.toml` (membre, hors `default-members`), `.cargo/config.toml`, `xtask/src/build.rs` (test ELF), `CHANGELOG.md`
 
-**Interfaces:**
-- Consumes : `silex_boot_info::{BootInfo, usable_bytes, KERNEL_BASE}`, `silex_uart16550::{Uart, PortIo, COM1}`, `silex_elf::ElfFile` (dans le test xtask).
-- Produces : `kernel.elf`, `ET_EXEC`, lié à `KERNEL_BASE`, segments alignés sur 4 Kio et séparés par permission (RX texte, R données constantes, RW données + bss). Point d'entrée : `extern "sysv64" fn _start(boot_info: *const BootInfo) -> !`, appelé avec `rsp = KERNEL_STACK_TOP − 8` (adresse de retour nulle empilée, `rsp % 16 == 8` comme après un `call`), interruptions coupées, NX actif. Amendé en 0.0.46 : pointeur brut (signature et version lues par des lectures brutes avant toute référence) et `rsp` du contrat de passage de relais (spec § 6.3) ; le texte initial (« `_start(boot_info: &'static BootInfo)` », « appelé avec `rsp = KERNEL_STACK_TOP` ») est caduc. Feature Cargo `selftest-panic`.
+**Interfaces :**
+- Utilise : `silex_boot_info::{BootInfo, usable_bytes, KERNEL_BASE}`, `silex_uart16550::{Uart, PortIo, COM1}`, `silex_elf::ElfFile` (dans le test xtask).
+- Fournit : `kernel.elf`, `ET_EXEC`, lié à `KERNEL_BASE`, segments alignés sur 4 Kio et séparés par permission (RX texte, R données constantes, RW données + bss). Point d'entrée : `extern "sysv64" fn _start(boot_info: *const BootInfo) -> !`, appelé avec `rsp = KERNEL_STACK_TOP − 8` (adresse de retour nulle empilée, `rsp % 16 == 8` comme après un `call`), interruptions coupées, NX actif. Amendé en 0.0.46 : pointeur brut (signature et version lues par des lectures brutes avant toute référence) et `rsp` du contrat de passage de relais (spec § 6.3) ; le texte initial (« `_start(boot_info: &'static BootInfo)` », « appelé avec `rsp = KERNEL_STACK_TOP` ») est caduc. Feature Cargo `selftest-panic`.
 
 Sortie série exacte du noyau, dans l'ordre (amendé en 0.0.67 : la liste initiale de trois lignes, `silex`, `memory:`, `boot: ok`, est caduque ; voici les lignes qu'écrit le noyau, entre crochets celles qui n'apparaissent que dans un cas particulier, et sur une même ligne séparées par `|` les variantes d'une même ligne ; sept lignes dans un démarrage ordinaire, neuf au plus ; amendé en 0.0.80 : la ligne des alias donne le nombre de pages contrôlées, `paging: physmap aliases checked (<n> pages)`) :
 
@@ -442,7 +442,7 @@ boot: ok
 
 puis écriture de `0x10` sur le port `0xf4`, puis boucle `hlt` (avec `selftest-lowhalf`, `lowhalf: probing` remplace `boot: ok` et la lecture qui suit finit en triple faute). Si l'adresse reçue n'est pas alignée ou si la structure n'est pas entièrement dans `[PHYS_OFFSET, KERNEL_BASE)` (`is_boot_info_address`) : `panic!("invalid boot info: bad address")` ; si une de ses pages, ou une page du tableau des régions, n'est pas projetée dans les tables actives (`range_is_mapped`, amendé en 0.0.65) : `panic!("invalid boot info: unmapped")` ; si la signature ou la version lues brutes ne sont pas celles attendues (`is_valid_header`) : `panic!("invalid boot info")` ; si le tableau des régions est mal aligné, trop long ou hors de cette moitié (`are_valid_regions`) : `panic!("invalid boot info: bad regions")`. Amendé en 0.0.46 ; le texte initial (« si `boot_info.is_valid()` est faux ») est caduc. Avec `selftest-panic` : `panic!("selftest")` juste après la bannière. Gestionnaire de panique : écrit `panic: <message>` (message seul, sans emplacement, puis l'emplacement sur une seconde ligne `  at <fichier>:<ligne>`), écrit `0x11` sur `0xf4`, boucle `hlt`.
 
-- [x] **Step 1 : test qui échoue** dans `xtask/src/build.rs`. Créer d'abord `kernel/Cargo.toml` et un `main.rs` réduit à `#![no_std] #![no_main]` + un gestionnaire de panique vide, pour que le test compile et échoue sur ses assertions.
+- [x] **Étape 1 : test qui échoue** dans `xtask/src/build.rs`. Créer d'abord `kernel/Cargo.toml` et un `main.rs` réduit à `#![no_std] #![no_main]` + un gestionnaire de panique vide, pour que le test compile et échoue sur ses assertions.
 
 ```rust
 #[test] fn kernel_elf_is_well_formed() {
@@ -456,22 +456,22 @@ puis écriture de `0x10` sur le port `0xf4`, puis boucle `hlt` (avec `selftest-l
 }
 ```
 
-- [x] **Step 2 :** `cargo test -p xtask kernel_elf` → échec.
-- [x] **Step 3 : implémenter.** `#![no_std]`, `#![no_main]`. `.cargo/config.toml` : `[target.x86_64-unknown-none] rustflags = ["-C", "relocation-model=static"]`. `build.rs` : `cargo:rustc-link-arg=-T<chemin absolu de linker.ld>` et `cargo:rerun-if-changed=linker.ld`. `linker.ld` : `ENTRY(_start)`, base `0xFFFFFFFF80000000`, trois `PHDRS` (text RX, rodata R, data RW), `ALIGN(4096)` entre sections. `port.rs` : `struct X86Ports` qui implémente `PortIo` par `in`/`out` en `asm!` — seul `unsafe` de la crate avec `exit.rs`. `console.rs` : UART global derrière un verrou tournant minimal maison, macro `println!`.
-- [x] **Step 4 :** `cargo test -p xtask kernel_elf` passe ; `cargo clippy -p silex-kernel --target x86_64-unknown-none -- -D warnings` passe.
-- [x] **Step 5 : commit** (version patch suivante) — « Noyau minimal : bannière, mémoire utilisable, arrêt propre ».
+- [x] **Étape 2 :** `cargo test -p xtask kernel_elf` → échec.
+- [x] **Étape 3 : implémenter.** `#![no_std]`, `#![no_main]`. `.cargo/config.toml` : `[target.x86_64-unknown-none] rustflags = ["-C", "relocation-model=static"]`. `build.rs` : `cargo:rustc-link-arg=-T<chemin absolu de linker.ld>` et `cargo:rerun-if-changed=linker.ld`. `linker.ld` : `ENTRY(_start)`, base `0xFFFFFFFF80000000`, trois `PHDRS` (text RX, rodata R, data RW), `ALIGN(4096)` entre sections. `port.rs` : `struct X86Ports` qui implémente `PortIo` par `in`/`out` en `asm!` — seul `unsafe` de la crate avec `exit.rs`. `console.rs` : UART global derrière un verrou tournant minimal maison, macro `println!`.
+- [x] **Étape 4 :** `cargo test -p xtask kernel_elf` passe ; `cargo clippy -p silex-kernel --target x86_64-unknown-none -- -D warnings` passe.
+- [x] **Étape 5 : commit** (version patch suivante) — « Noyau minimal : bannière, mémoire utilisable, arrêt propre ».
 
 ---
 
-### Task 8 : `silex-boot` (chargeur UEFI)
+### Tâche 8 : `silex-boot` (chargeur UEFI)
 
-**Files:**
-- Create: `boot/Cargo.toml`, `boot/src/main.rs`, `boot/src/load.rs`, `boot/src/memory.rs`, `boot/src/handoff.rs`
-- Modify: `Cargo.toml`, `docs/dependencies.md`, `CHANGELOG.md`
+**Fichiers :**
+- Créer : `boot/Cargo.toml`, `boot/src/main.rs`, `boot/src/load.rs`, `boot/src/memory.rs`, `boot/src/handoff.rs`
+- Modifier : `Cargo.toml`, `docs/dependencies.md`, `CHANGELOG.md`
 
-**Interfaces:**
-- Consumes : `silex_elf::{ElfFile, ElfError}`, `silex_paging::{Mapper, FrameAllocator, TableAccess, PageFlags, PageSize, PhysAddr, VirtAddr}`, tout `silex_boot_info`, le contrat d'entrée du noyau (tâche 7), les scénarios (tâche 6).
-- Produces : `BOOTX64.EFI`.
+**Interfaces :**
+- Utilise : `silex_elf::{ElfFile, ElfError}`, `silex_paging::{Mapper, FrameAllocator, TableAccess, PageFlags, PageSize, PhysAddr, VirtAddr}`, tout `silex_boot_info`, le contrat d'entrée du noyau (tâche 7), les scénarios (tâche 6).
+- Fournit : `BOOTX64.EFI`.
 
 Séquence, dans l'ordre :
 
@@ -489,22 +489,22 @@ Séquence, dans l'ordre :
 
 `FrameAllocator` du chargeur : pages UEFI de type `LOADER_DATA`. `TableAccess` du chargeur : identité (UEFI projette la mémoire à l'identique) — c'est là que vit l'`unsafe`, commenté.
 
-- [x] **Step 1 : le test rouge existe déjà** — `cargo xtask test` (tâche 6) échoue sur les trois scénarios.
-- [x] **Step 2 :** le constater : `cargo xtask test` → `boot`, `panic`, `corrupt-kernel` en échec.
-- [x] **Step 3 : implémenter** la séquence ci-dessus avec la dernière version stable de la crate `uefi`. L'inscrire dans `docs/dependencies.md` (version, raison : interface UEFI du chargeur, absente du système une fois le noyau lancé).
-- [x] **Step 4 :** `cargo xtask test` → trois scénarios réussis, deux fois de suite. `cargo xtask check` → sept étapes réussies (amendé en 0.0.88 : sept à cette tâche ; `check` en compte neuf aujourd'hui, avec `clippy-testos` et `docs`, listées dans la référence du manuel ; et `cargo xtask test` vingt-trois scénarios, plus un lent). `cargo xtask run` → la fenêtre QEMU s'ouvre, le terminal montre les lignes du noyau (amendé en 0.0.77 : sept dans un démarrage ordinaire, voir la sortie série exacte de la tâche 7 ; « les trois lignes » du texte initial est caduc).
-- [x] **Step 5 : commit** (version patch suivante) — « Chargeur UEFI : chargement du noyau, tables de pages, passage de relais ».
+- [x] **Étape 1 : le test rouge existe déjà** — `cargo xtask test` (tâche 6) échoue sur les trois scénarios.
+- [x] **Étape 2 :** le constater : `cargo xtask test` → `boot`, `panic`, `corrupt-kernel` en échec.
+- [x] **Étape 3 : implémenter** la séquence ci-dessus avec la dernière version stable de la crate `uefi`. L'inscrire dans `docs/dependencies.md` (version, raison : interface UEFI du chargeur, absente du système une fois le noyau lancé).
+- [x] **Étape 4 :** `cargo xtask test` → trois scénarios réussis, deux fois de suite. `cargo xtask check` → sept étapes réussies (amendé en 0.0.88 : sept à cette tâche ; `check` en compte neuf aujourd'hui, avec `clippy-testos` et `docs`, listées dans la référence du manuel ; et `cargo xtask test` vingt-trois scénarios, plus un lent). `cargo xtask run` → la fenêtre QEMU s'ouvre, le terminal montre les lignes du noyau (amendé en 0.0.77 : sept dans un démarrage ordinaire, voir la sortie série exacte de la tâche 7 ; « les trois lignes » du texte initial est caduc).
+- [x] **Étape 5 : commit** (version patch suivante) — « Chargeur UEFI : chargement du noyau, tables de pages, passage de relais ».
 
 ---
 
-### Task 9 : `silex-bootmenu` (logique du menu de démarrage)
+### Tâche 9 : `silex-bootmenu` (logique du menu de démarrage)
 
-**Files:**
-- Create: `lib/bootmenu/Cargo.toml`, `lib/bootmenu/src/lib.rs`, `lib/bootmenu/src/load_option.rs`, `lib/bootmenu/src/menu.rs`
-- Modify: `Cargo.toml`, `xtask/src/check.rs`, `CHANGELOG.md`
+**Fichiers :**
+- Créer : `lib/bootmenu/Cargo.toml`, `lib/bootmenu/src/lib.rs`, `lib/bootmenu/src/load_option.rs`, `lib/bootmenu/src/menu.rs`
+- Modifier : `Cargo.toml`, `xtask/src/check.rs`, `CHANGELOG.md`
 
-**Interfaces:**
-- Produces :
+**Interfaces :**
+- Fournit :
 
 ```rust
 // load_option.rs — structure EFI_LOAD_OPTION de la spécification UEFI
@@ -541,7 +541,7 @@ impl Menu {
 
 Règles du menu : toute touche arrête le compte à rebours ; `Enter` → `Boot(selected)` ; `Digit(d)` avec `1 <= d <= entries` → `Boot(d - 1)`, sinon ignoré ; `Up` / `Down` déplacent la sélection sans dépasser les bornes ; `Tick` décrémente et, arrivé à zéro, → `Boot(selected)`. Attributs : bit 0 = actif, bit 3 = caché.
 
-- [x] **Step 1 : tests qui échouent.** Utilitaire de test `fn load_option(attrs: u32, desc: &str, path_nodes: &[Node], data: &[u8]) -> Vec<u8>`.
+- [x] **Étape 1 : tests qui échouent.** Utilitaire de test `fn load_option(attrs: u32, desc: &str, path_nodes: &[Node], data: &[u8]) -> Vec<u8>`.
 
 ```rust
 #[test] fn parses_description_path_and_optional_data() { }
@@ -568,22 +568,22 @@ Règles du menu : toute touche arrête le compte à rebours ; `Enter` → `Boot(
 #[test] fn arrows_move_within_bounds_then_enter_boots() { }
 ```
 
-- [x] **Step 2 :** `cargo test -p silex-bootmenu` → échec.
-- [x] **Step 3 : implémenter.** `#![no_std]`, `#![forbid(unsafe_code)]`, aucune indexation pouvant paniquer.
-- [x] **Step 4 :** tests et `cargo xtask check` passent.
-- [x] **Step 5 : commit** (version patch suivante) — « Logique du menu de démarrage et lecture des entrées UEFI ».
+- [x] **Étape 2 :** `cargo test -p silex-bootmenu` → échec.
+- [x] **Étape 3 : implémenter.** `#![no_std]`, `#![forbid(unsafe_code)]`, aucune indexation pouvant paniquer.
+- [x] **Étape 4 :** tests et `cargo xtask check` passent.
+- [x] **Étape 5 : commit** (version patch suivante) — « Logique du menu de démarrage et lecture des entrées UEFI ».
 
 ---
 
-### Task 10 : menu de démarrage et lancement des autres systèmes
+### Tâche 10 : menu de démarrage et lancement des autres systèmes
 
-**Files:**
-- Create: `boot/src/menu.rs`, `boot/src/chainload.rs`, `test/testos/Cargo.toml`, `test/testos/src/main.rs`
-- Modify: `boot/src/main.rs`, `Cargo.toml` (membre `test/testos`, hors `default-members`), `xtask/src/scenario.rs`, `xtask/src/runner.rs`, `xtask/src/build.rs`, `xtask/src/check.rs` (étape `clippy-testos`), `CHANGELOG.md`
+**Fichiers :**
+- Créer : `boot/src/menu.rs`, `boot/src/chainload.rs`, `test/testos/Cargo.toml`, `test/testos/src/main.rs`
+- Modifier : `boot/src/main.rs`, `Cargo.toml` (membre `test/testos`, hors `default-members`), `xtask/src/scenario.rs`, `xtask/src/runner.rs`, `xtask/src/build.rs`, `xtask/src/check.rs` (étape `clippy-testos`), `CHANGELOG.md`
 
-**Interfaces:**
-- Consumes : tout `silex_bootmenu` (tâche 9), `run_with_timeout` et `Scenario` (tâche 6).
-- Produces : `Scenario` gagne `register_testos: bool` et `input: Option<&'static str>` ; `run_with_timeout` gagne un paramètre `input: Option<(&str, &str)>` = (texte à attendre dans la sortie, texte à écrire ensuite sur l'entrée standard de QEMU). Amendé en 0.0.24 (`register_testos` devient `testos: Option<Testos>`, `Testos { features, on_esp }` ; `input` devient une liste d'envois `Input`, chacun avec son déclencheur) et 0.0.26 (attente `wait` avant un envoi, champs `slow`, `timeout` et `max_count`) ; voir `xtask/src/scenario.rs` et `xtask/src/runner.rs`.
+**Interfaces :**
+- Utilise : tout `silex_bootmenu` (tâche 9), `run_with_timeout` et `Scenario` (tâche 6).
+- Fournit : `Scenario` gagne `register_testos: bool` et `input: Option<&'static str>` ; `run_with_timeout` gagne un paramètre `input: Option<(&str, &str)>` = (texte à attendre dans la sortie, texte à écrire ensuite sur l'entrée standard de QEMU). Amendé en 0.0.24 (`register_testos` devient `testos: Option<Testos>`, `Testos { features, on_esp }` ; `input` devient une liste d'envois `Input`, chacun avec son déclencheur) et 0.0.26 (attente `wait` avant un envoi, champs `slow`, `timeout` et `max_count`) ; voir `xtask/src/scenario.rs` et `xtask/src/runner.rs`.
 
 Comportement du chargeur, avant de charger le noyau :
 
@@ -609,31 +609,31 @@ Scénarios ajoutés (`register_testos: true` : une première exécution de QEMU 
 
 Le scénario `boot` existant gagne une attente négative : la sortie ne contient pas `Silex boot menu` (les entrées par défaut d'OVMF ne désignent pas de fichier et sont filtrées).
 
-- [x] **Step 1 : tests qui échouent.** Ajouter les deux scénarios et l'attente négative ; tests hôte :
+- [x] **Étape 1 : tests qui échouent.** Ajouter les deux scénarios et l'attente négative ; tests hôte :
 
 ```rust
 #[test] fn run_with_timeout_sends_input_after_trigger() { /* `sh -c 'echo ready; read x; echo got $x'`, input ("ready", "2\n") → sortie contient "got 2" */ }
 #[test] fn chainload_scenario_forbids_boot_ok() { }
 ```
 
-- [x] **Step 2 :** `cargo xtask test` → `menu-default` et `chainload` en échec ; `boot`, `panic`, `corrupt-kernel` toujours réussis.
-- [x] **Step 3 : implémenter.**
-- [x] **Step 4 :** `cargo xtask test` → cinq scénarios réussis, deux fois de suite ; `cargo xtask check` passe.
-- [x] **Step 5 : commit** (version patch suivante) — « Menu de démarrage : Silex lance les autres systèmes connus du firmware ».
+- [x] **Étape 2 :** `cargo xtask test` → `menu-default` et `chainload` en échec ; `boot`, `panic`, `corrupt-kernel` toujours réussis.
+- [x] **Étape 3 : implémenter.**
+- [x] **Étape 4 :** `cargo xtask test` → cinq scénarios réussis, deux fois de suite ; `cargo xtask check` passe.
+- [x] **Étape 5 : commit** (version patch suivante) — « Menu de démarrage : Silex lance les autres systèmes connus du firmware ».
 
 ---
 
-### Task 11 : CI, documentation et publication de la 0.1.0
+### Tâche 11 : CI, documentation et publication de la 0.1.0
 
-**Files:**
-- Create: `.github/workflows/ci.yml`
-- Modify: `README.md`, `CHANGELOG.md`, `Cargo.toml` (version `0.1.0`), `docs/dependencies.md`
+**Fichiers :**
+- Créer : `.github/workflows/ci.yml`
+- Modifier : `README.md`, `CHANGELOG.md`, `Cargo.toml` (version `0.1.0`), `docs/dependencies.md`
 
-**Interfaces:**
-- Consumes : `cargo xtask check`, `cargo xtask dist`.
+**Interfaces :**
+- Utilise : `cargo xtask check`, `cargo xtask dist`.
 
-- [x] **Step 1 : CI.** Un job sur `ubuntu-24.04`, déclenché sur `push` et `pull_request` : `apt-get install -y qemu-system-x86 ovmf` ; installation de la chaîne de `rust-toolchain.toml` et du nightly Miri figé ; `cargo xtask check` ; `cargo xtask dist` ; envoi de `target/dist/*.tar.gz` comme artefact. `SILEX_TEST_TIMEOUT=180` (QEMU sans KVM est lent).
-- [x] **Step 2 : README.** Mettre à jour : état `0.1.0`, ce qui fonctionne (démarrage UEFI, bannière, arrêt), prérequis (Rust par rustup, `qemu-system-x86_64`, OVMF, variables `SILEX_OVMF_CODE` / `SILEX_OVMF_VARS`), les cinq commandes `cargo xtask`, la sortie attendue, l'organisation du dépôt, jalon 1.1 marqué fait dans la feuille de route. Relire chaque affirmation contre le comportement réel.
-- [x] **Step 3 : vérifier.** `cargo xtask check` passe depuis la racine sur un arbre propre (`git status` sans fichier non suivi inattendu).
-- [x] **Step 4 : commit** `0.1.0` — « Jalon 1.1 : Silex démarre par UEFI et parle sur le port série ». Entrée CHANGELOG `## 0.1.0 — <date> · « Premier souffle »` qui résume les versions 0.0.4 à 0.0.13 et publie les mesures : nombre de lignes du noyau, durée du scénario `boot`.
-- [x] **Step 5 : publication de la version.** Pousser, attendre la CI verte sur ce commit (si elle échoue : corriger, nouvelle version patch, recommencer), puis tag annoté `v0.1.0` et release GitHub dont les notes sont la section 0.1.0 du CHANGELOG, avec `silex-0.1.0-esp.tar.gz` en pièce jointe.
+- [x] **Étape 1 : CI.** Un job sur `ubuntu-24.04`, déclenché sur `push` et `pull_request` : `apt-get install -y qemu-system-x86 ovmf` ; installation de la chaîne de `rust-toolchain.toml` et du nightly Miri figé ; `cargo xtask check` ; `cargo xtask dist` ; envoi de `target/dist/*.tar.gz` comme artefact. `SILEX_TEST_TIMEOUT=180` (QEMU sans KVM est lent).
+- [x] **Étape 2 : README.** Mettre à jour : état `0.1.0`, ce qui fonctionne (démarrage UEFI, bannière, arrêt), prérequis (Rust par rustup, `qemu-system-x86_64`, OVMF, variables `SILEX_OVMF_CODE` / `SILEX_OVMF_VARS`), les cinq commandes `cargo xtask`, la sortie attendue, l'organisation du dépôt, jalon 1.1 marqué fait dans la feuille de route. Relire chaque affirmation contre le comportement réel.
+- [x] **Étape 3 : vérifier.** `cargo xtask check` passe depuis la racine sur un arbre propre (`git status` sans fichier non suivi inattendu).
+- [x] **Étape 4 : commit** `0.1.0` — « Jalon 1.1 : Silex démarre par UEFI et parle sur le port série ». Entrée CHANGELOG `## 0.1.0 — <date> · « Premier souffle »` qui résume les versions 0.0.4 à 0.0.x qui la précèdent et publie les mesures : nombre de lignes du noyau, durée du scénario `boot`.
+- [x] **Étape 5 : publication de la version.** Pousser, attendre la CI verte sur ce commit (si elle échoue : corriger, nouvelle version patch, recommencer), puis tag annoté `v0.1.0` et release GitHub dont les notes sont la section 0.1.0 du CHANGELOG, avec `silex-0.1.0-esp.tar.gz` en pièce jointe.

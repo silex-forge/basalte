@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.0.106 — 2026-12-07 · « un plan tout en français »
+
+- Plan du jalon 1.1 : les intitulés du gabarit sont en français, de façon
+  uniforme — « Objectif », « Architecture », « Technologies »,
+  « Conception », « Contraintes générales », « Points de relecture »,
+  « Tâche N », « Étape N », « Fichiers », « Interfaces », et dans leurs
+  listes « Créer », « Modifier », « Fournit », « Utilise ». Aucun fichier
+  suivi ne renvoyait aux anciennes ancres.
+- Étape 4 de la tâche 11 : l'entrée 0.1.0 résume les versions 0.0.4 à
+  0.0.x qui la précèdent, comme le dit l'amendement des contraintes
+  générales, et non plus « 0.0.4 à 0.0.13 ».
+
 ## 0.0.105 — 2026-12-07 · « même commit, même archive »
 
 - `cargo xtask dist` refuse, avant toute construction, un arbre de

@@ -15,7 +15,7 @@ members = [
 default-members = ["xtask", "lib/arch", "lib/elf", "lib/boot-info", "lib/paging", "lib/uart16550", "lib/bootmenu"]
 
 [workspace.package]
-version = "0.0.105"
+version = "0.0.106"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/yrbane/silex"
