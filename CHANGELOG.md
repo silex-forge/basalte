@@ -1,5 +1,39 @@
 # Changelog
 
+## 0.2.5 — 2026-12-07 · « Le noyau gère sa mémoire, version publiée »
+
+Cette version publie le jalon 1.2 de l'étape 1 : le noyau gère sa
+mémoire — trames physiques, projections dans ses propres tables, tas —
+(détail dans l'entrée 0.2.0 ci-dessous ; corrections des versions 0.2.1 à
+0.2.4 : mémoire sous 1 Mio en réserve, régions non alignées arrondies,
+repli sans panique quand les métadonnées ne tiennent pas, verrou qui
+masque les interruptions, projections du noyau sous règles, tests
+renforcés).
+
+- **Commentaires `SAFETY` exacts** :
+  - `GlobalAlloc` du noyau : une demande impossible rend nul ; une
+    panique (projection, retrait, libération de trame) signale un bogue
+    du tas ou des tables, et n'est acceptable dans l'allocateur que parce
+    que le noyau est compilé avec `panic = "abort"` ;
+  - écriture dans une trame allouée (`frames::alloc_zeroed`, scénario
+    `oom`) : la trame est inscriptible dans la projection physique par
+    construction (le chargeur ne transmet `Usable` que des régions
+    entièrement projetées, et `silex_paging::physmap_page` pose toute
+    trame de mémoire vive inscriptible hors des plages du noyau en lecture
+    seule), et non parce que `check_usable_mapped`, qui ne vérifie que la
+    première et la dernière page de chaque région, l'aurait contrôlé.
+- **Version publiée** : README (état, sortie d'exemple, tableau des
+  jalons), présentation du manuel et guide du développeur désignent
+  désormais 0.2.5 comme la version qui publie le jalon 1.2.
+- **Mesures** (QEMU 256 Mio, hôte de développement, à cette version) :
+  - noyau (`kernel/src`) : 1 592 lignes de Rust, dont 946 hors
+    commentaires et lignes vides (1 394 et 852 à la 0.2.0) ;
+  - `frames: 63552 free of 63552` (mémoire sous 1 Mio en réserve) ;
+  - scénario `boot` (`cargo xtask test boot`, artefacts déjà construits) :
+    1,32 à 1,37 s avec KVM, 0,95 à 0,97 s sans ;
+  - `oom` : 63 533 trames allouées avant le refus ; `heap-guard` : refus
+    après 15 Mio, 59 694 trames encore libres.
+
 ## 0.2.4 — 2026-12-07 · « Les projections du noyau sous règles »
 
 Jalon 1.2, règles des projections du noyau en vue des espaces

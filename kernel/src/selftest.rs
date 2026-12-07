@@ -40,8 +40,9 @@ pub fn oom() {
     let mut count = 0u64;
     while let Some(frame) = frames::alloc_zeroed(0) {
         // SAFETY: `frame` vient d'être allouée à ce test seul ; c'est une
-        // trame `Usable`, projetée inscriptible à `PHYS_OFFSET + frame`
-        // (contrat de passage de relais), alignée sur 4 Kio.
+        // trame entière d'une région `Usable`, projetée inscriptible à
+        // `PHYS_OFFSET + frame` par construction de la projection physique
+        // (voir `frames::alloc_zeroed`), alignée sur 4 Kio.
         unsafe { ((PHYS_OFFSET + frame.as_u64()) as *mut u64).write(head) };
         head = frame.as_u64();
         count += 1;

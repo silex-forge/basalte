@@ -86,7 +86,13 @@ struct KernelAllocator;
 // vivant ne chevauche (listes libres et table des pages de `Heap`, testées
 // sur l'hôte) ; `dealloc` reçoit, par contrat de `GlobalAlloc`, un bloc
 // rendu par `alloc` avec le même `layout`. Le verrou rend chaque appel
-// exclusif ; aucun des deux ne panique sur une demande impossible.
+// exclusif. Une demande qui ne peut pas être satisfaite (taille,
+// alignement, région pleine, plus de trame) rend nul ; une panique — dans
+// `map_page`, `unmap_page` ou `frames::free` — signale une incohérence du
+// tas ou des tables de pages, donc un bogue du noyau. Paniquer dans
+// `GlobalAlloc` n'est acceptable que parce que le noyau est compilé avec
+// `panic = "abort"` (profils du `Cargo.toml` racine) : aucun déroulement
+// ne repasse par l'allocateur.
 unsafe impl GlobalAlloc for KernelAllocator {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         HEAP.lock()

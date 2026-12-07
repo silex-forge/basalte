@@ -110,11 +110,17 @@ pub fn alloc_zeroed(order: usize) -> Option<PhysAddr> {
     let frame = FRAMES.lock().as_mut()?.allocate(order).ok()?;
     let bytes = (PAGE_SIZE as usize) << order;
     // SAFETY: le bloc vient d'être alloué : il est à l'appelant seul, et
-    // rien d'autre n'y accède. Il est fait de trames données par `init`,
-    // toutes dans des régions `Usable`, que la projection physique couvre
-    // en écriture (contrat de passage de relais : toute région `Usable`
-    // reçue est projetée, inscriptible hors des trames du noyau, qui ne
-    // sont jamais `Usable`) ; `PHYS_OFFSET + frame` est aligné sur 4 Kio.
+    // rien d'autre n'y accède. Il est fait de trames entières données par
+    // `init`, toutes dans des régions `Usable` ; `PHYS_OFFSET + frame` est
+    // aligné sur 4 Kio. Ces trames sont projetées inscriptibles par
+    // construction, et non par un contrôle de démarrage
+    // (`check_usable_mapped` ne vérifie que la présence de la première et
+    // de la dernière page de chaque région) : le chargeur ne transmet
+    // `Usable` qu'une région que sa projection physique couvre entièrement
+    // (les autres sont déclassées `Reserved`), et
+    // `silex_paging::physmap_page` y pose toute trame de mémoire vive
+    // inscriptible, sauf une trame qui chevauche une plage du noyau en
+    // lecture seule — jamais `Usable` (régions `Kernel` du chargeur).
     unsafe { core::ptr::write_bytes((PHYS_OFFSET + frame.as_u64()) as *mut u8, 0, bytes) };
     Some(frame)
 }

@@ -10,9 +10,9 @@ isolés qui ne peuvent agir que sur ce qu'on leur a explicitement confié.
 Le but à long terme : démarrer sur un bureau graphique avec gestionnaire de
 fichiers, terminal, réseau, SSH et compilateur Rust.
 
-**État : 0.2.4 — jalon 1.2 terminé.** Les jalons 1.1 (démarrage) et 1.2
+**État : 0.2.5 — jalon 1.2 terminé.** Les jalons 1.1 (démarrage) et 1.2
 (mémoire du noyau), premiers des huit de l'étape 1, sont terminés ; les
-versions 0.1.0 et 0.2.0 les publient. Silex démarre sous QEMU, gère
+versions 0.1.0 et 0.2.5 les publient. Silex démarre sous QEMU, gère
 lui-même sa mémoire, se vérifie, écrit sur le port série et sait passer la
 main à un autre système. Il n'y a pas encore de bureau, ni de processus, ni
 de fichiers : le noyau affiche ses contrôles puis arrête la machine.
@@ -95,13 +95,13 @@ particuliers) :
 ```text
 BdsDxe: loading Boot0002 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
 BdsDxe: starting Boot0002 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
-silex 0.2.4
+silex 0.2.5
 memory: 249 MiB usable
 paging: lower half unmapped
-paging: physmap aliases checked (26 pages)
+paging: physmap aliases checked (27 pages)
 paging: physmap excludes non-RAM (0xa0000 unmapped)
 paging: usable regions mapped
-frames: 63553 free of 63553
+frames: 63552 free of 63552
 heap: ok
 boot: ok
 ```
@@ -189,7 +189,7 @@ L'étape 1 est découpée en huit jalons ; le jalon 1.N donne la version
 | Jalon | Contenu | État |
 |---|---|---|
 | 1.1 | Espace de travail, `xtask`, chargeur UEFI et menu de démarrage, noyau qui écrit sur le port série, banc de test QEMU | fait (version 0.1.0) |
-| 1.2 | Allocateur de pages physiques, tables de pages, tas du noyau | fait (version 0.2.0) |
+| 1.2 | Allocateur de pages physiques, tables de pages, tas du noyau | fait (version 0.2.5) |
 | 1.3 | GDT, IDT, exceptions, APIC local, minuterie | à faire |
 | 1.4 | Objets du noyau, table de capacités, quotas | à faire |
 | 1.5 | Mode utilisateur, appels système, processus, ordonnanceur | à faire |
