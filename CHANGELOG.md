@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.0.52 — 2026-12-07 · « le compte à rebours attendu vient du chargeur »
+
+- `xtask` : les lignes `Booting 1 in N s` qu'attend le scénario
+  `menu-default` sont rendues par `silex_bootmenu::render_countdown`
+  (fonction `countdown_line`), plus recopiées à la main ; un test vérifie
+  qu'elles sont celles d'un menu neuf, seconde par seconde, et qu'elles
+  commencent par le préfixe que comptent les scénarios de retour au menu.
+- `silex-bootmenu` : `other_partition`, qui ne sert qu'à forger des
+  données de test, quitte la racine de la crate pour le module `testos`
+  (documentée comme aide aux tests) ; `silex-testos` l'y prend.
+- `silex-bootmenu` : test du lancement refusé par la politique de sécurité
+  sans poignée rendue (`SECURITY_VIOLATION`, aucune image) : un seul appel,
+  `LoadImage`.
+
 ## 0.0.51 — 2026-12-07 · « la carte tronquée, prouvée sous QEMU »
 
 - Chargeur : fonctionnalité `selftest-truncate`, qui réduit le tableau des
