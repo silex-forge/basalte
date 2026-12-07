@@ -15,7 +15,7 @@
     <p class="brand">
       <a href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><path class="logo-stone" d="M5 22 10 9.5 20 6.5 26.5 14.5 23.5 25.5 11.5 27.5Z"/><path class="logo-spark" d="M25 1.5l1.3 3.4 3.4 1.3-3.4 1.3L25 10.9l-1.3-3.4-3.4-1.3 3.4-1.3z"/></svg>Silex</a>
       <span class="sub">Manuel</span>
-      <span class="version">0.0.58</span>
+      <span class="version">0.0.59</span>
     </p>
     <nav class="site-nav" aria-label="Pages du manuel">
       <ul>
@@ -64,8 +64,8 @@
         <ul>
           <li>Le chargeur UEFI de Silex démarre sous QEMU avec le micrologiciel OVMF. S'il trouve d'autres systèmes déclarés au micrologiciel, il affiche un menu texte et sait les lancer.</li>
           <li>Il charge le noyau, construit ses tables de pages et lui passe la main.</li>
-          <li>Le noyau prend le contrôle du processeur, affiche sur le port série sa bannière, la mémoire utilisable et la confirmation que la moitié basse de l'espace d'adressage est retirée, puis arrête la machine virtuelle.</li>
-          <li>Une suite de vérifications automatiques (formatage, lints, tests sur l'hôte, Miri, scénarios QEMU) se lance d'une seule commande.</li>
+          <li>Le noyau prend le contrôle du processeur, affiche sur le port série sa bannière, la mémoire utilisable, la confirmation que la moitié basse de l'espace d'adressage est retirée et le résultat de ses contrôles de la projection de la mémoire physique, puis arrête la machine virtuelle.</li>
+          <li>Une suite de vérifications automatiques (formatage, lints, tests sur l'hôte, vérification de ce manuel, Miri, scénarios QEMU) se lance d'une seule commande.</li>
         </ul>
         <aside class="callout warning" aria-label="Attention">
           <p class="callout-title">Pas encore un système utilisable</p>
@@ -97,12 +97,12 @@
 
       <section aria-labelledby="demarrage-rapide">
         <h2 id="demarrage-rapide">Démarrage rapide</h2>
-        <p>Sur un hôte Linux x86_64 avec <code>rustup</code>, QEMU et OVMF installés (détails dans le <a href="admin.html#prerequis">guide de l'administrateur</a>), depuis la racine du dépôt :</p>
+        <p>Sur un hôte Linux x86_64 avec <code>rustup</code>, QEMU et OVMF installés (détails dans le <a href="admin.html#prerequis">guide de l'administrateur</a>), depuis le dépôt cloné :</p>
 <pre><code><span class="prompt">$ </span>cargo xtask run      <span class="comment"># construit et démarre Silex dans une fenêtre QEMU</span>
-<span class="prompt">$ </span>cargo xtask test     <span class="comment"># tous les scénarios QEMU, sans fenêtre</span>
-<span class="prompt">$ </span>cargo xtask check    <span class="comment"># toute la suite : fmt, clippy, tests, Miri, QEMU</span>
+<span class="prompt">$ </span>cargo xtask test     <span class="comment"># les scénarios QEMU, sans fenêtre (le lent : test --slow)</span>
+<span class="prompt">$ </span>cargo xtask check    <span class="comment"># toute la suite : fmt, clippy, tests, manuel, Miri, QEMU</span>
 <span class="prompt">$ </span>cargo xtask build    <span class="comment"># assemble la partition EFI dans target/esp/boot</span>
-<span class="prompt">$ </span>cargo xtask dist     <span class="comment"># archive target/dist/silex-&lt;version&gt;-esp.tar.gz</span></code></pre>
+<span class="prompt">$ </span>cargo xtask dist     <span class="comment"># archive target/dist/silex-&lt;version&gt;-esp.tar.gz (partition, licences, notes, manuel)</span></code></pre>
         <p>Si tout va bien, la sortie série affichée dans le terminal se termine par la ligne <samp>boot: ok</samp> et QEMU s'arrête de lui-même. Le <a href="user.html#demarrer">guide de l'utilisateur</a> explique chaque ligne.</p>
       </section>
 

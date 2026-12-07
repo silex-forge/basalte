@@ -15,7 +15,7 @@
     <p class="brand">
       <a href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><path class="logo-stone" d="M5 22 10 9.5 20 6.5 26.5 14.5 23.5 25.5 11.5 27.5Z"/><path class="logo-spark" d="M25 1.5l1.3 3.4 3.4 1.3-3.4 1.3L25 10.9l-1.3-3.4-3.4-1.3 3.4-1.3z"/></svg>Silex</a>
       <span class="sub">Manuel</span>
-      <span class="version">0.0.58</span>
+      <span class="version">0.0.59</span>
     </p>
     <nav class="site-nav" aria-label="Pages du manuel">
       <ul>
@@ -192,7 +192,7 @@ archive : /chemin/du/dépôt/target/dist/silex-&lt;version&gt;-esp.tar.gz</code>
           </ul>
         </aside>
         <p>Une entrée illisible, mal formée ou de plus de 1 024 octets est ignorée sans message : le menu ne bloque jamais le démarrage de Silex. Au plus huit entrées sont retenues. Un <code>BootOrder</code> trop grand pour le tampon sur la pile (plus de 128 identifiants) est relu dans un tampon alloué, jusqu'à 128 Kio.</p>
-        <p>Si <code>BootOrder</code> grandit entre deux lectures, il est relu à sa nouvelle taille, quatre lectures au plus ; le scénario <code>large-bootorder</code> (plus de 300 identifiants) couvre ce chemin.</p>
+        <p>Si <code>BootOrder</code> grandit entre deux lectures, il est relu à sa nouvelle taille, quatre lectures au plus (<code>VARIABLE_READ_ATTEMPTS</code>, fonction <code>read_growing</code> de <code>silex-bootmenu</code>). Le scénario <code>large-bootorder</code> (plus de 300 identifiants) éprouve sous QEMU la relecture à la taille annoncée dans un tampon alloué ; la croissance entre deux lectures, que QEMU ne sait pas provoquer, n'est éprouvée que par les tests hôte de <code>read_growing</code>.</p>
 
         <h3 id="lu-jamais-ecrit">Ce que Silex lit, ce qu'il ne touche pas</h3>
         <ul>
@@ -203,14 +203,10 @@ archive : /chemin/du/dépôt/target/dist/silex-&lt;version&gt;-esp.tar.gz</code>
         <p>L'application de test <code>silex-testos</code>, elle, écrit <code>Boot0100</code> et <code>BootOrder</code>, mais uniquement dans la copie des variables d'un scénario de test ; elle n'est jamais livrée.</p>
 
         <h3 id="chemins-courts">Chemins courts</h3>
-        <p>Windows et <code>efibootmgr</code> écrivent souvent des chemins « courts » : ils commencent par le nœud « Hard Drive » de la partition (numéro, début, taille, signature), sans le chemin matériel qui y mène, puis le fichier — par exemple <code>HD(1,GPT,…)/\EFI\Microsoft\Boot\bootmgfw.efi</code>. <code>LoadImage</code> ne sait pas les résoudre. Le chargeur de Silex cherche donc, parmi les volumes portant un système de fichiers, la <strong>première</strong> partition dont le nœud « Hard Drive » est identique octet pour octet, et reconstruit le chemin complet (dans un tampon de 2 Kio). Sans partition correspondante, le lancement échoue avec <samp>boot: error: cannot start &lt;description&gt;</samp>. Les chemins complets sont passés tels quels.</p>
+        <p>Windows et <code>efibootmgr</code> écrivent souvent des chemins « courts » : ils commencent par le nœud « Hard Drive » de la partition (numéro, début, taille, signature), sans le chemin matériel qui y mène, puis le fichier — par exemple <code>HD(1,GPT,…)/\EFI\Microsoft\Boot\bootmgfw.efi</code>. <code>LoadImage</code> ne sait pas les résoudre. Le chargeur de Silex cherche donc, parmi les volumes portant un système de fichiers, la <strong>première</strong> partition dont le nœud « Hard Drive » désigne la même partition selon la règle UEFI (fonction <code>same_partition</code> de <code>silex-bootmenu</code>) : mêmes numéro, début et taille, mêmes format de partition et type de signature, et même signature — ses 16 octets (GUID) pour GPT, ses 4 premiers seulement pour MBR. Il reconstruit alors le chemin complet (dans un tampon de 2 Kio). Sans partition correspondante, le lancement échoue avec <samp>boot: error: cannot start &lt;description&gt;</samp>. Les chemins complets sont passés tels quels.</p>
         <aside class="callout warning" aria-label="Attention">
           <p class="callout-title">Disques clonés</p>
-          <p>Deux disques clonés portent des partitions de signatures identiques : la première trouvée est utilisée, ce qui peut ne pas être celle attendue.</p>
-        </aside>
-        <aside class="callout planned" aria-label="Prévu">
-          <p class="callout-title">Prévu pour 0.1.0</p>
-          <p>La comparaison des nœuds « Hard Drive » suivra la règle UEFI : numéro, début et taille de partition, type et format de signature, et signature (16 octets pour GPT, les 4 premiers seulement pour MBR), au lieu d'une égalité octet pour octet. Le comportement sur disques clonés sera documenté dans le code et le README.</p>
+          <p>Deux disques copiés bloc à bloc portent des partitions identiques (même GUID ou même signature MBR, mêmes numéro, début et taille) : la première trouvée par le micrologiciel est utilisée, peut-être celle de l'autre disque. Ce comportement est aussi décrit dans le README.</p>
         </aside>
 
         <h3 id="secure-boot">Secure Boot</h3>
@@ -225,10 +221,7 @@ archive : /chemin/du/dépôt/target/dist/silex-&lt;version&gt;-esp.tar.gz</code>
           <li>le <strong>désarme</strong> à nouveau si cet autre système rend la main.</li>
         </ul>
         <p>Un échec de ces appels est ignoré : il n'est jamais fatal. Sans menu, le chargeur ne touche pas au chien de garde ; il quitte les services de démarrage en quelques instants.</p>
-        <aside class="callout planned" aria-label="Prévu">
-          <p class="callout-title">Prévu pour 0.1.0</p>
-          <p>Un scénario lent, <code>watchdog</code>, lancé par <code>cargo xtask test --slow</code>, vérifiera que le menu survit à plus de 5 minutes d'attente.</p>
-        </aside>
+        <p>Le scénario lent <code>watchdog</code>, lancé seulement par <code>cargo xtask test --slow</code> (ni par <code>test</code>, ni par <code>check</code>), arrête le compte à rebours, attend plus de 5 minutes, puis choisit Silex : il vérifie que le micrologiciel n'a pas redémarré entre-temps (une seule bannière de démarrage du micrologiciel) et que Silex démarre. Il dure environ 6 minutes.</p>
       </section>
 
       <section aria-labelledby="environnement">
@@ -285,7 +278,8 @@ scénario la57 ... ok
 scénario chainload-fail ... ok
 scénario returns ... ok
 scénario large-bootorder ... ok
-scénario self-entries ... ok</code></pre>
+scénario self-entries ... ok
+scénario truncate ... ok</code></pre>
         <p>Tous les scénarios sont exécutés, même après un échec ; la commande se termine en échec s'il y en a eu au moins un, en affichant <samp>&lt;n&gt; scénario(s) en échec</samp>. Ce que prouve chaque scénario est décrit dans le <a href="dev.html#scenarios">guide du développeur</a>.</p>
 
         <h3 id="lire-echec">Lire un échec</h3>
@@ -303,8 +297,11 @@ panic: &lt;message&gt;
             <thead><tr><th scope="col">Raison affichée</th><th scope="col">Signification</th></tr></thead>
             <tbody>
               <tr><td><samp>texte interdit présent : « … »</samp></td><td>un texte que ce scénario refuse est apparu (par exemple le menu dans le scénario <code>boot</code>, ou <samp>boot: ok</samp> après un refus) ; QEMU a été arrêté dès cette ligne. Cette raison passe avant toutes les autres.</td></tr>
+              <tr><td><samp>exécution arrêtée sans texte interdit dans la sortie</samp></td><td>QEMU a été arrêté par le banc sans qu'un texte interdit figure dans la sortie : incohérence du banc lui-même, à signaler.</td></tr>
               <tr><td><samp>délai dépassé</samp></td><td>QEMU n'a ni fini ni produit la sortie attendue dans le délai ; il a été tué. Le rapport ajoute <samp>(délai : &lt;n&gt; s)</samp>.</td></tr>
               <tr><td><samp>panique inattendue dans la sortie</samp></td><td>une ligne contient <samp>panic:</samp> alors que le scénario ne l'attend pas.</td></tr>
+              <tr><td><samp>texte interdit avant l'envoi n° &lt;i&gt; présent : « … »</samp></td><td>un texte apparu avant la touche que le banc devait envoyer en <var>i</var>-ième (compté à partir de 0) ; par exemple, le démarrage de l'autre système avant tout choix.</td></tr>
+              <tr><td><samp>« … » apparaît plus de &lt;n&gt; fois</samp></td><td>un texte qui ne doit apparaître qu'un nombre limité de fois s'est répété (par exemple un compte à rebours relancé, ou un redémarrage du micrologiciel).</td></tr>
               <tr><td><samp>attente non satisfaite (dans l'ordre) : « … »</samp></td><td>la première ligne attendue qui manque, en respectant l'ordre des attentes.</td></tr>
               <tr><td><samp>code de sortie attendu &lt;a&gt;, obtenu &lt;b&gt;</samp></td><td>QEMU s'est terminé avec un autre code ; <samp>Exited(0)</samp> signale en général une triple faute.</td></tr>
               <tr><td><samp>phase d'inscription de silex-testos en échec (…)</samp></td><td>l'exécution préalable qui inscrit le faux « autre système » n'a pas abouti.</td></tr>
@@ -343,8 +340,8 @@ version écrite : /chemin/du/dépôt/docs/manual/admin.html
         <p><code>bump</code> écrit la version dans le <code>Cargo.toml</code> racine (<code>[workspace.package] version</code>), dans le <code>&lt;span class="version"&gt;</code> de chaque page de ce manuel et dans la ligne d'état du README (<code>**État : X.Y.Z — …</code>). Il refuse une version mal formée (<samp>version « … » invalide : X.Y.Z attendu (trois nombres)</samp>) ou qui n'est pas supérieure à l'actuelle (<samp>version &lt;X.Y.Z&gt; refusée : elle doit être supérieure à la version actuelle &lt;X.Y.Z&gt;</samp>) ; en cas d'erreur, aucun fichier n'est modifié. Il ne touche ni <code>CHANGELOG.md</code>, dont l'entrée s'écrit à la main, ni <code>Cargo.lock</code>, que le prochain appel de Cargo met à jour.</p>
         <h3 id="ci">Intégration continue</h3>
         <aside class="callout planned" aria-label="Prévu">
-          <p class="callout-title">Prévu pour 0.1.0 — aucune CI n'existe encore</p>
-          <p>Le dépôt ne contient pas encore de configuration d'intégration continue. Le plan du jalon prévoit <code>.github/workflows/ci.yml</code> : un travail sur <code>ubuntu-24.04</code>, déclenché par <code>push</code> et <code>pull_request</code>, qui installe <code>qemu-system-x86</code> et <code>ovmf</code>, la chaîne de <code>rust-toolchain.toml</code> et le nightly de Miri, lance <code>cargo xtask check</code> puis <code>cargo xtask dist</code>, avec <code>SILEX_TEST_TIMEOUT=180</code> (QEMU sans KVM y est lent), et conserve <code>target/dist/*.tar.gz</code> comme artefact.</p>
+          <p class="callout-title">Prévu — aucune CI n'existe encore</p>
+          <p>Le dépôt ne contient pas de configuration d'intégration continue. Le plan du jalon prévoit <code>.github/workflows/ci.yml</code> : un travail sur <code>ubuntu-24.04</code>, déclenché par <code>push</code> et <code>pull_request</code>, qui installe <code>qemu-system-x86</code> et <code>ovmf</code>, la chaîne de <code>rust-toolchain.toml</code> et le nightly de Miri, lance <code>cargo xtask check</code> puis <code>cargo xtask dist</code>, avec <code>SILEX_TEST_TIMEOUT=180</code> (QEMU sans KVM y est lent), et conserve <code>target/dist/*.tar.gz</code> comme artefact.</p>
         </aside>
         <h3 id="procedure">Procédure de publication</h3>
         <ol>
@@ -369,9 +366,10 @@ version écrite : /chemin/du/dépôt/docs/manual/admin.html
           <li><strong>Page de garde</strong> non projetée sous la pile du noyau (64 Kio).</li>
           <li><strong>Moitié basse retirée</strong> par le noyau dès son entrée : la projection identité du micrologiciel (inscriptible et exécutable sous OVMF) ne survit pas au passage de relais, et le noyau le vérifie avant d'afficher <samp>paging: lower half unmapped</samp>. Le scénario <code>lowhalf</code> prouve qu'une lecture à <code>0x1000</code> provoque une faute.</li>
           <li><strong>Aucun alias inscriptible du code du noyau</strong> : dans la projection de la mémoire physique, le texte et les données constantes du noyau sont en lecture seule et rien n'est exécutable ; le noyau le vérifie dans ses tables réelles à chaque démarrage (<samp>paging: physmap aliases checked</samp>).</li>
+          <li><strong>Liaison stricte du noyau</strong> : toute section est nommée dans <code>kernel/linker.ld</code> et <code>kernel/build.rs</code> passe <code>--orphan-handling=error</code> à l'éditeur de liens, si bien qu'une section imprévue fait échouer la construction au lieu d'être placée au hasard.</li>
           <li><strong>GDT et IDT propres au noyau</strong>, en mémoire du noyau. L'IDT est vide : toute exception arrête la machine (triple faute) au lieu de sauter dans du code du micrologiciel.</li>
           <li><strong>Code :</strong> <code>#![forbid(unsafe_code)]</code> dans toutes les bibliothèques et dans <code>xtask</code> ; ailleurs, chaque bloc <code>unsafe</code> est justifié par un commentaire <code>// SAFETY:</code> imposé par lint ; bibliothèques vérifiées sous Miri ; une seule dépendance tierce, dans le chargeur.</li>
-          <li><strong>Contrôles du chargeur :</strong> segment du noyau placé sous <code>KERNEL_BASE</code> ou point d'entrée hors de tout segment exécutable refusés ; projection physique limitée à la mémoire vive (aucune zone de périphérique ni zone réservée n'est projetée, même entre deux régions de mémoire vive) ; en cas d'échec, tout ce qui a été alloué pour le noyau est rendu au micrologiciel avant de lui rendre la main ; une carte mémoire tronquée est signalée par le noyau.</li>
+          <li><strong>Contrôles du chargeur :</strong> segment du noyau placé sous <code>KERNEL_BASE</code> ou point d'entrée hors de tout segment exécutable refusés ; projection physique limitée à la mémoire vive (aucune zone de périphérique ni zone réservée n'est projetée, même entre deux régions de mémoire vive) ; en cas d'échec, tout ce qui a été alloué pour le noyau est rendu au micrologiciel avant de lui rendre la main ; une carte mémoire tronquée est signalée par le noyau (<samp>memory: map truncated</samp>, prouvé par le scénario <code>truncate</code>).</li>
           <li><strong>Entrées externes :</strong> le fichier ELF et les variables <code>Boot####</code> sont lus par des analyseurs sans <code>unsafe</code>, à arithmétique contrôlée, qui renvoient une erreur typée au lieu de paniquer.</li>
         </ul>
         <h3 id="securite-pas-encore">Pas encore</h3>
@@ -383,10 +381,6 @@ version écrite : /chemin/du/dépôt/docs/manual/admin.html
           <li>Signature du chargeur pour Secure Boot : hors périmètre.</li>
           <li>La projection de la mémoire physique est inscriptible pour toute la mémoire vive hors noyau, tables de pages comprises : c'est ainsi que le noyau retire la moitié basse.</li>
         </ul>
-        <aside class="callout planned" aria-label="Prévu">
-          <p class="callout-title">Prévu pour 0.1.0</p>
-          <p>Liaison du noyau qui échoue sur une section orpheline ; scénario prouvant le signalement d'une carte mémoire tronquée.</p>
-        </aside>
       </section>
 
       <section aria-labelledby="depannage">

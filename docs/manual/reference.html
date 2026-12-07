@@ -15,7 +15,7 @@
     <p class="brand">
       <a href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><path class="logo-stone" d="M5 22 10 9.5 20 6.5 26.5 14.5 23.5 25.5 11.5 27.5Z"/><path class="logo-spark" d="M25 1.5l1.3 3.4 3.4 1.3-3.4 1.3L25 10.9l-1.3-3.4-3.4-1.3 3.4-1.3z"/></svg>Silex</a>
       <span class="sub">Manuel</span>
-      <span class="version">0.0.58</span>
+      <span class="version">0.0.59</span>
     </p>
     <nav class="site-nav" aria-label="Pages du manuel">
       <ul>
@@ -165,8 +165,8 @@
             <tbody>
               <tr><td><samp>Silex boot menu</samp></td><td>Titre ; le menu n'apparaît que s'il existe d'autres systèmes. Sert aussi de déclencheur au banc de test.</td></tr>
               <tr><td><samp>&gt; 1. Silex &lt;version&gt;</samp></td><td>Silex, toujours première ligne ; <samp>&gt;</samp> marque la sélection, deux espaces les autres lignes.</td></tr>
-              <tr><td><samp>  &lt;n&gt;. &lt;description&gt;</samp></td><td>Un autre système, <var>n</var> de 2 à 9 ; description ASCII (autres caractères en <samp>?</samp>), 64 caractères au plus.</td></tr>
-              <tr><td><samp>Booting &lt;n&gt; in &lt;s&gt; s - press a number</samp></td><td>Compte à rebours, en secondes arrondies au supérieur ; disparaît dès qu'une touche est pressée.</td></tr>
+              <tr><td><samp>  &lt;n&gt;. &lt;description&gt;</samp></td><td>Un autre système, <var>n</var> de 2 à 9 ; description en ASCII imprimable (autres caractères en <samp>?</samp>), 64 caractères au plus.</td></tr>
+              <tr><td><samp>Booting &lt;n&gt; in &lt;s&gt; s - press a number</samp></td><td>Compte à rebours, en secondes arrondies au supérieur ; une nouvelle ligne à chaque seconde, sans réécrire le menu. Dès qu'une touche est pressée, le menu est réécrit sans cette ligne.</td></tr>
               <tr><td><samp>boot: error: cannot start &lt;description&gt;</samp></td><td>L'autre système n'a pas été démarré : chemin introuvable, <code>LoadImage</code> refusé, ou options de chargement impossibles à lui donner. Le menu revient, sans compte à rebours, la sélection sur cette entrée.</td></tr>
               <tr><td><samp>boot: &lt;description&gt; returned</samp></td><td><code>StartImage</code> a été appelé : l'autre système a démarré puis rendu la main, quel que soit le code rendu (même une erreur). Le menu revient, sans compte à rebours, la sélection sur cette entrée.</td></tr>
             </tbody>
@@ -213,6 +213,9 @@
               <tr><td><samp>testos: registered</samp></td><td><code>Boot0100</code> inscrite et ajoutée à <code>BootOrder</code> ; QEMU s'arrête avec le code 33.</td></tr>
               <tr><td><samp>testos: started (options ok)</samp></td><td>Lancé par le menu avec les options de chargement attendues (<code>silex-testos</code>) ; code 33.</td></tr>
               <tr><td><samp>testos: started (options MISSING)</samp></td><td>Lancé, mais sans les options attendues ; code 33 (le scénario <code>chainload</code> échoue alors sur son attente).</td></tr>
+              <tr><td><samp>testos: started (options ok), returning</samp></td><td>Inscrit avec <code>register-return</code> : lancé avec les options attendues, il rend la main au menu au lieu d'arrêter QEMU (scénario <code>returns</code>).</td></tr>
+              <tr><td><samp>testos: boot order holds &lt;n&gt; ids</samp></td><td>Inscrit avec <code>register-large-bootorder</code> : nombre d'identifiants de <code>BootOrder</code> au moment où il est lancé (scénario <code>large-bootorder</code>).</td></tr>
+              <tr><td><samp>testos: error: cannot read BootOrder (&lt;statut&gt;)</samp></td><td>Inscrit avec <code>register-large-bootorder</code> : <code>BootOrder</code> illisible au lancement.</td></tr>
               <tr><td><samp>testos: error: cannot register (&lt;statut&gt;)</samp></td><td>Écriture des variables impossible ; code 35.</td></tr>
               <tr><td><samp>testos: error: the volume device path has no Hard Drive node</samp></td><td>Le volume de <code>silex-testos</code> n'est pas une partition ; l'inscription échoue (code 35).</td></tr>
             </tbody>
@@ -242,13 +245,23 @@
               <tr><td><samp>panique inattendue dans la sortie</samp></td><td><samp>panic:</samp> présent sans être attendu.</td></tr>
               <tr><td><samp>attente non satisfaite (dans l'ordre) : « &lt;texte&gt; »</samp></td><td>Première attente manquante, dans l'ordre.</td></tr>
               <tr><td><samp>attente non satisfaite (dans l'ordre) : « memory: &lt;n&gt; MiB usable » avec &lt;min&gt; &lt;= n &lt;= &lt;max&gt;</samp></td><td>Ligne mémoire absente ou hors bornes.</td></tr>
-              <tr><td><samp>code de sortie attendu &lt;a&gt;, obtenu &lt;fin&gt;</samp></td><td><var>fin</var> vaut <samp>Exited(&lt;code&gt;)</samp> ou <samp>Matched</samp> (QEMU tué à la fin du délai de grâce).</td></tr>
+              <tr><td><samp>attente non satisfaite (dans l'ordre) : « &lt;texte&gt;&lt;n&gt; » avec n &gt;= &lt;min&gt;</samp></td><td>Ligne qui annonce un nombre absente, ou nombre trop petit (scénario <code>large-bootorder</code>).</td></tr>
+              <tr><td><samp>texte interdit avant l'envoi n° &lt;i&gt; présent : « &lt;texte&gt; »</samp></td><td>Texte apparu avant l'envoi de la <var>i</var>-ième entrée du scénario (comptée à partir de 0).</td></tr>
+              <tr><td><samp>« &lt;texte&gt; » apparaît plus de &lt;n&gt; fois</samp></td><td>Texte répété au-delà de ce que le scénario admet.</td></tr>
+              <tr><td><samp>code de sortie attendu &lt;a&gt;, obtenu Exited(&lt;code&gt;)</samp></td><td>QEMU s'est arrêté de lui-même avec un autre code (<samp>Exited(0)</samp> : triple faute ; <samp>Exited(-1)</samp> : tué par un signal).</td></tr>
               <tr><td><samp>phase d'inscription de silex-testos en échec (« testos: registered » et code 33 attendus, obtenu &lt;fin&gt;)</samp></td><td>L'exécution d'inscription n'a pas abouti.</td></tr>
               <tr><td><samp>silex-testos indisponible : &lt;détail&gt;</samp></td><td>La compilation de <code>silex-testos</code> a échoué ; seuls les scénarios du menu en pâtissent.</td></tr>
+              <tr><td><samp>chargeur indisponible : &lt;détail&gt;</samp></td><td>La compilation du chargeur propre à un scénario (avec fonctionnalités) a échoué ; seul ce scénario en pâtit.</td></tr>
               <tr><td><samp>lancement de QEMU impossible : &lt;détail&gt;</samp></td><td><code>qemu-system-x86_64</code> n'a pas pu être lancé.</td></tr>
               <tr><td><samp>écriture sur l'entrée standard impossible (&lt;détail&gt;)</samp></td><td>Le texte d'un scénario n'a pas pu être envoyé à QEMU ; QEMU est tué, la sortie recueillie est jointe.</td></tr>
               <tr><td><samp>==&gt; &lt;étape&gt; : &lt;commande&gt;</samp></td><td>Début d'une étape de <code>check</code>.</td></tr>
               <tr><td><samp>==&gt; miri : sautée (aucune crate dans lib/)</samp></td><td>Étape Miri sans objet.</td></tr>
+              <tr><td><samp>==&gt; docs : sautée (pas de docs/manual/)</samp></td><td>Étape <code>docs</code> sans objet.</td></tr>
+              <tr><td><samp>manuel vérifié : &lt;n&gt; fichiers, version &lt;X.Y.Z&gt;</samp></td><td><code>docs</code> : le manuel est cohérent.</td></tr>
+              <tr><td><samp>docs/manual/&lt;page&gt; : &lt;problème&gt;</samp> puis <samp>erreur : &lt;n&gt; problème(s) dans le manuel</samp></td><td><code>docs</code> : version, lien, ancre ou ressource externe en défaut ; code 1.</td></tr>
+              <tr><td><samp>version écrite : &lt;chemin&gt;</samp></td><td><code>bump</code> : un fichier mis à jour.</td></tr>
+              <tr><td><samp>version « &lt;texte&gt; » invalide : X.Y.Z attendu (trois nombres)</samp></td><td><code>bump</code> : version mal formée ; rien n'est écrit, code 1.</td></tr>
+              <tr><td><samp>version &lt;X.Y.Z&gt; refusée : elle doit être supérieure à la version actuelle &lt;X.Y.Z&gt;</samp></td><td><code>bump</code> : version non supérieure ; rien n'est écrit, code 1.</td></tr>
               <tr><td><samp>étape &lt;étape&gt; en échec (&lt;statut&gt;)</samp></td><td>L'étape a échoué ; <code>check</code> s'arrête, code 1.</td></tr>
               <tr><td><samp>étape &lt;étape&gt; : lancement impossible (&lt;détail&gt;)</samp></td><td>Le programme de l'étape n'a pas pu être lancé.</td></tr>
             </tbody>
@@ -315,15 +328,19 @@
               <tr><td>9 lignes</td><td><code>MAX_ENTRIES</code></td><td>Silex + 8 autres systèmes</td></tr>
               <tr><td>1 024 octets</td><td><code>OPTION_BUFFER</code> (chargeur)</td><td>Taille maximale d'une variable <code>Boot####</code> lue</td></tr>
               <tr><td>64 caractères</td><td><code>LABEL_MAX</code> (chargeur)</td><td>Longueur affichée d'une description</td></tr>
-              <tr><td>128 Kio</td><td><code>BOOT_ORDER_CAP</code> (chargeur)</td><td>Taille maximale de <code>BootOrder</code> acceptée</td></tr>
+              <tr><td>256 octets (128 identifiants)</td><td><code>BOOT_ORDER_INLINE</code> (chargeur)</td><td>Tampon de <code>BootOrder</code> sur la pile ; au-delà, tampon alloué à la taille annoncée</td></tr>
+              <tr><td>128 Kio</td><td><code>BOOT_ORDER_MAX_BYTES</code> (<code>silex-bootmenu</code>)</td><td>Taille maximale de <code>BootOrder</code> acceptée</td></tr>
+              <tr><td>4 lectures</td><td><code>VARIABLE_READ_ATTEMPTS</code> (<code>silex-bootmenu</code>)</td><td>Relectures de <code>BootOrder</code> s'il grandit entre deux lectures</td></tr>
               <tr><td>2 Kio</td><td><code>EXPANDED_PATH_MAX</code> (chargeur)</td><td>Tampon d'un chemin court développé</td></tr>
-              <tr><td>300 s</td><td><code>WATCHDOG_SECS</code> (chargeur)</td><td>Chien de garde laissé à un autre système</td></tr>
+              <tr><td>300 s</td><td><code>FIRMWARE_WATCHDOG_SECS</code> (<code>silex-bootmenu</code>)</td><td>Chien de garde réarmé avant de lancer un autre système</td></tr>
               <tr><td>32 entrées</td><td><code>SPARE_REGIONS</code>, <code>region_capacity</code> (<code>silex-boot-info</code>)</td><td>Marge de la carte mémoire transmise</td></tr>
-              <tr><td>16 plages</td><td><code>MAX_KERNEL_RANGES</code> (chargeur)</td><td>Segments non vides + pile du noyau</td></tr>
+              <tr><td>16 plages</td><td><code>MAX_KERNEL_RANGES</code> (<code>silex-paging</code>)</td><td>Segments non vides + pile du noyau</td></tr>
+              <tr><td>256 plages</td><td><code>MAX_RAM_RANGES</code> (<code>silex-paging</code>)</td><td>Plages de mémoire vive de la projection physique</td></tr>
               <tr><td><code>0x3F8</code>, 115 200 bauds 8N1</td><td><code>COM1</code>, <code>silex-uart16550</code></td><td>Port série du noyau</td></tr>
-              <tr><td><code>0xf4</code></td><td>noyau, <code>silex-testos</code>, QEMU</td><td>Port de <code>isa-debug-exit</code></td></tr>
-              <tr><td>256 Mio, <code>q35</code>, <code>la57=off</code></td><td><code>QemuCommand</code></td><td>Machine virtuelle de l'outillage</td></tr>
+              <tr><td><code>0xf4</code></td><td><code>QEMU_EXIT_PORT</code> (<code>silex-boot-info</code>) : noyau, <code>silex-testos</code>, QEMU</td><td>Port de <code>isa-debug-exit</code></td></tr>
+              <tr><td>256 Mio, <code>q35</code>, <code>la57=off</code></td><td><code>MEMORY_MIB</code>, <code>QemuCommand</code> (<code>xtask</code>)</td><td>Machine virtuelle de l'outillage</td></tr>
               <tr><td>60 s</td><td><code>DEFAULT_TIMEOUT_SECS</code> (<code>xtask</code>)</td><td>Délai par défaut d'un scénario</td></tr>
+              <tr><td>2 s</td><td><code>GRACE</code> (<code>xtask</code>)</td><td>Lecture prolongée d'un scénario sans code de sortie attendu, une fois ses attentes satisfaites</td></tr>
             </tbody>
           </table>
         </div>

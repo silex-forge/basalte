@@ -1,5 +1,37 @@
 # Changelog
 
+## 0.0.59 — 2026-12-07 · « le manuel relu contre le code »
+
+- Manuel relu page par page contre le code : chaque commande, option,
+  variable, message, code de sortie, scénario, constante et identifiant
+  cité existe tel qu'écrit. Plus aucun encadré « Prévu pour 0.1.0 » ne
+  décrit ce qui existe déjà : comparaison UEFI des nœuds « Hard Drive »,
+  scénario lent `watchdog`, liaison stricte du noyau
+  (`--orphan-handling=error`), scénario `truncate`, panique sur
+  `Uart::attach`, `publish = false` partout, redessin du compte à rebours
+  seul ; restent des « Prévu » sans échéance pour l'intégration continue,
+  absente.
+- Référence : constantes renommées corrigées (`BOOT_ORDER_MAX_BYTES` et
+  `FIRMWARE_WATCHDOG_SECS` de `silex-bootmenu`, au lieu de
+  `BOOT_ORDER_CAP` et `WATCHDOG_SECS`), constantes ajoutées
+  (`BOOT_ORDER_INLINE`, `VARIABLE_READ_ATTEMPTS`, `MAX_RAM_RANGES`,
+  `MEMORY_MIB`, `GRACE`) ; messages manquants de `xtask` (raisons
+  d'échec, `docs`, `bump`, `chargeur indisponible`) et de `silex-testos`
+  ajoutés ; `obtenu Matched`, impossible avec un code attendu, retiré.
+- Guide de l'administrateur : `large-bootorder` éprouve la relecture à la
+  taille annoncée dans un tampon alloué ; la croissance de `BootOrder`
+  entre deux lectures n'est éprouvée que sur l'hôte (`read_growing`,
+  `VARIABLE_READ_ATTEMPTS`). Liste des scénarios complétée (`truncate`),
+  raisons d'échec complétées.
+- Guide du développeur : tableau des scénarios dans l'ordre du code, avec
+  `large-bootorder` et `watchdog` ; champs de `Scenario` à jour
+  (`testos`, `max_count`, `slow`, `timeout`, `Expect::AtLeast`) ; figure de
+  la séquence de démarrage avec la ligne du contrôle de `0xa0000` ; noms
+  des types de mémoire UEFI tels que le code les écrit ; historique de
+  `BOOT_INFO_VERSION` (2 puis 3).
+- Guide de l'utilisateur et accueil : six lignes du noyau (et les deux
+  lignes conditionnelles), redessin du menu tel qu'il est.
+
 ## 0.0.58 — 2026-12-07 · « depuis n'importe quel dossier »
 
 - `xtask` : toute commande qu'il lance (étapes de `check`, compilations,
