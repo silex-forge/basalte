@@ -15,7 +15,7 @@ pub use mapper::{
 };
 pub use physmap::{
     AliasError, KernelRange, MAX_RAM_RANGES, PhysicalMemory, PhysmapPage, PhysmapPages, RamRange,
-    RamRanges, check_physmap_alias, physmap_page,
+    RamRanges, check_physmap_alias, check_physmap_aliases, pages_touching, physmap_page,
 };
 pub use segment::{
     KernelRanges, MAX_KERNEL_RANGES, MapFailure, SegmentPages, check_stack_guard, plan_segment,

@@ -2,6 +2,10 @@
  * permission (texte RX, données constantes R, données + bss RW), chacun
  * aligné sur une page de 4 Kio.
  *
+ * Les symboles `__<partie>_start`/`__<partie>_end` bornent chaque partie :
+ * le noyau contrôle à chaque démarrage l'alias de chacune de leurs pages
+ * dans la projection physique (`physmap::check_kernel_aliases`).
+ *
  * Toute section est nommée ici : `build.rs` passe `--orphan-handling=error`,
  * une section inconnue fait échouer l'édition de liens au lieu de rejoindre
  * un segment en silence. */
@@ -21,23 +25,28 @@ SECTIONS
 
     .text : ALIGN(4096)
     {
+        __text_start = .;
         *(.text .text.*)
+        __text_end = .;
     } :text
 
     . = ALIGN(4096);
     .rodata : ALIGN(4096)
     {
+        __rodata_start = .;
         *(.rodata .rodata.*)
         /* Données constantes qui contiennent des adresses : le noyau est
          * lié en `relocation-model=static` à une adresse fixe (`ET_EXEC`,
          * sans section dynamique), elles sont résolues à l'édition de liens
          * et rien ne les modifie à l'exécution. */
         *(.data.rel.ro .data.rel.ro.*)
+        __rodata_end = .;
     } :rodata
 
     . = ALIGN(4096);
     .data : ALIGN(4096)
     {
+        __data_start = .;
         *(.data .data.*)
         /* Table d'adresses globales du `core` précompilé, résolue
          * statiquement ; placée avant `.bss` pour que celle-ci reste en
@@ -49,6 +58,7 @@ SECTIONS
     {
         *(.bss .bss.*)
         *(COMMON)
+        __bss_end = .;
     } :data
 
     /* Sections non chargées que l'éditeur de liens produit (symboles) ou

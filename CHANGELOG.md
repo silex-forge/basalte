@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.0.80 — 2026-12-07 · « chaque page de son alias »
+
+- Le noyau contrôle l'alias, dans la projection physique, de CHAQUE page
+  de 4 Kio de son texte et de ses données constantes (lecture seule, NX),
+  de ses données et de sa `.bss` (inscriptibles, NX) et de sa pile (ses
+  16 pages), au lieu d'une adresse témoin par partie : ce que la
+  conception annonçait (« vérifiée par le noyau à chaque démarrage ») est
+  désormais exact. `kernel/linker.ld` pose les bornes (`__text_start`,
+  `__text_end`, `__rodata_start`, `__rodata_end`, `__data_start`,
+  `__bss_end`).
+- Fonctions pures de `silex-paging`, testées sur l'hôte :
+  `pages_touching` (pages de 4 Kio d'une plage : bornes non alignées,
+  plage vide ou renversée, fin de l'espace d'adressage sans débordement)
+  et `check_physmap_aliases` (chaque page contrôlée et comptée ; une seule
+  page fautive au milieu d'une partie est trouvée et nommée ; une adresse
+  non canonique est `address not mapped`).
+- La ligne du noyau donne le nombre de pages contrôlées :
+  `paging: physmap aliases checked (<n> pages)` (21 aujourd'hui : 3 de
+  texte, 1 de constantes, 1 de données, 16 de pile). Les scénarios `boot`,
+  `truncate` et `unmapped` exigent au moins 19 pages (une par segment et
+  toute la pile) ; la ligne sans compte, ou un compte trop petit, est
+  refusée (test de l'hôte).
+- README, manuel (guides, référence, schéma), conception et plan citent
+  la nouvelle ligne.
+
 ## 0.0.79 — 2026-12-07 · « aucun segment sur la pile »
 
 - `silex_paging::plan_segment` reçoit la plage réservée à la pile du

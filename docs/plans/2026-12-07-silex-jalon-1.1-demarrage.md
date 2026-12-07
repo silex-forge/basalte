@@ -419,7 +419,7 @@ Valeurs fixées :
 - Consumes : `silex_boot_info::{BootInfo, usable_bytes, KERNEL_BASE}`, `silex_uart16550::{Uart, PortIo, COM1}`, `silex_elf::ElfFile` (dans le test xtask).
 - Produces : `kernel.elf`, `ET_EXEC`, lié à `KERNEL_BASE`, segments alignés sur 4 Kio et séparés par permission (RX texte, R données constantes, RW données + bss). Point d'entrée : `extern "sysv64" fn _start(boot_info: *const BootInfo) -> !`, appelé avec `rsp = KERNEL_STACK_TOP − 8` (adresse de retour nulle empilée, `rsp % 16 == 8` comme après un `call`), interruptions coupées, NX actif. Amendé en 0.0.46 : pointeur brut (signature et version lues par des lectures brutes avant toute référence) et `rsp` du contrat de passage de relais (spec § 6.3) ; le texte initial (« `_start(boot_info: &'static BootInfo)` », « appelé avec `rsp = KERNEL_STACK_TOP` ») est caduc. Feature Cargo `selftest-panic`.
 
-Sortie série exacte du noyau, dans l'ordre (amendé en 0.0.67 : la liste initiale de trois lignes, `silex`, `memory:`, `boot: ok`, est caduque ; voici les lignes qu'écrit le noyau, entre crochets celles qui n'apparaissent que dans un cas particulier, et sur une même ligne séparées par `|` les variantes d'une même ligne ; sept lignes dans un démarrage ordinaire, neuf au plus) :
+Sortie série exacte du noyau, dans l'ordre (amendé en 0.0.67 : la liste initiale de trois lignes, `silex`, `memory:`, `boot: ok`, est caduque ; voici les lignes qu'écrit le noyau, entre crochets celles qui n'apparaissent que dans un cas particulier, et sur une même ligne séparées par `|` les variantes d'une même ligne ; sept lignes dans un démarrage ordinaire, neuf au plus ; amendé en 0.0.80 : la ligne des alias donne le nombre de pages contrôlées, `paging: physmap aliases checked (<n> pages)`) :
 
 ```
 silex <CARGO_PKG_VERSION>
@@ -427,7 +427,7 @@ memory: <usable_bytes / 1048576> MiB usable
 [memory: map truncated]
 [memory: unmapped regions reserved]
 paging: lower half unmapped
-paging: physmap aliases checked
+paging: physmap aliases checked (<pages contrôlées>)
 paging: physmap excludes non-RAM (0xa0000 unmapped) | paging: physmap non-RAM check skipped (map truncated) | paging: physmap non-RAM check skipped (0xa0000 listed as RAM)
 paging: usable regions mapped
 boot: ok

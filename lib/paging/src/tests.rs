@@ -5,8 +5,9 @@ use silex_arch::{ADDR_MASK, PAGE_SIZE};
 use crate::{
     AliasError, CR4_LA57, FrameAllocator, LOWER_HALF_ENTRIES, MapError, MapFailure, Mapper,
     PageFlags, PageSize, PhysAddr, Table, TableAccess, Translation, VirtAddr, check_physmap_alias,
-    check_stack_guard, clear_lower_half, lower_half_is_clear, range_is_mapped, root_from_cr3,
-    translate, uses_five_level_paging, visit_tables,
+    check_physmap_aliases, check_stack_guard, clear_lower_half, lower_half_is_clear,
+    pages_touching, range_is_mapped, root_from_cr3, translate, uses_five_level_paging,
+    visit_tables,
 };
 
 /// Double de test (accès aux tables) : la trame `n` vit à l'adresse `n * PAGE_SIZE`.
@@ -832,6 +833,102 @@ fn an_alias_beyond_the_address_space_is_refused() {
     assert_eq!(
         check_physmap_alias(&mut arena, ROOT, 0x0000_7FFF_FFF0_0000, va(KERNEL), false),
         Err(AliasError::AliasOutOfRange)
+    );
+}
+
+#[test]
+fn pages_touching_a_range_are_every_4k_page_from_first_to_last_byte() {
+    let pages = |start, end| pages_touching(start, end).collect::<Vec<u64>>();
+    assert_eq!(pages(0x1000, 0x3000), [0x1000, 0x2000]);
+    // Bornes non alignées : la page du premier octet et celle du dernier.
+    assert_eq!(pages(0x1FFF, 0x2001), [0x1000, 0x2000]);
+    assert_eq!(pages(0x1234, 0x1235), [0x1000]);
+    // Plage vide ou renversée : aucune page.
+    assert!(pages(0x2000, 0x2000).is_empty());
+    assert!(pages(0x3000, 0x2000).is_empty());
+    // Jusqu'au bout de l'espace d'adressage, sans débordement.
+    assert_eq!(
+        pages(u64::MAX - 0x1FFF, u64::MAX),
+        [u64::MAX - 0x1FFF, u64::MAX - 0xFFF]
+    );
+}
+
+/// Trois pages du noyau à `KERNEL` (trames `FRAME`, `FRAME + 0x1000`,
+/// `FRAME + 0x2000`, droits `kernel`), chacune avec un alias de 4 Kio aux
+/// droits `alias`, sauf la deuxième dont l'alias a les droits `middle`.
+fn three_page_aliases(kernel: PageFlags, alias: PageFlags, middle: PageFlags) -> Arena {
+    let (arena, _) = with_mapper(16, |m| {
+        for page in 0..3 {
+            let phys = FRAME + page * 0x1000;
+            m.map(
+                va(KERNEL + page * 0x1000),
+                PhysAddr::new(phys),
+                PageSize::Size4K,
+                kernel,
+            )
+            .unwrap();
+            let rights = if page == 1 { middle } else { alias };
+            m.map(
+                va(PHYS + phys),
+                PhysAddr::new(phys),
+                PageSize::Size4K,
+                rights,
+            )
+            .unwrap();
+        }
+    });
+    arena
+}
+
+#[test]
+fn every_page_of_a_part_is_checked_and_counted() {
+    let mut arena = three_page_aliases(RX, NX_RO, NX_RO);
+    // Fin non alignée : la troisième page compte.
+    assert_eq!(
+        check_physmap_aliases(&mut arena, ROOT, PHYS, KERNEL, KERNEL + 0x2001, false),
+        Ok(3)
+    );
+    assert_eq!(
+        check_physmap_aliases(&mut arena, ROOT, PHYS, KERNEL + 0x10, KERNEL + 0x20, false),
+        Ok(1)
+    );
+    assert_eq!(
+        check_physmap_aliases(&mut arena, ROOT, PHYS, KERNEL, KERNEL, false),
+        Ok(0)
+    );
+}
+
+#[test]
+fn a_single_bad_page_in_the_middle_of_a_part_is_found() {
+    let mut arena = three_page_aliases(RX, NX_RO, RW);
+    assert_eq!(
+        check_physmap_aliases(&mut arena, ROOT, PHYS, KERNEL, KERNEL + 0x3000, false),
+        Err((
+            KERNEL + 0x1000,
+            AliasError::AliasRights {
+                writable: true,
+                executable: false,
+                expected_writable: false,
+            }
+        ))
+    );
+    // Une page au-delà de la partie, non projetée, est trouvée aussi.
+    let mut arena = three_page_aliases(RW, RW, RW);
+    assert_eq!(
+        check_physmap_aliases(&mut arena, ROOT, PHYS, KERNEL, KERNEL + 0x4000, true),
+        Err((KERNEL + 0x3000, AliasError::Unmapped))
+    );
+    // Une adresse non canonique n'est pas projetée.
+    assert_eq!(
+        check_physmap_aliases(
+            &mut arena,
+            ROOT,
+            PHYS,
+            0x0000_8000_0000_0000,
+            0x0000_8000_0000_1000,
+            true
+        ),
+        Err((0x0000_8000_0000_0000, AliasError::Unmapped))
     );
 }
 

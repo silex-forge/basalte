@@ -15,7 +15,7 @@
     <p class="brand">
       <a href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><path class="logo-stone" d="M5 22 10 9.5 20 6.5 26.5 14.5 23.5 25.5 11.5 27.5Z"/><path class="logo-spark" d="M25 1.5l1.3 3.4 3.4 1.3-3.4 1.3L25 10.9l-1.3-3.4-3.4-1.3 3.4-1.3z"/></svg>Silex</a>
       <span class="sub">Manuel</span>
-      <span class="version">0.0.79</span>
+      <span class="version">0.0.80</span>
     </p>
     <nav class="site-nav" aria-label="Pages du manuel">
       <ul>
@@ -187,7 +187,7 @@
               <tr><td><samp>memory: map truncated</samp></td><td>La carte mémoire finale avait plus d'entrées que la place réservée par le chargeur (entrées relevées + 32) : les dernières ont été ignorées. Interdit dans le scénario <code>boot</code> ; prouvé par le scénario <code>truncate</code> (chargeur compilé avec <code>selftest-truncate</code>, tableau réduit à 4 régions), où le noyau démarre quand même.</td><td>Signaler, avec la sortie complète.</td></tr>
               <tr><td><samp>memory: unmapped regions reserved</samp></td><td>Des régions de mémoire vive de la carte finale n'étaient pas couvertes par la projection physique, décidée sur une carte antérieure (mémoire devenue vive à la sortie des services de démarrage, par exemple) : le chargeur les a transmises <code>Reserved</code> (bit 1 de <code>flags</code>), la mémoire annoncée les exclut. Interdit dans le scénario <code>boot</code> ; prouvé par le scénario <code>unmapped</code> (chargeur compilé avec <code>selftest-unmapped</code>).</td><td>Rien à faire : le démarrage continue. Signaler, avec la sortie complète, si cela arrive sous QEMU.</td></tr>
               <tr><td><samp>paging: lower half unmapped</samp></td><td>Moitié basse retirée et vérifiée.</td><td>—</td></tr>
-              <tr><td><samp>paging: physmap aliases checked</samp></td><td>Alias du texte, des données constantes, des données et de la pile du noyau dans la projection physique vérifiés dans les tables actives : pages de 4 Kio non exécutables, en lecture seule pour le texte et les constantes.</td><td>—</td></tr>
+              <tr><td><samp>paging: physmap aliases checked (&lt;n&gt; pages)</samp></td><td>Alias de chaque page du texte, des données constantes, des données (<code>.bss</code> comprise) et de la pile du noyau dans la projection physique vérifiés dans les tables actives : pages de 4 Kio non exécutables, en lecture seule pour le texte et les constantes ; <var>n</var> est le nombre de pages contrôlées.</td><td>—</td></tr>
               <tr><td><samp>paging: physmap excludes non-RAM (0xa0000 unmapped)</samp></td><td>L'alias de <code>0xA0000</code> (zone VGA historique, jamais de la mémoire vive) n'est pas projeté : la projection physique ne couvre que la mémoire vive.</td><td>—</td></tr>
               <tr><td><samp>paging: physmap non-RAM check skipped (0xa0000 listed as RAM)</samp></td><td>La carte mémoire range <code>0xA0000</code> dans la mémoire vive : le contrôle précédent est sauté. Refusé par le scénario <code>boot</code> (jamais le cas sous OVMF).</td><td>Signaler, avec la sortie complète.</td></tr>
               <tr><td><samp>paging: physmap non-RAM check skipped (map truncated)</samp></td><td>La carte transmise est tronquée : une région de mémoire vive contenant <code>0xA0000</code> a pu être perdue, le contrôle de l'alias de <code>0xA0000</code> est sauté. Attendu par le scénario <code>truncate</code>, jamais vu dans une exécution normale (la carte d'OVMF n'est pas tronquée).</td><td>Voir <samp>memory: map truncated</samp>.</td></tr>

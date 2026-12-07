@@ -1,17 +1,16 @@
 //! Tables de pages actives atteintes par la projection physique, et
-//! contrôles de cette projection : aucun alias du texte ou des données
-//! constantes du noyau n'y est inscriptible, aucun n'est exécutable ; une
+//! contrôles de cette projection : aucun alias d'une page du texte ou des
+//! données constantes du noyau n'y est inscriptible, aucun n'est exécutable ; une
 //! adresse qui n'est pas de la mémoire vive n'y est pas projetée ; chaque
 //! région `Usable` y est projetée.
 
-use core::hint::black_box;
-use core::sync::atomic::AtomicU8;
-
+use silex_arch::PAGE_SIZE;
 use silex_boot_info::{
-    MemoryRegion, NonRamCheck, PHYS_OFFSET, first_unmapped_usable, non_ram_check,
+    KERNEL_STACK_PAGES, KERNEL_STACK_TOP, MemoryRegion, NonRamCheck, PHYS_OFFSET,
+    first_unmapped_usable, non_ram_check,
 };
 use silex_paging::{
-    PhysAddr, Table, TableAccess, VirtAddr, check_physmap_alias, range_is_mapped, translate,
+    PhysAddr, Table, TableAccess, VirtAddr, check_physmap_aliases, range_is_mapped, translate,
 };
 
 /// Accès aux tables de pages par la projection physique. Ne se construit
@@ -59,36 +58,58 @@ pub fn is_mapped(root: PhysAddr, start: u64, len: u64) -> bool {
     range_is_mapped(&mut tables, root, start, len)
 }
 
-/// Échantillon de `.rodata` : statique sans mutabilité intérieure, non nul
-/// pour qu'il ne puisse pas finir dans `.bss`.
-static RODATA_SAMPLE: u8 = 0xA5;
-/// Échantillon de `.data`/`.bss` : la mutabilité intérieure l'y place.
-static DATA_SAMPLE: AtomicU8 = AtomicU8::new(0);
+// Bornes des parties du noyau, posées par `kernel/linker.ld`. Seule leur
+// adresse sert : elles ne sont jamais lues.
+unsafe extern "C" {
+    static __text_start: u8;
+    static __text_end: u8;
+    static __rodata_start: u8;
+    static __rodata_end: u8;
+    static __data_start: u8;
+    static __bss_end: u8;
+}
 
-/// Contrôle, dans les tables actives de racine `root`, l'alias de la trame
-/// d'une adresse de chaque partie du noyau : texte (`_start`) et données
-/// constantes en lecture seule, données et pile inscriptibles ; tous en
-/// pages de 4 Kio non exécutables. Panique en nommant l'alias fautif.
-pub fn check_kernel_aliases(root: PhysAddr) {
-    let stack_sample = 0u8;
-    let samples: [(&str, u64, bool); 4] = [
-        ("text", crate::_start as *const () as u64, false),
-        ("rodata", &raw const RODATA_SAMPLE as u64, false),
-        ("data", &raw const DATA_SAMPLE as u64, true),
-        ("stack", black_box(&raw const stack_sample) as u64, true),
+/// Contrôle, dans les tables actives de racine `root`, l'alias de chaque
+/// page de 4 Kio de chaque partie du noyau : texte et données constantes en
+/// lecture seule, données, `.bss` et pile inscriptibles ; tous en pages de
+/// 4 Kio non exécutables, sur la trame de la page contrôlée. Renvoie le
+/// nombre de pages contrôlées ; panique en nommant la partie et la page
+/// fautives.
+pub fn check_kernel_aliases(root: PhysAddr) -> u64 {
+    let stack_bottom = KERNEL_STACK_TOP - KERNEL_STACK_PAGES * PAGE_SIZE;
+    let parts: [(&str, u64, u64, bool); 4] = [
+        (
+            "text",
+            &raw const __text_start as u64,
+            &raw const __text_end as u64,
+            false,
+        ),
+        (
+            "rodata",
+            &raw const __rodata_start as u64,
+            &raw const __rodata_end as u64,
+            false,
+        ),
+        (
+            "data",
+            &raw const __data_start as u64,
+            &raw const __bss_end as u64,
+            true,
+        ),
+        ("stack", stack_bottom, KERNEL_STACK_TOP, true),
     ];
     // SAFETY: seules la racine active et les tables qu'elle désigne sont
-    // parcourues (par `check_physmap_alias`), en lecture ; rien d'autre ne
+    // parcourues (par `check_physmap_aliases`), en lecture ; rien d'autre ne
     // les emprunte pendant l'appel.
     let mut tables = unsafe { PhysmapTables::new() };
-    for (name, addr, writable) in samples {
-        let Ok(virt) = VirtAddr::new(addr) else {
-            panic!("physmap alias of {name} ({addr:#x}): non-canonical address");
-        };
-        if let Err(err) = check_physmap_alias(&mut tables, root, PHYS_OFFSET, virt, writable) {
-            panic!("physmap alias of {name} ({addr:#x}): {err}");
+    let mut checked = 0;
+    for (name, start, end, writable) in parts {
+        match check_physmap_aliases(&mut tables, root, PHYS_OFFSET, start, end, writable) {
+            Ok(pages) => checked += pages,
+            Err((page, err)) => panic!("physmap alias of {name} ({page:#x}): {err}"),
         }
     }
+    checked
 }
 
 /// Adresse physique témoin d'un trou de la mémoire vive : début de la zone

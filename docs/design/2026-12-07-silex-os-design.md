@@ -309,7 +309,7 @@ sans dépendance C cachée. Une étude de faisabilité ouvrira l'étape 6 ; si e
 silex 0.x.y
 memory: <n> MiB usable
 paging: lower half unmapped
-paging: physmap aliases checked
+paging: physmap aliases checked (<n> pages)
 paging: physmap excludes non-RAM (0xa0000 unmapped)
 paging: usable regions mapped
 init: started
@@ -507,10 +507,11 @@ Chacun est une version livrable, testée.
     racine, que la moitié basse est vide (`paging: lower half unmapped`) ;
     le scénario `lowhalf` prouve qu'une lecture à `0x1000` fait alors
     s'arrêter la machine. Il contrôle enfin, dans les tables actives, l'alias
-    dans la projection physique d'une adresse de son texte, de ses données
-    constantes, de ses données et de sa pile : feuille de 4 Kio sur la même
+    dans la projection physique de chaque page de son texte, de ses données
+    constantes, de ses données (`.bss` comprise) et de sa pile, bornées par
+    les symboles de `kernel/linker.ld` : feuille de 4 Kio sur la même
     trame, NX, inscriptible seulement pour les données et la pile
-    (`paging: physmap aliases checked`, panique sinon), puis que l'alias de
+    (`paging: physmap aliases checked (<n> pages)`, panique sinon), puis que l'alias de
     `0xA0000`, qui n'est jamais de la mémoire vive, n'est pas projeté (sauf
     si la carte transmise est tronquée — elle ne permet pas de conclure :
     contrôle sauté, ligne `paging: physmap non-RAM check skipped (map

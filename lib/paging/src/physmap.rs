@@ -422,6 +422,44 @@ pub fn check_physmap_alias<T: TableAccess>(
     Ok(())
 }
 
+/// Début de chaque page de 4 Kio que touche `[start, end)`, dans l'ordre :
+/// de la page du premier octet à celle du dernier ; aucune si `end <= start`.
+pub fn pages_touching(start: u64, end: u64) -> impl Iterator<Item = u64> {
+    let page = PageSize::Size4K.bytes();
+    let first = start & !(page - 1);
+    // Dernière page : celle de `end - 1` ; `None` pour une plage vide.
+    let last = (end > start).then(|| (end - 1) & !(page - 1));
+    let mut next = last.map(|_| first);
+    core::iter::from_fn(move || {
+        let current = next?;
+        // La dernière page rendue, plus rien : jamais de débordement.
+        next = (Some(current) != last).then(|| current + page);
+        Some(current)
+    })
+}
+
+/// Contrôle l'alias (voir `check_physmap_alias`) de chaque page de 4 Kio
+/// que touche `[start, end)`, attendu inscriptible si et seulement si
+/// `writable` ; une adresse non canonique est `Unmapped`. Renvoie le nombre
+/// de pages contrôlées, ou la première page fautive et son défaut.
+pub fn check_physmap_aliases<T: TableAccess>(
+    access: &mut T,
+    root: PhysAddr,
+    phys_offset: u64,
+    start: u64,
+    end: u64,
+    writable: bool,
+) -> Result<u64, (u64, AliasError)> {
+    let mut checked = 0;
+    for page in pages_touching(start, end) {
+        let virt = VirtAddr::new(page).map_err(|_| (page, AliasError::Unmapped))?;
+        check_physmap_alias(access, root, phys_offset, virt, writable)
+            .map_err(|err| (page, err))?;
+        checked += 1;
+    }
+    Ok(checked)
+}
+
 #[cfg(test)]
 mod tests {
     use std::string::ToString;

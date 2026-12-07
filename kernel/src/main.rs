@@ -53,8 +53,8 @@ pub extern "sysv64" fn _start(boot_info: *const BootInfo) -> ! {
         panic!("lower half still present in the root table");
     }
     println!("paging: lower half unmapped");
-    physmap::check_kernel_aliases(takeover::active_root());
-    println!("paging: physmap aliases checked");
+    let pages = physmap::check_kernel_aliases(takeover::active_root());
+    println!("paging: physmap aliases checked ({pages} pages)");
     let truncated = boot_info.is_truncated();
     match physmap::check_non_ram_unmapped(takeover::active_root(), regions, truncated) {
         NonRamCheck::Check => println!(
