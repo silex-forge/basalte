@@ -8,11 +8,12 @@ members = [
     "lib/boot-info",
     "lib/paging",
     "lib/uart16550",
+    "lib/bootmenu",
 ]
-default-members = ["xtask", "lib/elf", "lib/boot-info", "lib/paging", "lib/uart16550"]
+default-members = ["xtask", "lib/elf", "lib/boot-info", "lib/paging", "lib/uart16550", "lib/bootmenu"]
 
 [workspace.package]
-version = "0.0.14"
+version = "0.0.15"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 

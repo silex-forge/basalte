@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.0.15 — 2026-12-07 · « Logique du menu de démarrage »
+
+- Nouvelle bibliothèque `silex-bootmenu` (`lib/bootmenu`, `no_std`,
+  `forbid(unsafe_code)`), testée sur l'hôte et vérifiée sous Miri.
+- `parse_load_option` lit une `EFI_LOAD_OPTION` (variable `Boot####`) :
+  attributs actif/caché, description UTF-16LE, liste de nœuds de chemin
+  validée (`TooShort`, `UnterminatedDescription`, `DevicePathOutOfBounds`,
+  `MalformedDevicePath`), données optionnelles.
+- `file_path_of` extrait le chemin du dernier nœud « Media / File Path » ;
+  `is_bootable_entry` retient les entrées actives, visibles, désignant un
+  fichier autre que celui du chargeur (comparaison insensible à la casse
+  ASCII) ; `description_to_ascii` convertit la description pour l'affichage.
+- `Menu` : machine à états du menu (entrée 0 = Silex, flèches, touche chiffre,
+  `Enter`, compte à rebours de 3 s arrêté par toute touche, secondes
+  restantes arrondies au supérieur).
+
 ## 0.0.14 — 2026-12-07 · « Pagination à 5 niveaux refusée »
 
 - `silex-paging` : `CR4_LA57` et `uses_five_level_paging(cr4)`, prédicat pur
