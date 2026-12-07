@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.0.58 — 2026-12-07 · « depuis n'importe quel dossier »
+
+- `xtask` : toute commande qu'il lance (étapes de `check`, compilations,
+  QEMU, `tar`) part de la racine de l'espace de travail (`root_command`) ;
+  tests du dossier courant de chaque commande (`step_command`,
+  `cargo_build_command`, `tar_command`, `qemu_command`). Auparavant,
+  `cargo xtask check` lancé dans `lib/elf` ne testait que `silex-elf` ;
+  il teste désormais les six crates et passe Miri sur les cinq
+  bibliothèques, comme depuis la racine.
+- Manuel : `cargo xtask` utilisable depuis tout dossier du dépôt.
+
 ## 0.0.57 — 2026-12-07 · « le manuel vérifié, la version en une commande »
 
 - `cargo xtask docs` et nouvelle étape `docs` de `check`, après

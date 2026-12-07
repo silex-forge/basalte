@@ -15,7 +15,7 @@
     <p class="brand">
       <a href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><path class="logo-stone" d="M5 22 10 9.5 20 6.5 26.5 14.5 23.5 25.5 11.5 27.5Z"/><path class="logo-spark" d="M25 1.5l1.3 3.4 3.4 1.3-3.4 1.3L25 10.9l-1.3-3.4-3.4-1.3 3.4-1.3z"/></svg>Silex</a>
       <span class="sub">Manuel</span>
-      <span class="version">0.0.57</span>
+      <span class="version">0.0.58</span>
     </p>
     <nav class="site-nav" aria-label="Pages du manuel">
       <ul>
@@ -63,7 +63,7 @@
 
       <section aria-labelledby="commandes">
         <h2 id="commandes">Commandes <code>cargo xtask</code></h2>
-        <p><code>cargo xtask</code> est un alias de <code>cargo run -p xtask --</code> (<code>.cargo/config.toml</code>). Lancez-le depuis la racine du dépôt (dans un sous-dossier, les commandes Cargo imbriquées de <code>check</code> ne porteraient que sur le paquet de ce dossier) ; les chemins de construction sont résolus depuis la racine de l'espace de travail. Seuls <code>test</code> (option <code>--slow</code>) et <code>bump</code> (la version) prennent un argument : <code>test</code> refuse tout autre argument (<samp>arguments de test inconnus : [&lt;arguments&gt;] (seul --slow est admis)</samp>, code 1), <code>bump</code> exige exactement une version (<samp>usage : cargo xtask bump &lt;X.Y.Z&gt;</samp>) ; les autres commandes ignorent un argument supplémentaire.</p>
+        <p><code>cargo xtask</code> est un alias de <code>cargo run -p xtask --</code> (<code>.cargo/config.toml</code>). Il peut être lancé depuis n'importe quel dossier du dépôt : toute commande qu'il lance (Cargo, QEMU, <code>tar</code>) part de la racine de l'espace de travail, et les chemins de construction sont résolus depuis cette racine. Seuls <code>test</code> (option <code>--slow</code>) et <code>bump</code> (la version) prennent un argument : <code>test</code> refuse tout autre argument (<samp>arguments de test inconnus : [&lt;arguments&gt;] (seul --slow est admis)</samp>, code 1), <code>bump</code> exige exactement une version (<samp>usage : cargo xtask bump &lt;X.Y.Z&gt;</samp>) ; les autres commandes ignorent un argument supplémentaire.</p>
         <div class="table-wrap wide">
           <table>
             <caption>Les sept commandes</caption>
