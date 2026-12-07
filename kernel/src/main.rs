@@ -13,8 +13,8 @@ use core::fmt::Write;
 use core::panic::PanicInfo;
 
 use silex_boot_info::{
-    BootInfo, MemoryRegion, NonRamCheck, are_valid_regions, is_boot_info_address, is_valid_header,
-    usable_bytes,
+    BootInfo, MemoryRegion, NonRamCheck, are_valid_regions, has_overlapping_usable,
+    is_boot_info_address, is_valid_header, is_valid_phys_offset, usable_bytes,
 };
 use silex_uart16550::{COM1, Uart};
 
@@ -41,6 +41,11 @@ pub extern "sysv64" fn _start(boot_info: *const BootInfo) -> ! {
     }
     let boot_info = validated_boot_info(boot_info);
     let regions = regions(boot_info);
+    // `usable_bytes` suppose qu'aucune région `Usable` n'en chevauche une
+    // autre : le chargeur l'a exclu, le noyau le vérifie.
+    if has_overlapping_usable(regions) {
+        panic!("memory: overlapping regions");
+    }
     let usable = usable_bytes(regions);
     println!("memory: {} MiB usable", usable / BYTES_PER_MIB);
     if boot_info.is_truncated() {
@@ -85,8 +90,10 @@ pub extern "sysv64" fn _start(boot_info: *const BootInfo) -> ! {
 /// (alignée, structure entière dans la moitié de la projection physique ;
 /// panique `invalid boot info: bad address` sinon), de sa présence dans
 /// les tables actives (chaque page de la structure projetée ; panique
-/// `invalid boot info: unmapped` sinon, avant toute lecture), puis de sa
-/// signature et de sa version (panique `invalid boot info` sinon).
+/// `invalid boot info: unmapped` sinon, avant toute lecture), de sa
+/// signature et de sa version (panique `invalid boot info` sinon), puis du
+/// début de la projection physique qu'il annonce (panique `invalid boot
+/// info: bad phys_offset` s'il n'est pas `PHYS_OFFSET`).
 fn validated_boot_info(ptr: *const BootInfo) -> &'static BootInfo {
     if !is_boot_info_address(ptr as u64) {
         panic!("invalid boot info: bad address");
@@ -119,7 +126,11 @@ fn validated_boot_info(ptr: *const BootInfo) -> &'static BootInfo {
     // un chargeur de ce format, qui y a placé des valeurs valides pour chaque
     // champ (énumérations comprises) ; elle reste en mémoire `LOADER_DATA`
     // réservée, jamais modifiée ni libérée pendant toute la vie du noyau.
-    unsafe { &*ptr }
+    let info = unsafe { &*ptr };
+    if !is_valid_phys_offset(info.phys_offset) {
+        panic!("invalid boot info: bad phys_offset");
+    }
+    info
 }
 
 /// Carte mémoire transmise par le chargeur ; panique `invalid boot info:

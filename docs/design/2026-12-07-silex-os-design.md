@@ -497,7 +497,14 @@ Chacun est une version livrable, testée.
     `BootInfo` n'existe avant leur vérification. Le tableau des régions est
     vérifié de même (aligné, au plus `isize::MAX` octets, dans la même
     moitié ; `invalid boot info: bad regions` sinon ; chaque page projetée,
-    `invalid boot info: unmapped` sinon). Si le
+    `invalid boot info: unmapped` sinon). Le champ `phys_offset` doit
+    valoir `PHYS_OFFSET` (`invalid boot info: bad phys_offset` sinon).
+    Aucune région `Usable` transmise ne chevauche une autre région : le
+    chargeur, après normalisation de la carte finale, rogne en place chaque
+    région `Usable` contre toute région qu'elle chevauche (la région non
+    utilisable gagne ; une coupe sans place libre marque la carte
+    tronquée), et le noyau le vérifie (`memory: overlapping regions`
+    sinon). Si le
     chargement échoue avant le saut, tout ce que le chargeur a alloué est
     rendu au firmware. La
     moitié basse de la racine est encore une copie de celle du firmware

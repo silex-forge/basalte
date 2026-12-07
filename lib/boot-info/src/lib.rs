@@ -146,6 +146,13 @@ pub fn is_valid_header(magic: u64, version: u32) -> bool {
     magic == BOOT_INFO_MAGIC && version == BOOT_INFO_VERSION
 }
 
+/// Vrai si `phys_offset`, champ du `BootInfo` reçu, est le début de la
+/// projection physique que le noyau attend (`PHYS_OFFSET`) : le chargeur
+/// y a projeté la mémoire vive, toute autre valeur est un contrat rompu.
+pub fn is_valid_phys_offset(phys_offset: u64) -> bool {
+    phys_offset == PHYS_OFFSET
+}
+
 /// Vrai si `[start, start + len)` est dans la moitié de la projection
 /// physique, `[PHYS_OFFSET, KERNEL_BASE)` (bornes calculées sans
 /// débordement).
@@ -188,7 +195,11 @@ pub const fn boot_flags(truncated: bool, unmapped_reserved: bool) -> u32 {
     flags
 }
 
-/// Total des octets de mémoire `Usable` (saturé à `u64::MAX`).
+/// Total des octets de mémoire `Usable` (saturé à `u64::MAX`). Suppose
+/// qu'aucune région `Usable` n'en chevauche une autre (invariant posé par
+/// le chargeur, `clip_usable`, et vérifié par le noyau,
+/// `has_overlapping_usable`) : sinon un octet serait compté deux fois, ou
+/// compté libre alors qu'il est réservé.
 pub fn usable_bytes(regions: &[MemoryRegion]) -> u64 {
     regions
         .iter()
@@ -203,8 +214,8 @@ pub fn usable_bytes(regions: &[MemoryRegion]) -> u64 {
 /// sans signification.
 ///
 /// Les régions qui se chevauchent sont laissées telles quelles, sans
-/// fusion ni troncature : détecter les chevauchements est l'affaire de
-/// l'appelant.
+/// fusion ni troncature : les régions `Usable` sont ensuite rognées par
+/// `clip_usable`.
 pub fn normalize(regions: &mut [MemoryRegion]) -> usize {
     // Compactage des entrées non vides.
     let mut len = 0;
@@ -230,6 +241,98 @@ pub fn normalize(regions: &mut [MemoryRegion]) -> usize {
         }
     }
     last + 1
+}
+
+/// Vrai si les régions non vides `a` et `b` partagent au moins un octet
+/// (fins saturées à `u64::MAX`).
+fn overlaps(a: &MemoryRegion, b: &MemoryRegion) -> bool {
+    a.page_count != 0 && b.page_count != 0 && a.start < b.end() && b.start < a.end()
+}
+
+/// Région `Usable` des pages entières de `[start, end)` (`None` si aucune).
+fn usable_between(start: u64, end: u64) -> Option<MemoryRegion> {
+    let pages = end.saturating_sub(start) / PAGE_SIZE;
+    (pages != 0).then_some(MemoryRegion {
+        start,
+        page_count: pages,
+        kind: MemoryKind::Usable,
+    })
+}
+
+/// Rogne, en place, chaque région `Usable` des `len` premières de
+/// `regions` (carte déjà normalisée, `regions.len()` places en tout)
+/// contre chaque autre région qu'elle chevauche : la région non
+/// utilisable gagne (une mémoire réservée n'est jamais annoncée libre),
+/// deux régions `Usable` qui se chevauchent n'en font qu'une. Une région
+/// `Usable` qui en contient une autre est coupée en deux : la moitié droite
+/// prend une place libre après les `len` premières ; s'il n'y en a plus,
+/// elle est perdue et la carte est dite tronquée (`truncated`), jamais
+/// écrite au-delà du tableau. Renormalise si quelque chose a changé ;
+/// renvoie la nouvelle longueur. Ni allocation ni service : le chargeur
+/// l'appelle après la sortie des services de démarrage. Ensuite, aucune
+/// région `Usable` ne chevauche une autre région (`has_overlapping_usable`).
+pub fn clip_usable(regions: &mut [MemoryRegion], len: usize) -> FilledRegions {
+    let mut len = len.min(regions.len());
+    let mut truncated = false;
+    let mut changed = false;
+    let mut i = 0;
+    while i < len {
+        let mut j = 0;
+        while regions[i].kind == MemoryKind::Usable && regions[i].page_count != 0 && j < len {
+            let (usable, other) = (regions[i], regions[j]);
+            if j == i || !overlaps(&usable, &other) {
+                j += 1;
+                continue;
+            }
+            changed = true;
+            if other.kind == MemoryKind::Usable {
+                // Union dans `i` ; elle peut chevaucher une région déjà
+                // comparée : on recommence.
+                let start = usable.start.min(other.start);
+                let end = usable.end().max(other.end());
+                regions[i].start = start;
+                regions[i].page_count = (end - start) / PAGE_SIZE;
+                regions[j].page_count = 0;
+                j = 0;
+                continue;
+            }
+            let left = usable_between(usable.start, other.start);
+            let right = usable_between(other.end(), usable.end());
+            match (left, right) {
+                (Some(left), Some(right)) => {
+                    regions[i] = left;
+                    if let Some(slot) = regions.get_mut(len) {
+                        *slot = right;
+                        len += 1;
+                    } else {
+                        truncated = true;
+                    }
+                }
+                (Some(piece), None) | (None, Some(piece)) => regions[i] = piece,
+                (None, None) => regions[i].page_count = 0,
+            }
+            j += 1;
+        }
+        i += 1;
+    }
+    if changed {
+        len = normalize(&mut regions[..len]);
+    }
+    FilledRegions { len, truncated }
+}
+
+/// Vrai si une région `Usable` non vide de `regions` chevauche une autre
+/// région non vide, quelle que soit sa nature : le noyau le vérifie à son
+/// entrée (`memory: overlapping regions`), le chargeur l'ayant exclu par
+/// `clip_usable`.
+pub fn has_overlapping_usable(regions: &[MemoryRegion]) -> bool {
+    regions.iter().enumerate().any(|(i, a)| {
+        a.kind == MemoryKind::Usable
+            && regions
+                .iter()
+                .enumerate()
+                .any(|(j, b)| i != j && overlaps(a, b))
+    })
 }
 
 /// Types de mémoire de la spécification UEFI (`EFI_MEMORY_TYPE`) dont la
@@ -1019,5 +1122,194 @@ mod tests {
             freed_verdict(Some(u64::MAX), Some(0)),
             FreedVerdict::Overfreed(u64::MAX)
         );
+    }
+
+    #[test]
+    fn only_the_expected_phys_offset_is_valid() {
+        assert!(is_valid_phys_offset(PHYS_OFFSET));
+        assert!(!is_valid_phys_offset(0));
+        assert!(!is_valid_phys_offset(PHYS_OFFSET + PAGE_SIZE));
+        assert!(!is_valid_phys_offset(PHYS_OFFSET - PAGE_SIZE));
+        assert!(!is_valid_phys_offset(KERNEL_BASE));
+        assert!(!is_valid_phys_offset(u64::MAX));
+    }
+
+    const P: u64 = PAGE_SIZE;
+
+    /// Carte `map` (normalisée d'abord) rognée dans un tableau de
+    /// `capacity` places ; rend les régions retenues et le drapeau.
+    fn clipped(map: &[MemoryRegion], capacity: usize) -> (std::vec::Vec<MemoryRegion>, bool) {
+        let mut regions = std::vec![region(0, 0, Reserved); capacity];
+        regions[..map.len()].copy_from_slice(map);
+        let len = normalize(&mut regions[..map.len()]);
+        let out = clip_usable(&mut regions, len);
+        assert!(
+            !has_overlapping_usable(&regions[..out.len]),
+            "{:?}",
+            &regions[..out.len]
+        );
+        (regions[..out.len].to_vec(), out.truncated)
+    }
+
+    #[test]
+    fn a_usable_region_overlapped_on_its_left_is_clipped() {
+        let map = [region(P, 4, Usable), region(0, 2, Reserved)];
+        assert_eq!(
+            clipped(&map, 2),
+            (
+                std::vec![region(0, 2, Reserved), region(2 * P, 3, Usable)],
+                false
+            )
+        );
+    }
+
+    #[test]
+    fn a_usable_region_overlapped_on_its_right_is_clipped() {
+        let map = [region(P, 4, Usable), region(4 * P, 4, AcpiNvs)];
+        assert_eq!(
+            clipped(&map, 2),
+            (
+                std::vec![region(P, 3, Usable), region(4 * P, 4, AcpiNvs)],
+                false
+            )
+        );
+    }
+
+    #[test]
+    fn a_usable_region_containing_another_region_is_split_in_two() {
+        let map = [region(0, 16, Usable), region(4 * P, 2, Loader)];
+        assert_eq!(
+            clipped(&map, 3),
+            (
+                std::vec![
+                    region(0, 4, Usable),
+                    region(4 * P, 2, Loader),
+                    region(6 * P, 10, Usable)
+                ],
+                false
+            )
+        );
+    }
+
+    #[test]
+    fn a_usable_region_inside_another_region_disappears() {
+        let map = [region(0, 16, Kernel), region(4 * P, 2, Usable)];
+        assert_eq!(clipped(&map, 2), (std::vec![region(0, 16, Kernel)], false));
+    }
+
+    #[test]
+    fn identical_ranges_keep_only_the_non_usable_region() {
+        let map = [region(8 * P, 4, Usable), region(8 * P, 4, AcpiReclaimable)];
+        assert_eq!(
+            clipped(&map, 2),
+            (std::vec![region(8 * P, 4, AcpiReclaimable)], false)
+        );
+    }
+
+    #[test]
+    fn a_chain_of_overlaps_leaves_only_the_gaps_usable() {
+        let map = [
+            region(0, 16, Usable),
+            region(P, 1, Reserved),
+            region(3 * P, 1, AcpiNvs),
+            region(8 * P, 10, Loader),
+        ];
+        assert_eq!(
+            clipped(&map, 8),
+            (
+                std::vec![
+                    region(0, 1, Usable),
+                    region(P, 1, Reserved),
+                    region(2 * P, 1, Usable),
+                    region(3 * P, 1, AcpiNvs),
+                    region(4 * P, 4, Usable),
+                    region(8 * P, 10, Loader),
+                ],
+                false
+            )
+        );
+        // Deux régions `Usable` qui se chevauchent n'en font qu'une, rognée.
+        let map = [
+            region(0, 8, Usable),
+            region(4 * P, 8, Usable),
+            region(10 * P, 1, Reserved),
+        ];
+        assert_eq!(
+            clipped(&map, 4),
+            (
+                std::vec![
+                    region(0, 10, Usable),
+                    region(10 * P, 1, Reserved),
+                    region(11 * P, 1, Usable)
+                ],
+                false
+            )
+        );
+    }
+
+    #[test]
+    fn a_split_without_room_marks_the_map_truncated_and_never_overflows() {
+        // Deux places : la moitié droite n'a pas de place, elle est perdue
+        // (jamais annoncée utilisable) et la carte est dite tronquée.
+        let map = [region(0, 16, Usable), region(4 * P, 2, Loader)];
+        assert_eq!(
+            clipped(&map, 2),
+            (
+                std::vec![region(0, 4, Usable), region(4 * P, 2, Loader)],
+                true
+            )
+        );
+    }
+
+    #[test]
+    fn a_map_without_overlap_is_left_as_is() {
+        let map = [
+            region(0, 4, Usable),
+            region(4 * P, 4, Reserved),
+            region(8 * P, 4, Usable),
+        ];
+        let (out, truncated) = clipped(&map, 3);
+        assert_eq!(out, map);
+        assert!(!truncated);
+        // Deux régions non utilisables qui se chevauchent ne sont pas
+        // l'affaire de ce rognage (aucune mémoire n'est annoncée libre).
+        let map = [region(0, 4, Reserved), region(2 * P, 4, AcpiNvs)];
+        assert_eq!(clipped(&map, 2), (map.to_vec(), false));
+    }
+
+    #[test]
+    fn overlapping_usable_regions_are_detected() {
+        assert!(!has_overlapping_usable(&[]));
+        assert!(!has_overlapping_usable(&[
+            region(0, 4, Usable),
+            region(4 * P, 4, Reserved)
+        ]));
+        assert!(has_overlapping_usable(&[
+            region(0, 4, Usable),
+            region(3 * P, 4, Reserved)
+        ]));
+        assert!(has_overlapping_usable(&[
+            region(3 * P, 4, Reserved),
+            region(0, 4, Usable)
+        ]));
+        assert!(has_overlapping_usable(&[
+            region(0, 4, Usable),
+            region(2 * P, 1, Usable)
+        ]));
+        // Seules les régions `Usable` comptent ; une région vide ne
+        // chevauche rien.
+        assert!(!has_overlapping_usable(&[
+            region(0, 4, Reserved),
+            region(P, 4, AcpiNvs)
+        ]));
+        assert!(!has_overlapping_usable(&[
+            region(0, 4, Usable),
+            region(P, 0, Reserved)
+        ]));
+        // Fin saturée : pas de débordement.
+        assert!(has_overlapping_usable(&[
+            region(u64::MAX - P, u64::MAX, Usable),
+            region(u64::MAX - 1, 1, Reserved)
+        ]));
     }
 }

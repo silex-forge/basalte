@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.0.82 — 2026-12-07 · « phys_offset vérifié, aucune région libre qui en chevauche une autre »
+
+- Le noyau vérifie le champ `phys_offset` du `BootInfo`, partie du
+  contrat jamais contrôlée jusqu'ici : `invalid boot info: bad
+  phys_offset` s'il ne vaut pas `PHYS_OFFSET` (prédicat pur
+  `silex_boot_info::is_valid_phys_offset`, testé sur l'hôte).
+- Chevauchements de régions : le chargeur, après la normalisation de la
+  carte finale (donc après la sortie des services de démarrage), rogne en
+  place chaque région `Usable` contre toute région qu'elle chevauche —
+  la région non utilisable gagne, deux régions `Usable` qui se
+  chevauchent n'en font qu'une, une région `Usable` qui en contient une
+  autre est coupée en deux et, sans place libre pour la moitié droite,
+  celle-ci est perdue et la carte marquée tronquée, jamais écrite au-delà
+  du tableau. Fonction pure `silex_boot_info::clip_usable`, sans
+  allocation, testée sur l'hôte : chevauchement à gauche, à droite,
+  inclusion dans les deux sens, plages identiques, chaîne de
+  chevauchements, union de deux `Usable`, coupe sans place, carte sans
+  chevauchement inchangée.
+- Le noyau vérifie à son entrée qu'aucune région `Usable` n'en chevauche
+  une autre (`silex_boot_info::has_overlapping_usable`, testé sur
+  l'hôte) et panique sinon : `memory: overlapping regions`. `usable_bytes`
+  documente cet invariant, dont il dépend.
+- Manuel (contrat, étapes du chargeur et du noyau, messages) et
+  conception mis à jour.
+
 ## 0.0.81 — 2026-12-07 · « pas de NX, pas de saut »
 
 - Le chargeur vérifie, dans `boot()` avant toute allocation, que le
