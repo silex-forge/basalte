@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.0.68 — 2026-12-07 · « ne lancer que les tests qui comptent »
+
+- `cargo xtask test <nom>…` n'exécute que les scénarios nommés, dans
+  l'ordre donné, lents compris ; un nom inconnu est refusé avec la liste
+  des noms valides. `cargo xtask test --list` affiche chaque scénario,
+  `normal` ou `lent`, et ce qu'il prouve (nouveau champ `purpose` de
+  `Scenario`). `test` et `test --slow` gardent leur sens ; une option
+  combinée à autre chose est refusée.
+- `cargo xtask check --changed [<git-ref>]` (par défaut `HEAD`) : boucle
+  rapide qui ne lance que ce que les fichiers modifiés (`git diff
+  --name-only --no-renames <ref>` et fichiers non suivis) peuvent toucher.
+  Le plan est une fonction pure (`xtask/src/changed.rs`) des chemins et des
+  manifestes : crates `lib/*` modifiées et leurs dépendantes, de proche en
+  proche, testées sur l'hôte et sous Miri (`xtask` sur l'hôte s'il en
+  dépend) ; clippy du noyau, du chargeur, de `silex-testos` et scénarios
+  QEMU non lents s'ils sont touchés ; `docs` si le manuel change ; tout si
+  `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`, `.cargo/` ou `xtask/`
+  change ; `fmt` toujours. Le plan est affiché avant d'être exécuté et la
+  commande se termine par un rappel : `cargo xtask check` complet reste
+  exigé avant chaque commit. `check` refuse désormais tout autre argument.
+- Étapes de `check` construites par des fonctions communes aux deux modes.
+- Usage, README et manuel (référence des commandes et des messages,
+  guide de l'administrateur, stratégie de test et modules de `xtask` du
+  guide du développeur) à jour.
+
 ## 0.0.67 — 2026-12-07 · « le plan liste la vraie sortie du noyau »
 
 - Plan du jalon 1.1, tâche 7 : « Sortie série exacte du noyau, dans
