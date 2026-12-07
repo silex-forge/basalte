@@ -15,7 +15,7 @@
     <p class="brand">
       <a href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><path class="logo-stone" d="M5 22 10 9.5 20 6.5 26.5 14.5 23.5 25.5 11.5 27.5Z"/><path class="logo-spark" d="M25 1.5l1.3 3.4 3.4 1.3-3.4 1.3L25 10.9l-1.3-3.4-3.4-1.3 3.4-1.3z"/></svg>Silex</a>
       <span class="sub">Manuel</span>
-      <span class="version">0.0.75</span>
+      <span class="version">0.0.76</span>
     </p>
     <nav class="site-nav" aria-label="Pages du manuel">
       <ul>
@@ -540,7 +540,7 @@
           <dt><code>scenario.rs</code></dt>
           <dd>Scénarios, attentes, moniteur (<code>Monitor</code> : arrêt sur texte interdit, délai de grâce <code>GRACE</code>), verdicts ; codes <code>EXIT_SUCCESS</code> (33) et <code>EXIT_FAILURE</code> (35), calculés depuis les valeurs écrites sur <code>isa-debug-exit</code> (<code>silex_arch::qemu</code>), <code>EXIT_TRIPLE_FAULT</code> (0) ; textes attendus repris de <code>silex-bootmenu</code> (<code>MENU_TITLE</code>, <code>render_countdown</code>, <code>LaunchOutcome</code>, module <code>testos</code>).</dd>
           <dt><code>version.rs</code></dt>
-          <dd><code>Version</code> (<code>X.Y.Z</code>), lecture de la version de l'espace de travail et commande <code>bump</code> : toutes les écritures sont calculées avant la première.</dd>
+          <dd><code>Version</code> (<code>X.Y.Z</code>), lecture de la version de l'espace de travail et commande <code>bump</code> : toutes les écritures sont calculées avant la première ; la version des paquets de l'espace de travail dans <code>Cargo.lock</code> est récrite par une fonction pure sur le texte du verrou (<code>set_lock_versions</code>, noms tirés des <code>Cargo.toml</code> des membres), les paquets tiers jamais.</dd>
         </dl>
       </section>
 

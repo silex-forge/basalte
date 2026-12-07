@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.0.76 — 2026-12-07 · « un Cargo.lock jamais en retard »
+
+- `cargo xtask bump` récrit aussi la version des paquets de l'espace de
+  travail dans `Cargo.lock`, par une fonction pure sur le texte du verrou
+  (`set_lock_versions`) : seules les sections `[[package]]` dont le nom est
+  celui d'un membre (lu dans son `Cargo.toml`) changent ; un paquet tiers
+  ou étranger de même version reste tel quel ; un membre absent du verrou
+  est une erreur, sans rien écrire.
+- L'alias `cargo xtask` devient `run --locked -p xtask --` : un
+  `Cargo.lock` en retard est refusé (`cannot update the lock file … because
+  --locked was passed`) au lieu d'être récrit en silence par le premier
+  appel ; les étapes de `check` passaient déjà `--locked`.
+- Tests de l'hôte : verrou récrit paquet par paquet, membre manquant,
+  noms des membres tirés de `members` et des manifestes, `bump` complet
+  sur un dépôt minimal (verrou compris), alias verrouillé.
+- README (commandes), guide de l'administrateur (alias, `bump`), guide du
+  développeur (`version.rs`) et référence (alias, `bump`) mis à jour.
+
 ## 0.0.75 — 2026-12-07 · « BitLocker : la clé de récupération sera demandée »
 
 - Avertissement en évidence là où l'on décide de lancer Windows ou un
