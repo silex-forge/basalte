@@ -15,7 +15,7 @@
     <p class="brand">
       <a href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><path class="logo-stone" d="M5 22 10 9.5 20 6.5 26.5 14.5 23.5 25.5 11.5 27.5Z"/><path class="logo-spark" d="M25 1.5l1.3 3.4 3.4 1.3-3.4 1.3L25 10.9l-1.3-3.4-3.4-1.3 3.4-1.3z"/></svg>Silex</a>
       <span class="sub">Manuel</span>
-      <span class="version">0.0.44</span>
+      <span class="version">0.0.45</span>
     </p>
     <nav class="site-nav" aria-label="Pages du manuel">
       <ul>
@@ -374,13 +374,13 @@ panic: &lt;message&gt;
         <ul>
           <li><strong>Aucune page à la fois inscriptible et exécutable</strong> dans les tables construites par le chargeur : le constructeur de tables refuse une telle projection (un segment du noyau inscriptible et exécutable fait échouer le démarrage).</li>
           <li><strong>NX actif</strong> (<code>EFER.NXE</code>) et <strong>protection en écriture au niveau 0</strong> (<code>CR0.WP</code>) avant le saut dans le noyau ; segments du noyau projetés avec les permissions de l'ELF (texte RX, données constantes R, données RW).</li>
-          <li><strong>Projection de la mémoire physique non exécutable</strong>, sans alias inscriptible du texte ni des données constantes du noyau.</li>
+          <li><strong>Projection de la mémoire physique non exécutable et limitée à la mémoire vive</strong>, sans alias inscriptible du texte ni des données constantes du noyau ; les trous (zone VGA, zones réservées, périphériques, trou PCI) n'y sont pas projetés, ce que le noyau vérifie à chaque démarrage sur l'adresse <code>0xA0000</code> (<samp>paging: physmap excludes non-RAM (0xa0000 unmapped)</samp>).</li>
           <li><strong>Page de garde</strong> non projetée sous la pile du noyau (64 Kio).</li>
           <li><strong>Moitié basse retirée</strong> par le noyau dès son entrée : la projection identité du micrologiciel (inscriptible et exécutable sous OVMF) ne survit pas au passage de relais, et le noyau le vérifie avant d'afficher <samp>paging: lower half unmapped</samp>. Le scénario <code>lowhalf</code> prouve qu'une lecture à <code>0x1000</code> provoque une faute.</li>
           <li><strong>Aucun alias inscriptible du code du noyau</strong> : dans la projection de la mémoire physique, le texte et les données constantes du noyau sont en lecture seule et rien n'est exécutable ; le noyau le vérifie dans ses tables réelles à chaque démarrage (<samp>paging: physmap aliases checked</samp>).</li>
           <li><strong>GDT et IDT propres au noyau</strong>, en mémoire du noyau. L'IDT est vide : toute exception arrête la machine (triple faute) au lieu de sauter dans du code du micrologiciel.</li>
           <li><strong>Code :</strong> <code>#![forbid(unsafe_code)]</code> dans toutes les bibliothèques et dans <code>xtask</code> ; ailleurs, chaque bloc <code>unsafe</code> est justifié par un commentaire <code>// SAFETY:</code> imposé par lint ; bibliothèques vérifiées sous Miri ; une seule dépendance tierce, dans le chargeur.</li>
-          <li><strong>Contrôles du chargeur :</strong> segment du noyau placé sous <code>KERNEL_BASE</code> ou point d'entrée hors de tout segment exécutable refusés ; projection physique limitée à la mémoire vive (les zones de périphériques au-delà ne sont pas projetées) ; en cas d'échec, tout ce qui a été alloué pour le noyau est rendu au micrologiciel avant de lui rendre la main ; une carte mémoire tronquée est signalée par le noyau.</li>
+          <li><strong>Contrôles du chargeur :</strong> segment du noyau placé sous <code>KERNEL_BASE</code> ou point d'entrée hors de tout segment exécutable refusés ; projection physique limitée à la mémoire vive (aucune zone de périphérique ni zone réservée n'est projetée, même entre deux régions de mémoire vive) ; en cas d'échec, tout ce qui a été alloué pour le noyau est rendu au micrologiciel avant de lui rendre la main ; une carte mémoire tronquée est signalée par le noyau.</li>
           <li><strong>Entrées externes :</strong> le fichier ELF et les variables <code>Boot####</code> sont lus par des analyseurs sans <code>unsafe</code>, à arithmétique contrôlée, qui renvoient une erreur typée au lieu de paniquer.</li>
         </ul>
         <h3 id="securite-pas-encore">Pas encore</h3>

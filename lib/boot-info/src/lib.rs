@@ -11,7 +11,10 @@ pub const BOOT_INFO_VERSION: u32 = 3;
 pub const BOOT_INFO_TRUNCATED: u32 = 1 << 0;
 /// Adresse virtuelle de base du noyau.
 pub const KERNEL_BASE: u64 = 0xFFFF_FFFF_8000_0000;
-/// Début de la projection de toute la mémoire physique.
+/// Début de la projection de la mémoire vive : l'adresse physique `p` d'une
+/// région de mémoire vive (`MemoryKind::is_ram_like`) est visible à
+/// `PHYS_OFFSET + p` ; les trous (périphériques, zones réservées) n'y sont
+/// pas projetés.
 pub const PHYS_OFFSET: u64 = 0xFFFF_8000_0000_0000;
 /// Sommet (exclu) de la pile du noyau.
 pub const KERNEL_STACK_TOP: u64 = 0xFFFF_FFFF_C000_0000;
@@ -255,16 +258,27 @@ pub fn fill_regions(
     }
 }
 
-/// Vrai pour la mémoire vive : ce que la projection physique doit couvrir.
-fn is_ram_like(kind: MemoryKind) -> bool {
-    matches!(
-        kind,
-        MemoryKind::Usable
-            | MemoryKind::Loader
-            | MemoryKind::Kernel
-            | MemoryKind::AcpiReclaimable
-            | MemoryKind::AcpiNvs
-    )
+impl MemoryKind {
+    /// Vrai pour la mémoire vive (`Usable`, `Loader`, `Kernel`,
+    /// `AcpiReclaimable`, `AcpiNvs`) : ce que la projection physique couvre,
+    /// et elle seule.
+    pub const fn is_ram_like(self) -> bool {
+        matches!(
+            self,
+            Self::Usable | Self::Loader | Self::Kernel | Self::AcpiReclaimable | Self::AcpiNvs
+        )
+    }
+}
+
+/// Vrai si une région de mémoire vive de `regions` contient l'adresse
+/// physique `addr`.
+pub fn is_ram_like_at(regions: &[MemoryRegion], addr: u64) -> bool {
+    regions.iter().any(|r| {
+        r.kind.is_ram_like()
+            && addr
+                .checked_sub(r.start)
+                .is_some_and(|off| off < r.len_bytes())
+    })
 }
 
 /// Échec de `physmap_end`.
@@ -276,18 +290,18 @@ pub enum PhysmapEndError {
     Overflow,
 }
 
-/// Fin (exclue) de la projection physique : fin de la plus haute région de
-/// mémoire vive non vide (`Usable`, `Loader`, `Kernel`, `AcpiReclaimable`,
-/// `AcpiNvs`), arrondie au multiple supérieur de `align` (une puissance de
-/// deux, typiquement 2 Mio). Les régions `Reserved` au-delà (MMIO, trou
-/// PCI…) ne sont pas projetées.
+/// Fin (exclue) du parcours de la projection physique : fin de la plus
+/// haute région de mémoire vive non vide (`MemoryKind::is_ram_like`),
+/// arrondie au multiple supérieur de `align` (une puissance de deux,
+/// typiquement 2 Mio). Rien n'est projeté au-delà ; en deçà, seule la
+/// mémoire vive l'est.
 pub fn physmap_end(
     regions: impl IntoIterator<Item = MemoryRegion>,
     align: u64,
 ) -> Result<u64, PhysmapEndError> {
     regions
         .into_iter()
-        .filter(|r| is_ram_like(r.kind) && r.page_count != 0)
+        .filter(|r| r.kind.is_ram_like() && r.page_count != 0)
         .map(|r| r.end())
         .max()
         .ok_or(PhysmapEndError::NoRam)?
@@ -636,6 +650,36 @@ mod tests {
         // Une région réservée sous la RAM reste couverte.
         let r = [region(MIB, 1, Reserved), region(4 * MIB, 512, Usable)];
         assert_eq!(physmap_end(r, 2 * MIB), Ok(6 * MIB));
+    }
+
+    #[test]
+    fn ram_like_kinds_are_the_ones_the_physmap_covers() {
+        for kind in [Usable, Loader, Kernel, AcpiReclaimable, AcpiNvs] {
+            assert!(kind.is_ram_like(), "{kind:?}");
+        }
+        assert!(!Reserved.is_ram_like());
+    }
+
+    #[test]
+    fn ram_like_at_looks_for_a_ram_like_region_containing_the_address() {
+        let r = [
+            region(0, 0xA0, Usable),
+            region(0xA_0000, 0x60, Reserved),
+            region(0x10_0000, 16, Loader),
+        ];
+        assert!(is_ram_like_at(&r, 0));
+        assert!(is_ram_like_at(&r, 0x9_FFFF));
+        assert!(!is_ram_like_at(&r, 0xA_0000));
+        assert!(!is_ram_like_at(&r, 0xF_FFFF));
+        assert!(is_ram_like_at(&r, 0x10_0000));
+        assert!(is_ram_like_at(&r, 0x10_FFFF));
+        assert!(!is_ram_like_at(&r, 0x11_0000));
+        assert!(!is_ram_like_at(&[], 0));
+        // Région au sommet de la mémoire : fin saturée, sans débordement.
+        assert!(is_ram_like_at(
+            &[region(u64::MAX - 0xFFF, 1, Usable)],
+            u64::MAX
+        ));
     }
 
     #[test]

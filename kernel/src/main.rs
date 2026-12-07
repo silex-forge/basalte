@@ -16,6 +16,7 @@ use silex_boot_info::{BootInfo, MemoryRegion, is_valid_header, usable_bytes};
 use silex_uart16550::{COM1, Uart};
 
 use exit::{ExitCode, exit_qemu};
+use physmap::NonRamCheck;
 use port::X86Ports;
 
 const BYTES_PER_MIB: u64 = 1024 * 1024;
@@ -37,7 +38,8 @@ pub extern "sysv64" fn _start(boot_info: *const BootInfo) -> ! {
         panic!("selftest");
     }
     let boot_info = validated_boot_info(boot_info);
-    let usable = usable_bytes(regions(boot_info));
+    let regions = regions(boot_info);
+    let usable = usable_bytes(regions);
     println!("memory: {} MiB usable", usable / BYTES_PER_MIB);
     if boot_info.is_truncated() {
         println!("memory: map truncated");
@@ -48,6 +50,16 @@ pub extern "sysv64" fn _start(boot_info: *const BootInfo) -> ! {
     println!("paging: lower half unmapped");
     physmap::check_kernel_aliases(takeover::active_root());
     println!("paging: physmap aliases checked");
+    match physmap::check_non_ram_unmapped(takeover::active_root(), regions) {
+        NonRamCheck::Unmapped => println!(
+            "paging: physmap excludes non-RAM ({:#x} unmapped)",
+            physmap::NON_RAM_SAMPLE
+        ),
+        NonRamCheck::ListedAsRam => println!(
+            "paging: physmap non-RAM check skipped ({:#x} listed as RAM)",
+            physmap::NON_RAM_SAMPLE
+        ),
+    }
     if cfg!(feature = "selftest-lowhalf") {
         println!("lowhalf: probing");
         let _ = takeover::probe_low_byte();

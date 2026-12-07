@@ -1,12 +1,13 @@
-//! Tables de pages actives atteintes par la projection physique, et contrôle
-//! de l'alias du noyau dans cette projection : aucun alias de son texte ou
-//! de ses données constantes n'y est inscriptible, aucun n'est exécutable.
+//! Tables de pages actives atteintes par la projection physique, et
+//! contrôles de cette projection : aucun alias du texte ou des données
+//! constantes du noyau n'y est inscriptible, aucun n'est exécutable ; une
+//! adresse qui n'est pas de la mémoire vive n'y est pas projetée.
 
 use core::hint::black_box;
 use core::sync::atomic::AtomicU8;
 
-use silex_boot_info::PHYS_OFFSET;
-use silex_paging::{PhysAddr, Table, TableAccess, VirtAddr, check_physmap_alias};
+use silex_boot_info::{MemoryRegion, PHYS_OFFSET, is_ram_like_at};
+use silex_paging::{PhysAddr, Table, TableAccess, VirtAddr, check_physmap_alias, translate};
 
 /// Accès aux tables de pages par la projection physique. Ne se construit
 /// que par `PhysmapTables::new`, dont le contrat rend sûre la méthode
@@ -71,4 +72,40 @@ pub fn check_kernel_aliases(root: PhysAddr) {
             panic!("physmap alias of {name} ({addr:#x}): {err}");
         }
     }
+}
+
+/// Adresse physique témoin d'un trou de la mémoire vive : début de la zone
+/// VGA historique (`0xA0000`-`0xBFFFF`), jamais de la mémoire vive sur un
+/// PC.
+pub const NON_RAM_SAMPLE: u64 = 0xA_0000;
+
+/// Issue de `check_non_ram_unmapped`.
+pub enum NonRamCheck {
+    /// L'alias de `NON_RAM_SAMPLE` n'est pas projeté.
+    Unmapped,
+    /// La carte mémoire range `NON_RAM_SAMPLE` dans la mémoire vive : il
+    /// est alors légitimement projeté, rien n'est contrôlé.
+    ListedAsRam,
+}
+
+/// Contrôle, dans les tables actives de racine `root`, que l'alias de
+/// `NON_RAM_SAMPLE` n'est pas projeté : la projection physique ne couvre
+/// que la mémoire vive. Contrôle sauté si `regions` (carte transmise par
+/// le chargeur) range cette adresse dans la mémoire vive. Panique si
+/// l'alias est projeté.
+pub fn check_non_ram_unmapped(root: PhysAddr, regions: &[MemoryRegion]) -> NonRamCheck {
+    if is_ram_like_at(regions, NON_RAM_SAMPLE) {
+        return NonRamCheck::ListedAsRam;
+    }
+    let Ok(alias) = VirtAddr::new(PHYS_OFFSET + NON_RAM_SAMPLE) else {
+        panic!("physmap alias of {NON_RAM_SAMPLE:#x}: non-canonical address");
+    };
+    // SAFETY: seules la racine active et les tables qu'elle désigne sont
+    // parcourues (par `translate`), en lecture ; rien d'autre ne les
+    // emprunte pendant l'appel.
+    let mut tables = unsafe { PhysmapTables::new() };
+    if translate(&mut tables, root, alias).is_some() {
+        panic!("physmap maps {NON_RAM_SAMPLE:#x}, which is not RAM");
+    }
+    NonRamCheck::Unmapped
 }

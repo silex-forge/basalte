@@ -4,6 +4,7 @@
 
 use crate::addr::{PhysAddr, VirtAddr};
 use crate::mapper::{PageSize, TableAccess, translate};
+use crate::segment::MapFailure;
 
 /// Plage physique occupée par le noyau (segment ou pile).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -16,48 +17,175 @@ pub struct KernelRange {
     pub writable: bool,
 }
 
-/// Page de la projection physique à poser à une adresse donnée ; jamais
-/// exécutable.
+/// Plage physique de mémoire vive (régions `Usable`, `Loader`, `Kernel`,
+/// `AcpiReclaimable`, `AcpiNvs` de la carte du firmware) : ce que la
+/// projection physique couvre, et rien d'autre.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub struct PhysmapPage {
-    pub size: PageSize,
-    pub writable: bool,
+pub struct RamRange {
+    /// Début (aligné sur 4 Kio).
+    pub start: PhysAddr,
+    /// Longueur en octets (multiple de 4 Kio).
+    pub len: u64,
+}
+
+/// Vrai si `[a, a + a_len)` et `[b, b + b_len)` ont au moins un octet en
+/// commun (bornes calculées sans débordement).
+fn overlaps(a: u64, a_len: u64, b: u64, b_len: u64) -> bool {
+    a_len != 0 && b_len != 0 && ((a >= b && a - b < b_len) || (b >= a && b - a < a_len))
 }
 
 impl KernelRange {
-    /// Vrai si la plage contient au moins un octet de `[start, start + len)`
-    /// (bornes calculées sans débordement).
+    /// Vrai si la plage contient au moins un octet de `[start, start + len)`.
     fn overlaps(&self, start: u64, len: u64) -> bool {
-        let (a, b) = (self.start.as_u64(), start);
-        self.len != 0 && len != 0 && ((a >= b && a - b < len) || (b >= a && b - a < self.len))
+        overlaps(self.start.as_u64(), self.len, start, len)
+    }
+}
+
+impl RamRange {
+    /// Vrai si la plage contient au moins un octet de `[start, start + len)`.
+    fn overlaps(&self, start: u64, len: u64) -> bool {
+        overlaps(self.start.as_u64(), self.len, start, len)
+    }
+
+    /// Octets couverts depuis `addr` jusqu'à la fin de la plage ; `None` si
+    /// `addr` n'est pas dans la plage.
+    fn covered_from(&self, addr: u64) -> Option<u64> {
+        let offset = addr.checked_sub(self.start.as_u64())?;
+        (offset < self.len).then(|| self.len - offset)
+    }
+}
+
+/// Vrai si l'union des plages de `ram` couvre tout `[start, start + len)` ;
+/// les plages peuvent être dans le désordre, se toucher ou se chevaucher.
+fn ram_covers(ram: &[RamRange], start: u64, len: u64) -> bool {
+    let (mut cursor, mut left) = (start, len);
+    while left > 0 {
+        // Plus longue avancée possible depuis `cursor` ; jamais nulle.
+        let Some(advance) = ram.iter().filter_map(|r| r.covered_from(cursor)).max() else {
+            return false;
+        };
+        if advance >= left {
+            return true;
+        }
+        // `advance < left` : `cursor + advance < start + len`, sans débordement.
+        cursor += advance;
+        left -= advance;
+    }
+    true
+}
+
+/// Page de la projection physique à poser (ou non) à une adresse donnée ;
+/// une page posée n'est jamais exécutable.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum PhysmapPage {
+    /// Rien à projeter sur ces octets : aucune mémoire vive.
+    Unmapped(PageSize),
+    /// Une page de `size` octets, inscriptible ou non.
+    Mapped { size: PageSize, writable: bool },
+}
+
+impl PhysmapPage {
+    /// Octets que couvre cette décision : la décision suivante porte sur
+    /// l'adresse qui les suit.
+    pub const fn size(self) -> PageSize {
+        match self {
+            Self::Unmapped(size) | Self::Mapped { size, .. } => size,
+        }
     }
 }
 
 /// Page à poser à `addr` dans la projection physique (`addr` est le début
 /// d'un bloc de 2 Mio, ou d'une trame de 4 Kio dans un bloc découpé) :
-/// - un bloc de 2 Mio sans aucune trame du noyau reste une page de 2 Mio
-///   inscriptible ;
-/// - un bloc qui en contient est découpé en pages de 4 Kio : une trame du
-///   noyau n'est inscriptible que si sa plage l'est, les autres le sont.
-pub fn physmap_page(kernel: &[KernelRange], addr: PhysAddr) -> PhysmapPage {
-    let size_2m = PageSize::Size2M.bytes();
+/// - un bloc de 2 Mio sans aucun octet de mémoire vive n'est pas projeté ;
+/// - un bloc entièrement en mémoire vive et sans trame du noyau est une
+///   page de 2 Mio inscriptible ;
+/// - tout autre bloc est découpé en pages de 4 Kio : une trame sans mémoire
+///   vive n'est pas projetée ; une trame du noyau n'est inscriptible que si
+///   sa plage l'est ; les autres trames de mémoire vive le sont.
+pub fn physmap_page(kernel: &[KernelRange], ram: &[RamRange], addr: PhysAddr) -> PhysmapPage {
+    let (size_4k, size_2m) = (PageSize::Size4K.bytes(), PageSize::Size2M.bytes());
     let chunk = addr.as_u64() & !(size_2m - 1);
-    if !kernel.iter().any(|r| r.overlaps(chunk, size_2m)) {
-        return PhysmapPage {
+    if !ram.iter().any(|r| r.overlaps(chunk, size_2m)) {
+        return PhysmapPage::Unmapped(PageSize::Size2M);
+    }
+    if ram_covers(ram, chunk, size_2m) && !kernel.iter().any(|r| r.overlaps(chunk, size_2m)) {
+        return PhysmapPage::Mapped {
             size: PageSize::Size2M,
             writable: true,
         };
     }
-    let frame = addr.as_u64() & !(PageSize::Size4K.bytes() - 1);
+    let frame = addr.as_u64() & !(size_4k - 1);
+    if !ram.iter().any(|r| r.overlaps(frame, size_4k)) {
+        return PhysmapPage::Unmapped(PageSize::Size4K);
+    }
     // Toutes les plages qui contiennent la trame comptent, pas seulement la
     // première : avec des plages qui se chevauchent, une seule plage en
     // lecture seule suffit à retirer l'écriture.
     let writable = kernel
         .iter()
-        .all(|r| !r.overlaps(frame, PageSize::Size4K.bytes()) || r.writable);
-    PhysmapPage {
+        .all(|r| !r.overlaps(frame, size_4k) || r.writable);
+    PhysmapPage::Mapped {
         size: PageSize::Size4K,
         writable,
+    }
+}
+
+/// Plus grand nombre de plages de mémoire vive retenues (après fusion des
+/// plages contiguës).
+pub const MAX_RAM_RANGES: usize = 256;
+
+/// Plages de mémoire vive retenues par le chargeur pour la projection
+/// physique, au plus `MAX_RAM_RANGES`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RamRanges {
+    ranges: [RamRange; MAX_RAM_RANGES],
+    len: usize,
+}
+
+impl Default for RamRanges {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl RamRanges {
+    pub const fn new() -> Self {
+        Self {
+            ranges: [RamRange {
+                start: PhysAddr::new(0),
+                len: 0,
+            }; MAX_RAM_RANGES],
+            len: 0,
+        }
+    }
+
+    /// Ajoute `range`, fusionnée avec la dernière plage si elle la
+    /// prolonge exactement (cartes du firmware triées : une région `Loader`
+    /// qui suit une région `Usable`, par exemple) ; une plage vide est
+    /// ignorée. `TooManyRamRanges` (sans rien changer) si c'est plein.
+    pub fn push(&mut self, range: RamRange) -> Result<(), MapFailure> {
+        if range.len == 0 {
+            return Ok(());
+        }
+        if let Some(last) = self.ranges[..self.len].last_mut()
+            && last.start.as_u64().checked_add(last.len) == Some(range.start.as_u64())
+            && let Some(len) = last.len.checked_add(range.len)
+        {
+            last.len = len;
+            return Ok(());
+        }
+        let slot = self
+            .ranges
+            .get_mut(self.len)
+            .ok_or(MapFailure::TooManyRamRanges)?;
+        *slot = range;
+        self.len += 1;
+        Ok(())
+    }
+
+    /// Plages retenues, dans l'ordre d'ajout.
+    pub fn as_slice(&self) -> &[RamRange] {
+        &self.ranges[..self.len]
     }
 }
 
@@ -159,6 +287,7 @@ mod tests {
     use super::*;
 
     const MIB: u64 = 1024 * 1024;
+    const UNMAPPED_2M: Option<(PageSize, bool)> = None;
 
     fn range(start: u64, len: u64, writable: bool) -> KernelRange {
         KernelRange {
@@ -168,9 +297,30 @@ mod tests {
         }
     }
 
+    fn ram(start: u64, len: u64) -> RamRange {
+        RamRange {
+            start: PhysAddr::new(start),
+            len,
+        }
+    }
+
+    /// Toute la mémoire physique adressable est de la mémoire vive.
+    const ALL_RAM: [RamRange; 1] = [RamRange {
+        start: PhysAddr::new(0),
+        len: 1 << 52,
+    }];
+
+    /// Décision à `addr` : `Some((taille, inscriptible))` si une page est
+    /// posée, `None` sinon (la taille sautée est vérifiée à part).
+    fn decide(addr: u64, kernel: &[KernelRange], ram: &[RamRange]) -> Option<(PageSize, bool)> {
+        match physmap_page(kernel, ram, PhysAddr::new(addr)) {
+            PhysmapPage::Mapped { size, writable } => Some((size, writable)),
+            PhysmapPage::Unmapped(_) => None,
+        }
+    }
+
     fn page(addr: u64, kernel: &[KernelRange]) -> (PageSize, bool) {
-        let p = physmap_page(kernel, PhysAddr::new(addr));
-        (p.size, p.writable)
+        decide(addr, kernel, &ALL_RAM).expect("toute la mémoire est vive")
     }
 
     #[test]
@@ -249,9 +399,169 @@ mod tests {
             range(4 * MIB, 0, false),
             range(u64::MAX - 0xFFF, 0x1000, false),
         ];
-        assert_eq!(page(4 * MIB, &kernel), (PageSize::Size2M, true));
+        // Mémoire vive jusqu'au tout dernier octet adressable.
+        let top_ram = [ram(0, u64::MAX), ram(u64::MAX - 0xFFF, 0x1000)];
+        assert_eq!(
+            decide(4 * MIB, &kernel, &top_ram),
+            Some((PageSize::Size2M, true))
+        );
         let top_chunk = u64::MAX - (2 * MIB - 1);
-        assert_eq!(page(top_chunk, &kernel), (PageSize::Size4K, true));
-        assert_eq!(page(u64::MAX - 0xFFF, &kernel), (PageSize::Size4K, false));
+        assert_eq!(
+            decide(top_chunk, &kernel, &top_ram),
+            Some((PageSize::Size4K, true))
+        );
+        assert_eq!(
+            decide(u64::MAX - 0xFFF, &kernel, &top_ram),
+            Some((PageSize::Size4K, false))
+        );
+    }
+
+    #[test]
+    fn a_chunk_entirely_in_ram_is_one_2m_page() {
+        let r = [ram(2 * MIB, 2 * MIB)];
+        assert_eq!(decide(2 * MIB, &[], &r), Some((PageSize::Size2M, true)));
+        // Couvert par l'union de plages contiguës, données dans le désordre
+        // (une région `Usable` puis une région `Loader`, par exemple).
+        let r = [ram(3 * MIB, MIB), ram(2 * MIB, MIB)];
+        assert_eq!(decide(2 * MIB, &[], &r), Some((PageSize::Size2M, true)));
+        // … ou qui se chevauchent.
+        let r = [ram(2 * MIB, MIB + 0x1000), ram(3 * MIB, MIB)];
+        assert_eq!(decide(2 * MIB, &[], &r), Some((PageSize::Size2M, true)));
+    }
+
+    #[test]
+    fn a_chunk_without_ram_is_not_mapped_at_all() {
+        let r = [ram(0, 2 * MIB), ram(6 * MIB, 2 * MIB)];
+        for chunk in [2 * MIB, 4 * MIB, 8 * MIB] {
+            assert_eq!(
+                physmap_page(&[], &r, PhysAddr::new(chunk)),
+                PhysmapPage::Unmapped(PageSize::Size2M),
+                "{chunk:#x}"
+            );
+        }
+        assert_eq!(decide(0, &[], &[]), UNMAPPED_2M);
+    }
+
+    #[test]
+    fn a_chunk_straddling_a_hole_maps_only_its_ram_frames() {
+        // Bloc 0 : mémoire vive sous 0xA0000, trou (VGA, ROM) jusqu'à
+        // 0x100000, mémoire vive ensuite.
+        let r = [ram(0, 0xA_0000), ram(0x10_0000, 8 * MIB)];
+        assert_eq!(decide(0, &[], &r), Some((PageSize::Size4K, true)));
+        assert_eq!(decide(0x9_F000, &[], &r), Some((PageSize::Size4K, true)));
+        assert_eq!(
+            physmap_page(&[], &r, PhysAddr::new(0xA_0000)),
+            PhysmapPage::Unmapped(PageSize::Size4K)
+        );
+        assert_eq!(decide(0xF_F000, &[], &r), None);
+        assert_eq!(decide(0x10_0000, &[], &r), Some((PageSize::Size4K, true)));
+        // Le bloc suivant, entièrement vif, reste une page de 2 Mio.
+        assert_eq!(decide(2 * MIB, &[], &r), Some((PageSize::Size2M, true)));
+    }
+
+    #[test]
+    fn a_chunk_ending_in_a_hole_maps_up_to_the_last_ram_frame() {
+        let r = [ram(0, 3 * MIB - 0x1000)];
+        assert_eq!(decide(0, &[], &r), Some((PageSize::Size2M, true)));
+        assert_eq!(
+            decide(3 * MIB - 0x2000, &[], &r),
+            Some((PageSize::Size4K, true))
+        );
+        assert_eq!(decide(3 * MIB - 0x1000, &[], &r), None);
+        assert_eq!(decide(4 * MIB - 0x1000, &[], &r), None);
+        assert_eq!(decide(4 * MIB, &[], &r), UNMAPPED_2M);
+    }
+
+    #[test]
+    fn a_chunk_with_ram_and_kernel_text_is_split_with_per_frame_rights() {
+        // Texte du noyau (lecture seule) dans un bloc vif sauf sa dernière
+        // trame (réservée au firmware).
+        let r = [ram(4 * MIB, 2 * MIB - 0x1000)];
+        let kernel = [range(4 * MIB + 0x2000, 0x1000, false)];
+        assert_eq!(decide(4 * MIB, &kernel, &r), Some((PageSize::Size4K, true)));
+        assert_eq!(
+            decide(4 * MIB + 0x2000, &kernel, &r),
+            Some((PageSize::Size4K, false))
+        );
+        assert_eq!(
+            decide(4 * MIB + 0x3000, &kernel, &r),
+            Some((PageSize::Size4K, true))
+        );
+        assert_eq!(decide(6 * MIB - 0x1000, &kernel, &r), None);
+        // Le même bloc entièrement vif : découpé à cause du noyau seul.
+        let r = [ram(4 * MIB, 2 * MIB)];
+        assert_eq!(
+            decide(6 * MIB - 0x1000, &kernel, &r),
+            Some((PageSize::Size4K, true))
+        );
+    }
+
+    #[test]
+    fn ram_boundaries_are_exact_to_the_frame() {
+        // Une seule trame vive au milieu d'un bloc : elle seule est posée.
+        let r = [ram(8 * MIB + 0x5000, 0x1000)];
+        assert_eq!(decide(8 * MIB + 0x4000, &[], &r), None);
+        assert_eq!(
+            decide(8 * MIB + 0x5000, &[], &r),
+            Some((PageSize::Size4K, true))
+        );
+        assert_eq!(decide(8 * MIB + 0x6000, &[], &r), None);
+        // Une plage qui finit pile sur une frontière de 2 Mio ne fait pas
+        // projeter le bloc suivant, et une plage qui commence pile sur une
+        // frontière ne fait pas projeter le bloc précédent.
+        let r = [ram(2 * MIB, 2 * MIB)];
+        assert_eq!(decide(0, &[], &r), UNMAPPED_2M);
+        assert_eq!(decide(2 * MIB, &[], &r), Some((PageSize::Size2M, true)));
+        assert_eq!(decide(4 * MIB, &[], &r), UNMAPPED_2M);
+        // Une plage vide ne compte pas.
+        assert_eq!(decide(0, &[], &[ram(0x1000, 0)]), UNMAPPED_2M);
+    }
+
+    #[test]
+    fn the_decision_size_tells_how_far_to_advance() {
+        assert_eq!(
+            PhysmapPage::Unmapped(PageSize::Size2M).size(),
+            PageSize::Size2M
+        );
+        assert_eq!(
+            PhysmapPage::Mapped {
+                size: PageSize::Size4K,
+                writable: false
+            }
+            .size(),
+            PageSize::Size4K
+        );
+    }
+
+    #[test]
+    fn ram_ranges_merge_contiguous_ranges_and_skip_empty_ones() {
+        let mut ranges = RamRanges::new();
+        assert_eq!(ranges.push(ram(0, 0x1000)), Ok(()));
+        assert_eq!(ranges.push(ram(0x1000, 0x2000)), Ok(()));
+        assert_eq!(ranges.push(ram(0x8000, 0)), Ok(()));
+        assert_eq!(ranges.push(ram(0x8000, 0x1000)), Ok(()));
+        assert_eq!(ranges.as_slice(), &[ram(0, 0x3000), ram(0x8000, 0x1000)]);
+        assert!(RamRanges::new().as_slice().is_empty());
+        // Une fusion qui déborderait garde deux plages.
+        let mut top = RamRanges::new();
+        top.push(ram(u64::MAX - 0x1FFF, 0x1000)).unwrap();
+        top.push(ram(u64::MAX - 0xFFF, 0x1000)).unwrap();
+        assert_eq!(top.as_slice(), &[ram(u64::MAX - 0x1FFF, 0x2000)]);
+    }
+
+    #[test]
+    fn ram_ranges_refuse_more_than_their_capacity() {
+        let mut ranges = RamRanges::new();
+        for i in 0..MAX_RAM_RANGES as u64 {
+            // Une trame sur deux : rien ne fusionne.
+            assert_eq!(ranges.push(ram(i * 0x2000, 0x1000)), Ok(()));
+        }
+        let extra = ram(MAX_RAM_RANGES as u64 * 0x2000, 0x1000);
+        assert_eq!(ranges.push(extra), Err(MapFailure::TooManyRamRanges));
+        assert_eq!(ranges.as_slice().len(), MAX_RAM_RANGES);
+        // Une plage contiguë à la dernière fusionne encore, même pleine.
+        let last = ram((MAX_RAM_RANGES as u64 - 1) * 0x2000 + 0x1000, 0x1000);
+        assert_eq!(ranges.push(last), Ok(()));
+        assert_eq!(ranges.as_slice().last().unwrap().len, 0x2000);
     }
 }

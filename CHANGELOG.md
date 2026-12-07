@@ -1,5 +1,44 @@
 # Changelog
 
+## 0.0.45 — 2026-12-07 · « Projection physique limitée à la mémoire vive »
+
+- Chargeur : la projection physique à `PHYS_OFFSET` ne couvre plus que la
+  mémoire vive (`Usable`, `Loader`, `Kernel`, `AcpiReclaimable`,
+  `AcpiNvs`). Jusqu'ici, tout bloc de 2 Mio de 0 à la fin de la plus haute
+  région de mémoire vive était projeté en lecture et écriture, trous
+  compris : zone VGA et ROM historiques, régions réservées, et, avec de la
+  mémoire au-delà de 4 Gio, tout le trou PCI (tampon d'affichage, IOAPIC,
+  APIC local). Désormais un bloc sans mémoire vive n'est pas projeté, un
+  bloc entièrement vif et sans trame du noyau reste une page de 2 Mio, tout
+  autre bloc est découpé en pages de 4 Kio posées pour ses seules trames
+  vives.
+- `silex-paging` : `physmap_page` prend aussi les plages de mémoire vive
+  (`RamRange`) et rend `PhysmapPage::Unmapped(taille)` ou
+  `PhysmapPage::Mapped { size, writable }` ; `RamRanges` retient au plus
+  256 plages en fusionnant les plages contiguës (`MapFailure::TooManyRamRanges`,
+  `too many memory ranges`). Tests sur l'hôte : bloc entièrement vif (une
+  plage, plages contiguës dans le désordre, plages qui se chevauchent),
+  bloc à cheval sur un trou, bloc sans mémoire vive, bloc vif avec du texte
+  du noyau, trames à chaque frontière, sommet de la mémoire.
+- `silex-boot-info` : `MemoryKind::is_ram_like` (public) et
+  `is_ram_like_at(régions, adresse)`, testés sur l'hôte ; doc de
+  `PHYS_OFFSET` et de `physmap_end` à jour.
+- Chargeur : la carte est relevée une fois (`memory::physical_memory` : fin
+  du parcours et plages vives) ; la zone du `BootInfo` et des régions est
+  vérifiée projetée et inscriptible avant le passage de relais
+  (`cannot map kernel: boot info outside the physical mapping` sinon).
+- Noyau : nouveau contrôle après celui des alias, l'alias de `0xA0000`
+  (zone VGA, jamais de la mémoire vive) ne doit pas être projeté —
+  `paging: physmap excludes non-RAM (0xa0000 unmapped)`, panique
+  `physmap maps 0xa0000, which is not RAM` sinon ; contrôle sauté (et dit)
+  si la carte transmise range cette adresse dans la mémoire vive. Le
+  scénario `boot` attend la nouvelle ligne (refuse la ligne « skipped »).
+  Avec l'ancienne projection, le noyau paniquait sur ce contrôle.
+- Conception (§ 6.3), plan, guides de l'utilisateur, de l'administrateur,
+  du développeur et référence : projection décrite telle qu'elle est
+  (mémoire vive seule, trous non projetés), nouvelles lignes et nouveaux
+  messages.
+
 ## 0.0.44 — 2026-12-07 · « Limites connues complétées »
 
 - README (« Limites connues »), guide de l'utilisateur, guide de

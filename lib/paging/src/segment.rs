@@ -23,6 +23,11 @@ pub enum MapFailure {
     TooManySegments,
     /// La carte mémoire ne contient aucune mémoire vive à projeter.
     NoUsableMemory,
+    /// Plus de `MAX_RAM_RANGES` plages de mémoire vive à projeter.
+    TooManyRamRanges,
+    /// Une page du `BootInfo` ou des régions n'est pas dans la projection
+    /// physique : le noyau ne pourrait pas les lire.
+    HandoffUnmapped,
 }
 
 impl From<MapError> for MapFailure {
@@ -40,6 +45,8 @@ impl core::fmt::Display for MapFailure {
             Self::BadAddress => f.write_str("address overflow or non-canonical address"),
             Self::TooManySegments => f.write_str("too many kernel segments"),
             Self::NoUsableMemory => f.write_str("no usable memory"),
+            Self::TooManyRamRanges => f.write_str("too many memory ranges"),
+            Self::HandoffUnmapped => f.write_str("boot info outside the physical mapping"),
         }
     }
 }
@@ -264,6 +271,11 @@ mod tests {
             ),
             (MapFailure::TooManySegments, "too many kernel segments"),
             (MapFailure::NoUsableMemory, "no usable memory"),
+            (MapFailure::TooManyRamRanges, "too many memory ranges"),
+            (
+                MapFailure::HandoffUnmapped,
+                "boot info outside the physical mapping",
+            ),
         ];
         for (failure, text) in cases {
             assert_eq!(failure.to_string(), text);

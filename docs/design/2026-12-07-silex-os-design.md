@@ -371,8 +371,9 @@ Chacun est une version livrable, testée.
     vise un autre support, et si le firmware ne donne pas la partition du
     chargeur, Silex peut figurer dans son propre menu.
 - **Noyau en moitié haute** de l'espace d'adressage ; la mémoire vive y est
-  aussi projetée, à `PHYS_OFFSET` (détail et limites ci-dessous : RAM
-  seulement, pages de 4 Kio là où se trouve le noyau).
+  aussi projetée, à `PHYS_OFFSET` (détail et limites ci-dessous : mémoire
+  vive seulement, trous non projetés, pages de 4 Kio là où se trouve le
+  noyau et en bordure des trous).
 - **Passage de relais (contrat chargeur → noyau)** :
   - *Le chargeur garantit*, au saut vers le point d'entrée : interruptions
     coupées, `EFER.NXE` et `CR0.WP` actifs ; `CR3` désigne une table racine
@@ -380,17 +381,27 @@ Chacun est une version livrable, testée.
     (pages de 4 Kio, droits du segment, `global`, jamais à la fois
     inscriptibles et exécutables ; tout segment sous `KERNEL_BASE` est
     refusé), la pile (16 pages RW NX `global` sous `KERNEL_STACK_TOP`, page
-    de garde en dessous) et la mémoire physique à `PHYS_OFFSET` jusqu'à la
-    fin de la plus haute région de mémoire vive, arrondie à 2 Mio (`Usable`,
-    `Loader`, `Kernel`, `AcpiReclaimable`, `AcpiNvs` ; les régions `Reserved`
-    au-delà, MMIO comprises, ne sont pas projetées) (jamais exécutable ; une trame du
-    noyau n'y est inscriptible que si son segment l'est ; les blocs de 2 Mio
-    qui contiennent une trame du noyau sont découpés en pages de 4 Kio, les
-    autres sont des pages de 2 Mio inscriptibles). Rien n'est projeté
-    au-delà de la fin de cette projection : en particulier pas le tampon
-    d'affichage du GOP (sous QEMU à `0x8000_0000`, au-dessus des 256 Mio de
-    RAM) ; `FramebufferInfo.addr` est une adresse physique que le noyau ne
-    doit pas lire à travers `PHYS_OFFSET` tant qu'un jalon ultérieur ne l'a
+    de garde en dessous) et, à `PHYS_OFFSET`, la mémoire vive et elle
+    seule : les régions `Usable`, `Loader`, `Kernel`, `AcpiReclaimable` et
+    `AcpiNvs` de la carte relevée après l'allocation du noyau, jusqu'à la
+    fin de la plus haute d'entre elles (jamais exécutable ; un bloc de
+    2 Mio entièrement vif et sans trame du noyau est une page de 2 Mio
+    inscriptible ; un bloc sans mémoire vive n'est pas projeté ; tout autre
+    bloc est découpé en pages de 4 Kio, posées pour ses seules trames de
+    mémoire vive, et une trame du noyau n'y est inscriptible que si son
+    segment l'est). Les trous de la mémoire vive ne sont donc pas projetés :
+    zone VGA et ROM historiques (`0xA0000`-`0xFFFFF`), régions `Reserved`
+    et de services d'exécution du firmware, MMIO, trou PCI, même sous la
+    plus haute région de mémoire vive (le noyau vérifie que l'alias de
+    `0xA0000` n'est pas projeté : `paging: physmap excludes non-RAM (0xa0000
+    unmapped)`). Le `BootInfo`, les régions et toutes les tables de pages
+    sont en mémoire `LOADER_DATA` prise sur la mémoire vive de cette carte
+    (déjà allouée, ou libre quand elle l'a été), donc projetée (le chargeur le vérifie pour le `BootInfo` et les
+    régions : `cannot map kernel: boot info outside the physical mapping`
+    sinon). En particulier le tampon d'affichage du GOP (sous QEMU à
+    `0x8000_0000`, au-dessus des 256 Mio de RAM) n'est pas projeté ;
+    `FramebufferInfo.addr` est une adresse physique que le noyau ne doit pas
+    lire à travers `PHYS_OFFSET` tant qu'un jalon ultérieur ne l'a
     pas projetée (avec les droits d'un périphérique). La carte doit contenir
     de la mémoire vive, sinon le chargement est refusé (`cannot map
     kernel: no usable memory`). `rsp = KERNEL_STACK_TOP − 8` : une adresse
@@ -419,7 +430,10 @@ Chacun est une version livrable, testée.
     dans la projection physique d'une adresse de son texte, de ses données
     constantes, de ses données et de sa pile : feuille de 4 Kio sur la même
     trame, NX, inscriptible seulement pour les données et la pile
-    (`paging: physmap aliases checked`, panique sinon).
+    (`paging: physmap aliases checked`, panique sinon), puis que l'alias de
+    `0xA0000`, qui n'est jamais de la mémoire vive, n'est pas projeté (sauf
+    si la carte transmise le range dans la mémoire vive : contrôle sauté,
+    ligne `paging: physmap non-RAM check skipped (0xa0000 listed as RAM)`).
 - **Interruptions** : APIC local + minuterie APIC calibrée par le compteur
   TSC. Les tables ACPI ne sont lues que pour trouver les APIC (table MADT).
   Les points d'entrée d'interruption sont écrits en assembleur (`global_asm!`

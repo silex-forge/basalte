@@ -13,7 +13,10 @@ pub use mapper::{
     TableAccess, Translation, clear_lower_half, lower_half_is_clear, root_from_cr3, translate,
     uses_five_level_paging, visit_tables,
 };
-pub use physmap::{AliasError, KernelRange, PhysmapPage, check_physmap_alias, physmap_page};
+pub use physmap::{
+    AliasError, KernelRange, MAX_RAM_RANGES, PhysmapPage, RamRange, RamRanges, check_physmap_alias,
+    physmap_page,
+};
 pub use segment::{KernelRanges, MAX_KERNEL_RANGES, MapFailure, SegmentPages, plan_segment};
 
 #[cfg(test)]
