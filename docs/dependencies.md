@@ -5,11 +5,13 @@
 Toute dépendance tierce est listée ici avec sa raison. Le noyau et `xtask`
 n'en ont aucune.
 
-### `uefi` 0.42.0 — chargeur (`silex-boot`) uniquement
+### `uefi` 0.42.0 — chargeur (`silex-boot`) et outil de test (`silex-testos`)
 
 - **Raison :** interface UEFI du chargeur (table système, services de
   démarrage, système de fichiers de l'ESP, GOP, table de configuration ACPI,
-  carte mémoire, sortie des services de démarrage). Elle est absente du
+  carte mémoire, sortie des services de démarrage ; pour le menu de
+  démarrage : variables `BootOrder`/`Boot####`, clavier, minuterie,
+  `LoadImage`/`StartImage`). Elle est absente du
   système une fois le noyau lancé : rien de cette crate ne s'exécute après le
   passage de relais.
 - **Fonctionnalités :** aucune (`default-features = false`) — ni allocateur
@@ -20,6 +22,12 @@ n'en ont aucune.
   0.10.4) ; macros procédurales, exécutées à la compilation seulement :
   `uefi-macros` 0.20.0, `ptr_meta_derive` 0.3.2, `syn` 3.0.10, `quote`
   1.0.47, `proc-macro2` 1.0.107, `unicode-ident` 1.0.27.
+
+- **`silex-testos`** (`test/testos`, hors `default-members`) : application
+  UEFI de test qui joue « l'autre système » dans les scénarios QEMU du menu
+  de démarrage (inscription de `Boot0100`, lancement par le chargeur). Même
+  version de `uefi`, mêmes fonctionnalités (aucune) ; elle n'est jamais
+  livrée avec Silex.
 
 ## Chaînes d'outils
 

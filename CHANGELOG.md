@@ -1,5 +1,42 @@
 # Changelog
 
+## 0.0.17 — 2026-12-07 · « Menu de démarrage : Silex lance les autres systèmes connus du firmware »
+
+- Le chargeur lit `BootOrder` puis chaque `Boot####` avant de charger le
+  noyau, et garde les autres systèmes amorçables (au plus 8) ; une entrée
+  illisible, trop grande ou mal formée est ignorée. Sans autre système :
+  aucun menu, aucune attente, démarrage de Silex comme avant.
+- Menu `Silex boot menu` en lignes simples sur la console, réaffiché à chaque
+  changement de sélection ou de seconde, compte à rebours de 3 s vers Silex ;
+  chiffres, Entrée et flèches haut/bas. Choisir un autre système le lance par
+  `LoadImage`/`StartImage` avec ses données optionnelles comme options de
+  chargement ; en cas d'échec ou de retour : `boot: error: cannot start
+  <description>` et retour au menu, compte à rebours arrêté.
+- `silex-bootmenu` : traduction des touches UEFI (`key_from_uefi`), menu sans
+  compte à rebours (`Menu::without_countdown`), texte du menu
+  (`render_menu`), nom des variables `Boot####` (`boot_variable_name`), le
+  tout testé sur l'hôte.
+- Nouvelle application UEFI de test `silex-testos` (`test/testos`, hors
+  `default-members`) : inscrit `Boot0100` (`Silex test OS`,
+  `\EFI\testos\testos.efi`) et l'ajoute à `BootOrder`, ou annonce
+  `testos: started` ; arrête QEMU par `isa-debug-exit`.
+- Harnais : scénarios `menu-default` (démarrage de Silex au bout du compte à
+  rebours) et `chainload` (touche `2` envoyée sur la console série, lancement
+  de `silex-testos`). Les scénarios `register_testos` font une exécution
+  d'inscription vérifiée puis l'exécution vérifiée, avec le même fichier de
+  variables et des ESP distinctes (`target/esp/<scénario>/register|run`).
+- Harnais : textes interdits par scénario (`forbids`) — `boot` refuse
+  `Silex boot menu`, `chainload` refuse `boot: ok` ; `run_with_timeout`
+  écrit un texte sur l'entrée de QEMU après un déclencheur.
+- `cargo xtask check` : nouvelle étape `clippy-testos` (huit étapes).
+- Correctif : sur délai dépassé, la fin de la sortie du processus tué
+  (lignes en file et ligne inachevée) est désormais recueillie avant le
+  rapport d'échec.
+- Correctif : la copie des variables OVMF remplace l'ancienne copie et est
+  rendue inscriptible (elle héritait des droits du modèle installé : un
+  modèle en lecture seule donnait une copie inutilisable par QEMU et
+  impossible à remplacer).
+
 ## 0.0.16 — 2026-12-07 · « Filtre des entrées durci »
 
 - `file_path_of` coupe le chemin au premier zéro UTF-16 aligné, comme le
