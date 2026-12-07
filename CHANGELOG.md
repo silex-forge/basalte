@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.0.69 — 2026-12-07 · « intégration continue »
+
+- Nouveau workflow `.github/workflows/ci.yml` (`CI`) : à chaque poussée,
+  sur toute branche, et à chaque demande de fusion, un travail sur
+  `ubuntu-24.04` (45 minutes au plus, lecture seule du dépôt, exécution
+  précédente de la même référence annulée) installe `qemu-system-x86` et
+  `ovmf`, la chaîne de `rust-toolchain.toml` et le nightly de Miri (`miri`,
+  `rust-src`), met en cache `~/.cargo/registry`, `~/.cargo/git` et
+  `target` (clé : `Cargo.lock`, `rust-toolchain.toml`, nightly), puis lance
+  `cargo xtask check`, `cargo xtask test --slow` et `cargo xtask dist`, et
+  conserve l'archive comme artefact `silex-esp`. `SILEX_NO_KVM=1` et
+  `SILEX_TEST_TIMEOUT=180` pour tout le travail.
+- Le nightly de Miri reste défini dans `xtask` (`MIRI_TOOLCHAIN`) : le
+  workflow le répète, et le test
+  `the_ci_workflow_installs_the_miri_nightly_of_xtask` échoue s'ils
+  diffèrent.
+- `check --changed` : un changement dans `.github/` lance clippy et les
+  tests de `xtask` sur l'hôte.
+- Workflow non encore exécuté : il le sera à la première poussée.
+- Manuel : la section « Intégration continue » décrit le workflow (fin de
+  l'encadré « Prévu ») ; README : badge `CI` et scénario lent lancé par
+  l'intégration continue.
+
 ## 0.0.68 — 2026-12-07 · « ne lancer que les tests qui comptent »
 
 - `cargo xtask test <nom>…` n'exécute que les scénarios nommés, dans

@@ -1,0 +1,75 @@
+# Intégration continue de Silex : la vérification complète, le scénario
+# lent, puis l'archive de la partition EFI, sur chaque poussée et chaque
+# demande de fusion.
+name: CI
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+
+permissions:
+  contents: read
+
+# Une nouvelle poussée sur la même référence annule l'exécution en cours.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  # Les machines hébergées n'offrent pas KVM de façon garantie : émulation.
+  SILEX_NO_KVM: "1"
+  SILEX_TEST_TIMEOUT: "180"
+  # Nightly figé de Miri : la constante `MIRI_TOOLCHAIN` de
+  # xtask/src/check.rs, qu'un test de xtask compare à cette ligne.
+  MIRI_TOOLCHAIN: nightly-2026-12-06
+
+jobs:
+  check:
+    name: check, test --slow, dist
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: QEMU et OVMF
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends qemu-system-x86 ovmf
+          ls -l /usr/share/OVMF/OVMF_CODE_4M.fd /usr/share/OVMF/OVMF_VARS_4M.fd
+
+      - name: Chaîne Rust de rust-toolchain.toml
+        # Sans argument, rustup installe la chaîne du fichier, avec ses
+        # composants et ses cibles.
+        run: |
+          rustup toolchain install
+          rustup show
+
+      - name: Nightly de Miri
+        run: |
+          rustup toolchain install "$MIRI_TOOLCHAIN" --profile minimal --component miri,rust-src
+          cargo "+$MIRI_TOOLCHAIN" miri setup
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-cargo-${{ env.MIRI_TOOLCHAIN }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+
+      - name: cargo xtask check
+        run: cargo xtask check </dev/null
+
+      - name: cargo xtask test --slow
+        run: cargo xtask test --slow </dev/null
+
+      - name: cargo xtask dist
+        run: cargo xtask dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: silex-esp
+          path: target/dist/silex-*-esp.tar.gz
+          if-no-files-found: error

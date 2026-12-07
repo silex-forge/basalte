@@ -1,9 +1,11 @@
 # Silex
 
+[![CI](https://github.com/yrbane/silex/actions/workflows/ci.yml/badge.svg)](https://github.com/yrbane/silex/actions/workflows/ci.yml)
+
 Un système d'exploitation écrit de zéro en Rust : micro-noyau à capacités,
 léger, rapide, sans couche de rétrocompatibilité.
 
-**État : 0.0.68 — jalon 1.1 en cours.** Silex démarre sous QEMU : le
+**État : 0.0.69 — jalon 1.1 en cours.** Silex démarre sous QEMU : le
 chargeur UEFI propose dans un menu les autres systèmes connus du
 micrologiciel (et sait les lancer), puis charge le noyau, qui affiche sur le port série sa bannière, la
 mémoire utilisable et le résultat de ses contrôles de pagination, puis
@@ -19,8 +21,8 @@ variables qui n'est pas de l'Unicode valide est refusée, sauf pour les
 chemins d'OVMF, lus tels quels). `cargo xtask test
 --slow` lance les seuls scénarios lents, exclus de `test` et de `check` :
 `watchdog` (environ 6 minutes) vérifie que le menu, arrêté, n'est pas
-interrompu par le chien de garde du firmware (5 minutes) ; à lancer en
-intégration continue à part. `cargo xtask test <nom>…` ne lance que les
+interrompu par le chien de garde du firmware (5 minutes) ; l'intégration
+continue (`.github/workflows/ci.yml`) le lance après `check`. `cargo xtask test <nom>…` ne lance que les
 scénarios nommés (lents compris) et `cargo xtask test --list` les énumère ;
 `cargo xtask check --changed [<git-ref>]` ne lance que ce que les fichiers
 modifiés peuvent toucher : c'est une boucle rapide, `cargo xtask check`
