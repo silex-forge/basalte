@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.0.21 — 2026-12-07 · « Segments du noyau contrôlés, raisons des refus de projection »
+
+- `silex-elf` : nouvelle erreur `EntryOutsideCode` (« entry point outside
+  executable segments ») quand le point d'entrée ne tombe dans aucun
+  segment `PT_LOAD` exécutable, vérifiée par `parse` sans débordement ;
+  tests hôte (entrée dans le texte, juste après, avant, absente, segment
+  non `PT_LOAD`, haut de l'espace d'adressage).
+- Chargeur : tout segment sous `KERNEL_BASE` est refusé avant allocation
+  (il ferait parcourir au `Mapper` les tables recopiées du firmware), de
+  même qu'un segment inscriptible et exécutable.
+- `cannot map kernel` porte désormais sa raison :
+  `boot: error: cannot map kernel: <raison>` (`segment below kernel base`,
+  `writable and executable segment`, `too many kernel segments`, texte du
+  `MapError`…) ; `MapError` de `silex-paging` reçoit un `Display`, testé.
+- La pile du noyau est projetée `global`, comme ses segments.
+- Banc de test : l'ESP d'un scénario est décrite par `KernelImage`
+  (`Built`, `Garbage`, `LowerHalfSegment`) ; nouveau scénario
+  `lowhalf-segment` dont le dernier segment `PT_LOAD` du noyau est déplacé
+  à `0x400000` (fonction pure `move_last_load_segment`, testée) et qui
+  attend `boot: error: cannot map kernel: segment below kernel base`.
+- Spécification §6.3 : contrat du passage de relais (ce que le chargeur
+  garantit, ce que le noyau fait en premier) ; le plan ne prévoit plus le
+  retrait de la moitié basse « au jalon 1.2 ».
+
 ## 0.0.20 — 2026-12-07 · « Le noyau retire la moitié basse »
 
 - Le noyau reprend la main dès son entrée (module `takeover`, seul lieu de

@@ -349,6 +349,30 @@ Chacun est une version livrable, testée.
     machine où Secure Boot est activé.
 - **Noyau en moitié haute** de l'espace d'adressage ; toute la mémoire
   physique y est projetée d'un bloc.
+- **Passage de relais (contrat chargeur → noyau)** :
+  - *Le chargeur garantit*, au saut vers le point d'entrée : interruptions
+    coupées, `EFER.NXE` et `CR0.WP` actifs ; `CR3` désigne une table racine
+    neuve dont la moitié haute contient seulement les segments du noyau
+    (pages de 4 Kio, droits du segment, `global`, jamais à la fois
+    inscriptibles et exécutables ; tout segment sous `KERNEL_BASE` est
+    refusé), la pile (16 pages RW NX `global` sous `KERNEL_STACK_TOP`, page
+    de garde en dessous) et la mémoire physique à `PHYS_OFFSET` jusqu'à la
+    fin de la plus haute région de la carte (jamais exécutable ; une trame du
+    noyau n'y est inscriptible que si son segment l'est) ; `rsp =
+    KERNEL_STACK_TOP` avec une adresse de retour nulle empilée ; `rdi` =
+    adresse du `BootInfo` dans la projection physique, dont le tableau des
+    régions est lui aussi à une adresse de la projection physique. La
+    moitié basse de la racine est encore une copie de celle du firmware
+    (projection identité, RWX sous OVMF) : elle ne sert qu'au chargeur
+    jusqu'au saut, et rien de ce que reçoit le noyau n'y pointe.
+  - *Le noyau fait d'abord*, avant tout le reste : il charge sa propre GDT
+    (nul, code 64 bits, données), recharge `CS` et les registres de
+    données, charge une IDT vide (limite 0 : jusqu'au jalon 1.3, toute
+    exception est une triple faute), puis met à zéro les entrées 0 à 255 de
+    la table racine et recharge `CR3`. Il vérifie ensuite, en relisant la
+    racine, que la moitié basse est vide (`paging: lower half unmapped`) ;
+    le scénario `lowhalf` prouve qu'une lecture à `0x1000` fait alors
+    s'arrêter la machine.
 - **Interruptions** : APIC local + minuterie APIC calibrée par le compteur
   TSC. Les tables ACPI ne sont lues que pour trouver les APIC (table MADT).
   Les points d'entrée d'interruption sont écrits en assembleur (`global_asm!`

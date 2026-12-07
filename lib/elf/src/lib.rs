@@ -43,6 +43,8 @@ pub enum ElfError {
     FileSizeExceedsMemSize,
     /// Adresse virtuelle non alignée sur une page de 4 Kio.
     MisalignedSegment,
+    /// Point d'entrée hors de tout segment `PT_LOAD` exécutable.
+    EntryOutsideCode,
 }
 
 impl fmt::Display for ElfError {
@@ -57,6 +59,7 @@ impl fmt::Display for ElfError {
             Self::SegmentOutOfBounds => "segment out of file bounds",
             Self::FileSizeExceedsMemSize => "segment file size exceeds memory size",
             Self::MisalignedSegment => "segment address not page aligned",
+            Self::EntryOutsideCode => "entry point outside executable segments",
         };
         f.write_str(text)
     }
@@ -80,6 +83,15 @@ pub struct Segment<'a> {
     /// Octets présents dans le fichier.
     pub data: &'a [u8],
     pub flags: SegmentFlags,
+}
+
+impl Segment<'_> {
+    /// Vrai si `addr` tombe dans `[virt_addr, virt_addr + mem_size)`, sans
+    /// débordement.
+    fn contains(&self, addr: u64) -> bool {
+        addr.checked_sub(self.virt_addr)
+            .is_some_and(|offset| offset < self.mem_size)
+    }
 }
 
 /// Exécutable ELF64 validé, emprunté à ses octets.
@@ -117,7 +129,8 @@ fn read_u64(bytes: &[u8], at: usize) -> Result<u64, ElfError> {
 }
 
 impl<'a> ElfFile<'a> {
-    /// Valide l'en-tête et tous les segments `PT_LOAD`.
+    /// Valide l'en-tête, tous les segments `PT_LOAD` et le point d'entrée
+    /// (dans un segment `PT_LOAD` exécutable).
     pub fn parse(bytes: &'a [u8]) -> Result<Self, ElfError> {
         if bytes.len() < EHDR_SIZE {
             return Err(ElfError::TooShort);
@@ -162,6 +175,12 @@ impl<'a> ElfFile<'a> {
         };
         for index in 0..phnum {
             file.segment_at(index)?;
+        }
+        if !file
+            .segments()
+            .any(|s| s.flags.execute && s.contains(entry))
+        {
+            return Err(ElfError::EntryOutsideCode);
         }
         Ok(file)
     }

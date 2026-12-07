@@ -193,9 +193,69 @@ fn truncated_program_header_table_is_too_short() {
 fn ignores_non_load_segments() {
     let mut note = seg(0, b"note", 4, R);
     note.p_type = PT_NOTE;
-    let bytes = elf(&[note]);
+    let bytes = elf(&[seg(0xFFFF_FFFF_8000_0000, b"code", 0x1000, R | X), note]);
     let f = ElfFile::parse(&bytes).unwrap();
-    assert_eq!(f.segments().count(), 0);
+    assert_eq!(f.segments().count(), 1);
+}
+
+/// Remplace `e_entry`.
+fn with_entry(mut bytes: Vec<u8>, entry: u64) -> Vec<u8> {
+    put(&mut bytes, 24, &entry.to_le_bytes());
+    bytes
+}
+
+fn code_and_data() -> Vec<u8> {
+    elf(&[
+        seg(0xFFFF_FFFF_8000_0000, b"code", 0x2000, R | X),
+        seg(0xFFFF_FFFF_8000_2000, b"da", 0x1000, R | W),
+    ])
+}
+
+#[test]
+fn entry_anywhere_inside_an_executable_segment_is_accepted() {
+    for entry in [
+        0xFFFF_FFFF_8000_0000,
+        0xFFFF_FFFF_8000_1234,
+        0xFFFF_FFFF_8000_1FFF,
+    ] {
+        let bytes = with_entry(code_and_data(), entry);
+        assert_eq!(ElfFile::parse(&bytes).unwrap().entry(), entry);
+    }
+}
+
+#[test]
+fn entry_outside_every_executable_segment_is_rejected() {
+    // Juste après le texte (dans les données, non exécutables), avant lui,
+    // et très loin.
+    for entry in [0xFFFF_FFFF_8000_2000, 0xFFFF_FFFF_7FFF_FFFF, 0] {
+        let bytes = with_entry(code_and_data(), entry);
+        assert_eq!(
+            ElfFile::parse(&bytes).err(),
+            Some(ElfError::EntryOutsideCode),
+            "entrée {entry:#x}"
+        );
+    }
+}
+
+#[test]
+fn entry_requires_an_executable_load_segment() {
+    let mut note = seg(0xFFFF_FFFF_8000_0000, b"note", 0x1000, R | X);
+    note.p_type = PT_NOTE;
+    assert_eq!(
+        ElfFile::parse(&elf(&[note])).err(),
+        Some(ElfError::EntryOutsideCode)
+    );
+    assert_eq!(
+        ElfFile::parse(&elf(&[])).err(),
+        Some(ElfError::EntryOutsideCode)
+    );
+}
+
+#[test]
+fn entry_check_does_not_overflow_at_the_top_of_memory() {
+    let top = 0xFFFF_FFFF_FFFF_F000;
+    let bytes = elf(&[seg(top, b"code", u64::MAX, R | X)]);
+    assert_eq!(ElfFile::parse(&bytes).unwrap().entry(), top);
 }
 
 #[test]
@@ -203,4 +263,8 @@ fn display_texts_are_short_english() {
     use std::string::ToString;
     assert_eq!(ElfError::BadMagic.to_string(), "bad ELF magic");
     assert_eq!(ElfError::TooShort.to_string(), "ELF file too short");
+    assert_eq!(
+        ElfError::EntryOutsideCode.to_string(),
+        "entry point outside executable segments"
+    );
 }

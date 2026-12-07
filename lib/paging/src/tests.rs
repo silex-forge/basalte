@@ -453,3 +453,21 @@ fn a_single_lower_half_entry_is_detected() {
     root[0] = 0x8000_0000_0000_0000;
     assert!(!lower_half_is_clear(&root), "toute valeur non nulle compte");
 }
+
+#[test]
+fn map_errors_have_short_english_texts() {
+    use std::string::ToString;
+    assert_eq!(
+        MapError::OutOfFrames.to_string(),
+        "out of page-table frames"
+    );
+    assert_eq!(MapError::AlreadyMapped.to_string(), "page already mapped");
+    assert_eq!(
+        MapError::Misaligned.to_string(),
+        "misaligned or out-of-range address"
+    );
+    assert_eq!(
+        MapError::WritableExecutable.to_string(),
+        "writable and executable page"
+    );
+}

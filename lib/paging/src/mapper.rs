@@ -103,6 +103,17 @@ pub enum MapError {
     WritableExecutable,
 }
 
+impl core::fmt::Display for MapError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(match self {
+            Self::OutOfFrames => "out of page-table frames",
+            Self::AlreadyMapped => "page already mapped",
+            Self::Misaligned => "misaligned or out-of-range address",
+            Self::WritableExecutable => "writable and executable page",
+        })
+    }
+}
+
 /// Construit les tables de pages à partir d'une racine (PML4) déjà mise à zéro.
 pub struct Mapper<'a, A: FrameAllocator, T: TableAccess> {
     root: PhysAddr,

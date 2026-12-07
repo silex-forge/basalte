@@ -461,7 +461,7 @@ Séquence, dans l'ordre :
 1. Lire `\silex\kernel.elf` sur le volume d'où le chargeur a démarré.
 2. `ElfFile::parse`. En cas d'erreur : afficher `boot: error: <Display de l'erreur>` sur la console UEFI et renvoyer `Status::LOAD_ERROR`. Même traitement, avec un texte propre, pour : fichier absent (`kernel not found`), mémoire insuffisante (`out of memory`), projection refusée (`cannot map kernel`).
 3. Pour chaque segment : allouer des pages (type mémoire UEFI personnalisé réservé au noyau), copier `data`, mettre à zéro le reste jusqu'à `mem_size`.
-4. Créer une table racine neuve. Recopier telles quelles ses entrées 0 à 255 depuis la table racine du firmware (le chargeur reste ainsi projeté après le changement de `CR3` ; le noyau retirera cette moitié basse au jalon 1.2). Puis, avec `Mapper` :
+4. Créer une table racine neuve. Recopier telles quelles ses entrées 0 à 255 depuis la table racine du firmware (le chargeur reste ainsi projeté après le changement de `CR3` ; le noyau retire cette moitié basse dès son entrée — décidé en 0.0.20, voir spec §6.3). Puis, avec `Mapper` :
    - segments du noyau, pages de 4 Kio, permissions du segment (`executable = flags.execute`, `writable = flags.write`), `global` ;
    - pile : `KERNEL_STACK_PAGES` pages RW non exécutables se terminant à `KERNEL_STACK_TOP` ; la page juste en dessous reste non projetée ;
    - toute la mémoire physique de 0 à `highest_address`, arrondie à 2 Mio, à `PHYS_OFFSET`, pages de 2 Mio, RW non exécutables.
