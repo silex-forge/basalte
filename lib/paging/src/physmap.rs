@@ -3,7 +3,9 @@
 //! droits que le segment qui la contient.
 
 use crate::addr::{PhysAddr, VirtAddr};
-use crate::mapper::{PageSize, TableAccess, translate};
+use silex_arch::TABLE_ENTRIES;
+
+use crate::mapper::{LOWER_HALF_ENTRIES, PageSize, TableAccess, translate, visit_tables};
 use crate::segment::MapFailure;
 
 /// Plage physique occupée par le noyau (segment ou pile).
@@ -458,6 +460,37 @@ pub fn check_physmap_aliases<T: TableAccess>(
         checked += 1;
     }
     Ok(checked)
+}
+
+/// Contrôle du chargeur avant le passage de relais : tout ce que le noyau
+/// lit par la projection physique y est. La racine `root`, chaque table
+/// atteinte depuis la moitié haute de la racine (la moitié basse, recopiée
+/// du micrologiciel, disparaît à l'entrée du noyau) et chaque plage de
+/// `kernel` (segments et pile) doivent être couvertes selon `covered`
+/// (adresse physique, longueur), en pratique `PhysicalMemory::covers` ;
+/// sinon `OutsidePhysicalMapping`.
+pub fn check_reachable_by_kernel<T: TableAccess>(
+    access: &mut T,
+    root: PhysAddr,
+    kernel: &[KernelRange],
+    covered: &mut impl FnMut(u64, u64) -> bool,
+) -> Result<(), MapFailure> {
+    let page = PageSize::Size4K.bytes();
+    let mut reachable = covered(root.as_u64(), page);
+    visit_tables(
+        access,
+        root,
+        LOWER_HALF_ENTRIES..TABLE_ENTRIES,
+        &mut |frame| reachable &= covered(frame.as_u64(), page),
+    );
+    reachable &= kernel
+        .iter()
+        .all(|range| covered(range.start.as_u64(), range.len));
+    if reachable {
+        Ok(())
+    } else {
+        Err(MapFailure::OutsidePhysicalMapping)
+    }
 }
 
 #[cfg(test)]

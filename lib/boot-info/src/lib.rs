@@ -27,6 +27,12 @@ pub const PHYS_OFFSET: u64 = 0xFFFF_8000_0000_0000;
 /// au-delà (adresses physiques de plus de 47 bits) n'est pas projetée, et
 /// le noyau la reçoit `Reserved` (voir `reserve_unmapped`).
 pub const PHYSMAP_LIMIT: u64 = KERNEL_BASE - PHYS_OFFSET;
+/// Plus haute adresse physique que le chargeur accepte pour ses pages
+/// (allocation UEFI `MaxAddress`) : le dernier octet que la projection
+/// physique peut recevoir. Tables de pages, segments, pile et zone du
+/// `BootInfo` restent ainsi lisibles par le noyau, même sur une machine
+/// dont la mémoire vive dépasse `PHYSMAP_LIMIT`.
+pub const LOADER_ALLOCATION_MAX: u64 = PHYSMAP_LIMIT - 1;
 // La pile du noyau et sa page de garde sont au-dessus de `KERNEL_BASE`.
 const _: () = assert!(KERNEL_BASE < KERNEL_STACK_GUARD);
 /// Sommet (exclu) de la pile du noyau.
@@ -1122,6 +1128,16 @@ mod tests {
             freed_verdict(Some(u64::MAX), Some(0)),
             FreedVerdict::Overfreed(u64::MAX)
         );
+    }
+
+    #[test]
+    fn loader_allocations_end_at_the_last_byte_the_physical_mapping_reaches() {
+        // Dernier octet permis : son alias est encore dans la projection…
+        assert!(in_physmap_half(PHYS_OFFSET + LOADER_ALLOCATION_MAX, 1));
+        // … l'octet suivant n'y est plus.
+        assert!(!in_physmap_half(PHYS_OFFSET + LOADER_ALLOCATION_MAX + 1, 1));
+        // Une page qui finit au dernier octet permis commence sur une trame.
+        assert_eq!((LOADER_ALLOCATION_MAX + 1) % PAGE_SIZE, 0);
     }
 
     #[test]

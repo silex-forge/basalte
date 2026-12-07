@@ -10,7 +10,7 @@ isolés qui ne peuvent agir que sur ce qu'on leur a explicitement confié.
 Le but à long terme : démarrer sur un bureau graphique avec gestionnaire de
 fichiers, terminal, réseau, SSH et compilateur Rust.
 
-**État : 0.0.95 — jalon 1.1 terminé.** Le jalon 1.1, premier des huit de
+**État : 0.0.96 — jalon 1.1 terminé.** Le jalon 1.1, premier des huit de
 l'étape 1, est terminé ; la version 0.1.0 le publie. Silex démarre
 sous QEMU, se vérifie lui-même, écrit sur le port série et sait passer la
 main à un autre système. Il n'y a pas encore de bureau, ni de processus, ni
@@ -38,8 +38,8 @@ de fichiers : le noyau affiche ses contrôles puis arrête la machine.
   port série et arrête QEMU en échec.
 - **Vérification automatique** : une commande, `cargo xtask check`, enchaîne
   formatage, clippy, tests sur l'hôte, vérification du manuel, Miri et
-  23 scénarios QEMU qui démarrent réellement Silex et lisent sa sortie
-  série ; un 24e scénario, lent, éprouve le chien de garde du
+  24 scénarios QEMU qui démarrent réellement Silex et lisent sa sortie
+  série ; un 25e scénario, lent, éprouve le chien de garde du
   micrologiciel.
 - **Intégration continue** sur GitHub Actions, et archive de la partition
   de démarrage (`cargo xtask dist`).
@@ -88,7 +88,7 @@ particuliers) :
 ```text
 BdsDxe: loading Boot0002 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
 BdsDxe: starting Boot0002 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
-silex 0.0.95
+silex 0.0.96
 memory: 249 MiB usable
 paging: lower half unmapped
 paging: physmap aliases checked (21 pages)
@@ -213,6 +213,13 @@ L'étape 1 est découpée en huit jalons ; le jalon 1.N donne la version
   le bit NX de la valeur lue (le processeur virtuel de QEMU l'offre
   toujours) ; la lecture matérielle de `CPUID` sur un processeur sans NX
   n'est pas éprouvée.
+- Mémoire vive au-delà de 128 Tio moins 2 Gio (`PHYSMAP_LIMIT`) : ni
+  projetée ni utilisable, le noyau la reçoit réservée. Le chargeur prend
+  toutes ses pages en dessous et vérifie, avant le passage de relais, que
+  le noyau pourra lire ses tables de pages, ses segments et sa pile
+  (`boot: error: cannot map kernel: kernel memory outside the physical
+  mapping` sinon, prouvé par le scénario `outside-physmap`) ; une machine
+  réelle aussi grande n'a jamais été essayée.
 - Reconnaissance de Silex dans le menu : une entrée est prise pour Silex
   si elle désigne son fichier (en général `\EFI\BOOT\BOOTX64.EFI`) sur sa
   partition. Deux cas restent imparfaits :

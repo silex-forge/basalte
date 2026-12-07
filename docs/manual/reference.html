@@ -15,7 +15,7 @@
     <p class="brand">
       <a href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><path class="logo-stone" d="M5 22 10 9.5 20 6.5 26.5 14.5 23.5 25.5 11.5 27.5Z"/><path class="logo-spark" d="M25 1.5l1.3 3.4 3.4 1.3-3.4 1.3L25 10.9l-1.3-3.4-3.4-1.3 3.4-1.3z"/></svg>Silex</a>
       <span class="sub">Manuel</span>
-      <span class="version">0.0.95</span>
+      <span class="version">0.0.96</span>
     </p>
     <nav class="site-nav" aria-label="Pages du manuel">
       <ul>
@@ -132,7 +132,8 @@
               <tr><td><samp>kernel stack guard page mapped</samp></td><td>Une fois segments, pile et projection physique posés, la page de garde sous la pile se traduit en quelque chose. Ne devrait jamais arriver (les segments qui la touchent sont refusés avant, la projection physique est sous <code>KERNEL_BASE</code>).</td></tr>
               <tr><td><samp>too many kernel segments</samp></td><td>Plus de 16 plages (segments non vides et pile).</td></tr>
               <tr><td><samp>too many memory ranges</samp></td><td>Plus de 256 plages de mémoire vive disjointes dans la carte du micrologiciel, une fois fusionnées toutes celles qui se touchent ou se chevauchent (la carte est triée d'abord : seule une mémoire vraiment fragmentée atteint la limite).</td></tr>
-              <tr><td><samp>boot info outside the physical mapping</samp></td><td>Une page de la zone du <code>BootInfo</code> et des régions n'est pas projetée, inscriptible, dans la projection physique : le noyau ne pourrait pas la lire. Ne devrait jamais arriver (la zone est prise sur la mémoire libre de la carte projetée).</td></tr>
+              <tr><td><samp>boot info outside the physical mapping</samp></td><td>Une page de la zone du <code>BootInfo</code> et des régions n'est pas projetée, inscriptible, dans la projection physique : le noyau ne pourrait pas la lire. Ne devrait jamais arriver (la zone est prise sur la mémoire libre de la carte projetée, sous <code>LOADER_ALLOCATION_MAX</code>).</td></tr>
+              <tr><td><samp>kernel memory outside the physical mapping</samp></td><td>Dernier contrôle avant la sortie des services de démarrage : la table racine du noyau, une de ses tables de pages, un segment ou la pile n'est pas couvert par la projection physique, par laquelle le noyau les lit ; refusé plutôt qu'une triple faute muette dans le noyau, et tout ce qui a été alloué est rendu (prouvé par le scénario <code>outside-physmap</code>, <samp>boot: freed</samp>). Ne devrait jamais arriver : le chargeur alloue toutes ses pages sous <code>LOADER_ALLOCATION_MAX</code> (<code>PHYSMAP_LIMIT − 1</code>).</td></tr>
               <tr><td><samp>no usable memory</samp></td><td>La carte mémoire du micrologiciel ne contient aucune trame de mémoire vive sous <code>PHYSMAP_LIMIT</code> (128 Tio moins 2 Gio) : il n'y aurait rien à projeter à <code>PHYS_OFFSET</code>.</td></tr>
               <tr><td><samp>out of page-table frames</samp></td><td>Plus de trame pour une table intermédiaire.</td></tr>
               <tr><td><samp>page already mapped</samp></td><td>Deux segments se recouvrent, ou conflit avec une page de 2 Mio.</td></tr>

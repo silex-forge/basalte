@@ -501,9 +501,17 @@ Chacun est une version livrable, testée.
     `0xA0000` n'est pas projeté : `paging: physmap excludes non-RAM (0xa0000
     unmapped)`). Le `BootInfo`, les régions et toutes les tables de pages
     sont en mémoire `LOADER_DATA` prise sur la mémoire vive de cette carte
-    (déjà allouée, ou libre quand elle l'a été), donc projetée (le chargeur le vérifie pour le `BootInfo` et les
-    régions : `cannot map kernel: boot info outside the physical mapping`
-    sinon). La projection est décidée sur une carte antérieure à la carte
+    (déjà allouée, ou libre quand elle l'a été). Toutes les pages du
+    chargeur sont allouées sous `LOADER_ALLOCATION_MAX` = `PHYSMAP_LIMIT − 1`
+    (allocation UEFI `MaxAddress`), si bien que tables, segments, pile et
+    `BootInfo` sont projetés même sur une machine dont la mémoire vive
+    dépasse la limite. Le chargeur le vérifie pour le `BootInfo` et les
+    régions (`cannot map kernel: boot info outside the physical mapping`
+    sinon), puis, juste avant la sortie des services de démarrage, pour la
+    racine du noyau, chacune de ses tables de la moitié haute, chaque
+    segment et la pile (`cannot map kernel: kernel memory outside the
+    physical mapping` sinon, plutôt qu'une triple faute muette dans le
+    noyau). La projection est décidée sur une carte antérieure à la carte
     finale : après la sortie des services de démarrage, sans allocation, le
     chargeur compare la carte finale aux plages projetées et transmet
     `Reserved` toute région de mémoire vive qu'elles ne couvrent pas

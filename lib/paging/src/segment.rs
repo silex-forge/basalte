@@ -32,6 +32,10 @@ pub enum MapFailure {
     OverlapsKernelStack,
     /// Une fois tout projeté, la page de garde de la pile l'est aussi.
     StackGuardMapped,
+    /// Une table de pages du noyau, ou une plage de ses segments ou de sa
+    /// pile, n'est pas dans la projection physique : le noyau ne pourrait
+    /// pas l'atteindre (voir `check_reachable_by_kernel`).
+    OutsidePhysicalMapping,
 }
 
 impl From<MapError> for MapFailure {
@@ -53,6 +57,9 @@ impl core::fmt::Display for MapFailure {
             Self::HandoffUnmapped => f.write_str("boot info outside the physical mapping"),
             Self::OverlapsKernelStack => f.write_str("segment overlaps the kernel stack"),
             Self::StackGuardMapped => f.write_str("kernel stack guard page mapped"),
+            Self::OutsidePhysicalMapping => {
+                f.write_str("kernel memory outside the physical mapping")
+            }
         }
     }
 }
@@ -354,6 +361,10 @@ mod tests {
             (
                 MapFailure::StackGuardMapped,
                 "kernel stack guard page mapped",
+            ),
+            (
+                MapFailure::OutsidePhysicalMapping,
+                "kernel memory outside the physical mapping",
             ),
         ];
         for (failure, text) in cases {

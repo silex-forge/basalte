@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.0.96 — 2026-12-07 · « rien hors de portée du noyau »
+
+- Toutes les pages du chargeur (tables de pages, segments, pile, zone du
+  `BootInfo`) sont allouées sous `LOADER_ALLOCATION_MAX` =
+  `PHYSMAP_LIMIT − 1` (allocation UEFI `MaxAddress`, au lieu de
+  `AnyPages`) : un micrologiciel qui sert les allocations du haut de la
+  mémoire ne peut plus les placer là où la projection physique ne va pas
+  (le noyau aurait fini en triple faute muette).
+- Contrôle de défense avant la sortie des services de démarrage : la
+  racine du noyau, chacune de ses tables de la moitié haute, chaque
+  segment et la pile doivent être couverts par la projection physique.
+  Décision pure `silex_paging::check_reachable_by_kernel` (tests hôte) ;
+  refus `boot: error: cannot map kernel: kernel memory outside the
+  physical mapping` (`MapFailure::OutsidePhysicalMapping`), pages rendues.
+- Nouveau scénario QEMU `outside-physmap` : fonctionnalité
+  `selftest-outside-physmap` du chargeur, qui donne la racine pour non
+  couverte au contrôle ; refus, `boot: freed`, puis main rendue au
+  micrologiciel. Sans le contrôle, le noyau démarre.
+- Commentaires du chargeur corrigés (`physical_memory`, `check_mapped`,
+  passage de relais). Documentation : README (24 scénarios, limite des
+  128 Tio), conception, guides de l'administrateur et du développeur,
+  référence.
+
 ## 0.0.95 — 2026-12-07 · « toutes les formes d'entrée »
 
 - Entrées réduites au fichier (premier nœud « File Path », sans support

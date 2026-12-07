@@ -3,11 +3,12 @@ use std::vec::Vec;
 use silex_arch::{ADDR_MASK, PAGE_SIZE};
 
 use crate::{
-    AliasError, CPUID_EXTENDED_FEATURES, CPUID_NX, CR4_LA57, FrameAllocator, LOWER_HALF_ENTRIES,
-    MapError, MapFailure, Mapper, PageFlags, PageSize, PhysAddr, Table, TableAccess, Translation,
-    VirtAddr, check_physmap_alias, check_physmap_aliases, check_stack_guard, clear_lower_half,
-    lower_half_is_clear, pages_touching, range_is_mapped, root_from_cr3, supports_no_execute,
-    translate, uses_five_level_paging, visit_tables,
+    AliasError, CPUID_EXTENDED_FEATURES, CPUID_NX, CR4_LA57, FrameAllocator, KernelRange,
+    LOWER_HALF_ENTRIES, MapError, MapFailure, Mapper, PageFlags, PageSize, PhysAddr, Table,
+    TableAccess, Translation, VirtAddr, check_physmap_alias, check_physmap_aliases,
+    check_reachable_by_kernel, check_stack_guard, clear_lower_half, lower_half_is_clear,
+    pages_touching, range_is_mapped, root_from_cr3, supports_no_execute, translate,
+    uses_five_level_paging, visit_tables,
 };
 
 /// Double de test (accès aux tables) : la trame `n` vit à l'adresse `n * PAGE_SIZE`.
@@ -1066,6 +1067,84 @@ fn a_range_that_overflows_or_is_not_canonical_is_not_mapped() {
     assert!(!range_is_mapped(&mut t, ROOT, u64::MAX - 7, 16));
     assert!(!range_is_mapped(&mut t, ROOT, KERNEL, u64::MAX));
     assert!(!range_is_mapped(&mut t, ROOT, 0x0000_8000_0000_0000, 8));
+}
+
+/// Projection physique d'essai : les quatre premières trames seulement.
+const REACHABLE_LIMIT: u64 = 4 * PAGE_SIZE;
+
+fn below_reachable_limit(start: u64, len: u64) -> bool {
+    start
+        .checked_add(len)
+        .is_some_and(|end| end <= REACHABLE_LIMIT)
+}
+
+#[test]
+fn kernel_tables_and_ranges_inside_the_physical_mapping_are_accepted() {
+    // Une page à `KERNEL` : racine (trame 0) et trois tables (trames 1 à
+    // 3), toutes sous la limite.
+    let (mut t, allocated) = with_mapper(8, |m| {
+        m.map(va(KERNEL), PhysAddr::new(0x1000), PageSize::Size4K, RW)
+            .unwrap();
+    });
+    assert_eq!(allocated, 3);
+    let kernel = [KernelRange {
+        start: PhysAddr::new(0x2000),
+        len: 0x2000,
+        writable: true,
+    }];
+    assert_eq!(
+        check_reachable_by_kernel(&mut t, ROOT, &kernel, &mut below_reachable_limit),
+        Ok(())
+    );
+    // La moitié basse, recopiée du micrologiciel, n'est pas parcourue : une
+    // table au-delà de la limite y est permise.
+    t.write(ROOT, 0, (7 * PAGE_SIZE) | 1);
+    assert_eq!(
+        check_reachable_by_kernel(&mut t, ROOT, &kernel, &mut below_reachable_limit),
+        Ok(())
+    );
+}
+
+#[test]
+fn a_kernel_table_outside_the_physical_mapping_is_refused() {
+    // Deux pages éloignées : la seconde demande deux tables de plus
+    // (trames 4 et 5), au-delà de la limite.
+    let (mut t, allocated) = with_mapper(8, |m| {
+        m.map(va(KERNEL), PhysAddr::new(0x1000), PageSize::Size4K, RW)
+            .unwrap();
+        m.map(
+            va(KERNEL + 0x4000_0000),
+            PhysAddr::new(0x1000),
+            PageSize::Size4K,
+            RW,
+        )
+        .unwrap();
+    });
+    assert_eq!(allocated, 5);
+    assert_eq!(
+        check_reachable_by_kernel(&mut t, ROOT, &[], &mut below_reachable_limit),
+        Err(MapFailure::OutsidePhysicalMapping)
+    );
+}
+
+#[test]
+fn a_root_or_kernel_range_outside_the_physical_mapping_is_refused() {
+    let (mut t, _) = with_mapper(8, |_| {});
+    // Racine seule, non couverte.
+    assert_eq!(
+        check_reachable_by_kernel(&mut t, ROOT, &[], &mut |start, _| start != 0),
+        Err(MapFailure::OutsidePhysicalMapping)
+    );
+    // Plage du noyau qui déborde la limite d'une page.
+    let kernel = [KernelRange {
+        start: PhysAddr::new(REACHABLE_LIMIT - 0x1000),
+        len: 0x2000,
+        writable: false,
+    }];
+    assert_eq!(
+        check_reachable_by_kernel(&mut t, ROOT, &kernel, &mut below_reachable_limit),
+        Err(MapFailure::OutsidePhysicalMapping)
+    );
 }
 
 #[test]
