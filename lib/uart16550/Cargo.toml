@@ -3,6 +3,8 @@ name = "silex-uart16550"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
 description = "Pilote UART 16550 générique sur un accès aux ports d'E/S (no_std)"
 publish = false
 

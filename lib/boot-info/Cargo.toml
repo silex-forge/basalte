@@ -3,6 +3,8 @@ name = "silex-boot-info"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
 description = "Contrat de démarrage entre le chargeur UEFI et le noyau (no_std)"
 publish = false
 

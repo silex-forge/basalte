@@ -1,5 +1,36 @@
 # Changelog
 
+## 0.0.85 — 2026-12-07 · « une archive reproductible et anonyme, complète »
+
+- `cargo xtask dist` produit une archive reproductible et anonyme :
+  `tar` (GNU) avec `--sort=name`, `--owner=0 --group=0 --numeric-owner`,
+  `--mode=u=rwX,go=rX`, `--format=gnu`, toutes les entrées datées du
+  commit `HEAD` (`git log -1 --format=%ct`, l'époque 0 hors de git) et
+  compression par `gzip -n` (ni nom ni date). Tests sur l'hôte : liste
+  des options, archive sans propriétaire et à la date donnée, mêmes octets
+  après que les fichiers ont été récrits, date tirée de git ou fixe.
+- En le prouvant, deux constructions du chargeur à partir des mêmes
+  sources différaient (date de l'en-tête PE et identifiant de débogage),
+  et le chargeur contenait des chemins de la machine qui construit (le
+  dossier de cargo, dans les emplacements de panique de la crate `uefi`).
+  Le chargeur est désormais construit avec `--remap-path-prefix` (dossier
+  de cargo → `/cargo`, racine du dépôt → `/silex`), `/Brepro` et
+  `/DEBUG:NONE` (`build::loader_rustflags`, drapeaux hérités gardés en
+  tête, testée sur l'hôte) ; `dist` refuse un chargeur ou un noyau qui
+  contiendrait encore l'un de ces chemins (`archive refusée : <binaire>
+  contient le chemin local <chemin>`, `local_path_in` testée sur l'hôte).
+  Deux `dist` successifs, le second après avoir touché toutes les
+  sources, donnent la même somme SHA-256.
+- L'archive contient tout ce que le README cite : `docs/dependencies.md`,
+  `docs/design/` et `docs/plans/` s'ajoutent au manuel (test de l'hôte :
+  chaque lien relatif du README est dans l'archive).
+- `[workspace.package]` déclare `repository =
+  "https://github.com/yrbane/silex"` et `rust-version = "1.96"`, hérités
+  par chaque crate (test de l'hôte : la version minimale est celle de
+  `rust-toolchain.toml`, chaque membre hérite des deux).
+- README et manuel (commandes, fichiers produits, `RUSTFLAGS`, messages)
+  mis à jour.
+
 ## 0.0.84 — 2026-12-07 · « variables SILEX_* validées d'un coup, avant de compiler »
 
 - OVMF : `SILEX_OVMF_CODE` et `SILEX_OVMF_VARS` définies, elles seules

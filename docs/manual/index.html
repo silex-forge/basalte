@@ -15,7 +15,7 @@
     <p class="brand">
       <a href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><path class="logo-stone" d="M5 22 10 9.5 20 6.5 26.5 14.5 23.5 25.5 11.5 27.5Z"/><path class="logo-spark" d="M25 1.5l1.3 3.4 3.4 1.3-3.4 1.3L25 10.9l-1.3-3.4-3.4-1.3 3.4-1.3z"/></svg>Silex</a>
       <span class="sub">Manuel</span>
-      <span class="version">0.0.84</span>
+      <span class="version">0.0.85</span>
     </p>
     <nav class="site-nav" aria-label="Pages du manuel">
       <ul>
@@ -102,7 +102,7 @@
 <span class="prompt">$ </span>cargo xtask test     <span class="comment"># les scénarios QEMU, sans fenêtre (le lent : test --slow)</span>
 <span class="prompt">$ </span>cargo xtask check    <span class="comment"># toute la suite : fmt, clippy, tests, manuel, Miri, QEMU</span>
 <span class="prompt">$ </span>cargo xtask build    <span class="comment"># assemble la partition EFI dans target/esp/boot</span>
-<span class="prompt">$ </span>cargo xtask dist     <span class="comment"># archive target/dist/silex-&lt;version&gt;-esp.tar.gz (partition, licences, notes, manuel)</span></code></pre>
+<span class="prompt">$ </span>cargo xtask dist     <span class="comment"># archive target/dist/silex-&lt;version&gt;-esp.tar.gz (partition, licences, notes, documents)</span></code></pre>
         <p>Si tout va bien, la sortie série affichée dans le terminal se termine par la ligne <samp>boot: ok</samp> et QEMU s'arrête de lui-même. Le <a href="user.html#demarrer">guide de l'utilisateur</a> explique chaque ligne.</p>
       </section>
 
