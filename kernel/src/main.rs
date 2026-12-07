@@ -3,9 +3,12 @@
 #![no_std]
 #![no_main]
 
+extern crate alloc;
+
 mod console;
 mod exit;
 mod frames;
+mod heap;
 mod layout;
 mod physmap;
 mod port;
@@ -90,6 +93,9 @@ pub extern "sysv64" fn _start(boot_info: *const BootInfo) -> ! {
     let (free, total) = frames::counts();
     println!("frames: {free} free of {total}");
     vmm::check_remap();
+    heap::init();
+    heap::self_test();
+    println!("heap: ok");
     println!("boot: ok");
     exit_qemu(ExitCode::Success)
 }

@@ -11,5 +11,13 @@ use silex_boot_info::KERNEL_STACK_TOP;
 /// tas.
 pub const KERNEL_HEAP_BASE: u64 = 0xFFFF_FFFF_D000_0000;
 
+/// Taille maximale du tas : 16 Mio, agrandi à la demande par pages de
+/// 4 Kio. Multiple de 2 Mio : la région est couverte par des tables de
+/// niveau 1 entières.
+pub const KERNEL_HEAP_MAX: u64 = 16 * 1024 * 1024;
+
 const _: () = assert!(KERNEL_HEAP_BASE > KERNEL_STACK_TOP);
+const _: () = assert!(KERNEL_HEAP_MAX.is_multiple_of(LARGE_PAGE_SIZE));
+// La région tient dans l'espace d'adressage, sans déborder 2^64.
+const _: () = assert!(KERNEL_HEAP_BASE.checked_add(KERNEL_HEAP_MAX).is_some());
 const _: () = assert!(KERNEL_HEAP_BASE.is_multiple_of(LARGE_PAGE_SIZE));

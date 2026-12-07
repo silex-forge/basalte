@@ -315,6 +315,7 @@ paging: physmap aliases checked (<n> pages)
 paging: physmap excludes non-RAM (0xa0000 unmapped)
 paging: usable regions mapped
 frames: <n> free of <m>
+heap: ok
 init: started
 ping: sending 1
 pong: received 1, replying 2
@@ -329,9 +330,10 @@ chose sans fenêtre et échoue si une ligne manque ou si le délai est dépassé
 
 Les six premières lignes sont celles que le noyau écrit dès le jalon 1.1
 (0.1.0) ; le jalon 1.2 ajoute `frames: <n> free of <m>` (allocateur de
-trames amorcé : `m` trames données, `n` libres). Le noyau les fait
-suivre de `boot: ok` et arrête alors QEMU (huit lignes dans
-un démarrage ordinaire, dix au plus) ; quatre
+trames amorcé : `m` trames données, `n` libres) et `heap: ok` (tas
+préparé, autotest réussi). Le noyau les fait suivre de `boot: ok` et
+arrête alors QEMU (neuf lignes dans un démarrage ordinaire, onze au plus) ;
+quatre
 autres lignes n'y paraissent que dans des cas particuliers : `memory: map
 truncated` juste après la ligne de la mémoire si la carte transmise a été
 tronquée, `memory: unmapped regions reserved` juste après (ou après la
@@ -654,7 +656,15 @@ Chacun est une version livrable, testée.
     (4 096 bits), projetées une à une à la demande et retirées à la
     libération. Un alignement au-delà de 4 Kio est refusé. Une demande
     impossible — alignement, région pleine, plus de trame — renvoie nul,
-    sans rien laisser de projeté ni de réservé.
+    sans rien laisser de projeté ni de réservé. Le noyau fournit
+    l'enveloppe `GlobalAlloc` (`#[global_allocator]`) et utilise la crate
+    `alloc` ; le gestionnaire d'échec d'allocation est celui par défaut,
+    qui panique avec un message. Les tables de niveau 1 de toute la région
+    sont créées au démarrage : ensuite, les trames que tient le tas sont
+    exactement ses pages projetées. Autotest à chaque démarrage (blocs de
+    chaque classe et d'un bloc de 5 pages, remplis et relus, `Vec` qui
+    grandit, tout rendu, trames libres revenues à leur valeur de départ
+    moins les pages gardées), puis `heap: ok`.
   - *Verrous* : un verrou tournant simple (`kernel/src/sync.rs`) autour de
     l'allocateur de trames, des tables du noyau et du tas — un seul cœur
     jusqu'au jalon 1.8, interruptions masquées jusqu'au jalon 1.3. Ordre de

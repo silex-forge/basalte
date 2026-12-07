@@ -1,0 +1,197 @@
+//! Tas du noyau : enveloppe `GlobalAlloc` autour de `silex_heap::Heap`,
+//! sur la région `[KERNEL_HEAP_BASE, KERNEL_HEAP_BASE + KERNEL_HEAP_MAX)`,
+//! agrandie à la demande par pages de 4 Kio prises dans l'allocateur de
+//! trames et projetées par `vmm`.
+//!
+//! Une allocation impossible renvoie nul ; `alloc` traite ce nul avec son
+//! gestionnaire par défaut, qui panique avec un message (`memory
+//! allocation of <n> bytes failed`).
+
+use core::alloc::{GlobalAlloc, Layout};
+use core::ptr;
+
+use silex_heap::{Heap, HeapMemory, PAGE};
+use silex_paging::{MapError, VirtAddr};
+
+use crate::frames;
+use crate::layout::{KERNEL_HEAP_BASE, KERNEL_HEAP_MAX};
+use crate::sync::SpinLock;
+use crate::vmm;
+
+/// Pages de la région du tas.
+const KERNEL_HEAP_PAGES: usize = (KERNEL_HEAP_MAX / PAGE as u64) as usize;
+
+/// L'état du tas. Ordre des verrous : celui-ci, puis les tables (`vmm`),
+/// puis les trames.
+static HEAP: SpinLock<Heap> = SpinLock::new(Heap::new(KERNEL_HEAP_BASE, KERNEL_HEAP_PAGES));
+
+/// Adresse virtuelle d'une page du tas ; panique si elle n'est pas
+/// canonique (impossible : la région est dans la moitié haute).
+fn virt(addr: u64) -> VirtAddr {
+    VirtAddr::new(addr).unwrap_or_else(|_| panic!("heap: non-canonical address {addr:#x}"))
+}
+
+/// La mémoire du tas : pages projetées par `vmm`, trames mises à zéro par
+/// l'allocateur de trames, liens lus et écrits dans les blocs libres.
+struct KernelHeapMemory;
+
+impl HeapMemory for KernelHeapMemory {
+    fn map_page(&mut self, addr: u64) -> bool {
+        let Some(frame) = frames::alloc_zeroed(0) else {
+            return false;
+        };
+        match vmm::map(virt(addr), frame, vmm::KERNEL_DATA) {
+            Ok(()) => true,
+            Err(MapError::OutOfFrames) => {
+                frames::free(frame, 0);
+                false
+            }
+            Err(e) => panic!("heap: map {addr:#x}: {e}"),
+        }
+    }
+
+    fn unmap_page(&mut self, addr: u64) {
+        match vmm::unmap(virt(addr)) {
+            Ok(frame) => frames::free(frame, 0),
+            Err(e) => panic!("heap: unmap {addr:#x}: {e}"),
+        }
+    }
+
+    fn read_link(&mut self, addr: u64) -> u64 {
+        // SAFETY: `silex_heap::Heap` ne passe ici que l'adresse d'un bloc
+        // libre d'une classe (au moins 16 octets, aligné sur sa taille, donc
+        // sur 8), dans une page du tas qu'il a projetée en lecture et
+        // écriture (`map_page`) et pas encore retirée ; ce bloc n'est à
+        // personne d'autre. Le lien y a été écrit par `write_link`.
+        unsafe { (addr as *const u64).read() }
+    }
+
+    fn write_link(&mut self, addr: u64, value: u64) {
+        // SAFETY: comme `read_link` : bloc libre, aligné, d'une page du tas
+        // projetée inscriptible, à personne d'autre.
+        unsafe { (addr as *mut u64).write(value) }
+    }
+}
+
+/// L'allocateur global du noyau.
+struct KernelAllocator;
+
+// SAFETY: `alloc` rend nul ou un bloc d'au moins `layout.size()` octets
+// aligné sur `layout.align()` (décision de `silex_heap::size_class`,
+// testée sur l'hôte), projeté en lecture et écriture, qu'aucun autre bloc
+// vivant ne chevauche (listes libres et table des pages de `Heap`, testées
+// sur l'hôte) ; `dealloc` reçoit, par contrat de `GlobalAlloc`, un bloc
+// rendu par `alloc` avec le même `layout`. Le verrou rend chaque appel
+// exclusif ; aucun des deux ne panique sur une demande impossible.
+unsafe impl GlobalAlloc for KernelAllocator {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        HEAP.lock()
+            .allocate(&mut KernelHeapMemory, layout.size(), layout.align())
+            .map_or(ptr::null_mut(), |addr| addr as *mut u8)
+    }
+
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        HEAP.lock().deallocate(
+            &mut KernelHeapMemory,
+            ptr as u64,
+            layout.size(),
+            layout.align(),
+        );
+    }
+}
+
+#[global_allocator]
+static ALLOCATOR: KernelAllocator = KernelAllocator;
+
+/// Prépare le tas : crée les tables de pages qui couvrent toute la région
+/// (une table de niveau 1 par tranche de 2 Mio), en projetant puis
+/// retirant une page de chaque tranche. Ensuite, agrandir ou réduire le tas
+/// ne prend ni ne rend jamais de trame de table : les trames que le tas
+/// tient sont exactement ses pages projetées.
+pub fn init() {
+    let mut chunk = KERNEL_HEAP_BASE;
+    while chunk < KERNEL_HEAP_BASE + KERNEL_HEAP_MAX {
+        let Some(frame) = frames::alloc_zeroed(0) else {
+            panic!("heap: no frame to prepare the page tables");
+        };
+        if let Err(e) = vmm::map(virt(chunk), frame, vmm::KERNEL_DATA) {
+            panic!("heap: prepare {chunk:#x}: {e}");
+        }
+        match vmm::unmap(virt(chunk)) {
+            Ok(f) if f == frame => frames::free(frame, 0),
+            other => panic!("heap: prepare {chunk:#x}: unmap gave {other:?}"),
+        }
+        chunk += silex_arch::LARGE_PAGE_SIZE;
+    }
+}
+
+/// Pages du tas actuellement projetées.
+pub fn mapped_pages() -> usize {
+    HEAP.lock().mapped_pages()
+}
+
+/// Taille du bloc de plusieurs pages de l'autotest.
+const SELF_TEST_PAGES: usize = 5;
+
+/// Autotest du tas, fait à chaque démarrage : allouer trois blocs de chaque
+/// classe (16 octets à 2 Kio) et un bloc de `SELF_TEST_PAGES` pages aligné
+/// sur 4 Kio, les remplir chacun d'un motif propre puis les relire (aucun
+/// chevauchement), faire grandir un `Vec` de 1 000 entiers, tout rendre ;
+/// vérifier que les pages du gros bloc ont été retirées et que les trames
+/// libres sont revenues à leur valeur de départ moins les pages que le tas
+/// garde (pages des classes). Panique en nommant l'écart.
+pub fn self_test() {
+    const CLASS_BLOCKS: usize = 3 * silex_heap::CLASSES;
+    let (free_before, _) = frames::counts();
+    let mapped_before = mapped_pages();
+    let mut blocks = [(ptr::null_mut::<u8>(), Layout::new::<u8>()); CLASS_BLOCKS + 1];
+    for (i, block) in blocks.iter_mut().enumerate() {
+        let layout = if i < CLASS_BLOCKS {
+            Layout::from_size_align(silex_heap::MIN_BLOCK << (i / 3), 8)
+        } else {
+            Layout::from_size_align(SELF_TEST_PAGES * PAGE, PAGE)
+        }
+        .unwrap_or_else(|_| panic!("heap: bad self-test layout"));
+        // SAFETY: `layout` a une taille non nulle.
+        let p = unsafe { alloc::alloc::alloc(layout) };
+        if p.is_null() {
+            panic!("heap: allocation of {} bytes refused", layout.size());
+        }
+        if !(p as usize).is_multiple_of(layout.align()) {
+            panic!("heap: block {p:p} not aligned on {}", layout.align());
+        }
+        // SAFETY: `p` est un bloc vivant de `layout.size()` octets, à nous.
+        unsafe { ptr::write_bytes(p, i as u8, layout.size()) };
+        *block = (p, layout);
+    }
+    for (i, (p, layout)) in blocks.iter().enumerate() {
+        // SAFETY: bloc vivant de `layout.size()` octets, entièrement écrit
+        // ci-dessus ; lecture seule, tout octet est valide.
+        let bytes = unsafe { core::slice::from_raw_parts(*p, layout.size()) };
+        if bytes.iter().any(|b| *b != i as u8) {
+            panic!("heap: block {p:p} overwritten by another block");
+        }
+    }
+    let mut v = alloc::vec::Vec::new();
+    for i in 0..1000u64 {
+        v.push(i);
+    }
+    if v.iter().sum::<u64>() != 999 * 1000 / 2 {
+        panic!("heap: vector contents lost while growing");
+    }
+    drop(v);
+    let mapped_with_large = mapped_pages();
+    for (p, layout) in blocks {
+        // SAFETY: chaque bloc a été rendu par `alloc` avec ce `layout`, et
+        // n'est rendu qu'une fois.
+        unsafe { alloc::alloc::dealloc(p, layout) };
+    }
+    if mapped_with_large - mapped_pages() != SELF_TEST_PAGES {
+        panic!("heap: pages of a large block not unmapped on free");
+    }
+    let kept = (mapped_pages() - mapped_before) as u64;
+    let used = free_before - frames::counts().0;
+    if used != kept {
+        panic!("heap: {used} frames used for {kept} pages kept by the heap");
+    }
+}

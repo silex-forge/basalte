@@ -1,5 +1,32 @@
 # Changelog
 
+## 0.1.5 — 2026-12-07 · « Le noyau a un tas »
+
+Jalon 1.2, tâche 4 (deuxième partie) : le tas du noyau en service.
+
+- Région du tas `KERNEL_HEAP_BASE` = `0xFFFF_FFFF_D000_0000`,
+  `KERNEL_HEAP_MAX` = 16 Mio (`kernel/src/layout.rs`, vérifiées à la
+  compilation : au-dessus de la pile, alignées sur 2 Mio).
+- `kernel/src/heap.rs` : enveloppe `GlobalAlloc` (`#[global_allocator]`)
+  autour de `silex_heap::Heap` ; pages projetées par `vmm` sur des trames
+  mises à zéro, liens lus et écrits dans les blocs libres. Une demande
+  impossible renvoie nul ; le gestionnaire d'échec d'allocation est celui
+  par défaut de `alloc`, qui panique avec un message. La crate `alloc`
+  (`Box`, `Vec`…) est disponible dans le noyau.
+- `heap::init` crée au démarrage les tables de niveau 1 de toute la
+  région : ensuite, les trames que tient le tas sont exactement ses pages
+  projetées.
+- Autotest à chaque démarrage (`heap::self_test`) puis nouvelle ligne
+  `heap: ok`, après `frames:` et avant `boot: ok`. Éprouvé par mutation :
+  un tas qui oublie de rendre la trame d'une page retirée fait paniquer le
+  scénario `boot` (`heap: 17 frames used for 9 pages kept by the heap`).
+- Banc de test : `boot`, `truncate` et `unmapped` attendent `heap: ok`.
+- Documentation : README (sortie réelle), guides de l'utilisateur et du
+  développeur (section « Tas du noyau », figure 4 : espace d'adressage du
+  noyau avec le tas, constantes, séquence de démarrage, graphe des
+  dépendances), référence (ligne et paniques du tas), conception 6.1 et
+  6.3.
+
 ## 0.1.4 — 2026-12-07 · « Des classes pour le tas »
 
 Jalon 1.2, tâche 4 (première partie) : la logique du tas du noyau.

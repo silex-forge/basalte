@@ -15,7 +15,7 @@
     <p class="brand">
       <a href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><path class="logo-stone" d="M5 22 10 9.5 20 6.5 26.5 14.5 23.5 25.5 11.5 27.5Z"/><path class="logo-spark" d="M25 1.5l1.3 3.4 3.4 1.3-3.4 1.3L25 10.9l-1.3-3.4-3.4-1.3 3.4-1.3z"/></svg>Silex</a>
       <span class="sub">Manuel</span>
-      <span class="version">0.1.4</span>
+      <span class="version">0.1.5</span>
     </p>
     <nav class="site-nav" aria-label="Pages du manuel">
       <ul>
@@ -50,6 +50,7 @@
           <ol>
             <li><a href="dev.html#trames">Allocateur de trames</a></li>
             <li><a href="dev.html#projections">Projections du noyau</a></li>
+            <li><a href="dev.html#tas">Tas du noyau</a></li>
           </ol>
         </li>
         <li><a href="dev.html#logique-materiel">Logique pure et matériel</a></li>
@@ -106,7 +107,7 @@
             <thead><tr><th scope="col">Dossier</th><th scope="col">Paquet</th><th scope="col">Cible</th><th scope="col">Responsabilité</th><th scope="col"><code>unsafe</code></th></tr></thead>
             <tbody>
               <tr><td><code>boot/</code></td><td><code>silex-boot</code></td><td><code>x86_64-unknown-uefi</code></td><td>Chargeur UEFI : menu, lecture et projection du noyau, carte mémoire, passage de relais.</td><td>oui, justifié</td></tr>
-              <tr><td><code>kernel/</code></td><td><code>silex-kernel</code></td><td><code>x86_64-unknown-none</code></td><td>Noyau : prise de contrôle du processeur, console série, panique, arrêt de QEMU ; mémoire du noyau (allocateur de trames, projections dans ses propres tables). Script d'édition de liens <code>linker.ld</code>.</td><td>oui, justifié</td></tr>
+              <tr><td><code>kernel/</code></td><td><code>silex-kernel</code></td><td><code>x86_64-unknown-none</code></td><td>Noyau : prise de contrôle du processeur, console série, panique, arrêt de QEMU ; mémoire du noyau (allocateur de trames, projections dans ses propres tables, tas et allocateur global). Script d'édition de liens <code>linker.ld</code>.</td><td>oui, justifié</td></tr>
               <tr><td><code>lib/arch/</code></td><td><code>silex-arch</code></td><td>hôte + toutes</td><td>Constantes de la machine, sans aucune dépendance : pagination x86_64 (<code>PAGE_SIZE</code>, <code>LARGE_PAGE_SIZE</code>, <code>TABLE_ENTRIES</code>, masque d'adresse des entrées et de <code>CR3</code> <code>ADDR_MASK</code>) ; module <code>qemu</code> : port et valeurs du périphérique <code>isa-debug-exit</code> (<code>EXIT_PORT</code>, <code>EXIT_SUCCESS</code>, <code>EXIT_FAILURE</code>, <code>exit_status</code>). Seule définition de chacune ; toutes les autres crates les prennent ici.</td><td>interdit</td></tr>
               <tr><td><code>lib/elf/</code></td><td><code>silex-elf</code></td><td>hôte + toutes</td><td>Lecture validée d'un exécutable ELF64 x86-64 (<code>ElfFile</code>, <code>Segment</code>, <code>ElfError</code>).</td><td>interdit</td></tr>
               <tr><td><code>lib/boot-info/</code></td><td><code>silex-boot-info</code></td><td>hôte + toutes</td><td>Contrat chargeur → noyau : <code>BootInfo</code>, régions mémoire, constantes d'adresses, <code>normalize</code>, <code>usable_bytes</code>, mémoire vive (<code>is_ram_like</code>), vérification de l'adresse du <code>BootInfo</code> et des régions, bilan des pages (<code>freed_verdict</code>), chemin du noyau sur l'ESP (<code>KERNEL_PATH</code>). Rien d'autre que le contrat de démarrage ; dépend de <code>silex-arch</code> (<code>PAGE_SIZE</code>).</td><td>interdit</td></tr>
@@ -125,7 +126,7 @@
         <figure class="diagram">
           <svg viewBox="0 0 760 360" role="img" aria-labelledby="dep-t dep-d">
             <title id="dep-t">Graphe des dépendances entre crates</title>
-            <desc id="dep-d">En haut, les quatre crates finales ; au milieu, les bibliothèques ; en bas, silex-arch, constantes de la machine, sans aucune dépendance. silex-boot dépend de silex-elf, silex-boot-info, silex-paging, silex-bootmenu, silex-arch et de la crate tierce uefi. silex-kernel dépend de silex-boot-info, silex-paging, silex-frame-alloc, silex-uart16550 et silex-arch. silex-testos dépend de silex-bootmenu, silex-arch et uefi. xtask dépend de silex-boot-info, silex-bootmenu et silex-arch (constantes partagées avec le chargeur, le noyau et silex-testos) et, pour ses tests seulement, de silex-elf. Parmi les bibliothèques, silex-elf, silex-boot-info, silex-paging, silex-frame-alloc et silex-heap dépendent de silex-arch ; silex-frame-alloc dépend aussi de silex-paging (adresses typées) ; silex-paging dépend de silex-boot-info pour ses tests seulement ; silex-uart16550 et silex-bootmenu ne dépendent de rien.</desc>
+            <desc id="dep-d">En haut, les quatre crates finales ; au milieu, les bibliothèques ; en bas, silex-arch, constantes de la machine, sans aucune dépendance. silex-boot dépend de silex-elf, silex-boot-info, silex-paging, silex-bootmenu, silex-arch et de la crate tierce uefi. silex-kernel dépend de silex-boot-info, silex-paging, silex-frame-alloc, silex-heap, silex-uart16550 et silex-arch. silex-testos dépend de silex-bootmenu, silex-arch et uefi. xtask dépend de silex-boot-info, silex-bootmenu et silex-arch (constantes partagées avec le chargeur, le noyau et silex-testos) et, pour ses tests seulement, de silex-elf. Parmi les bibliothèques, silex-elf, silex-boot-info, silex-paging, silex-frame-alloc et silex-heap dépendent de silex-arch ; silex-frame-alloc dépend aussi de silex-paging (adresses typées) ; silex-paging dépend de silex-boot-info pour ses tests seulement ; silex-uart16550 et silex-bootmenu ne dépendent de rien.</desc>
             <defs>
               <marker id="dep-a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path class="arrowhead" d="M0 0 10 5 0 10z"/></marker>
             </defs>
@@ -154,6 +155,7 @@
             <path class="line-accent" d="M280 60 150 197" marker-end="url(#dep-a)"/>
             <path class="line-accent" d="M292 60 240 197" marker-end="url(#dep-a)"/>
             <path class="line-accent" d="M305 60 327 197" marker-end="url(#dep-a)"/>
+            <path class="line-accent" d="M318 60 419 197" marker-end="url(#dep-a)"/>
             <path class="line-accent" d="M335 60 510 197" marker-end="url(#dep-a)"/>
 
             <path class="line" d="M520 60 608 197" marker-end="url(#dep-a)"/>
@@ -182,9 +184,9 @@
       <section aria-labelledby="sequence">
         <h2 id="sequence">Séquence de démarrage</h2>
         <figure class="diagram">
-          <svg viewBox="0 0 640 718" role="img" aria-labelledby="seq-t seq-d">
+          <svg viewBox="0 0 640 756" role="img" aria-labelledby="seq-t seq-d">
             <title id="seq-t">Séquence de démarrage, du micrologiciel à boot: ok</title>
-            <desc id="seq-d">Colonne de gauche, le chargeur, tant que les services de démarrage UEFI sont actifs : menu de démarrage éventuel, lecture de kernel.elf, analyse ELF, nouvelle table racine avec la moitié basse recopiée, copie et projection des segments, pile, projection physique, framebuffer et RSDP, réservation du BootInfo, sortie des services de démarrage, conversion de la carte mémoire et déclassement des régions non projetées, passage de relais. Colonne de droite, le noyau : GDT et IDT vide, retrait de la moitié basse, bannière silex et la version, validation du BootInfo, puis ses lignes dans l'ordre : memory: n MiB usable ; memory: map truncated si la carte a été tronquée ; memory: unmapped regions reserved si des régions non projetées ont été rendues réservées ; paging: lower half unmapped ; paging: physmap aliases checked suivi du nombre de pages contrôlées ; la ligne du contrôle de 0xa0000 (paging: physmap excludes non-RAM (0xa0000 unmapped), ou contrôle sauté : paging: physmap non-RAM check skipped, suivi de la raison) ; paging: usable regions mapped ; frames: n free of m, allocateur de trames amorcé ; boot: ok ; arrêt de QEMU.</desc>
+            <desc id="seq-d">Colonne de gauche, le chargeur, tant que les services de démarrage UEFI sont actifs : menu de démarrage éventuel, lecture de kernel.elf, analyse ELF, nouvelle table racine avec la moitié basse recopiée, copie et projection des segments, pile, projection physique, framebuffer et RSDP, réservation du BootInfo, sortie des services de démarrage, conversion de la carte mémoire et déclassement des régions non projetées, passage de relais. Colonne de droite, le noyau : GDT et IDT vide, retrait de la moitié basse, bannière silex et la version, validation du BootInfo, puis ses lignes dans l'ordre : memory: n MiB usable ; memory: map truncated si la carte a été tronquée ; memory: unmapped regions reserved si des régions non projetées ont été rendues réservées ; paging: lower half unmapped ; paging: physmap aliases checked suivi du nombre de pages contrôlées ; la ligne du contrôle de 0xa0000 (paging: physmap excludes non-RAM (0xa0000 unmapped), ou contrôle sauté : paging: physmap non-RAM check skipped, suivi de la raison) ; paging: usable regions mapped ; frames: n free of m, allocateur de trames amorcé ; heap: ok, tas préparé et autotest réussi ; boot: ok ; arrêt de QEMU.</desc>
             <defs>
               <marker id="seq-a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path class="arrowhead" d="M0 0 10 5 0 10z"/></marker>
               <marker id="seq-b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path class="arrowhead-accent" d="M0 0 10 5 0 10z"/></marker>
@@ -220,21 +222,22 @@
               <rect class="box" x="350" y="376" width="270" height="30" rx="5"/><text x="362" y="396" class="mono">paging: physmap excludes non-RAM …</text>
               <rect class="box" x="350" y="414" width="270" height="30" rx="5"/><text x="362" y="434" class="mono">paging: usable regions mapped</text>
               <rect class="box" x="350" y="452" width="270" height="30" rx="5"/><text x="362" y="472" class="mono">frames: &lt;n&gt; free of &lt;m&gt;</text>
-              <rect class="box-accent" x="350" y="490" width="270" height="30" rx="5"/><text x="362" y="510" class="mono">boot: ok</text>
-              <rect class="box" x="350" y="528" width="270" height="30" rx="5"/><text x="362" y="548">e. <tspan class="mono">0x10</tspan> → port <tspan class="mono">0xf4</tspan> (QEMU : 33)</text>
-              <path class="line" d="M485 64v6M485 102v6M485 140v6M485 178v6M485 216v6M485 254v6M485 292v6M485 330v6M485 368v6M485 406v6M485 444v6M485 482v6M485 520v6"/>
+              <rect class="box" x="350" y="490" width="270" height="30" rx="5"/><text x="362" y="510" class="mono">heap: ok</text>
+              <rect class="box-accent" x="350" y="528" width="270" height="30" rx="5"/><text x="362" y="548" class="mono">boot: ok</text>
+              <rect class="box" x="350" y="566" width="270" height="30" rx="5"/><text x="362" y="586">e. <tspan class="mono">0x10</tspan> → port <tspan class="mono">0xf4</tspan> (QEMU : 33)</text>
+              <path class="line" d="M485 64v6M485 102v6M485 140v6M485 178v6M485 216v6M485 254v6M485 292v6M485 330v6M485 368v6M485 406v6M485 444v6M485 482v6M485 520v6M485 558v6"/>
             </g>
-            <text x="350" y="588" class="small">Pointillés : ligne écrite seulement si le cas se présente.</text>
-            <text x="350" y="604" class="small">Contrôle de 0xa0000 sauté : … check skipped (…).</text>
-            <text x="350" y="628" class="small">Panique : panic: &lt;message&gt;,</text>
-            <text x="350" y="644" class="small">puis 0x11 → port 0xf4 (QEMU : 35).</text>
-            <text x="350" y="664" class="small">Exception : IDT vide → triple faute</text>
-            <text x="350" y="680" class="small">(QEMU -no-reboot : code 0).</text>
+            <text x="350" y="626" class="small">Pointillés : ligne écrite seulement si le cas se présente.</text>
+            <text x="350" y="642" class="small">Contrôle de 0xa0000 sauté : … check skipped (…).</text>
+            <text x="350" y="666" class="small">Panique : panic: &lt;message&gt;,</text>
+            <text x="350" y="682" class="small">puis 0x11 → port 0xf4 (QEMU : 35).</text>
+            <text x="350" y="702" class="small">Exception : IDT vide → triple faute</text>
+            <text x="350" y="718" class="small">(QEMU -no-reboot : code 0).</text>
             <text x="20" y="476" class="small">Erreur à l'une des étapes 2 à 8 :</text>
             <text x="20" y="492" class="small">boot: error: &lt;raison&gt;, retour LOAD_ERROR au micrologiciel.</text>
             <text x="20" y="516" class="small">Après l'étape 9, le chargeur ne peut plus rien afficher :</text>
             <text x="20" y="532" class="small">un échec se traduit par une faute.</text>
-            <text x="20" y="706" class="small">Lignes en police à chasse fixe : texte écrit sur le port série.</text>
+            <text x="20" y="744" class="small">Lignes en police à chasse fixe : texte écrit sur le port série.</text>
           </svg>
           <figcaption><strong>Figure 2.</strong> De l'application UEFI à <samp>boot: ok</samp>. Les numéros renvoient aux sections ci-dessous.</figcaption>
         </figure>
@@ -423,6 +426,7 @@
           <li>Avec <code>selftest-lowhalf</code> : <samp>lowhalf: probing</samp>, lecture d'un octet à <code>0x1000</code> ; si elle aboutit, <samp>lowhalf: STILL MAPPED</samp> et arrêt en échec.</li>
           <li><strong>Allocateur de trames</strong> (<code>frames::init</code>, voir <a href="dev.html#memoire-noyau">Mémoire du noyau</a>) : métadonnées placées et initialisées, chaque région <code>Usable</code> donnée à l'allocateur, puis <samp>frames: &lt;n&gt; free of &lt;m&gt;</samp>.</li>
           <li><strong>Projections</strong> (<code>vmm::check_remap</code>, voir <a href="dev.html#projections">Projections du noyau</a>) : projeter, écrire, retirer, reprojeter sur une autre trame et relire ; panique si la TLB garde l'ancienne traduction.</li>
+          <li><strong>Tas</strong> (<code>heap::init</code>, <code>heap::self_test</code>, voir <a href="dev.html#tas">Tas du noyau</a>) : tables de la région créées, autotest, puis <samp>heap: ok</samp>.</li>
           <li><samp>boot: ok</samp>, puis écriture de <code>0x10</code> sur le port <code>0xf4</code> et boucle sur <code>hlt</code>.</li>
         </ol>
         <p>Le gestionnaire de panique écrit <samp>panic: &lt;message&gt;</samp> puis <samp>  at &lt;fichier&gt;:&lt;ligne&gt;</samp> sur une UART dédiée (hors du verrou de la console, pour ne pas se bloquer sur une panique survenue pendant un affichage), reprise par <code>Uart::attach</code> sans reprogrammation : les FIFO ne sont pas vidées, ce que la console avait encore à émettre n'est pas perdu, et l'attente de l'émetteur est bornée ; puis écrit <code>0x11</code> sur <code>0xf4</code>. Jusqu'au jalon 1.3, toute exception ou interruption non masquable finit en triple faute, faute d'IDT.</p>
@@ -440,6 +444,75 @@
         <h3 id="projections">Projections du noyau</h3>
         <p><code>kernel/src/vmm.rs</code> projette et retire des pages de 4 Kio dans les tables actives, avec <code>silex_paging::Mapper</code> sur la racine en service (les tables présentes sont reprises, les manquantes prises à <code>frames::alloc_zeroed</code>) et <code>silex_paging::unmap</code> (entrée de niveau 1 mise à zéro, trame rendue à l'appelant, tables intermédiaires laissées en place ; une adresse dans une page de 2 Mio est refusée, <code>LargePage</code>). Toute projection respecte W^X : <code>Mapper::map</code> refuse une page inscriptible et exécutable. Les pages de données du noyau ont les droits <code>KERNEL_DATA</code> : lecture et écriture, NX, globales. Retirer une projection invalide aussitôt l'entrée de la TLB (<code>invlpg</code>, qui retire aussi une entrée globale). Un verrou (<code>TABLES</code>) rend chaque modification des tables exclusive ; ordre de prise : tas, tables, trames.</p>
         <p><strong>Contrôle de démarrage</strong> (<code>vmm::check_remap</code>, silencieux s'il réussit), juste après la ligne <samp>frames:</samp> : une trame A est projetée à <code>KERNEL_HEAP_BASE</code>, une valeur y est écrite et relue par l'alias de A dans la projection physique ; la projection est retirée, une trame B mise à zéro est projetée au même endroit et relue : une entrée périmée de la TLB rendrait encore la valeur de A (<samp>panic: vmm: stale TLB entry after unmap</samp>). Sans <code>invlpg</code>, ce contrôle échoue sous QEMU, avec KVM comme sans. Les deux trames sont ensuite rendues ; les tables créées pour cette adresse restent et serviront au tas.</p>
+        <h3 id="tas">Tas du noyau</h3>
+        <figure class="diagram">
+          <svg viewBox="0 0 640 470" role="img" aria-labelledby="mem-t mem-d">
+            <title id="mem-t">Espace d'adressage du noyau en service, tas compris</title>
+            <desc id="mem-d">De haut en bas, pas à l'échelle. Au sommet, non projeté. Puis la région du tas, 16 Mio de 0xFFFF_FFFF_D000_0000 à 0xFFFF_FFFF_D100_0000 : pages de 4 Kio lecture et écriture, NX, globales, projetées à la demande ; ses tables de niveau 1 sont créées au démarrage. Puis 256 Mio non projetés. Puis la pile du noyau sous 0xFFFF_FFFF_C000_0000 avec sa page de garde, le noyau à partir de 0xFFFF_FFFF_8000_0000, non projeté, la projection physique à partir de 0xFFFF_8000_0000_0000, qui contient les métadonnées de l'allocateur de trames au début de la première région libre assez grande et toutes les trames qu'il distribue, puis le trou non canonique, puis la moitié basse, vide.</desc>
+            <rect class="box-dim" x="220" y="10" width="200" height="24" rx="3"/>
+            <text x="320" y="27" text-anchor="middle" class="small">non projeté</text>
+            <rect class="box-accent" x="220" y="34" width="200" height="66" rx="3"/>
+            <text x="320" y="56" text-anchor="middle">tas du noyau (16 Mio)</text>
+            <text x="320" y="73" text-anchor="middle" class="small">pages RW NX à la demande</text>
+            <text x="320" y="89" text-anchor="middle" class="small">classes 16 o à 2 Kio, puis pages</text>
+            <rect class="box-dim" x="220" y="100" width="200" height="30" rx="3"/>
+            <text x="320" y="119" text-anchor="middle" class="small">non projeté (256 Mio)</text>
+            <rect class="box" x="220" y="130" width="200" height="34" rx="3"/>
+            <text x="320" y="152" text-anchor="middle">pile du noyau + garde</text>
+            <rect class="box" x="220" y="164" width="200" height="34" rx="3"/>
+            <text x="320" y="186" text-anchor="middle">noyau (texte, données)</text>
+            <rect class="box-dim" x="220" y="198" width="200" height="24" rx="3"/>
+            <text x="320" y="214" text-anchor="middle" class="small">non projeté</text>
+            <rect class="box" x="220" y="222" width="200" height="100" rx="3"/>
+            <text x="320" y="244" text-anchor="middle">projection physique</text>
+            <text x="320" y="261" text-anchor="middle" class="small">mémoire vive seule, NX</text>
+            <rect class="box-accent" x="236" y="272" width="168" height="40" rx="3"/>
+            <text x="320" y="289" text-anchor="middle" class="small">métadonnées des trames</text>
+            <text x="320" y="304" text-anchor="middle" class="small">+ trames distribuées</text>
+            <rect class="box-dim" x="220" y="322" width="200" height="40" rx="3"/>
+            <text x="320" y="346" text-anchor="middle" class="small">trou non canonique</text>
+            <rect class="box-dim" x="220" y="362" width="200" height="60" rx="3"/>
+            <text x="320" y="390" text-anchor="middle">moitié basse</text>
+            <text x="320" y="406" text-anchor="middle" class="small">vide</text>
+
+            <text x="210" y="38" text-anchor="end" class="mono">0xFFFF_FFFF_D100_0000</text>
+            <text x="210" y="52" text-anchor="end" class="small">fin du tas (exclue)</text>
+            <text x="210" y="98" text-anchor="end" class="mono">0xFFFF_FFFF_D000_0000</text>
+            <text x="210" y="84" text-anchor="end" class="small">KERNEL_HEAP_BASE</text>
+            <text x="210" y="134" text-anchor="end" class="mono">0xFFFF_FFFF_C000_0000</text>
+            <text x="210" y="148" text-anchor="end" class="small">KERNEL_STACK_TOP</text>
+            <text x="210" y="196" text-anchor="end" class="mono">0xFFFF_FFFF_8000_0000</text>
+            <text x="210" y="182" text-anchor="end" class="small">KERNEL_BASE</text>
+            <text x="210" y="320" text-anchor="end" class="mono">0xFFFF_8000_0000_0000</text>
+            <text x="210" y="306" text-anchor="end" class="small">PHYS_OFFSET</text>
+            <text x="430" y="50" class="small">une table de niveau 1</text>
+            <text x="430" y="65" class="small">par tranche de 2 Mio,</text>
+            <text x="430" y="80" class="small">créée au démarrage</text>
+            <text x="430" y="284" class="small">frames::alloc_zeroed :</text>
+            <text x="430" y="299" class="small">mise à zéro par cet alias</text>
+            <text x="20" y="460" class="small">Adresses croissantes vers le haut. Pas à l'échelle.</text>
+          </svg>
+          <figcaption><strong>Figure 4.</strong> Espace d'adressage du noyau en service (jalon 1.2). Le tas est la seule région que le noyau projette lui-même ; tout le reste vient du chargeur.</figcaption>
+        </figure>
+        <p>Le tas occupe la région virtuelle fixe <code>[KERNEL_HEAP_BASE, KERNEL_HEAP_BASE + KERNEL_HEAP_MAX)</code> (<code>kernel/src/layout.rs</code>), dans la dernière entrée de la racine, 256 Mio au-dessus du sommet de la pile et hors de la projection physique. La logique est dans <code>silex-heap</code> ; le noyau fournit l'enveloppe <code>GlobalAlloc</code> (<code>kernel/src/heap.rs</code>, <code>#[global_allocator]</code>), et la crate <code>alloc</code> (<code>Box</code>, <code>Vec</code>…) est disponible dans le noyau.</p>
+        <div class="table-wrap">
+          <table>
+            <caption>Constantes de la mémoire du noyau (<code>kernel/src/layout.rs</code>)</caption>
+            <thead><tr><th scope="col">Constante</th><th scope="col">Valeur</th><th scope="col">Rôle</th></tr></thead>
+            <tbody>
+              <tr><td><code>KERNEL_HEAP_BASE</code></td><td><code>0xFFFF_FFFF_D000_0000</code></td><td>Début de la région du tas ; aligné sur 2 Mio, au-dessus de <code>KERNEL_STACK_TOP</code> (vérifié à la compilation).</td></tr>
+              <tr><td><code>KERNEL_HEAP_MAX</code></td><td><code>16 Mio</code></td><td>Taille maximale du tas (4 096 pages, <code>silex_heap::MAX_PAGES</code>) ; multiple de 2 Mio.</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <ul>
+          <li><strong>Classes</strong> : une demande d'au plus 2 Kio, taille et alignement compris, va dans la classe puissance de deux qui la contient (16, 32, …, 2 048 octets). Les blocs libres d'une classe sont chaînés par un lien de 8 octets écrit dans le bloc lui-même ; une classe vide prend une page neuve et la découpe. Ces pages ne sont jamais rendues.</li>
+          <li><strong>Pages entières</strong> : au-delà, ou pour un alignement de 4 Kio, le bloc reçoit des pages contiguës, au premier trou assez grand d'une table d'un bit par page (4 096 pages), projetées une à une (<code>frames::alloc_zeroed</code> puis <code>vmm::map</code>) ; à la libération, elles sont retirées et leurs trames rendues.</li>
+          <li><strong>Refus</strong> : un alignement au-delà de 4 Kio, une région pleine (même s'il reste des trames) ou plus de trame donnent un pointeur nul, sans rien laisser de projeté par la tentative. Pour <code>Box</code> ou <code>Vec</code>, ce nul passe au gestionnaire d'échec d'allocation par défaut de <code>alloc</code>, qui panique avec un message (<samp>panic: memory allocation of &lt;n&gt; bytes failed</samp>) : jamais d'arrêt silencieux.</li>
+          <li><strong>Préparation</strong> (<code>heap::init</code>) : les tables de niveau 1 qui couvrent toute la région (8 tables pour 16 Mio) sont créées au démarrage, en projetant puis retirant une page par tranche de 2 Mio. Ensuite, le tas ne prend ni ne rend jamais de trame de table : les trames qu'il tient sont exactement ses pages projetées (<code>heap::mapped_pages</code>).</li>
+          <li><strong>Autotest</strong> (<code>heap::self_test</code>, à chaque démarrage) : trois blocs de chaque classe et un bloc de 5 pages aligné sur 4 Kio, remplis chacun d'un motif propre puis relus (aucun chevauchement), un <code>Vec</code> de 1 000 entiers qui grandit, tout rendu ; les 5 pages du gros bloc doivent être retirées, et les trames libres revenues à leur valeur de départ moins les pages que le tas garde. Puis <samp>heap: ok</samp>.</li>
+        </ul>
+
       </section>
 
       <section aria-labelledby="logique-materiel">
@@ -454,6 +527,7 @@
               <tr><td><code>silex-paging</code> : contenu des entrées de tables, droits de chaque page de la projection physique, moitié basse vide</td><td><code>boot/src/memory.rs</code>, <code>kernel/src/takeover.rs</code> : trames UEFI, accès aux tables, <code>CR3</code></td></tr>
               <tr><td><code>silex-bootmenu</code> : quelles entrées garder, touche → action, compte à rebours, texte du menu, développement des chemins courts, enchaînement du lancement (<code>launch</code> : quand démarrer, quand décharger, sur un trait <code>ImageServices</code>), attente d'un tick (<code>wait_key_or_tick</code> sur un trait <code>TickSource</code> : un événement clavier sans touche ne termine le tick que si la minuterie a sonné)</td><td><code>boot/src/menu.rs</code>, <code>chainload.rs</code> : variables UEFI, clavier, minuterie, appels <code>LoadImage</code>/<code>StartImage</code>/<code>UnloadImage</code></td></tr>
               <tr><td><code>silex-frame-alloc</code> : quel bloc donner, quand fusionner, ce qui est refusé ; taille et place des métadonnées, part de chaque région</td><td><code>kernel/src/frames.rs</code> : tampon des métadonnées dans la projection physique, verrou</td></tr>
+              <tr><td><code>silex-heap</code> : classe d'une demande, bloc à rendre, pages à projeter ou à retirer, refus</td><td><code>kernel/src/heap.rs</code> : <code>GlobalAlloc</code>, liens lus et écrits dans les blocs, pages projetées par <code>vmm</code></td></tr>
               <tr><td><code>silex-boot-info</code> : normalisation de la carte, mémoire utilisable</td><td><code>boot/src/memory.rs</code> : relevé de la carte UEFI</td></tr>
               <tr><td><code>silex-uart16550</code> : séquence de programmation de l'UART, reprise sans écriture, attente bornée de l'émetteur, <code>\n</code> → <code>\r\n</code></td><td><code>kernel/src/port.rs</code> : instructions <code>in</code> et <code>out</code></td></tr>
               <tr><td><code>xtask/src/scenario.rs</code>, <code>qemu.rs</code>, <code>ovmf.rs</code>, <code>check.rs</code> : verdicts, arguments, recherche, liste d'étapes</td><td><code>xtask/src/main.rs</code>, <code>runner.rs</code>, <code>build.rs</code> : processus et fichiers</td></tr>

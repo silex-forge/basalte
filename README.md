@@ -10,7 +10,7 @@ isolés qui ne peuvent agir que sur ce qu'on leur a explicitement confié.
 Le but à long terme : démarrer sur un bureau graphique avec gestionnaire de
 fichiers, terminal, réseau, SSH et compilateur Rust.
 
-**État : 0.1.4 — jalon 1.2 en cours.** Le jalon 1.1, premier des huit de
+**État : 0.1.5 — jalon 1.2 en cours.** Le jalon 1.1, premier des huit de
 l'étape 1, est terminé ; la version 0.1.0 le publie. Le jalon 1.2 (mémoire
 du noyau) est en cours. Silex démarre
 sous QEMU, se vérifie lui-même, écrit sur le port série et sait passer la
@@ -83,19 +83,20 @@ cargo xtask test   # les scénarios QEMU, sans fenêtre
 `cargo xtask run` affiche la sortie série dans le terminal. Voici la sortie
 réelle du scénario `boot` (machine virtuelle neuve, sans autre système, donc
 sans menu ; le nombre de Mio dépend de la version d'OVMF) : deux lignes du
-micrologiciel, puis les huit lignes du noyau (dix au plus dans des cas
+micrologiciel, puis les neuf lignes du noyau (onze au plus dans des cas
 particuliers) :
 
 ```text
 BdsDxe: loading Boot0002 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
 BdsDxe: starting Boot0002 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
-silex 0.1.4
+silex 0.1.5
 memory: 249 MiB usable
 paging: lower half unmapped
-paging: physmap aliases checked (21 pages)
+paging: physmap aliases checked (26 pages)
 paging: physmap excludes non-RAM (0xa0000 unmapped)
 paging: usable regions mapped
-frames: 63718 free of 63718
+frames: 63713 free of 63713
+heap: ok
 boot: ok
 ```
 
