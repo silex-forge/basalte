@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.0.91 — 2026-12-07 · « jamais de ligne sans nom dans le menu »
+
+- Menu : une entrée à la description vide n'est plus affichée comme une
+  ligne blanche (`  2. `) ; elle porte le nom de sa variable, par exemple
+  `Boot0003`. Décision dans `silex-bootmenu` (`entry_label`, tests hôte),
+  le chargeur ne fait que l'appeler.
+- Guide de l'utilisateur et référence (lignes du menu) mis à jour.
+
 ## 0.0.90 — 2026-12-07 · « les applications du micrologiciel ne sont pas des systèmes »
 
 - Menu : une entrée `Boot####` n'est proposée que si elle est de

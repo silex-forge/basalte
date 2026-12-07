@@ -15,7 +15,7 @@
     <p class="brand">
       <a href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><path class="logo-stone" d="M5 22 10 9.5 20 6.5 26.5 14.5 23.5 25.5 11.5 27.5Z"/><path class="logo-spark" d="M25 1.5l1.3 3.4 3.4 1.3-3.4 1.3L25 10.9l-1.3-3.4-3.4-1.3 3.4-1.3z"/></svg>Silex</a>
       <span class="sub">Manuel</span>
-      <span class="version">0.0.90</span>
+      <span class="version">0.0.91</span>
     </p>
     <nav class="site-nav" aria-label="Pages du manuel">
       <ul>
@@ -209,7 +209,7 @@ Booting 1 in 3 s - press a number</samp></pre>
         <ul>
           <li>La première ligne est toujours Silex, sélectionné par défaut.</li>
           <li>La ligne sélectionnée est précédée de <samp>&gt;</samp>, les autres de deux espaces.</li>
-          <li>Les autres lignes reprennent la description de chaque entrée telle que le micrologiciel la stocke, limitée à 64 caractères ; tout caractère qui n'est pas de l'ASCII imprimable y est remplacé par <samp>?</samp>.</li>
+          <li>Les autres lignes reprennent la description de chaque entrée telle que le micrologiciel la stocke, limitée à 64 caractères ; tout caractère qui n'est pas de l'ASCII imprimable y est remplacé par <samp>?</samp>. Une entrée sans description est nommée d'après sa variable, par exemple <samp>Boot0003</samp>.</li>
           <li>La dernière ligne est le compte à rebours.</li>
         </ul>
         <p>Le texte est écrit à la suite, sans effacer l'écran. Chaque seconde du compte à rebours ajoute seulement une nouvelle ligne <samp>Booting 1 in &lt;n&gt; s - press a number</samp> ; le menu entier n'est réécrit qu'à l'arrêt du compte à rebours et à chaque déplacement de la sélection. La dernière copie affichée est la bonne.</p>
