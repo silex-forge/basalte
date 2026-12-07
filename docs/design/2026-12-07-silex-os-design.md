@@ -1,0 +1,399 @@
+# Silex OS — conception d'ensemble et étape 1 (noyau)
+
+Date : 2026-12-07 · Statut : approuvé le 2026-12-07
+
+## 1. Intention
+
+Avoir un système d'exploitation complet, ultra léger et ultra
+performant, moderne, débarrassé des couches de rétrocompatibilité des vieux
+systèmes. Il doit respecter nos exigences de qualité (TDD, SOLID, DRY, KISS,
+YAGNI, versionnage SemVer + CHANGELOG), être très modulaire et très sécurisé.
+
+Au démarrage on arrive sur un bureau graphique, avec : gestionnaire
+de fichiers, terminal, réseau, compilateur Rust, SSH.
+
+Le système s'appelle **Silex**.
+
+## 2. Objectifs, non-objectifs, anti-objectifs
+
+### Objectifs
+
+- Un micro-noyau à capacités écrit de zéro en Rust.
+- Tout ce qui n'est pas mémoire / ordonnancement / messages / capacités vit
+  dans des processus utilisateur isolés (pilotes, fichiers, réseau, fenêtrage,
+  SSH).
+- Aucune autorité ambiante : un processus ne peut agir que sur les objets dont
+  il détient une capacité. Pas de root, pas d'espace de noms global.
+- Un service qui plante est relancé sans faire tomber le système.
+- Chaque étape livre un système qui démarre et qui est testé automatiquement
+  dans QEMU.
+
+### Cibles mesurables
+
+Mesurées sous QEMU + KVM sur la machine de développement, à l'étape indiquée :
+
+| Mesure | Cible | Étape |
+|---|---|---|
+| Taille du noyau | < 10 000 lignes de Rust, hors tests | 1 |
+| Aller-retour d'un message entre deux processus | < 1 µs | 1 |
+| Démarrage jusqu'au premier processus utilisateur | < 100 ms | 1 |
+| Démarrage jusqu'au bureau | < 1 s | 4 |
+| Mémoire utilisée, bureau au repos | < 64 Mo | 4 |
+
+Ce sont des cibles, pas des critères de livraison bloquants : chaque étape les
+mesure et les publie ; un écart est expliqué dans le CHANGELOG.
+
+### Non-objectifs (pour l'instant)
+
+- Matériel réel : on vise QEMU (machine `q35`, firmware OVMF, périphériques
+  virtio). Le matériel réel viendra après l'étape 6.
+- Autres architectures que x86_64. Le code dépendant du processeur est isolé
+  pour qu'un portage aarch64 reste possible, mais il n'est pas écrit.
+- Faire tourner des programmes Linux ou POSIX existants.
+- GPU accéléré, son, USB, Wi-Fi, Bluetooth.
+- IOMMU (VT-d) à l'étape 1 — voir « Limite connue » en 4.6.
+
+### Anti-objectifs (ce serait un échec même si ça marche)
+
+- Démarrage BIOS, mode 16/32 bits, PIC 8259, PIT, VGA texte, ports PS/2.
+- POSIX au cœur du système : pas de `fork`, pas de signaux, pas d'UID/GID,
+  pas de `ioctl`, pas de chemin global `/`.
+- Un pilote ou un service exécuté dans le noyau « pour aller plus vite ».
+- De la cryptographie écrite maison (on utilise des crates Rust auditées).
+- Du code `unsafe` dispersé et non justifié.
+- Du C ou du C++ dans le système livré.
+
+## 3. Approches considérées
+
+| | A. Micro-noyau à capacités | B. Monolithique modulaire | C. Partir de Redox |
+|---|---|---|---|
+| Isolation | par l'architecture | par discipline | par l'architecture |
+| Héritage | aucun | aucun | POSIX, libc, schémas |
+| Vitesse d'écriture | la plus lente | moyenne | la plus rapide |
+| Qualité du code | la nôtre partout | la nôtre partout | héritée |
+
+**Choix : A.** C'est la seule voie où modularité et sécurité sont
+garanties par la structure. B ne tient l'isolation que par discipline, C
+réintroduit l'héritage que l'on veut supprimer.
+
+Linux + espace utilisateur Rust a été écarté d'emblée : c'est précisément la
+lourdeur que le projet veut fuir.
+
+## 4. Architecture d'ensemble
+
+### 4.1 Vue en couches
+
+```
+┌──────────────────────────────────────────────────────────────┐
+│ Applications : bureau, fichiers, terminal, ssh, rustc        │
+├──────────────────────────────────────────────────────────────┤
+│ Services : compositeur · fichiers · réseau · gestionnaire    │
+│            de services · pilotes virtio (disque, réseau,     │
+│            écran, entrées) · bus PCI                         │
+├──────────────────────────────────────────────────────────────┤
+│ init : premier processus, détient toutes les capacités       │
+│        et les distribue selon un manifeste                   │
+╞══════════════════════════════════════════════════════════════╡
+│ Noyau : mémoire · fils d'exécution · messages · capacités    │
+├──────────────────────────────────────────────────────────────┤
+│ Chargeur UEFI                                                │
+└──────────────────────────────────────────────────────────────┘
+```
+
+### 4.2 Objets du noyau
+
+Le noyau ne connaît que ces objets. Un processus les manipule uniquement par
+des **poignées** (indices dans sa table de capacités), chacune portant des
+**droits** qui ne peuvent qu'être réduits, jamais augmentés.
+
+| Objet | Rôle |
+|---|---|
+| `Process` | un espace d'adressage + une table de capacités |
+| `Thread` | un fil d'exécution dans un processus |
+| `Memory` | un ensemble de pages physiques, projetable dans un espace d'adressage ; sert aussi à la mémoire partagée et à la mémoire des périphériques |
+| `Endpoint` | point de rendez-vous pour les messages (appel / réponse) |
+| `Notification` | signal asynchrone sans contenu (bits) ; sert aux interruptions et aux réveils |
+| `Interrupt` | droit de recevoir une interruption matérielle sur une `Notification` |
+
+Droits : `READ`, `WRITE`, `EXECUTE`, `MAP`, `SEND`, `RECEIVE`, `DUPLICATE`,
+`TRANSFER`, `MANAGE`.
+
+`MANAGE` autorise à détruire l'objet (ou tuer le processus) et à le
+configurer (lier une notification, fixer un quota).
+
+**Identifier les clients.** Une poignée `SEND` sur un `Endpoint` peut porter
+une **étiquette** (un entier choisi par le serveur au moment où il fabrique la
+poignée). Le noyau remet cette étiquette au serveur à chaque message reçu :
+c'est ainsi qu'un serveur sait quel client ou quel objet est concerné.
+L'étiquette ne peut pas être modifiée par le client.
+
+**Attendre plusieurs sources.** Une `Notification` peut être liée à un
+`Endpoint`. Un `receive` sur cet `Endpoint` se réveille alors soit pour un
+message, soit pour la notification (étiquette réservée). Un pilote attend
+ainsi ses requêtes et ses interruptions avec un seul fil.
+
+**Durée de vie et révocation.** Les objets sont comptés par référence : un
+objet disparaît quand sa dernière poignée est fermée. Il n'y a pas d'arbre de
+dérivation. La révocation se fait de deux façons : tuer un processus
+(`process_kill`, droit `MANAGE`), ou détruire un objet (`object_destroy`,
+droit `MANAGE`), ce qui invalide toutes les poignées qui le désignent.
+
+**Quota de mémoire.** Aucune création n'est gratuite. Chaque `Process` a un
+quota en pages, fixé par son créateur et prélevé sur le quota de ce dernier.
+Tout objet du noyau créé par un processus (mémoire, fils, endpoints, tables de
+pages) est débité de son quota ; le dépassement renvoie une erreur. `init`
+reçoit toute la mémoire libre comme quota initial.
+
+**Mémoire des périphériques.** `init` reçoit une capacité `Memory` couvrant
+les plages physiques hors RAM. `memory_derive` en extrait une sous-plage, avec
+des droits réduits, pour la donner à un pilote.
+
+**Interruptions.** MSI / MSI-X uniquement — pas d'IOAPIC. `interrupt_create`
+(sur une capacité racine détenue par `init`) réserve un vecteur et renvoie un
+objet `Interrupt` ; le pilote programme lui-même ce vecteur dans son
+périphérique. À l'étape 1, l'objet est construit et testé avec une
+interruption déclenchée par logiciel ; le premier périphérique réel arrive à
+l'étape 2.
+
+### 4.3 Messages
+
+- **Appel synchrone** : `call(endpoint, message)` bloque l'appelant jusqu'à la
+  réponse ; le serveur fait `receive` puis `reply`. Le noyau bascule
+  directement de l'appelant au serveur sans repasser par l'ordonnanceur
+  (chemin rapide).
+- Un message = quelques mots dans les registres + un tampon court (≤ 256
+  octets) + jusqu'à 4 poignées transférées.
+- Les données volumineuses passent par un objet `Memory` partagé, jamais par
+  copie.
+- **Notifications** pour tout ce qui est asynchrone (interruptions, « des
+  données sont prêtes »).
+
+### 4.4 Appels système
+
+Une vingtaine, par l'instruction `syscall`. Liste indicative, à figer par le
+plan :
+
+- poignées : `handle_close`, `handle_duplicate` (avec réduction de droits et
+  étiquette), `object_destroy`
+- mémoire : `memory_create`, `memory_derive`, `memory_map`, `memory_unmap`,
+  `memory_protect`
+- processus et fils : `process_create` (avec quota), `process_start`,
+  `process_exit`, `process_kill`, `process_status`, `thread_create`,
+  `thread_exit`, `thread_yield`
+- messages : `endpoint_create`, `call`, `receive`, `reply`, `reply_receive`
+- notifications : `notification_create`, `notification_bind`, `notify`, `wait`
+- matériel : `interrupt_create`, `interrupt_bind`, `interrupt_ack`
+- divers : `clock_now`, `debug_write` (sortie série, uniquement en build de
+  développement)
+
+Il n'y a pas d'appel « ouvrir un fichier » ni « ouvrir une socket » : ce sont
+des messages envoyés à des services.
+
+### 4.5 Espace utilisateur
+
+- **`init`** reçoit du noyau toutes les capacités de départ (mémoire des
+  périphériques, interruptions, image disque de démarrage). Il lit un
+  **manifeste** qui déclare, pour chaque service, son binaire et la liste
+  exacte de capacités qu'il reçoit. Il surveille les services et les relance.
+- **Binaires** : ELF 64 bits, statiques, à position indépendante. Pas
+  d'édition de liens dynamique.
+- **Interfaces entre services** : décrites en Rust (un trait par interface) ;
+  une macro génère le client et le squelette serveur. Format des messages à
+  disposition fixe, sans allocation.
+- **Bibliothèque d'exécution** (`rt`) : point d'entrée, enveloppes des appels
+  système, allocateur, exécuteur `async` minimal au-dessus des messages.
+
+### 4.6 Sécurité
+
+- Capacités partout, droits décroissants, aucune autorité ambiante.
+- Pages jamais à la fois inscriptibles et exécutables ; NX, SMEP, SMAP
+  activés ; pages de garde autour des piles ; placement aléatoire des
+  espaces d'adressage.
+- Le noyau valide chaque pointeur et chaque longueur venant de l'espace
+  utilisateur dans un seul module dédié.
+- **Limite connue** : sans IOMMU, un pilote qui programme un périphérique
+  capable d'écrire en mémoire (DMA) peut contourner l'isolation. L'IOMMU est
+  prévue avec le support du matériel réel. D'ici là, les pilotes virtio sont
+  considérés comme de confiance pour ce point précis, et c'est documenté.
+
+### 4.7 Qualité
+
+- **Rust stable uniquement**, version figée dans `rust-toolchain.toml`.
+  Cibles `x86_64-unknown-uefi` (chargeur) et `x86_64-unknown-none` (noyau et
+  espace utilisateur). Pas de fonctionnalité nightly.
+- **Séparation logique / matériel** : toute la logique (allocateur de pages,
+  table de capacités, ordonnanceur, files de messages, lecteur ELF) vit dans
+  des crates `no_std` sans `unsafe`, testées sur la machine hôte avec
+  `cargo test`. Le code qui touche le processeur est mince et isolé.
+- **TDD** : test avant le code. Deux niveaux :
+  1. tests unitaires sur l'hôte (rapides, la grande majorité) ;
+  2. tests d'intégration qui démarrent le système dans QEMU, lisent la sortie
+     série et le code de sortie.
+- **`unsafe`** : `#![forbid(unsafe_code)]` dans toute crate qui n'en a pas
+  besoin ; ailleurs, chaque bloc porte un commentaire `// SAFETY:` et
+  `unsafe_op_in_unsafe_fn` est refusé.
+- `cargo fmt --check`, `cargo clippy -D warnings`, Miri sur les crates de
+  logique.
+- **Dépendances** : le noyau n'a aucune dépendance tierce à l'exécution. Le
+  chargeur utilise la crate `uefi`. En espace utilisateur, les crates tierces
+  sont admises si elles sont en Rust pur, `no_std`, et listées dans
+  `docs/dependencies.md` avec la raison de leur présence.
+- **Conventions** : code en anglais, commentaires et commits en
+  français, un commit = une
+  version SemVer + entrée CHANGELOG, `git add` ciblé.
+- **Outillage** : `cargo xtask` pour construire l'image disque, lancer QEMU
+  et lancer les tests d'intégration. Une seule commande à la racine lance
+  tout : `cargo xtask check`.
+
+### 4.8 Organisation du dépôt
+
+```
+boot/            chargeur UEFI
+kernel/          binaire du noyau : code processeur + assemblage
+lib/abi/         types et numéros partagés noyau ↔ utilisateur
+lib/…            crates de logique pure (capacités, mémoire, ordonnanceur,
+                 messages, elf), testées sur l'hôte
+user/rt/         bibliothèque d'exécution utilisateur
+user/init/       premier processus
+user/…           services et applications
+xtask/           construction, QEMU, tests
+docs/            conception, dépendances
+```
+
+Le découpage exact des crates de `lib/` est laissé au plan.
+
+## 5. Feuille de route
+
+Chaque étape est un projet à part entière, avec sa propre conception détaillée
+au moment où on l'aborde. Seule l'étape 1 est détaillée ici.
+
+| Étape | Contenu | Ce qu'on voit à la fin |
+|---|---|---|
+| 1 | Noyau | deux processus isolés qui s'échangent des messages |
+| 2 | Bus PCI + pilotes virtio (disque, réseau, écran, entrées) | une image à l'écran, le clavier et la souris lus |
+| 3 | Système de fichiers, puis terminal | un shell qui liste et lit des fichiers |
+| 4 | Compositeur, bureau, gestionnaire de fichiers | on démarre sur le bureau |
+| 5 | Pile réseau, puis SSH (client et serveur) | on se connecte en SSH depuis l'hôte |
+| 6 | Portage de la bibliothèque standard Rust, puis `rustc` | on compile et on lance un programme dans Silex |
+
+**Étape 6 — risque assumé.** La piste est une chaîne entièrement Rust :
+`rustc` + backend Cranelift + éditeur de liens `wild`, ce qui évite de porter
+LLVM et une libc C. Ce qui est sûr : il faudra porter `std` vers une nouvelle
+cible. Ce qui n'est pas vérifié : que `wild` et `rustc` lui-même se portent
+sans dépendance C cachée. Une étude de faisabilité ouvrira l'étape 6 ; si elle
+échoue, la solution de repli sera rediscutée.
+
+## 6. Étape 1 — le noyau (détail)
+
+### 6.1 Résultat attendu
+
+`cargo xtask run` démarre QEMU. Sur la sortie série on lit, dans l'ordre :
+
+```
+silex 0.x.y
+memory: <n> MiB usable
+init: started
+ping: sending 1
+pong: received 1, replying 2
+ping: received 2
+init: pong crashed, restarting
+pong: started (restart 1)
+init: all checks passed
+```
+
+Puis QEMU s'arrête avec le code de succès. `cargo xtask test` fait la même
+chose sans fenêtre et échoue si une ligne manque ou si le délai est dépassé.
+
+Ce scénario prouve : démarrage UEFI, mémoire virtuelle, mode utilisateur,
+appels système, messages avec transfert de capacité, isolation (un processus
+qui plante n'affecte pas les autres) et relance par `init`.
+
+### 6.2 Jalons
+
+Chacun est une version livrable, testée.
+
+| Jalon | Contenu | Preuve |
+|---|---|---|
+| 1.1 | Espace de travail, `xtask`, chargeur UEFI, noyau qui écrit sur le port série, banc de test QEMU | test QEMU : la bannière apparaît |
+| 1.2 | Allocateur de pages physiques, tables de pages, tas du noyau | tests hôte + test QEMU d'allocation |
+| 1.3 | GDT, IDT, exceptions, APIC local, minuterie | test QEMU : une faute est attrapée et décrite ; la minuterie bat |
+| 1.4 | Objets du noyau, table de capacités, quotas, étiquettes, destruction | tests hôte : droits décroissants, poignée invalide refusée, quota dépassé refusé |
+| 1.5 | Mode utilisateur, entrée `syscall`, chargement ELF, processus, fils, ordonnanceur préemptif | test QEMU : deux processus alternent |
+| 1.6 | `Endpoint`, `Memory` partagé et dérivé, `Notification` liée, `Interrupt`, transfert de poignées | test QEMU : ping/pong ; une interruption logicielle réveille un serveur |
+| 1.7 | `init`, manifeste, surveillance et relance | scénario complet de 6.1 |
+| 1.8 | Plusieurs cœurs (SMP) | scénario complet sur 4 cœurs, 100 exécutions sans échec |
+
+### 6.3 Décisions de l'étape 1
+
+- **Chargeur maison** plutôt que Limine ou GRUB : c'est une application UEFI
+  d'environ 500 lignes ; elle charge le noyau et une image mémoire contenant
+  les binaires utilisateur, puis transmet une structure `BootInfo` (carte
+  mémoire, tampon d'affichage, adresse des tables ACPI).
+- **Noyau en moitié haute** de l'espace d'adressage ; toute la mémoire
+  physique y est projetée d'un bloc.
+- **Interruptions** : APIC local + minuterie APIC calibrée par le compteur
+  TSC. Les tables ACPI ne sont lues que pour trouver les APIC (table MADT).
+  Les points d'entrée d'interruption sont écrits en assembleur (`global_asm!`
+  ou fonctions `naked`), puisque l'ABI `x86-interrupt` exige nightly.
+- **Ordonnanceur** : préemptif, priorités fixes, tourniquet à priorité égale,
+  une file par cœur. Structures par cœur dès le jalon 1.5, même si un seul
+  cœur démarre avant 1.8.
+- **Pas de tas dans les chemins critiques** : messages et changements de
+  contexte n'allouent pas.
+- **Erreurs** : chaque appel système renvoie un code d'erreur d'une
+  énumération unique définie dans `lib/abi`. Le noyau ne panique jamais sur
+  une entrée utilisateur ; une panique du noyau est un bogue.
+- **Mort d'un processus** : le créateur lie, à la création, une seule
+  `Notification` de fin au `Process`. Quand le processus se termine ou
+  commet une faute, le noyau le détruit, signale cette notification, et la
+  cause se lit avec `process_status`. Les appelants bloqués sur un `Endpoint`
+  qui n'a plus aucun détenteur `RECEIVE` reçoivent l'erreur `PeerClosed`.
+- **Relance sans recâblage** : c'est `init` qui crée les `Endpoint` des
+  services et qui en garde une poignée. À la relance, il redonne le droit
+  `RECEIVE` au nouveau processus ; les poignées des clients restent valides.
+- **Verrouillage** : au jalon 1.8, un verrou unique protège le noyau. Un
+  verrouillage plus fin n'est introduit que si les mesures le justifient. La
+  cible de 1 µs vaut pour un aller-retour sur un même cœur.
+- **Miri** : seul outil autorisé à utiliser nightly, version figée, lancé par
+  `cargo xtask check`. Le système livré se compile en stable.
+- **Affichage** : à l'étape 1, uniquement le port série. Le tampon
+  d'affichage UEFI est transmis à `init` comme capacité `Memory`, mais rien
+  ne dessine dedans avant l'étape 2.
+
+### 6.4 Laissé au plan et au constructeur
+
+- Découpage exact des crates et des modules.
+- Algorithme de l'allocateur de pages (bitmap, buddy…) et du tas.
+- Disposition binaire exacte de `BootInfo`, des messages et du manifeste.
+- Numéros et signatures exacts des appels système.
+- Format de l'image mémoire des binaires utilisateur.
+
+## 7. Patrons de conception
+
+Employer les patrons de conception les plus efficaces et les plus
+modernes. Voici ceux retenus, chacun là où il apporte une
+garantie ou supprime un coût — jamais pour la forme (KISS, YAGNI) :
+
+| Patron | Où | Ce qu'il garantit |
+|---|---|---|
+| Capacité-objet | tout le système | pas d'autorité sans poignée |
+| Types-états (*typestate*) | cycle de vie d'un processus, pages (libre / allouée / projetée), initialisation du matériel | un état invalide ne compile pas |
+| Types enveloppes (*newtype*) | adresses physiques et virtuelles, poignées, numéros de page, droits | impossible de confondre deux entiers |
+| RAII / gardes | verrous, pages, poignées, interruptions masquées | libération automatique, sans oubli |
+| Inversion de dépendance par traits | couche processeur, horloge, sortie série, allocateur | logique testable sur l'hôte avec des doubles |
+| Cœur fonctionnel, bord impératif | ordonnanceur, capacités, messages | logique pure sans `unsafe`, effets confinés |
+| Machines à états en `enum` | fils d'exécution, protocoles | transitions exhaustives vérifiées par le compilateur |
+| Protocoles *sans-IO* | réseau, SSH, formats de fichiers (étapes 3 à 5) | même code testé sans matériel |
+| Acteurs / services à messages | tout l'espace utilisateur | isolation, relance, pas d'état partagé |
+| Supervision | `init` et le gestionnaire de services | la panne d'un service reste locale |
+| Interfaces générées par macro | contrats entre services | client et serveur toujours en accord |
+| Constructeur (*builder*) | création de processus, configuration des tests QEMU | paramètres nommés, valeurs par défaut sûres |
+| Erreurs typées | partout (`Result`, une énumération par domaine) | aucune erreur ignorée, pas de panique sur entrée externe |
+| Zéro copie | messages volumineux, pilotes | la donnée est partagée, pas recopiée |
+
+## 8. Décisions du projet
+
+- **Nom** : Silex.
+- **Licence** : MIT + Apache-2.0.
+- **Dépôt** : public sur GitHub. Les règles de publication (CI verte avant
+  tag, release, vitrines) s'appliquent à chaque version.
