@@ -1,10 +1,10 @@
 use std::vec::Vec;
 
-use silex_boot_info::PAGE_SIZE;
+use silex_arch::{ADDR_MASK, PAGE_SIZE};
 
 use crate::{
-    ADDR_MASK, AliasError, CR4_LA57, FrameAllocator, LOWER_HALF_ENTRIES, MapError, Mapper,
-    PageFlags, PageSize, PhysAddr, Table, TableAccess, Translation, VirtAddr, check_physmap_alias,
+    AliasError, CR4_LA57, FrameAllocator, LOWER_HALF_ENTRIES, MapError, Mapper, PageFlags,
+    PageSize, PhysAddr, Table, TableAccess, Translation, VirtAddr, check_physmap_alias,
     clear_lower_half, lower_half_is_clear, root_from_cr3, translate, uses_five_level_paging,
     visit_tables,
 };

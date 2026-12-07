@@ -9,7 +9,7 @@
 
 use core::fmt;
 
-use silex_boot_info::PAGE_SIZE;
+use silex_arch::PAGE_SIZE;
 
 #[cfg(test)]
 mod tests;

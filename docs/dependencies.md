@@ -29,6 +29,24 @@ n'en ont aucune.
   version de `uefi`, mêmes fonctionnalités (aucune) ; elle n'est jamais
   livrée avec Silex.
 
+## Bibliothèques de l'espace de travail
+
+Pas des dépendances tierces : crates du dépôt (`lib/*`), sans dépendance
+tierce elles-mêmes, testées sur l'hôte et sous Miri par `cargo xtask check`.
+
+- **`silex-arch`** (`lib/arch`) : constantes de la machine (`PAGE_SIZE`,
+  `LARGE_PAGE_SIZE`, `TABLE_ENTRIES`, `ADDR_MASK`) et du périphérique de
+  test `isa-debug-exit` de QEMU (module `qemu`). Aucune dépendance. Utilisée
+  par `silex-boot-info`, `silex-elf`, `silex-paging`, le chargeur, le noyau,
+  `silex-testos` et `xtask`.
+- **`silex-boot-info`** (`lib/boot-info`) : contrat de démarrage entre le
+  chargeur et le noyau ; dépend de `silex-arch`.
+- **`silex-elf`** (`lib/elf`) et **`silex-paging`** (`lib/paging`) :
+  dépendent de `silex-arch` ; `silex-paging` dépend de `silex-boot-info`
+  pour ses tests seulement (`KERNEL_BASE`).
+- **`silex-uart16550`** (`lib/uart16550`) et **`silex-bootmenu`**
+  (`lib/bootmenu`) : aucune dépendance.
+
 ## Chaînes d'outils
 
 - **Rust stable `1.96.0`**, figé dans `rust-toolchain.toml` : seul compilateur

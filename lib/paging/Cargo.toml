@@ -7,7 +7,11 @@ description = "Adresses typées et construction des tables de pages x86_64 (no_s
 publish = false
 
 [dependencies]
-# Constantes partagées (`PAGE_SIZE`…) : bibliothèque de l'espace de travail.
+# Constantes de la machine (`PAGE_SIZE`…) : bibliothèque de l'espace de travail.
+silex-arch = { path = "../arch" }
+
+[dev-dependencies]
+# Base du noyau, pour les tests de `plan_segment`.
 silex-boot-info = { path = "../boot-info" }
 
 [lints]

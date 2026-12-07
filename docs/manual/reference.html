@@ -15,7 +15,7 @@
     <p class="brand">
       <a href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><path class="logo-stone" d="M5 22 10 9.5 20 6.5 26.5 14.5 23.5 25.5 11.5 27.5Z"/><path class="logo-spark" d="M25 1.5l1.3 3.4 3.4 1.3-3.4 1.3L25 10.9l-1.3-3.4-3.4-1.3 3.4-1.3z"/></svg>Silex</a>
       <span class="sub">Manuel</span>
-      <span class="version">0.0.60</span>
+      <span class="version">0.0.61</span>
     </p>
     <nav class="site-nav" aria-label="Pages du manuel">
       <ul>
@@ -337,7 +337,7 @@
               <tr><td>16 plages</td><td><code>MAX_KERNEL_RANGES</code> (<code>silex-paging</code>)</td><td>Segments non vides + pile du noyau</td></tr>
               <tr><td>256 plages</td><td><code>MAX_RAM_RANGES</code> (<code>silex-paging</code>)</td><td>Plages de mémoire vive de la projection physique</td></tr>
               <tr><td><code>0x3F8</code>, 115 200 bauds 8N1</td><td><code>COM1</code>, <code>silex-uart16550</code></td><td>Port série du noyau</td></tr>
-              <tr><td><code>0xf4</code></td><td><code>QEMU_EXIT_PORT</code> (<code>silex-boot-info</code>) : noyau, <code>silex-testos</code>, QEMU</td><td>Port de <code>isa-debug-exit</code></td></tr>
+              <tr><td><code>0xf4</code></td><td><code>qemu::EXIT_PORT</code> (<code>silex-arch</code>) : noyau, <code>silex-testos</code>, QEMU</td><td>Port de <code>isa-debug-exit</code></td></tr>
               <tr><td>256 Mio, <code>q35</code>, <code>la57=off</code></td><td><code>MEMORY_MIB</code>, <code>QemuCommand</code> (<code>xtask</code>)</td><td>Machine virtuelle de l'outillage</td></tr>
               <tr><td>60 s</td><td><code>DEFAULT_TIMEOUT_SECS</code> (<code>xtask</code>)</td><td>Délai par défaut d'un scénario</td></tr>
               <tr><td>2 s</td><td><code>GRACE</code> (<code>xtask</code>)</td><td>Lecture prolongée d'un scénario sans code de sortie attendu, une fois ses attentes satisfaites</td></tr>

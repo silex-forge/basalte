@@ -15,7 +15,7 @@
     <p class="brand">
       <a href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><path class="logo-stone" d="M5 22 10 9.5 20 6.5 26.5 14.5 23.5 25.5 11.5 27.5Z"/><path class="logo-spark" d="M25 1.5l1.3 3.4 3.4 1.3-3.4 1.3L25 10.9l-1.3-3.4-3.4-1.3 3.4-1.3z"/></svg>Silex</a>
       <span class="sub">Manuel</span>
-      <span class="version">0.0.60</span>
+      <span class="version">0.0.61</span>
     </p>
     <nav class="site-nav" aria-label="Pages du manuel">
       <ul>
@@ -101,9 +101,10 @@
             <tbody>
               <tr><td><code>boot/</code></td><td><code>silex-boot</code></td><td><code>x86_64-unknown-uefi</code></td><td>Chargeur UEFI : menu, lecture et projection du noyau, carte mémoire, passage de relais.</td><td>oui, justifié</td></tr>
               <tr><td><code>kernel/</code></td><td><code>silex-kernel</code></td><td><code>x86_64-unknown-none</code></td><td>Noyau : prise de contrôle du processeur, console série, panique, arrêt de QEMU. Script d'édition de liens <code>linker.ld</code>.</td><td>oui, justifié</td></tr>
+              <tr><td><code>lib/arch/</code></td><td><code>silex-arch</code></td><td>hôte + toutes</td><td>Constantes de la machine, sans aucune dépendance : pagination x86_64 (<code>PAGE_SIZE</code>, <code>LARGE_PAGE_SIZE</code>, <code>TABLE_ENTRIES</code>, masque d'adresse des entrées et de <code>CR3</code> <code>ADDR_MASK</code>) ; module <code>qemu</code> : port et valeurs du périphérique <code>isa-debug-exit</code> (<code>EXIT_PORT</code>, <code>EXIT_SUCCESS</code>, <code>EXIT_FAILURE</code>, <code>exit_status</code>). Seule définition de chacune ; toutes les autres crates les prennent ici.</td><td>interdit</td></tr>
               <tr><td><code>lib/elf/</code></td><td><code>silex-elf</code></td><td>hôte + toutes</td><td>Lecture validée d'un exécutable ELF64 x86-64 (<code>ElfFile</code>, <code>Segment</code>, <code>ElfError</code>).</td><td>interdit</td></tr>
-              <tr><td><code>lib/boot-info/</code></td><td><code>silex-boot-info</code></td><td>hôte + toutes</td><td>Contrat chargeur → noyau : <code>BootInfo</code>, régions mémoire, constantes d'adresses, <code>normalize</code>, <code>usable_bytes</code>, mémoire vive (<code>is_ram_like</code>), vérification de l'adresse du <code>BootInfo</code> et des régions, bilan des pages (<code>freed_verdict</code>). Seule définition des constantes partagées par plusieurs crates : <code>PAGE_SIZE</code>, chemin du noyau sur l'ESP (<code>KERNEL_PATH</code>), port et valeurs du périphérique <code>isa-debug-exit</code> (<code>QEMU_EXIT_PORT</code>, <code>QEMU_EXIT_SUCCESS</code>, <code>QEMU_EXIT_FAILURE</code>, <code>qemu_exit_status</code>).</td><td>interdit</td></tr>
-              <tr><td><code>lib/paging/</code></td><td><code>silex-paging</code></td><td>hôte + toutes</td><td>Adresses typées, construction de tables à 4 niveaux (<code>Mapper</code>), décision de la projection physique, retrait de la moitié basse ; seule définition du masque d'adresse des entrées et de <code>CR3</code> (<code>ADDR_MASK</code>, <code>root_from_cr3</code>) et du nombre d'entrées d'une table.</td><td>interdit</td></tr>
+              <tr><td><code>lib/boot-info/</code></td><td><code>silex-boot-info</code></td><td>hôte + toutes</td><td>Contrat chargeur → noyau : <code>BootInfo</code>, régions mémoire, constantes d'adresses, <code>normalize</code>, <code>usable_bytes</code>, mémoire vive (<code>is_ram_like</code>), vérification de l'adresse du <code>BootInfo</code> et des régions, bilan des pages (<code>freed_verdict</code>), chemin du noyau sur l'ESP (<code>KERNEL_PATH</code>). Rien d'autre que le contrat de démarrage ; dépend de <code>silex-arch</code> (<code>PAGE_SIZE</code>).</td><td>interdit</td></tr>
+              <tr><td><code>lib/paging/</code></td><td><code>silex-paging</code></td><td>hôte + toutes</td><td>Adresses typées, construction de tables à 4 niveaux (<code>Mapper</code>), décision de la projection physique, retrait de la moitié basse ; lecture de <code>CR3</code> (<code>root_from_cr3</code>). Constantes de la machine prises dans <code>silex-arch</code>.</td><td>interdit</td></tr>
               <tr><td><code>lib/uart16550/</code></td><td><code>silex-uart16550</code></td><td>hôte + toutes</td><td>Pilote UART 16550 générique sur le trait <code>PortIo</code> : <code>Uart::new</code> programme l'UART (115 200 bauds 8N1, FIFO vidées), <code>Uart::attach</code> la reprend sans rien écrire (gestionnaire de panique) ; attente de l'émetteur bornée (100 000 lectures, puis l'octet part quand même) ; ports calculés sans débordement possible.</td><td>interdit</td></tr>
               <tr><td><code>lib/bootmenu/</code></td><td><code>silex-bootmenu</code></td><td>hôte + toutes</td><td>Logique du menu : entrées <code>Boot####</code>, chemins courts, <code>BootOrder</code>, machine à états, texte affiché (<code>MENU_TITLE</code>, <code>COUNTDOWN_PREFIX</code>), ligne qui suit un lancement (<code>LaunchOutcome</code>), enchaînement du lancement, nœuds de chemin de périphérique (<code>END_NODE</code>, <code>TYPE_MEDIA</code>, <code>SUBTYPE_FILE_PATH</code>) ; module <code>testos</code> : conventions de <code>silex-testos</code> (description, fichier sur l'ESP, rembourrage de <code>BootOrder</code>, lignes écrites) lues aussi par le banc de test.</td><td>interdit</td></tr>
               <tr><td><code>test/testos/</code></td><td><code>silex-testos</code></td><td><code>x86_64-unknown-uefi</code></td><td>Application UEFI de test qui joue « l'autre système ». Jamais livrée.</td><td>oui, justifié</td></tr>
@@ -114,9 +115,9 @@
         <p><code>default-members</code> ne contient que <code>xtask</code> et les crates <code>lib/*</code> : un <code>cargo test</code> à la racine ne compile que ce qui tourne sur l'hôte. Le noyau, le chargeur et <code>silex-testos</code> ne se compilent qu'avec leur cible, par <code>xtask</code> ou par les étapes <code>clippy-*</code> de <code>check</code>.</p>
         <p>Autres fichiers : <code>Cargo.toml</code> (espace de travail, version unique, lints), <code>rust-toolchain.toml</code>, <code>.cargo/config.toml</code> (alias <code>xtask</code>, relocalisation statique du noyau), <code>docs/dependencies.md</code> (dépendances tierces et leur raison), <code>docs/design/</code> (conception), <code>docs/plans/</code> (plans d'implémentation), <code>CHANGELOG.md</code>.</p>
         <figure class="diagram">
-          <svg viewBox="0 0 640 290" role="img" aria-labelledby="dep-t dep-d">
+          <svg viewBox="0 0 640 360" role="img" aria-labelledby="dep-t dep-d">
             <title id="dep-t">Graphe des dépendances entre crates</title>
-            <desc id="dep-d">En haut, les quatre crates finales ; en bas, les bibliothèques. silex-boot dépend de silex-elf, silex-boot-info, silex-paging, silex-bootmenu et de la crate tierce uefi. silex-kernel dépend de silex-boot-info, silex-paging et silex-uart16550. silex-testos dépend de silex-boot-info, silex-bootmenu et uefi. xtask dépend de silex-boot-info et silex-bootmenu (constantes partagées avec le chargeur, le noyau et silex-testos) et, pour ses tests seulement, de silex-elf. Parmi les bibliothèques, silex-elf et silex-paging dépendent de silex-boot-info (constantes partagées) ; les autres ne dépendent de rien.</desc>
+            <desc id="dep-d">En haut, les quatre crates finales ; au milieu, les bibliothèques ; en bas, silex-arch, constantes de la machine, sans aucune dépendance. silex-boot dépend de silex-elf, silex-boot-info, silex-paging, silex-bootmenu, silex-arch et de la crate tierce uefi. silex-kernel dépend de silex-boot-info, silex-paging, silex-uart16550 et silex-arch. silex-testos dépend de silex-bootmenu, silex-arch et uefi. xtask dépend de silex-boot-info, silex-bootmenu et silex-arch (constantes partagées avec le chargeur, le noyau et silex-testos) et, pour ses tests seulement, de silex-elf. Parmi les bibliothèques, silex-elf, silex-boot-info et silex-paging dépendent de silex-arch ; silex-paging dépend de silex-boot-info pour ses tests seulement ; silex-uart16550 et silex-bootmenu ne dépendent de rien.</desc>
             <defs>
               <marker id="dep-a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path class="arrowhead" d="M0 0 10 5 0 10z"/></marker>
             </defs>
@@ -125,37 +126,42 @@
             <rect class="box" x="385" y="20" width="110" height="40" rx="6"/><text x="440" y="45" text-anchor="middle" class="mono">silex-testos</text>
             <rect class="box" x="520" y="20" width="110" height="40" rx="6"/><text x="575" y="45" text-anchor="middle" class="mono">xtask</text>
 
-            <rect class="box" x="10" y="220" width="96" height="40" rx="6"/><text x="58" y="245" text-anchor="middle" class="mono">elf</text>
-            <rect class="box" x="114" y="220" width="96" height="40" rx="6"/><text x="162" y="245" text-anchor="middle" class="mono">boot-info</text>
-            <rect class="box" x="218" y="220" width="96" height="40" rx="6"/><text x="266" y="245" text-anchor="middle" class="mono">paging</text>
-            <rect class="box" x="322" y="220" width="96" height="40" rx="6"/><text x="370" y="245" text-anchor="middle" class="mono">uart16550</text>
-            <rect class="box" x="426" y="220" width="96" height="40" rx="6"/><text x="474" y="245" text-anchor="middle" class="mono">bootmenu</text>
-            <rect class="box-dim" x="530" y="220" width="100" height="40" rx="6"/><text x="580" y="245" text-anchor="middle" class="mono">uefi 0.42</text>
+            <rect class="box" x="10" y="200" width="96" height="40" rx="6"/><text x="58" y="225" text-anchor="middle" class="mono">elf</text>
+            <rect class="box" x="114" y="200" width="96" height="40" rx="6"/><text x="162" y="225" text-anchor="middle" class="mono">boot-info</text>
+            <rect class="box" x="218" y="200" width="96" height="40" rx="6"/><text x="266" y="225" text-anchor="middle" class="mono">paging</text>
+            <rect class="box" x="322" y="200" width="96" height="40" rx="6"/><text x="370" y="225" text-anchor="middle" class="mono">uart16550</text>
+            <rect class="box" x="426" y="200" width="96" height="40" rx="6"/><text x="474" y="225" text-anchor="middle" class="mono">bootmenu</text>
+            <rect class="box-dim" x="530" y="200" width="100" height="40" rx="6"/><text x="580" y="225" text-anchor="middle" class="mono">uefi 0.42</text>
 
-            <path class="line" d="M70 60 58 217" marker-end="url(#dep-a)"/>
-            <path class="line" d="M80 60 160 217" marker-end="url(#dep-a)"/>
-            <path class="line" d="M90 60 262 217" marker-end="url(#dep-a)"/>
-            <path class="line" d="M105 60 470 217" marker-end="url(#dep-a)"/>
-            <path class="line" d="M125 60 575 217" marker-end="url(#dep-a)"/>
+            <rect class="box" x="10" y="290" width="304" height="36" rx="6"/><text x="162" y="313" text-anchor="middle" class="mono">arch</text>
 
-            <path class="line-accent" d="M240 60 166 217" marker-end="url(#dep-a)"/>
-            <path class="line-accent" d="M250 60 268 217" marker-end="url(#dep-a)"/>
-            <path class="line-accent" d="M262 60 368 217" marker-end="url(#dep-a)"/>
+            <path class="line" d="M70 60 58 197" marker-end="url(#dep-a)"/>
+            <path class="line" d="M80 60 160 197" marker-end="url(#dep-a)"/>
+            <path class="line" d="M90 60 262 197" marker-end="url(#dep-a)"/>
+            <path class="line" d="M105 60 470 197" marker-end="url(#dep-a)"/>
+            <path class="line" d="M125 60 575 197" marker-end="url(#dep-a)"/>
 
-            <path class="line" d="M430 60 476 217" marker-end="url(#dep-a)"/>
-            <path class="line" d="M452 60 582 217" marker-end="url(#dep-a)"/>
-            <path class="line" d="M418 60 172 217" marker-end="url(#dep-a)"/>
+            <path class="line-accent" d="M240 60 166 197" marker-end="url(#dep-a)"/>
+            <path class="line-accent" d="M250 60 268 197" marker-end="url(#dep-a)"/>
+            <path class="line-accent" d="M262 60 368 197" marker-end="url(#dep-a)"/>
 
-            <path class="line" d="M58 260 C 70 286, 146 286, 154 264" marker-end="url(#dep-a)"/>
-            <path class="line" d="M266 260 C 254 286, 178 286, 170 264" marker-end="url(#dep-a)"/>
+            <path class="line" d="M430 60 476 197" marker-end="url(#dep-a)"/>
+            <path class="line" d="M452 60 582 197" marker-end="url(#dep-a)"/>
 
-            <path class="line" d="M560 60 168 217" marker-end="url(#dep-a)"/>
-            <path class="line-dim" d="M550 60 64 217" marker-end="url(#dep-a)"/>
-            <path class="line" d="M570 60 482 217" marker-end="url(#dep-a)"/>
+            <path class="line" d="M560 60 168 197" marker-end="url(#dep-a)"/>
+            <path class="line-dim" d="M550 60 64 197" marker-end="url(#dep-a)"/>
+            <path class="line" d="M570 60 482 197" marker-end="url(#dep-a)"/>
 
-            <text x="10" y="284" class="small">Trait plein : dépendance. Pointillés vers le bas : dépendance de test (xtask). Boîte en pointillés : crate tierce.</text>
+            <path class="line" d="M58 240v47" marker-end="url(#dep-a)"/>
+            <path class="line" d="M150 240v47" marker-end="url(#dep-a)"/>
+            <path class="line" d="M266 240v47" marker-end="url(#dep-a)"/>
+            <path class="line-dim" d="M250 240 C 240 266, 186 266, 176 244" marker-end="url(#dep-a)"/>
+
+            <text x="330" y="300" class="small">Dépendent aussi directement de arch :</text>
+            <text x="330" y="316" class="small">silex-boot, silex-kernel, silex-testos, xtask</text>
+            <text x="10" y="350" class="small">Trait plein : dépendance. Pointillés : dépendance de test seulement. Boîte en pointillés : crate tierce.</text>
           </svg>
-          <figcaption><strong>Figure 1.</strong> Dépendances entre crates (les bibliothèques sont nommées sans le préfixe <code>silex-</code>). Le noyau (traits orangés) n'a aucune dépendance tierce ; la seule crate tierce, <code>uefi</code>, n'existe plus une fois le noyau lancé.</figcaption>
+          <figcaption><strong>Figure 1.</strong> Dépendances entre crates (les bibliothèques sont nommées sans le préfixe <code>silex-</code> ; les flèches des quatre crates finales vers <code>arch</code> ne sont pas tracées). Le noyau (traits orangés) n'a aucune dépendance tierce ; la seule crate tierce, <code>uefi</code>, n'existe plus une fois le noyau lancé.</figcaption>
         </figure>
       </section>
 
@@ -289,12 +295,23 @@
               <tr><td><code>PHYS_OFFSET</code></td><td><code>0xFFFF_8000_0000_0000</code></td><td>Début de la projection de la mémoire vive : l'adresse physique <var>p</var> d'une région de mémoire vive est visible à <code>PHYS_OFFSET + p</code> ; une adresse hors de la mémoire vive n'y est pas projetée.</td></tr>
               <tr><td><code>KERNEL_STACK_TOP</code></td><td><code>0xFFFF_FFFF_C000_0000</code></td><td>Sommet (exclu) de la pile du noyau.</td></tr>
               <tr><td><code>KERNEL_STACK_PAGES</code></td><td><code>16</code></td><td>Taille de la pile : 64 Kio, page de garde en dessous.</td></tr>
-              <tr><td><code>PAGE_SIZE</code></td><td><code>4096</code></td><td>Taille d'une page (seule définition, utilisée aussi par <code>silex-paging</code> et <code>silex-elf</code>).</td></tr>
               <tr><td><code>KERNEL_PATH</code></td><td><code>\silex\kernel.elf</code></td><td>Chemin du noyau sur l'ESP : lu par le chargeur, écrit par <code>xtask</code>.</td></tr>
-              <tr><td><code>QEMU_EXIT_PORT</code></td><td><code>0xf4</code></td><td>Port du périphérique <code>isa-debug-exit</code> (déclaré par <code>xtask</code>, écrit par le noyau et <code>silex-testos</code>).</td></tr>
-              <tr><td><code>QEMU_EXIT_SUCCESS</code> / <code>QEMU_EXIT_FAILURE</code></td><td><code>0x10</code> / <code>0x11</code></td><td>Valeurs écrites sur ce port ; <code>qemu_exit_status</code> donne le code de sortie de QEMU (33 / 35).</td></tr>
               <tr><td><code>BOOT_INFO_MAGIC</code></td><td><code>0x5349_4C45_585F_4249</code></td><td>Signature « SILEX_BI ».</td></tr>
               <tr><td><code>BOOT_INFO_VERSION</code></td><td><code>3</code></td><td>Version du format de <code>BootInfo</code>.</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <caption>Constantes de <code>silex-arch</code></caption>
+            <thead><tr><th scope="col">Constante</th><th scope="col">Valeur</th><th scope="col">Rôle</th></tr></thead>
+            <tbody>
+              <tr><td><code>PAGE_SIZE</code></td><td><code>4096</code></td><td>Taille d'une page (utilisée par <code>silex-boot-info</code>, <code>silex-paging</code>, <code>silex-elf</code> et le chargeur).</td></tr>
+              <tr><td><code>LARGE_PAGE_SIZE</code></td><td><code>0x20_0000</code></td><td>Taille d'une grande page (2 Mio), unité de la projection physique.</td></tr>
+              <tr><td><code>TABLE_ENTRIES</code></td><td><code>512</code></td><td>Entrées d'une table de pages.</td></tr>
+              <tr><td><code>ADDR_MASK</code></td><td><code>0x000F_FFFF_FFFF_F000</code></td><td>Adresse physique dans une entrée de table ou dans <code>CR3</code> (bits 12 à 51).</td></tr>
+              <tr><td><code>qemu::EXIT_PORT</code></td><td><code>0xf4</code></td><td>Port du périphérique <code>isa-debug-exit</code> (déclaré par <code>xtask</code>, écrit par le noyau et <code>silex-testos</code>).</td></tr>
+              <tr><td><code>qemu::EXIT_SUCCESS</code> / <code>qemu::EXIT_FAILURE</code></td><td><code>0x10</code> / <code>0x11</code></td><td>Valeurs écrites sur ce port ; <code>qemu::exit_status</code> donne le code de sortie de QEMU (33 / 35).</td></tr>
             </tbody>
           </table>
         </div>
@@ -508,7 +525,7 @@
           <dt><code>runner.rs</code></dt>
           <dd><code>run_with_timeout</code> : lecture de la sortie ligne à ligne dans un fil, écriture de chaque texte d'entrée quand son déclencheur apparaît dans une ligne reçue après l'envoi du précédent (et son attente écoulée) ; chaque ligne est remise une fois à un observateur qui répond <code>Watch::Continue</code>, <code>Watch::Stop</code> (arrêt immédiat, <code>RunEnd::Stopped</code>) ou <code>Watch::StopAfter(délai)</code> (arrêt après un délai de grâce, <code>RunEnd::Matched</code>) ; sinon fin du processus (<code>RunEnd::Exited</code>) ou délai (<code>RunEnd::TimedOut</code>). Le processus est toujours tué et attendu, et la fin de sa sortie recueillie (500 ms au plus).</dd>
           <dt><code>scenario.rs</code></dt>
-          <dd>Scénarios, attentes, moniteur (<code>Monitor</code> : arrêt sur texte interdit, délai de grâce <code>GRACE</code>), verdicts ; codes <code>EXIT_SUCCESS</code> (33) et <code>EXIT_FAILURE</code> (35), calculés depuis les valeurs écrites sur <code>isa-debug-exit</code> (<code>silex-boot-info</code>), <code>EXIT_TRIPLE_FAULT</code> (0) ; textes attendus repris de <code>silex-bootmenu</code> (<code>MENU_TITLE</code>, <code>render_countdown</code>, <code>LaunchOutcome</code>, module <code>testos</code>).</dd>
+          <dd>Scénarios, attentes, moniteur (<code>Monitor</code> : arrêt sur texte interdit, délai de grâce <code>GRACE</code>), verdicts ; codes <code>EXIT_SUCCESS</code> (33) et <code>EXIT_FAILURE</code> (35), calculés depuis les valeurs écrites sur <code>isa-debug-exit</code> (<code>silex_arch::qemu</code>), <code>EXIT_TRIPLE_FAULT</code> (0) ; textes attendus repris de <code>silex-bootmenu</code> (<code>MENU_TITLE</code>, <code>render_countdown</code>, <code>LaunchOutcome</code>, module <code>testos</code>).</dd>
           <dt><code>version.rs</code></dt>
           <dd><code>Version</code> (<code>X.Y.Z</code>), lecture de la version de l'espace de travail et commande <code>bump</code> : toutes les écritures sont calculées avant la première.</dd>
         </dl>

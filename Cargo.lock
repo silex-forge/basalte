@@ -59,9 +59,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "silex-arch"
+version = "0.0.61"
+
+[[package]]
 name = "silex-boot"
-version = "0.0.60"
+version = "0.0.61"
 dependencies = [
+ "silex-arch",
  "silex-boot-info",
  "silex-bootmenu",
  "silex-elf",
@@ -71,23 +76,27 @@ dependencies = [
 
 [[package]]
 name = "silex-boot-info"
-version = "0.0.60"
+version = "0.0.61"
+dependencies = [
+ "silex-arch",
+]
 
 [[package]]
 name = "silex-bootmenu"
-version = "0.0.60"
+version = "0.0.61"
 
 [[package]]
 name = "silex-elf"
-version = "0.0.60"
+version = "0.0.61"
 dependencies = [
- "silex-boot-info",
+ "silex-arch",
 ]
 
 [[package]]
 name = "silex-kernel"
-version = "0.0.60"
+version = "0.0.61"
 dependencies = [
+ "silex-arch",
  "silex-boot-info",
  "silex-paging",
  "silex-uart16550",
@@ -95,23 +104,24 @@ dependencies = [
 
 [[package]]
 name = "silex-paging"
-version = "0.0.60"
+version = "0.0.61"
 dependencies = [
+ "silex-arch",
  "silex-boot-info",
 ]
 
 [[package]]
 name = "silex-testos"
-version = "0.0.60"
+version = "0.0.61"
 dependencies = [
- "silex-boot-info",
+ "silex-arch",
  "silex-bootmenu",
  "uefi",
 ]
 
 [[package]]
 name = "silex-uart16550"
-version = "0.0.60"
+version = "0.0.61"
 
 [[package]]
 name = "syn"
@@ -183,8 +193,9 @@ checksum = "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563"
 
 [[package]]
 name = "xtask"
-version = "0.0.60"
+version = "0.0.61"
 dependencies = [
+ "silex-arch",
  "silex-boot-info",
  "silex-bootmenu",
  "silex-elf",

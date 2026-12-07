@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.0.61 — 2026-12-07 · « silex-arch : les constantes de la machine à part »
+
+- Nouvelle bibliothèque `silex-arch` (`lib/arch`, `no_std`, sans `unsafe`
+  ni dépendance) : seule définition des constantes de la machine
+  (`PAGE_SIZE`, `LARGE_PAGE_SIZE`, `TABLE_ENTRIES`, `ADDR_MASK`) et, dans
+  son module `qemu`, du port et des valeurs d'`isa-debug-exit`
+  (`EXIT_PORT`, `EXIT_SUCCESS`, `EXIT_FAILURE`, `exit_status`).
+- `silex-boot-info` ne garde que le contrat de démarrage : `PAGE_SIZE` et
+  les constantes QEMU en sont retirées. `silex-elf` et `silex-paging` ne
+  dépendent plus de lui (seulement de `silex-arch` ; `silex-paging` pour
+  ses tests, pour `KERNEL_BASE`) ; `silex-testos` ne dépend plus que de
+  `silex-arch` et `silex-bootmenu`. `silex-paging` n'exporte plus
+  `ADDR_MASK` ni `TABLE_ENTRIES`, pris dans `silex-arch` par le chargeur.
+- Remaniement sans changement de comportement ; `silex-arch` est dans
+  `default-members`, donc dans les tests hôte et Miri de `cargo xtask
+  check`.
+- `docs/dependencies.md` : bibliothèques de l'espace de travail et leurs
+  dépendances. Manuel : carte du dépôt, graphe des dépendances et table
+  des constantes de `silex-arch`.
+
 ## 0.0.60 — 2026-12-07 · « README, conception et plan d'accord avec le code »
 
 - README : feuille de route au niveau des jalons (étape 1 en cours, jalon

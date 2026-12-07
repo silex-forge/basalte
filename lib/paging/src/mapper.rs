@@ -1,5 +1,7 @@
 //! Construction des tables de pages x86_64 à 4 niveaux.
 
+use silex_arch::{ADDR_MASK, LARGE_PAGE_SIZE, PAGE_SIZE, TABLE_ENTRIES};
+
 use crate::addr::{PhysAddr, VirtAddr};
 
 const PRESENT: u64 = 1 << 0;
@@ -8,16 +10,12 @@ const USER: u64 = 1 << 2;
 const HUGE: u64 = 1 << 7;
 const GLOBAL: u64 = 1 << 8;
 const NO_EXECUTE: u64 = 1 << 63;
-/// Bits 12..=51 d'une entrée de table (ou de `CR3`) : adresse physique de
-/// la trame désignée. La seule définition : le chargeur et le noyau lisent
-/// `CR3` par `root_from_cr3`.
-pub const ADDR_MASK: u64 = 0x000F_FFFF_FFFF_F000;
 
-const SIZE_4K: u64 = silex_boot_info::PAGE_SIZE;
-const SIZE_2M: u64 = 2 * 1024 * 1024;
+const SIZE_4K: u64 = PAGE_SIZE;
+const SIZE_2M: u64 = LARGE_PAGE_SIZE;
 /// Première adresse physique qu'une entrée ne peut plus désigner (bits 12
-/// à 51 : 52 bits d'adresse physique au plus).
-const PHYS_LIMIT: u64 = 1 << 52;
+/// à 51 de `ADDR_MASK` : 2^52).
+const PHYS_LIMIT: u64 = ADDR_MASK + PAGE_SIZE;
 
 /// Bit `LA57` de `CR4` : pagination à 5 niveaux active.
 pub const CR4_LA57: u64 = 1 << 12;
@@ -28,9 +26,6 @@ pub const fn uses_five_level_paging(cr4: u64) -> bool {
     cr4 & CR4_LA57 != 0
 }
 
-/// Nombre d'entrées d'une table de pages.
-pub const TABLE_ENTRIES: usize = 512;
-
 /// Une table de pages : `TABLE_ENTRIES` entrées de 64 bits.
 pub type Table = [u64; TABLE_ENTRIES];
 
@@ -38,7 +33,9 @@ pub type Table = [u64; TABLE_ENTRIES];
 /// positive) de l'espace d'adressage.
 pub const LOWER_HALF_ENTRIES: usize = 256;
 
-/// Table racine désignée par une valeur de `CR3` (bits de contrôle ignorés).
+/// Table racine désignée par une valeur de `CR3` (bits de contrôle ignorés,
+/// adresse prise par `silex_arch::ADDR_MASK`) : le chargeur et le noyau
+/// lisent `CR3` par cette seule fonction.
 pub const fn root_from_cr3(cr3: u64) -> PhysAddr {
     frame_of(cr3)
 }

@@ -7,8 +7,8 @@ description = "Lecture d'exécutables ELF64 (no_std), utilisée par le chargeur 
 publish = false
 
 [dependencies]
-# Constantes partagées (`PAGE_SIZE`…) : bibliothèque de l'espace de travail.
-silex-boot-info = { path = "../boot-info" }
+# Constantes de la machine (`PAGE_SIZE`…) : bibliothèque de l'espace de travail.
+silex-arch = { path = "../arch" }
 
 [lints]
 workspace = true

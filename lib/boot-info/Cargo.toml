@@ -6,5 +6,9 @@ license.workspace = true
 description = "Contrat de démarrage entre le chargeur UEFI et le noyau (no_std)"
 publish = false
 
+[dependencies]
+# Taille des pages : bibliothèque de l'espace de travail.
+silex-arch = { path = "../arch" }
+
 [lints]
 workspace = true

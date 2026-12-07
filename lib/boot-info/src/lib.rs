@@ -2,6 +2,8 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
+use silex_arch::PAGE_SIZE;
+
 /// Signature de `BootInfo` : « SILEX_BI ».
 pub const BOOT_INFO_MAGIC: u64 = 0x5349_4C45_585F_4249;
 /// Version du format de `BootInfo`.
@@ -20,28 +22,9 @@ pub const PHYS_OFFSET: u64 = 0xFFFF_8000_0000_0000;
 pub const KERNEL_STACK_TOP: u64 = 0xFFFF_FFFF_C000_0000;
 /// Taille de la pile du noyau en pages : 64 Kio, page de garde en dessous.
 pub const KERNEL_STACK_PAGES: u64 = 16;
-/// Taille d'une page (4 Kio) : la seule définition, partagée par
-/// `silex-paging`, `silex-elf`, le chargeur et le noyau.
-pub const PAGE_SIZE: u64 = 4096;
 /// Chemin du noyau sur l'ESP, à la manière UEFI (depuis la racine du
 /// volume, séparateur `\`) : lu par le chargeur, écrit par `xtask`.
 pub const KERNEL_PATH: &str = "\\silex\\kernel.elf";
-
-/// Port d'E/S du périphérique de test `isa-debug-exit` de QEMU, déclaré par
-/// `xtask` (`iobase`) et écrit par le noyau et `silex-testos` pour arrêter
-/// la machine.
-pub const QEMU_EXIT_PORT: u16 = 0xf4;
-/// Valeur écrite sur `QEMU_EXIT_PORT` pour un arrêt réussi.
-pub const QEMU_EXIT_SUCCESS: u32 = 0x10;
-/// Valeur écrite sur `QEMU_EXIT_PORT` pour un arrêt en échec.
-pub const QEMU_EXIT_FAILURE: u32 = 0x11;
-
-/// Code de sortie du processus QEMU après l'écriture de `value` sur
-/// `QEMU_EXIT_PORT` : `(value << 1) | 1` (33 pour `QEMU_EXIT_SUCCESS`, 35
-/// pour `QEMU_EXIT_FAILURE`).
-pub const fn qemu_exit_status(value: u32) -> i32 {
-    ((value << 1) | 1) as i32
-}
 
 /// Nature d'une région de mémoire physique.
 #[repr(u32)]
@@ -554,13 +537,6 @@ mod tests {
         assert_eq!(MemoryKind::Kernel as u32, 5);
         assert_eq!(PixelFormat::Bgr as u32, 1);
         assert_eq!(BOOT_INFO_MAGIC.to_be_bytes(), *b"SILEX_BI");
-    }
-
-    #[test]
-    fn qemu_exit_values_give_the_documented_process_codes() {
-        assert_eq!(QEMU_EXIT_PORT, 0xf4);
-        assert_eq!(qemu_exit_status(QEMU_EXIT_SUCCESS), 33);
-        assert_eq!(qemu_exit_status(QEMU_EXIT_FAILURE), 35);
     }
 
     #[test]
