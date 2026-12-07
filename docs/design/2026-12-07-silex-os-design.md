@@ -224,7 +224,13 @@ des messages envoyés à des services.
   au jalon 1.4 ; SMEP, SMAP, le placement aléatoire des espaces
   d'adressage des processus, les pages de garde des piles utilisateur et
   la validation des pointeurs venant de l'espace utilisateur au jalon 1.5
-  (mode utilisateur, appels système, chargement des processus) ; le
+  (mode utilisateur, appels système, chargement des processus) ; ce même
+  jalon devra aussi imposer deux règles posées au jalon 1.2 (6.3,
+  « Mémoire du noyau ») : une projection exécutable seulement sur une
+  trame qu'aucun alias ne rend inscriptible (projection physique
+  comprise), et aucune copie vers l'espace utilisateur depuis un bloc du
+  tas du noyau qui n'a pas été entièrement initialisé (le tas ne remet pas
+  à zéro la mémoire qu'il réutilise) ; le
   placement aléatoire du noyau lui-même n'est pas prévu dans l'étape 1.
 - **Limite connue** : sans IOMMU, un pilote qui programme un périphérique
   capable d'écrire en mémoire (DMA) peut contourner l'isolation. L'IOMMU est
@@ -663,7 +669,29 @@ Chacun est une version livrable, testée.
     refuse une adresse dans une grande page). W^X imposé par `Mapper::map`
     ; tout retrait est suivi d'`invlpg`. Un contrôle de démarrage silencieux
     (`check_remap`) projette, écrit, retire, reprojette sur une autre trame
-    et relit : sans `invlpg`, il échoue sous QEMU (KVM et TCG).
+    et relit : sans `invlpg`, il échoue sous QEMU (KVM et TCG). Deux règles
+    de l'étape 1, décidées par `kernel_map_refusal` (`silex-paging`, testé
+    sur l'hôte) avant `Mapper::map`, refusent avec une erreur nommée
+    (`VmmError::Refused`) :
+    - *aucune nouvelle entrée de niveau 4 dans la moitié haute*
+      (`new upper-half level-4 entry`). Les entrées de la racine qui
+      existent à la fin du démarrage — image du noyau, pile et tas dans
+      l'entrée 511, projection physique — sont définitives : chaque espace
+      d'adressage à venir (jalons 1.4 et 1.5) recopiera ces entrées telles
+      quelles, et partagera ainsi toutes les tables du noyau qu'elles
+      désignent ; une entrée créée plus tard manquerait aux espaces déjà
+      créés. Le noyau vérifie au démarrage, avant tout usage de la région
+      du tas, que l'entrée de niveau 4 de sa première et de sa dernière
+      page existe (`heap::check_top_level`, panique `heap: no level-4
+      entry for <adresse>`). `vmm` agit sur la racine active ; il recevra
+      la racine en paramètre (ou un type d'espace d'adressage) quand les
+      racines des processus apparaîtront ;
+    - *aucune projection exécutable* (`executable kernel mapping`) : W^X
+      par entrée ne suffit pas, chaque trame donnée par l'allocateur étant
+      aussi inscriptible par son alias de la projection physique. Les
+      projections exécutables viendront au jalon 1.5, avec leur propre
+      règle : la trame n'est inscriptible par aucun alias (celui de la
+      projection physique rendu en lecture seule d'abord).
   - *Tas du noyau* : région virtuelle fixe `KERNEL_HEAP_BASE`
     (`0xFFFF_FFFF_D000_0000`, dans la dernière entrée de la racine,
     256 Mio au-dessus du sommet de la pile, hors de la projection physique
@@ -683,7 +711,15 @@ Chacun est une version livrable, testée.
     `alloc` ; le gestionnaire d'échec d'allocation est celui par défaut,
     qui panique avec un message. Les tables de niveau 1 de toute la région
     sont créées au démarrage : ensuite, les trames que tient le tas sont
-    exactement ses pages projetées. Autotest à chaque démarrage (blocs de
+    exactement ses pages projetées. **La mémoire du tas n'est pas remise à
+    zéro quand elle est réutilisée** (sémantique ordinaire de
+    `GlobalAlloc::alloc`) : un bloc d'une classe rendu puis repris garde
+    son ancien contenu, seul son lien est réécrit (les pages neuves, elles,
+    viennent de trames mises à zéro). Règle : rien n'est jamais copié vers
+    l'espace utilisateur depuis un bloc du tas qui n'a pas été entièrement
+    initialisé (remplissage d'une structure, capacité libre d'un `Vec`) ;
+    une copie passe par un tampon construit explicitement ou obtenu par
+    `alloc_zeroed`. Autotest à chaque démarrage (blocs de
     chaque classe et d'un bloc de 5 pages, remplis et relus, `Vec` qui
     grandit — son tampon passe par `black_box` à chaque ajout, et les pages
     de son tampon final doivent être retirées à sa destruction —, tout rendu, trames libres revenues à leur valeur de départ

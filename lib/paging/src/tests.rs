@@ -3,12 +3,13 @@ use std::vec::Vec;
 use silex_arch::{ADDR_MASK, PAGE_SIZE};
 
 use crate::{
-    AliasError, CPUID_EXTENDED_FEATURES, CPUID_NX, CR4_LA57, FrameAllocator, KernelRange,
-    LOWER_HALF_ENTRIES, MapError, MapFailure, Mapper, PageFlags, PageSize, PhysAddr, Table,
-    TableAccess, Translation, UnmapError, VirtAddr, check_physmap_alias, check_physmap_aliases,
-    check_reachable_by_kernel, check_stack_guard, clear_lower_half, lower_half_is_clear,
-    pages_touching, range_is_mapped, range_is_writable, root_from_cr3, supports_no_execute,
-    translate, unmap, uses_five_level_paging, visit_tables,
+    AliasError, CPUID_EXTENDED_FEATURES, CPUID_NX, CR4_LA57, FrameAllocator, KernelMapRefusal,
+    KernelRange, LOWER_HALF_ENTRIES, MapError, MapFailure, Mapper, PageFlags, PageSize, PhysAddr,
+    Table, TableAccess, Translation, UnmapError, VirtAddr, check_physmap_alias,
+    check_physmap_aliases, check_reachable_by_kernel, check_stack_guard, clear_lower_half,
+    kernel_map_refusal, lower_half_is_clear, pages_touching, range_is_mapped, range_is_writable,
+    root_from_cr3, supports_no_execute, top_level_entry_present, translate, unmap,
+    uses_five_level_paging, visit_tables,
 };
 
 /// Double de test (accès aux tables) : la trame `n` vit à l'adresse `n * PAGE_SIZE`.
@@ -1355,5 +1356,65 @@ fn unmap_refuses_what_is_not_a_4k_leaf() {
     assert_eq!(
         unmap(&mut small, ROOT, va(KERNEL + 0x1000)),
         Err(UnmapError::NotMapped)
+    );
+}
+
+#[test]
+fn a_kernel_mapping_may_not_be_executable() {
+    let (mut arena, _) = with_mapper(8, |m| {
+        m.map(va(KERNEL), PhysAddr::new(0x10_0000), PageSize::Size4K, RW)
+            .unwrap();
+    });
+    // Entrée de niveau 4 présente : seul le droit d'exécution est refusé.
+    assert_eq!(
+        kernel_map_refusal(&mut arena, ROOT, va(KERNEL + 0x1000), RX),
+        Some(KernelMapRefusal::Executable)
+    );
+    assert_eq!(
+        kernel_map_refusal(&mut arena, ROOT, va(KERNEL + 0x1000), RW),
+        None
+    );
+}
+
+#[test]
+fn a_kernel_mapping_may_not_create_an_upper_half_top_level_entry() {
+    use std::string::ToString;
+
+    let (mut arena, _) = with_mapper(8, |m| {
+        m.map(va(KERNEL), PhysAddr::new(0x10_0000), PageSize::Size4K, RW)
+            .unwrap();
+    });
+    // `KERNEL` est sous l'entrée 511 de la racine ; 0xFFFF_8000_0000_0000
+    // sous l'entrée 256, absente.
+    assert!(top_level_entry_present(&mut arena, ROOT, va(KERNEL)));
+    assert!(top_level_entry_present(
+        &mut arena,
+        ROOT,
+        va(KERNEL + 0x4000_0000)
+    ));
+    assert!(!top_level_entry_present(
+        &mut arena,
+        ROOT,
+        va(0xFFFF_8000_0000_0000)
+    ));
+    assert_eq!(
+        kernel_map_refusal(&mut arena, ROOT, va(0xFFFF_8000_0000_0000), RW),
+        Some(KernelMapRefusal::NewUpperHalfTopLevelEntry)
+    );
+    // Une adresse sous une entrée présente, même loin de la page déjà
+    // projetée (tables de niveaux 3 à 1 à créer), est acceptée.
+    assert_eq!(
+        kernel_map_refusal(&mut arena, ROOT, va(KERNEL + 0x4000_0000), RW),
+        None
+    );
+    // La règle ne vaut que pour la moitié haute.
+    assert_eq!(kernel_map_refusal(&mut arena, ROOT, va(0x1000), RW), None);
+    assert_eq!(
+        KernelMapRefusal::Executable.to_string(),
+        "executable kernel mapping"
+    );
+    assert_eq!(
+        KernelMapRefusal::NewUpperHalfTopLevelEntry.to_string(),
+        "new upper-half level-4 entry"
     );
 }

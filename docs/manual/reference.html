@@ -15,7 +15,7 @@
     <p class="brand">
       <a href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><path class="logo-stone" d="M5 22 10 9.5 20 6.5 26.5 14.5 23.5 25.5 11.5 27.5Z"/><path class="logo-spark" d="M25 1.5l1.3 3.4 3.4 1.3-3.4 1.3L25 10.9l-1.3-3.4-3.4-1.3 3.4-1.3z"/></svg>Silex</a>
       <span class="sub">Manuel</span>
-      <span class="version">0.2.3</span>
+      <span class="version">0.2.4</span>
     </p>
     <nav class="site-nav" aria-label="Pages du manuel">
       <ul>
@@ -218,7 +218,8 @@
               <tr><td><samp>panic: frames: allocator metadata not writable in the physical mapping</samp></td><td>Une page des métadonnées, prise dans une région <code>Usable</code>, n'est pas projetée inscriptible : contrat du chargeur rompu.</td><td>Bogue du chargeur.</td></tr>
               <tr><td><samp>panic: frames: region &lt;début&gt; (&lt;n&gt; pages): &lt;raison&gt;</samp></td><td>L'allocateur refuse une région <code>Usable</code> : hors des métadonnées, ou déjà donnée (régions qui se chevauchent). Une région non alignée n'arrive jamais ici : elle est d'abord arrondie vers l'intérieur aux pages entières.</td><td>Bogue du chargeur ou du noyau : signaler.</td></tr>
               <tr><td><samp>panic: vmm: stale TLB entry after unmap (&lt;valeur&gt;)</samp></td><td>Contrôle de démarrage des projections du noyau : après le retrait d'une page et sa projection sur une autre trame (mise à zéro), la lecture rend encore l'ancienne valeur ; l'entrée de la TLB n'a pas été invalidée.</td><td>Bogue du noyau (<code>invlpg</code>).</td></tr>
-              <tr><td><samp>panic: vmm: …</samp> (autres)</td><td>Autre étape du même contrôle en échec : pas de trame libre, projection ou retrait refusé, écriture non vue par l'alias de la trame, page encore projetée après son retrait.</td><td>Bogue du noyau : signaler, avec la sortie complète.</td></tr>
+              <tr><td><samp>panic: heap: no level-4 entry for &lt;adresse&gt;</samp></td><td>L'entrée de la racine (niveau 4) qui couvre la région du tas n'existe pas ; <code>vmm</code> refuse d'en créer une dans la moitié haute (ces entrées sont figées à la fin du démarrage).</td><td>Bogue du chargeur ou de la disposition du noyau (<code>kernel/src/layout.rs</code>).</td></tr>
+              <tr><td><samp>panic: vmm: …</samp> (autres)</td><td>Autre étape du même contrôle en échec : pas de trame libre, projection ou retrait refusé (dont les refus de l'étape 1 : <samp>executable kernel mapping</samp>, <samp>new upper-half level-4 entry</samp>), écriture non vue par l'alias de la trame, page encore projetée après son retrait.</td><td>Bogue du noyau : signaler, avec la sortie complète.</td></tr>
               <tr><td><samp>panic: frames: free of &lt;adresse&gt; (order &lt;k&gt;): &lt;raison&gt;</samp></td><td>Le noyau a rendu un bloc que l'allocateur refuse (double libération, mauvais ordre).</td><td>Bogue du noyau.</td></tr>
               <tr><td><samp>panic: heap: &lt;n&gt; frames used for &lt;m&gt; pages kept by the heap</samp></td><td>Autotest du tas : après avoir tout rendu, les trames consommées ne sont pas exactement les pages que le tas garde (une trame perdue ou rendue deux fois).</td><td>Bogue du tas ou de l'allocateur de trames.</td></tr>
               <tr><td><samp>panic: heap: …</samp> (autres)</td><td>Autre échec du tas : allocation de l'autotest refusée, bloc mal aligné ou écrasé par un autre, contenu d'un <code>Vec</code> perdu en grandissant, pages d'un gros bloc ou du tampon du <code>Vec</code> non retirées, projection ou retrait refusé, plus de trame pour préparer les tables.</td><td>Bogue du noyau, ou mémoire trop réduite : signaler, avec la sortie complète.</td></tr>

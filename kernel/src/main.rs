@@ -100,6 +100,7 @@ pub extern "sysv64" fn _start(boot_info: *const BootInfo) -> ! {
             unmanaged * silex_arch::PAGE_SIZE / BYTES_PER_MIB
         );
     }
+    heap::check_top_level();
     vmm::check_remap();
     heap::init();
     heap::self_test();

@@ -46,7 +46,7 @@ impl HeapMemory for KernelHeapMemory {
         };
         match vmm::map(virt(addr), frame, vmm::KERNEL_DATA) {
             Ok(()) => true,
-            Err(MapError::OutOfFrames) => {
+            Err(vmm::VmmError::Map(MapError::OutOfFrames)) => {
                 frames::free(frame, 0);
                 false
             }
@@ -106,6 +106,21 @@ unsafe impl GlobalAlloc for KernelAllocator {
 
 #[global_allocator]
 static ALLOCATOR: KernelAllocator = KernelAllocator;
+
+/// Vérifie, avant tout usage de la région du tas (contrôle des
+/// projections compris), que l'entrée de niveau 4 qui couvre sa première
+/// et sa dernière page existe : `vmm` refuse d'en créer une dans la moitié
+/// haute (elles sont figées à la fin du démarrage). Panique sinon.
+pub fn check_top_level() {
+    for addr in [
+        KERNEL_HEAP_BASE,
+        KERNEL_HEAP_BASE + KERNEL_HEAP_MAX - PAGE as u64,
+    ] {
+        if !vmm::top_level_present(virt(addr)) {
+            panic!("heap: no level-4 entry for {addr:#x}");
+        }
+    }
+}
 
 /// Prépare le tas : crée les tables de pages qui couvrent toute la région
 /// (une table de niveau 1 par tranche de 2 Mio), en projetant puis

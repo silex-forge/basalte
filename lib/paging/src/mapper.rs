@@ -469,6 +469,59 @@ impl core::fmt::Display for UnmapError {
     }
 }
 
+/// Refus d'une projection du noyau dans son propre espace d'adressage,
+/// décidé avant `Mapper::map` par les règles de l'étape 1.
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+pub enum KernelMapRefusal {
+    /// Page exécutable : les projections exécutables du noyau attendent
+    /// leur règle (jalon 1.5 : aucune trame exécutable inscriptible par un
+    /// autre alias, celui de la projection physique compris).
+    Executable,
+    /// Il faudrait créer une entrée de niveau 4 dans la moitié haute : ces
+    /// entrées sont figées à la fin du démarrage, et les espaces
+    /// d'adressage à venir les partageront telles quelles.
+    NewUpperHalfTopLevelEntry,
+}
+
+impl core::fmt::Display for KernelMapRefusal {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(match self {
+            Self::Executable => "executable kernel mapping",
+            Self::NewUpperHalfTopLevelEntry => "new upper-half level-4 entry",
+        })
+    }
+}
+
+/// Vrai si l'entrée de la racine `root` (niveau 4) qui couvre `virt` est
+/// présente.
+pub fn top_level_entry_present<T: TableAccess>(
+    access: &mut T,
+    root: PhysAddr,
+    virt: VirtAddr,
+) -> bool {
+    access.read(root, index(virt, 4)) & PRESENT != 0
+}
+
+/// Refus, par les règles de l'étape 1, de projeter `virt` avec les droits
+/// `flags` dans les tables du noyau de racine `root` ; `None` si la
+/// projection peut être confiée à `Mapper::map` (qui garde ses propres
+/// refus). Refusées : une page exécutable, et une page de la moitié haute
+/// dont l'entrée de niveau 4 n'existe pas encore.
+pub fn kernel_map_refusal<T: TableAccess>(
+    access: &mut T,
+    root: PhysAddr,
+    virt: VirtAddr,
+    flags: PageFlags,
+) -> Option<KernelMapRefusal> {
+    if flags.executable {
+        return Some(KernelMapRefusal::Executable);
+    }
+    if index(virt, 4) >= LOWER_HALF_ENTRIES && !top_level_entry_present(access, root, virt) {
+        return Some(KernelMapRefusal::NewUpperHalfTopLevelEntry);
+    }
+    None
+}
+
 /// Retire la page de 4 Kio qui couvre `virt` des tables de racine `root`
 /// (entrée de niveau 1 mise à zéro) et renvoie sa trame. Les tables
 /// intermédiaires restent en place. Rien n'est changé en cas de refus.

@@ -1,5 +1,37 @@
 # Changelog
 
+## 0.2.4 — 2026-12-07 · « Les projections du noyau sous règles »
+
+Jalon 1.2, règles des projections du noyau en vue des espaces
+d'adressage et du mode utilisateur.
+
+- **Entrées de niveau 4 figées** : `vmm::map` refuse toute projection qui
+  créerait une entrée de niveau 4 dans la moitié haute
+  (`VmmError::Refused`, `new upper-half level-4 entry`). Celles qui existent
+  à la fin du démarrage (image du noyau, pile, tas, projection physique)
+  sont définitives et seront partagées telles quelles par les espaces
+  d'adressage à venir. Contrôle de démarrage silencieux
+  `heap::check_top_level`, avant tout usage de la région du tas : l'entrée
+  de niveau 4 de sa première et de sa dernière page existe (panique
+  `heap: no level-4 entry for <adresse>` sinon).
+- **Aucune projection exécutable** pour l'instant : `vmm::map` refuse une
+  page exécutable (`executable kernel mapping`), puisque toute trame de
+  l'allocateur garde un alias inscriptible dans la projection physique.
+  Les projections exécutables viendront au jalon 1.5 avec leur propre
+  règle (aucun alias inscriptible de la trame).
+- Décision pure dans `silex-paging` (`kernel_map_refusal`,
+  `top_level_entry_present`, `KernelMapRefusal`), testée sur l'hôte
+  (100 tests) ; les deux refus et le contrôle du tas éprouvés sous QEMU
+  par des appels volontairement fautifs (page exécutable, adresse sous
+  une entrée de niveau 4 absente).
+- **Tas non remis à zéro à la réutilisation** : règle écrite dans la
+  conception (6.3) et le guide du développeur — rien n'est copié vers
+  l'espace utilisateur depuis un bloc du tas qui n'a pas été entièrement
+  initialisé — et ajoutée, avec celle des projections exécutables, aux
+  règles que le jalon 1.5 doit imposer (conception 4.6).
+- Documentation : conception (4.6, 6.3), guide du développeur (étape du
+  démarrage, projections, tas, rôle de `silex-paging`), référence.
+
 ## 0.2.3 — 2026-12-07 · « Un verrou qui masque les interruptions »
 
 Jalon 1.2, verrou du noyau prêt pour les interruptions du jalon 1.3.

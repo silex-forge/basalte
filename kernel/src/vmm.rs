@@ -4,14 +4,21 @@
 //!
 //! Toute projection respecte W^X (refusée par `Mapper::map` sinon) ; retirer
 //! une projection invalide son entrée de la TLB (`invlpg`) avant de rendre
-//! la main.
+//! la main. Deux règles de l'étape 1 s'y ajoutent
+//! (`silex_paging::kernel_map_refusal`) : aucune projection exécutable
+//! (elles viendront au jalon 1.5 avec leur propre règle : trame non
+//! inscriptible par aucun autre alias), et aucune nouvelle entrée de
+//! niveau 4 dans la moitié haute — celles qui existent à la fin du
+//! démarrage (image du noyau, pile, tas, projection physique) sont
+//! définitives et seront partagées telles quelles par les espaces
+//! d'adressage à venir.
 
 use core::arch::asm;
 
 use silex_boot_info::PHYS_OFFSET;
 use silex_paging::{
-    FrameAllocator, MapError, Mapper, PageFlags, PageSize, PhysAddr, UnmapError, VirtAddr,
-    translate, unmap as unmap_entry,
+    FrameAllocator, KernelMapRefusal, MapError, Mapper, PageFlags, PageSize, PhysAddr, UnmapError,
+    VirtAddr, kernel_map_refusal, top_level_entry_present, translate, unmap as unmap_entry,
 };
 
 use crate::frames;
@@ -44,10 +51,31 @@ impl FrameAllocator for TableFrames {
     }
 }
 
+/// Refus d'une projection par `map`.
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+pub enum VmmError {
+    /// Refus par les règles de l'étape 1 : page exécutable, ou nouvelle
+    /// entrée de niveau 4 dans la moitié haute.
+    Refused(KernelMapRefusal),
+    /// Refus de `Mapper::map`.
+    Map(MapError),
+}
+
+impl core::fmt::Display for VmmError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::Refused(refusal) => refusal.fmt(f),
+            Self::Map(e) => e.fmt(f),
+        }
+    }
+}
+
 /// Projette la page de 4 Kio `virt` sur la trame `phys` avec les droits
-/// `flags`, dans les tables actives. Refus de `Mapper::map` : W^X,
-/// désalignement, page déjà projetée, plus de trame pour une table.
-pub fn map(virt: VirtAddr, phys: PhysAddr, flags: PageFlags) -> Result<(), MapError> {
+/// `flags`, dans les tables actives. Refusé, sans rien changer : une page
+/// exécutable ou une page de la moitié haute dont l'entrée de niveau 4
+/// n'existe pas (`VmmError::Refused`) ; les refus de `Mapper::map` (W^X,
+/// désalignement, page déjà projetée, plus de trame pour une table).
+pub fn map(virt: VirtAddr, phys: PhysAddr, flags: PageFlags) -> Result<(), VmmError> {
     let _tables = TABLES.lock();
     // SAFETY: seules la racine active et les tables qu'elle désigne (toutes
     // dans la projection physique, inscriptibles : tables du chargeur en
@@ -55,13 +83,23 @@ pub fn map(virt: VirtAddr, phys: PhysAddr, flags: PageFlags) -> Result<(), MapEr
     // lues et écrites, entrée par entrée ; le verrou `TABLES` est pris,
     // rien d'autre ne les modifie pendant l'appel.
     let mut access = unsafe { PhysmapTables::new() };
+    let root = takeover::active_root();
+    if let Some(refusal) = kernel_map_refusal(&mut access, root, virt, flags) {
+        return Err(VmmError::Refused(refusal));
+    }
     let mut alloc = TableFrames;
-    Mapper::new(takeover::active_root(), &mut alloc, &mut access).map(
-        virt,
-        phys,
-        PageSize::Size4K,
-        flags,
-    )
+    Mapper::new(root, &mut alloc, &mut access)
+        .map(virt, phys, PageSize::Size4K, flags)
+        .map_err(VmmError::Map)
+}
+
+/// Vrai si l'entrée de niveau 4 qui couvre `virt` existe dans les tables
+/// actives.
+pub fn top_level_present(virt: VirtAddr) -> bool {
+    let _tables = TABLES.lock();
+    // SAFETY: comme dans `map` ; une seule entrée de la racine est lue.
+    let mut access = unsafe { PhysmapTables::new() };
+    top_level_entry_present(&mut access, takeover::active_root(), virt)
 }
 
 /// Retire la page de 4 Kio qui couvre `virt` des tables actives, invalide

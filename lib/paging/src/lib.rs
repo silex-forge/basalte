@@ -9,10 +9,11 @@ mod segment;
 
 pub use addr::{NonCanonical, PhysAddr, VirtAddr};
 pub use mapper::{
-    CPUID_EXTENDED_FEATURES, CPUID_NX, CR4_LA57, FrameAllocator, LOWER_HALF_ENTRIES, MapError,
-    Mapper, PageFlags, PageSize, Table, TableAccess, Translation, UnmapError, clear_lower_half,
-    lower_half_is_clear, range_is_mapped, range_is_writable, root_from_cr3, supports_no_execute,
-    translate, unmap, uses_five_level_paging, visit_tables,
+    CPUID_EXTENDED_FEATURES, CPUID_NX, CR4_LA57, FrameAllocator, KernelMapRefusal,
+    LOWER_HALF_ENTRIES, MapError, Mapper, PageFlags, PageSize, Table, TableAccess, Translation,
+    UnmapError, clear_lower_half, kernel_map_refusal, lower_half_is_clear, range_is_mapped,
+    range_is_writable, root_from_cr3, supports_no_execute, top_level_entry_present, translate,
+    unmap, uses_five_level_paging, visit_tables,
 };
 pub use physmap::{
     AliasError, KernelRange, MAX_RAM_RANGES, PhysicalMemory, PhysmapPage, PhysmapPages, RamRange,
