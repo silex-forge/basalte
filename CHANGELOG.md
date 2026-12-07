@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.0.89 — 2026-12-07 · « le module testos hors du chargeur »
+
+- `silex-bootmenu` : le module `testos` (conventions de `silex-testos`
+  et l'aide aux tests `other_partition`) passe derrière une
+  fonctionnalité cargo `testos`, activée par `silex-testos` et `xtask`
+  seulement. Le chargeur compile la crate sans ce module : une référence
+  à `silex_bootmenu::testos` depuis `boot/` ne compile plus. Les tests de
+  la crate elle-même le voient toujours (`cfg(test)`).
+- `xtask` : test qui vérifie, dans les manifestes, que seuls
+  `silex-testos` et `xtask` activent la fonctionnalité.
+- Guide du développeur : rôle de la fonctionnalité dans la table des
+  crates.
+
 ## 0.0.88 — 2026-12-07 · « des textes qui restent vrais après la publication »
 
 - README, manuel : plus aucun texte qui se périme à la publication. La
