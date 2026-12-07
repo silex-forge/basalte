@@ -492,7 +492,7 @@ Séquence, dans l'ordre :
 - [x] **Step 1 : le test rouge existe déjà** — `cargo xtask test` (tâche 6) échoue sur les trois scénarios.
 - [x] **Step 2 :** le constater : `cargo xtask test` → `boot`, `panic`, `corrupt-kernel` en échec.
 - [x] **Step 3 : implémenter** la séquence ci-dessus avec la dernière version stable de la crate `uefi`. L'inscrire dans `docs/dependencies.md` (version, raison : interface UEFI du chargeur, absente du système une fois le noyau lancé).
-- [x] **Step 4 :** `cargo xtask test` → trois scénarios réussis, deux fois de suite. `cargo xtask check` → sept étapes réussies (amendé en 0.0.88 : sept à cette tâche ; `check` en compte neuf aujourd'hui, avec `clippy-testos` et `docs`, listées dans la référence du manuel ; et `cargo xtask test` dix-huit scénarios, plus un lent). `cargo xtask run` → la fenêtre QEMU s'ouvre, le terminal montre les lignes du noyau (amendé en 0.0.77 : sept dans un démarrage ordinaire, voir la sortie série exacte de la tâche 7 ; « les trois lignes » du texte initial est caduc).
+- [x] **Step 4 :** `cargo xtask test` → trois scénarios réussis, deux fois de suite. `cargo xtask check` → sept étapes réussies (amendé en 0.0.88 : sept à cette tâche ; `check` en compte neuf aujourd'hui, avec `clippy-testos` et `docs`, listées dans la référence du manuel ; et `cargo xtask test` dix-neuf scénarios, plus un lent). `cargo xtask run` → la fenêtre QEMU s'ouvre, le terminal montre les lignes du noyau (amendé en 0.0.77 : sept dans un démarrage ordinaire, voir la sortie série exacte de la tâche 7 ; « les trois lignes » du texte initial est caduc).
 - [x] **Step 5 : commit** (version patch suivante) — « Chargeur UEFI : chargement du noyau, tables de pages, passage de relais ».
 
 ---

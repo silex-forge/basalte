@@ -1,5 +1,37 @@
 # Changelog
 
+## 0.0.94 — 2026-12-07 · « le menu dit ce qu'il ne montre pas »
+
+- Entrées de 4 Kio : une variable `Boot####` est lue jusqu'à 4 Kio
+  (`MAX_ENTRY_BYTES`, au lieu de 1 Kio). Au-delà, elle n'est plus
+  ignorée en silence : la ligne `boot: entry Boot#### skipped (too
+  large)` la signale (`SkippedEntry`).
+- Plus de huit autres systèmes : les suivants sont lus et comptés, et le
+  menu affiche sous la liste `boot: <n> more entries not shown`
+  (`MoreEntries`, `render_menu`).
+- La limite du nombre d'entrées, le comptage et le signalement sont
+  décidés par `keep_entries` dans `silex-bootmenu`, sur un trait
+  `EntryStore` (tests hôte) ; le chargeur ne fait que lire les variables.
+- Pile : les variables des entrées (neuf emplacements de 4 Kio) et le
+  chemin développé d'un lancement (`EXPANDED_PATH_MAX`, 5 Kio, au lieu
+  de 2 Kio) sont dans une zone allouée au micrologiciel, plus sur la
+  pile, qu'utilise aussi l'autre système lancé. Mesuré sous QEMU : environ
+  10 Kio de pile au plus profond d'un lancement.
+- Nouveau scénario `many-entries` (`silex-testos` avec
+  `register-many-entries` : neuf entrées de plus, dont une sans
+  description, puis une de 4,5 Kio) : la ligne de l'entrée trop grande,
+  `3. Boot0103`, `9. Silex test OS extra`, `boot: 2 more entries not
+  shown`, puis Silex au bout du compte à rebours.
+- Scénario `reconnect` : le second `2` est envoyé dès le menu
+  réaffiché (`> 2. Silex test OS`) et non plus dès la ligne
+  `boot: Silex test OS returned`. Depuis la 0.0.93, une touche arrivée
+  avant le réaffichage est jetée avec les touches en attente : le
+  scénario échouait alors par intermittence (délai dépassé).
+- Documentation des touches et des limites du menu (huit entrées, 4 Kio,
+  64 caractères ASCII et `?`, entrées sans fichier comme USB et PXE non
+  proposées) : README, conception, guides de l'utilisateur, de
+  l'administrateur et du développeur, référence (messages et valeurs).
+
 ## 0.0.93 — 2026-12-07 · « touches d'avant le menu jetées, console remise en état »
 
 - Menu : les touches en attente sont jetées (réinitialisation de

@@ -382,9 +382,25 @@ Chacun est une version livrable, testée.
   - Lancement par les services UEFI `LoadImage` / `StartImage` : on passe la
     main au chargeur de l'autre système (gestionnaire de démarrage Windows,
     GRUB, systemd-boot…). Silex ne charge jamais lui-même un noyau étranger.
-  - Menu texte : Silex en premier et par défaut, lancé au bout de 3 s ; une
-    touche chiffre choisit une entrée, toute touche arrête le compte à
-    rebours. **S'il n'y a aucun autre système, pas de menu ni d'attente.**
+  - Menu texte : Silex en premier et par défaut, lancé au bout de 3 s.
+    Touches : un chiffre de 1 à 9 démarre la ligne de ce numéro (un
+    chiffre sans ligne est ignoré), les flèches haut et bas déplacent la
+    sélection, Entrée démarre la ligne sélectionnée ; toute touche, même
+    sans effet, arrête le compte à rebours. **S'il n'y a aucun autre
+    système, pas de menu ni d'attente.**
+  - Limites du menu : huit autres systèmes au plus (neuf lignes, un
+    chiffre chacune) ; les suivants ne sont pas proposés, une ligne
+    `boot: <n> more entries not shown` le dit. Une variable `Boot####` de
+    plus de 4 Kio n'est pas lue et est signalée
+    (`boot: entry Boot#### skipped (too large)`). Les descriptions sont
+    montrées sur 64 caractères ASCII imprimables au plus, tout autre
+    caractère devenant `?` ; une entrée sans description prend le nom de
+    sa variable. Une entrée sans nœud « fichier » (entrées que le
+    micrologiciel crée pour un support USB, le réseau PXE, un disque
+    entier) n'est pas proposée. Ces décisions sont prises dans
+    `silex-bootmenu` (`keep_entries`, `entry_label`, `is_bootable_entry`),
+    testées sur l'hôte ; le scénario `many-entries` les éprouve sous
+    QEMU.
   - Si le lancement échoue avant `StartImage` (chemin introuvable,
     `LoadImage` refusé, options de chargement impossibles à donner),
     `boot: error: cannot start <entrée>` ; une image chargée mais refusée

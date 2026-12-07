@@ -15,7 +15,7 @@
     <p class="brand">
       <a href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><path class="logo-stone" d="M5 22 10 9.5 20 6.5 26.5 14.5 23.5 25.5 11.5 27.5Z"/><path class="logo-spark" d="M25 1.5l1.3 3.4 3.4 1.3-3.4 1.3L25 10.9l-1.3-3.4-3.4-1.3 3.4-1.3z"/></svg>Silex</a>
       <span class="sub">Manuel</span>
-      <span class="version">0.0.93</span>
+      <span class="version">0.0.94</span>
     </p>
     <nav class="site-nav" aria-label="Pages du manuel">
       <ul>
@@ -171,6 +171,8 @@
               <tr><td><samp>&gt; 1. Silex &lt;version&gt;</samp></td><td>Silex, toujours première ligne ; <samp>&gt;</samp> marque la sélection, deux espaces les autres lignes.</td></tr>
               <tr><td><samp>  &lt;n&gt;. &lt;description&gt;</samp></td><td>Un autre système, <var>n</var> de 2 à 9 ; description en ASCII imprimable (autres caractères en <samp>?</samp>), 64 caractères au plus ; <samp>Boot####</samp> (nom de la variable de l'entrée) si la description est vide.</td></tr>
               <tr><td><samp>Booting &lt;n&gt; in &lt;s&gt; s - press a number</samp></td><td>Compte à rebours, en secondes arrondies au supérieur ; une nouvelle ligne à chaque seconde, sans réécrire le menu. Dès qu'une touche est pressée, le menu est réécrit sans cette ligne.</td></tr>
+              <tr><td><samp>boot: &lt;n&gt; more entries not shown</samp></td><td>Sous la liste du menu : <var>n</var> autres systèmes, au-delà des huit proposés, ne le sont pas (<code>MoreEntries</code>).</td><td>Retirer de <code>BootOrder</code> les entrées inutiles (<code>efibootmgr</code>), ou démarrer ces systèmes depuis le menu du micrologiciel.</td></tr>
+              <tr><td><samp>boot: entry Boot#### skipped (too large)</samp></td><td>Avant le menu : la variable <code>Boot####</code> dépasse 4 Kio ; elle n'est pas lue, l'entrée n'est pas proposée (<code>SkippedEntry</code>).</td><td>Démarrer ce système depuis le menu du micrologiciel.</td></tr>
               <tr><td><samp>boot: error: cannot start &lt;description&gt;</samp></td><td>L'autre système n'a pas été démarré : chemin introuvable, <code>LoadImage</code> refusé, ou options de chargement impossibles à lui donner. Le menu revient, sans compte à rebours, la sélection sur cette entrée.</td></tr>
               <tr><td><samp>boot: &lt;description&gt; returned</samp></td><td><code>StartImage</code> a été appelé : l'autre système a démarré puis rendu la main, quel que soit le code rendu (même une erreur). Le menu revient, sans compte à rebours, la sélection sur cette entrée.</td></tr>
             </tbody>
@@ -346,13 +348,13 @@
             <tbody>
               <tr><td>3 s (30 ticks de 100 ms)</td><td><code>MENU_TIMEOUT_TICKS</code>, <code>TICK_MS</code></td><td>Compte à rebours du menu</td></tr>
               <tr><td>9 lignes</td><td><code>MAX_ENTRIES</code></td><td>Silex + 8 autres systèmes</td></tr>
-              <tr><td>1 024 octets</td><td><code>OPTION_BUFFER</code> (chargeur)</td><td>Taille maximale d'une variable <code>Boot####</code> lue</td></tr>
+              <tr><td>4 Kio</td><td><code>MAX_ENTRY_BYTES</code> (<code>silex-bootmenu</code>)</td><td>Taille maximale d'une variable <code>Boot####</code> lue ; au-delà, l'entrée est signalée (<samp>skipped (too large)</samp>)</td></tr>
               <tr><td>64 caractères</td><td><code>LABEL_MAX</code> (chargeur)</td><td>Longueur affichée d'une description</td></tr>
               <tr><td>512 octets (256 caractères)</td><td><code>FILE_PATH_MAX</code> (<code>silex-bootmenu</code>)</td><td>Chemin de fichier assemblé (nœuds « fichier » consécutifs) pour reconnaître le chargeur ; plus long, une entrée n'est jamais prise pour lui</td></tr>
               <tr><td>256 octets (128 identifiants)</td><td><code>BOOT_ORDER_INLINE</code> (chargeur)</td><td>Tampon de <code>BootOrder</code> sur la pile ; au-delà, tampon alloué à la taille annoncée</td></tr>
               <tr><td>128 Kio</td><td><code>BOOT_ORDER_MAX_BYTES</code> (<code>silex-bootmenu</code>)</td><td>Taille maximale de <code>BootOrder</code> acceptée</td></tr>
               <tr><td>4 lectures</td><td><code>VARIABLE_READ_ATTEMPTS</code> (<code>silex-bootmenu</code>)</td><td>Relectures de <code>BootOrder</code> s'il grandit entre deux lectures</td></tr>
-              <tr><td>2 Kio</td><td><code>EXPANDED_PATH_MAX</code> (chargeur)</td><td>Tampon d'un chemin court développé</td></tr>
+              <tr><td>5 Kio</td><td><code>EXPANDED_PATH_MAX</code> (chargeur)</td><td>Tampon d'un chemin court développé (entrée de 4 Kio au plus et chemin matériel de la partition), alloué avec les entrées</td></tr>
               <tr><td>300 s</td><td><code>FIRMWARE_WATCHDOG_SECS</code> (<code>silex-bootmenu</code>)</td><td>Chien de garde réarmé avant de lancer un autre système</td></tr>
               <tr><td>32 entrées</td><td><code>SPARE_REGIONS</code>, <code>region_capacity</code> (<code>silex-boot-info</code>)</td><td>Marge de la carte mémoire transmise</td></tr>
               <tr><td>16 plages</td><td><code>MAX_KERNEL_RANGES</code> (<code>silex-paging</code>)</td><td>Segments non vides + pile du noyau</td></tr>
