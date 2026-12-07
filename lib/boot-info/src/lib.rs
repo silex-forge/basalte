@@ -267,19 +267,32 @@ fn is_ram_like(kind: MemoryKind) -> bool {
     )
 }
 
+/// Échec de `physmap_end`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PhysmapEndError {
+    /// Aucune région non vide de mémoire vive : rien à projeter.
+    NoRam,
+    /// La fin arrondie dépasse `u64::MAX`.
+    Overflow,
+}
+
 /// Fin (exclue) de la projection physique : fin de la plus haute région de
-/// mémoire vive (`Usable`, `Loader`, `Kernel`, `AcpiReclaimable`,
+/// mémoire vive non vide (`Usable`, `Loader`, `Kernel`, `AcpiReclaimable`,
 /// `AcpiNvs`), arrondie au multiple supérieur de `align` (une puissance de
 /// deux, typiquement 2 Mio). Les régions `Reserved` au-delà (MMIO, trou
-/// PCI…) ne sont pas projetées. `None` si l'arrondi déborde.
-pub fn physmap_end(regions: impl IntoIterator<Item = MemoryRegion>, align: u64) -> Option<u64> {
+/// PCI…) ne sont pas projetées.
+pub fn physmap_end(
+    regions: impl IntoIterator<Item = MemoryRegion>,
+    align: u64,
+) -> Result<u64, PhysmapEndError> {
     regions
         .into_iter()
-        .filter(|r| is_ram_like(r.kind))
+        .filter(|r| is_ram_like(r.kind) && r.page_count != 0)
         .map(|r| r.end())
         .max()
-        .unwrap_or(0)
+        .ok_or(PhysmapEndError::NoRam)?
         .checked_next_multiple_of(align)
+        .ok_or(PhysmapEndError::Overflow)
 }
 
 /// Fin (exclue) de la région la plus haute ; 0 si la liste est vide.
@@ -608,7 +621,7 @@ mod tests {
     fn physmap_ends_at_the_highest_ram_like_region_rounded_to_the_chunk() {
         for kind in [Usable, Loader, Kernel, AcpiReclaimable, AcpiNvs] {
             let r = [region(0, 16, Usable), region(8 * MIB, 1, kind)];
-            assert_eq!(physmap_end(r, 2 * MIB), Some(10 * MIB), "{kind:?}");
+            assert_eq!(physmap_end(r, 2 * MIB), Ok(10 * MIB), "{kind:?}");
         }
     }
 
@@ -619,25 +632,32 @@ mod tests {
             region(0xE000_0000, 0x1_0000, Reserved),
             region(0xFFC0_0000, 1024, Reserved),
         ];
-        assert_eq!(physmap_end(r, 2 * MIB), Some(2 * MIB));
+        assert_eq!(physmap_end(r, 2 * MIB), Ok(2 * MIB));
         // Une région réservée sous la RAM reste couverte.
         let r = [region(MIB, 1, Reserved), region(4 * MIB, 512, Usable)];
-        assert_eq!(physmap_end(r, 2 * MIB), Some(6 * MIB));
+        assert_eq!(physmap_end(r, 2 * MIB), Ok(6 * MIB));
     }
 
     #[test]
     fn physmap_end_already_aligned_or_empty() {
-        assert_eq!(
-            physmap_end([region(0, 512, Usable)], 2 * MIB),
-            Some(2 * MIB)
-        );
-        assert_eq!(physmap_end([], 2 * MIB), Some(0));
-        assert_eq!(physmap_end([region(0, 4, Reserved)], 2 * MIB), Some(0));
+        assert_eq!(physmap_end([region(0, 512, Usable)], 2 * MIB), Ok(2 * MIB));
     }
 
     #[test]
-    fn physmap_end_overflow_is_none() {
+    fn physmap_end_without_ram_is_an_error() {
+        assert_eq!(physmap_end([], 2 * MIB), Err(PhysmapEndError::NoRam));
+        let r = [region(0, 4, Reserved), region(0xE000_0000, 16, Reserved)];
+        assert_eq!(physmap_end(r, 2 * MIB), Err(PhysmapEndError::NoRam));
+        // Une région de RAM vide ne compte pas non plus.
+        assert_eq!(
+            physmap_end([region(0x10_0000, 0, Usable)], 2 * MIB),
+            Err(PhysmapEndError::NoRam)
+        );
+    }
+
+    #[test]
+    fn physmap_end_overflow_is_an_error() {
         let top = [region(u64::MAX - 0x1FFF, 1, Usable)];
-        assert_eq!(physmap_end(top, 2 * MIB), None);
+        assert_eq!(physmap_end(top, 2 * MIB), Err(PhysmapEndError::Overflow));
     }
 }

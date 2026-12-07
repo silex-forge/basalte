@@ -1,0 +1,276 @@
+//! Décisions du chargeur avant de projeter un segment du noyau : refus
+//! motivés (`MapFailure`), plage de pages à allouer, plages physiques
+//! retenues pour la projection physique.
+
+use crate::addr::VirtAddr;
+use crate::mapper::{MapError, PageSize};
+use crate::physmap::KernelRange;
+
+/// Raison pour laquelle le noyau ne peut pas être projeté ; le chargeur
+/// l'affiche après `cannot map kernel: `.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MapFailure {
+    /// Refus du `Mapper`.
+    Map(MapError),
+    /// Segment sous la base du noyau : il tomberait dans la moitié basse,
+    /// recopiée du firmware, où le `Mapper` parcourrait ses tables.
+    BelowKernelBase,
+    /// Segment à la fois inscriptible et exécutable.
+    WritableExecutable,
+    /// Adresse ou fin de plage qui déborde ou n'est pas canonique.
+    BadAddress,
+    /// Plus de `MAX_KERNEL_RANGES` plages (segments et pile).
+    TooManySegments,
+    /// La carte mémoire ne contient aucune mémoire vive à projeter.
+    NoUsableMemory,
+}
+
+impl From<MapError> for MapFailure {
+    fn from(err: MapError) -> Self {
+        Self::Map(err)
+    }
+}
+
+impl core::fmt::Display for MapFailure {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::Map(err) => err.fmt(f),
+            Self::BelowKernelBase => f.write_str("segment below kernel base"),
+            Self::WritableExecutable => f.write_str("writable and executable segment"),
+            Self::BadAddress => f.write_str("address overflow or non-canonical address"),
+            Self::TooManySegments => f.write_str("too many kernel segments"),
+            Self::NoUsableMemory => f.write_str("no usable memory"),
+        }
+    }
+}
+
+/// Pages virtuelles d'un segment : début et longueur (multiple de 4 Kio).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SegmentPages {
+    pub virt: VirtAddr,
+    pub len: u64,
+}
+
+/// Contrôles d'un segment `PT_LOAD` (adresse `virt_addr`, taille en mémoire
+/// `mem_size`, droits) avant toute allocation pour lui, dans cet ordre :
+/// segment vide → `Ok(None)` (rien à projeter) ; sous `kernel_base` →
+/// `BelowKernelBase` ; inscriptible et exécutable → `WritableExecutable` ;
+/// taille arrondie à 4 Kio qui déborde, début ou dernière page non
+/// canonique → `BadAddress`. Sinon, les pages à allouer et projeter.
+pub fn plan_segment(
+    virt_addr: u64,
+    mem_size: u64,
+    writable: bool,
+    executable: bool,
+    kernel_base: u64,
+) -> Result<Option<SegmentPages>, MapFailure> {
+    if mem_size == 0 {
+        return Ok(None);
+    }
+    if virt_addr < kernel_base {
+        return Err(MapFailure::BelowKernelBase);
+    }
+    if writable && executable {
+        return Err(MapFailure::WritableExecutable);
+    }
+    let page = PageSize::Size4K.bytes();
+    let len = mem_size
+        .checked_next_multiple_of(page)
+        .ok_or(MapFailure::BadAddress)?;
+    // `len >= page` : le segment n'est pas vide.
+    let last_page = virt_addr
+        .checked_add(len - page)
+        .ok_or(MapFailure::BadAddress)?;
+    VirtAddr::new(last_page).map_err(|_| MapFailure::BadAddress)?;
+    let virt = VirtAddr::new(virt_addr).map_err(|_| MapFailure::BadAddress)?;
+    Ok(Some(SegmentPages { virt, len }))
+}
+
+/// Plus grand nombre de plages du noyau (segments non vides et pile).
+pub const MAX_KERNEL_RANGES: usize = 16;
+
+/// Plages physiques du noyau retenues par le chargeur, au plus
+/// `MAX_KERNEL_RANGES`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KernelRanges {
+    ranges: [KernelRange; MAX_KERNEL_RANGES],
+    len: usize,
+}
+
+impl Default for KernelRanges {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl KernelRanges {
+    pub const fn new() -> Self {
+        Self {
+            ranges: [KernelRange {
+                start: crate::addr::PhysAddr::new(0),
+                len: 0,
+                writable: false,
+            }; MAX_KERNEL_RANGES],
+            len: 0,
+        }
+    }
+
+    /// `TooManySegments` si une plage de plus ne tiendrait pas : à vérifier
+    /// avant d'allouer les pages de cette plage.
+    pub fn check_room(&self) -> Result<(), MapFailure> {
+        if self.len < MAX_KERNEL_RANGES {
+            Ok(())
+        } else {
+            Err(MapFailure::TooManySegments)
+        }
+    }
+
+    /// Ajoute `range` ; `TooManySegments` (sans rien changer) si c'est plein.
+    pub fn push(&mut self, range: KernelRange) -> Result<(), MapFailure> {
+        let slot = self
+            .ranges
+            .get_mut(self.len)
+            .ok_or(MapFailure::TooManySegments)?;
+        *slot = range;
+        self.len += 1;
+        Ok(())
+    }
+
+    /// Plages retenues, dans l'ordre d'ajout.
+    pub fn as_slice(&self) -> &[KernelRange] {
+        &self.ranges[..self.len]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::string::ToString;
+
+    use super::*;
+
+    const BASE: u64 = 0xFFFF_FFFF_8000_0000;
+
+    fn plan(virt: u64, mem_size: u64, write: bool, execute: bool) -> PlanResult {
+        plan_segment(virt, mem_size, write, execute, BASE)
+    }
+
+    type PlanResult = Result<Option<SegmentPages>, MapFailure>;
+
+    #[test]
+    fn a_segment_is_rounded_up_to_whole_pages() {
+        assert_eq!(
+            plan(BASE + 0x1000, 0x1801, false, true),
+            Ok(Some(SegmentPages {
+                virt: VirtAddr::new(BASE + 0x1000).unwrap(),
+                len: 0x2000,
+            }))
+        );
+        assert_eq!(
+            plan(BASE, 0x1000, true, false).map(|p| p.map(|p| p.len)),
+            Ok(Some(0x1000))
+        );
+    }
+
+    #[test]
+    fn an_empty_segment_needs_no_pages() {
+        // Même sous la base ou W+X : rien n'est projeté.
+        assert_eq!(plan(0x1000, 0, true, true), Ok(None));
+    }
+
+    #[test]
+    fn a_segment_below_the_kernel_base_is_refused() {
+        assert_eq!(
+            plan(0x40_0000, 0x1000, false, false),
+            Err(MapFailure::BelowKernelBase)
+        );
+        assert_eq!(
+            plan(BASE - 0x1000, 0x1000, false, false),
+            Err(MapFailure::BelowKernelBase)
+        );
+    }
+
+    #[test]
+    fn a_writable_and_executable_segment_is_refused() {
+        assert_eq!(
+            plan(BASE, 0x1000, true, true),
+            Err(MapFailure::WritableExecutable)
+        );
+    }
+
+    #[test]
+    fn a_segment_that_overflows_is_a_bad_address() {
+        // Arrondi de la taille impossible.
+        assert_eq!(
+            plan(BASE, u64::MAX, false, false),
+            Err(MapFailure::BadAddress)
+        );
+        // Fin au-delà de 2^64.
+        assert_eq!(
+            plan(u64::MAX - 0xFFF, 0x2000, false, false),
+            Err(MapFailure::BadAddress)
+        );
+    }
+
+    #[test]
+    fn a_non_canonical_segment_is_a_bad_address() {
+        // Début dans le trou canonique.
+        assert_eq!(
+            plan_segment(0x0000_8000_0000_0000, 0x1000, false, false, 0),
+            Err(MapFailure::BadAddress)
+        );
+        // Début canonique, dernière page dans le trou.
+        assert_eq!(
+            plan_segment(0x0000_7FFF_FFFF_F000, 0x2000, false, false, 0),
+            Err(MapFailure::BadAddress)
+        );
+    }
+
+    #[test]
+    fn kernel_ranges_refuse_more_than_their_capacity() {
+        let mut ranges = KernelRanges::new();
+        for i in 0..MAX_KERNEL_RANGES as u64 {
+            assert_eq!(ranges.check_room(), Ok(()));
+            let range = KernelRange {
+                start: crate::PhysAddr::new(i * 0x1000),
+                len: 0x1000,
+                writable: i % 2 == 0,
+            };
+            assert_eq!(ranges.push(range), Ok(()));
+        }
+        assert_eq!(ranges.as_slice().len(), MAX_KERNEL_RANGES);
+        assert!(ranges.as_slice()[0].writable && !ranges.as_slice()[1].writable);
+        assert_eq!(ranges.check_room(), Err(MapFailure::TooManySegments));
+        let extra = ranges.as_slice()[0];
+        assert_eq!(ranges.push(extra), Err(MapFailure::TooManySegments));
+        assert_eq!(ranges.as_slice().len(), MAX_KERNEL_RANGES);
+        assert!(KernelRanges::new().as_slice().is_empty());
+    }
+
+    #[test]
+    fn map_failures_have_short_english_texts() {
+        let cases = [
+            (
+                MapFailure::Map(MapError::OutOfFrames),
+                "out of page-table frames",
+            ),
+            (MapFailure::BelowKernelBase, "segment below kernel base"),
+            (
+                MapFailure::WritableExecutable,
+                "writable and executable segment",
+            ),
+            (
+                MapFailure::BadAddress,
+                "address overflow or non-canonical address",
+            ),
+            (MapFailure::TooManySegments, "too many kernel segments"),
+            (MapFailure::NoUsableMemory, "no usable memory"),
+        ];
+        for (failure, text) in cases {
+            assert_eq!(failure.to_string(), text);
+        }
+        assert_eq!(
+            MapFailure::from(MapError::AlreadyMapped),
+            MapFailure::Map(MapError::AlreadyMapped)
+        );
+    }
+}

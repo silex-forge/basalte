@@ -5,6 +5,7 @@
 mod addr;
 mod mapper;
 mod physmap;
+mod segment;
 
 pub use addr::{NonCanonical, PhysAddr, VirtAddr};
 pub use mapper::{
@@ -13,6 +14,7 @@ pub use mapper::{
     uses_five_level_paging, visit_tables,
 };
 pub use physmap::{AliasError, KernelRange, PhysmapPage, check_physmap_alias, physmap_page};
+pub use segment::{KernelRanges, MAX_KERNEL_RANGES, MapFailure, SegmentPages, plan_segment};
 
 #[cfg(test)]
 extern crate std;

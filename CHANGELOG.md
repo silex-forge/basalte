@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.0.35 — 2026-12-07 · « Refus du chargeur testés, carte sans mémoire refusée »
+
+- `silex-paging` : `MapFailure` et son texte quittent le chargeur ;
+  contrôles d'un segment avant allocation dans la fonction pure
+  `plan_segment` (segment vide ignoré, sous la base du noyau,
+  inscriptible et exécutable, fin qui déborde ou dernière page non
+  canonique), liste bornée des plages du noyau `KernelRanges`
+  (`too many kernel segments` au-delà de 16, vérifié avant l'allocation) ;
+  tests hôte pour chaque refus et chaque texte.
+- Nouvelle raison `no usable memory` : `physmap_end` rend une erreur
+  (`PhysmapEndError::NoRam`) quand la carte n'a aucune région de mémoire
+  vive non vide, au lieu d'une fin nulle qui faisait sauter dans le noyau
+  sans projection physique ; un débordement donne
+  `PhysmapEndError::Overflow` (raison `address overflow or non-canonical
+  address`). Tests hôte.
+- Harnais : image `KernelImage::WritableExecutableSegment` (dernier
+  segment `PT_LOAD` rendu aussi exécutable) et scénario `wx-segment`, qui
+  attend `boot: error: cannot map kernel: writable and executable
+  segment`.
+- Manuel : scénario, raisons de `cannot map kernel`, étapes du chargeur,
+  liste des scénarios de `cargo xtask test`.
+
 ## 0.0.34 — 2026-12-07 · « Libération du chargeur prouvée »
 
 - Chargeur : fonctionnalité `selftest` ; elle compte, avant `boot()` puis
