@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.0.102 — 2026-12-07 · « signalé avec le menu »
+
+- `boot: entry Boot#### skipped (too large)` n'est plus écrit pendant la
+  lecture des entrées, même quand aucun menu ne suit : `keep_entries`
+  retient les entrées trop grandes dans `KeptEntries` (huit nommées au
+  plus, `MAX_SKIPPED_NAMED`, les suivantes comptées) et le chargeur les
+  signale juste avant le menu, seulement s'il y en a un
+  (`KeptEntries::skipped_reports`, `more_skipped`) ; tests hôte.
+- Nouvelle ligne `boot: <n> more entries skipped (too large)`
+  (`MoreSkipped`) au-delà des huit nommées. `EntryStore::skipped`
+  disparaît.
+- README, conception, guides et référence à jour ; le scénario
+  `many-entries` voit toujours la ligne juste avant le menu.
+
 ## 0.0.101 — 2026-12-07 · « le fichier seul, comme EDK2 »
 
 - Entrées réduites au fichier : les volumes sont essayés dans l'ordre

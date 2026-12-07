@@ -15,7 +15,7 @@
     <p class="brand">
       <a href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><path class="logo-stone" d="M5 22 10 9.5 20 6.5 26.5 14.5 23.5 25.5 11.5 27.5Z"/><path class="logo-spark" d="M25 1.5l1.3 3.4 3.4 1.3-3.4 1.3L25 10.9l-1.3-3.4-3.4-1.3 3.4-1.3z"/></svg>Silex</a>
       <span class="sub">Manuel</span>
-      <span class="version">0.0.101</span>
+      <span class="version">0.0.102</span>
     </p>
     <nav class="site-nav" aria-label="Pages du manuel">
       <ul>
@@ -173,7 +173,8 @@
               <tr><td><samp>  &lt;n&gt;. &lt;description&gt;</samp></td><td>Un autre système, <var>n</var> de 2 à 9 ; description en ASCII imprimable (autres caractères en <samp>?</samp>), 64 caractères au plus ; <samp>Boot####</samp> (nom de la variable de l'entrée) si la description est vide.</td></tr>
               <tr><td><samp>Booting &lt;n&gt; in &lt;s&gt; s - press a number</samp></td><td>Compte à rebours, en secondes arrondies au supérieur ; une nouvelle ligne à chaque seconde, sans réécrire le menu. Dès qu'une touche est pressée, le menu est réécrit sans cette ligne.</td></tr>
               <tr><td><samp>boot: &lt;n&gt; more entries not shown</samp></td><td>Sous la liste du menu : <var>n</var> autres systèmes, au-delà des huit proposés, ne le sont pas (<code>MoreEntries</code>).</td><td>Retirer de <code>BootOrder</code> les entrées inutiles (<code>efibootmgr</code>), ou démarrer ces systèmes depuis le menu du micrologiciel.</td></tr>
-              <tr><td><samp>boot: entry Boot#### skipped (too large)</samp></td><td>Avant le menu : la variable <code>Boot####</code> dépasse 4 Kio ; elle n'est pas lue, l'entrée n'est pas proposée (<code>SkippedEntry</code>).</td><td>Démarrer ce système depuis le menu du micrologiciel.</td></tr>
+              <tr><td><samp>boot: entry Boot#### skipped (too large)</samp></td><td>Juste avant le menu, et seulement s'il y en a un : la variable <code>Boot####</code> dépasse 4 Kio ; elle n'est pas lue, l'entrée n'est pas proposée (<code>SkippedEntry</code>). Huit lignes au plus.</td><td>Démarrer ce système depuis le menu du micrologiciel.</td></tr>
+              <tr><td><samp>boot: &lt;n&gt; more entries skipped (too large)</samp></td><td>Après les huit lignes précédentes : <var>n</var> autres variables <code>Boot####</code> de plus de 4 Kio, non lues et non nommées (<code>MoreSkipped</code>).</td><td>Démarrer ces systèmes depuis le menu du micrologiciel.</td></tr>
               <tr><td><samp>boot: error: cannot start &lt;description&gt;</samp></td><td>L'autre système n'a pas été démarré : chemin introuvable, <code>LoadImage</code> refusé, ou options de chargement impossibles à lui donner. Le menu revient, sans compte à rebours, la sélection sur cette entrée.</td></tr>
               <tr><td><samp>boot: &lt;description&gt; returned</samp></td><td><code>StartImage</code> a été appelé : l'autre système a démarré puis rendu la main, quel que soit le code rendu (même une erreur). Le menu revient, sans compte à rebours, la sélection sur cette entrée.</td></tr>
             </tbody>

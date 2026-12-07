@@ -391,8 +391,10 @@ Chacun est une version livrable, testée.
   - Limites du menu : huit autres systèmes au plus (neuf lignes, un
     chiffre chacune) ; les suivants ne sont pas proposés, une ligne
     `boot: <n> more entries not shown` le dit. Une variable `Boot####` de
-    plus de 4 Kio n'est pas lue et est signalée
-    (`boot: entry Boot#### skipped (too large)`). Les descriptions sont
+    plus de 4 Kio n'est pas lue et est signalée juste avant le menu
+    (`boot: entry Boot#### skipped (too large)`, huit au plus, les
+    suivantes comptées par `boot: <n> more entries skipped (too large)`) ;
+    sans menu, rien n'est signalé. Les descriptions sont
     montrées sur 64 caractères ASCII imprimables au plus, tout autre
     caractère devenant `?` ; une entrée sans description prend le nom de
     sa variable. Une entrée sans nœud « fichier » (entrées que le
