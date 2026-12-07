@@ -617,7 +617,10 @@ Chacun est une version livrable, testée.
   - *Allocateur de trames : buddy binaire*, ordres 0 à 10 (4 Kio à
     4 Mio), dans la crate de logique `silex-frame-alloc`, sans `unsafe`,
     testée sur l'hôte et sous Miri (dont des suites aléatoires tirées d'un
-    générateur déterministe maison). La trame d'indice `i` est l'adresse
+    générateur déterministe maison, sur des allocateurs de 512 à 5 111
+    trames et pour tous les ordres, avec à chaque pas un contrôle
+    d'intégrité des listes libres : liens symétriques, états, alignement,
+    somme égale au compteur). La trame d'indice `i` est l'adresse
     physique `i × 4 Kio` ; un bloc d'ordre `k` est aligné sur sa taille, son
     compagnon est le bloc `i ^ 2^k`. Les métadonnées — 12 octets par trame :
     un octet d'état (réservée, intérieure, première trame d'un bloc libre
@@ -682,7 +685,8 @@ Chacun est une version livrable, testée.
     sont créées au démarrage : ensuite, les trames que tient le tas sont
     exactement ses pages projetées. Autotest à chaque démarrage (blocs de
     chaque classe et d'un bloc de 5 pages, remplis et relus, `Vec` qui
-    grandit, tout rendu, trames libres revenues à leur valeur de départ
+    grandit — son tampon passe par `black_box` à chaque ajout, et les pages
+    de son tampon final doivent être retirées à sa destruction —, tout rendu, trames libres revenues à leur valeur de départ
     moins les pages gardées), puis `heap: ok`. Les pointeurs rendus par
     `alloc` dans les autotests passent par `core::hint::black_box` : sans
     cela, le compilateur supprime une allocation dont le résultat ne sert
@@ -690,8 +694,9 @@ Chacun est une version livrable, testée.
     scénarios d'épuisement échouaient ainsi).
   - *Épuisement éprouvé* : deux scénarios derrière des fonctionnalités du
     noyau. `oom` (`selftest-oom`) alloue toutes les trames libres jusqu'au
-    refus, vérifie que le tas renvoie alors nul, rend tout et vérifie compte
-    et fusion. `heap-guard` (`selftest-heap-guard`) alloue des blocs de
+    refus, vérifie que le tas renvoie alors nul, rend tout et vérifie le
+    compte et la fusion complète : le nombre de blocs libres de chaque
+    ordre (`free_blocks`) doit être celui d'avant l'épuisement. `heap-guard` (`selftest-heap-guard`) alloue des blocs de
     1 Mio jusqu'au refus du tas, trames libres à l'appui, et vérifie que
     rien n'est projeté au-delà de la région.
   - *Verrous* : un verrou tournant simple (`kernel/src/sync.rs`) autour de

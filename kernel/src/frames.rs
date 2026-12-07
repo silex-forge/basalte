@@ -132,6 +132,16 @@ pub fn free(frame: PhysAddr, order: usize) {
     }
 }
 
+/// Nombre de blocs libres de chaque ordre (`FrameAllocator::free_blocks`) ;
+/// tout à zéro avant `init`.
+#[cfg(feature = "selftest-oom")]
+pub fn free_blocks() -> [u64; silex_frame_alloc::ORDERS] {
+    FRAMES
+        .lock()
+        .as_ref()
+        .map_or([0; silex_frame_alloc::ORDERS], FrameAllocator::free_blocks)
+}
+
 /// `(trames libres, trames totales)` ; `(0, 0)` avant `init`.
 pub fn counts() -> (u64, u64) {
     FRAMES

@@ -1,5 +1,33 @@
 # Changelog
 
+## 0.2.2 — 2026-12-07 · « Des tests de la mémoire qui ne laissent rien passer »
+
+Jalon 1.2, tests de l'allocateur de trames et du tas renforcés.
+
+- **Suites aléatoires de `silex-frame-alloc`** : allocateurs de 512 à
+  5 111 trames (et non plus 1 023 au plus), tous les ordres de 0 à 10 (et
+  non plus 0 à 5), blocs de l'ordre maximal réellement alloués (vérifié
+  hors Miri) ; à chaque pas, contrôle d'intégrité des listes libres
+  (`check_lists`, réservé aux tests) : tête sans prédécesseur, liens
+  `prev`/`next` symétriques, état libre de l'ordre de la liste, alignement,
+  aucune boucle, somme des blocs égale au compteur de trames libres.
+- **Blocs libres par ordre** : `FrameAllocator::free_blocks` devient
+  public ; le noyau l'expose (`frames::free_blocks`) au scénario `oom`, qui
+  exige désormais, tout rendu, exactement les blocs libres de chaque ordre
+  d'avant l'épuisement (et non plus un seul bloc de 4 Mio : une fusion
+  manquée en partie passait). Panique `oom: freed frames did not merge
+  back: …` avec les deux suites.
+- **Autotest du tas** : le tampon du `Vec` passe par `black_box` à chaque
+  ajout (ses allocations et la somme ne peuvent plus être supprimées ou
+  calculées d'avance par le compilateur), et les 2 pages de son tampon
+  final doivent être retirées à sa destruction.
+- Chaque test renforcé échoue sur une implémentation volontairement
+  cassée, que l'ancien test laissait passer : compteur faux pour les
+  ordres au-delà de 5 (suites aléatoires), fusion abandonnée dans la
+  moitié haute de la mémoire (scénario `oom`), bloc de 8 Kio jamais rendu
+  (autotest du tas).
+- Documentation : conception (6.3), guide du développeur, référence.
+
 ## 0.2.1 — 2026-12-07 · « Amorçage des trames : mémoire basse en réserve, repli sans panique »
 
 Jalon 1.2, corrections de l'amorçage de l'allocateur de trames.

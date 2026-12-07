@@ -21,13 +21,9 @@ fn frame_of(a: PhysAddr) -> u64 {
     a.as_u64() / PAGE_SIZE
 }
 
-/// Nombre de blocs libres de chaque ordre, en parcourant les listes.
+/// Nombre de blocs libres de chaque ordre.
 fn free_blocks(alloc: &FrameAllocator<'_>) -> [u64; ORDERS] {
-    let mut counts = [0; ORDERS];
-    for (order, count) in counts.iter_mut().enumerate() {
-        *count = alloc.free_list_len(order);
-    }
-    counts
+    alloc.free_blocks()
 }
 
 #[test]
@@ -262,16 +258,20 @@ impl XorShift {
     }
 }
 
-/// Suites aléatoires d'allocations et de libérations : chaque bloc rendu
-/// est aligné, dans une région donnée, sans chevaucher un bloc tenu ; les
-/// compteurs suivent ; tout rendu, les blocs libres redeviennent ceux du
-/// départ (toutes les fusions ont eu lieu).
+/// Suites aléatoires d'allocations et de libérations, sur des allocateurs
+/// de 512 à 5 111 trames et pour tous les ordres (0 à `MAX_ORDER`) :
+/// chaque bloc rendu est aligné, dans une région donnée, sans chevaucher
+/// un bloc tenu ; les compteurs suivent ; les listes libres restent
+/// intègres à chaque pas (`check_lists`) ; tout rendu, les blocs libres
+/// redeviennent ceux du départ (toutes les fusions ont eu lieu). Hors
+/// Miri, des blocs de l'ordre maximal sont réellement alloués.
 #[test]
 fn random_sequences_keep_every_invariant() {
     let (seeds, steps) = if cfg!(miri) { (2, 300) } else { (32, 4000) };
+    let mut top_order_allocations = 0;
     for seed in 1..=seeds {
         let mut rng = XorShift(0x9E37_79B9_7F4A_7C15 ^ seed);
-        let frames = 512 + rng.below(512) as usize;
+        let frames = 512 + rng.below(4600) as usize;
         let mut m = meta(frames);
         let mut alloc = FrameAllocator::new(&mut m).unwrap();
         // Trois régions disjointes, de bornes quelconques.
@@ -295,7 +295,7 @@ fn random_sequences_keep_every_invariant() {
         let mut held_frames = 0;
         for _ in 0..steps {
             if held.is_empty() || rng.below(3) != 0 {
-                let order = rng.below(6) as usize;
+                let order = rng.below(ORDERS as u64) as usize;
                 match alloc.allocate(order) {
                     Ok(block) => {
                         let first = frame_of(block) as usize;
@@ -307,6 +307,9 @@ fn random_sequences_keep_every_invariant() {
                         }
                         held.push((block, order));
                         held_frames += 1 << order;
+                        if order == MAX_ORDER {
+                            top_order_allocations += 1;
+                        }
                     }
                     Err(e) => {
                         assert_eq!(e, FrameError::OutOfFrames);
@@ -322,12 +325,20 @@ fn random_sequences_keep_every_invariant() {
                 held_frames -= 1 << order;
             }
             assert_eq!(alloc.free_frames(), total - held_frames);
+            alloc.check_lists();
         }
         for (block, order) in held.drain(..) {
             alloc.free(block, order).unwrap();
         }
         assert_eq!(alloc.free_frames(), total);
+        alloc.check_lists();
         assert_eq!(free_blocks(&alloc), initial, "graine {seed}");
+    }
+    if !cfg!(miri) {
+        assert!(
+            top_order_allocations > 0,
+            "aucun bloc d'ordre maximal alloué"
+        );
     }
 }
 

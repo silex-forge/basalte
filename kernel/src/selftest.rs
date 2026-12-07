@@ -23,17 +23,19 @@ use crate::println;
 /// trame (rien d'autre n'est alloué) ; vérifie que toutes les trames libres
 /// ont été données, que le tas refuse alors proprement un bloc qui demande
 /// des pages neuves (pointeur nul, aucune panique), puis rend tout et
-/// vérifie que le compte est revenu et que les blocs ont fusionné (un bloc
-/// de l'ordre maximal s'alloue de nouveau).
+/// vérifie que le compte est revenu et que les blocs ont entièrement
+/// fusionné : le nombre de blocs libres de chaque ordre est exactement
+/// celui d'avant l'épuisement (une fusion manquée, même partielle, laisse
+/// des blocs plus petits en trop).
 #[cfg(feature = "selftest-oom")]
 pub fn oom() {
     use silex_boot_info::PHYS_OFFSET;
-    use silex_frame_alloc::MAX_ORDER;
     use silex_paging::PhysAddr;
 
     /// Fin de la chaîne (jamais une adresse de trame alignée).
     const END: u64 = u64::MAX;
     let (free_before, _) = frames::counts();
+    let blocks_before = frames::free_blocks();
     let mut head = END;
     let mut count = 0u64;
     while let Some(frame) = frames::alloc_zeroed(0) {
@@ -68,10 +70,12 @@ pub fn oom() {
             frames::counts().0
         );
     }
-    let Some(big) = frames::alloc_zeroed(MAX_ORDER) else {
-        panic!("oom: freed frames did not merge back");
-    };
-    frames::free(big, MAX_ORDER);
+    let blocks_after = frames::free_blocks();
+    if blocks_after != blocks_before {
+        panic!(
+            "oom: freed frames did not merge back: free blocks per order {blocks_after:?}, {blocks_before:?} before"
+        );
+    }
     println!("oom: all frames returned");
 }
 

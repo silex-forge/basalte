@@ -274,16 +274,52 @@ impl<'m> FrameAllocator<'m> {
         self.meta[index].state = STATE_INNER;
     }
 
-    /// Longueur de la liste libre de l'ordre `order`.
-    #[cfg(test)]
-    fn free_list_len(&self, order: usize) -> u64 {
-        let mut len = 0;
-        let mut index = self.heads[order];
-        while index != NONE {
-            len += 1;
-            index = self.meta[index as usize].next;
+    /// Nombre de blocs libres de chaque ordre, en parcourant les listes
+    /// libres : une fois tout rendu, la même suite qu'avant prouve que
+    /// toutes les fusions ont eu lieu.
+    pub fn free_blocks(&self) -> [u64; ORDERS] {
+        let mut counts = [0; ORDERS];
+        for (order, count) in counts.iter_mut().enumerate() {
+            let mut index = self.heads[order];
+            while index != NONE {
+                *count += 1;
+                index = self.meta[index as usize].next;
+            }
         }
-        len
+        counts
+    }
+
+    /// Vérifie, pour les tests, l'intégrité des listes libres : chaque
+    /// tête sans prédécesseur, liens `prev`/`next` symétriques, chaque bloc
+    /// marqué libre de l'ordre de sa liste et aligné sur sa taille, aucune
+    /// boucle, et `Σ 2^k × (blocs d'ordre k) == free_frames()`.
+    #[cfg(test)]
+    fn check_lists(&self) {
+        let mut frames = 0;
+        for order in 0..ORDERS {
+            let mut prev = NONE;
+            let mut index = self.heads[order];
+            let mut steps = 0;
+            while index != NONE {
+                let m = self.meta[index as usize];
+                assert_eq!(m.prev, prev, "ordre {order}, bloc {index} : lien prev");
+                assert_eq!(
+                    m.state,
+                    STATE_FREE | order as u8,
+                    "ordre {order}, bloc {index} : état"
+                );
+                assert!(
+                    (index as usize).is_multiple_of(block_frames(order)),
+                    "ordre {order}, bloc {index} : alignement"
+                );
+                steps += 1;
+                assert!(steps <= self.meta.len(), "ordre {order} : boucle");
+                frames += block_frames(order) as u64;
+                prev = index;
+                index = m.next;
+            }
+        }
+        assert_eq!(frames, self.free, "trames des listes et compteur");
     }
 }
 

@@ -140,7 +140,8 @@ const SELF_TEST_PAGES: usize = 5;
 /// Autotest du tas, fait à chaque démarrage : allouer trois blocs de chaque
 /// classe (16 octets à 2 Kio) et un bloc de `SELF_TEST_PAGES` pages aligné
 /// sur 4 Kio, les remplir chacun d'un motif propre puis les relire (aucun
-/// chevauchement), faire grandir un `Vec` de 1 000 entiers, tout rendre ;
+/// chevauchement), faire grandir un `Vec` de 1 000 entiers (contenu relu,
+/// pages de son tampon retirées à sa destruction), tout rendre ;
 /// vérifier que les pages du gros bloc ont été retirées et que les trames
 /// libres sont revenues à leur valeur de départ moins les pages que le tas
 /// garde (pages des classes). Panique en nommant l'écart.
@@ -176,14 +177,25 @@ pub fn self_test() {
             panic!("heap: block {p:p} overwritten by another block");
         }
     }
+    // Le tampon du `Vec` passe par `black_box` à chaque ajout : le
+    // compilateur ne peut ni supprimer ses allocations ni calculer la somme
+    // d'avance, et chaque agrandissement (`realloc`) passe vraiment par le
+    // tas. À pleine capacité (1 024 entiers, 8 Kio), le tampon est un bloc
+    // de pages entières : son retrait se voit dans `mapped_pages`.
     let mut v = alloc::vec::Vec::new();
     for i in 0..1000u64 {
         v.push(i);
+        black_box(v.as_ptr());
     }
-    if v.iter().sum::<u64>() != 999 * 1000 / 2 {
+    if black_box(&v).iter().sum::<u64>() != 999 * 1000 / 2 {
         panic!("heap: vector contents lost while growing");
     }
+    let vec_pages = (v.capacity() * size_of::<u64>()).div_ceil(PAGE);
+    let mapped_with_vec = mapped_pages();
     drop(v);
+    if mapped_with_vec - mapped_pages() != vec_pages {
+        panic!("heap: pages of the grown vector not unmapped on drop");
+    }
     let mapped_with_large = mapped_pages();
     for (p, layout) in blocks {
         // SAFETY: chaque bloc a été rendu par `alloc` avec ce `layout`, et
