@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.0.24 — 2026-12-07 · « Lancement manqué, image revenue »
+
+- Harnais : l'entrée d'un scénario devient une liste ordonnée de paires
+  (déclencheur, texte) ; chaque texte part une fois, dès que son
+  déclencheur apparaît dans la sortie reçue après l'envoi du précédent
+  (tests hôte de l'ordre et d'un déclencheur vu trop tôt).
+- `silex-testos` se compile avec ses propres fonctionnalités par scénario,
+  peut manquer sur l'ESP vérifiée (`Testos { features, on_esp }`), et, avec
+  `register-return`, inscrit les options `silex-testos-return` : lancé avec
+  elles, il écrit `testos: started (options ok), returning` et rend la main.
+- Chargeur : une image qui a démarré puis rendu la main n'est plus une
+  erreur ; `boot: <entrée> returned` la distingue de
+  `boot: error: cannot start <entrée>` (chargement ou démarrage refusé).
+  Décision et texte dans `silex-bootmenu` (`Launch`, `start_image_outcome`,
+  `write_launch_outcome`, testés) ; une image refusée par `StartImage`
+  (`EFI_SECURITY_VIOLATION`) est déchargée.
+- Nouveaux scénarios : `chainload-fail` (testos inscrit mais absent de
+  l'ESP : `2`, l'erreur, puis `1` et `boot: ok`) et `returns` (testos rend
+  la main : `boot: Silex test OS returned`, puis `1` et `boot: ok`).
+
 ## 0.0.23 — 2026-12-07 · « QEMU sans pagination à 5 niveaux, chemin sans KVM »
 
 - Commande QEMU : `-cpu max,la57=off` (TCG) et `-cpu host,la57=off` (KVM) ;
