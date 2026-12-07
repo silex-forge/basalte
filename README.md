@@ -3,7 +3,7 @@
 Un système d'exploitation écrit de zéro en Rust : micro-noyau à capacités,
 léger, rapide, sans couche de rétrocompatibilité.
 
-**État : 0.0.43 — jalon 1.1 en cours.** Silex démarre sous QEMU : le
+**État : 0.0.44 — jalon 1.1 en cours.** Silex démarre sous QEMU : le
 chargeur UEFI propose dans un menu les autres systèmes connus du
 micrologiciel (et sait les lancer), puis charge le noyau, qui affiche sa
 bannière et la mémoire utilisable sur le port série puis arrête la machine. `cargo xtask check`
@@ -56,6 +56,21 @@ peuvent agir que sur ce qu'on leur a explicitement confié.
   même signature MBR, mêmes numéro, début et taille). Deux disques copiés
   bloc à bloc ont des partitions identiques : c'est alors la première
   trouvée par le firmware qui démarre, peut-être celle de l'autre disque.
+- Pagination à 5 niveaux : un firmware qui l'a activée (`CR4.LA57`) est
+  refusé (`boot: error: unsupported paging mode`), le chargeur ne
+  construisant que des tables à 4 niveaux. Ce refus est prouvé par le
+  scénario `la57`, qui marque `LA57` dans le `CR4` lu (l'OVMF de QEMU
+  n'active jamais ce mode) ; la lecture matérielle de `CR4` sur un firmware
+  réellement en 5 niveaux n'est pas éprouvée.
+- Reconnaissance de Silex dans le menu : une entrée est prise pour Silex
+  si elle désigne son fichier (en général `\EFI\BOOT\BOOTX64.EFI`) sur sa
+  partition. Deux cas restent imparfaits :
+  - une entrée sans nœud « Hard Drive » (sans partition) dont le fichier
+    est celui de Silex est cachée comme si c'était Silex, même si elle
+    désigne un autre support ;
+  - si le firmware ne donne pas la partition du chargeur, une entrée qui
+    désigne ce fichier sur une partition est proposée : Silex peut alors
+    figurer dans son propre menu (le choisir relance Silex).
 
 ## Licence
 

@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.0.44 — 2026-12-07 · « Limites connues complétées »
+
+- README (« Limites connues »), guide de l'utilisateur, guide de
+  l'administrateur et conception (§ 6.3) : refus de la pagination à
+  5 niveaux (éprouvé par le scénario `la57`, sauf la lecture matérielle de
+  `CR4`) ; deux cas imparfaits de la reconnaissance de Silex dans le menu
+  — une entrée sans nœud « Hard Drive » qui désigne le fichier du chargeur
+  (en général `\EFI\BOOT\BOOTX64.EFI`) est cachée comme si c'était Silex,
+  et si le micrologiciel ne donne pas la partition du chargeur, Silex peut
+  figurer dans son propre menu. Comportements couverts par les tests
+  `an_entry_without_a_partition_is_compared_by_file_path_only` et
+  `an_entry_on_a_partition_is_not_ours_when_our_partition_is_unknown`.
+- Guide de l'administrateur : règle de reconnaissance de Silex (fichier et
+  partition) et relecture d'un `BootOrder` qui grandit décrites telles
+  qu'elles sont, à la place des encadrés « Prévu » correspondants ; cause
+  « aucun menu » du dépannage à jour.
+
 ## 0.0.43 — 2026-12-07 · « Attente d'un tick décidée et testée dans silex-bootmenu »
 
 - `silex-bootmenu::wait_key_or_tick` : la boucle d'attente d'un tick du

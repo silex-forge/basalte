@@ -365,7 +365,11 @@ Chacun est une version livrable, testée.
     entrée en forme courte est lancée depuis la première partition dont le
     nœud « Hard Drive » correspond (règle UEFI : numéro, début, taille,
     format, type et signature) ; sur des disques clonés, ce peut être celle
-    de l'autre disque.
+    de l'autre disque. Une entrée est Silex lui-même si elle désigne son
+    fichier sur sa partition ; deux cas restent imparfaits : une entrée
+    sans nœud « Hard Drive » qui désigne ce fichier est cachée même si elle
+    vise un autre support, et si le firmware ne donne pas la partition du
+    chargeur, Silex peut figurer dans son propre menu.
 - **Noyau en moitié haute** de l'espace d'adressage ; la mémoire vive y est
   aussi projetée, à `PHYS_OFFSET` (détail et limites ci-dessous : RAM
   seulement, pages de 4 Kio là où se trouve le noyau).

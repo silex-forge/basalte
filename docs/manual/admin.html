@@ -15,7 +15,7 @@
     <p class="brand">
       <a href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><path class="logo-stone" d="M5 22 10 9.5 20 6.5 26.5 14.5 23.5 25.5 11.5 27.5Z"/><path class="logo-spark" d="M25 1.5l1.3 3.4 3.4 1.3-3.4 1.3L25 10.9l-1.3-3.4-3.4-1.3 3.4-1.3z"/></svg>Silex</a>
       <span class="sub">Manuel</span>
-      <span class="version">0.0.43</span>
+      <span class="version">0.0.44</span>
     </p>
     <nav class="site-nav" aria-label="Pages du manuel">
       <ul>
@@ -184,13 +184,17 @@ archive : /chemin/du/dépôt/target/dist/silex-&lt;version&gt;-esp.tar.gz</code>
         <ul>
           <li>elle est <strong>active</strong> (attribut <code>LOAD_OPTION_ACTIVE</code>) et <strong>non cachée</strong> (pas d'attribut <code>LOAD_OPTION_HIDDEN</code>) ;</li>
           <li>son chemin contient un nœud « fichier » (Media / File Path) ;</li>
-          <li>ce fichier n'est pas celui du chargeur de Silex : la comparaison porte sur le dernier nœud « fichier », sans tenir compte de la casse des lettres ASCII. Si le micrologiciel ne donne pas le chemin du chargeur, <code>\EFI\BOOT\BOOTX64.EFI</code> est supposé.</li>
+          <li>elle ne désigne pas le chargeur de Silex. Une entrée est prise pour Silex si son dernier nœud « fichier » est celui du chargeur (sans tenir compte de la casse des lettres ASCII ; <code>\EFI\BOOT\BOOTX64.EFI</code> est supposé si le micrologiciel ne donne pas ce chemin) <strong>et</strong> si elle n'a pas de nœud « Hard Drive » ou que ce nœud désigne la partition du chargeur (règle UEFI de comparaison des partitions, voir <a href="admin.html#chemins-courts">Chemins courts</a>). Le chargeur de secours d'un autre volume reste donc proposé (scénario <code>self-entries</code>).</li>
         </ul>
-        <p>Une entrée illisible, mal formée ou de plus de 1 024 octets est ignorée sans message : le menu ne bloque jamais le démarrage de Silex. Au plus huit entrées sont retenues. Un <code>BootOrder</code> trop grand pour le tampon sur la pile (plus de 128 identifiants) est relu dans un tampon alloué, jusqu'à 128 Kio.</p>
-        <aside class="callout planned" aria-label="Prévu">
-          <p class="callout-title">Prévu pour 0.1.0</p>
-          <p>La reconnaissance de Silex lui-même comparera aussi la partition (nœud « Hard Drive ») quand l'entrée en porte une ; la relecture d'un grand <code>BootOrder</code> sera couverte par un scénario QEMU et réessayée si la variable grandit entre deux lectures.</p>
+        <aside class="callout warning" aria-label="Attention">
+          <p class="callout-title">Deux cas imparfaits</p>
+          <ul>
+            <li>Une entrée sans nœud « Hard Drive » dont le fichier est celui du chargeur est cachée comme si c'était Silex, même si elle désigne un autre support.</li>
+            <li>Si le micrologiciel ne donne pas la partition du chargeur, toute entrée qui désigne ce fichier sur une partition est proposée : Silex peut figurer dans son propre menu (le choisir relance Silex).</li>
+          </ul>
         </aside>
+        <p>Une entrée illisible, mal formée ou de plus de 1 024 octets est ignorée sans message : le menu ne bloque jamais le démarrage de Silex. Au plus huit entrées sont retenues. Un <code>BootOrder</code> trop grand pour le tampon sur la pile (plus de 128 identifiants) est relu dans un tampon alloué, jusqu'à 128 Kio.</p>
+        <p>Si <code>BootOrder</code> grandit entre deux lectures, il est relu à sa nouvelle taille, quatre lectures au plus ; le scénario <code>large-bootorder</code> (plus de 300 identifiants) couvre ce chemin.</p>
 
         <h3 id="lu-jamais-ecrit">Ce que Silex lit, ce qu'il ne touche pas</h3>
         <ul>
@@ -416,7 +420,7 @@ panic: &lt;message&gt;
               <tr><td><samp>panic: invalid boot info</samp></td><td>Chargeur et noyau de versions incompatibles (signature ou version de <code>BootInfo</code>).</td><td>Toujours construire et copier les deux ensemble (<code>cargo xtask build</code>).</td></tr>
               <tr><td><samp>panic: lower half still present in the root table</samp></td><td>Le retrait de la moitié basse n'a pas pris effet : bogue du noyau.</td><td>Signaler, avec la sortie complète.</td></tr>
               <tr><td>QEMU s'arrête sans message après <samp>silex &lt;version&gt;</samp> ou plus tôt ; code 0</td><td>Triple faute : une exception dans le noyau, qui n'a pas encore de gestionnaire.</td><td>Voir <a href="dev.html#debogage">déboguer un échec de démarrage</a>.</td></tr>
-              <tr><td>Aucun menu alors qu'un autre système est installé</td><td>Entrée inactive, cachée, sans nœud « fichier », ou désignant <code>\EFI\BOOT\BOOTX64.EFI</code>.</td><td>Vérifier les entrées (<code>efibootmgr -v</code>) ; voir <a href="admin.html#entrees">Entrées du micrologiciel</a>.</td></tr>
+              <tr><td>Aucun menu alors qu'un autre système est installé</td><td>Entrée inactive, cachée, sans nœud « fichier », ou prise pour Silex : elle désigne le fichier du chargeur (en général <code>\EFI\BOOT\BOOTX64.EFI</code>) sur sa partition, ou sans partition.</td><td>Vérifier les entrées (<code>efibootmgr -v</code>) ; voir <a href="admin.html#entrees">Entrées du micrologiciel</a>.</td></tr>
             </tbody>
           </table>
         </div>
