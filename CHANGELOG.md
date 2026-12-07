@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.0.41 — 2026-12-07 · « Variables SILEX_* non Unicode refusées, définitions partagées par testos, chargeur et banc »
+
+- `xtask` : les variables `SILEX_*` sont lues par `std::env::var_os`. Une
+  valeur de `SILEX_NO_KVM` ou `SILEX_TEST_TIMEOUT` qui n'est pas de
+  l'Unicode valide est une erreur qui nomme la variable (module `env`,
+  tests sur l'hôte), au lieu d'être prise pour une variable absente ;
+  `SILEX_OVMF_CODE` / `SILEX_OVMF_VARS` sont des chemins, acceptés même non
+  Unicode (test sur l'hôte) au lieu d'être ignorés.
+- Une seule définition, dans `silex-bootmenu`, de ce que testos, le
+  chargeur et le banc de test partagent :
+  - `FIRMWARE_WATCHDOG_SECS` (300 s), réarmé par le chargeur et attendu par
+    le scénario `watchdog` ;
+  - module `testos` : description `Silex test OS`, identifiants de
+    rembourrage `PADDING_IDS` (300), lignes `testos: …` écrites par testos
+    et attendues par le banc ;
+  - les lignes `boot: error: cannot start Silex test OS` et
+    `boot: Silex test OS returned` du banc sont produites par
+    `write_launch_outcome`, la fonction même du chargeur ;
+  - testos encode en UTF-16LE par `ascii_to_utf16le` au lieu de sa propre
+    boucle.
+- `Scenario.forbids` et `Scenario.input` deviennent des `Vec` (valeurs
+  construites à partir de ces définitions).
+- README et manuel (variables d'environnement, rôle de `silex-bootmenu`) à
+  jour.
+
 ## 0.0.40 — 2026-12-07 · « Retour au menu prouvé : compte à rebours arrêté, sélection gardée »
 
 - Menu : après un lancement manqué ou une image revenue, la sélection reste

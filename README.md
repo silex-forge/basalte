@@ -3,7 +3,7 @@
 Un système d'exploitation écrit de zéro en Rust : micro-noyau à capacités,
 léger, rapide, sans couche de rétrocompatibilité.
 
-**État : 0.0.40 — jalon 1.1 en cours.** Silex démarre sous QEMU : le
+**État : 0.0.41 — jalon 1.1 en cours.** Silex démarre sous QEMU : le
 chargeur UEFI propose dans un menu les autres systèmes connus du
 micrologiciel (et sait les lancer), puis charge le noyau, qui affiche sa
 bannière et la mémoire utilisable sur le port série puis arrête la machine. `cargo xtask check`
@@ -11,7 +11,9 @@ enchaîne formatage, clippy, tests, Miri et les scénarios QEMU ; `cargo xtask
 build|run|test|dist` exige QEMU et OVMF (`SILEX_OVMF_CODE` /
 `SILEX_OVMF_VARS` pour indiquer un OVMF hors des emplacements usuels,
 `SILEX_TEST_TIMEOUT` pour le délai en secondes, `SILEX_NO_KVM=1` pour
-imposer l'émulation TCG même quand KVM est utilisable). `cargo xtask test
+imposer l'émulation TCG même quand KVM est utilisable ; une valeur de ces
+variables qui n'est pas de l'Unicode valide est refusée, sauf pour les
+chemins d'OVMF, lus tels quels). `cargo xtask test
 --slow` lance les seuls scénarios lents, exclus de `test` et de `check` :
 `watchdog` (environ 6 minutes) vérifie que le menu, arrêté, n'est pas
 interrompu par le chien de garde du firmware (5 minutes) ; à lancer en

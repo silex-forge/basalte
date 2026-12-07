@@ -15,7 +15,7 @@
     <p class="brand">
       <a href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><path class="logo-stone" d="M5 22 10 9.5 20 6.5 26.5 14.5 23.5 25.5 11.5 27.5Z"/><path class="logo-spark" d="M25 1.5l1.3 3.4 3.4 1.3-3.4 1.3L25 10.9l-1.3-3.4-3.4-1.3 3.4-1.3z"/></svg>Silex</a>
       <span class="sub">Manuel</span>
-      <span class="version">0.0.40</span>
+      <span class="version">0.0.41</span>
     </p>
     <nav class="site-nav" aria-label="Pages du manuel">
       <ul>
@@ -105,7 +105,7 @@
               <tr><td><code>lib/boot-info/</code></td><td><code>silex-boot-info</code></td><td>hôte + toutes</td><td>Contrat chargeur → noyau : <code>BootInfo</code>, régions mémoire, constantes d'adresses, <code>normalize</code>, <code>usable_bytes</code>.</td><td>interdit</td></tr>
               <tr><td><code>lib/paging/</code></td><td><code>silex-paging</code></td><td>hôte + toutes</td><td>Adresses typées, construction de tables à 4 niveaux (<code>Mapper</code>), décision de la projection physique, retrait de la moitié basse.</td><td>interdit</td></tr>
               <tr><td><code>lib/uart16550/</code></td><td><code>silex-uart16550</code></td><td>hôte + toutes</td><td>Pilote UART 16550 générique sur le trait <code>PortIo</code>.</td><td>interdit</td></tr>
-              <tr><td><code>lib/bootmenu/</code></td><td><code>silex-bootmenu</code></td><td>hôte + toutes</td><td>Logique du menu : entrées <code>Boot####</code>, chemins courts, <code>BootOrder</code>, machine à états, texte affiché.</td><td>interdit</td></tr>
+              <tr><td><code>lib/bootmenu/</code></td><td><code>silex-bootmenu</code></td><td>hôte + toutes</td><td>Logique du menu : entrées <code>Boot####</code>, chemins courts, <code>BootOrder</code>, machine à états, texte affiché, enchaînement du lancement ; module <code>testos</code> : conventions de <code>silex-testos</code> (description, rembourrage de <code>BootOrder</code>, lignes écrites) lues aussi par le banc de test.</td><td>interdit</td></tr>
               <tr><td><code>test/testos/</code></td><td><code>silex-testos</code></td><td><code>x86_64-unknown-uefi</code></td><td>Application UEFI de test qui joue « l'autre système ». Jamais livrée.</td><td>oui, justifié</td></tr>
               <tr><td><code>xtask/</code></td><td><code>xtask</code></td><td>hôte</td><td>Construction, assemblage de l'ESP, QEMU, scénarios, <code>check</code>, <code>dist</code>.</td><td>interdit</td></tr>
             </tbody>
