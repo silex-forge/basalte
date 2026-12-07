@@ -3,7 +3,7 @@
 Un système d'exploitation écrit de zéro en Rust : micro-noyau à capacités,
 léger, rapide, sans couche de rétrocompatibilité.
 
-**État : 0.0.3 — conception.** Il n'y a pas encore de code. Le document de
+**État : 0.0.4 — conception.** Il n'y a pas encore de code. Le document de
 conception décrit l'architecture, la feuille de route et le détail de la
 première étape (le noyau) :
 

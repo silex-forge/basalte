@@ -1,0 +1,15 @@
+[workspace]
+resolver = "3"
+members = ["xtask"]
+default-members = ["xtask"]
+
+[workspace.package]
+version = "0.0.4"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[workspace.lints.clippy]
+undocumented_unsafe_blocks = "deny"

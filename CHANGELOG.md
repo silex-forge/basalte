@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.0.4 — 2026-12-07 · « Espace de travail »
+
+- Espace de travail Cargo (résolveur 3, édition 2024, Rust 1.96.0 figé) avec
+  lints `unsafe` au niveau de l'espace de travail.
+- Commande `cargo xtask check` : formatage, clippy, tests, puis Miri sur les
+  crates `lib/*` (étape sautée tant qu'il n'y en a aucune), nightly figé.
+- `docs/dependencies.md` : aucune dépendance tierce, raison du nightly Miri.
+
 ## 0.0.3 — 2026-12-07 · « Cohabiter »
 
 - Conception : le chargeur doit pouvoir lancer les autres systèmes présents
