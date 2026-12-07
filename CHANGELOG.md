@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.0.46 — 2026-12-07 · « BootInfo et régions vérifiés par le noyau, rendu en trop signalé »
+
+- Noyau : l'adresse du `BootInfo` doit être alignée et la structure entière
+  dans `[PHYS_OFFSET, KERNEL_BASE)` avant toute lecture
+  (`invalid boot info: bad address` au lieu d'une faute muette) ; le
+  tableau des régions doit être aligné, d'au plus `isize::MAX` octets et
+  dans la même moitié avant de former la tranche
+  (`invalid boot info: bad regions`, qui remplace `null regions`).
+  Prédicats purs `is_boot_info_address` et `are_valid_regions` dans
+  `silex-boot-info`, testés sur l'hôte (bornes, débordements, alignement).
+- Chargeur (`selftest`) : plus de pages tenues après l'échec qu'avant donne
+  `boot: LEAKED <n> pages`, moins donne désormais `boot: OVERFREED <n> pages`
+  (au lieu de `LEAKED -<n>`) ; verdict pur `freed_verdict` / `FreedVerdict`
+  dans `silex-boot-info`, testé sur l'hôte. Le scénario `lowhalf-segment`
+  interdit aussi `boot: OVERFREED`.
+- Noyau : commentaire de `_start` qui renvoyait à `boot_info` au lieu de
+  `validated_boot_info`.
+- `silex-boot-info` : test renommé `physmap_end_of_an_aligned_region_is_unchanged`
+  (il ne testait plus le cas vide).
+- Plan (tâche du noyau) : signature `_start(boot_info: *const BootInfo)`,
+  `rsp = KERNEL_STACK_TOP − 8` et validation du `BootInfo` amendées ;
+  conception (§ 6.3), guide du développeur et référence à jour.
+
 ## 0.0.45 — 2026-12-07 · « Projection physique limitée à la mémoire vive »
 
 - Chargeur : la projection physique à `PHYS_OFFSET` ne couvre plus que la

@@ -12,7 +12,9 @@ mod takeover;
 use core::fmt::Write;
 use core::panic::PanicInfo;
 
-use silex_boot_info::{BootInfo, MemoryRegion, is_valid_header, usable_bytes};
+use silex_boot_info::{
+    BootInfo, MemoryRegion, are_valid_regions, is_boot_info_address, is_valid_header, usable_bytes,
+};
 use silex_uart16550::{COM1, Uart};
 
 use exit::{ExitCode, exit_qemu};
@@ -29,7 +31,7 @@ const BYTES_PER_MIB: u64 = 1024 * 1024;
 ///
 /// `boot_info` arrive en pointeur brut : sa signature et sa version sont lues
 /// champ par champ avant qu'une référence `&BootInfo` n'existe (voir
-/// `boot_info`).
+/// `validated_boot_info`).
 #[unsafe(no_mangle)]
 pub extern "sysv64" fn _start(boot_info: *const BootInfo) -> ! {
     takeover::take_over();
@@ -70,14 +72,18 @@ pub extern "sysv64" fn _start(boot_info: *const BootInfo) -> ! {
     exit_qemu(ExitCode::Success)
 }
 
-/// `BootInfo` reçu du chargeur, après vérification de sa signature et de sa
-/// version ; panique `invalid boot info` sinon.
+/// `BootInfo` reçu du chargeur, après vérification de son adresse
+/// (alignée, structure entière dans la moitié de la projection physique ;
+/// panique `invalid boot info: bad address` sinon), puis de sa signature et
+/// de sa version (panique `invalid boot info` sinon).
 fn validated_boot_info(ptr: *const BootInfo) -> &'static BootInfo {
-    if ptr.is_null() || !ptr.is_aligned() {
+    if !is_boot_info_address(ptr as u64) {
         panic!("invalid boot info: bad address");
     }
-    // SAFETY: contrat du chargeur, quelle que soit sa version : `ptr` désigne
-    // dans la projection physique au moins les 12 premiers octets d'un
+    // SAFETY: `ptr` est aligné et la structure entière est dans
+    // `[PHYS_OFFSET, KERNEL_BASE)` (vérifié ci-dessus) ; contrat du
+    // chargeur, quelle que soit sa version : `ptr` désigne dans la
+    // projection physique au moins les 12 premiers octets d'un
     // `BootInfo` (signature `u64` puis version `u32`), jamais libérés. Seuls
     // ces deux entiers sont lus, par des lectures brutes sans référence à la
     // structure entière : tout motif de bits y est valide.
@@ -97,20 +103,24 @@ fn validated_boot_info(ptr: *const BootInfo) -> &'static BootInfo {
     unsafe { &*ptr }
 }
 
-/// Carte mémoire transmise par le chargeur.
+/// Carte mémoire transmise par le chargeur ; panique `invalid boot info:
+/// bad regions` si le tableau est mal aligné, trop long ou hors de la
+/// moitié de la projection physique.
 fn regions(boot_info: &'static BootInfo) -> &'static [MemoryRegion] {
+    if !are_valid_regions(boot_info.regions_ptr as u64, boot_info.regions_len) {
+        panic!("invalid boot info: bad regions");
+    }
     // `usize` fait 64 bits sur x86_64 : la conversion est exacte.
     let len = boot_info.regions_len as usize;
     if len == 0 {
         return &[];
     }
-    if boot_info.regions_ptr.is_null() {
-        panic!("invalid boot info: null regions");
-    }
-    // SAFETY: contrat du chargeur (non vérifiable ici ; seules la signature
-    // et la version sont contrôlées) : `regions_ptr`, non nul, pointe dans la
-    // projection de la mémoire physique sur `regions_len` régions initialisées
-    // et alignées, jamais modifiées ni libérées pendant toute la vie du noyau.
+    // SAFETY: vérifié ci-dessus : `regions_ptr` est aligné, non nul (il est
+    // au-dessus de `PHYS_OFFSET`), et les `len * size_of::<MemoryRegion>()`
+    // octets (au plus `isize::MAX`) sont dans `[PHYS_OFFSET, KERNEL_BASE)`.
+    // Contrat du chargeur (non vérifiable ici) : ce sont `len` régions
+    // initialisées, dans la projection de la mémoire vive, jamais modifiées
+    // ni libérées pendant toute la vie du noyau.
     unsafe { core::slice::from_raw_parts(boot_info.regions_ptr, len) }
 }
 

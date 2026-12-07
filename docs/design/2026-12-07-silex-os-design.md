@@ -411,9 +411,13 @@ Chacun est une version livrable, testée.
     régions est lui aussi à une adresse de la projection physique (le
     bit 0 du mot `flags`, `BOOT_INFO_TRUNCATED`, signale une carte plus
     longue que la place réservée, que le noyau rapporte par `memory: map
-    truncated`). Le noyau reçoit ce pointeur brut et n'en lit la signature
+    truncated`). Le noyau reçoit ce pointeur brut, vérifie qu'il est aligné et
+    que la structure entière est dans `[PHYS_OFFSET, KERNEL_BASE)`
+    (`invalid boot info: bad address` sinon), puis n'en lit la signature
     et la version que par des lectures brutes ; aucune référence au
-    `BootInfo` n'existe avant leur vérification. Si le
+    `BootInfo` n'existe avant leur vérification. Le tableau des régions est
+    vérifié de même (aligné, au plus `isize::MAX` octets, dans la même
+    moitié ; `invalid boot info: bad regions` sinon). Si le
     chargement échoue avant le saut, tout ce que le chargeur a alloué est
     rendu au firmware. La
     moitié basse de la racine est encore une copie de celle du firmware

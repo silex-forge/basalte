@@ -121,6 +121,35 @@ pub fn is_valid_header(magic: u64, version: u32) -> bool {
     magic == BOOT_INFO_MAGIC && version == BOOT_INFO_VERSION
 }
 
+/// Vrai si `[start, start + len)` est dans la moitié de la projection
+/// physique, `[PHYS_OFFSET, KERNEL_BASE)` (bornes calculées sans
+/// débordement).
+fn in_physmap_half(start: u64, len: u64) -> bool {
+    start >= PHYS_OFFSET && start.checked_add(len).is_some_and(|end| end <= KERNEL_BASE)
+}
+
+/// Vrai si `addr`, adresse du `BootInfo` reçue par le noyau, est alignée
+/// pour un `BootInfo` et si la structure entière est dans la moitié de la
+/// projection physique (`PHYS_OFFSET` inclus, `KERNEL_BASE` exclu) : ni
+/// nulle, ni dans la moitié basse, ni dans le noyau.
+pub fn is_boot_info_address(addr: u64) -> bool {
+    addr.is_multiple_of(align_of::<BootInfo>() as u64)
+        && in_physmap_half(addr, size_of::<BootInfo>() as u64)
+}
+
+/// Vrai si `len` régions à partir de `ptr` (champs `regions_ptr` et
+/// `regions_len` du `BootInfo`) forment une tranche que le noyau peut
+/// construire : aucune région (adresse alors indifférente), ou `ptr`
+/// aligné pour une `MemoryRegion`, `len` d'au plus `isize::MAX` octets et
+/// tout le tableau dans la moitié de la projection physique.
+pub fn are_valid_regions(ptr: u64, len: u64) -> bool {
+    let size = size_of::<MemoryRegion>() as u64;
+    len == 0
+        || (ptr.is_multiple_of(align_of::<MemoryRegion>() as u64)
+            && len <= isize::MAX as u64 / size
+            && in_physmap_half(ptr, len * size))
+}
+
 /// Drapeaux de `BootInfo` pour une carte tronquée ou non.
 pub const fn boot_flags(truncated: bool) -> u32 {
     if truncated { BOOT_INFO_TRUNCATED } else { 0 }
@@ -219,6 +248,41 @@ pub fn held_pages(entries: impl IntoIterator<Item = (u32, u64)>) -> u64 {
         .fold(0u64, |acc, (_, pages)| acc.saturating_add(pages))
 }
 
+/// Bilan des pages après un échec du chargement (fonctionnalité `selftest`
+/// du chargeur), d'après les pages tenues avant et après (`held_pages`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FreedVerdict {
+    /// Autant de pages qu'avant : tout a été rendu.
+    Freed,
+    /// Pages encore tenues en plus.
+    Leaked(u64),
+    /// Pages rendues en trop (tenues en moins qu'avant).
+    Overfreed(u64),
+    /// Une des deux cartes était illisible.
+    Unknown,
+}
+
+/// Compare les pages tenues avant (`before`) et après (`after`) l'échec.
+pub fn freed_verdict(before: Option<u64>, after: Option<u64>) -> FreedVerdict {
+    match (before, after) {
+        (Some(before), Some(after)) if after > before => FreedVerdict::Leaked(after - before),
+        (Some(before), Some(after)) if after < before => FreedVerdict::Overfreed(before - after),
+        (Some(_), Some(_)) => FreedVerdict::Freed,
+        _ => FreedVerdict::Unknown,
+    }
+}
+
+impl core::fmt::Display for FreedVerdict {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::Freed => f.write_str("boot: freed"),
+            Self::Leaked(pages) => write!(f, "boot: LEAKED {pages} pages"),
+            Self::Overfreed(pages) => write!(f, "boot: OVERFREED {pages} pages"),
+            Self::Unknown => f.write_str("boot: LEAKED ? pages (memory map unavailable)"),
+        }
+    }
+}
+
 /// Entrées réservées en plus de la carte relevée avant la sortie des
 /// services de démarrage : la carte finale peut s'être fragmentée.
 const SPARE_REGIONS: usize = 32;
@@ -313,6 +377,9 @@ pub fn physmap_end(
 pub fn highest_address(regions: &[MemoryRegion]) -> u64 {
     regions.iter().map(MemoryRegion::end).max().unwrap_or(0)
 }
+
+#[cfg(test)]
+extern crate std;
 
 #[cfg(test)]
 mod tests {
@@ -683,7 +750,76 @@ mod tests {
     }
 
     #[test]
-    fn physmap_end_already_aligned_or_empty() {
+    fn boot_info_address_must_lie_in_the_physical_mapping_half() {
+        let size = core::mem::size_of::<BootInfo>() as u64;
+        assert!(is_boot_info_address(PHYS_OFFSET));
+        assert!(is_boot_info_address(PHYS_OFFSET + 0x7_F000));
+        assert!(is_boot_info_address(KERNEL_BASE - size));
+        // Nul, moitié basse, juste sous la projection.
+        for bad in [0, 0x1000, PHYS_OFFSET - 8] {
+            assert!(!is_boot_info_address(bad), "{bad:#x}");
+        }
+        // Dans le noyau, ou à cheval sur `KERNEL_BASE`.
+        for bad in [KERNEL_BASE, KERNEL_BASE - size + 8, u64::MAX - 7] {
+            assert!(!is_boot_info_address(bad), "{bad:#x}");
+        }
+        // Mal aligné.
+        assert!(!is_boot_info_address(PHYS_OFFSET + 4));
+    }
+
+    #[test]
+    fn regions_must_be_aligned_bounded_and_in_the_physical_mapping_half() {
+        let size = core::mem::size_of::<MemoryRegion>() as u64;
+        assert!(are_valid_regions(PHYS_OFFSET + 72, 100));
+        assert!(are_valid_regions(KERNEL_BASE - 2 * size, 2));
+        // Aucune région : rien n'est lu, l'adresse est indifférente.
+        assert!(are_valid_regions(0, 0));
+        // Nulle, moitié basse, mal alignée.
+        assert!(!are_valid_regions(0, 1));
+        assert!(!are_valid_regions(0x1000, 1));
+        assert!(!are_valid_regions(PHYS_OFFSET + 4, 1));
+        // Fin dans le noyau.
+        assert!(!are_valid_regions(KERNEL_BASE - size, 2));
+        assert!(!are_valid_regions(KERNEL_BASE, 1));
+        // Longueur au-delà de `isize::MAX` octets, ou dont la taille déborde.
+        let too_many = (isize::MAX as u64) / size + 1;
+        assert!(!are_valid_regions(PHYS_OFFSET, too_many));
+        assert!(!are_valid_regions(PHYS_OFFSET, u64::MAX));
+    }
+
+    #[test]
+    fn freed_verdict_compares_held_pages_before_and_after() {
+        use std::string::ToString;
+        assert_eq!(freed_verdict(Some(10), Some(10)), FreedVerdict::Freed);
+        assert_eq!(freed_verdict(Some(10), Some(13)), FreedVerdict::Leaked(3));
+        assert_eq!(freed_verdict(Some(10), Some(4)), FreedVerdict::Overfreed(6));
+        assert_eq!(freed_verdict(None, Some(4)), FreedVerdict::Unknown);
+        assert_eq!(freed_verdict(Some(4), None), FreedVerdict::Unknown);
+        let cases = [
+            (FreedVerdict::Freed, "boot: freed"),
+            (FreedVerdict::Leaked(3), "boot: LEAKED 3 pages"),
+            (FreedVerdict::Overfreed(6), "boot: OVERFREED 6 pages"),
+            (
+                FreedVerdict::Unknown,
+                "boot: LEAKED ? pages (memory map unavailable)",
+            ),
+        ];
+        for (verdict, text) in cases {
+            assert_eq!(verdict.to_string(), text);
+        }
+        // Écarts extrêmes, sans débordement.
+        assert_eq!(
+            freed_verdict(Some(0), Some(u64::MAX)),
+            FreedVerdict::Leaked(u64::MAX)
+        );
+        assert_eq!(
+            freed_verdict(Some(u64::MAX), Some(0)),
+            FreedVerdict::Overfreed(u64::MAX)
+        );
+    }
+
+    #[test]
+    fn physmap_end_of_an_aligned_region_is_unchanged() {
         assert_eq!(physmap_end([region(0, 512, Usable)], 2 * MIB), Ok(2 * MIB));
     }
 
