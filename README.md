@@ -10,7 +10,7 @@ isolés qui ne peuvent agir que sur ce qu'on leur a explicitement confié.
 Le but à long terme : démarrer sur un bureau graphique avec gestionnaire de
 fichiers, terminal, réseau, SSH et compilateur Rust.
 
-**État : 0.0.80 — jalon 1.1 en cours.** Le jalon 1.1, premier des huit de
+**État : 0.0.81 — jalon 1.1 en cours.** Le jalon 1.1, premier des huit de
 l'étape 1, est achevé dans le code et sera publié en 0.1.0. Silex démarre
 sous QEMU, se vérifie lui-même, écrit sur le port série et sait passer la
 main à un autre système. Il n'y a pas encore de bureau, ni de processus, ni
@@ -38,8 +38,8 @@ de fichiers : le noyau affiche ses contrôles puis arrête la machine.
   port série et arrête QEMU en échec.
 - **Vérification automatique** : une commande, `cargo xtask check`, enchaîne
   formatage, clippy, tests sur l'hôte, vérification du manuel, Miri et
-  16 scénarios QEMU qui démarrent réellement Silex et lisent sa sortie
-  série ; un 17e scénario, lent, éprouve le chien de garde du
+  17 scénarios QEMU qui démarrent réellement Silex et lisent sa sortie
+  série ; un 18e scénario, lent, éprouve le chien de garde du
   micrologiciel.
 - **Intégration continue** sur GitHub Actions, et archive de la partition
   de démarrage (`cargo xtask dist`).
@@ -84,7 +84,7 @@ particuliers) :
 ```text
 BdsDxe: loading Boot0002 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
 BdsDxe: starting Boot0002 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
-silex 0.0.80
+silex 0.0.81
 memory: 249 MiB usable
 paging: lower half unmapped
 paging: physmap aliases checked (21 pages)
@@ -199,6 +199,13 @@ L'étape 1 est découpée en huit jalons ; le jalon 1.N donne la version
   scénario `la57`, qui marque `LA57` dans le `CR4` lu (l'OVMF de QEMU
   n'active jamais ce mode) ; la lecture matérielle de `CR4` sur un
   micrologiciel réellement en 5 niveaux n'est pas éprouvée.
+- Processeur sans NX (bit `NX`/`XD` absent de `CPUID`, par exemple désactivé
+  dans le micrologiciel) : refusé avant toute allocation
+  (`boot: error: unsupported CPU: no NX`), le chargeur activant `EFER.NXE`
+  avant le saut. Ce refus est prouvé par le scénario `no-nx`, qui retire
+  le bit NX de la valeur lue (le processeur virtuel de QEMU l'offre
+  toujours) ; la lecture matérielle de `CPUID` sur un processeur sans NX
+  n'est pas éprouvée.
 - Reconnaissance de Silex dans le menu : une entrée est prise pour Silex
   si elle désigne son fichier (en général `\EFI\BOOT\BOOTX64.EFI`) sur sa
   partition. Deux cas restent imparfaits :

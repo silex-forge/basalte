@@ -407,7 +407,11 @@ Chacun est une version livrable, testée.
     LA57 lui est offert : le refus est éprouvé par le scénario `la57`, dont
     le chargeur (fonctionnalité `selftest-la57`) ajoute `LA57` au `CR4` lu
     avant la décision ; seule la lecture matérielle de `CR4` reste non
-    éprouvée. Une
+    éprouvée. Un processeur sans NX (`CPUID` `0x8000_0001`, bit 20 d'`EDX`)
+    est refusé avant toute allocation (`unsupported CPU: no NX`) : le
+    chargeur active `EFER.NXE` avant le saut, ce qui fauterait sans lui ;
+    le refus est éprouvé par le scénario `no-nx` (fonctionnalité
+    `selftest-no-nx`, qui retire le bit NX de l'`EDX` lu). Une
     entrée en forme courte est lancée depuis la première partition dont le
     nœud « Hard Drive » correspond (règle du micrologiciel de référence,
     EDK2 : mêmes numéro de partition, format de partition et type de

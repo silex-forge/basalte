@@ -3,11 +3,11 @@ use std::vec::Vec;
 use silex_arch::{ADDR_MASK, PAGE_SIZE};
 
 use crate::{
-    AliasError, CR4_LA57, FrameAllocator, LOWER_HALF_ENTRIES, MapError, MapFailure, Mapper,
-    PageFlags, PageSize, PhysAddr, Table, TableAccess, Translation, VirtAddr, check_physmap_alias,
-    check_physmap_aliases, check_stack_guard, clear_lower_half, lower_half_is_clear,
-    pages_touching, range_is_mapped, root_from_cr3, translate, uses_five_level_paging,
-    visit_tables,
+    AliasError, CPUID_EXTENDED_FEATURES, CPUID_NX, CR4_LA57, FrameAllocator, LOWER_HALF_ENTRIES,
+    MapError, MapFailure, Mapper, PageFlags, PageSize, PhysAddr, Table, TableAccess, Translation,
+    VirtAddr, check_physmap_alias, check_physmap_aliases, check_stack_guard, clear_lower_half,
+    lower_half_is_clear, pages_touching, range_is_mapped, root_from_cr3, supports_no_execute,
+    translate, uses_five_level_paging, visit_tables,
 };
 
 /// Double de test (accès aux tables) : la trame `n` vit à l'adresse `n * PAGE_SIZE`.
@@ -550,6 +550,23 @@ fn five_level_paging_is_detected_from_cr4_la57() {
     assert!(!uses_five_level_paging(0));
     // PAE (bit 5) et PGE (bit 7) seuls : 4 niveaux.
     assert!(!uses_five_level_paging(0x20 | (1 << 7)));
+}
+
+#[test]
+fn no_execute_support_is_read_from_cpuid_extended_features() {
+    assert_eq!(CPUID_EXTENDED_FEATURES, 0x8000_0001);
+    assert_eq!(CPUID_NX, 1 << 20);
+    assert!(supports_no_execute(0x8000_0001, CPUID_NX));
+    assert!(supports_no_execute(0x8000_0008, u32::MAX));
+    // Bit 20 absent (XD désactivé dans le micrologiciel) : refus, quels que
+    // soient les autres bits (SYSCALL 11, LM 29).
+    assert!(!supports_no_execute(0x8000_0008, 0));
+    assert!(!supports_no_execute(0x8000_0008, !CPUID_NX));
+    assert!(!supports_no_execute(0x8000_0008, (1 << 11) | (1 << 29)));
+    // Feuille 0x8000_0001 absente : EDX ne vaut rien, refus même s'il a le
+    // bit (valeur d'une autre feuille).
+    assert!(!supports_no_execute(0x8000_0000, CPUID_NX));
+    assert!(!supports_no_execute(0, u32::MAX));
 }
 
 #[test]

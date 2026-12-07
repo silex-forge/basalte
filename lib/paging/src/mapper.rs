@@ -26,6 +26,21 @@ pub const fn uses_five_level_paging(cr4: u64) -> bool {
     cr4 & CR4_LA57 != 0
 }
 
+/// Feuille `CPUID` des fonctions étendues, dont `EDX` dit si le bit NX des
+/// entrées est disponible.
+pub const CPUID_EXTENDED_FEATURES: u32 = 0x8000_0001;
+/// Bit `NX` (ou `XD`) d'`EDX` de la feuille `CPUID_EXTENDED_FEATURES`.
+pub const CPUID_NX: u32 = 1 << 20;
+
+/// Vrai si le processeur offre le bit NX des entrées (sans lui, activer
+/// `EFER.NXE` est une faute) : la plus haute feuille étendue,
+/// `max_extended_leaf` (`EAX` de la feuille `0x8000_0000`), atteint
+/// `CPUID_EXTENDED_FEATURES`, et `extended_features_edx` (son `EDX`) porte
+/// `CPUID_NX`.
+pub const fn supports_no_execute(max_extended_leaf: u32, extended_features_edx: u32) -> bool {
+    max_extended_leaf >= CPUID_EXTENDED_FEATURES && extended_features_edx & CPUID_NX != 0
+}
+
 /// Une table de pages : `TABLE_ENTRIES` entrées de 64 bits.
 pub type Table = [u64; TABLE_ENTRIES];
 

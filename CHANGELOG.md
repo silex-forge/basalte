@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.0.81 — 2026-12-07 · « pas de NX, pas de saut »
+
+- Le chargeur vérifie, dans `boot()` avant toute allocation, que le
+  processeur offre le bit NX (`CPUID` `0x8000_0001`, bit 20 d'`EDX`, la
+  feuille devant exister) : sans lui, l'activation de `EFER.NXE` au
+  passage de relais fautait après la sortie des services de démarrage,
+  arrêt silencieux. Refus : `boot: error: unsupported CPU: no NX`
+  (`BootError::NoExecuteUnsupported`). Décision pure
+  `silex_paging::supports_no_execute`, testée sur l'hôte (bit présent,
+  absent, feuille étendue absente).
+- Fonctionnalité `selftest-no-nx` du chargeur : seul l'`EDX` lu perd le
+  bit NX, la décision et le refus sont ceux de toute exécution ; elle ne
+  sert qu'à la variante du scénario. Nouveau scénario `no-nx` (refus
+  attendu, puis le retour d'erreur au micrologiciel ; `boot: ok`
+  interdit) : 17 scénarios ordinaires et un lent.
+- README, manuel (étapes du chargeur, scénarios, messages, dépannage,
+  limites) et conception mis à jour.
+
 ## 0.0.80 — 2026-12-07 · « chaque page de son alias »
 
 - Le noyau contrôle l'alias, dans la projection physique, de CHAQUE page

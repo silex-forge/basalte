@@ -15,7 +15,7 @@
     <p class="brand">
       <a href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><path class="logo-stone" d="M5 22 10 9.5 20 6.5 26.5 14.5 23.5 25.5 11.5 27.5Z"/><path class="logo-spark" d="M25 1.5l1.3 3.4 3.4 1.3-3.4 1.3L25 10.9l-1.3-3.4-3.4-1.3 3.4-1.3z"/></svg>Silex</a>
       <span class="sub">Manuel</span>
-      <span class="version">0.0.80</span>
+      <span class="version">0.0.81</span>
     </p>
     <nav class="site-nav" aria-label="Pages du manuel">
       <ul>
@@ -116,6 +116,7 @@
               <tr><td><samp>boot: error: out of memory</samp></td><td>Allocation de pages ou lecture de la carte mémoire refusée par le micrologiciel.</td><td>Plus de mémoire pour la machine virtuelle.</td></tr>
               <tr><td><samp>boot: error: cannot map kernel: &lt;raison&gt;</samp></td><td>Projection du noyau impossible ; raisons dans le tableau suivant.</td><td>Corriger la construction du noyau (<code>linker.ld</code>, <code>RUSTFLAGS</code>).</td></tr>
               <tr><td><samp>boot: error: unsupported paging mode</samp></td><td>Le micrologiciel a activé la pagination à 5 niveaux (<code>CR4.LA57</code>). Prouvé par le scénario <code>la57</code> (chargeur compilé avec <code>selftest-la57</code>, qui ajoute ce bit au <code>CR4</code> lu).</td><td>Ne pas offrir LA57 au processeur virtuel (<code>la57=off</code>, comme le fait l'outillage).</td></tr>
+              <tr><td><samp>boot: error: unsupported CPU: no NX</samp></td><td>Le processeur n'offre pas le bit NX des entrées (<code>CPUID</code> <code>0x8000_0001</code>, bit 20 d'<code>EDX</code>, ou feuille absente) : le chargeur, qui active <code>EFER.NXE</code> avant le saut, refuse avant toute allocation. Prouvé par le scénario <code>no-nx</code> (chargeur compilé avec <code>selftest-no-nx</code>, qui retire ce bit de l'<code>EDX</code> lu).</td><td>Activer NX (souvent « XD », « Execute Disable » ou « NX bit ») dans les réglages du micrologiciel ; pour un QEMU lancé à la main, ne pas retirer <code>nx</code> de <code>-cpu</code>.</td></tr>
             </tbody>
           </table>
         </div>
