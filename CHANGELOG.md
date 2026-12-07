@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.0.87 — 2026-12-07 · « OVMF de Fedora, prérequis Debian complets »
+
+- OVMF est aussi cherché à l'emplacement du paquet `edk2-ovmf` de Fedora
+  (`/usr/share/edk2/ovmf/OVMF_CODE.fd` et `OVMF_VARS.fd`), après Arch
+  Linux et Debian/Ubuntu ; chemins non vérifiés sur une machine Fedora,
+  ce que le guide de l'administrateur et le README disent (test de
+  l'hôte : ce couple seul présent est trouvé).
+- La ligne d'installation Debian/Ubuntu est complète comme celle d'Arch :
+  `apt-get install qemu-system-x86 ovmf build-essential git rustup`
+  (Debian 13 et suivantes, Ubuntu 24.04 et suivantes ; ailleurs,
+  `rustup` depuis rustup.rs), identique dans le README et le guide.
+- Dépannage : le texte réel d'OVMF introuvable est cité en entier, avec
+  sa dernière ligne (`définir SILEX_OVMF_CODE et SILEX_OVMF_VARS pour
+  indiquer un autre emplacement`) ; il est le même sous `run`, `test` et
+  `check`, affiché avant toute compilation (validation des variables
+  `SILEX_*` de la 0.0.84), code de sortie 1 — observé pour les trois
+  commandes, OVMF masqué.
+
 ## 0.0.86 — 2026-12-07 · « build et run à part, pas de démarrage par le réseau »
 
 - `cargo xtask build` et `cargo xtask run` ont leur propre partition,

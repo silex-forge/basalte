@@ -10,7 +10,7 @@ isolés qui ne peuvent agir que sur ce qu'on leur a explicitement confié.
 Le but à long terme : démarrer sur un bureau graphique avec gestionnaire de
 fichiers, terminal, réseau, SSH et compilateur Rust.
 
-**État : 0.0.86 — jalon 1.1 en cours.** Le jalon 1.1, premier des huit de
+**État : 0.0.87 — jalon 1.1 en cours.** Le jalon 1.1, premier des huit de
 l'étape 1, est achevé dans le code et sera publié en 0.1.0. Silex démarre
 sous QEMU, se vérifie lui-même, écrit sur le port série et sait passer la
 main à un autre système. Il n'y a pas encore de bureau, ni de processus, ni
@@ -53,9 +53,13 @@ Hôte Linux x86_64. Prérequis (paquets du
 # Arch Linux (en root)
 pacman -S --needed qemu-system-x86 edk2-ovmf base-devel git rustup
 
-# Debian, Ubuntu (en root) ; rustup : paquet de la distribution ou https://rustup.rs
-apt-get install qemu-system-x86 ovmf build-essential git
+# Debian 13 et suivantes, Ubuntu 24.04 et suivantes (en root)
+apt-get install qemu-system-x86 ovmf build-essential git rustup
 ```
+
+Ailleurs (Debian 12, autre distribution), `rustup` s'installe depuis
+https://rustup.rs. Fedora : OVMF est cherché à l'emplacement de son paquet
+`edk2-ovmf`, chemins non vérifiés sur une machine Fedora.
 
 La chaîne Rust est figée dans `rust-toolchain.toml` (stable 1.96.0, avec
 `rustfmt`, `clippy` et les cibles `x86_64-unknown-none` et
@@ -84,7 +88,7 @@ particuliers) :
 ```text
 BdsDxe: loading Boot0002 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
 BdsDxe: starting Boot0002 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
-silex 0.0.86
+silex 0.0.87
 memory: 249 MiB usable
 paging: lower half unmapped
 paging: physmap aliases checked (21 pages)

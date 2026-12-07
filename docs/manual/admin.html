@@ -15,7 +15,7 @@
     <p class="brand">
       <a href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><path class="logo-stone" d="M5 22 10 9.5 20 6.5 26.5 14.5 23.5 25.5 11.5 27.5Z"/><path class="logo-spark" d="M25 1.5l1.3 3.4 3.4 1.3-3.4 1.3L25 10.9l-1.3-3.4-3.4-1.3 3.4-1.3z"/></svg>Silex</a>
       <span class="sub">Manuel</span>
-      <span class="version">0.0.86</span>
+      <span class="version">0.0.87</span>
     </p>
     <nav class="site-nav" aria-label="Pages du manuel">
       <ul>
@@ -96,8 +96,9 @@
 <pre><code><span class="comment"># Arch Linux</span>
 <span class="prompt"># </span>pacman -S --needed qemu-system-x86 edk2-ovmf base-devel git rustup
 
-<span class="comment"># Debian, Ubuntu</span>
-<span class="prompt"># </span>apt-get install qemu-system-x86 ovmf build-essential git</code></pre>
+<span class="comment"># Debian 13 et suivantes, Ubuntu 24.04 et suivantes</span>
+<span class="prompt"># </span>apt-get install qemu-system-x86 ovmf build-essential git rustup</code></pre>
+        <p>Ailleurs (Debian 12, autre distribution), <code>rustup</code> s'installe depuis <a href="https://rustup.rs">rustup.rs</a>.</p>
         <p>L'outillage cherche OVMF à ces emplacements, dans cet ordre, après les variables d'environnement :</p>
         <div class="table-wrap">
           <table>
@@ -106,6 +107,7 @@
             <tbody>
               <tr><td>Arch Linux (<code>edk2-ovmf</code>)</td><td><code>/usr/share/edk2/x64/OVMF_CODE.4m.fd</code></td><td><code>/usr/share/edk2/x64/OVMF_VARS.4m.fd</code></td></tr>
               <tr><td>Debian / Ubuntu (<code>ovmf</code>)</td><td><code>/usr/share/OVMF/OVMF_CODE_4M.fd</code></td><td><code>/usr/share/OVMF/OVMF_VARS_4M.fd</code></td></tr>
+              <tr><td>Fedora (<code>edk2-ovmf</code>) — <strong>non vérifié</strong> sur une machine Fedora</td><td><code>/usr/share/edk2/ovmf/OVMF_CODE.fd</code></td><td><code>/usr/share/edk2/ovmf/OVMF_VARS.fd</code></td></tr>
             </tbody>
           </table>
         </div>
@@ -411,7 +413,7 @@ version écrite : /chemin/du/dépôt/docs/manual/admin.html
             <caption>Symptôme, cause, remède</caption>
             <thead><tr><th scope="col">Symptôme</th><th scope="col">Cause probable</th><th scope="col">Remède</th></tr></thead>
             <tbody>
-              <tr><td><samp>erreur : micrologiciel OVMF introuvable ; chemins essayés :</samp> suivi des chemins</td><td>OVMF absent, ou installé ailleurs que dans les emplacements connus.</td><td>Installer <code>edk2-ovmf</code> ou <code>ovmf</code> ; sinon définir <code>SILEX_OVMF_CODE</code> <em>et</em> <code>SILEX_OVMF_VARS</code>.</td></tr>
+              <tr><td><samp>erreur : micrologiciel OVMF introuvable ; chemins essayés :</samp> suivi des chemins, puis de <samp>définir SILEX_OVMF_CODE et SILEX_OVMF_VARS pour indiquer un autre emplacement</samp> ; même texte sous <code>run</code>, <code>test</code> et <code>check</code>, avant toute compilation, code de sortie 1</td><td>OVMF absent, ou installé ailleurs que dans les emplacements connus.</td><td>Installer <code>edk2-ovmf</code> ou <code>ovmf</code> ; sinon définir <code>SILEX_OVMF_CODE</code> <em>et</em> <code>SILEX_OVMF_VARS</code>.</td></tr>
               <tr><td><samp>erreur : No such file or directory (os error 2)</samp> après la construction, ou <samp>lancement de QEMU impossible : …</samp></td><td><code>qemu-system-x86_64</code> introuvable dans le <code>PATH</code>.</td><td>Installer <code>qemu-system-x86</code>.</td></tr>
               <tr><td><samp>erreur : la compilation de silex-kernel a échoué</samp> (ou <code>silex-boot</code>, <code>silex-testos</code>)</td><td>Erreur de Cargo affichée juste au-dessus ; souvent une cible absente de la chaîne d'outils.</td><td>Installer la chaîne avec ses cibles (<a href="admin.html#chaine-outils">voir plus haut</a>).</td></tr>
               <tr><td><samp>étape miri en échec (exit status: &lt;n&gt;)</samp></td><td>Nightly <code>nightly-2026-12-06</code> ou composant <code>miri</code> absent, ou vrai comportement indéfini détecté.</td><td>Installer le nightly figé avec <code>miri</code> ; sinon lire le rapport de Miri.</td></tr>
