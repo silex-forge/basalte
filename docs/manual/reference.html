@@ -15,7 +15,7 @@
     <p class="brand">
       <a href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><path class="logo-stone" d="M5 22 10 9.5 20 6.5 26.5 14.5 23.5 25.5 11.5 27.5Z"/><path class="logo-spark" d="M25 1.5l1.3 3.4 3.4 1.3-3.4 1.3L25 10.9l-1.3-3.4-3.4-1.3 3.4-1.3z"/></svg>Silex</a>
       <span class="sub">Manuel</span>
-      <span class="version">0.0.32</span>
+      <span class="version">0.0.33</span>
     </p>
     <nav class="site-nav" aria-label="Pages du manuel">
       <ul>
@@ -192,12 +192,14 @@
               <tr><td><samp>memory: &lt;n&gt; MiB usable</samp></td><td>Mémoire <code>Usable</code> transmise par le chargeur, en Mio entiers.</td><td>—</td></tr>
               <tr><td><samp>memory: map truncated</samp></td><td>La carte mémoire finale avait plus d'entrées que la place réservée par le chargeur (entrées relevées + 32) : les dernières ont été ignorées. Interdit dans le scénario <code>boot</code>.</td><td>Signaler, avec la sortie complète.</td></tr>
               <tr><td><samp>paging: lower half unmapped</samp></td><td>Moitié basse retirée et vérifiée.</td><td>—</td></tr>
+              <tr><td><samp>paging: physmap aliases checked</samp></td><td>Alias du texte, des données constantes, des données et de la pile du noyau dans la projection physique vérifiés dans les tables actives : pages de 4 Kio non exécutables, en lecture seule pour le texte et les constantes.</td><td>—</td></tr>
               <tr><td><samp>boot: ok</samp></td><td>Démarrage complet ; QEMU s'arrête avec le code 33.</td><td>—</td></tr>
               <tr><td><samp>panic: &lt;message&gt;</samp><br><samp>  at &lt;fichier&gt;:&lt;ligne&gt;</samp></td><td>Panique du noyau ; QEMU s'arrête avec le code 35.</td><td>Lire le message et l'emplacement.</td></tr>
               <tr><td><samp>panic: invalid boot info</samp></td><td>Signature ou version du <code>BootInfo</code> inattendue.</td><td>Chargeur et noyau de versions différentes : reconstruire les deux.</td></tr>
               <tr><td><samp>panic: invalid boot info: bad address</samp></td><td>Pointeur du <code>BootInfo</code> nul ou mal aligné.</td><td>Bogue du chargeur.</td></tr>
               <tr><td><samp>panic: invalid boot info: null regions</samp></td><td>Nombre de régions non nul mais pointeur nul.</td><td>Bogue du chargeur.</td></tr>
               <tr><td><samp>panic: lower half still present in the root table</samp></td><td>Le retrait de la moitié basse n'a pas pris effet.</td><td>Bogue du noyau.</td></tr>
+              <tr><td><samp>panic: physmap alias of &lt;partie&gt; (&lt;adresse&gt;): &lt;défaut&gt;</samp></td><td>L'alias, dans la projection physique, de la partie nommée du noyau (<code>text</code>, <code>rodata</code>, <code>data</code>, <code>stack</code>) n'a pas les droits attendus. Défauts : <samp>address not mapped</samp>, <samp>alias outside the address space</samp>, <samp>alias not mapped</samp>, <samp>alias maps another frame</samp>, <samp>alias is a 2 MiB page, expected 4 KiB</samp>, <samp>alias has W=… NX=…, expected W=… NX=1</samp>.</td><td>Bogue du chargeur (projection physique) : signaler, avec la sortie complète.</td></tr>
               <tr><td><samp>panic: selftest</samp></td><td>Noyau compilé avec <code>selftest-panic</code> (scénario <code>panic</code>).</td><td>Attendu dans ce scénario.</td></tr>
               <tr><td><samp>lowhalf: probing</samp></td><td>Noyau compilé avec <code>selftest-lowhalf</code> : lecture à <code>0x1000</code> imminente ; la triple faute qui suit est attendue.</td><td>Attendu dans le scénario <code>lowhalf</code>.</td></tr>
               <tr><td><samp>lowhalf: STILL MAPPED</samp></td><td>La lecture à <code>0x1000</code> a abouti : la moitié basse est encore projetée. Arrêt en échec (35).</td><td>Bogue du retrait de la moitié basse.</td></tr>

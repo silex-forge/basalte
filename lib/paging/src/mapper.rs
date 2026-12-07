@@ -301,34 +301,61 @@ impl<'a, A: FrameAllocator, T: TableAccess> Mapper<'a, A, T> {
         Ok(())
     }
 
-    /// Adresse physique et droits de la page qui couvre `virt`, si elle existe.
-    pub fn translate(&mut self, virt: VirtAddr) -> Option<(PhysAddr, PageFlags)> {
-        let mut table = self.root;
-        for level in [4, 3] {
-            let entry = self.access.table(table)[index(virt, level)];
-            if entry & PRESENT == 0 || entry & HUGE != 0 {
-                // Les pages de 1 Gio ne sont pas gérées.
-                return None;
-            }
-            table = frame_of(entry);
-        }
-        let entry = self.access.table(table)[index(virt, 2)];
-        if entry & PRESENT == 0 {
-            return None;
-        }
-        if entry & HUGE != 0 {
-            let offset = virt.as_u64() & (SIZE_2M - 1);
-            let base = entry & ADDR_MASK & !(SIZE_2M - 1);
-            return Some((PhysAddr::new(base + offset), flags_of(entry)));
-        }
-        let entry = self.access.table(frame_of(entry))[index(virt, 1)];
-        if entry & PRESENT == 0 {
-            return None;
-        }
-        let offset = virt.as_u64() & (SIZE_4K - 1);
-        Some((
-            PhysAddr::new(frame_of(entry).as_u64() + offset),
-            flags_of(entry),
-        ))
+    /// Traduction de `virt` dans les tables de ce `Mapper` (voir `translate`).
+    pub fn translate(&mut self, virt: VirtAddr) -> Option<Translation> {
+        translate(self.access, self.root, virt)
     }
+}
+
+/// Résultat de `translate`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Translation {
+    /// Adresse physique de `virt` (début de la feuille + décalage).
+    pub phys: PhysAddr,
+    /// Taille de la feuille qui couvre `virt`.
+    pub size: PageSize,
+    /// Droits de cette feuille.
+    pub flags: PageFlags,
+}
+
+/// Adresse physique, taille de feuille et droits de la page qui couvre
+/// `virt` dans les tables de racine `root`, si elle existe. Les droits sont
+/// ceux de la feuille seule (les niveaux intermédiaires posés par le
+/// `Mapper` permettent tout). Les pages de 1 Gio ne sont pas gérées (`None`).
+pub fn translate<T: TableAccess>(
+    access: &mut T,
+    root: PhysAddr,
+    virt: VirtAddr,
+) -> Option<Translation> {
+    let mut table = root;
+    for level in [4, 3] {
+        let entry = access.table(table)[index(virt, level)];
+        if entry & PRESENT == 0 || entry & HUGE != 0 {
+            return None;
+        }
+        table = frame_of(entry);
+    }
+    let entry = access.table(table)[index(virt, 2)];
+    if entry & PRESENT == 0 {
+        return None;
+    }
+    if entry & HUGE != 0 {
+        let offset = virt.as_u64() & (SIZE_2M - 1);
+        let base = entry & ADDR_MASK & !(SIZE_2M - 1);
+        return Some(Translation {
+            phys: PhysAddr::new(base + offset),
+            size: PageSize::Size2M,
+            flags: flags_of(entry),
+        });
+    }
+    let entry = access.table(frame_of(entry))[index(virt, 1)];
+    if entry & PRESENT == 0 {
+        return None;
+    }
+    let offset = virt.as_u64() & (SIZE_4K - 1);
+    Some(Translation {
+        phys: PhysAddr::new(frame_of(entry).as_u64() + offset),
+        size: PageSize::Size4K,
+        flags: flags_of(entry),
+    })
 }

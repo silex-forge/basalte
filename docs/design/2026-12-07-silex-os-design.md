@@ -392,7 +392,11 @@ Chacun est une version livrable, testée.
     la table racine et recharge `CR3`. Il vérifie ensuite, en relisant la
     racine, que la moitié basse est vide (`paging: lower half unmapped`) ;
     le scénario `lowhalf` prouve qu'une lecture à `0x1000` fait alors
-    s'arrêter la machine.
+    s'arrêter la machine. Il contrôle enfin, dans les tables actives, l'alias
+    dans la projection physique d'une adresse de son texte, de ses données
+    constantes, de ses données et de sa pile : feuille de 4 Kio sur la même
+    trame, NX, inscriptible seulement pour les données et la pile
+    (`paging: physmap aliases checked`, panique sinon).
 - **Interruptions** : APIC local + minuterie APIC calibrée par le compteur
   TSC. Les tables ACPI ne sont lues que pour trouver les APIC (table MADT).
   Les points d'entrée d'interruption sont écrits en assembleur (`global_asm!`

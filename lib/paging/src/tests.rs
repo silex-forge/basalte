@@ -1,9 +1,10 @@
 use std::vec::Vec;
 
 use crate::{
-    CR4_LA57, FrameAllocator, LOWER_HALF_ENTRIES, MapError, Mapper, PageFlags, PageSize, PhysAddr,
-    Table, TableAccess, VirtAddr, clear_lower_half, lower_half_is_clear, root_from_cr3,
-    uses_five_level_paging, visit_tables,
+    AliasError, CR4_LA57, FrameAllocator, LOWER_HALF_ENTRIES, MapError, Mapper, PageFlags,
+    PageSize, PhysAddr, Table, TableAccess, Translation, VirtAddr, check_physmap_alias,
+    clear_lower_half, lower_half_is_clear, root_from_cr3, translate, uses_five_level_paging,
+    visit_tables,
 };
 
 /// Double de test (accès aux tables) : la trame `n` vit à l'adresse `n * 4096`.
@@ -105,7 +106,11 @@ fn map_4k_then_translate_returns_same_frame_and_flags() {
             .unwrap();
         assert_eq!(
             m.translate(va(KERNEL)),
-            Some((PhysAddr::new(0x20_0000), RX))
+            Some(Translation {
+                phys: PhysAddr::new(0x20_0000),
+                size: PageSize::Size4K,
+                flags: RX,
+            })
         );
     });
 }
@@ -115,8 +120,8 @@ fn translate_adds_the_offset_within_the_page() {
     with_mapper(8, |m| {
         m.map(va(KERNEL), PhysAddr::new(0x20_0000), PageSize::Size4K, RX)
             .unwrap();
-        let (phys, _) = m.translate(va(KERNEL + 0x123)).unwrap();
-        assert_eq!(phys, PhysAddr::new(0x20_0123));
+        let t = m.translate(va(KERNEL + 0x123)).unwrap();
+        assert_eq!(t.phys, PhysAddr::new(0x20_0123));
     });
 }
 
@@ -125,9 +130,10 @@ fn translate_through_2m_mapping_adds_the_offset() {
     with_mapper(8, |m| {
         m.map(va(KERNEL), PhysAddr::new(0x40_0000), PageSize::Size2M, RW)
             .unwrap();
-        let (phys, flags) = m.translate(va(KERNEL + 0x1_2345)).unwrap();
-        assert_eq!(phys, PhysAddr::new(0x41_2345));
-        assert_eq!(flags, RW);
+        let t = m.translate(va(KERNEL + 0x1_2345)).unwrap();
+        assert_eq!(t.phys, PhysAddr::new(0x41_2345));
+        assert_eq!(t.size, PageSize::Size2M);
+        assert_eq!(t.flags, RW);
     });
 }
 
@@ -271,7 +277,7 @@ fn map_range_covers_every_page() {
         .unwrap();
         for i in 0..3u64 {
             let off = i * 0x20_0000;
-            let (phys, _) = m.translate(va(KERNEL + off + 0x10)).unwrap();
+            let phys = m.translate(va(KERNEL + off + 0x10)).unwrap().phys;
             assert_eq!(phys, PhysAddr::new(0x4000_0000 + off + 0x10));
         }
         assert_eq!(m.translate(va(KERNEL + len)), None);
@@ -338,7 +344,7 @@ fn user_flag_propagates_to_intermediate_entries() {
             flags,
         )
         .unwrap();
-        assert_eq!(m.translate(va(0x1000)).unwrap().1, flags);
+        assert_eq!(m.translate(va(0x1000)).unwrap().flags, flags);
     });
     for (table, index) in [(0usize, 0usize), (1, 0), (2, 0)] {
         assert_ne!(arena.tables[table][index] & 0b100, 0, "niveau {table}");
@@ -533,4 +539,202 @@ fn visit_tables_does_not_follow_leaves() {
     });
     visited.sort_unstable();
     assert_eq!(visited, [1, 2, 3], "PDPT, PD, PT ; ni trame 5 ni trame 0");
+}
+
+#[test]
+fn free_translate_walks_any_root_and_reports_the_leaf_size() {
+    let mut arena = with_mapper(16, |m| {
+        m.map(va(KERNEL), PhysAddr::new(0x20_0000), PageSize::Size4K, RX)
+            .unwrap();
+        m.map(
+            va(KERNEL + 0x20_0000),
+            PhysAddr::new(0x60_0000),
+            PageSize::Size2M,
+            RW,
+        )
+        .unwrap();
+    });
+    let small = translate(&mut arena, ROOT, va(KERNEL + 0x10)).unwrap();
+    assert_eq!(small.phys, PhysAddr::new(0x20_0010));
+    assert_eq!(small.size, PageSize::Size4K);
+    let large = translate(&mut arena, ROOT, va(KERNEL + 0x20_1234)).unwrap();
+    assert_eq!(large.phys, PhysAddr::new(0x60_1234));
+    assert_eq!(large.size, PageSize::Size2M);
+    assert_eq!(translate(&mut arena, ROOT, va(KERNEL + 0x1000)), None);
+}
+
+/// Début de la projection physique des tests d'alias.
+const PHYS: u64 = 0xFFFF_8000_0000_0000;
+/// Trame du noyau des tests d'alias.
+const FRAME: u64 = 0x20_0000;
+
+const NX_RO: PageFlags = PageFlags {
+    writable: false,
+    executable: false,
+    user: false,
+    global: false,
+};
+
+/// Noyau projeté à `KERNEL` sur `FRAME` (droits `kernel`), alias posé à
+/// `PHYS + alias_phys` (taille `size`, droits `alias`) ; rend le résultat
+/// du contrôle de l'alias de `KERNEL + 0x123` attendu `writable`.
+fn alias_check(
+    kernel: PageFlags,
+    alias_phys: u64,
+    size: PageSize,
+    alias: PageFlags,
+    writable: bool,
+) -> Result<(), AliasError> {
+    let mut arena = with_mapper(16, |m| {
+        m.map(va(KERNEL), PhysAddr::new(FRAME), PageSize::Size4K, kernel)
+            .unwrap();
+        let target = alias_phys & !(size.bytes() - 1);
+        m.map(va(PHYS + target), PhysAddr::new(target), size, alias)
+            .unwrap();
+    });
+    check_physmap_alias(&mut arena, ROOT, PHYS, va(KERNEL + 0x123), writable)
+}
+
+#[test]
+fn a_read_only_non_executable_4k_alias_of_text_is_accepted() {
+    assert_eq!(
+        alias_check(RX, FRAME, PageSize::Size4K, NX_RO, false),
+        Ok(())
+    );
+}
+
+#[test]
+fn a_writable_alias_of_text_is_refused() {
+    assert_eq!(
+        alias_check(RX, FRAME, PageSize::Size4K, RW, false),
+        Err(AliasError::AliasRights {
+            writable: true,
+            executable: false,
+            expected_writable: false,
+        })
+    );
+}
+
+#[test]
+fn an_executable_alias_is_refused() {
+    assert_eq!(
+        alias_check(RX, FRAME, PageSize::Size4K, RX, false),
+        Err(AliasError::AliasRights {
+            writable: false,
+            executable: true,
+            expected_writable: false,
+        })
+    );
+}
+
+#[test]
+fn a_read_only_alias_of_data_is_refused_and_a_writable_one_accepted() {
+    assert_eq!(alias_check(RW, FRAME, PageSize::Size4K, RW, true), Ok(()));
+    assert_eq!(
+        alias_check(RW, FRAME, PageSize::Size4K, NX_RO, true),
+        Err(AliasError::AliasRights {
+            writable: false,
+            executable: false,
+            expected_writable: true,
+        })
+    );
+}
+
+#[test]
+fn a_2m_alias_is_refused_even_with_the_right_bits() {
+    assert_eq!(
+        alias_check(RX, FRAME, PageSize::Size2M, NX_RO, false),
+        Err(AliasError::AliasPageSize(PageSize::Size2M))
+    );
+}
+
+#[test]
+fn a_missing_alias_is_refused() {
+    // L'alias posé couvre une autre trame : celle du noyau n'en a pas.
+    assert_eq!(
+        alias_check(RX, FRAME + 0x1000, PageSize::Size4K, NX_RO, false),
+        Err(AliasError::AliasUnmapped)
+    );
+}
+
+#[test]
+fn an_alias_of_another_frame_is_refused() {
+    let mut arena = with_mapper(16, |m| {
+        m.map(va(KERNEL), PhysAddr::new(FRAME), PageSize::Size4K, RX)
+            .unwrap();
+        m.map(
+            va(PHYS + FRAME),
+            PhysAddr::new(FRAME + 0x1000),
+            PageSize::Size4K,
+            NX_RO,
+        )
+        .unwrap();
+    });
+    assert_eq!(
+        check_physmap_alias(&mut arena, ROOT, PHYS, va(KERNEL), false),
+        Err(AliasError::AliasFrame)
+    );
+}
+
+#[test]
+fn an_unmapped_address_has_no_alias_to_check() {
+    let mut arena = with_mapper(16, |_| {});
+    assert_eq!(
+        check_physmap_alias(&mut arena, ROOT, PHYS, va(KERNEL), false),
+        Err(AliasError::Unmapped)
+    );
+}
+
+#[test]
+fn an_alias_beyond_the_address_space_is_refused() {
+    let mut arena = with_mapper(16, |m| {
+        m.map(va(KERNEL), PhysAddr::new(FRAME), PageSize::Size4K, RX)
+            .unwrap();
+    });
+    // `phys_offset + trame` déborde de 64 bits, ou tombe dans le trou canonique.
+    assert_eq!(
+        check_physmap_alias(&mut arena, ROOT, u64::MAX - 0xFFF, va(KERNEL), false),
+        Err(AliasError::AliasOutOfRange)
+    );
+    assert_eq!(
+        check_physmap_alias(&mut arena, ROOT, 0x0000_7FFF_FFF0_0000, va(KERNEL), false),
+        Err(AliasError::AliasOutOfRange)
+    );
+}
+
+#[test]
+fn alias_errors_have_short_english_texts() {
+    use std::string::ToString;
+    let cases = [
+        (AliasError::Unmapped, "address not mapped"),
+        (
+            AliasError::AliasOutOfRange,
+            "alias outside the address space",
+        ),
+        (AliasError::AliasUnmapped, "alias not mapped"),
+        (AliasError::AliasFrame, "alias maps another frame"),
+        (
+            AliasError::AliasPageSize(PageSize::Size2M),
+            "alias is a 2 MiB page, expected 4 KiB",
+        ),
+        (
+            AliasError::AliasRights {
+                writable: true,
+                executable: false,
+                expected_writable: false,
+            },
+            "alias has W=1 NX=1, expected W=0 NX=1",
+        ),
+        (
+            AliasError::AliasRights {
+                writable: true,
+                executable: true,
+                expected_writable: true,
+            },
+            "alias has W=1 NX=0, expected W=1 NX=1",
+        ),
+    ];
+    for (err, text) in cases {
+        assert_eq!(err.to_string(), text);
+    }
 }

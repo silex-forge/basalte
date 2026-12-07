@@ -15,7 +15,7 @@
     <p class="brand">
       <a href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><path class="logo-stone" d="M5 22 10 9.5 20 6.5 26.5 14.5 23.5 25.5 11.5 27.5Z"/><path class="logo-spark" d="M25 1.5l1.3 3.4 3.4 1.3-3.4 1.3L25 10.9l-1.3-3.4-3.4-1.3 3.4-1.3z"/></svg>Silex</a>
       <span class="sub">Manuel</span>
-      <span class="version">0.0.32</span>
+      <span class="version">0.0.33</span>
     </p>
     <nav class="site-nav" aria-label="Pages du manuel">
       <ul>
@@ -188,16 +188,17 @@
               <rect class="box" x="350" y="110" width="270" height="30" rx="5"/><text x="362" y="130" class="mono">silex &lt;version&gt;</text>
               <rect class="box" x="350" y="148" width="270" height="30" rx="5"/><text x="362" y="168">c. valider le <tspan class="mono">BootInfo</tspan></text>
               <rect class="box" x="350" y="186" width="270" height="30" rx="5"/><text x="362" y="206" class="mono">memory: &lt;n&gt; MiB usable</text>
-              <rect class="box" x="350" y="224" width="270" height="30" rx="5"/><text x="362" y="244">d. relire la racine</text>
+              <rect class="box" x="350" y="224" width="270" height="30" rx="5"/><text x="362" y="244">d. relire la racine, contrôler les alias</text>
               <rect class="box" x="350" y="262" width="270" height="30" rx="5"/><text x="362" y="282" class="mono">paging: lower half unmapped</text>
-              <rect class="box-accent" x="350" y="300" width="270" height="30" rx="5"/><text x="362" y="320" class="mono">boot: ok</text>
-              <rect class="box" x="350" y="338" width="270" height="30" rx="5"/><text x="362" y="358">e. <tspan class="mono">0x10</tspan> → port <tspan class="mono">0xf4</tspan> (QEMU : 33)</text>
-              <path class="line" d="M485 64v6M485 102v6M485 140v6M485 178v6M485 216v6M485 254v6M485 292v6M485 330v6"/>
+              <rect class="box" x="350" y="300" width="270" height="30" rx="5"/><text x="362" y="320" class="mono">paging: physmap aliases checked</text>
+              <rect class="box-accent" x="350" y="338" width="270" height="30" rx="5"/><text x="362" y="358" class="mono">boot: ok</text>
+              <rect class="box" x="350" y="376" width="270" height="30" rx="5"/><text x="362" y="396">e. <tspan class="mono">0x10</tspan> → port <tspan class="mono">0xf4</tspan> (QEMU : 33)</text>
+              <path class="line" d="M485 64v6M485 102v6M485 140v6M485 178v6M485 216v6M485 254v6M485 292v6M485 330v6M485 368v6"/>
             </g>
             <text x="20" y="476" class="small">Erreur à l'une des étapes 2 à 8 : boot: error: &lt;raison&gt;, retour LOAD_ERROR au micrologiciel.</text>
             <text x="20" y="494" class="small">Après l'étape 9, le chargeur ne peut plus rien afficher : un échec se traduit par une faute.</text>
-            <text x="350" y="400" class="small">Panique : panic: &lt;message&gt;,</text>
-            <text x="350" y="416" class="small">puis 0x11 → port 0xf4 (QEMU : 35).</text>
+            <text x="350" y="430" class="small">Panique : panic: &lt;message&gt;,</text>
+            <text x="350" y="446" class="small">puis 0x11 → port 0xf4 (QEMU : 35).</text>
             <text x="350" y="440" class="small">Exception : IDT vide → triple faute</text>
             <text x="350" y="456" class="small">(QEMU -no-reboot : code 0).</text>
             <text x="20" y="530" class="small">Lignes en police à chasse fixe : texte écrit sur le port série.</text>
@@ -373,6 +374,7 @@
           <li><strong>Validation</strong> du <code>BootInfo</code> : signature et version lues par le pointeur brut, avant toute référence ; <samp>panic: invalid boot info</samp> sinon.</li>
           <li><strong>Mémoire</strong> : somme des régions <code>Usable</code>, affichée en Mio entiers (<samp>memory: &lt;n&gt; MiB usable</samp>), suivie de <samp>memory: map truncated</samp> si le chargeur a dû tronquer la carte.</li>
           <li><strong>Vérification</strong> : la racine active est relue ; si une entrée de la moitié basse n'est pas nulle, panique (<samp>panic: lower half still present in the root table</samp>), sinon <samp>paging: lower half unmapped</samp>.</li>
+          <li><strong>Alias de la projection physique</strong> (<code>physmap::check_kernel_aliases</code>) : pour une adresse du texte (<code>_start</code>), des données constantes, des données et de la pile, la trame est trouvée en parcourant la racine active (par la projection physique, <code>silex_paging::translate</code>), puis l'alias <code>PHYS_OFFSET + trame</code> est parcouru à son tour (<code>check_physmap_alias</code>) : il doit être une feuille de 4 Kio sur la même trame, non exécutable, en lecture seule pour le texte et les données constantes, inscriptible pour les données et la pile. Panique sinon (<samp>panic: physmap alias of &lt;partie&gt; (&lt;adresse&gt;): &lt;défaut&gt;</samp>), puis <samp>paging: physmap aliases checked</samp>.</li>
           <li>Avec <code>selftest-lowhalf</code> : <samp>lowhalf: probing</samp>, lecture d'un octet à <code>0x1000</code> ; si elle aboutit, <samp>lowhalf: STILL MAPPED</samp> et arrêt en échec.</li>
           <li><samp>boot: ok</samp>, puis écriture de <code>0x10</code> sur le port <code>0xf4</code> et boucle sur <code>hlt</code>.</li>
         </ol>
@@ -455,7 +457,7 @@
             <caption>Scénarios de <code>xtask/src/scenario.rs</code></caption>
             <thead><tr><th scope="col">Scénario</th><th scope="col">Préparation</th><th scope="col">Attendu (dans l'ordre)</th><th scope="col">Code</th><th scope="col">Ce qu'il prouve</th></tr></thead>
             <tbody>
-              <tr><td><code>boot</code></td><td>—</td><td><samp>silex &lt;version&gt;</samp>, <samp>memory: &lt;n&gt; MiB usable</samp> avec 128 ≤ <var>n</var> ≤ 256, <samp>paging: lower half unmapped</samp>, <samp>boot: ok</samp> ; interdits : <samp>Silex boot menu</samp>, <samp>memory: map truncated</samp></td><td>33</td><td>chaîne complète ; carte mémoire plausible ; pas de menu sans autre système</td></tr>
+              <tr><td><code>boot</code></td><td>—</td><td><samp>silex &lt;version&gt;</samp>, <samp>memory: &lt;n&gt; MiB usable</samp> avec 128 ≤ <var>n</var> ≤ 256, <samp>paging: lower half unmapped</samp>, <samp>paging: physmap aliases checked</samp>, <samp>boot: ok</samp> ; interdits : <samp>Silex boot menu</samp>, <samp>memory: map truncated</samp></td><td>33</td><td>chaîne complète ; carte mémoire plausible ; pas de menu sans autre système</td></tr>
               <tr><td><code>panic</code></td><td>noyau avec <code>selftest-panic</code></td><td><samp>panic: selftest</samp></td><td>35</td><td>une panique sort sur le port série et arrête QEMU aussitôt, en échec</td></tr>
               <tr><td><code>corrupt-kernel</code></td><td><code>kernel.elf</code> remplacé par 64 octets <code>0xAA</code></td><td><samp>boot: error: bad ELF magic</samp></td><td>—</td><td>le chargeur refuse un noyau invalide et le dit ; QEMU est tué dès la ligne vue</td></tr>
               <tr><td><code>menu-default</code></td><td>inscription de <code>silex-testos</code></td><td><samp>Silex boot menu</samp>, <samp>2. Silex test OS</samp>, <samp>boot: ok</samp></td><td>33</td><td>le menu apparaît avec un autre système ; le compte à rebours démarre Silex</td></tr>

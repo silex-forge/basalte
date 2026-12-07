@@ -7,8 +7,11 @@
 use core::arch::asm;
 use core::mem::size_of;
 
-use silex_boot_info::PHYS_OFFSET;
-use silex_paging::{Table, clear_lower_half, lower_half_is_clear, root_from_cr3};
+use silex_paging::{
+    PhysAddr, Table, TableAccess, clear_lower_half, lower_half_is_clear, root_from_cr3,
+};
+
+use crate::physmap::PhysmapTables;
 
 /// Sélecteur du segment de code 64 bits (entrée 1 de `GDT`).
 const KERNEL_CODE: u16 = 0x08;
@@ -111,17 +114,20 @@ fn read_cr3() -> u64 {
     cr3
 }
 
+/// Adresse physique de la table racine active.
+pub fn active_root() -> PhysAddr {
+    root_from_cr3(read_cr3())
+}
+
 /// Exécute `f` sur la table racine active, atteinte par la projection
 /// physique ; l'emprunt ne survit pas à l'appel.
 fn with_active_root<R>(f: impl FnOnce(&mut Table) -> R) -> R {
-    let root = root_from_cr3(read_cr3());
-    // SAFETY: le chargeur a construit cette racine dans une trame
-    // `LOADER_DATA` de 4 Kio, alignée, que la projection physique couvre en
-    // lecture et écriture à `PHYS_OFFSET` (contrat de passage de relais).
-    // Aucun objet Rust ne la possède et l'emprunt est limité à `f` : c'est
-    // la seule référence vers elle (noyau mono-fil, interruptions coupées).
-    let table = unsafe { &mut *((PHYS_OFFSET + root.as_u64()) as *mut Table) };
-    f(table)
+    // SAFETY: seule la racine active, construite par le chargeur dans une
+    // trame `LOADER_DATA`, est passée à `table` ; l'emprunt est limité à
+    // `f`, et rien d'autre ne l'emprunte (noyau mono-fil, interruptions
+    // coupées).
+    let mut tables = unsafe { PhysmapTables::new() };
+    f(tables.table(active_root()))
 }
 
 fn unmap_lower_half() {

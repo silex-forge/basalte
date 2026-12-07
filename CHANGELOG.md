@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.0.33 — 2026-12-07 · « Alias de la projection physique vérifiés à chaque démarrage »
+
+- Noyau : avant `boot: ok`, contrôle dans les tables de pages actives de
+  l'alias, dans la projection physique, d'une adresse du texte (`_start`),
+  des données constantes, des données et de la pile : la trame est trouvée
+  en parcourant la racine active, puis `PHYS_OFFSET + trame` doit être une
+  feuille de 4 Kio sur la même trame, NX, inscriptible seulement pour les
+  données et la pile. Succès : `paging: physmap aliases checked` (attendu
+  par le scénario `boot`) ; sinon panique nommant l'alias et ses bits.
+  Nouveau module `physmap` (accès aux tables par la projection physique,
+  construit par un `unsafe fn new` au contrat documenté), réutilisé par
+  la reprise en main.
+- `silex-paging` : `translate` devient une fonction libre sur une racine
+  quelconque et rend la taille de la feuille (`Translation`) ; nouvelle
+  fonction pure `check_physmap_alias` et son erreur `AliasError`, testées
+  sur l'hôte (alias correct, inscriptible, exécutable, de 2 Mio, absent,
+  vers une autre trame, hors de l'espace d'adressage).
+- `physmap_page` : une trame couverte par plusieurs plages du noyau qui se
+  chevauchent n'est inscriptible que si toutes le sont (auparavant, la
+  première trouvée décidait) ; tests de plages qui se chevauchent et d'une
+  plage qui finit pile sur une frontière de 2 Mio.
+- Manuel (sortie attendue, messages, séquence du noyau) et conception
+  (§ 6.3) mis à jour.
+
 ## 0.0.32 — 2026-12-07 · « BootInfo : drapeaux entiers, en-tête lu avant toute référence »
 
 - `BootInfo` (version 3) : le champ `truncated: bool` devient `flags: u32`

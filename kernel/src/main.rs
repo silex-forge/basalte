@@ -5,6 +5,7 @@
 
 mod console;
 mod exit;
+mod physmap;
 mod port;
 mod takeover;
 
@@ -45,6 +46,8 @@ pub extern "sysv64" fn _start(boot_info: *const BootInfo) -> ! {
         panic!("lower half still present in the root table");
     }
     println!("paging: lower half unmapped");
+    physmap::check_kernel_aliases(takeover::active_root());
+    println!("paging: physmap aliases checked");
     if cfg!(feature = "selftest-lowhalf") {
         println!("lowhalf: probing");
         let _ = takeover::probe_low_byte();
