@@ -44,6 +44,7 @@ const BYTES_PER_MIB: u64 = 1024 * 1024;
 pub extern "sysv64" fn _start(boot_info: *const BootInfo) -> ! {
     takeover::take_over();
     println!("silex {}", env!("CARGO_PKG_VERSION"));
+    sync::check_interrupt_masking();
     if cfg!(feature = "selftest-panic") {
         panic!("selftest");
     }

@@ -15,7 +15,7 @@
     <p class="brand">
       <a href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><path class="logo-stone" d="M5 22 10 9.5 20 6.5 26.5 14.5 23.5 25.5 11.5 27.5Z"/><path class="logo-spark" d="M25 1.5l1.3 3.4 3.4 1.3-3.4 1.3L25 10.9l-1.3-3.4-3.4-1.3 3.4-1.3z"/></svg>Silex</a>
       <span class="sub">Manuel</span>
-      <span class="version">0.2.2</span>
+      <span class="version">0.2.3</span>
     </p>
     <nav class="site-nav" aria-label="Pages du manuel">
       <ul>
@@ -213,6 +213,7 @@
               <tr><td><samp>panic: usable region &lt;début&gt; (&lt;n&gt; pages) not mapped</samp></td><td>La première ou la dernière page de cette région <code>Usable</code> n'est pas projetée sur sa trame dans la projection physique : le noyau recevrait comme utilisable une mémoire qu'il ne voit pas.</td><td>Bogue du chargeur (projection physique ou déclassement des régions) : signaler, avec la sortie complète.</td></tr>
               <tr><td><samp>panic: physmap maps 0xa0000, which is not RAM</samp></td><td>La projection physique couvre une adresse qui n'est pas de la mémoire vive.</td><td>Bogue du chargeur (projection physique) : signaler, avec la sortie complète.</td></tr>
               <tr><td><samp>panic: frames: no usable region can hold the allocator metadata</samp></td><td>Aucune région <code>Usable</code> au-dessus de 1 Mio ne peut recevoir les métadonnées de l'allocateur de trames, même en laissant de côté les plus hautes régions : il n'y a pas de mémoire libre gérable.</td><td>Mémoire trop fragmentée ou carte anormale : signaler, avec la sortie complète.</td></tr>
+              <tr><td><samp>panic: sync: interrupts enabled before milestone 1.3</samp><br><samp>panic: sync: interrupts enabled while a lock is held</samp><br><samp>panic: sync: interrupts enabled after unlock</samp></td><td>Contrôle de démarrage du verrou du noyau : les interruptions masquables sont permises alors que le noyau doit tourner interruptions masquées (jusqu'au jalon 1.3), qu'un verrou est tenu, ou qu'il vient d'être rendu sur un chemin entré interruptions masquées.</td><td>Bogue du noyau (<code>kernel/src/sync.rs</code>).</td></tr>
               <tr><td><samp>panic: frames: allocator initialised twice</samp></td><td><code>frames::init</code> appelée une seconde fois ; refusé avant toute écriture dans les métadonnées de l'allocateur en service.</td><td>Bogue du noyau.</td></tr>
               <tr><td><samp>panic: frames: allocator metadata not writable in the physical mapping</samp></td><td>Une page des métadonnées, prise dans une région <code>Usable</code>, n'est pas projetée inscriptible : contrat du chargeur rompu.</td><td>Bogue du chargeur.</td></tr>
               <tr><td><samp>panic: frames: region &lt;début&gt; (&lt;n&gt; pages): &lt;raison&gt;</samp></td><td>L'allocateur refuse une région <code>Usable</code> : hors des métadonnées, ou déjà donnée (régions qui se chevauchent). Une région non alignée n'arrive jamais ici : elle est d'abord arrondie vers l'intérieur aux pages entières.</td><td>Bogue du chargeur ou du noyau : signaler.</td></tr>

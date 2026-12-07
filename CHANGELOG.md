@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.2.3 — 2026-12-07 · « Un verrou qui masque les interruptions »
+
+Jalon 1.2, verrou du noyau prêt pour les interruptions du jalon 1.3.
+
+- **`SpinLock` masque les interruptions** : prendre un verrou enregistre
+  `RFLAGS.IF` puis exécute `cli` ; le rendre libère le verrou puis remet
+  le drapeau tel qu'il était (`sti` seulement s'il était levé). Un chemin
+  entré interruptions masquées les garde masquées. Règle écrite dans la
+  conception : un gestionnaire d'interruption peut allouer sans
+  interblocage, mais ne doit jamais bloquer.
+- **Contrôle de démarrage** silencieux `sync::check_interrupt_masking`,
+  juste après la bannière : interruptions masquées après les verrous déjà
+  pris (console), pendant la tenue d'un verrou et après sa libération ;
+  panique `sync: …` sinon. Il échoue si la libération lève toujours le
+  drapeau (implémentation volontairement cassée, éprouvée sous QEMU).
+- Documentation : conception (6.3, verrous), guide du développeur (étape
+  du démarrage, modules qui contiennent de l'`unsafe` mis à jour :
+  `sync.rs`, `physmap.rs`, `frames.rs`, `vmm.rs`, `heap.rs`,
+  `selftest.rs`, `main.rs` ; `console.rs` n'en contient pas), référence
+  (paniques `sync: …`). Formulation corrigée : l'allocateur de trames a
+  son propre verrou, du même type que celui de la console, et non un
+  verrou partagé avec elle.
+
 ## 0.2.2 — 2026-12-07 · « Des tests de la mémoire qui ne laissent rien passer »
 
 Jalon 1.2, tests de l'allocateur de trames et du tas renforcés.

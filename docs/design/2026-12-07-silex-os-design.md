@@ -699,10 +699,24 @@ Chacun est une version livrable, testée.
     ordre (`free_blocks`) doit être celui d'avant l'épuisement. `heap-guard` (`selftest-heap-guard`) alloue des blocs de
     1 Mio jusqu'au refus du tas, trames libres à l'appui, et vérifie que
     rien n'est projeté au-delà de la région.
-  - *Verrous* : un verrou tournant simple (`kernel/src/sync.rs`) autour de
-    l'allocateur de trames, des tables du noyau et du tas — un seul cœur
-    jusqu'au jalon 1.8, interruptions masquées jusqu'au jalon 1.3. Ordre de
-    prise : tas, tables, trames.
+  - *Verrous* : un verrou tournant simple (`kernel/src/sync.rs`, type
+    `SpinLock`), un par structure : console, allocateur de trames, tables
+    du noyau, tas — un seul cœur jusqu'au jalon 1.8, interruptions
+    masquées jusqu'au jalon 1.3. Ordre de prise : tas, tables, trames ; la
+    console jamais sous l'un d'eux. **Règle des interruptions** : prendre un
+    verrou enregistre `RFLAGS.IF` puis masque les interruptions (`cli`) ;
+    le rendre libère le verrou puis remet le drapeau tel qu'il était
+    (`sti` seulement s'il était levé). Un chemin entré interruptions
+    masquées les garde donc masquées, et les gardes se rendent dans
+    l'ordre inverse de leur prise. Conséquence pour le jalon 1.3 : un
+    gestionnaire d'interruption n'interrompt jamais, sur son cœur, un code
+    qui tient un verrou ; il peut allouer (trames, tas, projections) sans
+    interblocage, mais ne doit jamais bloquer (ni attendre un événement,
+    ni dormir). Contrôle de démarrage silencieux
+    (`sync::check_interrupt_masking`) : interruptions masquées avant,
+    pendant et après la tenue d'un verrou ; le rétablissement d'un drapeau
+    levé ne sera éprouvé qu'au jalon 1.3, quand les interruptions seront
+    permises.
 - **Pas de tas dans les chemins critiques** : messages et changements de
   contexte n'allouent pas.
 - **Erreurs** : chaque appel système renvoie un code d'erreur d'une
