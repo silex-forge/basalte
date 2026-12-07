@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.0.23 — 2026-12-07 · « QEMU sans pagination à 5 niveaux, chemin sans KVM »
+
+- Commande QEMU : `-cpu max,la57=off` (TCG) et `-cpu host,la57=off` (KVM) ;
+  un firmware qui activerait la pagination à 5 niveaux, offerte par
+  `-cpu max`, ferait échouer tous les scénarios sur une machine sans KVM
+  (`unsupported paging mode`). Test hôte de la liste d'arguments.
+- `SILEX_NO_KVM=1` impose TCG même quand `/dev/kvm` est utilisable (fonction
+  pure `use_kvm`, testée ; toute autre valeur que vide, `0` ou `1` est une
+  erreur explicite). Documenté dans le README. Toute la suite de scénarios
+  passe sous TCG.
+- Refus de la pagination à 5 niveaux non éprouvable avec l'OVMF installé
+  (edk2-ovmf 202608) : même avec `-cpu max,la57=on` sous TCG, le firmware
+  reste en 4 niveaux (`CR4 = 0x668`, bit 12 absent) et Silex démarre ; le
+  scénario `la57` n'est donc pas ajouté (limite notée dans la conception).
+
 ## 0.0.22 — 2026-12-07 · « Carte mémoire et chemins d'erreur du chargeur »
 
 - `silex-boot-info` : `memory_kind_from_uefi` (type UEFI brut et type

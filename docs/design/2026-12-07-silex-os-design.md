@@ -346,7 +346,11 @@ Chacun est une version livrable, testée.
   - Si le lancement échoue, message d'erreur et retour au menu.
   - Limites : validé sous QEMU seulement tant que le matériel réel est hors
     périmètre ; le chargeur n'est pas signé, donc il ne démarre pas sur une
-    machine où Secure Boot est activé.
+    machine où Secure Boot est activé. Un firmware en pagination à 5 niveaux
+    (`CR4.LA57`) est refusé (`unsupported paging mode`) ; les scénarios QEMU
+    n'offrent jamais LA57 au processeur virtuel (`la57=off`, avec KVM comme
+    avec TCG), et ce refus n'est pas éprouvé sous QEMU : l'OVMF installé
+    reste en pagination à 4 niveaux même quand LA57 lui est offert.
 - **Noyau en moitié haute** de l'espace d'adressage ; toute la mémoire
   physique y est projetée d'un bloc.
 - **Passage de relais (contrat chargeur → noyau)** :
