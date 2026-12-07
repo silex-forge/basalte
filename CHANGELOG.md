@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.0.40 — 2026-12-07 · « Retour au menu prouvé : compte à rebours arrêté, sélection gardée »
+
+- Menu : après un lancement manqué ou une image revenue, la sélection reste
+  sur l'entrée essayée (`Menu::after_launch(entries, tried)`, qui remplace
+  `without_countdown`, lequel la remettait sur Silex sans le dire) ;
+  `Entrée` la relance, `1` démarre Silex ; tests sur l'hôte.
+- Banc de test : `run_with_timeout` rend un `Run` qui note, pour chaque
+  envoi, la longueur de la sortie déjà reçue ; nouveau champ
+  `forbids_before_input` d'un `Scenario` : un texte interdit avant l'envoi
+  de rang n (partout s'il n'a jamais été envoyé) ; tests sur l'hôte.
+- Scénarios `chainload-fail` et `returns` : `1` envoyé 4 s après la ligne
+  d'échec ou de retour (au-delà des 3 s du compte à rebours), `boot: ok`
+  interdit avant cet envoi, une seule ligne `Booting ` (quelle que soit
+  l'entrée sélectionnée), et `> 2. Silex test OS` attendu au retour au
+  menu. Un chargeur qui relançait le compte à rebours (sabotage
+  temporaire) les fait échouer : `texte interdit avant l'envoi n° 1
+  présent : « boot: ok »`.
+- Scénario `menu-default` : `Booting 1 in 3 s`, `2 s` puis `1 s` attendus
+  dans l'ordre.
+- `xtask` dépend de `silex-bootmenu` (bibliothèque de l'espace de travail)
+  pour la durée du compte à rebours.
+- Conception (§ 6.3, menu) et manuel (guide de l'utilisateur, référence
+  des messages, tableau des scénarios, champs d'un scénario, graphe des
+  dépendances) à jour.
+
 ## 0.0.39 — 2026-12-07 · « Refus de la pagination à 5 niveaux éprouvé »
 
 - Chargeur : fonctionnalité `selftest-la57`, qui ajoute le bit `LA57` au

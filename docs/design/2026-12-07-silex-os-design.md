@@ -350,7 +350,8 @@ Chacun est une version livrable, testée.
     déchargée. Une fois `StartImage` appelé, l'autre système a démarré :
     quel que soit le code qu'il rend en quittant, `boot: <entrée> returned`,
     et l'image n'est pas déchargée (le firmware l'a déjà fait). Dans les
-    deux cas, retour au menu, compte à rebours arrêté.
+    deux cas, retour au menu, compte à rebours arrêté, sélection laissée
+    sur l'entrée essayée : `Entrée` la relance, `1` démarre Silex.
   - Limites : validé sous QEMU seulement tant que le matériel réel est hors
     périmètre ; le chargeur n'est pas signé, donc il ne démarre pas sur une
     machine où Secure Boot est activé. Un firmware en pagination à 5 niveaux

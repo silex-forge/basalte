@@ -15,7 +15,7 @@
     <p class="brand">
       <a href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><path class="logo-stone" d="M5 22 10 9.5 20 6.5 26.5 14.5 23.5 25.5 11.5 27.5Z"/><path class="logo-spark" d="M25 1.5l1.3 3.4 3.4 1.3-3.4 1.3L25 10.9l-1.3-3.4-3.4-1.3 3.4-1.3z"/></svg>Silex</a>
       <span class="sub">Manuel</span>
-      <span class="version">0.0.39</span>
+      <span class="version">0.0.40</span>
     </p>
     <nav class="site-nav" aria-label="Pages du manuel">
       <ul>
@@ -174,8 +174,8 @@
               <tr><td><samp>&gt; 1. Silex &lt;version&gt;</samp></td><td>Silex, toujours première ligne ; <samp>&gt;</samp> marque la sélection, deux espaces les autres lignes.</td></tr>
               <tr><td><samp>  &lt;n&gt;. &lt;description&gt;</samp></td><td>Un autre système, <var>n</var> de 2 à 9 ; description ASCII (autres caractères en <samp>?</samp>), 64 caractères au plus.</td></tr>
               <tr><td><samp>Booting &lt;n&gt; in &lt;s&gt; s - press a number</samp></td><td>Compte à rebours, en secondes arrondies au supérieur ; disparaît dès qu'une touche est pressée.</td></tr>
-              <tr><td><samp>boot: error: cannot start &lt;description&gt;</samp></td><td>L'autre système n'a pas été démarré : chemin introuvable, <code>LoadImage</code> refusé, ou options de chargement impossibles à lui donner. Le menu revient, sans compte à rebours.</td></tr>
-              <tr><td><samp>boot: &lt;description&gt; returned</samp></td><td><code>StartImage</code> a été appelé : l'autre système a démarré puis rendu la main, quel que soit le code rendu (même une erreur). Le menu revient, sans compte à rebours.</td></tr>
+              <tr><td><samp>boot: error: cannot start &lt;description&gt;</samp></td><td>L'autre système n'a pas été démarré : chemin introuvable, <code>LoadImage</code> refusé, ou options de chargement impossibles à lui donner. Le menu revient, sans compte à rebours, la sélection sur cette entrée.</td></tr>
+              <tr><td><samp>boot: &lt;description&gt; returned</samp></td><td><code>StartImage</code> a été appelé : l'autre système a démarré puis rendu la main, quel que soit le code rendu (même une erreur). Le menu revient, sans compte à rebours, la sélection sur cette entrée.</td></tr>
             </tbody>
           </table>
         </div>
