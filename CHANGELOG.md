@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.0.26 — 2026-12-07 · « Scénario lent du chien de garde »
+
+- Harnais : chaque envoi (`Input`) peut attendre un délai après son
+  déclencheur (`after_waiting`), même si QEMU n'écrit plus rien ; un
+  déclencheur vide est atteint dès l'envoi précédent (tests hôte).
+- Scénarios : délai propre (`timeout`, le plus long des deux avec
+  `SILEX_TEST_TIMEOUT`), drapeau `slow`, et `max_count` (texte autorisé au
+  plus n fois) ; `cargo xtask test --slow` ne lance que les scénarios
+  lents, `test` (et donc `check`) les exclut ; tout autre argument est une
+  erreur.
+- Scénario lent `watchdog` : une touche ignorée arrête le compte à rebours,
+  330 s d'attente (au-delà des 5 minutes du chien de garde du firmware),
+  puis `1` et `boot: ok`, code 33. QEMU tournant avec `-no-reboot`, une
+  réinitialisation l'arrêterait : `boot: ok` manquerait ; une seule
+  bannière `BdsDxe: starting` et au plus deux menus sont admis. Sans le
+  désarmement du chien de garde par le menu, le scénario échoue au bout
+  de 300 s (vérifié, non conservé).
+
 ## 0.0.25 — 2026-12-07 · « BootOrder de toute taille »
 
 - `silex-bootmenu` : `read_growing` relit une variable qui a grandi entre
