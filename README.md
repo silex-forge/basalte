@@ -2,65 +2,171 @@
 
 [![CI](https://github.com/yrbane/silex/actions/workflows/ci.yml/badge.svg)](https://github.com/yrbane/silex/actions/workflows/ci.yml)
 
-Un système d'exploitation écrit de zéro en Rust : micro-noyau à capacités,
-léger, rapide, sans couche de rétrocompatibilité.
+Silex est un système d'exploitation écrit de zéro en Rust : un micro-noyau à
+capacités, léger, rapide, sans couche de rétrocompatibilité. Le noyau ne
+garde que la mémoire, l'ordonnancement, les messages et les capacités ; tout
+le reste — pilotes, fichiers, réseau, fenêtrage — vivra dans des processus
+isolés qui ne peuvent agir que sur ce qu'on leur a explicitement confié.
+Le but à long terme : démarrer sur un bureau graphique avec gestionnaire de
+fichiers, terminal, réseau, SSH et compilateur Rust.
 
-**État : 0.0.70 — jalon 1.1 en cours.** Silex démarre sous QEMU : le
-chargeur UEFI propose dans un menu les autres systèmes connus du
-micrologiciel (et sait les lancer), puis charge le noyau, qui affiche sur le port série sa bannière, la
-mémoire utilisable et le résultat de ses contrôles de pagination, puis
-arrête la machine. `cargo xtask check`
-enchaîne formatage, clippy, tests, vérification du manuel, Miri et les
-scénarios QEMU ; `cargo xtask bump <X.Y.Z>` change la version partout où
-elle est écrite (hors `CHANGELOG.md`) ; `cargo xtask
-build|run|test|dist` exige QEMU et OVMF (`SILEX_OVMF_CODE` /
-`SILEX_OVMF_VARS` pour indiquer un OVMF hors des emplacements usuels,
-`SILEX_TEST_TIMEOUT` pour le délai en secondes, `SILEX_NO_KVM=1` pour
-imposer l'émulation TCG même quand KVM est utilisable ; une valeur de ces
-variables qui n'est pas de l'Unicode valide est refusée, sauf pour les
-chemins d'OVMF, lus tels quels). `cargo xtask test
---slow` lance les seuls scénarios lents, exclus de `test` et de `check` :
-`watchdog` (environ 6 minutes) vérifie que le menu, arrêté, n'est pas
-interrompu par le chien de garde du firmware (5 minutes) ; l'intégration
-continue (`.github/workflows/ci.yml`) le lance après `check`. `cargo xtask test <nom>…` ne lance que les
-scénarios nommés (lents compris) et `cargo xtask test --list` les énumère ;
-`cargo xtask check --changed [<git-ref>]` ne lance que ce que les fichiers
-modifiés peuvent toucher : c'est une boucle rapide, `cargo xtask check`
-complet reste exigé avant chaque commit. Le document de conception décrit l'architecture, la feuille de route
-et le détail de la première étape (le noyau) :
+**État : 0.0.71 — jalon 1.1 en cours.** Le jalon 1.1, premier des huit de
+l'étape 1, est achevé dans le code et sera publié en 0.1.0. Silex démarre
+sous QEMU, se vérifie lui-même, écrit sur le port série et sait passer la
+main à un autre système. Il n'y a pas encore de bureau, ni de processus, ni
+de fichiers : le noyau affiche ses contrôles puis arrête la machine.
 
-- [Conception d'ensemble et étape 1](docs/design/2026-12-07-silex-os-design.md)
+## Ce qui fonctionne aujourd'hui
 
-## Manuel
+- **Chargeur UEFI maison** (`silex-boot`) : il lit le noyau ELF sur la
+  partition EFI ; il refuse un noyau invalide, un segment à la fois
+  inscriptible et exécutable, un segment dans la moitié basse ou un
+  micrologiciel en pagination à 5 niveaux, et rend alors la main au
+  micrologiciel.
+- **Tables de pages construites avant le noyau** : noyau dans la moitié
+  haute, jamais une page à la fois inscriptible et exécutable, NX actif,
+  seule la mémoire vive visible dans la projection de la mémoire physique.
+- **Menu de démarrage** : s'il existe d'autres systèmes connus du
+  micrologiciel (variables `BootOrder` et `Boot####`), le chargeur les
+  propose avec un compte à rebours de 3 secondes, puis lance celui qu'on
+  choisit par le micrologiciel (`LoadImage`/`StartImage`) ; un lancement
+  manqué ramène au menu.
+- **Noyau minimal** (`silex-kernel`) : il prend le contrôle du processeur,
+  écrit sur le port série sa bannière et la mémoire utilisable, retire la
+  moitié basse de l'espace d'adressage, vérifie ses tables de pages réelles,
+  puis arrête QEMU avec le code de succès ; une panique s'affiche sur le
+  port série et arrête QEMU en échec.
+- **Vérification automatique** : une commande, `cargo xtask check`, enchaîne
+  formatage, clippy, tests sur l'hôte, vérification du manuel, Miri et
+  15 scénarios QEMU qui démarrent réellement Silex et lisent sa sortie
+  série ; un 16e scénario, lent, éprouve le chien de garde du
+  micrologiciel.
+- **Intégration continue** sur GitHub Actions, et archive de la partition
+  de démarrage (`cargo xtask dist`).
 
-Le [manuel HTML](docs/manual/index.html) réunit les guides de l'utilisateur,
-de l'administrateur et du développeur, ainsi qu'une référence des messages,
-commandes et variables ; il s'ouvre directement dans un navigateur, sans
-ressource externe.
+## Démarrage rapide
 
-## Objectif
+Hôte Linux x86_64. Prérequis (paquets du
+[guide de l'administrateur](docs/manual/admin.html#prerequis)) :
 
-Démarrer sur un bureau graphique avec gestionnaire de fichiers, terminal,
-réseau, SSH et compilateur Rust — le tout dans des processus isolés qui ne
-peuvent agir que sur ce qu'on leur a explicitement confié.
+```sh
+# Arch Linux (en root)
+pacman -S --needed qemu-system-x86 edk2-ovmf base-devel git rustup
+
+# Debian, Ubuntu (en root) ; rustup : paquet de la distribution ou https://rustup.rs
+apt-get install qemu-system-x86 ovmf build-essential git
+```
+
+La chaîne Rust est figée dans `rust-toolchain.toml` (stable 1.96.0, avec
+`rustfmt`, `clippy` et les cibles `x86_64-unknown-none` et
+`x86_64-unknown-uefi`) ; `rustup` l'installe à la première commande. Miri,
+utilisé seulement par `cargo xtask check`, demande un nightly figé :
+
+```sh
+rustup toolchain install nightly-2026-12-06 --profile minimal --component miri
+```
+
+Puis :
+
+```sh
+git clone https://github.com/yrbane/silex.git
+cd silex
+cargo xtask run    # construit et démarre Silex dans une fenêtre QEMU
+cargo xtask test   # les scénarios QEMU, sans fenêtre
+```
+
+`cargo xtask run` affiche la sortie série dans le terminal. Voici la sortie
+réelle du scénario `boot` (machine virtuelle neuve, sans autre système, donc
+sans menu ; le nombre de Mio dépend de la version d'OVMF) :
+
+```text
+BdsDxe: loading Boot0002 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
+BdsDxe: starting Boot0002 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
+silex 0.0.71
+memory: 249 MiB usable
+paging: lower half unmapped
+paging: physmap aliases checked
+paging: physmap excludes non-RAM (0xa0000 unmapped)
+paging: usable regions mapped
+boot: ok
+```
+
+Après `boot: ok`, QEMU s'arrête de lui-même et `run` affiche
+`QEMU terminé (exit status: 33)` : le code 33 signifie le succès. Chaque
+ligne est expliquée dans le
+[guide de l'utilisateur](docs/manual/user.html#sortie-attendue).
+
+## Commandes
+
+`cargo xtask` est un alias de `cargo run -p xtask --`, utilisable depuis
+n'importe quel dossier du dépôt.
+
+| Commande | Effet |
+|---|---|
+| `cargo xtask check` | Toute la suite : `fmt`, `clippy-host`, `test-host`, `docs`, `miri`, `clippy-kernel`, `clippy-boot`, `clippy-testos`, `qemu-test` ; s'arrête à la première étape en échec. Exigée avant chaque commit. |
+| `cargo xtask check --changed [<git-ref>]` | Boucle rapide : seulement ce que les fichiers modifiés depuis `<git-ref>` (par défaut `HEAD`) peuvent toucher ; affiche son plan avant de l'exécuter et se termine par ``rappel : --changed est une boucle rapide ; avant chaque commit, `cargo xtask check` complet``. |
+| `cargo xtask build` | Compile le chargeur et le noyau et assemble la partition EFI dans `target/esp/boot` ; affiche `ESP assemblée : <chemin>`. |
+| `cargo xtask run` | Comme `build`, puis démarre QEMU avec une fenêtre ; affiche `QEMU terminé (<statut>)`. |
+| `cargo xtask test` | Tous les scénarios QEMU sauf les lents, sans fenêtre ; affiche `scénario <nom> ... ok` ou `scénario <nom> ... FAILED : <raison>`. |
+| `cargo xtask test --slow` | Les seuls scénarios lents (`watchdog`, environ 6 minutes). |
+| `cargo xtask test <nom>…` | Les seuls scénarios nommés, lents compris. |
+| `cargo xtask test --list` | Chaque scénario, `normal` ou `lent`, et ce qu'il prouve. |
+| `cargo xtask dist` | Crée `target/dist/silex-<version>-esp.tar.gz` (partition, licences, `README.md`, `CHANGELOG.md`, manuel) ; affiche `archive : <chemin>`. |
+| `cargo xtask docs` | Vérifie le manuel HTML ; affiche `manuel vérifié : <n> fichiers, version <X.Y.Z>`. |
+| `cargo xtask bump <X.Y.Z>` | Écrit la version partout où elle figure, sauf `CHANGELOG.md` ; affiche `version écrite : <chemin>` par fichier. |
+
+`build`, `run`, `test` et `dist` exigent QEMU et OVMF ; `check` exige en
+plus le nightly de Miri.
+
+## Variables d'environnement
+
+| Variable | Effet | Défaut |
+|---|---|---|
+| `SILEX_OVMF_CODE` | Fichier de code d'OVMF ; pris en compte seulement avec `SILEX_OVMF_VARS`, si les deux fichiers existent. | emplacements connus (Arch Linux, Debian/Ubuntu) |
+| `SILEX_OVMF_VARS` | Modèle des variables d'OVMF, jamais modifié : chaque scénario en reçoit une copie neuve. | emplacements connus |
+| `SILEX_NO_KVM` | `1` : émulation (TCG) imposée même si KVM est utilisable ; `0` ou vide : KVM s'il est utilisable. Toute autre valeur est refusée. | KVM si utilisable |
+| `SILEX_TEST_TIMEOUT` | Délai de chaque exécution de QEMU, en secondes (nombre entier supérieur à zéro) ; toute autre valeur est refusée avant de compiler. | `60` |
+
+Une valeur de `SILEX_NO_KVM` ou de `SILEX_TEST_TIMEOUT` qui n'est pas de
+l'Unicode valide est refusée ; les chemins d'OVMF sont lus tels quels.
+
+## Organisation du dépôt
+
+| Dossier | Crate | Rôle |
+|---|---|---|
+| `boot/` | `silex-boot` | Chargeur UEFI : menu, lecture et projection du noyau, carte mémoire, passage de relais. |
+| `kernel/` | `silex-kernel` | Noyau : prise de contrôle du processeur, console série, panique, arrêt de QEMU. |
+| `lib/arch/` | `silex-arch` | Constantes de la machine et du périphérique de test `isa-debug-exit` de QEMU. |
+| `lib/boot-info/` | `silex-boot-info` | Contrat entre le chargeur et le noyau : `BootInfo` et régions mémoire. |
+| `lib/bootmenu/` | `silex-bootmenu` | Logique du menu de démarrage : entrées `Boot####`, `BootOrder`, machine à états, texte affiché. |
+| `lib/elf/` | `silex-elf` | Lecture validée d'un exécutable ELF64 x86-64. |
+| `lib/paging/` | `silex-paging` | Adresses typées, tables de pages à 4 niveaux, projection de la mémoire physique. |
+| `lib/uart16550/` | `silex-uart16550` | Pilote du port série UART 16550. |
+| `test/testos/` | `silex-testos` | Application UEFI de test qui joue « l'autre système » ; jamais livrée. |
+| `xtask/` | `xtask` | Construction, partition EFI, QEMU, scénarios, `check`, `dist`, `docs`, `bump`. |
+
+Les crates `lib/*` sont `no_std` et interdisent `unsafe`
+(`#![forbid(unsafe_code)]`) ; elles sont testées sur l'hôte et sous Miri.
+La seule dépendance tierce est la crate `uefi`, pour le chargeur et
+`silex-testos` (voir [docs/dependencies.md](docs/dependencies.md)).
 
 ## Feuille de route
 
 | Étape | Contenu | État |
 |---|---|---|
-| 1 | Noyau : mémoire, fils, messages, capacités | en cours (jalon 1.1) |
+| 1 | Noyau : mémoire, fils, messages, capacités | en cours (jalon 1.1 fait) |
 | 2 | Bus PCI et pilotes virtio | à faire |
 | 3 | Système de fichiers, terminal | à faire |
 | 4 | Compositeur, bureau, gestionnaire de fichiers | à faire |
 | 5 | Pile réseau, SSH | à faire |
 | 6 | Bibliothèque standard Rust, `rustc` | à faire |
 
-L'étape 1 est découpée en huit jalons ; le jalon 1.N donne la
-version 0.N.0 :
+L'étape 1 est découpée en huit jalons ; le jalon 1.N donne la version
+0.N.0 :
 
 | Jalon | Contenu | État |
 |---|---|---|
-| 1.1 | Espace de travail, `xtask`, chargeur UEFI et menu de démarrage, noyau qui écrit sur le port série, banc de test QEMU | en cours (versions 0.0.x, publié en 0.1.0) |
+| 1.1 | Espace de travail, `xtask`, chargeur UEFI et menu de démarrage, noyau qui écrit sur le port série, banc de test QEMU | fait (version 0.1.0) |
 | 1.2 | Allocateur de pages physiques, tables de pages, tas du noyau | à faire |
 | 1.3 | GDT, IDT, exceptions, APIC local, minuterie | à faire |
 | 1.4 | Objets du noyau, table de capacités, quotas | à faire |
@@ -71,29 +177,46 @@ version 0.N.0 :
 
 ## Limites connues
 
-- Validé sous QEMU et OVMF seulement ; le chargeur n'est pas signé et ne
-  démarre donc pas sur une machine où Secure Boot est activé.
-- Disques clonés : une entrée de démarrage en forme courte (nœud « Hard
-  Drive » puis fichier, comme l'écrivent Windows et `efibootmgr`) est
-  lancée depuis la première partition qui porte le même nœud (même GUID ou
-  même signature MBR, mêmes numéro, début et taille). Deux disques copiés
-  bloc à bloc ont des partitions identiques : c'est alors la première
-  trouvée par le firmware qui démarre, peut-être celle de l'autre disque.
-- Pagination à 5 niveaux : un firmware qui l'a activée (`CR4.LA57`) est
-  refusé (`boot: error: unsupported paging mode`), le chargeur ne
+- Validé sous QEMU et OVMF seulement ; jamais démarré sur un ordinateur
+  réel. Le chargeur n'est pas signé et ne démarre donc pas sur une machine
+  où Secure Boot est activé.
+- Port série seulement : après le passage au noyau, rien n'est dessiné à
+  l'écran et aucune touche n'est lue.
+- Pagination à 5 niveaux : un micrologiciel qui l'a activée (`CR4.LA57`)
+  est refusé (`boot: error: unsupported paging mode`), le chargeur ne
   construisant que des tables à 4 niveaux. Ce refus est prouvé par le
   scénario `la57`, qui marque `LA57` dans le `CR4` lu (l'OVMF de QEMU
-  n'active jamais ce mode) ; la lecture matérielle de `CR4` sur un firmware
-  réellement en 5 niveaux n'est pas éprouvée.
+  n'active jamais ce mode) ; la lecture matérielle de `CR4` sur un
+  micrologiciel réellement en 5 niveaux n'est pas éprouvée.
 - Reconnaissance de Silex dans le menu : une entrée est prise pour Silex
   si elle désigne son fichier (en général `\EFI\BOOT\BOOTX64.EFI`) sur sa
   partition. Deux cas restent imparfaits :
   - une entrée sans nœud « Hard Drive » (sans partition) dont le fichier
     est celui de Silex est cachée comme si c'était Silex, même si elle
     désigne un autre support ;
-  - si le firmware ne donne pas la partition du chargeur, une entrée qui
-    désigne ce fichier sur une partition est proposée : Silex peut alors
+  - si le micrologiciel ne donne pas la partition du chargeur, une entrée
+    qui désigne ce fichier sur une partition est proposée : Silex peut alors
     figurer dans son propre menu (le choisir relance Silex).
+- Disques clonés : une entrée de démarrage en forme courte (nœud « Hard
+  Drive » puis fichier, comme l'écrivent Windows et `efibootmgr`) est
+  lancée depuis la première partition qui porte le même nœud (même GUID ou
+  même signature MBR, mêmes numéro, début et taille). Deux disques copiés
+  bloc à bloc ont des partitions identiques : c'est alors la première
+  trouvée par le micrologiciel qui démarre, peut-être celle de l'autre
+  disque.
+- Hôtes exercés : la machine de développement, sous Arch Linux ; Ubuntu
+  24.04 seulement par l'intégration continue, en émulation (sans KVM).
+
+## Documentation
+
+- [Manuel HTML](docs/manual/index.html) : guides de l'utilisateur, de
+  l'administrateur et du développeur, référence des messages, commandes et
+  variables ; il s'ouvre dans un navigateur, sans ressource externe.
+- [Conception d'ensemble et étape 1](docs/design/2026-12-07-silex-os-design.md) :
+  architecture, objectifs, feuille de route et décisions.
+- [Plan du jalon 1.1](docs/plans/2026-12-07-silex-jalon-1.1-demarrage.md) :
+  comment le jalon a été construit, tâche par tâche.
+- [Journal des versions](CHANGELOG.md).
 
 ## Licence
 

@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.0.71 — 2026-12-07 · « un README pour qui découvre Silex »
+
+- README réécrit pour une personne qui découvre le projet : présentation
+  et but à long terme, état et badge CI, ce qui fonctionne aujourd'hui,
+  démarrage rapide (paquets Arch Linux et Debian/Ubuntu tels que le guide
+  de l'administrateur les donne, nightly de Miri, `cargo xtask run` et
+  `test`), sortie série réelle du scénario `boot`, tableau des commandes et
+  de leurs messages, variables `SILEX_*`, organisation du dépôt (une ligne
+  par crate), feuille de route avec le jalon 1.1 fait, limites connues,
+  liens vers le manuel, la conception, le plan et le journal, licence.
+  Chaque commande et chaque message cités sont ceux du manuel, à
+  l'identique.
+- Manuel : le noyau écrit sept lignes sur une machine neuve, pas six
+  (guide de l'utilisateur, présentation et limites, en accord avec le
+  tableau « Les sept lignes du noyau ») ; jalon 1.1 marqué fait dans les
+  feuilles de route des guides de l'utilisateur et du développeur.
+
 ## 0.0.70 — 2026-12-07 · « documents publiables »
 
 - Le document de conception et le plan du jalon 1.1 sont relus pour la
