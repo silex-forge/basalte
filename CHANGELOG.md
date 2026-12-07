@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.0.103 — 2026-12-07 · « partitions imbriquées et chemins complets »
+
+- Forme courte : chaque nœud « Hard Drive » du chemin d'un volume est
+  comparé, ceux d'une partition imbriquée compris, comme le fait EDK2
+  (`BmMatchPartitionDevicePathNode`) ; seul le premier l'était. Le
+  fichier est placé sur le volume jusqu'à sa partition la plus
+  intérieure (`matches_partition`, `expand_short_form`, tests hôte).
+- Chemin complet : si `LoadImage` échoue, tous les contrôleurs sont
+  connectés une fois et le chargement refait une fois
+  (`load_connecting_once`) — un contrôleur pas encore connecté en
+  démarrage « rapide » n'empêche plus le lancement. Nouveau scénario QEMU
+  `reconnect-full-path` (volume déconnecté par `silex-testos`), qui
+  échoue avec le chargeur précédent.
+- README (26 scénarios), conception, guides de l'administrateur et du
+  développeur à jour.
+
 ## 0.0.102 — 2026-12-07 · « signalé avec le menu »
 
 - `boot: entry Boot#### skipped (too large)` n'est plus écrit pendant la

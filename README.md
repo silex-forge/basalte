@@ -10,7 +10,7 @@ isolés qui ne peuvent agir que sur ce qu'on leur a explicitement confié.
 Le but à long terme : démarrer sur un bureau graphique avec gestionnaire de
 fichiers, terminal, réseau, SSH et compilateur Rust.
 
-**État : 0.0.102 — jalon 1.1 terminé.** Le jalon 1.1, premier des huit de
+**État : 0.0.103 — jalon 1.1 terminé.** Le jalon 1.1, premier des huit de
 l'étape 1, est terminé ; la version 0.1.0 le publie. Silex démarre
 sous QEMU, se vérifie lui-même, écrit sur le port série et sait passer la
 main à un autre système. Il n'y a pas encore de bureau, ni de processus, ni
@@ -38,8 +38,8 @@ de fichiers : le noyau affiche ses contrôles puis arrête la machine.
   port série et arrête QEMU en échec.
 - **Vérification automatique** : une commande, `cargo xtask check`, enchaîne
   formatage, clippy, tests sur l'hôte, vérification du manuel, Miri et
-  25 scénarios QEMU qui démarrent réellement Silex et lisent sa sortie
-  série ; un 26e scénario, lent, éprouve le chien de garde du
+  26 scénarios QEMU qui démarrent réellement Silex et lisent sa sortie
+  série ; un 27e scénario, lent, éprouve le chien de garde du
   micrologiciel.
 - **Intégration continue** sur GitHub Actions, et archive de la partition
   de démarrage (`cargo xtask dist`).
@@ -88,7 +88,7 @@ particuliers) :
 ```text
 BdsDxe: loading Boot0002 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
 BdsDxe: starting Boot0002 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
-silex 0.0.102
+silex 0.0.103
 memory: 249 MiB usable
 paging: lower half unmapped
 paging: physmap aliases checked (21 pages)
@@ -249,7 +249,9 @@ L'étape 1 est découpée en huit jalons ; le jalon 1.N donne la version
     n'est pas proposée, pas plus qu'une application du micrologiciel
     (catégorie `APP` : shell UEFI, outils du constructeur).
 - Forme des entrées lancées : chemin complet (support, partition,
-  fichier), forme courte (partition puis fichier, ci-dessous) ou fichier
+  fichier ; introuvable, il est chargé une seconde fois après la
+  connexion de tous les contrôleurs, scénario `reconnect-full-path`),
+  forme courte (partition puis fichier, ci-dessous) ou fichier
   seul (sans support ni partition) ; une entrée en fichier seul est
   lancée depuis le premier volume où le chargement du fichier réussit,
   dans l'ordre d'EDK2 : supports amovibles, puis disques fixes, puis
@@ -263,7 +265,9 @@ L'étape 1 est découpée en huit jalons ; le jalon 1.N donne la version
 - Disques clonés : une entrée de démarrage en forme courte (nœud « Hard
   Drive » puis fichier, comme l'écrivent Windows et `efibootmgr`) est
   lancée depuis la première partition qui désigne la même partition selon
-  la règle du micrologiciel de référence (EDK2) : mêmes numéro de
+  la règle du micrologiciel de référence (EDK2), chaque nœud « Hard
+  Drive » du volume étant comparé, ceux d'une partition imbriquée
+  compris : mêmes numéro de
   partition, format et type de signature, et même signature (16 octets de
   GUID, ou 4 octets de signature MBR) ; le début et la taille ne comptent
   pas, si bien qu'une partition déplacée ou agrandie qui garde son GUID

@@ -442,8 +442,10 @@ Chacun est une version livrable, testée.
     chargeur active `EFER.NXE` avant le saut, ce qui fauterait sans lui ;
     le refus est éprouvé par le scénario `no-nx` (fonctionnalité
     `selftest-no-nx`, qui retire le bit NX de l'`EDX` lu). Une
-    entrée en forme courte est lancée depuis la première partition dont le
-    nœud « Hard Drive » correspond (règle du micrologiciel de référence,
+    entrée en forme courte est lancée depuis la première partition dont un
+    nœud « Hard Drive » correspond — chacun est comparé, ceux d'une
+    partition imbriquée compris, et le fichier est placé jusqu'à la
+    partition la plus intérieure du volume (règle du micrologiciel de référence,
     EDK2 : mêmes numéro de partition, format de partition et type de
     signature, puis même signature — 4 octets pour MBR, 16 pour un GUID ;
     un type de signature 0, « aucune », ne correspond jamais ; début et
@@ -470,7 +472,10 @@ Chacun est une version livrable, testée.
     image refusée par la politique de sécurité arrête aussi la recherche,
     pour être déchargée. Si aucun volume ne convient, tous les
     contrôleurs sont connectés une fois et la recherche refaite une fois
-    (`load_connecting_once`, scénario `reconnect-file-only`). Une entrée sans données optionnelles est lancée sans
+    (`load_connecting_once`, scénario `reconnect-file-only`). Une entrée
+    au chemin complet est donnée telle quelle à `LoadImage` ; s'il échoue,
+    même règle : tous les contrôleurs connectés une fois, un second essai
+    (scénario `reconnect-full-path`). Une entrée sans données optionnelles est lancée sans
     options de chargement (décision de `launch`). Scénarios : `full-path`
     (chemin complet), `file-only`, `no-options`, `arrows` (flèche bas puis
     Entrée) ; `chainload` vérifie que la partition de l'entrée lancée est
