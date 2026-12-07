@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.0.34 — 2026-12-07 · « Libération du chargeur prouvée »
+
+- Chargeur : fonctionnalité `selftest` ; elle compte, avant `boot()` puis
+  après son échec, les pages que la carte UEFI montre tenues (ni libres ni
+  services de démarrage : fonction pure `silex_boot_info::held_pages`,
+  testée) et affiche `boot: freed` si les deux comptes sont égaux,
+  `boot: LEAKED <n> pages` sinon. La carte est lue dans un tampon
+  `BOOT_SERVICES_DATA`, que le compte ignore.
+- Harnais : champ `boot_features` des scénarios (chargeur compilé pour le
+  seul scénario qui en a) ; `lowhalf-segment` utilise `selftest`, attend
+  `boot: freed` après le refus et interdit `boot: LEAKED` : la libération
+  par `LoadGuard` (segments déjà chargés, tables de pages) est désormais
+  prouvée à chaque exécution.
+- Manuel : scénario, messages et fonctionnalités du chargeur ; la
+  référence ne prétend plus qu'un segment de la moitié basse est refusé
+  « avant toute allocation » (les segments précédents sont déjà alloués,
+  puis rendus).
+
 ## 0.0.33 — 2026-12-07 · « Alias de la projection physique vérifiés à chaque démarrage »
 
 - Noyau : avant `boot: ok`, contrôle dans les tables de pages actives de

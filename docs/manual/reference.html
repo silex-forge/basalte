@@ -15,7 +15,7 @@
     <p class="brand">
       <a href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><path class="logo-stone" d="M5 22 10 9.5 20 6.5 26.5 14.5 23.5 25.5 11.5 27.5Z"/><path class="logo-spark" d="M25 1.5l1.3 3.4 3.4 1.3-3.4 1.3L25 10.9l-1.3-3.4-3.4-1.3 3.4-1.3z"/></svg>Silex</a>
       <span class="sub">Manuel</span>
-      <span class="version">0.0.33</span>
+      <span class="version">0.0.34</span>
     </p>
     <nav class="site-nav" aria-label="Pages du manuel">
       <ul>
@@ -133,7 +133,7 @@
             <caption>Raisons de <samp>cannot map kernel</samp> (<code>MapFailure</code>, <code>MapError</code>)</caption>
             <thead><tr><th scope="col">Raison</th><th scope="col">Signification</th></tr></thead>
             <tbody>
-              <tr><td><samp>segment below kernel base</samp></td><td>Un segment est placé sous <code>KERNEL_BASE</code>, dans la moitié basse ; refusé avant toute allocation (prouvé par le scénario <code>lowhalf-segment</code>).</td></tr>
+              <tr><td><samp>segment below kernel base</samp></td><td>Un segment est placé sous <code>KERNEL_BASE</code>, dans la moitié basse ; refusé avant l'allocation de ce segment ; ce qui a déjà été alloué pour les segments précédents est rendu au micrologiciel (prouvé par le scénario <code>lowhalf-segment</code>, <samp>boot: freed</samp>).</td></tr>
               <tr><td><samp>writable and executable segment</samp></td><td>Un segment est à la fois inscriptible et exécutable.</td></tr>
               <tr><td><samp>address overflow or non-canonical address</samp></td><td>Fin de segment, de pile ou de projection physique qui déborde, ou adresse non canonique.</td></tr>
               <tr><td><samp>too many kernel segments</samp></td><td>Plus de 16 plages (segments non vides et pile).</td></tr>
@@ -202,6 +202,8 @@
               <tr><td><samp>panic: physmap alias of &lt;partie&gt; (&lt;adresse&gt;): &lt;défaut&gt;</samp></td><td>L'alias, dans la projection physique, de la partie nommée du noyau (<code>text</code>, <code>rodata</code>, <code>data</code>, <code>stack</code>) n'a pas les droits attendus. Défauts : <samp>address not mapped</samp>, <samp>alias outside the address space</samp>, <samp>alias not mapped</samp>, <samp>alias maps another frame</samp>, <samp>alias is a 2 MiB page, expected 4 KiB</samp>, <samp>alias has W=… NX=…, expected W=… NX=1</samp>.</td><td>Bogue du chargeur (projection physique) : signaler, avec la sortie complète.</td></tr>
               <tr><td><samp>panic: selftest</samp></td><td>Noyau compilé avec <code>selftest-panic</code> (scénario <code>panic</code>).</td><td>Attendu dans ce scénario.</td></tr>
               <tr><td><samp>lowhalf: probing</samp></td><td>Noyau compilé avec <code>selftest-lowhalf</code> : lecture à <code>0x1000</code> imminente ; la triple faute qui suit est attendue.</td><td>Attendu dans le scénario <code>lowhalf</code>.</td></tr>
+              <tr><td><samp>boot: freed</samp></td><td>Chargeur compilé avec <code>selftest</code> : après l'échec du chargement, la carte UEFI montre autant de pages tenues qu'avant ; tout ce que le chargement avait alloué a été rendu.</td><td>Attendu dans le scénario <code>lowhalf-segment</code>.</td></tr>
+              <tr><td><samp>boot: LEAKED &lt;n&gt; pages</samp></td><td>Chargeur compilé avec <code>selftest</code> : après l'échec, <var>n</var> pages de plus sont tenues qu'avant (<samp>?</samp> si la carte est illisible).</td><td>Bogue de la libération du chargeur.</td></tr>
               <tr><td><samp>lowhalf: STILL MAPPED</samp></td><td>La lecture à <code>0x1000</code> a abouti : la moitié basse est encore projetée. Arrêt en échec (35).</td><td>Bogue du retrait de la moitié basse.</td></tr>
             </tbody>
           </table>

@@ -198,6 +198,24 @@ pub fn memory_kind_from_uefi(uefi_type: u32, kernel_type: u32) -> MemoryKind {
     }
 }
 
+/// Pages qu'une carte UEFI (paires type brut, nombre de pages) montre
+/// tenues : tout sauf la mémoire libre (`EfiConventionalMemory`) et celle
+/// des services de démarrage (`EfiBootServicesCode`/`Data`, que le firmware
+/// alloue et rend pour lui-même). Une allocation du chargeur (données,
+/// type propre au noyau) y apparaît ; une page rendue en disparaît. Saturé
+/// à `u64::MAX`.
+pub fn held_pages(entries: impl IntoIterator<Item = (u32, u64)>) -> u64 {
+    entries
+        .into_iter()
+        .filter(|(ty, _)| {
+            !matches!(
+                *ty,
+                EFI_CONVENTIONAL_MEMORY | EFI_BOOT_SERVICES_CODE | EFI_BOOT_SERVICES_DATA
+            )
+        })
+        .fold(0u64, |acc, (_, pages)| acc.saturating_add(pages))
+}
+
 /// Entrées réservées en plus de la carte relevée avant la sortie des
 /// services de démarrage : la carte finale peut s'être fragmentée.
 const SPARE_REGIONS: usize = 32;
@@ -490,6 +508,29 @@ mod tests {
     fn the_kernel_type_is_a_parameter() {
         assert_eq!(memory_kind_from_uefi(0x8000_0001, 0x8000_0001), Kernel);
         assert_eq!(memory_kind_from_uefi(KERNEL_TYPE, 0x8000_0001), Reserved);
+    }
+
+    #[test]
+    fn held_pages_ignore_free_and_boot_services_memory() {
+        let map = [
+            (0, 1),            // EfiReservedMemoryType
+            (1, 2),            // EfiLoaderCode
+            (2, 4),            // EfiLoaderData
+            (3, 1000),         // EfiBootServicesCode
+            (4, 2000),         // EfiBootServicesData
+            (6, 8),            // EfiRuntimeServicesData
+            (7, 50_000),       // EfiConventionalMemory
+            (10, 16),          // EfiACPIMemoryNVS
+            (KERNEL_TYPE, 32), // type propre au noyau
+        ];
+        assert_eq!(held_pages(map), 1 + 2 + 4 + 8 + 16 + 32);
+        assert_eq!(held_pages([]), 0);
+        assert_eq!(held_pages([(7, 10), (3, 1), (4, 1)]), 0);
+    }
+
+    #[test]
+    fn held_pages_saturate() {
+        assert_eq!(held_pages([(2, u64::MAX), (2, 1)]), u64::MAX);
     }
 
     #[test]
