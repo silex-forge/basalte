@@ -5,7 +5,7 @@
 //! Tout l'`unsafe` de cette reprise est ici, dans de petites fonctions.
 
 use core::arch::asm;
-use core::mem::size_of;
+use core::mem::{size_of, size_of_val};
 
 use silex_paging::{
     PhysAddr, Table, TableAccess, clear_lower_half, lower_half_is_clear, root_from_cr3,
@@ -13,15 +13,36 @@ use silex_paging::{
 
 use crate::physmap::PhysmapTables;
 
-/// Sélecteur du segment de code 64 bits (entrée 1 de `GDT`).
-const KERNEL_CODE: u16 = 0x08;
-/// Sélecteur du segment de données (entrée 2 de `GDT`).
-const KERNEL_DATA: u16 = 0x10;
+/// Indice du descripteur de code 64 bits dans `GDT`.
+const CODE_INDEX: usize = 1;
+/// Indice du descripteur de données dans `GDT`.
+const DATA_INDEX: usize = 2;
 
-/// GDT du noyau : descripteur nul, code 64 bits (`L = 1`), données. Bits
-/// « accédé » déjà posés : le processeur n'a jamais à écrire dans cette
-/// table, qui peut donc rester en lecture seule (`.rodata`).
-static GDT: [u64; 3] = [0, 0x00AF_9B00_0000_FFFF, 0x00CF_9300_0000_FFFF];
+/// GDT du noyau : descripteur nul (indice 0), code 64 bits (`L = 1`),
+/// données. Bits « accédé » déjà posés : le processeur n'a jamais à écrire
+/// dans cette table, qui peut donc rester en lecture seule (`.rodata`).
+static GDT: [u64; 3] = {
+    let mut gdt = [0; 3];
+    gdt[CODE_INDEX] = 0x00AF_9B00_0000_FFFF;
+    gdt[DATA_INDEX] = 0x00CF_9300_0000_FFFF;
+    gdt
+};
+
+/// Sélecteur de l'entrée `index` de `GDT`, niveau de privilège 0 : décalage
+/// de l'entrée dans la table (bits 3 et plus), table globale (bit 2 nul),
+/// RPL 0 (bits 0 et 1 nuls).
+const fn selector(index: usize) -> u16 {
+    assert!(index < GDT.len());
+    (index * size_of::<u64>()) as u16
+}
+
+/// Sélecteur du segment de code 64 bits.
+const KERNEL_CODE: u16 = selector(CODE_INDEX);
+/// Sélecteur du segment de données.
+const KERNEL_DATA: u16 = selector(DATA_INDEX);
+const _: () = assert!(KERNEL_CODE == 0x08 && KERNEL_DATA == 0x10);
+// La limite de `lgdt` (taille - 1) tient sur 16 bits.
+const _: () = assert!(size_of_val(&GDT) <= 0x1_0000);
 
 /// Opérande de `lgdt` et `lidt` : limite (taille - 1) puis adresse.
 #[repr(C, packed)]
@@ -56,7 +77,8 @@ pub fn lower_half_is_unmapped() -> bool {
 
 fn load_kernel_gdt() {
     let pointer = DescriptorTablePointer {
-        limit: (size_of::<[u64; 3]>() - 1) as u16,
+        // Limite = taille - 1 : tient sur 16 bits (assertion ci-dessus).
+        limit: (size_of_val(&GDT) - 1) as u16,
         base: GDT.as_ptr() as u64,
     };
     // SAFETY: `pointer` désigne `GDT`, statique (moitié haute, vit autant

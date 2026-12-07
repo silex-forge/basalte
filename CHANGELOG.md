@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.0.36 — 2026-12-07 · « GDT du noyau sans valeurs répétées »
+
+- Noyau, `takeover` : la limite passée à `lgdt` est tirée de la table
+  elle-même (`size_of_val(&GDT)`) au lieu de répéter son type ; les
+  sélecteurs `KERNEL_CODE` et `KERNEL_DATA` sont calculés à partir des
+  indices des descripteurs dans `GDT` (`selector`, qui refuse à la
+  compilation un indice hors de la table). Assertions à la compilation :
+  sélecteurs `0x08` et `0x10`, limite sur 16 bits. Code machine inchangé.
+
 ## 0.0.35 — 2026-12-07 · « Refus du chargeur testés, carte sans mémoire refusée »
 
 - `silex-paging` : `MapFailure` et son texte quittent le chargeur ;
