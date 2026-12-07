@@ -452,7 +452,20 @@ Chacun est une version livrable, testée.
     fichier sur sa partition ; deux cas restent imparfaits : une entrée
     sans nœud « Hard Drive » qui désigne ce fichier est cachée même si elle
     vise un autre support, et si le firmware ne donne pas la partition du
-    chargeur, Silex peut figurer dans son propre menu.
+    chargeur, Silex peut figurer dans son propre menu. Sur des disques
+    clonés, la règle « la première partition qui correspond gagne » est
+    décidée par `expand_with_first` (`silex-bootmenu`), sur la suite des
+    volumes que donne le micrologiciel. Une entrée réduite au fichier
+    (premier nœud « File Path », sans support ni partition) est lancée
+    depuis le premier volume, dans le même ordre, où `LoadImage`
+    n'échoue pas (`expand_file_only`, `load_from_first`) : une image
+    refusée par la politique de sécurité arrête aussi la recherche, pour
+    être déchargée. Une entrée sans données optionnelles est lancée sans
+    options de chargement (décision de `launch`). Scénarios : `full-path`
+    (chemin complet), `file-only`, `no-options`, `arrows` (flèche bas puis
+    Entrée) ; `chainload` vérifie que la partition de l'entrée lancée est
+    MBR (le disque vvfat de QEMU) ; seule une partition GPT reste éprouvée
+    sur l'hôte seulement.
 - **Noyau en moitié haute** de l'espace d'adressage ; la mémoire vive y est
   aussi projetée, à `PHYS_OFFSET` (détail et limites ci-dessous : mémoire
   vive seulement, trous non projetés, pages de 4 Kio là où se trouve le

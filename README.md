@@ -10,7 +10,7 @@ isolés qui ne peuvent agir que sur ce qu'on leur a explicitement confié.
 Le but à long terme : démarrer sur un bureau graphique avec gestionnaire de
 fichiers, terminal, réseau, SSH et compilateur Rust.
 
-**État : 0.0.94 — jalon 1.1 terminé.** Le jalon 1.1, premier des huit de
+**État : 0.0.95 — jalon 1.1 terminé.** Le jalon 1.1, premier des huit de
 l'étape 1, est terminé ; la version 0.1.0 le publie. Silex démarre
 sous QEMU, se vérifie lui-même, écrit sur le port série et sait passer la
 main à un autre système. Il n'y a pas encore de bureau, ni de processus, ni
@@ -38,8 +38,8 @@ de fichiers : le noyau affiche ses contrôles puis arrête la machine.
   port série et arrête QEMU en échec.
 - **Vérification automatique** : une commande, `cargo xtask check`, enchaîne
   formatage, clippy, tests sur l'hôte, vérification du manuel, Miri et
-  19 scénarios QEMU qui démarrent réellement Silex et lisent sa sortie
-  série ; un 20e scénario, lent, éprouve le chien de garde du
+  23 scénarios QEMU qui démarrent réellement Silex et lisent sa sortie
+  série ; un 24e scénario, lent, éprouve le chien de garde du
   micrologiciel.
 - **Intégration continue** sur GitHub Actions, et archive de la partition
   de démarrage (`cargo xtask dist`).
@@ -88,7 +88,7 @@ particuliers) :
 ```text
 BdsDxe: loading Boot0002 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
 BdsDxe: starting Boot0002 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
-silex 0.0.94
+silex 0.0.95
 memory: 249 MiB usable
 paging: lower half unmapped
 paging: physmap aliases checked (21 pages)
@@ -238,6 +238,15 @@ L'étape 1 est découpée en huit jalons ; le jalon 1.N donne la version
     crée lui-même pour un support USB, le réseau PXE, un disque entier)
     n'est pas proposée, pas plus qu'une application du micrologiciel
     (catégorie `APP` : shell UEFI, outils du constructeur).
+- Forme des entrées lancées : chemin complet (support, partition,
+  fichier), forme courte (partition puis fichier, ci-dessous) ou fichier
+  seul (sans support ni partition) ; une entrée en fichier seul est
+  lancée depuis le premier volume, dans l'ordre que donne le
+  micrologiciel, où le chargement du fichier réussit. Une entrée sans
+  données optionnelles est lancée sans options de chargement. Tout cela
+  est éprouvé sous QEMU (scénarios `chainload`, `full-path`, `file-only`,
+  `no-options`), sur le disque de QEMU, partitionné en MBR ; une partition
+  GPT n'est éprouvée que par les tests sur l'hôte.
 - Disques clonés : une entrée de démarrage en forme courte (nœud « Hard
   Drive » puis fichier, comme l'écrivent Windows et `efibootmgr`) est
   lancée depuis la première partition qui désigne la même partition selon

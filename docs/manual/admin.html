@@ -15,7 +15,7 @@
     <p class="brand">
       <a href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><path class="logo-stone" d="M5 22 10 9.5 20 6.5 26.5 14.5 23.5 25.5 11.5 27.5Z"/><path class="logo-spark" d="M25 1.5l1.3 3.4 3.4 1.3-3.4 1.3L25 10.9l-1.3-3.4-3.4-1.3 3.4-1.3z"/></svg>Silex</a>
       <span class="sub">Manuel</span>
-      <span class="version">0.0.94</span>
+      <span class="version">0.0.95</span>
     </p>
     <nav class="site-nav" aria-label="Pages du manuel">
       <ul>
@@ -208,7 +208,7 @@ archive : /chemin/du/dépôt/target/dist/silex-&lt;version&gt;-esp.tar.gz</code>
         <ul>
           <li><strong>Lu :</strong> les variables <code>BootOrder</code> et <code>Boot####</code> ; le fichier <code>\silex\kernel.elf</code> de son propre volume, ouvert en lecture seule ; la carte mémoire, le mode graphique (GOP) et l'adresse des tables ACPI fournis par le micrologiciel.</li>
           <li><strong>Jamais modifié :</strong> le chargeur n'écrit aucune variable UEFI (ni <code>BootOrder</code>, ni <code>Boot####</code>, ni <code>BootNext</code>), n'écrit sur aucun disque et ne crée aucune entrée de démarrage pour lui-même. Pour que le micrologiciel le lance, il faut le placer sur le chemin de secours ou créer l'entrée soi-même.</li>
-          <li><strong>Lancement d'un autre système :</strong> par les services UEFI <code>LoadImage</code> et <code>StartImage</code>, avec les données optionnelles de l'entrée comme options de chargement. Silex ne charge jamais lui-même un noyau étranger.</li>
+          <li><strong>Lancement d'un autre système :</strong> par les services UEFI <code>LoadImage</code> et <code>StartImage</code>, avec les données optionnelles de l'entrée comme options de chargement (une entrée sans données optionnelles est lancée sans options ; scénario <code>no-options</code>). Silex ne charge jamais lui-même un noyau étranger.</li>
         </ul>
         <p>L'application de test <code>silex-testos</code>, elle, écrit <code>Boot0100</code> et <code>BootOrder</code>, mais uniquement dans la copie des variables d'un scénario de test ; elle n'est jamais livrée.</p>
 
@@ -216,8 +216,9 @@ archive : /chemin/du/dépôt/target/dist/silex-&lt;version&gt;-esp.tar.gz</code>
         <p>Windows et <code>efibootmgr</code> écrivent souvent des chemins « courts » : ils commencent par le nœud « Hard Drive » de la partition (numéro, début, taille, signature, format, type de signature), sans le chemin matériel qui y mène, puis le fichier — par exemple <code>HD(1,GPT,…)/\EFI\Microsoft\Boot\bootmgfw.efi</code>. <code>LoadImage</code> ne sait pas les résoudre. Le chargeur de Silex cherche donc, parmi les volumes portant un système de fichiers, la <strong>première</strong> partition dont le nœud « Hard Drive » désigne la même partition selon la règle du micrologiciel de référence, EDK2 (fonction <code>same_partition</code> de <code>silex-bootmenu</code>) : mêmes numéro de partition, format de partition et type de signature, puis même signature — ses 16 octets pour un GUID, ses 4 premiers seulement pour MBR. Un type de signature 0 (« aucune ») ne correspond jamais. Le début et la taille de la partition ne comptent pas : une partition déplacée ou agrandie qui garde son GUID (ou, en MBR, sa signature de disque et son numéro) est toujours trouvée, comme par le micrologiciel. Si aucune ne convient, il connecte une fois les pilotes de tous les contrôleurs (comme le « connect all » du micrologiciel : un micrologiciel en démarrage « rapide » ne connecte que le disque de démarrage, et la partition d'un autre disque n'a alors pas encore de volume) puis cherche une seconde et dernière fois. Il reconstruit alors le chemin complet (dans un tampon de 2 Kio). Sans partition correspondante, le lancement échoue avec <samp>boot: error: cannot start &lt;description&gt;</samp>. Les chemins complets sont passés tels quels.</p>
         <aside class="callout warning" aria-label="Attention">
           <p class="callout-title">Disques clonés</p>
-          <p>Deux disques copiés bloc à bloc portent des partitions identiques (même GUID, ou même signature MBR et même numéro) : la première trouvée par le micrologiciel est utilisée, peut-être celle de l'autre disque. Ce comportement est aussi décrit dans le README.</p>
+          <p>Deux disques copiés bloc à bloc portent des partitions identiques (même GUID, ou même signature MBR et même numéro) : la première trouvée par le micrologiciel est utilisée, peut-être celle de l'autre disque (décision <code>expand_with_first</code> de <code>silex-bootmenu</code>, sur les volumes dans l'ordre où le micrologiciel les donne). Ce comportement est aussi décrit dans le README.</p>
         </aside>
+        <p><strong>Chemin complet, fichier seul.</strong> Une entrée au chemin complet (support, partition, fichier) est donnée telle quelle à <code>LoadImage</code> (scénario <code>full-path</code>). Une entrée réduite au fichier (premier nœud « File Path », sans support ni partition) est essayée sur chaque volume (porteur d'un système de fichiers), dans l'ordre que donne le micrologiciel : le premier dont <code>LoadImage</code> n'échoue pas gagne ; une image refusée par la politique de sécurité arrête aussi la recherche, pour être déchargée (décisions <code>expand_file_only</code> et <code>load_from_first</code>, scénario <code>file-only</code>). Le disque de QEMU est partitionné en MBR : les lancements sont éprouvés sur une partition MBR (le scénario <code>chainload</code> le vérifie) ; une partition GPT ne l'est que par les tests sur l'hôte.</p>
 
         <h3 id="secure-boot">Secure Boot</h3>
         <p>Non pris en charge. Le chargeur n'est pas signé : un micrologiciel où Secure Boot est actif refuse de le démarrer. Désactiver Secure Boot pour essayer Silex sur une machine réelle n'est pas recommandé à ce stade (voir <a href="admin.html#materiel-reel">Matériel réel</a>). Si Secure Boot refuse le chargeur d'un autre système lancé depuis le menu, le résultat est un échec de lancement ordinaire.</p>
@@ -282,6 +283,10 @@ scénario panic ... ok
 scénario corrupt-kernel ... ok
 scénario menu-default ... ok
 scénario chainload ... ok
+scénario arrows ... ok
+scénario full-path ... ok
+scénario file-only ... ok
+scénario no-options ... ok
 scénario lowhalf ... ok
 scénario lowhalf-segment ... ok
 scénario wx-segment ... ok

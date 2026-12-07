@@ -1,5 +1,33 @@
 # Changelog
 
+## 0.0.95 — 2026-12-07 · « toutes les formes d'entrée »
+
+- Entrées réduites au fichier (premier nœud « File Path », sans support
+  ni partition) : lancées depuis le premier volume, dans l'ordre que donne
+  le micrologiciel, où `LoadImage` n'échoue pas ; elles échouaient
+  jusqu'ici (`boot: error: cannot start …`). Décisions pures
+  `expand_file_only` et `load_from_first` dans `silex-bootmenu` (tests
+  hôte) ; une image refusée par la politique de sécurité arrête aussi la
+  recherche, pour être déchargée.
+- Disques clonés : « la première partition qui correspond gagne » est
+  décidé par `expand_with_first` sur la suite des volumes (tests hôte),
+  et non plus par une boucle du chargeur.
+- Entrée sans données optionnelles : `launch` reçoit les données et ne
+  demande pas d'options de chargement quand elles sont vides (test hôte) ;
+  le chargeur ne décide plus rien.
+- Nouveaux scénarios QEMU : `arrows` (flèche bas puis Entrée),
+  `full-path` (chemin complet), `file-only` (fichier seul) et
+  `no-options` (sans données optionnelles). `self-entries` lance aussi
+  l'entrée « Silex on another volume », dont l'échec est signalé.
+  `silex-testos` écrit au démarrage le format de sa partition :
+  `chainload` vérifie qu'il s'agit d'une partition MBR (disque vvfat de
+  QEMU).
+- `silex-testos` : fonctionnalités `register-full-path`,
+  `register-file-only`, `register-no-options` ; lignes
+  `testos: started (no options)` et `testos: on an MBR partition`.
+- Documentation : README (formes d'entrées, 23 scénarios), conception,
+  guides de l'administrateur et du développeur, référence.
+
 ## 0.0.94 — 2026-12-07 · « le menu dit ce qu'il ne montre pas »
 
 - Entrées de 4 Kio : une variable `Boot####` est lue jusqu'à 4 Kio
