@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.0.75 — 2026-12-07 · « BitLocker : la clé de récupération sera demandée »
+
+- Avertissement en évidence là où l'on décide de lancer Windows ou un
+  Linux chiffré par Silex : limites du README (en tête), limites de la
+  conception, guide de l'utilisateur (« Choisir un système » et limites),
+  guide de l'administrateur (« Cohabitation avec d'autres systèmes »). Le
+  mécanisme en une phrase : la chaîne de démarrage mesurée change (Silex
+  s'y ajoute, PCR 4), si bien que la clé du disque scellée au TPM n'est
+  pas libérée et que la clé de récupération est demandée. Le conseil :
+  avoir la clé de récupération sous la main, ou démarrer ce système depuis
+  le menu de démarrage du micrologiciel lui-même.
+- Guide de l'administrateur : la dernière mention d'une « règle UEFI » de
+  comparaison des partitions devient la règle d'EDK2 (oubli de 0.0.73).
+
 ## 0.0.74 — 2026-12-07 · « les disques que le micrologiciel n'a pas connectés »
 
 - Une entrée en forme courte dont la partition est introuvable n'échoue

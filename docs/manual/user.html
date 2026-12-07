@@ -15,7 +15,7 @@
     <p class="brand">
       <a href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><path class="logo-stone" d="M5 22 10 9.5 20 6.5 26.5 14.5 23.5 25.5 11.5 27.5Z"/><path class="logo-spark" d="M25 1.5l1.3 3.4 3.4 1.3-3.4 1.3L25 10.9l-1.3-3.4-3.4-1.3 3.4-1.3z"/></svg>Silex</a>
       <span class="sub">Manuel</span>
-      <span class="version">0.0.74</span>
+      <span class="version">0.0.75</span>
     </p>
     <nav class="site-nav" aria-label="Pages du manuel">
       <ul>
@@ -228,6 +228,10 @@ Booting 1 in 3 s - press a number</samp></pre>
         </div>
         <p><strong>Le compte à rebours</strong> dure 3 secondes. À son terme, Silex démarre. <strong>N'importe quelle touche l'arrête</strong>, y compris une flèche ou une touche sans effet : le menu attend alors un choix, aussi longtemps qu'il le faut (le chien de garde du micrologiciel, qui redémarrerait la machine au bout de quelques minutes, est désarmé dès que le menu s'affiche).</p>
         <p>Quand on choisit un autre système, Silex demande au micrologiciel de charger et démarrer son chargeur (le gestionnaire de démarrage de Windows, GRUB, systemd-boot…), avec les options que porte l'entrée. Silex ne charge jamais lui-même un noyau étranger.</p>
+        <aside class="callout warning" aria-label="Attention">
+          <p class="callout-title">Windows avec BitLocker, Linux chiffré par le TPM : clé de récupération demandée</p>
+          <p>Un système dont le disque est chiffré avec une clé scellée au TPM (Windows avec BitLocker, Linux avec LUKS lié au TPM) <strong>demandera sa clé de récupération</strong> s'il est lancé par ce menu. La chaîne de démarrage mesurée change (Silex s'y ajoute), si bien que la clé du disque scellée au TPM n'est pas libérée et que la clé de récupération est demandée. <strong>Ayez la clé de récupération sous la main</strong> avant d'essayer, ou démarrez ce système depuis le menu de démarrage du micrologiciel lui-même.</p>
+        </aside>
 
         <h3 id="menu-echec">Quand un système ne démarre pas</h3>
         <p>Si l'autre système n'a pas pu être chargé (fichier absent, partition introuvable, refus du micrologiciel), le chargeur affiche :</p>
@@ -240,6 +244,7 @@ Booting 1 in 3 s - press a number</samp></pre>
       <section aria-labelledby="limites">
         <h2 id="limites">Limites connues</h2>
         <ul>
+          <li><strong>BitLocker, disques chiffrés par le TPM.</strong> Lancé par le menu de Silex, un tel système demande sa clé de récupération : la chaîne de démarrage mesurée change, la clé du disque scellée au TPM n'est pas libérée. Ayez la clé de récupération sous la main, ou démarrez ce système depuis le menu du micrologiciel (voir <a href="user.html#menu-choisir">Choisir un système</a>).</li>
           <li><strong>QEMU uniquement.</strong> Silex n'a jamais été démarré sur un ordinateur réel. Le menu de démarrage et le lancement des autres systèmes ne sont validés que sous QEMU avec OVMF.</li>
           <li><strong>Pas de Secure Boot.</strong> Le chargeur n'est pas signé : il ne démarre pas sur une machine où Secure Boot est actif.</li>
           <li><strong>Port série seulement.</strong> Après le passage au noyau, rien n'est dessiné à l'écran ; aucune touche n'est lue.</li>

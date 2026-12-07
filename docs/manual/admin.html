@@ -15,7 +15,7 @@
     <p class="brand">
       <a href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><path class="logo-stone" d="M5 22 10 9.5 20 6.5 26.5 14.5 23.5 25.5 11.5 27.5Z"/><path class="logo-spark" d="M25 1.5l1.3 3.4 3.4 1.3-3.4 1.3L25 10.9l-1.3-3.4-3.4-1.3 3.4-1.3z"/></svg>Silex</a>
       <span class="sub">Manuel</span>
-      <span class="version">0.0.74</span>
+      <span class="version">0.0.75</span>
     </p>
     <nav class="site-nav" aria-label="Pages du manuel">
       <ul>
@@ -176,6 +176,10 @@ archive : /chemin/du/dépôt/target/dist/silex-&lt;version&gt;-esp.tar.gz</code>
 
       <section aria-labelledby="cohabitation">
         <h2 id="cohabitation">Cohabitation avec d'autres systèmes</h2>
+        <aside class="callout warning" aria-label="Attention">
+          <p class="callout-title">BitLocker et disques scellés au TPM : clé de récupération demandée</p>
+          <p>Windows avec BitLocker, ou un Linux dont le volume LUKS est lié au TPM, <strong>demande sa clé de récupération</strong> quand il est lancé par le menu de Silex. La chaîne de démarrage mesurée change (Silex s'y ajoute, dans le PCR 4), si bien que la clé du disque scellée au TPM n'est pas libérée et que la clé de récupération est demandée. Avant d'essayer, <strong>ayez la clé de récupération sous la main</strong> (pour BitLocker : compte Microsoft, impression, ou <code>manage-bde -protectors -get C:</code>), ou démarrez ce système depuis le menu de démarrage du micrologiciel lui-même.</p>
+        </aside>
 
         <h3 id="entrees">Entrées du micrologiciel</h3>
         <p>Le micrologiciel UEFI tient la liste des systèmes démarrables dans des variables non volatiles : <code>BootOrder</code> (l'ordre, une suite d'identifiants de 16 bits) et une variable <code>Boot####</code> par entrée (<code>####</code> en hexadécimal majuscule). Chaque entrée porte des attributs, une description et un chemin de périphérique, éventuellement suivis de données optionnelles. Windows, les distributions Linux et l'outil <code>efibootmgr</code> y inscrivent leurs chargeurs.</p>
@@ -183,7 +187,7 @@ archive : /chemin/du/dépôt/target/dist/silex-&lt;version&gt;-esp.tar.gz</code>
         <ul>
           <li>elle est <strong>active</strong> (attribut <code>LOAD_OPTION_ACTIVE</code>) et <strong>non cachée</strong> (pas d'attribut <code>LOAD_OPTION_HIDDEN</code>) ;</li>
           <li>son chemin contient un nœud « fichier » (Media / File Path) ;</li>
-          <li>elle ne désigne pas le chargeur de Silex. Une entrée est prise pour Silex si son dernier nœud « fichier » est celui du chargeur (sans tenir compte de la casse des lettres ASCII ; <code>\EFI\BOOT\BOOTX64.EFI</code> est supposé si le micrologiciel ne donne pas ce chemin) <strong>et</strong> si elle n'a pas de nœud « Hard Drive » ou que ce nœud désigne la partition du chargeur (règle UEFI de comparaison des partitions, voir <a href="admin.html#chemins-courts">Chemins courts</a>). Le chargeur de secours d'un autre volume reste donc proposé (scénario <code>self-entries</code>).</li>
+          <li>elle ne désigne pas le chargeur de Silex. Une entrée est prise pour Silex si son dernier nœud « fichier » est celui du chargeur (sans tenir compte de la casse des lettres ASCII ; <code>\EFI\BOOT\BOOTX64.EFI</code> est supposé si le micrologiciel ne donne pas ce chemin) <strong>et</strong> si elle n'a pas de nœud « Hard Drive » ou que ce nœud désigne la partition du chargeur (règle d'EDK2 de comparaison des partitions, voir <a href="admin.html#chemins-courts">Chemins courts</a>). Le chargeur de secours d'un autre volume reste donc proposé (scénario <code>self-entries</code>).</li>
         </ul>
         <aside class="callout warning" aria-label="Attention">
           <p class="callout-title">Deux cas imparfaits</p>

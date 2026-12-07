@@ -389,6 +389,14 @@ Chacun est une version livrable, testée.
     et l'image n'est pas déchargée (le firmware l'a déjà fait). Dans les
     deux cas, retour au menu, compte à rebours arrêté, sélection laissée
     sur l'entrée essayée : `Entrée` la relance, `1` démarre Silex.
+  - **Disques chiffrés scellés au TPM (BitLocker, LUKS lié au TPM)** :
+    lancé par le menu de Silex, un tel système demande sa clé de
+    récupération. La chaîne de démarrage mesurée change (Silex s'y
+    ajoute, PCR 4), si bien que la clé du disque scellée au TPM n'est pas
+    libérée et que la clé de récupération est demandée. Conseil donné à
+    l'utilisateur (README, guides de l'utilisateur et de l'administrateur) :
+    avoir la clé de récupération sous la main, ou démarrer ce système
+    depuis le menu de démarrage du micrologiciel lui-même.
   - Limites : validé sous QEMU seulement tant que le matériel réel est hors
     périmètre ; le chargeur n'est pas signé, donc il ne démarre pas sur une
     machine où Secure Boot est activé. Un firmware en pagination à 5 niveaux

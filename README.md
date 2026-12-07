@@ -10,7 +10,7 @@ isolés qui ne peuvent agir que sur ce qu'on leur a explicitement confié.
 Le but à long terme : démarrer sur un bureau graphique avec gestionnaire de
 fichiers, terminal, réseau, SSH et compilateur Rust.
 
-**État : 0.0.74 — jalon 1.1 en cours.** Le jalon 1.1, premier des huit de
+**État : 0.0.75 — jalon 1.1 en cours.** Le jalon 1.1, premier des huit de
 l'étape 1, est achevé dans le code et sera publié en 0.1.0. Silex démarre
 sous QEMU, se vérifie lui-même, écrit sur le port série et sait passer la
 main à un autre système. Il n'y a pas encore de bureau, ni de processus, ni
@@ -177,6 +177,13 @@ L'étape 1 est découpée en huit jalons ; le jalon 1.N donne la version
 
 ## Limites connues
 
+- **Windows avec BitLocker, Linux chiffré avec une clé scellée au TPM** :
+  lancé par le menu de Silex, un tel système demandera sa **clé de
+  récupération**. La chaîne de démarrage mesurée change (Silex s'y
+  ajoute), si bien que la clé du disque scellée au TPM n'est pas libérée
+  et que la clé de récupération est demandée. Ayez-la sous la main avant
+  d'essayer, ou démarrez ce système depuis le menu de démarrage du
+  micrologiciel lui-même.
 - Validé sous QEMU et OVMF seulement ; jamais démarré sur un ordinateur
   réel. Le chargeur n'est pas signé et ne démarre donc pas sur une machine
   où Secure Boot est activé.
