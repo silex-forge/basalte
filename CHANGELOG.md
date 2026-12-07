@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.0.29 — 2026-12-07 · « Image refusée déchargée »
+
+- Lancement d'un autre système : `LoadImage` passe par l'appel brut des
+  services de démarrage, car `boot::load_image` (crate `uefi`) jette la
+  poignée quand le firmware répond par une erreur ; avec
+  `EFI_SECURITY_VIOLATION`, l'image est pourtant chargée et sa poignée
+  créée : elle est maintenant déchargée (`UnloadImage`). Décision pure
+  `load_image_outcome` (`Loaded`, `Refused`, `Failed`) dans
+  `silex-bootmenu`, testée. Les scénarios `chainload` (image chargée) et
+  `chainload-fail` (fichier absent) passent par ce nouvel appel ; le cas
+  `EFI_SECURITY_VIOLATION` lui-même n'est pas reproductible sous QEMU sans
+  Secure Boot (hors périmètre).
+
 ## 0.0.28 — 2026-12-07 · « Menu redessiné sobrement »
 
 - Menu : le texte n'est plus recopié en entier à chaque seconde. Règle pure
