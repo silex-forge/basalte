@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.0.25 — 2026-12-07 · « BootOrder de toute taille »
+
+- `silex-bootmenu` : `read_growing` relit une variable qui a grandi entre
+  l'annonce de sa taille et sa lecture (au plus `VARIABLE_READ_ATTEMPTS`
+  = 4 lectures, jamais au-delà de `BOOT_ORDER_MAX_BYTES`), testé ; le
+  chargeur l'utilise pour `BootOrder` au-delà de 128 identifiants au lieu
+  d'abandonner en silence à la seconde lecture.
+- `silex-testos` lit `BootOrder` quelle que soit sa taille, comme le
+  chargeur (tampon alloué, relecture bornée), au lieu de 512 octets.
+- Nouveau mode d'inscription `register-large-bootorder` et scénario
+  `large-bootorder` : 300 entrées inactives (`Boot2000`…) précèdent
+  `Boot0100` dans `BootOrder` ; le menu montre `Silex test OS` (lecture par
+  tampon alloué, prouvée : le scénario échoue si elle est neutralisée),
+  le lance, et testos constate `BootOrder` à plus de 300 identifiants.
+  Des identifiants sans variable `Boot####` ne conviennent pas : OVMF les
+  retire de `BootOrder` au démarrage suivant (309 identifiants écrits,
+  9 relus).
+
 ## 0.0.24 — 2026-12-07 · « Lancement manqué, image revenue »
 
 - Harnais : l'entrée d'un scénario devient une liste ordonnée de paires
