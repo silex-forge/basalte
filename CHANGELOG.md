@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.0.56 — 2026-12-07 · « l'archive complète »
+
+- `dist` : l'archive contient, à côté de l'arborescence de l'ESP, les
+  licences (`LICENSE-MIT`, `LICENSE-APACHE`), `README.md`, `CHANGELOG.md`
+  et le manuel (`docs/manual/`) (`create_archive`, testée sur la liste des
+  fichiers archivés) ; un de ces fichiers manquant arrête `dist` avant
+  l'archivage. Extraite telle quelle, l'archive se démarre toujours
+  (vérifié sous QEMU : `boot: ok`, code 33).
+- Manuel et plan : contenu de l'archive.
+
 ## 0.0.55 — 2026-12-07 · « refusé, puis démarré quand même : vu »
 
 - Banc de test : `run_with_timeout` remet chaque ligne une seule fois à un

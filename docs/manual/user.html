@@ -15,7 +15,7 @@
     <p class="brand">
       <a href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><path class="logo-stone" d="M5 22 10 9.5 20 6.5 26.5 14.5 23.5 25.5 11.5 27.5Z"/><path class="logo-spark" d="M25 1.5l1.3 3.4 3.4 1.3-3.4 1.3L25 10.9l-1.3-3.4-3.4-1.3 3.4-1.3z"/></svg>Silex</a>
       <span class="sub">Manuel</span>
-      <span class="version">0.0.55</span>
+      <span class="version">0.0.56</span>
     </p>
     <nav class="site-nav" aria-label="Pages du manuel">
       <ul>
@@ -129,10 +129,10 @@
           <p>L'adresse ci-dessus est celle du dépôt public prévu à la publication de la version 0.1.0. Avant cette publication, le dépôt n'est pas accessible en ligne.</p>
         </aside>
         <h3 id="obtenir-archive">Archive de la partition de démarrage</h3>
-        <p>La commande <code>cargo xtask dist</code> produit <code>target/dist/silex-&lt;version&gt;-esp.tar.gz</code> : le contenu de la partition système EFI, prêt à être donné à QEMU (voir <a href="user.html#depuis-archive">plus bas</a>). Cette archive contient deux fichiers : <code>EFI/BOOT/BOOTX64.EFI</code> (le chargeur) et <code>silex/kernel.elf</code> (le noyau).</p>
+        <p>La commande <code>cargo xtask dist</code> produit <code>target/dist/silex-&lt;version&gt;-esp.tar.gz</code> : le contenu de la partition système EFI, prêt à être donné à QEMU (voir <a href="user.html#depuis-archive">plus bas</a>). À sa racine, <code>EFI/BOOT/BOOTX64.EFI</code> (le chargeur) et <code>silex/kernel.elf</code> (le noyau) ; à côté, les licences (<code>LICENSE-MIT</code>, <code>LICENSE-APACHE</code>), <code>README.md</code>, <code>CHANGELOG.md</code> et ce manuel (<code>docs/manual/</code>), que le micrologiciel ignore.</p>
         <aside class="callout planned" aria-label="Prévu">
           <p class="callout-title">Prévu pour 0.1.0</p>
-          <p>L'archive sera jointe à chaque version publiée sur GitHub, à partir de la 0.1.0 ; elle contiendra aussi les licences, le <code>README.md</code>, le <code>CHANGELOG.md</code> et ce manuel. Aujourd'hui, il faut la produire soi-même.</p>
+          <p>L'archive sera jointe à chaque version publiée sur GitHub, à partir de la 0.1.0. Aujourd'hui, il faut la produire soi-même.</p>
         </aside>
       </section>
 

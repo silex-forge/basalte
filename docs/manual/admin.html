@@ -15,7 +15,7 @@
     <p class="brand">
       <a href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><path class="logo-stone" d="M5 22 10 9.5 20 6.5 26.5 14.5 23.5 25.5 11.5 27.5Z"/><path class="logo-spark" d="M25 1.5l1.3 3.4 3.4 1.3-3.4 1.3L25 10.9l-1.3-3.4-3.4-1.3 3.4-1.3z"/></svg>Silex</a>
       <span class="sub">Manuel</span>
-      <span class="version">0.0.55</span>
+      <span class="version">0.0.56</span>
     </p>
     <nav class="site-nav" aria-label="Pages du manuel">
       <ul>
@@ -145,7 +145,7 @@ archive : /chemin/du/dépôt/target/dist/silex-&lt;version&gt;-esp.tar.gz</code>
               <tr><td><code>target/esp/&lt;scénario&gt;/</code></td><td>la partition EFI de chaque scénario de test (avec <code>register/</code> et <code>run/</code> pour les scénarios du menu)</td></tr>
               <tr><td><code>target/ovmf-vars-&lt;scénario&gt;.fd</code></td><td>copie neuve des variables UEFI, une par scénario, refaite à chaque exécution</td></tr>
               <tr><td><code>target/dist/esp/</code></td><td>la partition EFI assemblée par <code>dist</code></td></tr>
-              <tr><td><code>target/dist/silex-&lt;version&gt;-esp.tar.gz</code></td><td>archive de <code>target/dist/esp/</code></td></tr>
+              <tr><td><code>target/dist/silex-&lt;version&gt;-esp.tar.gz</code></td><td>archive de <code>target/dist/esp/</code>, des licences, de <code>README.md</code>, de <code>CHANGELOG.md</code> et du manuel</td></tr>
             </tbody>
           </table>
         </div>
@@ -153,10 +153,7 @@ archive : /chemin/du/dépôt/target/dist/silex-&lt;version&gt;-esp.tar.gz</code>
           <p class="callout-title"><code>RUSTFLAGS</code></p>
           <p>Le noyau doit être lié à une adresse fixe (<code>-C relocation-model=static</code>). Cargo ignore le réglage de <code>.cargo/config.toml</code> pour la cible <code>x86_64-unknown-none</code> dès que <code>RUSTFLAGS</code> ou <code>CARGO_ENCODED_RUSTFLAGS</code> est définie ; <code>xtask</code> passe donc lui-même l'option au noyau, après les drapeaux hérités, par <code>CARGO_ENCODED_RUSTFLAGS</code> : vous pouvez définir <code>RUSTFLAGS</code>. Seul un <code>cargo build -p silex-kernel</code> lancé à la main avec cette variable échoue à la liaison. Le test hôte <code>kernel_elf_is_well_formed</code> sert de filet : il exige un exécutable ELF <code>ET_EXEC</code> à trois segments (RX, R, RW).</p>
         </aside>
-        <aside class="callout planned" aria-label="Prévu">
-          <p class="callout-title">Prévu pour 0.1.0</p>
-          <p>L'archive de <code>dist</code> contiendra aussi <code>LICENSE-MIT</code>, <code>LICENSE-APACHE</code>, <code>README.md</code>, <code>CHANGELOG.md</code> et ce manuel.</p>
-        </aside>
+        <p>L'archive contient, à côté de l'arborescence de la partition (<code>EFI/BOOT/BOOTX64.EFI</code>, <code>silex/kernel.elf</code>), les fichiers <code>LICENSE-MIT</code>, <code>LICENSE-APACHE</code>, <code>README.md</code>, <code>CHANGELOG.md</code> et le dossier <code>docs/manual/</code> ; extraite telle quelle, elle se démarre encore comme une partition (le micrologiciel ignore ces fichiers). Un fichier manquant dans le dépôt arrête <code>dist</code> avant l'archivage (<samp>&lt;fichier&gt; manque dans &lt;dépôt&gt;</samp>).</p>
       </section>
 
       <section aria-labelledby="esp">
