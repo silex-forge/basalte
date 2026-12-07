@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.0.42 — 2026-12-07 · « Reconnaissance de Silex prouvée de bout en bout »
+
+- `silex-testos` : fonctionnalité `register-self-entries`, qui inscrit
+  après `Boot0100` deux entrées désignant le fichier de Silex
+  (`\EFI\BOOT\BOOTX64.EFI`) : `Boot0101` `Silex on this volume` sur sa
+  propre partition, qui est celle de Silex, et `Boot0102`
+  `Silex on another volume` sur une partition à la signature forgée.
+  La construction d'une `EFI_LOAD_OPTION` est commune à toutes ses
+  entrées (`build_load_option` paramétrée, `write_entry`).
+- `silex-bootmenu` : `other_partition` (copie d'un nœud « Hard Drive »
+  dont le premier octet de signature est inversé : une autre partition
+  selon `same_partition`, MBR comme GPT ; tests sur l'hôte) et
+  `FALLBACK_LOADER_PATH`, utilisé par le chargeur et par testos ;
+  `testos::SELF_HERE` / `SELF_ELSEWHERE`.
+- Nouveau scénario `self-entries` : `3. Silex on another volume` attendu,
+  `Silex on this volume` interdit. Il échoue avec l'ancienne règle (fichier
+  seul : `attente non satisfaite … « 3. Silex on another volume »`) comme
+  sans reconnaissance (`texte interdit présent : « Silex on this volume »`).
+- Manuel : tableau et liste des scénarios.
+
 ## 0.0.41 — 2026-12-07 · « Variables SILEX_* non Unicode refusées, définitions partagées par testos, chargeur et banc »
 
 - `xtask` : les variables `SILEX_*` sont lues par `std::env::var_os`. Une
