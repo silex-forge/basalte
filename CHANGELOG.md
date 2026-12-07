@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.0.66 — 2026-12-07 · « drapeaux du noyau : l'ordre exact de cargo »
+
+- `xtask` (`build::kernel_rustflags`) : les drapeaux hérités pour le
+  noyau sont pris exactement comme cargo les prend. `CARGO_ENCODED_RUSTFLAGS`
+  définie, même vide, l'emporte : `RUSTFLAGS` est alors ignorée (elle
+  était reprise à tort quand la première était vide) ; `RUSTFLAGS` est
+  coupée sur l'espace, chaque morceau débarrassé des blancs à ses
+  extrémités (une tabulation au milieu d'un morceau y reste, comme pour
+  cargo). Tests hôte de chaque cas.
+- Limite documentée (commentaire de la fonction, guide de
+  l'administrateur, référence, guide du développeur) : `xtask` définissant
+  toujours `CARGO_ENCODED_RUSTFLAGS` pour le noyau, cargo ignore pour lui
+  les drapeaux des fichiers de configuration (`[target.x86_64-unknown-none]
+  rustflags`, `[build] rustflags`…), du dépôt comme de l'utilisateur ; on
+  passe des drapeaux au noyau par les variables d'environnement.
+
 ## 0.0.65 — 2026-12-07 · « BootInfo lu seulement s'il est projeté »
 
 - Noyau : la projection physique a des trous ; un `BootInfo` ou un
