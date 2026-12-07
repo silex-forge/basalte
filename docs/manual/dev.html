@@ -15,7 +15,7 @@
     <p class="brand">
       <a href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><path class="logo-stone" d="M5 22 10 9.5 20 6.5 26.5 14.5 23.5 25.5 11.5 27.5Z"/><path class="logo-spark" d="M25 1.5l1.3 3.4 3.4 1.3-3.4 1.3L25 10.9l-1.3-3.4-3.4-1.3 3.4-1.3z"/></svg>Silex</a>
       <span class="sub">Manuel</span>
-      <span class="version">0.0.53</span>
+      <span class="version">0.0.54</span>
     </p>
     <nav class="site-nav" aria-label="Pages du manuel">
       <ul>
@@ -503,7 +503,7 @@
           <dt><code>main.rs</code></dt>
           <dd>Analyse de la commande, orchestration de <code>build</code>, <code>run</code>, <code>test</code>, <code>dist</code> ; copie neuve et inscriptible des variables OVMF par scénario ; choix de KVM (<code>/dev/kvm</code> ouvrable en écriture, sauf <code>SILEX_NO_KVM=1</code>) et processeur virtuel <code>la57=off</code> ; rapport d'échec avec la sortie série.</dd>
           <dt><code>build.rs</code></dt>
-          <dd>Appels à <code>cargo build --release -p &lt;paquet&gt; --target &lt;cible&gt;</code> (avec <code>--features</code>), lecture de l'artefact dans <code>target/&lt;cible&gt;/release/</code> ; assemblage des ESP (dossier vidé puis rempli).</dd>
+          <dd>Appels à <code>cargo build --release --locked --target-dir &lt;dossier&gt; -p &lt;paquet&gt; --target &lt;cible&gt;</code> (avec <code>--features</code>), lecture de l'artefact dans <code>&lt;dossier&gt;/&lt;cible&gt;/release/</code> ; le dossier est <code>target/</code> pour une construction sans fonctionnalité, <code>target/variants/&lt;fonctionnalités&gt;/</code> sinon (<code>variant_target_dir</code>) ; assemblage des ESP (dossier vidé puis rempli, échec d'effacement signalé) et vérification de celle de <code>dist</code> (<code>verify_plain_esp</code>).</dd>
           <dt><code>check.rs</code></dt>
           <dd>Liste des étapes, fonction pure des dossiers <code>lib/*</code> et des crates binaires présentes ; <code>MIRI_TOOLCHAIN</code> ; exécution avec entrée standard fermée.</dd>
           <dt><code>ovmf.rs</code></dt>
@@ -517,7 +517,7 @@
         </dl>
         <aside class="callout planned" aria-label="Prévu">
           <p class="callout-title">Prévu pour 0.1.0</p>
-          <p>Commande <code>bump</code> ; étape <code>docs</code> ; option <code>--slow</code> de <code>test</code> ; <code>--locked</code> et <code>--target-dir</code> explicites ; archive enrichie ; constantes partagées (port et codes de sortie, titre du menu) définies une seule fois.</p>
+          <p>Commande <code>bump</code> ; étape <code>docs</code> ; option <code>--slow</code> de <code>test</code> ; archive enrichie ; constantes partagées (port et codes de sortie, titre du menu) définies une seule fois.</p>
         </aside>
       </section>
 

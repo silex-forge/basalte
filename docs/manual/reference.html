@@ -15,7 +15,7 @@
     <p class="brand">
       <a href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><path class="logo-stone" d="M5 22 10 9.5 20 6.5 26.5 14.5 23.5 25.5 11.5 27.5Z"/><path class="logo-spark" d="M25 1.5l1.3 3.4 3.4 1.3-3.4 1.3L25 10.9l-1.3-3.4-3.4-1.3 3.4-1.3z"/></svg>Silex</a>
       <span class="sub">Manuel</span>
-      <span class="version">0.0.53</span>
+      <span class="version">0.0.54</span>
     </p>
     <nav class="site-nav" aria-label="Pages du manuel">
       <ul>
@@ -73,7 +73,7 @@
               <tr><td><code>cargo xtask build</code></td><td>Compile <code>silex-boot</code> et <code>silex-kernel</code> en <code>--release</code> et assemble <code>target/esp/boot</code>. Affiche <samp>ESP assemblée : &lt;chemin&gt;</samp>.</td><td>chaîne stable et ses cibles</td></tr>
               <tr><td><code>cargo xtask run</code></td><td>Comme <code>build</code>, puis démarre QEMU avec une fenêtre, sortie série sur le terminal, sans délai. Affiche ensuite <samp>QEMU terminé (&lt;statut&gt;)</samp>.</td><td>+ QEMU, OVMF</td></tr>
               <tr><td><code>cargo xtask test</code></td><td>Compile le chargeur et <code>silex-testos</code>, puis exécute chaque scénario QEMU sans fenêtre (noyau recompilé avec les fonctionnalités du scénario) ; affiche <samp>scénario &lt;nom&gt; ... ok</samp> ou <samp>... FAILED : &lt;raison&gt;</samp>. N'arrête pas au premier échec.</td><td>+ QEMU, OVMF</td></tr>
-              <tr><td><code>cargo xtask dist</code></td><td>Comme <code>build</code>, puis crée <code>target/dist/silex-&lt;version&gt;-esp.tar.gz</code> (contenu de <code>target/esp/boot</code>) par la commande <code>tar</code>. Affiche <samp>archive : &lt;chemin&gt;</samp>.</td><td>chaîne stable, <code>tar</code></td></tr>
+              <tr><td><code>cargo xtask dist</code></td><td>Compile lui-même le chargeur et le noyau sans fonctionnalité, assemble <code>target/dist/esp/</code>, vérifie qu'elle contient exactement ces deux binaires (sinon <samp>erreur : archive refusée : …</samp>, code 1), puis crée <code>target/dist/silex-&lt;version&gt;-esp.tar.gz</code> par la commande <code>tar</code>. Affiche <samp>archive : &lt;chemin&gt;</samp>.</td><td>chaîne stable, <code>tar</code></td></tr>
             </tbody>
           </table>
         </div>
@@ -294,11 +294,14 @@
             <caption>Dossiers sous <code>target/</code></caption>
             <thead><tr><th scope="col">Chemin</th><th scope="col">Contenu</th></tr></thead>
             <tbody>
-              <tr><td><code>target/esp/boot/</code></td><td>Partition de <code>build</code>, <code>run</code>, <code>dist</code> et du scénario <code>boot</code></td></tr>
+              <tr><td><code>target/&lt;cible&gt;/release/</code></td><td>Artefacts des constructions sans fonctionnalité, seuls lus par <code>build</code>, <code>run</code> et <code>dist</code></td></tr>
+              <tr><td><code>target/variants/&lt;fonctionnalités&gt;/&lt;cible&gt;/release/</code></td><td>Artefacts d'une construction avec fonctionnalités (noms triés, joints par <code>+</code>)</td></tr>
+              <tr><td><code>target/esp/boot/</code></td><td>Partition de <code>build</code>, <code>run</code> et du scénario <code>boot</code></td></tr>
               <tr><td><code>target/esp/&lt;scénario&gt;/</code></td><td>Partition d'un scénario sans inscription</td></tr>
               <tr><td><code>target/esp/&lt;scénario&gt;/register/</code>, <code>run/</code></td><td>Partitions d'inscription et d'exécution vérifiée des scénarios du menu</td></tr>
               <tr><td><code>target/ovmf-vars-&lt;scénario&gt;.fd</code></td><td>Variables UEFI du scénario (copie neuve à chaque exécution)</td></tr>
-              <tr><td><code>target/dist/silex-&lt;version&gt;-esp.tar.gz</code></td><td>Archive de <code>target/esp/boot</code></td></tr>
+              <tr><td><code>target/dist/esp/</code></td><td>Partition assemblée par <code>dist</code>, que lui seul écrit</td></tr>
+              <tr><td><code>target/dist/silex-&lt;version&gt;-esp.tar.gz</code></td><td>Archive de <code>target/dist/esp/</code></td></tr>
             </tbody>
           </table>
         </div>

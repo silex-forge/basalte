@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.0.54 — 2026-12-07 · « une variante, un dossier »
+
+- `xtask` : chaque construction avec fonctionnalités (auto-tests du noyau
+  et du chargeur, modes d'inscription de `silex-testos`) a son propre
+  dossier cible, `target/variants/<fonctionnalités>` (noms triés, joints
+  par `+` ; `variant_target_dir`, testée) ; les artefacts de
+  `target/<cible>/release/`, que lisent `build`, `run` et `dist`, ne sont
+  plus écrits que par des constructions simples. Avant, un `dist` ou un
+  `run` lancé pendant un `test` pouvait reprendre un chargeur
+  `selftest-truncate` laissé au même chemin (constaté : empreinte du
+  chargeur changée par `cargo xtask test`, inchangée désormais).
+- `xtask` : chaque appel de cargo qui compile passe `--locked` et un
+  `--target-dir` explicite, celui d'où `xtask` lit les artefacts
+  (`target_dir`, seule définition de `<racine>/target`) — constructions et
+  étapes de `check` hormis `fmt` ; tests de la ligne de commande.
+- `dist` compile lui-même le chargeur et le noyau sans fonctionnalité juste
+  avant d'archiver, assemble sa propre partition `target/dist/esp/`, la
+  relit et refuse d'archiver (`archive refusée : …`) si elle n'est pas
+  exactement ces deux binaires (`verify_plain_esp`, testée).
+- Manuel et plan : dossiers `target/variants/` et `target/dist/esp/`,
+  sortie de `dist`, options passées à cargo.
+
 ## 0.0.53 — 2026-12-07 · « un délai invalide est une erreur »
 
 - `xtask` : `SILEX_TEST_TIMEOUT` est lu strictement (`parse_timeout`,
