@@ -460,10 +460,15 @@ Chacun est une version livrable, testée.
     décidée par `expand_with_first` (`silex-bootmenu`), sur la suite des
     volumes que donne le micrologiciel. Une entrée réduite au fichier
     (premier nœud « File Path », sans support ni partition) est lancée
-    depuis le premier volume, dans le même ordre, où `LoadImage`
-    n'échoue pas (`expand_file_only`, `load_from_first`) : une image
-    refusée par la politique de sécurité arrête aussi la recherche, pour
-    être déchargée. Une entrée sans données optionnelles est lancée sans
+    depuis le premier volume où `LoadImage` n'échoue pas
+    (`expand_file_only`, `load_from_first`), les volumes étant pris dans
+    l'ordre d'EDK2 (`BmExpandFileDevicePath`, décidé par
+    `in_expansion_order`) : supports amovibles, puis fixes, puis volumes
+    sans périphérique bloc, l'ordre du firmware dans chaque classe ; une
+    image refusée par la politique de sécurité arrête aussi la recherche,
+    pour être déchargée. Si aucun volume ne convient, tous les
+    contrôleurs sont connectés une fois et la recherche refaite une fois
+    (`load_connecting_once`, scénario `reconnect-file-only`). Une entrée sans données optionnelles est lancée sans
     options de chargement (décision de `launch`). Scénarios : `full-path`
     (chemin complet), `file-only`, `no-options`, `arrows` (flèche bas puis
     Entrée) ; `chainload` vérifie que la partition de l'entrée lancée est

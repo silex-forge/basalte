@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.0.101 — 2026-12-07 · « le fichier seul, comme EDK2 »
+
+- Entrées réduites au fichier : les volumes sont essayés dans l'ordre
+  d'EDK2 (`BmExpandFileDevicePath`) — supports amovibles, puis disques
+  fixes, puis volumes sans périphérique bloc, l'ordre du micrologiciel
+  dans chaque classe — et non plus dans le seul ordre des poignées.
+  Décision pure `in_expansion_order` (`MediaKind`) dans `silex-bootmenu`,
+  tests hôte ; le chargeur lit `RemovableMedia` du périphérique bloc de
+  chaque volume.
+- Si aucun volume ne convient, tous les contrôleurs sont connectés une
+  fois et la recherche refaite une fois, comme pour les partitions des
+  entrées en forme courte : décision pure `load_connecting_once`, tests
+  hôte. Nouveau scénario QEMU `reconnect-file-only` (volume déconnecté
+  par `silex-testos`) ; il échoue avec le chargeur précédent.
+- Le commentaire du chargeur qui disait suivre EDK2 sans le faire est
+  corrigé ; README (25 scénarios), conception, guides de
+  l'administrateur et du développeur à jour.
+
 ## 0.0.100 — 2026-12-07 · « gris clair sur noir »
 
 - Après une image qui a rendu la main, le chargeur réinitialise la
