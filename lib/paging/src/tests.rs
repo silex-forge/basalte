@@ -1,8 +1,9 @@
 use std::vec::Vec;
 
 use crate::{
-    CR4_LA57, FrameAllocator, MapError, Mapper, PageFlags, PageSize, PhysAddr, Table, TableAccess,
-    VirtAddr, uses_five_level_paging,
+    CR4_LA57, FrameAllocator, LOWER_HALF_ENTRIES, MapError, Mapper, PageFlags, PageSize, PhysAddr,
+    Table, TableAccess, VirtAddr, clear_lower_half, lower_half_is_clear, root_from_cr3,
+    uses_five_level_paging,
 };
 
 /// Double de test (accès aux tables) : la trame `n` vit à l'adresse `n * 4096`.
@@ -414,4 +415,41 @@ fn five_level_paging_is_detected_from_cr4_la57() {
     assert!(!uses_five_level_paging(0));
     // PAE (bit 5) et PGE (bit 7) seuls : 4 niveaux.
     assert!(!uses_five_level_paging(0x20 | (1 << 7)));
+}
+
+#[test]
+fn root_from_cr3_keeps_only_the_table_address() {
+    // PCD (bit 4), PWT (bit 3) et un PCID (bits 0..=11) sont ignorés.
+    assert_eq!(
+        root_from_cr3(0x0000_0000_0123_4018),
+        PhysAddr::new(0x0123_4000)
+    );
+    assert_eq!(root_from_cr3(0x8000_0000_0000_0FFF), PhysAddr::new(0));
+    assert_eq!(
+        root_from_cr3(u64::MAX),
+        PhysAddr::new(0x000F_FFFF_FFFF_F000)
+    );
+}
+
+#[test]
+fn clearing_the_lower_half_keeps_the_upper_half() {
+    let mut root: Table = [0x1003; 512];
+    assert!(!lower_half_is_clear(&root));
+    clear_lower_half(&mut root);
+    assert_eq!(LOWER_HALF_ENTRIES, 256);
+    assert!(root[..256].iter().all(|e| *e == 0));
+    assert!(root[256..].iter().all(|e| *e == 0x1003));
+    assert!(lower_half_is_clear(&root));
+}
+
+#[test]
+fn a_single_lower_half_entry_is_detected() {
+    let mut root: Table = [0; 512];
+    root[511] = 0x2003;
+    assert!(lower_half_is_clear(&root), "la moitié haute ne compte pas");
+    root[255] = 1;
+    assert!(!lower_half_is_clear(&root));
+    root[255] = 0;
+    root[0] = 0x8000_0000_0000_0000;
+    assert!(!lower_half_is_clear(&root), "toute valeur non nulle compte");
 }

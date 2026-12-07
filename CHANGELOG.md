@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.0.20 — 2026-12-07 · « Le noyau retire la moitié basse »
+
+- Le noyau reprend la main dès son entrée (module `takeover`, seul lieu de
+  son `unsafe` processeur) : GDT propre en lecture seule (nul, code 64 bits,
+  données ; bits « accédé » déjà posés), `CS` rechargé par retour lointain
+  et registres de données rechargés ; IDT vide (`lidt` de limite 0) —
+  jusqu'au jalon 1.3, toute exception finit en triple faute ; entrées 0 à
+  255 de la table racine (atteinte par la projection physique) mises à
+  zéro, puis `CR3` rechargé (et `CR4.PGE` basculé s'il est actif) pour
+  vider la TLB. La projection identité du firmware (RWX sous OVMF) ne
+  survit plus au passage de relais.
+- Après la ligne mémoire, le noyau relit la table racine et affiche
+  `paging: lower half unmapped` seulement si la moitié basse est vide
+  (panique sinon) ; le scénario `boot` exige cette ligne.
+- Nouvelle fonctionnalité `selftest-lowhalf` et scénario `lowhalf` : le
+  noyau lit un octet à `0x1000` ; la faute de page, sans IDT, finit en
+  triple faute et QEMU (`-no-reboot`) s'arrête avec le code 0, épinglé
+  (`EXIT_TRIPLE_FAULT`). `lowhalf: STILL MAPPED` et `boot: ok` y sont
+  interdits.
+- `silex-paging` : `LOWER_HALF_ENTRIES`, `clear_lower_half`,
+  `lower_half_is_clear` et `root_from_cr3`, testés sur l'hôte ; le noyau
+  dépend désormais de `silex-paging` (crate interne, aucune dépendance
+  tierce).
+
 ## 0.0.19 — 2026-12-07 · « Projection physique sans alias inscriptible du noyau »
 
 - La projection de toute la mémoire physique à `PHYS_OFFSET` ne donne plus

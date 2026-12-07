@@ -26,6 +26,26 @@ pub const fn uses_five_level_paging(cr4: u64) -> bool {
 /// Une table de pages : 512 entrées de 64 bits.
 pub type Table = [u64; 512];
 
+/// Entrées de la table racine qui couvrent la moitié basse (canonique
+/// positive) de l'espace d'adressage.
+pub const LOWER_HALF_ENTRIES: usize = 256;
+
+/// Table racine désignée par une valeur de `CR3` (bits de contrôle ignorés).
+pub const fn root_from_cr3(cr3: u64) -> PhysAddr {
+    frame_of(cr3)
+}
+
+/// Retire toute la moitié basse : entrées 0 à 255 de la table racine à zéro.
+pub fn clear_lower_half(root: &mut Table) {
+    root[..LOWER_HALF_ENTRIES].fill(0);
+}
+
+/// Vrai si aucune entrée de la moitié basse de la table racine n'est
+/// renseignée (toute valeur non nulle compte, présente ou non).
+pub fn lower_half_is_clear(root: &Table) -> bool {
+    root[..LOWER_HALF_ENTRIES].iter().all(|entry| *entry == 0)
+}
+
 /// Fournit des trames physiques de 4 Kio.
 pub trait FrameAllocator {
     /// Alloue une trame, ou `None` si la mémoire est épuisée.

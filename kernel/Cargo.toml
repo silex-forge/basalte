@@ -16,9 +16,13 @@ bench = false
 [features]
 # Panique volontaire juste après la bannière (scénario de test `panic`).
 selftest-panic = []
+# Lecture volontaire à l'adresse 0x1000 après le retrait de la moitié basse
+# (scénario de test `lowhalf`) : doit finir en triple faute.
+selftest-lowhalf = []
 
 [dependencies]
 silex-boot-info = { path = "../lib/boot-info" }
+silex-paging = { path = "../lib/paging" }
 silex-uart16550 = { path = "../lib/uart16550" }
 
 [lints]

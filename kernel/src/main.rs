@@ -6,6 +6,7 @@
 mod console;
 mod exit;
 mod port;
+mod takeover;
 
 use core::fmt::Write;
 use core::panic::PanicInfo;
@@ -19,9 +20,12 @@ use port::X86Ports;
 const BYTES_PER_MIB: u64 = 1024 * 1024;
 
 /// Point d'entrée, appelé par le chargeur avec `rsp = KERNEL_STACK_TOP`,
-/// interruptions coupées et NX actif.
+/// interruptions coupées et NX actif. Commence par reprendre la main sur
+/// le processeur (GDT, IDT, retrait de la moitié basse) : ensuite, plus rien
+/// de la moitié basse n'est accessible.
 #[unsafe(no_mangle)]
 pub extern "sysv64" fn _start(boot_info: &'static BootInfo) -> ! {
+    takeover::take_over();
     println!("silex {}", env!("CARGO_PKG_VERSION"));
     if cfg!(feature = "selftest-panic") {
         panic!("selftest");
@@ -31,6 +35,16 @@ pub extern "sysv64" fn _start(boot_info: &'static BootInfo) -> ! {
     }
     let usable = usable_bytes(regions(boot_info));
     println!("memory: {} MiB usable", usable / BYTES_PER_MIB);
+    if !takeover::lower_half_is_unmapped() {
+        panic!("lower half still present in the root table");
+    }
+    println!("paging: lower half unmapped");
+    if cfg!(feature = "selftest-lowhalf") {
+        println!("lowhalf: probing");
+        let _ = takeover::probe_low_byte();
+        println!("lowhalf: STILL MAPPED");
+        exit_qemu(ExitCode::Failure);
+    }
     println!("boot: ok");
     exit_qemu(ExitCode::Success)
 }
