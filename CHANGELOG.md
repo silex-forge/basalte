@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.0.6 — 2026-12-07 · « Lecture des exécutables ELF64 »
+
+- Nouvelle crate `silex-elf` (`lib/elf`, `no_std`, sans `unsafe`) : lecture d'un
+  exécutable ELF64 x86-64 petit-boutiste de type `ET_EXEC`, point d'entrée et
+  segments `PT_LOAD` (adresse, taille en mémoire, données, permissions).
+- Erreurs typées `ElfError` avec `Display` en anglais, réutilisable par le
+  chargeur ; aucune indexation ni arithmétique d'offset pouvant paniquer.
+- Premier passage réel de l'étape Miri de `cargo xtask check`.
+
 ## 0.0.5 — 2026-12-07 · « Miri au bon endroit »
 
 - `cargo xtask check` : les paquets testés sous Miri sont nommés
