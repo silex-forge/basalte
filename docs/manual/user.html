@@ -15,7 +15,7 @@
     <p class="brand">
       <a href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><path class="logo-stone" d="M5 22 10 9.5 20 6.5 26.5 14.5 23.5 25.5 11.5 27.5Z"/><path class="logo-spark" d="M25 1.5l1.3 3.4 3.4 1.3-3.4 1.3L25 10.9l-1.3-3.4-3.4-1.3 3.4-1.3z"/></svg>Silex</a>
       <span class="sub">Manuel</span>
-      <span class="version">0.0.99</span>
+      <span class="version">0.0.100</span>
     </p>
     <nav class="site-nav" aria-label="Pages du manuel">
       <ul>
@@ -240,7 +240,7 @@ Booting 1 in 3 s - press a number</samp></pre>
 <pre class="output"><samp>boot: error: cannot start &lt;description&gt;</samp></pre>
         <p>S'il a démarré puis rendu la main au menu, quel que soit le code qu'il rend, ce n'est pas un échec :</p>
 <pre class="output"><samp>boot: &lt;description&gt; returned</samp></pre>
-        <p>Un système qui a rendu la main a pu laisser l'écran dans un autre état (couleurs, mode, curseur) : la console est alors réinitialisée, écran effacé, avant la ligne <samp>returned</samp>.</p>
+        <p>Un système qui a rendu la main a pu laisser l'écran dans un autre état (couleurs, mode, curseur) : la console est alors réinitialisée, écran effacé, et remise en gris clair sur noir avant la ligne <samp>returned</samp>. Le micrologiciel repasse aussi la console dans son premier mode texte (80 colonnes sur 25 lignes sous EDK2) : le menu peut alors occuper une zone plus petite qu'avant le lancement.</p>
         <p>Dans les deux cas, le menu est réaffiché <strong>sans compte à rebours</strong> : il attend une touche. La sélection (<samp>&gt;</samp>) reste sur le système qui vient d'être essayé : <kbd>Entrée</kbd> le relance. Silex reste toujours démarrable par <kbd>1</kbd>.</p>
       </section>
 

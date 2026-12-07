@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.0.100 — 2026-12-07 · « gris clair sur noir »
+
+- Après une image qui a rendu la main, le chargeur réinitialise la
+  console puis la remet explicitement en gris clair sur noir : la
+  réinitialisation d'EDK2 ne remet que le fond à noir et garde la couleur
+  du texte choisie par l'image (un texte noir aurait rendu le menu
+  invisible).
+- `silex-testos` (`register-return`) laisse la console en jaune sur bleu
+  avant de rendre la main ; le scénario `returns` attend, sur la ligne du
+  retour, l'effacement de l'écran et la séquence du gris clair sur noir
+  qu'écrit le terminal série d'OVMF (`ESC[0m ESC[37m ESC[40m`). Sans la
+  remise explicite, seule la séquence jaune sur noir apparaît et le
+  scénario échoue.
+- Guide de l'utilisateur : la console revient aussi au premier mode
+  texte (80 × 25 sous EDK2). Conception et guide du développeur à jour.
+
 ## 0.0.99 — 2026-12-07 · « la touche attend le menu »
 
 - Scénario `self-entries` : `1` était envoyé dès la ligne

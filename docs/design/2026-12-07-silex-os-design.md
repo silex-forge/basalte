@@ -411,7 +411,10 @@ Chacun est une version livrable, testée.
     deux cas, retour au menu, compte à rebours arrêté, sélection laissée
     sur l'entrée essayée : `Entrée` la relance, `1` démarre Silex. Après
     une image qui a rendu la main, la console est réinitialisée (écran
-    effacé, état par défaut) avant cette ligne. Avant chaque premier
+    effacé, état par défaut, mode texte 0 de 80 × 25 sous EDK2) et remise
+    explicitement en gris clair sur noir — la réinitialisation d'EDK2 ne
+    remet que le fond à noir et garde la couleur du texte de l'image —
+    avant cette ligne. Avant chaque premier
     affichage du menu (au démarrage, puis à chaque retour), les touches en
     attente sont jetées : une touche frappée avant que le menu soit
     visible ne lance rien.
