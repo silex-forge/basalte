@@ -15,7 +15,7 @@
     <p class="brand">
       <a href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><path class="logo-stone" d="M5 22 10 9.5 20 6.5 26.5 14.5 23.5 25.5 11.5 27.5Z"/><path class="logo-spark" d="M25 1.5l1.3 3.4 3.4 1.3-3.4 1.3L25 10.9l-1.3-3.4-3.4-1.3 3.4-1.3z"/></svg>Silex</a>
       <span class="sub">Manuel</span>
-      <span class="version">0.0.85</span>
+      <span class="version">0.0.86</span>
     </p>
     <nav class="site-nav" aria-label="Pages du manuel">
       <ul>
@@ -187,8 +187,9 @@ boot: ok</samp></pre>
     -drive if=pflash,format=raw,readonly=on,file=/usr/share/edk2/x64/OVMF_CODE.4m.fd \
     -drive if=pflash,format=raw,file=ovmf-vars.fd \
     -drive format=raw,file=fat:rw:silex-esp \
-    -serial stdio -device isa-debug-exit,iobase=0xf4,iosize=0x04 -no-reboot</code></pre>
-        <p>Le fichier des variables UEFI est copié parce que le micrologiciel y écrit ; le modèle installé par la distribution doit rester intact. Avec KVM, remplacez <code>-cpu max,la57=off</code> par <code>-cpu host,la57=off -accel kvm</code> ; <code>la57=off</code> n'offre pas la pagination à 5 niveaux, que le chargeur refuse. Pour n'avoir aucune fenêtre, ajoutez <code>-display none</code>.</p>
+    -serial stdio -device isa-debug-exit,iobase=0xf4,iosize=0x04 -no-reboot \
+    -netdev user,id=net0,restrict=on -device e1000e,netdev=net0,romfile=</code></pre>
+        <p>Le fichier des variables UEFI est copié parce que le micrologiciel y écrit ; le modèle installé par la distribution doit rester intact. Avec KVM, remplacez <code>-cpu max,la57=off</code> par <code>-cpu host,la57=off -accel kvm</code> ; <code>la57=off</code> n'offre pas la pagination à 5 niveaux, que le chargeur refuse. Pour n'avoir aucune fenêtre, ajoutez <code>-display none</code>. La carte réseau est déclarée sans sa ROM de démarrage (<code>romfile=</code> vide), sur un réseau isolé (<code>restrict=on</code>) : le micrologiciel n'essaie pas de démarrer par le réseau (PXE) quand une option échoue. <code>-nic none</code> aurait le même effet, mais avec QEMU 11.1 et KVM la machine gèle alors parfois avant même le chargeur.</p>
       </section>
 
       <section aria-labelledby="menu">

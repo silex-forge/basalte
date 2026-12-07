@@ -15,7 +15,7 @@
     <p class="brand">
       <a href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><path class="logo-stone" d="M5 22 10 9.5 20 6.5 26.5 14.5 23.5 25.5 11.5 27.5Z"/><path class="logo-spark" d="M25 1.5l1.3 3.4 3.4 1.3-3.4 1.3L25 10.9l-1.3-3.4-3.4-1.3 3.4-1.3z"/></svg>Silex</a>
       <span class="sub">Manuel</span>
-      <span class="version">0.0.85</span>
+      <span class="version">0.0.86</span>
     </p>
     <nav class="site-nav" aria-label="Pages du manuel">
       <ul>
@@ -538,7 +538,7 @@
           <dt><code>ovmf.rs</code></dt>
           <dd><code>locate_ovmf</code> : variables d'environnement, puis emplacements connus ; l'erreur liste tous les chemins essayés.</dd>
           <dt><code>qemu.rs</code></dt>
-          <dd><code>QemuCommand</code>, constructeur qui ne lance rien et produit les arguments.</dd>
+          <dd><code>QemuCommand</code>, constructeur qui ne lance rien et produit les arguments. La carte réseau est une <code>e1000e</code> sans ROM sur un réseau utilisateur isolé : pas de tentative PXE après une option refusée ; <code>-nic none</code> a été essayé et écarté (gels intermittents de QEMU 11.1 sous KVM, mesurés dans un lancement sur quatre environ).</dd>
           <dt><code>runner.rs</code></dt>
           <dd><code>run_with_timeout</code> : lecture de la sortie ligne à ligne dans un fil, écriture de chaque texte d'entrée quand son déclencheur apparaît dans une ligne reçue après l'envoi du précédent (et son attente écoulée) ; chaque ligne est remise une fois à un observateur qui répond <code>Watch::Continue</code>, <code>Watch::Stop</code> (arrêt immédiat, <code>RunEnd::Stopped</code>) ou <code>Watch::StopAfter(délai)</code> (arrêt après un délai de grâce, <code>RunEnd::Matched</code>) ; sinon fin du processus (<code>RunEnd::Exited</code>) ou délai (<code>RunEnd::TimedOut</code>). Le processus est toujours tué et attendu, et la fin de sa sortie recueillie (500 ms au plus).</dd>
           <dt><code>scenario.rs</code></dt>
@@ -614,9 +614,10 @@
 <span class="prompt">$ </span>qemu-system-x86_64 -machine q35 -cpu max,la57=off -m 256M \
     -drive if=pflash,format=raw,readonly=on,file=/usr/share/edk2/x64/OVMF_CODE.4m.fd \
     -drive if=pflash,format=raw,file=target/vars-debug.fd \
-    -drive format=raw,file=fat:rw:target/esp/boot \
+    -drive format=raw,file=fat:rw:target/run/esp \
     -serial stdio -device isa-debug-exit,iobase=0xf4,iosize=0x04 \
     -no-reboot -display none \
+    -netdev user,id=net0,restrict=on -device e1000e,netdev=net0,romfile= \
     -d int,cpu_reset -D target/qemu.log</code></pre>
         <ul>
           <li><code>-d int,cpu_reset -D target/qemu.log</code> journalise chaque exception et l'état du processeur à la réinitialisation. La journalisation des exceptions n'est complète qu'en émulation : n'ajoutez pas <code>-accel kvm</code>.</li>

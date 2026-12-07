@@ -15,7 +15,7 @@
     <p class="brand">
       <a href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><path class="logo-stone" d="M5 22 10 9.5 20 6.5 26.5 14.5 23.5 25.5 11.5 27.5Z"/><path class="logo-spark" d="M25 1.5l1.3 3.4 3.4 1.3-3.4 1.3L25 10.9l-1.3-3.4-3.4-1.3 3.4-1.3z"/></svg>Silex</a>
       <span class="sub">Manuel</span>
-      <span class="version">0.0.85</span>
+      <span class="version">0.0.86</span>
     </p>
     <nav class="site-nav" aria-label="Pages du manuel">
       <ul>
@@ -130,7 +130,7 @@
         <h2 id="construire">Construire</h2>
         <p>Les commandes se lancent depuis n'importe quel dossier du dépôt (celles que <code>xtask</code> lance à son tour partent toujours de la racine) ; <code>cargo xtask</code> est un alias défini dans <code>.cargo/config.toml</code> (<code>run --locked -p xtask --</code>) : un <code>Cargo.lock</code> en retard sur les manifestes est refusé (<samp>error: cannot update the lock file … because --locked was passed to prevent this</samp>) au lieu d'être récrit en silence.</p>
 <pre><code><span class="prompt">$ </span>cargo xtask build
-ESP assemblée : /chemin/du/dépôt/target/esp/boot</code></pre>
+ESP assemblée : /chemin/du/dépôt/target/run/esp</code></pre>
         <p><code>build</code> compile <code>silex-boot</code> (cible <code>x86_64-unknown-uefi</code>) et <code>silex-kernel</code> (cible <code>x86_64-unknown-none</code>) en mode <code>--release</code>, puis assemble la partition système EFI dans un dossier. Chaque appel de Cargo lancé par <code>xtask</code> reçoit <code>--locked</code> (jamais de mise à jour implicite de <code>Cargo.lock</code>) et <code>--target-dir</code> explicite : les artefacts sont toujours lus là où Cargo vient de les écrire, quel que soit <code>CARGO_TARGET_DIR</code>. Une construction avec fonctionnalités (auto-tests du noyau ou du chargeur, modes d'inscription de <code>silex-testos</code>) a son propre dossier, <code>target/variants/&lt;fonctionnalités&gt;/</code> : les chemins lus par <code>build</code>, <code>run</code> et <code>dist</code> ne sont écrits que par des constructions sans fonctionnalité, même pendant un <code>test</code>. <code>dist</code> compile lui-même ces deux binaires juste avant d'archiver, assemble sa propre partition dans <code>target/dist/esp/</code>, la relit, et refuse d'archiver (<samp>archive refusée : …</samp>) si elle n'est pas exactement ces deux binaires :</p>
 <pre><code><span class="prompt">$ </span>cargo xtask dist
 archive : /chemin/du/dépôt/target/dist/silex-&lt;version&gt;-esp.tar.gz</code></pre>
@@ -142,7 +142,8 @@ archive : /chemin/du/dépôt/target/dist/silex-&lt;version&gt;-esp.tar.gz</code>
               <tr><td><code>target/x86_64-unknown-uefi/release/silex-boot.efi</code></td><td>le chargeur</td></tr>
               <tr><td><code>target/x86_64-unknown-none/release/silex-kernel</code></td><td>le noyau (ELF)</td></tr>
               <tr><td><code>target/variants/&lt;fonctionnalités&gt;/</code></td><td>les constructions avec fonctionnalités (noms triés, joints par <code>+</code>), par exemple <code>target/variants/selftest-la57/</code></td></tr>
-              <tr><td><code>target/esp/boot/</code></td><td>la partition EFI du démarrage normal</td></tr>
+              <tr><td><code>target/run/esp/</code></td><td>la partition EFI de <code>build</code> et <code>run</code></td></tr>
+              <tr><td><code>target/run/ovmf-vars.fd</code></td><td>copie neuve des variables UEFI de <code>run</code>, refaite à chaque lancement</td></tr>
               <tr><td><code>target/esp/&lt;scénario&gt;/</code></td><td>la partition EFI de chaque scénario de test (avec <code>register/</code> et <code>run/</code> pour les scénarios du menu)</td></tr>
               <tr><td><code>target/ovmf-vars-&lt;scénario&gt;.fd</code></td><td>copie neuve des variables UEFI, une par scénario, refaite à chaque exécution</td></tr>
               <tr><td><code>target/dist/esp/</code></td><td>la partition EFI assemblée par <code>dist</code></td></tr>

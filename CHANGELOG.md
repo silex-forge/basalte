@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.0.86 — 2026-12-07 · « build et run à part, pas de démarrage par le réseau »
+
+- `cargo xtask build` et `cargo xtask run` ont leur propre partition,
+  `target/run/esp/`, et leur propre fichier de variables UEFI,
+  `target/run/ovmf-vars.fd` : une fenêtre de `run` ouverte pendant
+  `cargo xtask test` ne voit plus sa partition ni ses variables récrites
+  par le scénario `boot`, qui garde `target/esp/boot/` et
+  `target/ovmf-vars-boot.fd` (test de l'hôte : aucun chemin de `build` et
+  `run` n'est celui d'un scénario, ni dans l'un d'eux).
+- La machine virtuelle de l'outillage n'essaie plus de démarrer par le
+  réseau (PXE) après chaque option refusée : la carte réseau est une
+  `e1000e` sans ROM (`romfile=` vide), sur un réseau utilisateur isolé
+  (`-netdev user,id=net0,restrict=on`) ; test de l'hôte sur les
+  arguments. `-nic none`, d'abord essayé, a été écarté : avec QEMU 11.1
+  et KVM, la machine gelait au démarrage du micrologiciel dans un
+  lancement sur quatre environ (scénarios en échec par délai dépassé),
+  débloquée par la seule connexion au moniteur ; aucun gel en vingt
+  essais avec ce réseau. Suite des scénarios : 70 s avant, 59 s et 62 s
+  après.
+- Manuel : fichiers produits, commandes QEMU à la main (guide du
+  développeur, guide de l'utilisateur), sortie de `build`, README.
+
 ## 0.0.85 — 2026-12-07 · « une archive reproductible et anonyme, complète »
 
 - `cargo xtask dist` produit une archive reproductible et anonyme :
