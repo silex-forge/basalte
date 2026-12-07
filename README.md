@@ -10,7 +10,7 @@ isolés qui ne peuvent agir que sur ce qu'on leur a explicitement confié.
 Le but à long terme : démarrer sur un bureau graphique avec gestionnaire de
 fichiers, terminal, réseau, SSH et compilateur Rust.
 
-**État : 0.0.104 — jalon 1.1 terminé.** Le jalon 1.1, premier des huit de
+**État : 0.0.105 — jalon 1.1 terminé.** Le jalon 1.1, premier des huit de
 l'étape 1, est terminé ; la version 0.1.0 le publie. Silex démarre
 sous QEMU, se vérifie lui-même, écrit sur le port série et sait passer la
 main à un autre système. Il n'y a pas encore de bureau, ni de processus, ni
@@ -88,7 +88,7 @@ particuliers) :
 ```text
 BdsDxe: loading Boot0002 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
 BdsDxe: starting Boot0002 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
-silex 0.0.104
+silex 0.0.105
 memory: 249 MiB usable
 paging: lower half unmapped
 paging: physmap aliases checked (21 pages)
@@ -118,7 +118,7 @@ retard est refusé au lieu d'être récrit en silence.
 | `cargo xtask test --slow` | Les seuls scénarios lents (`watchdog`, environ 6 minutes). |
 | `cargo xtask test <nom>…` | Les seuls scénarios nommés, lents compris. |
 | `cargo xtask test --list` | Chaque scénario, `normal` ou `lent`, et ce qu'il prouve. |
-| `cargo xtask dist` | Crée `target/dist/silex-<version>-esp.tar.gz` (partition, licences, `README.md`, `CHANGELOG.md`, `docs/dependencies.md`, manuel, conception et plans), reproductible : deux constructions du même commit donnent la même archive, octet pour octet ; affiche `archive : <chemin>`. |
+| `cargo xtask dist` | Crée `target/dist/silex-<version>-esp.tar.gz` (partition, licences, `README.md`, `CHANGELOG.md`, `docs/dependencies.md`, manuel, conception et plans), reproductible : deux constructions du même commit donnent la même archive, octet pour octet ; refuse un arbre de travail modifié (fichier suivi modifié ou nouveau fichier non ignoré), pour que l'archive soit toujours celle d'un commit ; affiche `archive : <chemin>`. |
 | `cargo xtask docs` | Vérifie le manuel HTML ; affiche `manuel vérifié : <n> fichiers, version <X.Y.Z>`. |
 | `cargo xtask bump <X.Y.Z>` | Écrit la version partout où elle figure, sauf `CHANGELOG.md` ; affiche `version écrite : <chemin>` par fichier. |
 

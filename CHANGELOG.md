@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.0.105 — 2026-12-07 · « même commit, même archive »
+
+- `cargo xtask dist` refuse, avant toute construction, un arbre de
+  travail qui diffère de `HEAD` (fichier suivi modifié ou nouveau fichier
+  non ignoré) : `archive refusée : arbre de travail modifié (<n>
+  fichiers : …)`, cinq fichiers nommés au plus. Une archive est ainsi
+  toujours celle d'un commit. Décision pure `dirty_tree_refusal`, tests
+  hôte.
+- README, guides de l'utilisateur et de l'administrateur, référence à
+  jour.
+
 ## 0.0.104 — 2026-12-07 · « mêmes commandes partout »
 
 - Emplacements d'OVMF connus : le guide de l'administrateur et le README
