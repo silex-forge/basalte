@@ -3,7 +3,7 @@
 Un système d'exploitation écrit de zéro en Rust : micro-noyau à capacités,
 léger, rapide, sans couche de rétrocompatibilité.
 
-**État : 0.0.8 — jalon 1.1 en cours.** Les briques de la chaîne de
+**État : 0.0.9 — jalon 1.1 en cours.** Les briques de la chaîne de
 démarrage sont construites et testées sur l'hôte (`cargo xtask check` :
 formatage, clippy, tests, Miri) ; rien ne démarre encore. Le document de conception décrit l'architecture, la feuille de route et le détail de la
 première étape (le noyau) :

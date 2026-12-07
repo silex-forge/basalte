@@ -1,0 +1,9 @@
+[package]
+name = "silex-paging"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Adresses typées et construction des tables de pages x86_64 (no_std)"
+
+[lints]
+workspace = true

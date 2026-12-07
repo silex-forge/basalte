@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.0.9 — 2026-12-07 · « Adresses typées et construction des tables de pages »
+
+- Nouvelle crate `silex-paging` (`lib/paging`, `no_std`, sans `unsafe`) :
+  `PhysAddr`, `VirtAddr` (canonique, sinon `NonCanonical`), `PageFlags`,
+  `PageSize` (4 Kio, 2 Mio).
+- `Mapper` générique sur `FrameAllocator` et `TableAccess`, donc testable sur
+  l'hôte : `map`, `map_range` et `translate`. Tables intermédiaires mises à zéro,
+  présentes et inscriptibles (+ utilisateur si demandé) ; bit NX sur les pages
+  non exécutables ; pages inscriptibles et exécutables refusées.
+- Erreurs typées `MapError` : `OutOfFrames`, `AlreadyMapped` (y compris conflit
+  avec une page de 2 Mio), `Misaligned` (adresses, longueur, débordement),
+  `WritableExecutable`. Rien n'est alloué sur une erreur de validation.
+
 ## 0.0.8 — 2026-12-07 · « Carte mémoire déterministe »
 
 - `normalize` : supprime les entrées vides, trie par `(début, nature)`, ne

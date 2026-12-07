@@ -1,0 +1,255 @@
+//! Construction des tables de pages x86_64 à 4 niveaux.
+
+use crate::addr::{PhysAddr, VirtAddr};
+
+const PRESENT: u64 = 1 << 0;
+const WRITABLE: u64 = 1 << 1;
+const USER: u64 = 1 << 2;
+const HUGE: u64 = 1 << 7;
+const GLOBAL: u64 = 1 << 8;
+const NO_EXECUTE: u64 = 1 << 63;
+/// Bits 12..=51 : adresse physique de la trame pointée.
+const ADDR_MASK: u64 = 0x000F_FFFF_FFFF_F000;
+
+const SIZE_4K: u64 = 4096;
+const SIZE_2M: u64 = 2 * 1024 * 1024;
+
+/// Une table de pages : 512 entrées de 64 bits.
+pub type Table = [u64; 512];
+
+/// Fournit des trames physiques de 4 Kio.
+pub trait FrameAllocator {
+    /// Alloue une trame, ou `None` si la mémoire est épuisée.
+    fn allocate_frame(&mut self) -> Option<PhysAddr>;
+}
+
+/// Donne accès au contenu d'une table à partir de son adresse physique.
+pub trait TableAccess {
+    /// Table stockée dans la trame `frame`.
+    fn table(&mut self, frame: PhysAddr) -> &mut Table;
+}
+
+/// Droits d'une projection (la lecture est toujours permise).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct PageFlags {
+    /// Écriture permise.
+    pub writable: bool,
+    /// Exécution permise (sinon bit NX).
+    pub executable: bool,
+    /// Accessible en mode utilisateur.
+    pub user: bool,
+    /// Entrée globale (survit aux changements d'espace d'adressage).
+    pub global: bool,
+}
+
+/// Taille d'une page projetée.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum PageSize {
+    /// 4 Kio (feuille au niveau 1).
+    Size4K,
+    /// 2 Mio (feuille au niveau 2).
+    Size2M,
+}
+
+impl PageSize {
+    /// Taille en octets.
+    pub const fn bytes(self) -> u64 {
+        match self {
+            Self::Size4K => SIZE_4K,
+            Self::Size2M => SIZE_2M,
+        }
+    }
+}
+
+/// Échec d'une projection.
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+pub enum MapError {
+    /// Plus de trame disponible pour une table intermédiaire.
+    OutOfFrames,
+    /// La page (ou une page plus grande qui la couvre) est déjà projetée.
+    AlreadyMapped,
+    /// Adresse, longueur ou plage non conforme à la taille de page.
+    Misaligned,
+    /// Page à la fois inscriptible et exécutable.
+    WritableExecutable,
+}
+
+/// Construit les tables de pages à partir d'une racine (PML4) déjà mise à zéro.
+pub struct Mapper<'a, A: FrameAllocator, T: TableAccess> {
+    root: PhysAddr,
+    alloc: &'a mut A,
+    access: &'a mut T,
+}
+
+/// Indice dans la table du niveau `level` (4 = PML4 ... 1 = table de pages).
+const fn index(virt: VirtAddr, level: u32) -> usize {
+    ((virt.as_u64() >> (12 + 9 * (level - 1))) & 0x1FF) as usize
+}
+
+const fn frame_of(entry: u64) -> PhysAddr {
+    PhysAddr::new(entry & ADDR_MASK)
+}
+
+fn leaf_entry(phys: PhysAddr, size: PageSize, flags: PageFlags) -> u64 {
+    let mut e = (phys.as_u64() & ADDR_MASK) | PRESENT;
+    if size == PageSize::Size2M {
+        e |= HUGE;
+    }
+    if flags.writable {
+        e |= WRITABLE;
+    }
+    if flags.user {
+        e |= USER;
+    }
+    if flags.global {
+        e |= GLOBAL;
+    }
+    if !flags.executable {
+        e |= NO_EXECUTE;
+    }
+    e
+}
+
+fn flags_of(entry: u64) -> PageFlags {
+    PageFlags {
+        writable: entry & WRITABLE != 0,
+        executable: entry & NO_EXECUTE == 0,
+        user: entry & USER != 0,
+        global: entry & GLOBAL != 0,
+    }
+}
+
+impl<'a, A: FrameAllocator, T: TableAccess> Mapper<'a, A, T> {
+    /// `root` doit désigner une table déjà mise à zéro.
+    pub fn new(root: PhysAddr, alloc: &'a mut A, access: &'a mut T) -> Self {
+        Self {
+            root,
+            alloc,
+            access,
+        }
+    }
+
+    /// Descend d'un niveau depuis `table` ; crée la table suivante si besoin.
+    fn next_table(
+        &mut self,
+        table: PhysAddr,
+        idx: usize,
+        user: bool,
+    ) -> Result<PhysAddr, MapError> {
+        let entry = self.access.table(table)[idx];
+        if entry & PRESENT != 0 {
+            if entry & HUGE != 0 {
+                return Err(MapError::AlreadyMapped);
+            }
+            if user && entry & USER == 0 {
+                self.access.table(table)[idx] = entry | USER;
+            }
+            return Ok(frame_of(entry));
+        }
+        let frame = self.alloc.allocate_frame().ok_or(MapError::OutOfFrames)?;
+        self.access.table(frame).fill(0);
+        let mut e = (frame.as_u64() & ADDR_MASK) | PRESENT | WRITABLE;
+        if user {
+            e |= USER;
+        }
+        self.access.table(table)[idx] = e;
+        Ok(frame)
+    }
+
+    /// Projette une page de `size` octets de `virt` vers `phys`.
+    pub fn map(
+        &mut self,
+        virt: VirtAddr,
+        phys: PhysAddr,
+        size: PageSize,
+        flags: PageFlags,
+    ) -> Result<(), MapError> {
+        if flags.writable && flags.executable {
+            return Err(MapError::WritableExecutable);
+        }
+        if !virt.as_u64().is_multiple_of(size.bytes())
+            || !phys.as_u64().is_multiple_of(size.bytes())
+        {
+            return Err(MapError::Misaligned);
+        }
+        let pdpt = self.next_table(self.root, index(virt, 4), flags.user)?;
+        let pd = self.next_table(pdpt, index(virt, 3), flags.user)?;
+        let (leaf_table, leaf_idx) = match size {
+            PageSize::Size2M => (pd, index(virt, 2)),
+            PageSize::Size4K => {
+                let pt = self.next_table(pd, index(virt, 2), flags.user)?;
+                (pt, index(virt, 1))
+            }
+        };
+        let slot = &mut self.access.table(leaf_table)[leaf_idx];
+        if *slot & PRESENT != 0 {
+            return Err(MapError::AlreadyMapped);
+        }
+        *slot = leaf_entry(phys, size, flags);
+        Ok(())
+    }
+
+    /// Projette `len` octets (multiple de `size`) page par page.
+    pub fn map_range(
+        &mut self,
+        virt: VirtAddr,
+        phys: PhysAddr,
+        len: u64,
+        size: PageSize,
+        flags: PageFlags,
+    ) -> Result<(), MapError> {
+        let step = size.bytes();
+        if !len.is_multiple_of(step) {
+            return Err(MapError::Misaligned);
+        }
+        if len == 0 {
+            return Ok(());
+        }
+        // Aucun débordement ni franchissement du trou canonique avant de commencer.
+        let last = len - step;
+        let last_virt = virt
+            .as_u64()
+            .checked_add(last)
+            .ok_or(MapError::Misaligned)?;
+        VirtAddr::new(last_virt).map_err(|_| MapError::Misaligned)?;
+        phys.as_u64().checked_add(len).ok_or(MapError::Misaligned)?;
+        let mut offset = 0;
+        while offset < len {
+            let v = VirtAddr::new(virt.as_u64() + offset).map_err(|_| MapError::Misaligned)?;
+            self.map(v, PhysAddr::new(phys.as_u64() + offset), size, flags)?;
+            offset += step;
+        }
+        Ok(())
+    }
+
+    /// Adresse physique et droits de la page qui couvre `virt`, si elle existe.
+    pub fn translate(&mut self, virt: VirtAddr) -> Option<(PhysAddr, PageFlags)> {
+        let mut table = self.root;
+        for level in [4, 3] {
+            let entry = self.access.table(table)[index(virt, level)];
+            if entry & PRESENT == 0 || entry & HUGE != 0 {
+                // Les pages de 1 Gio ne sont pas gérées.
+                return None;
+            }
+            table = frame_of(entry);
+        }
+        let entry = self.access.table(table)[index(virt, 2)];
+        if entry & PRESENT == 0 {
+            return None;
+        }
+        if entry & HUGE != 0 {
+            let offset = virt.as_u64() & (SIZE_2M - 1);
+            let base = entry & ADDR_MASK & !(SIZE_2M - 1);
+            return Some((PhysAddr::new(base + offset), flags_of(entry)));
+        }
+        let entry = self.access.table(frame_of(entry))[index(virt, 1)];
+        if entry & PRESENT == 0 {
+            return None;
+        }
+        let offset = virt.as_u64() & (SIZE_4K - 1);
+        Some((
+            PhysAddr::new(frame_of(entry).as_u64() + offset),
+            flags_of(entry),
+        ))
+    }
+}
