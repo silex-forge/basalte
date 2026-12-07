@@ -62,6 +62,15 @@ fn load_kernel_gdt() {
     // `KERNEL_CODE` et reprend juste après, dans le même code ; les registres
     // de données reçoivent `KERNEL_DATA`. La pile ne sert qu'au retour
     // lointain, qui dépile ce qu'il a empilé.
+    //
+    // Correct quelle que soit l'attribution des registres : la seule entrée
+    // en registre est `pointer`, lue par la première instruction (`lgdt`)
+    // et plus jamais ensuite ; les sélecteurs sont des constantes (`const`),
+    // pas des registres ; `tmp` est déclaré `out` (et non `lateout`), donc
+    // jamais attribué au registre d'une entrée, et il reçoit le sélecteur de
+    // données juste avant de le copier dans les registres de segment. Aucun
+    // registre n'est ainsi écrit avant la dernière lecture d'une entrée qui
+    // pourrait le partager.
     unsafe {
         asm!(
             "lgdt [{pointer}]",
@@ -70,15 +79,16 @@ fn load_kernel_gdt() {
             "push {tmp}",
             "retfq",
             "2:",
-            "mov ds, {data:x}",
-            "mov es, {data:x}",
-            "mov ss, {data:x}",
-            "mov fs, {data:x}",
-            "mov gs, {data:x}",
+            "mov {tmp:e}, {data}",
+            "mov ds, {tmp:x}",
+            "mov es, {tmp:x}",
+            "mov ss, {tmp:x}",
+            "mov fs, {tmp:x}",
+            "mov gs, {tmp:x}",
             pointer = in(reg) &raw const pointer,
             code = const KERNEL_CODE,
-            data = in(reg) u64::from(KERNEL_DATA),
-            tmp = lateout(reg) _,
+            data = const KERNEL_DATA,
+            tmp = out(reg) _,
             options(preserves_flags),
         );
     }

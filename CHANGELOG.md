@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.0.31 — 2026-12-07 · « Chargement de la GDT sûr par construction »
+
+- Noyau, `takeover::load_kernel_gdt` : le registre temporaire du bloc
+  assembleur était déclaré `lateout` alors qu'il était écrit (adresse de
+  reprise du retour lointain) avant la dernière lecture de l'entrée qui
+  portait le sélecteur de données ; un allocateur de registres qui les
+  aurait confondus aurait chargé `DS`/`SS` avec les bits bas d'une adresse
+  de code (#GP sans IDT : triple faute). Le sélecteur de données est
+  maintenant une constante (`const`) copiée dans le temporaire, déclaré
+  `out`, juste avant les `mov` vers les registres de segment ; la seule
+  entrée en registre (`pointer`) n'est lue que par `lgdt`. Le commentaire
+  `SAFETY` explique pourquoi le bloc est juste pour toute attribution.
+- Revue de tous les blocs `asm!` du noyau et du chargeur (même classe de
+  défaut, options `nomem`, `nostack`, `preserves_flags`, `noreturn`) :
+  aucun autre défaut.
+
 ## 0.0.30 — 2026-12-07 · « Manuel HTML »
 
 - Manuel HTML dans `docs/manual/` : accueil, guides de l'utilisateur, de
