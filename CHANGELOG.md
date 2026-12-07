@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.0.39 — 2026-12-07 · « Refus de la pagination à 5 niveaux éprouvé »
+
+- Chargeur : fonctionnalité `selftest-la57`, qui ajoute le bit `LA57` au
+  `CR4` lu avant la décision du mode de pagination
+  (`memory::paging_mode_cr4`) ; le prédicat, le refus et le message sont
+  ceux de toute exécution.
+- Nouveau scénario `la57` (chargeur compilé avec `selftest-la57` par le
+  mécanisme `boot_features` déjà utilisé par `lowhalf-segment`) : attendu
+  `boot: error: unsupported paging mode`, `boot: ok` interdit ; vert sous
+  KVM et sous TCG (`SILEX_NO_KVM=1`). Avant la fonctionnalité, il échouait
+  sur `texte interdit présent : « boot: ok »`.
+- Seule la lecture matérielle de `CR4` sur un micrologiciel réellement en
+  5 niveaux reste non éprouvée ; conception (§ 6.3) et manuel (scénarios,
+  messages, note sur la pagination à 5 niveaux) le disent désormais.
+
 ## 0.0.38 — 2026-12-07 · « Lancement : rien de déchargé après StartImage, avertissements de LoadImage acceptés »
 
 - `silex-bootmenu::launch` décide de l'enchaînement du lancement d'un autre

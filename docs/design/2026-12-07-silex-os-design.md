@@ -356,8 +356,11 @@ Chacun est une version livrable, testée.
     machine où Secure Boot est activé. Un firmware en pagination à 5 niveaux
     (`CR4.LA57`) est refusé (`unsupported paging mode`) ; les scénarios QEMU
     n'offrent jamais LA57 au processeur virtuel (`la57=off`, avec KVM comme
-    avec TCG), et ce refus n'est pas éprouvé sous QEMU : l'OVMF installé
-    reste en pagination à 4 niveaux même quand LA57 lui est offert. Une
+    avec TCG). L'OVMF installé reste en pagination à 4 niveaux même quand
+    LA57 lui est offert : le refus est éprouvé par le scénario `la57`, dont
+    le chargeur (fonctionnalité `selftest-la57`) ajoute `LA57` au `CR4` lu
+    avant la décision ; seule la lecture matérielle de `CR4` reste non
+    éprouvée. Une
     entrée en forme courte est lancée depuis la première partition dont le
     nœud « Hard Drive » correspond (règle UEFI : numéro, début, taille,
     format, type et signature) ; sur des disques clonés, ce peut être celle

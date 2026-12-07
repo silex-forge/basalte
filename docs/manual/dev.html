@@ -15,7 +15,7 @@
     <p class="brand">
       <a href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><path class="logo-stone" d="M5 22 10 9.5 20 6.5 26.5 14.5 23.5 25.5 11.5 27.5Z"/><path class="logo-spark" d="M25 1.5l1.3 3.4 3.4 1.3-3.4 1.3L25 10.9l-1.3-3.4-3.4-1.3 3.4-1.3z"/></svg>Silex</a>
       <span class="sub">Manuel</span>
-      <span class="version">0.0.38</span>
+      <span class="version">0.0.39</span>
     </p>
     <nav class="site-nav" aria-label="Pages du manuel">
       <ul>
@@ -465,6 +465,7 @@
               <tr><td><code>lowhalf</code></td><td>noyau avec <code>selftest-lowhalf</code></td><td><samp>paging: lower half unmapped</samp>, <samp>lowhalf: probing</samp> ; interdits : <samp>lowhalf: STILL MAPPED</samp>, <samp>boot: ok</samp></td><td>0</td><td>la moitié basse n'est plus projetée : la lecture à <code>0x1000</code> provoque une triple faute</td></tr>
               <tr><td><code>wx-segment</code></td><td>dernier segment <code>PT_LOAD</code> du noyau (données, RW) rendu aussi exécutable</td><td><samp>boot: error: cannot map kernel: writable and executable segment</samp> ; interdit : <samp>boot: ok</samp></td><td>—</td><td>le chargeur refuse un segment inscriptible et exécutable, avec cette raison (avant le constructeur de tables, qui le refuserait aussi)</td></tr>
               <tr><td><code>lowhalf-segment</code></td><td>dernier segment <code>PT_LOAD</code> du noyau déplacé à <code>0x400000</code></td><td><samp>boot: error: cannot map kernel: segment below kernel base</samp>, puis <samp>boot: freed</samp> (chargeur compilé avec <code>selftest</code>) ; interdits : <samp>boot: ok</samp>, <samp>boot: LEAKED</samp></td><td>—</td><td>le chargeur refuse un segment dans la moitié basse, en donne la raison, et rend au micrologiciel tout ce qu'il avait déjà alloué (segments précédents, tables de pages)</td></tr>
+              <tr><td><code>la57</code></td><td>chargeur compilé avec <code>selftest-la57</code> : le bit <code>LA57</code> est ajouté au <code>CR4</code> lu, seule entrée de la décision</td><td><samp>boot: error: unsupported paging mode</samp> ; interdit : <samp>boot: ok</samp></td><td>—</td><td>le chargeur refuse un micrologiciel en pagination à 5 niveaux, avec ce message, et ne lance pas le noyau ; seule la lecture matérielle de <code>CR4</code> reste non éprouvée</td></tr>
             </tbody>
           </table>
         </div>
@@ -480,13 +481,13 @@
             <li>Un scénario de carte mémoire tronquée (fonctionnalité <code>selftest-truncate</code> du chargeur).</li>
           </ul>
         </aside>
-        <p>Il n'y a pas de scénario pour le refus de la pagination à 5 niveaux : l'OVMF de la machine de développement (<code>edk2-ovmf</code> 202608) reste en pagination à 4 niveaux même quand LA57 est offert au processeur virtuel, si bien que ce chemin ne peut pas être exercé ; tous les scénarios tournent avec <code>la57=off</code>.</p>
+        <p>Le refus de la pagination à 5 niveaux est éprouvé par le scénario <code>la57</code> sans que le micrologiciel passe en 5 niveaux : l'OVMF de la machine de développement (<code>edk2-ovmf</code> 202608) reste en pagination à 4 niveaux même quand LA57 est offert au processeur virtuel. La fonctionnalité <code>selftest-la57</code> du chargeur ne modifie que la valeur de <code>CR4</code> donnée à la décision (<code>memory::paging_mode_cr4</code>) ; le prédicat <code>uses_five_level_paging</code>, le refus et le message sont ceux de toute exécution. Seule la lecture matérielle de <code>CR4</code> sur un micrologiciel réellement en 5 niveaux n'est pas éprouvée. Tous les scénarios tournent avec <code>la57=off</code>.</p>
 
         <h3 id="ajouter-scenario">Ajouter un scénario</h3>
         <ol>
           <li>Écrire d'abord le test du verdict dans <code>xtask/src/scenario.rs</code> : une sortie conforme acceptée, chaque écart refusé (ligne manquante, texte interdit, mauvais code, délai). Mettre à jour <code>scenarios_are_the_known_ones</code>.</li>
           <li>Ajouter le <code>Scenario</code> à <code>scenarios()</code> : <code>name</code>, <code>kernel_features</code>, <code>boot_features</code> (vide : le chargeur commun ; sinon un chargeur compilé pour ce seul scénario), <code>kernel_image</code> (<code>KernelImage::Built</code>, <code>Garbage</code>, <code>LowerHalfSegment</code> ou <code>WritableExecutableSegment</code>, préparés par <code>xtask/src/build.rs</code>), <code>expects</code> (<code>Expect::Contains</code> ou <code>Expect::UsableMib</code>, vérifiés dans l'ordre), <code>exit_code</code> (<code>Some(code)</code>, ou <code>None</code> pour arrêter dès les attentes satisfaites), <code>forbids</code>, <code>register_testos</code>, <code>input</code> (texte envoyé une fois sur l'entrée de QEMU après <samp>Silex boot menu</samp>).</li>
-          <li>Si le noyau doit se comporter autrement, ajouter une fonctionnalité <code>selftest-&lt;nom&gt;</code> à <code>kernel/Cargo.toml</code>, testée par <code>cfg!(feature = "…")</code> dans le noyau. Le noyau de chaque scénario est compilé avec ses fonctionnalités. De même pour le chargeur (<code>boot/Cargo.toml</code>) : sa fonctionnalité <code>selftest</code> compte, avant <code>boot()</code> puis après son échec, les pages que la carte UEFI montre tenues (ni libres ni services de démarrage, <code>silex_boot_info::held_pages</code>) et affiche <samp>boot: freed</samp> si les deux comptes sont égaux, <samp>boot: LEAKED &lt;n&gt; pages</samp> sinon.</li>
+          <li>Si le noyau doit se comporter autrement, ajouter une fonctionnalité <code>selftest-&lt;nom&gt;</code> à <code>kernel/Cargo.toml</code>, testée par <code>cfg!(feature = "…")</code> dans le noyau. Le noyau de chaque scénario est compilé avec ses fonctionnalités. De même pour le chargeur (<code>boot/Cargo.toml</code>) : sa fonctionnalité <code>selftest-la57</code> marque LA57 dans le <code>CR4</code> lu (scénario <code>la57</code>) ; sa fonctionnalité <code>selftest</code> compte, avant <code>boot()</code> puis après son échec, les pages que la carte UEFI montre tenues (ni libres ni services de démarrage, <code>silex_boot_info::held_pages</code>) et affiche <samp>boot: freed</samp> si les deux comptes sont égaux, <samp>boot: LEAKED &lt;n&gt; pages</samp> sinon.</li>
           <li>Lancer <code>cargo xtask test</code>, voir le scénario échouer pour la bonne raison, implémenter, le voir passer.</li>
         </ol>
       </section>

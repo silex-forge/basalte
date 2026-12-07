@@ -15,7 +15,7 @@
     <p class="brand">
       <a href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><path class="logo-stone" d="M5 22 10 9.5 20 6.5 26.5 14.5 23.5 25.5 11.5 27.5Z"/><path class="logo-spark" d="M25 1.5l1.3 3.4 3.4 1.3-3.4 1.3L25 10.9l-1.3-3.4-3.4-1.3 3.4-1.3z"/></svg>Silex</a>
       <span class="sub">Manuel</span>
-      <span class="version">0.0.38</span>
+      <span class="version">0.0.39</span>
     </p>
     <nav class="site-nav" aria-label="Pages du manuel">
       <ul>
@@ -289,6 +289,7 @@ scénario chainload ... ok
 scénario lowhalf ... ok
 scénario lowhalf-segment ... ok
 scénario wx-segment ... ok
+scénario la57 ... ok
 scénario chainload-fail ... ok
 scénario returns ... ok
 scénario large-bootorder ... ok</code></pre>
@@ -327,7 +328,7 @@ panic: &lt;message&gt;
 <pre><code><span class="prompt">$ </span>SILEX_NO_KVM=1 SILEX_TEST_TIMEOUT=180 cargo xtask test</code></pre>
         <aside class="callout note" aria-label="Note">
           <p class="callout-title">Pagination à 5 niveaux</p>
-          <p>En émulation, <code>-cpu max</code> offrirait la pagination à 5 niveaux (LA57) ; un micrologiciel qui l'activerait ferait échouer chaque démarrage par <samp>boot: error: unsupported paging mode</samp>, car le chargeur ne construit que des tables à 4 niveaux et refuse proprement ce mode. L'outillage passe donc toujours <code>la57=off</code>, avec ou sans KVM. Ce refus n'est pas couvert par un scénario : avec l'OVMF de la machine de développement (paquet <code>edk2-ovmf</code> 202608), le micrologiciel reste en pagination à 4 niveaux même quand LA57 lui est offert, ce qui ne permet pas de l'exercer.</p>
+          <p>En émulation, <code>-cpu max</code> offrirait la pagination à 5 niveaux (LA57) ; un micrologiciel qui l'activerait ferait échouer chaque démarrage par <samp>boot: error: unsupported paging mode</samp>, car le chargeur ne construit que des tables à 4 niveaux et refuse proprement ce mode. L'outillage passe donc toujours <code>la57=off</code>, avec ou sans KVM. Avec l'OVMF de la machine de développement (paquet <code>edk2-ovmf</code> 202608), le micrologiciel reste en pagination à 4 niveaux même quand LA57 lui est offert ; le refus est donc éprouvé par le scénario <code>la57</code>, dont le chargeur (fonctionnalité <code>selftest-la57</code>) ajoute le bit LA57 au <code>CR4</code> lu. Seule la lecture matérielle de <code>CR4</code> sur un micrologiciel réellement en 5 niveaux reste non éprouvée.</p>
         </aside>
       </section>
 
