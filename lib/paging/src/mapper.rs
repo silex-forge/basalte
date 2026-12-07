@@ -13,6 +13,9 @@ const ADDR_MASK: u64 = 0x000F_FFFF_FFFF_F000;
 
 const SIZE_4K: u64 = 4096;
 const SIZE_2M: u64 = 2 * 1024 * 1024;
+/// Première adresse physique qu'une entrée ne peut plus désigner (bits 12
+/// à 51 : 52 bits d'adresse physique au plus).
+const PHYS_LIMIT: u64 = 1 << 52;
 
 /// Bit `LA57` de `CR4` : pagination à 5 niveaux active.
 pub const CR4_LA57: u64 = 1 << 12;
@@ -140,6 +143,9 @@ pub enum MapError {
     Misaligned,
     /// Page à la fois inscriptible et exécutable.
     WritableExecutable,
+    /// Adresse physique (ou fin de plage) au-delà de 2^52 : hors de ce
+    /// qu'une entrée de table peut désigner.
+    PhysAddrTooHigh,
 }
 
 impl core::fmt::Display for MapError {
@@ -149,6 +155,7 @@ impl core::fmt::Display for MapError {
             Self::AlreadyMapped => "page already mapped",
             Self::Misaligned => "misaligned or out-of-range address",
             Self::WritableExecutable => "writable and executable page",
+            Self::PhysAddrTooHigh => "physical address beyond 52 bits",
         })
     }
 }
@@ -235,7 +242,8 @@ impl<'a, A: FrameAllocator, T: TableAccess> Mapper<'a, A, T> {
         Ok(frame)
     }
 
-    /// Projette une page de `size` octets de `virt` vers `phys`.
+    /// Projette une page de `size` octets de `virt` vers `phys` ; refuse
+    /// une page qui finirait au-delà de 2^52 (`PhysAddrTooHigh`).
     pub fn map(
         &mut self,
         virt: VirtAddr,
@@ -250,6 +258,9 @@ impl<'a, A: FrameAllocator, T: TableAccess> Mapper<'a, A, T> {
             || !phys.as_u64().is_multiple_of(size.bytes())
         {
             return Err(MapError::Misaligned);
+        }
+        if !phys_range_fits(phys, size.bytes()) {
+            return Err(MapError::PhysAddrTooHigh);
         }
         let pdpt = self.next_table(self.root, index(virt, 4), flags.user)?;
         let pd = self.next_table(pdpt, index(virt, 3), flags.user)?;
@@ -269,6 +280,13 @@ impl<'a, A: FrameAllocator, T: TableAccess> Mapper<'a, A, T> {
     }
 
     /// Projette `len` octets (multiple de `size`) page par page.
+    ///
+    /// Vérifie d'abord toute la plage : longueur multiple de `size`, plage
+    /// virtuelle sans débordement et dans une seule moitié canonique (sans
+    /// franchir le trou), plage physique sous 2^52. Une erreur ensuite, en
+    /// cours de route (`OutOfFrames`, `AlreadyMapped`), laisse projetées les
+    /// pages déjà posées : à l'appelant de défaire ou d'abandonner les
+    /// tables.
     pub fn map_range(
         &mut self,
         virt: VirtAddr,
@@ -284,14 +302,22 @@ impl<'a, A: FrameAllocator, T: TableAccess> Mapper<'a, A, T> {
         if len == 0 {
             return Ok(());
         }
-        // Aucun débordement ni franchissement du trou canonique avant de commencer.
+        // Aucun débordement ni franchissement du trou canonique avant de
+        // commencer : début et dernière page canoniques, dans la même moitié
+        // (bit 63 identique ; entre deux, toutes les adresses le sont).
         let last = len - step;
         let last_virt = virt
             .as_u64()
             .checked_add(last)
             .ok_or(MapError::Misaligned)?;
         VirtAddr::new(last_virt).map_err(|_| MapError::Misaligned)?;
+        if (virt.as_u64() ^ last_virt) >> 63 != 0 {
+            return Err(MapError::Misaligned);
+        }
         phys.as_u64().checked_add(len).ok_or(MapError::Misaligned)?;
+        if !phys_range_fits(phys, len) {
+            return Err(MapError::PhysAddrTooHigh);
+        }
         let mut offset = 0;
         while offset < len {
             let v = VirtAddr::new(virt.as_u64() + offset).map_err(|_| MapError::Misaligned)?;
@@ -305,6 +331,13 @@ impl<'a, A: FrameAllocator, T: TableAccess> Mapper<'a, A, T> {
     pub fn translate(&mut self, virt: VirtAddr) -> Option<Translation> {
         translate(self.access, self.root, virt)
     }
+}
+
+/// Vrai si `[phys, phys + len)` est sous `PHYS_LIMIT` (sans débordement).
+fn phys_range_fits(phys: PhysAddr, len: u64) -> bool {
+    phys.as_u64()
+        .checked_add(len)
+        .is_some_and(|end| end <= PHYS_LIMIT)
 }
 
 /// Résultat de `translate`.

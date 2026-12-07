@@ -15,7 +15,7 @@
     <p class="brand">
       <a href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><path class="logo-stone" d="M5 22 10 9.5 20 6.5 26.5 14.5 23.5 25.5 11.5 27.5Z"/><path class="logo-spark" d="M25 1.5l1.3 3.4 3.4 1.3-3.4 1.3L25 10.9l-1.3-3.4-3.4-1.3 3.4-1.3z"/></svg>Silex</a>
       <span class="sub">Manuel</span>
-      <span class="version">0.0.48</span>
+      <span class="version">0.0.49</span>
     </p>
     <nav class="site-nav" aria-label="Pages du manuel">
       <ul>
@@ -142,8 +142,9 @@
               <tr><td><samp>no usable memory</samp></td><td>La carte mémoire du micrologiciel ne contient aucune région de mémoire vive non vide : il n'y aurait rien à projeter à <code>PHYS_OFFSET</code>.</td></tr>
               <tr><td><samp>out of page-table frames</samp></td><td>Plus de trame pour une table intermédiaire.</td></tr>
               <tr><td><samp>page already mapped</samp></td><td>Deux segments se recouvrent, ou conflit avec une page de 2 Mio.</td></tr>
-              <tr><td><samp>misaligned or out-of-range address</samp></td><td>Adresse ou longueur non alignée, plage qui déborde ou franchit le trou non canonique.</td></tr>
+              <tr><td><samp>misaligned or out-of-range address</samp></td><td>Adresse ou longueur non alignée, plage qui déborde ou franchit le trou non canonique (vérifié avant de projeter la première page ; une erreur en cours de plage laisse les pages déjà posées, que le chargeur rend avec les tables).</td></tr>
               <tr><td><samp>writable and executable page</samp></td><td>Projection inscriptible et exécutable refusée par le constructeur de tables.</td></tr>
+              <tr><td><samp>physical address beyond 52 bits</samp></td><td>Page ou plage physique qui finirait au-delà de 2<sup>52</sup> : une entrée de table ne peut pas la désigner (refusée avant toute projection de la plage).</td></tr>
             </tbody>
           </table>
         </div>

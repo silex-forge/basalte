@@ -5,15 +5,12 @@ extern crate std;
 use super::*;
 use std::vec::Vec;
 
-const R: u32 = 4;
-const W: u32 = 2;
-const X: u32 = 1;
+const R: u32 = PF_R;
+const W: u32 = PF_W;
+const X: u32 = PF_X;
 
-const PT_LOAD: u32 = 1;
+/// Type de segment que `silex-elf` ignore (seul `PT_LOAD` compte).
 const PT_NOTE: u32 = 4;
-
-const EHDR_SIZE: usize = 64;
-const PHDR_SIZE: usize = 56;
 
 struct TestSegment {
     p_type: u32,
@@ -186,6 +183,33 @@ fn truncated_program_header_table_is_too_short() {
     let mut bytes = one_segment();
     let past_end = bytes.len() as u64 + 8;
     put(&mut bytes, 32, &past_end.to_le_bytes()); // e_phoff
+    assert_eq!(ElfFile::parse(&bytes).err(), Some(ElfError::TooShort));
+}
+
+#[test]
+fn a_program_header_entry_below_56_bytes_is_too_short() {
+    for phentsize in [0u16, 1, 55] {
+        let mut bytes = one_segment();
+        put(&mut bytes, 54, &phentsize.to_le_bytes()); // e_phentsize
+        assert_eq!(
+            ElfFile::parse(&bytes).err(),
+            Some(ElfError::TooShort),
+            "e_phentsize = {phentsize}"
+        );
+    }
+}
+
+#[test]
+fn the_largest_program_header_table_is_too_short_without_overflowing() {
+    // `e_phentsize * e_phnum` au maximum (deux `u16`) : ne déborde pas un
+    // `usize` de 64 bits, et dépasse le fichier.
+    let mut bytes = one_segment();
+    put(&mut bytes, 54, &u16::MAX.to_le_bytes()); // e_phentsize
+    put(&mut bytes, 56, &u16::MAX.to_le_bytes()); // e_phnum
+    assert_eq!(ElfFile::parse(&bytes).err(), Some(ElfError::TooShort));
+    // `e_phoff + e_phentsize * e_phnum` qui déborde.
+    let mut bytes = one_segment();
+    put(&mut bytes, 32, &(u64::MAX - 8).to_le_bytes()); // e_phoff
     assert_eq!(ElfFile::parse(&bytes).err(), Some(ElfError::TooShort));
 }
 

@@ -202,14 +202,21 @@ impl<'a> ElfFile<'a> {
             .checked_mul(self.phentsize)
             .and_then(|rel| self.phoff.checked_add(rel))
             .ok_or(ElfError::TooShort)?;
+        // Invariant établi par `parse` avant tout appel : `phentsize >=
+        // PHDR_SIZE` et `phoff + phentsize * phnum <= bytes.len()`, donc
+        // `at + PHDR_SIZE <= bytes.len()` pour tout `index < phnum` ; les
+        // champs lus ci-dessous (décalages < `PHDR_SIZE`) sont dans le
+        // fichier. Les décalages restent tout de même calculés par
+        // `checked_add` : aucune panique possible, même sans l'invariant.
+        let field = |offset: usize| at.checked_add(offset).ok_or(ElfError::TooShort);
         if read_u32(self.bytes, at)? != PT_LOAD {
             return Ok(None);
         }
-        let flags = read_u32(self.bytes, at + 4)?;
-        let offset = read_u64(self.bytes, at + 8)?;
-        let virt_addr = read_u64(self.bytes, at + 16)?;
-        let file_size = read_u64(self.bytes, at + 32)?;
-        let mem_size = read_u64(self.bytes, at + 40)?;
+        let flags = read_u32(self.bytes, field(4)?)?;
+        let offset = read_u64(self.bytes, field(8)?)?;
+        let virt_addr = read_u64(self.bytes, field(16)?)?;
+        let file_size = read_u64(self.bytes, field(32)?)?;
+        let mem_size = read_u64(self.bytes, field(40)?)?;
 
         if virt_addr % PAGE_SIZE != 0 {
             return Err(ElfError::MisalignedSegment);

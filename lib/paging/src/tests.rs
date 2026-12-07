@@ -12,17 +12,13 @@ use crate::{
 /// pour vérifier que le `Mapper` remet à zéro les tables qu'il alloue.
 struct Arena {
     tables: Vec<Table>,
-    allocated: usize,
 }
 
 impl Arena {
     fn new(frames: usize) -> Self {
         let mut tables = std::vec![[0xDEAD_BEEF; 512]; frames];
         tables[0] = [0; 512];
-        Self {
-            tables,
-            allocated: 0,
-        }
+        Self { tables }
     }
 }
 
@@ -77,8 +73,8 @@ fn va(a: u64) -> VirtAddr {
 }
 
 /// Exécute `f` avec un `Mapper` sur `frames` trames (racine comprise) ;
-/// rend les tables et le nombre de tables allouées.
-fn with_mapper(frames: usize, f: impl FnOnce(&mut Mapper<'_, Counter, Arena>)) -> Arena {
+/// rend les tables et le nombre de tables allouées en plus de la racine.
+fn with_mapper(frames: usize, f: impl FnOnce(&mut Mapper<'_, Counter, Arena>)) -> (Arena, usize) {
     let mut access = Arena::new(frames);
     let mut alloc = Counter {
         next: 1,
@@ -86,9 +82,7 @@ fn with_mapper(frames: usize, f: impl FnOnce(&mut Mapper<'_, Counter, Arena>)) -
     };
     let mut mapper = Mapper::new(ROOT, &mut alloc, &mut access);
     f(&mut mapper);
-    let allocated = alloc.allocated();
-    access.allocated = allocated;
-    access
+    (access, alloc.allocated())
 }
 
 #[test]
@@ -139,25 +133,25 @@ fn translate_through_2m_mapping_adds_the_offset() {
 
 #[test]
 fn map_2m_uses_three_levels_only() {
-    let arena = with_mapper(8, |m| {
+    let (_, allocated) = with_mapper(8, |m| {
         m.map(va(KERNEL), PhysAddr::new(0x40_0000), PageSize::Size2M, RW)
             .unwrap();
     });
-    assert_eq!(arena.allocated, 2);
+    assert_eq!(allocated, 2);
 }
 
 #[test]
 fn map_4k_allocates_three_intermediate_tables() {
-    let arena = with_mapper(8, |m| {
+    let (_, allocated) = with_mapper(8, |m| {
         m.map(va(KERNEL), PhysAddr::new(0x20_0000), PageSize::Size4K, RX)
             .unwrap();
     });
-    assert_eq!(arena.allocated, 3);
+    assert_eq!(allocated, 3);
 }
 
 #[test]
 fn non_executable_sets_bit_63() {
-    let arena = with_mapper(8, |m| {
+    let (arena, _) = with_mapper(8, |m| {
         m.map(va(KERNEL), PhysAddr::new(0x20_0000), PageSize::Size4K, RW)
             .unwrap();
         m.map(
@@ -185,7 +179,7 @@ fn map_rejects_writable_executable() {
         user: false,
         global: false,
     };
-    let arena = with_mapper(8, |m| {
+    let (_, allocated) = with_mapper(8, |m| {
         let r = m.map(
             va(KERNEL),
             PhysAddr::new(0x20_0000),
@@ -194,12 +188,12 @@ fn map_rejects_writable_executable() {
         );
         assert_eq!(r, Err(MapError::WritableExecutable));
     });
-    assert_eq!(arena.allocated, 0);
+    assert_eq!(allocated, 0);
 }
 
 #[test]
 fn map_rejects_misaligned_addresses() {
-    let arena = with_mapper(8, |m| {
+    let (_, allocated) = with_mapper(8, |m| {
         let r = m.map(
             va(KERNEL + 0x10),
             PhysAddr::new(0x20_0000),
@@ -219,7 +213,7 @@ fn map_rejects_misaligned_addresses() {
         let r = m.map(va(KERNEL), PhysAddr::new(0x20_1000), PageSize::Size2M, RX);
         assert_eq!(r, Err(MapError::Misaligned));
     });
-    assert_eq!(arena.allocated, 0);
+    assert_eq!(allocated, 0);
 }
 
 #[test]
@@ -329,6 +323,79 @@ fn map_range_rejects_wrapping_ranges() {
 }
 
 #[test]
+fn map_range_rejects_a_virtual_range_that_wraps_past_the_end() {
+    // Dernière page au-delà de 2^64 : refusée avant toute projection.
+    let (_, allocated) = with_mapper(8, |m| {
+        let r = m.map_range(
+            va(0xFFFF_FFFF_FFFF_E000),
+            PhysAddr::new(0x20_0000),
+            0x3000,
+            PageSize::Size4K,
+            RW,
+        );
+        assert_eq!(r, Err(MapError::Misaligned));
+        assert_eq!(m.translate(va(0xFFFF_FFFF_FFFF_E000)), None);
+    });
+    assert_eq!(allocated, 0);
+}
+
+#[test]
+fn map_range_rejects_a_range_crossing_the_canonical_hole_up_front() {
+    // Début dans la moitié basse, dernière page dans la moitié haute :
+    // toutes deux canoniques, mais le trou est entre elles.
+    let start = 0x0000_7FFF_FFFF_F000;
+    let len = 0xFFFF_8000_0000_0000 - start + 0x1000;
+    let (_, allocated) = with_mapper(8, |m| {
+        let r = m.map_range(va(start), PhysAddr::new(0), len, PageSize::Size4K, RW);
+        assert_eq!(r, Err(MapError::Misaligned));
+        assert_eq!(m.translate(va(start)), None);
+    });
+    assert_eq!(allocated, 0, "rien n'a été projeté avant le refus");
+}
+
+#[test]
+fn a_physical_address_at_or_above_2_pow_52_is_refused() {
+    const LIMIT: u64 = 1 << 52;
+    with_mapper(8, |m| {
+        for (phys, size) in [
+            (LIMIT, PageSize::Size4K),
+            (LIMIT, PageSize::Size2M),
+            (u64::MAX - 0xFFF, PageSize::Size4K),
+        ] {
+            assert_eq!(
+                m.map(va(KERNEL), PhysAddr::new(phys), size, RW),
+                Err(MapError::PhysAddrTooHigh),
+                "{phys:#x}"
+            );
+        }
+        // La plus haute page sous la limite est acceptée.
+        m.map(
+            va(KERNEL),
+            PhysAddr::new(LIMIT - 0x1000),
+            PageSize::Size4K,
+            RW,
+        )
+        .unwrap();
+        assert_eq!(
+            m.translate(va(KERNEL)).unwrap().phys,
+            PhysAddr::new(LIMIT - 0x1000)
+        );
+    });
+    // Une plage qui franchit la limite est refusée avant toute projection.
+    let (_, allocated) = with_mapper(8, |m| {
+        let r = m.map_range(
+            va(KERNEL),
+            PhysAddr::new(LIMIT - 0x1000),
+            0x2000,
+            PageSize::Size4K,
+            RW,
+        );
+        assert_eq!(r, Err(MapError::PhysAddrTooHigh));
+    });
+    assert_eq!(allocated, 0);
+}
+
+#[test]
 fn user_flag_propagates_to_intermediate_entries() {
     let flags = PageFlags {
         writable: false,
@@ -336,7 +403,7 @@ fn user_flag_propagates_to_intermediate_entries() {
         user: true,
         global: false,
     };
-    let arena = with_mapper(8, |m| {
+    let (arena, _) = with_mapper(8, |m| {
         m.map(
             va(0x1000),
             PhysAddr::new(0x20_0000),
@@ -350,7 +417,7 @@ fn user_flag_propagates_to_intermediate_entries() {
         assert_ne!(arena.tables[table][index] & 0b100, 0, "niveau {table}");
     }
     // Une projection sans bit utilisateur n'en pose pas sur ses tables.
-    let arena = with_mapper(8, |m| {
+    let (arena, _) = with_mapper(8, |m| {
         m.map(va(KERNEL), PhysAddr::new(0x20_0000), PageSize::Size4K, RX)
             .unwrap();
     });
@@ -376,7 +443,7 @@ fn raw_entries_match_the_x86_64_layout() {
         global: false,
     };
     // Racine → PDPT (trame 1) → PD (trame 2) → PT (trame 3), chaque fois à l'indice 1.
-    let arena = with_mapper(8, |m| {
+    let (arena, _) = with_mapper(8, |m| {
         m.map(
             va(0x0000_0080_4020_1000),
             PhysAddr::new(0x30_0000),
@@ -397,7 +464,7 @@ fn raw_entries_match_the_x86_64_layout() {
         user: false,
         global: true,
     };
-    let arena = with_mapper(8, |m| {
+    let (arena, _) = with_mapper(8, |m| {
         m.map(
             va(KERNEL),
             PhysAddr::new(0x40_0000),
@@ -476,12 +543,16 @@ fn map_errors_have_short_english_texts() {
         MapError::WritableExecutable.to_string(),
         "writable and executable page"
     );
+    assert_eq!(
+        MapError::PhysAddrTooHigh.to_string(),
+        "physical address beyond 52 bits"
+    );
 }
 
 #[test]
 fn visit_tables_finds_every_table_of_the_upper_half_children_first() {
     const UPPER: u64 = 0xFFFF_8000_0000_0000;
-    let mut arena = with_mapper(16, |m| {
+    let (mut arena, allocated) = with_mapper(16, |m| {
         m.map(va(KERNEL), PhysAddr::new(0x40_0000), PageSize::Size4K, RX)
             .unwrap();
         m.map(
@@ -496,7 +567,6 @@ fn visit_tables_finds_every_table_of_the_upper_half_children_first() {
     });
     // Moitié basse « du firmware » : une table hors du compte du `Mapper`.
     arena.tables[0][0] = (15 * 4096) | 1;
-    let allocated = arena.allocated;
     let mut visited = Vec::new();
     visit_tables(&mut arena, ROOT, LOWER_HALF_ENTRIES..512, &mut |frame| {
         visited.push(frame.as_u64() / 4096)
@@ -521,7 +591,7 @@ fn visit_tables_finds_every_table_of_the_upper_half_children_first() {
 
 #[test]
 fn visit_tables_does_not_follow_leaves() {
-    let mut arena = with_mapper(8, |m| {
+    let (mut arena, _) = with_mapper(8, |m| {
         // Feuilles 4 Kio et 2 Mio qui désignent des trames « de table ».
         m.map(va(KERNEL), PhysAddr::new(5 * 4096), PageSize::Size4K, RX)
             .unwrap();
@@ -543,7 +613,7 @@ fn visit_tables_does_not_follow_leaves() {
 
 #[test]
 fn free_translate_walks_any_root_and_reports_the_leaf_size() {
-    let mut arena = with_mapper(16, |m| {
+    let (mut arena, _) = with_mapper(16, |m| {
         m.map(va(KERNEL), PhysAddr::new(0x20_0000), PageSize::Size4K, RX)
             .unwrap();
         m.map(
@@ -585,7 +655,7 @@ fn alias_check(
     alias: PageFlags,
     writable: bool,
 ) -> Result<(), AliasError> {
-    let mut arena = with_mapper(16, |m| {
+    let (mut arena, _) = with_mapper(16, |m| {
         m.map(va(KERNEL), PhysAddr::new(FRAME), PageSize::Size4K, kernel)
             .unwrap();
         let target = alias_phys & !(size.bytes() - 1);
@@ -659,7 +729,7 @@ fn a_missing_alias_is_refused() {
 
 #[test]
 fn an_alias_of_another_frame_is_refused() {
-    let mut arena = with_mapper(16, |m| {
+    let (mut arena, _) = with_mapper(16, |m| {
         m.map(va(KERNEL), PhysAddr::new(FRAME), PageSize::Size4K, RX)
             .unwrap();
         m.map(
@@ -678,7 +748,7 @@ fn an_alias_of_another_frame_is_refused() {
 
 #[test]
 fn an_unmapped_address_has_no_alias_to_check() {
-    let mut arena = with_mapper(16, |_| {});
+    let (mut arena, _) = with_mapper(16, |_| {});
     assert_eq!(
         check_physmap_alias(&mut arena, ROOT, PHYS, va(KERNEL), false),
         Err(AliasError::Unmapped)
@@ -687,7 +757,7 @@ fn an_unmapped_address_has_no_alias_to_check() {
 
 #[test]
 fn an_alias_beyond_the_address_space_is_refused() {
-    let mut arena = with_mapper(16, |m| {
+    let (mut arena, _) = with_mapper(16, |m| {
         m.map(va(KERNEL), PhysAddr::new(FRAME), PageSize::Size4K, RX)
             .unwrap();
     });

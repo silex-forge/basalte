@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.0.49 — 2026-12-07 · « silex-elf et silex-paging : bornes vérifiées d'avance »
+
+- `silex-elf` : les décalages des champs d'un en-tête de segment sont
+  calculés par `checked_add`, et l'invariant de `parse` qui les rend sûrs
+  (`e_phentsize >= 56`, table entière dans le fichier) est commenté. Tests
+  sur l'hôte : `e_phentsize` de 0, 1 et 55 avec un segment (`TooShort`),
+  `e_phentsize * e_phnum` au maximum et `e_phoff` qui fait déborder la fin
+  de table (`TooShort`, sans panique). Les tests réutilisent les constantes
+  de la crate au lieu de les redéfinir.
+- `silex-paging` : `MapError::PhysAddrTooHigh` (`physical address beyond
+  52 bits`) pour une page ou une plage physique qui finirait au-delà de
+  2^52 (avant : adresse tronquée en silence par le masque des entrées) ;
+  `map_range` refuse d'avance une plage qui franchit le trou canonique
+  (avant : première page projetée, refus à la suivante) et documente
+  qu'une erreur en cours de route laisse les pages déjà posées. Tests :
+  limite de 2^52 (page et plage), franchissement du trou, plage virtuelle
+  qui déborde après 2^64 (rien n'est alloué). L'aide de test `with_mapper`
+  rend `(Arena, tables allouées)` au lieu d'un champ rempli après coup.
+- Référence : messages `physical address beyond 52 bits` et
+  `misaligned or out-of-range address` précisés.
+
 ## 0.0.48 — 2026-12-07 · « Sections orphelines refusées, modèle de relocalisation du noyau imposé par xtask »
 
 - Noyau : `build.rs` passe `--orphan-handling=error` à l'éditeur de liens ;
