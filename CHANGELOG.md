@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.0.8 — 2026-12-07 · « Carte mémoire déterministe »
+
+- `normalize` : supprime les entrées vides, trie par `(début, nature)`, ne
+  fusionne que les régions exactement adjacentes de même nature ; les
+  chevauchements sont laissés tels quels (documenté, à la charge de l'appelant).
+- Tests de mise en page partagée : tailles de `BootInfo` et `FramebufferInfo`,
+  discriminants, signature « SILEX_BI ».
+- `MemoryRegion::len_bytes` factorise le calcul de taille saturant.
+- README : ligne d'état générique, qui n'énumère plus les crates.
+
 ## 0.0.7 — 2026-12-07 · « Contrat de démarrage entre chargeur et noyau »
 
 - Nouvelle crate `silex-boot-info` (`lib/boot-info`, `no_std`, sans `unsafe`) :

@@ -48,10 +48,14 @@ pub struct MemoryRegion {
 }
 
 impl MemoryRegion {
+    /// Taille en octets, saturée à `u64::MAX`.
+    fn len_bytes(&self) -> u64 {
+        self.page_count.saturating_mul(PAGE_SIZE)
+    }
+
     /// Adresse physique de fin (exclue), saturée à `u64::MAX`.
     fn end(&self) -> u64 {
-        self.start
-            .saturating_add(self.page_count.saturating_mul(PAGE_SIZE))
+        self.start.saturating_add(self.len_bytes())
     }
 }
 
@@ -104,20 +108,33 @@ pub fn usable_bytes(regions: &[MemoryRegion]) -> u64 {
     regions
         .iter()
         .filter(|r| r.kind == MemoryKind::Usable)
-        .fold(0u64, |acc, r| {
-            acc.saturating_add(r.page_count.saturating_mul(PAGE_SIZE))
-        })
+        .fold(0u64, |acc, r| acc.saturating_add(r.len_bytes()))
 }
 
-/// Trie par adresse, fusionne les voisines de même nature, renvoie la
-/// nouvelle longueur.
+/// Normalise une carte mémoire (typiquement fournie par le firmware) :
+/// supprime les entrées vides (`page_count == 0`), trie par
+/// `(start, kind)`, puis fusionne les régions exactement adjacentes et de
+/// même nature. Renvoie la nouvelle longueur ; le reste de la tranche est
+/// sans signification.
+///
+/// Les régions qui se chevauchent sont laissées telles quelles, sans
+/// fusion ni troncature : détecter les chevauchements est l'affaire de
+/// l'appelant.
 pub fn normalize(regions: &mut [MemoryRegion]) -> usize {
-    if regions.is_empty() {
+    // Compactage des entrées non vides.
+    let mut len = 0;
+    for i in 0..regions.len() {
+        if regions[i].page_count != 0 {
+            regions[len] = regions[i];
+            len += 1;
+        }
+    }
+    if len == 0 {
         return 0;
     }
-    regions.sort_unstable_by_key(|r| r.start);
+    regions[..len].sort_unstable_by_key(|r| (r.start, r.kind as u32));
     let mut last = 0;
-    for i in 1..regions.len() {
+    for i in 1..len {
         let next = regions[i];
         let current = &mut regions[last];
         if current.kind == next.kind && current.end() == next.start {
@@ -240,6 +257,44 @@ mod tests {
         assert!(info(BOOT_INFO_MAGIC, BOOT_INFO_VERSION).is_valid());
         assert!(!info(BOOT_INFO_MAGIC ^ 1, BOOT_INFO_VERSION).is_valid());
         assert!(!info(BOOT_INFO_MAGIC, BOOT_INFO_VERSION + 1).is_valid());
+    }
+
+    #[test]
+    fn normalize_drops_zero_length_entries_and_merges_across_them() {
+        let mut r = [
+            region(0x0, 1, Usable),
+            region(0x1000, 0, Reserved),
+            region(0x1000, 1, Usable),
+            region(0x9000, 0, Usable),
+        ];
+        let n = normalize(&mut r);
+        assert_eq!(&r[..n], &[region(0x0, 2, Usable)]);
+    }
+
+    #[test]
+    fn normalize_leaves_overlapping_regions_unmerged() {
+        let mut r = [region(0x0, 4, Usable), region(0x2000, 4, Usable)];
+        let n = normalize(&mut r);
+        assert_eq!(
+            &r[..n],
+            &[region(0x0, 4, Usable), region(0x2000, 4, Usable)]
+        );
+    }
+
+    #[test]
+    fn normalize_orders_same_start_by_kind() {
+        let mut r = [region(0x0, 1, Kernel), region(0x0, 1, Usable)];
+        let n = normalize(&mut r);
+        assert_eq!(&r[..n], &[region(0x0, 1, Usable), region(0x0, 1, Kernel)]);
+    }
+
+    #[test]
+    fn shared_layout_is_pinned() {
+        assert_eq!(core::mem::size_of::<FramebufferInfo>(), 24);
+        assert_eq!(core::mem::size_of::<BootInfo>(), 72);
+        assert_eq!(MemoryKind::Kernel as u32, 5);
+        assert_eq!(PixelFormat::Bgr as u32, 1);
+        assert_eq!(BOOT_INFO_MAGIC.to_be_bytes(), *b"SILEX_BI");
     }
 
     #[test]
