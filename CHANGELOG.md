@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.0.55 — 2026-12-07 · « refusé, puis démarré quand même : vu »
+
+- Banc de test : `run_with_timeout` remet chaque ligne une seule fois à un
+  observateur (`Watch::Continue`, `Stop`, `StopAfter(délai)`) au lieu de
+  relire toute la sortie à chaque ligne ; `RunEnd::Stopped` pour un arrêt
+  immédiat. Le moniteur d'un scénario (`Monitor`, testé) suit ses attentes
+  ligne par ligne.
+- Un texte interdit arrête QEMU aussitôt (tué et attendu), dans tout
+  scénario, et le verdict le nomme — même quand les attentes ne sont pas
+  satisfaites ; auparavant il n'était vu qu'au délai, rapporté comme
+  « délai dépassé » (constaté : 15 s puis « délai dépassé » pour un
+  `corrupt-kernel` modifié, arrêt immédiat désormais).
+- Un scénario sans code de sortie attendu reste lu 2 s (`GRACE`) après ses
+  attentes : un `boot: ok` qui suivrait un refus le fait échouer
+  (auparavant QEMU était tué à la ligne du refus et le verdict acceptait).
+  Les quatre scénarios de refus (`corrupt-kernel`, `lowhalf-segment`,
+  `wx-segment`, `la57`) attendent en dernier la vraie fin du chargeur : la
+  ligne d'OVMF `BdsDxe: failed to start …` (`FIRMWARE_LOAD_FAILED`), écrite
+  quand il lui rend la main en erreur, et interdisent tous `boot: ok`.
+- La vidange de la sortie après l'arrêt de QEMU a un délai total (500 ms) :
+  un descendant qui garderait le tube ouvert en écrivant ne la prolonge
+  plus sans fin (test).
+- Manuel et plan : arrêt sur texte interdit, délai de grâce, ligne du
+  micrologiciel attendue, raisons d'échec dans leur ordre.
+
 ## 0.0.54 — 2026-12-07 · « une variante, un dossier »
 
 - `xtask` : chaque construction avec fonctionnalités (auto-tests du noyau

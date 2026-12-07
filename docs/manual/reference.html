@@ -15,7 +15,7 @@
     <p class="brand">
       <a href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><path class="logo-stone" d="M5 22 10 9.5 20 6.5 26.5 14.5 23.5 25.5 11.5 27.5Z"/><path class="logo-spark" d="M25 1.5l1.3 3.4 3.4 1.3-3.4 1.3L25 10.9l-1.3-3.4-3.4-1.3 3.4-1.3z"/></svg>Silex</a>
       <span class="sub">Manuel</span>
-      <span class="version">0.0.54</span>
+      <span class="version">0.0.55</span>
     </p>
     <nav class="site-nav" aria-label="Pages du manuel">
       <ul>
@@ -240,12 +240,13 @@
               <tr><td><samp>scénario &lt;nom&gt; ... ok</samp></td><td>Scénario réussi.</td></tr>
               <tr><td><samp>scénario &lt;nom&gt; ... FAILED : &lt;raison&gt;</samp></td><td>Scénario en échec, suivi de <samp>--- sortie série ---</samp>, de la sortie complète et de <samp>--- fin ---</samp>.</td></tr>
               <tr><td><samp>&lt;n&gt; scénario(s) en échec</samp></td><td>Bilan de <code>test</code> ; code 1.</td></tr>
+              <tr><td><samp>texte interdit présent : « &lt;texte&gt; »</samp></td><td>Texte refusé par le scénario ; QEMU arrêté dès la ligne qui le contient. Passe avant toute autre raison.</td></tr>
               <tr><td><samp>délai dépassé</samp> … <samp>(délai : &lt;n&gt; s)</samp></td><td>QEMU tué au délai.</td></tr>
+              <tr><td><samp>exécution arrêtée sans texte interdit dans la sortie</samp></td><td>Arrêt immédiat demandé sans texte interdit dans la sortie complète : incohérence du banc de test.</td></tr>
               <tr><td><samp>panique inattendue dans la sortie</samp></td><td><samp>panic:</samp> présent sans être attendu.</td></tr>
-              <tr><td><samp>texte interdit présent : « &lt;texte&gt; »</samp></td><td>Texte refusé par le scénario.</td></tr>
               <tr><td><samp>attente non satisfaite (dans l'ordre) : « &lt;texte&gt; »</samp></td><td>Première attente manquante, dans l'ordre.</td></tr>
               <tr><td><samp>attente non satisfaite (dans l'ordre) : « memory: &lt;n&gt; MiB usable » avec &lt;min&gt; &lt;= n &lt;= &lt;max&gt;</samp></td><td>Ligne mémoire absente ou hors bornes.</td></tr>
-              <tr><td><samp>code de sortie attendu &lt;a&gt;, obtenu &lt;fin&gt;</samp></td><td><var>fin</var> vaut <samp>Exited(&lt;code&gt;)</samp>, <samp>Matched</samp> ou <samp>TimedOut</samp>.</td></tr>
+              <tr><td><samp>code de sortie attendu &lt;a&gt;, obtenu &lt;fin&gt;</samp></td><td><var>fin</var> vaut <samp>Exited(&lt;code&gt;)</samp> ou <samp>Matched</samp> (QEMU tué à la fin du délai de grâce).</td></tr>
               <tr><td><samp>phase d'inscription de silex-testos en échec (« testos: registered » et code 33 attendus, obtenu &lt;fin&gt;)</samp></td><td>L'exécution d'inscription n'a pas abouti.</td></tr>
               <tr><td><samp>silex-testos indisponible : &lt;détail&gt;</samp></td><td>La compilation de <code>silex-testos</code> a échoué ; seuls les scénarios du menu en pâtissent.</td></tr>
               <tr><td><samp>lancement de QEMU impossible : &lt;détail&gt;</samp></td><td><code>qemu-system-x86_64</code> n'a pas pu être lancé.</td></tr>

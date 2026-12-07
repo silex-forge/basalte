@@ -357,7 +357,7 @@ Valeurs fixées :
 - Scénarios :
   - `boot` : `Contains("silex <version>")`, `UsableMib { min: 128, max: 256 }`, `Contains("boot: ok")`, sortie `Some(33)`.
   - `panic` : feature noyau `selftest-panic` ; `Contains("panic: selftest")` ; sortie `Some(35)`.
-  - `corrupt-kernel` : `kernel.elf` remplacé par 64 octets `0xAA` ; `Contains("boot: error: bad ELF magic")` ; sortie `None` (QEMU tué dès que la ligne est vue).
+  - `corrupt-kernel` : `kernel.elf` remplacé par 64 octets `0xAA` ; `Contains("boot: error: bad ELF magic")` ; sortie `None` (QEMU tué dès que la ligne est vue). Amendé en 0.0.55 : un scénario sans code de sortie attend en dernier la ligne d'OVMF `BdsDxe: failed to start` (le chargeur lui a rendu la main en erreur) et reste lu 2 s (`GRACE`) après ses attentes, puis QEMU est tué ; un texte interdit (`boot: ok` ici) arrête QEMU aussitôt dans tout scénario. `run_with_timeout` reçoit un observateur ligne par ligne (`Watch::{Continue, Stop, StopAfter}`) au lieu de `done`, et `RunEnd` gagne `Stopped`.
 - `UsableMib` reconnaît une ligne `memory: <n> MiB usable`.
 - Tout scénario échoue si la sortie contient `panic:` sans que le scénario l'attende.
 - Commandes : `build` (compile `silex-boot` et `silex-kernel` en `--release` avec leur cible, assemble l'ESP), `run` (scénario `boot`, avec fenêtre), `test` (tous les scénarios, headless), `dist` (`target/dist/silex-<version>-esp.tar.gz` de l'ESP `boot`, par la commande `tar`). `check` gagne trois étapes à la fin : `clippy-kernel`, `clippy-boot` (avec leur `--target`), `qemu-test` ; le test `check_runs_fmt_clippy_tests_then_miri_in_order` de la tâche 1 est mis à jour avec ces sept noms.
