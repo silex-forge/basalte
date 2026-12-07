@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.0.43 — 2026-12-07 · « Attente d'un tick décidée et testée dans silex-bootmenu »
+
+- `silex-bootmenu::wait_key_or_tick` : la boucle d'attente d'un tick du
+  menu, sur un trait `TickSource` (`wait` → `Wake::Keyboard` ou
+  `Wake::Timer`, `read_key`, `timer_fired`). Un événement clavier sans
+  touche à lire ne termine le tick que si la minuterie a sonné ; sinon
+  l'attente reprend sur la même minuterie. Tests sur l'hôte : touche
+  parasite avant l'échéance (l'attente continue jusqu'au tick), touche
+  parasite après l'échéance (`Tick`), touche réelle après une parasite,
+  minuterie avec ou sans touche en attente, échec de l'attente.
+- Chargeur : `UefiTick` implémente `TickSource` avec `WaitForEvent`,
+  `ReadKeyStroke` et `CheckEvent` ; il ne garde que les entrées-sorties.
+- Manuel : rôle de `silex-bootmenu`.
+
 ## 0.0.42 — 2026-12-07 · « Reconnaissance de Silex prouvée de bout en bout »
 
 - `silex-testos` : fonctionnalité `register-self-entries`, qui inscrit
