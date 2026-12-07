@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.0.38 — 2026-12-07 · « Lancement : rien de déchargé après StartImage, avertissements de LoadImage acceptés »
+
+- `silex-bootmenu::launch` décide de l'enchaînement du lancement d'un autre
+  système sur un trait `ImageServices` (`load`, `set_load_options`,
+  `start`, `unload`) que le chargeur implémente avec les services UEFI ;
+  tests sur l'hôte avec des services simulés qui enregistrent les appels.
+- Une fois `StartImage` appelé, l'image n'est plus jamais déchargée et
+  l'issue est toujours `Returned` (`boot: <entrée> returned`), même pour
+  `SECURITY_VIOLATION` : EDK2 ne rend lui-même ce code que pour une image
+  dont le `LoadImage` l'avait rendu, jamais démarrée ici ; c'est donc
+  l'image qui l'a rendu en quittant, et le micrologiciel l'a déjà
+  déchargée. Corrige un double `UnloadImage` et un faux
+  `cannot start`. `start_image_outcome` disparaît.
+- `load_image_outcome` : tout code sans bit d'erreur (avertissement) est
+  `Loaded` ; l'image est démarrée au lieu de rester chargée sans poignée
+  libérée.
+- Conception (§ 6.3) et manuel (référence des messages, guide de
+  l'utilisateur, Secure Boot, rôle de `silex-bootmenu`) à jour.
+
 ## 0.0.37 — 2026-12-07 · « Contrat de démarrage relu »
 
 - Conception (§ 6.3) : la moitié haute ne projette plus « toute la mémoire

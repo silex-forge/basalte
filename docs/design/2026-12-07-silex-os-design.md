@@ -343,10 +343,14 @@ Chacun est une version livrable, testée.
   - Menu texte : Silex en premier et par défaut, lancé au bout de 3 s ; une
     touche chiffre choisit une entrée, toute touche arrête le compte à
     rebours. **S'il n'y a aucun autre système, pas de menu ni d'attente.**
-  - Si le lancement échoue (chemin introuvable, `LoadImage` ou `StartImage`
-    refusé), `boot: error: cannot start <entrée>` ; si l'autre système
-    démarre puis rend la main, `boot: <entrée> returned`. Dans les deux cas,
-    retour au menu, compte à rebours arrêté.
+  - Si le lancement échoue avant `StartImage` (chemin introuvable,
+    `LoadImage` refusé, options de chargement impossibles à donner),
+    `boot: error: cannot start <entrée>` ; une image chargée mais refusée
+    par la politique de sécurité (`SECURITY_VIOLATION` de `LoadImage`) est
+    déchargée. Une fois `StartImage` appelé, l'autre système a démarré :
+    quel que soit le code qu'il rend en quittant, `boot: <entrée> returned`,
+    et l'image n'est pas déchargée (le firmware l'a déjà fait). Dans les
+    deux cas, retour au menu, compte à rebours arrêté.
   - Limites : validé sous QEMU seulement tant que le matériel réel est hors
     périmètre ; le chargeur n'est pas signé, donc il ne démarre pas sur une
     machine où Secure Boot est activé. Un firmware en pagination à 5 niveaux
