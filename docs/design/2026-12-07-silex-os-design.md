@@ -329,6 +329,24 @@ Chacun est une version livrable, testée.
   d'environ 500 lignes ; elle charge le noyau et une image mémoire contenant
   les binaires utilisateur, puis transmet une structure `BootInfo` (carte
   mémoire, tampon d'affichage, adresse des tables ACPI).
+- **Démarrage des autres systèmes** : le chargeur doit pouvoir lancer
+  les autres systèmes présents sur la machine (Windows, Linux…).
+  pour la manière :
+  - Source des entrées : les entrées de démarrage que le firmware connaît
+    déjà (variables UEFI `BootOrder` et `Boot####`). Windows et les
+    distributions Linux s'y inscrivent à l'installation. On ne garde que les
+    entrées actives, visibles, qui désignent un fichier sur un disque, et
+    qui ne sont pas Silex lui-même.
+  - Lancement par les services UEFI `LoadImage` / `StartImage` : on passe la
+    main au chargeur de l'autre système (gestionnaire de démarrage Windows,
+    GRUB, systemd-boot…). Silex ne charge jamais lui-même un noyau étranger.
+  - Menu texte : Silex en premier et par défaut, lancé au bout de 3 s ; une
+    touche chiffre choisit une entrée, toute touche arrête le compte à
+    rebours. **S'il n'y a aucun autre système, pas de menu ni d'attente.**
+  - Si le lancement échoue, message d'erreur et retour au menu.
+  - Limites : validé sous QEMU seulement tant que le matériel réel est hors
+    périmètre ; le chargeur n'est pas signé, donc il ne démarre pas sur une
+    machine où Secure Boot est activé.
 - **Noyau en moitié haute** de l'espace d'adressage ; toute la mémoire
   physique y est projetée d'un bloc.
 - **Interruptions** : APIC local + minuterie APIC calibrée par le compteur
