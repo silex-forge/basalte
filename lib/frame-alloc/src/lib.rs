@@ -295,66 +295,111 @@ pub struct FrameRange {
     pub pages: u64,
 }
 
+/// Fin de la mémoire basse (1 Mio). Les trames libres en dessous ne sont
+/// jamais données à l'allocateur général et n'y portent jamais ses
+/// métadonnées : elles restent en réserve pour le démarrage des autres
+/// cœurs (jalon 1.8, dont le code d'entrée en mode réel doit être sous
+/// 1 Mio).
+pub const LOW_MEMORY_END: u64 = 0x10_0000;
+
+/// Trames entières `[first, end)` de la région libre `region` que
+/// l'allocateur général peut gérer : arrondie vers l'intérieur aux pages
+/// (début vers le haut, fin vers le bas), privée de ce qui est sous
+/// `LOW_MEMORY_END` ; `None` s'il ne reste aucune trame.
+fn managed_frames(region: FrameRange) -> Option<(u64, u64)> {
+    let end = region
+        .start
+        .saturating_add(region.pages.saturating_mul(PAGE_SIZE))
+        / PAGE_SIZE;
+    let first = region
+        .start
+        .div_ceil(PAGE_SIZE)
+        .max(LOW_MEMORY_END / PAGE_SIZE);
+    (first < end).then_some((first, end))
+}
+
 /// Amorçage de l'allocateur, décidé d'après les régions de mémoire libre :
 /// trames couvertes et emplacement des métadonnées.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Bootstrap {
-    /// Trames couvertes par les métadonnées : jusqu'à la plus haute trame
-    /// libre, `MAX_FRAMES` au plus.
+    /// Trames couvertes par les métadonnées (indices `0..frames`) : jusqu'à
+    /// la plus haute trame libre, `MAX_FRAMES` au plus, moins les plus
+    /// hautes régions si les métadonnées n'auraient tenu nulle part.
     pub frames: u64,
-    /// Adresse physique des métadonnées : début de la première région
-    /// libre, alignée, qui les contient.
+    /// Adresse physique des métadonnées : première trame entière, au-dessus
+    /// de `LOW_MEMORY_END`, de la première région libre qui les contient.
     pub meta_start: u64,
     /// Pages occupées par les métadonnées.
     pub meta_pages: u64,
+    /// Trames libres gérables (au-dessus de `LOW_MEMORY_END`) laissées hors
+    /// de l'allocateur parce qu'elles sont au-delà de `frames`.
+    pub unmanaged: u64,
 }
 
 impl Bootstrap {
-    /// Part de la région libre `region` à donner à l'allocateur : rognée
-    /// aux trames couvertes, et privée des métadonnées si elle les porte ;
-    /// `None` s'il ne reste rien. Une région non alignée est rendue telle
-    /// quelle : `add_region` la refusera.
+    /// Part de la région libre `region` à donner à l'allocateur : arrondie
+    /// vers l'intérieur aux pages, privée de la mémoire basse, rognée aux
+    /// trames couvertes, et privée des métadonnées si elle les porte ;
+    /// `None` s'il ne reste rien.
     pub fn handed_over(&self, region: FrameRange) -> Option<FrameRange> {
-        if !region.start.is_multiple_of(PAGE_SIZE) {
-            return Some(region);
-        }
-        let mut first = region.start / PAGE_SIZE;
-        let mut pages = region.pages.min(self.frames.saturating_sub(first));
-        if region.start == self.meta_start {
+        let (mut first, end) = managed_frames(region)?;
+        let end = end.min(self.frames);
+        if first * PAGE_SIZE == self.meta_start {
             first += self.meta_pages;
-            pages = pages.saturating_sub(self.meta_pages);
         }
-        (pages > 0).then_some(FrameRange {
+        (first < end).then(|| FrameRange {
             start: first * PAGE_SIZE,
-            pages,
+            pages: end - first,
         })
     }
 }
 
-/// Plan d'amorçage pour les régions libres `usable` : métadonnées pour
-/// chaque trame jusqu'à la plus haute trame libre (`MAX_FRAMES` au plus),
-/// placées au début de la première région alignée assez grande. `None` si
-/// aucune région ne peut les recevoir.
+/// Plan d'amorçage pour les régions libres `usable` (disjointes) :
+/// métadonnées pour chaque trame jusqu'à la plus haute trame gérable
+/// (`MAX_FRAMES` au plus), placées au début de la première région assez
+/// grande (trames entières au-dessus de `LOW_MEMORY_END`). Si aucune ne
+/// peut les recevoir, les plus hautes régions sont laissées hors de
+/// l'allocateur, une à une, jusqu'à ce que les métadonnées tiennent
+/// (`Bootstrap::unmanaged`). `None` s'il ne reste rien qui tienne.
 pub fn plan_bootstrap(usable: impl Iterator<Item = FrameRange> + Clone) -> Option<Bootstrap> {
-    let frames = usable
-        .clone()
-        .map(|r| r.start.saturating_add(r.pages.saturating_mul(PAGE_SIZE)) / PAGE_SIZE)
-        .max()?
-        .min(MAX_FRAMES);
-    let meta_pages = (frames * size_of::<FrameMeta>() as u64).div_ceil(PAGE_SIZE);
-    let mut plan = Bootstrap {
-        frames,
-        meta_start: 0,
-        meta_pages,
-    };
-    let holder = usable
-        .filter(|r| r.start.is_multiple_of(PAGE_SIZE))
-        .find(|r| {
-            let covered = r.pages.min(frames.saturating_sub(r.start / PAGE_SIZE));
-            meta_pages > 0 && covered >= meta_pages
-        })?;
-    plan.meta_start = holder.start;
-    Some(plan)
+    let spans = usable.filter_map(managed_frames);
+    // Couvertures essayées : la fin de chaque région, de la plus haute à
+    // la plus basse.
+    let mut limit = u64::MAX;
+    loop {
+        let frames = spans
+            .clone()
+            .map(|(_, end)| end.min(MAX_FRAMES))
+            .filter(|end| *end < limit)
+            .max()?;
+        if let Some(meta_start) = place_metadata(spans.clone(), frames) {
+            let unmanaged = spans
+                .map(|(first, end)| end.saturating_sub(first.max(frames)))
+                .sum();
+            return Some(Bootstrap {
+                frames,
+                meta_start,
+                meta_pages: meta_pages(frames),
+                unmanaged,
+            });
+        }
+        limit = frames;
+    }
+}
+
+/// Pages de métadonnées pour `frames` trames.
+fn meta_pages(frames: u64) -> u64 {
+    (frames * size_of::<FrameMeta>() as u64).div_ceil(PAGE_SIZE)
+}
+
+/// Adresse de la première trame de la première région de `spans` dont la
+/// part couverte (sous `frames`) peut recevoir les métadonnées de `frames`
+/// trames.
+fn place_metadata(mut spans: impl Iterator<Item = (u64, u64)>, frames: u64) -> Option<u64> {
+    let pages = meta_pages(frames);
+    spans
+        .find(|(first, end)| end.min(&frames).saturating_sub(*first) >= pages)
+        .map(|(first, _)| first * PAGE_SIZE)
 }
 
 #[cfg(test)]

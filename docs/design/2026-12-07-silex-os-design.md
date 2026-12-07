@@ -330,15 +330,19 @@ chose sans fenêtre et échoue si une ligne manque ou si le délai est dépassé
 
 Les six premières lignes sont celles que le noyau écrit dès le jalon 1.1
 (0.1.0) ; le jalon 1.2 ajoute `frames: <n> free of <m>` (allocateur de
-trames amorcé : `m` trames données, `n` libres) et `heap: ok` (tas
-préparé, autotest réussi). Le noyau les fait suivre de `boot: ok` et
-arrête alors QEMU (neuf lignes dans un démarrage ordinaire, onze au plus) ;
-quatre
+trames amorcé : `m` trames données à l'allocateur général — la mémoire
+libre au-dessus de 1 Mio, moins ses métadonnées —, `n` libres) et
+`heap: ok` (tas préparé, autotest réussi). Le noyau les fait suivre de
+`boot: ok` et arrête alors QEMU (neuf lignes dans un démarrage ordinaire,
+douze au plus) ; cinq
 autres lignes n'y paraissent que dans des cas particuliers : `memory: map
 truncated` juste après la ligne de la mémoire si la carte transmise a été
 tronquée, `memory: unmapped regions reserved` juste après (ou après la
 ligne de la mémoire) si le chargeur a transmis `Reserved` de la mémoire
-vive que sa projection ne couvrait pas, et, à la place de la cinquième,
+vive que sa projection ne couvrait pas, `frames: <k> usable frames (<n>
+MiB) left unmanaged, no room for their metadata` juste après la ligne des
+trames si les métadonnées de l'allocateur n'ont tenu qu'en laissant de
+côté les plus hautes régions libres, et, à la place de la cinquième,
 `paging: physmap non-RAM check skipped (map truncated)` si la carte
 transmise a été tronquée ou `paging: physmap non-RAM check skipped
 (0xa0000 listed as RAM)` si le firmware décrit `0xA0000` comme de la
@@ -627,11 +631,26 @@ Chacun est une version livrable, testée.
     par une erreur typée, sans rien changer. Raison : fusion et découpage
     en temps logarithmique, blocs de 2 Mio disponibles pour des pages de
     2 Mio plus tard.
-  - *Amorçage* : métadonnées pour chaque trame jusqu'à la plus haute
-    trame `Usable`, au début de la première région `Usable` alignée assez
-    grande (accès par la projection physique, pages vérifiées
-    inscriptibles avant la première écriture), puis chaque région `Usable`
-    donnée, moins les métadonnées. Ligne `frames: <n> free of <m>`.
+  - *Amorçage* : décidé par `plan_bootstrap` (`silex-frame-alloc`, testé
+    sur l'hôte). Chaque région `Usable` est arrondie vers l'intérieur aux
+    pages entières (début vers le haut, fin vers le bas ; une région qui
+    ne contient aucune page entière est ignorée, jamais une panique). La
+    mémoire libre sous 1 Mio (`LOW_MEMORY_END`) n'est jamais donnée à
+    l'allocateur général ni utilisée pour ses métadonnées : elle reste en
+    réserve pour le code d'entrée en mode réel des autres cœurs
+    (jalon 1.8). Métadonnées pour chaque trame jusqu'à la plus haute
+    trame gérable, au début de la première région assez grande au-dessus
+    de 1 Mio (accès par la projection physique, pages vérifiées
+    inscriptibles avant la première écriture), puis chaque région donnée,
+    moins les métadonnées. Si les métadonnées ne tiennent dans aucune
+    région (mémoire très haute et clairsemée : 12 octets par trame jusqu'à
+    la plus haute, d'un seul tenant), les plus hautes régions sont
+    laissées de côté une à une jusqu'à ce qu'elles tiennent, et une ligne
+    le dit (`frames: <k> usable frames (<n> MiB) left unmanaged, no room
+    for their metadata`) plutôt qu'une panique ; la panique ne reste que
+    s'il ne reste rien. Un second appel de `frames::init` panique avant
+    toute écriture. Ligne `frames: <n> free of <m>` : ce que gère
+    l'allocateur général.
   - *Trames mises à zéro à l'allocation* (`frames::alloc_zeroed`), jamais
     à la libération.
   - *Projections du noyau* : `kernel/src/vmm.rs` projette et retire des

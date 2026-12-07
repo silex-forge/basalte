@@ -1,5 +1,38 @@
 # Changelog
 
+## 0.2.1 — 2026-12-07 · « Amorçage des trames : mémoire basse en réserve, repli sans panique »
+
+Jalon 1.2, corrections de l'amorçage de l'allocateur de trames.
+
+- **Mémoire basse en réserve** : la mémoire libre sous 1 Mio
+  (`LOW_MEMORY_END`) n'est plus donnée à l'allocateur général et ne reçoit
+  plus ses métadonnées ; elle est gardée pour le code d'entrée en mode
+  réel des autres cœurs (jalon 1.8). La ligne `frames:` compte ce que gère
+  l'allocateur général : `frames: 63553 free of 63553` sous QEMU avec
+  256 Mio (63 713 auparavant ; 160 trames basses en réserve).
+- **Régions non alignées** : une région `Usable` non alignée est arrondie
+  vers l'intérieur aux pages entières par `plan_bootstrap` (début vers le
+  haut, fin vers le bas), ignorée si elle n'en contient aucune ; elle ne
+  fait plus paniquer le noyau.
+- **Métadonnées trop grandes** : si elles ne tiennent dans aucune région
+  (mémoire très haute et clairsemée), les plus hautes régions sont
+  laissées de côté une à une jusqu'à ce qu'elles tiennent
+  (`Bootstrap::unmanaged`), et le noyau l'annonce par
+  `frames: <k> usable frames (<n> MiB) left unmanaged, no room for their
+  metadata` au lieu de paniquer.
+- **Second amorçage** : `frames::init` refuse un second appel avant toute
+  écriture dans les métadonnées de l'allocateur en service (drapeau
+  atomique), et non plus après les avoir réécrites.
+- Tests de l'hôte : arrondi d'une région non alignée, mémoire basse jamais
+  donnée ni porteuse des métadonnées, régions hautes laissées de côté (une
+  puis deux), plan complet qui fait tourner un allocateur
+  (`silex-frame-alloc` : 29 tests).
+- Mesures (QEMU 256 Mio) : `oom: 63534 frames allocated, then refused`,
+  `heap-guard: refused after 15 MiB, 59694 frames still free`.
+- Documentation : conception (6.1, 6.3), README, guides de l'utilisateur
+  et du développeur, référence (nouvelle ligne, nouveau message de
+  panique).
+
 ## 0.2.0 — 2026-12-07 · « Le noyau gère sa mémoire »
 
 Fin du jalon 1.2 de l'étape 1 : la mémoire du noyau. Résumé des versions

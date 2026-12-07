@@ -90,9 +90,15 @@ pub extern "sysv64" fn _start(boot_info: *const BootInfo) -> ! {
         println!("lowhalf: STILL MAPPED");
         exit_qemu(ExitCode::Failure);
     }
-    frames::init(regions);
+    let unmanaged = frames::init(regions);
     let (free, total) = frames::counts();
     println!("frames: {free} free of {total}");
+    if unmanaged > 0 {
+        println!(
+            "frames: {unmanaged} usable frames ({} MiB) left unmanaged, no room for their metadata",
+            unmanaged * silex_arch::PAGE_SIZE / BYTES_PER_MIB
+        );
+    }
     vmm::check_remap();
     heap::init();
     heap::self_test();

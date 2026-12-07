@@ -347,50 +347,132 @@ fn the_metadata_covers_every_frame_up_to_the_highest_usable_one() {
 
 #[test]
 fn the_metadata_goes_in_the_first_usable_region_large_enough() {
-    // 0x9F pages suffisent aux métadonnées de 0x7100 trames (85 pages).
+    // 0x100 pages suffisent aux métadonnées de 0x7200 trames (86 pages).
+    let usable = [range(0x10_0000, 0x100), range(0x20_0000, 0x7000)];
+    let plan = plan_bootstrap(usable.iter().copied()).unwrap();
+    assert_eq!((plan.meta_start, plan.meta_pages), (0x10_0000, 86));
+    // Deux pages n'y suffisent pas : la région suivante les reçoit.
+    let small = [range(0x10_0000, 2), range(0x20_0000, 0x7000)];
+    let plan = plan_bootstrap(small.iter().copied()).unwrap();
+    assert_eq!(plan.meta_start, 0x20_0000);
+}
+
+#[test]
+fn the_metadata_is_never_placed_below_1_mib() {
+    // La région basse (0x9F pages) suffirait aux métadonnées (85 pages) :
+    // elles vont pourtant au-dessus de 1 Mio.
+    assert_eq!(crate::LOW_MEMORY_END, 0x10_0000);
     let usable = [range(0, 0x9F), range(0x10_0000, 0x7000)];
     let plan = plan_bootstrap(usable.iter().copied()).unwrap();
-    assert_eq!((plan.meta_start, plan.meta_pages), (0, 85));
-    // Deux pages n'y suffisent pas : la région suivante les reçoit.
-    let small = [range(0, 2), range(0x10_0000, 0x7000)];
-    let plan = plan_bootstrap(small.iter().copied()).unwrap();
     assert_eq!(plan.meta_start, 0x10_0000);
+    // Une région à cheval sur 1 Mio ne les reçoit qu'au-dessus.
+    let across = [range(0x8_0000, 0x7080)];
+    let plan = plan_bootstrap(across.iter().copied()).unwrap();
+    assert_eq!(plan.meta_start, 0x10_0000);
+    // De la mémoire basse seulement : rien à gérer.
+    let low = [range(0x1000, 0x9E)];
+    assert_eq!(plan_bootstrap(low.iter().copied()), None);
+}
+
+#[test]
+fn frames_below_1_mib_are_never_handed_over() {
+    let usable = [range(0, 0x9F), range(0x8_0000, 0x100), range(0x20_0000, 4)];
+    let plan = plan_bootstrap(usable.iter().copied()).unwrap();
+    assert_eq!(plan.handed_over(usable[0]), None);
+    // 0x8_0000 + 0x100 pages = 0x18_0000 : seule la part au-dessus de
+    // 1 Mio (0x80 pages, moins les métadonnées qu'elle porte) est donnée.
+    assert_eq!(plan.meta_start, 0x10_0000);
+    assert_eq!(
+        plan.handed_over(usable[1]),
+        Some(range(
+            0x10_0000 + plan.meta_pages * PAGE_SIZE,
+            0x80 - plan.meta_pages
+        ))
+    );
+    assert_eq!(plan.handed_over(usable[2]), Some(range(0x20_0000, 4)));
 }
 
 #[test]
 fn a_region_is_handed_over_without_the_metadata() {
-    let usable = [range(0, 2), range(0x10_0000, 0x7000)];
+    let usable = [range(0x10_0000, 2), range(0x20_0000, 0x7000)];
     let plan = plan_bootstrap(usable.iter().copied()).unwrap();
-    assert_eq!(plan.handed_over(usable[0]), Some(range(0, 2)));
+    assert_eq!(plan.handed_over(usable[0]), Some(range(0x10_0000, 2)));
     let rest = plan.handed_over(usable[1]).unwrap();
-    assert_eq!(rest.start, 0x10_0000 + plan.meta_pages * PAGE_SIZE);
+    assert_eq!(rest.start, 0x20_0000 + plan.meta_pages * PAGE_SIZE);
     assert_eq!(rest.pages, 0x7000 - plan.meta_pages);
 }
 
 #[test]
 fn a_region_entirely_used_by_the_metadata_hands_over_nothing() {
     let plan = Bootstrap {
-        frames: 64,
-        meta_start: 0,
+        frames: 0x200,
+        meta_start: 0x10_0000,
         meta_pages: 4,
+        unmanaged: 0,
     };
-    assert_eq!(plan.handed_over(range(0, 4)), None);
-    assert_eq!(plan.handed_over(range(0, 0)), None);
+    assert_eq!(plan.handed_over(range(0x10_0000, 4)), None);
+    assert_eq!(plan.handed_over(range(0x10_0000, 0)), None);
+}
+
+#[test]
+fn an_unaligned_region_is_rounded_inwards() {
+    // 0x10_0800 + 10 pages = 0x10_A800 : pages entières 0x10_1000 à
+    // 0x10_A000, soit 9.
+    let usable = [range(0x20_0000, 0x100), range(0x10_0800, 10)];
+    let plan = plan_bootstrap(usable.iter().copied()).unwrap();
+    assert_eq!(plan.handed_over(usable[1]), Some(range(0x10_1000, 9)));
+    // Moins d'une page entière : rien.
+    assert_eq!(plan.handed_over(range(0x10_0800, 1)), None);
+    // Une région non alignée reçoit les métadonnées à sa première page
+    // entière.
+    let unaligned = [range(0x10_0001, 0x7000), range(0x20_0000, 0x7000)];
+    let plan = plan_bootstrap(unaligned.iter().copied()).unwrap();
+    assert_eq!(plan.meta_start, 0x10_1000);
+    assert_eq!(
+        plan.handed_over(unaligned[0]),
+        Some(range(
+            0x10_1000 + plan.meta_pages * PAGE_SIZE,
+            0x6FFF - plan.meta_pages
+        ))
+    );
+}
+
+#[test]
+fn metadata_that_fit_nowhere_drop_the_highest_regions() {
+    // Une région de 16 pages à 4 Gio : 0x10_0010 trames à couvrir, 3 073
+    // pages de métadonnées, qu'aucune région ne peut recevoir. Sans elle,
+    // 0x200 trames suffisent (2 pages).
+    let usable = [range(0x10_0000, 0x100), range(0x1_0000_0000, 0x10)];
+    let plan = plan_bootstrap(usable.iter().copied()).unwrap();
+    assert_eq!(plan.frames, 0x200);
+    assert_eq!((plan.meta_start, plan.meta_pages), (0x10_0000, 2));
+    assert_eq!(plan.unmanaged, 0x10);
+    assert_eq!(plan.handed_over(usable[1]), None);
+    // Il faut parfois en laisser plusieurs : ici, les deux plus hautes.
+    let usable = [
+        range(0x10_0000, 0x40),
+        range(0x4000_0000, 0x300),
+        range(0x1_0000_0000, 0x10),
+    ];
+    let plan = plan_bootstrap(usable.iter().copied()).unwrap();
+    assert_eq!(plan.frames, 0x140);
+    assert_eq!(plan.unmanaged, 0x310);
+}
+
+#[test]
+fn every_usable_frame_is_managed_when_the_metadata_fit() {
+    let usable = [range(0, 0x9F), range(0x10_0000, 0x7000)];
+    let plan = plan_bootstrap(usable.iter().copied()).unwrap();
+    assert_eq!(plan.unmanaged, 0);
 }
 
 #[test]
 fn no_usable_region_large_enough_means_no_plan() {
-    // 0x10001 trames : 193 pages de métadonnées, aucune région n'en a autant.
+    // Seule une page à 256 Mio est gérable : 0x10001 trames, 193 pages de
+    // métadonnées ; sans elle, plus rien.
     let usable = [range(0, 1), range(0x1000_0000, 1)];
     assert_eq!(plan_bootstrap(usable.iter().copied()), None);
     assert_eq!(plan_bootstrap(core::iter::empty()), None);
-}
-
-#[test]
-fn a_misaligned_region_never_holds_the_metadata() {
-    let usable = [range(0x10_0001, 0x7000), range(0x20_0000, 0x7000)];
-    let plan = plan_bootstrap(usable.iter().copied()).unwrap();
-    assert_eq!(plan.meta_start, 0x20_0000);
 }
 
 #[test]
@@ -402,6 +484,7 @@ fn frames_beyond_the_index_limit_are_left_out() {
     let usable = [range(0x10_0000, 0x100_0000), range(top - 4 * PAGE_SIZE, 8)];
     let plan = plan_bootstrap(usable.iter().copied()).unwrap();
     assert_eq!(plan.frames, crate::MAX_FRAMES);
+    assert_eq!(plan.unmanaged, 4);
     assert_eq!(
         plan.handed_over(usable[1]),
         Some(range(top - 4 * PAGE_SIZE, 4))
@@ -411,7 +494,12 @@ fn frames_beyond_the_index_limit_are_left_out() {
 
 #[test]
 fn the_plan_drives_a_working_allocator() {
-    let usable = [range(0, 2), range(0x4000, 60)];
+    let usable = [
+        range(0, 0x9F),
+        range(0x10_0000, 2),
+        range(0x10_4000, 60),
+        range(0x20_0800, 4),
+    ];
     let plan = plan_bootstrap(usable.iter().copied()).unwrap();
     let mut m = meta(plan.frames as usize);
     let mut alloc = FrameAllocator::new(&mut m).unwrap();
@@ -420,11 +508,13 @@ fn the_plan_drives_a_working_allocator() {
             alloc.add_region(PhysAddr::new(r.start), r.pages).unwrap();
         }
     }
-    assert_eq!(alloc.total_frames(), 2 + 60 - plan.meta_pages);
-    // Aucune trame des métadonnées n'est jamais donnée.
+    assert_eq!(alloc.total_frames(), 2 + 60 + 3 - plan.meta_pages);
+    // Aucune trame des métadonnées ni de la mémoire basse n'est jamais
+    // donnée.
     let meta_frames = plan.meta_start / PAGE_SIZE..plan.meta_start / PAGE_SIZE + plan.meta_pages;
     while let Ok(f) = alloc.allocate(0) {
         assert!(!meta_frames.contains(&frame_of(f)));
+        assert!(f.as_u64() >= crate::LOW_MEMORY_END);
     }
 }
 
