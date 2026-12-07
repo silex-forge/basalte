@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.0.2 — 2026-12-07 · « Plan du jalon 1.1 »
+
+- Plan d'implémentation du jalon 1.1 : espace de travail, chargeur UEFI,
+  noyau minimal sur port série, banc de test QEMU, CI et publication.
+- Conception : patrons de conception retenus, décisions de nom, de licence et
+  de dépôt public.
+
 ## 0.0.1 — 2026-12-07 · « Première pierre »
 
 - Document de conception : architecture d'ensemble (micro-noyau à capacités),
