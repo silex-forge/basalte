@@ -21,6 +21,12 @@ selftest-panic = []
 # Lecture volontaire à l'adresse 0x1000 après le retrait de la moitié basse
 # (scénario de test `lowhalf`) : doit finir en triple faute.
 selftest-lowhalf = []
+# Épuisement volontaire des trames après `heap: ok` (scénario de test
+# `oom`) : refus propre de l'allocateur et du tas, puis tout est rendu.
+selftest-oom = []
+# Blocs de 1 Mio alloués jusqu'au refus du tas (scénario de test
+# `heap-guard`) : la borne `KERNEL_HEAP_MAX` refuse, trames libres à l'appui.
+selftest-heap-guard = []
 
 [dependencies]
 silex-arch = { path = "../lib/arch" }

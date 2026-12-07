@@ -15,7 +15,7 @@
     <p class="brand">
       <a href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><path class="logo-stone" d="M5 22 10 9.5 20 6.5 26.5 14.5 23.5 25.5 11.5 27.5Z"/><path class="logo-spark" d="M25 1.5l1.3 3.4 3.4 1.3-3.4 1.3L25 10.9l-1.3-3.4-3.4-1.3 3.4-1.3z"/></svg>Silex</a>
       <span class="sub">Manuel</span>
-      <span class="version">0.1.5</span>
+      <span class="version">0.1.6</span>
     </p>
     <nav class="site-nav" aria-label="Pages du manuel">
       <ul>
@@ -221,6 +221,12 @@
               <tr><td><samp>panic: heap: …</samp> (autres)</td><td>Autre échec du tas : allocation de l'autotest refusée, bloc mal aligné ou écrasé par un autre, pages d'un gros bloc non retirées, projection ou retrait refusé, plus de trame pour préparer les tables.</td><td>Bogue du noyau, ou mémoire trop réduite : signaler, avec la sortie complète.</td></tr>
               <tr><td><samp>panic: memory allocation of &lt;n&gt; bytes failed</samp></td><td>Gestionnaire d'échec d'allocation par défaut de la crate <code>alloc</code> : une <code>Box</code>, un <code>Vec</code>… n'ont pas obtenu leur mémoire (tas plein ou plus de trame).</td><td>Bogue du noyau (demande démesurée) ou mémoire épuisée.</td></tr>
               <tr><td><samp>panic: selftest</samp></td><td>Noyau compilé avec <code>selftest-panic</code> (scénario <code>panic</code>).</td><td>Attendu dans ce scénario.</td></tr>
+              <tr><td><samp>oom: &lt;n&gt; frames allocated, then refused</samp></td><td>Noyau compilé avec <code>selftest-oom</code> (scénario <code>oom</code>) : <var>n</var> trames allouées, toutes les libres, puis refus de l'allocateur ; le tas a renvoyé nul pour un bloc de pages.</td><td>Attendu dans ce scénario.</td></tr>
+              <tr><td><samp>oom: all frames returned</samp></td><td>Scénario <code>oom</code> : toutes les trames rendues, compte revenu, un bloc de 4 Mio s'alloue de nouveau.</td><td>Attendu dans ce scénario.</td></tr>
+              <tr><td><samp>panic: oom: …</samp></td><td>Scénario <code>oom</code> : trames données en nombre inattendu, bloc du tas accordé sans trame, compte non revenu ou blocs non fusionnés.</td><td>Bogue de l'allocateur de trames ou du tas.</td></tr>
+              <tr><td><samp>heap-guard: refused after &lt;n&gt; MiB, &lt;m&gt; frames still free</samp></td><td>Noyau compilé avec <code>selftest-heap-guard</code> (scénario <code>heap-guard</code>) : <var>n</var> blocs de 1 Mio accordés, puis refus du tas à sa borne de 16 Mio, <var>m</var> trames encore libres.</td><td>Attendu dans ce scénario.</td></tr>
+              <tr><td><samp>heap-guard: all pages returned</samp></td><td>Scénario <code>heap-guard</code> : tous les blocs rendus, pages projetées et trames libres revenues.</td><td>Attendu dans ce scénario.</td></tr>
+              <tr><td><samp>panic: heap-guard: …</samp></td><td>Scénario <code>heap-guard</code> : plus de 16 Mio accordés, refus faute de trames, page projetée après la région, bloc démesuré accordé, ou pages non rendues.</td><td>Bogue du tas.</td></tr>
               <tr><td><samp>lowhalf: probing</samp></td><td>Noyau compilé avec <code>selftest-lowhalf</code> : lecture à <code>0x1000</code> imminente ; la triple faute qui suit est attendue.</td><td>Attendu dans le scénario <code>lowhalf</code>.</td></tr>
               <tr><td><samp>boot: freed</samp></td><td>Chargeur compilé avec <code>selftest</code> : après l'échec du chargement, la carte UEFI montre autant de pages tenues qu'avant ; tout ce que le chargement avait alloué a été rendu.</td><td>Attendu dans le scénario <code>lowhalf-segment</code>.</td></tr>
               <tr><td><samp>boot: LEAKED &lt;n&gt; pages</samp></td><td>Chargeur compilé avec <code>selftest</code> : après l'échec, <var>n</var> pages de plus sont tenues qu'avant (<samp>?</samp> si la carte est illisible).</td><td>Bogue de la libération du chargeur.</td></tr>

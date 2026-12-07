@@ -664,7 +664,17 @@ Chacun est une version livrable, testée.
     exactement ses pages projetées. Autotest à chaque démarrage (blocs de
     chaque classe et d'un bloc de 5 pages, remplis et relus, `Vec` qui
     grandit, tout rendu, trames libres revenues à leur valeur de départ
-    moins les pages gardées), puis `heap: ok`.
+    moins les pages gardées), puis `heap: ok`. Les pointeurs rendus par
+    `alloc` dans les autotests passent par `core::hint::black_box` : sans
+    cela, le compilateur supprime une allocation dont le résultat ne sert
+    qu'à une comparaison avec nul et la tient pour réussie (constaté : les
+    scénarios d'épuisement échouaient ainsi).
+  - *Épuisement éprouvé* : deux scénarios derrière des fonctionnalités du
+    noyau. `oom` (`selftest-oom`) alloue toutes les trames libres jusqu'au
+    refus, vérifie que le tas renvoie alors nul, rend tout et vérifie compte
+    et fusion. `heap-guard` (`selftest-heap-guard`) alloue des blocs de
+    1 Mio jusqu'au refus du tas, trames libres à l'appui, et vérifie que
+    rien n'est projeté au-delà de la région.
   - *Verrous* : un verrou tournant simple (`kernel/src/sync.rs`) autour de
     l'allocateur de trames, des tables du noyau et du tas — un seul cœur
     jusqu'au jalon 1.8, interruptions masquées jusqu'au jalon 1.3. Ordre de

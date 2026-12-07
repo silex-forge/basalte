@@ -8,6 +8,10 @@
 //! allocation of <n> bytes failed`).
 
 use core::alloc::{GlobalAlloc, Layout};
+// L'autotest fait passer chaque pointeur rendu par `alloc` par `black_box` :
+// sans cela, le compilateur peut supprimer une allocation dont il voit tout
+// l'usage et la tenir pour réussie sans appeler le tas.
+use core::hint::black_box;
 use core::ptr;
 
 use silex_heap::{Heap, HeapMemory, PAGE};
@@ -153,7 +157,7 @@ pub fn self_test() {
         }
         .unwrap_or_else(|_| panic!("heap: bad self-test layout"));
         // SAFETY: `layout` a une taille non nulle.
-        let p = unsafe { alloc::alloc::alloc(layout) };
+        let p = black_box(unsafe { alloc::alloc::alloc(layout) });
         if p.is_null() {
             panic!("heap: allocation of {} bytes refused", layout.size());
         }

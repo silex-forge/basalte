@@ -12,6 +12,7 @@ mod heap;
 mod layout;
 mod physmap;
 mod port;
+mod selftest;
 mod sync;
 mod takeover;
 mod vmm;
@@ -96,6 +97,10 @@ pub extern "sysv64" fn _start(boot_info: *const BootInfo) -> ! {
     heap::init();
     heap::self_test();
     println!("heap: ok");
+    #[cfg(feature = "selftest-oom")]
+    selftest::oom();
+    #[cfg(feature = "selftest-heap-guard")]
+    selftest::heap_guard();
     println!("boot: ok");
     exit_qemu(ExitCode::Success)
 }

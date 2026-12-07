@@ -10,7 +10,7 @@ isolés qui ne peuvent agir que sur ce qu'on leur a explicitement confié.
 Le but à long terme : démarrer sur un bureau graphique avec gestionnaire de
 fichiers, terminal, réseau, SSH et compilateur Rust.
 
-**État : 0.1.5 — jalon 1.2 en cours.** Le jalon 1.1, premier des huit de
+**État : 0.1.6 — jalon 1.2 en cours.** Le jalon 1.1, premier des huit de
 l'étape 1, est terminé ; la version 0.1.0 le publie. Le jalon 1.2 (mémoire
 du noyau) est en cours. Silex démarre
 sous QEMU, se vérifie lui-même, écrit sur le port série et sait passer la
@@ -39,7 +39,7 @@ de fichiers : le noyau affiche ses contrôles puis arrête la machine.
   port série et arrête QEMU en échec.
 - **Vérification automatique** : une commande, `cargo xtask check`, enchaîne
   formatage, clippy, tests sur l'hôte, vérification du manuel, Miri et
-  26 scénarios QEMU qui démarrent réellement Silex et lisent sa sortie
+  28 scénarios QEMU qui démarrent réellement Silex et lisent sa sortie
   série ; un 27e scénario, lent, éprouve le chien de garde du
   micrologiciel.
 - **Intégration continue** sur GitHub Actions, et archive de la partition
@@ -89,7 +89,7 @@ particuliers) :
 ```text
 BdsDxe: loading Boot0002 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
 BdsDxe: starting Boot0002 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
-silex 0.1.5
+silex 0.1.6
 memory: 249 MiB usable
 paging: lower half unmapped
 paging: physmap aliases checked (26 pages)

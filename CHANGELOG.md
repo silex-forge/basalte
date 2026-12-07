@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.1.6 — 2026-12-07 · « À court de mémoire, sans panique »
+
+Jalon 1.2, tâche 4 (troisième partie) : l'épuisement de la mémoire éprouvé.
+
+- Nouveau module `kernel/src/selftest.rs` et deux fonctionnalités du noyau,
+  `selftest-oom` et `selftest-heap-guard`, absentes d'un démarrage
+  ordinaire.
+- Scénario `oom` : toutes les trames libres allouées une à une jusqu'au
+  refus (`oom: <n> frames allocated, then refused`, 63 694 sous 256 Mio),
+  le tas renvoie alors nul pour un bloc de pages, sans panique ; tout
+  rendu, le compte revient et un bloc de 4 Mio s'alloue de nouveau
+  (`oom: all frames returned`).
+- Scénario `heap-guard` : blocs de 1 Mio jusqu'au refus du tas à sa borne
+  de 16 Mio (`heap-guard: refused after 15 MiB, 59855 frames still free`),
+  rien de projeté après la région, bloc plus grand que la région refusé ;
+  tout rendu (`heap-guard: all pages returned`).
+- Constaté en écrivant ces scénarios : le compilateur supprimait les
+  allocations dont le résultat ne sert qu'à une comparaison avec nul et les
+  tenait pour réussies. Les pointeurs des autotests (et de l'autotest du
+  tas au démarrage) passent désormais par `core::hint::black_box`.
+- Banc de test : 28 scénarios ; tests de l'hôte pour les deux nouveaux
+  (épuisement trop tôt, retour manquant, panique d'allocation refusés).
+- Documentation : guide du développeur (étapes du noyau, tableau des
+  scénarios), guide de l'administrateur (liste des scénarios), référence
+  (lignes et paniques `oom:` et `heap-guard:`), README, conception 6.3.
+
 ## 0.1.5 — 2026-12-07 · « Le noyau a un tas »
 
 Jalon 1.2, tâche 4 (deuxième partie) : le tas du noyau en service.
