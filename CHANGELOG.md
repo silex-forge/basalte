@@ -1,5 +1,50 @@
 # Changelog
 
+## 0.2.8 — 2026-12-07 · « Chaque variante compilée une fois, avant QEMU »
+
+- **Compilations d'abord** : `test` compile, avant le premier scénario,
+  chaque variante (noyau, chargeur ou `silex-testos` avec des
+  fonctionnalités) qu'emploient les scénarios choisis, chacune une fois,
+  et celles-là seules (`scenario::variants`, fonction pure testée : 24
+  variantes pour toute la suite — 5 noyaux, 8 chargeurs, 11 testos —,
+  deux pour `test boot`, aucun noyau pour une image `Garbage`). Plus aucun
+  scénario ne lance cargo : les lignes `Blocking waiting for file lock`
+  de cargo, entremêlées depuis la 0.2.7, disparaissent ; la sortie de
+  cargo n'est affichée qu'en cas d'échec, entière, et une compilation en
+  échec arrête `test` avant QEMU (`<n> compilation(s) en échec : aucun
+  scénario lancé`), au lieu des anciens `chargeur indisponible` et
+  `silex-testos indisponible` par scénario. Nouvelle ligne
+  `<n> variantes compilées (<durée>)`.
+- **Un dossier par paquet pour ses variantes** :
+  `target/variants/<paquet>/` remplace `target/variants/<fonctionnalités>/`
+  (`variant_target_dir`). Mesuré : chaque dossier de variante recompilait
+  toutes les dépendances du paquet (`uefi`, macros…) ; les 24 variantes
+  dans 21 dossiers coûtaient 50,9 s une à une, 19,1 s à 8 en même temps
+  (21,4 s à 16, 24,1 s à 24 : la machine est alors surchargée, chaque
+  cargo lançant ses propres compilateurs). Dans un dossier par paquet,
+  les dépendances ne sont compilées qu'une fois : les variantes d'un
+  paquet se compilent l'une après l'autre, les dossiers en même temps
+  (`build_chains`, au plus six cargo à la fois) — 4,9 s pour les 24 à
+  froid, 0,3 s quand rien n'a changé ; `target/variants/` passe de 925 Mo
+  à 116 Mo. Cargo garde chaque variante dans son propre fichier
+  (`deps/<paquet>-<empreinte>`) et ne recompile pas une variante
+  inchangée (vérifié : chargeur `selftest-la57`, puis `selftest-no-nx`,
+  puis de nouveau `selftest-la57` en 0,03 s, mêmes octets que la
+  première fois) ; comme il ne copie à l'emplacement lu que la dernière
+  variante compilée, l'artefact est lu aussitôt après cargo, sous le
+  verrou `target/variants/<paquet>.lock` (un autre `xtask` lancé en même
+  temps ne peut pas le remplacer entre-temps). Les chemins que lisent
+  `build`, `run` et `dist` restent écrits par les seules constructions
+  sans fonctionnalité. Les anciens dossiers
+  `target/variants/<fonctionnalités>/` ne servent plus et peuvent être
+  supprimés.
+- **Gains** (28 scénarios, 8 à la fois, KVM) : `test` 17,5 s → 16,5 s
+  quand rien n'a changé ; 30,2 s → 22,3 s quand `target/variants/` est
+  vide ; 17,5 s après une modification du noyau (5 noyaux recompilés,
+  1,0 s).
+- Guide de l'administrateur, guide du développeur et référence : dossier
+  des variantes, compilations d'abord, nouveaux messages.
+
 ## 0.2.7 — 2026-12-07 · « Plusieurs scénarios à la fois »
 
 - **Scénarios QEMU en parallèle** : `cargo xtask test` (et l'étape
