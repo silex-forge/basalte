@@ -358,6 +358,33 @@ impl<'a, A: FrameAllocator, T: TableAccess> Mapper<'a, A, T> {
     pub fn translate(&mut self, virt: VirtAddr) -> Option<Translation> {
         translate(self.access, self.root, virt)
     }
+
+    /// Vrai si une entrée de ces tables couvre `virt` (voir `is_covered`).
+    pub fn is_covered(&mut self, virt: VirtAddr) -> bool {
+        is_covered(self.access, self.root, virt)
+    }
+}
+
+/// Vrai si une entrée présente des tables de racine `root` projette `virt`,
+/// quelle que soit la taille de sa page : feuille de 4 Kio, page de 2 Mio
+/// ou de 1 Gio, et même une entrée de la racine marquée `HUGE` (bit
+/// réservé, mais l'entrée est présente). Contrairement à `translate`,
+/// aucune page n'est laissée de côté : un contrôle « rien n'est projeté
+/// ici » s'appuie sur cette fonction.
+fn is_covered<T: TableAccess>(access: &mut T, root: PhysAddr, virt: VirtAddr) -> bool {
+    let mut table = root;
+    for level in [4, 3, 2, 1] {
+        let entry = access.read(table, index(virt, level));
+        if entry & PRESENT == 0 {
+            return false;
+        }
+        if level == 1 || entry & HUGE != 0 {
+            return true;
+        }
+        table = frame_of(entry);
+    }
+    // Le niveau 1 rend toujours la main dans la boucle.
+    false
 }
 
 /// Vrai si `[phys, phys + len)` est sous `PHYS_LIMIT` (sans débordement).

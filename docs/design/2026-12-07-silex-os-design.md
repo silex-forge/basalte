@@ -479,7 +479,8 @@ Chacun est une version livrable, testée.
     refusé, tout segment qui touche la pile ou sa page de garde aussi :
     `segment overlaps the kernel stack`), la pile (16 pages RW NX `global`
     sous `KERNEL_STACK_TOP`, page de garde en dessous, dont le chargeur
-    vérifie, une fois tout projeté, qu'elle ne se traduit en rien :
+    vérifie, une fois tout projeté, qu'aucune entrée ne la couvre, page de
+    4 Kio, de 2 Mio ou de 1 Gio :
     `kernel stack guard page mapped` sinon) et, à `PHYS_OFFSET`, la mémoire vive et elle
     seule : les régions `Usable`, `Loader`, `Kernel`, `AcpiReclaimable` et
     `AcpiNvs` de la carte relevée après l'allocation du noyau, sous

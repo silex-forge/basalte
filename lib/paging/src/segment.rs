@@ -115,16 +115,18 @@ pub fn plan_segment(
     Ok(Some(SegmentPages { virt, len }))
 }
 
-/// Contrôle final du chargeur, une fois tout projeté : la page de garde de
-/// la pile, qui commence à `guard`, ne se traduit en rien dans les tables
-/// de `mapper` ; sinon `StackGuardMapped`.
+/// Contrôle final du chargeur, une fois tout projeté : aucune entrée des
+/// tables de `mapper` ne couvre la page de garde de la pile, qui commence
+/// à `guard` (page de 4 Kio, de 2 Mio ou de 1 Gio, voir `is_covered`) ;
+/// sinon `StackGuardMapped`.
 pub fn check_stack_guard<A: FrameAllocator, T: TableAccess>(
     mapper: &mut Mapper<'_, A, T>,
     guard: VirtAddr,
 ) -> Result<(), MapFailure> {
-    match mapper.translate(guard) {
-        None => Ok(()),
-        Some(_) => Err(MapFailure::StackGuardMapped),
+    if mapper.is_covered(guard) {
+        Err(MapFailure::StackGuardMapped)
+    } else {
+        Ok(())
     }
 }
 

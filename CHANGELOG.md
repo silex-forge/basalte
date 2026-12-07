@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.0.98 — 2026-12-07 · « la garde, quelle que soit la page »
+
+- `check_stack_guard` ne s'appuie plus sur `translate`, qui ignore les
+  pages de 1 Gio : il refuse toute entrée présente qui couvre la page de
+  garde en descendant vers elle, page de 4 Kio, de 2 Mio ou de 1 Gio, et
+  même une entrée de la racine marquée `HUGE` (`Mapper::is_covered`).
+  Tests hôte avec une page de 1 Gio et une entrée `HUGE` de la racine
+  écrites à la main.
+- Commentaire du chargeur, conception, guide du développeur et référence
+  disent la règle exacte.
+
 ## 0.0.97 — 2026-12-07 · « le contrat dit ce que fait le code »
 
 - `BOOT_INFO_TRUNCATED` : la documentation dit aussi la seconde cause du

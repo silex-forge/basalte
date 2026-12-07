@@ -1147,6 +1147,60 @@ fn a_root_or_kernel_range_outside_the_physical_mapping_is_refused() {
     );
 }
 
+/// Tables écrites à la main : racine, et une table de niveau 3 (trame 1)
+/// désignée par l'entrée de la racine qui couvre `virt`, toute à zéro.
+fn tables_with_level3_for(virt: u64) -> Arena {
+    const PRESENT_WRITABLE: u64 = 0b11;
+    let mut t = Arena::new(4);
+    let level3 = PhysAddr::new(PAGE_SIZE);
+    for idx in 0..512 {
+        t.write(level3, idx, 0);
+    }
+    let root_idx = ((virt >> 39) & 0x1FF) as usize;
+    t.write(ROOT, root_idx, level3.as_u64() | PRESENT_WRITABLE);
+    t
+}
+
+/// `check_stack_guard` sur les tables `t` (aucune trame à allouer).
+fn stack_guard_check(t: &mut Arena, guard: u64) -> Result<(), MapFailure> {
+    let mut alloc = Counter { next: 4, limit: 4 };
+    let mut mapper = Mapper::new(ROOT, &mut alloc, t);
+    check_stack_guard(&mut mapper, va(guard))
+}
+
+#[test]
+fn the_stack_guard_check_refuses_a_1_gib_page_covering_the_guard() {
+    const GUARD: u64 = KERNEL + 0x10_0000;
+    // Entrée de niveau 3 « page de 1 Gio » (présente, HUGE, inscriptible).
+    const HUGE_1G: u64 = 0x4000_0000 | 0x83;
+    let level3 = PhysAddr::new(PAGE_SIZE);
+    let idx = ((GUARD >> 30) & 0x1FF) as usize;
+    let mut t = tables_with_level3_for(GUARD);
+    assert_eq!(stack_guard_check(&mut t, GUARD), Ok(()));
+    // Une page de 1 Gio voisine ne couvre pas la garde.
+    t.write(level3, idx - 1, HUGE_1G);
+    assert_eq!(stack_guard_check(&mut t, GUARD), Ok(()));
+    t.write(level3, idx, HUGE_1G);
+    assert_eq!(
+        stack_guard_check(&mut t, GUARD),
+        Err(MapFailure::StackGuardMapped)
+    );
+}
+
+#[test]
+fn the_stack_guard_check_refuses_a_huge_root_entry_covering_the_guard() {
+    const GUARD: u64 = KERNEL + 0x10_0000;
+    // Bit HUGE dans la racine : réservé par le processeur, mais une entrée
+    // présente couvre l'adresse ; le contrôle ne la croit pas vide.
+    let mut t = Arena::new(4);
+    let root_idx = ((GUARD >> 39) & 0x1FF) as usize;
+    t.write(ROOT, root_idx, 0x83);
+    assert_eq!(
+        stack_guard_check(&mut t, GUARD),
+        Err(MapFailure::StackGuardMapped)
+    );
+}
+
 #[test]
 fn the_stack_guard_check_refuses_a_mapped_guard_page() {
     const GUARD: u64 = KERNEL + 0x10_0000;
