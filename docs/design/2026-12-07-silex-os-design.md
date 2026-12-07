@@ -434,8 +434,11 @@ Chacun est une version livrable, testée.
     neuve dont la moitié haute contient seulement les segments du noyau
     (pages de 4 Kio, droits du segment, `global`, jamais à la fois
     inscriptibles et exécutables ; tout segment sous `KERNEL_BASE` est
-    refusé), la pile (16 pages RW NX `global` sous `KERNEL_STACK_TOP`, page
-    de garde en dessous) et, à `PHYS_OFFSET`, la mémoire vive et elle
+    refusé, tout segment qui touche la pile ou sa page de garde aussi :
+    `segment overlaps the kernel stack`), la pile (16 pages RW NX `global`
+    sous `KERNEL_STACK_TOP`, page de garde en dessous, dont le chargeur
+    vérifie, une fois tout projeté, qu'elle ne se traduit en rien :
+    `kernel stack guard page mapped` sinon) et, à `PHYS_OFFSET`, la mémoire vive et elle
     seule : les régions `Usable`, `Loader`, `Kernel`, `AcpiReclaimable` et
     `AcpiNvs` de la carte relevée après l'allocation du noyau, sous
     `PHYSMAP_LIMIT` = `KERNEL_BASE − PHYS_OFFSET` (128 Tio moins 2 Gio :

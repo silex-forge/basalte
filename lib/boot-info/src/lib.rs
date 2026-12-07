@@ -28,11 +28,15 @@ pub const PHYS_OFFSET: u64 = 0xFFFF_8000_0000_0000;
 /// le noyau la reçoit `Reserved` (voir `reserve_unmapped`).
 pub const PHYSMAP_LIMIT: u64 = KERNEL_BASE - PHYS_OFFSET;
 // La pile du noyau et sa page de garde sont au-dessus de `KERNEL_BASE`.
-const _: () = assert!(KERNEL_BASE < KERNEL_STACK_TOP - (KERNEL_STACK_PAGES + 1) * PAGE_SIZE);
+const _: () = assert!(KERNEL_BASE < KERNEL_STACK_GUARD);
 /// Sommet (exclu) de la pile du noyau.
 pub const KERNEL_STACK_TOP: u64 = 0xFFFF_FFFF_C000_0000;
 /// Taille de la pile du noyau en pages : 64 Kio, page de garde en dessous.
 pub const KERNEL_STACK_PAGES: u64 = 16;
+/// Début de la page de garde, jamais projetée, juste sous la pile du
+/// noyau : `[KERNEL_STACK_GUARD, KERNEL_STACK_TOP)` est réservé à la pile et
+/// à sa garde, aucun segment du noyau ne peut y tomber.
+pub const KERNEL_STACK_GUARD: u64 = KERNEL_STACK_TOP - (KERNEL_STACK_PAGES + 1) * PAGE_SIZE;
 /// Chemin du noyau sur l'ESP, à la manière UEFI (depuis la racine du
 /// volume, séparateur `\`) : lu par le chargeur, écrit par `xtask`.
 pub const KERNEL_PATH: &str = "\\silex\\kernel.elf";

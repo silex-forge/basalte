@@ -3,7 +3,7 @@
 //! retenues pour la projection physique.
 
 use crate::addr::VirtAddr;
-use crate::mapper::{MapError, PageSize};
+use crate::mapper::{FrameAllocator, MapError, Mapper, PageSize, TableAccess};
 use crate::physmap::KernelRange;
 
 /// Raison pour laquelle le noyau ne peut pas être projeté ; le chargeur
@@ -28,6 +28,10 @@ pub enum MapFailure {
     /// Une page du `BootInfo` ou des régions n'est pas dans la projection
     /// physique : le noyau ne pourrait pas les lire.
     HandoffUnmapped,
+    /// Segment qui touche la pile du noyau ou sa page de garde.
+    OverlapsKernelStack,
+    /// Une fois tout projeté, la page de garde de la pile l'est aussi.
+    StackGuardMapped,
 }
 
 impl From<MapError> for MapFailure {
@@ -47,6 +51,8 @@ impl core::fmt::Display for MapFailure {
             Self::NoUsableMemory => f.write_str("no usable memory"),
             Self::TooManyRamRanges => f.write_str("too many memory ranges"),
             Self::HandoffUnmapped => f.write_str("boot info outside the physical mapping"),
+            Self::OverlapsKernelStack => f.write_str("segment overlaps the kernel stack"),
+            Self::StackGuardMapped => f.write_str("kernel stack guard page mapped"),
         }
     }
 }
@@ -63,13 +69,16 @@ pub struct SegmentPages {
 /// segment vide → `Ok(None)` (rien à projeter) ; sous `kernel_base` →
 /// `BelowKernelBase` ; inscriptible et exécutable → `WritableExecutable` ;
 /// taille arrondie à 4 Kio qui déborde, début ou dernière page non
-/// canonique → `BadAddress`. Sinon, les pages à allouer et projeter.
+/// canonique → `BadAddress` ; une de ses pages dans `stack` (la pile du
+/// noyau et sa page de garde) → `OverlapsKernelStack`. Sinon, les pages à
+/// allouer et projeter.
 pub fn plan_segment(
     virt_addr: u64,
     mem_size: u64,
     writable: bool,
     executable: bool,
     kernel_base: u64,
+    stack: core::ops::Range<u64>,
 ) -> Result<Option<SegmentPages>, MapFailure> {
     if mem_size == 0 {
         return Ok(None);
@@ -90,7 +99,26 @@ pub fn plan_segment(
         .ok_or(MapFailure::BadAddress)?;
     VirtAddr::new(last_page).map_err(|_| MapFailure::BadAddress)?;
     let virt = VirtAddr::new(virt_addr).map_err(|_| MapFailure::BadAddress)?;
+    // Pages `[virt_addr, last_page + page)` ; la fin, saturée, ne déborde
+    // que si la dernière page est celle de l'espace d'adressage, où elle
+    // reste au-delà de tout début de pile.
+    if virt_addr < stack.end && last_page.saturating_add(page) > stack.start {
+        return Err(MapFailure::OverlapsKernelStack);
+    }
     Ok(Some(SegmentPages { virt, len }))
+}
+
+/// Contrôle final du chargeur, une fois tout projeté : la page de garde de
+/// la pile, qui commence à `guard`, ne se traduit en rien dans les tables
+/// de `mapper` ; sinon `StackGuardMapped`.
+pub fn check_stack_guard<A: FrameAllocator, T: TableAccess>(
+    mapper: &mut Mapper<'_, A, T>,
+    guard: VirtAddr,
+) -> Result<(), MapFailure> {
+    match mapper.translate(guard) {
+        None => Ok(()),
+        Some(_) => Err(MapFailure::StackGuardMapped),
+    }
 }
 
 /// Plus grand nombre de plages du noyau (segments non vides et pile).
@@ -156,9 +184,12 @@ mod tests {
     use super::*;
 
     const BASE: u64 = silex_boot_info::KERNEL_BASE;
+    const GUARD: u64 = silex_boot_info::KERNEL_STACK_GUARD;
+    const TOP: u64 = silex_boot_info::KERNEL_STACK_TOP;
+    const STACK: core::ops::Range<u64> = GUARD..TOP;
 
     fn plan(virt: u64, mem_size: u64, write: bool, execute: bool) -> PlanResult {
-        plan_segment(virt, mem_size, write, execute, BASE)
+        plan_segment(virt, mem_size, write, execute, BASE, STACK)
     }
 
     type PlanResult = Result<Option<SegmentPages>, MapFailure>;
@@ -222,13 +253,53 @@ mod tests {
     fn a_non_canonical_segment_is_a_bad_address() {
         // Début dans le trou canonique.
         assert_eq!(
-            plan_segment(0x0000_8000_0000_0000, 0x1000, false, false, 0),
+            plan_segment(0x0000_8000_0000_0000, 0x1000, false, false, 0, STACK),
             Err(MapFailure::BadAddress)
         );
         // Début canonique, dernière page dans le trou.
         assert_eq!(
-            plan_segment(0x0000_7FFF_FFFF_F000, 0x2000, false, false, 0),
+            plan_segment(0x0000_7FFF_FFFF_F000, 0x2000, false, false, 0, STACK),
             Err(MapFailure::BadAddress)
+        );
+    }
+
+    #[test]
+    fn a_segment_touching_the_stack_or_its_guard_page_is_refused() {
+        let refused = Err(MapFailure::OverlapsKernelStack);
+        // Dernier octet dans la page de garde.
+        assert_eq!(plan(GUARD - 0x1000, 0x1001, false, false), refused);
+        // Page de garde seule, puis une page de la pile.
+        assert_eq!(plan(GUARD, 0x1000, true, false), refused);
+        assert_eq!(plan(TOP - 0x1000, 0x1000, false, false), refused);
+        // Segment qui contient toute la pile, ou qui y est contenu.
+        assert_eq!(
+            plan(GUARD - 0x1000, TOP - GUARD + 0x2000, true, false),
+            refused
+        );
+        assert_eq!(plan(GUARD + 0x2000, 0x10, false, true), refused);
+        // Taille non multiple de 4 Kio : c'est la page entière qui compte.
+        assert_eq!(
+            plan(GUARD - 0x1000, 0x801, false, false).map(|p| p.is_some()),
+            Ok(true)
+        );
+        assert_eq!(plan(TOP - 0x1000, 1, false, false), refused);
+    }
+
+    #[test]
+    fn a_segment_just_beside_the_stack_is_accepted() {
+        // Juste sous la page de garde, puis juste au-dessus du sommet.
+        assert_eq!(
+            plan(GUARD - 0x2000, 0x2000, false, false).map(|p| p.map(|p| p.len)),
+            Ok(Some(0x2000))
+        );
+        assert_eq!(
+            plan(TOP, 0x1000, true, false).map(|p| p.map(|p| p.virt.as_u64())),
+            Ok(Some(TOP))
+        );
+        // Dernière page de l'espace d'adressage : aucun débordement.
+        assert_eq!(
+            plan(u64::MAX - 0xFFF, 0x1000, false, false).map(|p| p.is_some()),
+            Ok(true)
         );
     }
 
@@ -275,6 +346,14 @@ mod tests {
             (
                 MapFailure::HandoffUnmapped,
                 "boot info outside the physical mapping",
+            ),
+            (
+                MapFailure::OverlapsKernelStack,
+                "segment overlaps the kernel stack",
+            ),
+            (
+                MapFailure::StackGuardMapped,
+                "kernel stack guard page mapped",
             ),
         ];
         for (failure, text) in cases {

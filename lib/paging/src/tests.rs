@@ -3,10 +3,10 @@ use std::vec::Vec;
 use silex_arch::{ADDR_MASK, PAGE_SIZE};
 
 use crate::{
-    AliasError, CR4_LA57, FrameAllocator, LOWER_HALF_ENTRIES, MapError, Mapper, PageFlags,
-    PageSize, PhysAddr, Table, TableAccess, Translation, VirtAddr, check_physmap_alias,
-    clear_lower_half, lower_half_is_clear, range_is_mapped, root_from_cr3, translate,
-    uses_five_level_paging, visit_tables,
+    AliasError, CR4_LA57, FrameAllocator, LOWER_HALF_ENTRIES, MapError, MapFailure, Mapper,
+    PageFlags, PageSize, PhysAddr, Table, TableAccess, Translation, VirtAddr, check_physmap_alias,
+    check_stack_guard, clear_lower_half, lower_half_is_clear, range_is_mapped, root_from_cr3,
+    translate, uses_five_level_paging, visit_tables,
 };
 
 /// Double de test (accès aux tables) : la trame `n` vit à l'adresse `n * PAGE_SIZE`.
@@ -934,4 +934,44 @@ fn a_range_that_overflows_or_is_not_canonical_is_not_mapped() {
     assert!(!range_is_mapped(&mut t, ROOT, u64::MAX - 7, 16));
     assert!(!range_is_mapped(&mut t, ROOT, KERNEL, u64::MAX));
     assert!(!range_is_mapped(&mut t, ROOT, 0x0000_8000_0000_0000, 8));
+}
+
+#[test]
+fn the_stack_guard_check_refuses_a_mapped_guard_page() {
+    const GUARD: u64 = KERNEL + 0x10_0000;
+    with_mapper(8, |m| {
+        // Pile juste au-dessus de la garde, page juste en dessous : la garde
+        // elle-même reste vide.
+        m.map_range(
+            va(GUARD + 0x1000),
+            PhysAddr::new(0x20_0000),
+            0x4000,
+            PageSize::Size4K,
+            RW,
+        )
+        .unwrap();
+        m.map(
+            va(GUARD - 0x1000),
+            PhysAddr::new(0x30_0000),
+            PageSize::Size4K,
+            RX,
+        )
+        .unwrap();
+        assert_eq!(check_stack_guard(m, va(GUARD)), Ok(()));
+        m.map(va(GUARD), PhysAddr::new(0x40_0000), PageSize::Size4K, RW)
+            .unwrap();
+        assert_eq!(
+            check_stack_guard(m, va(GUARD)),
+            Err(MapFailure::StackGuardMapped)
+        );
+    });
+    // Une page de 2 Mio qui couvre la garde compte aussi.
+    with_mapper(8, |m| {
+        m.map(va(KERNEL), PhysAddr::new(0x40_0000), PageSize::Size2M, RW)
+            .unwrap();
+        assert_eq!(
+            check_stack_guard(m, va(GUARD)),
+            Err(MapFailure::StackGuardMapped)
+        );
+    });
 }

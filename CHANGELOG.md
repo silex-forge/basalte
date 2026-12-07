@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.0.79 — 2026-12-07 · « aucun segment sur la pile »
+
+- `silex_paging::plan_segment` reçoit la plage réservée à la pile du
+  noyau et à sa page de garde (`[KERNEL_STACK_GUARD, KERNEL_STACK_TOP)`,
+  nouvelle constante `KERNEL_STACK_GUARD` de `silex-boot-info`) : un
+  segment dont une page y tombe est refusé avant toute allocation pour
+  lui, `cannot map kernel: segment overlaps the kernel stack` (nouvelle
+  variante `MapFailure::OverlapsKernelStack`). Tests sur l'hôte : dernier
+  octet dans la garde, garde seule, page de la pile, pile contenue ou
+  contenante, taille non multiple de 4 Kio, segments juste à côté
+  acceptés, dernière page de l'espace d'adressage sans débordement.
+- Une fois segments, pile et projection physique posés, le chargeur
+  vérifie que la page de garde ne se traduit en rien
+  (`silex_paging::check_stack_guard`, `cannot map kernel: kernel stack
+  guard page mapped` sinon, variante `MapFailure::StackGuardMapped`) ;
+  test sur l'hôte avec une garde vide, une garde projetée en 4 Kio et une
+  garde couverte par une page de 2 Mio.
+- Manuel (référence des raisons de `cannot map kernel`, étapes du
+  chargeur, constantes) et conception mis à jour.
+
 ## 0.0.78 — 2026-12-07 · « documents au propre, une bannière à jour »
 
 - Conception et plan, désormais dans `docs/design` et `docs/plans`,
