@@ -27,8 +27,8 @@
 2. **Panique du noyau** — le message sort sur le port série et QEMU s'arrête tout de suite en échec, sans attendre le délai. Test : tâche 8 (scénario `panic`).
 3. **QEMU bloqué sans sortie** — le banc tue QEMU au délai et le dit clairement. Test : tâche 6 (`run_with_timeout_kills_a_hung_process`).
 4. **Firmware OVMF introuvable** — erreur qui nomme les chemins essayés et la variable `SILEX_OVMF_CODE`. Test : tâche 6 (`locate_ovmf_reports_searched_paths`).
-6. **Entrée de démarrage UEFI mal formée ou autre système qui refuse de démarrer** — l'entrée est ignorée, ou l'erreur est affichée et on revient au menu ; Silex reste toujours démarrable. Tests : tâche 9 (erreurs typées de `parse_load_option`), tâche 10.
-5. **Segment inscriptible et exécutable** — refusé à la projection. Test : tâche 4 (`map_rejects_writable_executable`).
+5. **Entrée de démarrage UEFI mal formée ou autre système qui refuse de démarrer** — l'entrée est ignorée, ou l'erreur est affichée et on revient au menu ; Silex reste toujours démarrable. Tests : tâche 9 (erreurs typées de `parse_load_option`), tâche 10.
+6. **Segment inscriptible et exécutable** — refusé à la projection. Test : tâche 4 (`map_rejects_writable_executable`).
 
 ---
 
@@ -182,6 +182,8 @@ pub fn highest_address(regions: &[MemoryRegion]) -> u64;         // fin de la r�
 ```
 
 `Loader` = tout ce que le chargeur a alloué et dont le noyau a encore besoin (tables de pages, `BootInfo`, régions) ; `Kernel` = segments et pile du noyau.
+
+Amendé en 0.0.24 (`truncated`, `BOOT_INFO_VERSION` 2), 0.0.32 (`truncated: bool` devient `flags: u32`, bit 0 `BOOT_INFO_TRUNCATED` lu par `is_truncated`, au décalage 12 ; `BOOT_INFO_VERSION` 3 ; `BootInfo::is_valid` remplacée par la fonction pure `is_valid_header(magic, version)`, que le noyau applique à deux lectures brutes avant toute référence) et 0.0.50 (`highest_address`, sans appelant, retirée avec son test `highest_address_is_end_of_last_region`) ; l'interface et les tests ci-dessus sont, sur ces points, caducs.
 
 - [ ] **Step 1 : tests qui échouent**
 
@@ -394,6 +396,8 @@ Valeurs fixées :
     assert!(matches!(end, RunEnd::TimedOut));   // et le test se termine en moins de 5 s
 }
 #[test] fn run_with_timeout_stops_when_done_returns_true() { /* `sh -c 'echo hi; sleep 60'` → Matched, sortie "hi" */ }
+// Amendé en 0.0.55 : `done` devient un observateur ligne par ligne (`Watch`) ; ce test est
+// `run_with_timeout_stops_when_the_watcher_asks_for_it`, complété par `a_stop_kills_the_process_at_once`.
 #[test] fn run_with_timeout_reports_exit_code() { /* `sh -c 'exit 33'` → Exited(33) */ }
 #[test] fn scenarios_embed_the_version() { /* scenarios("9.9.9")[0] attend "silex 9.9.9" */ }
 ```
@@ -501,6 +505,8 @@ pub enum LoadOptionError { TooShort, UnterminatedDescription, DevicePathOutOfBou
 pub fn file_path_of(device_path: &[u8]) -> Option<&[u8]>;
 /// Active, non cachée, désigne un fichier, et ce fichier n'est pas `own_file_path` (comparaison ASCII insensible à la casse).
 pub fn is_bootable_entry(option: &LoadOption<'_>, own_file_path: &[u8]) -> bool;
+// Amendé en 0.0.27 : `is_bootable_entry(option, own: &OwnImage)`, `OwnImage` portant le chemin
+// du chargeur et le nœud « Hard Drive » de sa partition (voir plus bas, « Reconnaissance du chargeur »).
 /// Copie la description en ASCII (tout autre caractère → '?'), renvoie la longueur écrite.
 pub fn description_to_ascii(description: &[u8], out: &mut [u8]) -> usize;
 
@@ -564,11 +570,11 @@ Règles du menu : toute touche arrête le compte à rebours ; `Enter` → `Boot(
 
 **Interfaces:**
 - Consumes : tout `silex_bootmenu` (tâche 9), `run_with_timeout` et `Scenario` (tâche 6).
-- Produces : `Scenario` gagne `register_testos: bool` et `input: Option<&'static str>` ; `run_with_timeout` gagne un paramètre `input: Option<(&str, &str)>` = (texte à attendre dans la sortie, texte à écrire ensuite sur l'entrée standard de QEMU).
+- Produces : `Scenario` gagne `register_testos: bool` et `input: Option<&'static str>` ; `run_with_timeout` gagne un paramètre `input: Option<(&str, &str)>` = (texte à attendre dans la sortie, texte à écrire ensuite sur l'entrée standard de QEMU). Amendé en 0.0.24 (`register_testos` devient `testos: Option<Testos>`, `Testos { features, on_esp }` ; `input` devient une liste d'envois `Input`, chacun avec son déclencheur) et 0.0.26 (attente `wait` avant un envoi, champs `slow`, `timeout` et `max_count`) ; voir `xtask/src/scenario.rs` et `xtask/src/runner.rs`.
 
 Comportement du chargeur, avant de charger le noyau :
 
-1. Lire `BootOrder`, puis chaque `Boot####` dans cet ordre. Garder les entrées pour lesquelles `is_bootable_entry` est vrai (`own_file_path` = chemin de l'image du chargeur), au plus `MAX_ENTRIES - 1`. Une entrée illisible ou mal formée est ignorée, jamais fatale.
+1. Lire `BootOrder`, puis chaque `Boot####` dans cet ordre. Garder les entrées pour lesquelles `is_bootable_entry` est vrai (`own_file_path` = chemin de l'image du chargeur ; amendé en 0.0.27 : `OwnImage`, chemin et partition du chargeur), au plus `MAX_ENTRIES - 1`. Une entrée illisible ou mal formée est ignorée, jamais fatale.
 2. Aucune entrée gardée → continuer directement vers Silex : pas de menu, pas d'attente.
 3. Sinon afficher, puis réafficher à chaque changement :
 

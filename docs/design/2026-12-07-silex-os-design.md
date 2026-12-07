@@ -211,6 +211,21 @@ des messages envoyés à des services.
   espaces d'adressage.
 - Le noyau valide chaque pointeur et chaque longueur venant de l'espace
   utilisateur dans un seul module dédié.
+- **Calendrier de ces protections.** Ce que 0.1.0 (jalon 1.1) applique
+  réellement : W^X dans toutes les tables construites par le chargeur
+  (refus d'un segment ou d'une page inscriptible et exécutable), NX
+  (`EFER.NXE`) et `CR0.WP` actifs avant le saut dans le noyau, page de
+  garde sous la pile du noyau, projection de la mémoire physique non
+  exécutable, limitée à la mémoire vive et sans alias inscriptible du
+  texte ni des constantes du noyau (vérifiée par le noyau à chaque
+  démarrage), moitié basse retirée par le noyau à son entrée, GDT propre
+  et IDT vide. Rien d'autre : il n'y a encore ni espace utilisateur, ni
+  capacités. Arrivent ensuite : les capacités et les droits décroissants
+  au jalon 1.4 ; SMEP, SMAP, le placement aléatoire des espaces
+  d'adressage des processus, les pages de garde des piles utilisateur et
+  la validation des pointeurs venant de l'espace utilisateur au jalon 1.5
+  (mode utilisateur, appels système, chargement des processus) ; le
+  placement aléatoire du noyau lui-même n'est pas prévu dans l'étape 1.
 - **Limite connue** : sans IOMMU, un pilote qui programme un périphérique
   capable d'écrire en mémoire (DMA) peut contourner l'isolation. L'IOMMU est
   prévue avec le support du matériel réel. D'ici là, les pilotes virtio sont
@@ -287,11 +302,15 @@ sans dépendance C cachée. Une étude de faisabilité ouvrira l'étape 6 ; si e
 
 ### 6.1 Résultat attendu
 
-`cargo xtask run` démarre QEMU. Sur la sortie série on lit, dans l'ordre :
+`cargo xtask run` démarre QEMU. Sur la sortie série on lit, dans l'ordre,
+à la fin de l'étape 1 :
 
 ```
 silex 0.x.y
 memory: <n> MiB usable
+paging: lower half unmapped
+paging: physmap aliases checked
+paging: physmap excludes non-RAM (0xa0000 unmapped)
 init: started
 ping: sending 1
 pong: received 1, replying 2
@@ -303,6 +322,16 @@ init: all checks passed
 
 Puis QEMU s'arrête avec le code de succès. `cargo xtask test` fait la même
 chose sans fenêtre et échoue si une ligne manque ou si le délai est dépassé.
+
+Les cinq premières lignes sont celles que le noyau écrit dès le jalon 1.1
+(0.1.0), qui les fait suivre de `boot: ok` et arrête alors QEMU ; deux
+lignes n'y paraissent que dans des cas particuliers : `memory: map
+truncated` juste après la ligne de la mémoire si la carte transmise a été
+tronquée, et `paging: physmap non-RAM check skipped (0xa0000 listed as
+RAM)` à la place de la cinquième si le firmware décrit `0xA0000` comme de
+la mémoire vive. Les lignes `init:`, `ping:` et `pong:` appartiennent aux
+jalons 1.5 à 1.7 (processus, messages, `init`) ; `boot: ok`, ligne de fin
+du jalon 1.1, disparaît quand le noyau lance `init`.
 
 Ce scénario prouve : démarrage UEFI, mémoire virtuelle, mode utilisateur,
 appels système, messages avec transfert de capacité, isolation (un processus
@@ -326,9 +355,12 @@ Chacun est une version livrable, testée.
 ### 6.3 Décisions de l'étape 1
 
 - **Chargeur maison** plutôt que Limine ou GRUB : c'est une application UEFI
-  d'environ 500 lignes ; elle charge le noyau et une image mémoire contenant
-  les binaires utilisateur, puis transmet une structure `BootInfo` (carte
-  mémoire, tampon d'affichage, adresse des tables ACPI).
+  (environ 1 400 lignes de Rust au jalon 1.1, commentaires et menu de
+  démarrage compris, la logique pure étant dans les crates `lib/*`) ; elle charge le
+  noyau, puis transmet une structure `BootInfo` (carte mémoire, tampon
+  d'affichage, adresse des tables ACPI). Le chargement d'une image mémoire
+  contenant les binaires utilisateur arrive avec le jalon 1.5, le premier
+  qui en a besoin : le chargeur de 0.1.0 ne charge que le noyau.
 - **Démarrage des autres systèmes** : le chargeur doit pouvoir lancer
   les autres systèmes présents sur la machine (Windows, Linux…).
   pour la manière :
@@ -399,7 +431,10 @@ Chacun est une version livrable, testée.
     (déjà allouée, ou libre quand elle l'a été), donc projetée (le chargeur le vérifie pour le `BootInfo` et les
     régions : `cannot map kernel: boot info outside the physical mapping`
     sinon). En particulier le tampon d'affichage du GOP (sous QEMU à
-    `0x8000_0000`, au-dessus des 256 Mio de RAM) n'est pas projeté ;
+    `0x8000_0000`, au-dessus des 256 Mio de RAM — mesuré en 0.0.60 avec
+    QEMU 11.1.3, machine `q35`, OVMF `edk2-ovmf` 202608, avec KVM comme
+    avec TCG : `FramebufferInfo.addr` = `0x80000000`, mode 1280 × 800 ;
+    l'adresse dépend de QEMU et d'OVMF, la règle non) n'est pas projeté ;
     `FramebufferInfo.addr` est une adresse physique que le noyau ne doit pas
     lire à travers `PHYS_OFFSET` tant qu'un jalon ultérieur ne l'a
     pas projetée (avec les droits d'un périphérique). La carte doit contenir

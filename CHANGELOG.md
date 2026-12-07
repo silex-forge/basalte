@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.0.60 — 2026-12-07 · « README, conception et plan d'accord avec le code »
+
+- README : feuille de route au niveau des jalons (étape 1 en cours, jalon
+  1.1 en cours, jalons 1.2 à 1.8 à faire) ; ligne d'état : le noyau
+  affiche aussi le résultat de ses contrôles de pagination.
+- Conception § 6.1 : sortie série attendue avec les lignes que le noyau
+  écrit aujourd'hui, dans l'ordre (dont les trois lignes `paging:`), les
+  deux lignes conditionnelles, et les jalons auxquels appartiennent les
+  lignes `init:`, `ping:` et `pong:` ; `boot: ok` termine le jalon 1.1.
+- Conception § 6.3 : l'image des binaires utilisateur arrive avec le
+  jalon 1.5 (le chargeur de 0.1.0 ne charge que le noyau) ; taille réelle
+  du chargeur. Adresse du tampon d'affichage du GOP mesurée sous QEMU
+  11.1.3 et OVMF 202608, avec KVM comme avec TCG : `0x80000000`
+  (1280 × 800), et la mesure est datée ; même précision dans le manuel.
+- Conception § 4.6 : ce que 0.1.0 applique réellement, et le jalon qui
+  apporte chaque autre protection (capacités : 1.4 ; SMEP, SMAP, placement
+  aléatoire des espaces d'adressage, validation des pointeurs : 1.5).
+- Plan : liste « Review Focus » renumérotée (1 à 6) ; amendements datés
+  pour les identifiants disparus (`highest_address`, `BootInfo::is_valid`,
+  `BOOT_INFO_VERSION` 1, `own_file_path`, `register_testos`, test
+  `run_with_timeout_stops_when_done_returns_true`).
+
 ## 0.0.59 — 2026-12-07 · « le manuel relu contre le code »
 
 - Manuel relu page par page contre le code : chaque commande, option,

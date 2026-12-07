@@ -3,10 +3,11 @@
 Un système d'exploitation écrit de zéro en Rust : micro-noyau à capacités,
 léger, rapide, sans couche de rétrocompatibilité.
 
-**État : 0.0.59 — jalon 1.1 en cours.** Silex démarre sous QEMU : le
+**État : 0.0.60 — jalon 1.1 en cours.** Silex démarre sous QEMU : le
 chargeur UEFI propose dans un menu les autres systèmes connus du
-micrologiciel (et sait les lancer), puis charge le noyau, qui affiche sa
-bannière et la mémoire utilisable sur le port série puis arrête la machine. `cargo xtask check`
+micrologiciel (et sait les lancer), puis charge le noyau, qui affiche sur le port série sa bannière, la
+mémoire utilisable et le résultat de ses contrôles de pagination, puis
+arrête la machine. `cargo xtask check`
 enchaîne formatage, clippy, tests, vérification du manuel, Miri et les
 scénarios QEMU ; `cargo xtask bump <X.Y.Z>` change la version partout où
 elle est écrite (hors `CHANGELOG.md`) ; `cargo xtask
@@ -41,12 +42,26 @@ peuvent agir que sur ce qu'on leur a explicitement confié.
 
 | Étape | Contenu | État |
 |---|---|---|
-| 1 | Noyau : mémoire, fils, messages, capacités | à faire |
+| 1 | Noyau : mémoire, fils, messages, capacités | en cours (jalon 1.1) |
 | 2 | Bus PCI et pilotes virtio | à faire |
 | 3 | Système de fichiers, terminal | à faire |
 | 4 | Compositeur, bureau, gestionnaire de fichiers | à faire |
 | 5 | Pile réseau, SSH | à faire |
 | 6 | Bibliothèque standard Rust, `rustc` | à faire |
+
+L'étape 1 est découpée en huit jalons ; le jalon 1.N donne la
+version 0.N.0 :
+
+| Jalon | Contenu | État |
+|---|---|---|
+| 1.1 | Espace de travail, `xtask`, chargeur UEFI et menu de démarrage, noyau qui écrit sur le port série, banc de test QEMU | en cours (versions 0.0.x, publié en 0.1.0) |
+| 1.2 | Allocateur de pages physiques, tables de pages, tas du noyau | à faire |
+| 1.3 | GDT, IDT, exceptions, APIC local, minuterie | à faire |
+| 1.4 | Objets du noyau, table de capacités, quotas | à faire |
+| 1.5 | Mode utilisateur, appels système, processus, ordonnanceur | à faire |
+| 1.6 | Messages, mémoire partagée, notifications, interruptions | à faire |
+| 1.7 | `init`, manifeste, surveillance et relance | à faire |
+| 1.8 | Plusieurs cœurs (SMP) | à faire |
 
 ## Limites connues
 
