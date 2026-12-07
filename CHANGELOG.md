@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.0.27 — 2026-12-07 · « Partitions comparées selon UEFI »
+
+- `silex-bootmenu` : `same_partition` compare deux nœuds « Hard Drive »
+  selon la règle UEFI (numéro, début, taille, format de partition, type de
+  signature, et signature : 16 octets pour un GUID, 4 premiers seulement
+  pour MBR) au lieu de leurs octets bruts ; `matches_partition` s'en sert.
+  Tests : nœud MBR ne différant que par les 12 octets inutilisés (même
+  partition), nœud GPT différant par n'importe quel octet du GUID (autre
+  partition), chaque autre champ, nœud tronqué.
+- Reconnaissance du chargeur dans le menu (`OwnImage` : nœud de sa
+  partition et chemin de son fichier) : une entrée n'est la sienne que si
+  le fichier correspond ET qu'elle n'a pas de nœud « Hard Drive » ou que
+  ce nœud désigne la même partition. Le `\EFI\BOOT\BOOTX64.EFI` d'un autre
+  volume (chargeur de secours d'un autre système) n'est plus masqué. Tests
+  hôte des cas même partition, autre volume, chemin complet, entrée sans
+  partition, partition du chargeur inconnue.
+- Disques clonés : le comportement « première partition qui correspond »
+  est documenté (`expand_with_partition`, limites du README et de la
+  conception).
+
 ## 0.0.26 — 2026-12-07 · « Scénario lent du chien de garde »
 
 - Harnais : chaque envoi (`Input`) peut attendre un délai après son

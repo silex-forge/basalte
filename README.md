@@ -3,7 +3,7 @@
 Un système d'exploitation écrit de zéro en Rust : micro-noyau à capacités,
 léger, rapide, sans couche de rétrocompatibilité.
 
-**État : 0.0.26 — jalon 1.1 en cours.** Silex démarre sous QEMU : le
+**État : 0.0.27 — jalon 1.1 en cours.** Silex démarre sous QEMU : le
 chargeur UEFI propose dans un menu les autres systèmes connus du
 micrologiciel (et sait les lancer), puis charge le noyau, qui affiche sa
 bannière et la mémoire utilisable sur le port série puis arrête la machine. `cargo xtask check`
@@ -36,6 +36,17 @@ peuvent agir que sur ce qu'on leur a explicitement confié.
 | 4 | Compositeur, bureau, gestionnaire de fichiers | à faire |
 | 5 | Pile réseau, SSH | à faire |
 | 6 | Bibliothèque standard Rust, `rustc` | à faire |
+
+## Limites connues
+
+- Validé sous QEMU et OVMF seulement ; le chargeur n'est pas signé et ne
+  démarre donc pas sur une machine où Secure Boot est activé.
+- Disques clonés : une entrée de démarrage en forme courte (nœud « Hard
+  Drive » puis fichier, comme l'écrivent Windows et `efibootmgr`) est
+  lancée depuis la première partition qui porte le même nœud (même GUID ou
+  même signature MBR, mêmes numéro, début et taille). Deux disques copiés
+  bloc à bloc ont des partitions identiques : c'est alors la première
+  trouvée par le firmware qui démarre, peut-être celle de l'autre disque.
 
 ## Licence
 
