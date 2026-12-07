@@ -9,6 +9,8 @@
 
 use core::fmt;
 
+use silex_boot_info::PAGE_SIZE;
+
 #[cfg(test)]
 mod tests;
 
@@ -17,7 +19,6 @@ const PHDR_SIZE: usize = 56;
 const PT_LOAD: u32 = 1;
 const ET_EXEC: u16 = 2;
 const EM_X86_64: u16 = 0x3E;
-const PAGE_SIZE: u64 = 4096;
 const PF_X: u32 = 1;
 const PF_W: u32 = 2;
 const PF_R: u32 = 4;

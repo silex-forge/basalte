@@ -4,6 +4,11 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 description = "Adresses typées et construction des tables de pages x86_64 (no_std)"
+publish = false
+
+[dependencies]
+# Constantes partagées (`PAGE_SIZE`…) : bibliothèque de l'espace de travail.
+silex-boot-info = { path = "../boot-info" }
 
 [lints]
 workspace = true

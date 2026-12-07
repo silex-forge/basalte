@@ -8,10 +8,12 @@ const USER: u64 = 1 << 2;
 const HUGE: u64 = 1 << 7;
 const GLOBAL: u64 = 1 << 8;
 const NO_EXECUTE: u64 = 1 << 63;
-/// Bits 12..=51 : adresse physique de la trame pointée.
-const ADDR_MASK: u64 = 0x000F_FFFF_FFFF_F000;
+/// Bits 12..=51 d'une entrée de table (ou de `CR3`) : adresse physique de
+/// la trame désignée. La seule définition : le chargeur et le noyau lisent
+/// `CR3` par `root_from_cr3`.
+pub const ADDR_MASK: u64 = 0x000F_FFFF_FFFF_F000;
 
-const SIZE_4K: u64 = 4096;
+const SIZE_4K: u64 = silex_boot_info::PAGE_SIZE;
 const SIZE_2M: u64 = 2 * 1024 * 1024;
 /// Première adresse physique qu'une entrée ne peut plus désigner (bits 12
 /// à 51 : 52 bits d'adresse physique au plus).
@@ -26,8 +28,11 @@ pub const fn uses_five_level_paging(cr4: u64) -> bool {
     cr4 & CR4_LA57 != 0
 }
 
-/// Une table de pages : 512 entrées de 64 bits.
-pub type Table = [u64; 512];
+/// Nombre d'entrées d'une table de pages.
+pub const TABLE_ENTRIES: usize = 512;
+
+/// Une table de pages : `TABLE_ENTRIES` entrées de 64 bits.
+pub type Table = [u64; TABLE_ENTRIES];
 
 /// Entrées de la table racine qui couvrent la moitié basse (canonique
 /// positive) de l'espace d'adressage.
@@ -69,7 +74,7 @@ fn visit_subtree<T: TableAccess>(
     }
     let table = frame_of(entry);
     if level > 1 {
-        for idx in 0..512 {
+        for idx in 0..TABLE_ENTRIES {
             let child = access.table(table)[idx];
             visit_subtree(access, child, level - 1, visit);
         }

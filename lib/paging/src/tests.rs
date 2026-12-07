@@ -1,13 +1,15 @@
 use std::vec::Vec;
 
+use silex_boot_info::PAGE_SIZE;
+
 use crate::{
-    AliasError, CR4_LA57, FrameAllocator, LOWER_HALF_ENTRIES, MapError, Mapper, PageFlags,
-    PageSize, PhysAddr, Table, TableAccess, Translation, VirtAddr, check_physmap_alias,
+    ADDR_MASK, AliasError, CR4_LA57, FrameAllocator, LOWER_HALF_ENTRIES, MapError, Mapper,
+    PageFlags, PageSize, PhysAddr, Table, TableAccess, Translation, VirtAddr, check_physmap_alias,
     clear_lower_half, lower_half_is_clear, root_from_cr3, translate, uses_five_level_paging,
     visit_tables,
 };
 
-/// Double de test (accès aux tables) : la trame `n` vit à l'adresse `n * 4096`.
+/// Double de test (accès aux tables) : la trame `n` vit à l'adresse `n * PAGE_SIZE`.
 /// La trame 0 est la racine, déjà à zéro ; les autres sont initialement « sales »
 /// pour vérifier que le `Mapper` remet à zéro les tables qu'il alloue.
 struct Arena {
@@ -24,7 +26,7 @@ impl Arena {
 
 impl TableAccess for Arena {
     fn table(&mut self, frame: PhysAddr) -> &mut Table {
-        &mut self.tables[(frame.as_u64() / 4096) as usize]
+        &mut self.tables[(frame.as_u64() / PAGE_SIZE) as usize]
     }
 }
 
@@ -49,7 +51,7 @@ impl FrameAllocator for Counter {
         }
         let frame = self.next;
         self.next += 1;
-        Some(PhysAddr::new(frame as u64 * 4096))
+        Some(PhysAddr::new(frame as u64 * PAGE_SIZE))
     }
 }
 
@@ -498,10 +500,7 @@ fn root_from_cr3_keeps_only_the_table_address() {
         PhysAddr::new(0x0123_4000)
     );
     assert_eq!(root_from_cr3(0x8000_0000_0000_0FFF), PhysAddr::new(0));
-    assert_eq!(
-        root_from_cr3(u64::MAX),
-        PhysAddr::new(0x000F_FFFF_FFFF_F000)
-    );
+    assert_eq!(root_from_cr3(u64::MAX), PhysAddr::new(ADDR_MASK));
 }
 
 #[test]
@@ -566,10 +565,10 @@ fn visit_tables_finds_every_table_of_the_upper_half_children_first() {
             .unwrap();
     });
     // Moitié basse « du firmware » : une table hors du compte du `Mapper`.
-    arena.tables[0][0] = (15 * 4096) | 1;
+    arena.tables[0][0] = (15 * PAGE_SIZE) | 1;
     let mut visited = Vec::new();
     visit_tables(&mut arena, ROOT, LOWER_HALF_ENTRIES..512, &mut |frame| {
-        visited.push(frame.as_u64() / 4096)
+        visited.push(frame.as_u64() / PAGE_SIZE)
     });
     let mut sorted = visited.clone();
     sorted.sort_unstable();
@@ -580,7 +579,7 @@ fn visit_tables_finds_every_table_of_the_upper_half_children_first() {
     let position = |f: u64| visited.iter().position(|v| *v == f).unwrap();
     for parent in &visited {
         for entry in arena.tables[*parent as usize] {
-            let child = (entry & 0x000F_FFFF_FFFF_F000) / 4096;
+            let child = (entry & ADDR_MASK) / PAGE_SIZE;
             let is_table = entry & 1 != 0 && entry & (1 << 7) == 0 && visited.contains(&child);
             if is_table {
                 assert!(position(child) < position(*parent));
@@ -593,8 +592,13 @@ fn visit_tables_finds_every_table_of_the_upper_half_children_first() {
 fn visit_tables_does_not_follow_leaves() {
     let (mut arena, _) = with_mapper(8, |m| {
         // Feuilles 4 Kio et 2 Mio qui désignent des trames « de table ».
-        m.map(va(KERNEL), PhysAddr::new(5 * 4096), PageSize::Size4K, RX)
-            .unwrap();
+        m.map(
+            va(KERNEL),
+            PhysAddr::new(5 * PAGE_SIZE),
+            PageSize::Size4K,
+            RX,
+        )
+        .unwrap();
         m.map(
             va(KERNEL + 0x20_0000),
             PhysAddr::new(0),
@@ -605,7 +609,7 @@ fn visit_tables_does_not_follow_leaves() {
     });
     let mut visited = Vec::new();
     visit_tables(&mut arena, ROOT, LOWER_HALF_ENTRIES..512, &mut |frame| {
-        visited.push(frame.as_u64() / 4096)
+        visited.push(frame.as_u64() / PAGE_SIZE)
     });
     visited.sort_unstable();
     assert_eq!(visited, [1, 2, 3], "PDPT, PD, PT ; ni trame 5 ni trame 0");

@@ -4,6 +4,11 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 description = "Lecture d'exécutables ELF64 (no_std), utilisée par le chargeur UEFI"
+publish = false
+
+[dependencies]
+# Constantes partagées (`PAGE_SIZE`…) : bibliothèque de l'espace de travail.
+silex-boot-info = { path = "../boot-info" }
 
 [lints]
 workspace = true

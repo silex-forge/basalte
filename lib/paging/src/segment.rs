@@ -155,7 +155,7 @@ mod tests {
 
     use super::*;
 
-    const BASE: u64 = 0xFFFF_FFFF_8000_0000;
+    const BASE: u64 = silex_boot_info::KERNEL_BASE;
 
     fn plan(virt: u64, mem_size: u64, write: bool, execute: bool) -> PlanResult {
         plan_segment(virt, mem_size, write, execute, BASE)

@@ -1,5 +1,32 @@
 # Changelog
 
+## 0.0.50 — 2026-12-07 · « une seule définition par constante partagée »
+
+- Constantes partagées entre crates unifiées (refactorisation sans
+  changement de comportement) : `PAGE_SIZE` (`silex-boot-info`) sert à
+  `silex-paging` et `silex-elf`, qui en dépendent désormais ; le masque
+  d'adresse des entrées et de `CR3` (`silex_paging::ADDR_MASK`) remplace la
+  copie du chargeur, qui lit `CR3` par `root_from_cr3` ; `TABLE_ENTRIES` et
+  `LOWER_HALF_ENTRIES` remplacent les littéraux 512 et 256 du chargeur ;
+  port et valeurs d'`isa-debug-exit` (`QEMU_EXIT_PORT`, `QEMU_EXIT_SUCCESS`,
+  `QEMU_EXIT_FAILURE`, `qemu_exit_status`) définis une fois dans
+  `silex-boot-info` pour le noyau, `silex-testos` et `xtask` ; chemin du
+  noyau sur l'ESP (`KERNEL_PATH`) lu par le chargeur et écrit par `xtask`,
+  qui dérive aussi les chemins du chargeur (`FALLBACK_LOADER_PATH`) et de
+  `silex-testos` (`testos::FILE_PATH`) ; `END_NODE`, `TYPE_MEDIA`,
+  `SUBTYPE_FILE_PATH` exportés par `silex-bootmenu` et réutilisés par
+  `silex-testos`, qui nomme aussi ses variables `Boot####` par
+  `boot_variable_name` ; `MENU_TITLE` et `COUNTDOWN_PREFIX` de
+  `silex-bootmenu` attendus tels quels par `xtask`.
+- `silex-bootmenu` : `LaunchOutcome` (`Display`) remplace
+  `write_launch_outcome` ; la ligne qui suit un lancement n'a plus qu'une
+  définition, écrite par le chargeur et attendue par `xtask`.
+- `silex-boot-info` : `highest_address`, sans appelant, est retirée avec
+  ses tests.
+- Bibliothèques `lib/*` marquées `publish = false`.
+- Manuel : rôles des crates, graphe des dépendances et constantes de
+  `silex-boot-info` mis à jour.
+
 ## 0.0.49 — 2026-12-07 · « silex-elf et silex-paging : bornes vérifiées d'avance »
 
 - `silex-elf` : les décalages des champs d'un en-tête de segment sont
