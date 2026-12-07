@@ -1,5 +1,42 @@
 # Changelog
 
+## 0.2.7 — 2026-12-07 · « Plusieurs scénarios à la fois »
+
+- **Scénarios QEMU en parallèle** : `cargo xtask test` (et l'étape
+  `qemu-test` de `check`) répartit les scénarios entre plusieurs tâches
+  (`run_in_order`, nouveau module `xtask/src/parallel.rs`). Mesuré sur
+  16 cœurs, les 28 scénarios : avec KVM, 96,2 s un à la fois, 27,7 s à 4,
+  17,5 s à 8, 13,6 s à 16 ; sans KVM, 77,6 s, 22,6 s, 14,7 s et 10,5 s ;
+  à 4 tâches sur 4 cœurs sans KVM (conditions de l'intégration continue),
+  22,0 s. Aucun échec dans ces mesures.
+- **Nombre de tâches** : `--jobs <n>` en tête (`test --jobs 4`,
+  `test --jobs 1 --slow`), sinon `SILEX_TEST_JOBS`, validée avant toute
+  compilation avec les autres variables `SILEX_*`, sinon la moitié des
+  cœurs disponibles, au moins un (`default_jobs`). Même règle avec ou sans
+  KVM : chaque machine attend l'essentiel du temps (délais de grâce,
+  compte à rebours, touches) ; les 28 scénarios consomment environ 55 s
+  de processeur avec KVM et 61 s sans, pour 96 s et 78 s d'exécution un
+  par un, et quatre machines sans KVM sur quatre cœurs n'en occupent que
+  deux. `--jobs 1` retrouve l'exécution un par un.
+- **Sortie lisible et stable** : première ligne `<n> scénarios, <j> à la
+  fois au plus`, puis une ligne par scénario dans l'ordre de la liste,
+  quel que soit l'ordre de fin ; la sortie série d'un échec est affichée
+  d'un bloc, jamais entremêlée.
+- **Mêmes échecs qu'un par un** : trois scénarios volontairement cassés
+  (attente absente dans `panic`, `la57` et `oom`) échouent à l'identique,
+  mêmes raisons, à 1 tâche et à 8 (165,7 s contre 62,4 s, les délais
+  dépassés courant en même temps). Chaque scénario a ses propres
+  partitions et variables UEFI, ce qu'un nouveau test vérifie
+  (`no_two_scenarios_share_a_file_so_they_can_run_at_once`) ; QEMU ne
+  partage rien d'autre (sortie série sur son tube, fichier temporaire de
+  la partition `fat:rw:` unique, réseau utilisateur isolé).
+- **Marque `serial`** : un scénario sensible au temps s'exécute seul,
+  avant les autres (`schedule`), au lieu de voir son délai allongé ; aucun
+  scénario ne la porte aujourd'hui, aucune mesure ne l'ayant demandé.
+- Guide de l'administrateur, guide du développeur (modules `parallel.rs`
+  et `timing.rs`), référence et README : `--jobs`, `SILEX_TEST_JOBS`,
+  marque `serial`, ordre de lancement.
+
 ## 0.2.6 — 2026-12-07 · « Savoir où va le temps »
 
 Premier pas pour accélérer les tests : mesurer avant de changer quoi que
