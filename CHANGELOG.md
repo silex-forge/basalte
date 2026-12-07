@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.0.92 — 2026-12-07 · « un chemin réparti sur plusieurs nœuds »
+
+- Reconnaissance du chargeur : UEFI permet de répartir le chemin d'un
+  fichier sur plusieurs nœuds « Media / File Path » consécutifs (chacun
+  avec ou sans `\` en tête ou en fin). `file_path_of` les assemble dans
+  un tampon borné (`FILE_PATH_MAX`, 512 octets), un seul `\` entre deux
+  morceaux ; si plusieurs suites sont séparées par d'autres nœuds, la
+  dernière compte. Une entrée de Silex écrite en plusieurs nœuds est
+  donc cachée ; un chemin trop long pour le tampon n'est jamais pris pour
+  celui du chargeur (l'entrée est proposée).
+- Le chemin du chargeur lui-même est assemblé de la même façon ; le repli
+  sur `\EFI\BOOT\BOOTX64.EFI` (chemin inconnu, sans nœud « fichier » ou
+  trop long) est décidé par `own_file_path` dans `silex-bootmenu`, testé
+  sur l'hôte, au lieu de l'être dans le chargeur.
+- Guide de l'administrateur (entrées retenues) et référence (valeurs
+  fixes) mis à jour.
+
 ## 0.0.91 — 2026-12-07 · « jamais de ligne sans nom dans le menu »
 
 - Menu : une entrée à la description vide n'est plus affichée comme une

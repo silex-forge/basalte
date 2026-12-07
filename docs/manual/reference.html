@@ -15,7 +15,7 @@
     <p class="brand">
       <a href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><path class="logo-stone" d="M5 22 10 9.5 20 6.5 26.5 14.5 23.5 25.5 11.5 27.5Z"/><path class="logo-spark" d="M25 1.5l1.3 3.4 3.4 1.3-3.4 1.3L25 10.9l-1.3-3.4-3.4-1.3 3.4-1.3z"/></svg>Silex</a>
       <span class="sub">Manuel</span>
-      <span class="version">0.0.91</span>
+      <span class="version">0.0.92</span>
     </p>
     <nav class="site-nav" aria-label="Pages du manuel">
       <ul>
@@ -348,6 +348,7 @@
               <tr><td>9 lignes</td><td><code>MAX_ENTRIES</code></td><td>Silex + 8 autres systèmes</td></tr>
               <tr><td>1 024 octets</td><td><code>OPTION_BUFFER</code> (chargeur)</td><td>Taille maximale d'une variable <code>Boot####</code> lue</td></tr>
               <tr><td>64 caractères</td><td><code>LABEL_MAX</code> (chargeur)</td><td>Longueur affichée d'une description</td></tr>
+              <tr><td>512 octets (256 caractères)</td><td><code>FILE_PATH_MAX</code> (<code>silex-bootmenu</code>)</td><td>Chemin de fichier assemblé (nœuds « fichier » consécutifs) pour reconnaître le chargeur ; plus long, une entrée n'est jamais prise pour lui</td></tr>
               <tr><td>256 octets (128 identifiants)</td><td><code>BOOT_ORDER_INLINE</code> (chargeur)</td><td>Tampon de <code>BootOrder</code> sur la pile ; au-delà, tampon alloué à la taille annoncée</td></tr>
               <tr><td>128 Kio</td><td><code>BOOT_ORDER_MAX_BYTES</code> (<code>silex-bootmenu</code>)</td><td>Taille maximale de <code>BootOrder</code> acceptée</td></tr>
               <tr><td>4 lectures</td><td><code>VARIABLE_READ_ATTEMPTS</code> (<code>silex-bootmenu</code>)</td><td>Relectures de <code>BootOrder</code> s'il grandit entre deux lectures</td></tr>
