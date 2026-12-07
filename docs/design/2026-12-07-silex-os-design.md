@@ -254,8 +254,8 @@ des messages envoyés à des services.
   sont admises si elles sont en Rust pur, `no_std`, et listées dans
   `docs/dependencies.md` avec la raison de leur présence.
 - **Conventions** : code en anglais, commentaires et commits en
-  français, un commit = une
-  version SemVer + entrée CHANGELOG, `git add` ciblé.
+  français, un commit = une version SemVer + entrée CHANGELOG, `git add`
+  ciblé.
 - **Outillage** : `cargo xtask` pour construire l'image disque, lancer QEMU
   et lancer les tests d'intégration. Une seule commande à la racine lance
   tout : `cargo xtask check`.
@@ -582,4 +582,4 @@ garantie ou supprime un coût — jamais pour la forme (KISS, YAGNI) :
 - **Nom** : Silex.
 - **Licence** : MIT + Apache-2.0.
 - **Dépôt** : public sur GitHub. Les règles de publication (CI verte avant
-  tag, release, vitrines) s'appliquent à chaque version.
+  tag, release) s'appliquent à chaque version.

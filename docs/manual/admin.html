@@ -15,7 +15,7 @@
     <p class="brand">
       <a href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><path class="logo-stone" d="M5 22 10 9.5 20 6.5 26.5 14.5 23.5 25.5 11.5 27.5Z"/><path class="logo-spark" d="M25 1.5l1.3 3.4 3.4 1.3-3.4 1.3L25 10.9l-1.3-3.4-3.4-1.3 3.4-1.3z"/></svg>Silex</a>
       <span class="sub">Manuel</span>
-      <span class="version">0.0.77</span>
+      <span class="version">0.0.78</span>
     </p>
     <nav class="site-nav" aria-label="Pages du manuel">
       <ul>
@@ -349,7 +349,7 @@ version écrite : /chemin/du/dépôt/Cargo.toml
 version écrite : /chemin/du/dépôt/README.md
 version écrite : /chemin/du/dépôt/docs/manual/admin.html
 …</code></pre>
-        <p><code>bump</code> écrit la version dans le <code>Cargo.toml</code> racine (<code>[workspace.package] version</code>), dans <code>Cargo.lock</code> (la version des seuls paquets de l'espace de travail ; les paquets tiers ne changent pas), dans le <code>&lt;span class="version"&gt;</code> de chaque page de ce manuel et dans la ligne d'état du README (<code>**État : X.Y.Z — …</code>). Il refuse une version mal formée (<samp>version « … » invalide : X.Y.Z attendu (trois nombres)</samp>) ou qui n'est pas supérieure à l'actuelle (<samp>version &lt;X.Y.Z&gt; refusée : elle doit être supérieure à la version actuelle &lt;X.Y.Z&gt;</samp>) ; en cas d'erreur, aucun fichier n'est modifié. Il ne touche pas <code>CHANGELOG.md</code>, dont l'entrée s'écrit à la main.</p>
+        <p><code>bump</code> écrit la version dans le <code>Cargo.toml</code> racine (<code>[workspace.package] version</code>), dans <code>Cargo.lock</code> (la version des seuls paquets de l'espace de travail ; les paquets tiers ne changent pas), dans le <code>&lt;span class="version"&gt;</code> de chaque page de ce manuel et dans le README : sa ligne d'état (<code>**État : X.Y.Z — …</code>) et la bannière <samp>silex X.Y.Z</samp> de la sortie qu'il cite. Il refuse une version mal formée (<samp>version « … » invalide : X.Y.Z attendu (trois nombres)</samp>) ou qui n'est pas supérieure à l'actuelle (<samp>version &lt;X.Y.Z&gt; refusée : elle doit être supérieure à la version actuelle &lt;X.Y.Z&gt;</samp>) ; en cas d'erreur, aucun fichier n'est modifié. Il ne touche pas <code>CHANGELOG.md</code>, dont l'entrée s'écrit à la main.</p>
         <h3 id="ci">Intégration continue</h3>
         <p>Le workflow <code>.github/workflows/ci.yml</code> (nommé <code>CI</code>) s'exécute à chaque poussée, sur toute branche, et à chaque demande de fusion. Un seul travail, sur <code>ubuntu-24.04</code>, limité à 45 minutes, avec la seule permission de lire le dépôt ; une nouvelle poussée sur la même référence annule l'exécution en cours. Il :</p>
         <ol>

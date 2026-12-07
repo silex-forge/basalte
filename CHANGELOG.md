@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.0.78 — 2026-12-07 · « documents au propre, une bannière à jour »
+
+- Conception et plan, désormais dans `docs/design` et `docs/plans`,
+  relus et mis au propre (`git grep` sur les fichiers suivis) : une règle
+  sur les messages de commit, propre au travail local et sans objet dans
+  le projet, est retirée de la conception et du plan ; le plan parle
+  d'« utilitaire de test » pour les fonctions qui fabriquent les données
+  des tests ; les étapes de publication du plan qui sortaient du projet
+  (création du dépôt, sites de présentation) se réduisent à « publication
+  de la version », et la conception ne cite plus ces sites.
+- `cargo xtask bump` met aussi à jour la bannière `silex X.Y.Z` de la
+  sortie réelle citée par le README (restée à 0.0.71) : fonction pure
+  `set_readme_banner` (une seule ligne `silex X.Y.Z`, erreur sinon), et un
+  test de l'hôte vérifie que le README du dépôt porte la version de
+  l'espace de travail. Guide de l'administrateur et référence (`bump`) mis
+  à jour.
+- README : `build` et `dist` ne demandent que la chaîne Rust (et `tar`),
+  ni QEMU ni OVMF, comme la référence le disait déjà ; seuls `run`, `test`
+  et `check` les exigent. Le workflow d'intégration continue et sa
+  description (README, guide de l'administrateur) sont vérifiés conformes,
+  scénario lent compris.
+
 ## 0.0.77 — 2026-12-07 · « sept lignes, neuf au plus »
 
 - Lignes du noyau comptées dans le code (`kernel/src/main.rs`) : sept
