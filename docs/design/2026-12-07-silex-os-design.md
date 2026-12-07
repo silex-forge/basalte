@@ -704,7 +704,8 @@ Chacun est une version livrable, testée.
 ### 6.4 Laissé au plan et au constructeur
 
 - Découpage exact des crates et des modules.
-- Algorithme de l'allocateur de pages (bitmap, buddy…) et du tas.
+- Algorithme de l'allocateur de pages (bitmap, buddy…) et du tas —
+  tranché au jalon 1.2 (6.3, « Mémoire du noyau »).
 - Disposition binaire exacte de `BootInfo`, des messages et du manifeste.
 - Numéros et signatures exacts des appels système.
 - Format de l'image mémoire des binaires utilisateur.

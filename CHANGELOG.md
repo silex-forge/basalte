@@ -1,5 +1,49 @@
 # Changelog
 
+## 0.2.0 — 2026-12-07 · « Le noyau gère sa mémoire »
+
+Fin du jalon 1.2 de l'étape 1 : la mémoire du noyau. Résumé des versions
+0.1.1 à 0.1.6, plus la mise à jour de l'état du projet.
+
+- **Ce que le noyau sait faire désormais** :
+  - distribuer la mémoire physique libre que le chargeur lui laisse :
+    allocateur de trames en buddy binaire (ordres 0 à 10, 4 Kio à 4 Mio),
+    logique dans la crate `silex-frame-alloc` sans `unsafe`, métadonnées
+    placées au début de la première région libre assez grande, trames
+    mises à zéro à l'allocation, double libération refusée ;
+  - projeter et retirer des pages de 4 Kio dans ses propres tables
+    (`kernel/src/vmm.rs`), tables manquantes prises dans l'allocateur,
+    jamais une page à la fois inscriptible et exécutable, TLB invalidée à
+    chaque retrait (contrôle de démarrage qui échoue sans `invlpg`) ;
+  - allouer pour ses propres structures : tas de 16 Mio à
+    `0xFFFF_FFFF_D000_0000`, agrandi à la demande (crate `silex-heap` sans
+    `unsafe`, classes de 16 octets à 2 Kio puis pages entières), derrière
+    l'allocateur global — `Box` et `Vec` dans le noyau ;
+  - refuser proprement quand la mémoire manque, et tout récupérer
+    (scénarios `oom` et `heap-guard`).
+- **Sortie série** : deux lignes de plus avant `boot: ok`,
+  `frames: <n> free of <m>` et `heap: ok` (neuf lignes dans un démarrage
+  ordinaire).
+- **Preuves** : tests de l'hôte et Miri pour `silex-frame-alloc` (25 tests,
+  dont des suites aléatoires), `silex-heap` (13 tests) et les ajouts de
+  `silex-paging` (`unmap`, `range_is_writable`) ; 28 scénarios QEMU,
+  avec et sans KVM, dont `oom` et `heap-guard`.
+- **Mesures** (QEMU, 256 Mio, hôte de développement) :
+  - noyau (`kernel/src`) : 1 394 lignes de Rust, dont 852 hors commentaires
+    et lignes vides (715 et 427 à la 0.1.0) ; logique pure ajoutée dans
+    `lib/` : 415 lignes hors commentaires et lignes vides
+    (`silex-frame-alloc` 250, `silex-heap` 165), hors tests ;
+  - trames libres au démarrage : `frames: 63713 free of 63713`
+    (249 Mio) ;
+  - scénario `boot` (`cargo xtask test boot`, artefacts déjà construits) :
+    1,34 s avec KVM, 1,02 s sans ;
+  - `oom` : 63 694 trames allouées avant le refus ; `heap-guard` : refus
+    après 15 Mio, 59 855 trames encore libres.
+- **Documentation** : README (état, ce qui fonctionne, jalons), présentation
+  du manuel, guides de l'utilisateur et du développeur (jalon 1.2, tableau
+  des jalons), conception 6.4. Correctif : le README annonçait le scénario
+  lent comme le 27e ; c'est le 29e.
+
 ## 0.1.6 — 2026-12-07 · « À court de mémoire, sans panique »
 
 Jalon 1.2, tâche 4 (troisième partie) : l'épuisement de la mémoire éprouvé.

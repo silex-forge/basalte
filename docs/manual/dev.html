@@ -15,7 +15,7 @@
     <p class="brand">
       <a href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><path class="logo-stone" d="M5 22 10 9.5 20 6.5 26.5 14.5 23.5 25.5 11.5 27.5Z"/><path class="logo-spark" d="M25 1.5l1.3 3.4 3.4 1.3-3.4 1.3L25 10.9l-1.3-3.4-3.4-1.3 3.4-1.3z"/></svg>Silex</a>
       <span class="sub">Manuel</span>
-      <span class="version">0.1.6</span>
+      <span class="version">0.2.0</span>
     </p>
     <nav class="site-nav" aria-label="Pages du manuel">
       <ul>
@@ -85,8 +85,8 @@
         <p>Le noyau de Silex ne connaîtra que six sortes d'objets : <code>Process</code>, <code>Thread</code>, <code>Memory</code>, <code>Endpoint</code>, <code>Notification</code> et <code>Interrupt</code>. Un processus ne les manipule que par des <strong>poignées</strong>, indices dans sa table de capacités, chacune portant des <strong>droits</strong> (<code>READ</code>, <code>WRITE</code>, <code>EXECUTE</code>, <code>MAP</code>, <code>SEND</code>, <code>RECEIVE</code>, <code>DUPLICATE</code>, <code>TRANSFER</code>, <code>MANAGE</code>) qui ne peuvent que décroître. Pas de root, pas d'espace de noms global : on ne peut agir que sur ce que l'on détient.</p>
         <p>Tout le reste — pilotes, systèmes de fichiers, réseau, fenêtrage, SSH — vit dans des processus utilisateur isolés qui communiquent par messages (appel synchrone, tampon court, transfert de poignées ; données volumineuses par mémoire partagée). Le premier processus, <code>init</code>, reçoit toutes les capacités de départ, les distribue selon un manifeste et relance les services qui tombent. Les objectifs, non-objectifs et décisions complètes sont dans <code>docs/design/2026-12-07-silex-os-design.md</code>.</p>
         <aside class="callout planned" aria-label="Prévu">
-          <p class="callout-title">Prévu — étape 1, jalons 1.2 à 1.8</p>
-          <p>Aucun de ces objets n'existe encore. Il n'y a ni allocateur de pages du noyau, ni ordonnanceur, ni mode utilisateur, ni appel système.</p>
+          <p class="callout-title">Prévu — étape 1, jalons 1.3 à 1.8</p>
+          <p>Aucun de ces objets n'existe encore. Il n'y a ni ordonnanceur, ni mode utilisateur, ni appel système ; le noyau gère sa mémoire (jalon 1.2), rien de plus.</p>
         </aside>
         <h3 id="jalon-1-1">Ce que le jalon 1.1 en implémente</h3>
         <p>Le jalon 1.1 pose les fondations sur lesquelles tout le reste sera vérifié :</p>
@@ -96,6 +96,14 @@
           <li>le <strong>contrat de démarrage</strong> entre chargeur et noyau (<code>BootInfo</code>, disposition de l'espace d'adressage) ;</li>
           <li>un <strong>noyau minimal</strong> qui prend le contrôle du processeur, écrit sur le port série et arrête la machine ;</li>
           <li>un <strong>banc de test QEMU</strong> qui démarre le système et vérifie sa sortie série et son code de sortie.</li>
+        </ul>
+        <h3 id="jalon-1-2">Ce que le jalon 1.2 ajoute</h3>
+        <p>Le jalon 1.2 (version 0.2.0) donne au noyau la gestion de sa propre mémoire (voir <a href="dev.html#memoire-noyau">Mémoire du noyau</a>) :</p>
+        <ul>
+          <li>un <strong>allocateur de trames physiques</strong> (buddy binaire, <code>silex-frame-alloc</code>), amorcé sur les régions <code>Usable</code> du <code>BootInfo</code> ;</li>
+          <li>la <strong>projection et le retrait de pages</strong> dans les tables du noyau, tables manquantes prises dans l'allocateur, TLB invalidée à chaque retrait ;</li>
+          <li>un <strong>tas du noyau</strong> de 16 Mio, agrandi à la demande (<code>silex-heap</code>), derrière l'allocateur global : <code>Box</code> et <code>Vec</code> sont disponibles ;</li>
+          <li>deux scénarios d'épuisement, <code>oom</code> et <code>heap-guard</code> : la mémoire qui manque est refusée proprement, et tout revient.</li>
         </ul>
       </section>
 
@@ -699,7 +707,7 @@
             <thead><tr><th scope="col">Jalon</th><th scope="col">Contenu</th><th scope="col">Preuve exigée</th><th scope="col">État</th></tr></thead>
             <tbody>
               <tr><th scope="row">1.1</th><td>Espace de travail, <code>xtask</code>, chargeur UEFI, noyau qui écrit sur le port série, banc de test QEMU</td><td>test QEMU : la bannière apparaît</td><td><span class="state done">fait (version 0.1.0)</span></td></tr>
-              <tr><th scope="row">1.2</th><td>Allocateur de pages physiques, tables de pages, tas du noyau</td><td>tests hôte + test QEMU d'allocation</td><td><span class="state todo">à faire</span></td></tr>
+              <tr><th scope="row">1.2</th><td>Allocateur de pages physiques, tables de pages, tas du noyau</td><td>tests hôte + test QEMU d'allocation</td><td><span class="state done">fait (version 0.2.0)</span></td></tr>
               <tr><th scope="row">1.3</th><td>GDT, IDT, exceptions, APIC local, minuterie</td><td>test QEMU : une faute est attrapée et décrite ; la minuterie bat</td><td><span class="state todo">à faire</span></td></tr>
               <tr><th scope="row">1.4</th><td>Objets du noyau, table de capacités, quotas, étiquettes, destruction</td><td>tests hôte : droits décroissants, poignée invalide refusée, quota dépassé refusé</td><td><span class="state todo">à faire</span></td></tr>
               <tr><th scope="row">1.5</th><td>Mode utilisateur, entrée <code>syscall</code>, chargement ELF, processus, fils, ordonnanceur préemptif</td><td>test QEMU : deux processus alternent</td><td><span class="state todo">à faire</span></td></tr>

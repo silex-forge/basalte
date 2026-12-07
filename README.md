@@ -10,10 +10,10 @@ isolés qui ne peuvent agir que sur ce qu'on leur a explicitement confié.
 Le but à long terme : démarrer sur un bureau graphique avec gestionnaire de
 fichiers, terminal, réseau, SSH et compilateur Rust.
 
-**État : 0.1.6 — jalon 1.2 en cours.** Le jalon 1.1, premier des huit de
-l'étape 1, est terminé ; la version 0.1.0 le publie. Le jalon 1.2 (mémoire
-du noyau) est en cours. Silex démarre
-sous QEMU, se vérifie lui-même, écrit sur le port série et sait passer la
+**État : 0.2.0 — jalon 1.2 terminé.** Les jalons 1.1 (démarrage) et 1.2
+(mémoire du noyau), premiers des huit de l'étape 1, sont terminés ; les
+versions 0.1.0 et 0.2.0 les publient. Silex démarre sous QEMU, gère
+lui-même sa mémoire, se vérifie, écrit sur le port série et sait passer la
 main à un autre système. Il n'y a pas encore de bureau, ni de processus, ni
 de fichiers : le noyau affiche ses contrôles puis arrête la machine.
 
@@ -37,10 +37,16 @@ de fichiers : le noyau affiche ses contrôles puis arrête la machine.
   moitié basse de l'espace d'adressage, vérifie ses tables de pages réelles,
   puis arrête QEMU avec le code de succès ; une panique s'affiche sur le
   port série et arrête QEMU en échec.
+- **Mémoire du noyau** : allocateur de trames physiques (buddy binaire,
+  `silex-frame-alloc`), projection et retrait de pages dans ses propres
+  tables (avec invalidation de la TLB), tas de 16 Mio agrandi à la demande
+  (`silex-heap`) derrière l'allocateur global : `Box` et `Vec` dans le
+  noyau. Épuisement des trames et du tas éprouvé : refus propre, tout
+  rendu.
 - **Vérification automatique** : une commande, `cargo xtask check`, enchaîne
   formatage, clippy, tests sur l'hôte, vérification du manuel, Miri et
   28 scénarios QEMU qui démarrent réellement Silex et lisent sa sortie
-  série ; un 27e scénario, lent, éprouve le chien de garde du
+  série ; un 29e scénario, lent, éprouve le chien de garde du
   micrologiciel.
 - **Intégration continue** sur GitHub Actions, et archive de la partition
   de démarrage (`cargo xtask dist`).
@@ -89,7 +95,7 @@ particuliers) :
 ```text
 BdsDxe: loading Boot0002 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
 BdsDxe: starting Boot0002 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
-silex 0.1.6
+silex 0.2.0
 memory: 249 MiB usable
 paging: lower half unmapped
 paging: physmap aliases checked (26 pages)
@@ -183,7 +189,7 @@ L'étape 1 est découpée en huit jalons ; le jalon 1.N donne la version
 | Jalon | Contenu | État |
 |---|---|---|
 | 1.1 | Espace de travail, `xtask`, chargeur UEFI et menu de démarrage, noyau qui écrit sur le port série, banc de test QEMU | fait (version 0.1.0) |
-| 1.2 | Allocateur de pages physiques, tables de pages, tas du noyau | en cours |
+| 1.2 | Allocateur de pages physiques, tables de pages, tas du noyau | fait (version 0.2.0) |
 | 1.3 | GDT, IDT, exceptions, APIC local, minuterie | à faire |
 | 1.4 | Objets du noyau, table de capacités, quotas | à faire |
 | 1.5 | Mode utilisateur, appels système, processus, ordonnanceur | à faire |
