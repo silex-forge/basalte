@@ -35,6 +35,45 @@ pub const fn root_from_cr3(cr3: u64) -> PhysAddr {
     frame_of(cr3)
 }
 
+/// Appelle `visit` sur chaque table (niveaux 3 à 1) atteinte depuis les
+/// entrées `root_entries` de la racine `root` (indices hors de la table
+/// ignorés), chaque table après celles qu'elle désigne ; ni la racine ni
+/// les pages feuilles (4 Kio, 2 Mio, 1 Gio) ne sont visitées. Sert à rendre
+/// les trames des tables quand une construction échoue.
+pub fn visit_tables<T: TableAccess>(
+    access: &mut T,
+    root: PhysAddr,
+    root_entries: core::ops::Range<usize>,
+    visit: &mut impl FnMut(PhysAddr),
+) {
+    for idx in root_entries {
+        let Some(&entry) = access.table(root).get(idx) else {
+            break;
+        };
+        visit_subtree(access, entry, 3, visit);
+    }
+}
+
+/// Visite la table de niveau `level` que désigne `entry`, si c'en est une.
+fn visit_subtree<T: TableAccess>(
+    access: &mut T,
+    entry: u64,
+    level: u32,
+    visit: &mut impl FnMut(PhysAddr),
+) {
+    if entry & PRESENT == 0 || entry & HUGE != 0 {
+        return;
+    }
+    let table = frame_of(entry);
+    if level > 1 {
+        for idx in 0..512 {
+            let child = access.table(table)[idx];
+            visit_subtree(access, child, level - 1, visit);
+        }
+    }
+    visit(table);
+}
+
 /// Retire toute la moitié basse : entrées 0 à 255 de la table racine à zéro.
 pub fn clear_lower_half(root: &mut Table) {
     root[..LOWER_HALF_ENTRIES].fill(0);

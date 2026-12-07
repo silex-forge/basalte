@@ -35,6 +35,9 @@ pub extern "sysv64" fn _start(boot_info: &'static BootInfo) -> ! {
     }
     let usable = usable_bytes(regions(boot_info));
     println!("memory: {} MiB usable", usable / BYTES_PER_MIB);
+    if boot_info.truncated {
+        println!("memory: map truncated");
+    }
     if !takeover::lower_half_is_unmapped() {
         panic!("lower half still present in the root table");
     }

@@ -5,7 +5,7 @@
 /// Signature de `BootInfo` : « SILEX_BI ».
 pub const BOOT_INFO_MAGIC: u64 = 0x5349_4C45_585F_4249;
 /// Version du format de `BootInfo`.
-pub const BOOT_INFO_VERSION: u32 = 1;
+pub const BOOT_INFO_VERSION: u32 = 2;
 /// Adresse virtuelle de base du noyau.
 pub const KERNEL_BASE: u64 = 0xFFFF_FFFF_8000_0000;
 /// Début de la projection de toute la mémoire physique.
@@ -85,6 +85,9 @@ pub struct FramebufferInfo {
 pub struct BootInfo {
     pub magic: u64,
     pub version: u32,
+    /// La carte du firmware avait plus d'entrées que la place réservée :
+    /// les régions transmises n'en sont qu'une partie.
+    pub truncated: bool,
     /// Début de la projection physique (`PHYS_OFFSET`).
     pub phys_offset: u64,
     /// Tableau de régions, à une adresse de la projection physique. Jamais
@@ -147,6 +150,103 @@ pub fn normalize(regions: &mut [MemoryRegion]) -> usize {
     last + 1
 }
 
+/// Types de mémoire de la spécification UEFI (`EFI_MEMORY_TYPE`) dont la
+/// nature n'est pas `Reserved`.
+const EFI_LOADER_CODE: u32 = 1;
+const EFI_LOADER_DATA: u32 = 2;
+const EFI_BOOT_SERVICES_CODE: u32 = 3;
+const EFI_BOOT_SERVICES_DATA: u32 = 4;
+const EFI_CONVENTIONAL_MEMORY: u32 = 7;
+const EFI_ACPI_RECLAIM_MEMORY: u32 = 9;
+const EFI_ACPI_MEMORY_NVS: u32 = 10;
+
+/// Nature, pour le noyau, d'un type de mémoire UEFI brut `uefi_type` ;
+/// `kernel_type` est le type propre au noyau que le chargeur a donné à ses
+/// segments et à sa pile. Les services de démarrage et le code du chargeur
+/// sont libres après le passage de relais ; ses données (tables de pages,
+/// `BootInfo`, régions) restent réservées. Tout type inconnu est `Reserved`.
+pub fn memory_kind_from_uefi(uefi_type: u32, kernel_type: u32) -> MemoryKind {
+    if uefi_type == kernel_type {
+        return MemoryKind::Kernel;
+    }
+    match uefi_type {
+        EFI_CONVENTIONAL_MEMORY
+        | EFI_BOOT_SERVICES_CODE
+        | EFI_BOOT_SERVICES_DATA
+        | EFI_LOADER_CODE => MemoryKind::Usable,
+        EFI_LOADER_DATA => MemoryKind::Loader,
+        EFI_ACPI_RECLAIM_MEMORY => MemoryKind::AcpiReclaimable,
+        EFI_ACPI_MEMORY_NVS => MemoryKind::AcpiNvs,
+        _ => MemoryKind::Reserved,
+    }
+}
+
+/// Entrées réservées en plus de la carte relevée avant la sortie des
+/// services de démarrage : la carte finale peut s'être fragmentée.
+const SPARE_REGIONS: usize = 32;
+
+/// Nombre de régions à réserver avant la sortie des services de
+/// démarrage, pour une carte de `entries` entrées.
+pub const fn region_capacity(entries: usize) -> usize {
+    entries.saturating_add(SPARE_REGIONS)
+}
+
+/// Résultat de `fill_regions`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FilledRegions {
+    /// Régions valides au début de la destination, après normalisation.
+    pub len: usize,
+    /// Des régions de la source n'ont pas trouvé de place.
+    pub truncated: bool,
+}
+
+/// Copie `source` dans `dest` tant qu'il y a de la place, puis normalise
+/// (voir `normalize`). `truncated` signale une source plus longue que
+/// `dest` : les régions en trop sont perdues, jamais écrites ailleurs.
+pub fn fill_regions(
+    dest: &mut [MemoryRegion],
+    source: impl IntoIterator<Item = MemoryRegion>,
+) -> FilledRegions {
+    let mut source = source.into_iter();
+    let mut count = 0;
+    for (slot, region) in dest.iter_mut().zip(source.by_ref()) {
+        *slot = region;
+        count += 1;
+    }
+    let truncated = source.next().is_some();
+    FilledRegions {
+        len: normalize(&mut dest[..count]),
+        truncated,
+    }
+}
+
+/// Vrai pour la mémoire vive : ce que la projection physique doit couvrir.
+fn is_ram_like(kind: MemoryKind) -> bool {
+    matches!(
+        kind,
+        MemoryKind::Usable
+            | MemoryKind::Loader
+            | MemoryKind::Kernel
+            | MemoryKind::AcpiReclaimable
+            | MemoryKind::AcpiNvs
+    )
+}
+
+/// Fin (exclue) de la projection physique : fin de la plus haute région de
+/// mémoire vive (`Usable`, `Loader`, `Kernel`, `AcpiReclaimable`,
+/// `AcpiNvs`), arrondie au multiple supérieur de `align` (une puissance de
+/// deux, typiquement 2 Mio). Les régions `Reserved` au-delà (MMIO, trou
+/// PCI…) ne sont pas projetées. `None` si l'arrondi déborde.
+pub fn physmap_end(regions: impl IntoIterator<Item = MemoryRegion>, align: u64) -> Option<u64> {
+    regions
+        .into_iter()
+        .filter(|r| is_ram_like(r.kind))
+        .map(|r| r.end())
+        .max()
+        .unwrap_or(0)
+        .checked_next_multiple_of(align)
+}
+
 /// Fin (exclue) de la région la plus haute ; 0 si la liste est vide.
 pub fn highest_address(regions: &[MemoryRegion]) -> u64 {
     regions.iter().map(MemoryRegion::end).max().unwrap_or(0)
@@ -169,6 +269,7 @@ mod tests {
         BootInfo {
             magic,
             version,
+            truncated: false,
             phys_offset: PHYS_OFFSET,
             regions_ptr: core::ptr::null(),
             regions_len: 0,
@@ -292,6 +393,15 @@ mod tests {
     fn shared_layout_is_pinned() {
         assert_eq!(core::mem::size_of::<FramebufferInfo>(), 24);
         assert_eq!(core::mem::size_of::<BootInfo>(), 72);
+        assert_eq!(BOOT_INFO_VERSION, 2);
+        // `truncated` occupe le bourrage qui suivait `version`.
+        assert_eq!(core::mem::offset_of!(BootInfo, version), 8);
+        assert_eq!(core::mem::offset_of!(BootInfo, truncated), 12);
+        assert_eq!(core::mem::offset_of!(BootInfo, phys_offset), 16);
+        assert_eq!(core::mem::offset_of!(BootInfo, regions_ptr), 24);
+        assert_eq!(core::mem::offset_of!(BootInfo, regions_len), 32);
+        assert_eq!(core::mem::offset_of!(BootInfo, framebuffer), 40);
+        assert_eq!(core::mem::offset_of!(BootInfo, rsdp), 64);
         assert_eq!(MemoryKind::Kernel as u32, 5);
         assert_eq!(PixelFormat::Bgr as u32, 1);
         assert_eq!(BOOT_INFO_MAGIC.to_be_bytes(), *b"SILEX_BI");
@@ -300,5 +410,158 @@ mod tests {
     #[test]
     fn layout_is_stable() {
         assert_eq!(core::mem::size_of::<MemoryRegion>(), 24);
+    }
+    /// Type propre au noyau donné par le chargeur (`0x80000000`).
+    const KERNEL_TYPE: u32 = 0x8000_0000;
+
+    #[test]
+    fn every_uefi_memory_type_has_its_kind() {
+        let expected = [
+            (0, Reserved),         // EfiReservedMemoryType
+            (1, Usable),           // EfiLoaderCode
+            (2, Loader),           // EfiLoaderData
+            (3, Usable),           // EfiBootServicesCode
+            (4, Usable),           // EfiBootServicesData
+            (5, Reserved),         // EfiRuntimeServicesCode
+            (6, Reserved),         // EfiRuntimeServicesData
+            (7, Usable),           // EfiConventionalMemory
+            (8, Reserved),         // EfiUnusableMemory
+            (9, AcpiReclaimable),  // EfiACPIReclaimMemory
+            (10, AcpiNvs),         // EfiACPIMemoryNVS
+            (11, Reserved),        // EfiMemoryMappedIO
+            (12, Reserved),        // EfiMemoryMappedIOPortSpace
+            (13, Reserved),        // EfiPalCode
+            (14, Reserved),        // EfiPersistentMemory
+            (15, Reserved),        // EfiUnacceptedMemoryType
+            (KERNEL_TYPE, Kernel), // type propre au noyau
+        ];
+        for (ty, kind) in expected {
+            assert_eq!(memory_kind_from_uefi(ty, KERNEL_TYPE), kind, "type {ty:#x}");
+        }
+    }
+
+    #[test]
+    fn unknown_uefi_memory_types_are_reserved() {
+        for ty in [16, 0x7000_0000, 0x7FFF_FFFF, 0x8000_0001, u32::MAX] {
+            assert_eq!(
+                memory_kind_from_uefi(ty, KERNEL_TYPE),
+                Reserved,
+                "type {ty:#x}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_kernel_type_is_a_parameter() {
+        assert_eq!(memory_kind_from_uefi(0x8000_0001, 0x8000_0001), Kernel);
+        assert_eq!(memory_kind_from_uefi(KERNEL_TYPE, 0x8000_0001), Reserved);
+    }
+
+    #[test]
+    fn region_capacity_keeps_a_margin_of_32() {
+        assert_eq!(region_capacity(0), 32);
+        assert_eq!(region_capacity(100), 132);
+    }
+
+    fn empty() -> MemoryRegion {
+        region(0, 0, Reserved)
+    }
+
+    #[test]
+    fn fill_regions_copies_and_normalizes_what_fits() {
+        let mut dest = [empty(); 4];
+        let source = [
+            region(0x2000, 1, Usable),
+            region(0x0, 2, Usable),
+            region(0x3000, 1, Reserved),
+        ];
+        let filled = fill_regions(&mut dest, source);
+        assert_eq!(
+            filled,
+            FilledRegions {
+                len: 2,
+                truncated: false
+            }
+        );
+        assert_eq!(
+            &dest[..2],
+            &[region(0x0, 3, Usable), region(0x3000, 1, Reserved)]
+        );
+    }
+
+    #[test]
+    fn fill_regions_exactly_full_is_not_truncated() {
+        let mut dest = [empty(); 2];
+        let source = [region(0x0, 1, Usable), region(0x4000, 1, Usable)];
+        let filled = fill_regions(&mut dest, source);
+        assert_eq!(
+            filled,
+            FilledRegions {
+                len: 2,
+                truncated: false
+            }
+        );
+    }
+
+    #[test]
+    fn fill_regions_reports_truncation() {
+        let mut dest = [empty(); 2];
+        let source = [
+            region(0x0, 1, Usable),
+            region(0x4000, 1, Usable),
+            region(0x8000, 1, Usable),
+        ];
+        let filled = fill_regions(&mut dest, source);
+        assert_eq!(
+            filled,
+            FilledRegions {
+                len: 2,
+                truncated: true
+            }
+        );
+        assert_eq!(
+            &dest[..2],
+            &[region(0x0, 1, Usable), region(0x4000, 1, Usable)]
+        );
+        assert!(fill_regions(&mut [], [region(0, 1, Usable)]).truncated);
+    }
+
+    const MIB: u64 = 1024 * 1024;
+
+    #[test]
+    fn physmap_ends_at_the_highest_ram_like_region_rounded_to_the_chunk() {
+        for kind in [Usable, Loader, Kernel, AcpiReclaimable, AcpiNvs] {
+            let r = [region(0, 16, Usable), region(8 * MIB, 1, kind)];
+            assert_eq!(physmap_end(r, 2 * MIB), Some(10 * MIB), "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn physmap_ignores_reserved_regions_above_ram() {
+        let r = [
+            region(0, 256, Usable),
+            region(0xE000_0000, 0x1_0000, Reserved),
+            region(0xFFC0_0000, 1024, Reserved),
+        ];
+        assert_eq!(physmap_end(r, 2 * MIB), Some(2 * MIB));
+        // Une région réservée sous la RAM reste couverte.
+        let r = [region(MIB, 1, Reserved), region(4 * MIB, 512, Usable)];
+        assert_eq!(physmap_end(r, 2 * MIB), Some(6 * MIB));
+    }
+
+    #[test]
+    fn physmap_end_already_aligned_or_empty() {
+        assert_eq!(
+            physmap_end([region(0, 512, Usable)], 2 * MIB),
+            Some(2 * MIB)
+        );
+        assert_eq!(physmap_end([], 2 * MIB), Some(0));
+        assert_eq!(physmap_end([region(0, 4, Reserved)], 2 * MIB), Some(0));
+    }
+
+    #[test]
+    fn physmap_end_overflow_is_none() {
+        let top = [region(u64::MAX - 0x1FFF, 1, Usable)];
+        assert_eq!(physmap_end(top, 2 * MIB), None);
     }
 }

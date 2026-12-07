@@ -1,5 +1,33 @@
 # Changelog
 
+## 0.0.22 — 2026-12-07 · « Carte mémoire et chemins d'erreur du chargeur »
+
+- `silex-boot-info` : `memory_kind_from_uefi` (type UEFI brut et type
+  propre au noyau → `MemoryKind`) remplace la conversion du chargeur ;
+  tests hôte de chaque type UEFI (0 à 15), du type du noyau et de types
+  inconnus (`Reserved`).
+- Carte tronquée signalée : marge portée à 32 entrées (`region_capacity`),
+  copie et normalisation par la fonction pure `fill_regions`, qui signale
+  les entrées sans place ; nouveau champ `BootInfo::truncated` (dans le
+  bourrage après `version` : taille inchangée, décalages épinglés par les
+  tests), `BOOT_INFO_VERSION` passe à 2 ; le noyau affiche
+  `memory: map truncated` sur sa propre ligne quand il est posé, ligne
+  interdite dans le scénario `boot`.
+- La projection physique s'arrête à la fin de la plus haute région de
+  mémoire vive (`Usable`, `Loader`, `Kernel`, `AcpiReclaimable`, `AcpiNvs`)
+  arrondie à 2 Mio (fonction pure `physmap_end`, testée) : les régions
+  `Reserved` au-delà (MMIO) ne sont plus projetées.
+- `LoadGuard` : tout ce que le chargeur alloue pour le noyau (racine et,
+  en la parcourant, chaque table de la moitié haute ; segments et pile ;
+  zone du `BootInfo`) est rendu au firmware si le chargement échoue ; le
+  garde est abandonné au noyau juste avant la sortie des services de
+  démarrage. Parcours pur `visit_tables` dans `silex-paging` (tables
+  filles avant leur parente, feuilles jamais suivies), testé ; le scénario
+  `lowhalf-segment` passe par ce chemin d'erreur.
+- `IdentityTables` ne se construit plus que par `unsafe fn new()`, dont le
+  contrat (projection identité, seules des tables de pages) rend sa
+  méthode `table` sûre par construction.
+
 ## 0.0.21 — 2026-12-07 · « Segments du noyau contrôlés, raisons des refus de projection »
 
 - `silex-elf` : nouvelle erreur `EntryOutsideCode` (« entry point outside

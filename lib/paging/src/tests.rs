@@ -3,7 +3,7 @@ use std::vec::Vec;
 use crate::{
     CR4_LA57, FrameAllocator, LOWER_HALF_ENTRIES, MapError, Mapper, PageFlags, PageSize, PhysAddr,
     Table, TableAccess, VirtAddr, clear_lower_half, lower_half_is_clear, root_from_cr3,
-    uses_five_level_paging,
+    uses_five_level_paging, visit_tables,
 };
 
 /// Double de test (accès aux tables) : la trame `n` vit à l'adresse `n * 4096`.
@@ -470,4 +470,67 @@ fn map_errors_have_short_english_texts() {
         MapError::WritableExecutable.to_string(),
         "writable and executable page"
     );
+}
+
+#[test]
+fn visit_tables_finds_every_table_of_the_upper_half_children_first() {
+    const UPPER: u64 = 0xFFFF_8000_0000_0000;
+    let mut arena = with_mapper(16, |m| {
+        m.map(va(KERNEL), PhysAddr::new(0x40_0000), PageSize::Size4K, RX)
+            .unwrap();
+        m.map(
+            va(KERNEL + 0x20_0000),
+            PhysAddr::new(0x40_1000),
+            PageSize::Size4K,
+            RW,
+        )
+        .unwrap();
+        m.map(va(UPPER), PhysAddr::new(0), PageSize::Size2M, RW)
+            .unwrap();
+    });
+    // Moitié basse « du firmware » : une table hors du compte du `Mapper`.
+    arena.tables[0][0] = (15 * 4096) | 1;
+    let allocated = arena.allocated;
+    let mut visited = Vec::new();
+    visit_tables(&mut arena, ROOT, LOWER_HALF_ENTRIES..512, &mut |frame| {
+        visited.push(frame.as_u64() / 4096)
+    });
+    let mut sorted = visited.clone();
+    sorted.sort_unstable();
+    let expected: Vec<u64> = (1..=allocated as u64).collect();
+    assert_eq!(sorted, expected, "chaque table allouée, une seule fois");
+    // Chaque table est visitée après les tables qu'elle désigne (les
+    // feuilles désignent des trames hors de l'arène : aucune confusion).
+    let position = |f: u64| visited.iter().position(|v| *v == f).unwrap();
+    for parent in &visited {
+        for entry in arena.tables[*parent as usize] {
+            let child = (entry & 0x000F_FFFF_FFFF_F000) / 4096;
+            let is_table = entry & 1 != 0 && entry & (1 << 7) == 0 && visited.contains(&child);
+            if is_table {
+                assert!(position(child) < position(*parent));
+            }
+        }
+    }
+}
+
+#[test]
+fn visit_tables_does_not_follow_leaves() {
+    let mut arena = with_mapper(8, |m| {
+        // Feuilles 4 Kio et 2 Mio qui désignent des trames « de table ».
+        m.map(va(KERNEL), PhysAddr::new(5 * 4096), PageSize::Size4K, RX)
+            .unwrap();
+        m.map(
+            va(KERNEL + 0x20_0000),
+            PhysAddr::new(0),
+            PageSize::Size2M,
+            RW,
+        )
+        .unwrap();
+    });
+    let mut visited = Vec::new();
+    visit_tables(&mut arena, ROOT, LOWER_HALF_ENTRIES..512, &mut |frame| {
+        visited.push(frame.as_u64() / 4096)
+    });
+    visited.sort_unstable();
+    assert_eq!(visited, [1, 2, 3], "PDPT, PD, PT ; ni trame 5 ni trame 0");
 }

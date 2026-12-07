@@ -357,11 +357,17 @@ Chacun est une version livrable, testée.
     inscriptibles et exécutables ; tout segment sous `KERNEL_BASE` est
     refusé), la pile (16 pages RW NX `global` sous `KERNEL_STACK_TOP`, page
     de garde en dessous) et la mémoire physique à `PHYS_OFFSET` jusqu'à la
-    fin de la plus haute région de la carte (jamais exécutable ; une trame du
+    fin de la plus haute région de mémoire vive, arrondie à 2 Mio (`Usable`,
+    `Loader`, `Kernel`, `AcpiReclaimable`, `AcpiNvs` ; les régions `Reserved`
+    au-delà, MMIO comprises, ne sont pas projetées) (jamais exécutable ; une trame du
     noyau n'y est inscriptible que si son segment l'est) ; `rsp =
     KERNEL_STACK_TOP` avec une adresse de retour nulle empilée ; `rdi` =
     adresse du `BootInfo` dans la projection physique, dont le tableau des
-    régions est lui aussi à une adresse de la projection physique. La
+    régions est lui aussi à une adresse de la projection physique (le
+    drapeau `truncated` signale une carte plus longue que la place
+    réservée, que le noyau rapporte par `memory: map truncated`). Si le
+    chargement échoue avant le saut, tout ce que le chargeur a alloué est
+    rendu au firmware. La
     moitié basse de la racine est encore une copie de celle du firmware
     (projection identité, RWX sous OVMF) : elle ne sert qu'au chargeur
     jusqu'au saut, et rien de ce que reçoit le noyau n'y pointe.
