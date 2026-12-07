@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.0.28 — 2026-12-07 · « Menu redessiné sobrement »
+
+- Menu : le texte n'est plus recopié en entier à chaque seconde. Règle pure
+  `redraw` (`silex-bootmenu`, testée) : premier affichage, autre sélection
+  ou compte à rebours arrêté → menu entier ; seule la seconde change →
+  ligne du compte à rebours seule (`render_countdown`) ; sinon rien.
+  Toujours des lignes simples, sans séquence d'échappement. Le scénario
+  `menu-default` admet désormais un seul titre `Silex boot menu`.
+- Un événement clavier parasite (rien à lire) ne compte plus pour un tick :
+  l'attente reprend sur la même minuterie jusqu'à son échéance.
+- Décisions déplacées du chargeur vers `silex-bootmenu`, avec tests hôte :
+  plafond des autres entrées (`MAX_OTHER_ENTRIES = MAX_ENTRIES - 1`),
+  vue du menu (`Menu::view`), règle de réaffichage, encodage ASCII →
+  UTF-16LE du chemin de secours du chargeur (`ascii_to_utf16le`).
+
 ## 0.0.27 — 2026-12-07 · « Partitions comparées selon UEFI »
 
 - `silex-bootmenu` : `same_partition` compare deux nœuds « Hard Drive »
