@@ -15,7 +15,7 @@
     <p class="brand">
       <a href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><path class="logo-stone" d="M5 22 10 9.5 20 6.5 26.5 14.5 23.5 25.5 11.5 27.5Z"/><path class="logo-spark" d="M25 1.5l1.3 3.4 3.4 1.3-3.4 1.3L25 10.9l-1.3-3.4-3.4-1.3 3.4-1.3z"/></svg>Silex</a>
       <span class="sub">Manuel</span>
-      <span class="version">0.1.2</span>
+      <span class="version">0.1.3</span>
     </p>
     <nav class="site-nav" aria-label="Pages du manuel">
       <ul>
@@ -213,6 +213,9 @@
               <tr><td><samp>panic: frames: no usable region can hold the allocator metadata</samp></td><td>Aucune région <code>Usable</code> alignée n'est assez grande pour les métadonnées de l'allocateur de trames (12 octets par trame jusqu'à la plus haute trame libre).</td><td>Mémoire trop fragmentée ou carte anormale : signaler, avec la sortie complète.</td></tr>
               <tr><td><samp>panic: frames: allocator metadata not writable in the physical mapping</samp></td><td>Une page des métadonnées, prise dans une région <code>Usable</code>, n'est pas projetée inscriptible : contrat du chargeur rompu.</td><td>Bogue du chargeur.</td></tr>
               <tr><td><samp>panic: frames: region &lt;début&gt; (&lt;n&gt; pages): &lt;raison&gt;</samp></td><td>L'allocateur refuse une région <code>Usable</code> : non alignée (<samp>misaligned frame address</samp>), hors des métadonnées, ou déjà donnée (régions qui se chevauchent).</td><td>Bogue du chargeur ou du noyau : signaler.</td></tr>
+              <tr><td><samp>panic: vmm: stale TLB entry after unmap (&lt;valeur&gt;)</samp></td><td>Contrôle de démarrage des projections du noyau : après le retrait d'une page et sa projection sur une autre trame (mise à zéro), la lecture rend encore l'ancienne valeur ; l'entrée de la TLB n'a pas été invalidée.</td><td>Bogue du noyau (<code>invlpg</code>).</td></tr>
+              <tr><td><samp>panic: vmm: …</samp> (autres)</td><td>Autre étape du même contrôle en échec : pas de trame libre, projection ou retrait refusé, écriture non vue par l'alias de la trame, page encore projetée après son retrait.</td><td>Bogue du noyau : signaler, avec la sortie complète.</td></tr>
+              <tr><td><samp>panic: frames: free of &lt;adresse&gt; (order &lt;k&gt;): &lt;raison&gt;</samp></td><td>Le noyau a rendu un bloc que l'allocateur refuse (double libération, mauvais ordre).</td><td>Bogue du noyau.</td></tr>
               <tr><td><samp>panic: selftest</samp></td><td>Noyau compilé avec <code>selftest-panic</code> (scénario <code>panic</code>).</td><td>Attendu dans ce scénario.</td></tr>
               <tr><td><samp>lowhalf: probing</samp></td><td>Noyau compilé avec <code>selftest-lowhalf</code> : lecture à <code>0x1000</code> imminente ; la triple faute qui suit est attendue.</td><td>Attendu dans le scénario <code>lowhalf</code>.</td></tr>
               <tr><td><samp>boot: freed</samp></td><td>Chargeur compilé avec <code>selftest</code> : après l'échec du chargement, la carte UEFI montre autant de pages tenues qu'avant ; tout ce que le chargement avait alloué a été rendu.</td><td>Attendu dans le scénario <code>lowhalf-segment</code>.</td></tr>

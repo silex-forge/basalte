@@ -30,8 +30,10 @@ impl PhysmapTables {
     /// Pendant toute la vie de la valeur :
     /// - seules des trames qui contiennent des tables de pages sont passées
     ///   à `read` et `write` : la racine active (tirée de `CR3`) et les tables qu'elle
-    ///   désigne, toutes en mémoire `LOADER_DATA` que la projection physique
-    ///   couvre en lecture et écriture (contrat de passage de relais) ;
+    ///   désigne, toutes en mémoire que la projection physique couvre en
+    ///   lecture et écriture — `LOADER_DATA` pour celles du chargeur
+    ///   (contrat de passage de relais), trames `Usable` données par
+    ///   l'allocateur de trames pour celles que le noyau ajoute ;
     /// - aucun objet Rust ne possède ni n'emprunte ces trames par ailleurs
     ///   (noyau mono-fil, interruptions coupées).
     pub unsafe fn new() -> Self {

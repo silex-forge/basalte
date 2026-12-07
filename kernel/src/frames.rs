@@ -4,6 +4,7 @@
 //! métadonnées, pris dans la mémoire libre et atteint par la projection
 //! physique.
 
+use silex_arch::PAGE_SIZE;
 use silex_boot_info::{MemoryKind, MemoryRegion, PHYS_OFFSET};
 use silex_frame_alloc::{FrameAllocator, FrameMeta, FrameRange, plan_bootstrap};
 use silex_paging::PhysAddr;
@@ -28,15 +29,14 @@ fn usable(regions: &[MemoryRegion]) -> impl Iterator<Item = FrameRange> + Clone 
 
 /// Amorce l'allocateur : métadonnées placées et initialisées selon
 /// `plan_bootstrap`, puis chaque région `Usable` de `regions` donnée,
-/// moins les métadonnées. Renvoie `(trames libres, trames totales)`.
-/// Panique (en nommant la cause) si aucune région ne peut recevoir les
+/// moins les métadonnées. Panique (en nommant la cause) si aucune région ne peut recevoir les
 /// métadonnées, si elles ne sont pas inscriptibles dans la projection
 /// physique, si l'allocateur refuse une région, ou si `init` est appelée
 /// deux fois.
 ///
 /// `regions` doit avoir été vérifiée : aucune région `Usable` n'en
 /// chevauche une autre (`has_overlapping_usable`).
-pub fn init(regions: &[MemoryRegion]) -> (u64, u64) {
+pub fn init(regions: &[MemoryRegion]) {
     let Some(plan) = plan_bootstrap(usable(regions)) else {
         panic!("frames: no usable region can hold the allocator metadata");
     };
@@ -78,11 +78,47 @@ pub fn init(regions: &[MemoryRegion]) -> (u64, u64) {
             );
         }
     }
-    let counts = (alloc.free_frames(), alloc.total_frames());
     let mut frames = FRAMES.lock();
     if frames.is_some() {
         panic!("frames: allocator initialised twice");
     }
     *frames = Some(alloc);
-    counts
+}
+
+/// Alloue un bloc de `2^order` trames et le met à zéro avant de le rendre :
+/// une trame qui sort de l'allocateur ne laisse rien fuir de son ancien
+/// usage. `None` si l'allocateur n'est pas amorcé, si aucun bloc libre
+/// n'est assez grand, ou si l'ordre dépasse `MAX_ORDER`.
+pub fn alloc_zeroed(order: usize) -> Option<PhysAddr> {
+    let frame = FRAMES.lock().as_mut()?.allocate(order).ok()?;
+    let bytes = (PAGE_SIZE as usize) << order;
+    // SAFETY: le bloc vient d'être alloué : il est à l'appelant seul, et
+    // rien d'autre n'y accède. Il est fait de trames données par `init`,
+    // toutes dans des régions `Usable`, que la projection physique couvre
+    // en écriture (contrat de passage de relais : toute région `Usable`
+    // reçue est projetée, inscriptible hors des trames du noyau, qui ne
+    // sont jamais `Usable`) ; `PHYS_OFFSET + frame` est aligné sur 4 Kio.
+    unsafe { core::ptr::write_bytes((PHYS_OFFSET + frame.as_u64()) as *mut u8, 0, bytes) };
+    Some(frame)
+}
+
+/// Rend le bloc d'ordre `order` qui commence à `frame`, tel quel (la mise à
+/// zéro est faite à l'allocation). Panique si l'allocateur le refuse
+/// (double libération, mauvais ordre…) : c'est un bogue du noyau.
+pub fn free(frame: PhysAddr, order: usize) {
+    let mut frames = FRAMES.lock();
+    let Some(alloc) = frames.as_mut() else {
+        panic!("frames: free before init");
+    };
+    if let Err(e) = alloc.free(frame, order) {
+        panic!("frames: free of {:#x} (order {order}): {e}", frame.as_u64());
+    }
+}
+
+/// `(trames libres, trames totales)` ; `(0, 0)` avant `init`.
+pub fn counts() -> (u64, u64) {
+    FRAMES
+        .lock()
+        .as_ref()
+        .map_or((0, 0), |a| (a.free_frames(), a.total_frames()))
 }

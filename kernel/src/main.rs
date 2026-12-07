@@ -6,10 +6,12 @@
 mod console;
 mod exit;
 mod frames;
+mod layout;
 mod physmap;
 mod port;
 mod sync;
 mod takeover;
+mod vmm;
 
 use core::fmt::Write;
 use core::panic::PanicInfo;
@@ -84,8 +86,10 @@ pub extern "sysv64" fn _start(boot_info: *const BootInfo) -> ! {
         println!("lowhalf: STILL MAPPED");
         exit_qemu(ExitCode::Failure);
     }
-    let (free, total) = frames::init(regions);
+    frames::init(regions);
+    let (free, total) = frames::counts();
     println!("frames: {free} free of {total}");
+    vmm::check_remap();
     println!("boot: ok");
     exit_qemu(ExitCode::Success)
 }

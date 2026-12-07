@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.1.3 — 2026-12-07 · « Projeter, retirer, oublier »
+
+Jalon 1.2, tâche 3 : le noyau projette et retire ses propres pages.
+
+- `silex-paging` : `unmap` retire la page de 4 Kio qui couvre une adresse
+  (entrée de niveau 1 à zéro, trame renvoyée, tables intermédiaires
+  laissées en place) ; refus typés `UnmapError` (`NotMapped`, `LargePage`
+  pour une adresse dans une page de 2 Mio), sans rien changer. Testé sur
+  l'hôte et sous Miri, dont la reprojection au même endroit sans nouvelle
+  table. `Mapper` documenté pour une racine déjà en service.
+- Noyau : `vmm::map` et `vmm::unmap` (`kernel/src/vmm.rs`) sur les tables
+  actives, tables manquantes prises dans l'allocateur de trames, W^X
+  imposé par `Mapper::map`, `invlpg` après chaque retrait, verrou des
+  tables. Droits `KERNEL_DATA` : lecture et écriture, NX, globale.
+- Noyau : `frames::alloc_zeroed` (bloc mis à zéro avant d'être rendu,
+  jamais à la libération), `frames::free` (panique sur un refus : double
+  libération), `frames::counts`.
+- Contrôle de démarrage silencieux `vmm::check_remap` : projeter une trame
+  à `KERNEL_HEAP_BASE` (nouvelle constante, `kernel/src/layout.rs`), y
+  écrire, retirer, reprojeter sur une trame neuve et relire. Sans `invlpg`,
+  le scénario `boot` échoue avec `panic: vmm: stale TLB entry after unmap`,
+  avec KVM comme sans.
+- Documentation : guide du développeur (projections du noyau, étape du
+  démarrage), référence (paniques `vmm:` et `frames: free`), conception
+  6.3 (amorçage, mise à zéro, projections, ordre des verrous).
+
 ## 0.1.2 — 2026-12-07 · « La mémoire prise en main »
 
 Jalon 1.2, tâche 2 : le noyau amorce son allocateur de trames.

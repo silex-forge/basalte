@@ -5,10 +5,10 @@ use silex_arch::{ADDR_MASK, PAGE_SIZE};
 use crate::{
     AliasError, CPUID_EXTENDED_FEATURES, CPUID_NX, CR4_LA57, FrameAllocator, KernelRange,
     LOWER_HALF_ENTRIES, MapError, MapFailure, Mapper, PageFlags, PageSize, PhysAddr, Table,
-    TableAccess, Translation, VirtAddr, check_physmap_alias, check_physmap_aliases,
+    TableAccess, Translation, UnmapError, VirtAddr, check_physmap_alias, check_physmap_aliases,
     check_reachable_by_kernel, check_stack_guard, clear_lower_half, lower_half_is_clear,
     pages_touching, range_is_mapped, range_is_writable, root_from_cr3, supports_no_execute,
-    translate, uses_five_level_paging, visit_tables,
+    translate, unmap, uses_five_level_paging, visit_tables,
 };
 
 /// Double de test (accès aux tables) : la trame `n` vit à l'adresse `n * PAGE_SIZE`.
@@ -1270,4 +1270,90 @@ fn the_stack_guard_check_refuses_a_mapped_guard_page() {
             Err(MapFailure::StackGuardMapped)
         );
     });
+}
+
+#[test]
+fn unmap_removes_a_4k_page_and_returns_its_frame() {
+    let (mut arena, tables) = with_mapper(8, |m| {
+        m.map(va(KERNEL), PhysAddr::new(0x10_0000), PageSize::Size4K, RW)
+            .unwrap();
+        m.map(
+            va(KERNEL + 0x1000),
+            PhysAddr::new(0x10_1000),
+            PageSize::Size4K,
+            RW,
+        )
+        .unwrap();
+    });
+    assert_eq!(
+        unmap(&mut arena, ROOT, va(KERNEL)),
+        Ok(PhysAddr::new(0x10_0000))
+    );
+    assert_eq!(translate(&mut arena, ROOT, va(KERNEL)), None);
+    // La voisine reste projetée.
+    assert_eq!(
+        translate(&mut arena, ROOT, va(KERNEL + 0x1000)).map(|t| t.phys),
+        Some(PhysAddr::new(0x10_1000))
+    );
+    // Une seconde fois : plus rien à retirer.
+    assert_eq!(
+        unmap(&mut arena, ROOT, va(KERNEL)),
+        Err(UnmapError::NotMapped)
+    );
+    // Les tables intermédiaires restent : une nouvelle projection au même
+    // endroit n'en alloue aucune.
+    assert_eq!(tables, 3);
+    let mut alloc = Counter { next: 8, limit: 8 };
+    Mapper::new(ROOT, &mut alloc, &mut arena)
+        .map(va(KERNEL), PhysAddr::new(0x20_0000), PageSize::Size4K, RW)
+        .unwrap();
+}
+
+#[test]
+fn unmap_takes_the_page_of_an_address_inside_it() {
+    let (mut arena, _) = with_mapper(8, |m| {
+        m.map(va(KERNEL), PhysAddr::new(0x10_0000), PageSize::Size4K, RW)
+            .unwrap();
+    });
+    assert_eq!(
+        unmap(&mut arena, ROOT, va(KERNEL + 0x123)),
+        Ok(PhysAddr::new(0x10_0000))
+    );
+}
+
+#[test]
+fn unmap_refuses_what_is_not_a_4k_leaf() {
+    let (mut arena, _) = with_mapper(8, |m| {
+        m.map(
+            va(KERNEL + 0x20_0000),
+            PhysAddr::new(0x40_0000),
+            PageSize::Size2M,
+            RW,
+        )
+        .unwrap();
+    });
+    // Une page de 2 Mio n'est pas retirée page par page.
+    assert_eq!(
+        unmap(&mut arena, ROOT, va(KERNEL + 0x20_0000)),
+        Err(UnmapError::LargePage)
+    );
+    assert!(translate(&mut arena, ROOT, va(KERNEL + 0x20_0000)).is_some());
+    // Jamais projetée, à chaque niveau : racine vide, table de niveau 2
+    // sans l'entrée, table de pages sans l'entrée.
+    assert_eq!(
+        unmap(&mut arena, ROOT, va(0xFFFF_8000_0000_0000)),
+        Err(UnmapError::NotMapped)
+    );
+    assert_eq!(
+        unmap(&mut arena, ROOT, va(KERNEL + 0x60_0000)),
+        Err(UnmapError::NotMapped)
+    );
+    let (mut small, _) = with_mapper(8, |m| {
+        m.map(va(KERNEL), PhysAddr::new(0x10_0000), PageSize::Size4K, RW)
+            .unwrap();
+    });
+    assert_eq!(
+        unmap(&mut small, ROOT, va(KERNEL + 0x1000)),
+        Err(UnmapError::NotMapped)
+    );
 }

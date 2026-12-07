@@ -185,7 +185,9 @@ impl core::fmt::Display for MapError {
     }
 }
 
-/// Construit les tables de pages à partir d'une racine (PML4) déjà mise à zéro.
+/// Construit les tables de pages à partir d'une racine (PML4) : neuve et
+/// mise à zéro (chargeur), ou active (noyau) — les tables présentes sont
+/// reprises telles quelles, seules les manquantes sont allouées.
 pub struct Mapper<'a, A: FrameAllocator, T: TableAccess> {
     root: PhysAddr,
     alloc: &'a mut A,
@@ -231,7 +233,8 @@ fn flags_of(entry: u64) -> PageFlags {
 }
 
 impl<'a, A: FrameAllocator, T: TableAccess> Mapper<'a, A, T> {
-    /// `root` doit désigner une table déjà mise à zéro.
+    /// `root` désigne une table racine valide : neuve et mise à zéro, ou
+    /// déjà en service.
     pub fn new(root: PhysAddr, alloc: &'a mut A, access: &'a mut T) -> Self {
         Self {
             root,
@@ -445,6 +448,56 @@ pub fn translate<T: TableAccess>(
         size: PageSize::Size4K,
         flags: flags_of(entry),
     })
+}
+
+/// Refus de `unmap`.
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+pub enum UnmapError {
+    /// Aucune page ne couvre l'adresse.
+    NotMapped,
+    /// L'adresse est dans une page de 2 Mio ou de 1 Gio, que `unmap` ne
+    /// découpe pas.
+    LargePage,
+}
+
+impl core::fmt::Display for UnmapError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(match self {
+            Self::NotMapped => "page not mapped",
+            Self::LargePage => "address inside a large page",
+        })
+    }
+}
+
+/// Retire la page de 4 Kio qui couvre `virt` des tables de racine `root`
+/// (entrée de niveau 1 mise à zéro) et renvoie sa trame. Les tables
+/// intermédiaires restent en place. Rien n'est changé en cas de refus.
+///
+/// L'entrée peut encore être dans la TLB : à l'appelant de l'invalider
+/// (`invlpg`) avant de réutiliser la trame ou l'adresse.
+pub fn unmap<T: TableAccess>(
+    access: &mut T,
+    root: PhysAddr,
+    virt: VirtAddr,
+) -> Result<PhysAddr, UnmapError> {
+    let mut table = root;
+    for level in [4, 3, 2] {
+        let entry = access.read(table, index(virt, level));
+        if entry & PRESENT == 0 {
+            return Err(UnmapError::NotMapped);
+        }
+        if entry & HUGE != 0 {
+            return Err(UnmapError::LargePage);
+        }
+        table = frame_of(entry);
+    }
+    let idx = index(virt, 1);
+    let entry = access.read(table, idx);
+    if entry & PRESENT == 0 {
+        return Err(UnmapError::NotMapped);
+    }
+    access.write(table, idx, 0);
+    Ok(frame_of(entry))
 }
 
 /// Vrai si chaque page de 4 Kio que touche `[start, start + len)` est

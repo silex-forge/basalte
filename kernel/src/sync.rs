@@ -1,11 +1,12 @@
 //! Verrou tournant du noyau, partagé par la console, l'allocateur de
-//! trames et le tas.
+//! trames, les tables du noyau et le tas.
 //!
 //! Un seul cœur tourne jusqu'au jalon 1.8 et les interruptions restent
 //! masquées jusqu'au jalon 1.3 : le verrou n'est jamais disputé, il ne
 //! garantit encore que l'exclusivité des emprunts. Ordre de prise, pour
-//! qu'aucun chemin ne s'attende lui-même : tas, puis trames ; la console
-//! n'est prise qu'avec rien d'autre que ces deux-là.
+//! qu'aucun chemin ne s'attende lui-même : tas, puis tables du noyau
+//! (`vmm`), puis trames ; la console n'est jamais prise en tenant l'un
+//! d'eux.
 
 use core::cell::UnsafeCell;
 use core::ops::{Deref, DerefMut};

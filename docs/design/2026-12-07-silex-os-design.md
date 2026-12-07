@@ -625,6 +625,25 @@ Chacun est une version livrable, testée.
     par une erreur typée, sans rien changer. Raison : fusion et découpage
     en temps logarithmique, blocs de 2 Mio disponibles pour des pages de
     2 Mio plus tard.
+  - *Amorçage* : métadonnées pour chaque trame jusqu'à la plus haute
+    trame `Usable`, au début de la première région `Usable` alignée assez
+    grande (accès par la projection physique, pages vérifiées
+    inscriptibles avant la première écriture), puis chaque région `Usable`
+    donnée, moins les métadonnées. Ligne `frames: <n> free of <m>`.
+  - *Trames mises à zéro à l'allocation* (`frames::alloc_zeroed`), jamais
+    à la libération.
+  - *Projections du noyau* : `kernel/src/vmm.rs` projette et retire des
+    pages de 4 Kio dans les tables actives (`Mapper` sur la racine en
+    service, tables manquantes prises dans l'allocateur ; `unmap` de
+    `silex-paging`, qui laisse les tables intermédiaires en place et
+    refuse une adresse dans une grande page). W^X imposé par `Mapper::map`
+    ; tout retrait est suivi d'`invlpg`. Un contrôle de démarrage silencieux
+    (`check_remap`) projette, écrit, retire, reprojette sur une autre trame
+    et relit : sans `invlpg`, il échoue sous QEMU (KVM et TCG).
+  - *Verrous* : un verrou tournant simple (`kernel/src/sync.rs`) autour de
+    l'allocateur de trames, des tables du noyau et du tas — un seul cœur
+    jusqu'au jalon 1.8, interruptions masquées jusqu'au jalon 1.3. Ordre de
+    prise : tas, tables, trames.
 - **Pas de tas dans les chemins critiques** : messages et changements de
   contexte n'allouent pas.
 - **Erreurs** : chaque appel système renvoie un code d'erreur d'une
