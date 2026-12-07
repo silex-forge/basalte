@@ -10,7 +10,7 @@ isolés qui ne peuvent agir que sur ce qu'on leur a explicitement confié.
 Le but à long terme : démarrer sur un bureau graphique avec gestionnaire de
 fichiers, terminal, réseau, SSH et compilateur Rust.
 
-**État : 0.0.83 — jalon 1.1 en cours.** Le jalon 1.1, premier des huit de
+**État : 0.0.84 — jalon 1.1 en cours.** Le jalon 1.1, premier des huit de
 l'étape 1, est achevé dans le code et sera publié en 0.1.0. Silex démarre
 sous QEMU, se vérifie lui-même, écrit sur le port série et sait passer la
 main à un autre système. Il n'y a pas encore de bureau, ni de processus, ni
@@ -84,7 +84,7 @@ particuliers) :
 ```text
 BdsDxe: loading Boot0002 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
 BdsDxe: starting Boot0002 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
-silex 0.0.83
+silex 0.0.84
 memory: 249 MiB usable
 paging: lower half unmapped
 paging: physmap aliases checked (21 pages)
@@ -126,13 +126,16 @@ plus le nightly de Miri.
 
 | Variable | Effet | Défaut |
 |---|---|---|
-| `SILEX_OVMF_CODE` | Fichier de code d'OVMF ; pris en compte seulement avec `SILEX_OVMF_VARS`, si les deux fichiers existent. | emplacements connus (Arch Linux, Debian/Ubuntu) |
+| `SILEX_OVMF_CODE` | Fichier de code d'OVMF ; à définir avec `SILEX_OVMF_VARS` (l'une sans l'autre est refusée), et seuls ces fichiers comptent alors : un fichier absent est refusé, jamais remplacé par un emplacement connu. | emplacements connus (Arch Linux, Debian/Ubuntu) |
 | `SILEX_OVMF_VARS` | Modèle des variables d'OVMF, jamais modifié : chaque scénario en reçoit une copie neuve. | emplacements connus |
 | `SILEX_NO_KVM` | `1` : émulation (TCG) imposée même si KVM est utilisable ; `0` ou vide : KVM s'il est utilisable. Toute autre valeur est refusée. | KVM si utilisable |
 | `SILEX_TEST_TIMEOUT` | Délai de chaque exécution de QEMU, en secondes (nombre entier supérieur à zéro) ; toute autre valeur est refusée avant de compiler. | `60` |
 
 Une valeur de `SILEX_NO_KVM` ou de `SILEX_TEST_TIMEOUT` qui n'est pas de
 l'Unicode valide est refusée ; les chemins d'OVMF sont lus tels quels.
+`run`, `test` et `check` (pour son étape `qemu-test`) lisent et valident
+toutes leurs variables `SILEX_*` d'un coup, avant de compiler quoi que ce
+soit, et affichent toutes les erreurs ensemble, une par ligne.
 
 ## Organisation du dépôt
 

@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.0.84 — 2026-12-07 · « variables SILEX_* validées d'un coup, avant de compiler »
+
+- OVMF : `SILEX_OVMF_CODE` et `SILEX_OVMF_VARS` définies, elles seules
+  comptent — un fichier absent est une erreur qui le nomme
+  (`SILEX_OVMF_CODE désigne un fichier absent : <chemin>`), jamais
+  remplacé en silence par un emplacement connu ; une seule des deux
+  définie est une erreur (`SILEX_OVMF_CODE est définie mais pas
+  SILEX_OVMF_VARS : définir les deux, ou aucune`, ou l'inverse). Fonction
+  pure `locate_ovmf`, erreur typée `OvmfError`, tests de l'hôte (RED
+  constaté sur l'ancienne fonction).
+- Toutes les variables `SILEX_*` d'une commande qui lance QEMU sont lues
+  et validées en une fois, avant toute compilation, toutes les erreurs
+  affichées ensemble (`env::qemu_settings`, testée sur l'hôte : valeurs
+  valides, erreurs groupées, valeur non Unicode, délai lu seulement par
+  qui s'en sert) : `run` (`SILEX_NO_KVM`, OVMF), `test` (les quatre),
+  `check` avant sa première étape quand son plan comprend `qemu-test`
+  (`launches_qemu`). Une valeur refusée de `SILEX_NO_KVM` n'apparaît plus
+  après la compilation, au lancement de QEMU.
+- README et manuel (variables, commandes, messages) mis à jour.
+
 ## 0.0.83 — 2026-12-07 · « entrée par entrée, jamais de référence »
 
 - `silex_paging::TableAccess` ne rend plus de référence à une table
