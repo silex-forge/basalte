@@ -358,3 +358,49 @@ fn translate_of_unmapped_is_none() {
         assert_eq!(m.translate(va(KERNEL + 0x1000)), None);
     });
 }
+
+#[test]
+fn raw_entries_match_the_x86_64_layout() {
+    let rw = PageFlags {
+        writable: true,
+        executable: false,
+        user: false,
+        global: false,
+    };
+    // Racine → PDPT (trame 1) → PD (trame 2) → PT (trame 3), chaque fois à l'indice 1.
+    let arena = with_mapper(8, |m| {
+        m.map(
+            va(0x0000_0080_4020_1000),
+            PhysAddr::new(0x30_0000),
+            PageSize::Size4K,
+            rw,
+        )
+        .unwrap();
+    });
+    assert_eq!(arena.tables[0][1], 0x1000 | 0x3, "PML4[1] -> PDPT");
+    assert_eq!(arena.tables[1][1], 0x2000 | 0x3, "PDPT[1] -> PD");
+    assert_eq!(arena.tables[2][1], 0x3000 | 0x3, "PD[1] -> PT");
+    assert_eq!(arena.tables[3][1], 0x8000_0000_0030_0003, "PT[1] : feuille");
+
+    // Page de 2 Mio : présente (0), grande (7), globale (8), sans NX.
+    let rx_global = PageFlags {
+        writable: false,
+        executable: true,
+        user: false,
+        global: true,
+    };
+    let arena = with_mapper(8, |m| {
+        m.map(
+            va(KERNEL),
+            PhysAddr::new(0x40_0000),
+            PageSize::Size2M,
+            rx_global,
+        )
+        .unwrap();
+    });
+    // KERNEL : indice PD 0 dans la trame 2.
+    assert_eq!(
+        arena.tables[2][0], 0x0000_0000_0040_0181,
+        "PD : feuille 2 Mio"
+    );
+}

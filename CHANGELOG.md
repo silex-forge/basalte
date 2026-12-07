@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.0.10 — 2026-12-07 · « Pilote UART générique pour la sortie série »
+
+- Nouvelle crate `silex-uart16550` (`lib/uart16550`, `no_std`, sans `unsafe`) :
+  trait `PortIo`, constante `COM1` et `Uart<P: PortIo>` (115200 8N1, FIFO
+  activée, interruptions coupées) ; `write_byte` attend le bit « émetteur
+  vide » ; implémente `core::fmt::Write` avec `\n` émis comme `\r\n`.
+- Testable sur l'hôte grâce à un double de ports d'E/S.
+- Test ajouté dans `silex-paging` : `raw_entries_match_the_x86_64_layout`
+  vérifie le contenu brut des tables (entrées intermédiaires, feuille 4 Kio
+  avec NX, feuille 2 Mio avec bits huge et global) sans passer par `translate`.
+
 ## 0.0.9 — 2026-12-07 · « Adresses typées et construction des tables de pages »
 
 - Nouvelle crate `silex-paging` (`lib/paging`, `no_std`, sans `unsafe`) :
