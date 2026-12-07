@@ -10,8 +10,9 @@ isolés qui ne peuvent agir que sur ce qu'on leur a explicitement confié.
 Le but à long terme : démarrer sur un bureau graphique avec gestionnaire de
 fichiers, terminal, réseau, SSH et compilateur Rust.
 
-**État : 0.1.0 — jalon 1.1 terminé.** Le jalon 1.1, premier des huit de
-l'étape 1, est terminé ; la version 0.1.0 le publie. Silex démarre
+**État : 0.1.1 — jalon 1.2 en cours.** Le jalon 1.1, premier des huit de
+l'étape 1, est terminé ; la version 0.1.0 le publie. Le jalon 1.2 (mémoire
+du noyau) est en cours. Silex démarre
 sous QEMU, se vérifie lui-même, écrit sur le port série et sait passer la
 main à un autre système. Il n'y a pas encore de bureau, ni de processus, ni
 de fichiers : le noyau affiche ses contrôles puis arrête la machine.
@@ -88,7 +89,7 @@ particuliers) :
 ```text
 BdsDxe: loading Boot0002 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
 BdsDxe: starting Boot0002 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
-silex 0.1.0
+silex 0.1.1
 memory: 249 MiB usable
 paging: lower half unmapped
 paging: physmap aliases checked (21 pages)
@@ -151,6 +152,7 @@ soit, et affichent toutes les erreurs ensemble, une par ligne.
 | `lib/boot-info/` | `silex-boot-info` | Contrat entre le chargeur et le noyau : `BootInfo` et régions mémoire. |
 | `lib/bootmenu/` | `silex-bootmenu` | Logique du menu de démarrage : entrées `Boot####`, `BootOrder`, machine à états, texte affiché. |
 | `lib/elf/` | `silex-elf` | Lecture validée d'un exécutable ELF64 x86-64. |
+| `lib/frame-alloc/` | `silex-frame-alloc` | Allocateur de trames physiques par compagnons (buddy), métadonnées fournies par l'appelant. |
 | `lib/paging/` | `silex-paging` | Adresses typées, tables de pages à 4 niveaux, projection de la mémoire physique. |
 | `lib/uart16550/` | `silex-uart16550` | Pilote du port série UART 16550. |
 | `test/testos/` | `silex-testos` | Application UEFI de test qui joue « l'autre système » ; jamais livrée. |
@@ -178,7 +180,7 @@ L'étape 1 est découpée en huit jalons ; le jalon 1.N donne la version
 | Jalon | Contenu | État |
 |---|---|---|
 | 1.1 | Espace de travail, `xtask`, chargeur UEFI et menu de démarrage, noyau qui écrit sur le port série, banc de test QEMU | fait (version 0.1.0) |
-| 1.2 | Allocateur de pages physiques, tables de pages, tas du noyau | à faire |
+| 1.2 | Allocateur de pages physiques, tables de pages, tas du noyau | en cours |
 | 1.3 | GDT, IDT, exceptions, APIC local, minuterie | à faire |
 | 1.4 | Objets du noyau, table de capacités, quotas | à faire |
 | 1.5 | Mode utilisateur, appels système, processus, ordonnanceur | à faire |

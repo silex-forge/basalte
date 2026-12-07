@@ -1,5 +1,33 @@
 # Changelog
 
+## 0.1.1 — 2026-12-07 · « Le compte des trames »
+
+Jalon 1.2, tâche 1 : l'allocateur de trames physiques, en logique pure.
+
+- Nouvelle crate `silex-frame-alloc` (`lib/frame-alloc`), `no_std`, sans
+  `unsafe` : allocateur par compagnons (buddy binaire), ordres 0 à 10
+  (4 Kio à 4 Mio), blocs alignés sur leur taille, découpage et fusion des
+  compagnons en temps logarithmique.
+- Aucune mémoire propre : les métadonnées (`FrameMeta`, 12 octets par
+  trame : un octet d'état et deux liens qui chaînent les listes libres par
+  indice de trame) vivent dans un tampon fourni par l'appelant ; une trame
+  libre n'est jamais lue ni écrite.
+- Refus typés (`FrameError`), sans rien changer : région non alignée, hors
+  des métadonnées ou déjà donnée, ordre trop grand, épuisement, libération
+  d'un bloc qui n'est pas alloué à cet ordre (double libération comprise).
+- Plan d'amorçage `plan_bootstrap` : métadonnées pour chaque trame jusqu'à
+  la plus haute trame libre, placées au début de la première région libre
+  alignée assez grande ; `Bootstrap::handed_over` donne la part de chaque
+  région à confier à l'allocateur.
+- 25 tests sur l'hôte et sous Miri, dont des suites aléatoires
+  d'allocations et de libérations tirées d'un générateur déterministe
+  (xorshift) qui vérifient alignement, absence de chevauchement, compteurs
+  et fusion complète une fois tout rendu.
+- Documentation : crate ajoutée au README, au guide du développeur (carte
+  du dépôt, graphe des dépendances redessiné), à `docs/dependencies.md`, et
+  décision consignée dans la conception (6.3) ; plan du jalon 1.2 versé au
+  dépôt.
+
 ## 0.1.0 — 2026-12-07 · « Premier souffle »
 
 Première version publiée : le jalon 1.1 est terminé. Elle rassemble les

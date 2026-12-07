@@ -604,6 +604,24 @@ Chacun est une version livrable, testée.
 - **Ordonnanceur** : préemptif, priorités fixes, tourniquet à priorité égale,
   une file par cœur. Structures par cœur dès le jalon 1.5, même si un seul
   cœur démarre avant 1.8.
+- **Mémoire du noyau (jalon 1.2)** :
+  - *Allocateur de trames : buddy binaire*, ordres 0 à 10 (4 Kio à
+    4 Mio), dans la crate de logique `silex-frame-alloc`, sans `unsafe`,
+    testée sur l'hôte et sous Miri (dont des suites aléatoires tirées d'un
+    générateur déterministe maison). La trame d'indice `i` est l'adresse
+    physique `i × 4 Kio` ; un bloc d'ordre `k` est aligné sur sa taille, son
+    compagnon est le bloc `i ^ 2^k`. Les métadonnées — 12 octets par trame :
+    un octet d'état (réservée, intérieure, première trame d'un bloc libre
+    ou alloué avec son ordre) et deux liens qui chaînent les listes libres
+    par indice de trame (32 bits : 16 Tio au plus, `MAX_FRAMES`) — vivent
+    dans un tampon fourni par l'appelant : la crate n'alloue rien et ne lit
+    jamais une trame, si bien qu'aucune métadonnée n'est écrite dans une
+    trame libre. Une région déjà donnée, non alignée ou hors des
+    métadonnées, un ordre au-delà de 10, une libération qui ne désigne pas
+    un bloc alloué à cet ordre (double libération comprise) sont refusés
+    par une erreur typée, sans rien changer. Raison : fusion et découpage
+    en temps logarithmique, blocs de 2 Mio disponibles pour des pages de
+    2 Mio plus tard.
 - **Pas de tas dans les chemins critiques** : messages et changements de
   contexte n'allouent pas.
 - **Erreurs** : chaque appel système renvoie un code d'erreur d'une

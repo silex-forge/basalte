@@ -44,6 +44,9 @@ tierce elles-mêmes, testées sur l'hôte et sous Miri par `cargo xtask check`.
 - **`silex-elf`** (`lib/elf`) et **`silex-paging`** (`lib/paging`) :
   dépendent de `silex-arch` ; `silex-paging` dépend de `silex-boot-info`
   pour ses tests seulement (`KERNEL_BASE`).
+- **`silex-frame-alloc`** (`lib/frame-alloc`) : allocateur de trames
+  physiques ; dépend de `silex-arch` (`PAGE_SIZE`) et de `silex-paging`
+  (`PhysAddr`).
 - **`silex-uart16550`** (`lib/uart16550`) et **`silex-bootmenu`**
   (`lib/bootmenu`) : aucune dépendance.
 

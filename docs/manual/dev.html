@@ -15,7 +15,7 @@
     <p class="brand">
       <a href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><path class="logo-stone" d="M5 22 10 9.5 20 6.5 26.5 14.5 23.5 25.5 11.5 27.5Z"/><path class="logo-spark" d="M25 1.5l1.3 3.4 3.4 1.3-3.4 1.3L25 10.9l-1.3-3.4-3.4-1.3 3.4-1.3z"/></svg>Silex</a>
       <span class="sub">Manuel</span>
-      <span class="version">0.1.0</span>
+      <span class="version">0.1.1</span>
     </p>
     <nav class="site-nav" aria-label="Pages du manuel">
       <ul>
@@ -105,6 +105,7 @@
               <tr><td><code>lib/elf/</code></td><td><code>silex-elf</code></td><td>hôte + toutes</td><td>Lecture validée d'un exécutable ELF64 x86-64 (<code>ElfFile</code>, <code>Segment</code>, <code>ElfError</code>).</td><td>interdit</td></tr>
               <tr><td><code>lib/boot-info/</code></td><td><code>silex-boot-info</code></td><td>hôte + toutes</td><td>Contrat chargeur → noyau : <code>BootInfo</code>, régions mémoire, constantes d'adresses, <code>normalize</code>, <code>usable_bytes</code>, mémoire vive (<code>is_ram_like</code>), vérification de l'adresse du <code>BootInfo</code> et des régions, bilan des pages (<code>freed_verdict</code>), chemin du noyau sur l'ESP (<code>KERNEL_PATH</code>). Rien d'autre que le contrat de démarrage ; dépend de <code>silex-arch</code> (<code>PAGE_SIZE</code>).</td><td>interdit</td></tr>
               <tr><td><code>lib/paging/</code></td><td><code>silex-paging</code></td><td>hôte + toutes</td><td>Adresses typées, construction de tables à 4 niveaux (<code>Mapper</code>), décision de la projection physique, retrait de la moitié basse ; lecture de <code>CR3</code> (<code>root_from_cr3</code>). Constantes de la machine prises dans <code>silex-arch</code>.</td><td>interdit</td></tr>
+              <tr><td><code>lib/frame-alloc/</code></td><td><code>silex-frame-alloc</code></td><td>hôte + toutes</td><td>Allocateur de trames physiques par compagnons (buddy binaire, ordres 0 à 10, soit 4 Kio à 4 Mio) : <code>FrameAllocator</code> (<code>add_region</code>, <code>allocate</code>, <code>free</code>, compteurs <code>free_frames</code> et <code>total_frames</code>), erreurs typées <code>FrameError</code> ; plan d'amorçage <code>plan_bootstrap</code> (taille et emplacement des métadonnées, part de chaque région à donner). Aucune mémoire propre : les métadonnées (<code>FrameMeta</code>, 12 octets par trame) sont dans un tampon fourni par l'appelant, et une trame libre n'est jamais lue. Dépend de <code>silex-arch</code> et de <code>silex-paging</code> (<code>PhysAddr</code>).</td><td>interdit</td></tr>
               <tr><td><code>lib/uart16550/</code></td><td><code>silex-uart16550</code></td><td>hôte + toutes</td><td>Pilote UART 16550 générique sur le trait <code>PortIo</code> : <code>Uart::new</code> programme l'UART (115 200 bauds 8N1, FIFO vidées), <code>Uart::attach</code> la reprend sans rien écrire (gestionnaire de panique) ; attente de l'émetteur bornée (100 000 lectures, puis l'octet part quand même) ; ports calculés sans débordement possible.</td><td>interdit</td></tr>
               <tr><td><code>lib/bootmenu/</code></td><td><code>silex-bootmenu</code></td><td>hôte + toutes</td><td>Logique du menu : entrées <code>Boot####</code>, chemins courts, <code>BootOrder</code>, machine à états, texte affiché (<code>MENU_TITLE</code>, <code>COUNTDOWN_PREFIX</code>), ligne qui suit un lancement (<code>LaunchOutcome</code>), enchaînement du lancement, nœuds de chemin de périphérique (<code>END_NODE</code>, <code>TYPE_MEDIA</code>, <code>SUBTYPE_FILE_PATH</code>) ; module <code>testos</code> : conventions de <code>silex-testos</code> (description, fichier sur l'ESP, rembourrage de <code>BootOrder</code>, lignes écrites) lues aussi par le banc de test, derrière la fonctionnalité cargo <code>testos</code> qu'activent seuls <code>silex-testos</code> et <code>xtask</code> : le chargeur compile la crate sans ce module.</td><td>interdit</td></tr>
               <tr><td><code>test/testos/</code></td><td><code>silex-testos</code></td><td><code>x86_64-unknown-uefi</code></td><td>Application UEFI de test qui joue « l'autre système ». Jamais livrée.</td><td>oui, justifié</td></tr>
@@ -115,50 +116,53 @@
         <p><code>default-members</code> ne contient que <code>xtask</code> et les crates <code>lib/*</code> : un <code>cargo test</code> à la racine ne compile que ce qui tourne sur l'hôte. Le noyau, le chargeur et <code>silex-testos</code> ne se compilent qu'avec leur cible, par <code>xtask</code> ou par les étapes <code>clippy-*</code> de <code>check</code>.</p>
         <p>Autres fichiers : <code>Cargo.toml</code> (espace de travail, version unique, lints), <code>rust-toolchain.toml</code>, <code>.cargo/config.toml</code> (alias <code>xtask</code>, relocalisation statique du noyau), <code>docs/dependencies.md</code> (dépendances tierces et leur raison), <code>docs/design/</code> (conception), <code>docs/plans/</code> (plans d'implémentation), <code>CHANGELOG.md</code>.</p>
         <figure class="diagram">
-          <svg viewBox="0 0 640 360" role="img" aria-labelledby="dep-t dep-d">
+          <svg viewBox="0 0 760 360" role="img" aria-labelledby="dep-t dep-d">
             <title id="dep-t">Graphe des dépendances entre crates</title>
-            <desc id="dep-d">En haut, les quatre crates finales ; au milieu, les bibliothèques ; en bas, silex-arch, constantes de la machine, sans aucune dépendance. silex-boot dépend de silex-elf, silex-boot-info, silex-paging, silex-bootmenu, silex-arch et de la crate tierce uefi. silex-kernel dépend de silex-boot-info, silex-paging, silex-uart16550 et silex-arch. silex-testos dépend de silex-bootmenu, silex-arch et uefi. xtask dépend de silex-boot-info, silex-bootmenu et silex-arch (constantes partagées avec le chargeur, le noyau et silex-testos) et, pour ses tests seulement, de silex-elf. Parmi les bibliothèques, silex-elf, silex-boot-info et silex-paging dépendent de silex-arch ; silex-paging dépend de silex-boot-info pour ses tests seulement ; silex-uart16550 et silex-bootmenu ne dépendent de rien.</desc>
+            <desc id="dep-d">En haut, les quatre crates finales ; au milieu, les bibliothèques ; en bas, silex-arch, constantes de la machine, sans aucune dépendance. silex-boot dépend de silex-elf, silex-boot-info, silex-paging, silex-bootmenu, silex-arch et de la crate tierce uefi. silex-kernel dépend de silex-boot-info, silex-paging, silex-uart16550 et silex-arch. silex-testos dépend de silex-bootmenu, silex-arch et uefi. xtask dépend de silex-boot-info, silex-bootmenu et silex-arch (constantes partagées avec le chargeur, le noyau et silex-testos) et, pour ses tests seulement, de silex-elf. Parmi les bibliothèques, silex-elf, silex-boot-info, silex-paging et silex-frame-alloc dépendent de silex-arch ; silex-frame-alloc dépend aussi de silex-paging (adresses typées) ; silex-paging dépend de silex-boot-info pour ses tests seulement ; silex-uart16550 et silex-bootmenu ne dépendent de rien.</desc>
             <defs>
               <marker id="dep-a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path class="arrowhead" d="M0 0 10 5 0 10z"/></marker>
             </defs>
             <rect class="box-accent" x="25" y="20" width="110" height="40" rx="6"/><text x="80" y="45" text-anchor="middle" class="mono">silex-boot</text>
-            <rect class="box-accent" x="195" y="20" width="110" height="40" rx="6"/><text x="250" y="45" text-anchor="middle" class="mono">silex-kernel</text>
-            <rect class="box" x="385" y="20" width="110" height="40" rx="6"/><text x="440" y="45" text-anchor="middle" class="mono">silex-testos</text>
-            <rect class="box" x="520" y="20" width="110" height="40" rx="6"/><text x="575" y="45" text-anchor="middle" class="mono">xtask</text>
+            <rect class="box-accent" x="255" y="20" width="110" height="40" rx="6"/><text x="310" y="45" text-anchor="middle" class="mono">silex-kernel</text>
+            <rect class="box" x="470" y="20" width="110" height="40" rx="6"/><text x="525" y="45" text-anchor="middle" class="mono">silex-testos</text>
+            <rect class="box" x="620" y="20" width="110" height="40" rx="6"/><text x="675" y="45" text-anchor="middle" class="mono">xtask</text>
 
-            <rect class="box" x="10" y="200" width="96" height="40" rx="6"/><text x="58" y="225" text-anchor="middle" class="mono">elf</text>
-            <rect class="box" x="114" y="200" width="96" height="40" rx="6"/><text x="162" y="225" text-anchor="middle" class="mono">boot-info</text>
-            <rect class="box" x="218" y="200" width="96" height="40" rx="6"/><text x="266" y="225" text-anchor="middle" class="mono">paging</text>
-            <rect class="box" x="322" y="200" width="96" height="40" rx="6"/><text x="370" y="225" text-anchor="middle" class="mono">uart16550</text>
-            <rect class="box" x="426" y="200" width="96" height="40" rx="6"/><text x="474" y="225" text-anchor="middle" class="mono">bootmenu</text>
-            <rect class="box-dim" x="530" y="200" width="100" height="40" rx="6"/><text x="580" y="225" text-anchor="middle" class="mono">uefi 0.42</text>
+            <rect class="box" x="10" y="200" width="86" height="40" rx="6"/><text x="53" y="225" text-anchor="middle" class="mono">elf</text>
+            <rect class="box" x="102" y="200" width="86" height="40" rx="6"/><text x="145" y="225" text-anchor="middle" class="mono">boot-info</text>
+            <rect class="box" x="194" y="200" width="86" height="40" rx="6"/><text x="237" y="225" text-anchor="middle" class="mono">paging</text>
+            <rect class="box" x="286" y="200" width="86" height="40" rx="6"/><text x="329" y="225" text-anchor="middle" class="mono">frame-alloc</text>
+            <rect class="box" x="470" y="200" width="86" height="40" rx="6"/><text x="513" y="225" text-anchor="middle" class="mono">uart16550</text>
+            <rect class="box" x="562" y="200" width="86" height="40" rx="6"/><text x="605" y="225" text-anchor="middle" class="mono">bootmenu</text>
+            <rect class="box-dim" x="654" y="200" width="96" height="40" rx="6"/><text x="702" y="225" text-anchor="middle" class="mono">uefi 0.42</text>
 
-            <rect class="box" x="10" y="290" width="304" height="36" rx="6"/><text x="162" y="313" text-anchor="middle" class="mono">arch</text>
+            <rect class="box" x="10" y="290" width="430" height="36" rx="6"/><text x="225" y="313" text-anchor="middle" class="mono">arch</text>
 
-            <path class="line" d="M70 60 58 197" marker-end="url(#dep-a)"/>
-            <path class="line" d="M80 60 160 197" marker-end="url(#dep-a)"/>
-            <path class="line" d="M90 60 262 197" marker-end="url(#dep-a)"/>
-            <path class="line" d="M105 60 470 197" marker-end="url(#dep-a)"/>
-            <path class="line" d="M125 60 575 197" marker-end="url(#dep-a)"/>
+            <path class="line" d="M65 60 53 197" marker-end="url(#dep-a)"/>
+            <path class="line" d="M75 60 143 197" marker-end="url(#dep-a)"/>
+            <path class="line" d="M85 60 233 197" marker-end="url(#dep-a)"/>
+            <path class="line" d="M100 60 600 197" marker-end="url(#dep-a)"/>
+            <path class="line" d="M120 60 698 197" marker-end="url(#dep-a)"/>
 
-            <path class="line-accent" d="M240 60 166 197" marker-end="url(#dep-a)"/>
-            <path class="line-accent" d="M250 60 268 197" marker-end="url(#dep-a)"/>
-            <path class="line-accent" d="M262 60 368 197" marker-end="url(#dep-a)"/>
+            <path class="line-accent" d="M280 60 150 197" marker-end="url(#dep-a)"/>
+            <path class="line-accent" d="M292 60 240 197" marker-end="url(#dep-a)"/>
+            <path class="line-accent" d="M335 60 510 197" marker-end="url(#dep-a)"/>
 
-            <path class="line" d="M430 60 476 197" marker-end="url(#dep-a)"/>
-            <path class="line" d="M452 60 582 197" marker-end="url(#dep-a)"/>
+            <path class="line" d="M520 60 608 197" marker-end="url(#dep-a)"/>
+            <path class="line" d="M545 60 705 197" marker-end="url(#dep-a)"/>
 
-            <path class="line" d="M560 60 168 197" marker-end="url(#dep-a)"/>
-            <path class="line-dim" d="M550 60 64 197" marker-end="url(#dep-a)"/>
-            <path class="line" d="M570 60 482 197" marker-end="url(#dep-a)"/>
+            <path class="line" d="M650 60 150 197" marker-end="url(#dep-a)"/>
+            <path class="line-dim" d="M640 60 58 197" marker-end="url(#dep-a)"/>
+            <path class="line" d="M680 60 612 197" marker-end="url(#dep-a)"/>
 
-            <path class="line" d="M58 240v47" marker-end="url(#dep-a)"/>
-            <path class="line" d="M150 240v47" marker-end="url(#dep-a)"/>
-            <path class="line" d="M266 240v47" marker-end="url(#dep-a)"/>
-            <path class="line-dim" d="M250 240 C 240 266, 186 266, 176 244" marker-end="url(#dep-a)"/>
+            <path class="line" d="M53 240v47" marker-end="url(#dep-a)"/>
+            <path class="line" d="M135 240v47" marker-end="url(#dep-a)"/>
+            <path class="line" d="M237 240v47" marker-end="url(#dep-a)"/>
+            <path class="line" d="M345 240v47" marker-end="url(#dep-a)"/>
+            <path class="line-dim" d="M222 240 C 212 266, 170 266, 160 244" marker-end="url(#dep-a)"/>
+            <path class="line" d="M320 240 C 312 268, 262 268, 254 244" marker-end="url(#dep-a)"/>
 
-            <text x="330" y="300" class="small">Dépendent aussi directement de arch :</text>
-            <text x="330" y="316" class="small">silex-boot, silex-kernel, silex-testos, xtask</text>
+            <text x="455" y="300" class="small">Dépendent aussi directement de arch :</text>
+            <text x="455" y="316" class="small">silex-boot, silex-kernel, silex-testos, xtask</text>
             <text x="10" y="350" class="small">Trait plein : dépendance. Pointillés : dépendance de test seulement. Boîte en pointillés : crate tierce.</text>
           </svg>
           <figcaption><strong>Figure 1.</strong> Dépendances entre crates (les bibliothèques sont nommées sans le préfixe <code>silex-</code> ; les flèches des quatre crates finales vers <code>arch</code> ne sont pas tracées). Le noyau (traits orangés) n'a aucune dépendance tierce ; la seule crate tierce, <code>uefi</code>, n'existe plus une fois le noyau lancé.</figcaption>
