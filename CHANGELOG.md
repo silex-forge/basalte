@@ -1,5 +1,32 @@
 # Changelog
 
+## 0.1.4 — 2026-12-07 · « Des classes pour le tas »
+
+Jalon 1.2, tâche 4 (première partie) : la logique du tas du noyau.
+
+- Nouvelle crate `silex-heap` (`lib/heap`), `no_std`, sans `unsafe` :
+  `size_class` range une demande dans une classe — puissance de deux de
+  16 octets à 2 Kio, taille et alignement compris — ou en pages entières
+  au-delà (alignement jusqu'à 4 Kio ; plus grand, ou pas une puissance de
+  deux, refusé).
+- `Heap` gère une région virtuelle d'au plus 4 096 pages : blocs libres
+  de chaque classe chaînés par un lien écrit dans le bloc, page neuve
+  découpée quand une classe est vide ; pages entières contiguës au premier
+  trou assez grand d'une table d'un bit par page, retirées et rendues à la
+  libération ; compteur `mapped_pages`.
+- Toute la mémoire passe par le trait `HeapMemory` (projeter, retirer une
+  page, lire et écrire un lien) : le noyau l'implémentera avec ses tables,
+  les tests avec un double qui vérifie que chaque lien tombe dans une page
+  projetée.
+- Refus propres : région pleine (même avec des trames libres), plus de
+  trame (les pages déjà projetées par la tentative sont retirées), demande
+  impossible.
+- 13 tests sur l'hôte et sous Miri : classes, réutilisation, alignements de
+  1 octet à 4 Kio, blocs de plusieurs pages, épuisement de la région et
+  des trames, suites aléatoires sans chevauchement.
+- Documentation : README, guide du développeur (carte du dépôt, graphe des
+  dépendances), `docs/dependencies.md`, conception 6.3 (tas du noyau).
+
 ## 0.1.3 — 2026-12-07 · « Projeter, retirer, oublier »
 
 Jalon 1.2, tâche 3 : le noyau projette et retire ses propres pages.

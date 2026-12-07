@@ -640,6 +640,21 @@ Chacun est une version livrable, testée.
     ; tout retrait est suivi d'`invlpg`. Un contrôle de démarrage silencieux
     (`check_remap`) projette, écrit, retire, reprojette sur une autre trame
     et relit : sans `invlpg`, il échoue sous QEMU (KVM et TCG).
+  - *Tas du noyau* : région virtuelle fixe `KERNEL_HEAP_BASE`
+    (`0xFFFF_FFFF_D000_0000`, dans la dernière entrée de la racine,
+    256 Mio au-dessus du sommet de la pile, hors de la projection physique
+    qui s'arrête à `KERNEL_BASE`), de `KERNEL_HEAP_MAX` = 16 Mio. Logique
+    dans la crate `silex-heap` (sans `unsafe`, testée sur l'hôte et sous
+    Miri) sur un trait `HeapMemory` (projeter, retirer une page, lire et
+    écrire un lien) : classes puissances de deux de 16 octets à 2 Kio
+    (taille et alignement compris), blocs libres chaînés par un lien écrit
+    dans le bloc ; une classe vide prend une page neuve, jamais rendue.
+    Au-delà de 2 Kio, ou pour un alignement de 4 Kio, des pages entières
+    contiguës, au premier trou assez grand d'une table d'un bit par page
+    (4 096 bits), projetées une à une à la demande et retirées à la
+    libération. Un alignement au-delà de 4 Kio est refusé. Une demande
+    impossible — alignement, région pleine, plus de trame — renvoie nul,
+    sans rien laisser de projeté ni de réservé.
   - *Verrous* : un verrou tournant simple (`kernel/src/sync.rs`) autour de
     l'allocateur de trames, des tables du noyau et du tas — un seul cœur
     jusqu'au jalon 1.8, interruptions masquées jusqu'au jalon 1.3. Ordre de

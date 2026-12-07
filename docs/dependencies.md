@@ -47,6 +47,8 @@ tierce elles-mêmes, testées sur l'hôte et sous Miri par `cargo xtask check`.
 - **`silex-frame-alloc`** (`lib/frame-alloc`) : allocateur de trames
   physiques ; dépend de `silex-arch` (`PAGE_SIZE`) et de `silex-paging`
   (`PhysAddr`).
+- **`silex-heap`** (`lib/heap`) : logique du tas du noyau ; dépend de
+  `silex-arch` (`PAGE_SIZE`).
 - **`silex-uart16550`** (`lib/uart16550`) et **`silex-bootmenu`**
   (`lib/bootmenu`) : aucune dépendance.
 

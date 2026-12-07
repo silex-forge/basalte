@@ -1,0 +1,16 @@
+[package]
+name = "silex-heap"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "Tas par classes de taille sur une région virtuelle bornée, mémoire abstraite par un trait (no_std)"
+publish = false
+
+[dependencies]
+# Constantes de la machine (`PAGE_SIZE`).
+silex-arch = { path = "../arch" }
+
+[lints]
+workspace = true
