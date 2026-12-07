@@ -356,6 +356,65 @@ fn map_range_rejects_a_range_crossing_the_canonical_hole_up_front() {
 }
 
 #[test]
+fn map_range_accepts_a_range_ending_exactly_at_the_end_of_the_lower_half() {
+    // Dernière page à 0x0000_7FFF_FFFF_F000 : la plage finit pile sur le
+    // trou canonique, sans y entrer.
+    let last = 0x0000_7FFF_FFFF_F000;
+    with_mapper(8, |m| {
+        let r = m.map_range(
+            va(last - 0x1000),
+            PhysAddr::new(0x5000),
+            0x2000,
+            PageSize::Size4K,
+            RW,
+        );
+        assert_eq!(r, Ok(()));
+        assert_eq!(m.translate(va(last)).unwrap().phys, PhysAddr::new(0x6000));
+        assert_eq!(
+            m.translate(va(last + 0xFFF)).unwrap().phys,
+            PhysAddr::new(0x6FFF)
+        );
+    });
+}
+
+#[test]
+fn map_range_accepts_a_range_ending_exactly_at_the_top_of_the_address_space() {
+    // Dernière page de 4 Kio à 0xFFFF_FFFF_FFFF_F000 : fin à 2^64, que la
+    // vérification calcule sans débordement.
+    let top = 0xFFFF_FFFF_FFFF_F000;
+    with_mapper(8, |m| {
+        let r = m.map_range(
+            va(top - 0x1000),
+            PhysAddr::new(0x5000),
+            0x2000,
+            PageSize::Size4K,
+            RW,
+        );
+        assert_eq!(r, Ok(()));
+        assert_eq!(
+            m.translate(va(u64::MAX)).unwrap().phys,
+            PhysAddr::new(0x6FFF)
+        );
+    });
+    // De même avec une page de 2 Mio.
+    let top_2m = 0xFFFF_FFFF_FFE0_0000;
+    with_mapper(8, |m| {
+        let r = m.map_range(
+            va(top_2m),
+            PhysAddr::new(0x20_0000),
+            0x20_0000,
+            PageSize::Size2M,
+            RW,
+        );
+        assert_eq!(r, Ok(()));
+        assert_eq!(
+            m.translate(va(u64::MAX)).unwrap().phys,
+            PhysAddr::new(0x3F_FFFF)
+        );
+    });
+}
+
+#[test]
 fn a_physical_address_at_or_above_2_pow_52_is_refused() {
     const LIMIT: u64 = 1 << 52;
     with_mapper(8, |m| {

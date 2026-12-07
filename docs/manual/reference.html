@@ -15,7 +15,7 @@
     <p class="brand">
       <a href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><path class="logo-stone" d="M5 22 10 9.5 20 6.5 26.5 14.5 23.5 25.5 11.5 27.5Z"/><path class="logo-spark" d="M25 1.5l1.3 3.4 3.4 1.3-3.4 1.3L25 10.9l-1.3-3.4-3.4-1.3 3.4-1.3z"/></svg>Silex</a>
       <span class="sub">Manuel</span>
-      <span class="version">0.0.63</span>
+      <span class="version">0.0.64</span>
     </p>
     <nav class="site-nav" aria-label="Pages du manuel">
       <ul>
@@ -127,7 +127,7 @@
               <tr><td><samp>writable and executable segment</samp></td><td>Un segment est à la fois inscriptible et exécutable (prouvé par le scénario <code>wx-segment</code>).</td></tr>
               <tr><td><samp>address overflow or non-canonical address</samp></td><td>Fin de segment, de pile ou de projection physique qui déborde, ou adresse non canonique.</td></tr>
               <tr><td><samp>too many kernel segments</samp></td><td>Plus de 16 plages (segments non vides et pile).</td></tr>
-              <tr><td><samp>too many memory ranges</samp></td><td>Plus de 256 plages de mémoire vive (après fusion des plages contiguës) dans la carte du micrologiciel.</td></tr>
+              <tr><td><samp>too many memory ranges</samp></td><td>Plus de 256 plages de mémoire vive disjointes dans la carte du micrologiciel, une fois fusionnées toutes celles qui se touchent ou se chevauchent (la carte est triée d'abord : seule une mémoire vraiment fragmentée atteint la limite).</td></tr>
               <tr><td><samp>boot info outside the physical mapping</samp></td><td>Une page de la zone du <code>BootInfo</code> et des régions n'est pas projetée, inscriptible, dans la projection physique : le noyau ne pourrait pas la lire. Ne devrait jamais arriver (la zone est prise sur la mémoire libre de la carte projetée).</td></tr>
               <tr><td><samp>no usable memory</samp></td><td>La carte mémoire du micrologiciel ne contient aucune région de mémoire vive non vide : il n'y aurait rien à projeter à <code>PHYS_OFFSET</code>.</td></tr>
               <tr><td><samp>out of page-table frames</samp></td><td>Plus de trame pour une table intermédiaire.</td></tr>

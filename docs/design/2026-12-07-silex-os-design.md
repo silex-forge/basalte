@@ -424,8 +424,9 @@ Chacun est une version livrable, testée.
     fin de la plus haute d'entre elles (jamais exécutable ; un bloc de
     2 Mio entièrement vif et sans trame du noyau est une page de 2 Mio
     inscriptible ; un bloc sans mémoire vive n'est pas projeté ; tout autre
-    bloc est découpé en pages de 4 Kio, posées pour ses seules trames de
-    mémoire vive, et une trame du noyau n'y est inscriptible que si son
+    bloc est découpé en pages de 4 Kio, posées pour ses seules trames
+    entièrement en mémoire vive — une trame qui n'en est qu'en partie n'est
+    pas projetée —, et une trame du noyau n'y est inscriptible que si son
     segment l'est). Les trous de la mémoire vive ne sont donc pas projetés :
     zone VGA et ROM historiques (`0xA0000`-`0xFFFFF`), régions `Reserved`
     et de services d'exécution du firmware, MMIO, trou PCI, même sous la

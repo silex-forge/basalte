@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.0.64 — 2026-12-07 · « plages de mémoire vive : ordre, trames entières, bornes »
+
+- `RamRanges::push` range chaque plage à sa place et la fusionne avec
+  toutes les plages retenues qu'elle touche ou chevauche, des deux côtés :
+  le résultat ne dépend plus de l'ordre d'ajout, et le nombre de plages
+  est celui des morceaux de l'union. Le chargeur trie la carte avant de
+  la parcourir (`MemoryMapMut::sort`) : `too many memory ranges` ne vient
+  plus que d'une mémoire vraiment fragmentée (plus de 256 morceaux),
+  refus testé sur l'hôte avec son message.
+- Trames partielles : une trame qui n'est qu'en partie de la mémoire vive
+  n'est jamais projetée. `RamRanges::push` arrondit le début à la trame
+  supérieure et la fin à la trame inférieure ; `physmap_page` ne pose une
+  page de 4 Kio que sur une trame entièrement couverte.
+- Bornes : une plage qui finit pile à 2^64 fusionne (sa longueur est
+  représentable) ; une union qui couvrirait les 2^64 octets est gardée en
+  deux moitiés, le commentaire du test disant désormais ce que fait le
+  code. Nouveaux tests de `map_range` acceptant une plage qui finit pile
+  au trou canonique (dernière page `0x0000_7FFF_FFFF_F000`) et au sommet
+  de l'espace d'adressage (4 Kio et 2 Mio).
+- Manuel (projection physique, message `too many memory ranges`) et
+  conception (§ 6.3) à jour.
+
 ## 0.0.63 — 2026-12-07 · « pas de conclusion sur une carte tronquée »
 
 - Noyau : le contrôle « l'alias de `0xA0000` n'est pas projeté » se

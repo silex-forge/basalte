@@ -28,6 +28,20 @@ pub struct RamRange {
     pub len: u64,
 }
 
+impl RamRange {
+    const fn new(start: u64, len: u64) -> Self {
+        Self {
+            start: PhysAddr::new(start),
+            len,
+        }
+    }
+}
+
+/// Fin (exclue) de `range`, jusqu'à 2^64 compris.
+fn end_of(range: &RamRange) -> u128 {
+    u128::from(range.start.as_u64()) + u128::from(range.len)
+}
+
 /// Vrai si `[a, a + a_len)` et `[b, b + b_len)` ont au moins un octet en
 /// commun (bornes calculées sans débordement).
 fn overlaps(a: u64, a_len: u64, b: u64, b_len: u64) -> bool {
@@ -99,9 +113,10 @@ impl PhysmapPage {
 /// - un bloc de 2 Mio sans aucun octet de mémoire vive n'est pas projeté ;
 /// - un bloc entièrement en mémoire vive et sans trame du noyau est une
 ///   page de 2 Mio inscriptible ;
-/// - tout autre bloc est découpé en pages de 4 Kio : une trame sans mémoire
-///   vive n'est pas projetée ; une trame du noyau n'est inscriptible que si
-///   sa plage l'est ; les autres trames de mémoire vive le sont.
+/// - tout autre bloc est découpé en pages de 4 Kio : une trame qui n'est
+///   pas entièrement en mémoire vive (même si elle l'est en partie) n'est
+///   pas projetée ; une trame du noyau n'est inscriptible que si sa plage
+///   l'est ; les autres trames de mémoire vive le sont.
 pub fn physmap_page(kernel: &[KernelRange], ram: &[RamRange], addr: PhysAddr) -> PhysmapPage {
     let (size_4k, size_2m) = (PageSize::Size4K.bytes(), PageSize::Size2M.bytes());
     let chunk = addr.as_u64() & !(size_2m - 1);
@@ -115,7 +130,7 @@ pub fn physmap_page(kernel: &[KernelRange], ram: &[RamRange], addr: PhysAddr) ->
         };
     }
     let frame = addr.as_u64() & !(size_4k - 1);
-    if !ram.iter().any(|r| r.overlaps(frame, size_4k)) {
+    if !ram_covers(ram, frame, size_4k) {
         return PhysmapPage::Unmapped(PageSize::Size4K);
     }
     // Toutes les plages qui contiennent la trame comptent, pas seulement la
@@ -131,11 +146,15 @@ pub fn physmap_page(kernel: &[KernelRange], ram: &[RamRange], addr: PhysAddr) ->
 }
 
 /// Plus grand nombre de plages de mémoire vive retenues (après fusion des
-/// plages contiguës).
+/// plages contiguës ou qui se chevauchent).
 pub const MAX_RAM_RANGES: usize = 256;
 
 /// Plages de mémoire vive retenues par le chargeur pour la projection
-/// physique, au plus `MAX_RAM_RANGES`.
+/// physique, au plus `MAX_RAM_RANGES` : trames entières seulement, triées
+/// par début, deux à deux disjointes et non contiguës (seule exception :
+/// une union qui couvre les 2^64 octets, qu'aucune longueur `u64` ne
+/// représente, est gardée en deux moitiés). Leur nombre est donc celui des
+/// morceaux de l'union, quel que soit l'ordre d'ajout.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RamRanges {
     ranges: [RamRange; MAX_RAM_RANGES],
@@ -159,31 +178,59 @@ impl RamRanges {
         }
     }
 
-    /// Ajoute `range`, fusionnée avec la dernière plage si elle la
-    /// prolonge exactement (cartes du firmware triées : une région `Loader`
-    /// qui suit une région `Usable`, par exemple) ; une plage vide est
-    /// ignorée. `TooManyRamRanges` (sans rien changer) si c'est plein.
+    /// Ajoute les trames entières de `range` (début arrondi à la trame
+    /// supérieure, fin à la trame inférieure : une trame qui n'est qu'en
+    /// partie de la mémoire vive n'est pas retenue), à sa place dans l'ordre,
+    /// fusionnées avec toutes les plages retenues qu'elles touchent ou
+    /// chevauchent, d'un côté comme de l'autre ; une plage sans trame entière
+    /// est ignorée. `TooManyRamRanges` (sans rien changer) s'il faudrait une
+    /// plage de plus que `MAX_RAM_RANGES`. Ajoutées par début croissant (le
+    /// chargeur trie la carte), les plages n'en occupent jamais plus que
+    /// l'union finale.
     pub fn push(&mut self, range: RamRange) -> Result<(), MapFailure> {
-        if range.len == 0 {
+        let page = PageSize::Size4K.bytes();
+        let Some(start) = range.start.as_u64().checked_next_multiple_of(page) else {
+            return Ok(());
+        };
+        let (start, end) = (u128::from(start), end_of(&range) & !u128::from(page - 1));
+        if end <= start {
             return Ok(());
         }
-        if let Some(last) = self.ranges[..self.len].last_mut()
-            && last.start.as_u64().checked_add(last.len) == Some(range.start.as_u64())
-            && let Some(len) = last.len.checked_add(range.len)
-        {
-            last.len = len;
-            return Ok(());
+        let held = self.as_slice();
+        // Plages retenues qui touchent ou chevauchent `[start, end)` :
+        // indices `first..last`, contigus puisqu'elles sont triées.
+        let first = held.partition_point(|r| end_of(r) < start);
+        let last = first
+            + held[first..]
+                .iter()
+                .take_while(|r| u128::from(r.start.as_u64()) <= end)
+                .count();
+        let (start, end) = if first < last {
+            (
+                start.min(u128::from(held[first].start.as_u64())),
+                end.max(end_of(&held[last - 1])),
+            )
+        } else {
+            (start, end)
+        };
+        let half = 1u64 << 63;
+        let (merged, count) = match u64::try_from(end - start) {
+            // `start` vient d'adresses `u64` : la conversion est exacte.
+            Ok(len) => ([RamRange::new(start as u64, len), RamRange::new(0, 0)], 1),
+            // L'union couvre les 2^64 octets : deux moitiés.
+            Err(_) => ([RamRange::new(0, half), RamRange::new(half, half)], 2),
+        };
+        let new_len = self.len - (last - first) + count;
+        if new_len > MAX_RAM_RANGES {
+            return Err(MapFailure::TooManyRamRanges);
         }
-        let slot = self
-            .ranges
-            .get_mut(self.len)
-            .ok_or(MapFailure::TooManyRamRanges)?;
-        *slot = range;
-        self.len += 1;
+        self.ranges.copy_within(last..self.len, first + count);
+        self.ranges[first..first + count].copy_from_slice(&merged[..count]);
+        self.len = new_len;
         Ok(())
     }
 
-    /// Plages retenues, dans l'ordre d'ajout.
+    /// Plages retenues, triées par début.
     pub fn as_slice(&self) -> &[RamRange] {
         &self.ranges[..self.len]
     }
@@ -291,6 +338,8 @@ pub fn check_physmap_alias<T: TableAccess>(
 
 #[cfg(test)]
 mod tests {
+    use std::string::ToString;
+
     use super::*;
 
     const MIB: u64 = 1024 * 1024;
@@ -525,6 +574,26 @@ mod tests {
     }
 
     #[test]
+    fn a_frame_only_partly_in_ram_is_not_mapped() {
+        // Mémoire vive de 0x1800 à 0x3800 : seule la trame 0x2000 en est
+        // entièrement ; les trames 0x1000 et 0x3000 n'en sont qu'en partie.
+        let r = [ram(0x1800, 0x2000)];
+        assert_eq!(decide(0x1000, &[], &r), None);
+        assert_eq!(decide(0x2000, &[], &r), Some((PageSize::Size4K, true)));
+        assert_eq!(decide(0x3000, &[], &r), None);
+        // Couverte par deux plages dont aucune ne la couvre seule : posée.
+        let r = [ram(0x1800, 0x800), ram(0x2000, 0x800)];
+        assert_eq!(decide(0x1000, &[], &r), None);
+        let r = [ram(0x1000, 0x800), ram(0x1800, 0x800)];
+        assert_eq!(decide(0x1000, &[], &r), Some((PageSize::Size4K, true)));
+        // Un bloc de 2 Mio couvert sauf son dernier octet est découpé, et sa
+        // dernière trame n'est pas posée.
+        let r = [ram(2 * MIB, 2 * MIB - 1)];
+        assert_eq!(decide(2 * MIB, &[], &r), Some((PageSize::Size4K, true)));
+        assert_eq!(decide(4 * MIB - 0x1000, &[], &r), None);
+    }
+
+    #[test]
     fn the_decision_size_tells_how_far_to_advance() {
         assert_eq!(
             PhysmapPage::Unmapped(PageSize::Size2M).size(),
@@ -549,11 +618,93 @@ mod tests {
         assert_eq!(ranges.push(ram(0x8000, 0x1000)), Ok(()));
         assert_eq!(ranges.as_slice(), &[ram(0, 0x3000), ram(0x8000, 0x1000)]);
         assert!(RamRanges::new().as_slice().is_empty());
-        // Une fusion qui déborderait garde deux plages.
+    }
+
+    #[test]
+    fn ram_ranges_merge_a_range_ending_exactly_at_2_pow_64() {
+        // Fin à 2^64 : la plage fusionnée a une longueur représentable.
         let mut top = RamRanges::new();
         top.push(ram(u64::MAX - 0x1FFF, 0x1000)).unwrap();
         top.push(ram(u64::MAX - 0xFFF, 0x1000)).unwrap();
         assert_eq!(top.as_slice(), &[ram(u64::MAX - 0x1FFF, 0x2000)]);
+        assert!(top.covers(u64::MAX - 0xFFF, 0x1000));
+    }
+
+    #[test]
+    fn ram_ranges_keep_two_ranges_when_their_union_is_the_whole_space() {
+        // L'union couvrirait 2^64 octets : aucune longueur `u64` ne la
+        // représente, elle est gardée en deux moitiés, qui couvrent tout.
+        let half = 1 << 63;
+        let mut all = RamRanges::new();
+        all.push(ram(0, u64::MAX - 0xFFF)).unwrap();
+        all.push(ram(u64::MAX - 0xFFF, 0x1000)).unwrap();
+        assert_eq!(all.as_slice(), &[ram(0, half), ram(half, half)]);
+        assert!(all.covers(u64::MAX - 0x1FFF, 0x2000));
+        assert!(all.covers(0, u64::MAX));
+        // Et le reste ainsi quand on ajoute encore.
+        all.push(ram(0x1000, 0x1000)).unwrap();
+        all.push(ram(half - 0x1000, 0x2000)).unwrap();
+        assert_eq!(all.as_slice(), &[ram(0, half), ram(half, half)]);
+    }
+
+    #[test]
+    fn ram_ranges_merge_whatever_the_order() {
+        // Plages contiguës données à l'envers, puis une qui comble un trou
+        // entre deux : une seule plage reste.
+        let mut ranges = RamRanges::new();
+        ranges.push(ram(0x4000, 0x1000)).unwrap();
+        ranges.push(ram(0x3000, 0x1000)).unwrap();
+        ranges.push(ram(0x0, 0x1000)).unwrap();
+        assert_eq!(ranges.as_slice(), &[ram(0, 0x1000), ram(0x3000, 0x2000)]);
+        ranges.push(ram(0x1000, 0x2000)).unwrap();
+        assert_eq!(ranges.as_slice(), &[ram(0, 0x5000)]);
+        // Une plage contenue dans une autre, ou qui en chevauche deux.
+        ranges.push(ram(0x8000, 0x1000)).unwrap();
+        ranges.push(ram(0x1000, 0x1000)).unwrap();
+        assert_eq!(ranges.as_slice(), &[ram(0, 0x5000), ram(0x8000, 0x1000)]);
+        ranges.push(ram(0x4000, 0x5000)).unwrap();
+        assert_eq!(ranges.as_slice(), &[ram(0, 0x9000)]);
+    }
+
+    #[test]
+    fn ram_ranges_count_only_real_fragmentation() {
+        // Deux fois plus de plages que la capacité, deux à deux contiguës,
+        // données dans un ordre quelconque mais en paires : la moitié reste.
+        let mut ranges = RamRanges::new();
+        let n = MAX_RAM_RANGES as u64;
+        for i in (0..n).rev() {
+            let base = i * 0x4000;
+            assert_eq!(ranges.push(ram(base + 0x1000, 0x1000)), Ok(()));
+            assert_eq!(ranges.push(ram(base, 0x1000)), Ok(()));
+        }
+        assert_eq!(ranges.as_slice().len(), MAX_RAM_RANGES);
+        assert!(
+            ranges
+                .as_slice()
+                .windows(2)
+                .all(|w| w[0].start < w[1].start)
+        );
+        assert!(ranges.as_slice().iter().all(|r| r.len == 0x2000));
+    }
+
+    #[test]
+    fn ram_ranges_round_partial_frames_away() {
+        // Une trame en partie seulement de la mémoire vive n'est pas
+        // retenue : début arrondi au-dessus, fin au-dessous.
+        let mut ranges = RamRanges::new();
+        ranges.push(ram(0x1800, 0x2000)).unwrap();
+        assert_eq!(ranges.as_slice(), &[ram(0x2000, 0x1000)]);
+        // Moins d'une trame entière : rien.
+        ranges.push(ram(0x8100, 0xE00)).unwrap();
+        ranges.push(ram(0x9800, 0x1000)).unwrap();
+        assert_eq!(ranges.as_slice(), &[ram(0x2000, 0x1000)]);
+        // Au sommet de la mémoire, sans débordement.
+        ranges.push(ram(u64::MAX - 0x7FF, 0x800)).unwrap();
+        ranges.push(ram(u64::MAX - 0x17FF, 0x1800)).unwrap();
+        assert_eq!(
+            ranges.as_slice(),
+            &[ram(0x2000, 0x1000), ram(u64::MAX - 0xFFF, 0x1000)]
+        );
     }
 
     #[test]
@@ -584,12 +735,31 @@ mod tests {
             // Une trame sur deux : rien ne fusionne.
             assert_eq!(ranges.push(ram(i * 0x2000, 0x1000)), Ok(()));
         }
+        let full = *ranges.as_slice().last().unwrap();
         let extra = ram(MAX_RAM_RANGES as u64 * 0x2000, 0x1000);
-        assert_eq!(ranges.push(extra), Err(MapFailure::TooManyRamRanges));
+        let refused = ranges.push(extra);
+        assert_eq!(refused, Err(MapFailure::TooManyRamRanges));
+        assert_eq!(
+            refused.unwrap_err().to_string(),
+            "too many memory ranges",
+            "message du chargeur : cannot map kernel: too many memory ranges"
+        );
+        // Refus sans rien changer, même pour une plage à placer au début.
         assert_eq!(ranges.as_slice().len(), MAX_RAM_RANGES);
-        // Une plage contiguë à la dernière fusionne encore, même pleine.
+        assert_eq!(*ranges.as_slice().last().unwrap(), full);
+        assert_eq!(
+            ranges.push(ram(u64::MAX - 0xFFF, 0x1000)),
+            Err(MapFailure::TooManyRamRanges)
+        );
+        assert_eq!(ranges.as_slice()[0], ram(0, 0x1000));
+        // Une plage contiguë à une plage retenue fusionne encore, même pleine.
         let last = ram((MAX_RAM_RANGES as u64 - 1) * 0x2000 + 0x1000, 0x1000);
         assert_eq!(ranges.push(last), Ok(()));
         assert_eq!(ranges.as_slice().last().unwrap().len, 0x2000);
+        // Une plage qui comble un trou en libère une.
+        assert_eq!(ranges.push(ram(0x1000, 0x1000)), Ok(()));
+        assert_eq!(ranges.as_slice().len(), MAX_RAM_RANGES - 1);
+        assert_eq!(ranges.as_slice()[0], ram(0, 0x3000));
+        assert_eq!(ranges.push(extra), Ok(()));
     }
 }
