@@ -1,12 +1,13 @@
 //! Tables de pages actives atteintes par la projection physique, et
 //! contrôles de cette projection : aucun alias du texte ou des données
 //! constantes du noyau n'y est inscriptible, aucun n'est exécutable ; une
-//! adresse qui n'est pas de la mémoire vive n'y est pas projetée.
+//! adresse qui n'est pas de la mémoire vive n'y est pas projetée ; chaque
+//! région `Usable` y est projetée.
 
 use core::hint::black_box;
 use core::sync::atomic::AtomicU8;
 
-use silex_boot_info::{MemoryRegion, PHYS_OFFSET, is_ram_like_at};
+use silex_boot_info::{MemoryRegion, PHYS_OFFSET, first_unmapped_usable, is_ram_like_at};
 use silex_paging::{PhysAddr, Table, TableAccess, VirtAddr, check_physmap_alias, translate};
 
 /// Accès aux tables de pages par la projection physique. Ne se construit
@@ -108,4 +109,31 @@ pub fn check_non_ram_unmapped(root: PhysAddr, regions: &[MemoryRegion]) -> NonRa
         panic!("physmap maps {NON_RAM_SAMPLE:#x}, which is not RAM");
     }
     NonRamCheck::Unmapped
+}
+
+/// Contrôle, dans les tables actives de racine `root`, que la première et
+/// la dernière page de chaque région `Usable` de `regions` sont projetées
+/// dans la projection physique, sur leur propre trame : la mémoire que le
+/// noyau recevra comme utilisable lui est accessible. Les tables sont
+/// parcourues par `translate`, sans jamais lire l'adresse contrôlée : une
+/// page absente ne fait pas fauter, elle fait paniquer en nommant la
+/// région.
+pub fn check_usable_mapped(root: PhysAddr, regions: &[MemoryRegion]) {
+    // SAFETY: seules la racine active et les tables qu'elle désigne sont
+    // parcourues (par `translate`), en lecture ; rien d'autre ne les
+    // emprunte pendant l'appel.
+    let mut tables = unsafe { PhysmapTables::new() };
+    let unmapped = first_unmapped_usable(regions, |phys| {
+        PHYS_OFFSET
+            .checked_add(phys)
+            .and_then(|virt| VirtAddr::new(virt).ok())
+            .and_then(|virt| translate(&mut tables, root, virt))
+            .is_some_and(|t| t.phys.as_u64() == phys)
+    });
+    if let Some(region) = unmapped {
+        panic!(
+            "usable region {:#x} ({} pages) not mapped",
+            region.start, region.page_count
+        );
+    }
 }

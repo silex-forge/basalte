@@ -1,5 +1,36 @@
 # Changelog
 
+## 0.0.62 — 2026-12-07 · « aucune mémoire utilisable hors de la projection »
+
+- Chargeur : la projection physique est décidée sur une carte antérieure
+  à la carte finale. Après la sortie des services de démarrage, sans
+  allocation ni service UEFI, `HandoffArea::reserve_unmapped` compare la
+  carte finale aux plages projetées (fonction pure
+  `silex_boot_info::reserve_unmapped`, `RamRanges::covers`) : toute région
+  de mémoire vive qu'elles ne couvrent pas entièrement (mémoire « non
+  acceptée » acceptée à la sortie, par exemple) est transmise `Reserved`,
+  en place, la carte est normalisée de nouveau, et le nouveau bit 1 de
+  `BootInfo::flags` (`BOOT_INFO_UNMAPPED_RESERVED`) est posé.
+- Contrat de démarrage : `BOOT_INFO_VERSION` passe à 4 (disposition
+  inchangée, sens nouveau : une région `Usable` reçue est toujours
+  projetée) ; `boot_flags(truncated, unmapped_reserved)`,
+  `BootInfo::unmapped_regions_reserved`.
+- Noyau : `memory: unmapped regions reserved` après les lignes de la
+  mémoire si le bit est posé ; nouveau contrôle `physmap::check_usable_mapped`
+  (fonction pure `silex_boot_info::first_unmapped_usable`) : la première et
+  la dernière page de chaque région `Usable` doivent être projetées sur
+  leur trame, tables parcourues par `translate` sans lire ces pages ;
+  `paging: usable regions mapped`, panique `usable region <début> (<n>
+  pages) not mapped` sinon.
+- Chargeur : fonctionnalité `selftest-unmapped`, qui donne la plus grande
+  région `Usable` pour non projetée à la seule décision du déclassement ;
+  nouveau scénario `unmapped` (mémoire utilisable réduite à moins de la
+  moitié, ligne du déclassement, démarrage complet). Les scénarios `boot`
+  et `truncate` exigent `paging: usable regions mapped` et refusent la
+  ligne du déclassement.
+- Manuel (séquence du chargeur et du noyau, `BootInfo`, scénarios,
+  messages, sécurité, sortie attendue) et conception (§ 6.1, § 6.3) à jour.
+
 ## 0.0.61 — 2026-12-07 · « silex-arch : les constantes de la machine à part »
 
 - Nouvelle bibliothèque `silex-arch` (`lib/arch`, `no_std`, sans `unsafe`

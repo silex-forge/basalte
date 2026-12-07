@@ -311,6 +311,7 @@ memory: <n> MiB usable
 paging: lower half unmapped
 paging: physmap aliases checked
 paging: physmap excludes non-RAM (0xa0000 unmapped)
+paging: usable regions mapped
 init: started
 ping: sending 1
 pong: received 1, replying 2
@@ -323,13 +324,15 @@ init: all checks passed
 Puis QEMU s'arrête avec le code de succès. `cargo xtask test` fait la même
 chose sans fenêtre et échoue si une ligne manque ou si le délai est dépassé.
 
-Les cinq premières lignes sont celles que le noyau écrit dès le jalon 1.1
-(0.1.0), qui les fait suivre de `boot: ok` et arrête alors QEMU ; deux
+Les six premières lignes sont celles que le noyau écrit dès le jalon 1.1
+(0.1.0), qui les fait suivre de `boot: ok` et arrête alors QEMU ; trois
 lignes n'y paraissent que dans des cas particuliers : `memory: map
 truncated` juste après la ligne de la mémoire si la carte transmise a été
-tronquée, et `paging: physmap non-RAM check skipped (0xa0000 listed as
-RAM)` à la place de la cinquième si le firmware décrit `0xA0000` comme de
-la mémoire vive. Les lignes `init:`, `ping:` et `pong:` appartiennent aux
+tronquée, `memory: unmapped regions reserved` juste après (ou après la
+ligne de la mémoire) si le chargeur a transmis `Reserved` de la mémoire
+vive que sa projection ne couvrait pas, et `paging: physmap non-RAM check
+skipped (0xa0000 listed as RAM)` à la place de la cinquième si le firmware
+décrit `0xA0000` comme de la mémoire vive. Les lignes `init:`, `ping:` et `pong:` appartiennent aux
 jalons 1.5 à 1.7 (processus, messages, `init`) ; `boot: ok`, ligne de fin
 du jalon 1.1, disparaît quand le noyau lance `init`.
 
@@ -430,7 +433,13 @@ Chacun est une version livrable, testée.
     sont en mémoire `LOADER_DATA` prise sur la mémoire vive de cette carte
     (déjà allouée, ou libre quand elle l'a été), donc projetée (le chargeur le vérifie pour le `BootInfo` et les
     régions : `cannot map kernel: boot info outside the physical mapping`
-    sinon). En particulier le tampon d'affichage du GOP (sous QEMU à
+    sinon). La projection est décidée sur une carte antérieure à la carte
+    finale : après la sortie des services de démarrage, sans allocation, le
+    chargeur compare la carte finale aux plages projetées et transmet
+    `Reserved` toute région de mémoire vive qu'elles ne couvrent pas
+    entièrement (bit 1 de `flags`, `BOOT_INFO_UNMAPPED_RESERVED`, que le
+    noyau rapporte par `memory: unmapped regions reserved`) : une région
+    `Usable` reçue est toujours projetée. En particulier le tampon d'affichage du GOP (sous QEMU à
     `0x8000_0000`, au-dessus des 256 Mio de RAM — mesuré en 0.0.60 avec
     QEMU 11.1.3, machine `q35`, OVMF `edk2-ovmf` 202608, avec KVM comme
     avec TCG : `FramebufferInfo.addr` = `0x80000000`, mode 1280 × 800 ;
@@ -472,7 +481,10 @@ Chacun est une version livrable, testée.
     (`paging: physmap aliases checked`, panique sinon), puis que l'alias de
     `0xA0000`, qui n'est jamais de la mémoire vive, n'est pas projeté (sauf
     si la carte transmise le range dans la mémoire vive : contrôle sauté,
-    ligne `paging: physmap non-RAM check skipped (0xa0000 listed as RAM)`).
+    ligne `paging: physmap non-RAM check skipped (0xa0000 listed as RAM)`),
+    et que la première et la dernière page de chaque région `Usable` y sont
+    projetées sur leur trame, en parcourant les tables sans lire ces pages
+    (`paging: usable regions mapped`, panique sinon).
 - **Interruptions** : APIC local + minuterie APIC calibrée par le compteur
   TSC. Les tables ACPI ne sont lues que pour trouver les APIC (table MADT).
   Les points d'entrée d'interruption sont écrits en assembleur (`global_asm!`

@@ -7,10 +7,14 @@ use silex_arch::PAGE_SIZE;
 /// Signature de `BootInfo` : « SILEX_BI ».
 pub const BOOT_INFO_MAGIC: u64 = 0x5349_4C45_585F_4249;
 /// Version du format de `BootInfo`.
-pub const BOOT_INFO_VERSION: u32 = 3;
+pub const BOOT_INFO_VERSION: u32 = 4;
 /// Bit 0 de `BootInfo::flags` : la carte du firmware avait plus d'entrées
 /// que la place réservée, les régions transmises n'en sont qu'une partie.
 pub const BOOT_INFO_TRUNCATED: u32 = 1 << 0;
+/// Bit 1 de `BootInfo::flags` : des régions de mémoire vive de la carte
+/// finale n'étaient pas couvertes par la projection physique ; le chargeur
+/// les a transmises `Reserved` (voir `reserve_unmapped`).
+pub const BOOT_INFO_UNMAPPED_RESERVED: u32 = 1 << 1;
 /// Adresse virtuelle de base du noyau.
 pub const KERNEL_BASE: u64 = 0xFFFF_FFFF_8000_0000;
 /// Début de la projection de la mémoire vive : l'adresse physique `p` d'une
@@ -94,7 +98,8 @@ pub struct FramebufferInfo {
 pub struct BootInfo {
     pub magic: u64,
     pub version: u32,
-    /// Drapeaux (`BOOT_INFO_TRUNCATED`) ; les autres bits sont réservés et
+    /// Drapeaux (`BOOT_INFO_TRUNCATED`, `BOOT_INFO_UNMAPPED_RESERVED`) ;
+    /// les autres bits sont réservés et
     /// mis à zéro. Un entier plutôt qu'un `bool` : quels que soient les
     /// octets qu'y laisse un chargeur d'une autre version, la valeur reste
     /// valide pour Rust.
@@ -114,6 +119,12 @@ impl BootInfo {
     /// Vrai si la carte mémoire transmise est tronquée.
     pub fn is_truncated(&self) -> bool {
         self.flags & BOOT_INFO_TRUNCATED != 0
+    }
+
+    /// Vrai si le chargeur a dû rendre `Reserved` des régions de mémoire
+    /// vive que la projection physique ne couvrait pas.
+    pub fn unmapped_regions_reserved(&self) -> bool {
+        self.flags & BOOT_INFO_UNMAPPED_RESERVED != 0
     }
 }
 
@@ -153,9 +164,17 @@ pub fn are_valid_regions(ptr: u64, len: u64) -> bool {
             && in_physmap_half(ptr, len * size))
 }
 
-/// Drapeaux de `BootInfo` pour une carte tronquée ou non.
-pub const fn boot_flags(truncated: bool) -> u32 {
-    if truncated { BOOT_INFO_TRUNCATED } else { 0 }
+/// Drapeaux de `BootInfo` : carte tronquée ou non, régions non projetées
+/// rendues `Reserved` ou non.
+pub const fn boot_flags(truncated: bool, unmapped_reserved: bool) -> u32 {
+    let mut flags = 0;
+    if truncated {
+        flags |= BOOT_INFO_TRUNCATED;
+    }
+    if unmapped_reserved {
+        flags |= BOOT_INFO_UNMAPPED_RESERVED;
+    }
+    flags
 }
 
 /// Total des octets de mémoire `Usable` (saturé à `u64::MAX`).
@@ -348,6 +367,53 @@ pub fn is_ram_like_at(regions: &[MemoryRegion], addr: u64) -> bool {
     })
 }
 
+/// Rend `Reserved`, en place, chaque région de mémoire vive
+/// (`MemoryKind::is_ram_like`) de `regions` que la projection physique ne
+/// couvre pas entièrement : `is_mapped(start, len)` dit si les octets
+/// `[start, start + len)` ont été projetés. Une région dont la taille en
+/// octets déborde est rendue `Reserved` sans demander. Renvoie vrai si au
+/// moins une région a changé. Ni allocation ni tri : le chargeur l'appelle
+/// sur la carte finale, après la sortie des services de démarrage, pour que
+/// le noyau ne reçoive jamais comme utilisable une mémoire qu'il ne voit
+/// pas.
+pub fn reserve_unmapped(
+    regions: &mut [MemoryRegion],
+    mut is_mapped: impl FnMut(u64, u64) -> bool,
+) -> bool {
+    let mut changed = false;
+    for region in regions.iter_mut().filter(|r| r.kind.is_ram_like()) {
+        let mapped = region
+            .page_count
+            .checked_mul(PAGE_SIZE)
+            .is_some_and(|len| is_mapped(region.start, len));
+        if !mapped {
+            region.kind = MemoryKind::Reserved;
+            changed = true;
+        }
+    }
+    changed
+}
+
+/// Première région `Usable` non vide dont la première ou la dernière page
+/// n'est pas projetée : `is_mapped(p)` dit si la page physique qui commence
+/// à `p` l'est. Une région dont la dernière page déborde est désignée sans
+/// demander. `None` si toutes le sont.
+pub fn first_unmapped_usable(
+    regions: &[MemoryRegion],
+    mut is_mapped: impl FnMut(u64) -> bool,
+) -> Option<MemoryRegion> {
+    regions
+        .iter()
+        .filter(|r| r.kind == MemoryKind::Usable && r.page_count != 0)
+        .find(|r| {
+            let last = (r.page_count - 1)
+                .checked_mul(PAGE_SIZE)
+                .and_then(|offset| r.start.checked_add(offset));
+            !last.is_some_and(|last| is_mapped(r.start) && is_mapped(last))
+        })
+        .copied()
+}
+
 /// Échec de `physmap_end`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PhysmapEndError {
@@ -478,12 +544,13 @@ mod tests {
     #[test]
     fn truncation_is_bit_0_of_the_flags() {
         assert_eq!(BOOT_INFO_TRUNCATED, 1);
-        assert_eq!(boot_flags(false), 0);
-        assert_eq!(boot_flags(true), BOOT_INFO_TRUNCATED);
+        assert_eq!(boot_flags(false, false), 0);
+        assert_eq!(boot_flags(true, false), BOOT_INFO_TRUNCATED);
         let mut bi = info(BOOT_INFO_MAGIC, BOOT_INFO_VERSION);
         assert!(!bi.is_truncated());
-        bi.flags = boot_flags(true);
+        bi.flags = boot_flags(true, false);
         assert!(bi.is_truncated());
+        assert!(!bi.unmapped_regions_reserved());
         // Les bits réservés n'en tiennent pas lieu.
         bi.flags = !BOOT_INFO_TRUNCATED;
         assert!(!bi.is_truncated());
@@ -519,11 +586,137 @@ mod tests {
     }
 
     #[test]
+    fn unmapped_regions_reserved_is_bit_1_of_the_flags() {
+        assert_eq!(BOOT_INFO_UNMAPPED_RESERVED, 1 << 1);
+        assert_eq!(boot_flags(false, true), BOOT_INFO_UNMAPPED_RESERVED);
+        assert_eq!(
+            boot_flags(true, true),
+            BOOT_INFO_TRUNCATED | BOOT_INFO_UNMAPPED_RESERVED
+        );
+        let mut bi = info(BOOT_INFO_MAGIC, BOOT_INFO_VERSION);
+        assert!(!bi.unmapped_regions_reserved());
+        bi.flags = boot_flags(false, true);
+        assert!(bi.unmapped_regions_reserved());
+        assert!(!bi.is_truncated());
+        // Les autres bits n'en tiennent pas lieu.
+        bi.flags = !BOOT_INFO_UNMAPPED_RESERVED;
+        assert!(!bi.unmapped_regions_reserved());
+    }
+
+    /// Plages projetées d'un test : `[start, start + len)` couvert si
+    /// contenu dans l'une d'elles.
+    fn mapped_in(ranges: &[(u64, u64)]) -> impl FnMut(u64, u64) -> bool + '_ {
+        |start, len| {
+            ranges
+                .iter()
+                .any(|&(s, l)| start >= s && start - s <= l && len <= l - (start - s))
+        }
+    }
+
+    #[test]
+    fn ram_like_regions_outside_the_mapped_ranges_become_reserved() {
+        let mut r = [
+            region(0, 0xA0, Usable),
+            region(0xA_0000, 0x60, Reserved),
+            region(0x10_0000, 0x100, Usable),
+            region(0x20_0000, 0x10, Loader),
+            region(0x30_0000, 0x10, AcpiNvs),
+        ];
+        // La deuxième région de mémoire vive n'a été projetée qu'en partie,
+        // la dernière pas du tout.
+        let mapped = [(0, 0xA_0000), (0x10_0000, 0x8_0000), (0x20_0000, 0x1_0000)];
+        assert!(reserve_unmapped(&mut r, mapped_in(&mapped)));
+        assert_eq!(
+            r,
+            [
+                region(0, 0xA0, Usable),
+                region(0xA_0000, 0x60, Reserved),
+                region(0x10_0000, 0x100, Reserved),
+                region(0x20_0000, 0x10, Loader),
+                region(0x30_0000, 0x10, Reserved),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_fully_mapped_map_is_left_alone() {
+        let mut r = [region(0, 0xA0, Usable), region(0xA_0000, 0x60, Reserved)];
+        let before = r;
+        // Une région réservée n'est jamais demandée : rien n'est projeté là.
+        assert!(!reserve_unmapped(&mut r, mapped_in(&[(0, 0xA_0000)])));
+        assert_eq!(r, before);
+        assert!(!reserve_unmapped(&mut [], mapped_in(&[])));
+    }
+
+    #[test]
+    fn every_ram_like_kind_is_checked_and_its_exact_bytes_are_asked() {
+        for kind in [Usable, Loader, Kernel, AcpiReclaimable, AcpiNvs] {
+            let mut r = [region(0x1000, 3, kind)];
+            let mut asked = std::vec::Vec::new();
+            assert!(reserve_unmapped(&mut r, |s, l| {
+                asked.push((s, l));
+                false
+            }));
+            assert_eq!(asked, [(0x1000, 0x3000)], "{kind:?}");
+            assert_eq!(r[0].kind, Reserved, "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn a_region_whose_size_overflows_is_reserved_without_asking() {
+        let mut r = [region(0x1000, u64::MAX, Usable)];
+        assert!(reserve_unmapped(&mut r, |_, _| panic!("taille impossible")));
+        assert_eq!(r[0].kind, Reserved);
+    }
+
+    #[test]
+    fn usable_regions_must_have_their_first_and_last_page_mapped() {
+        let r = [
+            region(0, 0xA0, Usable),
+            region(0xA_0000, 0x60, Reserved),
+            region(0x10_0000, 0x100, Usable),
+            region(0x20_0000, 1, Usable),
+        ];
+        let mut asked = std::vec::Vec::new();
+        assert_eq!(
+            first_unmapped_usable(&r, |p| {
+                asked.push(p);
+                true
+            }),
+            None
+        );
+        // Première et dernière page de chaque région `Usable`, rien d'autre.
+        assert_eq!(
+            asked,
+            [0, 0x9_F000, 0x10_0000, 0x1F_F000, 0x20_0000, 0x20_0000]
+        );
+        // Dernière page d'une région absente : c'est cette région.
+        assert_eq!(
+            first_unmapped_usable(&r, |p| p != 0x1F_F000),
+            Some(region(0x10_0000, 0x100, Usable))
+        );
+        // Les autres natures ne sont pas contrôlées.
+        let other = [region(0, 4, Loader), region(0x4000, 4, Reserved)];
+        assert_eq!(first_unmapped_usable(&other, |_| false), None);
+        // Une région vide n'a aucune page à contrôler.
+        assert_eq!(
+            first_unmapped_usable(&[region(0, 0, Usable)], |_| false),
+            None
+        );
+    }
+
+    #[test]
+    fn a_usable_region_whose_last_page_overflows_is_unmapped() {
+        let r = [region(u64::MAX - 0xFFF, 2, Usable)];
+        assert_eq!(first_unmapped_usable(&r, |_| true), Some(r[0]));
+    }
+
+    #[test]
     fn shared_layout_is_pinned() {
         assert_eq!(core::mem::size_of::<FramebufferInfo>(), 24);
         assert_eq!(core::mem::size_of::<BootInfo>(), 72);
         assert_eq!(core::mem::align_of::<BootInfo>(), 8);
-        assert_eq!(BOOT_INFO_VERSION, 3);
+        assert_eq!(BOOT_INFO_VERSION, 4);
         // `flags` occupe le bourrage qui suivait `version`.
         assert_eq!(core::mem::offset_of!(BootInfo, magic), 0);
         assert_eq!(core::mem::offset_of!(BootInfo, version), 8);

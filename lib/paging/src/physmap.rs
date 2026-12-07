@@ -187,6 +187,13 @@ impl RamRanges {
     pub fn as_slice(&self) -> &[RamRange] {
         &self.ranges[..self.len]
     }
+
+    /// Vrai si l'union des plages retenues couvre tout `[start, start +
+    /// len)` (vrai si `len == 0`) : ce que la projection physique bâtie sur
+    /// elles a projeté.
+    pub fn covers(&self, start: u64, len: u64) -> bool {
+        ram_covers(self.as_slice(), start, len)
+    }
 }
 
 /// Défaut de l'alias, dans la projection physique, d'une adresse du noyau.
@@ -547,6 +554,27 @@ mod tests {
         top.push(ram(u64::MAX - 0x1FFF, 0x1000)).unwrap();
         top.push(ram(u64::MAX - 0xFFF, 0x1000)).unwrap();
         assert_eq!(top.as_slice(), &[ram(u64::MAX - 0x1FFF, 0x2000)]);
+    }
+
+    #[test]
+    fn ram_ranges_cover_what_their_union_covers() {
+        let mut ranges = RamRanges::new();
+        ranges.push(ram(0, 0xA_0000)).unwrap();
+        ranges.push(ram(0x10_0000, 0x10_0000)).unwrap();
+        ranges.push(ram(0x20_0000, 0x1000)).unwrap();
+        assert!(ranges.covers(0, 0xA_0000));
+        assert!(ranges.covers(0x9_F000, 0x1000));
+        // Plages contiguës : couvertes ensemble.
+        assert!(ranges.covers(0x10_0000, 0x10_1000));
+        // Un octet de trop, de part ou d'autre.
+        assert!(!ranges.covers(0, 0xA_0001));
+        assert!(!ranges.covers(0xF_FFFF, 0x1000));
+        assert!(!ranges.covers(0x10_0000, 0x10_1001));
+        // Hors de toute plage.
+        assert!(!ranges.covers(0xA_0000, 0x1000));
+        assert!(!RamRanges::new().covers(0, 0x1000));
+        // Rien à couvrir : vrai.
+        assert!(RamRanges::new().covers(0x1234, 0));
     }
 
     #[test]

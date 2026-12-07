@@ -46,6 +46,9 @@ pub extern "sysv64" fn _start(boot_info: *const BootInfo) -> ! {
     if boot_info.is_truncated() {
         println!("memory: map truncated");
     }
+    if boot_info.unmapped_regions_reserved() {
+        println!("memory: unmapped regions reserved");
+    }
     if !takeover::lower_half_is_unmapped() {
         panic!("lower half still present in the root table");
     }
@@ -62,6 +65,8 @@ pub extern "sysv64" fn _start(boot_info: *const BootInfo) -> ! {
             physmap::NON_RAM_SAMPLE
         ),
     }
+    physmap::check_usable_mapped(takeover::active_root(), regions);
+    println!("paging: usable regions mapped");
     if cfg!(feature = "selftest-lowhalf") {
         println!("lowhalf: probing");
         let _ = takeover::probe_low_byte();

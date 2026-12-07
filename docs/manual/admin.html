@@ -15,7 +15,7 @@
     <p class="brand">
       <a href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><path class="logo-stone" d="M5 22 10 9.5 20 6.5 26.5 14.5 23.5 25.5 11.5 27.5Z"/><path class="logo-spark" d="M25 1.5l1.3 3.4 3.4 1.3-3.4 1.3L25 10.9l-1.3-3.4-3.4-1.3 3.4-1.3z"/></svg>Silex</a>
       <span class="sub">Manuel</span>
-      <span class="version">0.0.61</span>
+      <span class="version">0.0.62</span>
     </p>
     <nav class="site-nav" aria-label="Pages du manuel">
       <ul>
@@ -279,7 +279,8 @@ scénario chainload-fail ... ok
 scénario returns ... ok
 scénario large-bootorder ... ok
 scénario self-entries ... ok
-scénario truncate ... ok</code></pre>
+scénario truncate ... ok
+scénario unmapped ... ok</code></pre>
         <p>Tous les scénarios sont exécutés, même après un échec ; la commande se termine en échec s'il y en a eu au moins un, en affichant <samp>&lt;n&gt; scénario(s) en échec</samp>. Ce que prouve chaque scénario est décrit dans le <a href="dev.html#scenarios">guide du développeur</a>.</p>
 
         <h3 id="lire-echec">Lire un échec</h3>
@@ -369,7 +370,7 @@ version écrite : /chemin/du/dépôt/docs/manual/admin.html
           <li><strong>Liaison stricte du noyau</strong> : toute section est nommée dans <code>kernel/linker.ld</code> et <code>kernel/build.rs</code> passe <code>--orphan-handling=error</code> à l'éditeur de liens, si bien qu'une section imprévue fait échouer la construction au lieu d'être placée au hasard.</li>
           <li><strong>GDT et IDT propres au noyau</strong>, en mémoire du noyau. L'IDT est vide : toute exception arrête la machine (triple faute) au lieu de sauter dans du code du micrologiciel.</li>
           <li><strong>Code :</strong> <code>#![forbid(unsafe_code)]</code> dans toutes les bibliothèques et dans <code>xtask</code> ; ailleurs, chaque bloc <code>unsafe</code> est justifié par un commentaire <code>// SAFETY:</code> imposé par lint ; bibliothèques vérifiées sous Miri ; une seule dépendance tierce, dans le chargeur.</li>
-          <li><strong>Contrôles du chargeur :</strong> segment du noyau placé sous <code>KERNEL_BASE</code> ou point d'entrée hors de tout segment exécutable refusés ; projection physique limitée à la mémoire vive (aucune zone de périphérique ni zone réservée n'est projetée, même entre deux régions de mémoire vive) ; en cas d'échec, tout ce qui a été alloué pour le noyau est rendu au micrologiciel avant de lui rendre la main ; une carte mémoire tronquée est signalée par le noyau (<samp>memory: map truncated</samp>, prouvé par le scénario <code>truncate</code>).</li>
+          <li><strong>Contrôles du chargeur :</strong> segment du noyau placé sous <code>KERNEL_BASE</code> ou point d'entrée hors de tout segment exécutable refusés ; projection physique limitée à la mémoire vive (aucune zone de périphérique ni zone réservée n'est projetée, même entre deux régions de mémoire vive) ; en cas d'échec, tout ce qui a été alloué pour le noyau est rendu au micrologiciel avant de lui rendre la main ; une carte mémoire tronquée est signalée par le noyau (<samp>memory: map truncated</samp>, prouvé par le scénario <code>truncate</code>) ; une région de mémoire vive de la carte finale que la projection ne couvre pas est transmise réservée, jamais utilisable (<samp>memory: unmapped regions reserved</samp>, prouvé par le scénario <code>unmapped</code>), et le noyau vérifie à chaque démarrage que chaque région utilisable est projetée (<samp>paging: usable regions mapped</samp>).</li>
           <li><strong>Entrées externes :</strong> le fichier ELF et les variables <code>Boot####</code> sont lus par des analyseurs sans <code>unsafe</code>, à arithmétique contrôlée, qui renvoient une erreur typée au lieu de paniquer.</li>
         </ul>
         <h3 id="securite-pas-encore">Pas encore</h3>
