@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.0.48 — 2026-12-07 · « Sections orphelines refusées, modèle de relocalisation du noyau imposé par xtask »
+
+- Noyau : `build.rs` passe `--orphan-handling=error` à l'éditeur de liens ;
+  `linker.ld` nomme toute section (`.symtab`, `.strtab`, `.shstrtab` et les
+  sections DWARF `.debug_*` d'une compilation de débogage hors de tout
+  segment) et range `.data.rel.ro` dans le segment en lecture seule (lien à
+  adresse fixe, rien n'y est relogé à l'exécution). Avant, une section
+  inconnue (essai : une statique en `.silex_orphan`) rejoignait en silence
+  le segment des données constantes ; elle fait maintenant échouer la
+  liaison. Compilation de débogage du noyau vérifiée.
+- `xtask` : `build_kernel` passe `-C relocation-model=static` par
+  `CARGO_ENCODED_RUSTFLAGS`, après les drapeaux hérités de
+  `CARGO_ENCODED_RUSTFLAGS` ou `RUSTFLAGS` (fonction pure
+  `kernel_rustflags`, testée sur l'hôte) : un `RUSTFLAGS` défini ne fait
+  plus ignorer le réglage de `.cargo/config.toml`. Avant, avec
+  `RUSTFLAGS="-C opt-level=3"`, la compilation du noyau échouait (sections
+  dynamiques d'un exécutable relogeable).
+- `kernel_elf_is_well_formed` exige exactement trois segments, RX, R et RW,
+  dans cet ordre.
+- Guides de l'administrateur et du développeur, référence : `RUSTFLAGS`
+  n'est plus à éviter ; disposition du noyau décrite telle qu'elle est.
+
 ## 0.0.47 — 2026-12-07 · « UART reprise sans reprogrammation, attente bornée »
 
 - `silex-uart16550` : `Uart::attach(io, base)` reprend une UART déjà

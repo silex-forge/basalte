@@ -1,6 +1,10 @@
 /* Disposition du noyau Silex : moitié haute, trois segments séparés par
  * permission (texte RX, données constantes R, données + bss RW), chacun
- * aligné sur une page de 4 Kio. */
+ * aligné sur une page de 4 Kio.
+ *
+ * Toute section est nommée ici : `build.rs` passe `--orphan-handling=error`,
+ * une section inconnue fait échouer l'édition de liens au lieu de rejoindre
+ * un segment en silence. */
 
 ENTRY(_start)
 
@@ -24,6 +28,11 @@ SECTIONS
     .rodata : ALIGN(4096)
     {
         *(.rodata .rodata.*)
+        /* Données constantes qui contiennent des adresses : le noyau est
+         * lié en `relocation-model=static` à une adresse fixe (`ET_EXEC`,
+         * sans section dynamique), elles sont résolues à l'édition de liens
+         * et rien ne les modifie à l'exécution. */
+        *(.data.rel.ro .data.rel.ro.*)
     } :rodata
 
     . = ALIGN(4096);
@@ -41,6 +50,29 @@ SECTIONS
         *(.bss .bss.*)
         *(COMMON)
     } :data
+
+    /* Sections non chargées que l'éditeur de liens produit (symboles) ou
+     * que garde une compilation sans `--strip-debug` (informations de
+     * débogage DWARF) : hors de tout segment. */
+    .symtab 0 : { *(.symtab) }
+    .strtab 0 : { *(.strtab) }
+    .shstrtab 0 : { *(.shstrtab) }
+    .debug_abbrev 0 : { *(.debug_abbrev) }
+    .debug_info 0 : { *(.debug_info) }
+    .debug_line 0 : { *(.debug_line) }
+    .debug_line_str 0 : { *(.debug_line_str) }
+    .debug_str 0 : { *(.debug_str) }
+    .debug_str_offsets 0 : { *(.debug_str_offsets) }
+    .debug_addr 0 : { *(.debug_addr) }
+    .debug_aranges 0 : { *(.debug_aranges) }
+    .debug_ranges 0 : { *(.debug_ranges) }
+    .debug_rnglists 0 : { *(.debug_rnglists) }
+    .debug_loc 0 : { *(.debug_loc) }
+    .debug_loclists 0 : { *(.debug_loclists) }
+    .debug_frame 0 : { *(.debug_frame) }
+    .debug_pubnames 0 : { *(.debug_pubnames) }
+    .debug_pubtypes 0 : { *(.debug_pubtypes) }
+    .debug_gdb_scripts 0 : { *(.debug_gdb_scripts) }
 
     /DISCARD/ :
     {

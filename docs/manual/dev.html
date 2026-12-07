@@ -15,7 +15,7 @@
     <p class="brand">
       <a href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><path class="logo-stone" d="M5 22 10 9.5 20 6.5 26.5 14.5 23.5 25.5 11.5 27.5Z"/><path class="logo-spark" d="M25 1.5l1.3 3.4 3.4 1.3-3.4 1.3L25 10.9l-1.3-3.4-3.4-1.3 3.4-1.3z"/></svg>Silex</a>
       <span class="sub">Manuel</span>
-      <span class="version">0.0.47</span>
+      <span class="version">0.0.48</span>
     </p>
     <nav class="site-nav" aria-label="Pages du manuel">
       <ul>
@@ -290,11 +290,7 @@
             </tbody>
           </table>
         </div>
-        <p>Le noyau est lié par <code>kernel/linker.ld</code> en trois segments <code>PT_LOAD</code> alignés sur 4 Kio et séparés par permission : texte (R+X), données constantes (R), données et <code>.bss</code> (R+W, avec la table <code>.got</code> du <code>core</code> précompilé placée avant <code>.bss</code>). <code>.eh_frame</code>, <code>.comment</code> et <code>.note*</code> sont écartés. Le modèle de relocalisation statique (<code>.cargo/config.toml</code>) donne un ELF <code>ET_EXEC</code> à adresse fixe.</p>
-        <aside class="callout planned" aria-label="Prévu">
-          <p class="callout-title">Prévu pour 0.1.0</p>
-          <p>Une section orpheline fera échouer la liaison (<code>--orphan-handling=error</code>) au lieu de rejoindre silencieusement un segment, et <code>.data.rel.ro</code> ira dans le segment en lecture seule si rien n'y est relogé à l'exécution.</p>
-        </aside>
+        <p>Le noyau est lié par <code>kernel/linker.ld</code> en trois segments <code>PT_LOAD</code> alignés sur 4 Kio et séparés par permission : texte (R+X), données constantes (R), données et <code>.bss</code> (R+W, avec la table <code>.got</code> du <code>core</code> précompilé placée avant <code>.bss</code>). <code>.data.rel.ro</code> rejoint les données constantes : le noyau est lié à adresse fixe, sans section dynamique, rien n'y est relogé à l'exécution. <code>.eh_frame</code>, <code>.comment</code> et <code>.note*</code> sont écartés ; les sections non chargées (<code>.symtab</code>, <code>.strtab</code>, <code>.shstrtab</code>, informations DWARF <code>.debug_*</code> d'une compilation de débogage) sont nommées hors de tout segment. <code>kernel/build.rs</code> passe <code>--orphan-handling=error</code> : une section que le script ne nomme pas fait échouer la liaison au lieu de rejoindre en silence un segment (et ses droits). Le modèle de relocalisation statique donne un ELF <code>ET_EXEC</code> à adresse fixe ; <code>.cargo/config.toml</code> le règle pour la cible <code>x86_64-unknown-none</code>, et <code>xtask</code> (<code>build::kernel_rustflags</code>) le passe en plus par <code>CARGO_ENCODED_RUSTFLAGS</code>, après les drapeaux hérités de <code>RUSTFLAGS</code> ou <code>CARGO_ENCODED_RUSTFLAGS</code>, car Cargo ignore le réglage du fichier dès que l'une d'elles est définie. Le test hôte <code>kernel_elf_is_well_formed</code> exige exactement trois segments, RX, R et RW, dans cet ordre.</p>
 
         <h3 id="tables">Tables de pages</h3>
         <p>Le chargeur construit des tables x86_64 à 4 niveaux avec <code>silex_paging::Mapper</code>, générique sur deux traits : <code>FrameAllocator</code> (d'où viennent les trames des tables) et <code>TableAccess</code> (comment lire une table à partir de son adresse physique). Dans le chargeur, ce sont <code>UefiFrames</code> (pages <code>LOADER_DATA</code>, qui restent réservées après le passage de relais, signalées <code>Loader</code>) et <code>IdentityTables</code> (accès par la projection identité du micrologiciel). Sur l'hôte, les tests utilisent une arène de tables en mémoire.</p>
