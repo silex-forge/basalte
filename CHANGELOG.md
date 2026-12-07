@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.0.107 — 2026-12-07 · « procédure de publication épurée »
+
+- Guide de l'administrateur, procédure de publication : l'étape « attendre
+  la CI verte » dit seulement ce qu'il faut vérifier — l'exécution dont le
+  SHA est celui du commit poussé — sans note de travail sur la ligne de
+  commande employée.
+
 ## 0.0.106 — 2026-12-07 · « un plan tout en français »
 
 - Plan du jalon 1.1 : les intitulés du gabarit sont en français, de façon

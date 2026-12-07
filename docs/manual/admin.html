@@ -15,7 +15,7 @@
     <p class="brand">
       <a href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><path class="logo-stone" d="M5 22 10 9.5 20 6.5 26.5 14.5 23.5 25.5 11.5 27.5Z"/><path class="logo-spark" d="M25 1.5l1.3 3.4 3.4 1.3-3.4 1.3L25 10.9l-1.3-3.4-3.4-1.3 3.4-1.3z"/></svg>Silex</a>
       <span class="sub">Manuel</span>
-      <span class="version">0.0.106</span>
+      <span class="version">0.0.107</span>
     </p>
     <nav class="site-nav" aria-label="Pages du manuel">
       <ul>
@@ -382,7 +382,7 @@ version écrite : /chemin/du/dépôt/docs/manual/admin.html
           <li>Depuis la racine du dépôt, sur un arbre propre : <code>cargo xtask check</code> passe entièrement.</li>
           <li>Documentation à jour : <code>README.md</code> relu contre le comportement réel, ce manuel compris.</li>
           <li>Un commit qui contient le code, la nouvelle version et son entrée de <code>CHANGELOG.md</code>, puis <code>git push</code>.</li>
-          <li>Attendre que la CI soit verte <strong>pour ce commit</strong> : filtrer les exécutions par SHA (<code>gh run list --json headSha,status,conclusion,databaseId</code>), et non par l'option <code>--commit</code>.</li>
+          <li>Attendre que la CI soit verte <strong>pour ce commit</strong> (et non pour un commit précédent) : l'exécution à regarder est celle dont le SHA est celui du commit poussé.</li>
           <li>Étiquette annotée et poussée : <code>git tag -a vX.Y.Z -m "vX.Y.Z — titre"</code>, <code>git push origin vX.Y.Z</code>.</li>
           <li>Release GitHub : pour notes, la section de cette version dans <code>CHANGELOG.md</code> et rien d'autre ; en pièce jointe, <code>silex-X.Y.Z-esp.tar.gz</code> produit par <code>cargo xtask dist</code>.</li>
         </ol>
