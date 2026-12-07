@@ -15,7 +15,7 @@
     <p class="brand">
       <a href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><path class="logo-stone" d="M5 22 10 9.5 20 6.5 26.5 14.5 23.5 25.5 11.5 27.5Z"/><path class="logo-spark" d="M25 1.5l1.3 3.4 3.4 1.3-3.4 1.3L25 10.9l-1.3-3.4-3.4-1.3 3.4-1.3z"/></svg>Silex</a>
       <span class="sub">Manuel</span>
-      <span class="version">0.2.5</span>
+      <span class="version">0.2.6</span>
     </p>
     <nav class="site-nav" aria-label="Pages du manuel">
       <ul>
@@ -274,38 +274,46 @@ archive : /chemin/du/dépôt/target/dist/silex-&lt;version&gt;-esp.tar.gz</code>
             </tbody>
           </table>
         </div>
-        <p>Chaque étape est annoncée par une ligne <samp>==&gt; &lt;étape&gt; : &lt;commande&gt;</samp> et reçoit une entrée standard fermée (sinon Miri peut attendre sur un terminal interactif). <code>target</code> désigne ici le chemin absolu de <code>target/</code> à la racine du dépôt.</p>
+        <p>Chaque étape est annoncée par une ligne <samp>==&gt; &lt;étape&gt; : &lt;commande&gt;</samp>, terminée par une ligne <samp>==&gt; &lt;étape&gt; : &lt;durée&gt;</samp>, et reçoit une entrée standard fermée (sinon Miri peut attendre sur un terminal interactif). <code>target</code> désigne ici le chemin absolu de <code>target/</code> à la racine du dépôt.</p>
+        <p><code>check</code> se termine, réussi ou non, par le tableau des durées : les étapes exécutées, de la plus coûteuse à la moins coûteuse, puis le temps écoulé de toute la commande. C'est par lui qu'on sait où va le temps avant de chercher à l'accélérer :</p>
+<pre class="output"><samp>==&gt; durées
+  qemu-test      102,1 s
+  miri            94,4 s
+  test-host        4,0 s
+  clippy-host      0,8 s
+  …
+  total          202,1 s</samp></pre>
         <p>L'étape <code>docs</code> peut aussi se lancer seule, après une modification du manuel : <code>cargo xtask docs</code> affiche <samp>manuel vérifié : &lt;n&gt; fichiers, version &lt;X.Y.Z&gt;</samp>, ou chaque problème sur sa ligne (<samp>docs/manual/&lt;page&gt; : …</samp>) puis <samp>erreur : &lt;n&gt; problème(s) dans le manuel</samp>, code 1.</p>
         <p>Les scénarios QEMU seuls se lancent par :</p>
 <pre><code><span class="prompt">$ </span>cargo xtask test
-scénario boot ... ok
-scénario panic ... ok
-scénario corrupt-kernel ... ok
-scénario menu-default ... ok
-scénario chainload ... ok
-scénario arrows ... ok
-scénario full-path ... ok
-scénario file-only ... ok
-scénario no-options ... ok
-scénario lowhalf ... ok
-scénario lowhalf-segment ... ok
-scénario wx-segment ... ok
-scénario la57 ... ok
-scénario no-nx ... ok
-scénario chainload-fail ... ok
-scénario returns ... ok
-scénario reconnect ... ok
-scénario reconnect-file-only ... ok
-scénario reconnect-full-path ... ok
-scénario large-bootorder ... ok
-scénario self-entries ... ok
-scénario many-entries ... ok
-scénario early-keys ... ok
-scénario truncate ... ok
-scénario unmapped ... ok
-scénario outside-physmap ... ok
-scénario oom ... ok
-scénario heap-guard ... ok</code></pre>
+scénario boot ... ok (0,7 s)
+scénario panic ... ok (1,0 s)
+scénario corrupt-kernel ... ok (4,3 s)
+scénario menu-default ... ok (6,2 s)
+scénario chainload ... ok (1,9 s)
+scénario arrows ... ok (2,7 s)
+scénario full-path ... ok (2,2 s)
+scénario file-only ... ok (3,0 s)
+scénario no-options ... ok (3,0 s)
+scénario lowhalf ... ok (1,7 s)
+scénario lowhalf-segment ... ok (3,0 s)
+scénario wx-segment ... ok (4,3 s)
+scénario la57 ... ok (3,0 s)
+scénario no-nx ... ok (4,7 s)
+scénario chainload-fail ... ok (6,9 s)
+scénario returns ... ok (6,3 s)
+scénario reconnect ... ok (5,1 s)
+scénario reconnect-file-only ... ok (5,0 s)
+scénario reconnect-full-path ... ok (3,6 s)
+scénario large-bootorder ... ok (4,1 s)
+scénario self-entries ... ok (1,6 s)
+scénario many-entries ... ok (5,3 s)
+scénario early-keys ... ok (10,1 s)
+scénario truncate ... ok (1,8 s)
+scénario unmapped ... ok (1,7 s)
+scénario outside-physmap ... ok (3,8 s)
+scénario oom ... ok (3,0 s)
+scénario heap-guard ... ok (2,8 s)</code></pre>
         <p>Tous les scénarios sont exécutés, même après un échec ; la commande se termine en échec s'il y en a eu au moins un, en affichant <samp>&lt;n&gt; scénario(s) en échec</samp>. Ce que prouve chaque scénario est décrit dans le <a href="dev.html#scenarios">guide du développeur</a>.</p>
         <p>Pour ne lancer que certains scénarios, les nommer (les lents compris) ; <code>--list</code> affiche chaque nom, <samp>normal</samp> ou <samp>lent</samp>, et ce que le scénario prouve. Un nom inconnu est refusé avec la liste des noms valides.</p>
 <pre><code><span class="prompt">$ </span>cargo xtask test boot chainload
@@ -315,7 +323,7 @@ scénario heap-guard ... ok</code></pre>
 
         <h3 id="lire-echec">Lire un échec</h3>
         <p>Un scénario en échec affiche la raison, puis toute la sortie série recueillie :</p>
-<pre class="output"><samp>scénario boot ... FAILED : panique inattendue dans la sortie
+<pre class="output"><samp>scénario boot ... FAILED (1,2 s) : panique inattendue dans la sortie
 --- sortie série ---
 silex &lt;version&gt;
 memory: &lt;n&gt; MiB usable

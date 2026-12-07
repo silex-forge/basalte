@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.2.6 — 2026-12-07 · « Savoir où va le temps »
+
+Premier pas pour accélérer les tests : mesurer avant de changer quoi que
+ce soit.
+
+- **Durée de chaque étape de `check`** : chaque étape se termine par une
+  ligne `==> <étape> : <durée>` (secondes, un chiffre après la virgule,
+  arrondi vers le haut), réussie ou non.
+- **Tableau `==> durées`** à la fin de `check` (et de `check --changed`),
+  succès ou échec : les étapes exécutées, de la plus coûteuse à la moins
+  coûteuse (à égalité, dans l'ordre d'exécution), puis le temps écoulé de
+  toute la commande. Mise en forme pure dans le nouveau module
+  `xtask/src/timing.rs`, testée sur l'hôte.
+- **Durée de chaque scénario** : `scénario <nom> ... ok (<durée>)` ou
+  `scénario <nom> ... FAILED (<durée>) : <raison>`, compilations,
+  inscription et exécution vérifiée comprises.
+- **Mesures de référence** (machine de développement, 16 cœurs, à chaud,
+  avec KVM) : `check` 202,1 s, dont `qemu-test` 102,1 s et `miri` 94,4 s ;
+  toutes les autres étapes réunies moins de 6 s. `test` seul 101,2 s avec
+  KVM, 77,4 s sans ; à froid, `check` 252,9 s. Ce sont ces deux étapes que
+  les versions suivantes attaquent.
+- Correction de l'entrée 0.2.4 : `silex-paging` compte 98 tests, pas 100.
+- Guide de l'administrateur, référence et README : lignes de durée et
+  tableau `==> durées` décrits.
+
 ## 0.2.5 — 2026-12-07 · « Le noyau gère sa mémoire, version publiée »
 
 Cette version publie le jalon 1.2 de l'étape 1 : le noyau gère sa
@@ -55,7 +80,7 @@ d'adressage et du mode utilisateur.
   règle (aucun alias inscriptible de la trame).
 - Décision pure dans `silex-paging` (`kernel_map_refusal`,
   `top_level_entry_present`, `KernelMapRefusal`), testée sur l'hôte
-  (100 tests) ; les deux refus et le contrôle du tas éprouvés sous QEMU
+  (98 tests) ; les deux refus et le contrôle du tas éprouvés sous QEMU
   par des appels volontairement fautifs (page exécutable, adresse sous
   une entrée de niveau 4 absente).
 - **Tas non remis à zéro à la réutilisation** : règle écrite dans la

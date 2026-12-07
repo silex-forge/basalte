@@ -15,7 +15,7 @@
     <p class="brand">
       <a href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><path class="logo-stone" d="M5 22 10 9.5 20 6.5 26.5 14.5 23.5 25.5 11.5 27.5Z"/><path class="logo-spark" d="M25 1.5l1.3 3.4 3.4 1.3-3.4 1.3L25 10.9l-1.3-3.4-3.4-1.3 3.4-1.3z"/></svg>Silex</a>
       <span class="sub">Manuel</span>
-      <span class="version">0.2.5</span>
+      <span class="version">0.2.6</span>
     </p>
     <nav class="site-nav" aria-label="Pages du manuel">
       <ul>
@@ -278,8 +278,8 @@
               <tr><td><samp>&lt;fichier&gt; manque dans &lt;dépôt&gt;</samp></td><td><code>dist</code> : licence, <code>README.md</code>, <code>CHANGELOG.md</code> ou <code>docs/manual</code> absent ; rien n'est archivé.</td></tr>
               <tr><td><samp>archive refusée : &lt;détail&gt;</samp></td><td><code>dist</code> : l'arbre de travail diffère du commit <code>HEAD</code> (<samp>arbre de travail modifié (&lt;n&gt; fichiers : …)</samp>, cinq fichiers nommés au plus ; valider ou mettre de côté ces changements), ou la partition assemblée n'est pas exactement le chargeur et le noyau construits à l'instant, ou l'un d'eux contient un chemin de la machine (<samp>&lt;binaire&gt; contient le chemin local &lt;chemin&gt;</samp>) ; rien n'est archivé.</td></tr>
               <tr><td><samp>QEMU terminé (&lt;statut&gt;)</samp></td><td>Fin de <code>run</code> ; <samp>exit status: 33</samp> = succès.</td></tr>
-              <tr><td><samp>scénario &lt;nom&gt; ... ok</samp></td><td>Scénario réussi.</td></tr>
-              <tr><td><samp>scénario &lt;nom&gt; ... FAILED : &lt;raison&gt;</samp></td><td>Scénario en échec, suivi de <samp>--- sortie série ---</samp>, de la sortie complète et de <samp>--- fin ---</samp>.</td></tr>
+              <tr><td><samp>scénario &lt;nom&gt; ... ok (&lt;durée&gt;)</samp></td><td>Scénario réussi, avec sa durée (compilations, inscription et exécution vérifiée comprises), par exemple <samp>(2,4 s)</samp>.</td></tr>
+              <tr><td><samp>scénario &lt;nom&gt; ... FAILED (&lt;durée&gt;) : &lt;raison&gt;</samp></td><td>Scénario en échec, suivi de <samp>--- sortie série ---</samp>, de la sortie complète et de <samp>--- fin ---</samp>.</td></tr>
               <tr><td><samp>&lt;n&gt; scénario(s) en échec</samp></td><td>Bilan de <code>test</code> ; code 1.</td></tr>
               <tr><td><samp>texte interdit présent : « &lt;texte&gt; »</samp></td><td>Texte refusé par le scénario ; QEMU arrêté dès la ligne qui le contient. Passe avant toute autre raison.</td></tr>
               <tr><td><samp>délai dépassé</samp> … <samp>(délai : &lt;n&gt; s)</samp></td><td>QEMU tué au délai.</td></tr>
@@ -297,6 +297,8 @@
               <tr><td><samp>lancement de QEMU impossible : &lt;détail&gt;</samp></td><td><code>qemu-system-x86_64</code> n'a pas pu être lancé.</td></tr>
               <tr><td><samp>écriture sur l'entrée standard impossible (&lt;détail&gt;)</samp></td><td>Le texte d'un scénario n'a pas pu être envoyé à QEMU ; QEMU est tué, la sortie recueillie est jointe.</td></tr>
               <tr><td><samp>==&gt; &lt;étape&gt; : &lt;commande&gt;</samp></td><td>Début d'une étape de <code>check</code>.</td></tr>
+              <tr><td><samp>==&gt; &lt;étape&gt; : &lt;durée&gt;</samp></td><td>Fin d'une étape de <code>check</code>, réussie ou non, et sa durée (<samp>80,1 s</samp> : secondes, un chiffre après la virgule, arrondi vers le haut).</td></tr>
+              <tr><td><samp>==&gt; durées</samp> puis une ligne <samp>&lt;étape&gt;  &lt;durée&gt;</samp> par étape exécutée et <samp>total  &lt;durée&gt;</samp></td><td>Dernier bloc de <code>check</code> (et de <code>check --changed</code>), succès ou échec : les étapes exécutées, de la plus coûteuse à la moins coûteuse, puis le temps écoulé de toute la commande.</td></tr>
               <tr><td><samp>&lt;n&gt; fichiers modifiés ; plan :</samp> puis une ligne par étape</td><td>Plan de <code>check --changed</code>, affiché avant d'être exécuté.</td></tr>
               <tr><td><samp>&lt;n&gt; fichiers modifiés ; &lt;chemin&gt; touche tout : plan = cargo xtask check complet</samp></td><td><code>check --changed</code> : un manifeste, la chaîne ou <code>xtask</code> a changé.</td></tr>
               <tr><td><samp>aucun fichier modifié : seul fmt est lancé</samp></td><td><code>check --changed</code> sans changement.</td></tr>
@@ -308,7 +310,7 @@
               <tr><td><samp>version écrite : &lt;chemin&gt;</samp></td><td><code>bump</code> : un fichier mis à jour.</td></tr>
               <tr><td><samp>version « &lt;texte&gt; » invalide : X.Y.Z attendu (trois nombres)</samp></td><td><code>bump</code> : version mal formée ; rien n'est écrit, code 1.</td></tr>
               <tr><td><samp>version &lt;X.Y.Z&gt; refusée : elle doit être supérieure à la version actuelle &lt;X.Y.Z&gt;</samp></td><td><code>bump</code> : version non supérieure ; rien n'est écrit, code 1.</td></tr>
-              <tr><td><samp>étape &lt;étape&gt; en échec (&lt;statut&gt;)</samp></td><td>L'étape a échoué ; <code>check</code> s'arrête, code 1.</td></tr>
+              <tr><td><samp>étape &lt;étape&gt; en échec (&lt;statut&gt;)</samp></td><td>L'étape a échoué ; <code>check</code> s'arrête (après le tableau <samp>==&gt; durées</samp>), code 1.</td></tr>
               <tr><td><samp>étape &lt;étape&gt; : lancement impossible (&lt;détail&gt;)</samp></td><td>Le programme de l'étape n'a pas pu être lancé.</td></tr>
             </tbody>
           </table>
