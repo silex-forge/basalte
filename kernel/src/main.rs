@@ -13,12 +13,12 @@ use core::fmt::Write;
 use core::panic::PanicInfo;
 
 use silex_boot_info::{
-    BootInfo, MemoryRegion, are_valid_regions, is_boot_info_address, is_valid_header, usable_bytes,
+    BootInfo, MemoryRegion, NonRamCheck, are_valid_regions, is_boot_info_address, is_valid_header,
+    usable_bytes,
 };
 use silex_uart16550::{COM1, Uart};
 
 use exit::{ExitCode, exit_qemu};
-use physmap::NonRamCheck;
 use port::X86Ports;
 
 const BYTES_PER_MIB: u64 = 1024 * 1024;
@@ -55,8 +55,9 @@ pub extern "sysv64" fn _start(boot_info: *const BootInfo) -> ! {
     println!("paging: lower half unmapped");
     physmap::check_kernel_aliases(takeover::active_root());
     println!("paging: physmap aliases checked");
-    match physmap::check_non_ram_unmapped(takeover::active_root(), regions) {
-        NonRamCheck::Unmapped => println!(
+    let truncated = boot_info.is_truncated();
+    match physmap::check_non_ram_unmapped(takeover::active_root(), regions, truncated) {
+        NonRamCheck::Check => println!(
             "paging: physmap excludes non-RAM ({:#x} unmapped)",
             physmap::NON_RAM_SAMPLE
         ),
@@ -64,6 +65,9 @@ pub extern "sysv64" fn _start(boot_info: *const BootInfo) -> ! {
             "paging: physmap non-RAM check skipped ({:#x} listed as RAM)",
             physmap::NON_RAM_SAMPLE
         ),
+        NonRamCheck::MapTruncated => {
+            println!("paging: physmap non-RAM check skipped (map truncated)");
+        }
     }
     physmap::check_usable_mapped(takeover::active_root(), regions);
     println!("paging: usable regions mapped");

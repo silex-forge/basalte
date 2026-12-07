@@ -7,7 +7,9 @@
 use core::hint::black_box;
 use core::sync::atomic::AtomicU8;
 
-use silex_boot_info::{MemoryRegion, PHYS_OFFSET, first_unmapped_usable, is_ram_like_at};
+use silex_boot_info::{
+    MemoryRegion, NonRamCheck, PHYS_OFFSET, first_unmapped_usable, non_ram_check,
+};
 use silex_paging::{PhysAddr, Table, TableAccess, VirtAddr, check_physmap_alias, translate};
 
 /// Accès aux tables de pages par la projection physique. Ne se construit
@@ -80,23 +82,20 @@ pub fn check_kernel_aliases(root: PhysAddr) {
 /// PC.
 pub const NON_RAM_SAMPLE: u64 = 0xA_0000;
 
-/// Issue de `check_non_ram_unmapped`.
-pub enum NonRamCheck {
-    /// L'alias de `NON_RAM_SAMPLE` n'est pas projeté.
-    Unmapped,
-    /// La carte mémoire range `NON_RAM_SAMPLE` dans la mémoire vive : il
-    /// est alors légitimement projeté, rien n'est contrôlé.
-    ListedAsRam,
-}
-
 /// Contrôle, dans les tables actives de racine `root`, que l'alias de
 /// `NON_RAM_SAMPLE` n'est pas projeté : la projection physique ne couvre
-/// que la mémoire vive. Contrôle sauté si `regions` (carte transmise par
-/// le chargeur) range cette adresse dans la mémoire vive. Panique si
+/// que la mémoire vive. Contrôle sauté si la carte transmise par le
+/// chargeur (`regions`, `truncated`) ne permet pas de conclure (voir
+/// `silex_boot_info::non_ram_check`) ; la décision est renvoyée. Panique si
 /// l'alias est projeté.
-pub fn check_non_ram_unmapped(root: PhysAddr, regions: &[MemoryRegion]) -> NonRamCheck {
-    if is_ram_like_at(regions, NON_RAM_SAMPLE) {
-        return NonRamCheck::ListedAsRam;
+pub fn check_non_ram_unmapped(
+    root: PhysAddr,
+    regions: &[MemoryRegion],
+    truncated: bool,
+) -> NonRamCheck {
+    let decision = non_ram_check(regions, truncated, NON_RAM_SAMPLE);
+    if decision != NonRamCheck::Check {
+        return decision;
     }
     let Ok(alias) = VirtAddr::new(PHYS_OFFSET + NON_RAM_SAMPLE) else {
         panic!("physmap alias of {NON_RAM_SAMPLE:#x}: non-canonical address");
@@ -108,7 +107,7 @@ pub fn check_non_ram_unmapped(root: PhysAddr, regions: &[MemoryRegion]) -> NonRa
     if translate(&mut tables, root, alias).is_some() {
         panic!("physmap maps {NON_RAM_SAMPLE:#x}, which is not RAM");
     }
-    NonRamCheck::Unmapped
+    decision
 }
 
 /// Contrôle, dans les tables actives de racine `root`, que la première et

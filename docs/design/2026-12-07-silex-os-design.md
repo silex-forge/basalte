@@ -325,14 +325,16 @@ Puis QEMU s'arrête avec le code de succès. `cargo xtask test` fait la même
 chose sans fenêtre et échoue si une ligne manque ou si le délai est dépassé.
 
 Les six premières lignes sont celles que le noyau écrit dès le jalon 1.1
-(0.1.0), qui les fait suivre de `boot: ok` et arrête alors QEMU ; trois
-lignes n'y paraissent que dans des cas particuliers : `memory: map
+(0.1.0), qui les fait suivre de `boot: ok` et arrête alors QEMU ; quatre
+autres lignes n'y paraissent que dans des cas particuliers : `memory: map
 truncated` juste après la ligne de la mémoire si la carte transmise a été
 tronquée, `memory: unmapped regions reserved` juste après (ou après la
 ligne de la mémoire) si le chargeur a transmis `Reserved` de la mémoire
-vive que sa projection ne couvrait pas, et `paging: physmap non-RAM check
-skipped (0xa0000 listed as RAM)` à la place de la cinquième si le firmware
-décrit `0xA0000` comme de la mémoire vive. Les lignes `init:`, `ping:` et `pong:` appartiennent aux
+vive que sa projection ne couvrait pas, et, à la place de la cinquième,
+`paging: physmap non-RAM check skipped (map truncated)` si la carte
+transmise a été tronquée ou `paging: physmap non-RAM check skipped
+(0xa0000 listed as RAM)` si le firmware décrit `0xA0000` comme de la
+mémoire vive. Les lignes `init:`, `ping:` et `pong:` appartiennent aux
 jalons 1.5 à 1.7 (processus, messages, `init`) ; `boot: ok`, ligne de fin
 du jalon 1.1, disparaît quand le noyau lance `init`.
 
@@ -480,8 +482,11 @@ Chacun est une version livrable, testée.
     trame, NX, inscriptible seulement pour les données et la pile
     (`paging: physmap aliases checked`, panique sinon), puis que l'alias de
     `0xA0000`, qui n'est jamais de la mémoire vive, n'est pas projeté (sauf
-    si la carte transmise le range dans la mémoire vive : contrôle sauté,
-    ligne `paging: physmap non-RAM check skipped (0xa0000 listed as RAM)`),
+    si la carte transmise est tronquée — elle ne permet pas de conclure :
+    contrôle sauté, ligne `paging: physmap non-RAM check skipped (map
+    truncated)` — ou si elle range cette adresse dans la mémoire vive :
+    contrôle sauté, ligne `paging: physmap non-RAM check skipped (0xa0000
+    listed as RAM)`),
     et que la première et la dernière page de chaque région `Usable` y sont
     projetées sur leur trame, en parcourant les tables sans lire ces pages
     (`paging: usable regions mapped`, panique sinon).

@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.0.63 — 2026-12-07 · « pas de conclusion sur une carte tronquée »
+
+- Noyau : le contrôle « l'alias de `0xA0000` n'est pas projeté » se
+  fiait à une carte qui pouvait être tronquée ; une région de mémoire vive
+  perdue l'aurait fait paniquer à tort. Décision dans la fonction pure
+  `silex_boot_info::non_ram_check` (énumération `NonRamCheck` : `Check`,
+  `ListedAsRam`, `MapTruncated`), testée sur l'hôte : carte tronquée,
+  contrôle sauté avant même de la consulter, ligne `paging: physmap
+  non-RAM check skipped (map truncated)`.
+- Scénario `truncate` : attend cette ligne et refuse désormais `paging:
+  physmap excludes non-RAM (0xa0000 unmapped)`.
+- Manuel (pas à pas du noyau, scénarios, messages, sortie attendue) et
+  conception (§ 6.1, § 6.3) à jour.
+
 ## 0.0.62 — 2026-12-07 · « aucune mémoire utilisable hors de la projection »
 
 - Chargeur : la projection physique est décidée sur une carte antérieure

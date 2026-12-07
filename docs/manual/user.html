@@ -15,7 +15,7 @@
     <p class="brand">
       <a href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><path class="logo-stone" d="M5 22 10 9.5 20 6.5 26.5 14.5 23.5 25.5 11.5 27.5Z"/><path class="logo-spark" d="M25 1.5l1.3 3.4 3.4 1.3-3.4 1.3L25 10.9l-1.3-3.4-3.4-1.3 3.4-1.3z"/></svg>Silex</a>
       <span class="sub">Manuel</span>
-      <span class="version">0.0.62</span>
+      <span class="version">0.0.63</span>
     </p>
     <nav class="site-nav" aria-label="Pages du manuel">
       <ul>
@@ -174,7 +174,7 @@ boot: ok</samp></pre>
             </tbody>
           </table>
         </div>
-        <p>Trois autres lignes n'apparaissent que dans des cas particuliers : <samp>memory: map truncated</samp>, juste après la ligne de la mémoire, si la carte mémoire transmise par le chargeur a dû être tronquée (la mémoire annoncée est alors sous-estimée ; le démarrage continue) ; <samp>memory: unmapped regions reserved</samp>, juste après, si le chargeur a trouvé dans la carte finale de la mémoire vive qu'il n'avait pas projetée et l'a mise de côté (la mémoire annoncée est alors sous-estimée ; le démarrage continue ; OVMF ne le provoque pas) ; et <samp>paging: physmap non-RAM check skipped (0xa0000 listed as RAM)</samp>, à la place de la cinquième ligne, si le micrologiciel décrit l'adresse <code>0xA0000</code> comme de la mémoire vive (le contrôle n'a alors pas de sens ; OVMF ne le fait pas).</p>
+        <p>D'autres lignes n'apparaissent que dans des cas particuliers : <samp>memory: map truncated</samp>, juste après la ligne de la mémoire, si la carte mémoire transmise par le chargeur a dû être tronquée (la mémoire annoncée est alors sous-estimée ; le démarrage continue) ; <samp>memory: unmapped regions reserved</samp>, juste après, si le chargeur a trouvé dans la carte finale de la mémoire vive qu'il n'avait pas projetée et l'a mise de côté (la mémoire annoncée est alors sous-estimée ; le démarrage continue ; OVMF ne le provoque pas) ; et, à la place de la cinquième ligne, <samp>paging: physmap non-RAM check skipped (map truncated)</samp> si la carte a été tronquée (elle ne suffit alors pas à dire ce qui est de la mémoire vive), ou <samp>paging: physmap non-RAM check skipped (0xa0000 listed as RAM)</samp> si le micrologiciel décrit l'adresse <code>0xA0000</code> comme de la mémoire vive (le contrôle n'a alors pas de sens ; OVMF ne le fait pas).</p>
         <p>Avant ces lignes, le terminal peut montrer des messages ou des séquences de contrôle du micrologiciel OVMF lui-même : ils ne viennent pas de Silex et leur contenu dépend de la version d'OVMF installée.</p>
         <p>Si une ligne commence par <samp>boot: error:</samp> ou <samp>panic:</samp>, quelque chose s'est mal passé : la <a href="reference.html#messages">liste des messages</a> donne la cause et le remède de chacun.</p>
 

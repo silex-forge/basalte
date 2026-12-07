@@ -414,6 +414,34 @@ pub fn first_unmapped_usable(
         .copied()
 }
 
+/// Décision du contrôle « `addr` n'est pas dans la projection physique ».
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NonRamCheck {
+    /// La carte entière ne range pas `addr` dans la mémoire vive : son alias
+    /// ne doit pas être projeté.
+    Check,
+    /// La carte range `addr` dans la mémoire vive : il est légitimement
+    /// projeté, rien n'est contrôlé.
+    ListedAsRam,
+    /// La carte est tronquée : une région de mémoire vive qui contenait
+    /// `addr` a pu être perdue, rien n'est contrôlé.
+    MapTruncated,
+}
+
+/// Faut-il contrôler que l'alias de `addr` n'est pas projeté, d'après la
+/// carte transmise `regions` et son drapeau `truncated` ? Une carte
+/// tronquée ne prouve pas que `addr` n'est pas de la mémoire vive : le
+/// contrôle est alors sauté, avant même de la consulter.
+pub fn non_ram_check(regions: &[MemoryRegion], truncated: bool, addr: u64) -> NonRamCheck {
+    if truncated {
+        NonRamCheck::MapTruncated
+    } else if is_ram_like_at(regions, addr) {
+        NonRamCheck::ListedAsRam
+    } else {
+        NonRamCheck::Check
+    }
+}
+
 /// Échec de `physmap_end`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PhysmapEndError {
@@ -925,6 +953,32 @@ mod tests {
             &[region(u64::MAX - 0xFFF, 1, Usable)],
             u64::MAX
         ));
+    }
+
+    #[test]
+    fn the_non_ram_check_runs_only_on_a_whole_map_that_says_non_ram() {
+        let r = [region(0, 0xA0, Usable), region(0xA_0000, 0x60, Reserved)];
+        assert_eq!(non_ram_check(&r, false, 0xA_0000), NonRamCheck::Check);
+        // Rangée dans la mémoire vive : rien à contrôler.
+        let ram = [region(0, 0x100, Usable)];
+        assert_eq!(
+            non_ram_check(&ram, false, 0xA_0000),
+            NonRamCheck::ListedAsRam
+        );
+        // Carte tronquée : une région de mémoire vive qui contenait
+        // l'adresse a pu être perdue, le contrôle est sauté, que l'adresse
+        // paraisse ou non dans la mémoire vive.
+        assert_eq!(non_ram_check(&r, true, 0xA_0000), NonRamCheck::MapTruncated);
+        assert_eq!(
+            non_ram_check(&ram, true, 0xA_0000),
+            NonRamCheck::MapTruncated
+        );
+        assert_eq!(
+            non_ram_check(&[], true, 0xA_0000),
+            NonRamCheck::MapTruncated
+        );
+        // Carte entière et vide : l'adresse n'est pas de la mémoire vive.
+        assert_eq!(non_ram_check(&[], false, 0xA_0000), NonRamCheck::Check);
     }
 
     #[test]
