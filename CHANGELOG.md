@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.0.108 — 2026-12-07 · « derniers points du jalon 1.1 »
+
+- `cargo xtask dist` : la vérification de l'arbre de travail est extraite
+  dans `refuse_dirty_tree(root)`, seule appelée par `dist`, et éprouvée
+  dans un dépôt git temporaire : arbre propre accepté, fichier non suivi
+  mais ignoré accepté, fichier suivi modifié refusé et nommé.
+- Entrée réduite au fichier : chaque volume n'est classé (amovible, fixe,
+  sans périphérique bloc) qu'une fois par recherche, au lieu d'une
+  ouverture de BlockIO par passe ; au-delà de 64 volumes, la classe est
+  relue à chaque passe.
+- Ordre des volumes d'une entrée réduite au fichier : le commentaire du
+  chargeur, le README (limites connues) et les guides de l'administrateur
+  et du développeur précisent qu'il ne vaut que parmi les volumes déjà
+  connectés, la connexion de tous les contrôleurs n'ayant lieu qu'après
+  un premier échec, alors qu'EDK2 connecte tout avant d'ordonner.
+- `silex-testos` : la documentation de `OPTIONS_DISCONNECT` retrouve sa
+  place, et chacune des couleurs laissées au retour est documentée.
+
 ## 0.0.107 — 2026-12-07 · « procédure de publication épurée »
 
 - Guide de l'administrateur, procédure de publication : l'étape « attendre

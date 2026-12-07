@@ -10,7 +10,7 @@ isolés qui ne peuvent agir que sur ce qu'on leur a explicitement confié.
 Le but à long terme : démarrer sur un bureau graphique avec gestionnaire de
 fichiers, terminal, réseau, SSH et compilateur Rust.
 
-**État : 0.0.107 — jalon 1.1 terminé.** Le jalon 1.1, premier des huit de
+**État : 0.0.108 — jalon 1.1 terminé.** Le jalon 1.1, premier des huit de
 l'étape 1, est terminé ; la version 0.1.0 le publie. Silex démarre
 sous QEMU, se vérifie lui-même, écrit sur le port série et sait passer la
 main à un autre système. Il n'y a pas encore de bureau, ni de processus, ni
@@ -88,7 +88,7 @@ particuliers) :
 ```text
 BdsDxe: loading Boot0002 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
 BdsDxe: starting Boot0002 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
-silex 0.0.107
+silex 0.0.108
 memory: 249 MiB usable
 paging: lower half unmapped
 paging: physmap aliases checked (21 pages)
@@ -257,7 +257,12 @@ L'étape 1 est découpée en huit jalons ; le jalon 1.N donne la version
   dans l'ordre d'EDK2 : supports amovibles, puis disques fixes, puis
   volumes sans périphérique bloc (dans chaque classe, l'ordre du
   micrologiciel). Introuvable, elle est cherchée une seconde fois après
-  la connexion de tous les contrôleurs (scénario `reconnect-file-only`). Une entrée sans
+  la connexion de tous les contrôleurs (scénario `reconnect-file-only`).
+  Cet ordre ne vaut que parmi les volumes déjà connectés : la connexion
+  n'a lieu qu'après un premier échec, alors qu'EDK2 connecte tout avant
+  d'ordonner. Si un disque fixe déjà connecté et un support amovible pas
+  encore connecté portent tous deux le fichier, Silex lance celui du
+  disque fixe, EDK2 celui du support amovible. Une entrée sans
   données optionnelles est lancée sans options de chargement. Tout cela
   est éprouvé sous QEMU (scénarios `chainload`, `full-path`, `file-only`,
   `no-options`), sur le disque de QEMU, partitionné en MBR ; une partition
