@@ -464,11 +464,11 @@ Séquence, dans l'ordre :
 4. Créer une table racine neuve. Recopier telles quelles ses entrées 0 à 255 depuis la table racine du firmware (le chargeur reste ainsi projeté après le changement de `CR3` ; le noyau retire cette moitié basse dès son entrée — décidé en 0.0.20, voir spec §6.3). Puis, avec `Mapper` :
    - segments du noyau, pages de 4 Kio, permissions du segment (`executable = flags.execute`, `writable = flags.write`), `global` ;
    - pile : `KERNEL_STACK_PAGES` pages RW non exécutables se terminant à `KERNEL_STACK_TOP` ; la page juste en dessous reste non projetée ;
-   - toute la mémoire physique de 0 à `highest_address`, arrondie à 2 Mio, à `PHYS_OFFSET`, pages de 2 Mio, RW non exécutables.
+   - la mémoire physique de 0 à la fin de la plus haute région de mémoire vive (`Usable`, `Loader`, `Kernel`, `AcpiReclaimable`, `AcpiNvs`), arrondie à 2 Mio (`physmap_end` ; aucune mémoire vive → `cannot map kernel: no usable memory`), à `PHYS_OFFSET`, non exécutable : pages de 2 Mio RW pour les blocs sans trame du noyau, pages de 4 Kio pour les blocs qui en contiennent, une trame du noyau n'y étant inscriptible que si son segment l'est (`physmap_page`). Amendé en 0.0.19 (droits) et 0.0.22 (RAM seulement) ; le texte initial (« de 0 à `highest_address`, pages de 2 Mio, RW ») est caduc.
 5. Relever le tampon d'affichage (GOP) et l'adresse RSDP (table de configuration ACPI 2.0). Absents → champs à 0.
-6. Allouer la place du `BootInfo` et d'un tableau de régions (nombre d'entrées de la carte UEFI + 8), **avant** de quitter les services de démarrage.
+6. Allouer la place du `BootInfo` et d'un tableau de régions (nombre d'entrées de la carte UEFI + 32 : `region_capacity`, marge portée de 8 à 32 en 0.0.22), **avant** de quitter les services de démarrage.
 7. Quitter les services de démarrage. Convertir la carte UEFI : `CONVENTIONAL`, `BOOT_SERVICES_CODE`, `BOOT_SERVICES_DATA`, `LOADER_CODE` → `Usable` ; `LOADER_DATA` → `Loader` ; type personnalisé du noyau → `Kernel` ; `ACPI_RECLAIM` → `AcpiReclaimable` ; `ACPI_NON_VOLATILE` → `AcpiNvs` ; tout le reste → `Reserved`. Puis `normalize`.
-8. Activer `EFER.NXE` et `CR0.WP`, charger `CR3`, placer `rsp = KERNEL_STACK_TOP`, `rdi =` adresse du `BootInfo` dans la projection physique, sauter à `entry`. Un seul bloc `asm!`, dans `handoff.rs`.
+8. Activer `EFER.NXE` et `CR0.WP`, charger `CR3`, placer `rsp = KERNEL_STACK_TOP` puis empiler une adresse de retour nulle (le noyau démarre donc avec `rsp = KERNEL_STACK_TOP − 8`, `rsp % 16 == 8` comme après un `call`), `rdi =` adresse du `BootInfo` dans la projection physique, sauter à `entry`. Un seul bloc `asm!`, dans `handoff.rs`.
 
 `FrameAllocator` du chargeur : pages UEFI de type `LOADER_DATA`. `TableAccess` du chargeur : identité (UEFI projette la mémoire à l'identique) — c'est là que vit l'`unsafe`, commenté.
 

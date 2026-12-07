@@ -358,8 +358,9 @@ Chacun est une version livrable, testée.
     nœud « Hard Drive » correspond (règle UEFI : numéro, début, taille,
     format, type et signature) ; sur des disques clonés, ce peut être celle
     de l'autre disque.
-- **Noyau en moitié haute** de l'espace d'adressage ; toute la mémoire
-  physique y est projetée d'un bloc.
+- **Noyau en moitié haute** de l'espace d'adressage ; la mémoire vive y est
+  aussi projetée, à `PHYS_OFFSET` (détail et limites ci-dessous : RAM
+  seulement, pages de 4 Kio là où se trouve le noyau).
 - **Passage de relais (contrat chargeur → noyau)** :
   - *Le chargeur garantit*, au saut vers le point d'entrée : interruptions
     coupées, `EFER.NXE` et `CR0.WP` actifs ; `CR3` désigne une table racine
@@ -371,8 +372,18 @@ Chacun est une version livrable, testée.
     fin de la plus haute région de mémoire vive, arrondie à 2 Mio (`Usable`,
     `Loader`, `Kernel`, `AcpiReclaimable`, `AcpiNvs` ; les régions `Reserved`
     au-delà, MMIO comprises, ne sont pas projetées) (jamais exécutable ; une trame du
-    noyau n'y est inscriptible que si son segment l'est) ; `rsp =
-    KERNEL_STACK_TOP` avec une adresse de retour nulle empilée ; `rdi` =
+    noyau n'y est inscriptible que si son segment l'est ; les blocs de 2 Mio
+    qui contiennent une trame du noyau sont découpés en pages de 4 Kio, les
+    autres sont des pages de 2 Mio inscriptibles). Rien n'est projeté
+    au-delà de la fin de cette projection : en particulier pas le tampon
+    d'affichage du GOP (sous QEMU à `0x8000_0000`, au-dessus des 256 Mio de
+    RAM) ; `FramebufferInfo.addr` est une adresse physique que le noyau ne
+    doit pas lire à travers `PHYS_OFFSET` tant qu'un jalon ultérieur ne l'a
+    pas projetée (avec les droits d'un périphérique). La carte doit contenir
+    de la mémoire vive, sinon le chargement est refusé (`cannot map
+    kernel: no usable memory`). `rsp = KERNEL_STACK_TOP − 8` : une adresse
+    de retour nulle est empilée, donc `rsp % 16 == 8` comme après un
+    `call` ; `rdi` =
     adresse du `BootInfo` dans la projection physique, dont le tableau des
     régions est lui aussi à une adresse de la projection physique (le
     bit 0 du mot `flags`, `BOOT_INFO_TRUNCATED`, signale une carte plus

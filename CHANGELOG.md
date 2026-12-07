@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.0.37 — 2026-12-07 · « Contrat de démarrage relu »
+
+- Conception (§ 6.3) : la moitié haute ne projette plus « toute la mémoire
+  physique d'un bloc » mais la mémoire vive seule, en pages de 4 Kio là où
+  se trouve le noyau ; rien n'est projeté au-delà de la fin de la
+  projection physique, en particulier pas le tampon d'affichage du GOP
+  (sous QEMU à `0x8000_0000`) : `FramebufferInfo.addr` ne doit pas être lu
+  à travers `PHYS_OFFSET` avant qu'un jalon ultérieur ne le projette ; une
+  carte sans mémoire vive est refusée ; le noyau démarre avec
+  `rsp = KERNEL_STACK_TOP − 8` (adresse de retour nulle empilée).
+- Plan du jalon 1.1, tâche 8 : projection physique, marge du tableau des
+  régions (+ 32) et pile d'arrivée mis en accord avec le code, avec la
+  version de chaque amendement.
+- Manuel : le champ `framebuffer` du `BootInfo` précise que le tampon
+  n'est pas projeté.
+
 ## 0.0.36 — 2026-12-07 · « GDT du noyau sans valeurs répétées »
 
 - Noyau, `takeover` : la limite passée à `lgdt` est tirée de la table

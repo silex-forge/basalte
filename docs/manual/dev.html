@@ -15,7 +15,7 @@
     <p class="brand">
       <a href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><path class="logo-stone" d="M5 22 10 9.5 20 6.5 26.5 14.5 23.5 25.5 11.5 27.5Z"/><path class="logo-spark" d="M25 1.5l1.3 3.4 3.4 1.3-3.4 1.3L25 10.9l-1.3-3.4-3.4-1.3 3.4-1.3z"/></svg>Silex</a>
       <span class="sub">Manuel</span>
-      <span class="version">0.0.36</span>
+      <span class="version">0.0.37</span>
     </p>
     <nav class="site-nav" aria-label="Pages du manuel">
       <ul>
@@ -318,7 +318,7 @@
               <tr><td>16</td><td><code>phys_offset</code></td><td><code>u64</code></td><td><code>PHYS_OFFSET</code>.</td></tr>
               <tr><td>24</td><td><code>regions_ptr</code></td><td><code>*const MemoryRegion</code></td><td>Tableau des régions, adresse dans la projection physique ; il suit immédiatement le <code>BootInfo</code>.</td></tr>
               <tr><td>32</td><td><code>regions_len</code></td><td><code>u64</code></td><td>Nombre de régions, après normalisation.</td></tr>
-              <tr><td>40</td><td><code>framebuffer</code></td><td><code>FramebufferInfo</code> (24 octets)</td><td><code>addr</code> (<code>u64</code>, physique), <code>width</code>, <code>height</code>, <code>stride</code> (pixels par ligne), <code>format</code> (<code>Rgb</code> = 0, <code>Bgr</code> = 1) ; tout à zéro si absent.</td></tr>
+              <tr><td>40</td><td><code>framebuffer</code></td><td><code>FramebufferInfo</code> (24 octets)</td><td><code>addr</code> (<code>u64</code>, physique), <code>width</code>, <code>height</code>, <code>stride</code> (pixels par ligne), <code>format</code> (<code>Rgb</code> = 0, <code>Bgr</code> = 1) ; tout à zéro si absent. Le tampon lui-même n'est pas projeté : il est au-delà de la fin de la projection physique (sous QEMU à <code>0x8000_0000</code>), qui ne couvre que la mémoire vive ; <code>addr</code> ne doit pas être lu à travers <code>PHYS_OFFSET</code> avant qu'un jalon ultérieur ne le projette.</td></tr>
               <tr><td>64</td><td><code>rsdp</code></td><td><code>u64</code></td><td>Adresse physique de la RSDP ACPI 2.0 ; 0 si absente.</td></tr>
             </tbody>
           </table>
