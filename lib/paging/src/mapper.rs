@@ -66,10 +66,8 @@ pub fn visit_tables<T: TableAccess>(
     root_entries: core::ops::Range<usize>,
     visit: &mut impl FnMut(PhysAddr),
 ) {
-    for idx in root_entries {
-        let Some(&entry) = access.table(root).get(idx) else {
-            break;
-        };
+    for idx in root_entries.take_while(|idx| *idx < TABLE_ENTRIES) {
+        let entry = access.read(root, idx);
         visit_subtree(access, entry, 3, visit);
     }
 }
@@ -87,22 +85,25 @@ fn visit_subtree<T: TableAccess>(
     let table = frame_of(entry);
     if level > 1 {
         for idx in 0..TABLE_ENTRIES {
-            let child = access.table(table)[idx];
+            let child = access.read(table, idx);
             visit_subtree(access, child, level - 1, visit);
         }
     }
     visit(table);
 }
 
-/// Retire toute la moitié basse : entrées 0 à 255 de la table racine à zéro.
-pub fn clear_lower_half(root: &mut Table) {
-    root[..LOWER_HALF_ENTRIES].fill(0);
+/// Retire toute la moitié basse : entrées 0 à 255 de la table racine
+/// `root` à zéro, une à une.
+pub fn clear_lower_half<T: TableAccess>(access: &mut T, root: PhysAddr) {
+    for idx in 0..LOWER_HALF_ENTRIES {
+        access.write(root, idx, 0);
+    }
 }
 
-/// Vrai si aucune entrée de la moitié basse de la table racine n'est
-/// renseignée (toute valeur non nulle compte, présente ou non).
-pub fn lower_half_is_clear(root: &Table) -> bool {
-    root[..LOWER_HALF_ENTRIES].iter().all(|entry| *entry == 0)
+/// Vrai si aucune entrée de la moitié basse de la table racine `root`
+/// n'est renseignée (toute valeur non nulle compte, présente ou non).
+pub fn lower_half_is_clear<T: TableAccess>(access: &mut T, root: PhysAddr) -> bool {
+    (0..LOWER_HALF_ENTRIES).all(|idx| access.read(root, idx) == 0)
 }
 
 /// Fournit des trames physiques de 4 Kio.
@@ -111,10 +112,17 @@ pub trait FrameAllocator {
     fn allocate_frame(&mut self) -> Option<PhysAddr>;
 }
 
-/// Donne accès au contenu d'une table à partir de son adresse physique.
+/// Donne accès, entrée par entrée, aux tables de pages à partir de leur
+/// adresse physique. Jamais de référence à une table entière : une table
+/// active (atteinte depuis `CR3`) est aussi écrite par le processeur, qui
+/// y pose les bits « accédé » et « modifié » ; une implémentation lit et
+/// écrit chaque entrée par un accès volatil à travers un pointeur brut.
 pub trait TableAccess {
-    /// Table stockée dans la trame `frame`.
-    fn table(&mut self, frame: PhysAddr) -> &mut Table;
+    /// Entrée `index` (`< TABLE_ENTRIES`) de la table de la trame `frame`.
+    fn read(&mut self, frame: PhysAddr, index: usize) -> u64;
+    /// Écrit `value` dans l'entrée `index` (`< TABLE_ENTRIES`) de la table
+    /// de la trame `frame`.
+    fn write(&mut self, frame: PhysAddr, index: usize, value: u64);
 }
 
 /// Droits d'une projection (la lecture est toujours permise).
@@ -239,23 +247,25 @@ impl<'a, A: FrameAllocator, T: TableAccess> Mapper<'a, A, T> {
         idx: usize,
         user: bool,
     ) -> Result<PhysAddr, MapError> {
-        let entry = self.access.table(table)[idx];
+        let entry = self.access.read(table, idx);
         if entry & PRESENT != 0 {
             if entry & HUGE != 0 {
                 return Err(MapError::AlreadyMapped);
             }
             if user && entry & USER == 0 {
-                self.access.table(table)[idx] = entry | USER;
+                self.access.write(table, idx, entry | USER);
             }
             return Ok(frame_of(entry));
         }
         let frame = self.alloc.allocate_frame().ok_or(MapError::OutOfFrames)?;
-        self.access.table(frame).fill(0);
+        for child in 0..TABLE_ENTRIES {
+            self.access.write(frame, child, 0);
+        }
         let mut e = (frame.as_u64() & ADDR_MASK) | PRESENT | WRITABLE;
         if user {
             e |= USER;
         }
-        self.access.table(table)[idx] = e;
+        self.access.write(table, idx, e);
         Ok(frame)
     }
 
@@ -288,11 +298,11 @@ impl<'a, A: FrameAllocator, T: TableAccess> Mapper<'a, A, T> {
                 (pt, index(virt, 1))
             }
         };
-        let slot = &mut self.access.table(leaf_table)[leaf_idx];
-        if *slot & PRESENT != 0 {
+        if self.access.read(leaf_table, leaf_idx) & PRESENT != 0 {
             return Err(MapError::AlreadyMapped);
         }
-        *slot = leaf_entry(phys, size, flags);
+        self.access
+            .write(leaf_table, leaf_idx, leaf_entry(phys, size, flags));
         Ok(())
     }
 
@@ -379,13 +389,13 @@ pub fn translate<T: TableAccess>(
 ) -> Option<Translation> {
     let mut table = root;
     for level in [4, 3] {
-        let entry = access.table(table)[index(virt, level)];
+        let entry = access.read(table, index(virt, level));
         if entry & PRESENT == 0 || entry & HUGE != 0 {
             return None;
         }
         table = frame_of(entry);
     }
-    let entry = access.table(table)[index(virt, 2)];
+    let entry = access.read(table, index(virt, 2));
     if entry & PRESENT == 0 {
         return None;
     }
@@ -398,7 +408,7 @@ pub fn translate<T: TableAccess>(
             flags: flags_of(entry),
         });
     }
-    let entry = access.table(frame_of(entry))[index(virt, 1)];
+    let entry = access.read(frame_of(entry), index(virt, 1));
     if entry & PRESENT == 0 {
         return None;
     }

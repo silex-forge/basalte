@@ -25,9 +25,19 @@ impl Arena {
     }
 }
 
-impl TableAccess for Arena {
+impl Arena {
     fn table(&mut self, frame: PhysAddr) -> &mut Table {
         &mut self.tables[(frame.as_u64() / PAGE_SIZE) as usize]
+    }
+}
+
+impl TableAccess for Arena {
+    fn read(&mut self, frame: PhysAddr, index: usize) -> u64 {
+        self.table(frame)[index]
+    }
+
+    fn write(&mut self, frame: PhysAddr, index: usize, value: u64) {
+        self.table(frame)[index] = value;
     }
 }
 
@@ -582,25 +592,33 @@ fn root_from_cr3_keeps_only_the_table_address() {
 
 #[test]
 fn clearing_the_lower_half_keeps_the_upper_half() {
-    let mut root: Table = [0x1003; 512];
-    assert!(!lower_half_is_clear(&root));
-    clear_lower_half(&mut root);
+    let mut arena = Arena::new(1);
+    *arena.table(ROOT) = [0x1003; 512];
+    assert!(!lower_half_is_clear(&mut arena, ROOT));
+    clear_lower_half(&mut arena, ROOT);
     assert_eq!(LOWER_HALF_ENTRIES, 256);
+    let root = *arena.table(ROOT);
     assert!(root[..256].iter().all(|e| *e == 0));
     assert!(root[256..].iter().all(|e| *e == 0x1003));
-    assert!(lower_half_is_clear(&root));
+    assert!(lower_half_is_clear(&mut arena, ROOT));
 }
 
 #[test]
 fn a_single_lower_half_entry_is_detected() {
-    let mut root: Table = [0; 512];
-    root[511] = 0x2003;
-    assert!(lower_half_is_clear(&root), "la moitié haute ne compte pas");
-    root[255] = 1;
-    assert!(!lower_half_is_clear(&root));
-    root[255] = 0;
-    root[0] = 0x8000_0000_0000_0000;
-    assert!(!lower_half_is_clear(&root), "toute valeur non nulle compte");
+    let mut arena = Arena::new(1);
+    arena.table(ROOT)[511] = 0x2003;
+    assert!(
+        lower_half_is_clear(&mut arena, ROOT),
+        "la moitié haute ne compte pas"
+    );
+    arena.table(ROOT)[255] = 1;
+    assert!(!lower_half_is_clear(&mut arena, ROOT));
+    arena.table(ROOT)[255] = 0;
+    arena.table(ROOT)[0] = 0x8000_0000_0000_0000;
+    assert!(
+        !lower_half_is_clear(&mut arena, ROOT),
+        "toute valeur non nulle compte"
+    );
 }
 
 #[test]

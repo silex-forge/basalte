@@ -4,18 +4,21 @@
 //! adresse qui n'est pas de la mémoire vive n'y est pas projetée ; chaque
 //! région `Usable` y est projetée.
 
-use silex_arch::PAGE_SIZE;
+use silex_arch::{PAGE_SIZE, TABLE_ENTRIES};
 use silex_boot_info::{
     KERNEL_STACK_PAGES, KERNEL_STACK_TOP, MemoryRegion, NonRamCheck, PHYS_OFFSET,
     first_unmapped_usable, non_ram_check,
 };
 use silex_paging::{
-    PhysAddr, Table, TableAccess, VirtAddr, check_physmap_aliases, range_is_mapped, translate,
+    PhysAddr, TableAccess, VirtAddr, check_physmap_aliases, range_is_mapped, translate,
 };
 
-/// Accès aux tables de pages par la projection physique. Ne se construit
-/// que par `PhysmapTables::new`, dont le contrat rend sûre la méthode
-/// `table`.
+/// Accès aux tables de pages par la projection physique, entrée par
+/// entrée, par des accès volatils à travers un pointeur brut : jamais de
+/// référence à une table, car les tables sont actives (`CR3`) et le
+/// processeur y écrit les bits « accédé » et « modifié ». Ne se construit
+/// que par `PhysmapTables::new`, dont le contrat rend sûres les méthodes
+/// `read` et `write`.
 pub struct PhysmapTables {
     _contract: (),
 }
@@ -25,7 +28,7 @@ impl PhysmapTables {
     ///
     /// Pendant toute la vie de la valeur :
     /// - seules des trames qui contiennent des tables de pages sont passées
-    ///   à `table` : la racine active (tirée de `CR3`) et les tables qu'elle
+    ///   à `read` et `write` : la racine active (tirée de `CR3`) et les tables qu'elle
     ///   désigne, toutes en mémoire `LOADER_DATA` que la projection physique
     ///   couvre en lecture et écriture (contrat de passage de relais) ;
     /// - aucun objet Rust ne possède ni n'emprunte ces trames par ailleurs
@@ -35,14 +38,32 @@ impl PhysmapTables {
     }
 }
 
+impl PhysmapTables {
+    /// Adresse, dans la projection physique, de l'entrée `index` de la
+    /// table de la trame `frame` ; panique si `index` sort de la table.
+    fn entry(frame: PhysAddr, index: usize) -> *mut u64 {
+        assert!(index < TABLE_ENTRIES, "page-table index out of range");
+        ((PHYS_OFFSET + frame.as_u64()) as *mut u64).wrapping_add(index)
+    }
+}
+
 impl TableAccess for PhysmapTables {
-    fn table(&mut self, frame: PhysAddr) -> &mut Table {
+    fn read(&mut self, frame: PhysAddr, index: usize) -> u64 {
         // SAFETY: contrat de `PhysmapTables::new` : `frame` est une table de
-        // pages, trame de 4 Kio alignée, donc un `[u64; 512]` valide et
-        // aligné, projeté à `PHYS_OFFSET + frame` en lecture et écriture.
-        // L'emprunt rendu est lié à `&mut self`, donc unique ; le processeur
-        // lit ces tables mais n'est pas un objet Rust.
-        unsafe { &mut *((PHYS_OFFSET + frame.as_u64()) as *mut Table) }
+        // pages, trame de 4 Kio alignée, projetée à `PHYS_OFFSET + frame` ;
+        // `index < TABLE_ENTRIES` (vérifié par `entry`), l'entrée est un
+        // `u64` aligné dans la trame. Lecture volatile par pointeur brut,
+        // sans référence : le processeur écrit les bits « accédé » et
+        // « modifié » de ces tables actives à tout moment.
+        unsafe { Self::entry(frame, index).read_volatile() }
+    }
+
+    fn write(&mut self, frame: PhysAddr, index: usize, value: u64) {
+        // SAFETY: comme `read` ; la projection physique couvre la trame en
+        // écriture (contrat de passage de relais). Écriture volatile d'une
+        // entrée entière : le processeur ne voit jamais d'entrée à moitié
+        // écrite (écriture alignée de 64 bits).
+        unsafe { Self::entry(frame, index).write_volatile(value) }
     }
 }
 

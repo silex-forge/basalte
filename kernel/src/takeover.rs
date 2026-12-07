@@ -7,9 +7,7 @@
 use core::arch::asm;
 use core::mem::{size_of, size_of_val};
 
-use silex_paging::{
-    PhysAddr, Table, TableAccess, clear_lower_half, lower_half_is_clear, root_from_cr3,
-};
+use silex_paging::{PhysAddr, clear_lower_half, lower_half_is_clear, root_from_cr3};
 
 use crate::physmap::PhysmapTables;
 
@@ -72,7 +70,11 @@ pub fn take_over() {
 /// Vrai si la table racine active, relue, n'a plus aucune entrée dans la
 /// moitié basse.
 pub fn lower_half_is_unmapped() -> bool {
-    with_active_root(|root| lower_half_is_clear(root))
+    // SAFETY: seule la racine active, construite par le chargeur dans une
+    // trame `LOADER_DATA` projetée, est lue, entrée par entrée ; rien
+    // d'autre ne l'emprunte (noyau mono-fil, interruptions coupées).
+    let mut tables = unsafe { PhysmapTables::new() };
+    lower_half_is_clear(&mut tables, active_root())
 }
 
 fn load_kernel_gdt() {
@@ -141,19 +143,13 @@ pub fn active_root() -> PhysAddr {
     root_from_cr3(read_cr3())
 }
 
-/// Exécute `f` sur la table racine active, atteinte par la projection
-/// physique ; l'emprunt ne survit pas à l'appel.
-fn with_active_root<R>(f: impl FnOnce(&mut Table) -> R) -> R {
-    // SAFETY: seule la racine active, construite par le chargeur dans une
-    // trame `LOADER_DATA`, est passée à `table` ; l'emprunt est limité à
-    // `f`, et rien d'autre ne l'emprunte (noyau mono-fil, interruptions
-    // coupées).
-    let mut tables = unsafe { PhysmapTables::new() };
-    f(tables.table(active_root()))
-}
-
 fn unmap_lower_half() {
-    with_active_root(clear_lower_half);
+    // SAFETY: seule la racine active, construite par le chargeur dans une
+    // trame `LOADER_DATA` que la projection physique couvre en écriture,
+    // est écrite, entrée par entrée ; rien d'autre ne l'emprunte (noyau
+    // mono-fil, interruptions coupées).
+    let mut tables = unsafe { PhysmapTables::new() };
+    clear_lower_half(&mut tables, active_root());
     flush_tlb();
 }
 

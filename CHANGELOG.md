@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.0.83 — 2026-12-07 · « entrée par entrée, jamais de référence »
+
+- `silex_paging::TableAccess` ne rend plus de référence à une table
+  entière (`table(frame) -> &mut Table`) mais lit et écrit une entrée à la
+  fois (`read`, `write`) : le processeur écrit les bits « accédé » et
+  « modifié » des tables actives, et une référence Rust à une table qu'il
+  modifie n'est pas correcte. `IdentityTables` (chargeur) et
+  `PhysmapTables` (noyau) font des accès volatils par pointeur brut,
+  indice vérifié ; leurs commentaires `SAFETY` disaient à tort que le
+  processeur ne faisait que lire. `clear_lower_half` et
+  `lower_half_is_clear` reçoivent l'accès et la racine ; la racine du
+  chargeur est écrite entrée par entrée, celle du firmware seulement lue.
+  Changement de structure sans effet observable : les 87 tests de
+  `silex-paging` (arène de tables en mémoire), Miri et les scénarios QEMU
+  le couvrent.
+- Mémoire non initialisée : le fichier du noyau et les pages de ses
+  segments, fraîchement allouées, sont mis à zéro par un pointeur brut
+  (`write_bytes`) avant qu'une tranche ne les désigne. Revue des autres
+  cas du chargeur et du noyau : tables de pages (écrites entrée par
+  entrée), zone du `BootInfo` (écrite par pointeur brut), tableau des
+  régions (initialisé emplacement par emplacement avant toute tranche),
+  tampons du menu (déjà mis à zéro) : aucune autre référence sur de la
+  mémoire non initialisée.
+- Guide du développeur mis à jour (accès aux tables, contrats
+  `unsafe`).
+
 ## 0.0.82 — 2026-12-07 · « phys_offset vérifié, aucune région libre qui en chevauche une autre »
 
 - Le noyau vérifie le champ `phys_offset` du `BootInfo`, partie du
