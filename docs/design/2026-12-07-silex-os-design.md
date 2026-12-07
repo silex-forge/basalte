@@ -375,8 +375,10 @@ Chacun est une version livrable, testée.
   - Source des entrées : les entrées de démarrage que le firmware connaît
     déjà (variables UEFI `BootOrder` et `Boot####`). Windows et les
     distributions Linux s'y inscrivent à l'installation. On ne garde que les
-    entrées actives, visibles, qui désignent un fichier sur un disque, et
-    qui ne sont pas Silex lui-même.
+    entrées actives, visibles, de catégorie `BOOT` (bits 8 à 12 des
+    attributs nuls : une application du micrologiciel, catégorie `APP`,
+    n'est pas un système), qui désignent un fichier sur un disque, et qui
+    ne sont pas Silex lui-même.
   - Lancement par les services UEFI `LoadImage` / `StartImage` : on passe la
     main au chargeur de l'autre système (gestionnaire de démarrage Windows,
     GRUB, systemd-boot…). Silex ne charge jamais lui-même un noyau étranger.

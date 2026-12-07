@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.0.90 — 2026-12-07 · « les applications du micrologiciel ne sont pas des systèmes »
+
+- Menu : une entrée `Boot####` n'est proposée que si elle est de
+  catégorie `BOOT` (bits 8 à 12 de ses attributs nuls). Une entrée de
+  catégorie `LOAD_OPTION_CATEGORY_APP` (`0x100` : shell UEFI, outil de
+  diagnostic du constructeur) ou d'une catégorie réservée n'est plus
+  listée comme un système d'exploitation.
+- `LoadOption` porte `boot_category` ; `is_bootable_entry` l'exige
+  (test hôte : chaque bit de la catégorie exclut l'entrée, les bits
+  voisins non).
+- Conception, guides de l'administrateur (entrées retenues, dépannage)
+  et de l'utilisateur mis à jour.
+
 ## 0.0.89 — 2026-12-07 · « le module testos hors du chargeur »
 
 - `silex-bootmenu` : le module `testos` (conventions de `silex-testos`
