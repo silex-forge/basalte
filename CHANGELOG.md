@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.0.97 — 2026-12-07 · « le contrat dit ce que fait le code »
+
+- `BOOT_INFO_TRUNCATED` : la documentation dit aussi la seconde cause du
+  drapeau, une moitié de région `Usable` perdue faute de place pendant le
+  rognage (`clip_usable`). Format binaire inchangé (`BOOT_INFO_VERSION`
+  reste 4).
+- `BootInfo::regions_ptr` : régions triées par début, aucune région
+  `Usable` n'en chevauche une autre (invariant que le noyau vérifie).
+- Même texte dans le contrat de la conception, dans le guide du
+  développeur et pour `memory: map truncated` dans la référence.
+
 ## 0.0.96 — 2026-12-07 · « rien hors de portée du noyau »
 
 - Toutes les pages du chargeur (tables de pages, segments, pile, zone du

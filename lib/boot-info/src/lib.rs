@@ -9,7 +9,9 @@ pub const BOOT_INFO_MAGIC: u64 = 0x5349_4C45_585F_4249;
 /// Version du format de `BootInfo`.
 pub const BOOT_INFO_VERSION: u32 = 4;
 /// Bit 0 de `BootInfo::flags` : la carte du firmware avait plus d'entrées
-/// que la place réservée, les régions transmises n'en sont qu'une partie.
+/// que la place réservée, ou le rognage des régions `Usable` a perdu une
+/// moitié faute de place (`clip_usable`) ; les régions transmises ne
+/// décrivent qu'une partie de la mémoire.
 pub const BOOT_INFO_TRUNCATED: u32 = 1 << 0;
 /// Bit 1 de `BootInfo::flags` : des régions de mémoire vive de la carte
 /// finale n'étaient pas couvertes par la projection physique ; le chargeur
@@ -123,7 +125,9 @@ pub struct BootInfo {
     pub flags: u32,
     /// Début de la projection physique (`PHYS_OFFSET`).
     pub phys_offset: u64,
-    /// Tableau de régions, à une adresse de la projection physique. Jamais
+    /// Tableau de régions, à une adresse de la projection physique : triées
+    /// par début ; aucune région `Usable` n'en chevauche une autre (le
+    /// chargeur les rogne, `clip_usable` ; le noyau le vérifie). Jamais
     /// déréférencé ici : le noyau construit lui-même la tranche.
     pub regions_ptr: *const MemoryRegion,
     pub regions_len: u64,

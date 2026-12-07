@@ -532,8 +532,11 @@ Chacun est une version livrable, testée.
     adresse du `BootInfo` dans la projection physique, dont le tableau des
     régions est lui aussi à une adresse de la projection physique (le
     bit 0 du mot `flags`, `BOOT_INFO_TRUNCATED`, signale une carte plus
-    longue que la place réservée, que le noyau rapporte par `memory: map
-    truncated`). Le noyau reçoit ce pointeur brut, vérifie qu'il est aligné et
+    longue que la place réservée, ou une moitié de région `Usable` perdue
+    faute de place quand le chargeur rogne les régions qui se chevauchent
+    (`clip_usable`), ce que le noyau rapporte par `memory: map
+    truncated` ; les régions sont triées et aucune région `Usable` n'en
+    chevauche une autre). Le noyau reçoit ce pointeur brut, vérifie qu'il est aligné et
     que la structure entière est dans `[PHYS_OFFSET, KERNEL_BASE)`
     (`invalid boot info: bad address` sinon) et que chacune de ses pages
     est projetée, en parcourant ses tables sans lire la structure (la
