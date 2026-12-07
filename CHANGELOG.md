@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.0.88 — 2026-12-07 · « des textes qui restent vrais après la publication »
+
+- README, manuel : plus aucun texte qui se périme à la publication. La
+  ligne d'état du README dit « jalon 1.1 terminé » et que la 0.1.0 le
+  publie ; l'accueil du manuel aussi, au lieu de « en cours de
+  finition ». Le guide de l'utilisateur ne dit plus que le dépôt n'est
+  pas encore public : chaque version publiée y porte l'étiquette
+  `v<version>`, et son archive est jointe à sa page de publication
+  (lien vers `github.com/yrbane/silex/releases`). Le contenu de l'archive
+  qu'il décrit suit celui de la 0.0.85 (dépendances, conception, plans ;
+  reproductible). Le guide de l'administrateur ne dit plus que les
+  versions 0.0.x « restent des commits locaux » : la 0.1.0 est la
+  première version publiée, les 0.0.x sont des commits de l'historique
+  sans étiquette, et chaque version suivante suit la procédure de
+  publication.
+- Plan du jalon 1.1, document public : un en-tête dit qu'il a été
+  exécuté, que la 0.1.0 publie son résultat et que l'état final fait foi
+  dans `CHANGELOG.md` et le manuel ; ses 55 cases sont cochées ; la
+  correspondance tâche → version (0.0.4 à 0.0.13) est amendée comme
+  caduque ; « sept étapes » de `check` est amendé (neuf aujourd'hui).
+- Conception : `xtask` n'assemble pas d'image disque mais une partition
+  en dossier, que QEMU présente comme disque FAT (`vvfat`).
+
 ## 0.0.87 — 2026-12-07 · « OVMF de Fedora, prérequis Debian complets »
 
 - OVMF est aussi cherché à l'emplacement du paquet `edk2-ovmf` de Fedora

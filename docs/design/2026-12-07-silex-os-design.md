@@ -256,8 +256,10 @@ des messages envoyés à des services.
 - **Conventions** : code en anglais, commentaires et commits en
   français, un commit = une version SemVer + entrée CHANGELOG, `git add`
   ciblé.
-- **Outillage** : `cargo xtask` pour construire l'image disque, lancer QEMU
-  et lancer les tests d'intégration. Une seule commande à la racine lance
+- **Outillage** : `cargo xtask` pour assembler la partition de démarrage,
+  lancer QEMU et lancer les tests d'intégration. Aucune image disque n'est
+  construite : la partition est un dossier, que QEMU présente au
+  micrologiciel comme un disque FAT (pilote `vvfat`, `fat:rw:<dossier>`). Une seule commande à la racine lance
   tout : `cargo xtask check`.
 
 ### 4.8 Organisation du dépôt
