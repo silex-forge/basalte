@@ -4,20 +4,20 @@ version = 4
 
 [[package]]
 name = "silex-boot-info"
-version = "0.0.10"
+version = "0.0.11"
 
 [[package]]
 name = "silex-elf"
-version = "0.0.10"
+version = "0.0.11"
 
 [[package]]
 name = "silex-paging"
-version = "0.0.10"
+version = "0.0.11"
 
 [[package]]
 name = "silex-uart16550"
-version = "0.0.10"
+version = "0.0.11"
 
 [[package]]
 name = "xtask"
-version = "0.0.10"
+version = "0.0.11"

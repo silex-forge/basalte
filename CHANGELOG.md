@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.0.11 — 2026-12-07 · « Banc de test QEMU »
+
+- `xtask` gagne les commandes `build`, `run`, `test` et `dist` : compilation
+  du chargeur et du noyau en `--release`, assemblage de l'ESP
+  (`target/esp/<scénario>`), lancement de QEMU, archive
+  `target/dist/silex-<version>-esp.tar.gz`.
+- Modules `ovmf` (localisation d'OVMF, `SILEX_OVMF_CODE` / `SILEX_OVMF_VARS`),
+  `qemu` (constructeur de ligne de commande), `runner` (délai, lecture de la
+  sortie série en continu, processus toujours tué et attendu), `scenario`
+  (scénarios `boot`, `panic`, `corrupt-kernel`, vérification ordonnée de la
+  sortie, panique inattendue) et `build`.
+- KVM utilisé quand `/dev/kvm` est inscriptible ; délai de 60 s, modifiable par
+  `SILEX_TEST_TIMEOUT`.
+- `cargo xtask check` ajoute `clippy-kernel`, `clippy-boot` et `qemu-test`
+  uniquement lorsque `kernel/` et `boot/` existent tous deux.
+- `cargo xtask test` échoue tant que les crates noyau et chargeur n'existent
+  pas (tâches suivantes).
+
 ## 0.0.10 — 2026-12-07 · « Pilote UART générique pour la sortie série »
 
 - Nouvelle crate `silex-uart16550` (`lib/uart16550`, `no_std`, sans `unsafe`) :
