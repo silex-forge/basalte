@@ -328,7 +328,7 @@ pub struct OvmfNotFound { pub searched: Vec<PathBuf> }   // Display nomme chaque
 pub struct QemuCommand { /* … */ }
 impl QemuCommand {
     pub fn new(ovmf_code: &Path, ovmf_vars_copy: &Path, esp_dir: &Path) -> Self;
-    pub fn memory_mib(self, mib: u32) -> Self;      // défaut 256
+    pub fn memory_mib(self, mib: u32) -> Self;      // défaut 256 — Amendé en 0.0.53 : retiré, sans appelant ; mémoire fixe `MEMORY_MIB` (256)
     pub fn headless(self, yes: bool) -> Self;       // défaut true
     pub fn kvm(self, yes: bool) -> Self;            // défaut false
     pub fn args(&self) -> Vec<String>;
@@ -352,7 +352,7 @@ Valeurs fixées :
 - Chemins OVMF essayés après les variables d'environnement : `/usr/share/edk2/x64/OVMF_CODE.4m.fd` + `OVMF_VARS.4m.fd` (Arch), `/usr/share/OVMF/OVMF_CODE_4M.fd` + `OVMF_VARS_4M.fd` (Ubuntu).
 - Arguments QEMU : `-machine q35`, `-cpu max` (ou `-cpu host -accel kvm`), `-m <mib>M`, deux `-drive if=pflash,format=raw,…` (code en `readonly=on`, copie de vars inscriptible), `-drive format=raw,file=fat:rw:<esp>`, `-serial stdio`, `-device isa-debug-exit,iobase=0xf4,iosize=0x04`, `-no-reboot`, et `-display none` si headless.
 - KVM utilisé si `/dev/kvm` est ouvrable en écriture.
-- Délai : 60 s, modifiable par `SILEX_TEST_TIMEOUT` (secondes).
+- Délai : 60 s, modifiable par `SILEX_TEST_TIMEOUT` (secondes). Amendé en 0.0.53 : une valeur qui n'est pas un entier supérieur à zéro (`0` compris) est une erreur explicite, jamais remplacée par le défaut.
 - ESP : `target/esp/<scénario>/EFI/BOOT/BOOTX64.EFI` et `target/esp/<scénario>/silex/kernel.elf`.
 - Scénarios :
   - `boot` : `Contains("silex <version>")`, `UsableMib { min: 128, max: 256 }`, `Contains("boot: ok")`, sortie `Some(33)`.

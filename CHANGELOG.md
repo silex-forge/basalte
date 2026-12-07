@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.0.53 — 2026-12-07 · « un délai invalide est une erreur »
+
+- `xtask` : `SILEX_TEST_TIMEOUT` est lu strictement (`parse_timeout`,
+  testée) : absente ou vide, 60 s ; sinon un entier de secondes supérieur
+  à zéro écrit en chiffres seuls. `0`, `abc`, `-5`, `1.5`, `60s`, une valeur
+  entourée de blancs ou trop grande arrêtent `cargo xtask test` avant toute
+  compilation avec `SILEX_TEST_TIMEOUT vaut « <valeur> » : un nombre entier
+  de secondes supérieur à zéro est attendu (défaut : 60)` ; auparavant elles
+  donnaient en silence 60 s, ou un délai nul qui faisait échouer chaque
+  scénario.
+- `xtask` : l'effacement de l'ancienne ESP signale toute erreur autre que
+  « introuvable » (chemin compris) au lieu de l'ignorer
+  (`remove_dir_if_present`, testée).
+- `xtask` : `QemuCommand::memory_mib` et son `#[allow(dead_code)]`
+  retirés, faute d'appelant ; la mémoire de la machine virtuelle est la
+  constante `MEMORY_MIB` (256), qui borne aussi la mémoire utilisable
+  attendue par le scénario `boot`. Plan amendé.
+- Manuel : variable `SILEX_TEST_TIMEOUT` décrite telle qu'elle est lue,
+  encadrés « valeur invalide » et « prévu » retirés.
+
 ## 0.0.52 — 2026-12-07 · « le compte à rebours attendu vient du chargeur »
 
 - `xtask` : les lignes `Booting 1 in N s` qu'attend le scénario

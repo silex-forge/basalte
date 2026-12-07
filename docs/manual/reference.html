@@ -15,7 +15,7 @@
     <p class="brand">
       <a href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><path class="logo-stone" d="M5 22 10 9.5 20 6.5 26.5 14.5 23.5 25.5 11.5 27.5Z"/><path class="logo-spark" d="M25 1.5l1.3 3.4 3.4 1.3-3.4 1.3L25 10.9l-1.3-3.4-3.4-1.3 3.4-1.3z"/></svg>Silex</a>
       <span class="sub">Manuel</span>
-      <span class="version">0.0.52</span>
+      <span class="version">0.0.53</span>
     </p>
     <nav class="site-nav" aria-label="Pages du manuel">
       <ul>
@@ -98,15 +98,11 @@
               <tr><td><code>SILEX_OVMF_CODE</code></td><td>chemin</td><td>Code d'OVMF. Utilisé seulement avec <code>SILEX_OVMF_VARS</code>, et si les deux fichiers existent ; sinon, emplacements connus. Les deux chemins sont lus tels quels, même s'ils ne sont pas de l'Unicode valide.</td></tr>
               <tr><td><code>SILEX_OVMF_VARS</code></td><td>chemin</td><td>Modèle des variables d'OVMF, copié pour chaque scénario dans <code>target/ovmf-vars-&lt;scénario&gt;.fd</code>.</td></tr>
               <tr><td><code>SILEX_NO_KVM</code></td><td><code>1</code>, <code>0</code> ou vide</td><td><code>1</code> : émulation (TCG) imposée ; <code>0</code> ou vide : KVM si <code>/dev/kvm</code> est utilisable. Toute autre valeur fait échouer le lancement de QEMU (<samp>SILEX_NO_KVM vaut « &lt;valeur&gt; » : seules les valeurs 1 (TCG imposé) et 0 ou vide (KVM si disponible) sont admises</samp>), de même qu'une valeur qui n'est pas de l'Unicode valide (<samp>SILEX_NO_KVM n'est pas de l'Unicode valide (…) : valeur refusée</samp>).</td></tr>
-              <tr><td><code>SILEX_TEST_TIMEOUT</code></td><td>entier, secondes</td><td>Délai par exécution de QEMU dans <code>test</code> ; 60 par défaut ou si la valeur n'est pas un entier ; une valeur qui n'est pas de l'Unicode valide est une erreur.</td></tr>
+              <tr><td><code>SILEX_TEST_TIMEOUT</code></td><td>entier, secondes</td><td>Délai par exécution de QEMU dans <code>test</code> ; 60 si la variable est absente ou vide. Toute valeur qui n'est pas un entier supérieur à zéro écrit en chiffres seuls (<code>0</code> compris) est une erreur : <samp>SILEX_TEST_TIMEOUT vaut « &lt;valeur&gt; » : un nombre entier de secondes supérieur à zéro est attendu (défaut : 60)</samp> ; une valeur qui n'est pas de l'Unicode valide aussi.</td></tr>
               <tr><td><code>RUSTFLAGS</code>, <code>CARGO_ENCODED_RUSTFLAGS</code></td><td>drapeaux du compilateur</td><td>Gardés par <code>xtask</code> pour le noyau, suivis de <code>-C relocation-model=static</code> (passés ensemble par <code>CARGO_ENCODED_RUSTFLAGS</code>) : ils ne peuvent plus annuler le modèle de relocalisation du noyau. Une valeur qui n'est pas de l'Unicode valide est une erreur. Hors <code>xtask</code>, un <code>cargo build -p silex-kernel</code> lancé avec l'une d'elles ignore le réglage de <code>.cargo/config.toml</code>, et la liaison échoue (sections dynamiques orphelines).</td></tr>
             </tbody>
           </table>
         </div>
-        <aside class="callout planned" aria-label="Prévu">
-          <p class="callout-title">Prévu pour 0.1.0</p>
-          <p>Une valeur invalide ou nulle de <code>SILEX_TEST_TIMEOUT</code> sera une erreur explicite .</p>
-        </aside>
       </section>
 
       <section aria-labelledby="messages">
