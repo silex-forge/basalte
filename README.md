@@ -3,7 +3,7 @@
 Un système d'exploitation écrit de zéro en Rust : micro-noyau à capacités,
 léger, rapide, sans couche de rétrocompatibilité.
 
-**État : 0.0.6 — conception, début de l'outillage.** Seuls le code de
+**État : 0.0.7 — conception, début de l'outillage.** Seuls le code de
 l'espace de travail et la crate `silex-elf` existent (`cargo xtask check` : formatage, clippy, tests,
 Miri). Le document de conception décrit l'architecture, la feuille de route et le détail de la
 première étape (le noyau) :

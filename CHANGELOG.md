@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.0.7 — 2026-12-07 · « Contrat de démarrage entre chargeur et noyau »
+
+- Nouvelle crate `silex-boot-info` (`lib/boot-info`, `no_std`, sans `unsafe`) :
+  structure `BootInfo` (`repr(C)`, signature et version), liste de régions
+  mémoire (`MemoryRegion`, `MemoryKind`), `FramebufferInfo` et constantes
+  d'adresses fixes (`KERNEL_BASE`, `PHYS_OFFSET`, pile du noyau, `PAGE_SIZE`).
+- Fonctions `usable_bytes`, `normalize` (tri et fusion en place) et
+  `highest_address` ; arithmétique saturante, aucune panique sur débordement.
+- `cargo xtask check` : chaque étape lancée reçoit `Stdio::null()` en entrée
+  standard, ce qui évite le blocage de Miri sur un terminal interactif.
+
 ## 0.0.6 — 2026-12-07 · « Lecture des exécutables ELF64 »
 
 - Nouvelle crate `silex-elf` (`lib/elf`, `no_std`, sans `unsafe`) : lecture d'un
