@@ -1,5 +1,37 @@
 # Changelog
 
+## 0.0.18 — 2026-12-07 · « Menu de démarrage : chemins courts, chien de garde, sélection visible »
+
+- Entrées en forme courte (`HD(...)/Fichier`, écrites par Windows et
+  `efibootmgr`) : le chargeur cherche la partition (porteuse d'un système de
+  fichiers) dont le nœud « Hard Drive » est identique et développe le chemin
+  avant `LoadImage` (tampon de 2 Kio sur la pile). Sans partition
+  correspondante : `boot: error: cannot start <description>` et retour au
+  menu. Les chemins complets fonctionnent comme avant.
+- `silex-bootmenu` : `is_short_form`, `hard_drive_node`, `matches_partition`,
+  `expand_short_form` (sans allocation, arithmétique contrôlée, nouvelles
+  erreurs `NotShortForm`, `NoMatchingPartition`, `BufferTooSmall`) et
+  `boot_order_ids` (identifiants de `BootOrder` sans doublon, octet final
+  isolé ignoré), testés sur l'hôte.
+- Chien de garde UEFI : désarmé dès que le menu s'affiche (le menu sans
+  compte à rebours attend indéfiniment), réarmé à 5 minutes avant
+  `StartImage`, désarmé au retour de l'image ; un échec est ignoré.
+- Menu : l'entrée sélectionnée est précédée de `> `, les autres de deux
+  espaces.
+- Correctif : un `BootOrder` plus grand que le tampon sur la pile n'efface
+  plus tous les autres systèmes ; il est relu dans un tampon alloué de la
+  taille annoncée (jusqu'à 128 Kio). Un identifiant répété ne donne plus
+  deux lignes.
+- `silex-testos` inscrit `Boot0100` en forme courte avec les données
+  optionnelles `silex-testos` et vérifie ses options de chargement
+  (`testos: started (options ok)` / `(options MISSING)`) ; il tronque un
+  `BootOrder` de longueur impaire et n'y ajoute pas `0x0100` deux fois. Le
+  scénario `chainload` attend `testos: started (options ok)` : développement
+  du chemin court et transmission des options sont prouvés sous QEMU.
+- Correctif (harnais) : si l'écriture sur l'entrée de QEMU échoue, le
+  processus est tué et l'erreur contient la sortie recueillie, au lieu de
+  laisser QEMU tourner.
+
 ## 0.0.17 — 2026-12-07 · « Menu de démarrage : Silex lance les autres systèmes connus du firmware »
 
 - Le chargeur lit `BootOrder` puis chaque `Boot####` avant de charger le
