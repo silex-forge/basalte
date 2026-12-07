@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.0.51 — 2026-12-07 · « la carte tronquée, prouvée sous QEMU »
+
+- Chargeur : fonctionnalité `selftest-truncate`, qui réduit le tableau des
+  régions transmis au noyau à 4 entrées (`SELFTEST_REGION_CAPACITY`), bien
+  moins que la carte d'OVMF ; jamais présente dans une construction normale
+  (seul le scénario qui la demande la compile).
+- Nouveau scénario `truncate` : `memory: map truncated` puis `boot: ok`
+  (code 33), avec ses propres bornes de mémoire utilisable (1 à 32 Mio :
+  seules les premières régions sont décrites). La ligne du noyau, qu'aucune
+  exécution normale ne déclenche, est désormais prouvée.
+- Manuel : scénario ajouté au tableau, ligne `memory: map truncated` de la
+  référence complétée, encadrés « prévu » retirés.
+
 ## 0.0.50 — 2026-12-07 · « une seule définition par constante partagée »
 
 - Constantes partagées entre crates unifiées (refactorisation sans

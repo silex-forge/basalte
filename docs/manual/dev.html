@@ -15,7 +15,7 @@
     <p class="brand">
       <a href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><path class="logo-stone" d="M5 22 10 9.5 20 6.5 26.5 14.5 23.5 25.5 11.5 27.5Z"/><path class="logo-spark" d="M25 1.5l1.3 3.4 3.4 1.3-3.4 1.3L25 10.9l-1.3-3.4-3.4-1.3 3.4-1.3z"/></svg>Silex</a>
       <span class="sub">Manuel</span>
-      <span class="version">0.0.50</span>
+      <span class="version">0.0.51</span>
     </p>
     <nav class="site-nav" aria-label="Pages du manuel">
       <ul>
@@ -344,10 +344,7 @@
         </div>
         <p>Le noyau reçoit un pointeur brut ; il en lit <code>magic</code> et <code>version</code> par deux lectures brutes (<code>is_valid_header</code>) avant de former la moindre référence <code>&amp;BootInfo</code>, et panique sinon (<samp>invalid boot info</samp>). Avant même ces lectures, l'adresse doit être alignée et la structure entière dans la moitié de la projection physique, <code>[PHYS_OFFSET, KERNEL_BASE)</code> (<code>silex_boot_info::is_boot_info_address</code> ; <samp>invalid boot info: bad address</samp> sinon). Ce n'est qu'après ces vérifications que les autres champs, énumérations comprises, sont considérés comme valides. Le tableau des régions est vérifié de même avant de former la tranche (<code>are_valid_regions</code> : aucune région, ou pointeur aligné, au plus <code>isize::MAX</code> octets, tableau entier dans la même moitié ; <samp>invalid boot info: bad regions</samp> sinon). Il fait confiance au chargeur pour le reste : tableau initialisé, dans la mémoire vive projetée, jamais modifié ni libéré.</p>
         <p>La conversion est la fonction pure <code>memory_kind_from_uefi</code>, testée pour chaque type UEFI. Toute modification de la disposition de <code>BootInfo</code> change <code>BOOT_INFO_VERSION</code> (passée à 2 avec <code>truncated</code>) et les tests de disposition.</p>
-        <aside class="callout planned" aria-label="Prévu pour 0.1.0">
-          <p class="callout-title">Prévu pour 0.1.0</p>
-          <p>Un scénario prouvera la ligne <samp>memory: map truncated</samp> grâce à une fonctionnalité <code>selftest-truncate</code> du chargeur ; aucune exécution normale sous QEMU ne la déclenche.</p>
-        </aside>
+        <p>Aucune exécution normale sous QEMU ne déclenche la ligne <samp>memory: map truncated</samp> : le scénario <code>truncate</code> la prouve avec un chargeur compilé avec <code>selftest-truncate</code>, qui réduit le tableau des régions à 4 entrées.</p>
 
         <h3 id="entree-noyau">Contrat d'entrée du noyau</h3>
         <p>Le point d'entrée est <code>_start</code> (<code>kernel/src/main.rs</code>), déclaré <code>extern "sysv64" fn _start(boot_info: *const BootInfo) -&gt; !</code> et désigné par <code>ENTRY(_start)</code> dans le script d'édition de liens. À l'instant du saut, <code>handoff::enter_kernel</code> garantit :</p>
@@ -474,6 +471,7 @@
               <tr><td><code>returns</code></td><td>inscription avec <code>register-return</code> (options <code>silex-testos-return</code>) ; <kbd>2</kbd> après le titre, <kbd>1</kbd> 4 s après le retour</td><td><samp>testos: started (options ok), returning</samp>, <samp>boot: Silex test OS returned</samp>, <samp>&gt; 2. Silex test OS</samp>, <samp>boot: ok</samp> ; interdits : <samp>boot: error: cannot start Silex test OS</samp>, <samp>boot: ok</samp> avant l'envoi de <kbd>1</kbd> ; <samp>Booting </samp> une fois au plus</td><td>33</td><td>une image qui rend la main n'est pas un échec ; même retour au menu que <code>chainload-fail</code></td></tr>
               <tr><td><code>self-entries</code></td><td>inscription avec <code>register-self-entries</code> : après <code>Boot0100</code>, <code>Boot0101</code> <samp>Silex on this volume</samp> (partition de testos, qui est celle de Silex, fichier <code>\EFI\BOOT\BOOTX64.EFI</code>) et <code>Boot0102</code> <samp>Silex on another volume</samp> (même fichier, signature de partition forgée)</td><td><samp>Silex boot menu</samp>, <samp>2. Silex test OS</samp>, <samp>3. Silex on another volume</samp>, <samp>boot: ok</samp> ; interdit : <samp>Silex on this volume</samp></td><td>33</td><td>la reconnaissance de Silex compare le fichier <em>et</em> la partition : Silex est caché de son propre menu, le chargeur de secours d'un autre volume est proposé</td></tr>
               <tr><td><code>la57</code></td><td>chargeur compilé avec <code>selftest-la57</code> : le bit <code>LA57</code> est ajouté au <code>CR4</code> lu, seule entrée de la décision</td><td><samp>boot: error: unsupported paging mode</samp> ; interdit : <samp>boot: ok</samp></td><td>—</td><td>le chargeur refuse un micrologiciel en pagination à 5 niveaux, avec ce message, et ne lance pas le noyau ; seule la lecture matérielle de <code>CR4</code> reste non éprouvée</td></tr>
+              <tr><td><code>truncate</code></td><td>chargeur compilé avec <code>selftest-truncate</code> : tableau des régions réduit à 4 entrées (<code>SELFTEST_REGION_CAPACITY</code>), bien moins que la carte d'OVMF</td><td><samp>silex &lt;version&gt;</samp>, <samp>memory: &lt;n&gt; MiB usable</samp> avec 1 ≤ <var>n</var> ≤ 32 (seules les premières régions sont décrites), <samp>memory: map truncated</samp>, <samp>paging: lower half unmapped</samp>, <samp>paging: physmap aliases checked</samp>, <samp>paging: physmap excludes non-RAM (0xa0000 unmapped)</samp>, <samp>boot: ok</samp> ; interdit : <samp>Silex boot menu</samp></td><td>33</td><td>une carte tronquée est signalée par le chargeur, annoncée par le noyau, et n'empêche pas le démarrage</td></tr>
             </tbody>
           </table>
         </div>

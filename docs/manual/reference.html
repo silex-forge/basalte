@@ -15,7 +15,7 @@
     <p class="brand">
       <a href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><path class="logo-stone" d="M5 22 10 9.5 20 6.5 26.5 14.5 23.5 25.5 11.5 27.5Z"/><path class="logo-spark" d="M25 1.5l1.3 3.4 3.4 1.3-3.4 1.3L25 10.9l-1.3-3.4-3.4-1.3 3.4-1.3z"/></svg>Silex</a>
       <span class="sub">Manuel</span>
-      <span class="version">0.0.50</span>
+      <span class="version">0.0.51</span>
     </p>
     <nav class="site-nav" aria-label="Pages du manuel">
       <ul>
@@ -191,7 +191,7 @@
             <tbody>
               <tr><td><samp>silex &lt;version&gt;</samp></td><td>Bannière : le noyau a pris le contrôle du processeur.</td><td>—</td></tr>
               <tr><td><samp>memory: &lt;n&gt; MiB usable</samp></td><td>Mémoire <code>Usable</code> transmise par le chargeur, en Mio entiers.</td><td>—</td></tr>
-              <tr><td><samp>memory: map truncated</samp></td><td>La carte mémoire finale avait plus d'entrées que la place réservée par le chargeur (entrées relevées + 32) : les dernières ont été ignorées. Interdit dans le scénario <code>boot</code>.</td><td>Signaler, avec la sortie complète.</td></tr>
+              <tr><td><samp>memory: map truncated</samp></td><td>La carte mémoire finale avait plus d'entrées que la place réservée par le chargeur (entrées relevées + 32) : les dernières ont été ignorées. Interdit dans le scénario <code>boot</code> ; prouvé par le scénario <code>truncate</code> (chargeur compilé avec <code>selftest-truncate</code>, tableau réduit à 4 régions), où le noyau démarre quand même.</td><td>Signaler, avec la sortie complète.</td></tr>
               <tr><td><samp>paging: lower half unmapped</samp></td><td>Moitié basse retirée et vérifiée.</td><td>—</td></tr>
               <tr><td><samp>paging: physmap aliases checked</samp></td><td>Alias du texte, des données constantes, des données et de la pile du noyau dans la projection physique vérifiés dans les tables actives : pages de 4 Kio non exécutables, en lecture seule pour le texte et les constantes.</td><td>—</td></tr>
               <tr><td><samp>paging: physmap excludes non-RAM (0xa0000 unmapped)</samp></td><td>L'alias de <code>0xA0000</code> (zone VGA historique, jamais de la mémoire vive) n'est pas projeté : la projection physique ne couvre que la mémoire vive.</td><td>—</td></tr>
@@ -213,10 +213,6 @@
             </tbody>
           </table>
         </div>
-        <aside class="callout planned" aria-label="Prévu">
-          <p class="callout-title">Prévu pour 0.1.0</p>
-          <p>Un scénario prouvera la ligne <samp>memory: map truncated</samp> (fonctionnalité <code>selftest-truncate</code> du chargeur), qu'aucune exécution normale sous QEMU ne déclenche.</p>
-        </aside>
 
         <h3 id="messages-testos">Application de test <code>silex-testos</code></h3>
         <div class="table-wrap wide">
