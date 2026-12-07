@@ -1,10 +1,17 @@
 [workspace]
 resolver = "3"
-members = ["xtask", "lib/elf", "lib/boot-info", "lib/paging", "lib/uart16550"]
+members = [
+    "xtask",
+    "kernel",
+    "lib/elf",
+    "lib/boot-info",
+    "lib/paging",
+    "lib/uart16550",
+]
 default-members = ["xtask", "lib/elf", "lib/boot-info", "lib/paging", "lib/uart16550"]
 
 [workspace.package]
-version = "0.0.11"
+version = "0.0.12"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 
@@ -13,3 +20,11 @@ unsafe_op_in_unsafe_fn = "deny"
 
 [workspace.lints.clippy]
 undocumented_unsafe_blocks = "deny"
+
+# Le noyau n'a pas de mécanisme de déroulement de pile. `cargo test` ignore
+# ce réglage : les bancs de test de l'hôte déroulent toujours.
+[profile.dev]
+panic = "abort"
+
+[profile.release]
+panic = "abort"

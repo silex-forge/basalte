@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.0.12 — 2026-12-07 · « Noyau minimal »
+
+- Nouvelle crate `silex-kernel` (`kernel/`, `no_std`, `no_main`, sans
+  dépendance tierce) : point d'entrée `extern "sysv64" fn _start(&'static
+  BootInfo) -> !` ; affiche `silex <version>`, `memory: <n> MiB usable` et
+  `boot: ok` sur COM1, puis écrit `0x10` sur le port `0xf4` (arrêt de QEMU).
+- `BootInfo` invalide → `panic!("invalid boot info")` ; fonctionnalité
+  `selftest-panic` → `panic!("selftest")` après la bannière. Le gestionnaire
+  de panique écrit `panic: <message>` puis `  at <fichier>:<ligne>`, écrit
+  `0x11` sur `0xf4` et boucle sur `hlt`.
+- Ports d'E/S réels (`X86Ports`, `in`/`out`), console série derrière un verrou
+  tournant maison, macro `println!`.
+- Édition de liens : modèle de relocalisation statique pour
+  `x86_64-unknown-none` (ELF `ET_EXEC`), script `kernel/linker.ld` à
+  `0xFFFFFFFF80000000`, trois segments alignés sur 4 Kio (texte RX, données
+  constantes R, données + bss RW).
+- `panic = "abort"` dans les profils `dev` et `release` de l'espace de
+  travail (le noyau est aussi vérifié par clippy sur l'hôte).
+- `kernel` est membre de l'espace de travail mais pas de `default-members`.
+- Test `xtask` `kernel_elf_is_well_formed` : compile le noyau et vérifie son
+  ELF (exécutable, point d'entrée et segments dans la moitié haute, aucun
+  segment à la fois inscriptible et exécutable).
+
 ## 0.0.11 — 2026-12-07 · « Banc de test QEMU »
 
 - `xtask` gagne les commandes `build`, `run`, `test` et `dist` : compilation

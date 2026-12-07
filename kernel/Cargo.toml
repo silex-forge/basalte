@@ -1,0 +1,25 @@
+[package]
+name = "silex-kernel"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Noyau Silex (x86_64, no_std)"
+publish = false
+
+[[bin]]
+name = "silex-kernel"
+path = "src/main.rs"
+# Binaire autonome sans bibliothèque standard : pas de banc de test de l'hôte.
+test = false
+bench = false
+
+[features]
+# Panique volontaire juste après la bannière (scénario de test `panic`).
+selftest-panic = []
+
+[dependencies]
+silex-boot-info = { path = "../lib/boot-info" }
+silex-uart16550 = { path = "../lib/uart16550" }
+
+[lints]
+workspace = true
