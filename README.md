@@ -10,7 +10,7 @@ isolés qui ne peuvent agir que sur ce qu'on leur a explicitement confié.
 Le but à long terme : démarrer sur un bureau graphique avec gestionnaire de
 fichiers, terminal, réseau, SSH et compilateur Rust.
 
-**État : 0.0.72 — jalon 1.1 en cours.** Le jalon 1.1, premier des huit de
+**État : 0.0.73 — jalon 1.1 en cours.** Le jalon 1.1, premier des huit de
 l'étape 1, est achevé dans le code et sera publié en 0.1.0. Silex démarre
 sous QEMU, se vérifie lui-même, écrit sur le port série et sait passer la
 main à un autre système. Il n'y a pas encore de bureau, ni de processus, ni
@@ -199,11 +199,14 @@ L'étape 1 est découpée en huit jalons ; le jalon 1.N donne la version
     figurer dans son propre menu (le choisir relance Silex).
 - Disques clonés : une entrée de démarrage en forme courte (nœud « Hard
   Drive » puis fichier, comme l'écrivent Windows et `efibootmgr`) est
-  lancée depuis la première partition qui porte le même nœud (même GUID ou
-  même signature MBR, mêmes numéro, début et taille). Deux disques copiés
-  bloc à bloc ont des partitions identiques : c'est alors la première
-  trouvée par le micrologiciel qui démarre, peut-être celle de l'autre
-  disque.
+  lancée depuis la première partition qui désigne la même partition selon
+  la règle du micrologiciel de référence (EDK2) : mêmes numéro de
+  partition, format et type de signature, et même signature (16 octets de
+  GUID, ou 4 octets de signature MBR) ; le début et la taille ne comptent
+  pas, si bien qu'une partition déplacée ou agrandie qui garde son GUID
+  démarre toujours. Deux disques copiés bloc à bloc ont des partitions
+  identiques : c'est alors la première trouvée par le micrologiciel qui
+  démarre, peut-être celle de l'autre disque.
 - Hôtes exercés : la machine de développement, sous Arch Linux ; Ubuntu
   24.04 seulement par l'intégration continue, en émulation (sans KVM).
 

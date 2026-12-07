@@ -400,8 +400,12 @@ Chacun est une version livrable, testée.
     avant la décision ; seule la lecture matérielle de `CR4` reste non
     éprouvée. Une
     entrée en forme courte est lancée depuis la première partition dont le
-    nœud « Hard Drive » correspond (règle UEFI : numéro, début, taille,
-    format, type et signature) ; sur des disques clonés, ce peut être celle
+    nœud « Hard Drive » correspond (règle du micrologiciel de référence,
+    EDK2 : mêmes numéro de partition, format de partition et type de
+    signature, puis même signature — 4 octets pour MBR, 16 pour un GUID ;
+    un type de signature 0, « aucune », ne correspond jamais ; début et
+    taille ne comptent pas, une partition déplacée ou agrandie qui garde sa
+    signature reste la même) ; sur des disques clonés, ce peut être celle
     de l'autre disque. Une entrée est Silex lui-même si elle désigne son
     fichier sur sa partition ; deux cas restent imparfaits : une entrée
     sans nœud « Hard Drive » qui désigne ce fichier est cachée même si elle

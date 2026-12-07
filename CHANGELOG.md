@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.0.73 — 2026-12-07 · « partitions reconnues comme le micrologiciel les reconnaît »
+
+- `same_partition` (`silex-bootmenu`) suit la règle d'EDK2 : mêmes numéro
+  de partition, format de partition et type de signature, puis même
+  signature (4 octets pour MBR, 16 pour un GUID). Le début et la taille ne
+  comptent plus : une partition déplacée ou agrandie qui garde son GUID est
+  toujours trouvée (le micrologiciel la démarre, Silex affichait
+  `cannot start`). Un type de signature autre que MBR ou GUID (0,
+  « aucune », notamment) ne correspond jamais, pas même à lui-même.
+- Tests de l'hôte : un nœud qui ne diffère que par le début ou la taille
+  correspond (GPT et MBR, et par `matches_partition`) ; numéro, format ou
+  type de signature différents ne correspondent pas ; types 0, 3 et 0xFF
+  ne correspondent jamais.
+- README (limites), conception et guide de l'administrateur décrivent la
+  règle d'EDK2 au lieu d'une « règle UEFI » qui n'en était pas une.
+
 ## 0.0.72 — 2026-12-07 · « projection physique bornée à sa fenêtre »
 
 - La projection physique ne reçoit plus que les adresses physiques sous

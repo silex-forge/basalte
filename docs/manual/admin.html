@@ -15,7 +15,7 @@
     <p class="brand">
       <a href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><path class="logo-stone" d="M5 22 10 9.5 20 6.5 26.5 14.5 23.5 25.5 11.5 27.5Z"/><path class="logo-spark" d="M25 1.5l1.3 3.4 3.4 1.3-3.4 1.3L25 10.9l-1.3-3.4-3.4-1.3 3.4-1.3z"/></svg>Silex</a>
       <span class="sub">Manuel</span>
-      <span class="version">0.0.72</span>
+      <span class="version">0.0.73</span>
     </p>
     <nav class="site-nav" aria-label="Pages du manuel">
       <ul>
@@ -204,10 +204,10 @@ archive : /chemin/du/dépôt/target/dist/silex-&lt;version&gt;-esp.tar.gz</code>
         <p>L'application de test <code>silex-testos</code>, elle, écrit <code>Boot0100</code> et <code>BootOrder</code>, mais uniquement dans la copie des variables d'un scénario de test ; elle n'est jamais livrée.</p>
 
         <h3 id="chemins-courts">Chemins courts</h3>
-        <p>Windows et <code>efibootmgr</code> écrivent souvent des chemins « courts » : ils commencent par le nœud « Hard Drive » de la partition (numéro, début, taille, signature), sans le chemin matériel qui y mène, puis le fichier — par exemple <code>HD(1,GPT,…)/\EFI\Microsoft\Boot\bootmgfw.efi</code>. <code>LoadImage</code> ne sait pas les résoudre. Le chargeur de Silex cherche donc, parmi les volumes portant un système de fichiers, la <strong>première</strong> partition dont le nœud « Hard Drive » désigne la même partition selon la règle UEFI (fonction <code>same_partition</code> de <code>silex-bootmenu</code>) : mêmes numéro, début et taille, mêmes format de partition et type de signature, et même signature — ses 16 octets (GUID) pour GPT, ses 4 premiers seulement pour MBR. Il reconstruit alors le chemin complet (dans un tampon de 2 Kio). Sans partition correspondante, le lancement échoue avec <samp>boot: error: cannot start &lt;description&gt;</samp>. Les chemins complets sont passés tels quels.</p>
+        <p>Windows et <code>efibootmgr</code> écrivent souvent des chemins « courts » : ils commencent par le nœud « Hard Drive » de la partition (numéro, début, taille, signature, format, type de signature), sans le chemin matériel qui y mène, puis le fichier — par exemple <code>HD(1,GPT,…)/\EFI\Microsoft\Boot\bootmgfw.efi</code>. <code>LoadImage</code> ne sait pas les résoudre. Le chargeur de Silex cherche donc, parmi les volumes portant un système de fichiers, la <strong>première</strong> partition dont le nœud « Hard Drive » désigne la même partition selon la règle du micrologiciel de référence, EDK2 (fonction <code>same_partition</code> de <code>silex-bootmenu</code>) : mêmes numéro de partition, format de partition et type de signature, puis même signature — ses 16 octets pour un GUID, ses 4 premiers seulement pour MBR. Un type de signature 0 (« aucune ») ne correspond jamais. Le début et la taille de la partition ne comptent pas : une partition déplacée ou agrandie qui garde son GUID (ou, en MBR, sa signature de disque et son numéro) est toujours trouvée, comme par le micrologiciel. Il reconstruit alors le chemin complet (dans un tampon de 2 Kio). Sans partition correspondante, le lancement échoue avec <samp>boot: error: cannot start &lt;description&gt;</samp>. Les chemins complets sont passés tels quels.</p>
         <aside class="callout warning" aria-label="Attention">
           <p class="callout-title">Disques clonés</p>
-          <p>Deux disques copiés bloc à bloc portent des partitions identiques (même GUID ou même signature MBR, mêmes numéro, début et taille) : la première trouvée par le micrologiciel est utilisée, peut-être celle de l'autre disque. Ce comportement est aussi décrit dans le README.</p>
+          <p>Deux disques copiés bloc à bloc portent des partitions identiques (même GUID, ou même signature MBR et même numéro) : la première trouvée par le micrologiciel est utilisée, peut-être celle de l'autre disque. Ce comportement est aussi décrit dans le README.</p>
         </aside>
 
         <h3 id="secure-boot">Secure Boot</h3>
