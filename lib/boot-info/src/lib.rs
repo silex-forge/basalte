@@ -22,6 +22,13 @@ pub const KERNEL_BASE: u64 = 0xFFFF_FFFF_8000_0000;
 /// `PHYS_OFFSET + p` ; les trous (périphériques, zones réservées) n'y sont
 /// pas projetés.
 pub const PHYS_OFFSET: u64 = 0xFFFF_8000_0000_0000;
+/// Fin (exclue) des adresses physiques que la projection physique peut
+/// recevoir : `PHYS_OFFSET + p` reste sous `KERNEL_BASE`. La mémoire vive
+/// au-delà (adresses physiques de plus de 47 bits) n'est pas projetée, et
+/// le noyau la reçoit `Reserved` (voir `reserve_unmapped`).
+pub const PHYSMAP_LIMIT: u64 = KERNEL_BASE - PHYS_OFFSET;
+// La pile du noyau et sa page de garde sont au-dessus de `KERNEL_BASE`.
+const _: () = assert!(KERNEL_BASE < KERNEL_STACK_TOP - (KERNEL_STACK_PAGES + 1) * PAGE_SIZE);
 /// Sommet (exclu) de la pile du noyau.
 pub const KERNEL_STACK_TOP: u64 = 0xFFFF_FFFF_C000_0000;
 /// Taille de la pile du noyau en pages : 64 Kio, page de garde en dessous.
@@ -440,34 +447,6 @@ pub fn non_ram_check(regions: &[MemoryRegion], truncated: bool, addr: u64) -> No
     } else {
         NonRamCheck::Check
     }
-}
-
-/// Échec de `physmap_end`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PhysmapEndError {
-    /// Aucune région non vide de mémoire vive : rien à projeter.
-    NoRam,
-    /// La fin arrondie dépasse `u64::MAX`.
-    Overflow,
-}
-
-/// Fin (exclue) du parcours de la projection physique : fin de la plus
-/// haute région de mémoire vive non vide (`MemoryKind::is_ram_like`),
-/// arrondie au multiple supérieur de `align` (une puissance de deux,
-/// typiquement 2 Mio). Rien n'est projeté au-delà ; en deçà, seule la
-/// mémoire vive l'est.
-pub fn physmap_end(
-    regions: impl IntoIterator<Item = MemoryRegion>,
-    align: u64,
-) -> Result<u64, PhysmapEndError> {
-    regions
-        .into_iter()
-        .filter(|r| r.kind.is_ram_like() && r.page_count != 0)
-        .map(|r| r.end())
-        .max()
-        .ok_or(PhysmapEndError::NoRam)?
-        .checked_next_multiple_of(align)
-        .ok_or(PhysmapEndError::Overflow)
 }
 
 #[cfg(test)]
@@ -905,24 +884,12 @@ mod tests {
     const MIB: u64 = 1024 * 1024;
 
     #[test]
-    fn physmap_ends_at_the_highest_ram_like_region_rounded_to_the_chunk() {
-        for kind in [Usable, Loader, Kernel, AcpiReclaimable, AcpiNvs] {
-            let r = [region(0, 16, Usable), region(8 * MIB, 1, kind)];
-            assert_eq!(physmap_end(r, 2 * MIB), Ok(10 * MIB), "{kind:?}");
-        }
-    }
-
-    #[test]
-    fn physmap_ignores_reserved_regions_above_ram() {
-        let r = [
-            region(0, 256, Usable),
-            region(0xE000_0000, 0x1_0000, Reserved),
-            region(0xFFC0_0000, 1024, Reserved),
-        ];
-        assert_eq!(physmap_end(r, 2 * MIB), Ok(2 * MIB));
-        // Une région réservée sous la RAM reste couverte.
-        let r = [region(MIB, 1, Reserved), region(4 * MIB, 512, Usable)];
-        assert_eq!(physmap_end(r, 2 * MIB), Ok(6 * MIB));
+    fn physmap_limit_keeps_the_physical_mapping_below_the_kernel() {
+        // `PHYS_OFFSET + p` reste sous `KERNEL_BASE` pour toute adresse
+        // physique `p` projetée, donc loin de la pile et de sa page de garde.
+        assert_eq!(PHYS_OFFSET + PHYSMAP_LIMIT, KERNEL_BASE);
+        assert_eq!(PHYSMAP_LIMIT, 0x7FFF_8000_0000);
+        assert_eq!(PHYSMAP_LIMIT % (2 * MIB), 0);
     }
 
     #[test]
@@ -1048,28 +1015,5 @@ mod tests {
             freed_verdict(Some(u64::MAX), Some(0)),
             FreedVerdict::Overfreed(u64::MAX)
         );
-    }
-
-    #[test]
-    fn physmap_end_of_an_aligned_region_is_unchanged() {
-        assert_eq!(physmap_end([region(0, 512, Usable)], 2 * MIB), Ok(2 * MIB));
-    }
-
-    #[test]
-    fn physmap_end_without_ram_is_an_error() {
-        assert_eq!(physmap_end([], 2 * MIB), Err(PhysmapEndError::NoRam));
-        let r = [region(0, 4, Reserved), region(0xE000_0000, 16, Reserved)];
-        assert_eq!(physmap_end(r, 2 * MIB), Err(PhysmapEndError::NoRam));
-        // Une région de RAM vide ne compte pas non plus.
-        assert_eq!(
-            physmap_end([region(0x10_0000, 0, Usable)], 2 * MIB),
-            Err(PhysmapEndError::NoRam)
-        );
-    }
-
-    #[test]
-    fn physmap_end_overflow_is_an_error() {
-        let top = [region(u64::MAX - 0x1FFF, 1, Usable)];
-        assert_eq!(physmap_end(top, 2 * MIB), Err(PhysmapEndError::Overflow));
     }
 }

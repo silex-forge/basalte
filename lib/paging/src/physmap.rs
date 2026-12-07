@@ -243,6 +243,92 @@ impl RamRanges {
     }
 }
 
+/// Mémoire vive que la projection physique couvre : les trames entières
+/// des plages de mémoire vive (voir `RamRanges`) sous `limit`, fin (exclue)
+/// des adresses physiques que la projection peut recevoir. Ce qui est
+/// au-delà n'est ni retenu, ni parcouru, ni projeté, ni couvert.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PhysicalMemory {
+    ram: RamRanges,
+    limit: u64,
+}
+
+impl PhysicalMemory {
+    pub const fn new(limit: u64) -> Self {
+        Self {
+            ram: RamRanges::new(),
+            limit,
+        }
+    }
+
+    /// Retient la partie de `range` sous la limite (voir `RamRanges::push`).
+    pub fn push(&mut self, range: RamRange) -> Result<(), MapFailure> {
+        let start = range.start.as_u64();
+        if start >= self.limit {
+            return Ok(());
+        }
+        let len = range.len.min(self.limit - start);
+        self.ram.push(RamRange::new(start, len))
+    }
+
+    /// Vrai si aucune trame de mémoire vive n'est retenue : rien à projeter.
+    pub fn is_empty(&self) -> bool {
+        self.ram.as_slice().is_empty()
+    }
+
+    /// Vrai si la projection couvre tout `[start, start + len)`.
+    pub fn covers(&self, start: u64, len: u64) -> bool {
+        self.ram.covers(start, len)
+    }
+
+    /// Décisions de la projection (voir `physmap_page`), par adresse
+    /// croissante, pour les seuls blocs de 2 Mio qui contiennent de la
+    /// mémoire vive retenue : d'une plage, le parcours saute au début du
+    /// bloc où commence la suivante. Le nombre de pas dépend donc de la
+    /// taille de la mémoire vive (au plus 512 par bloc), jamais de
+    /// l'adresse la plus haute ni des trous.
+    pub fn pages<'a>(&'a self, kernel: &'a [KernelRange]) -> PhysmapPages<'a> {
+        PhysmapPages {
+            kernel,
+            ram: self.ram.as_slice(),
+            next: Some(0),
+        }
+    }
+}
+
+/// Parcours de `PhysicalMemory::pages` : `(adresse, décision)`.
+pub struct PhysmapPages<'a> {
+    kernel: &'a [KernelRange],
+    /// Triées, disjointes, non contiguës (invariant de `RamRanges`).
+    ram: &'a [RamRange],
+    /// Prochaine adresse à décider ; `None` une fois le sommet dépassé.
+    next: Option<u64>,
+}
+
+impl Iterator for PhysmapPages<'_> {
+    type Item = (PhysAddr, PhysmapPage);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let cursor = self.next?;
+        // Première plage qui finit après `cursor` ; aucune : fini.
+        let index = self
+            .ram
+            .partition_point(|r| end_of(r) <= u128::from(cursor));
+        let Some(range) = self.ram.get(index) else {
+            self.next = None;
+            return None;
+        };
+        // Les octets entre `cursor` et le bloc où commence `range` ne sont
+        // pas de la mémoire vive : sautés. Si `cursor` est déjà dans ce bloc
+        // (pages de 4 Kio d'un bloc découpé), il reste où il est.
+        let chunk_mask = !(PageSize::Size2M.bytes() - 1);
+        let addr = cursor.max(range.start.as_u64() & chunk_mask);
+        let page = physmap_page(self.kernel, self.ram, PhysAddr::new(addr));
+        self.next = addr.checked_add(page.size().bytes());
+        Some((PhysAddr::new(addr), page))
+    }
+}
+
 /// Défaut de l'alias, dans la projection physique, d'une adresse du noyau.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum AliasError {
@@ -339,6 +425,7 @@ pub fn check_physmap_alias<T: TableAccess>(
 #[cfg(test)]
 mod tests {
     use std::string::ToString;
+    use std::vec::Vec;
 
     use super::*;
 
@@ -726,6 +813,154 @@ mod tests {
         assert!(!RamRanges::new().covers(0, 0x1000));
         // Rien à couvrir : vrai.
         assert!(RamRanges::new().covers(0x1234, 0));
+    }
+
+    /// Mémoire vive faite des plages `ram`, bornée par `limit`.
+    fn memory(limit: u64, ranges: &[RamRange]) -> PhysicalMemory {
+        let mut memory = PhysicalMemory::new(limit);
+        for range in ranges {
+            memory.push(*range).unwrap();
+        }
+        memory
+    }
+
+    /// Décisions du parcours, dans l'ordre : `(adresse, décision)`.
+    fn walk(memory: &PhysicalMemory, kernel: &[KernelRange]) -> Vec<(u64, PhysmapPage)> {
+        memory
+            .pages(kernel)
+            .map(|(addr, page)| (addr.as_u64(), page))
+            .collect()
+    }
+
+    const MAPPED_2M: PhysmapPage = PhysmapPage::Mapped {
+        size: PageSize::Size2M,
+        writable: true,
+    };
+
+    #[test]
+    fn the_walk_costs_steps_for_ram_not_for_holes() {
+        // Deux plages de 4 Mio, l'une à 0, l'autre à 2^51 : quatre pas,
+        // autant que pour 8 Mio de mémoire vive d'un seul tenant ; le trou
+        // de 2^51 octets entre les deux ne coûte rien.
+        let high = 1 << 51;
+        let m = memory(1 << 52, &[ram(0, 4 * MIB), ram(high, 4 * MIB)]);
+        assert_eq!(
+            walk(&m, &[]),
+            [
+                (0, MAPPED_2M),
+                (2 * MIB, MAPPED_2M),
+                (high, MAPPED_2M),
+                (high + 2 * MIB, MAPPED_2M),
+            ]
+        );
+        let low = memory(1 << 52, &[ram(0, 8 * MIB)]);
+        assert_eq!(low.pages(&[]).count(), 4);
+        // Sans mémoire vive, ou avec une plage vide : aucun pas.
+        assert!(memory(1 << 52, &[]).is_empty());
+        let empty = memory(1 << 52, &[ram(0x10_0000, 0)]);
+        assert!(empty.is_empty());
+        assert_eq!(empty.pages(&[]).count(), 0);
+    }
+
+    #[test]
+    fn a_range_above_the_window_costs_nothing_and_is_not_covered() {
+        use silex_boot_info::{MemoryKind, MemoryRegion, PHYSMAP_LIMIT, reserve_unmapped};
+        // Une seule région de mémoire vive (descripteur fantaisiste), à
+        // 2^51 : au-dessus de la fenêtre de la projection physique.
+        let high = 1 << 51;
+        assert!(high >= PHYSMAP_LIMIT);
+        let m = memory(PHYSMAP_LIMIT, &[ram(high, 4 * MIB)]);
+        assert!(m.is_empty(), "rien de projetable : no usable memory");
+        assert_eq!(m.pages(&[]).count(), 0);
+        assert!(!m.covers(high, 4 * MIB));
+        // Avec de la mémoire vive basse en plus : seule celle-ci est
+        // parcourue, et le noyau reçoit la région haute `Reserved`.
+        let m = memory(PHYSMAP_LIMIT, &[ram(0, 2 * MIB), ram(high, 4 * MIB)]);
+        assert!(!m.is_empty());
+        assert_eq!(walk(&m, &[]), [(0, MAPPED_2M)]);
+        let mut regions = [
+            MemoryRegion {
+                start: 0,
+                page_count: 512,
+                kind: MemoryKind::Usable,
+            },
+            MemoryRegion {
+                start: high,
+                page_count: 1024,
+                kind: MemoryKind::Usable,
+            },
+        ];
+        assert!(reserve_unmapped(&mut regions, |s, l| m.covers(s, l)));
+        assert_eq!(regions[0].kind, MemoryKind::Usable);
+        assert_eq!(regions[1].kind, MemoryKind::Reserved);
+    }
+
+    #[test]
+    fn a_range_crossing_the_window_is_mapped_up_to_its_end_only() {
+        use silex_boot_info::PHYSMAP_LIMIT;
+        let start = PHYSMAP_LIMIT - 2 * MIB - 0x1000;
+        let m = memory(PHYSMAP_LIMIT, &[ram(start, 8 * MIB)]);
+        let pages = walk(&m, &[]);
+        // Le bloc où commence la plage est découpé (sa première trame vive
+        // est sa dernière), le dernier bloc de la fenêtre est entier, rien
+        // au-delà.
+        assert_eq!(pages.last(), Some(&(PHYSMAP_LIMIT - 2 * MIB, MAPPED_2M)));
+        assert!(
+            pages
+                .iter()
+                .all(|(addr, page)| addr + page.size().bytes() <= PHYSMAP_LIMIT)
+        );
+        assert!(m.covers(start, 2 * MIB + 0x1000));
+        assert!(!m.covers(start, 2 * MIB + 0x2000));
+        assert!(!m.covers(PHYSMAP_LIMIT, 0x1000));
+    }
+
+    #[test]
+    fn the_walk_decides_like_a_walk_over_every_block() {
+        // Mêmes décisions que le parcours de tous les blocs depuis 0 (trous
+        // compris) : trames du noyau et leurs droits, pages de 2 Mio ou de
+        // 4 Kio, trames en partie vives jamais posées.
+        let ranges = [
+            ram(0, 0xA_0000),
+            ram(0x10_0000, 7 * MIB),
+            ram(8 * MIB + 0x1800, 0x3000),
+            ram(12 * MIB, 4 * MIB - 0x1000),
+            ram(20 * MIB, 2 * MIB),
+        ];
+        let kernel = [
+            range(2 * MIB + 0x3000, 0x2000, false),
+            range(2 * MIB + 0x5000, 0x1000, true),
+            range(12 * MIB, 0x1000, false),
+        ];
+        let m = memory(1 << 47, &ranges);
+        let mut every_block = Vec::new();
+        let mut phys = 0;
+        while phys < 24 * MIB {
+            let page = physmap_page(&kernel, m.ram.as_slice(), PhysAddr::new(phys));
+            if let PhysmapPage::Mapped { .. } = page {
+                every_block.push((phys, page));
+            }
+            phys += page.size().bytes();
+        }
+        let mapped: Vec<_> = walk(&m, &kernel)
+            .into_iter()
+            .filter(|(_, page)| matches!(page, PhysmapPage::Mapped { .. }))
+            .collect();
+        assert_eq!(mapped, every_block);
+        assert!(mapped.contains(&(
+            2 * MIB + 0x3000,
+            PhysmapPage::Mapped {
+                size: PageSize::Size4K,
+                writable: false
+            }
+        )));
+        assert!(!mapped.iter().any(|(addr, _)| *addr == 8 * MIB + 0x1000));
+        // Aucun pas dans les blocs sans mémoire vive (16 à 20 Mio).
+        assert!(
+            walk(&m, &kernel)
+                .iter()
+                .all(|(addr, _)| !(16 * MIB..20 * MIB).contains(addr))
+        );
     }
 
     #[test]

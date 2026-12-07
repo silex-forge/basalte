@@ -14,8 +14,8 @@ pub use mapper::{
     root_from_cr3, translate, uses_five_level_paging, visit_tables,
 };
 pub use physmap::{
-    AliasError, KernelRange, MAX_RAM_RANGES, PhysmapPage, RamRange, RamRanges, check_physmap_alias,
-    physmap_page,
+    AliasError, KernelRange, MAX_RAM_RANGES, PhysicalMemory, PhysmapPage, PhysmapPages, RamRange,
+    RamRanges, check_physmap_alias, physmap_page,
 };
 pub use segment::{KernelRanges, MAX_KERNEL_RANGES, MapFailure, SegmentPages, plan_segment};
 

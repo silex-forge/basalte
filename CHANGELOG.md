@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.0.72 — 2026-12-07 · « projection physique bornée à sa fenêtre »
+
+- La projection physique ne reçoit plus que les adresses physiques sous
+  `PHYSMAP_LIMIT` (`KERNEL_BASE − PHYS_OFFSET`, nouvelle constante de
+  `silex-boot-info`) : `PHYS_OFFSET + p` reste sous `KERNEL_BASE`, loin de
+  la pile du noyau et de sa page de garde, même avec des adresses
+  physiques de 52 bits. La mémoire vive au-delà n'est ni retenue ni
+  projetée ; la comparaison de la carte finale la transmet `Reserved`
+  (drapeau `BOOT_INFO_UNMAPPED_RESERVED`).
+- Le parcours de la projection ne visite plus que les blocs de 2 Mio qui
+  contiennent de la mémoire vive : d'une plage, il saute au bloc où
+  commence la suivante. Un descripteur fantaisiste à 2^51 ne coûte plus
+  des milliards de pas. Nouveau type pur `silex_paging::PhysicalMemory`
+  (plages bornées, `pages`, `covers`), qui remplace `physmap_end` (retiré).
+- Tests de l'hôte : pas comptés pour une plage à 2^51 (aucun, rien de
+  couvert, région transmise `Reserved`), plage à cheval sur la limite,
+  décisions identiques à un parcours de tous les blocs (droits des trames
+  du noyau, 2 Mio ou 4 Kio, trames en partie vives jamais posées).
+- Conception, plan et guide du développeur (étapes « projection
+  physique » et « carte mémoire », constante `PHYSMAP_LIMIT`), référence
+  (`no usable memory`) mis à jour.
+
 ## 0.0.71 — 2026-12-07 · « un README pour qui découvre Silex »
 
 - README réécrit pour une personne qui découvre le projet : présentation

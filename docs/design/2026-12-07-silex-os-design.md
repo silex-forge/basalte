@@ -420,8 +420,13 @@ Chacun est une version livrable, testée.
     refusé), la pile (16 pages RW NX `global` sous `KERNEL_STACK_TOP`, page
     de garde en dessous) et, à `PHYS_OFFSET`, la mémoire vive et elle
     seule : les régions `Usable`, `Loader`, `Kernel`, `AcpiReclaimable` et
-    `AcpiNvs` de la carte relevée après l'allocation du noyau, jusqu'à la
-    fin de la plus haute d'entre elles (jamais exécutable ; un bloc de
+    `AcpiNvs` de la carte relevée après l'allocation du noyau, sous
+    `PHYSMAP_LIMIT` = `KERNEL_BASE − PHYS_OFFSET` (128 Tio moins 2 Gio :
+    `PHYS_OFFSET + p` reste sous `KERNEL_BASE`, loin de la pile et de sa
+    page de garde ; la mémoire vive au-delà n'est pas projetée et le noyau
+    la reçoit `Reserved`, voir ci-dessous), seuls les blocs de 2 Mio qui
+    contiennent de la mémoire vive étant parcourus — un trou ne coûte rien,
+    quelle que soit sa taille (jamais exécutable ; un bloc de
     2 Mio entièrement vif et sans trame du noyau est une page de 2 Mio
     inscriptible ; un bloc sans mémoire vive n'est pas projeté ; tout autre
     bloc est découpé en pages de 4 Kio, posées pour ses seules trames
@@ -450,7 +455,7 @@ Chacun est une version livrable, testée.
     `FramebufferInfo.addr` est une adresse physique que le noyau ne doit pas
     lire à travers `PHYS_OFFSET` tant qu'un jalon ultérieur ne l'a
     pas projetée (avec les droits d'un périphérique). La carte doit contenir
-    de la mémoire vive, sinon le chargement est refusé (`cannot map
+    de la mémoire vive sous `PHYSMAP_LIMIT`, sinon le chargement est refusé (`cannot map
     kernel: no usable memory`). `rsp = KERNEL_STACK_TOP − 8` : une adresse
     de retour nulle est empilée, donc `rsp % 16 == 8` comme après un
     `call` ; `rdi` =
