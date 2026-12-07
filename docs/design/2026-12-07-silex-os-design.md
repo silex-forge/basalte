@@ -18,7 +18,7 @@ Le système s'appelle **Silex**.
 
 ### Objectifs
 
-- Un micro-noyau à capacités écrit de zéro en Rust.
+- Un micro-noyau à capacités écrit de zéro en Rust (voie A).
 - Tout ce qui n'est pas mémoire / ordonnancement / messages / capacités vit
   dans des processus utilisateur isolés (pilotes, fichiers, réseau, fenêtrage,
   SSH).
@@ -368,7 +368,7 @@ Chacun est une version livrable, testée.
   qui en a besoin : le chargeur de 0.1.0 ne charge que le noyau.
 - **Démarrage des autres systèmes** : le chargeur doit pouvoir lancer
   les autres systèmes présents sur la machine (Windows, Linux…).
-  pour la manière :
+  La manière retenue :
   - Source des entrées : les entrées de démarrage que le firmware connaît
     déjà (variables UEFI `BootOrder` et `Boot####`). Windows et les
     distributions Linux s'y inscrivent à l'installation. On ne garde que les

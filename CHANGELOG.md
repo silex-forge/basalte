@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.0.70 — 2026-12-07 · « documents publiables »
+
+- Le document de conception et le plan du jalon 1.1 sont relus pour la
+  publication, dans `docs/design` et `docs/plans` : chaque décision garde
+  ses raisons et son contenu ; la section 8 de la conception devient
+  « Décisions du projet » ; le plan reste le récit de la construction du
+  jalon 1.1, notes « Amendé en … » comprises.
+- Aucun contenu technique modifié.
+
 ## 0.0.69 — 2026-12-07 · « intégration continue »
 
 - Nouveau workflow `.github/workflows/ci.yml` (`CI`) : à chaque poussée,
