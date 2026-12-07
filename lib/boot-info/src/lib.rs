@@ -5,7 +5,10 @@
 /// Signature de `BootInfo` : « SILEX_BI ».
 pub const BOOT_INFO_MAGIC: u64 = 0x5349_4C45_585F_4249;
 /// Version du format de `BootInfo`.
-pub const BOOT_INFO_VERSION: u32 = 2;
+pub const BOOT_INFO_VERSION: u32 = 3;
+/// Bit 0 de `BootInfo::flags` : la carte du firmware avait plus d'entrées
+/// que la place réservée, les régions transmises n'en sont qu'une partie.
+pub const BOOT_INFO_TRUNCATED: u32 = 1 << 0;
 /// Adresse virtuelle de base du noyau.
 pub const KERNEL_BASE: u64 = 0xFFFF_FFFF_8000_0000;
 /// Début de la projection de toute la mémoire physique.
@@ -85,9 +88,11 @@ pub struct FramebufferInfo {
 pub struct BootInfo {
     pub magic: u64,
     pub version: u32,
-    /// La carte du firmware avait plus d'entrées que la place réservée :
-    /// les régions transmises n'en sont qu'une partie.
-    pub truncated: bool,
+    /// Drapeaux (`BOOT_INFO_TRUNCATED`) ; les autres bits sont réservés et
+    /// mis à zéro. Un entier plutôt qu'un `bool` : quels que soient les
+    /// octets qu'y laisse un chargeur d'une autre version, la valeur reste
+    /// valide pour Rust.
+    pub flags: u32,
     /// Début de la projection physique (`PHYS_OFFSET`).
     pub phys_offset: u64,
     /// Tableau de régions, à une adresse de la projection physique. Jamais
@@ -100,10 +105,22 @@ pub struct BootInfo {
 }
 
 impl BootInfo {
-    /// Vrai si la signature et la version sont celles attendues.
-    pub fn is_valid(&self) -> bool {
-        self.magic == BOOT_INFO_MAGIC && self.version == BOOT_INFO_VERSION
+    /// Vrai si la carte mémoire transmise est tronquée.
+    pub fn is_truncated(&self) -> bool {
+        self.flags & BOOT_INFO_TRUNCATED != 0
     }
+}
+
+/// Vrai si la signature `magic` et la version `version`, lues par le noyau
+/// avant de considérer la structure comme un `BootInfo`, sont celles
+/// attendues : seule une structure de ce format a des champs valides.
+pub fn is_valid_header(magic: u64, version: u32) -> bool {
+    magic == BOOT_INFO_MAGIC && version == BOOT_INFO_VERSION
+}
+
+/// Drapeaux de `BootInfo` pour une carte tronquée ou non.
+pub const fn boot_flags(truncated: bool) -> u32 {
+    if truncated { BOOT_INFO_TRUNCATED } else { 0 }
 }
 
 /// Total des octets de mémoire `Usable` (saturé à `u64::MAX`).
@@ -269,7 +286,7 @@ mod tests {
         BootInfo {
             magic,
             version,
-            truncated: false,
+            flags: 0,
             phys_offset: PHYS_OFFSET,
             regions_ptr: core::ptr::null(),
             regions_len: 0,
@@ -354,10 +371,25 @@ mod tests {
     }
 
     #[test]
-    fn is_valid_rejects_wrong_magic_and_version() {
-        assert!(info(BOOT_INFO_MAGIC, BOOT_INFO_VERSION).is_valid());
-        assert!(!info(BOOT_INFO_MAGIC ^ 1, BOOT_INFO_VERSION).is_valid());
-        assert!(!info(BOOT_INFO_MAGIC, BOOT_INFO_VERSION + 1).is_valid());
+    fn header_validity_rejects_wrong_magic_and_version() {
+        assert!(is_valid_header(BOOT_INFO_MAGIC, BOOT_INFO_VERSION));
+        assert!(!is_valid_header(BOOT_INFO_MAGIC ^ 1, BOOT_INFO_VERSION));
+        assert!(!is_valid_header(BOOT_INFO_MAGIC, BOOT_INFO_VERSION + 1));
+        assert!(!is_valid_header(BOOT_INFO_MAGIC, BOOT_INFO_VERSION - 1));
+    }
+
+    #[test]
+    fn truncation_is_bit_0_of_the_flags() {
+        assert_eq!(BOOT_INFO_TRUNCATED, 1);
+        assert_eq!(boot_flags(false), 0);
+        assert_eq!(boot_flags(true), BOOT_INFO_TRUNCATED);
+        let mut bi = info(BOOT_INFO_MAGIC, BOOT_INFO_VERSION);
+        assert!(!bi.is_truncated());
+        bi.flags = boot_flags(true);
+        assert!(bi.is_truncated());
+        // Les bits réservés n'en tiennent pas lieu.
+        bi.flags = !BOOT_INFO_TRUNCATED;
+        assert!(!bi.is_truncated());
     }
 
     #[test]
@@ -393,10 +425,13 @@ mod tests {
     fn shared_layout_is_pinned() {
         assert_eq!(core::mem::size_of::<FramebufferInfo>(), 24);
         assert_eq!(core::mem::size_of::<BootInfo>(), 72);
-        assert_eq!(BOOT_INFO_VERSION, 2);
-        // `truncated` occupe le bourrage qui suivait `version`.
+        assert_eq!(core::mem::align_of::<BootInfo>(), 8);
+        assert_eq!(BOOT_INFO_VERSION, 3);
+        // `flags` occupe le bourrage qui suivait `version`.
+        assert_eq!(core::mem::offset_of!(BootInfo, magic), 0);
         assert_eq!(core::mem::offset_of!(BootInfo, version), 8);
-        assert_eq!(core::mem::offset_of!(BootInfo, truncated), 12);
+        assert_eq!(core::mem::offset_of!(BootInfo, flags), 12);
+        assert_eq!(core::mem::size_of_val(&info(0, 0).flags), 4);
         assert_eq!(core::mem::offset_of!(BootInfo, phys_offset), 16);
         assert_eq!(core::mem::offset_of!(BootInfo, regions_ptr), 24);
         assert_eq!(core::mem::offset_of!(BootInfo, regions_len), 32);

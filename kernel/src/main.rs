@@ -11,7 +11,7 @@ mod takeover;
 use core::fmt::Write;
 use core::panic::PanicInfo;
 
-use silex_boot_info::{BootInfo, MemoryRegion, usable_bytes};
+use silex_boot_info::{BootInfo, MemoryRegion, is_valid_header, usable_bytes};
 use silex_uart16550::{COM1, Uart};
 
 use exit::{ExitCode, exit_qemu};
@@ -19,23 +19,26 @@ use port::X86Ports;
 
 const BYTES_PER_MIB: u64 = 1024 * 1024;
 
-/// Point d'entrée, appelé par le chargeur avec `rsp = KERNEL_STACK_TOP`,
-/// interruptions coupées et NX actif. Commence par reprendre la main sur
-/// le processeur (GDT, IDT, retrait de la moitié basse) : ensuite, plus rien
-/// de la moitié basse n'est accessible.
+/// Point d'entrée, appelé par le chargeur avec `rsp = KERNEL_STACK_TOP - 8`
+/// (adresse de retour nulle empilée, comme après un `call`), interruptions
+/// coupées et NX actif. Commence par reprendre la main sur le processeur
+/// (GDT, IDT, retrait de la moitié basse) : ensuite, plus rien de la moitié
+/// basse n'est accessible.
+///
+/// `boot_info` arrive en pointeur brut : sa signature et sa version sont lues
+/// champ par champ avant qu'une référence `&BootInfo` n'existe (voir
+/// `boot_info`).
 #[unsafe(no_mangle)]
-pub extern "sysv64" fn _start(boot_info: &'static BootInfo) -> ! {
+pub extern "sysv64" fn _start(boot_info: *const BootInfo) -> ! {
     takeover::take_over();
     println!("silex {}", env!("CARGO_PKG_VERSION"));
     if cfg!(feature = "selftest-panic") {
         panic!("selftest");
     }
-    if !boot_info.is_valid() {
-        panic!("invalid boot info");
-    }
+    let boot_info = validated_boot_info(boot_info);
     let usable = usable_bytes(regions(boot_info));
     println!("memory: {} MiB usable", usable / BYTES_PER_MIB);
-    if boot_info.truncated {
+    if boot_info.is_truncated() {
         println!("memory: map truncated");
     }
     if !takeover::lower_half_is_unmapped() {
@@ -52,6 +55,33 @@ pub extern "sysv64" fn _start(boot_info: &'static BootInfo) -> ! {
     exit_qemu(ExitCode::Success)
 }
 
+/// `BootInfo` reçu du chargeur, après vérification de sa signature et de sa
+/// version ; panique `invalid boot info` sinon.
+fn validated_boot_info(ptr: *const BootInfo) -> &'static BootInfo {
+    if ptr.is_null() || !ptr.is_aligned() {
+        panic!("invalid boot info: bad address");
+    }
+    // SAFETY: contrat du chargeur, quelle que soit sa version : `ptr` désigne
+    // dans la projection physique au moins les 12 premiers octets d'un
+    // `BootInfo` (signature `u64` puis version `u32`), jamais libérés. Seuls
+    // ces deux entiers sont lus, par des lectures brutes sans référence à la
+    // structure entière : tout motif de bits y est valide.
+    let (magic, version) = unsafe {
+        (
+            (&raw const (*ptr).magic).read(),
+            (&raw const (*ptr).version).read(),
+        )
+    };
+    if !is_valid_header(magic, version) {
+        panic!("invalid boot info");
+    }
+    // SAFETY: signature et version vérifiées : la structure a été écrite par
+    // un chargeur de ce format, qui y a placé des valeurs valides pour chaque
+    // champ (énumérations comprises) ; elle reste en mémoire `LOADER_DATA`
+    // réservée, jamais modifiée ni libérée pendant toute la vie du noyau.
+    unsafe { &*ptr }
+}
+
 /// Carte mémoire transmise par le chargeur.
 fn regions(boot_info: &'static BootInfo) -> &'static [MemoryRegion] {
     // `usize` fait 64 bits sur x86_64 : la conversion est exacte.
@@ -62,8 +92,8 @@ fn regions(boot_info: &'static BootInfo) -> &'static [MemoryRegion] {
     if boot_info.regions_ptr.is_null() {
         panic!("invalid boot info: null regions");
     }
-    // SAFETY: contrat du chargeur (non vérifiable ici ; `is_valid` ne contrôle
-    // que la signature et la version) : `regions_ptr`, non nul, pointe dans la
+    // SAFETY: contrat du chargeur (non vérifiable ici ; seules la signature
+    // et la version sont contrôlées) : `regions_ptr`, non nul, pointe dans la
     // projection de la mémoire physique sur `regions_len` régions initialisées
     // et alignées, jamais modifiées ni libérées pendant toute la vie du noyau.
     unsafe { core::slice::from_raw_parts(boot_info.regions_ptr, len) }

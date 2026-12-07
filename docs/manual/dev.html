@@ -15,7 +15,7 @@
     <p class="brand">
       <a href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><path class="logo-stone" d="M5 22 10 9.5 20 6.5 26.5 14.5 23.5 25.5 11.5 27.5Z"/><path class="logo-spark" d="M25 1.5l1.3 3.4 3.4 1.3-3.4 1.3L25 10.9l-1.3-3.4-3.4-1.3 3.4-1.3z"/></svg>Silex</a>
       <span class="sub">Manuel</span>
-      <span class="version">0.0.31</span>
+      <span class="version">0.0.32</span>
     </p>
     <nav class="site-nav" aria-label="Pages du manuel">
       <ul>
@@ -284,7 +284,7 @@
               <tr><td><code>KERNEL_STACK_PAGES</code></td><td><code>16</code></td><td>Taille de la pile : 64 Kio, page de garde en dessous.</td></tr>
               <tr><td><code>PAGE_SIZE</code></td><td><code>4096</code></td><td>Taille d'une page.</td></tr>
               <tr><td><code>BOOT_INFO_MAGIC</code></td><td><code>0x5349_4C45_585F_4249</code></td><td>Signature « SILEX_BI ».</td></tr>
-              <tr><td><code>BOOT_INFO_VERSION</code></td><td><code>2</code></td><td>Version du format de <code>BootInfo</code>.</td></tr>
+              <tr><td><code>BOOT_INFO_VERSION</code></td><td><code>3</code></td><td>Version du format de <code>BootInfo</code>.</td></tr>
             </tbody>
           </table>
         </div>
@@ -313,7 +313,7 @@
             <tbody>
               <tr><td>0</td><td><code>magic</code></td><td><code>u64</code></td><td><code>BOOT_INFO_MAGIC</code> (« SILEX_BI »).</td></tr>
               <tr><td>8</td><td><code>version</code></td><td><code>u32</code></td><td><code>BOOT_INFO_VERSION</code>.</td></tr>
-              <tr><td>12</td><td><code>truncated</code></td><td><code>bool</code></td><td>Vrai si la carte finale n'a pas tenu dans la place réservée ; placé dans l'ancien remplissage, sans changer la taille ni les décalages suivants.</td></tr>
+              <tr><td>12</td><td><code>flags</code></td><td><code>u32</code></td><td>Drapeaux. Bit 0 (<code>BOOT_INFO_TRUNCATED</code>, lu par <code>BootInfo::is_truncated</code>) : la carte finale n'a pas tenu dans la place réservée. Les autres bits sont réservés, à zéro. Un entier et non un <code>bool</code> : n'importe quels octets laissés là par un chargeur d'une autre version restent une valeur valide.</td></tr>
               <tr><td>16</td><td><code>phys_offset</code></td><td><code>u64</code></td><td><code>PHYS_OFFSET</code>.</td></tr>
               <tr><td>24</td><td><code>regions_ptr</code></td><td><code>*const MemoryRegion</code></td><td>Tableau des régions, adresse dans la projection physique ; il suit immédiatement le <code>BootInfo</code>.</td></tr>
               <tr><td>32</td><td><code>regions_len</code></td><td><code>u64</code></td><td>Nombre de régions, après normalisation.</td></tr>
@@ -337,7 +337,7 @@
             </tbody>
           </table>
         </div>
-        <p>Le noyau vérifie <code>magic</code> et <code>version</code> (<code>BootInfo::is_valid</code>) et panique sinon. Il fait confiance au chargeur pour le reste : <code>regions_ptr</code> non nul si <code>regions_len</code> ne l'est pas (sinon panique), tableau initialisé, aligné, jamais modifié ni libéré.</p>
+        <p>Le noyau reçoit un pointeur brut ; il en lit <code>magic</code> et <code>version</code> par deux lectures brutes (<code>is_valid_header</code>) avant de former la moindre référence <code>&amp;BootInfo</code>, et panique sinon (<samp>invalid boot info</samp>, ou <samp>invalid boot info: bad address</samp> pour un pointeur nul ou mal aligné). Ce n'est qu'après cette vérification que les autres champs, énumérations comprises, sont considérés comme valides. Il fait confiance au chargeur pour le reste : <code>regions_ptr</code> non nul si <code>regions_len</code> ne l'est pas (sinon panique), tableau initialisé, aligné, jamais modifié ni libéré.</p>
         <p>La conversion est la fonction pure <code>memory_kind_from_uefi</code>, testée pour chaque type UEFI. Toute modification de la disposition de <code>BootInfo</code> change <code>BOOT_INFO_VERSION</code> (passée à 2 avec <code>truncated</code>) et les tests de disposition.</p>
         <aside class="callout planned" aria-label="Prévu pour 0.1.0">
           <p class="callout-title">Prévu pour 0.1.0</p>
@@ -345,7 +345,7 @@
         </aside>
 
         <h3 id="entree-noyau">Contrat d'entrée du noyau</h3>
-        <p>Le point d'entrée est <code>_start</code> (<code>kernel/src/main.rs</code>), déclaré <code>extern "sysv64" fn _start(boot_info: &amp;'static BootInfo) -&gt; !</code> et désigné par <code>ENTRY(_start)</code> dans le script d'édition de liens. À l'instant du saut, <code>handoff::enter_kernel</code> garantit :</p>
+        <p>Le point d'entrée est <code>_start</code> (<code>kernel/src/main.rs</code>), déclaré <code>extern "sysv64" fn _start(boot_info: *const BootInfo) -&gt; !</code> et désigné par <code>ENTRY(_start)</code> dans le script d'édition de liens. À l'instant du saut, <code>handoff::enter_kernel</code> garantit :</p>
         <div class="table-wrap">
           <table>
             <caption>État du processeur au saut</caption>
@@ -370,7 +370,7 @@
           <li><strong>Reprise en main</strong> (<code>takeover::take_over</code>, avant toute autre chose) : chargement de la GDT du noyau (descripteur nul, code 64 bits, données ; bits « accédé » déjà posés pour qu'elle reste en lecture seule), rechargement de <code>CS</code> par retour lointain et des registres de données ; chargement d'une IDT vide (limite 0) ; mise à zéro des entrées 0 à 255 de la racine (atteinte par la projection physique, adresse tirée de <code>CR3</code>) ; vidage de la TLB par rechargement de <code>CR3</code>, et bascule de <code>CR4.PGE</code> s'il est actif pour vider aussi les entrées globales.</li>
           <li><strong>Bannière</strong> <samp>silex &lt;version&gt;</samp> sur COM1 (UART initialisée au premier affichage : 115 200 bauds, 8N1, FIFO activée, interruptions coupées).</li>
           <li>Avec la fonctionnalité <code>selftest-panic</code> : <code>panic!("selftest")</code>.</li>
-          <li><strong>Validation</strong> du <code>BootInfo</code> : <samp>panic: invalid boot info</samp> sinon.</li>
+          <li><strong>Validation</strong> du <code>BootInfo</code> : signature et version lues par le pointeur brut, avant toute référence ; <samp>panic: invalid boot info</samp> sinon.</li>
           <li><strong>Mémoire</strong> : somme des régions <code>Usable</code>, affichée en Mio entiers (<samp>memory: &lt;n&gt; MiB usable</samp>), suivie de <samp>memory: map truncated</samp> si le chargeur a dû tronquer la carte.</li>
           <li><strong>Vérification</strong> : la racine active est relue ; si une entrée de la moitié basse n'est pas nulle, panique (<samp>panic: lower half still present in the root table</samp>), sinon <samp>paging: lower half unmapped</samp>.</li>
           <li>Avec <code>selftest-lowhalf</code> : <samp>lowhalf: probing</samp>, lecture d'un octet à <code>0x1000</code> ; si elle aboutit, <samp>lowhalf: STILL MAPPED</samp> et arrêt en échec.</li>

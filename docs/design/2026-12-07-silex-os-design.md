@@ -375,8 +375,11 @@ Chacun est une version livrable, testée.
     KERNEL_STACK_TOP` avec une adresse de retour nulle empilée ; `rdi` =
     adresse du `BootInfo` dans la projection physique, dont le tableau des
     régions est lui aussi à une adresse de la projection physique (le
-    drapeau `truncated` signale une carte plus longue que la place
-    réservée, que le noyau rapporte par `memory: map truncated`). Si le
+    bit 0 du mot `flags`, `BOOT_INFO_TRUNCATED`, signale une carte plus
+    longue que la place réservée, que le noyau rapporte par `memory: map
+    truncated`). Le noyau reçoit ce pointeur brut et n'en lit la signature
+    et la version que par des lectures brutes ; aucune référence au
+    `BootInfo` n'existe avant leur vérification. Si le
     chargement échoue avant le saut, tout ce que le chargeur a alloué est
     rendu au firmware. La
     moitié basse de la racine est encore une copie de celle du firmware

@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.0.32 — 2026-12-07 · « BootInfo : drapeaux entiers, en-tête lu avant toute référence »
+
+- `BootInfo` (version 3) : le champ `truncated: bool` devient `flags: u32`
+  (bit 0 `BOOT_INFO_TRUNCATED`, accesseur `is_truncated`) ; un chargeur
+  d'une autre version pouvait y laisser un octet autre que 0 ou 1, valeur
+  invalide pour un `bool` : comportement indéfini précisément dans le cas
+  que la vérification de version doit attraper. Disposition inchangée
+  (72 octets, `flags` au décalage 12), figée par les tests hôte avec tous
+  les décalages et l'alignement.
+- Noyau : `_start` reçoit un pointeur brut ; signature et version sont lues
+  par deux lectures brutes (`is_valid_header`, fonction pure testée) avant
+  qu'une référence `&BootInfo` n'existe ; pointeur nul ou mal aligné →
+  `panic: invalid boot info: bad address`. Le commentaire du point
+  d'entrée donne la vraie pile d'arrivée (`KERNEL_STACK_TOP - 8`).
+- Chargeur : `flags` rempli par `boot_flags`. Conception (§ 6.3) et manuel
+  (contrat `BootInfo`, messages) mis à jour.
+
 ## 0.0.31 — 2026-12-07 · « Chargement de la GDT sûr par construction »
 
 - Noyau, `takeover::load_kernel_gdt` : le registre temporaire du bloc

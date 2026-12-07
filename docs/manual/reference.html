@@ -15,7 +15,7 @@
     <p class="brand">
       <a href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><path class="logo-stone" d="M5 22 10 9.5 20 6.5 26.5 14.5 23.5 25.5 11.5 27.5Z"/><path class="logo-spark" d="M25 1.5l1.3 3.4 3.4 1.3-3.4 1.3L25 10.9l-1.3-3.4-3.4-1.3 3.4-1.3z"/></svg>Silex</a>
       <span class="sub">Manuel</span>
-      <span class="version">0.0.31</span>
+      <span class="version">0.0.32</span>
     </p>
     <nav class="site-nav" aria-label="Pages du manuel">
       <ul>
@@ -195,6 +195,7 @@
               <tr><td><samp>boot: ok</samp></td><td>Démarrage complet ; QEMU s'arrête avec le code 33.</td><td>—</td></tr>
               <tr><td><samp>panic: &lt;message&gt;</samp><br><samp>  at &lt;fichier&gt;:&lt;ligne&gt;</samp></td><td>Panique du noyau ; QEMU s'arrête avec le code 35.</td><td>Lire le message et l'emplacement.</td></tr>
               <tr><td><samp>panic: invalid boot info</samp></td><td>Signature ou version du <code>BootInfo</code> inattendue.</td><td>Chargeur et noyau de versions différentes : reconstruire les deux.</td></tr>
+              <tr><td><samp>panic: invalid boot info: bad address</samp></td><td>Pointeur du <code>BootInfo</code> nul ou mal aligné.</td><td>Bogue du chargeur.</td></tr>
               <tr><td><samp>panic: invalid boot info: null regions</samp></td><td>Nombre de régions non nul mais pointeur nul.</td><td>Bogue du chargeur.</td></tr>
               <tr><td><samp>panic: lower half still present in the root table</samp></td><td>Le retrait de la moitié basse n'a pas pris effet.</td><td>Bogue du noyau.</td></tr>
               <tr><td><samp>panic: selftest</samp></td><td>Noyau compilé avec <code>selftest-panic</code> (scénario <code>panic</code>).</td><td>Attendu dans ce scénario.</td></tr>
