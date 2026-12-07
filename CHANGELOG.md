@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.0.47 — 2026-12-07 · « UART reprise sans reprogrammation, attente bornée »
+
+- `silex-uart16550` : `Uart::attach(io, base)` reprend une UART déjà
+  programmée sans rien y écrire (test : aucune écriture, aucune lecture) ;
+  `Uart::new` s'appuie dessus. L'attente de l'émetteur vide est bornée à
+  `TX_EMPTY_POLLS` (100 000) lectures du LSR, puis l'octet part quand même
+  (test avec un double dont l'émetteur ne se dit jamais vide : avant, la
+  boucle ne finissait pas). Les ports `base + décalage` sont calculés par
+  `wrapping_add`, documenté : aucune base ne fait paniquer (test avec la
+  base `0xFFFE` : avant, débordement et panique en mode test).
+- Noyau : le gestionnaire de panique utilise `Uart::attach` et ne vide
+  plus les FIFO de l'UART (les derniers octets de la console ne sont plus
+  perdus).
+- Guide du développeur : rôle de `silex-uart16550` et gestionnaire de
+  panique à jour.
+
 ## 0.0.46 — 2026-12-07 · « BootInfo et régions vérifiés par le noyau, rendu en trop signalé »
 
 - Noyau : l'adresse du `BootInfo` doit être alignée et la structure entière

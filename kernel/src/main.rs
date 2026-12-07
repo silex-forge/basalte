@@ -128,8 +128,13 @@ fn regions(boot_info: &'static BootInfo) -> &'static [MemoryRegion] {
 #[panic_handler]
 fn panic(info: &PanicInfo) -> ! {
     // UART dédiée, hors du verrou de la console : une panique survenue
-    // pendant un affichage ne doit pas se bloquer sur ce verrou.
-    let mut uart = Uart::new(X86Ports, COM1);
+    // pendant un affichage ne doit pas se bloquer sur ce verrou. Reprise
+    // sans reprogrammation (`attach`) : les FIFO ne sont pas vidées, ce que
+    // la console avait encore à émettre n'est pas perdu. L'UART a été
+    // programmée par la console (bannière) ou, avant elle, par le
+    // micrologiciel ; l'attente de l'émetteur est bornée, la panique finit
+    // toujours par arrêter QEMU.
+    let mut uart = Uart::attach(X86Ports, COM1);
     let _ = writeln!(uart, "panic: {}", info.message());
     if let Some(location) = info.location() {
         let _ = writeln!(uart, "  at {}:{}", location.file(), location.line());
