@@ -1,5 +1,44 @@
 # Changelog
 
+## 0.1.0 — 2026-12-07 · « Premier souffle »
+
+Première version publiée : le jalon 1.1 est terminé. Elle rassemble les
+versions 0.0.4 à 0.0.108, détaillées ci-dessous.
+
+- **Silex démarre.** Sous QEMU et OVMF, le chargeur UEFI charge le noyau,
+  lui passe la carte mémoire et le noyau écrit sa bannière, la mémoire
+  utilisable et ses contrôles de pagination sur le port série, puis arrête
+  la machine proprement.
+- **Chargeur UEFI écrit pour Silex** : lecture de l'exécutable ELF64,
+  segments projetés page par page sans jamais être à la fois inscriptibles
+  et exécutables, pile avec page de garde, mémoire physique projetée pour
+  la seule mémoire vive et sous une borne, refus explicite de tout ce qui
+  sort du contrat (pagination à 5 niveaux, processeur sans NX, noyau
+  corrompu, segment mal placé), mémoire rendue au micrologiciel sur chaque
+  erreur.
+- **Menu de démarrage** : Silex par défaut après 3 s, et les autres
+  systèmes inscrits dans le micrologiciel (Windows, Linux…) lancés depuis
+  le même menu — chemins complets, chemins abrégés par partition, entrées
+  réduites à un fichier, disques connectés à la demande. Limite connue :
+  un système dont le chiffrement est scellé par le TPM (BitLocker) peut
+  demander sa clé de récupération s'il est lancé ainsi.
+- **Noyau minimal** : ses propres tables de segments et d'interruptions,
+  moitié basse de l'espace d'adressage retirée, et à chaque démarrage la
+  vérification, dans les tables réellement chargées, des droits de chacune
+  de ses pages.
+- **Six crates de logique sans `unsafe`**, testées sur l'hôte et sous
+  Miri : `silex-arch`, `silex-elf`, `silex-boot-info`, `silex-paging`,
+  `silex-uart16550`, `silex-bootmenu`.
+- **`cargo xtask`** : `check`, `build`, `run`, `test`, `dist`, `docs`,
+  `bump` ; 26 scénarios QEMU rapides et un scénario lent, avec et sans
+  KVM ; archive de distribution reproductible.
+- **Manuel** en HTML (utilisateur, administrateur, développeur, référence)
+  dans `docs/manual/`, joint à l'archive.
+- **Mesures** : noyau de 427 lignes de code (715 avec commentaires), pour
+  une cible de moins de 10 000 ; `kernel.elf` de 25 Kio et chargeur de
+  74 Kio ; scénario `boot` complet, du lancement de QEMU à l'arrêt de la
+  machine, en 1,4 s avec KVM sur la machine de développement.
+
 ## 0.0.108 — 2026-12-07 · « derniers points du jalon 1.1 »
 
 - `cargo xtask dist` : la vérification de l'arbre de travail est extraite
