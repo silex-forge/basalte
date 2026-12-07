@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.0.5 — 2026-12-07 · « Miri au bon endroit »
+
+- `cargo xtask check` : les paquets testés sous Miri sont nommés
+  `silex-<dossier>` (et non le nom du dossier) ; la liste des étapes est une
+  fonction pure des dossiers `lib/*`, testée.
+- `lib/` est résolu depuis la racine de l'espace de travail, pas depuis le
+  dossier courant ; l'étape Miri est sautée quand la liste est vide.
+- README : état corrigé (le code de l'espace de travail existe).
+
 ## 0.0.4 — 2026-12-07 · « Espace de travail »
 
 - Espace de travail Cargo (résolveur 3, édition 2024, Rust 1.96.0 figé) avec

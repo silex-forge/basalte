@@ -3,8 +3,9 @@
 Un système d'exploitation écrit de zéro en Rust : micro-noyau à capacités,
 léger, rapide, sans couche de rétrocompatibilité.
 
-**État : 0.0.4 — conception.** Il n'y a pas encore de code. Le document de
-conception décrit l'architecture, la feuille de route et le détail de la
+**État : 0.0.5 — conception, début de l'outillage.** Seul le code de
+l'espace de travail existe (`cargo xtask check` : formatage, clippy, tests,
+Miri). Le document de conception décrit l'architecture, la feuille de route et le détail de la
 première étape (le noyau) :
 
 - [Conception d'ensemble et étape 1](docs/design/2026-12-07-silex-os-design.md)
