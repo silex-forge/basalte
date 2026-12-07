@@ -394,3 +394,37 @@ pub fn translate<T: TableAccess>(
         flags: flags_of(entry),
     })
 }
+
+/// Vrai si chaque page de 4 Kio que touche `[start, start + len)` est
+/// projetée dans les tables de racine `root` (vrai si `len == 0`) ; faux si
+/// la plage déborde 2^64 ou touche une adresse non canonique. Les tables
+/// sont seulement parcourues (`translate`) : aucun octet de la plage n'est
+/// lu, si bien qu'une plage absente se constate sans faute.
+pub fn range_is_mapped<T: TableAccess>(
+    access: &mut T,
+    root: PhysAddr,
+    start: u64,
+    len: u64,
+) -> bool {
+    let Some(last) = len.checked_sub(1).map(|n| start.checked_add(n)) else {
+        return true;
+    };
+    let Some(last) = last else {
+        return false;
+    };
+    let mut page = start & !(SIZE_4K - 1);
+    loop {
+        let mapped = VirtAddr::new(page)
+            .ok()
+            .and_then(|virt| translate(access, root, virt))
+            .is_some();
+        if !mapped {
+            return false;
+        }
+        // `last >= page` : la dernière page est-elle atteinte ?
+        if last - page < SIZE_4K {
+            return true;
+        }
+        page += SIZE_4K;
+    }
+}

@@ -83,19 +83,29 @@ pub extern "sysv64" fn _start(boot_info: *const BootInfo) -> ! {
 
 /// `BootInfo` reçu du chargeur, après vérification de son adresse
 /// (alignée, structure entière dans la moitié de la projection physique ;
-/// panique `invalid boot info: bad address` sinon), puis de sa signature et
-/// de sa version (panique `invalid boot info` sinon).
+/// panique `invalid boot info: bad address` sinon), de sa présence dans
+/// les tables actives (chaque page de la structure projetée ; panique
+/// `invalid boot info: unmapped` sinon, avant toute lecture), puis de sa
+/// signature et de sa version (panique `invalid boot info` sinon).
 fn validated_boot_info(ptr: *const BootInfo) -> &'static BootInfo {
     if !is_boot_info_address(ptr as u64) {
         panic!("invalid boot info: bad address");
     }
-    // SAFETY: `ptr` est aligné et la structure entière est dans
-    // `[PHYS_OFFSET, KERNEL_BASE)` (vérifié ci-dessus) ; contrat du
-    // chargeur, quelle que soit sa version : `ptr` désigne dans la
-    // projection physique au moins les 12 premiers octets d'un
-    // `BootInfo` (signature `u64` puis version `u32`), jamais libérés. Seuls
-    // ces deux entiers sont lus, par des lectures brutes sans référence à la
-    // structure entière : tout motif de bits y est valide.
+    if !physmap::is_mapped(
+        takeover::active_root(),
+        ptr as u64,
+        size_of::<BootInfo>() as u64,
+    ) {
+        panic!("invalid boot info: unmapped");
+    }
+    // SAFETY: `ptr` est aligné, la structure entière est dans
+    // `[PHYS_OFFSET, KERNEL_BASE)` et chacune de ses pages est projetée
+    // dans les tables actives (vérifié ci-dessus) : la lecture ne peut pas
+    // fauter. Contrat du chargeur, quelle que soit sa version : `ptr`
+    // désigne dans la projection physique au moins les 12 premiers octets
+    // d'un `BootInfo` (signature `u64` puis version `u32`), jamais libérés.
+    // Seuls ces deux entiers sont lus, par des lectures brutes sans
+    // référence à la structure entière : tout motif de bits y est valide.
     let (magic, version) = unsafe {
         (
             (&raw const (*ptr).magic).read(),
@@ -114,7 +124,8 @@ fn validated_boot_info(ptr: *const BootInfo) -> &'static BootInfo {
 
 /// Carte mémoire transmise par le chargeur ; panique `invalid boot info:
 /// bad regions` si le tableau est mal aligné, trop long ou hors de la
-/// moitié de la projection physique.
+/// moitié de la projection physique, `invalid boot info: unmapped` si une
+/// de ses pages n'est pas projetée (vérifié avant toute lecture).
 fn regions(boot_info: &'static BootInfo) -> &'static [MemoryRegion] {
     if !are_valid_regions(boot_info.regions_ptr as u64, boot_info.regions_len) {
         panic!("invalid boot info: bad regions");
@@ -124,9 +135,16 @@ fn regions(boot_info: &'static BootInfo) -> &'static [MemoryRegion] {
     if len == 0 {
         return &[];
     }
+    // Pas de débordement : `are_valid_regions` borne le tableau à
+    // `isize::MAX` octets.
+    let bytes = boot_info.regions_len * size_of::<MemoryRegion>() as u64;
+    if !physmap::is_mapped(takeover::active_root(), boot_info.regions_ptr as u64, bytes) {
+        panic!("invalid boot info: unmapped");
+    }
     // SAFETY: vérifié ci-dessus : `regions_ptr` est aligné, non nul (il est
-    // au-dessus de `PHYS_OFFSET`), et les `len * size_of::<MemoryRegion>()`
-    // octets (au plus `isize::MAX`) sont dans `[PHYS_OFFSET, KERNEL_BASE)`.
+    // au-dessus de `PHYS_OFFSET`), les `len * size_of::<MemoryRegion>()`
+    // octets (au plus `isize::MAX`) sont dans `[PHYS_OFFSET, KERNEL_BASE)`
+    // et chacune de leurs pages est projetée dans les tables actives.
     // Contrat du chargeur (non vérifiable ici) : ce sont `len` régions
     // initialisées, dans la projection de la mémoire vive, jamais modifiées
     // ni libérées pendant toute la vie du noyau.

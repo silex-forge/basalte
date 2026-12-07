@@ -5,8 +5,8 @@ use silex_arch::{ADDR_MASK, PAGE_SIZE};
 use crate::{
     AliasError, CR4_LA57, FrameAllocator, LOWER_HALF_ENTRIES, MapError, Mapper, PageFlags,
     PageSize, PhysAddr, Table, TableAccess, Translation, VirtAddr, check_physmap_alias,
-    clear_lower_half, lower_half_is_clear, root_from_cr3, translate, uses_five_level_paging,
-    visit_tables,
+    clear_lower_half, lower_half_is_clear, range_is_mapped, root_from_cr3, translate,
+    uses_five_level_paging, visit_tables,
 };
 
 /// Double de test (accès aux tables) : la trame `n` vit à l'adresse `n * PAGE_SIZE`.
@@ -870,4 +870,68 @@ fn alias_errors_have_short_english_texts() {
     for (err, text) in cases {
         assert_eq!(err.to_string(), text);
     }
+}
+
+/// Tables d'essai : `KERNEL` et `KERNEL + 0x1000` projetées en 4 Kio, trou
+/// à `KERNEL + 0x2000`, `KERNEL + 0x3000` projetée, puis une page de 2 Mio
+/// à `KERNEL + 0x20_0000`.
+fn holed_tables() -> Arena {
+    let (arena, _) = with_mapper(8, |m| {
+        for off in [0, 0x1000, 0x3000] {
+            m.map(
+                va(KERNEL + off),
+                PhysAddr::new(0x10_0000 + off),
+                PageSize::Size4K,
+                RW,
+            )
+            .unwrap();
+        }
+        m.map(
+            va(KERNEL + 0x20_0000),
+            PhysAddr::new(0x40_0000),
+            PageSize::Size2M,
+            RW,
+        )
+        .unwrap();
+    });
+    arena
+}
+
+#[test]
+fn a_range_is_mapped_when_every_page_it_touches_is() {
+    let mut t = holed_tables();
+    assert!(range_is_mapped(&mut t, ROOT, KERNEL, 0x2000));
+    // Octets à cheval sur deux pages projetées.
+    assert!(range_is_mapped(&mut t, ROOT, KERNEL + 0xFF8, 16));
+    assert!(range_is_mapped(&mut t, ROOT, KERNEL + 0x3000, 0x1000));
+    // Toutes les pages de 4 Kio d'une page de 2 Mio.
+    assert!(range_is_mapped(&mut t, ROOT, KERNEL + 0x20_0000, 0x20_0000));
+    // Rien à lire : vrai, quelle que soit l'adresse.
+    assert!(range_is_mapped(&mut t, ROOT, 0, 0));
+}
+
+#[test]
+fn a_range_touching_an_unmapped_page_is_not_mapped() {
+    let mut t = holed_tables();
+    // Le trou au milieu, ou un seul octet dans le trou.
+    assert!(!range_is_mapped(&mut t, ROOT, KERNEL, 0x4000));
+    assert!(!range_is_mapped(&mut t, ROOT, KERNEL + 0x1FFF, 2));
+    assert!(!range_is_mapped(&mut t, ROOT, KERNEL + 0x2FFF, 1));
+    // Dernier octet juste après une page de 2 Mio.
+    assert!(!range_is_mapped(
+        &mut t,
+        ROOT,
+        KERNEL + 0x20_0000,
+        0x20_0001
+    ));
+    // Jamais projetée.
+    assert!(!range_is_mapped(&mut t, ROOT, 0xFFFF_8000_0000_0000, 8));
+}
+
+#[test]
+fn a_range_that_overflows_or_is_not_canonical_is_not_mapped() {
+    let mut t = holed_tables();
+    assert!(!range_is_mapped(&mut t, ROOT, u64::MAX - 7, 16));
+    assert!(!range_is_mapped(&mut t, ROOT, KERNEL, u64::MAX));
+    assert!(!range_is_mapped(&mut t, ROOT, 0x0000_8000_0000_0000, 8));
 }

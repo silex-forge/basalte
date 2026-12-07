@@ -10,7 +10,9 @@ use core::sync::atomic::AtomicU8;
 use silex_boot_info::{
     MemoryRegion, NonRamCheck, PHYS_OFFSET, first_unmapped_usable, non_ram_check,
 };
-use silex_paging::{PhysAddr, Table, TableAccess, VirtAddr, check_physmap_alias, translate};
+use silex_paging::{
+    PhysAddr, Table, TableAccess, VirtAddr, check_physmap_alias, range_is_mapped, translate,
+};
 
 /// Accès aux tables de pages par la projection physique. Ne se construit
 /// que par `PhysmapTables::new`, dont le contrat rend sûre la méthode
@@ -43,6 +45,18 @@ impl TableAccess for PhysmapTables {
         // lit ces tables mais n'est pas un objet Rust.
         unsafe { &mut *((PHYS_OFFSET + frame.as_u64()) as *mut Table) }
     }
+}
+
+/// Vrai si chaque page que touchent les `len` octets à partir de `start` est
+/// projetée dans les tables actives de racine `root`. Les tables sont
+/// parcourues sans lire la plage : une plage absente se constate sans
+/// faute (voir `silex_paging::range_is_mapped`).
+pub fn is_mapped(root: PhysAddr, start: u64, len: u64) -> bool {
+    // SAFETY: seules la racine active et les tables qu'elle désigne sont
+    // parcourues (par `range_is_mapped`), en lecture ; rien d'autre ne les
+    // emprunte pendant l'appel.
+    let mut tables = unsafe { PhysmapTables::new() };
+    range_is_mapped(&mut tables, root, start, len)
 }
 
 /// Échantillon de `.rodata` : statique sans mutabilité intérieure, non nul

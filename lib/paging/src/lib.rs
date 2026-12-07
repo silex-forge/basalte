@@ -10,8 +10,8 @@ mod segment;
 pub use addr::{NonCanonical, PhysAddr, VirtAddr};
 pub use mapper::{
     CR4_LA57, FrameAllocator, LOWER_HALF_ENTRIES, MapError, Mapper, PageFlags, PageSize, Table,
-    TableAccess, Translation, clear_lower_half, lower_half_is_clear, root_from_cr3, translate,
-    uses_five_level_paging, visit_tables,
+    TableAccess, Translation, clear_lower_half, lower_half_is_clear, range_is_mapped,
+    root_from_cr3, translate, uses_five_level_paging, visit_tables,
 };
 pub use physmap::{
     AliasError, KernelRange, MAX_RAM_RANGES, PhysmapPage, RamRange, RamRanges, check_physmap_alias,

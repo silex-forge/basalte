@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.0.65 — 2026-12-07 · « BootInfo lu seulement s'il est projeté »
+
+- Noyau : la projection physique a des trous ; un `BootInfo` ou un
+  tableau de régions dont l'adresse est dans la bonne moitié mais dans un
+  trou aurait fait une triple faute muette. Avant toute lecture, le noyau
+  parcourt ses tables actives (racine tirée de `CR3`) et exige que chaque
+  page de la structure, puis du tableau des régions, soit projetée :
+  panique `invalid boot info: unmapped` sinon.
+- `silex-paging` : fonction pure `range_is_mapped`, qui parcourt les
+  tables par `translate` sans lire la plage contrôlée ; testée sur l'hôte
+  (pages de 4 Kio et de 2 Mio, trou au milieu, octet à cheval, débordement,
+  adresse non canonique, plage vide).
+- Manuel (contrat `BootInfo`, pas à pas du noyau, messages) et conception
+  (§ 6.3) à jour.
+
 ## 0.0.64 — 2026-12-07 · « plages de mémoire vive : ordre, trames entières, bornes »
 
 - `RamRanges::push` range chaque plage à sa place et la fusionne avec
