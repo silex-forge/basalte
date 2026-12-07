@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.0.99 — 2026-12-07 · « la touche attend le menu »
+
+- Scénario `self-entries` : `1` était envoyé dès la ligne
+  `boot: error: cannot start Silex on another volume`, juste avant que le
+  chargeur ne jette les touches en attente pour réafficher le menu ; la
+  touche pouvait être perdue et le scénario finir en délai dépassé (vu
+  une fois dans `cargo xtask check`). Elle part désormais sur le menu
+  réaffiché, `> 3. Silex on another volume`.
+- Tous les scénarios audités : `reconnect` attend déjà le menu
+  réaffiché, `chainload-fail` et `returns` attendent la fin du compte à
+  rebours, `watchdog` 330 s ; `early-keys` frappe exprès avant le menu.
+  Nouveau test hôte `no_input_races_the_key_flush_after_a_launch` : aucune
+  touche déclenchée par une ligne de lancement sans attente.
+- Guide du développeur : le scénario et la règle d'écriture des envois.
+
 ## 0.0.98 — 2026-12-07 · « la garde, quelle que soit la page »
 
 - `check_stack_guard` ne s'appuie plus sur `translate`, qui ignore les
