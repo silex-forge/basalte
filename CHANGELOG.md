@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.0.16 — 2026-12-07 · « Filtre des entrées durci »
+
+- `file_path_of` coupe le chemin au premier zéro UTF-16 aligné, comme le
+  micrologiciel : une entrée propre au chargeur ne se déguise plus en autre
+  système avec `00 00` + octets parasites.
+- La comparaison avec le chemin du chargeur exige une longueur paire : un
+  chemin de longueur impaire n'est égal à rien.
+- Tests : alignement du terminateur de description (preuve par balayage
+  octet par octet), repliement ASCII seul (signe Kelvin non replié), touche
+  ignorée qui arrête quand même le compte à rebours.
+
 ## 0.0.15 — 2026-12-07 · « Logique du menu de démarrage »
 
 - Nouvelle bibliothèque `silex-bootmenu` (`lib/bootmenu`, `no_std`,
