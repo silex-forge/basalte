@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.0.30 — 2026-12-07 · « Manuel HTML »
+
+- Manuel HTML dans `docs/manual/` : accueil, guides de l'utilisateur, de
+  l'administrateur et du développeur, référence (messages, commandes,
+  variables) ; pages statiques et une feuille de style, sans ressource
+  externe. Le README y renvoie.
+
 ## 0.0.29 — 2026-12-07 · « Image refusée déchargée »
 
 - Lancement d'un autre système : `LoadImage` passe par l'appel brut des

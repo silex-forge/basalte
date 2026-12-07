@@ -1,0 +1,619 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Guide du développeur — Manuel de Silex</title>
+<meta name="description" content="Architecture de Silex, carte du dépôt, séquence de démarrage détaillée, contrat BootInfo, patrons, politique unsafe, tests, conventions et débogage.">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<a class="skip" href="dev.html#contenu">Aller au contenu</a>
+
+<header class="site-header">
+  <div class="inner">
+    <p class="brand">
+      <a href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><path class="logo-stone" d="M5 22 10 9.5 20 6.5 26.5 14.5 23.5 25.5 11.5 27.5Z"/><path class="logo-spark" d="M25 1.5l1.3 3.4 3.4 1.3-3.4 1.3L25 10.9l-1.3-3.4-3.4-1.3 3.4-1.3z"/></svg>Silex</a>
+      <span class="sub">Manuel</span>
+      <span class="version">0.0.30</span>
+    </p>
+    <nav class="site-nav" aria-label="Pages du manuel">
+      <ul>
+        <li><a href="index.html">Accueil</a></li>
+        <li><a href="user.html">Utilisateur</a></li>
+        <li><a href="admin.html">Administrateur</a></li>
+        <li><a href="dev.html" aria-current="page">Développeur</a></li>
+        <li><a href="reference.html">Référence</a></li>
+      </ul>
+    </nav>
+  </div>
+</header>
+
+<div class="layout">
+  <nav class="toc" aria-labelledby="toc-titre">
+    <details open>
+      <summary id="toc-titre">Sur cette page</summary>
+      <ol>
+        <li><a href="dev.html#architecture">Architecture</a></li>
+        <li><a href="dev.html#depot">Carte du dépôt</a></li>
+        <li><a href="dev.html#sequence">Séquence de démarrage</a>
+          <ol>
+            <li><a href="dev.html#chargeur">Le chargeur, pas à pas</a></li>
+            <li><a href="dev.html#espace-adressage">Espace d'adressage</a></li>
+            <li><a href="dev.html#tables">Tables de pages</a></li>
+            <li><a href="dev.html#bootinfo">Le contrat <code>BootInfo</code></a></li>
+            <li><a href="dev.html#entree-noyau">Contrat d'entrée du noyau</a></li>
+            <li><a href="dev.html#noyau">Le noyau, pas à pas</a></li>
+          </ol>
+        </li>
+        <li><a href="dev.html#logique-materiel">Logique pure et matériel</a></li>
+        <li><a href="dev.html#patrons">Patrons de conception</a></li>
+        <li><a href="dev.html#unsafe">Politique <code>unsafe</code></a></li>
+        <li><a href="dev.html#tests">Stratégie de test</a>
+          <ol>
+            <li><a href="dev.html#scenarios">Scénarios QEMU</a></li>
+            <li><a href="dev.html#ajouter-scenario">Ajouter un scénario</a></li>
+          </ol>
+        </li>
+        <li><a href="dev.html#xtask">Dans <code>cargo xtask</code></a></li>
+        <li><a href="dev.html#ajouter-crate">Ajouter une crate</a></li>
+        <li><a href="dev.html#conventions">Conventions</a></li>
+        <li><a href="dev.html#jalons">Feuille de route et jalons</a></li>
+        <li><a href="dev.html#debogage">Déboguer un échec de démarrage</a></li>
+      </ol>
+    </details>
+  </nav>
+
+  <main id="contenu">
+    <article>
+      <header>
+        <p class="eyebrow">Guide du développeur</p>
+        <h1>Comprendre et modifier Silex</h1>
+        <p class="lede">Pour qui va changer le code : comment il est organisé, ce que fait chaque octet du démarrage, quelles règles le protègent, et comment prouver qu'une modification fonctionne.</p>
+      </header>
+
+      <section aria-labelledby="architecture">
+        <h2 id="architecture">Architecture</h2>
+        <h3 id="cible">La cible : un micro-noyau à capacités</h3>
+        <p>Le noyau de Silex ne connaîtra que six sortes d'objets : <code>Process</code>, <code>Thread</code>, <code>Memory</code>, <code>Endpoint</code>, <code>Notification</code> et <code>Interrupt</code>. Un processus ne les manipule que par des <strong>poignées</strong>, indices dans sa table de capacités, chacune portant des <strong>droits</strong> (<code>READ</code>, <code>WRITE</code>, <code>EXECUTE</code>, <code>MAP</code>, <code>SEND</code>, <code>RECEIVE</code>, <code>DUPLICATE</code>, <code>TRANSFER</code>, <code>MANAGE</code>) qui ne peuvent que décroître. Pas de root, pas d'espace de noms global : on ne peut agir que sur ce que l'on détient.</p>
+        <p>Tout le reste — pilotes, systèmes de fichiers, réseau, fenêtrage, SSH — vit dans des processus utilisateur isolés qui communiquent par messages (appel synchrone, tampon court, transfert de poignées ; données volumineuses par mémoire partagée). Le premier processus, <code>init</code>, reçoit toutes les capacités de départ, les distribue selon un manifeste et relance les services qui tombent. Les objectifs, non-objectifs et décisions complètes sont dans <code>docs/design/2026-12-07-silex-os-design.md</code>.</p>
+        <aside class="callout planned" aria-label="Prévu">
+          <p class="callout-title">Prévu — étape 1, jalons 1.2 à 1.8</p>
+          <p>Aucun de ces objets n'existe encore. Il n'y a ni allocateur de pages du noyau, ni ordonnanceur, ni mode utilisateur, ni appel système.</p>
+        </aside>
+        <h3 id="jalon-1-1">Ce que le jalon 1.1 en implémente</h3>
+        <p>Le jalon 1.1 pose les fondations sur lesquelles tout le reste sera vérifié :</p>
+        <ul>
+          <li>l'espace de travail Cargo, la chaîne d'outils figée et la commande unique de vérification <code>cargo xtask check</code> ;</li>
+          <li>un <strong>chargeur UEFI</strong> maison, avec menu de démarrage et lancement des autres systèmes ;</li>
+          <li>le <strong>contrat de démarrage</strong> entre chargeur et noyau (<code>BootInfo</code>, disposition de l'espace d'adressage) ;</li>
+          <li>un <strong>noyau minimal</strong> qui prend le contrôle du processeur, écrit sur le port série et arrête la machine ;</li>
+          <li>un <strong>banc de test QEMU</strong> qui démarre le système et vérifie sa sortie série et son code de sortie.</li>
+        </ul>
+      </section>
+
+      <section aria-labelledby="depot">
+        <h2 id="depot">Carte du dépôt</h2>
+        <div class="table-wrap wide">
+          <table>
+            <caption>Crates de l'espace de travail</caption>
+            <thead><tr><th scope="col">Dossier</th><th scope="col">Paquet</th><th scope="col">Cible</th><th scope="col">Responsabilité</th><th scope="col"><code>unsafe</code></th></tr></thead>
+            <tbody>
+              <tr><td><code>boot/</code></td><td><code>silex-boot</code></td><td><code>x86_64-unknown-uefi</code></td><td>Chargeur UEFI : menu, lecture et projection du noyau, carte mémoire, passage de relais.</td><td>oui, justifié</td></tr>
+              <tr><td><code>kernel/</code></td><td><code>silex-kernel</code></td><td><code>x86_64-unknown-none</code></td><td>Noyau : prise de contrôle du processeur, console série, panique, arrêt de QEMU. Script d'édition de liens <code>linker.ld</code>.</td><td>oui, justifié</td></tr>
+              <tr><td><code>lib/elf/</code></td><td><code>silex-elf</code></td><td>hôte + toutes</td><td>Lecture validée d'un exécutable ELF64 x86-64 (<code>ElfFile</code>, <code>Segment</code>, <code>ElfError</code>).</td><td>interdit</td></tr>
+              <tr><td><code>lib/boot-info/</code></td><td><code>silex-boot-info</code></td><td>hôte + toutes</td><td>Contrat chargeur → noyau : <code>BootInfo</code>, régions mémoire, constantes d'adresses, <code>normalize</code>, <code>usable_bytes</code>.</td><td>interdit</td></tr>
+              <tr><td><code>lib/paging/</code></td><td><code>silex-paging</code></td><td>hôte + toutes</td><td>Adresses typées, construction de tables à 4 niveaux (<code>Mapper</code>), décision de la projection physique, retrait de la moitié basse.</td><td>interdit</td></tr>
+              <tr><td><code>lib/uart16550/</code></td><td><code>silex-uart16550</code></td><td>hôte + toutes</td><td>Pilote UART 16550 générique sur le trait <code>PortIo</code>.</td><td>interdit</td></tr>
+              <tr><td><code>lib/bootmenu/</code></td><td><code>silex-bootmenu</code></td><td>hôte + toutes</td><td>Logique du menu : entrées <code>Boot####</code>, chemins courts, <code>BootOrder</code>, machine à états, texte affiché.</td><td>interdit</td></tr>
+              <tr><td><code>test/testos/</code></td><td><code>silex-testos</code></td><td><code>x86_64-unknown-uefi</code></td><td>Application UEFI de test qui joue « l'autre système ». Jamais livrée.</td><td>oui, justifié</td></tr>
+              <tr><td><code>xtask/</code></td><td><code>xtask</code></td><td>hôte</td><td>Construction, assemblage de l'ESP, QEMU, scénarios, <code>check</code>, <code>dist</code>.</td><td>interdit</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p><code>default-members</code> ne contient que <code>xtask</code> et les crates <code>lib/*</code> : un <code>cargo test</code> à la racine ne compile que ce qui tourne sur l'hôte. Le noyau, le chargeur et <code>silex-testos</code> ne se compilent qu'avec leur cible, par <code>xtask</code> ou par les étapes <code>clippy-*</code> de <code>check</code>.</p>
+        <p>Autres fichiers : <code>Cargo.toml</code> (espace de travail, version unique, lints), <code>rust-toolchain.toml</code>, <code>.cargo/config.toml</code> (alias <code>xtask</code>, relocalisation statique du noyau), <code>docs/dependencies.md</code> (dépendances tierces et leur raison), <code>docs/design/</code> (conception), <code>docs/plans/</code> (plans d'implémentation), <code>CHANGELOG.md</code>.</p>
+        <figure class="diagram">
+          <svg viewBox="0 0 640 290" role="img" aria-labelledby="dep-t dep-d">
+            <title id="dep-t">Graphe des dépendances entre crates</title>
+            <desc id="dep-d">En haut, les quatre crates finales ; en bas, les bibliothèques. silex-boot dépend de silex-elf, silex-boot-info, silex-paging, silex-bootmenu et de la crate tierce uefi. silex-kernel dépend de silex-boot-info, silex-paging et silex-uart16550. silex-testos dépend de silex-bootmenu et de uefi. xtask dépend, pour ses tests seulement, de silex-boot-info et silex-elf. Les bibliothèques ne dépendent de rien.</desc>
+            <defs>
+              <marker id="dep-a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path class="arrowhead" d="M0 0 10 5 0 10z"/></marker>
+            </defs>
+            <rect class="box-accent" x="25" y="20" width="110" height="40" rx="6"/><text x="80" y="45" text-anchor="middle" class="mono">silex-boot</text>
+            <rect class="box-accent" x="195" y="20" width="110" height="40" rx="6"/><text x="250" y="45" text-anchor="middle" class="mono">silex-kernel</text>
+            <rect class="box" x="385" y="20" width="110" height="40" rx="6"/><text x="440" y="45" text-anchor="middle" class="mono">silex-testos</text>
+            <rect class="box" x="520" y="20" width="110" height="40" rx="6"/><text x="575" y="45" text-anchor="middle" class="mono">xtask</text>
+
+            <rect class="box" x="10" y="220" width="96" height="40" rx="6"/><text x="58" y="245" text-anchor="middle" class="mono">elf</text>
+            <rect class="box" x="114" y="220" width="96" height="40" rx="6"/><text x="162" y="245" text-anchor="middle" class="mono">boot-info</text>
+            <rect class="box" x="218" y="220" width="96" height="40" rx="6"/><text x="266" y="245" text-anchor="middle" class="mono">paging</text>
+            <rect class="box" x="322" y="220" width="96" height="40" rx="6"/><text x="370" y="245" text-anchor="middle" class="mono">uart16550</text>
+            <rect class="box" x="426" y="220" width="96" height="40" rx="6"/><text x="474" y="245" text-anchor="middle" class="mono">bootmenu</text>
+            <rect class="box-dim" x="530" y="220" width="100" height="40" rx="6"/><text x="580" y="245" text-anchor="middle" class="mono">uefi 0.42</text>
+
+            <path class="line" d="M70 60 58 217" marker-end="url(#dep-a)"/>
+            <path class="line" d="M80 60 160 217" marker-end="url(#dep-a)"/>
+            <path class="line" d="M90 60 262 217" marker-end="url(#dep-a)"/>
+            <path class="line" d="M105 60 470 217" marker-end="url(#dep-a)"/>
+            <path class="line" d="M125 60 575 217" marker-end="url(#dep-a)"/>
+
+            <path class="line-accent" d="M240 60 166 217" marker-end="url(#dep-a)"/>
+            <path class="line-accent" d="M250 60 268 217" marker-end="url(#dep-a)"/>
+            <path class="line-accent" d="M262 60 368 217" marker-end="url(#dep-a)"/>
+
+            <path class="line" d="M430 60 476 217" marker-end="url(#dep-a)"/>
+            <path class="line" d="M452 60 582 217" marker-end="url(#dep-a)"/>
+
+            <path class="line-dim" d="M560 60 168 217" marker-end="url(#dep-a)"/>
+            <path class="line-dim" d="M550 60 64 217" marker-end="url(#dep-a)"/>
+
+            <text x="10" y="284" class="small">Trait plein : dépendance. Pointillés vers le bas : dépendance de test (xtask). Boîte en pointillés : crate tierce.</text>
+          </svg>
+          <figcaption><strong>Figure 1.</strong> Dépendances entre crates (les bibliothèques sont nommées sans le préfixe <code>silex-</code>). Le noyau (traits orangés) n'a aucune dépendance tierce ; la seule crate tierce, <code>uefi</code>, n'existe plus une fois le noyau lancé.</figcaption>
+        </figure>
+      </section>
+
+      <section aria-labelledby="sequence">
+        <h2 id="sequence">Séquence de démarrage</h2>
+        <figure class="diagram">
+          <svg viewBox="0 0 640 560" role="img" aria-labelledby="seq-t seq-d">
+            <title id="seq-t">Séquence de démarrage, du micrologiciel à boot: ok</title>
+            <desc id="seq-d">Colonne de gauche, le chargeur, tant que les services de démarrage UEFI sont actifs : menu de démarrage éventuel, lecture de kernel.elf, analyse ELF, nouvelle table racine avec la moitié basse recopiée, copie et projection des segments, pile, projection physique, framebuffer et RSDP, réservation du BootInfo, sortie des services de démarrage, conversion de la carte mémoire, passage de relais. Colonne de droite, le noyau : GDT et IDT, retrait de la moitié basse, bannière, validation du BootInfo, ligne mémoire, vérification de la moitié basse, boot: ok, arrêt de QEMU.</desc>
+            <defs>
+              <marker id="seq-a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path class="arrowhead" d="M0 0 10 5 0 10z"/></marker>
+              <marker id="seq-b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path class="arrowhead-accent" d="M0 0 10 5 0 10z"/></marker>
+            </defs>
+            <text x="20" y="22" class="title">Chargeur (services de démarrage actifs)</text>
+            <text x="350" y="22" class="title">Noyau (moitié haute)</text>
+
+            <g>
+              <rect class="box" x="20" y="34" width="280" height="30" rx="5"/><text x="32" y="54">1. menu (si autres systèmes)</text>
+              <rect class="box" x="20" y="72" width="280" height="30" rx="5"/><text x="32" y="92">2. lire <tspan class="mono">\silex\kernel.elf</tspan></text>
+              <rect class="box" x="20" y="110" width="280" height="30" rx="5"/><text x="32" y="130">3. valider l'ELF (<tspan class="mono">silex-elf</tspan>)</text>
+              <rect class="box" x="20" y="148" width="280" height="30" rx="5"/><text x="32" y="168">4. racine neuve, refus de LA57</text>
+              <rect class="box" x="20" y="186" width="280" height="30" rx="5"/><text x="32" y="206">5. copier et projeter les segments</text>
+              <rect class="box" x="20" y="224" width="280" height="30" rx="5"/><text x="32" y="244">6. pile du noyau (64 Kio + garde)</text>
+              <rect class="box" x="20" y="262" width="280" height="30" rx="5"/><text x="32" y="282">7. projection physique</text>
+              <rect class="box" x="20" y="300" width="280" height="30" rx="5"/><text x="32" y="320">8. GOP, RSDP, zone du <tspan class="mono">BootInfo</tspan></text>
+              <rect class="box-accent" x="20" y="338" width="280" height="30" rx="5"/><text x="32" y="358">9. <tspan class="mono">ExitBootServices</tspan></text>
+              <rect class="box" x="20" y="376" width="280" height="30" rx="5"/><text x="32" y="396">10. régions + <tspan class="mono">BootInfo</tspan></text>
+              <rect class="box-accent" x="20" y="414" width="280" height="30" rx="5"/><text x="32" y="434">11. passage de relais (<tspan class="mono">CR3</tspan>, pile, saut)</text>
+              <path class="line" d="M160 64v6M160 102v6M160 140v6M160 178v6M160 216v6M160 254v6M160 292v6M160 330v6M160 368v6M160 406v6"/>
+            </g>
+            <path class="line-accent" d="M300 429H330V49H346" marker-end="url(#seq-b)"/>
+            <g>
+              <rect class="box" x="350" y="34" width="270" height="30" rx="5"/><text x="362" y="54">a. GDT, IDT vide</text>
+              <rect class="box" x="350" y="72" width="270" height="30" rx="5"/><text x="362" y="92">b. moitié basse à zéro, TLB vidée</text>
+              <rect class="box" x="350" y="110" width="270" height="30" rx="5"/><text x="362" y="130" class="mono">silex &lt;version&gt;</text>
+              <rect class="box" x="350" y="148" width="270" height="30" rx="5"/><text x="362" y="168">c. valider le <tspan class="mono">BootInfo</tspan></text>
+              <rect class="box" x="350" y="186" width="270" height="30" rx="5"/><text x="362" y="206" class="mono">memory: &lt;n&gt; MiB usable</text>
+              <rect class="box" x="350" y="224" width="270" height="30" rx="5"/><text x="362" y="244">d. relire la racine</text>
+              <rect class="box" x="350" y="262" width="270" height="30" rx="5"/><text x="362" y="282" class="mono">paging: lower half unmapped</text>
+              <rect class="box-accent" x="350" y="300" width="270" height="30" rx="5"/><text x="362" y="320" class="mono">boot: ok</text>
+              <rect class="box" x="350" y="338" width="270" height="30" rx="5"/><text x="362" y="358">e. <tspan class="mono">0x10</tspan> → port <tspan class="mono">0xf4</tspan> (QEMU : 33)</text>
+              <path class="line" d="M485 64v6M485 102v6M485 140v6M485 178v6M485 216v6M485 254v6M485 292v6M485 330v6"/>
+            </g>
+            <text x="20" y="476" class="small">Erreur à l'une des étapes 2 à 8 : boot: error: &lt;raison&gt;, retour LOAD_ERROR au micrologiciel.</text>
+            <text x="20" y="494" class="small">Après l'étape 9, le chargeur ne peut plus rien afficher : un échec se traduit par une faute.</text>
+            <text x="350" y="400" class="small">Panique : panic: &lt;message&gt;,</text>
+            <text x="350" y="416" class="small">puis 0x11 → port 0xf4 (QEMU : 35).</text>
+            <text x="350" y="440" class="small">Exception : IDT vide → triple faute</text>
+            <text x="350" y="456" class="small">(QEMU -no-reboot : code 0).</text>
+            <text x="20" y="530" class="small">Lignes en police à chasse fixe : texte écrit sur le port série.</text>
+          </svg>
+          <figcaption><strong>Figure 2.</strong> De l'application UEFI à <samp>boot: ok</samp>. Les numéros renvoient aux sections ci-dessous.</figcaption>
+        </figure>
+
+        <h3 id="chargeur">Le chargeur, pas à pas</h3>
+        <p>Le point d'entrée UEFI (<code>boot/src/main.rs</code>) appelle <code>menu::run</code>, puis <code>boot()</code>, qui ne revient qu'en cas d'échec : le chargeur écrit alors <samp>boot: error: &lt;raison&gt;</samp> et rend <code>LOAD_ERROR</code> au micrologiciel. Les raisons sont les variantes de <code>BootError</code>, listées dans la <a href="reference.html#messages-chargeur">référence</a>.</p>
+        <ol>
+          <li><strong>Menu</strong> (<code>menu.rs</code>, <code>chainload.rs</code>). Lecture de <code>BootOrder</code> et des <code>Boot####</code>, filtrage par <code>silex-bootmenu</code> ; s'il reste d'autres systèmes, chien de garde désarmé, menu, et éventuellement lancement par <code>LoadImage</code>/<code>StartImage</code> (chemin court développé, options de chargement transmises, chien de garde réarmé à 5 min). La fonction revient quand Silex est choisi. Voir le <a href="admin.html#cohabitation">guide de l'administrateur</a> pour les règles de filtrage.</li>
+          <li><strong>Lecture du noyau</strong> (<code>load.rs</code>). <code>\silex\kernel.elf</code> est lu en entier, sur le volume de l'image du chargeur, dans des pages <code>LOADER_DATA</code> rendues au micrologiciel (type <code>KernelFile</code>, libéré à sa destruction) dès que les segments sont copiés.</li>
+          <li><strong>Validation ELF</strong> (<code>silex-elf</code>). Exécutable ELF64, petit-boutiste, x86-64, <code>ET_EXEC</code> ; chaque segment <code>PT_LOAD</code> dans les limites du fichier, aligné sur 4 Kio, taille fichier ≤ taille mémoire ; point d'entrée dans un segment <code>PT_LOAD</code> exécutable.</li>
+          <li><strong>Table racine</strong> (<code>memory::new_root</code>). Refus si <code>CR4.LA57</code> est actif (<samp>unsupported paging mode</samp>). Trame <code>LOADER_DATA</code> mise à zéro, puis entrées 0 à 255 recopiées de la racine du micrologiciel, pour que le code du chargeur reste projeté juste après le changement de <code>CR3</code>. À partir d'ici, un garde (<code>LoadGuard</code>) note tout ce qui est alloué pour le noyau — racine et tables de la moitié haute, segments, pile, zone du <code>BootInfo</code> — et le rend au micrologiciel si une étape échoue ; il est abandonné au noyau juste avant la sortie des services de démarrage. Les tables sont lues par <code>IdentityTables</code>, construit par une <code>unsafe fn new()</code> dont le contrat (projection identité, seules des tables de pages) rend sa méthode <code>table</code> sûre.</li>
+          <li><strong>Segments</strong> (<code>load::load_and_map_segment</code>). Un segment placé sous <code>KERNEL_BASE</code> (<samp>segment below kernel base</samp>) ou à la fois inscriptible et exécutable (<samp>writable and executable segment</samp>) est refusé avant toute allocation. Chaque segment non vide est copié dans des pages du type UEFI propre au noyau (<code>0x80000000</code>, signalé <code>Kernel</code>), le reste mis à zéro jusqu'à la fin de la dernière page (<code>.bss</code>), puis projeté en pages de 4 Kio avec ses permissions ELF et le bit <em>global</em>. La plage physique est notée (16 plages au plus).</li>
+          <li><strong>Pile</strong> (<code>memory::map_stack</code>). 16 pages (64 Kio) inscriptibles, non exécutables, <em>globales</em>, finissant à <code>KERNEL_STACK_TOP</code> ; la page en dessous reste non projetée (garde).</li>
+          <li><strong>Projection physique</strong> (<code>memory::map_physical_memory</code>). La mémoire physique de 0 à la fin de la plus haute région de mémoire vive (<code>Usable</code>, <code>Loader</code>, <code>Kernel</code>, <code>AcpiReclaimable</code>, <code>AcpiNvs</code>) arrondie à 2 Mio (<code>silex_boot_info::physmap_end</code>), à <code>PHYS_OFFSET</code>, jamais exécutable ; les régions <code>Reserved</code> au-delà (zones de périphériques) ne sont pas projetées. La décision page par page vient de <code>silex_paging::physmap_page</code> : un bloc de 2 Mio sans trame du noyau reste une page de 2 Mio inscriptible ; un bloc qui en contient est découpé en pages de 4 Kio, et une trame du noyau n'y est inscriptible que si son segment l'est.</li>
+          <li><strong>Informations matérielles</strong>. Mode courant du GOP (ouvert sans exclusivité ; tout à zéro s'il est absent ou si ses pixels ne sont ni RGB ni BGR), adresse de la RSDP ACPI 2.0 (0 si absente). Puis réservation, en <code>LOADER_DATA</code>, de la zone du <code>BootInfo</code> suivie de la place pour (entrées de la carte actuelle + 32) régions (<code>region_capacity</code>).</li>
+          <li><strong>Sortie des services de démarrage</strong>. Plus aucun service UEFI n'est appelé ensuite : ni affichage, ni allocation.</li>
+          <li><strong>Carte mémoire</strong> (<code>HandoffArea::fill_regions</code>). La carte finale est convertie en <code>MemoryRegion</code> (<code>silex_boot_info::memory_kind_from_uefi</code>), copiée dans la place réservée puis normalisée (<code>silex_boot_info::fill_regions</code> et <code>normalize</code> : entrées vides retirées, tri, fusion des régions adjacentes de même nature) ; s'il reste des entrées sans place, la carte est marquée tronquée. Le <code>BootInfo</code> est écrit en tête de la zone.</li>
+          <li><strong>Passage de relais</strong> (<code>handoff::enter_kernel</code>), un seul bloc <code>asm!</code> : voir le <a href="dev.html#entree-noyau">contrat d'entrée</a>.</li>
+        </ol>
+
+        <h3 id="espace-adressage">Espace d'adressage</h3>
+        <figure class="diagram">
+          <svg viewBox="0 0 640 440" role="img" aria-labelledby="as-t as-d">
+            <title id="as-t">Espace d'adressage virtuel remis au noyau</title>
+            <desc id="as-d">De haut en bas, pas à l'échelle. Au sommet, la pile du noyau, 64 Kio sous 0xFFFF_FFFF_C000_0000, avec une page de garde en dessous. Puis le noyau à partir de 0xFFFF_FFFF_8000_0000 : texte en lecture et exécution, données constantes en lecture, données et bss en lecture et écriture. Plus bas, à partir de 0xFFFF_8000_0000_0000, la projection de toute la mémoire physique, jamais exécutable. Puis le trou non canonique. En bas, la moitié basse, de 0 à 0x0000_7FFF_FFFF_FFFF : la projection identité du micrologiciel, recopiée par le chargeur et retirée par le noyau à son entrée.</desc>
+            <rect class="box-dim" x="220" y="10" width="200" height="24" rx="3"/>
+            <text x="320" y="27" text-anchor="middle" class="small">non projeté</text>
+            <rect class="box-accent" x="220" y="34" width="200" height="40" rx="3"/>
+            <text x="320" y="52" text-anchor="middle">pile du noyau</text>
+            <text x="320" y="67" text-anchor="middle" class="small">16 pages RW NX</text>
+            <rect class="box-dim" x="220" y="74" width="200" height="18" rx="3"/>
+            <text x="320" y="87" text-anchor="middle" class="small">page de garde</text>
+            <rect class="box-dim" x="220" y="92" width="200" height="28" rx="3"/>
+            <text x="320" y="110" text-anchor="middle" class="small">non projeté</text>
+            <rect class="box-accent" x="220" y="120" width="200" height="30" rx="3"/>
+            <text x="320" y="139" text-anchor="middle" class="mono">.data .bss  RW NX</text>
+            <rect class="box-accent" x="220" y="150" width="200" height="30" rx="3"/>
+            <text x="320" y="169" text-anchor="middle" class="mono">.rodata  R NX</text>
+            <rect class="box-accent" x="220" y="180" width="200" height="30" rx="3"/>
+            <text x="320" y="199" text-anchor="middle" class="mono">.text  R X</text>
+            <rect class="box-dim" x="220" y="210" width="200" height="24" rx="3"/>
+            <text x="320" y="226" text-anchor="middle" class="small">non projeté</text>
+            <rect class="box" x="220" y="234" width="200" height="56" rx="3"/>
+            <text x="320" y="256" text-anchor="middle">projection physique</text>
+            <text x="320" y="273" text-anchor="middle" class="small">0 → fin de la RAM, NX</text>
+            <rect class="box-dim" x="220" y="290" width="200" height="50" rx="3"/>
+            <text x="320" y="320" text-anchor="middle" class="small">trou non canonique</text>
+            <rect class="box-dim" x="220" y="340" width="200" height="70" rx="3"/>
+            <text x="320" y="366" text-anchor="middle">moitié basse</text>
+            <text x="320" y="383" text-anchor="middle" class="small">identité du micrologiciel :</text>
+            <text x="320" y="398" text-anchor="middle" class="small">retirée par le noyau</text>
+
+            <text x="210" y="38" text-anchor="end" class="mono">0xFFFF_FFFF_C000_0000</text>
+            <text x="210" y="52" text-anchor="end" class="small">KERNEL_STACK_TOP</text>
+            <text x="210" y="184" text-anchor="end" class="mono">0xFFFF_FFFF_8000_0000</text>
+            <text x="210" y="198" text-anchor="end" class="small">KERNEL_BASE</text>
+            <text x="210" y="294" text-anchor="end" class="mono">0xFFFF_8000_0000_0000</text>
+            <text x="210" y="280" text-anchor="end" class="small">PHYS_OFFSET (début)</text>
+            <text x="210" y="344" text-anchor="end" class="mono">0x0000_7FFF_FFFF_FFFF</text>
+            <text x="210" y="414" text-anchor="end" class="mono">0x0000_0000_0000_0000</text>
+            <text x="430" y="125" class="small">segments selon linker.ld,</text>
+            <text x="430" y="140" class="small">texte en premier (ordre</text>
+            <text x="430" y="155" class="small">croissant vers le haut)</text>
+            <text x="430" y="252" class="small">blocs de 2 Mio ; 4 Kio</text>
+            <text x="430" y="267" class="small">autour des trames du noyau</text>
+            <text x="430" y="372" class="small">entrées 0 à 255 de la racine</text>
+            <text x="430" y="387" class="small">recopiées par le chargeur,</text>
+            <text x="430" y="402" class="small">mises à zéro par le noyau</text>
+            <text x="20" y="434" class="small">Adresses croissantes vers le haut. Pas à l'échelle.</text>
+          </svg>
+          <figcaption><strong>Figure 3.</strong> Espace d'adressage du noyau à son entrée. La moitié basse n'existe plus dès la première fonction du noyau ; tout ce que le noyau reçoit pointe dans la moitié haute.</figcaption>
+        </figure>
+        <div class="table-wrap">
+          <table>
+            <caption>Constantes de <code>silex-boot-info</code></caption>
+            <thead><tr><th scope="col">Constante</th><th scope="col">Valeur</th><th scope="col">Rôle</th></tr></thead>
+            <tbody>
+              <tr><td><code>KERNEL_BASE</code></td><td><code>0xFFFF_FFFF_8000_0000</code></td><td>Adresse virtuelle de base du noyau (<code>. =</code> de <code>kernel/linker.ld</code>).</td></tr>
+              <tr><td><code>PHYS_OFFSET</code></td><td><code>0xFFFF_8000_0000_0000</code></td><td>Début de la projection de toute la mémoire physique : l'adresse physique <var>p</var> est visible à <code>PHYS_OFFSET + p</code>.</td></tr>
+              <tr><td><code>KERNEL_STACK_TOP</code></td><td><code>0xFFFF_FFFF_C000_0000</code></td><td>Sommet (exclu) de la pile du noyau.</td></tr>
+              <tr><td><code>KERNEL_STACK_PAGES</code></td><td><code>16</code></td><td>Taille de la pile : 64 Kio, page de garde en dessous.</td></tr>
+              <tr><td><code>PAGE_SIZE</code></td><td><code>4096</code></td><td>Taille d'une page.</td></tr>
+              <tr><td><code>BOOT_INFO_MAGIC</code></td><td><code>0x5349_4C45_585F_4249</code></td><td>Signature « SILEX_BI ».</td></tr>
+              <tr><td><code>BOOT_INFO_VERSION</code></td><td><code>2</code></td><td>Version du format de <code>BootInfo</code>.</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p>Le noyau est lié par <code>kernel/linker.ld</code> en trois segments <code>PT_LOAD</code> alignés sur 4 Kio et séparés par permission : texte (R+X), données constantes (R), données et <code>.bss</code> (R+W, avec la table <code>.got</code> du <code>core</code> précompilé placée avant <code>.bss</code>). <code>.eh_frame</code>, <code>.comment</code> et <code>.note*</code> sont écartés. Le modèle de relocalisation statique (<code>.cargo/config.toml</code>) donne un ELF <code>ET_EXEC</code> à adresse fixe.</p>
+        <aside class="callout planned" aria-label="Prévu">
+          <p class="callout-title">Prévu pour 0.1.0</p>
+          <p>Une section orpheline fera échouer la liaison (<code>--orphan-handling=error</code>) au lieu de rejoindre silencieusement un segment, et <code>.data.rel.ro</code> ira dans le segment en lecture seule si rien n'y est relogé à l'exécution.</p>
+        </aside>
+
+        <h3 id="tables">Tables de pages</h3>
+        <p>Le chargeur construit des tables x86_64 à 4 niveaux avec <code>silex_paging::Mapper</code>, générique sur deux traits : <code>FrameAllocator</code> (d'où viennent les trames des tables) et <code>TableAccess</code> (comment lire une table à partir de son adresse physique). Dans le chargeur, ce sont <code>UefiFrames</code> (pages <code>LOADER_DATA</code>, qui restent réservées après le passage de relais, signalées <code>Loader</code>) et <code>IdentityTables</code> (accès par la projection identité du micrologiciel). Sur l'hôte, les tests utilisent une arène de tables en mémoire.</p>
+        <ul>
+          <li>Pages de 4 Kio et de 2 Mio ; pas de pages de 1 Gio.</li>
+          <li>Tables intermédiaires mises à zéro, présentes et inscriptibles (et utilisateur si une feuille l'est).</li>
+          <li>Une projection inscriptible <em>et</em> exécutable est refusée (<code>MapError::WritableExecutable</code>) ; NX est posé sur toute feuille non exécutable.</li>
+          <li>Autres erreurs : <code>OutOfFrames</code>, <code>AlreadyMapped</code> (y compris conflit avec une page de 2 Mio), <code>Misaligned</code> (adresse, longueur, débordement, franchissement du trou canonique).</li>
+        </ul>
+        <p>Le chargeur affiche toute <code>MapError</code> comme raison de <samp>cannot map kernel: &lt;raison&gt;</samp> (textes dans la <a href="reference.html#messages-chargeur">référence</a>).</p>
+
+        <h3 id="bootinfo">Le contrat <code>BootInfo</code></h3>
+        <p><code>BootInfo</code> (<code>lib/boot-info/src/lib.rs</code>) est une structure <code>repr(C)</code> de 72 octets, écrite par le chargeur au début d'une zone <code>LOADER_DATA</code> et transmise au noyau par son adresse dans la projection physique. Sa taille et celle de ses composants sont figées par des tests hôte.</p>
+        <div class="table-wrap">
+          <table>
+            <caption><code>BootInfo</code>, champ par champ</caption>
+            <thead><tr><th scope="col">Décalage</th><th scope="col">Champ</th><th scope="col">Type</th><th scope="col">Contenu</th></tr></thead>
+            <tbody>
+              <tr><td>0</td><td><code>magic</code></td><td><code>u64</code></td><td><code>BOOT_INFO_MAGIC</code> (« SILEX_BI »).</td></tr>
+              <tr><td>8</td><td><code>version</code></td><td><code>u32</code></td><td><code>BOOT_INFO_VERSION</code>.</td></tr>
+              <tr><td>12</td><td><code>truncated</code></td><td><code>bool</code></td><td>Vrai si la carte finale n'a pas tenu dans la place réservée ; placé dans l'ancien remplissage, sans changer la taille ni les décalages suivants.</td></tr>
+              <tr><td>16</td><td><code>phys_offset</code></td><td><code>u64</code></td><td><code>PHYS_OFFSET</code>.</td></tr>
+              <tr><td>24</td><td><code>regions_ptr</code></td><td><code>*const MemoryRegion</code></td><td>Tableau des régions, adresse dans la projection physique ; il suit immédiatement le <code>BootInfo</code>.</td></tr>
+              <tr><td>32</td><td><code>regions_len</code></td><td><code>u64</code></td><td>Nombre de régions, après normalisation.</td></tr>
+              <tr><td>40</td><td><code>framebuffer</code></td><td><code>FramebufferInfo</code> (24 octets)</td><td><code>addr</code> (<code>u64</code>, physique), <code>width</code>, <code>height</code>, <code>stride</code> (pixels par ligne), <code>format</code> (<code>Rgb</code> = 0, <code>Bgr</code> = 1) ; tout à zéro si absent.</td></tr>
+              <tr><td>64</td><td><code>rsdp</code></td><td><code>u64</code></td><td>Adresse physique de la RSDP ACPI 2.0 ; 0 si absente.</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p><code>MemoryRegion</code> fait 24 octets : <code>start</code> (<code>u64</code>, physique), <code>page_count</code> (<code>u64</code>, pages de 4 Kio), <code>kind</code> (<code>MemoryKind</code>, <code>u32</code>). Les régions sont triées par début, sans entrée vide, les régions adjacentes de même nature fusionnées ; deux régions qui se chevauchent seraient laissées telles quelles.</p>
+        <div class="table-wrap">
+          <table>
+            <caption>Conversion des types de mémoire UEFI</caption>
+            <thead><tr><th scope="col">Type UEFI</th><th scope="col"><code>MemoryKind</code></th><th scope="col">Valeur</th></tr></thead>
+            <tbody>
+              <tr><td><code>CONVENTIONAL</code>, <code>BOOT_SERVICES_CODE</code>, <code>BOOT_SERVICES_DATA</code>, <code>LOADER_CODE</code></td><td><code>Usable</code></td><td>0</td></tr>
+              <tr><td>tous les autres</td><td><code>Reserved</code></td><td>1</td></tr>
+              <tr><td><code>ACPI_RECLAIM</code></td><td><code>AcpiReclaimable</code></td><td>2</td></tr>
+              <tr><td><code>ACPI_NON_VOLATILE</code></td><td><code>AcpiNvs</code></td><td>3</td></tr>
+              <tr><td><code>LOADER_DATA</code> (tables de pages, <code>BootInfo</code>, régions)</td><td><code>Loader</code></td><td>4</td></tr>
+              <tr><td><code>0x80000000</code>, type propre au chargeur (segments et pile)</td><td><code>Kernel</code></td><td>5</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p>Le noyau vérifie <code>magic</code> et <code>version</code> (<code>BootInfo::is_valid</code>) et panique sinon. Il fait confiance au chargeur pour le reste : <code>regions_ptr</code> non nul si <code>regions_len</code> ne l'est pas (sinon panique), tableau initialisé, aligné, jamais modifié ni libéré.</p>
+        <p>La conversion est la fonction pure <code>memory_kind_from_uefi</code>, testée pour chaque type UEFI. Toute modification de la disposition de <code>BootInfo</code> change <code>BOOT_INFO_VERSION</code> (passée à 2 avec <code>truncated</code>) et les tests de disposition.</p>
+        <aside class="callout planned" aria-label="Prévu pour 0.1.0">
+          <p class="callout-title">Prévu pour 0.1.0</p>
+          <p>Un scénario prouvera la ligne <samp>memory: map truncated</samp> grâce à une fonctionnalité <code>selftest-truncate</code> du chargeur ; aucune exécution normale sous QEMU ne la déclenche.</p>
+        </aside>
+
+        <h3 id="entree-noyau">Contrat d'entrée du noyau</h3>
+        <p>Le point d'entrée est <code>_start</code> (<code>kernel/src/main.rs</code>), déclaré <code>extern "sysv64" fn _start(boot_info: &amp;'static BootInfo) -&gt; !</code> et désigné par <code>ENTRY(_start)</code> dans le script d'édition de liens. À l'instant du saut, <code>handoff::enter_kernel</code> garantit :</p>
+        <div class="table-wrap">
+          <table>
+            <caption>État du processeur au saut</caption>
+            <thead><tr><th scope="col">Élément</th><th scope="col">Valeur</th></tr></thead>
+            <tbody>
+              <tr><td>Interruptions</td><td>coupées (<code>cli</code>)</td></tr>
+              <tr><td><code>EFER.NXE</code> (bit 11)</td><td>actif : le bit NX des entrées est honoré</td></tr>
+              <tr><td><code>CR0.WP</code> (bit 16)</td><td>actif : les pages en lecture seule le sont aussi au niveau 0</td></tr>
+              <tr><td><code>CR3</code></td><td>la racine construite par le chargeur</td></tr>
+              <tr><td><code>rsp</code></td><td><code>KERNEL_STACK_TOP − 8</code> : une adresse de retour nulle est empilée, donc <code>rsp % 16 == 8</code> comme après un <code>call</code></td></tr>
+              <tr><td><code>rdi</code></td><td>adresse du <code>BootInfo</code>, dans la projection physique</td></tr>
+              <tr><td>GDT, IDT</td><td>celles du micrologiciel, dans la moitié basse</td></tr>
+              <tr><td>Services de démarrage</td><td>quittés ; rien de la crate <code>uefi</code> ne s'exécute plus</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p>La moitié basse est encore présente au saut (recopiée du micrologiciel) : le chargeur y exécute ses dernières instructions. Rien de ce que le noyau reçoit n'y pointe.</p>
+        <p>Ce contrat est aussi décrit dans la conception (§ 6.3), avec ce que le noyau fait en premier.</p>
+
+        <h3 id="noyau">Le noyau, pas à pas</h3>
+        <ol>
+          <li><strong>Reprise en main</strong> (<code>takeover::take_over</code>, avant toute autre chose) : chargement de la GDT du noyau (descripteur nul, code 64 bits, données ; bits « accédé » déjà posés pour qu'elle reste en lecture seule), rechargement de <code>CS</code> par retour lointain et des registres de données ; chargement d'une IDT vide (limite 0) ; mise à zéro des entrées 0 à 255 de la racine (atteinte par la projection physique, adresse tirée de <code>CR3</code>) ; vidage de la TLB par rechargement de <code>CR3</code>, et bascule de <code>CR4.PGE</code> s'il est actif pour vider aussi les entrées globales.</li>
+          <li><strong>Bannière</strong> <samp>silex &lt;version&gt;</samp> sur COM1 (UART initialisée au premier affichage : 115 200 bauds, 8N1, FIFO activée, interruptions coupées).</li>
+          <li>Avec la fonctionnalité <code>selftest-panic</code> : <code>panic!("selftest")</code>.</li>
+          <li><strong>Validation</strong> du <code>BootInfo</code> : <samp>panic: invalid boot info</samp> sinon.</li>
+          <li><strong>Mémoire</strong> : somme des régions <code>Usable</code>, affichée en Mio entiers (<samp>memory: &lt;n&gt; MiB usable</samp>), suivie de <samp>memory: map truncated</samp> si le chargeur a dû tronquer la carte.</li>
+          <li><strong>Vérification</strong> : la racine active est relue ; si une entrée de la moitié basse n'est pas nulle, panique (<samp>panic: lower half still present in the root table</samp>), sinon <samp>paging: lower half unmapped</samp>.</li>
+          <li>Avec <code>selftest-lowhalf</code> : <samp>lowhalf: probing</samp>, lecture d'un octet à <code>0x1000</code> ; si elle aboutit, <samp>lowhalf: STILL MAPPED</samp> et arrêt en échec.</li>
+          <li><samp>boot: ok</samp>, puis écriture de <code>0x10</code> sur le port <code>0xf4</code> et boucle sur <code>hlt</code>.</li>
+        </ol>
+        <p>Le gestionnaire de panique écrit <samp>panic: &lt;message&gt;</samp> puis <samp>  at &lt;fichier&gt;:&lt;ligne&gt;</samp> sur une UART dédiée (hors du verrou de la console, pour ne pas se bloquer sur une panique survenue pendant un affichage), puis écrit <code>0x11</code> sur <code>0xf4</code>. Jusqu'au jalon 1.3, toute exception ou interruption non masquable finit en triple faute, faute d'IDT.</p>
+        <aside class="callout planned" aria-label="Prévu">
+          <p class="callout-title">Prévu pour 0.1.0</p>
+          <p>La panique réutilisera l'UART sans la réinitialiser (<code>Uart::attach</code>, qui ne vide plus les FIFO), et l'attente de l'émetteur sera bornée.</p>
+        </aside>
+      </section>
+
+      <section aria-labelledby="logique-materiel">
+        <h2 id="logique-materiel">Logique pure et matériel</h2>
+        <p>C'est la règle d'organisation la plus importante du dépôt : <strong>toute décision vit dans une bibliothèque <code>no_std</code> sans <code>unsafe</code>, testée sur l'hôte</strong> ; le chargeur et le noyau ne font que des entrées-sorties et appliquent ces décisions.</p>
+        <div class="table-wrap">
+          <table>
+            <caption>Qui décide, qui exécute</caption>
+            <thead><tr><th scope="col">Décision (pure, testée)</th><th scope="col">Exécution (matériel, mince)</th></tr></thead>
+            <tbody>
+              <tr><td><code>silex-elf</code> : l'ELF est-il acceptable, où sont ses segments</td><td><code>boot/src/load.rs</code> : lire le fichier, allouer, copier</td></tr>
+              <tr><td><code>silex-paging</code> : contenu des entrées de tables, droits de chaque page de la projection physique, moitié basse vide</td><td><code>boot/src/memory.rs</code>, <code>kernel/src/takeover.rs</code> : trames UEFI, accès aux tables, <code>CR3</code></td></tr>
+              <tr><td><code>silex-bootmenu</code> : quelles entrées garder, touche → action, compte à rebours, texte du menu, développement des chemins courts</td><td><code>boot/src/menu.rs</code>, <code>chainload.rs</code> : variables UEFI, clavier, minuterie, <code>LoadImage</code></td></tr>
+              <tr><td><code>silex-boot-info</code> : normalisation de la carte, mémoire utilisable</td><td><code>boot/src/memory.rs</code> : relevé de la carte UEFI</td></tr>
+              <tr><td><code>silex-uart16550</code> : séquence de programmation de l'UART, <code>\n</code> → <code>\r\n</code></td><td><code>kernel/src/port.rs</code> : instructions <code>in</code> et <code>out</code></td></tr>
+              <tr><td><code>xtask/src/scenario.rs</code>, <code>qemu.rs</code>, <code>ovmf.rs</code>, <code>check.rs</code> : verdicts, arguments, recherche, liste d'étapes</td><td><code>xtask/src/main.rs</code>, <code>runner.rs</code>, <code>build.rs</code> : processus et fichiers</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p>Pourquoi : la logique testée sur l'hôte se vérifie en millisecondes, sous Miri, sur des cas limites (fichiers malformés, débordements, entrées UEFI hostiles) impossibles à provoquer sous QEMU ; le code qui touche le processeur reste assez court pour être relu ligne à ligne. Une modification commence donc presque toujours dans une crate <code>lib/*</code>, par un test.</p>
+      </section>
+
+      <section aria-labelledby="patrons">
+        <h2 id="patrons">Patrons de conception</h2>
+        <p>Chaque patron est employé là où il apporte une garantie ou supprime un coût, jamais pour la forme.</p>
+        <div class="table-wrap wide">
+          <table>
+            <caption>Patrons en usage et leur emplacement</caption>
+            <thead><tr><th scope="col">Patron</th><th scope="col">Où dans le code</th><th scope="col">Ce qu'il garantit</th></tr></thead>
+            <tbody>
+              <tr><td>Types enveloppes (<em>newtype</em>)</td><td><code>PhysAddr</code>, <code>VirtAddr</code> (<code>lib/paging/src/addr.rs</code>) ; <code>VirtAddr::new</code> refuse une adresse non canonique</td><td>impossible de confondre adresse physique et virtuelle</td></tr>
+              <tr><td>Inversion de dépendance par traits</td><td><code>PortIo</code> (UART, réalisé par <code>X86Ports</code> dans le noyau) ; <code>FrameAllocator</code> et <code>TableAccess</code> (réalisés par <code>UefiFrames</code> et <code>IdentityTables</code>) ; environnement et système de fichiers injectés dans <code>locate_ovmf</code></td><td>logique testable sur l'hôte avec des doubles</td></tr>
+              <tr><td>Cœur fonctionnel, bord impératif</td><td><code>silex-bootmenu</code> et <code>boot/src/menu.rs</code> ; <code>physmap_page</code> et <code>map_physical_memory</code> ; <code>verdict</code> et <code>run_with_timeout</code></td><td>décisions pures, effets confinés</td></tr>
+              <tr><td>Machine à états en <code>enum</code></td><td><code>Menu</code> avec <code>Event</code> et <code>Outcome</code> (<code>lib/bootmenu/src/menu.rs</code>) ; <code>RunEnd</code> (<code>xtask/src/runner.rs</code>)</td><td>transitions exhaustives vérifiées par le compilateur</td></tr>
+              <tr><td>Constructeur (<em>builder</em>)</td><td><code>QemuCommand</code> (<code>xtask/src/qemu.rs</code>)</td><td>paramètres nommés, valeurs par défaut sûres</td></tr>
+              <tr><td>Erreurs typées</td><td><code>ElfError</code>, <code>MapError</code>, <code>LoadOptionError</code>, <code>BootError</code>, <code>OvmfNotFound</code></td><td>aucune erreur ignorée, pas de panique sur entrée externe</td></tr>
+              <tr><td>RAII / gardes</td><td><code>KernelFile</code> (rend ses pages en <code>Drop</code>), <code>SpinLockGuard</code> (console du noyau : le verrou est rendu à la destruction du garde)</td><td>libération automatique</td></tr>
+              <tr><td>Lecture sans copie</td><td><code>ElfFile</code> et <code>Segment</code> empruntent les octets du fichier ; <code>LoadOption</code> emprunte le tampon de la variable</td><td>aucune allocation, aucune recopie</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <aside class="callout planned" aria-label="Prévu">
+          <p class="callout-title">Prévu — jalons suivants</p>
+          <p>La conception retient aussi les capacités-objets, les types-états (cycle de vie des processus, pages, initialisation du matériel), les acteurs et la supervision, les interfaces générées par macro, les protocoles sans entrées-sorties et le zéro copie pour les messages volumineux. Ils apparaîtront avec le code qui en a besoin.</p>
+        </aside>
+      </section>
+
+      <section aria-labelledby="unsafe">
+        <h2 id="unsafe">Politique <code>unsafe</code></h2>
+        <ul>
+          <li><code>#![forbid(unsafe_code)]</code> dans toutes les crates <code>lib/*</code> et dans <code>xtask</code>.</li>
+          <li>Au niveau de l'espace de travail : <code>unsafe_op_in_unsafe_fn = "deny"</code> (chaque opération dangereuse dans un bloc explicite, même dans une <code>unsafe fn</code>) et <code>clippy::undocumented_unsafe_blocks = "deny"</code> (chaque bloc porte un commentaire <code>// SAFETY:</code> qui dit pourquoi il est correct). Toute crate déclare <code>[lints] workspace = true</code>.</li>
+          <li>Une fonction <code>unsafe</code> documente son contrat dans une section <code># Safety</code> (voir <code>handoff::enter_kernel</code>).</li>
+          <li>L'<code>unsafe</code> est confiné dans de petits modules nommés pour leur rôle : <code>kernel/src/takeover.rs</code> (GDT, IDT, racine, TLB), <code>port.rs</code>, <code>exit.rs</code>, <code>console.rs</code> (verrou tournant) ; côté chargeur, <code>handoff.rs</code> (registres de contrôle, saut), <code>memory.rs</code> et <code>load.rs</code> (pages allouées), et les appels UEFI qui l'exigent.</li>
+          <li>Pas de C ni de C++ ; l'assembleur s'écrit en <code>asm!</code> dans la fonction qui en a besoin.</li>
+        </ul>
+        <p><code>IdentityTables</code>, dans le chargeur, ne se construit que par une <code>unsafe fn new()</code> dont le contrat (projection identité, seules des trames de tables de pages lui sont passées) rend sa méthode sûre <code>table</code> correcte par construction.</p>
+      </section>
+
+      <section aria-labelledby="tests">
+        <h2 id="tests">Stratégie de test</h2>
+        <p>Le projet suit le développement piloté par les tests : un test est écrit et vu en échec avant le code. Trois niveaux :</p>
+        <ol>
+          <li><strong>Tests hôte</strong> (<code>cargo test</code>) : la grande majorité. Ils couvrent les bibliothèques <code>lib/*</code> (cas limites, entrées malformées, disposition binaire figée) et <code>xtask</code> (arguments de QEMU, verdicts, recherche d'OVMF, assemblage de l'ESP, exécution avec délai). Le test <code>kernel_elf_is_well_formed</code> compile réellement le noyau et vérifie son ELF : exécutable, point d'entrée et segments dans la moitié haute, aucun segment inscriptible et exécutable.</li>
+          <li><strong>Miri</strong> (<code>cargo +nightly-2026-12-06 miri test</code> sur chaque <code>silex-&lt;dossier&gt;</code> de <code>lib/</code>) : les mêmes tests, à la recherche de comportements indéfinis.</li>
+          <li><strong>Scénarios QEMU</strong> (<code>cargo xtask test</code>) : démarrage réel par OVMF, vérification de la sortie série dans l'ordre, des textes interdits et du code de sortie.</li>
+        </ol>
+
+        <h3 id="scenarios">Scénarios QEMU</h3>
+        <div class="table-wrap wide">
+          <table>
+            <caption>Scénarios de <code>xtask/src/scenario.rs</code></caption>
+            <thead><tr><th scope="col">Scénario</th><th scope="col">Préparation</th><th scope="col">Attendu (dans l'ordre)</th><th scope="col">Code</th><th scope="col">Ce qu'il prouve</th></tr></thead>
+            <tbody>
+              <tr><td><code>boot</code></td><td>—</td><td><samp>silex &lt;version&gt;</samp>, <samp>memory: &lt;n&gt; MiB usable</samp> avec 128 ≤ <var>n</var> ≤ 256, <samp>paging: lower half unmapped</samp>, <samp>boot: ok</samp> ; interdits : <samp>Silex boot menu</samp>, <samp>memory: map truncated</samp></td><td>33</td><td>chaîne complète ; carte mémoire plausible ; pas de menu sans autre système</td></tr>
+              <tr><td><code>panic</code></td><td>noyau avec <code>selftest-panic</code></td><td><samp>panic: selftest</samp></td><td>35</td><td>une panique sort sur le port série et arrête QEMU aussitôt, en échec</td></tr>
+              <tr><td><code>corrupt-kernel</code></td><td><code>kernel.elf</code> remplacé par 64 octets <code>0xAA</code></td><td><samp>boot: error: bad ELF magic</samp></td><td>—</td><td>le chargeur refuse un noyau invalide et le dit ; QEMU est tué dès la ligne vue</td></tr>
+              <tr><td><code>menu-default</code></td><td>inscription de <code>silex-testos</code></td><td><samp>Silex boot menu</samp>, <samp>2. Silex test OS</samp>, <samp>boot: ok</samp></td><td>33</td><td>le menu apparaît avec un autre système ; le compte à rebours démarre Silex</td></tr>
+              <tr><td><code>chainload</code></td><td>inscription de <code>silex-testos</code> ; <kbd>2</kbd> envoyé après le titre du menu</td><td><samp>Silex boot menu</samp>, <samp>2. Silex test OS</samp>, <samp>testos: started (options ok)</samp> ; interdit : <samp>boot: ok</samp></td><td>33</td><td>chemin court développé, <code>LoadImage</code>/<code>StartImage</code>, options de chargement transmises</td></tr>
+              <tr><td><code>lowhalf</code></td><td>noyau avec <code>selftest-lowhalf</code></td><td><samp>paging: lower half unmapped</samp>, <samp>lowhalf: probing</samp> ; interdits : <samp>lowhalf: STILL MAPPED</samp>, <samp>boot: ok</samp></td><td>0</td><td>la moitié basse n'est plus projetée : la lecture à <code>0x1000</code> provoque une triple faute</td></tr>
+              <tr><td><code>lowhalf-segment</code></td><td>dernier segment <code>PT_LOAD</code> du noyau déplacé à <code>0x400000</code></td><td><samp>boot: error: cannot map kernel: segment below kernel base</samp> ; interdit : <samp>boot: ok</samp></td><td>—</td><td>le chargeur refuse un segment dans la moitié basse, et en donne la raison</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p>Dans tous les scénarios, une ligne <samp>panic:</samp> non annoncée fait échouer, et le délai (<code>SILEX_TEST_TIMEOUT</code>, 60 s par défaut) borne chaque exécution. Un scénario sans code attendu s'arrête dès que ses attentes sont satisfaites.</p>
+        <p><strong>Inscription de <code>silex-testos</code>.</strong> Les scénarios du menu font deux exécutions avec le même fichier de variables (<code>target/ovmf-vars-&lt;scénario&gt;.fd</code>, copie neuve du modèle) : d'abord <code>silex-testos</code> seul, en <code>BOOTX64.EFI</code> (<code>target/esp/&lt;scénario&gt;/register</code>), qui inscrit <code>Boot0100</code> en forme courte — description <samp>Silex test OS</samp>, chemin = nœud « Hard Drive » de son volume + <code>\EFI\testos\testos.efi</code>, données optionnelles = la chaîne UTF-16LE <code>silex-testos</code> —, l'ajoute à <code>BootOrder</code>, écrit <samp>testos: registered</samp> et sort avec le code 33 ; puis l'exécution vérifiée (<code>target/esp/&lt;scénario&gt;/run</code>), avec le chargeur, le noyau et <code>EFI/testos/testos.efi</code>. Lancé par le menu, <code>silex-testos</code> écrit <samp>testos: started (options ok)</samp> si ses options de chargement sont exactement <code>silex-testos</code>, <samp>testos: started (options MISSING)</samp> sinon, puis arrête QEMU (code 33).</p>
+        <aside class="callout planned" aria-label="Prévu">
+          <p class="callout-title">Prévu pour 0.1.0</p>
+          <ul>
+            <li>Échec d'un lancement : partition sans <code>testos.efi</code>, <kbd>2</kbd> puis <kbd>1</kbd> ; attendu <samp>boot: error: cannot start Silex test OS</samp> puis <samp>boot: ok</samp>. L'entrée du harnais deviendra une liste de couples (déclencheur, texte).</li>
+            <li><code>returns</code> : <code>silex-testos</code> rend la main (options <code>silex-testos-return</code>) ; attendu <samp>boot: Silex test OS returned</samp>, puis Silex démarre avec <kbd>1</kbd>.</li>
+            <li><code>large-bootorder</code> : <code>BootOrder</code> allongé de 130 identifiants sans variable ; le menu montre toujours <samp>Silex test OS</samp>.</li>
+            <li><code>watchdog</code> (lent, <code>cargo xtask test --slow</code>) : 330 s d'attente dans le menu sans réinitialisation.</li>
+            <li>Un scénario de carte mémoire tronquée (fonctionnalité <code>selftest-truncate</code> du chargeur).</li>
+          </ul>
+        </aside>
+        <p>Il n'y a pas de scénario pour le refus de la pagination à 5 niveaux : l'OVMF de la machine de développement (<code>edk2-ovmf</code> 202608) reste en pagination à 4 niveaux même quand LA57 est offert au processeur virtuel, si bien que ce chemin ne peut pas être exercé ; tous les scénarios tournent avec <code>la57=off</code>.</p>
+
+        <h3 id="ajouter-scenario">Ajouter un scénario</h3>
+        <ol>
+          <li>Écrire d'abord le test du verdict dans <code>xtask/src/scenario.rs</code> : une sortie conforme acceptée, chaque écart refusé (ligne manquante, texte interdit, mauvais code, délai). Mettre à jour <code>scenarios_are_the_known_ones</code>.</li>
+          <li>Ajouter le <code>Scenario</code> à <code>scenarios()</code> : <code>name</code>, <code>kernel_features</code>, <code>kernel_image</code> (<code>KernelImage::Built</code>, <code>Garbage</code> ou <code>LowerHalfSegment</code>, préparés par <code>xtask/src/build.rs</code>), <code>expects</code> (<code>Expect::Contains</code> ou <code>Expect::UsableMib</code>, vérifiés dans l'ordre), <code>exit_code</code> (<code>Some(code)</code>, ou <code>None</code> pour arrêter dès les attentes satisfaites), <code>forbids</code>, <code>register_testos</code>, <code>input</code> (texte envoyé une fois sur l'entrée de QEMU après <samp>Silex boot menu</samp>).</li>
+          <li>Si le noyau doit se comporter autrement, ajouter une fonctionnalité <code>selftest-&lt;nom&gt;</code> à <code>kernel/Cargo.toml</code>, testée par <code>cfg!(feature = "…")</code> dans le noyau. Le noyau de chaque scénario est compilé avec ses fonctionnalités.</li>
+          <li>Lancer <code>cargo xtask test</code>, voir le scénario échouer pour la bonne raison, implémenter, le voir passer.</li>
+        </ol>
+      </section>
+
+      <section aria-labelledby="xtask">
+        <h2 id="xtask">Dans <code>cargo xtask</code></h2>
+        <p><code>xtask</code> est un binaire hôte sans dépendance tierce ni <code>unsafe</code>. Ses modules :</p>
+        <dl>
+          <dt><code>main.rs</code></dt>
+          <dd>Analyse de la commande, orchestration de <code>build</code>, <code>run</code>, <code>test</code>, <code>dist</code> ; copie neuve et inscriptible des variables OVMF par scénario ; choix de KVM (<code>/dev/kvm</code> ouvrable en écriture, sauf <code>SILEX_NO_KVM=1</code>) et processeur virtuel <code>la57=off</code> ; rapport d'échec avec la sortie série.</dd>
+          <dt><code>build.rs</code></dt>
+          <dd>Appels à <code>cargo build --release -p &lt;paquet&gt; --target &lt;cible&gt;</code> (avec <code>--features</code>), lecture de l'artefact dans <code>target/&lt;cible&gt;/release/</code> ; assemblage des ESP (dossier vidé puis rempli).</dd>
+          <dt><code>check.rs</code></dt>
+          <dd>Liste des étapes, fonction pure des dossiers <code>lib/*</code> et des crates binaires présentes ; <code>MIRI_TOOLCHAIN</code> ; exécution avec entrée standard fermée.</dd>
+          <dt><code>ovmf.rs</code></dt>
+          <dd><code>locate_ovmf</code> : variables d'environnement, puis emplacements connus ; l'erreur liste tous les chemins essayés.</dd>
+          <dt><code>qemu.rs</code></dt>
+          <dd><code>QemuCommand</code>, constructeur qui ne lance rien et produit les arguments.</dd>
+          <dt><code>runner.rs</code></dt>
+          <dd><code>run_with_timeout</code> : lecture de la sortie ligne à ligne dans un fil, écriture d'un texte sur l'entrée dès qu'un déclencheur apparaît, arrêt quand le prédicat <code>done</code> est satisfait ou au délai ; le processus est toujours tué et attendu, et la fin de sa sortie recueillie.</dd>
+          <dt><code>scenario.rs</code></dt>
+          <dd>Scénarios, attentes, verdicts ; codes <code>EXIT_SUCCESS</code> (33), <code>EXIT_FAILURE</code> (35), <code>EXIT_TRIPLE_FAULT</code> (0) ; <code>MENU_TITLE</code>.</dd>
+        </dl>
+        <aside class="callout planned" aria-label="Prévu">
+          <p class="callout-title">Prévu pour 0.1.0</p>
+          <p>Commande <code>bump</code> ; étape <code>docs</code> ; option <code>--slow</code> de <code>test</code> ; <code>--locked</code> et <code>--target-dir</code> explicites ; archive enrichie ; constantes partagées (port et codes de sortie, titre du menu) définies une seule fois.</p>
+        </aside>
+      </section>
+
+      <section aria-labelledby="ajouter-crate">
+        <h2 id="ajouter-crate">Ajouter une crate</h2>
+        <ol>
+          <li>Une bibliothèque de logique va dans <code>lib/&lt;dossier&gt;/</code> et son paquet s'appelle <strong><code>silex-&lt;dossier&gt;</code></strong> : l'étape Miri déduit le nom du paquet du nom du dossier.</li>
+          <li><code>Cargo.toml</code> : <code>version.workspace = true</code>, <code>edition.workspace = true</code>, <code>license.workspace = true</code>, une <code>description</code> en français, et <code>[lints] workspace = true</code>. Une crate binaire autonome déclare <code>test = false</code> et <code>bench = false</code> sur son <code>[[bin]]</code>, et <code>publish = false</code>.</li>
+          <li>En tête de <code>lib.rs</code> : <code>#![no_std]</code> et <code>#![forbid(unsafe_code)]</code>, plus une documentation de module en français.</li>
+          <li>Ajouter le dossier à <code>members</code> du <code>Cargo.toml</code> racine, et à <code>default-members</code> si la crate se teste sur l'hôte.</li>
+          <li>Toute dépendance tierce est listée dans <code>docs/dependencies.md</code> avec sa raison, ses fonctionnalités et ses dépendances transitives. Le noyau n'en accepte aucune.</li>
+          <li><code>cargo xtask check</code> découvre seul les nouvelles crates <code>lib/*</code> (Miri compris).</li>
+        </ol>
+        <aside class="callout planned" aria-label="Prévu">
+          <p class="callout-title">Prévu pour 0.1.0</p>
+          <p>Toutes les crates <code>lib/*</code> porteront aussi <code>publish = false</code>.</p>
+        </aside>
+      </section>
+
+      <section aria-labelledby="conventions">
+        <h2 id="conventions">Conventions</h2>
+        <ul>
+          <li><strong>Langues :</strong> identifiants en anglais ; commentaires, documentation et messages de commit en français. Les messages affichés par le chargeur et le noyau sont en anglais (<samp>boot: error: …</samp>) ; ceux de <code>xtask</code> en français.</li>
+          <li><strong>Principes :</strong> TDD, SOLID, DRY, KISS, YAGNI ; pas de fonctionnalité spéculative.</li>
+          <li><strong>Erreurs :</strong> une énumération par domaine, avec <code>Display</code> quand elle est affichée ; arithmétique contrôlée ou saturée sur toute donnée externe ; aucune panique sur une entrée externe.</li>
+          <li><strong>Rust stable 1.96.0</strong>, édition 2024, aucune fonctionnalité nightly ; <code>panic = "abort"</code> dans les profils <code>dev</code> et <code>release</code> (le noyau n'a pas de déroulement de pile).</li>
+          <li><strong>Avant chaque commit :</strong> <code>cargo xtask check</code> passe, depuis la racine.</li>
+          <li><strong>Un commit = une version SemVer</strong> dans <code>[workspace.package] version</code> + une entrée en tête de <code>CHANGELOG.md</code> (<code>## X.Y.Z — AAAA-MM-JJ · « titre »</code>, puces détaillées) + la documentation à jour (README, ce manuel) ; <code>git add</code> ciblé, jamais <code>-A</code>. Détails dans le <a href="admin.html#publication">guide de l'administrateur</a>.</li>
+        </ul>
+      </section>
+
+      <section aria-labelledby="jalons">
+        <h2 id="jalons">Feuille de route et jalons</h2>
+        <p>La feuille de route compte six étapes (voir le <a href="user.html#feuille-de-route">guide de l'utilisateur</a>). La première, le noyau, est découpée en huit jalons, chacun livré comme une version testée. À la fin de l'étape, <code>cargo xtask test</code> devra montrer deux processus qui s'échangent des messages, un processus qui plante relancé par <code>init</code>, et la ligne <samp>init: all checks passed</samp>.</p>
+        <div class="table-wrap wide">
+          <table>
+            <caption>Jalons de l'étape 1</caption>
+            <thead><tr><th scope="col">Jalon</th><th scope="col">Contenu</th><th scope="col">Preuve exigée</th><th scope="col">État</th></tr></thead>
+            <tbody>
+              <tr><th scope="row">1.1</th><td>Espace de travail, <code>xtask</code>, chargeur UEFI, noyau qui écrit sur le port série, banc de test QEMU</td><td>test QEMU : la bannière apparaît</td><td><span class="state wip">en cours</span></td></tr>
+              <tr><th scope="row">1.2</th><td>Allocateur de pages physiques, tables de pages, tas du noyau</td><td>tests hôte + test QEMU d'allocation</td><td><span class="state todo">à faire</span></td></tr>
+              <tr><th scope="row">1.3</th><td>GDT, IDT, exceptions, APIC local, minuterie</td><td>test QEMU : une faute est attrapée et décrite ; la minuterie bat</td><td><span class="state todo">à faire</span></td></tr>
+              <tr><th scope="row">1.4</th><td>Objets du noyau, table de capacités, quotas, étiquettes, destruction</td><td>tests hôte : droits décroissants, poignée invalide refusée, quota dépassé refusé</td><td><span class="state todo">à faire</span></td></tr>
+              <tr><th scope="row">1.5</th><td>Mode utilisateur, entrée <code>syscall</code>, chargement ELF, processus, fils, ordonnanceur préemptif</td><td>test QEMU : deux processus alternent</td><td><span class="state todo">à faire</span></td></tr>
+              <tr><th scope="row">1.6</th><td><code>Endpoint</code>, <code>Memory</code> partagé et dérivé, <code>Notification</code> liée, <code>Interrupt</code>, transfert de poignées</td><td>test QEMU : ping/pong ; une interruption logicielle réveille un serveur</td><td><span class="state todo">à faire</span></td></tr>
+              <tr><th scope="row">1.7</th><td><code>init</code>, manifeste, surveillance et relance</td><td>le scénario complet de fin d'étape</td><td><span class="state todo">à faire</span></td></tr>
+              <tr><th scope="row">1.8</th><td>Plusieurs cœurs (SMP)</td><td>scénario complet sur 4 cœurs, 100 exécutions sans échec</td><td><span class="state todo">à faire</span></td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p>Cibles mesurées sous QEMU + KVM, publiées à chaque étape sans être bloquantes : noyau de moins de 10 000 lignes de Rust hors tests, aller-retour d'un message sous 1 µs, démarrage jusqu'au premier processus sous 100 ms (étape 1) ; bureau en moins d'1 s et moins de 64 Mo au repos (étape 4).</p>
+        <aside class="callout planned" aria-label="Prévu">
+          <p class="callout-title">Prévu</p>
+          <p>Décisions déjà prises pour la suite : APIC local et minuterie calibrée par le TSC (pas de PIC 8259 ni de PIT), interruptions MSI/MSI-X uniquement, points d'entrée d'interruption en assembleur (l'ABI <code>x86-interrupt</code> exige nightly), ordonnanceur préemptif à priorités fixes avec une file par cœur, pas d'allocation dans les chemins critiques, une énumération d'erreurs unique dans <code>lib/abi</code>, un verrou unique du noyau au jalon 1.8. Le tampon d'affichage sera confié à <code>init</code> comme capacité <code>Memory</code> ; rien n'y sera dessiné avant l'étape 2.</p>
+        </aside>
+      </section>
+
+      <section aria-labelledby="debogage">
+        <h2 id="debogage">Déboguer un échec de démarrage</h2>
+        <h3 id="localiser">Localiser l'étape</h3>
+        <ul>
+          <li>Une ligne <samp>boot: error: …</samp> : le chargeur a échoué avant la sortie des services de démarrage ; la <a href="reference.html#messages-chargeur">référence</a> donne la cause.</li>
+          <li>Rien après le menu ou après la sortie du micrologiciel, puis arrêt avec le code 0 : faute entre la sortie des services de démarrage et la bannière (le chargeur ne peut plus rien afficher), ou dans le noyau.</li>
+          <li><samp>silex &lt;version&gt;</samp> puis arrêt avec le code 0 : exception dans le noyau ; sans IDT, elle devient une triple faute.</li>
+          <li><samp>panic: …</samp> : le message et <samp>  at &lt;fichier&gt;:&lt;ligne&gt;</samp> désignent la source.</li>
+        </ul>
+        <h3 id="qemu-main">Relancer QEMU à la main</h3>
+        <p><code>xtask</code> n'a pas d'option pour passer des arguments à QEMU. Construisez la partition, copiez les variables, puis lancez QEMU avec les mêmes arguments plus ceux du débogage :</p>
+<pre><code><span class="prompt">$ </span>cargo xtask build
+<span class="prompt">$ </span>cp /usr/share/edk2/x64/OVMF_VARS.4m.fd target/vars-debug.fd &amp;&amp; chmod u+w target/vars-debug.fd
+<span class="prompt">$ </span>qemu-system-x86_64 -machine q35 -cpu max,la57=off -m 256M \
+    -drive if=pflash,format=raw,readonly=on,file=/usr/share/edk2/x64/OVMF_CODE.4m.fd \
+    -drive if=pflash,format=raw,file=target/vars-debug.fd \
+    -drive format=raw,file=fat:rw:target/esp/boot \
+    -serial stdio -device isa-debug-exit,iobase=0xf4,iosize=0x04 \
+    -no-reboot -display none \
+    -d int,cpu_reset -D target/qemu.log</code></pre>
+        <ul>
+          <li><code>-d int,cpu_reset -D target/qemu.log</code> journalise chaque exception et l'état du processeur à la réinitialisation. La journalisation des exceptions n'est complète qu'en émulation : n'ajoutez pas <code>-accel kvm</code>.</li>
+          <li><code>-no-reboot</code> transforme la triple faute en arrêt ; ajoutez <code>-no-shutdown</code> pour que QEMU reste ouvert, machine figée, et inspectez-la depuis le moniteur : avec <code>-monitor unix:target/qemu-monitor.sock,server,nowait</code>, connectez-vous par <code>socat - UNIX-CONNECT:target/qemu-monitor.sock</code> puis tapez <code>info registers</code>.</li>
+          <li><code>-s -S</code> attend un débogueur sur le port 1234 : <code>gdb target/x86_64-unknown-none/release/silex-kernel</code>, <code>target remote :1234</code>, <code>hbreak _start</code>, <code>continue</code>. Préférez un point d'arrêt matériel : le noyau est copié en mémoire par le chargeur après le démarrage de QEMU. Le noyau est compilé en <code>--release</code> : symboles présents, pas d'informations de débogage.</li>
+        </ul>
+        <h3 id="triple-faute">Lire une triple faute</h3>
+        <p>Dans le journal de <code>-d int</code>, chaque exception est annoncée avec son vecteur (<code>v=</code>), son code d'erreur (<code>e=</code>), l'adresse de l'instruction et, pour une faute de page, <code>CR2</code>. Le format exact dépend de la version de QEMU. Lisez la <strong>première</strong> exception de la cascade, pas la dernière :</p>
+        <ul>
+          <li><code>v=0e</code> : faute de page. <code>CR2</code> donne l'adresse fautive : une adresse basse après le retrait de la moitié basse signale un pointeur qui n'a pas été traduit par <code>PHYS_OFFSET</code> ; une adresse sous la pile signale un débordement de pile (page de garde).</li>
+          <li><code>v=0d</code> : protection générale ; avec une IDT vide, toute exception provoque ensuite une faute de protection lors de la recherche de son gestionnaire.</li>
+          <li><code>v=08</code> : double faute, puis triple faute et réinitialisation (<code>cpu_reset</code>).</li>
+        </ul>
+        <p>Retrouvez la fonction en cause avec <code>nm -n -C target/x86_64-unknown-none/release/silex-kernel</code> (symbole immédiatement inférieur à l'adresse de l'instruction) ou <code>objdump -d</code>.</p>
+        <aside class="callout note" aria-label="Note">
+          <p class="callout-title">Note</p>
+          <p>Le scénario <code>lowhalf</code> provoque volontairement cette cascade (faute de page à <code>0x1000</code>) : c'est un bon exemple pour apprendre à lire le journal.</p>
+        </aside>
+      </section>
+    </article>
+  </main>
+</div>
+
+<footer class="site-footer">
+  <div class="inner">
+    <p>Silex — manuel du projet. Licence : MIT OR Apache-2.0.</p>
+    <p><a href="dev.html#contenu">Haut de page</a></p>
+  </div>
+</footer>
+</body>
+</html>

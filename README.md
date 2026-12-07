@@ -3,7 +3,7 @@
 Un système d'exploitation écrit de zéro en Rust : micro-noyau à capacités,
 léger, rapide, sans couche de rétrocompatibilité.
 
-**État : 0.0.29 — jalon 1.1 en cours.** Silex démarre sous QEMU : le
+**État : 0.0.30 — jalon 1.1 en cours.** Silex démarre sous QEMU : le
 chargeur UEFI propose dans un menu les autres systèmes connus du
 micrologiciel (et sait les lancer), puis charge le noyau, qui affiche sa
 bannière et la mémoire utilisable sur le port série puis arrête la machine. `cargo xtask check`
@@ -19,6 +19,13 @@ intégration continue à part. Le document de conception décrit l'architecture,
 et le détail de la première étape (le noyau) :
 
 - [Conception d'ensemble et étape 1](docs/design/2026-12-07-silex-os-design.md)
+
+## Manuel
+
+Le [manuel HTML](docs/manual/index.html) réunit les guides de l'utilisateur,
+de l'administrateur et du développeur, ainsi qu'une référence des messages,
+commandes et variables ; il s'ouvre directement dans un navigateur, sans
+ressource externe.
 
 ## Objectif
 

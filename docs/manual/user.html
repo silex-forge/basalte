@@ -1,0 +1,317 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Guide de l'utilisateur — Manuel de Silex</title>
+<meta name="description" content="Voir Silex démarrer dans QEMU, comprendre sa sortie et son menu de démarrage, connaître ses limites et sa feuille de route.">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<a class="skip" href="user.html#contenu">Aller au contenu</a>
+
+<header class="site-header">
+  <div class="inner">
+    <p class="brand">
+      <a href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><path class="logo-stone" d="M5 22 10 9.5 20 6.5 26.5 14.5 23.5 25.5 11.5 27.5Z"/><path class="logo-spark" d="M25 1.5l1.3 3.4 3.4 1.3-3.4 1.3L25 10.9l-1.3-3.4-3.4-1.3 3.4-1.3z"/></svg>Silex</a>
+      <span class="sub">Manuel</span>
+      <span class="version">0.0.30</span>
+    </p>
+    <nav class="site-nav" aria-label="Pages du manuel">
+      <ul>
+        <li><a href="index.html">Accueil</a></li>
+        <li><a href="user.html" aria-current="page">Utilisateur</a></li>
+        <li><a href="admin.html">Administrateur</a></li>
+        <li><a href="dev.html">Développeur</a></li>
+        <li><a href="reference.html">Référence</a></li>
+      </ul>
+    </nav>
+  </div>
+</header>
+
+<div class="layout">
+  <nav class="toc" aria-labelledby="toc-titre">
+    <details open>
+      <summary id="toc-titre">Sur cette page</summary>
+      <ol>
+        <li><a href="user.html#presentation">Ce qu'est Silex aujourd'hui</a></li>
+        <li><a href="user.html#prerequis">Ce qu'il faut</a></li>
+        <li><a href="user.html#obtenir">Obtenir Silex</a></li>
+        <li><a href="user.html#demarrer">Démarrer Silex dans QEMU</a>
+          <ol>
+            <li><a href="user.html#etapes">Pas à pas</a></li>
+            <li><a href="user.html#sortie-attendue">La sortie, ligne à ligne</a></li>
+            <li><a href="user.html#depuis-archive">Depuis l'archive</a></li>
+          </ol>
+        </li>
+        <li><a href="user.html#menu">Le menu de démarrage</a>
+          <ol>
+            <li><a href="user.html#menu-quand">Quand il apparaît</a></li>
+            <li><a href="user.html#menu-lire">Ce qu'il affiche</a></li>
+            <li><a href="user.html#menu-choisir">Choisir un système</a></li>
+            <li><a href="user.html#menu-echec">Quand un système ne démarre pas</a></li>
+          </ol>
+        </li>
+        <li><a href="user.html#limites">Limites connues</a></li>
+        <li><a href="user.html#faq">Questions fréquentes</a></li>
+        <li><a href="user.html#feuille-de-route">Où va Silex</a></li>
+      </ol>
+    </details>
+  </nav>
+
+  <main id="contenu">
+    <article>
+      <header>
+        <p class="eyebrow">Guide de l'utilisateur</p>
+        <h1>Voir Silex démarrer</h1>
+        <p class="lede">Pour qui veut faire tourner Silex et comprendre ce qu'il voit. Aucune connaissance du code n'est nécessaire ; il faut seulement être à l'aise avec un terminal Linux.</p>
+      </header>
+
+      <section aria-labelledby="presentation">
+        <h2 id="presentation">Ce qu'est Silex aujourd'hui</h2>
+        <p>Silex est un système d'exploitation écrit de zéro en Rust. Son ambition est un système complet et léger, construit autour d'un micro-noyau à capacités, qui démarre sur un bureau graphique. <strong>Il n'en est pas là.</strong> À ce stade (jalon 1.1 de la première étape), voici exactement ce qu'il fait :</p>
+        <ol>
+          <li>son <strong>chargeur</strong>, une application UEFI, est lancé par le micrologiciel de la machine ;</li>
+          <li>si le micrologiciel connaît d'autres systèmes, le chargeur affiche un <strong>menu de démarrage</strong> et peut passer la main à l'un d'eux ;</li>
+          <li>sinon, ou si l'on choisit Silex, il charge le <strong>noyau</strong> en mémoire et lui passe la main ;</li>
+          <li>le noyau écrit quatre lignes sur le <strong>port série</strong>, puis arrête la machine virtuelle.</li>
+        </ol>
+        <figure class="diagram">
+          <svg viewBox="0 0 640 150" role="img" aria-labelledby="flux-t flux-d">
+            <title id="flux-t">Ce qui se passe quand Silex démarre</title>
+            <desc id="flux-d">Quatre étapes de gauche à droite : le micrologiciel UEFI lance le chargeur de Silex ; le chargeur affiche le menu s'il existe d'autres systèmes, et peut lancer l'un d'eux ; sinon il charge le noyau ; le noyau écrit sur le port série puis arrête QEMU.</desc>
+            <defs>
+              <marker id="fl-a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="arrowhead" d="M0 0 10 5 0 10z"/></marker>
+            </defs>
+            <rect class="box" x="10" y="20" width="130" height="60" rx="6"/>
+            <text x="75" y="46" text-anchor="middle" class="title">Micrologiciel</text>
+            <text x="75" y="64" text-anchor="middle" class="small">UEFI (OVMF)</text>
+            <rect class="box-accent" x="175" y="20" width="140" height="60" rx="6"/>
+            <text x="245" y="46" text-anchor="middle" class="title">Chargeur Silex</text>
+            <text x="245" y="64" text-anchor="middle" class="small">menu éventuel</text>
+            <rect class="box-accent" x="350" y="20" width="130" height="60" rx="6"/>
+            <text x="415" y="46" text-anchor="middle" class="title">Noyau Silex</text>
+            <text x="415" y="64" text-anchor="middle" class="small">port série</text>
+            <rect class="box" x="515" y="20" width="115" height="60" rx="6"/>
+            <text x="572" y="46" text-anchor="middle" class="title">Arrêt</text>
+            <text x="572" y="64" text-anchor="middle" class="small">QEMU se ferme</text>
+            <path class="line" d="M140 50H172" marker-end="url(#fl-a)"/>
+            <path class="line" d="M315 50H347" marker-end="url(#fl-a)"/>
+            <path class="line" d="M480 50H512" marker-end="url(#fl-a)"/>
+            <rect class="box-dim" x="175" y="104" width="140" height="36" rx="6"/>
+            <text x="245" y="127" text-anchor="middle" class="small">autre système</text>
+            <path class="line-dim" d="M245 80V101" marker-end="url(#fl-a)"/>
+          </svg>
+          <figcaption><strong>Figure 1.</strong> Le démarrage vu de l'extérieur. La branche « autre système » n'existe que si le micrologiciel en connaît un et qu'on le choisit dans le menu.</figcaption>
+        </figure>
+        <p>Il n'y a pas encore de bureau, de terminal, de clavier utilisable après le démarrage, de disque, de réseau ni de programmes. Silex ne s'exécute que dans la machine virtuelle QEMU ; il n'est pas prévu, à ce stade, de l'installer sur un ordinateur.</p>
+      </section>
+
+      <section aria-labelledby="prerequis">
+        <h2 id="prerequis">Ce qu'il faut</h2>
+        <ul>
+          <li>Un ordinateur sous <strong>Linux x86_64</strong>. C'est le seul hôte pour lequel l'outillage est écrit.</li>
+          <li><strong>QEMU</strong> (la commande <code>qemu-system-x86_64</code>) et <strong>OVMF</strong>, le micrologiciel UEFI pour QEMU.</li>
+          <li>Pour construire Silex soi-même : <strong>Rust</strong> installé avec <code>rustup</code>, <code>git</code> et un éditeur de liens C pour l'hôte (paquet <code>build-essential</code> ou <code>base-devel</code>).</li>
+          <li>Facultatif mais recommandé : l'accélération <strong>KVM</strong> (<code>/dev/kvm</code> accessible en écriture). Sans elle, tout fonctionne mais plus lentement.</li>
+        </ul>
+        <p>Les noms de paquets par distribution et l'installation pas à pas sont dans le <a href="admin.html#prerequis">guide de l'administrateur</a>.</p>
+      </section>
+
+      <section aria-labelledby="obtenir">
+        <h2 id="obtenir">Obtenir Silex</h2>
+        <h3 id="obtenir-source">Depuis les sources</h3>
+        <p>Le dépôt contient tout : code, outils de construction et ce manuel.</p>
+<pre><code><span class="prompt">$ </span>git clone https://github.com/yrbane/silex.git
+<span class="prompt">$ </span>cd silex</code></pre>
+        <aside class="callout planned" aria-label="Prévu">
+          <p class="callout-title">Prévu pour 0.1.0</p>
+          <p>L'adresse ci-dessus est celle du dépôt public prévu à la publication de la version 0.1.0. Avant cette publication, le dépôt n'est pas accessible en ligne.</p>
+        </aside>
+        <h3 id="obtenir-archive">Archive de la partition de démarrage</h3>
+        <p>La commande <code>cargo xtask dist</code> produit <code>target/dist/silex-&lt;version&gt;-esp.tar.gz</code> : le contenu de la partition système EFI, prêt à être donné à QEMU (voir <a href="user.html#depuis-archive">plus bas</a>). Cette archive contient deux fichiers : <code>EFI/BOOT/BOOTX64.EFI</code> (le chargeur) et <code>silex/kernel.elf</code> (le noyau).</p>
+        <aside class="callout planned" aria-label="Prévu">
+          <p class="callout-title">Prévu pour 0.1.0</p>
+          <p>L'archive sera jointe à chaque version publiée sur GitHub, à partir de la 0.1.0 ; elle contiendra aussi les licences, le <code>README.md</code>, le <code>CHANGELOG.md</code> et ce manuel. Aujourd'hui, il faut la produire soi-même.</p>
+        </aside>
+      </section>
+
+      <section aria-labelledby="demarrer">
+        <h2 id="demarrer">Démarrer Silex dans QEMU</h2>
+        <h3 id="etapes">Pas à pas</h3>
+        <ol>
+          <li>Placez-vous à la racine du dépôt cloné.</li>
+          <li>Lancez :
+<pre><code><span class="prompt">$ </span>cargo xtask run</code></pre>
+            La première fois, <code>rustup</code> peut avoir à installer la chaîne d'outils figée par le projet, puis Cargo compile le chargeur et le noyau : cela prend un moment. Les messages de compilation s'affichent sur le terminal.</li>
+          <li>Une fenêtre QEMU s'ouvre : c'est l'écran de la machine virtuelle. Le micrologiciel y démarre, puis le chargeur de Silex.</li>
+          <li>Regardez le <strong>terminal</strong>, pas la fenêtre : le noyau n'écrit que sur le port série, que QEMU relie au terminal.</li>
+          <li>Après la ligne <samp>boot: ok</samp>, la machine virtuelle s'arrête d'elle-même, la fenêtre se ferme et la commande affiche <samp>QEMU terminé (exit status: 33)</samp>.</li>
+        </ol>
+        <aside class="callout note" aria-label="Note">
+          <p class="callout-title">Code 33 = succès</p>
+          <p>QEMU n'a pas de bouton « éteindre » commandé par logiciel ; Silex utilise le périphérique de test <code>isa-debug-exit</code>. Écrire la valeur <code>0x10</code> sur ce périphérique termine QEMU avec le code 33, que l'outillage de Silex interprète comme un succès. Le code 35 signale une panique du noyau. Tous les codes sont dans la <a href="reference.html#codes-sortie">référence</a>.</p>
+        </aside>
+
+        <h3 id="sortie-attendue">La sortie, ligne à ligne</h3>
+        <p>Sur une machine virtuelle neuve, la fin de la sortie série est :</p>
+<pre class="output"><samp>silex &lt;version&gt;
+memory: &lt;n&gt; MiB usable
+paging: lower half unmapped
+boot: ok</samp></pre>
+        <div class="table-wrap">
+          <table>
+            <caption>Les quatre lignes du noyau</caption>
+            <thead><tr><th scope="col">Ligne</th><th scope="col">Ce qu'elle signifie</th></tr></thead>
+            <tbody>
+              <tr><td><samp>silex &lt;version&gt;</samp></td><td>La bannière : le noyau s'exécute et a pris le contrôle du processeur. La version est celle affichée en tête de ce manuel.</td></tr>
+              <tr><td><samp>memory: &lt;n&gt; MiB usable</samp></td><td>La mémoire libre que le chargeur a transmise au noyau, en mébioctets. QEMU est lancé avec 256 Mio ; une partie est occupée par le micrologiciel et le noyau. Le banc de test exige une valeur comprise entre 128 et 256 ; la valeur exacte dépend de la version d'OVMF.</td></tr>
+              <tr><td><samp>paging: lower half unmapped</samp></td><td>Le noyau a retiré la moitié basse de l'espace d'adressage, laissée par le micrologiciel, et a vérifié qu'elle est vide. Il ne reste que ce que le noyau a besoin de voir.</td></tr>
+              <tr><td><samp>boot: ok</samp></td><td>Le démarrage est complet. Le noyau arrête aussitôt QEMU avec le code de succès.</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p>Avant ces lignes, le terminal peut montrer des messages ou des séquences de contrôle du micrologiciel OVMF lui-même : ils ne viennent pas de Silex et leur contenu dépend de la version d'OVMF installée.</p>
+        <p>Si une ligne commence par <samp>boot: error:</samp> ou <samp>panic:</samp>, quelque chose s'est mal passé : la <a href="reference.html#messages">liste des messages</a> donne la cause et le remède de chacun.</p>
+
+        <h3 id="depuis-archive">Depuis l'archive</h3>
+        <p>Sans construire Silex, on peut démarrer la partition contenue dans l'archive en appelant QEMU soi-même, avec les arguments qu'utilise l'outillage. Exemple avec les chemins d'OVMF d'Arch Linux (sous Debian ou Ubuntu : <code>/usr/share/OVMF/OVMF_CODE_4M.fd</code> et <code>/usr/share/OVMF/OVMF_VARS_4M.fd</code>) :</p>
+<pre><code><span class="prompt">$ </span>mkdir silex-esp
+<span class="prompt">$ </span>tar -xzf silex-&lt;version&gt;-esp.tar.gz -C silex-esp
+<span class="prompt">$ </span>cp /usr/share/edk2/x64/OVMF_VARS.4m.fd ovmf-vars.fd &amp;&amp; chmod u+w ovmf-vars.fd
+<span class="prompt">$ </span>qemu-system-x86_64 -machine q35 -cpu max,la57=off -m 256M \
+    -drive if=pflash,format=raw,readonly=on,file=/usr/share/edk2/x64/OVMF_CODE.4m.fd \
+    -drive if=pflash,format=raw,file=ovmf-vars.fd \
+    -drive format=raw,file=fat:rw:silex-esp \
+    -serial stdio -device isa-debug-exit,iobase=0xf4,iosize=0x04 -no-reboot</code></pre>
+        <p>Le fichier des variables UEFI est copié parce que le micrologiciel y écrit ; le modèle installé par la distribution doit rester intact. Avec KVM, remplacez <code>-cpu max,la57=off</code> par <code>-cpu host,la57=off -accel kvm</code> ; <code>la57=off</code> n'offre pas la pagination à 5 niveaux, que le chargeur refuse. Pour n'avoir aucune fenêtre, ajoutez <code>-display none</code>.</p>
+      </section>
+
+      <section aria-labelledby="menu">
+        <h2 id="menu">Le menu de démarrage</h2>
+        <p>Silex est conçu pour cohabiter avec d'autres systèmes. Son chargeur ne cherche pas lui-même les systèmes installés : il lit la liste que le micrologiciel UEFI tient déjà (les entrées de démarrage, que Windows et les distributions Linux créent à leur installation) et propose de lancer l'une d'elles.</p>
+
+        <h3 id="menu-quand">Quand il apparaît</h3>
+        <p>Le menu n'apparaît <strong>que si le micrologiciel connaît au moins un autre système</strong>. Une entrée de démarrage est retenue si elle est active, n'est pas cachée, désigne un fichier, et si ce fichier n'est pas le chargeur de Silex lui-même. Huit autres systèmes au plus sont proposés (neuf lignes en tout, une touche chiffre par ligne).</p>
+        <p>Sans autre système, il n'y a <strong>ni menu ni attente</strong> : Silex démarre aussitôt. C'est le cas de <code>cargo xtask run</code> avec un micrologiciel neuf, dont les entrées par défaut ne désignent pas de fichier.</p>
+
+        <h3 id="menu-lire">Ce qu'il affiche</h3>
+        <p>Le menu est écrit en lignes de texte simples, à l'écran et sur le port série. Par exemple, avec un autre système dont l'entrée s'appelle « Windows Boot Manager » :</p>
+<pre class="output"><samp>Silex boot menu
+&gt; 1. Silex &lt;version&gt;
+  2. Windows Boot Manager
+Booting 1 in 3 s - press a number</samp></pre>
+        <ul>
+          <li>La première ligne est toujours Silex, sélectionné par défaut.</li>
+          <li>La ligne sélectionnée est précédée de <samp>&gt;</samp>, les autres de deux espaces.</li>
+          <li>Les autres lignes reprennent la description de chaque entrée telle que le micrologiciel la stocke, limitée à 64 caractères ; tout caractère non ASCII y est remplacé par <samp>?</samp>.</li>
+          <li>La dernière ligne est le compte à rebours.</li>
+        </ul>
+        <p>Le menu est réécrit en entier à chaque changement : chaque seconde du compte à rebours, et à chaque déplacement de la sélection. Les copies successives s'empilent donc à l'écran ; la dernière est la bonne.</p>
+        <aside class="callout planned" aria-label="Prévu">
+          <p class="callout-title">Prévu pour 0.1.0</p>
+          <p>Le menu ne sera plus recopié en entier chaque seconde : seule la ligne du compte à rebours sera réécrite quand seule la seconde change, et le menu complet quand la sélection change.</p>
+        </aside>
+
+        <h3 id="menu-choisir">Choisir un système</h3>
+        <div class="table-wrap">
+          <table>
+            <caption>Touches du menu</caption>
+            <thead><tr><th scope="col">Touche</th><th scope="col">Effet</th></tr></thead>
+            <tbody>
+              <tr><td><kbd>1</kbd> à <kbd>9</kbd></td><td>Démarre immédiatement la ligne de ce numéro. Un chiffre sans ligne correspondante est ignoré.</td></tr>
+              <tr><td><kbd>↑</kbd> <kbd>↓</kbd></td><td>Déplace la sélection.</td></tr>
+              <tr><td><kbd>Entrée</kbd></td><td>Démarre la ligne sélectionnée.</td></tr>
+              <tr><td>toute autre touche</td><td>Sans autre effet que d'arrêter le compte à rebours.</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p><strong>Le compte à rebours</strong> dure 3 secondes. À son terme, Silex démarre. <strong>N'importe quelle touche l'arrête</strong>, y compris une flèche ou une touche sans effet : le menu attend alors un choix, aussi longtemps qu'il le faut (le chien de garde du micrologiciel, qui redémarrerait la machine au bout de quelques minutes, est désarmé dès que le menu s'affiche).</p>
+        <p>Quand on choisit un autre système, Silex demande au micrologiciel de charger et démarrer son chargeur (le gestionnaire de démarrage de Windows, GRUB, systemd-boot…), avec les options que porte l'entrée. Silex ne charge jamais lui-même un noyau étranger.</p>
+
+        <h3 id="menu-echec">Quand un système ne démarre pas</h3>
+        <p>Si le chargement ou le démarrage de l'autre système échoue, le chargeur affiche :</p>
+<pre class="output"><samp>boot: error: cannot start &lt;description&gt;</samp></pre>
+        <p>puis réaffiche le menu, <strong>sans compte à rebours</strong> : il attend une touche. Silex reste toujours démarrable par <kbd>1</kbd>. Le même message apparaît aujourd'hui si l'autre système a démarré puis a rendu la main au menu.</p>
+        <aside class="callout planned" aria-label="Prévu">
+          <p class="callout-title">Prévu pour 0.1.0</p>
+          <p>Un système qui a démarré puis rendu la main ne sera plus présenté comme un échec : le message sera <samp>boot: &lt;description&gt; returned</samp>, suivi du menu sans compte à rebours.</p>
+        </aside>
+      </section>
+
+      <section aria-labelledby="limites">
+        <h2 id="limites">Limites connues</h2>
+        <ul>
+          <li><strong>QEMU uniquement.</strong> Silex n'a jamais été démarré sur un ordinateur réel. Le menu de démarrage et le lancement des autres systèmes ne sont validés que sous QEMU avec OVMF.</li>
+          <li><strong>Pas de Secure Boot.</strong> Le chargeur n'est pas signé : il ne démarre pas sur une machine où Secure Boot est actif.</li>
+          <li><strong>Port série seulement.</strong> Après le passage au noyau, rien n'est dessiné à l'écran ; aucune touche n'est lue.</li>
+          <li><strong>Aucun programme.</strong> Le noyau affiche quatre lignes puis arrête la machine. Il n'y a ni processus, ni fichiers, ni réseau.</li>
+          <li><strong>Entrées de démarrage.</strong> Une entrée qui désigne <code>\EFI\BOOT\BOOTX64.EFI</code> (le chemin de secours des supports amovibles, qu'utilise aussi le chargeur de Silex) est aujourd'hui prise pour Silex lui-même et n'est pas proposée, même si elle se trouve sur un autre disque. Sur deux disques clonés portant des partitions identiques, c'est la première partition trouvée qui est utilisée.</li>
+          <li><strong>Une entrée cachée ou inactive</strong> pour le micrologiciel n'apparaît pas dans le menu, par construction.</li>
+        </ul>
+        <aside class="callout planned" aria-label="Prévu">
+          <p class="callout-title">Prévu pour 0.1.0</p>
+          <p>La reconnaissance de Silex lui-même comparera aussi la partition : un <code>\EFI\BOOT\BOOTX64.EFI</code> situé sur un autre volume sera proposé comme un autre système.</p>
+        </aside>
+      </section>
+
+      <section aria-labelledby="faq">
+        <h2 id="faq">Questions fréquentes</h2>
+        <dl>
+          <dt id="faq-fenetre">La fenêtre QEMU reste presque vide. Est-ce normal ?</dt>
+          <dd>Oui. La fenêtre montre la console du micrologiciel et du chargeur (dont le menu, s'il apparaît). Le noyau, lui, n'écrit que sur le port série : ses lignes sont dans le terminal.</dd>
+
+          <dt id="faq-ferme">Pourquoi QEMU se ferme-t-il tout seul ?</dt>
+          <dd>Parce que c'est le comportement attendu à ce stade : après <samp>boot: ok</samp>, le noyau demande à QEMU de s'arrêter, ce qui rend les tests automatiques possibles.</dd>
+
+          <dt id="faq-pas-de-menu">Je n'ai jamais vu le menu.</dt>
+          <dd>Le menu n'apparaît que si le micrologiciel connaît un autre système qui désigne un fichier. Avec <code>cargo xtask run</code> et un micrologiciel neuf, ce n'est pas le cas. Les scénarios de test <code>menu-default</code> et <code>chainload</code> inscrivent un faux « autre système » pour le faire apparaître (voir le <a href="dev.html#scenarios">guide du développeur</a>).</dd>
+
+          <dt id="faq-memoire">Le nombre de Mio affiché change d'une machine à l'autre.</dt>
+          <dd>C'est normal : il dépend de ce que le micrologiciel réserve pour lui-même, qui varie avec sa version.</dd>
+
+          <dt id="faq-bloque">QEMU ne s'arrête pas. Comment en sortir ?</dt>
+          <dd>Fermez la fenêtre QEMU, ou interrompez la commande dans le terminal (<kbd>Ctrl</kbd>+<kbd>C</kbd>). Une machine qui ne s'arrête pas signale un problème : relisez la sortie à la recherche d'une ligne <samp>boot: error:</samp> ou <samp>panic:</samp>, et consultez le <a href="admin.html#depannage">dépannage</a>.</dd>
+
+          <dt id="faq-installer">Puis-je installer Silex sur mon ordinateur ?</dt>
+          <dd>Non, pas à ce stade. Le matériel réel est hors du périmètre actuel du projet ; le <a href="admin.html#materiel-reel">guide de l'administrateur</a> explique pourquoi et ce qui serait attendu.</dd>
+
+          <dt id="faq-windows">Silex peut-il endommager mes autres systèmes ?</dt>
+          <dd>Le chargeur ne fait que lire les entrées de démarrage du micrologiciel et le fichier du noyau ; il n'écrit aucune variable UEFI et ne modifie aucun disque. Cela dit, Silex n'a été exécuté que dans QEMU : ne l'essayez pas sur une machine dont les données comptent.</dd>
+        </dl>
+      </section>
+
+      <section aria-labelledby="feuille-de-route">
+        <h2 id="feuille-de-route">Où va Silex</h2>
+        <aside class="callout planned" aria-label="Prévu">
+          <p class="callout-title">Feuille de route — intentions, pas engagements</p>
+          <p>Tout ce qui suit décrit des plans. Chaque étape aura sa propre conception détaillée au moment où elle sera abordée.</p>
+        </aside>
+        <div class="table-wrap">
+          <table>
+            <caption>Les six étapes du projet</caption>
+            <thead><tr><th scope="col">Étape</th><th scope="col">Contenu</th><th scope="col">Ce qu'on verra à la fin</th><th scope="col">État</th></tr></thead>
+            <tbody>
+              <tr><th scope="row">1</th><td>Noyau : mémoire, fils, messages, capacités</td><td>deux processus isolés qui s'échangent des messages</td><td><span class="state wip">en cours (jalon 1.1)</span></td></tr>
+              <tr><th scope="row">2</th><td>Bus PCI et pilotes virtio (disque, réseau, écran, entrées)</td><td>une image à l'écran, le clavier et la souris lus</td><td><span class="state todo">à faire</span></td></tr>
+              <tr><th scope="row">3</th><td>Système de fichiers, puis terminal</td><td>un shell qui liste et lit des fichiers</td><td><span class="state todo">à faire</span></td></tr>
+              <tr><th scope="row">4</th><td>Compositeur, bureau, gestionnaire de fichiers</td><td>on démarre sur le bureau</td><td><span class="state todo">à faire</span></td></tr>
+              <tr><th scope="row">5</th><td>Pile réseau, puis SSH (client et serveur)</td><td>on se connecte en SSH depuis l'hôte</td><td><span class="state todo">à faire</span></td></tr>
+              <tr><th scope="row">6</th><td>Bibliothèque standard Rust, puis <code>rustc</code></td><td>on compile et on lance un programme dans Silex</td><td><span class="state todo">à faire</span></td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p>La première étape est découpée en huit jalons, de l'outillage et du démarrage (1.1, en cours) jusqu'à la prise en charge de plusieurs cœurs (1.8) ; leur détail est dans le <a href="dev.html#jalons">guide du développeur</a>. Le matériel réel n'est envisagé qu'après la sixième étape.</p>
+      </section>
+    </article>
+  </main>
+</div>
+
+<footer class="site-footer">
+  <div class="inner">
+    <p>Silex — manuel du projet. Licence : MIT OR Apache-2.0.</p>
+    <p><a href="user.html#contenu">Haut de page</a></p>
+  </div>
+</footer>
+</body>
+</html>
