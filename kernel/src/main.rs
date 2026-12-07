@@ -5,8 +5,10 @@
 
 mod console;
 mod exit;
+mod frames;
 mod physmap;
 mod port;
+mod sync;
 mod takeover;
 
 use core::fmt::Write;
@@ -82,6 +84,8 @@ pub extern "sysv64" fn _start(boot_info: *const BootInfo) -> ! {
         println!("lowhalf: STILL MAPPED");
         exit_qemu(ExitCode::Failure);
     }
+    let (free, total) = frames::init(regions);
+    println!("frames: {free} free of {total}");
     println!("boot: ok");
     exit_qemu(ExitCode::Success)
 }

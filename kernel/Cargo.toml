@@ -25,6 +25,7 @@ selftest-lowhalf = []
 [dependencies]
 silex-arch = { path = "../lib/arch" }
 silex-boot-info = { path = "../lib/boot-info" }
+silex-frame-alloc = { path = "../lib/frame-alloc" }
 silex-paging = { path = "../lib/paging" }
 silex-uart16550 = { path = "../lib/uart16550" }
 

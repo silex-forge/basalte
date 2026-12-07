@@ -458,6 +458,30 @@ pub fn range_is_mapped<T: TableAccess>(
     start: u64,
     len: u64,
 ) -> bool {
+    every_page(access, root, start, len, |_| true)
+}
+
+/// Comme `range_is_mapped`, et chaque page touchée est en plus inscriptible :
+/// une écriture dans la plage ne peut pas fauter.
+pub fn range_is_writable<T: TableAccess>(
+    access: &mut T,
+    root: PhysAddr,
+    start: u64,
+    len: u64,
+) -> bool {
+    every_page(access, root, start, len, |t| t.flags.writable)
+}
+
+/// Vrai si chaque page de 4 Kio que touche `[start, start + len)` est
+/// projetée et que sa traduction satisfait `accept` (vrai si `len == 0`) ;
+/// faux si la plage déborde 2^64 ou touche une adresse non canonique.
+fn every_page<T: TableAccess>(
+    access: &mut T,
+    root: PhysAddr,
+    start: u64,
+    len: u64,
+    accept: impl Fn(&Translation) -> bool,
+) -> bool {
     let Some(last) = len.checked_sub(1).map(|n| start.checked_add(n)) else {
         return true;
     };
@@ -466,11 +490,11 @@ pub fn range_is_mapped<T: TableAccess>(
     };
     let mut page = start & !(SIZE_4K - 1);
     loop {
-        let mapped = VirtAddr::new(page)
+        let accepted = VirtAddr::new(page)
             .ok()
             .and_then(|virt| translate(access, root, virt))
-            .is_some();
-        if !mapped {
+            .is_some_and(|t| accept(&t));
+        if !accepted {
             return false;
         }
         // `last >= page` : la dernière page est-elle atteinte ?

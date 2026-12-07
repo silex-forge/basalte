@@ -10,7 +10,8 @@ use silex_boot_info::{
     first_unmapped_usable, non_ram_check,
 };
 use silex_paging::{
-    PhysAddr, TableAccess, VirtAddr, check_physmap_aliases, range_is_mapped, translate,
+    PhysAddr, TableAccess, VirtAddr, check_physmap_aliases, range_is_mapped, range_is_writable,
+    translate,
 };
 
 /// Accès aux tables de pages par la projection physique, entrée par
@@ -77,6 +78,16 @@ pub fn is_mapped(root: PhysAddr, start: u64, len: u64) -> bool {
     // emprunte pendant l'appel.
     let mut tables = unsafe { PhysmapTables::new() };
     range_is_mapped(&mut tables, root, start, len)
+}
+
+/// Comme `is_mapped`, et chaque page est en plus inscriptible : une
+/// écriture dans la plage ne peut pas fauter.
+pub fn is_writable(root: PhysAddr, start: u64, len: u64) -> bool {
+    // SAFETY: seules la racine active et les tables qu'elle désigne sont
+    // parcourues (par `range_is_writable`), en lecture ; rien d'autre ne
+    // les emprunte pendant l'appel.
+    let mut tables = unsafe { PhysmapTables::new() };
+    range_is_writable(&mut tables, root, start, len)
 }
 
 // Bornes des parties du noyau, posées par `kernel/linker.ld`. Seule leur

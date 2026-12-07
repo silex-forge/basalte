@@ -7,8 +7,8 @@ use crate::{
     LOWER_HALF_ENTRIES, MapError, MapFailure, Mapper, PageFlags, PageSize, PhysAddr, Table,
     TableAccess, Translation, VirtAddr, check_physmap_alias, check_physmap_aliases,
     check_reachable_by_kernel, check_stack_guard, clear_lower_half, lower_half_is_clear,
-    pages_touching, range_is_mapped, root_from_cr3, supports_no_execute, translate,
-    uses_five_level_paging, visit_tables,
+    pages_touching, range_is_mapped, range_is_writable, root_from_cr3, supports_no_execute,
+    translate, uses_five_level_paging, visit_tables,
 };
 
 /// Double de test (accès aux tables) : la trame `n` vit à l'adresse `n * PAGE_SIZE`.
@@ -1041,6 +1041,37 @@ fn a_range_is_mapped_when_every_page_it_touches_is() {
     assert!(range_is_mapped(&mut t, ROOT, KERNEL + 0x20_0000, 0x20_0000));
     // Rien à lire : vrai, quelle que soit l'adresse.
     assert!(range_is_mapped(&mut t, ROOT, 0, 0));
+}
+
+#[test]
+fn a_range_is_writable_only_when_every_page_it_touches_is_writable() {
+    let mut t = holed_tables();
+    assert!(range_is_writable(&mut t, ROOT, KERNEL, 0x2000));
+    assert!(range_is_writable(
+        &mut t,
+        ROOT,
+        KERNEL + 0x20_0000,
+        0x20_0000
+    ));
+    assert!(range_is_writable(&mut t, ROOT, 0, 0));
+    // Une page absente au milieu.
+    assert!(!range_is_writable(&mut t, ROOT, KERNEL, 0x4000));
+    // Une page en lecture seule.
+    let (mut ro, _) = with_mapper(8, |m| {
+        m.map(va(KERNEL), PhysAddr::new(0x10_0000), PageSize::Size4K, RW)
+            .unwrap();
+        m.map(
+            va(KERNEL + 0x1000),
+            PhysAddr::new(0x10_1000),
+            PageSize::Size4K,
+            RX,
+        )
+        .unwrap();
+    });
+    assert!(range_is_writable(&mut ro, ROOT, KERNEL, 0x1000));
+    assert!(!range_is_writable(&mut ro, ROOT, KERNEL + 0xFF8, 16));
+    // Débordement de 2^64 : faux.
+    assert!(!range_is_writable(&mut ro, ROOT, u64::MAX, 2));
 }
 
 #[test]

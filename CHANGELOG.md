@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.1.2 — 2026-12-07 · « La mémoire prise en main »
+
+Jalon 1.2, tâche 2 : le noyau amorce son allocateur de trames.
+
+- Le noyau calcule, d'après la carte, la taille des métadonnées de
+  l'allocateur (12 octets par trame jusqu'à la plus haute trame libre), les
+  place au début de la première région `Usable` alignée assez grande,
+  vérifie qu'elles sont projetées inscriptibles, les initialise, puis donne
+  à l'allocateur chaque région `Usable` moins ces métadonnées
+  (`kernel/src/frames.rs`). Tout refus est une panique qui nomme la cause.
+- Nouvelle ligne série `frames: <n> free of <m>`, après les lignes
+  `paging:` et avant `boot: ok` ; sous QEMU avec 256 Mio :
+  `frames: 63718 free of 63718`.
+- Le verrou tournant du noyau quitte la console pour `kernel/src/sync.rs`,
+  partagé avec l'allocateur ; l'ordre de prise des verrous y est fixé.
+- `silex-paging` : `range_is_writable`, toutes les pages d'une plage
+  projetées et inscriptibles (testé sur l'hôte et sous Miri).
+- Banc de test : attente `Expect::Frames` (`frames: <n> free of <m>` avec
+  `min <= n <= m`) ; le scénario `boot` exige au moins 32 440 trames libres
+  (128 Mio moins 1 %), `truncate` et `unmapped` au moins 64.
+- Documentation : nouvelle ligne dans le README, les guides de
+  l'utilisateur et du développeur (séquence de démarrage, scénarios,
+  nouvelle section « Mémoire du noyau ») et la référence (ligne et
+  paniques) ; conception 6.1.
+
 ## 0.1.1 — 2026-12-07 · « Le compte des trames »
 
 Jalon 1.2, tâche 1 : l'allocateur de trames physiques, en logique pure.

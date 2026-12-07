@@ -60,11 +60,11 @@ dependencies = [
 
 [[package]]
 name = "silex-arch"
-version = "0.1.1"
+version = "0.1.2"
 
 [[package]]
 name = "silex-boot"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "silex-arch",
  "silex-boot-info",
@@ -76,25 +76,25 @@ dependencies = [
 
 [[package]]
 name = "silex-boot-info"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "silex-arch",
 ]
 
 [[package]]
 name = "silex-bootmenu"
-version = "0.1.1"
+version = "0.1.2"
 
 [[package]]
 name = "silex-elf"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "silex-arch",
 ]
 
 [[package]]
 name = "silex-frame-alloc"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "silex-arch",
  "silex-paging",
@@ -102,17 +102,18 @@ dependencies = [
 
 [[package]]
 name = "silex-kernel"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "silex-arch",
  "silex-boot-info",
+ "silex-frame-alloc",
  "silex-paging",
  "silex-uart16550",
 ]
 
 [[package]]
 name = "silex-paging"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "silex-arch",
  "silex-boot-info",
@@ -120,7 +121,7 @@ dependencies = [
 
 [[package]]
 name = "silex-testos"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "silex-arch",
  "silex-bootmenu",
@@ -129,7 +130,7 @@ dependencies = [
 
 [[package]]
 name = "silex-uart16550"
-version = "0.1.1"
+version = "0.1.2"
 
 [[package]]
 name = "syn"
@@ -201,7 +202,7 @@ checksum = "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563"
 
 [[package]]
 name = "xtask"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "silex-arch",
  "silex-boot-info",
