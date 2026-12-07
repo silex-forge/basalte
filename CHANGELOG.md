@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.0.93 — 2026-12-07 · « touches d'avant le menu jetées, console remise en état »
+
+- Menu : les touches en attente sont jetées (réinitialisation de
+  l'entrée, ou lecture d'au plus 64 touches si elle échoue) avant le
+  premier affichage du menu, au démarrage puis à chaque retour au menu
+  après un lancement. Une touche frappée pendant le démarrage du
+  micrologiciel, ou dans un autre système, ne lance plus rien et
+  n'arrête plus le compte à rebours. Règle dans `silex-bootmenu`
+  (`discards_pending_keys`, tests hôte).
+- Menu : après une image qui a rendu la main, la console est
+  réinitialisée (état par défaut, écran effacé) avant la ligne
+  `boot: <entrée> returned` et le menu. Décision `Launch::resets_console`
+  (tests hôte) ; un lancement manqué ne touche pas à l'écran.
+- Nouveau scénario `early-keys` : `2` puis `Entrée` envoyés dès la ligne
+  `BdsDxe: starting`, chargeur compilé avec `selftest-early-keys` (2 s
+  d'attente avant le menu, sans quoi les touches du banc arrivent après
+  le premier affichage) ; le compte à rebours doit aller au bout et
+  démarrer Silex, testos ne doit pas démarrer. Sans le vidage, `2` lance
+  testos.
+- Scénario `returns` : la ligne `boot: Silex test OS returned` doit
+  suivre l'effacement d'écran `ESC[2J` écrit par la réinitialisation de
+  la console. Nouvelle attente `Expect::AllOf` (plusieurs textes sur une
+  ligne).
+- README (18 scénarios, plus un lent), plan, conception, guides de
+  l'utilisateur, de l'administrateur et du développeur mis à jour.
+
 ## 0.0.92 — 2026-12-07 · « un chemin réparti sur plusieurs nœuds »
 
 - Reconnaissance du chargeur : UEFI permet de répartir le chemin d'un

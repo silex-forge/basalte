@@ -393,7 +393,12 @@ Chacun est une version livrable, testée.
     quel que soit le code qu'il rend en quittant, `boot: <entrée> returned`,
     et l'image n'est pas déchargée (le firmware l'a déjà fait). Dans les
     deux cas, retour au menu, compte à rebours arrêté, sélection laissée
-    sur l'entrée essayée : `Entrée` la relance, `1` démarre Silex.
+    sur l'entrée essayée : `Entrée` la relance, `1` démarre Silex. Après
+    une image qui a rendu la main, la console est réinitialisée (écran
+    effacé, état par défaut) avant cette ligne. Avant chaque premier
+    affichage du menu (au démarrage, puis à chaque retour), les touches en
+    attente sont jetées : une touche frappée avant que le menu soit
+    visible ne lance rien.
   - **Disques chiffrés scellés au TPM (BitLocker, LUKS lié au TPM)** :
     lancé par le menu de Silex, un tel système demande sa clé de
     récupération. La chaîne de démarrage mesurée change (Silex s'y
