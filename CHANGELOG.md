@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.0.77 — 2026-12-07 · « sept lignes, neuf au plus »
+
+- Lignes du noyau comptées dans le code (`kernel/src/main.rs`) : sept
+  dans un démarrage ordinaire (`silex <version>`, `memory: <n> MiB
+  usable`, `paging: lower half unmapped`, `paging: physmap aliases
+  checked`, `paging: physmap excludes non-RAM (0xa0000 unmapped)`,
+  `paging: usable regions mapped`, `boot: ok`), neuf au plus avec
+  `memory: map truncated` et `memory: unmapped regions reserved`.
+- Le guide de l'utilisateur, le README (sortie réelle), la conception et
+  le plan le disent tous ; l'étape du plan qui annonçait encore « les
+  trois lignes » est amendée.
+
 ## 0.0.76 — 2026-12-07 · « un Cargo.lock jamais en retard »
 
 - `cargo xtask bump` récrit aussi la version des paquets de l'espace de

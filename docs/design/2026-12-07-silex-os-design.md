@@ -325,7 +325,8 @@ Puis QEMU s'arrête avec le code de succès. `cargo xtask test` fait la même
 chose sans fenêtre et échoue si une ligne manque ou si le délai est dépassé.
 
 Les six premières lignes sont celles que le noyau écrit dès le jalon 1.1
-(0.1.0), qui les fait suivre de `boot: ok` et arrête alors QEMU ; quatre
+(0.1.0), qui les fait suivre de `boot: ok` et arrête alors QEMU (sept
+lignes dans un démarrage ordinaire, neuf au plus) ; quatre
 autres lignes n'y paraissent que dans des cas particuliers : `memory: map
 truncated` juste après la ligne de la mémoire si la carte transmise a été
 tronquée, `memory: unmapped regions reserved` juste après (ou après la

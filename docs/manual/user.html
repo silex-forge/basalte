@@ -15,7 +15,7 @@
     <p class="brand">
       <a href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><path class="logo-stone" d="M5 22 10 9.5 20 6.5 26.5 14.5 23.5 25.5 11.5 27.5Z"/><path class="logo-spark" d="M25 1.5l1.3 3.4 3.4 1.3-3.4 1.3L25 10.9l-1.3-3.4-3.4-1.3 3.4-1.3z"/></svg>Silex</a>
       <span class="sub">Manuel</span>
-      <span class="version">0.0.76</span>
+      <span class="version">0.0.77</span>
     </p>
     <nav class="site-nav" aria-label="Pages du manuel">
       <ul>
@@ -74,7 +74,7 @@
           <li>son <strong>chargeur</strong>, une application UEFI, est lancé par le micrologiciel de la machine ;</li>
           <li>si le micrologiciel connaît d'autres systèmes, le chargeur affiche un <strong>menu de démarrage</strong> et peut passer la main à l'un d'eux ;</li>
           <li>sinon, ou si l'on choisit Silex, il charge le <strong>noyau</strong> en mémoire et lui passe la main ;</li>
-          <li>le noyau écrit sept lignes sur le <strong>port série</strong> (sa bannière, la mémoire, puis le résultat de ses contrôles), puis arrête la machine virtuelle.</li>
+          <li>le noyau écrit sept lignes sur le <strong>port série</strong> (sa bannière, la mémoire, puis le résultat de ses contrôles ; neuf au plus dans des cas particuliers), puis arrête la machine virtuelle.</li>
         </ol>
         <figure class="diagram">
           <svg viewBox="0 0 640 150" role="img" aria-labelledby="flux-t flux-d">
@@ -174,7 +174,7 @@ boot: ok</samp></pre>
             </tbody>
           </table>
         </div>
-        <p>D'autres lignes n'apparaissent que dans des cas particuliers : <samp>memory: map truncated</samp>, juste après la ligne de la mémoire, si la carte mémoire transmise par le chargeur a dû être tronquée (la mémoire annoncée est alors sous-estimée ; le démarrage continue) ; <samp>memory: unmapped regions reserved</samp>, juste après, si le chargeur a trouvé dans la carte finale de la mémoire vive qu'il n'avait pas projetée et l'a mise de côté (la mémoire annoncée est alors sous-estimée ; le démarrage continue ; OVMF ne le provoque pas) ; et, à la place de la cinquième ligne, <samp>paging: physmap non-RAM check skipped (map truncated)</samp> si la carte a été tronquée (elle ne suffit alors pas à dire ce qui est de la mémoire vive), ou <samp>paging: physmap non-RAM check skipped (0xa0000 listed as RAM)</samp> si le micrologiciel décrit l'adresse <code>0xA0000</code> comme de la mémoire vive (le contrôle n'a alors pas de sens ; OVMF ne le fait pas).</p>
+        <p>D'autres lignes n'apparaissent que dans des cas particuliers (neuf lignes au plus en tout) : <samp>memory: map truncated</samp>, juste après la ligne de la mémoire, si la carte mémoire transmise par le chargeur a dû être tronquée (la mémoire annoncée est alors sous-estimée ; le démarrage continue) ; <samp>memory: unmapped regions reserved</samp>, juste après, si le chargeur a trouvé dans la carte finale de la mémoire vive qu'il n'avait pas projetée et l'a mise de côté (la mémoire annoncée est alors sous-estimée ; le démarrage continue ; OVMF ne le provoque pas) ; et, à la place de la cinquième ligne, <samp>paging: physmap non-RAM check skipped (map truncated)</samp> si la carte a été tronquée (elle ne suffit alors pas à dire ce qui est de la mémoire vive), ou <samp>paging: physmap non-RAM check skipped (0xa0000 listed as RAM)</samp> si le micrologiciel décrit l'adresse <code>0xA0000</code> comme de la mémoire vive (le contrôle n'a alors pas de sens ; OVMF ne le fait pas).</p>
         <p>Avant ces lignes, le terminal peut montrer des messages ou des séquences de contrôle du micrologiciel OVMF lui-même : ils ne viennent pas de Silex et leur contenu dépend de la version d'OVMF installée.</p>
         <p>Si une ligne commence par <samp>boot: error:</samp> ou <samp>panic:</samp>, quelque chose s'est mal passé : la <a href="reference.html#messages">liste des messages</a> donne la cause et le remède de chacun.</p>
 
@@ -248,7 +248,7 @@ Booting 1 in 3 s - press a number</samp></pre>
           <li><strong>QEMU uniquement.</strong> Silex n'a jamais été démarré sur un ordinateur réel. Le menu de démarrage et le lancement des autres systèmes ne sont validés que sous QEMU avec OVMF.</li>
           <li><strong>Pas de Secure Boot.</strong> Le chargeur n'est pas signé : il ne démarre pas sur une machine où Secure Boot est actif.</li>
           <li><strong>Port série seulement.</strong> Après le passage au noyau, rien n'est dessiné à l'écran ; aucune touche n'est lue.</li>
-          <li><strong>Aucun programme.</strong> Le noyau affiche sept lignes puis arrête la machine. Il n'y a ni processus, ni fichiers, ni réseau.</li>
+          <li><strong>Aucun programme.</strong> Le noyau affiche sept lignes (neuf au plus dans des cas particuliers) puis arrête la machine. Il n'y a ni processus, ni fichiers, ni réseau.</li>
           <li><strong>Pagination à 5 niveaux.</strong> Un micrologiciel qui l'a activée est refusé (<samp>boot: error: unsupported paging mode</samp>) : le chargeur ne construit que des tables à 4 niveaux. Ce refus est éprouvé par le scénario <code>la57</code> ; seule la lecture matérielle du registre <code>CR4</code> sur un micrologiciel réellement en 5 niveaux ne l'est pas.</li>
           <li><strong>Entrées de démarrage.</strong> Une entrée est prise pour Silex lui-même, et cachée, si elle désigne son fichier (en général <code>\EFI\BOOT\BOOTX64.EFI</code>, le chemin de secours des supports amovibles) sur sa partition ; le même fichier sur un autre volume est proposé. Deux cas restent imparfaits : une entrée <strong>sans partition</strong> (sans nœud « Hard Drive ») qui désigne ce fichier est cachée comme si c'était Silex, même si elle vise un autre support ; et si le micrologiciel ne donne pas la partition du chargeur, une entrée qui désigne ce fichier sur une partition est proposée, si bien que <strong>Silex peut figurer dans son propre menu</strong> (le choisir relance Silex). Sur deux disques clonés portant des partitions identiques, c'est la première partition trouvée qui est utilisée.</li>
           <li><strong>Une entrée cachée ou inactive</strong> pour le micrologiciel n'apparaît pas dans le menu, par construction.</li>
