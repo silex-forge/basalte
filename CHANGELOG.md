@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.4.25 — 2026-12-08 · « Un PCID par espace »
+
+Jalon 1.5, tâche 5 : le cache de PCID est branché.
+
+- **`silex-uspace`** : `PcidCache` garde par case « vue utilisateur à
+  vider » (levée quand la case est prise neuve ou par `flush_user_view`,
+  baissée par `user_view`). Nouvelle méthode `invalidate_all_but`. Trois
+  tests d'hôte.
+- **Noyau, `pcid`** : cache du cœur 0. `takeover::load_space` charge un
+  espace sous le PCID de sa case : `NOFLUSH` si la case est reprise,
+  vidage si elle est neuve. La racine du noyau garde le PCID 0
+  (`load_root`). `entry::prepare_views` prend le PCID de l'espace actif
+  pour les deux vues (utilisateur : `| 0x800`), et `INVPCID` vise ce PCID.
+  `LAST_USER_ROOT` et `FLUSH_USER` disparaissent.
+- **Évictions** : un retrait de page dans un espace inactif
+  (`KernelMachine::invalidate`, auparavant sans effet) et la mort d'un
+  espace (`retire_space`) évincent sa case. Un retrait dans la moitié
+  haute (`vmm::unmap`) évince toutes les cases sauf l'active : sous
+  tables isolées, les pages du noyau ne sont pas globales.
+- **Contrôle du démarrage** : la page de la sonde `wrgsbase` est lue dans
+  l'espace de la racine, puis retirée pendant qu'il est inactif. Sa case
+  doit avoir disparu, et l'espace rechargé ne doit plus traduire la page.
+  Sinon `panic: pcid: …`.
+
 ## 0.4.24 — 2026-12-08 · « CR4 construit de rien »
 
 Jalon 1.5, tâche 5 : mineur 4 de la relecture des tâches 1 à 4.

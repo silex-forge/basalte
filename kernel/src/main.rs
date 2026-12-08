@@ -18,6 +18,7 @@ mod frames;
 mod heap;
 mod layout;
 mod objects;
+mod pcid;
 mod physmap;
 mod port;
 mod selftest;

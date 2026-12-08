@@ -14,7 +14,7 @@ use silex_paging::{PhysAddr, VirtAddr};
 use silex_trap::{FIRST_FREE_VECTOR, LAST_MSI_VECTOR};
 
 use crate::sync::SpinLock;
-use crate::{apic, cpu, entry, frames, heap, println, takeover, usercopy, vmm};
+use crate::{apic, cpu, entry, frames, heap, pcid, println, takeover, usercopy, vmm};
 
 /// La machine vue par `silex-cap` : mémoire physique par la projection
 /// physique, trames de l'allocateur.
@@ -79,29 +79,30 @@ impl Machine for KernelMachine {
             // Tables isolées : la même page sous le PCID utilisateur.
             entry::invalidate_user_page(va);
         } else {
-            // Espace inactif : tous les espaces partagent le PCID 0 (vue du
-            // noyau) et 0x800 (vue utilisateur) ; tout chargement de `CR3`
-            // vers un autre espace se fait sans `NOFLUSH` (vide le PCID 0,
-            // SDM vol. 3A, 4.10.4.1) et la sortie qui suit vide le PCID
-            // utilisateur (`entry::prepare_views`). Ses pages utilisateur
-            // ne sont jamais globales. Rien à faire. Avec plusieurs cœurs
-            // (jalon 1.8), une demande aux cœurs où il est actif.
+            // Espace inactif : ses traductions peuvent rester sous son PCID
+            // (deux vues). Sa case est évincée : son prochain chargement
+            // prend une case neuve, sans `NOFLUSH` (vide la vue du noyau,
+            // SDM vol. 3A, 4.10.4.1), et la sortie qui suit vide la vue
+            // utilisateur (`pcid`). Ses pages utilisateur ne sont jamais
+            // globales. Sans PCID, tout chargement vide déjà. Avec plusieurs
+            // cœurs (jalon 1.8), une demande aux cœurs où il est actif ou
+            // en cache.
+            pcid::evict(root);
         }
     }
 
     fn retire_space(&mut self, root: u64) {
         // L'espace qui meurt est actif : le cœur revient à la racine du
-        // noyau, ce qui vide tout ce qui le concerne (voir `load_root`).
-        // Inactif : rien en cache (voir `invalidate`). Un seul cœur
-        // jusqu'au jalon 1.8.
+        // noyau (PCID 0). Actif ou non, sa case est évincée : sa racine peut
+        // resservir à un autre espace, qui prendra une case neuve, vidée
+        // (voir `invalidate`). Un seul cœur jusqu'au jalon 1.8.
         if takeover::active_root().as_u64() == root {
             let kernel = KERNEL_ROOT.load(Ordering::Relaxed);
             takeover::load_root(PhysAddr::new(kernel));
         }
-        // Sa racine peut resservir à un autre espace : le PCID utilisateur
-        // sera vidé à la prochaine sortie, et une sortie vers cette racine
-        // sera un changement d'espace (IBPB, RSB).
-        entry::flush_user_view();
+        pcid::evict(root);
+        // Une sortie vers cette racine sera un changement d'espace (IBPB,
+        // RSB).
         entry::forget_space(root);
     }
 
@@ -500,7 +501,7 @@ fn active_space(k: &mut Kernel<KernelMachine>, root: &ProcessRef) {
         "memory_map in the active space",
     );
     let space = k.space_root(&p).unwrap_or(0);
-    takeover::load_root(PhysAddr::new(space));
+    takeover::load_space(PhysAddr::new(space));
     expect(
         takeover::active_root().as_u64() == space,
         "space not loaded",

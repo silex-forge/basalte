@@ -51,6 +51,7 @@ use silex_uspace::ViewRegion;
 use crate::layout::{
     ENTRY_IDT, ENTRY_PARAMS, IST_REGION_BASE, IST_STACK_PAGES, IST_STRIDE, cpu_entry, entry_page,
 };
+use crate::pcid::NOFLUSH;
 use crate::{cpu, features, frames, takeover, trap, vmm};
 
 /// Numéro de « vecteur » d'un cadre rangé par `syscall` (hors des 256
@@ -821,18 +822,12 @@ fn block_read(offset: u64) -> u64 {
 static USER_VIEW_TOP: AtomicU64 = AtomicU64::new(0);
 /// Pages du noyau dans la vue utilisateur (contrôle du démarrage).
 static USER_VIEW_PAGES: AtomicU64 = AtomicU64::new(0);
-/// Racine dont la vue utilisateur a servi la dernière sortie : une autre
-/// racine (ou un espace mort, dont la racine peut resservir) impose de
-/// vider le PCID utilisateur à la prochaine sortie.
-static LAST_USER_ROOT: AtomicU64 = AtomicU64::new(0);
-static FLUSH_USER: AtomicBool = AtomicBool::new(true);
-
-/// `CR3` : vue utilisateur = vue du noyau + 0x1000 ; PCID utilisateur
-/// 0x800 ; `NOFLUSH` (bit 63) — règle de Linux (`PTI_USER_PGTABLE_BIT`,
-/// `X86_CR3_PTI_PCID_USER_BIT`, `X86_CR3_PCID_NOFLUSH`).
+/// `CR3` : vue utilisateur = vue du noyau + 0x1000 ; PCID utilisateur =
+/// PCID de l'espace | 0x800 ; `NOFLUSH` (bit 63) — règle de Linux
+/// (`PTI_USER_PGTABLE_BIT`, `X86_CR3_PTI_PCID_USER_BIT`,
+/// `X86_CR3_PCID_NOFLUSH`).
 const USER_VIEW_BIT: u64 = 1 << 12;
 const USER_PCID: u64 = 0x800;
-const NOFLUSH: u64 = 1 << 63;
 
 /// Entrée 511 de la vue utilisateur, si les tables sont isolées.
 pub fn user_view_top() -> Option<u64> {
@@ -847,12 +842,6 @@ pub fn user_view_pages() -> u64 {
     USER_VIEW_PAGES.load(Ordering::Relaxed)
 }
 
-/// La prochaine sortie vide le PCID utilisateur (espace mort, ou page
-/// retirée sans `INVPCID`).
-pub fn flush_user_view() {
-    FLUSH_USER.store(true, Ordering::Relaxed);
-}
-
 /// Retire la page `va` de l'espace actif du PCID utilisateur (tables
 /// isolées, PCID actif) : `INVPCID` de type 0 s'il existe, sinon vidage à
 /// la prochaine sortie. Le PCID du noyau est l'affaire de `invlpg`.
@@ -860,11 +849,12 @@ pub fn invalidate_user_page(va: u64) {
     if user_view_top().is_none() || !features::pcid_on() {
         return;
     }
+    let root = takeover::active_root().as_u64();
     if !features::invpcid() {
-        flush_user_view();
+        crate::pcid::flush_user_view(root);
         return;
     }
-    let descriptor: [u64; 2] = [USER_PCID, va];
+    let descriptor: [u64; 2] = [crate::pcid::of(root) | USER_PCID, va];
     // SAFETY: `INVPCID` annoncé (`CPUID.(7,0):EBX` bit 10), `CR4.PCIDE`
     // levé ; type 0 (une adresse d'un PCID), descripteur de 16 octets sur
     // la pile, PCID sur 12 bits, adresse canonique (page utilisateur).
@@ -885,17 +875,24 @@ pub fn prepare_views() {
         return;
     }
     let root = takeover::active_root().as_u64();
-    let pcid = features::pcid_on();
-    let noflush = if pcid { NOFLUSH } else { 0 };
-    block_write(B_KERNEL_CR3, root | noflush);
-    let other = LAST_USER_ROOT.swap(root, Ordering::Relaxed) != root;
-    let fresh = FLUSH_USER.swap(false, Ordering::Relaxed) || other;
-    let mut user = root | USER_VIEW_BIT;
-    if pcid {
-        user |= USER_PCID;
-        if !fresh {
-            user |= NOFLUSH;
-        }
+    if !features::pcid_on() {
+        block_write(B_KERNEL_CR3, root);
+        block_write(B_USER_CR3, root | USER_VIEW_BIT);
+        return;
+    }
+    // Espace chargé par `takeover::load_space` : il a une case, que rien
+    // n'évince tant qu'il est actif. Hors du cache (défaut du noyau) : PCID
+    // 0 pour la vue du noyau, et les deux vues vidées.
+    let (pcid, fresh) = crate::pcid::user_view(root);
+    let kernel = if pcid == 0 {
+        root
+    } else {
+        root | pcid | NOFLUSH
+    };
+    block_write(B_KERNEL_CR3, kernel);
+    let mut user = root | USER_VIEW_BIT | pcid | USER_PCID;
+    if !fresh {
+        user |= NOFLUSH;
     }
     block_write(B_USER_CR3, user);
 }

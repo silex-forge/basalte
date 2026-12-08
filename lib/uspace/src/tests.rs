@@ -112,6 +112,65 @@ fn an_invalidated_space_is_fresh_again() {
 }
 
 #[test]
+fn the_user_view_of_a_fresh_slot_is_flushed_once() {
+    let mut c = PcidCache::new();
+    assert_eq!(c.user_view(0x1000), None);
+    c.assign(0x1000);
+    assert_eq!(
+        c.user_view(0x1000),
+        Some(Pcid {
+            pcid: 1,
+            fresh: true
+        })
+    );
+    assert_eq!(
+        c.user_view(0x1000),
+        Some(Pcid {
+            pcid: 1,
+            fresh: false
+        })
+    );
+    // Une reprise du même espace ne vide rien.
+    c.assign(0x1000);
+    assert!(!c.user_view(0x1000).is_some_and(|p| p.fresh));
+    // Page retirée sans `INVPCID` : la prochaine sortie vide.
+    c.flush_user_view(0x1000);
+    assert!(c.user_view(0x1000).is_some_and(|p| p.fresh));
+    // Espace absent : rien.
+    c.flush_user_view(0x5000);
+    assert_eq!(c.user_view(0x5000), None);
+}
+
+#[test]
+fn an_inactive_space_unmapped_comes_back_fresh_in_both_views() {
+    let mut c = PcidCache::new();
+    c.assign(0x1000);
+    let _ = c.user_view(0x1000);
+    c.assign(0x3000);
+    // Retrait dans 0x1000 inactif : sa case est évincée.
+    c.invalidate(0x1000);
+    assert_eq!(c.pcid_of(0x1000), None);
+    let back = c.assign(0x1000);
+    assert!(back.fresh);
+    assert!(c.user_view(0x1000).is_some_and(|p| p.fresh));
+}
+
+#[test]
+fn a_kernel_mapping_change_evicts_every_space_but_the_active_one() {
+    let mut c = PcidCache::new();
+    c.assign(0x1000);
+    c.assign(0x3000);
+    c.assign(0x5000);
+    let _ = c.user_view(0x5000);
+    c.invalidate_all_but(0x5000);
+    assert_eq!(c.pcid_of(0x1000), None);
+    assert_eq!(c.pcid_of(0x3000), None);
+    assert_eq!(c.pcid_of(0x5000), Some(3));
+    assert!(!c.assign(0x5000).fresh);
+    assert!(c.assign(0x1000).fresh);
+}
+
+#[test]
 fn a_pcid_of_a_space_not_in_the_cache_is_none() {
     let mut c = PcidCache::new();
     assert_eq!(c.pcid_of(0x1000), None);

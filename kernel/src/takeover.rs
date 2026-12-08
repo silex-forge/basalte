@@ -49,12 +49,25 @@ pub fn active_root() -> PhysAddr {
     root_from_cr3(read_cr3())
 }
 
-/// Charge `root` dans `CR3`, PCID 0, sans `NOFLUSH` : l'écriture invalide
-/// toutes les entrées de la TLB et des caches des structures de pagination
-/// associées au PCID 000H, sauf les pages globales (SDM vol. 3A, 4.10.4.1,
-/// « MOV to CR3 », avec ou sans `CR4.PCIDE`) : rien de l'espace quitté ne
-/// reste en cache sous ce PCID ; le PCID utilisateur des tables isolées
-/// est vidé à la sortie suivante (`entry`).
+/// Charge l'espace utilisateur de racine `root` dans `CR3`, sous le PCID
+/// de sa case (`pcid::load_value` : `NOFLUSH` si la case est reprise,
+/// vidage si elle est neuve ; sans PCID, comme [`load_root`]).
+pub fn load_space(root: PhysAddr) {
+    let value = crate::pcid::load_value(root.as_u64());
+    // SAFETY: comme `load_root` ; les bits bas sont un PCID de 1 à 8
+    // (`CR4.PCIDE` levé) ou nuls, le bit 63 est `NOFLUSH` (PCID levé
+    // seulement), jamais rangé dans `CR3`.
+    unsafe {
+        asm!("mov cr3, {}", in(reg) value, options(nostack, preserves_flags));
+    }
+}
+
+/// Charge `root` (la racine du noyau, ou une racine en construction) dans
+/// `CR3`, PCID 0, sans `NOFLUSH` : l'écriture invalide toutes les entrées
+/// de la TLB et des caches des structures de pagination associées au PCID
+/// 000H, sauf les pages globales (SDM vol. 3A, 4.10.4.1, « MOV to CR3 »,
+/// avec ou sans `CR4.PCIDE`). Un espace utilisateur passe par
+/// [`load_space`].
 pub fn load_root(root: PhysAddr) {
     // SAFETY: `root` est une racine complète dont la moitié haute est celle
     // du noyau (racine du noyau, ou espace d'un processus qui la copie) :

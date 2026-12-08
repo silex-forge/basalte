@@ -128,6 +128,8 @@ pub fn unmap(virt: VirtAddr) -> Result<PhysAddr, UnmapError> {
     let mut access = unsafe { PhysmapTables::new() };
     let frame = unmap_entry(&mut access, takeover::active_root(), virt)?;
     invalidate(virt);
+    // Les autres espaces peuvent garder la page sous leur PCID.
+    crate::pcid::kernel_mapping_changed();
     Ok(frame)
 }
 

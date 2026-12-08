@@ -314,7 +314,7 @@ pub fn run() {
     let space = k.space_root(&cp).unwrap_or_else(|_| fail("space_root"));
     drop(guard);
     let kernel = takeover::active_root();
-    takeover::load_root(PhysAddr::new(space));
+    takeover::load_space(PhysAddr::new(space));
     let frame = FRAME.0.get();
     // SAFETY: le fil de l'autotest ne tourne pas : personne d'autre ne
     // touche le cadre.

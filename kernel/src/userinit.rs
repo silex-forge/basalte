@@ -29,7 +29,9 @@ use silex_uspace::{INIT_STACK_PAGES, init_layout};
 
 use crate::dispatch::{self, Exit};
 use crate::objects::{self, KernelMachine};
-use crate::{bootimg, context, cpu, entry, features, frames, println, takeover, usertest};
+use crate::{
+    bootimg, context, cpu, entry, features, frames, pcid, println, takeover, usercopy, usertest,
+};
 
 /// Essais de `rdrand` avant de conclure à un générateur épuisé (Intel,
 /// « Digital Random Number Generator Software Implementation Guide »).
@@ -142,7 +144,7 @@ unsafe fn run_thread(rip: u64, rsp: u64, announce: impl FnOnce()) -> (Exit, bool
         panic!("init: a thread is already current");
     }
     let kernel = takeover::active_root();
-    takeover::load_root(PhysAddr::new(space));
+    takeover::load_space(PhysAddr::new(space));
     context::switch_to(area, fs_base);
     // L'autotest de l'anneau 3 a laissé sa valeur dans `xmm0` : aucun fil
     // ne doit la recevoir.
@@ -250,11 +252,43 @@ fn fsgsbase_probe() {
     let mut guard = objects::KERNEL.lock();
     let k = guard.as_mut().expect("init: kernel not initialised");
     let root = k.root();
+    let space = k
+        .space_root(&root)
+        .unwrap_or_else(|e| panic!("init: space ({e:?})"));
+    // L'espace de la racine, inactif, garde sa case jusqu'au retrait de la
+    // page de la sonde, qui doit l'évincer : `init` le rechargera sous une
+    // case neuve, vidée (sinon la traduction de la page retirée resterait
+    // sous son PCID).
+    let pcid = features::pcid_on();
+    if pcid && !pcid::cached(space) {
+        panic!("pcid: the root's space lost its slot before the unmap");
+    }
+    // Lecture de la page dans l'espace de la racine : sa traduction entre
+    // dans le TLB sous le PCID de l'espace (vue du noyau).
+    let kernel = takeover::active_root();
+    takeover::load_space(PhysAddr::new(space));
+    let mut byte = [0u8; 1];
+    let before = usercopy::copy_from_user(&mut byte, PROBE_VA);
+    takeover::load_root(kernel);
+    if before.is_err() {
+        panic!("init: gs probe page unreadable");
+    }
     k.sys_memory_unmap(&root, me, PROBE_VA, 1)
         .and_then(|_| k.sys_handle_close(&root, text))
         .unwrap_or_else(|e| panic!("init: gs probe teardown ({e:?})"));
     k.put(root);
     drop(guard);
+    if pcid && pcid::cached(space) {
+        panic!("pcid: an unmap in an inactive space kept its slot");
+    }
+    // Rechargé, l'espace ne doit plus traduire la page retirée : une case
+    // reprise avec `NOFLUSH` la lirait encore.
+    takeover::load_space(PhysAddr::new(space));
+    let after = usercopy::copy_from_user(&mut byte, PROBE_VA);
+    takeover::load_root(kernel);
+    if after.is_ok() {
+        panic!("pcid: a stale translation survived the unmap");
+    }
     frames::free(code, 0);
     match exit {
         Exit::Fault {

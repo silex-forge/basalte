@@ -86,10 +86,16 @@ pub struct Pcid {
 
 /// Cache de PCID d'un cœur : 8 cases, la moins récemment servie reprise.
 /// Un espace est désigné par sa racine.
+///
+/// Chaque case porte aussi « vue utilisateur à vider » (tables isolées :
+/// le PCID utilisateur est `pcid | 0x800`) : levé quand la case est prise
+/// neuve ou qu'une page de l'espace actif est retirée sans `INVPCID`,
+/// baissé par la sortie qui vide.
 #[derive(Clone, Debug)]
 pub struct PcidCache {
     roots: [u64; PCID_SLOTS],
     used: [u64; PCID_SLOTS],
+    user_flush: [bool; PCID_SLOTS],
     clock: u64,
 }
 
@@ -104,18 +110,28 @@ impl PcidCache {
         Self {
             roots: [0; PCID_SLOTS],
             used: [0; PCID_SLOTS],
+            user_flush: [false; PCID_SLOTS],
             clock: 0,
         }
+    }
+
+    /// Case de `root` (jamais 0 : 0 marque une case libre).
+    fn slot(&self, root: u64) -> Option<usize> {
+        if root == 0 {
+            return None;
+        }
+        self.roots.iter().position(|&r| r == root)
     }
 
     /// PCID de l'espace `root` (non nul), case reprise s'il n'en a pas.
     pub fn assign(&mut self, root: u64) -> Pcid {
         self.clock += 1;
-        let (slot, fresh) = match self.roots.iter().position(|&r| r == root) {
+        let (slot, fresh) = match self.slot(root) {
             Some(i) => (i, false),
             None => {
                 let oldest = (0..PCID_SLOTS).min_by_key(|&i| self.used[i]).unwrap_or(0);
                 self.roots[oldest] = root;
+                self.user_flush[oldest] = true;
                 (oldest, true)
             }
         };
@@ -128,17 +144,43 @@ impl PcidCache {
 
     /// PCID de `root`, s'il est en case.
     pub fn pcid_of(&self, root: u64) -> Option<u16> {
-        self.roots
-            .iter()
-            .position(|&r| r == root)
-            .map(|i| i as u16 + 1)
+        self.slot(root).map(|i| i as u16 + 1)
+    }
+
+    /// PCID de `root` pour la sortie vers sa vue utilisateur, et s'il faut
+    /// la vider (marque baissée) ; `None` hors du cache.
+    pub fn user_view(&mut self, root: u64) -> Option<Pcid> {
+        let i = self.slot(root)?;
+        let fresh = core::mem::replace(&mut self.user_flush[i], false);
+        Some(Pcid {
+            pcid: i as u16 + 1,
+            fresh,
+        })
+    }
+
+    /// La prochaine sortie vers `root` vide sa vue utilisateur.
+    pub fn flush_user_view(&mut self, root: u64) {
+        if let Some(i) = self.slot(root) {
+            self.user_flush[i] = true;
+        }
     }
 
     /// Retire `root` du cache : sa prochaine reprise prendra une case
     /// neuve, à vider.
     pub fn invalidate(&mut self, root: u64) {
+        if let Some(i) = self.slot(root) {
+            self.roots[i] = 0;
+            self.used[i] = 0;
+        }
+    }
+
+    /// Retire du cache tout espace sauf `active` (projection du noyau
+    /// changée : ses pages, non globales sous tables isolées, peuvent être
+    /// en cache sous chaque PCID ; celui de l'espace actif est l'affaire
+    /// d'`invlpg`).
+    pub fn invalidate_all_but(&mut self, active: u64) {
         for i in 0..PCID_SLOTS {
-            if self.roots[i] == root {
+            if self.roots[i] != active {
                 self.roots[i] = 0;
                 self.used[i] = 0;
             }
