@@ -1,5 +1,50 @@
 # Changelog
 
+## 0.4.18 — 2026-12-08 · « Image de démarrage, exécutables indépendants de la position, heure UTC »
+
+Jalon 1.5, tâche 4.
+
+- **`silex-bootimg`** (nouvelle crate, sans `unsafe`) : format de
+  `\silex\boot.img` (en-tête `SILEXIMG`, 64 entrées au plus, nom ASCII,
+  fichiers alignés sur 4 Kio sans chevauchement, `init` en premier) ;
+  lecture entièrement validée, écriture pour `xtask`.
+- **`silex-elf`**, module `pie` : exécutables statiques indépendants de
+  la position (`ET_DYN`) ; segments jamais W+X, `PT_GNU_STACK` exigé et
+  non exécutable, ni `PT_TLS` ni `PT_INTERP`, table dynamique réduite à
+  `DT_RELA`, relocations `R_X86_64_RELATIVE` seules et chacune dans un
+  segment inscriptible, plage `PT_GNU_RELRO`.
+- **`BootInfo` version 10** : adresse et longueur de l'image de démarrage,
+  heure UTC (`GetTime` juste avant la sortie des services de démarrage,
+  `efi_time_to_unix`, fuseau non précisé pris pour UTC) et TSC du même
+  instant, bit 2 de `flags` (`BOOT_INFO_UTC`) ; `boot_image_check`
+  (l'image doit être dans la mémoire `Loader`, réservée ; carte tronquée :
+  hors de toute région `Usable` transmise, constaté par le scénario
+  `truncate`).
+- **Chargeur** : lit `\silex\boot.img` et le laisse en mémoire
+  `LOADER_DATA` ; erreur `boot: error: cannot read boot image`.
+- **Noyau** : vérifie l'image (adresse, régions `Loader`, pages
+  projetées, format) puis `init` (`Pie::parse`) ; lignes `bootimg: 1
+  file, init <n> bytes` et `time: utc <secondes>` ; panique `boot image:
+  …` sinon.
+- **Espace utilisateur** : `user/sys` (`silex-sys` : `_start`,
+  enveloppe `syscall`, `process_exit`, `debug_write`, panique vers
+  `process_exit(EXIT_PANIC)`) et `user/init` (`init` de test). `xtask`
+  les compile en exécutables indépendants de la position
+  (`relocation-model=pie`, `-z separate-loadable-segments`, dans
+  `target/user`), vérifie chacun avec `silex_elf::pie` et range l'image
+  sur chaque partition et dans `dist` ; `clippy-kernel` les vérifie aussi.
+- **Scénarios** `corrupt-boot-image` et `invalid-init` : 46 scénarios
+  (47 avec le lent) ; `boot` et `big-memory` exigent `bootimg:` et
+  `time: utc 1`.
+- **Preuves** : rouge d'abord (E0425, E0422, E0560 dans
+  `silex-boot-info`) ; mutations tuées : contrôle W+X et contrôle du type
+  de relocation retirés (`silex-elf`), contrôles de chevauchement, d'`init`
+  en premier, de la table et des noms retirés (`silex-bootimg`), drapeau
+  UTC jamais posé, image jamais lue par le chargeur, image jamais
+  vérifiée par le noyau, `init` jamais vérifié.
+- **Constat** : `GetTime` sous OVMF rend l'heure de l'hôte, fuseau non
+  précisé.
+
 ## 0.4.17 — 2026-12-08 · « Tables du noyau isolées, protections spéculatives »
 
 Jalon 1.5, tâche 3.

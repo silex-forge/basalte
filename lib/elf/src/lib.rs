@@ -1,7 +1,8 @@
-//! Lecture d'exécutables ELF64 pour le chargeur UEFI.
+//! Lecture d'exécutables ELF64 : le noyau pour le chargeur UEFI (`ET_EXEC`)
+//! et, depuis le jalon 1.5, les exécutables statiques indépendants de la
+//! position que le noyau charge (`init`, module [`pie`]).
 //!
-//! Seuls les exécutables x86-64 petit-boutistes de type `ET_EXEC` sont
-//! acceptés. Toute lecture passe par des tranches vérifiées et toute
+//! Seuls les exécutables x86-64 petit-boutistes sont acceptés. Toute lecture passe par des tranches vérifiées et toute
 //! arithmétique d'offset est contrôlée : un fichier malformé produit une
 //! [`ElfError`], jamais une panique.
 #![no_std]
@@ -11,6 +12,8 @@ use core::fmt;
 
 use silex_arch::PAGE_SIZE;
 
+pub mod pie;
+
 #[cfg(test)]
 mod tests;
 
@@ -18,6 +21,7 @@ const EHDR_SIZE: usize = 64;
 const PHDR_SIZE: usize = 56;
 const PT_LOAD: u32 = 1;
 const ET_EXEC: u16 = 2;
+const ET_DYN: u16 = 3;
 const EM_X86_64: u16 = 0x3E;
 const PF_X: u32 = 1;
 const PF_W: u32 = 2;
@@ -46,6 +50,22 @@ pub enum ElfError {
     MisalignedSegment,
     /// Point d'entrée hors de tout segment `PT_LOAD` exécutable.
     EntryOutsideCode,
+    /// Type autre que `ET_DYN` pour un exécutable indépendant de la
+    /// position.
+    NotPositionIndependent,
+    /// Segment à la fois inscriptible et exécutable.
+    WritableAndExecutable,
+    /// Pile exécutable, ou `PT_GNU_STACK` absent.
+    ExecutableStack,
+    /// Variables locales aux fils (`PT_TLS`), refusées.
+    ThreadLocal,
+    /// Interpréteur (`PT_INTERP`) ou bibliothèque partagée demandés.
+    Dynamic,
+    /// Table dynamique malformée, ou relocation d'un autre type que
+    /// `R_X86_64_RELATIVE`.
+    UnsupportedRelocation,
+    /// Relocation hors d'un segment inscriptible.
+    RelocationOutOfBounds,
 }
 
 impl fmt::Display for ElfError {
@@ -61,6 +81,13 @@ impl fmt::Display for ElfError {
             Self::FileSizeExceedsMemSize => "segment file size exceeds memory size",
             Self::MisalignedSegment => "segment address not page aligned",
             Self::EntryOutsideCode => "entry point outside executable segments",
+            Self::NotPositionIndependent => "not a position-independent executable",
+            Self::WritableAndExecutable => "segment both writable and executable",
+            Self::ExecutableStack => "executable or undeclared stack",
+            Self::ThreadLocal => "thread-local storage refused",
+            Self::Dynamic => "interpreter or shared library requested",
+            Self::UnsupportedRelocation => "unsupported relocation",
+            Self::RelocationOutOfBounds => "relocation outside writable segments",
         };
         f.write_str(text)
     }
@@ -133,6 +160,10 @@ impl<'a> ElfFile<'a> {
     /// Valide l'en-tête, tous les segments `PT_LOAD` et le point d'entrée
     /// (dans un segment `PT_LOAD` exécutable).
     pub fn parse(bytes: &'a [u8]) -> Result<Self, ElfError> {
+        Self::parse_typed(bytes, ET_EXEC, ElfError::NotExecutable)
+    }
+
+    fn parse_typed(bytes: &'a [u8], ty: u16, wrong: ElfError) -> Result<Self, ElfError> {
         if bytes.len() < EHDR_SIZE {
             return Err(ElfError::TooShort);
         }
@@ -145,8 +176,8 @@ impl<'a> ElfFile<'a> {
         if bytes.get(5) != Some(&1) {
             return Err(ElfError::NotLittleEndian);
         }
-        if read_u16(bytes, 16)? != ET_EXEC {
-            return Err(ElfError::NotExecutable);
+        if read_u16(bytes, 16)? != ty {
+            return Err(wrong);
         }
         if read_u16(bytes, 18)? != EM_X86_64 {
             return Err(ElfError::NotX86_64);
@@ -195,6 +226,24 @@ impl<'a> ElfFile<'a> {
     pub fn segments(&self) -> impl Iterator<Item = Segment<'a>> + '_ {
         // `parse` a validé chaque segment : aucune erreur ne peut survenir ici.
         (0..self.phnum).filter_map(|index| self.segment_at(index).ok().flatten())
+    }
+
+    /// En-tête de segment `index` brut : type, drapeaux, décalage dans le
+    /// fichier, adresse, taille dans le fichier, taille en mémoire.
+    fn header_at(&self, index: usize) -> Result<[u64; 6], ElfError> {
+        let at = index
+            .checked_mul(self.phentsize)
+            .and_then(|rel| self.phoff.checked_add(rel))
+            .ok_or(ElfError::TooShort)?;
+        let field = |offset: usize| at.checked_add(offset).ok_or(ElfError::TooShort);
+        Ok([
+            u64::from(read_u32(self.bytes, at)?),
+            u64::from(read_u32(self.bytes, field(4)?)?),
+            read_u64(self.bytes, field(8)?)?,
+            read_u64(self.bytes, field(16)?)?,
+            read_u64(self.bytes, field(32)?)?,
+            read_u64(self.bytes, field(40)?)?,
+        ])
     }
 
     /// Lit le segment `index` ; `None` s'il n'est pas de type `PT_LOAD`.

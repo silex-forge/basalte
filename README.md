@@ -18,7 +18,7 @@ sable). Tout le système est localisable et multi-fil partout où c'est
 possible ; quand deux exigences s'opposent, l'ordre tranche : sécurité,
 performance, légèreté, qualité, stabilité, beauté.
 
-**État : 0.4.17 — jalon 1.5 en cours.** Les jalons 1.1 (démarrage), 1.2
+**État : 0.4.18 — jalon 1.5 en cours.** Les jalons 1.1 (démarrage), 1.2
 (mémoire du noyau), 1.3 (exceptions, interruptions, minuterie) et 1.4
 (objets du noyau et capacités), premiers des huit de l'étape 1, sont
 terminés : 0.1.0 est publiée sur GitHub, 0.2.5 (fin du jalon 1.2), 0.3.0
@@ -89,7 +89,7 @@ de fichiers : le noyau affiche ses contrôles puis arrête la machine.
   rendu.
 - **Vérification automatique** : une commande, `cargo xtask check`, enchaîne
   formatage, clippy, tests sur l'hôte, vérification du manuel, Miri et
-  44 scénarios QEMU qui démarrent réellement Silex et lisent sa sortie
+  46 scénarios QEMU qui démarrent réellement Silex et lisent sa sortie
   série (dont un avec 8 Gio de mémoire, et un qui chronomètre la minuterie
   à l'horloge de l'hôte, et un dont les tables ACPI sont hors de la mémoire
   vive) ; un 38e scénario, lent, éprouve
@@ -144,7 +144,7 @@ cas particuliers) :
 ```text
 BdsDxe: loading Boot0002 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
 BdsDxe: starting Boot0002 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
-silex 0.4.17
+silex 0.4.18
 memory: 249 MiB usable
 paging: lower half unmapped
 paging: physmap aliases checked (49 pages)
@@ -218,7 +218,8 @@ soit, et affichent toutes les erreurs ensemble, une par ligne.
 | `lib/arch/` | `silex-arch` | Constantes de la machine et du périphérique de test `isa-debug-exit` de QEMU. |
 | `lib/boot-info/` | `silex-boot-info` | Contrat entre le chargeur et le noyau : `BootInfo` et régions mémoire. |
 | `lib/bootmenu/` | `silex-bootmenu` | Logique du menu de démarrage : entrées `Boot####`, `BootOrder`, machine à états, texte affiché. |
-| `lib/elf/` | `silex-elf` | Lecture validée d'un exécutable ELF64 x86-64. |
+| `lib/elf/` | `silex-elf` | Lecture validée d'un exécutable ELF64 x86-64 : le noyau (`ET_EXEC`) et les exécutables statiques indépendants de la position que charge le noyau (`pie` : relocations `R_X86_64_RELATIVE` seules, ni W+X, ni pile exécutable, ni TLS). |
+| `lib/bootimg/` | `silex-bootimg` | Format de l'image de démarrage `\silex\boot.img` (programmes, `init` d'abord) : lecture validée par le noyau, écriture par `xtask`. |
 | `lib/frame-alloc/` | `silex-frame-alloc` | Allocateur de trames physiques par compagnons (buddy), métadonnées fournies par l'appelant. |
 | `lib/heap/` | `silex-heap` | Tas par classes de taille sur une région virtuelle bornée, mémoire abstraite par un trait. |
 | `lib/paging/` | `silex-paging` | Adresses typées, tables de pages à 4 niveaux, projection de la mémoire physique. |
@@ -233,6 +234,8 @@ soit, et affichent toutes les erreurs ensemble, une par ligne.
 | `lib/tsc/` | `silex-tsc` | Fréquence du TSC : mesure du chargeur autour de `Stall`, base de temps ; CPUID (feuille 0x15) retenu seulement d'accord avec elle ; bornes de vraisemblance. |
 | `lib/uart16550/` | `silex-uart16550` | Pilote du port série UART 16550. |
 | `test/testos/` | `silex-testos` | Application UEFI de test qui joue « l'autre système » ; jamais livrée. |
+| `user/sys/` | `silex-sys` | Bibliothèque des programmes : `_start`, enveloppes des appels système, panique vers `process_exit`. |
+| `user/init/` | `silex-init` | `init` de test, premier programme de l'image de démarrage. |
 | `xtask/` | `xtask` | Construction, partition EFI, QEMU, scénarios, `check`, `dist`, `docs`, `bump`. |
 
 Les crates `lib/*` sont `no_std` et interdisent `unsafe`

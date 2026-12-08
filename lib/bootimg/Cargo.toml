@@ -1,0 +1,12 @@
+[package]
+name = "silex-bootimg"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "Format de l'image de démarrage de Silex (\\silex\\boot.img) : lecture validée par le noyau, écriture par xtask (no_std)"
+publish = false
+
+[lints]
+workspace = true

@@ -1,0 +1,59 @@
+//! Image de démarrage (jalon 1.5) : les programmes que le chargeur a lus
+//! dans `\silex\boot.img` et laissés en mémoire `Loader`, réservée au
+//! noyau. Vérifiée avant toute lecture (adresse, pages projetées, format
+//! `silex-bootimg`), puis `init` vérifié comme exécutable indépendant de la
+//! position (`silex_elf::pie`).
+
+use core::sync::atomic::{AtomicU64, Ordering};
+
+use silex_boot_info::{BootImageCheck, BootInfo, MemoryRegion, boot_image_check};
+use silex_bootimg::Image;
+use silex_elf::pie::Pie;
+
+use crate::{physmap, println, takeover};
+
+/// Adresse (projection physique) et longueur de l'image, posées par
+/// [`init`].
+static ADDR: AtomicU64 = AtomicU64::new(0);
+static LEN: AtomicU64 = AtomicU64::new(0);
+
+/// Vérifie l'image transmise par le chargeur et `init` ; panique
+/// `boot image: <raison>` sinon. Ligne `bootimg: <n> file(s), init <octets>
+/// bytes`.
+pub fn init(boot_info: &BootInfo, regions: &[MemoryRegion]) {
+    let (addr, len) = (boot_info.boot_image, boot_info.boot_image_len);
+    match boot_image_check(regions, addr, len, boot_info.is_truncated()) {
+        BootImageCheck::Valid => {}
+        BootImageCheck::Absent => panic!("boot image: absent"),
+        BootImageCheck::Invalid => panic!("boot image: outside loader memory"),
+    }
+    if !physmap::is_mapped(takeover::active_root(), addr, len) {
+        panic!("boot image: unmapped");
+    }
+    ADDR.store(addr, Ordering::Relaxed);
+    LEN.store(len, Ordering::Relaxed);
+    let image = image();
+    let init = image
+        .entry(0)
+        .unwrap_or_else(|| panic!("boot image: no init"));
+    Pie::parse(image.bytes(&init)).unwrap_or_else(|e| panic!("boot image: init: {e}"));
+    let files = image.len();
+    let plural = if files > 1 { "s" } else { "" };
+    println!("bootimg: {files} file{plural}, init {} bytes", init.len);
+}
+
+/// Image vérifiée par [`init`].
+pub fn image() -> Image<'static> {
+    let (addr, len) = (ADDR.load(Ordering::Relaxed), LEN.load(Ordering::Relaxed));
+    // Une adresse nulle (avant `init`) donne une tranche vide.
+    let bytes = if addr == 0 {
+        &[][..]
+    } else {
+        // SAFETY: `init` a vérifié que `[addr, addr + len)` est dans la
+        // projection physique, projeté, et dans des régions `Loader` que
+        // le noyau ne donne ni ne réutilise jamais : ces octets restent
+        // valides et inchangés toute la vie du noyau.
+        unsafe { core::slice::from_raw_parts(addr as *const u8, len as usize) }
+    };
+    Image::parse(bytes).unwrap_or_else(|e| panic!("boot image: {e}"))
+}

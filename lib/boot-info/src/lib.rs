@@ -9,8 +9,9 @@ pub const BOOT_INFO_MAGIC: u64 = 0x5349_4C45_585F_4249;
 /// Version du format de `BootInfo`. 8 (0.4.1) : `EfiReservedMemoryType` et les
 /// types inconnus deviennent `Firmware` (disposition inchangée, sens changé :
 /// un noyau et un chargeur de versions différentes se refusent). 9 (0.4.12) :
-/// `EfiReservedMemoryType` devient `FirmwareReserved`.
-pub const BOOT_INFO_VERSION: u32 = 9;
+/// `EfiReservedMemoryType` devient `FirmwareReserved`. 10 (0.4.18) : image
+/// de démarrage, heure UTC et TSC du même instant.
+pub const BOOT_INFO_VERSION: u32 = 10;
 /// Bit 0 de `BootInfo::flags` : la carte du firmware avait plus d'entrées
 /// que la place réservée, ou le rognage des régions `Usable` a perdu une
 /// moitié faute de place (`clip_usable`) ; les régions transmises ne
@@ -51,6 +52,12 @@ pub const KERNEL_STACK_GUARD: u64 = KERNEL_STACK_TOP - (KERNEL_STACK_PAGES + 1) 
 /// Chemin du noyau sur l'ESP, à la manière UEFI (depuis la racine du
 /// volume, séparateur `\`) : lu par le chargeur, écrit par `xtask`.
 pub const KERNEL_PATH: &str = "\\silex\\kernel.elf";
+/// Chemin de l'image de démarrage (`silex-bootimg`) sur le volume du
+/// chargeur.
+pub const BOOT_IMAGE_PATH: &str = "\\silex\\boot.img";
+/// Bit 2 de `BootInfo::flags` : `utc_seconds`, `utc_nanos` et `utc_tsc`
+/// sont valides (`GetTime` a réussi et rendu une date valide).
+pub const BOOT_INFO_UTC: u32 = 1 << 2;
 
 /// Nature d'une région de mémoire physique.
 #[repr(u32)]
@@ -161,12 +168,30 @@ pub struct BootInfo {
     /// Fréquence du TSC en Hz donnée par `CPUID` (feuille 0x15) ; 0 = non
     /// donnée. Le noyau ne la retient que d'accord avec `tsc_hz`.
     pub cpuid_tsc_hz: u64,
+    /// Adresse de l'image de démarrage dans la projection physique, au
+    /// début d'une page `Loader` ; 0 = absente (avec `boot_image_len` nul).
+    /// Le noyau la vérifie (`boot_image_check`) avant toute lecture.
+    pub boot_image: u64,
+    /// Longueur du fichier lu, en octets.
+    pub boot_image_len: u64,
+    /// Secondes Unix (UTC) lues par `GetTime` juste avant la sortie des
+    /// services de démarrage ; valides si `BOOT_INFO_UTC`.
+    pub utc_seconds: u64,
+    /// Nanosecondes de la même lecture.
+    pub utc_nanos: u64,
+    /// TSC lu aussitôt après `GetTime`.
+    pub utc_tsc: u64,
 }
 
 impl BootInfo {
     /// Vrai si la carte mémoire transmise est tronquée.
     pub fn is_truncated(&self) -> bool {
         self.flags & BOOT_INFO_TRUNCATED != 0
+    }
+
+    /// Vrai si l'heure UTC transmise est valide.
+    pub fn has_utc(&self) -> bool {
+        self.flags & BOOT_INFO_UTC != 0
     }
 
     /// Vrai si le chargeur a dû rendre `Reserved` des régions de mémoire
@@ -217,6 +242,114 @@ pub fn are_valid_regions(ptr: u64, len: u64) -> bool {
         || (ptr.is_multiple_of(align_of::<MemoryRegion>() as u64)
             && len <= isize::MAX as u64 / size
             && in_physmap_half(ptr, len * size))
+}
+
+/// Date rendue par `GetTime` (champs de `EFI_TIME`) ; `time_zone` absent
+/// pour `EFI_UNSPECIFIED_TIMEZONE`, pris alors pour UTC.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EfiTime {
+    pub year: u16,
+    pub month: u8,
+    pub day: u8,
+    pub hour: u8,
+    pub minute: u8,
+    pub second: u8,
+    pub nanosecond: u32,
+    /// Minutes, `-1440..=1440` ; `Localtime = UTC - TimeZone` (UEFI 2.10,
+    /// 8.3, `EFI_TIME`).
+    pub time_zone: Option<i16>,
+}
+
+fn is_leap(year: u64) -> bool {
+    year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400))
+}
+
+/// Secondes Unix et nanosecondes de `t`, ou `None` si un champ sort de ses
+/// bornes (année 1970 à 9999, jour du mois, heure, fuseau) ou si l'instant
+/// précède 1970. Seconde intercalaire (60) refusée.
+pub fn efi_time_to_unix(t: &EfiTime) -> Option<(u64, u32)> {
+    const DAYS: [u64; 12] = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+    let year = u64::from(t.year);
+    if !(1970..=9999).contains(&year)
+        || !(1..=12).contains(&t.month)
+        || t.hour > 23
+        || t.minute > 59
+        || t.second > 59
+        || t.nanosecond >= 1_000_000_000
+        || t.time_zone.is_some_and(|z| !(-1440..=1440).contains(&z))
+    {
+        return None;
+    }
+    let month = usize::from(t.month - 1);
+    let month_days = DAYS[month] + u64::from(month == 1 && is_leap(year));
+    if t.day == 0 || u64::from(t.day) > month_days {
+        return None;
+    }
+    let mut days: u64 = (1970..year).map(|y| 365 + u64::from(is_leap(y))).sum();
+    days += (0..month)
+        .map(|m| DAYS[m] + u64::from(m == 1 && is_leap(year)))
+        .sum::<u64>();
+    days += u64::from(t.day) - 1;
+    let local =
+        days * 86_400 + u64::from(t.hour) * 3600 + u64::from(t.minute) * 60 + u64::from(t.second);
+    // UTC = Localtime + TimeZone.
+    let zone = i64::from(t.time_zone.unwrap_or(0)) * 60;
+    let utc = i64::try_from(local).ok()?.checked_add(zone)?;
+    Some((u64::try_from(utc).ok()?, t.nanosecond))
+}
+
+/// Verdict sur l'image de démarrage annoncée.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BootImageCheck {
+    /// Adresse et longueur nulles.
+    Absent,
+    /// Dans la projection physique, au début d'une page, entièrement dans
+    /// des régions `Loader` contiguës.
+    Valid,
+    /// Toute autre chose.
+    Invalid,
+}
+
+/// Vérifie l'image de démarrage `(addr, len)` du `BootInfo` contre les
+/// régions transmises : la mémoire `Loader` reste réservée au noyau, une
+/// image ailleurs pourrait être réutilisée sous lui. Carte tronquée
+/// (`truncated`) : la région de l'image peut manquer ; il suffit alors
+/// qu'elle ne chevauche aucune région `Usable` transmise (le noyau ne
+/// donne jamais que celles-là).
+pub fn boot_image_check(
+    regions: &[MemoryRegion],
+    addr: u64,
+    len: u64,
+    truncated: bool,
+) -> BootImageCheck {
+    if addr == 0 && len == 0 {
+        return BootImageCheck::Absent;
+    }
+    if len == 0 || !addr.is_multiple_of(PAGE_SIZE) || !in_physmap_half(addr, len) {
+        return BootImageCheck::Invalid;
+    }
+    let (mut at, end) = (addr - PHYS_OFFSET, addr - PHYS_OFFSET + len);
+    if truncated {
+        return if overlaps_usable(regions, at, len) {
+            BootImageCheck::Invalid
+        } else {
+            BootImageCheck::Valid
+        };
+    }
+    // Régions triées par début : on avance de région `Loader` en région
+    // `Loader` tant qu'elles se suivent sans trou.
+    for r in regions {
+        let r_end = r
+            .start
+            .saturating_add(r.page_count.saturating_mul(PAGE_SIZE));
+        if r.kind == MemoryKind::Loader && r.start <= at && at < r_end {
+            at = r_end;
+            if at >= end {
+                return BootImageCheck::Valid;
+            }
+        }
+    }
+    BootImageCheck::Invalid
 }
 
 /// Drapeaux de `BootInfo` : carte tronquée ou non, régions non projetées
@@ -666,6 +799,11 @@ mod tests {
             rsdp: 0,
             tsc_hz: 0,
             cpuid_tsc_hz: 0,
+            boot_image: 0,
+            boot_image_len: 0,
+            utc_seconds: 0,
+            utc_nanos: 0,
+            utc_tsc: 0,
         }
     }
 
@@ -906,9 +1044,11 @@ mod tests {
     #[test]
     fn shared_layout_is_pinned() {
         assert_eq!(core::mem::size_of::<FramebufferInfo>(), 24);
-        assert_eq!(core::mem::size_of::<BootInfo>(), 88);
+        assert_eq!(core::mem::size_of::<BootInfo>(), 128);
         assert_eq!(core::mem::align_of::<BootInfo>(), 8);
-        assert_eq!(BOOT_INFO_VERSION, 9);
+        assert_eq!(BOOT_INFO_VERSION, 10);
+        assert_eq!(core::mem::offset_of!(BootInfo, boot_image), 88);
+        assert_eq!(core::mem::offset_of!(BootInfo, utc_tsc), 120);
         // `flags` occupe le bourrage qui suivait `version`.
         assert_eq!(core::mem::offset_of!(BootInfo, magic), 0);
         assert_eq!(core::mem::offset_of!(BootInfo, version), 8);
@@ -1437,5 +1577,135 @@ mod tests {
             region(u64::MAX - P, u64::MAX, Usable),
             region(u64::MAX - 1, 1, Reserved)
         ]));
+    }
+
+    fn utc(
+        (y, mo, d): (u16, u8, u8),
+        (h, mi, s): (u8, u8, u8),
+        ns: u32,
+        tz: Option<i16>,
+    ) -> Option<(u64, u32)> {
+        efi_time_to_unix(&EfiTime {
+            year: y,
+            month: mo,
+            day: d,
+            hour: h,
+            minute: mi,
+            second: s,
+            nanosecond: ns,
+            time_zone: tz,
+        })
+    }
+
+    #[test]
+    fn the_utc_flag_is_bit_2() {
+        let mut bi = info(BOOT_INFO_MAGIC, BOOT_INFO_VERSION);
+        assert!(!bi.has_utc());
+        bi.flags = BOOT_INFO_UTC;
+        assert!(bi.has_utc() && !bi.is_truncated() && !bi.unmapped_regions_reserved());
+        assert_eq!(BOOT_INFO_UTC, 4);
+    }
+
+    #[test]
+    fn efi_time_converts_to_unix_seconds() {
+        assert_eq!(utc((1970, 1, 1), (0, 0, 0), 0, None), Some((0, 0)));
+        assert_eq!(
+            utc((2000, 3, 1), (0, 0, 0), 5, None),
+            Some((951_868_800, 5))
+        );
+        assert_eq!(
+            utc((2024, 2, 29), (23, 59, 59), 0, Some(0)),
+            Some((1_709_251_199, 0))
+        );
+        assert_eq!(
+            utc((2026, 12, 8), (12, 0, 0), 0, None),
+            Some((1_796_731_200, 0))
+        );
+    }
+
+    #[test]
+    fn the_time_zone_is_subtracted_from_local_time() {
+        // UEFI : Localtime = UTC - TimeZone ; 60 = une heure à l'ouest.
+        assert_eq!(utc((1970, 1, 1), (0, 0, 0), 0, Some(60)), Some((3600, 0)));
+        assert_eq!(utc((1970, 1, 1), (2, 0, 0), 0, Some(-120)), Some((0, 0)));
+        // Avant 1970 une fois corrigée : refusée.
+        assert_eq!(utc((1970, 1, 1), (0, 0, 0), 0, Some(-60)), None);
+    }
+
+    #[test]
+    fn an_invalid_efi_time_is_refused() {
+        assert_eq!(utc((1969, 12, 31), (0, 0, 0), 0, None), None);
+        assert_eq!(utc((2023, 2, 29), (0, 0, 0), 0, None), None);
+        assert_eq!(utc((2100, 2, 29), (0, 0, 0), 0, None), None);
+        assert_eq!(utc((2024, 13, 1), (0, 0, 0), 0, None), None);
+        assert_eq!(utc((2024, 4, 31), (0, 0, 0), 0, None), None);
+        assert_eq!(utc((2024, 1, 0), (0, 0, 0), 0, None), None);
+        assert_eq!(utc((2024, 1, 1), (24, 0, 0), 0, None), None);
+        assert_eq!(utc((2024, 1, 1), (0, 60, 0), 0, None), None);
+        assert_eq!(utc((2024, 1, 1), (0, 0, 60), 0, None), None);
+        assert_eq!(utc((2024, 1, 1), (0, 0, 0), 1_000_000_000, None), None);
+        assert_eq!(utc((2024, 1, 1), (0, 0, 0), 0, Some(1441)), None);
+        assert_eq!(utc((10000, 1, 1), (0, 0, 0), 0, None), None);
+    }
+
+    #[test]
+    fn the_boot_image_must_lie_in_loader_memory_of_the_physmap() {
+        let r = [
+            region(0x10_0000, 16, Usable),
+            region(0x20_0000, 4, Loader),
+            region(0x20_4000, 4, Loader),
+            region(0x30_0000, 4, Kernel),
+        ];
+        let at = |phys: u64| PHYS_OFFSET + phys;
+        assert_eq!(boot_image_check(&r, 0, 0, false), BootImageCheck::Absent);
+        assert_eq!(
+            boot_image_check(&r, at(0x20_0000), 0x8000, false),
+            BootImageCheck::Valid
+        );
+        assert_eq!(
+            boot_image_check(&r, at(0x20_1000), 10, false),
+            BootImageCheck::Valid
+        );
+        // Déborde des régions `Loader`, ou ailleurs.
+        assert_eq!(
+            boot_image_check(&r, at(0x20_1000), 0x8000, false),
+            BootImageCheck::Invalid
+        );
+        assert_eq!(
+            boot_image_check(&r, at(0x10_0000), 10, false),
+            BootImageCheck::Invalid
+        );
+        assert_eq!(
+            boot_image_check(&r, at(0x30_0000), 10, false),
+            BootImageCheck::Invalid
+        );
+        // Mal alignée, hors de la projection, longueur sans adresse.
+        assert_eq!(
+            boot_image_check(&r, at(0x20_0008), 10, false),
+            BootImageCheck::Invalid
+        );
+        assert_eq!(
+            boot_image_check(&r, 0x20_0000, 10, false),
+            BootImageCheck::Invalid
+        );
+        assert_eq!(boot_image_check(&r, 0, 10, false), BootImageCheck::Invalid);
+        assert_eq!(
+            boot_image_check(&r, at(0x20_0000), u64::MAX, false),
+            BootImageCheck::Invalid
+        );
+        // Carte tronquée : seule compte l'absence de chevauchement avec une
+        // région `Usable` transmise.
+        assert_eq!(
+            boot_image_check(&r, at(0x40_0000), 10, true),
+            BootImageCheck::Valid
+        );
+        assert_eq!(
+            boot_image_check(&r, at(0x10_0000), 10, true),
+            BootImageCheck::Invalid
+        );
+        assert_eq!(
+            boot_image_check(&r, at(0x20_0008), 10, true),
+            BootImageCheck::Invalid
+        );
     }
 }

@@ -68,8 +68,10 @@ silex-acpi = { path = "../lib/acpi" }
 silex-apic = { path = "../lib/apic" }
 silex-arch = { path = "../lib/arch" }
 silex-boot-info = { path = "../lib/boot-info" }
+silex-bootimg = { path = "../lib/bootimg" }
 silex-cap = { path = "../lib/cap" }
 silex-cpufeat = { path = "../lib/cpufeat" }
+silex-elf = { path = "../lib/elf" }
 silex-frame-alloc = { path = "../lib/frame-alloc" }
 silex-heap = { path = "../lib/heap" }
 silex-memobj = { path = "../lib/memobj" }

@@ -6,6 +6,7 @@
 extern crate alloc;
 
 mod apic;
+mod bootimg;
 mod console;
 mod cpu;
 mod dispatch;
@@ -26,6 +27,7 @@ mod trap;
 mod usercopy;
 mod usertest;
 mod vmm;
+mod wallclock;
 
 use core::fmt::Write;
 use core::panic::PanicInfo;
@@ -97,6 +99,8 @@ pub extern "sysv64" fn _start(boot_info: *const BootInfo) -> ! {
     }
     physmap::check_usable_mapped(takeover::active_root(), regions);
     println!("paging: usable regions mapped");
+    bootimg::init(boot_info, regions);
+    wallclock::init(boot_info);
     if cfg!(feature = "selftest-lowhalf") {
         println!("lowhalf: probing");
         let _ = takeover::probe_low_byte();
