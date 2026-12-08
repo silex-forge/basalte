@@ -15,7 +15,7 @@
     <p class="brand">
       <a href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><path class="logo-stone" d="M5 22 10 9.5 20 6.5 26.5 14.5 23.5 25.5 11.5 27.5Z"/><path class="logo-spark" d="M25 1.5l1.3 3.4 3.4 1.3-3.4 1.3L25 10.9l-1.3-3.4-3.4-1.3 3.4-1.3z"/></svg>Silex</a>
       <span class="sub">Manuel</span>
-      <span class="version">0.2.14</span>
+      <span class="version">0.2.15</span>
     </p>
     <nav class="site-nav" aria-label="Pages du manuel">
       <ul>
@@ -126,11 +126,11 @@
 <span class="prompt">$ </span>cd silex</code></pre>
         <aside class="callout note" aria-label="Note">
           <p class="callout-title">Note</p>
-          <p>Chaque version publiée, à partir de la 0.1.0, y porte l'étiquette <code>v&lt;version&gt;</code> : <code>git checkout v0.1.0</code>, par exemple, donne exactement cette version.</p>
+          <p>Une version publiée porte l'étiquette <code>v&lt;version&gt;</code> : <code>git checkout v0.1.0</code> donne exactement cette version. Seule la 0.1.0 est publiée ; jusqu'à ce que le bureau fonctionne, les versions suivantes restent locales, sans étiquette ni page de publication.</p>
         </aside>
         <h3 id="obtenir-archive">Archive de la partition de démarrage</h3>
         <p>La commande <code>cargo xtask dist</code> produit <code>target/dist/silex-&lt;version&gt;-esp.tar.gz</code> : le contenu de la partition système EFI, prêt à être donné à QEMU (voir <a href="user.html#depuis-archive">plus bas</a>). À sa racine, <code>EFI/BOOT/BOOTX64.EFI</code> (le chargeur) et <code>silex/kernel.elf</code> (le noyau) ; à côté, les licences (<code>LICENSE-MIT</code>, <code>LICENSE-APACHE</code>), <code>README.md</code>, <code>CHANGELOG.md</code>, <code>docs/dependencies.md</code>, ce manuel (<code>docs/manual/</code>), la conception (<code>docs/design/</code>) et les plans (<code>docs/plans/</code>), que le micrologiciel ignore. Construite deux fois à partir du même commit, l'archive est identique octet pour octet.</p>
-        <p>L'archive de chaque version publiée, à partir de la 0.1.0, est jointe à sa page de publication sur GitHub, <a href="https://github.com/yrbane/silex/releases">github.com/yrbane/silex/releases</a> (procédure dans le <a href="admin.html#procedure">guide de l'administrateur</a>) ; on peut toujours la produire soi-même, depuis un dépôt sans modification en cours : <code>dist</code> refuse un arbre de travail modifié, pour que l'archive soit toujours celle d'un commit.</p>
+        <p>L'archive de la version 0.1.0, seule publiée à ce jour, est jointe à sa page de publication sur GitHub, <a href="https://github.com/yrbane/silex/releases">github.com/yrbane/silex/releases</a> (procédure dans le <a href="admin.html#procedure">guide de l'administrateur</a>) ; on peut toujours la produire soi-même, depuis un dépôt sans modification en cours : <code>dist</code> refuse un arbre de travail modifié, pour que l'archive soit toujours celle d'un commit.</p>
       </section>
 
       <section aria-labelledby="demarrer">
@@ -294,23 +294,33 @@ Booting 1 in 3 s - press a number</samp></pre>
         <h2 id="feuille-de-route">Où va Silex</h2>
         <aside class="callout planned" aria-label="Prévu">
           <p class="callout-title">Feuille de route — intentions, pas engagements</p>
-          <p>Tout ce qui suit décrit des plans. Chaque étape aura sa propre conception détaillée au moment où elle sera abordée.</p>
+          <p>Tout ce qui suit décrit des plans : rien n'en fonctionne encore. Chaque étape a son document d'architecture dans <code>docs/design/</code> ; un plan par jalon la précise au moment où elle est abordée.</p>
         </aside>
         <div class="table-wrap">
           <table>
-            <caption>Les six étapes du projet</caption>
+            <caption>Les sept étapes du projet</caption>
             <thead><tr><th scope="col">Étape</th><th scope="col">Contenu</th><th scope="col">Ce qu'on verra à la fin</th><th scope="col">État</th></tr></thead>
             <tbody>
               <tr><th scope="row">1</th><td>Noyau : mémoire, fils, messages, capacités</td><td>deux processus isolés qui s'échangent des messages</td><td><span class="state wip">en cours (jalons 1.1 et 1.2 faits)</span></td></tr>
-              <tr><th scope="row">2</th><td>Bus PCI et pilotes virtio (disque, réseau, écran, entrées)</td><td>une image à l'écran, le clavier et la souris lus</td><td><span class="state todo">à faire</span></td></tr>
-              <tr><th scope="row">3</th><td>Système de fichiers, puis terminal</td><td>un shell qui liste et lit des fichiers</td><td><span class="state todo">à faire</span></td></tr>
-              <tr><th scope="row">4</th><td>Compositeur, bureau, gestionnaire de fichiers</td><td>on démarre sur le bureau</td><td><span class="state todo">à faire</span></td></tr>
-              <tr><th scope="row">5</th><td>Pile réseau, puis SSH (client et serveur)</td><td>on se connecte en SSH depuis l'hôte</td><td><span class="state todo">à faire</span></td></tr>
-              <tr><th scope="row">6</th><td>Bibliothèque standard Rust, puis <code>rustc</code></td><td>on compile et on lance un programme dans Silex</td><td><span class="state todo">à faire</span></td></tr>
+              <tr><th scope="row">2</th><td>Bus PCI et pilotes virtio (disque, écran, entrées)</td><td>une image à l'écran, clavier et tablette lus, disque lu et écrit</td><td><span class="state todo">à faire</span></td></tr>
+              <tr><th scope="row">3</th><td>Système de fichiers, terminal ; autorisations et quotas (forme texte), localisation</td><td>un shell qui lit et écrit des fichiers, en français ou en anglais</td><td><span class="state todo">à faire</span></td></tr>
+              <tr><th scope="row">4</th><td>Bibliothèque standard Rust sur Silex</td><td>un programme Rust ordinaire tourne sur Silex</td><td><span class="state todo">à faire</span></td></tr>
+              <tr><th scope="row">5</th><td>Compilateur Rust sur Silex</td><td>Silex construit Silex</td><td><span class="state todo">à faire</span></td></tr>
+              <tr><th scope="row">6</th><td>Compositeur, bureau, gestionnaire de fichiers, autorisations graphiques — développés sur Silex</td><td>on démarre sur le bureau</td><td><span class="state todo">à faire</span></td></tr>
+              <tr><th scope="row">7</th><td>Pile réseau, pare-feu, DNS, SSH (client et serveur)</td><td>on se connecte en SSH depuis l'hôte</td><td><span class="state todo">à faire</span></td></tr>
             </tbody>
           </table>
         </div>
-        <p>La première étape est découpée en huit jalons, de l'outillage et du démarrage (1.1, fait) et de la mémoire du noyau (1.2, fait) jusqu'à la prise en charge de plusieurs cœurs (1.8) ; leur détail est dans le <a href="dev.html#jalons">guide du développeur</a>. Le matériel réel n'est envisagé qu'après la sixième étape.</p>
+        <p>La première étape est découpée en huit jalons, de l'outillage et du démarrage (1.1, fait) et de la mémoire du noyau (1.2, fait) jusqu'à la prise en charge de plusieurs cœurs (1.8) ; leur détail est dans le <a href="dev.html#jalons">guide du développeur</a>. Le matériel réel n'est envisagé qu'après la septième étape.</p>
+        <h3 id="ce-qui-vient">Ce qui vient</h3>
+        <aside class="callout planned" aria-label="Prévu">
+          <p class="callout-title">Prévu — rien de ceci n'existe aujourd'hui</p>
+          <ul>
+            <li><strong>Silex se construira lui-même avant d'avoir un bureau</strong> : à la fin de l'étape 5, le noyau, le chargeur et tout l'espace utilisateur, construits sur Silex, démarrent ; le bureau est ensuite développé sur Silex.</li>
+            <li><strong>Autorisations demandées au moment de l'usage</strong> : une application n'obtient le micro, la caméra, le réseau ou un fichier qu'en le demandant, dans une invite du système qu'elle ne peut pas imiter ; quatre réponses, « Refuser » en premier et sélectionné d'emblée, et la touche <kbd>Entrée</kbd> n'accorde jamais rien. Ce qui a été accordé se retire dans les Réglages.</li>
+            <li><strong>Langue changeable sans redémarrage</strong> : français et anglais complets dès l'étape 3 ; changer de langue s'applique tout de suite.</li>
+          </ul>
+        </aside>
       </section>
     </article>
   </main>

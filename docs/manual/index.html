@@ -15,7 +15,7 @@
     <p class="brand">
       <a href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><path class="logo-stone" d="M5 22 10 9.5 20 6.5 26.5 14.5 23.5 25.5 11.5 27.5Z"/><path class="logo-spark" d="M25 1.5l1.3 3.4 3.4 1.3-3.4 1.3L25 10.9l-1.3-3.4-3.4-1.3 3.4-1.3z"/></svg>Silex</a>
       <span class="sub">Manuel</span>
-      <span class="version">0.2.14</span>
+      <span class="version">0.2.15</span>
     </p>
     <nav class="site-nav" aria-label="Pages du manuel">
       <ul>
@@ -56,6 +56,7 @@
       <section aria-labelledby="silex">
         <h2 id="silex">Silex en bref</h2>
         <p>Silex est un système d'exploitation écrit de zéro en Rust, pour processeurs x86_64 démarrant en UEFI. Son architecture cible est un <strong>micro-noyau à capacités</strong> : le noyau ne gère que la mémoire, les fils d'exécution, les messages et les capacités, et tout le reste (pilotes, fichiers, réseau, affichage) vit dans des processus isolés qui ne peuvent agir que sur ce qu'on leur a explicitement confié. Le but final est de démarrer sur un bureau graphique avec gestionnaire de fichiers, terminal, réseau, SSH et compilateur Rust, sans couche de rétrocompatibilité.</p>
+        <p>Ses principes, fixés par la conception : une application démarre <strong>sans autorité</strong> et reçoit le micro, la caméra, le réseau ou un fichier hors de ses dossiers seulement avec l'<strong>accord explicite</strong> de l'utilisateur, donné dans une invite que l'application ne peut ni dessiner ni imiter ; chaque application est bornée par des <strong>quotas</strong> (mémoire, processeurs, part de processeur, disque, débit réseau) ; ses droits réseau vont jusqu'au port, sous un <strong>pare-feu</strong> intégré ; elle vit dans un <strong>bac à sable</strong> (ses seuls dossiers <code>config</code>, <code>cache</code> et <code>data</code>, le reste par le sélecteur de fichiers du système) ; tout le système est <strong>localisable</strong> et <strong>multi-fil</strong> partout où c'est possible. Quand deux exigences s'opposent, l'ordre des priorités tranche : sécurité, performance, légèreté, qualité, stabilité, beauté. Rien de cela n'existe encore : ce sont les règles des étapes à venir.</p>
       </section>
 
       <section aria-labelledby="etat">
@@ -72,6 +73,7 @@
           <p class="callout-title">Pas encore un système utilisable</p>
           <p>Il n'y a ni bureau, ni terminal, ni processus utilisateur, ni pilote de disque. Silex n'a été exécuté que dans QEMU ; le matériel réel n'est pas pris en charge à ce stade.</p>
         </aside>
+        <p>La feuille de route compte <strong>sept étapes</strong> : 1 le noyau (en cours), 2 les pilotes, 3 les fichiers et le terminal, 4 la bibliothèque standard de Rust, 5 le compilateur Rust sur Silex, 6 le bureau, 7 le réseau, le pare-feu et SSH. La fin de l'étape 5 (version 0.33.0) est le <strong>système minimal viable</strong> : Silex se construit lui-même, et le bureau est ensuite développé sur Silex. Détail dans le <a href="user.html#feuille-de-route">guide de l'utilisateur</a> et le <a href="dev.html#jalons">guide du développeur</a>.</p>
       </section>
 
       <section aria-labelledby="guides">
@@ -112,15 +114,15 @@
         <figure class="diagram">
           <svg viewBox="0 0 640 330" role="img" aria-labelledby="couches-t couches-d">
             <title id="couches-t">Couches de Silex : cible et état actuel</title>
-            <desc id="couches-d">Cinq couches empilées. De haut en bas : applications (bureau, fichiers, terminal, ssh, rustc), services (compositeur, fichiers, réseau, pilotes virtio, bus PCI), init, noyau, chargeur UEFI. Les trois couches du haut sont prévues et n'existent pas encore. Le noyau existe sous une forme minimale : prise de contrôle du processeur, sortie série, arrêt. Le chargeur UEFI existe : menu de démarrage, chargement du noyau, tables de pages.</desc>
+            <desc id="couches-d">Cinq couches empilées. De haut en bas : applications (bureau, fichiers, terminal, ssh, rustc), services (compositeur, fichiers, réseau, pare-feu, autorisations, langue, gestionnaire de périphériques, pilotes virtio, bus PCI), init, noyau, chargeur UEFI. Les trois couches du haut sont prévues et n'existent pas encore. Le noyau existe sous une forme minimale : prise de contrôle du processeur, mémoire du noyau, sortie série, arrêt. Le chargeur UEFI existe : menu de démarrage, chargement du noyau, tables de pages.</desc>
             <rect class="box-dim" x="20" y="14" width="600" height="50" rx="6"/>
             <text x="36" y="36" class="title dim">Applications</text>
             <text x="36" y="54" class="small">bureau · fichiers · terminal · ssh · rustc</text>
-            <text x="604" y="44" class="small" text-anchor="end">prévu (étapes 3 à 6)</text>
+            <text x="604" y="44" class="small" text-anchor="end">prévu (étapes 3 à 7)</text>
             <rect class="box-dim" x="20" y="74" width="600" height="50" rx="6"/>
             <text x="36" y="96" class="title dim">Services</text>
-            <text x="36" y="114" class="small">compositeur · fichiers · réseau · pilotes virtio · bus PCI</text>
-            <text x="604" y="104" class="small" text-anchor="end">prévu (étapes 2 à 5)</text>
+            <text x="36" y="114" class="small">devmgr · pilotes · fs · permd · locale · fwd · compositeur · netsvc · dnsd</text>
+            <text x="604" y="104" class="small" text-anchor="end">prévu (étapes 2 à 7)</text>
             <rect class="box-dim" x="20" y="134" width="600" height="50" rx="6"/>
             <text x="36" y="156" class="title dim">init</text>
             <text x="36" y="174" class="small">premier processus, distribue les capacités</text>
@@ -129,7 +131,7 @@
             <text x="620" y="191" class="small" text-anchor="end">frontière noyau / espace utilisateur</text>
             <rect class="box-accent" x="20" y="206" width="600" height="50" rx="6"/>
             <text x="36" y="228" class="title">Noyau</text>
-            <text x="36" y="246" class="small">aujourd'hui : prise de contrôle du processeur, port série, arrêt</text>
+            <text x="36" y="246" class="small">aujourd'hui : processeur, mémoire du noyau, port série, arrêt</text>
             <text x="604" y="236" class="accent" text-anchor="end">minimal</text>
             <rect class="box-accent" x="20" y="266" width="600" height="50" rx="6"/>
             <text x="36" y="288" class="title">Chargeur UEFI</text>
@@ -138,6 +140,7 @@
           </svg>
           <figcaption><strong>Figure 1.</strong> Architecture cible de Silex. Trait plein : ce qui existe au jalon 1.2. Pointillés : ce qui est prévu par la feuille de route.</figcaption>
         </figure>
+        <p>Les services prévus, nommés par les documents d'étape : <code>devmgr</code>, le gestionnaire de périphériques (bus PCI, registre, lancement des pilotes, un pilote par processus) à l'étape 2 ; <code>fs</code>, le service de fichiers, <code>permd</code>, le courtier d'autorisations (identité des applications, invites, quotas), et <code>locale</code> (langue, formats régionaux, disposition du clavier) à l'étape 3 ; <code>fwd</code>, le pare-feu, et le compositeur à l'étape 6 ; <code>netsvc</code>, la pile réseau, et <code>dnsd</code> à l'étape 7. Aucun n'existe encore.</p>
       </section>
 
       <section aria-labelledby="version">

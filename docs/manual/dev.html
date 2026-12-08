@@ -15,7 +15,7 @@
     <p class="brand">
       <a href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><path class="logo-stone" d="M5 22 10 9.5 20 6.5 26.5 14.5 23.5 25.5 11.5 27.5Z"/><path class="logo-spark" d="M25 1.5l1.3 3.4 3.4 1.3-3.4 1.3L25 10.9l-1.3-3.4-3.4-1.3 3.4-1.3z"/></svg>Silex</a>
       <span class="sub">Manuel</span>
-      <span class="version">0.2.14</span>
+      <span class="version">0.2.15</span>
     </p>
     <nav class="site-nav" aria-label="Pages du manuel">
       <ul>
@@ -83,10 +83,11 @@
         <h2 id="architecture">Architecture</h2>
         <h3 id="cible">La cible : un micro-noyau à capacités</h3>
         <p>Le noyau de Silex ne connaîtra que six sortes d'objets : <code>Process</code>, <code>Thread</code>, <code>Memory</code>, <code>Endpoint</code>, <code>Notification</code> et <code>Interrupt</code>. Un processus ne les manipule que par des <strong>poignées</strong>, indices dans sa table de capacités, chacune portant des <strong>droits</strong> (<code>READ</code>, <code>WRITE</code>, <code>EXECUTE</code>, <code>MAP</code>, <code>SEND</code>, <code>RECEIVE</code>, <code>DUPLICATE</code>, <code>TRANSFER</code>, <code>MANAGE</code>) qui ne peuvent que décroître. Pas de root, pas d'espace de noms global : on ne peut agir que sur ce que l'on détient.</p>
-        <p>Tout le reste — pilotes, systèmes de fichiers, réseau, fenêtrage, SSH — vit dans des processus utilisateur isolés qui communiquent par messages (appel synchrone, tampon court, transfert de poignées ; données volumineuses par mémoire partagée). Le premier processus, <code>init</code>, reçoit toutes les capacités de départ, les distribue selon un manifeste et relance les services qui tombent. Les objectifs, non-objectifs et décisions complètes sont dans <code>docs/design/2026-12-07-silex-os-design.md</code>.</p>
+        <p>Tout le reste — pilotes, systèmes de fichiers, réseau, fenêtrage, SSH — vit dans des processus utilisateur isolés qui communiquent par messages (appel synchrone, tampon court, transfert de poignées ; données volumineuses par mémoire partagée). Le premier processus, <code>init</code>, reçoit toutes les capacités de départ, les distribue selon un manifeste et relance les services qui tombent. Les objectifs, non-objectifs et décisions complètes sont dans <code>docs/design/2026-12-07-silex-os-design.md</code> ; les étapes 2 à 7 ont chacune leur document dans <code>docs/design/</code>, réunis par <code>docs/design/README.md</code> (ordre des étapes, décisions transversales, règle multi-fil, localisation, ajouts au noyau).</p>
+        <p>Ces documents demandent au noyau dix-neuf ajouts, numérotés N1 à N19 et répartis sur les jalons 1.4 à 1.8 (<a href="dev.html#jalons">tableau des jalons</a>) : droit <code>DMA</code> et arène DMA de 16 Mio, modes de cache de la mémoire des périphériques, message MSI d'une interruption, échéances sur <code>receive</code> et <code>wait</code>, heure UTC, <code>PeerClosed</code> pour un appel orphelin, <code>handle_info</code>, étiquettes de 64 bits et révocation par étiquette, budget de processeur, affinité et priorité par bandes (les quotas), stockage local aux fils, attente par adresse, plusieurs fils en réception sur un <code>Endpoint</code>. Deux règles valent pour tous les services : un service n'attend jamais, pour répondre, un événement venu d'un service placé au-dessus de lui (<strong>attente vers le bas</strong>) ; tout ce qui est lu dans une mémoire partagée avec un autre processus est <strong>copié avant d'être validé</strong>.</p>
         <aside class="callout planned" aria-label="Prévu">
           <p class="callout-title">Prévu — étape 1, jalons 1.3 à 1.8</p>
-          <p>Aucun de ces objets n'existe encore. Il n'y a ni ordonnanceur, ni mode utilisateur, ni appel système ; le noyau gère sa mémoire (jalon 1.2), rien de plus.</p>
+          <p>Aucun de ces objets n'existe encore, ni aucun des ajouts N1 à N19. Il n'y a ni ordonnanceur, ni mode utilisateur, ni appel système ; le noyau gère sa mémoire (jalon 1.2), rien de plus.</p>
         </aside>
         <h3 id="jalon-1-1">Ce que le jalon 1.1 en implémente</h3>
         <p>Le jalon 1.1 pose les fondations sur lesquelles tout le reste sera vérifié :</p>
@@ -571,7 +572,7 @@
         </div>
         <aside class="callout planned" aria-label="Prévu">
           <p class="callout-title">Prévu — jalons suivants</p>
-          <p>La conception retient aussi les capacités-objets, les types-états (cycle de vie des processus, pages, initialisation du matériel), les acteurs et la supervision, les interfaces générées par macro, les protocoles sans entrées-sorties et le zéro copie pour les messages volumineux. Ils apparaîtront avec le code qui en a besoin.</p>
+          <p>La conception retient aussi les capacités-objets, les types-états (cycle de vie des processus, pages, initialisation du matériel), les acteurs et la supervision (services à messages, fils et boucles d'événements, sans <code>async</code> dans <code>rt</code> ni dans les services), les interfaces générées par macro, les protocoles sans entrées-sorties et le zéro copie pour les messages volumineux ; et, depuis les documents d'étape : le courtier d'autorisations, la capacité porteuse de sa politique (ports, portée, débit, domaine de quota), les étiquettes sans état, un écrivain et plusieurs lecteurs, la réserve de fils par cœur avec vol de travail, copier puis valider, l'interface en mode immédiat et les catalogues de messages typés. Ils apparaîtront avec le code qui en a besoin.</p>
         </aside>
       </section>
 
@@ -595,6 +596,10 @@
           <li><strong>Miri</strong> (<code>cargo +nightly-2026-12-06 miri test</code> sur chaque <code>silex-&lt;dossier&gt;</code> de <code>lib/</code>, une étape <code>miri-&lt;dossier&gt;</code> par bibliothèque, toutes en même temps) : les mêmes tests, à la recherche de comportements indéfinis.</li>
           <li><strong>Scénarios QEMU</strong> (<code>cargo xtask test</code>) : démarrage réel par OVMF, vérification de la sortie série dans l'ordre, des textes interdits et du code de sortie.</li>
         </ol>
+        <aside class="callout planned" aria-label="Prévu">
+          <p class="callout-title">Prévu — avec la concurrence</p>
+          <p><code>loom</code> (dépendance de développement seulement, inscrite dans <code>docs/dependencies.md</code> quand la première crate l'emploiera) sur les crates pures qui contiennent de la concurrence, et des scénarios sous <code>-smp 1</code>, <code>-smp 4</code> et <code>-smp 8</code>, les scénarios graphiques donnant les mêmes sommes de contrôle quel que soit le nombre de cœurs. Rien de cela n'existe encore.</p>
+        </aside>
         <p><strong>Ne lancer que ce qui compte.</strong> En cours de travail, <code>cargo xtask test &lt;nom&gt;…</code> n'exécute que les scénarios nommés (<code>cargo xtask test --list</code> les énumère avec leur objet), et <code>cargo xtask check --changed [&lt;git-ref&gt;]</code> ne lance que les étapes que les fichiers modifiés peuvent toucher : le plan est une fonction pure (<code>xtask/src/changed.rs</code>) de la liste des chemins et des manifestes, qui donnent les crates dépendantes. La règle ne change pas : <code>cargo xtask check</code> complet avant chaque commit.</p>
 
         <h3 id="scenarios">Scénarios QEMU</h3>
@@ -698,18 +703,21 @@
       <section aria-labelledby="conventions">
         <h2 id="conventions">Conventions</h2>
         <ul>
-          <li><strong>Langues :</strong> identifiants en anglais ; commentaires, documentation et messages de commit en français. Les messages affichés par le chargeur et le noyau sont en anglais (<samp>boot: error: …</samp>) ; ceux de <code>xtask</code> en français.</li>
-          <li><strong>Principes :</strong> TDD, SOLID, DRY, KISS, YAGNI ; pas de fonctionnalité spéculative.</li>
+          <li><strong>Langues :</strong> identifiants en anglais ; commentaires, documentation et messages de commit en français, avec les accents. Les messages affichés par le chargeur et le noyau sont en anglais (<samp>boot: error: …</samp>) ; ceux de <code>xtask</code> en français.</li>
+          <li><strong>Principes :</strong> TDD, SOLID, DRY, KISS, YAGNI ; pas de fonctionnalité spéculative. Ordre des priorités quand deux exigences s'opposent : sécurité, performance, légèreté, qualité, stabilité, beauté.</li>
+          <li><strong>Multi-fil partout où c'est possible :</strong> chaque document d'étape donne, pour chaque composant, son modèle d'exécution ; préférence pour l'absence de partage, puis les structures sans verrou prouvées, les verrous en dernier avec leur ordre écrit ; séquentiel par choix quand l'ordre porte la sécurité (décisions d'autorisation et de pare-feu, par exemple).</li>
+          <li><strong>Localisation :</strong> à partir de l'étape 3, toute chaîne vue par l'utilisateur vient d'un catalogue ; les lignes série de diagnostic, comme celles d'aujourd'hui, restent en anglais et ne sont pas traduites.</li>
+          <li><strong>Licences :</strong> le noyau n'a aucune dépendance tierce ; ailleurs, crates et ressources tierces sous licence permissive seulement (polices sous SIL OFL 1.1), chacune listée dans <code>docs/dependencies.md</code> avec sa licence, vérifiée au jalon qui l'introduit.</li>
           <li><strong>Erreurs :</strong> une énumération par domaine, avec <code>Display</code> quand elle est affichée ; arithmétique contrôlée ou saturée sur toute donnée externe ; aucune panique sur une entrée externe.</li>
-          <li><strong>Rust stable 1.96.0</strong>, édition 2024, aucune fonctionnalité nightly ; <code>panic = "abort"</code> dans les profils <code>dev</code> et <code>release</code> (le noyau n'a pas de déroulement de pile).</li>
-          <li><strong>Avant chaque commit :</strong> <code>cargo xtask check</code> passe, depuis la racine.</li>
+          <li><strong>Rust stable 1.96.0</strong>, édition 2024, aucune fonctionnalité nightly dans le code du projet (Miri seul utilise un nightly figé). Règle amendée pour l'étape 4 : la chaîne d'outils de la cible Silex sera cette même stable, reconstruite depuis ses sources avec les correctifs du projet, et un nightly sera permis pour la boucle rapide de <code>std</code> seulement ; rien de nightly n'est livré. <code>panic = "abort"</code> dans les profils <code>dev</code> et <code>release</code> (le noyau n'a pas de déroulement de pile).</li>
+          <li><strong>Avant chaque commit :</strong> <code>cargo xtask check</code> passe, depuis la racine : c'est la porte de qualité, locale, puisque rien n'est poussé avant que le bureau fonctionne.</li>
           <li><strong>Un commit = une version SemVer</strong> dans <code>[workspace.package] version</code> + une entrée en tête de <code>CHANGELOG.md</code> (<code>## X.Y.Z — AAAA-MM-JJ · « titre »</code>, puces détaillées) + la documentation à jour (README, ce manuel) ; <code>git add</code> ciblé, jamais <code>-A</code>. Détails dans le <a href="admin.html#publication">guide de l'administrateur</a>.</li>
         </ul>
       </section>
 
       <section aria-labelledby="jalons">
         <h2 id="jalons">Feuille de route et jalons</h2>
-        <p>La feuille de route compte six étapes (voir le <a href="user.html#feuille-de-route">guide de l'utilisateur</a>). La première, le noyau, est découpée en huit jalons, chacun livré comme une version testée. À la fin de l'étape, <code>cargo xtask test</code> devra montrer deux processus qui s'échangent des messages, un processus qui plante relancé par <code>init</code>, et la ligne <samp>init: all checks passed</samp>.</p>
+        <p>La feuille de route compte sept étapes (voir le <a href="user.html#feuille-de-route">guide de l'utilisateur</a>) : 1 noyau (0.1.0 à 0.8.0), 2 pilotes (0.9.0 à 0.14.0), 3 fichiers et terminal (0.15.0 à 0.21.0), 4 bibliothèque standard (0.22.0 à 0.26.0), 5 compilateur sur Silex (0.27.0 à 0.33.0, système minimal viable), 6 bureau (0.34.0 à 0.41.0), 7 réseau, pare-feu et SSH (0.42.0 à 0.49.0) ; chaque jalon donne la version mineure qui suit la précédente. La première, le noyau, est découpée en huit jalons, chacun livré comme une version testée. À la fin de l'étape, <code>cargo xtask test</code> devra montrer deux processus qui s'échangent des messages, un processus qui plante relancé par <code>init</code>, et la ligne <samp>init: all checks passed</samp>.</p>
         <div class="table-wrap wide">
           <table>
             <caption>Jalons de l'étape 1</caption>
@@ -718,15 +726,15 @@
               <tr><th scope="row">1.1</th><td>Espace de travail, <code>xtask</code>, chargeur UEFI, noyau qui écrit sur le port série, banc de test QEMU</td><td>test QEMU : la bannière apparaît</td><td><span class="state done">fait (version 0.1.0)</span></td></tr>
               <tr><th scope="row">1.2</th><td>Allocateur de pages physiques, tables de pages, tas du noyau</td><td>tests hôte + test QEMU d'allocation</td><td><span class="state done">fait (version 0.2.5)</span></td></tr>
               <tr><th scope="row">1.3</th><td>GDT, IDT, exceptions, APIC local, minuterie</td><td>test QEMU : une faute est attrapée et décrite ; la minuterie bat</td><td><span class="state todo">à faire</span></td></tr>
-              <tr><th scope="row">1.4</th><td>Objets du noyau, table de capacités, quotas, étiquettes, destruction</td><td>tests hôte : droits décroissants, poignée invalide refusée, quota dépassé refusé</td><td><span class="state todo">à faire</span></td></tr>
-              <tr><th scope="row">1.5</th><td>Mode utilisateur, entrée <code>syscall</code>, chargement ELF, processus, fils, ordonnanceur préemptif</td><td>test QEMU : deux processus alternent</td><td><span class="state todo">à faire</span></td></tr>
-              <tr><th scope="row">1.6</th><td><code>Endpoint</code>, <code>Memory</code> partagé et dérivé, <code>Notification</code> liée, <code>Interrupt</code>, transfert de poignées</td><td>test QEMU : ping/pong ; une interruption logicielle réveille un serveur</td><td><span class="state todo">à faire</span></td></tr>
-              <tr><th scope="row">1.7</th><td><code>init</code>, manifeste, surveillance et relance</td><td>le scénario complet de fin d'étape</td><td><span class="state todo">à faire</span></td></tr>
-              <tr><th scope="row">1.8</th><td>Plusieurs cœurs (SMP)</td><td>scénario complet sur 4 cœurs, 100 exécutions sans échec</td><td><span class="state todo">à faire</span></td></tr>
+              <tr><th scope="row">1.4</th><td>Objets du noyau, table de capacités, quotas, étiquettes de 64 bits (N12), destruction ; <code>handle_info</code> (N7), modes de cache (N1), arène DMA (N2), message MSI (N3), projections qui gardent leurs pages (N9), comptes de pages (N11)</td><td>tests hôte : droits décroissants, poignée invalide refusée, quota dépassé refusé</td><td><span class="state todo">à faire</span></td></tr>
+              <tr><th scope="row">1.5</th><td>Mode utilisateur, entrée <code>syscall</code>, chargement ELF, processus, fils, ordonnanceur préemptif ; heure UTC (N5), préparation d'un enfant et mort des descendants (N8), comptes (N11), budget de processeur (N13), priorité par bandes (N16), stockage local aux fils (N17), attente par adresse (N18)</td><td>test QEMU : deux processus alternent</td><td><span class="state todo">à faire</span></td></tr>
+              <tr><th scope="row">1.6</th><td><code>Endpoint</code>, <code>Memory</code> partagé et dérivé, <code>Notification</code> liée, <code>Interrupt</code>, transfert de poignées ; échéances (N4), <code>PeerClosed</code> (N6), révocation par étiquette (N15), plusieurs fils en réception (N19)</td><td>test QEMU : ping/pong ; une interruption logicielle réveille un serveur</td><td><span class="state todo">à faire</span></td></tr>
+              <tr><th scope="row">1.7</th><td><code>init</code>, manifeste, surveillance et relance ; tables ACPI en lecture seule pour <code>init</code> (N10)</td><td>le scénario complet de fin d'étape</td><td><span class="state todo">à faire</span></td></tr>
+              <tr><th scope="row">1.8</th><td>Plusieurs cœurs (SMP) ; affinité (N14), interruption dirigée vers un processeur (N3)</td><td>scénario complet sur 4 cœurs, 100 exécutions sans échec</td><td><span class="state todo">à faire</span></td></tr>
             </tbody>
           </table>
         </div>
-        <p>Cibles mesurées sous QEMU + KVM, publiées à chaque étape sans être bloquantes : noyau de moins de 10 000 lignes de Rust hors tests, aller-retour d'un message sous 1 µs, démarrage jusqu'au premier processus sous 100 ms (étape 1) ; bureau en moins d'1 s et moins de 64 Mo au repos (étape 4).</p>
+        <p>Cibles mesurées sous QEMU + KVM, consignées dans le journal à chaque étape sans être bloquantes : noyau de moins de 10 000 lignes de Rust hors tests, aller-retour d'un message sous 1 µs, démarrage jusqu'au premier processus sous 100 ms (étape 1) ; bureau en moins d'1 s et moins de 64 Mo au repos (étape 6). Chaque document d'étape ajoute ses propres cibles.</p>
         <aside class="callout planned" aria-label="Prévu">
           <p class="callout-title">Prévu</p>
           <p>Décisions déjà prises pour la suite : APIC local et minuterie calibrée par le TSC (pas de PIC 8259 ni de PIT), interruptions MSI/MSI-X uniquement, points d'entrée d'interruption en assembleur (l'ABI <code>x86-interrupt</code> exige nightly), ordonnanceur préemptif à priorités fixes avec une file par cœur, pas d'allocation dans les chemins critiques, une énumération d'erreurs unique dans <code>lib/abi</code>, un verrou unique du noyau au jalon 1.8. Le tampon d'affichage sera confié à <code>init</code> comme capacité <code>Memory</code> ; rien n'y sera dessiné avant l'étape 2.</p>

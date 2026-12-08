@@ -8,9 +8,17 @@ garde que la mémoire, l'ordonnancement, les messages et les capacités ; tout
 le reste — pilotes, fichiers, réseau, fenêtrage — vivra dans des processus
 isolés qui ne peuvent agir que sur ce qu'on leur a explicitement confié.
 Le but à long terme : démarrer sur un bureau graphique avec gestionnaire de
-fichiers, terminal, réseau, SSH et compilateur Rust.
+fichiers, terminal, réseau, SSH et compilateur Rust — et, avant d'avoir un
+bureau, que Silex se construise lui-même. Chaque application y démarre sans
+autorité : elle n'obtient le micro, la caméra, le réseau ou un fichier
+qu'avec l'accord explicite de l'utilisateur, reste bornée par des quotas
+(mémoire, processeurs, disque, débit), ne parle au réseau qu'à travers un
+pare-feu intégré, port par port, et ne voit que ses propres dossiers (bac à
+sable). Tout le système est localisable et multi-fil partout où c'est
+possible ; quand deux exigences s'opposent, l'ordre tranche : sécurité,
+performance, légèreté, qualité, stabilité, beauté.
 
-**État : 0.2.14 — jalon 1.2 terminé.** Les jalons 1.1 (démarrage) et 1.2
+**État : 0.2.15 — jalon 1.2 terminé.** Les jalons 1.1 (démarrage) et 1.2
 (mémoire du noyau), premiers des huit de l'étape 1, sont terminés : 0.1.0
 est publiée sur GitHub, 0.2.5 (fin du jalon 1.2) et les versions
 suivantes sont locales — rien d'autre n'est poussé avant que le bureau
@@ -50,8 +58,11 @@ de fichiers : le noyau affiche ses contrôles puis arrête la machine.
   29 scénarios QEMU qui démarrent réellement Silex et lisent sa sortie
   série (dont un avec 8 Gio de mémoire) ; un 30e scénario, lent, éprouve
   le chien de garde du micrologiciel.
-- **Intégration continue** sur GitHub Actions, et archive de la partition
-  de démarrage (`cargo xtask dist`).
+- **Archive de la partition de démarrage** (`cargo xtask dist`). La porte
+  de qualité est locale : `cargo xtask check`, la suite aussi sans KVM
+  (`SILEX_NO_KVM=1`) et `cargo xtask dist` ; l'intégration continue sur
+  GitHub Actions (qui a vérifié 0.1.0) ne tournera de nouveau qu'à la
+  publication du bureau, puisque rien n'est poussé d'ici là.
 
 ## Démarrage rapide
 
@@ -97,7 +108,7 @@ particuliers) :
 ```text
 BdsDxe: loading Boot0002 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
 BdsDxe: starting Boot0002 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
-silex 0.2.14
+silex 0.2.15
 memory: 249 MiB usable
 paging: lower half unmapped
 paging: physmap aliases checked (27 pages)
@@ -177,28 +188,40 @@ La seule dépendance tierce est la crate `uefi`, pour le chargeur et
 
 ## Feuille de route
 
-| Étape | Contenu | État |
-|---|---|---|
-| 1 | Noyau : mémoire, fils, messages, capacités | en cours (jalon 1.1 fait) |
-| 2 | Bus PCI et pilotes virtio | à faire |
-| 3 | Système de fichiers, terminal | à faire |
-| 4 | Compositeur, bureau, gestionnaire de fichiers | à faire |
-| 5 | Pile réseau, SSH | à faire |
-| 6 | Bibliothèque standard Rust, `rustc` | à faire |
+Sept étapes ; le jalon N.M donne une version mineure qui suit la
+précédente sans trou. Silex en est à l'**étape 1**, jalons 1.1 et 1.2
+faits.
+
+| Étape | Contenu | Ce qu'on voit à la fin | Versions | État |
+|---|---|---|---|---|
+| 1 | Noyau : mémoire, fils, messages, capacités | deux processus isolés qui s'échangent des messages | 0.1.0 – 0.8.0 | en cours (jalons 1.1 et 1.2 faits) |
+| 2 | Bus PCI et pilotes virtio (disque, écran, entrées) | une image à l'écran, clavier et tablette lus, disque lu et écrit | 0.9.0 – 0.14.0 | à faire |
+| 3 | Système de fichiers, terminal ; autorisations et quotas (forme texte), localisation | un shell qui lit et écrit des fichiers, en français ou en anglais | 0.15.0 – 0.21.0 | à faire |
+| 4 | Bibliothèque standard Rust sur Silex | un programme Rust ordinaire tourne sur Silex | 0.22.0 – 0.26.0 | à faire |
+| 5 | Compilateur Rust sur Silex | **Silex construit Silex** (système minimal viable) | 0.27.0 – 0.33.0 | à faire |
+| 6 | Compositeur, bureau, fichiers, autorisations graphiques — développés sur Silex | on démarre sur le bureau | 0.34.0 – 0.41.0 | à faire |
+| 7 | Pile réseau, pare-feu, DNS, SSH | on se connecte en SSH depuis l'hôte | 0.42.0 – 0.49.0 | à faire |
 
 L'étape 1 est découpée en huit jalons ; le jalon 1.N donne la version
-0.N.0 :
+0.N.0. Les ajouts au noyau demandés par les étapes 2 à 4 (N1 à N19, voir
+la [conception](docs/design/2026-12-07-silex-os-design.md), 6.2) y sont
+répartis :
 
 | Jalon | Contenu | État |
 |---|---|---|
-| 1.1 | Espace de travail, `xtask`, chargeur UEFI et menu de démarrage, noyau qui écrit sur le port série, banc de test QEMU | fait (version 0.1.0) |
-| 1.2 | Allocateur de pages physiques, tables de pages, tas du noyau | fait (version 0.2.5) |
+| 1.1 | Espace de travail, `xtask`, chargeur UEFI et menu de démarrage, noyau qui écrit sur le port série, banc de test QEMU | fait (version 0.1.0, publiée) |
+| 1.2 | Allocateur de pages physiques, tables de pages, tas du noyau | fait (version 0.2.5, locale) |
 | 1.3 | GDT, IDT, exceptions, APIC local, minuterie | à faire |
-| 1.4 | Objets du noyau, table de capacités, quotas | à faire |
-| 1.5 | Mode utilisateur, appels système, processus, ordonnanceur | à faire |
-| 1.6 | Messages, mémoire partagée, notifications, interruptions | à faire |
-| 1.7 | `init`, manifeste, surveillance et relance | à faire |
-| 1.8 | Plusieurs cœurs (SMP) | à faire |
+| 1.4 | Objets du noyau, table de capacités, quotas ; étiquettes de 64 bits, `handle_info`, modes de cache, arène DMA, message MSI, comptes de pages (N1–N3, N7, N9, N11, N12) | à faire |
+| 1.5 | Mode utilisateur, appels système, processus, ordonnanceur ; heure UTC, budget de processeur, priorités, stockage local aux fils, attente par adresse (N5, N8, N11, N13, N16–N18) | à faire |
+| 1.6 | Messages, mémoire partagée, notifications, interruptions ; échéances, `PeerClosed`, révocation par étiquette, plusieurs fils en réception (N4, N6, N15, N19) | à faire |
+| 1.7 | `init`, manifeste, surveillance et relance ; tables ACPI pour `init` (N10) | à faire |
+| 1.8 | Plusieurs cœurs (SMP) ; affinité, interruptions dirigées (N3, N14) | à faire |
+
+**Publication.** Seule la version 0.1.0 est publiée sur GitHub. Rien
+d'autre n'y est poussé avant que le bureau fonctionne (fin du jalon 6.8) :
+chaque commit donne une version locale (manifestes, `CHANGELOG.md`,
+manuel à jour), vérifiée par la porte de qualité locale.
 
 ## Limites connues
 
@@ -294,7 +317,8 @@ L'étape 1 est découpée en huit jalons ; le jalon 1.N donne la version
   identiques : c'est alors la première trouvée par le micrologiciel qui
   démarre, peut-être celle de l'autre disque.
 - Hôtes exercés : la machine de développement, sous Arch Linux ; Ubuntu
-  24.04 seulement par l'intégration continue, en émulation (sans KVM).
+  24.04 seulement par l'intégration continue de la version 0.1.0, en
+  émulation (sans KVM).
 
 ## Documentation
 
@@ -303,6 +327,14 @@ L'étape 1 est découpée en huit jalons ; le jalon 1.N donne la version
   variables ; il s'ouvre dans un navigateur, sans ressource externe.
 - [Conception d'ensemble et étape 1](docs/design/2026-12-07-silex-os-design.md) :
   architecture, objectifs, feuille de route et décisions.
+- [Spécifications des étapes 2 à 7](docs/design/README.md) : ordre des
+  étapes, décisions transversales (autorisations, quotas, pare-feu, bac à
+  sable, localisation, multi-fil), ajouts au noyau, et un document par
+  étape.
+- [Charte graphique du bureau](docs/design/desktop/charte.md) : couleurs,
+  six schémas en clair et sombre, typographie, icônes, composants,
+  sécurité visible ; maquettes HTML à construire depuis leurs sources
+  ([mode d'emploi](docs/design/desktop/README.md)).
 - [Plan du jalon 1.1](docs/plans/2026-12-07-silex-jalon-1.1-demarrage.md) :
   comment le jalon a été construit, tâche par tâche.
 - [Journal des versions](CHANGELOG.md).

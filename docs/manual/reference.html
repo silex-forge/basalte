@@ -15,7 +15,7 @@
     <p class="brand">
       <a href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><path class="logo-stone" d="M5 22 10 9.5 20 6.5 26.5 14.5 23.5 25.5 11.5 27.5Z"/><path class="logo-spark" d="M25 1.5l1.3 3.4 3.4 1.3-3.4 1.3L25 10.9l-1.3-3.4-3.4-1.3 3.4-1.3z"/></svg>Silex</a>
       <span class="sub">Manuel</span>
-      <span class="version">0.2.14</span>
+      <span class="version">0.2.15</span>
     </p>
     <nav class="site-nav" aria-label="Pages du manuel">
       <ul>
@@ -406,24 +406,36 @@
       <section aria-labelledby="glossaire">
         <h2 id="glossaire">Glossaire</h2>
         <dl>
+          <dt id="g-bac">Bac à sable</dt>
+          <dd>Ce que voit une application : ses trois dossiers <code>config</code>, <code>cache</code> et <code>data</code>, et rien d'autre ; tout autre fichier lui est confié par le sélecteur de fichiers du système. Prévu (étape 3).</dd>
           <dt id="g-bootinfo"><code>BootInfo</code></dt>
           <dd>Structure que le chargeur transmet au noyau : carte mémoire, tampon d'affichage, adresse des tables ACPI. Voir le <a href="dev.html#bootinfo">contrat</a>.</dd>
           <dt id="g-bootorder"><code>BootOrder</code>, <code>Boot####</code></dt>
           <dd>Variables UEFI : ordre des options de démarrage, et une variable par option (structure <code>EFI_LOAD_OPTION</code> : attributs, description, chemin de périphérique, données optionnelles).</dd>
           <dt id="g-capacite">Capacité</dt>
           <dd>Droit infalsifiable d'agir sur un objet, détenu sous forme de poignée. Fondement de la sécurité visée par Silex ; pas encore implémenté.</dd>
+          <dt id="g-capacite-reseau">Capacité réseau</dt>
+          <dd>Droit réseau d'une application ou d'un service, qui porte sa politique : sens, protocole, ports, portée (machine, réseau local, internet) et débit. Sans elle, pas de réseau ; le pare-feu <code>fwd</code> y ajoute la politique du système. Prévu (étapes 3, 6 et 7).</dd>
+          <dt id="g-catalogue">Catalogue de messages</dt>
+          <dd>Fichier de traductions d'un composant, dans un sous-ensemble du format Fluent ; chaque chaîne vue par l'utilisateur en vient, et un identifiant manquant est une erreur de compilation. Prévu (étape 3).</dd>
           <dt id="g-chemin">Chemin de périphérique</dt>
           <dd>Suite de nœuds UEFI qui désigne un périphérique, une partition puis un fichier. Un chemin <strong>court</strong> commence directement au nœud « Hard Drive » de la partition.</dd>
           <dt id="g-chien">Chien de garde (<em>watchdog</em>)</dt>
           <dd>Minuterie UEFI qui réinitialise la machine si une application de démarrage ne quitte pas les services de démarrage à temps (5 minutes).</dd>
+          <dt id="g-courtier">Courtier d'autorisations (<code>permd</code>)</dt>
+          <dd>Service de confiance qui vérifie l'identité des applications, fait afficher l'invite du système, donne la capacité accordée, s'en souvient et la retire. Prévu (étape 3).</dd>
           <dt id="g-esp">ESP</dt>
           <dd>Partition système EFI : volume FAT d'où le micrologiciel UEFI charge les applications de démarrage.</dd>
           <dt id="g-elf">ELF, <code>ET_EXEC</code>, <code>PT_LOAD</code></dt>
           <dd>Format des exécutables ; <code>ET_EXEC</code> est un exécutable à adresse fixe ; <code>PT_LOAD</code> est un segment à copier en mémoire.</dd>
+          <dt id="g-etape">Étape, jalon</dt>
+          <dd>La feuille de route compte sept étapes (1 noyau, 2 pilotes, 3 fichiers et terminal, 4 bibliothèque standard, 5 compilateur, 6 bureau, 7 réseau et SSH) ; chacune est découpée en jalons, et le jalon <var>N</var>.<var>M</var> donne une version mineure (1.<var>N</var> → 0.<var>N</var>.0).</dd>
           <dt id="g-gdt">GDT, IDT</dt>
           <dd>Tables de descripteurs du processeur : segments (GDT) et gestionnaires d'interruptions et d'exceptions (IDT).</dd>
           <dt id="g-gop">GOP</dt>
           <dd><em>Graphics Output Protocol</em> : interface UEFI qui décrit le tampon d'affichage.</dd>
+          <dt id="g-invite">Invite du système</dt>
+          <dd>Demande d'autorisation dessinée par le système — ligne système de la console à l'étape 3, compositeur à l'étape 6 —, jamais par l'application, avec son nom vérifié ; « Refuser » y est sélectionné d'emblée et <kbd>Entrée</kbd> n'accorde rien. Prévu.</dd>
           <dt id="g-kvm">KVM, TCG</dt>
           <dd>Deux façons pour QEMU d'exécuter le processeur invité : accélération matérielle (KVM) ou émulation (TCG), plus lente.</dd>
           <dt id="g-la57">LA57</dt>
@@ -442,10 +454,16 @@
           <dd>Micrologiciel UEFI pour machines virtuelles, issu du projet EDK II ; fourni en deux fichiers, le code et le modèle des variables.</dd>
           <dt id="g-projection">Projection physique</dt>
           <dd>Zone de l'espace d'adressage du noyau, à partir de <code>PHYS_OFFSET</code>, où la mémoire vive est visible (l'adresse physique <var>p</var> à <code>PHYS_OFFSET + p</code>) ; les trous (périphériques, zones réservées) n'y sont pas projetés.</dd>
+          <dt id="g-quota">Quota</dt>
+          <dd>Limite d'une application : mémoire, nombre de processeurs, part de processeur (portés par le noyau), espace disque (service de fichiers), débit réseau (capacité réseau). Prévu (jalons 1.4 à 1.8, étapes 3 et 6).</dd>
           <dt id="g-rsdp">RSDP</dt>
           <dd>Point d'entrée des tables ACPI, qui décrivent le matériel.</dd>
+          <dt id="g-schema">Schéma de couleurs</dt>
+          <dd>Jeu de trois couleurs d'accent du bureau, décliné en thème clair et sombre ; six sont prévus (Étincelle par défaut, Malachite, Chrysocolle, Lapis, Améthyste, Graphite). Charte dans <code>docs/design/desktop/charte.md</code> ; prévu (étape 6).</dd>
           <dt id="g-secure">Secure Boot</dt>
           <dd>Mécanisme UEFI qui ne démarre que des applications signées. Non pris en charge par Silex.</dd>
+          <dt id="g-selecteur">Sélecteur de fichiers</dt>
+          <dd>Fenêtre du système, hors de l'application, par laquelle l'utilisateur confie un fichier ou un dossier précis à une application : le choix vaut autorisation. Prévu (étape 3 en texte, étape 6 en graphique).</dd>
           <dt id="g-tlb">TLB</dt>
           <dd>Cache des traductions d'adresses du processeur, à vider après une modification des tables de pages.</dd>
           <dt id="g-triple">Triple faute</dt>

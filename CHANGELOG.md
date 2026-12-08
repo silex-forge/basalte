@@ -1,5 +1,52 @@
 # Changelog
 
+## 0.2.15 — 2026-12-08 · « Sept étapes : spécifications et conception amendée »
+
+- **Spécifications des étapes 2 à 7** versées dans `docs/design/` :
+  `README.md` (ordre des étapes, système minimal viable, décisions
+  transversales, règle multi-fil, localisation, ajouts au noyau N1 à N19,
+  publication) et un document par étape — pilotes, fichiers et terminal,
+  bibliothèque standard, compilateur, bureau, réseau et pare-feu —,
+  approuvés le 2026-12-08, reliés entre eux par des liens relatifs.
+- **Nouvel ordre** : 1 noyau, 2 pilotes, 3 fichiers et terminal, 4
+  bibliothèque standard, 5 compilateur (« Silex construit Silex »,
+  système minimal viable, 0.33.0), 6 bureau développé sur Silex, 7
+  réseau, pare-feu et SSH ; versions 0.1.0 à 0.49.0.
+- **Conception d'ensemble amendée** : intention et priorités (sécurité,
+  performance, légèreté, qualité, stabilité, beauté) ; autorisations
+  explicites par un courtier, invite infalsifiable (focus initial sur
+  « Refuser », `Entrée` n'accorde rien), quotas, droits réseau jusqu'au
+  port, pare-feu, bac à sable (Fichiers ne lit pas les dossiers des
+  autres applications) ; droit `DMA`, étiquettes de 64 bits, révocation
+  par étiquette, fils, attente par adresse ; une trentaine d'appels
+  système ; pas d'`async` dans `rt` ni dans les services ; règle
+  « stable » amendée citée de l'étape 4 ; multi-fil, localisation,
+  licences permissives (0BSD comprise ; SIL OFL pour les polices) ;
+  dépôt, `toolchain/`, `assets/` ; feuille de route en sept étapes ;
+  ajouts N1 à N19 répartis sur les jalons 1.4 à 1.8 ; nouveaux patrons ;
+  publication : seule 0.1.0 publiée, porte de qualité locale
+  (`cargo xtask check`, suite sans KVM, `cargo xtask dist`).
+- **Corrections des documents d'étape** à l'intégration : statut et
+  liens ; libellé unique du troisième choix (« Tant que l'application est
+  ouverte ») aussi dans l'invite texte, où `Entrée` ne choisit rien ;
+  deux points laissés au plan de l'étape 3 ; 8 Gio de mémoire physique
+  constatés depuis 0.2.13 (reste : espaces d'adressage de plusieurs Gio,
+  jalon 1.5) ; mesures « consignées » et non « publiées » ; une seule
+  mention de l'inspiration de la boîte à outils.
+- **README** : objectif et principes, état (0.2.5 locale), feuille de
+  route en sept étapes avec versions, jalons 1.4 à 1.8 avec leurs ajouts,
+  règle de publication, liens vers les spécifications et la charte ;
+  l'intégration continue ne tourne plus avant la publication du bureau.
+- **Manuel** : accueil (principes, sept étapes, services prévus,
+  schéma des couches), guide de l'utilisateur (feuille de route, « Ce qui
+  vient », versions publiées), guide de l'administrateur (publication
+  réécrite, porte locale, chaîne de l'étape 4 annoncée, sécurité « pas
+  encore » complétée), guide du développeur (ajouts N1 à N19, attente
+  vers le bas, copier puis valider, patrons, tests prévus, conventions,
+  jalons), glossaire (bac à sable, capacité réseau, catalogue, courtier,
+  étape et jalon, invite du système, quota, schéma de couleurs,
+  sélecteur de fichiers).
+
 ## 0.2.14 — 2026-12-08 · « Charte graphique du bureau, icônes et polices »
 
 - **Charte du bureau versée** dans `docs/design/desktop/` : `charte.md`
