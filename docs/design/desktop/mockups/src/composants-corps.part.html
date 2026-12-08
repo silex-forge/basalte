@@ -1,0 +1,270 @@
+<section class="colonne racine" data-theme="{{theme}}" data-schema="{{schema}}">
+<h2>Thème {{theme}}</h2>
+<p class="doux">Schéma Étincelle. Chaque état est montré tel que le compositeur le dessine, à l'échelle 1×.</p>
+
+<!-- 1. Fenêtre et barre de titre -->
+<div class="bloc-comp">
+<h3>Barre de titre (dessinée par le système)</h3>
+<p class="aide">Active : arête d'étincelle de 2 px, texte plein. Inactive : texte doux, pas d'arête. Les puces, en fin de barre, disent ce que l'application détient.</p>
+<div class="flottant relatif f6 fenetre active" style="height:37px"><div class="cadre"><div class="dedans">
+  <header class="barre-titre">{{i:Others/terminal:24}}<span class="app">Terminal</span><span class="filet"></span><span class="titre-doc">projets/silex</span><span class="espace"></span>
+  <span class="puce vif">{{i:Music/voice:16}}Micro</span><span class="puce usage">{{i:Travel/earth:16}}Réseau</span><span class="puce seule">{{i:Office/document-folder:16}}</span><span class="filet"></span>
+  <button class="btn-fen" title="Réduire">{{i:Character/minus:16}}</button><button class="btn-fen" title="Agrandir">{{i:Edit/full-screen:16}}</button><button class="btn-fen fermer" title="Fermer">{{i:Character/close-small:16}}</button></header>
+</div></div></div>
+<span class="etiq">active, avec micro en cours, réseau en cours, accès à un dossier</span>
+<div class="flottant relatif f6 fenetre inactive" style="height:37px;margin-top:16px"><div class="cadre"><div class="dedans">
+  <header class="barre-titre">{{i:Office/folder-open:24}}<span class="app">Fichiers</span><span class="filet"></span><span class="titre-doc">Documents</span><span class="espace"></span>
+  <span class="puce seule">{{i:Office/document-folder:16}}</span><span class="filet"></span>
+  <button class="btn-fen" title="Réduire">{{i:Character/minus:16}}</button><button class="btn-fen" title="Agrandir">{{i:Edit/full-screen:16}}</button><button class="btn-fen fermer" title="Fermer">{{i:Character/close-small:16}}</button></header>
+</div></div></div>
+<span class="etiq">inactive</span>
+<div class="flottant relatif f6 fenetre en-demande" style="height:39px;margin-top:16px"><div class="cadre"><div class="dedans">
+  <header class="barre-titre">{{i:Music/voice:24}}<span class="app">Dictaphone</span><span class="filet"></span><span class="titre-doc">Demande d'autorisation en cours</span><span class="espace"></span>
+  <span class="puce demande">{{i:Music/voice:16}}Micro ?</span><span class="filet"></span>
+  <button class="btn-fen" title="Réduire">{{i:Character/minus:16}}</button><button class="btn-fen" title="Agrandir">{{i:Edit/full-screen:16}}</button><button class="btn-fen fermer" title="Fermer">{{i:Character/close-small:16}}</button></header>
+</div></div></div>
+<span class="etiq">pendant une demande d'autorisation : fenêtre inactive, contour et arête de 2 px en cadre système ; la puce « demande » est reliée à la demande</span>
+<div class="rang" style="margin-top:16px">
+  <div class="barre-titre active" style="padding:0 4px;height:36px"><button class="btn-fen" title="Réduire">{{i:Character/minus:16}}</button><button class="btn-fen survol" title="Agrandir">{{i:Edit/full-screen:16}}</button><button class="btn-fen fermer survol">{{i:Character/close-small:16}}</button><button class="btn-fen focus">{{i:Character/close-small:16}}</button></div>
+</div>
+<span class="etiq">boutons de fenêtre : repos, survol, survol de « Fermer », focus clavier</span>
+</div>
+
+<!-- 2. Panneau -->
+<div class="bloc-comp">
+<h3>Panneau</h3>
+<p class="aide">Boutons de 48 × 48, icônes trichromes de 32. La marque côté début dit l'état : courte = ouverte, longue en encre = au premier plan.</p>
+<div class="rang" style="background:var(--systeme);padding:8px 12px;border:1px solid var(--bordure)">
+  <div><button class="pn-bouton">{{i:Office/notepad:32}}</button><span class="etiq">repos</span></div>
+  <div><button class="pn-bouton survol">{{i:Office/notepad:32}}</button><span class="etiq">survol</span></div>
+  <div><button class="pn-bouton"><span class="marque-ouverte" style="inset-inline-start:-8px"></span>{{i:Office/folder-open:32}}</button><span class="etiq">ouverte</span></div>
+  <div><button class="pn-bouton"><span class="marque-ouverte active" style="inset-inline-start:-8px"></span>{{i:Others/terminal:32}}</button><span class="etiq">premier plan</span></div>
+  <div><button class="pn-bouton focus">{{i:Base/setting-two:32}}</button><span class="etiq">focus</span></div>
+  <div><div class="pn-usage"><span class="pn-etat vif">{{i:Music/voice:16}}</span><span class="pn-etat">{{i:Travel/earth:16}}</span></div><span class="etiq">en cours</span></div>
+  <div><div class="horloge" style="margin-top:4px">22<br>41<span class="legende">lun. 7</span></div><span class="etiq">horloge</span></div>
+</div>
+</div>
+
+<!-- 3. Lanceur -->
+<div class="bloc-comp">
+<h3>Lanceur</h3>
+<p class="aide">Ouvert par la touche Super ou la marque Silex. Le clavier d'abord : on tape, Entrée ouvre la ligne courante.</p>
+<div class="flottant relatif f4 menu" style="width:400px"><div class="cadre"><div class="dedans" style="padding:8px 0 0">
+  <div style="padding:0 8px 8px"><div class="champ focus">{{i:Base/search:16}}<span>te</span><span class="curseur-texte" style="margin-left:-6px"></span></div></div>
+  <div class="ligne titre-groupe" style="padding-top:0">Applications</div>
+  <div class="menu-el courant" style="height:40px">{{i:Others/terminal:24}}<span><span class="fort">Terminal</span></span><span class="raccourci">Entrée</span></div>
+  <div class="menu-el" style="height:40px">{{i:Office/notepad:24}}<span>Éditeur de texte</span></div>
+  <div class="menu-el" style="height:40px"><span class="monogramme">A</span><span>Atelier web</span></div>
+  <div class="ligne titre-groupe">Réglages</div>
+  <div class="menu-el" style="height:40px">{{i:Base/setting-two:24}}<span>Thème et couleurs</span></div>
+  <div class="etat" style="margin-top:4px"><span>Entrée : ouvrir</span><span>Échap : fermer</span><span>↑ ↓ : parcourir</span></div>
+</div></div></div>
+</div>
+
+<!-- 4. Boutons -->
+<div class="bloc-comp">
+<h3>Boutons</h3>
+<p class="aide">Hauteur 32, pans de 2 px. Le focus est un anneau de 2 px tracé à l'intérieur du contour ; sur un bouton plein, il prend la couleur du texte du bouton.</p>
+<div class="rang">
+  <div><button class="bouton">Annuler</button><span class="etiq">repos</span></div>
+  <div><button class="bouton survol">Annuler</button><span class="etiq">survol</span></div>
+  <div><button class="bouton presse">Annuler</button><span class="etiq">pressé</span></div>
+  <div><button class="bouton focus">Annuler</button><span class="etiq">focus</span></div>
+  <div><button class="bouton inactif">Annuler</button><span class="etiq">inactif</span></div>
+</div>
+<div class="rang" style="margin-top:12px">
+  <div><button class="bouton principal">Enregistrer</button><span class="etiq">principal</span></div>
+  <div><button class="bouton principal survol">Enregistrer</button><span class="etiq">survol</span></div>
+  <div><button class="bouton principal presse">Enregistrer</button><span class="etiq">pressé</span></div>
+  <div><button class="bouton principal focus">Enregistrer</button><span class="etiq">focus</span></div>
+  <div><button class="bouton inactif">Enregistrer</button><span class="etiq">inactif</span></div>
+</div>
+<div class="rang" style="margin-top:12px">
+  <div><button class="bouton danger">{{i:Edit/delete:16:trait}}Supprimer</button><span class="etiq">destructif</span></div>
+  <div><button class="bouton danger focus">{{i:Edit/delete:16:trait}}Supprimer</button><span class="etiq">destructif, focus</span></div>
+  <div><button class="bouton">{{i:Character/plus:16}}Nouveau dossier</button><span class="etiq">avec icône</span></div>
+  <div><button class="btn-ic" style="border-color:var(--bordure-forte)">{{i:Base/more:16}}</button><span class="etiq">icône seule</span></div>
+  <div><button class="btn-ic focus">{{i:Base/more:16}}</button><span class="etiq">focus</span></div>
+</div>
+</div>
+
+<!-- 5. Champs -->
+<div class="bloc-comp">
+<h3>Champs de saisie</h3>
+<div class="rang" style="display:grid;grid-template-columns:1fr 1fr;gap:16px 24px">
+  <div><label class="etiquette">Nom du dossier</label><div class="champ"><span class="indice">Par exemple : Factures 2026</span></div><span class="etiq">vide, avec indice</span></div>
+  <div><label class="etiquette">Nom du dossier</label><div class="champ"><span>Photos d'été</span></div><span class="etiq">rempli</span></div>
+  <div><label class="etiquette">Nom du dossier</label><div class="champ focus"><span>Photos d'été</span><span class="curseur-texte" style="margin-left:-6px"></span></div><span class="etiq">focus</span></div>
+  <div><label class="etiquette">Nom du dossier</label><div class="champ erreur"><span>Photos/été</span></div><div class="message-erreur">{{i:Character/attention:16}}Un nom ne peut pas contenir « / ».</div></div>
+  <div><label class="etiquette" style="color:var(--texte-inactif)">Nom du dossier</label><div class="champ inactif"><span class="indice">Non modifiable</span></div><span class="etiq">inactif</span></div>
+</div>
+</div>
+
+<!-- 6. Lignes de liste et arbre -->
+<div class="bloc-comp">
+<h3>Lignes de liste et arbre</h3>
+<p class="aide">Ligne de 32. Sélection : fond de sélection + barre de 3 px en encre (la barre seule suffit à lire l'état sans la couleur).</p>
+<div class="liste" style="border:1px solid var(--bordure)">
+  <div class="ligne">{{i:Office/folder-close:24}}Documents<span class="doux">12 éléments</span></div>
+  <div class="ligne survol">{{i:Office/file-text:24}}notes.txt<span class="doux">2,1&nbsp;ko</span></div>
+  <div class="ligne choisie">{{i:Office/file-code:24}}main.rs<span class="doux">8,4&nbsp;ko</span></div>
+  <div class="ligne choisie focus">{{i:Office/file-zip:24}}archive.tar<span class="doux">1,2&nbsp;Mo</span></div>
+  <div class="ligne focus">{{i:Office/picture:24}}galet.png<span class="doux">340&nbsp;ko</span></div>
+  <div class="ligne inactif">{{i:Office/file-lock:24:trait}}verrou.bin<span class="doux">inaccessible</span></div>
+</div>
+<span class="etiq">repos, survol, sélectionnée, sélectionnée + focus, focus, inactive</span>
+<div class="liste" style="border:1px solid var(--bordure);margin-top:12px">
+  <div class="ligne">{{i:Arrows/down:16}}{{i:Office/folder-code:16}}silex</div>
+  <div class="ligne ind1">{{i:Arrows/down:16}}{{i:Office/folder-close:16}}kernel</div>
+  <div class="ligne ind2 choisie">{{i:Office/file-code:16:trait choisi-ic}}<span class="fort">lib.rs</span></div>
+  <div class="ligne ind1">{{i:Arrows/right:16}}{{i:Office/folder-close:16}}lib</div>
+</div>
+<span class="etiq">arbre : chevron vers le bas = ouvert, vers la droite = fermé ; retrait de 16 par niveau</span>
+</div>
+
+<!-- 7. Onglets -->
+<div class="bloc-comp">
+<h3>Onglets</h3>
+<div class="onglets" style="border:1px solid var(--bordure)">
+  <div class="onglet actif">silex{{i:Character/close-small:16:x}}</div>
+  <div class="onglet">docs</div>
+  <div class="onglet survol">notes{{i:Character/close-small:16:x}}</div>
+  <div class="onglet focus">journal</div>
+</div>
+<span class="etiq">actif (arête d'étincelle), repos, survol, focus</span>
+</div>
+
+<!-- 8. Menu et infobulle -->
+<div class="bloc-comp">
+<h3>Menu et infobulle</h3>
+<div class="rang">
+<div class="flottant relatif f4 menu" style="width:280px"><div class="cadre"><div class="dedans">
+  <div class="menu-el"><span class="slot">{{i:Edit/copy:16}}</span>Copier<span class="raccourci">Ctrl+C</span></div>
+  <div class="menu-el courant"><span class="slot">{{i:Character/plus:16}}</span>Nouveau dossier<span class="raccourci">Ctrl+Maj+N</span></div>
+  <div class="menu-el inactif"><span class="slot">{{i:Arrows/undo:16}}</span>Annuler la copie<span class="raccourci">Ctrl+Z</span></div>
+  <div class="menu-sep"></div>
+  <div class="menu-el"><span class="slot">{{i:Character/check:16}}</span>Afficher les fichiers cachés</div>
+  <div class="menu-el"><span class="slot"></span>Trier par<span class="raccourci">{{i:Arrows/right:16}}</span></div>
+  <div class="menu-sep"></div>
+  <div class="menu-el danger"><span class="slot">{{i:Edit/delete:16}}</span>Supprimer<span class="raccourci" style="color:inherit">Suppr</span></div>
+</div></div></div>
+<div>
+<div class="flottant relatif f4 bulle"><div class="cadre"><div class="dedans">Dossier parent<span class="doux">Alt+↑</span></div></div></div>
+<span class="etiq">infobulle : texte court, raccourci en texte doux</span>
+</div>
+</div>
+<span class="etiq">menu : repos, courant (clavier ou survol), inactif, coché, sous-menu, destructif</span>
+</div>
+
+<!-- 9. Défilement -->
+<div class="bloc-comp">
+<h3>Barre de défilement</h3>
+<div class="rang">
+  <div><div class="defil" style="height:120px"><div class="poignee" style="top:8px;height:48px"></div></div><span class="etiq">repos</span></div>
+  <div><div class="defil survol" style="height:120px"><div class="poignee" style="top:30px;height:48px"></div></div><span class="etiq">survol</span></div>
+  <div><div class="defil saisie" style="height:120px"><div class="poignee" style="top:60px;height:48px"></div></div><span class="etiq">saisie</span></div>
+  <p class="doux" style="max-width:380px">Toujours visible quand le contenu déborde : pas de barre qui apparaît et disparaît. Piste de 12, poignée de 6 qui passe à 8 au survol.</p>
+</div>
+</div>
+
+<!-- 10. Dialogue -->
+<div class="bloc-comp">
+<h3>Dialogue de confirmation destructive</h3>
+<p class="aide">Le focus par défaut est sur « Annuler ». Le bouton destructif dit exactement ce qu'il fait ; ce qui serait perdu sans retour demande une case à cocher de plus.</p>
+<div class="flottant relatif f6 dialogue" style="width:480px"><div class="cadre"><div class="dedans">
+  <div class="dlg-corps">{{i:Character/attention:24:trait}}<div>
+    <div class="titre-1">Réinitialiser Terminal ?</div>
+    <p style="margin-top:8px">Silex va supprimer la configuration (12&nbsp;ko) et le cache (48&nbsp;Mo) de Terminal. L'application redémarrera comme au premier lancement.</p>
+    <p style="margin-top:8px">Ses données (3,1&nbsp;Mo : historique des commandes, clés SSH connues) sont gardées, sauf si vous cochez :</p>
+    <label class="coche" style="margin-top:4px"><span class="boite"></span>Supprimer aussi les données (3,1&nbsp;Mo)</label>
+    <p class="doux" style="margin-top:8px">Vos fichiers dans Documents et Projets ne sont pas touchés. Les autorisations accordées à Terminal sont retirées.</p>
+  </div></div>
+  <div class="dlg-actions"><button class="bouton focus">Annuler</button><button class="bouton danger">Réinitialiser Terminal</button></div>
+</div></div></div>
+</div>
+
+<!-- 11. Notifications -->
+<div class="bloc-comp">
+<h3>Notifications</h3>
+<div class="flottant relatif f4 notif" style="width:368px"><div class="cadre"><div class="dedans">
+  {{i:Office/folder-open:24}}<div class="notif-texte"><div class="qui-notif"><b>Fichiers</b></div><div class="fort">Copie terminée</div><div class="doux">12 fichiers copiés dans Documents.</div><div class="notif-actions"><button class="bouton compact">Ouvrir Documents</button></div></div>
+  <button class="btn-ic">{{i:Character/close-small:16}}</button>
+</div></div></div>
+<div class="flottant relatif f4 notif erreur" style="width:368px;margin-top:16px"><div class="cadre"><div class="dedans">
+  <span class="notif-ic">{{i:Character/close-one:24:trait}}</span><div class="notif-texte"><div class="qui-notif"><b>Fichiers</b></div><div class="fort">Copie interrompue</div><div class="doux">Le disque est plein : 3 fichiers n'ont pas été copiés.</div><div class="notif-actions"><button class="bouton compact">Réessayer</button></div></div>
+  <button class="btn-ic">{{i:Character/close-small:16}}</button>
+</div></div></div>
+<span class="etiq">nom vérifié de l'application en tête (dessiné par le système), puis son texte ; information, erreur (icône + titre, jamais la couleur seule) ; une action au plus</span>
+</div>
+
+<!-- 12. Indicateurs de capacité -->
+<div class="bloc-comp">
+<h3>Indicateurs de capacité</h3>
+<p class="aide">Dans la barre de titre. Détenue : icône seule, discrète. En cours : icône + mot. Micro et caméra en cours : pleine étincelle. Demande : cadre système.</p>
+<div class="rang" style="background:var(--systeme);padding:12px;border:1px solid var(--bordure);align-items:center">
+  <div><span class="puce seule">{{i:Travel/earth:16}}</span><span class="etiq">détenue</span></div>
+  <div><span class="puce usage">{{i:Travel/earth:16}}Réseau</span><span class="etiq">en cours</span></div>
+  <div><span class="puce vif">{{i:Base/camera:16}}Caméra</span><span class="etiq">caméra en cours</span></div>
+  <div><span class="puce vif">{{i:Edit/screenshot:16}}Capture d'écran</span><span class="etiq">capture en cours</span></div>
+  <div><span class="puce demande">{{i:Base/camera:16}}Caméra ?</span><span class="etiq">demande</span></div>
+  <div><span class="puce usage focus">{{i:Office/document-folder:16}}Documents</span><span class="etiq">focus</span></div>
+</div>
+</div>
+
+<!-- 13. Jauges et réglages de quota -->
+<div class="bloc-comp">
+<h3>Jauge, curseur et champ à pas</h3>
+<p class="aide">La piste entière représente la limite accordée ; le remplissage, l'usage. À partir de 90 %, la jauge passe en danger et un texte le dit, avec une icône.</p>
+<div style="display:grid;grid-template-columns:120px 1fr 200px;gap:12px 16px;align-items:center">
+  <span>Mémoire</span><div class="jauge"><div class="rempli" style="width:38%"></div></div><span class="doux">195 sur 512&nbsp;Mo</span>
+  <span>Disque</span><div class="jauge alerte"><div class="rempli" style="width:92%"></div></div><span class="message-erreur" style="margin:0">{{i:Character/attention:16}}1,85 sur 2&nbsp;Go, presque plein</span>
+  <span>Processeur</span><div class="jauge"><div class="rempli" style="width:12%"></div></div><span class="doux">6&nbsp;% (limite 50&nbsp;%)</span>
+</div>
+<div style="display:grid;grid-template-columns:120px 1fr 140px;gap:12px 16px;align-items:center;margin-top:20px">
+  <span>Part du processeur</span><div class="curseur"><div class="piste"><div class="fait" style="width:50%"></div></div><div class="poignee" style="left:50%"></div></div><div class="pas"><button class="bouton">{{i:Character/minus:16}}</button><div class="champ">50&nbsp;%</div><button class="bouton">{{i:Character/plus:16}}</button></div>
+  <span>focus</span><div class="curseur focus"><div class="piste"><div class="fait" style="width:25%"></div></div><div class="poignee" style="left:25%"></div></div><div class="pas"><button class="bouton">{{i:Character/minus:16}}</button><div class="champ focus">2</div><button class="bouton">{{i:Character/plus:16}}</button></div>
+  <span style="color:var(--texte-inactif)">inactif</span><div class="curseur inactif"><div class="piste"><div class="fait" style="width:70%"></div></div><div class="poignee" style="left:70%"></div></div><div class="pas"><button class="bouton inactif">{{i:Character/minus:16}}</button><div class="champ inactif">10</div><button class="bouton inactif">{{i:Character/plus:16}}</button></div>
+</div>
+</div>
+
+<!-- 14. Choix d'état et puces de ports -->
+<div class="bloc-comp">
+<h3>Choix segmenté, case à cocher et puces de ports</h3>
+<div class="segment"><span>Toujours</span><span class="oui">Tant que l'application est ouverte</span><span class="focus">Demander</span><span>Refusé</span></div>
+<span class="etiq">segment choisi : fond de sélection + arête basse de 2 px en encre + graisse 600 ; focus sur « Demander »</span>
+<div class="rang" style="margin-top:12px;align-items:center;gap:16px">
+  <label class="coche"><span class="boite"></span>Repos</label>
+  <label class="coche cochee"><span class="boite">{{i:Character/check:16}}</span>Cochée</label>
+  <label class="coche focus"><span class="boite"></span>Focus</label>
+  <label class="coche inactif"><span class="boite"></span>Inactive</label>
+</div>
+<span class="etiq">case à cocher : 16 px dans une cible de 24, pans de 2 ; cochée = fond encre + coche ; pour un choix qui s'ajoute (« Supprimer aussi les données »)</span>
+<div class="rang" style="margin-top:12px;align-items:center">
+  <span class="puce-port">TCP 22<button class="x" title="Retirer le port 22">{{i:Character/close-small:16}}</button></span>
+  <span class="puce-port">TCP 8000–8099<button class="x">{{i:Character/close-small:16}}</button></span>
+  <span class="puce-port focus">UDP 53<button class="x">{{i:Character/close-small:16}}</button></span>
+  <span class="puce-port erreur">TCP 70000</span>
+  <button class="bouton compact">{{i:Character/plus:16}}Ajouter un port</button>
+</div>
+<div class="message-erreur">{{i:Character/attention:16}}70000 n'est pas un port : choisissez un nombre entre 1 et 65535.</div>
+</div>
+
+<!-- 15. Icônes -->
+<div class="bloc-comp">
+<h3>Icônes IconPark : tailles et formes</h3>
+<p class="aide">Trichrome à partir de 24 px. Contour seul à 16 px, dans la couleur du texte. Sans icône propre, une application reçoit un monogramme.</p>
+<div class="rang" style="align-items:flex-end">
+  <div>{{i:Office/folder-close:16}}<span class="etiq">16 trait</span></div>
+  <div>{{i:Office/folder-close:24}}<span class="etiq">24</span></div>
+  <div>{{i:Office/folder-close:32}}<span class="etiq">32</span></div>
+  <div>{{i:Office/folder-close:48}}<span class="etiq">48</span></div>
+  <div>{{i:Office/folder-close:64}}<span class="etiq">64</span></div>
+  <div>{{i:Office/folder-close:24:trait}}<span class="etiq">24 trait</span></div>
+  <div class="inactif">{{i:Office/folder-close:24:trait}}<span class="etiq">inactif</span></div>
+  <div style="color:var(--encre)">{{i:Office/folder-close:24:trait}}<span class="etiq">choisi</span></div>
+  <div style="color:var(--danger)">{{i:Edit/delete:24:trait}}<span class="etiq">danger</span></div>
+  <div><span class="monogramme">A</span><span class="etiq">mono. 24</span></div>
+  <div><span class="monogramme m48">A</span><span class="etiq">mono. 48</span></div>
+</div>
+</div>
+</section>

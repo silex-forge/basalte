@@ -1,0 +1,93 @@
+<main class="scene racine" id="langue-{{theme}}" data-theme="{{theme}}" data-schema="{{schema}}" aria-label="Langue et région, thème {{theme}}">
+{{part:motif.part.html}}
+{{part:panneau-reglages.part.html}}
+<section class="flottant f6 fenetre active" style="left:72px;top:12px;width:1356px;height:876px">
+ <div class="cadre"><div class="dedans">
+  <header class="barre-titre">{{i:Base/setting-two:24}}<span class="app">Réglages</span><span class="filet"></span><span class="titre-doc">Langue et région</span><span class="espace"></span>
+    <span class="puce seule" title="Réglages peut modifier la langue et la région du système">{{i:Safe/protect:16}}</span><span class="filet"></span>
+    <button class="btn-fen" title="Réduire">{{i:Character/minus:16}}</button><button class="btn-fen" title="Agrandir">{{i:Edit/full-screen:16}}</button><button class="btn-fen fermer" title="Fermer">{{i:Character/close-small:16}}</button></header>
+  <div style="display:flex;flex:1;min-height:0">
+    <div class="reglages-cote">
+      <div style="padding:0 8px 8px"><div class="champ">{{i:Base/search:16}}<span class="indice">Rechercher un réglage</span></div></div>
+      <div class="ligne">{{i:Edit/adjustment:16}}Thème et couleurs</div>
+      <div class="ligne choisie">{{i:Travel/earth:16:trait choisi-ic}}<span class="fort">Langue et région</span></div>
+      <div class="ligne">{{i:Abstract/application-one:16}}Applications</div>
+      <div class="ligne">{{i:Safe/protect:16}}Confidentialité</div>
+      <div class="ligne">{{i:Build/great-wall:16}}Pare-feu</div>
+      <div class="ligne">{{i:Hardware/hard-disk:16}}Stockage</div>
+      <div class="ligne">{{i:Hardware/ethernet-on:16}}Réseau</div>
+      <div class="ligne">{{i:Hardware/computer:16}}Système</div>
+    </div>
+    <div class="reglages-page">
+      <div class="page-tete">{{i:Travel/earth:48}}<div><div class="entete">Langue et région</div><div class="verifie">La langue des textes, la façon d'écrire les dates et les nombres, et le clavier se règlent séparément.</div></div></div>
+      <div class="deux-col">
+       <div>
+        <div class="section">
+          <h3>Langue de l'interface</h3>
+          <div class="carte">
+            <div class="rangee"><span class="fort" style="width:24px">1</span><div class="nom">Français<small>français</small></div><span class="detail">Utilisée en premier</span></div>
+            <div class="rangee"><span class="fort" style="width:24px">2</span><div class="nom">English<small>anglais, si un texte manque en français</small></div><button class="btn-ic" title="Monter">{{i:Arrows/up:16}}</button><button class="btn-ic" title="Retirer">{{i:Character/close-small:16}}</button></div>
+            <div class="rangee"><button class="bouton compact">{{i:Character/plus:16}}Ajouter une langue</button><span class="espace"></span><span class="detail">Appliqué tout de suite, sans redémarrer les applications</span></div>
+          </div>
+        </div>
+        <div class="section">
+          <h3>Clavier</h3>
+          <div class="carte">
+            <div class="rangee"><div class="nom">Disposition<small>Indépendante de la langue de l'interface</small></div><button class="bouton compact">Français (AZERTY){{i:Arrows/down:16}}</button></div>
+            <div class="rangee"><div class="nom">Changer de disposition</div><span class="mono etat-autor">Super+Espace</span></div>
+            <div class="rangee"><div class="nom">Essayer</div><div class="champ focus" style="width:260px"><span>Ça marche : « Œuvre », ½</span><span class="curseur-texte" style="margin-inline-start:-6px"></span></div></div>
+          </div>
+        </div>
+        <div class="section">
+          <h3>Langue par application</h3>
+          <table class="tableau" style="border:1px solid var(--bordure)">
+            <thead><tr><th>Application</th><th>Langue</th><th></th></tr></thead>
+            <tbody>
+              <tr><td><span class="app-cell">{{i:Others/terminal:24}}Terminal</span></td><td>English (anglais)</td><td><button class="bouton compact">Modifier</button></td></tr>
+              <tr><td><span class="app-cell"><span class="monogramme">A</span>Atelier web</span></td><td class="doux">Comme le système</td><td><button class="bouton compact">Modifier</button></td></tr>
+            </tbody>
+          </table>
+        </div>
+       </div>
+       <div>
+        <div class="section">
+          <h3>Formats régionaux</h3>
+          <div class="carte">
+            <div class="rangee"><div class="nom">Région<small>Dates, heures, nombres, unités, monnaie</small></div><button class="bouton compact">France{{i:Arrows/down:16}}</button></div>
+            <div class="exemples">
+              <span>Date</span><b>lundi 7 décembre 2026</b>
+              <span>Date courte</span><b>07/12/2026</b>
+              <span>Heure</span><b>22:41</b>
+              <span>Nombre</span><b>1<span class="ef"></span>234<span class="ef"></span>567,89</b>
+              <span>Taille de fichier</span><b>4,2&nbsp;ko ; 1,5&nbsp;Go</b>
+              <span>Débit</span><b>10&nbsp;Mo/s</b>
+              <span>Monnaie</span><b>12,50&nbsp;€</b>
+              <span>Début de semaine</span><b>lundi</b>
+              <span>Mesures</span><b>métriques</b>
+            </div>
+          </div>
+        </div>
+        <div class="section">
+          <h3>Même chose avec la région États-Unis</h3>
+          <div class="carte">
+            <div class="exemples">
+              <span>Date</span><b>Monday, December 7, 2026</b>
+              <span>Date courte</span><b>12/7/2026</b>
+              <span>Heure</span><b>10:41 PM</b>
+              <span>Nombre</span><b>1,234,567.89</b>
+              <span>Taille de fichier</span><b>4.2 kB; 1.5 GB</b>
+              <span>Débit</span><b>10 MB/s</b>
+              <span>Monnaie</span><b>€12.50</b>
+              <span>Début de semaine</span><b>dimanche</b>
+              <span>Mesures</span><b>impériales</b>
+            </div>
+          </div>
+          <p class="detail" style="margin-top:8px;font-size:12px">{{i:Character/info:16}}Aperçu seulement : la région reste France tant que vous ne la changez pas.</p>
+        </div>
+       </div>
+      </div>
+    </div>
+  </div>
+ </div></div>
+</section>
+</main>

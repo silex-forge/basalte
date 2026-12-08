@@ -1,0 +1,118 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>Silex — bureau, thème {{titre}}</title>
+<link rel="stylesheet" href="tokens.css">
+<link rel="stylesheet" href="silex.css">
+</head>
+<body>
+<main class="scene racine" data-theme="{{theme}}" data-schema="{{schema}}">
+{{part:motif.part.html}}
+{{part:panneau.part.html}}
+
+<!-- Gestionnaire de fichiers (fenêtre inactive) -->
+<section class="flottant f6 fenetre inactive" style="left:80px;top:40px;width:680px;height:572px" aria-label="Fichiers">
+ <div class="cadre"><div class="dedans">
+  <header class="barre-titre">
+    {{i:Office/folder-open:24}}
+    <span class="app">Fichiers</span><span class="filet"></span><span class="titre-doc">silex</span>
+    <span class="espace"></span>
+    <span class="puce seule" title="Accès : Dossier personnel (lecture et écriture)">{{i:Office/document-folder:16}}</span>
+    <span class="filet"></span>
+    <button class="btn-fen" title="Réduire">{{i:Character/minus:16}}</button><button class="btn-fen" title="Agrandir">{{i:Edit/full-screen:16}}</button><button class="btn-fen fermer" title="Fermer">{{i:Character/close-small:16}}</button>
+  </header>
+  <div class="outils">
+    <button class="btn-ic" title="Précédent">{{i:Arrows/left:16}}</button>
+    <button class="btn-ic inactif" title="Suivant">{{i:Arrows/right:16}}</button>
+    <button class="btn-ic" title="Dossier parent">{{i:Arrows/up:16}}</button>
+    <div class="fil"><span>Dossier personnel</span><span class="sep">{{i:Arrows/right:16}}</span><span>Projets</span><span class="sep">{{i:Arrows/right:16}}</span><span class="courant">silex</span></div>
+    <span class="espace"></span>
+    <div class="champ" style="width:176px">{{i:Base/search:16}}<span class="indice">Rechercher</span></div>
+    <div class="segment" style="margin-left:4px"><span title="Liste">{{i:Office/view-list:16}}</span><span class="oui" title="Grille">{{i:Edit/view-grid-card:16}}</span></div>
+  </div>
+  <div style="display:flex;flex:1;min-height:0">
+    <div class="cote">
+      <div class="ligne titre-groupe">Mes fichiers</div>
+      <div class="ligne">{{i:Base/home:16}}Dossier personnel</div>
+      <div class="ligne">{{i:Office/document-folder:16}}Documents</div>
+      <div class="ligne">{{i:Office/folder-download:16}}Téléchargements</div>
+      <div class="ligne">{{i:Office/picture:16}}Images</div>
+      <div class="ligne choisie">{{i:Office/folder-code:16:trait choisi-ic}}<span class="fort">Projets</span></div>
+    </div>
+    <div class="grille">
+      <div class="case">{{i:Office/folder-close:48}}<span>boot</span></div>
+      <div class="case">{{i:Office/folder-close:48}}<span>docs</span></div>
+      <div class="case">{{i:Office/folder-close:48}}<span>kernel</span></div>
+      <div class="case">{{i:Office/folder-close:48}}<span>lib</span></div>
+      <div class="case">{{i:Office/folder-close:48}}<span>test</span></div>
+      <div class="case">{{i:Office/folder-close:48}}<span>xtask</span></div>
+      <div class="case">{{i:Office/file-code:48}}<span>Cargo.toml</span></div>
+      <div class="case">{{i:Office/file-text:48}}<span>Cargo.lock</span></div>
+      <div class="case choisie focus">{{i:Office/file-text:48}}<span>README.md</span></div>
+      <div class="case">{{i:Office/file-text:48}}<span title="CHANGELOG.md">CHANG….md</span></div>
+      <div class="case">{{i:Office/file-text:48}}<span>LICENSE-MIT</span></div>
+      <div class="case">{{i:Office/file-code:48}}<span>build.rs</span></div>
+      <div class="case">{{i:Office/file-zip:48}}<span>silex-0.1.0.tar</span></div>
+    </div>
+    <div class="defil"><div class="poignee" style="top:6px;height:180px"></div></div>
+  </div>
+  <footer class="etat"><span>13 éléments</span><span>1 sélectionné : README.md, 4,2&nbsp;ko</span><span class="espace"></span><span>18,6&nbsp;Go libres</span></footer>
+ </div></div>
+</section>
+
+<!-- Terminal (fenêtre active) -->
+<section class="flottant f6 fenetre active" style="left:776px;top:318px;width:640px;height:556px" aria-label="Terminal">
+ <div class="cadre"><div class="dedans">
+  <header class="barre-titre">
+    {{i:Others/terminal:24}}
+    <span class="app">Terminal</span><span class="filet"></span><span class="titre-doc">ssh dev@10.0.2.2</span>
+    <span class="espace"></span>
+    <span class="puce usage" title="Réseau : en cours d'utilisation">{{i:Travel/earth:16}}Réseau</span>
+    <span class="puce seule" title="Accès : Projets (lecture et écriture)">{{i:Office/document-folder:16}}</span>
+    <span class="filet"></span>
+    <button class="btn-fen" title="Réduire">{{i:Character/minus:16}}</button><button class="btn-fen" title="Agrandir">{{i:Edit/full-screen:16}}</button><button class="btn-fen fermer" title="Fermer">{{i:Character/close-small:16}}</button>
+  </header>
+  <div class="onglets terminal">
+    <div class="onglet">projets/silex</div>
+    <div class="onglet actif">ssh 10.0.2.2{{i:Character/close-small:16:x}}</div>
+    <button class="btn-ic" title="Nouvel onglet">{{i:Character/plus:16}}</button>
+  </div>
+  <div style="display:flex;flex:1;min-height:0">
+<div class="term"><span class="invite">projets/silex ›</span> ls
+<span class="b f">boot/</span>  <span class="b f">docs/</span>  <span class="b f">kernel/</span>  <span class="b f">lib/</span>  <span class="b f">test/</span>  <span class="b f">xtask/</span>  Cargo.toml  README.md
+<span class="invite">projets/silex ›</span> cargo xtask test
+<span class="v f">   Compiling</span> silex-kernel v0.1.0
+<span class="v f">    Finished</span> `test` profile in 4.12s
+<span class="v f">     Running</span> 142 tests
+test result: <span class="v">ok</span>. 142 passed; 0 failed; <span class="g">0 ignored</span>
+<span class="invite">projets/silex ›</span> ssh dev@10.0.2.2
+<span class="g">Empreinte du serveur : SHA256:3f9aE1…c41e (déjà connue)</span>
+<span class="v f">dev@hote</span>:<span class="b f">~</span>$ uptime
+ 22:41:07 up 3 days,  2:14,  1 user,  load average: 0.08, 0.11, 0.09
+<span class="v f">dev@hote</span>:<span class="b f">~</span>$ <span class="j">git</span> log --oneline -3
+<span class="j">a41c2e9</span> jalon 1.3 : interruptions et horloge
+<span class="j">7be03d1</span> jalon 1.2 : mémoire physique
+<span class="j">19f4a60</span> 0.1.0 : premier démarrage
+<span class="v f">dev@hote</span>:<span class="b f">~</span>$ <span class="bloc"> </span></div>
+    <div class="defil"><div class="poignee" style="bottom:6px;height:120px"></div></div>
+  </div>
+ </div></div>
+</section>
+
+<!-- Notification -->
+<aside class="flottant f4 notif" style="right:24px;top:24px;width:368px" role="status">
+ <div class="cadre"><div class="dedans">
+  {{i:Office/folder-open:24}}
+  <div class="notif-texte">
+    <div class="qui-notif"><b>Fichiers</b></div>
+    <div class="fort">Copie terminée</div>
+    <div class="doux">12 fichiers copiés dans Documents.</div>
+    <div class="notif-actions"><button class="bouton compact">Ouvrir Documents</button></div>
+  </div>
+  <button class="btn-ic" title="Fermer la notification">{{i:Character/close-small:16}}</button>
+ </div></div>
+</aside>
+</main>
+</body>
+</html>

@@ -10,9 +10,11 @@ isolés qui ne peuvent agir que sur ce qu'on leur a explicitement confié.
 Le but à long terme : démarrer sur un bureau graphique avec gestionnaire de
 fichiers, terminal, réseau, SSH et compilateur Rust.
 
-**État : 0.2.13 — jalon 1.2 terminé.** Les jalons 1.1 (démarrage) et 1.2
-(mémoire du noyau), premiers des huit de l'étape 1, sont terminés ; les
-versions 0.1.0 et 0.2.5 les publient. Silex démarre sous QEMU, gère
+**État : 0.2.14 — jalon 1.2 terminé.** Les jalons 1.1 (démarrage) et 1.2
+(mémoire du noyau), premiers des huit de l'étape 1, sont terminés : 0.1.0
+est publiée sur GitHub, 0.2.5 (fin du jalon 1.2) et les versions
+suivantes sont locales — rien d'autre n'est poussé avant que le bureau
+fonctionne. Silex démarre sous QEMU, gère
 lui-même sa mémoire, se vérifie, écrit sur le port série et sait passer la
 main à un autre système. Il n'y a pas encore de bureau, ni de processus, ni
 de fichiers : le noyau affiche ses contrôles puis arrête la machine.
@@ -95,7 +97,7 @@ particuliers) :
 ```text
 BdsDxe: loading Boot0002 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
 BdsDxe: starting Boot0002 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
-silex 0.2.13
+silex 0.2.14
 memory: 249 MiB usable
 paging: lower half unmapped
 paging: physmap aliases checked (27 pages)
@@ -309,3 +311,13 @@ L'étape 1 est découpée en huit jalons ; le jalon 1.N donne la version
 
 Double licence, au choix : [MIT](LICENSE-MIT) ou
 [Apache-2.0](LICENSE-APACHE).
+
+Ressources tierces, sous leur propre licence (charte et maquettes du
+bureau, `docs/design/desktop/`, pas encore livrées dans le système) :
+icônes IconPark — Copyright 2019-present Bytedance Inc. — Apache License
+2.0, fichiers intacts, images dérivées par des retouches déclarées ;
+polices Atkinson Hyperlegible Next — Copyright 2020-2024 The Atkinson
+Hyperlegible Next Project Authors — et JetBrains Mono — Copyright 2020
+The JetBrains Mono Project Authors — sous SIL Open Font License 1.1.
+Mentions complètes dans le fichier `NOTICE`, origine et versions dans
+[docs/dependencies.md](docs/dependencies.md).

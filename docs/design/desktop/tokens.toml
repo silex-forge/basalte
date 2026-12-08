@@ -1,0 +1,443 @@
+# Jetons de conception de Silex — fichier versé, dérivé de outils/sources.toml
+# (couleurs) et outils/dimensions.toml (géométrie). Ne pas éditer à la main :
+# modifier ces sources, puis relancer la dérivation (aujourd'hui
+# outils/construire.py, outil de documentation ; au premier jalon du bureau,
+# l'outil de construction du projet, xtask).
+# Couleurs : sRGB, hexadécimal #RRGGBB, toujours opaques.
+#
+# Chargement par la boîte à outils (interface de thème) :
+#   palette(schéma, thème) = [theme.<thème>.neutre] + [theme.<thème>.etat]
+#                          + [schema.<schéma>.<thème>]
+# Les noms de champ des trois tables sont disjoints : on les fusionne en
+# une seule table plate de couleurs, indexée par nom de jeton. Le terminal
+# lit en plus [theme.<thème>.terminal]. Les tables sans thème ([espace],
+# [trait], [pan], [strate], [hauteur], [icone], [police], [texte],
+# [mouvement]) valent pour toutes les combinaisons. `cadre_systeme` est
+# réservé au compositeur et au courtier d'autorisations : la boîte à outils
+# ne l'expose jamais aux applications.
+
+[meta]
+version = "0.1.0"
+schema_par_defaut = "etincelle"
+theme_par_defaut = "sombre"
+schemas = ["etincelle", "malachite", "chrysocolle", "lapis", "amethyste", "graphite"]
+themes = ["sombre", "clair"]
+
+[theme.sombre.neutre]
+bureau = "#181C21"
+surface = "#1F2329"
+champ = "#191D22"
+eleve = "#282D32"
+survol = "#32373D"
+systeme = "#2D3238"
+bordure = "#3F444A"
+bordure_forte = "#7B8187"
+strate = "#080D11"
+motif = "#1F2329"
+texte = "#E7EEF5"
+texte_doux = "#B0B7BD"
+texte_inactif = "#6F757B"
+cadre_systeme = "#E7EEF5"
+
+[theme.sombre.etat]
+danger = "#F47B74"
+sur_danger = "#181C21"
+
+[theme.sombre.terminal]
+fond = "#191D22"
+texte = "#E7EEF5"
+noir = "#2E3339"
+blanc = "#B8BEC5"
+noir_vif = "#81878D"
+blanc_vif = "#EFF6FD"
+rouge = "#F4928A"
+rouge_vif = "#FFB5AE"
+vert = "#7FC581"
+vert_vif = "#92E194"
+jaune = "#D1AC4E"
+jaune_vif = "#EEC55B"
+bleu = "#7CB4FC"
+bleu_vif = "#A7CEFF"
+magenta = "#DC95D5"
+magenta_vif = "#FBAAF3"
+cyan = "#30C8CF"
+cyan_vif = "#3AE4EC"
+
+[theme.clair.neutre]
+bureau = "#CDD0D2"
+surface = "#F4F7FA"
+champ = "#FFFFFF"
+eleve = "#FFFFFF"
+survol = "#E5E8EB"
+systeme = "#E2E5E8"
+bordure = "#D0D3D6"
+bordure_forte = "#7B7D80"
+strate = "#9C9FA1"
+motif = "#C3C6C9"
+texte = "#1B1D1F"
+texte_doux = "#505355"
+texte_inactif = "#8A8C8F"
+cadre_systeme = "#1B1D1F"
+
+[theme.clair.etat]
+danger = "#B02A2D"
+sur_danger = "#FFFFFF"
+
+[theme.clair.terminal]
+fond = "#FFFFFF"
+texte = "#1B1D1F"
+noir = "#1D2227"
+blanc = "#B8BEC5"
+noir_vif = "#5E646A"
+blanc_vif = "#DFE5EC"
+rouge = "#A43B38"
+rouge_vif = "#951F22"
+vert = "#1E7729"
+vert_vif = "#006517"
+jaune = "#7B5F00"
+jaune_vif = "#674F00"
+bleu = "#2063B0"
+bleu_vif = "#0051A0"
+magenta = "#8E4088"
+magenta_vif = "#7E287A"
+cyan = "#007176"
+cyan_vif = "#005F63"
+
+[schema.etincelle]
+nom = "Étincelle"
+note = "Par défaut : l'étincelle jaune-orangé que le silex arrache à l'acier, sur le gris-bleu de la pierre."
+# sources OKLCH (teinte en degrés, chroma)
+teinte_accent = 68
+chroma_accent = 0.165
+teinte_1 = 70
+chroma_1 = 0.15
+teinte_2 = 255
+chroma_2 = 0.12
+teinte_3 = 250
+chroma_3 = 0.06
+
+[schema.etincelle.sombre]
+accent = "#FFA838"
+accent_survol = "#FFC484"
+sur_accent = "#221202"
+accent_bord = "#FFA838"
+encre = "#FFA838"
+focus = "#FFA838"
+selection = "#4C3213"
+icone_encre = "#F4E9DD"
+icone_1 = "#E69825"
+icone_2 = "#064180"
+icone_3 = "#D1E7FF"
+
+[schema.etincelle.clair]
+accent = "#FFA838"
+accent_survol = "#EC9400"
+sur_accent = "#221202"
+accent_bord = "#8B5500"
+encre = "#8B5500"
+focus = "#8B5500"
+selection = "#FCDBB9"
+icone_encre = "#322618"
+icone_1 = "#E69825"
+icone_2 = "#064180"
+icone_3 = "#D1E7FF"
+
+[schema.malachite]
+nom = "Malachite"
+note = "Le vert de la malachite et le cuivre dont elle naît."
+# sources OKLCH (teinte en degrés, chroma)
+teinte_accent = 158
+chroma_accent = 0.13
+teinte_1 = 158
+chroma_1 = 0.12
+teinte_2 = 30
+chroma_2 = 0.1
+teinte_3 = 60
+chroma_3 = 0.08
+
+[schema.malachite.sombre]
+accent = "#6CD79D"
+accent_survol = "#8BE9B4"
+sur_accent = "#041B0F"
+accent_bord = "#6CD79D"
+encre = "#6CD79D"
+focus = "#6CD79D"
+selection = "#223F2F"
+icone_encre = "#E1EFE6"
+icone_1 = "#61C28E"
+icone_2 = "#6E2920"
+icone_3 = "#FFDDC3"
+
+[schema.malachite.clair]
+accent = "#6CD79D"
+accent_survol = "#58C38B"
+sur_accent = "#041B0F"
+accent_bord = "#007346"
+encre = "#007346"
+focus = "#007346"
+selection = "#C9EBD6"
+icone_encre = "#1C2D23"
+icone_1 = "#61C28E"
+icone_2 = "#6E2920"
+icone_3 = "#FFDDC3"
+
+[schema.chrysocolle]
+nom = "Chrysocolle"
+note = "Turquoise minérale veinée de limonite jaune."
+# sources OKLCH (teinte en degrés, chroma)
+teinte_accent = 205
+chroma_accent = 0.11
+teinte_1 = 205
+chroma_1 = 0.1
+teinte_2 = 285
+chroma_2 = 0.12
+teinte_3 = 95
+chroma_3 = 0.1
+
+[schema.chrysocolle.sombre]
+accent = "#56D2DF"
+accent_survol = "#7BE4F0"
+sur_accent = "#001A1D"
+accent_bord = "#56D2DF"
+encre = "#56D2DF"
+focus = "#56D2DF"
+selection = "#1D3E41"
+icone_encre = "#DDEFF1"
+icone_1 = "#50BDC9"
+icone_2 = "#3E357E"
+icone_3 = "#F9E596"
+
+[schema.chrysocolle.clair]
+accent = "#56D2DF"
+accent_survol = "#3FBFCC"
+sur_accent = "#001A1D"
+accent_bord = "#00717A"
+encre = "#00717A"
+focus = "#00717A"
+selection = "#C5E9ED"
+icone_encre = "#162D30"
+icone_1 = "#50BDC9"
+icone_2 = "#3E357E"
+icone_3 = "#F9E596"
+
+[schema.lapis]
+nom = "Lapis"
+note = "Le bleu du lapis-lazuli et ses paillettes de pyrite dorée."
+# sources OKLCH (teinte en degrés, chroma)
+teinte_accent = 264
+chroma_accent = 0.14
+teinte_1 = 264
+chroma_1 = 0.14
+teinte_2 = 275
+chroma_2 = 0.12
+teinte_3 = 92
+chroma_3 = 0.12
+
+[schema.lapis.sombre]
+accent = "#9DBDFF"
+accent_survol = "#BAD1FF"
+sur_accent = "#0D1528"
+accent_bord = "#9DBDFF"
+encre = "#9DBDFF"
+focus = "#9DBDFF"
+selection = "#2B3852"
+icone_encre = "#E4EBF9"
+icone_1 = "#7FA9FF"
+icone_2 = "#323981"
+icone_3 = "#FFE38C"
+
+[schema.lapis.clair]
+accent = "#9DBDFF"
+accent_survol = "#7FA9FF"
+sur_accent = "#0D1528"
+accent_bord = "#395EB2"
+encre = "#395EB2"
+focus = "#395EB2"
+selection = "#D3E2FF"
+icone_encre = "#212938"
+icone_1 = "#7FA9FF"
+icone_2 = "#323981"
+icone_3 = "#FFE38C"
+
+[schema.amethyste]
+nom = "Améthyste"
+note = "Le violet de l'améthyste et le rose du quartz voisin."
+# sources OKLCH (teinte en degrés, chroma)
+teinte_accent = 305
+chroma_accent = 0.13
+teinte_1 = 305
+chroma_1 = 0.13
+teinte_2 = 300
+chroma_2 = 0.12
+teinte_3 = 350
+chroma_3 = 0.08
+
+[schema.amethyste.sombre]
+accent = "#D1A8FF"
+accent_survol = "#DEC3FF"
+sur_accent = "#1A1124"
+accent_bord = "#D1A8FF"
+encre = "#D1A8FF"
+focus = "#D1A8FF"
+selection = "#3D324B"
+icone_encre = "#EEE8F6"
+icone_1 = "#BE95EC"
+icone_2 = "#4D2F77"
+icone_3 = "#FFD8E9"
+
+[schema.amethyste.clair]
+accent = "#D1A8FF"
+accent_survol = "#BE95EC"
+sur_accent = "#1A1124"
+accent_bord = "#754D9E"
+encre = "#754D9E"
+focus = "#754D9E"
+selection = "#E8DAFA"
+icone_encre = "#2C2535"
+icone_1 = "#BE95EC"
+icone_2 = "#4D2F77"
+icone_3 = "#FFD8E9"
+
+[schema.graphite]
+nom = "Graphite"
+note = "Sans teinte : trois gris. Pour qui veut une interface sans couleur."
+# sources OKLCH (teinte en degrés, chroma)
+teinte_accent = 250
+chroma_accent = 0.0
+teinte_1 = 250
+chroma_1 = 0.0
+teinte_2 = 250
+chroma_2 = 0.0
+teinte_3 = 250
+chroma_3 = 0.0
+
+[schema.graphite.sombre]
+accent = "#BEBEBE"
+accent_survol = "#D1D1D1"
+sur_accent = "#161616"
+accent_bord = "#BEBEBE"
+encre = "#BEBEBE"
+focus = "#BEBEBE"
+selection = "#383838"
+icone_encre = "#EBEBEB"
+icone_1 = "#ABABAB"
+icone_2 = "#424242"
+icone_3 = "#E4E4E4"
+
+[schema.graphite.clair]
+accent = "#BEBEBE"
+accent_survol = "#ABABAB"
+sur_accent = "#161616"
+accent_bord = "#636363"
+encre = "#636363"
+focus = "#636363"
+selection = "#E1E1E1"
+icone_encre = "#292929"
+icone_1 = "#ABABAB"
+icone_2 = "#424242"
+icone_3 = "#E4E4E4"
+
+# ---------------------------------------------------------------
+# Géométrie, typographie, mouvement (copie de outils/dimensions.toml)
+# ---------------------------------------------------------------
+
+[espace]
+unite = 4            # toute dimension est un multiple de 4 (2 pour les détails)
+xs = 4
+s = 8
+m = 12
+l = 16
+xl = 24
+xxl = 32
+xxxl = 48
+
+[trait]
+bordure = 1          # unique épaisseur de contour
+arete_active = 2     # arête d'étincelle en haut de la fenêtre active
+focus = 2            # anneau de focus, tracé à l'intérieur du contour du contrôle
+marque_selection = 3 # barre verticale côté début de ligne (gauche en LTR, droite en RTL)
+
+# Les angles ne sont pas arrondis : ils sont taillés à 45° (« pans »).
+# Valeur = longueur du pan, mesurée sur chaque côté.
+[pan]
+fenetre = 6
+surface_flottante = 4  # menus, infobulles, notifications, demandes
+controle = 2           # boutons, champs, onglets, puces
+
+# L'ombre unique : une « strate » opaque, de la couleur `strate`, décalée
+# vers le bas, sans flou ni transparence. Coût : un rectangle plein.
+[strate]
+fenetre = 4
+surface_flottante = 2
+
+[hauteur]
+panneau_largeur = 56
+barre_titre = 36
+barre_outils = 44
+barre_etat = 28
+controle = 32
+controle_compact = 24
+ligne = 32
+ligne_dense = 28
+onglet = 32
+element_menu = 32
+cible_min = 24        # aucune cible de pointeur plus petite (WCAG 2.2 2.5.8)
+cible = 32            # taille de cible par défaut
+barre_defilement = 12
+poignee_defilement = 6
+poignee_defilement_survol = 8
+jauge = 8
+curseur_piste = 4
+curseur_poignee = 16
+
+[icone]
+# IconPark : grille de 48 unités, trait de 4 unités. Le trait est multiplié
+# par `facteur_trait` à la pré-rastérisation pour tomber sur des pixels
+# entiers : 1 px à 16, 2 px à 24 et 32, 4 px à 48 et 64. Taille 20 interdite.
+tailles = [16, 24, 32, 48, 64]
+facteur_trait = { "16" = 0.75, "24" = 1.0, "32" = 0.75, "48" = 1.0, "64" = 0.75 }
+multicolore_min = 24  # en dessous : forme « trait » monochrome seulement
+interface = 16        # barres d'outils, menus, barre de titre (boutons), puces
+liste = 24            # lignes de liste et de l'arbre portant un objet (dossier, application)
+liste_action = 16     # lignes de réglages, menus
+panneau = 32          # lanceurs du panneau
+grille = 48           # vue en grille du gestionnaire de fichiers, en-têtes de page
+vide = 64             # états vides
+
+[police]
+interface = "Atkinson Hyperlegible Next"
+chasse_fixe = "JetBrains Mono"
+graisses = [400, 600]
+# Polices de repli, dans l'ordre, chargées à la demande (paquets séparés).
+repli = ["Noto Sans", "Noto Sans Arabic", "Noto Sans Hebrew", "Noto Sans Devanagari", "Noto Sans Thai", "Noto Sans CJK"]
+
+# taille / interligne en px à 1×, graisse
+[police.echelle]
+legende   = { taille = 12, interligne = 16, graisse = 400 }
+corps     = { taille = 14, interligne = 20, graisse = 400 }
+corps_fort = { taille = 14, interligne = 20, graisse = 600 }
+titre     = { taille = 16, interligne = 24, graisse = 600 }
+entete    = { taille = 20, interligne = 28, graisse = 600 }
+affichage = { taille = 28, interligne = 36, graisse = 600 }
+code      = { taille = 13, interligne = 20, graisse = 400 }
+code_petit = { taille = 12, interligne = 16, graisse = 400 }
+
+# Règles de longueur de texte (localisation). Toutes les largeurs en px à 1×.
+[texte]
+bouton_min = 64            # un bouton n'est jamais plus étroit
+bouton_max = 320           # au-delà : passage à la ligne (boutons de choix) ou troncature + infobulle
+onglet_min = 64
+onglet_max = 240           # onglet actif : min(240, 60 % de la barre) ; inactifs tronqués + infobulle
+entete_tableau_lignes = 2  # puis troncature + infobulle
+element_menu_max = 360     # au-delà : troncature + infobulle (le raccourci n'est jamais tronqué)
+titre_fenetre_min_app = 96 # nom de l'application gardé au moins sur 96 px ; le titre du document cède d'abord
+demande_largeur = 400      # demande d'autorisation : largeur fixe, hauteur libre (le texte passe à la ligne)
+marge_interligne_min = 1.4 # interligne ≥ 1,4 × taille pour les écritures à marques hautes (vietnamien, thaï, dévanagari)
+
+[mouvement]
+# Toujours facultatif : l'interface est complète sans aucune animation.
+active_par_defaut = true
+court = 80           # ms — survol, pression
+moyen = 120          # ms — ouverture d'un menu, d'une notification
+courbe = "sortie"    # décélération simple (cubique), jamais de rebond
+delai_demande = 500  # ms — boutons d'une demande d'autorisation inactifs à l'apparition

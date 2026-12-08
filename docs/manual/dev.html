@@ -15,7 +15,7 @@
     <p class="brand">
       <a href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><path class="logo-stone" d="M5 22 10 9.5 20 6.5 26.5 14.5 23.5 25.5 11.5 27.5Z"/><path class="logo-spark" d="M25 1.5l1.3 3.4 3.4 1.3-3.4 1.3L25 10.9l-1.3-3.4-3.4-1.3 3.4-1.3z"/></svg>Silex</a>
       <span class="sub">Manuel</span>
-      <span class="version">0.2.13</span>
+      <span class="version">0.2.14</span>
     </p>
     <nav class="site-nav" aria-label="Pages du manuel">
       <ul>
@@ -131,7 +131,7 @@
           </table>
         </div>
         <p><code>default-members</code> ne contient que <code>xtask</code> et les crates <code>lib/*</code> : un <code>cargo test</code> à la racine ne compile que ce qui tourne sur l'hôte. Le noyau, le chargeur et <code>silex-testos</code> ne se compilent qu'avec leur cible, par <code>xtask</code> ou par les étapes <code>clippy-*</code> de <code>check</code>.</p>
-        <p>Autres fichiers : <code>Cargo.toml</code> (espace de travail, version unique, lints), <code>rust-toolchain.toml</code>, <code>.cargo/config.toml</code> (alias <code>xtask</code>, relocalisation statique du noyau), <code>docs/dependencies.md</code> (dépendances tierces et leur raison), <code>docs/design/</code> (conception), <code>docs/plans/</code> (plans d'implémentation), <code>CHANGELOG.md</code>.</p>
+        <p>Autres fichiers : <code>Cargo.toml</code> (espace de travail, version unique, lints), <code>rust-toolchain.toml</code>, <code>.cargo/config.toml</code> (alias <code>xtask</code>, relocalisation statique du noyau), <code>docs/dependencies.md</code> (dépendances et ressources tierces, leur raison, leur licence), <code>docs/design/</code> (conception), <code>docs/design/desktop/</code> (charte graphique du bureau : <code>charte.md</code>, jetons <code>tokens.toml</code>, sources des jetons et retouches déclarées des icônes dans <code>outils/*.toml</code>, gabarits des maquettes dans <code>mockups/src/</code>, icônes IconPark et polices avec leurs licences et leurs <code>NOTICE</code> ; <code>outils/construire.py</code> et <code>outils/capturer.sh</code> sont des outils de documentation en Python et Chromium, pas des étapes de construction, et leurs sorties — pages des maquettes, captures — ne sont pas versées), <code>docs/plans/</code> (plans d'implémentation), <code>CHANGELOG.md</code>, <code>NOTICE</code> (mentions des ressources tierces).</p>
         <figure class="diagram">
           <svg viewBox="0 0 760 360" role="img" aria-labelledby="dep-t dep-d">
             <title id="dep-t">Graphe des dépendances entre crates</title>

@@ -1,0 +1,29 @@
+Polices du bureau de Silex
+==========================
+
+Les deux polices sont recopiées sans modification depuis le dépôt Google
+Fonts (https://github.com/google/fonts), copiées le 7 décembre 2026.
+Chaque fichier est identique octet pour octet à celui du dépôt amont
+(empreintes Git comparées le 7 décembre 2026).
+
+Atkinson Hyperlegible Next
+  Auteur    : Braille Institute of America
+  Fichier   : AtkinsonHyperlegibleNext[wght].ttf (police variable, version 2.001)
+  Amont     : google/fonts, ofl/atkinsonhyperlegiblenext/
+              dernier commit sur ce dossier : afbb27a87bc4be2b0005e17c144831438e82ab37 (18 novembre 2026)
+  Licence   : SIL Open Font License 1.1, texte dans OFL-AtkinsonHyperlegibleNext.txt
+              (identique à ofl/atkinsonhyperlegiblenext/OFL.txt)
+
+JetBrains Mono
+  Auteur    : JetBrains s.r.o.
+  Fichier   : JetBrainsMono[wght].ttf (police variable, version 2.211)
+  Amont     : google/fonts, ofl/jetbrainsmono/
+              dernier commit sur ce dossier : 5b2a790a0441798066e4271b1052c4aa2237eeee (2 décembre 2026)
+  Licence   : SIL Open Font License 1.1, texte dans OFL-JetBrainsMono.txt
+              (identique à ofl/jetbrainsmono/OFL.txt)
+
+Modifications : aucune. Les fichiers de licence ont été renommés (OFL.txt
+-> OFL-<famille>.txt) pour tenir dans un même dossier ; leur contenu est
+inchangé. Si Silex réduit plus tard les polices à un sous-ensemble de
+glyphes, la police dérivée devra changer de nom si elle porte un nom
+réservé (OFL, § 3) et être mentionnée ici.

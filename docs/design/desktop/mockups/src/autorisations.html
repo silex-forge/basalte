@@ -1,0 +1,18 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>Silex — autorisations</title>
+<link rel="stylesheet" href="tokens.css">
+<link rel="stylesheet" href="silex.css">
+</head>
+<body>
+<div class="legende-page racine" data-theme="sombre" data-schema="{{schema}}">
+  <h1 class="entete">Autorisations : demandes, indicateurs, sélecteur de fichiers</h1>
+  <p class="doux">Six scènes de 1440 × 900 (une seule demande à l'écran à la fois) : <a href="#demande-sombre" style="color:var(--encre)">demande, sombre</a>, <a href="#demande-clair" style="color:var(--encre)">demande, clair</a>, <a href="#selecteur-sombre" style="color:var(--encre)">sélecteur, sombre</a>, <a href="#selecteur-clair" style="color:var(--encre)">sélecteur, clair</a>, <a href="#parefeu-sombre" style="color:var(--encre)">demande du pare-feu, sombre</a>, <a href="#parefeu-clair" style="color:var(--encre)">demande du pare-feu, clair</a>. Pour la démonstration, une bulle d'indicateurs et une demande sont ouvertes en même temps.</p>
+</div>
+{{themes:scene-demande.part.html}}
+{{themes:scene-selecteur.part.html}}
+{{themes:scene-demande-parefeu.part.html}}
+</body>
+</html>

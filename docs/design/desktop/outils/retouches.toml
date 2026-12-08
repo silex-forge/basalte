@@ -1,0 +1,55 @@
+# Retouches déclarées des icônes IconPark (licence Apache-2.0, § 4 b : les
+# fichiers modifiés portent la mention de leur modification ; voir NOTICE).
+#
+# Les SVG d'origine restent intacts dans mockups/icons/iconpark/ ; les
+# retouches sont appliquées à la construction, dans cet ordre :
+#   1. les retouches de ce fichier (icônes dont le dessin n'a pas de traits
+#      intérieurs, emplacement C) ;
+#   2. la règle du cœur (charte 5.2) : si le dessin n'a pas d'emplacement D,
+#      une plaque rectangulaire D est posée sous chaque groupe de traits
+#      intérieurs C, à 4 unités autour d'eux et à 3 unités du bord du corps B.
+#
+# Indices = rang de l'élément dans le SVG d'origine (0 = premier).
+#   remplir = { "<indice>" = "<emplacement>" }  remplissage d'un élément existant
+#   tracer  = { "<indice>" = "<emplacement>" }  trait d'un élément existant
+#   ajouter = [ { avant = <indice>, balise = ..., attributs SVG, fill / stroke } ]
+#             élément nouveau, inséré avant l'élément <indice> (trait de 4 unités)
+# Emplacements : A contour, B corps, C traits intérieurs, D cœur.
+
+# Dossier ouvert : le dos devient le cœur pâle, un trait intérieur sur la face.
+[icone."Office/folder-open"]
+remplir = { "0" = "D" }
+ajouter = [ { avant = 2, balise = "path", d = "M12 31H36", stroke = "C" } ]
+
+# Bloc-notes : la page prend le corps, deux lignes d'écriture (la règle du cœur pose la plaque).
+[icone."Office/notepad"]
+remplir = { "0" = "B" }
+ajouter = [ { avant = 2, balise = "path", d = "M17 24H33", stroke = "C" },
+            { avant = 2, balise = "path", d = "M17 32H27", stroke = "C" } ]
+
+# Image : ciel pâle (cadre), soleil du corps, montagne en couleur 2.
+[icone."Office/picture"]
+remplir = { "0" = "D", "2" = "C" }
+
+# Archive : page pâle, bandeau du corps, sigle en traits intérieurs.
+[icone."Office/file-zip"]
+remplir = { "4" = "B" }
+tracer = { "5" = "C", "6" = "C", "7" = "C", "8" = "C" }
+ajouter = [ { avant = 0, balise = "path", d = "M10 4H30L38 14V44H10Z", fill = "D" } ]
+
+# Micro : creux du pied en cœur pâle, derrière la capsule ; grille de la capsule en traits intérieurs.
+[icone."Music/voice"]
+ajouter = [ { avant = 0, balise = "path", d = "M9 23C9 31.2843 15.7157 38 24 38C32.2843 38 39 31.2843 39 23Z", fill = "D" },
+            { avant = 1, balise = "path", d = "M21 14H27", stroke = "C" },
+            { avant = 1, balise = "path", d = "M21 21H27", stroke = "C" } ]
+
+# Internet : globe du corps, fuseau central pâle, méridiens et parallèles en couleur 2.
+[icone."Travel/earth"]
+remplir = { "0" = "B", "2" = "D" }
+tracer = { "1" = "C", "2" = "C", "3" = "C", "4" = "C" }
+
+# Pare-feu : mur du corps, assises basses pâles, joints horizontaux en couleur 2.
+[icone."Build/great-wall"]
+remplir = { "0" = "B" }
+tracer = { "1" = "C", "2" = "C" }
+ajouter = [ { avant = 1, balise = "rect", x = 6, y = 26, width = 36, height = 12, fill = "D" } ]

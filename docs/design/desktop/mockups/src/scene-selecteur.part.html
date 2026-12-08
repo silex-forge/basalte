@@ -1,0 +1,70 @@
+<main class="scene racine" id="selecteur-{{theme}}" data-theme="{{theme}}" data-schema="{{schema}}" aria-label="Sélecteur de fichiers, thème {{theme}}">
+{{part:motif.part.html}}
+<nav class="panneau" aria-label="Panneau">
+  <button class="pn-bouton">{{part:marque.part.html}}</button>
+  <div class="pn-sep"></div>
+  <button class="pn-bouton">{{i:Office/folder-open:32}}</button>
+  <button class="pn-bouton"><span class="marque-ouverte active"></span>{{i:Office/notepad:32}}</button>
+    <div class="espace"></div>
+  <span class="pn-etat demande" title="Une demande attend votre réponse">{{i:Safe/protect:16}}</span>
+  <div class="pn-sep"></div>
+  <span class="pn-etat">{{i:Hardware/ethernet-on:16}}</span>
+  <div class="horloge">22<br>44<span class="legende">lun. 7</span></div>
+</nav>
+
+<!-- Éditeur de texte, qui a demandé un fichier -->
+<section class="flottant f6 fenetre en-demande" style="left:80px;top:32px;width:820px;height:640px">
+ <div class="cadre"><div class="dedans">
+  <header class="barre-titre">{{i:Office/notepad:24}}<span class="app">Éditeur de texte</span><span class="filet"></span><span class="titre-doc">Choix d'un fichier en cours</span><span class="espace"></span>
+    <span class="puce demande">{{i:Office/document-folder:16}}Ouvrir ?</span><span class="filet"></span>
+    <button class="btn-fen" title="Réduire">{{i:Character/minus:16}}</button><button class="btn-fen" title="Agrandir">{{i:Edit/full-screen:16}}</button><button class="btn-fen fermer" title="Fermer">{{i:Character/close-small:16}}</button></header>
+  <div class="term" style="font-size:13px;color:var(--texte-doux)">Aucun fichier ouvert.</div>
+ </div></div>
+</section>
+<div class="attache" style="left:766px;top:62px;height:34px;z-index:4"></div>
+
+<!-- Sélecteur de fichiers système (« powerbox ») -->
+<section class="flottant f6" style="left:112px;top:96px;width:812px;height:600px;z-index:4" role="dialog" aria-label="Sélecteur de fichiers">
+ <div class="cadre systeme"><div class="dedans">
+  <div class="bande-systeme">{{i:Safe/protect:16}}<span class="qui">Silex</span><span>Sélecteur de fichiers</span><span class="repere">{{i:Safe/key:16}}Votre repère : <b>galet</b></span></div>
+  <div style="padding:12px 16px;border-bottom:1px solid var(--bordure);display:flex;align-items:center;gap:12px">
+    {{i:Office/notepad:24}}<div class="sys-titre">Choisir le fichier à ouvrir dans <q class="app-cite">Éditeur de texte</q></div>
+  </div>
+  <div class="outils" style="background:var(--eleve)">
+    <button class="btn-ic">{{i:Arrows/left:16}}</button><button class="btn-ic">{{i:Arrows/up:16}}</button>
+    <div class="fil"><span>Dossier personnel</span><span class="sep">{{i:Arrows/right:16}}</span><span class="courant">Documents</span></div>
+    <span class="espace"></span>
+    <div class="champ" style="width:220px">{{i:Base/search:16}}<span class="indice">Rechercher dans Documents</span></div>
+  </div>
+  <div style="display:flex;flex:1;min-height:0">
+    <div class="cote" style="width:200px;background:var(--eleve)">
+      <div class="ligne titre-groupe">Mes fichiers</div>
+      <div class="ligne">{{i:Base/home:16}}Dossier personnel</div>
+      <div class="ligne choisie">{{i:Office/document-folder:16:trait choisi-ic}}<span class="fort">Documents</span></div>
+      <div class="ligne">{{i:Office/folder-download:16}}Téléchargements</div>
+      <div class="ligne">{{i:Office/folder-code:16}}Projets</div>
+    </div>
+    <div class="liste" style="flex:1">
+      <div class="ligne">{{i:Office/folder-close:24}}Factures<span class="doux">8 éléments</span></div>
+      <div class="ligne">{{i:Office/file-text:24}}lettre-au-syndic.txt<span class="doux">3,4&nbsp;ko, hier</span></div>
+      <div class="ligne choisie focus">{{i:Office/file-text:24}}<span class="fort">notes-de-reunion.txt</span><span class="doux">5,2&nbsp;ko, aujourd'hui</span></div>
+      <div class="ligne">{{i:Office/file-code:24}}plan-du-panneau.md<span class="doux">11&nbsp;ko, 2 déc.</span></div>
+      <div class="ligne">{{i:Office/picture:24}}galet.png<span class="doux">340&nbsp;ko, 28 nov.</span></div>
+      <div class="ligne inactif">{{i:Office/file-zip:24:trait}}sauvegarde.tar<span class="doux">ne s'ouvre pas en texte</span></div>
+    </div>
+  </div>
+  <div style="padding:12px 16px;border-top:1px solid var(--bordure);display:flex;flex-direction:column;gap:12px;background:var(--eleve)">
+    <div style="display:flex;align-items:center;gap:12px">
+      <span class="fort">Accès donné</span>
+      <div class="segment"><span>Lecture seule</span><span class="oui">Lecture et modification</span></div>
+    </div>
+    <div style="display:flex;align-items:center;gap:8px">
+      <span class="detail" style="font-size:14px;line-height:20px">{{i:Character/info:16}}Éditeur de texte pourra lire et modifier ce fichier, et rien d'autre.</span>
+      <span class="espace"></span>
+      <button class="bouton">Annuler</button><button class="bouton principal">Ouvrir notes-de-reunion.txt</button>
+    </div>
+  </div>
+ </div></div>
+</section>
+
+</main>

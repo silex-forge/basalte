@@ -15,7 +15,7 @@
     <p class="brand">
       <a href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><path class="logo-stone" d="M5 22 10 9.5 20 6.5 26.5 14.5 23.5 25.5 11.5 27.5Z"/><path class="logo-spark" d="M25 1.5l1.3 3.4 3.4 1.3-3.4 1.3L25 10.9l-1.3-3.4-3.4-1.3 3.4-1.3z"/></svg>Silex</a>
       <span class="sub">Manuel</span>
-      <span class="version">0.2.13</span>
+      <span class="version">0.2.14</span>
     </p>
     <nav class="site-nav" aria-label="Pages du manuel">
       <ul>
@@ -60,7 +60,7 @@
 
       <section aria-labelledby="etat">
         <h2 id="etat">Où en est le projet</h2>
-        <p>Les <strong>jalons 1.1 et 1.2</strong>, premiers de la première étape (le noyau), sont terminés ; les versions 0.1.0 et 0.2.5 les publient. Concrètement, Silex sait aujourd'hui ceci :</p>
+        <p>Les <strong>jalons 1.1 et 1.2</strong>, premiers de la première étape (le noyau), sont terminés : la version 0.1.0 est publiée, la version 0.2.5 (fin du jalon 1.2) et les suivantes sont locales. Concrètement, Silex sait aujourd'hui ceci :</p>
         <ul>
           <li>Le chargeur UEFI de Silex démarre sous QEMU avec le micrologiciel OVMF. S'il trouve d'autres systèmes déclarés au micrologiciel, il affiche un menu texte et sait les lancer.</li>
           <li>Il charge le noyau, construit ses tables de pages et lui passe la main.</li>
@@ -142,8 +142,9 @@
 
       <section aria-labelledby="version">
         <h2 id="version">Version et licence</h2>
-        <p>Ce manuel décrit la version indiquée dans l'en-tête de chaque page, qui est celle de l'espace de travail Cargo (<code>[workspace.package] version</code> du <code>Cargo.toml</code> racine). Chaque modification du dépôt porte sa propre version SemVer et une entrée dans <code>CHANGELOG.md</code>. Le jalon 1.<var>N</var> de l'étape 1 correspond à la version 0.<var>N</var>.0 : la première version publiée sera la 0.1.0.</p>
+        <p>Ce manuel décrit la version indiquée dans l'en-tête de chaque page, qui est celle de l'espace de travail Cargo (<code>[workspace.package] version</code> du <code>Cargo.toml</code> racine). Chaque modification du dépôt porte sa propre version SemVer et une entrée dans <code>CHANGELOG.md</code>. Le jalon 1.<var>N</var> de l'étape 1 correspond à la version 0.<var>N</var>.0. Seule la version 0.1.0 est publiée sur GitHub : jusqu'à ce que le bureau fonctionne (étape 6), toutes les versions suivantes restent locales au dépôt, chacune avec son entrée du journal et ce manuel à jour.</p>
         <p>Silex est distribué sous double licence, au choix de l'utilisateur : MIT ou Apache-2.0 (fichiers <code>LICENSE-MIT</code> et <code>LICENSE-APACHE</code> à la racine du dépôt).</p>
+        <p>Le dépôt contient aussi des ressources tierces, sous leur propre licence, qui servent pour l'instant la charte et les maquettes du bureau (<code>docs/design/desktop/</code>) : les icônes IconPark (Apache-2.0, © Bytedance Inc. ; fichiers intacts, images dérivées à la construction par des retouches déclarées) et les polices Atkinson Hyperlegible Next et JetBrains Mono (SIL Open Font License 1.1). Leurs mentions sont réunies dans le fichier <code>NOTICE</code> à la racine ; leur origine, leur version et leurs modifications dans <code>docs/dependencies.md</code>. Aucune n'est encore livrée dans le système.</p>
       </section>
 
       <section aria-labelledby="ce-manuel">

@@ -1,5 +1,42 @@
 # Changelog
 
+## 0.2.14 — 2026-12-08 · « Charte graphique du bureau, icônes et polices »
+
+- **Charte du bureau versée** dans `docs/design/desktop/` : `charte.md`
+  (intention, couleurs des deux thèmes et des six schémas, typographie,
+  grille, icônes, composants et états, sécurité visible — demandes
+  d'autorisation, indicateurs, sélecteur, pare-feu, stockage —,
+  Réglages, localisation, besoins de la boîte à outils) et son
+  `README.md`. Demande d'autorisation : quatre choix dans l'ordre
+  « Refuser », « Cette fois », « Tant que l'application est ouverte »,
+  « Toujours », focus initial sur « Refuser », `Entrée` n'accorde rien.
+  Fichiers ne lit pas les dossiers des autres applications : leur
+  gestion est dans Réglages › Applications.
+- **Sources versées** : `tokens.toml` (jetons que lira la boîte à
+  outils), `outils/sources.toml`, `outils/dimensions.toml`,
+  `outils/retouches.toml` (retouches déclarées de sept icônes), gabarits
+  des maquettes (`mockups/src/`) et `mockups/silex.css`.
+  `outils/construire.py` et `outils/capturer.sh` sont versés comme
+  outils de documentation (Python, Chromium), pas comme étapes de
+  construction : `cargo xtask check` n'en dépend pas, et la dérivation
+  passe dans `xtask` au jalon 6.1. Les pages assemblées, `tokens.css`
+  et les captures se régénèrent et sont ignorées par Git
+  (`.gitignore`) ; `construire.py` relancé redonne `tokens.toml` et
+  `charte.md` à l'octet près.
+- **Ressources tierces** : 73 icônes IconPark (Apache-2.0, commit amont
+  `8dc132da`, fichiers intacts, modifications des images dérivées
+  déclarées dans `mockups/icons/NOTICE`) et les polices Atkinson
+  Hyperlegible Next 2.001 et JetBrains Mono 2.211 (SIL OFL 1.1, sans
+  modification), avec leurs licences et leurs `NOTICE`. Nouveau fichier
+  `NOTICE` à la racine ; `docs/dependencies.md` gagne les sections
+  « Ressources tierces » (origine, commit, licence, modifications,
+  raison) et « Outils de conception », et la règle : une licence
+  « à vérifier » l'est au jalon qui introduit la dépendance.
+- **Publication** : seule 0.1.0 est publiée ; les versions suivantes
+  restent locales jusqu'au bureau (manuel, page d'accueil).
+- README (licence et ressources tierces), manuel (accueil : version et
+  licence ; guide du développeur : carte du dépôt).
+
 ## 0.2.13 — 2026-12-07 · « Silex avec 8 Gio de mémoire »
 
 - **Scénario `big-memory`** (rapide) : le noyau et le chargeur ordinaires,
