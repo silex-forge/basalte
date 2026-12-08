@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.4.23 — 2026-12-08 · « Chaque fil a son état étendu, ses bases et sa barrière »
+
+Jalon 1.5, tâche 5, deuxième pas : contexte d'un fil hors de sa
+`TrapFrame`.
+
+- **`silex-cap`** : `thread_new(p, xsave_bytes)` prend une zone XSAVE
+  (case de slab de 1 à 2048 octets, alignée sur 64, payée par le
+  processus) ; `thread_xsave`, `thread_fs_base`. La zone est rendue au
+  compte noté dans le fil (`free_paid`) : `XSAVE` écrit la zone entière,
+  aucun mot du noyau n'y est rangé.
+- **Noyau, `context`** : zone neuve remplie du gabarit avec `XSTATE_BV`
+  à zéro (état initial, rien du démarrage) ; au passage à un autre fil,
+  `XSAVEOPT` (à défaut `XSAVE`) range l'état chargé, `XRSTOR` charge le
+  suivant ; `FS_BASE` = base du fil, `KERNEL_GS_BASE` = 0. Contrôle du
+  démarrage : la valeur que l'autotest de l'anneau 3 laisse dans `xmm0`
+  ne doit pas atteindre `init`.
+- **Noyau, `entry`** : toute sortie vers un espace autre que le dernier
+  (racine rendue comprise, `forget_space`) passe par IBPB s'il existe et
+  remplit le RSB (seize tours de deux `call`, `lfence`, comme Linux) ;
+  contrôle du démarrage sur la sortie vers `init`.
+
 ## 0.4.22 — 2026-12-08 · « init tourne à l'anneau 3 dans son espace »
 
 Jalon 1.5, tâche 5, premier pas : objet `Thread`, répartiteur des appels

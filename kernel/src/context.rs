@@ -1,0 +1,121 @@
+//! Contexte d'un fil hors de sa `TrapFrame` (jalon 1.5) : état étendu
+//! (x87, SSE, AVX : zone XSAVE du fil), base de `FS` et base de `GS` de
+//! l'utilisateur. Le noyau, compilé sans SSE, ne touche jamais ces
+//! registres : l'état du dernier fil reste dans le cœur pendant les
+//! entrées, et n'est rangé qu'au passage à un autre fil.
+//!
+//! - [`switch_to`] : avant la sortie vers un fil qui n'est pas celui dont
+//!   l'état est chargé, `XSAVEOPT` (ou `XSAVE`) range l'état chargé dans la
+//!   zone de son fil, puis `XRSTOR` charge celle du suivant (tous les
+//!   composants de `XCR0` : rien du fil précédent ne reste) ; `FS_BASE`
+//!   reçoit la base du fil, `KERNEL_GS_BASE` (la base de `GS` que `swapgs`
+//!   rendra à l'utilisateur) 0.
+//! - [`forget`] : le fil chargé est fini ; son état n'est rangé nulle part.
+//!
+//! MSR : `IA32_FS_BASE` 0xC000_0100, `IA32_KERNEL_GS_BASE` 0xC000_0102
+//! (Linux, `arch/x86/include/asm/msr-index.h`).
+
+use core::arch::asm;
+use core::sync::atomic::{AtomicU64, Ordering};
+
+use silex_boot_info::PHYS_OFFSET;
+
+use crate::{cpu, features};
+
+const MSR_FS_BASE: u32 = 0xC000_0100;
+const MSR_KERNEL_GS_BASE: u32 = 0xC000_0102;
+
+/// Décalage de `XSTATE_BV` dans l'en-tête XSAVE (SDM vol. 1, 13.4.2).
+const XSTATE_BV: usize = 512;
+
+/// Zone XSAVE (adresse physique) dont l'état est dans les registres du
+/// cœur 0 (les autres cœurs : jalon 1.8) ; 0 : aucune, l'état chargé
+/// n'appartient à aucun fil vivant (démarrage, autotest de l'anneau 3, fil
+/// fini).
+static LOADED: AtomicU64 = AtomicU64::new(0);
+
+/// Remplit la zone XSAVE neuve `area` (adresse physique, alignée sur 64
+/// octets, `xsave_size` octets, à personne d'autre) d'après le gabarit,
+/// `XSTATE_BV` à zéro : `XRSTOR` mettra chaque composant dans son état
+/// initial (`MXCSR` vient de la zone : 0x1F80), rien du démarrage n'y
+/// passe.
+pub fn init_area(area: u64) {
+    let size = features::get().xsave_size as usize;
+    // SAFETY: contrat ci-dessus : la zone est dans la projection physique,
+    // à personne d'autre, de `size` octets ; le gabarit en fait au moins
+    // autant (`features::init`) et ne se recouvre pas avec elle.
+    unsafe {
+        let dst = (PHYS_OFFSET + area) as *mut u8;
+        core::ptr::copy_nonoverlapping(features::xsave_template(), dst, size);
+        dst.add(XSTATE_BV).cast::<u64>().write(0);
+    }
+}
+
+/// Passe au fil de zone XSAVE `area` (adresse physique, 0 : l'autotest de
+/// l'anneau 3, sans objet `Thread`, qui reçoit le gabarit) et de base de
+/// `FS` `fs_base` (canonique). Avant la sortie vers ce fil, interruptions
+/// masquées ou non.
+pub fn switch_to(area: u64, fs_base: u64) {
+    let loaded = LOADED.load(Ordering::Relaxed);
+    if area == 0 || loaded != area {
+        if loaded != 0 {
+            save(loaded);
+        }
+        if area == 0 {
+            restore(features::xsave_template() as u64);
+        } else {
+            restore(PHYS_OFFSET + area);
+        }
+        LOADED.store(area, Ordering::Relaxed);
+    }
+    // SAFETY: MSR d'architecture en mode long ; `fs_base` est canonique
+    // (contrat), 0 l'est : `wrmsr` ne faute pas.
+    unsafe {
+        cpu::wrmsr(MSR_FS_BASE, fs_base);
+        cpu::wrmsr(MSR_KERNEL_GS_BASE, 0);
+    }
+}
+
+/// Le fil dont l'état est chargé est fini : son état n'est rangé nulle
+/// part, et sa zone peut être rendue.
+pub fn forget() {
+    LOADED.store(0, Ordering::Relaxed);
+}
+
+/// Range l'état chargé dans la zone `area` (adresse physique).
+fn save(area: u64) {
+    let at = PHYS_OFFSET + area;
+    // SAFETY: `area` est la zone du fil chargé, vivant (`forget` est appelé
+    // avant qu'une zone ne soit rendue), alignée sur 64 octets, de
+    // `xsave_size` octets ; `XCR0` est posé, `CR4.OSXSAVE` levé. Masque
+    // tout à 1 : `XCR0` borne les composants rangés.
+    unsafe {
+        if features::get().xsaveopt {
+            asm!("xsaveopt64 [{a}]", a = in(reg) at, in("eax") u32::MAX, in("edx") u32::MAX, options(nostack));
+        } else {
+            asm!("xsave64 [{a}]", a = in(reg) at, in("eax") u32::MAX, in("edx") u32::MAX, options(nostack));
+        }
+    }
+}
+
+/// Charge l'état de la zone à l'adresse virtuelle `at`.
+fn restore(at: u64) {
+    // SAFETY: `at` est le gabarit ou une zone de fil (projection physique),
+    // alignée sur 64 octets, écrite par `XSAVE`/`XSAVEOPT` ou par
+    // `init_area` : en-tête valide, `MXCSR` sans bit réservé ; aucun
+    // programme ne l'écrit (pages du noyau). Masque tout à 1 : `XCR0` borne
+    // les composants chargés, tous (pas de reste du fil précédent).
+    unsafe {
+        asm!("xrstor64 [{a}]", a = in(reg) at, in("eax") u32::MAX, in("edx") u32::MAX, options(nostack, readonly));
+    }
+}
+
+/// `xmm0` (64 bits bas) : contrôle de l'autotest de l'anneau 3.
+pub fn xmm0_low() -> u64 {
+    let value: u64;
+    // SAFETY: lecture d'un registre ; `CR4.OSFXSR` levé.
+    unsafe {
+        asm!("movq {v}, xmm0", v = out(reg) value, options(nomem, nostack, preserves_flags));
+    }
+    value
+}

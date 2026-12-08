@@ -2305,14 +2305,14 @@ fn a_thread_is_paid_by_its_process_and_keeps_it_until_put() {
     let h = k.sys_process_create(&root, 8, 1, 0, 0).unwrap();
     let cp = k.process_of(&root, h).unwrap();
     let used = k.account(&cp).used;
-    let t = k.thread_new(&cp).unwrap();
+    let t = k.thread_new(&cp, XSAVE).unwrap();
     assert!(k.account(&cp).used > used, "fil non débité");
     let p = k.thread_process(&t);
     assert_eq!(p, cp);
     k.put(p);
     // Le processus tué garde son compte tant que son fil vit.
     k.sys_object_destroy(&root, h).unwrap();
-    assert_eq!(k.thread_new(&cp).err(), Some(Error::BadState));
+    assert_eq!(k.thread_new(&cp, XSAVE).err(), Some(Error::BadState));
     k.put(cp);
     assert_eq!(k.outstanding(), 2);
     assert_ne!((k.account(&root), k.machine.free_frames()), start);
@@ -2326,7 +2326,7 @@ fn a_thread_is_paid_by_its_process_and_keeps_it_until_put() {
 fn a_thread_frame_lies_inside_its_record() {
     let mut k = kernel(256);
     let root = k.root();
-    let t = k.thread_new(&root).unwrap();
+    let t = k.thread_new(&root, XSAVE).unwrap();
     let frame = k.thread_frame(&t);
     assert_eq!(frame % 8, 0);
     assert_eq!(frame - t.0, layout::T_FRAME);
@@ -2369,5 +2369,61 @@ fn the_boot_image_is_read_only_memory_at_index_6() {
     assert_eq!(entry & PTE_ADDRESS, base + 2 * PAGE);
     assert_eq!(entry & 2, 0, "image projetée inscriptible");
     assert_eq!(k.install_boot_image(base, 0), Err(Error::InvalidArgument));
+    k.put(root);
+}
+
+/// Zone XSAVE de x87, SSE et AVX (`CPUID.(0DH,0):EBX` d'un processeur
+/// courant).
+const XSAVE: u64 = 832;
+
+#[test]
+fn a_thread_has_an_xsave_area_aligned_on_64_bytes_paid_by_its_process() {
+    let mut k = kernel(256);
+    let root = k.root();
+    let start = (k.account(&root), k.machine.free_frames());
+    let before = k.account(&root).used;
+    let mut threads = Vec::new();
+    let mut areas = Vec::new();
+    for _ in 0..8 {
+        let t = k.thread_new(&root, XSAVE).unwrap();
+        let area = k.thread_xsave(&t);
+        assert_eq!(area % 64, 0, "zone XSAVE mal alignée");
+        assert!(
+            areas
+                .iter()
+                .all(|&a: &u64| a + XSAVE <= area || area + XSAVE <= a)
+        );
+        assert_eq!(k.thread_fs_base(&t), 0);
+        areas.push(area);
+        threads.push(t);
+    }
+    assert!(k.account(&root).used > before);
+    for t in threads {
+        k.put_thread(t);
+    }
+    assert_eq!((k.account(&root), k.machine.free_frames()), start);
+    for bytes in [0, 2049] {
+        assert_eq!(
+            k.thread_new(&root, bytes).err(),
+            Some(Error::InvalidArgument)
+        );
+    }
+    assert_eq!((k.account(&root), k.machine.free_frames()), start);
+    k.put(root);
+}
+
+#[test]
+fn the_xsave_area_is_freed_even_when_its_owner_word_was_overwritten() {
+    // `XSAVE` écrit toute la zone : rien du noyau ne doit y être rangé.
+    let mut k = kernel(256);
+    let root = k.root();
+    let start = (k.account(&root), k.machine.free_frames());
+    let t = k.thread_new(&root, XSAVE).unwrap();
+    let area = k.thread_xsave(&t);
+    for i in 0..XSAVE / 8 {
+        k.w(area + 8 * i, 0xDEAD_BEEF_0000_0000 | i);
+    }
+    k.put_thread(t);
+    assert_eq!((k.account(&root), k.machine.free_frames()), start);
     k.put(root);
 }

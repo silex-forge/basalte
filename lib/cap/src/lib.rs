@@ -149,10 +149,13 @@ pub mod layout {
     pub const E_RECEIVERS: u64 = 40;
     pub const E_SIZE: u64 = 48;
 
-    // `Thread` : processus tenu, puis la `TrapFrame` (176 octets) que les
-    // entrées depuis l'anneau 3 remplissent.
+    // `Thread` : processus tenu, base de `FS`, zone XSAVE (adresse
+    // physique, payée par le processus), puis la `TrapFrame` (176 octets)
+    // que les entrées depuis l'anneau 3 remplissent.
     pub const T_PROCESS: u64 = 40;
-    pub const T_FRAME: u64 = 48;
+    pub const T_FS_BASE: u64 = 48;
+    pub const T_XSAVE: u64 = 56;
+    pub const T_FRAME: u64 = 64;
     pub const T_SIZE: u64 = T_FRAME + crate::THREAD_FRAME_BYTES;
 
     // Case d'une table de poignées (64 octets).
@@ -514,8 +517,13 @@ impl<M: Machine> Kernel<M> {
     /// Rend la case de slab de `obj` au compte qui l'a payée.
     pub(crate) fn free_record(&mut self, obj: u64) {
         let owner = self.r(obj + OWNER);
+        self.free_paid(owner, obj);
+    }
+
+    /// Rend la case de slab `rec` au compte de `owner`, qui l'a payée.
+    pub(crate) fn free_paid(&mut self, owner: u64, rec: u64) {
         let mut a = self.account_of(owner);
-        silex_slab::free_object(&mut self.machine, owner + P_SLAB, &mut a, obj);
+        silex_slab::free_object(&mut self.machine, owner + P_SLAB, &mut a, rec);
         self.set_account(owner, a);
         if a.used == 0 && self.flags(owner) & FLAG_DEAD != 0 {
             self.schedule(owner);

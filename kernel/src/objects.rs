@@ -99,8 +99,10 @@ impl Machine for KernelMachine {
             takeover::load_root(PhysAddr::new(kernel));
         }
         // Sa racine peut resservir à un autre espace : le PCID utilisateur
-        // sera vidé à la prochaine sortie.
+        // sera vidé à la prochaine sortie, et une sortie vers cette racine
+        // sera un changement d'espace (IBPB, RSB).
         entry::flush_user_view();
+        entry::forget_space(root);
     }
 
     fn user_view_top(&self) -> Option<u64> {

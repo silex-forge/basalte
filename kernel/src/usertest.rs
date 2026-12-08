@@ -40,7 +40,7 @@ use silex_trap::{
 };
 
 use crate::entry::{self, SYSCALL_VECTOR};
-use crate::{frames, objects, takeover, usercopy};
+use crate::{context, frames, objects, takeover, usercopy};
 
 /// Page de code et page de pile du programme de test.
 const CODE_VA: u64 = 0x40_0000;
@@ -60,6 +60,9 @@ const CALL_A: u64 = 0x5113_0001;
 const CALL_B: u64 = 0x5113_0002;
 /// Mot poussé par le programme, puis mot que le noyau écrit à sa place.
 const STACK_WORD: u64 = 0x1234_5678;
+/// Valeur laissée dans `xmm0` par le programme : le fil suivant ne doit
+/// jamais la voir (`context::switch_to`).
+pub const XMM_MARKER: u64 = 0x5EC2_E7A5_0000_0001;
 const NEW_WORD: u64 = 0x0BAD_CAFE_F00D_0001;
 /// Valeurs rendues par le premier appel (`rax`, `rdi`).
 const RESULT_A: u64 = 0xA5A5_0000_0000_0001;
@@ -85,6 +88,8 @@ global_asm!(
     ".globl silex_user_probe",
     ".hidden silex_user_probe",
     "silex_user_probe:",
+    "mov rax, {xmm_marker}",
+    "movq xmm0, rax",
     "push {stack_word}",
     "mov eax, {call_a}",
     "mov edi, 0x1111",
@@ -129,6 +134,7 @@ global_asm!(
     ".hidden silex_user_probe_end",
     "silex_user_probe_end:",
     ".popsection",
+    xmm_marker = const XMM_MARKER,
     stack_word = const STACK_WORD,
     call_a = const CALL_A,
     call_b = const CALL_B,
@@ -323,11 +329,17 @@ pub fn run() {
         };
     }
     STAGE.store(0, Ordering::SeqCst);
+    context::switch_to(0, 0);
     // SAFETY: le cadre désigne le début du programme, sélecteurs de
     // l'anneau 3, pile utilisateur projetée ; l'espace du processus de test
     // est chargé (moitié haute du noyau comprise). Les entrées passent
     // sous la pile courante et finissent par `entry::return_to_kernel`.
     let outcome = unsafe { entry::run_user(frame) };
+    // Le noyau, sans SSE, n'a pas touché `xmm0` : la valeur du programme y
+    // est encore (témoin du contrôle de `userinit`).
+    if outcome == 0 && context::xmm0_low() != XMM_MARKER {
+        fail("xmm0 not left by the program");
+    }
     takeover::load_root(kernel);
     let mut guard = objects::KERNEL.lock();
     let k = guard.as_mut().expect("entry: kernel not initialised");

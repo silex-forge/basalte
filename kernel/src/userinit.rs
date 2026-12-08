@@ -29,7 +29,7 @@ use silex_uspace::{INIT_STACK_PAGES, init_layout};
 
 use crate::dispatch::{self, Exit};
 use crate::objects::{self, KernelMachine};
-use crate::{bootimg, cpu, entry, features, println, takeover};
+use crate::{bootimg, context, cpu, entry, features, println, takeover, usertest};
 
 /// Essais de `rdrand` avant de conclure à un générateur épuisé (Intel,
 /// « Digital Random Number Generator Software Implementation Guide »).
@@ -88,8 +88,11 @@ pub fn run(start_tsc: u64, tsc_hz: u64) -> Exit {
     .and_then(|()| k.sys_handle_close(&root, stack))
     .unwrap_or_else(|e| panic!("init: stack ({e:?})"));
     let thread = k
-        .thread_new(&root)
+        .thread_new(&root, u64::from(features::get().xsave_size))
         .unwrap_or_else(|e| panic!("init: thread ({e:?})"));
+    let area = k.thread_xsave(&thread);
+    let fs_base = k.thread_fs_base(&thread);
+    context::init_area(area);
     let frame = (PHYS_OFFSET + k.thread_frame(&thread)) as *mut TrapFrame;
     // SAFETY: le cadre est dans l'enregistrement du fil, que la référence
     // `thread` tient vivant, aligné sur 8 octets, dans la projection
@@ -115,12 +118,25 @@ pub fn run(start_tsc: u64, tsc_hz: u64) -> Exit {
     let kernel = takeover::active_root();
     takeover::load_root(PhysAddr::new(space));
     let ms = (cpu::rdtsc() - start_tsc) * 1000 / tsc_hz.max(1);
+    context::switch_to(area, fs_base);
+    // L'autotest de l'anneau 3 a laissé sa valeur dans `xmm0` : `init` ne
+    // doit pas la recevoir.
+    if context::xmm0_low() == usertest::XMM_MARKER {
+        panic!("context: extended state of the previous thread leaked");
+    }
     println!("user: init entered at {ms} ms");
+    let changes = entry::space_changes();
     // SAFETY: cadre écrit ci-dessus (`rip` dans le texte d'`init`, sous
     // 64 Gio, sélecteurs de l'anneau 3, pile projetée) ; l'espace d'`init`
     // est chargé ; aucun autre `run_user` en cours.
     unsafe { entry::run_user(frame) };
+    // L'autotest de l'anneau 3 tournait dans un autre espace : la première
+    // sortie vers `init` en est un changement (IBPB, RSB).
+    if entry::space_changes() == changes {
+        panic!("entry: no barrier on the switch to init's space");
+    }
     takeover::load_root(kernel);
+    context::forget();
     let thread = dispatch::set_current(None).expect("init: current thread lost");
     let mut guard = objects::KERNEL.lock();
     let k = guard.as_mut().expect("init: kernel not initialised");

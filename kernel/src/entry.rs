@@ -668,6 +668,70 @@ unsafe fn prepare_exit(frame: *mut TrapFrame) {
     }
     set_frame(frame);
     prepare_views();
+    barrier_on_space_change();
+}
+
+/// Racine (vue du noyau) du dernier espace utilisateur vers lequel le cœur 0
+/// est sorti ; 0 : aucun, ou cet espace est mort (sa racine peut resservir).
+static LAST_SPACE: AtomicU64 = AtomicU64::new(0);
+/// Changements d'espace vus à la sortie (contrôle du démarrage).
+static SPACE_CHANGES: AtomicU64 = AtomicU64::new(0);
+/// `IA32_PRED_CMD.IBPB` existe (`spec: … ibpb on`).
+static IBPB_ON: AtomicBool = AtomicBool::new(false);
+
+/// Sortie vers un espace utilisateur autre que le dernier (Spectre v2
+/// entre processus) : IBPB s'il existe (`IA32_PRED_CMD`, MSR 0x49, bit 0),
+/// puis remplissage du RSB, qu'IBPB ne garantit pas de vider (Linux,
+/// `__FILL_RETURN_BUFFER`). Le repos ne compte pas : seule une sortie vers
+/// l'anneau 3 passe ici.
+fn barrier_on_space_change() {
+    let root = takeover::active_root().as_u64();
+    if LAST_SPACE.swap(root, Ordering::Relaxed) == root {
+        return;
+    }
+    SPACE_CHANGES.fetch_add(1, Ordering::Relaxed);
+    if IBPB_ON.load(Ordering::Relaxed) {
+        // SAFETY: `IA32_PRED_CMD` annoncé (`spec.ibpb`) ; écrire le bit 0
+        // ne change aucun état visible du noyau.
+        unsafe { cpu::wrmsr(MSR_PRED_CMD, 1) };
+    }
+    fill_return_buffer();
+}
+
+/// Remplit les 32 entrées du RSB d'adresses de retour qui mènent à `int3`
+/// (règle de Linux : deux `call` par tour, seize tours, `lfence`).
+fn fill_return_buffer() {
+    // SAFETY: chaque `call` pousse 8 octets sous `rsp`, retirés par le
+    // `add` du même tour : la pile revient à son état (pas de zone rouge
+    // dans le noyau) ; les `int3` ne sont atteints que spéculativement.
+    unsafe {
+        core::arch::asm!(
+            "mov {n:e}, 16",
+            "2:",
+            "call 3f",
+            "int3",
+            "3:",
+            "call 4f",
+            "int3",
+            "4:",
+            "add rsp, 16",
+            "dec {n:e}",
+            "jnz 2b",
+            "lfence",
+            n = out(reg) _,
+        );
+    }
+}
+
+/// L'espace de racine `root` meurt : une sortie vers une racine égale
+/// sera un changement d'espace.
+pub fn forget_space(root: u64) {
+    let _ = LAST_SPACE.compare_exchange(root, 0, Ordering::Relaxed, Ordering::Relaxed);
+}
+
+/// Changements d'espace vus à la sortie depuis le démarrage.
+pub fn space_changes() -> u64 {
+    SPACE_CHANGES.load(Ordering::Relaxed)
 }
 
 /// Contexte du noyau gardé par [`run_user`] pendant qu'un fil
@@ -848,6 +912,7 @@ pub fn init() {
     let cpu = features::get();
     let kpti = cpu.kpti.on;
     let spec = cpu.spec;
+    IBPB_ON.store(spec.ibpb, Ordering::Relaxed);
     let noflush = if kpti && features::pcid_on() {
         NOFLUSH
     } else {

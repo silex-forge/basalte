@@ -93,6 +93,8 @@ pub struct Cpu {
     pub umip: bool,
     /// `RDRAND` annoncé (`CPUID.01H:ECX` bit 30).
     pub rdrand: bool,
+    /// `XSAVEOPT` annoncé (`CPUID.(0DH,1):EAX` bit 0).
+    pub xsaveopt: bool,
     /// Mode des tables du noyau.
     pub kpti: Kpti,
     /// Protections spéculatives.
@@ -256,9 +258,16 @@ pub fn init() {
         xsave_size,
         umip: features.umip,
         rdrand: features.rdrand,
+        xsaveopt: features.xsaveopt,
         kpti,
         spec,
     });
+}
+
+/// Gabarit de la zone XSAVE d'un nouveau fil (`Cpu::xsave_size` octets
+/// utiles), écrit par [`init`].
+pub fn xsave_template() -> *const u8 {
+    TEMPLATE.0.get().cast::<u8>()
 }
 
 /// Lignes `cpu: smep smap[ umip], xsave <n> bytes`, `cpu: kpti …`,

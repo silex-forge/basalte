@@ -8,6 +8,7 @@ extern crate alloc;
 mod apic;
 mod bootimg;
 mod console;
+mod context;
 mod cpu;
 mod dispatch;
 mod entry;
