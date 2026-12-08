@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.4.27 — 2026-12-08 · « Le texte d'init reste dans l'image, sans alias inscriptible »
+
+Jalon 1.5, tâche 5 : décision sur les segments en lecture seule
+d'`init`. Ils restent projetés directement depuis l'image de démarrage,
+sans copie, à trois conditions tenues et testées.
+
+- **(a) Aucune projection inscriptible de l'image** : toute `ReadOnlyRam`
+  (image, mémoire du noyau, dérivée) est scellée dès sa naissance,
+  `M_WRITERS` reste nul. Test
+  `read_only_ram_is_sealed_from_birth_and_never_counts_a_writer`.
+- **(b) Alias en lecture seule** : le chargeur passe l'image à
+  `map_physical_memory` comme plage non inscriptible
+  (`KernelFile::read_only_range`), et le contrôle de la projection
+  physique la voit aussi. Le noyau vérifie chaque page
+  (`panic: boot image: writable alias at …`).
+- **(c) Mécanisme général** : sceau d'une mémoire anonyme (0.4.26).
+- **Plan** : la tâche 5 et « Chargement d'`init` » décrivent ce que fait
+  le code. L'alias des trames d'une mémoire anonyme scellée est reporté
+  au premier chargeur qui en scelle une (`rt::dl`).
+
 ## 0.4.26 — 2026-12-08 · « Projections triées, sceau sur compte nul »
 
 Jalon 1.5, tâche 5 : table des projections et sceau.

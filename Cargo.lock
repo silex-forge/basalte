@@ -60,26 +60,26 @@ dependencies = [
 
 [[package]]
 name = "silex-abi"
-version = "0.4.26"
+version = "0.4.27"
 
 [[package]]
 name = "silex-acpi"
-version = "0.4.26"
+version = "0.4.27"
 dependencies = [
  "silex-arch",
 ]
 
 [[package]]
 name = "silex-apic"
-version = "0.4.26"
+version = "0.4.27"
 
 [[package]]
 name = "silex-arch"
-version = "0.4.26"
+version = "0.4.27"
 
 [[package]]
 name = "silex-boot"
-version = "0.4.26"
+version = "0.4.27"
 dependencies = [
  "silex-arch",
  "silex-boot-info",
@@ -92,22 +92,22 @@ dependencies = [
 
 [[package]]
 name = "silex-boot-info"
-version = "0.4.26"
+version = "0.4.27"
 dependencies = [
  "silex-arch",
 ]
 
 [[package]]
 name = "silex-bootimg"
-version = "0.4.26"
+version = "0.4.27"
 
 [[package]]
 name = "silex-bootmenu"
-version = "0.4.26"
+version = "0.4.27"
 
 [[package]]
 name = "silex-cap"
-version = "0.4.26"
+version = "0.4.27"
 dependencies = [
  "silex-abi",
  "silex-apic",
@@ -119,18 +119,18 @@ dependencies = [
 
 [[package]]
 name = "silex-cpufeat"
-version = "0.4.26"
+version = "0.4.27"
 
 [[package]]
 name = "silex-elf"
-version = "0.4.26"
+version = "0.4.27"
 dependencies = [
  "silex-arch",
 ]
 
 [[package]]
 name = "silex-frame-alloc"
-version = "0.4.26"
+version = "0.4.27"
 dependencies = [
  "silex-arch",
  "silex-paging",
@@ -138,21 +138,21 @@ dependencies = [
 
 [[package]]
 name = "silex-heap"
-version = "0.4.26"
+version = "0.4.27"
 dependencies = [
  "silex-arch",
 ]
 
 [[package]]
 name = "silex-init"
-version = "0.4.26"
+version = "0.4.27"
 dependencies = [
  "silex-sys",
 ]
 
 [[package]]
 name = "silex-kernel"
-version = "0.4.26"
+version = "0.4.27"
 dependencies = [
  "silex-abi",
  "silex-acpi",
@@ -176,7 +176,7 @@ dependencies = [
 
 [[package]]
 name = "silex-memobj"
-version = "0.4.26"
+version = "0.4.27"
 dependencies = [
  "silex-abi",
  "silex-slab",
@@ -184,7 +184,7 @@ dependencies = [
 
 [[package]]
 name = "silex-paging"
-version = "0.4.26"
+version = "0.4.27"
 dependencies = [
  "silex-arch",
  "silex-boot-info",
@@ -192,14 +192,14 @@ dependencies = [
 
 [[package]]
 name = "silex-quota"
-version = "0.4.26"
+version = "0.4.27"
 dependencies = [
  "silex-abi",
 ]
 
 [[package]]
 name = "silex-slab"
-version = "0.4.26"
+version = "0.4.27"
 dependencies = [
  "silex-abi",
  "silex-quota",
@@ -207,14 +207,14 @@ dependencies = [
 
 [[package]]
 name = "silex-sys"
-version = "0.4.26"
+version = "0.4.27"
 dependencies = [
  "silex-abi",
 ]
 
 [[package]]
 name = "silex-testos"
-version = "0.4.26"
+version = "0.4.27"
 dependencies = [
  "silex-arch",
  "silex-bootmenu",
@@ -223,19 +223,19 @@ dependencies = [
 
 [[package]]
 name = "silex-trap"
-version = "0.4.26"
+version = "0.4.27"
 
 [[package]]
 name = "silex-tsc"
-version = "0.4.26"
+version = "0.4.27"
 
 [[package]]
 name = "silex-uart16550"
-version = "0.4.26"
+version = "0.4.27"
 
 [[package]]
 name = "silex-uspace"
-version = "0.4.26"
+version = "0.4.27"
 dependencies = [
  "silex-abi",
 ]
@@ -310,7 +310,7 @@ checksum = "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563"
 
 [[package]]
 name = "xtask"
-version = "0.4.26"
+version = "0.4.27"
 dependencies = [
  "silex-apic",
  "silex-arch",

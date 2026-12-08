@@ -2539,6 +2539,50 @@ fn the_boot_image_is_read_only_memory_at_index_6() {
     k.put(root);
 }
 
+#[test]
+fn read_only_ram_is_sealed_from_birth_and_never_counts_a_writer() {
+    // Le texte d'`init` est projeté depuis l'image sans copie : ni elle, ni
+    // une dérivée, ni une `ReadOnlyRam` exécutable du noyau ne gagne jamais
+    // une projection inscriptible, dans aucun processus.
+    let mut k = kernel(256);
+    let root = k.root();
+    let base = 0x40_0000;
+    k.install_boot_image(base, 4).unwrap();
+    let six = u64::from(silex_abi::INIT_BOOT_IMAGE);
+    let text = k
+        .read_only_memory(
+            &root,
+            base,
+            2,
+            Rights::READ | Rights::EXECUTE | Rights::MAP | Rights::DUPLICATE,
+        )
+        .unwrap();
+    let part = k
+        .sys_memory_derive(&root, text, 1, 1, READ | MAP, 0)
+        .unwrap();
+    let child = k.sys_process_create(&root, 64, 1, 0, 0).unwrap();
+    let cp = k.process_of(&root, child).unwrap();
+    for h in [six, text, part] {
+        let obj = k.lookup(&root, h).unwrap().object;
+        assert_ne!(k.flags(obj) & FLAG_SEALED, 0, "scellée à la naissance");
+        assert_eq!(k.r(k.source_of(obj) + M_WRITERS), 0);
+        assert_eq!(
+            k.sys_memory_map(&root, child, h, VA, 0, 1, R | W),
+            Err(Error::AccessDenied)
+        );
+    }
+    k.sys_memory_map(&root, child, text, VA, 0, 2, R | X)
+        .unwrap();
+    assert_eq!(
+        k.sys_memory_protect(&root, child, VA, 2, R | W),
+        Err(Error::AccessDenied)
+    );
+    assert_eq!(k.translate(&cp, VA).unwrap() & 2, 0);
+    // (Pas d'oracle `check` : les trames de l'image ne sont pas prises.)
+    k.put(cp);
+    k.put(root);
+}
+
 /// Zone XSAVE de x87, SSE et AVX (`CPUID.(0DH,0):EBX` d'un processeur
 /// courant).
 const XSAVE: u64 = 832;

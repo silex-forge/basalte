@@ -50,6 +50,16 @@ pub fn init(boot_info: &BootInfo, regions: &[MemoryRegion]) {
     if touches(map, size_of_val(regions) as u64) {
         panic!("boot image: overlaps the memory map");
     }
+    // Le texte d'`init` est projeté depuis ces pages, sans copie : aucun
+    // alias de l'image dans la projection physique n'est inscriptible
+    // (posé par le chargeur, vérifié ici page par page).
+    let mut page = addr & !0xFFF;
+    while page < addr + len {
+        if physmap::is_writable(takeover::active_root(), page, 4096) {
+            panic!("boot image: writable alias at {page:#x}");
+        }
+        page += 4096;
+    }
     ADDR.store(addr, Ordering::Relaxed);
     LEN.store(len, Ordering::Relaxed);
     let image = image();

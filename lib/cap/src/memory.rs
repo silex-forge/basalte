@@ -116,6 +116,9 @@ impl<M: Machine> Kernel<M> {
         self.w(obj + M_PAGES, pages);
         self.w(obj + M_BASE, base);
         self.w(obj + M_CACHE, cache as u64);
+        if new_kind == Kind::ReadOnlyRam {
+            self.seal(obj);
+        }
         if src == self.arena {
             // Une plage tirée de la racine de l'arène passe d'un détenteur à
             // un autre : rien du précédent ne doit rester (au plus toute
@@ -311,6 +314,9 @@ impl<M: Machine> Kernel<M> {
         }
         let root = self.root;
         let obj = self.new_object(root, M_SIZE, ObjectType::Memory, Kind::ReadOnlyRam as u64)?;
+        // Scellée dès sa naissance : aucune projection inscriptible, jamais
+        // (`M_WRITERS` reste nul ; le genre la refuse déjà).
+        self.seal(obj);
         self.w(obj + M_PAGES, pages);
         self.w(obj + M_BASE, base);
         self.w(obj + M_CACHE, Cache::WriteBack as u64);
@@ -349,6 +355,9 @@ impl<M: Machine> Kernel<M> {
             return Err(Error::InvalidArgument);
         }
         let obj = self.new_object(p, M_SIZE, ObjectType::Memory, Kind::ReadOnlyRam as u64)?;
+        // Scellée dès sa naissance : aucune projection inscriptible, jamais
+        // (`M_WRITERS` reste nul ; le genre la refuse déjà).
+        self.seal(obj);
         self.w(obj + M_PAGES, pages);
         self.w(obj + M_BASE, base);
         self.w(obj + M_CACHE, Cache::WriteBack as u64);

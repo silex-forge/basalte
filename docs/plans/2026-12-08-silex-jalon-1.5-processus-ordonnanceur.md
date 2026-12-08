@@ -388,14 +388,20 @@ bhi <immune|hw|loop>, ssb <immune|exposed>`. Sous la fonctionnalité
   propriété des poignées vérifie à chaque pas que le compte égale le
   nombre de projections ayant une page inscriptible. (Non ajouté en
   1.4 : la protection page par page en ferait un état que rien ne lit
-  avant le sceau de 1.5, et la liste des projections est refaite ici.) ; toutes ses pages sont prises ; l'alias
-  de chacune dans la projection physique passe en lecture seule (une page
-  de 2 Mio de la projection est découpée en pages de 4 Kio, table prise
-  dans la réserve du noyau de 1.4, jamais refusionnée) ; ensuite toute
-  projection ou protection avec `WRITE` est refusée (`AccessDenied`). À
-  la libération d'une trame scellée, son alias redevient inscriptible
-  avant qu'elle retourne à l'allocateur. `rt::dl` (étape 5) écrit donc
-  par une projection RW, la retire, puis projette RX.
+  avant le sceau de 1.5, et la liste des projections est refaite ici.)
+  Ensuite toute projection ou protection avec `WRITE` est refusée
+  (`AccessDenied`). `rt::dl` (étape 5) écrit donc par une projection RW,
+  la retire, puis projette RX. Fait en 0.4.26 ; une `ReadOnlyRam` est
+  scellée dès sa naissance (0.4.27). **Reporté** (décision de 0.4.27,
+  coût : une trame scellée garde un alias inscriptible dans la projection
+  physique du noyau, que seul un défaut du noyau pourrait écrire) : au
+  sceau, prendre toutes les pages et passer l'alias de chacune en lecture
+  seule (page de 2 Mio découpée en pages de 4 Kio, table prise dans la
+  réserve du noyau, jamais refusionnée ; `pcid::kernel_mapping_changed`
+  après le retrait du droit d'écriture), et le rendre inscriptible à la
+  libération de la trame. À faire avant le premier chargeur qui scelle
+  une mémoire anonyme (`rt::dl`) ; jusque-là, aucune mémoire anonyme
+  exécutable n'existe.
 - **Placement aléatoire** : le noyau ne fournit aucun générateur aux
   processus (voir la conception d'ensemble : pas de cryptographie dans le
   noyau). Pour `init`, il tire ses adresses de `rdrand` (dix essais) ;
@@ -421,9 +427,23 @@ bhi <immune|hw|loop>, ssb <immune|exposed>`. Sous la fonctionnalité
   est pris pour UTC. Échec de `GetTime` : champ marqué absent,
   `clock_now(Utc)` rend `NotSupported`.
 - **Chargement d'`init` par le noyau** : seul binaire que le noyau
-  charge jamais. `silex-elf` valide ; une `Memory` par segment (débitée
+  charge jamais. `silex-elf` valide. Segments en lecture seule (texte,
+  données constantes) : projetés **directement depuis les pages de
+  l'image de démarrage**, sans copie (décidé en 0.4.27 : plus léger, et
+  les trames sont partagées), par une `ReadOnlyRam` ; trois conditions,
+  tenues et testées : (a) l'image ne gagne jamais de projection
+  inscriptible, dans aucun processus (`ReadOnlyRam` refusée en écriture
+  par son genre, scellée dès sa naissance, `M_WRITERS` nul ; test
+  `read_only_ram_is_sealed_from_birth…`) ; (b) l'alias de l'image dans la
+  projection physique du noyau est en lecture seule (posé par le
+  chargeur, qui passe l'image en plage non inscriptible à
+  `map_physical_memory` ; vérifié page par page par le noyau, panique
+  `boot image: writable alias at …` ; prouvé par le scénario
+  `exec-alias`) ; (c) le mécanisme général d'une mémoire anonyme
+  (projeter RW, retirer, sceller en projetant RX) existe et est testé
+  (0.4.26). Segments inscriptibles : une `Memory` par segment (débitée
   au compte d'`init`), copie par la projection physique, relocations
-  `RELATIVE` appliquées, `RELRO` remis en lecture seule, texte scellé ;
+  `RELATIVE` appliquées, `RELRO` remis en lecture seule ;
   pile, tampon de messages, fil initial avec `rdi` = 0. `init` reçoit le
   compte racine (toutes les trames libres moins la réserve), la bande
   `kernel` et ses capacités de départ aux indices figés (conception d'ensemble) : 1 lui-même, 2 racine des périphériques, 3 arène DMA,
@@ -685,9 +705,12 @@ une faute d'`init` : `kernel: init exited (<cause>)`, code d'échec.
    changement d'espace) ; le répartiteur prend la `ProcessRef` du
    processus du fil courant à l'entrée et la rend (`Kernel::put`) à la
    sortie (une référence tient son processus depuis 0.4.9) ; table
-   triée des projections, travail borné par appel, `MAX_MAPPINGS` ;
+   triée des projections, `MAX_MAPPINGS` ;
    compte des projections inscriptibles par source, scellement refusé
-   tant qu'il n'est pas nul, et alias en lecture seule ;
+   tant qu'il n'est pas nul ; alias en lecture seule de l'image de
+   démarrage (le texte d'`init` en est projeté sans copie, voir
+   « Chargement d'`init` ») ; travail borné au sens de 1.5 et alias des
+   trames scellées reportés (tâche 7 et premier chargeur) ;
    chargement d'`init`, placement aléatoire, `user: init entered` ;
    `debug_write` ; scénarios `smep`, `smap`, `exec-alias`, `kpti-forced`,
    `kpti-nopcid`, `kpti-off`.
