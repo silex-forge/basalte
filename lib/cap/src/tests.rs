@@ -4001,10 +4001,12 @@ fn process_kill_takes_the_subtree_and_orphans_go_to_the_grandparent() {
     let ip = k.process_of(&dp, i).unwrap();
     let x = k.sys_process_create(&ip, 32, 1, 0, 0).unwrap();
     let xp = k.process_of(&ip, x).unwrap();
-    // X a un fil (en attente de son démarrage) : il survit à I.
+    // X, démarré, a un fil en file : il survit à I (un enfant `Created`
+    // n'y survivrait pas : sa dernière poignée part avec la table de I).
     let (_, xt) = k
         .sys_thread_create(&ip, x, &spec(VA, VA + 16 * PAGE), 64)
         .unwrap();
+    k.sys_process_start(&ip, 0, x).unwrap();
     k.thread_ready(0, xt);
     // I sort (code 3) par son unique fil.
     k.sys_process_start(&dp, 0, i).unwrap();
@@ -4017,7 +4019,7 @@ fn process_kill_takes_the_subtree_and_orphans_go_to_the_grandparent() {
     settle(&mut k);
     assert_eq!(k.r(xp.0 + P_PARENT), dp.0, "X rattaché à D");
     assert_eq!(k.r(ip.0 + P_CHILD), 0);
-    assert_eq!(k.state(xp.0), PROCESS_CREATED);
+    assert_eq!(k.state(xp.0), PROCESS_RUNNING);
     // Le compte de I porte encore X : I n'est pas encore `Dead`.
     assert_eq!(k.state(ip.0), PROCESS_DYING);
     assert_eq!((k.r(ip.0 + P_CAUSE), k.r(ip.0 + P_CODE)), (CAUSE_EXITED, 3));
@@ -4407,7 +4409,10 @@ fn a_refill_moves_a_bounded_number_of_threads_per_tick() {
     let t = k.thread_pick(0).unwrap();
     k.thread_charge(0, &t, 1, 10 * MS);
     k.thread_ready(0, t);
+    // Deux élections : chacune saute au plus `PICK_STEP` fils.
     assert_eq!(k.thread_pick(0), None);
+    assert_eq!(k.thread_pick(0), None);
+    assert!(!k.thread_queued(0));
     assert_eq!(k.sys_process_status(&root, h).unwrap().budget_waits, n);
     let count = |k: &mut Kernel<TestMachine>| {
         let mut picked = Vec::new();
@@ -4458,5 +4463,256 @@ fn a_group_still_in_debt_after_its_period_keeps_its_threads_aside() {
     k.sys_handle_close(&root, h).unwrap();
     settle(&mut k);
     check(&k, &[&root]);
+    k.put(root);
+}
+
+/// Enregistrements de processus vivants : l'arbre depuis la racine (un
+/// processus y reste tant que son enregistrement vit).
+fn live_processes(k: &Kernel<TestMachine>) -> BTreeSet<u64> {
+    let mut seen = BTreeSet::new();
+    let mut stack = Vec::from([k.root]);
+    while let Some(p) = stack.pop() {
+        assert_eq!(k.otype(p), ObjectType::Process as u64);
+        assert!(seen.insert(p), "processus {p:#x} vu deux fois");
+        let mut c = k.r(p + P_CHILD);
+        while c != 0 {
+            stack.push(c);
+            c = k.r(c + P_SIB_NEXT);
+        }
+    }
+    seen
+}
+
+/// Poignée de `parent` vers l'objet `obj`, s'il en a une.
+fn handle_to(k: &Kernel<TestMachine>, parent: u64, obj: u64) -> Option<u64> {
+    (1..k.r(parent + P_NEXT_INDEX)).find_map(|index| {
+        let slot = k.slot_of(parent, index)?;
+        (k.r(slot + S_OBJECT) == obj).then(|| {
+            let gen_index = k.r(slot + S_GEN);
+            let h = Handle::new((gen_index >> 32) as u32, gen_index as u32).unwrap();
+            u64::from(h.raw())
+        })
+    })
+}
+
+/// Chaque membre d'un groupe de budget désigne un porteur vivant, qui se
+/// désigne lui-même : aucun membre ne survit à l'enregistrement de son
+/// porteur.
+fn check_groups(k: &Kernel<TestMachine>) {
+    let live = live_processes(k);
+    for &p in &live {
+        let g = k.r(p + P_GROUP);
+        if g != 0 {
+            assert!(live.contains(&g), "{p:#x} : porteur {g:#x} rendu");
+            assert_eq!(k.r(g + P_GROUP), g, "{p:#x} : {g:#x} ne porte plus");
+        }
+    }
+}
+
+#[test]
+fn no_member_of_a_budget_group_outlives_its_holder() {
+    let seeds: &[u64] = if cfg!(miri) {
+        &[7]
+    } else {
+        &[7, 11, 23, 0xBEEF, 0x5EED]
+    };
+    let steps = if cfg!(miri) { 120 } else { 1500 };
+    for &seed in seeds {
+        let mut k = kernel(4096);
+        let root = k.root();
+        let start = (k.account(&root), k.machine.free_frames());
+        let mut rng = Rng(seed);
+        let mut tick = 1;
+        k.thread_tick(0, tick);
+        let mut current: Option<ThreadRef> = None;
+        for _ in 0..steps {
+            let live: Vec<u64> = live_processes(&k).into_iter().collect();
+            let p = live[rng.next() as usize % live.len()];
+            let parent = k.r(p + P_PARENT);
+            match rng.next() % 9 {
+                // Un enfant de `p`, dans son groupe.
+                0 | 1 => {
+                    let caller = k.reference(p);
+                    let band = (k.r(p + P_BAND) + rng.next() % 2).min(3);
+                    let quota = 8 + rng.next() % 24;
+                    let _ = k.sys_process_create(&caller, quota, band, 0, 0);
+                    k.put(caller);
+                }
+                // Budget réglé par son parent : refusé hors du groupe
+                // racine ou une fois démarré.
+                2 if parent != 0 => {
+                    if let Some(h) = handle_to(&k, parent, p) {
+                        let caller = k.reference(parent);
+                        let time = (10 + rng.next() % 40) * MS;
+                        let set = k.sys_process_set_budget(&caller, 0, h, time, 100 * MS);
+                        if set.is_ok() {
+                            assert_eq!(k.r(p + P_GROUP), p);
+                        }
+                        k.put(caller);
+                    }
+                }
+                3 if parent != 0 => {
+                    if let Some(h) = handle_to(&k, parent, p) {
+                        let caller = k.reference(parent);
+                        let _ = k.sys_process_start(&caller, 0, h);
+                        k.put(caller);
+                    }
+                }
+                4 if parent != 0 => {
+                    if let Some(h) = handle_to(&k, parent, p) {
+                        let caller = k.reference(parent);
+                        let made = k.sys_thread_create(&caller, h, &spec(VA, VA + 16 * PAGE), 64);
+                        if let Ok((_, t)) = made {
+                            k.thread_ready(0, t);
+                        }
+                        k.put(caller);
+                    }
+                }
+                // Tué par son parent, ou sa dernière poignée fermée.
+                5 if parent != 0 => {
+                    if let Some(h) = handle_to(&k, parent, p) {
+                        let caller = k.reference(parent);
+                        let _ = if rng.next().is_multiple_of(2) {
+                            k.sys_process_kill(&caller, h)
+                        } else {
+                            k.sys_handle_close(&caller, h)
+                        };
+                        k.put(caller);
+                    }
+                }
+                // Le fil courant tourne, puis cède, finit ou est élu.
+                6 => match current.take() {
+                    None => current = k.thread_pick(0),
+                    Some(t) if k.thread_must_end(&t) => {
+                        k.thread_finished(t);
+                    }
+                    Some(t) => {
+                        k.thread_charge(0, &t, 1, (rng.next() % 30) * MS);
+                        if rng.next().is_multiple_of(4) {
+                            k.thread_finished(t);
+                        } else {
+                            k.thread_ready(0, t);
+                        }
+                    }
+                },
+                7 => {
+                    tick += 1 + rng.next() % 12;
+                    k.thread_tick(0, tick);
+                }
+                _ => {
+                    k.reap(0, 1 + rng.next() % 8);
+                }
+            }
+            check_groups(&k);
+        }
+        if let Some(t) = current.take() {
+            k.thread_finished(t);
+        }
+        // Tout meurt : chaque enfant de la racine, tué avec son sous-arbre,
+        // puis sa poignée fermée.
+        for _ in 0..10_000 {
+            let c = k.r(root.0 + P_CHILD);
+            if c == 0 {
+                break;
+            }
+            if let Some(h) = handle_to(&k, root.0, c) {
+                let _ = k.sys_process_kill(&root, h);
+            }
+            // Les poignées de fils tiennent leur processus : toutes fermées.
+            for index in LAST_BOOT_INDEX + 1..k.r(root.0 + P_NEXT_INDEX) {
+                let obj = k.slot_of(root.0, index).map_or(0, |s| k.r(s + S_OBJECT));
+                if obj != 0 {
+                    let h = handle_to(&k, root.0, obj).unwrap();
+                    k.sys_handle_close(&root, h).unwrap();
+                }
+            }
+            settle(&mut k);
+            tick += 1;
+            k.thread_tick(0, tick);
+            while let Some(t) = k.thread_pick(0) {
+                k.thread_finished(t);
+            }
+            settle(&mut k);
+            check_groups(&k);
+        }
+        k.thread_drain(0);
+        settle(&mut k);
+        check(&k, &[&root]);
+        assert_eq!(k.r(root.0 + P_CHILD), 0);
+        assert_eq!((k.account(&root), k.machine.free_frames()), start);
+        k.put(root);
+    }
+}
+
+#[test]
+fn a_created_process_whose_last_handle_closes_dies_with_its_parked_threads() {
+    let mut k = kernel(512);
+    let root = k.root();
+    let start = (k.account(&root), k.machine.free_frames());
+    let h = k.sys_process_create(&root, 32, 1, 0, 0).unwrap();
+    let (th, t) = k
+        .sys_thread_create(&root, h, &spec(VA, VA + 16 * PAGE), 64)
+        .unwrap();
+    k.thread_ready(0, t);
+    k.sys_handle_close(&root, th).unwrap();
+    // Plus personne ne peut le démarrer : il meurt, son fil garé aussi.
+    k.sys_handle_close(&root, h).unwrap();
+    settle(&mut k);
+    assert_eq!(k.r(root.0 + P_CHILD), 0, "enregistrement rendu");
+    check(&k, &[&root]);
+    assert_eq!((k.account(&root), k.machine.free_frames()), start);
+    k.put(root);
+}
+
+#[test]
+fn an_election_skips_at_most_pick_step_threads_and_counts_late_set_asides() {
+    let mut k = kernel(4096);
+    let root = k.root();
+    k.thread_tick(0, 1);
+    let h = k.sys_process_create(&root, 1024, 3, 0, 0).unwrap();
+    k.sys_process_set_budget(&root, 0, h, 10 * MS, 100 * MS)
+        .unwrap();
+    k.sys_process_start(&root, 0, h).unwrap();
+    let p = k.process_of(&root, h).unwrap();
+    // Le premier fil tourne ; les autres attendent en file, groupe pas
+    // encore épuisé.
+    let n = PICK_STEP + 6;
+    for _ in 0..=n {
+        let (_, t) = k
+            .sys_thread_create(&root, h, &spec(VA, VA + 16 * PAGE), 64)
+            .unwrap();
+        k.thread_ready(0, t);
+    }
+    let (free, fp, _) = budgeted(&mut k, &root, 3, 0);
+    let t = k.thread_pick(0).unwrap();
+    k.thread_charge(0, &t, 1, 10 * MS);
+    // Mis de côté en cédant : pas à une élection.
+    k.thread_ready(0, t);
+    assert_eq!(k.thread_late_set_asides(0), 0);
+    // Une élection saute au plus `PICK_STEP` fils, puis rend la main.
+    assert_eq!(k.thread_pick(0), None);
+    assert!(k.thread_queued(0), "il reste des fils en file");
+    assert_eq!(k.thread_late_set_asides(0), PICK_STEP);
+    let next = k.thread_pick(0).expect("le fil libre");
+    assert_eq!(k.r(next.0 + T_PROCESS), fp.0);
+    assert!(!k.thread_queued(0));
+    assert_eq!(k.thread_late_set_asides(0), n);
+    assert_eq!(k.sys_process_status(&root, h).unwrap().budget_waits, n + 1);
+    k.thread_finished(next);
+    k.sys_process_kill(&root, h).unwrap();
+    settle(&mut k);
+    k.put(p);
+    k.put(fp);
+    for idx in LAST_BOOT_INDEX + 1..k.r(root.0 + P_NEXT_INDEX) {
+        let obj = k.slot_of(root.0, idx).map_or(0, |s| k.r(s + S_OBJECT));
+        if obj != 0 {
+            let raw = handle_to(&k, root.0, obj).unwrap();
+            k.sys_handle_close(&root, raw).unwrap();
+        }
+    }
+    let _ = free;
+    settle(&mut k);
+    check(&k, &[&root]);
+    assert_eq!(k.r(root.0 + P_CHILD), 0);
     k.put(root);
 }

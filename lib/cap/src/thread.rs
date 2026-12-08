@@ -24,6 +24,13 @@ const CANONICAL_USER_END: u64 = 0x0000_8000_0000_0000;
 /// reste au battement suivant) : borne le travail d'un battement.
 pub const REFILL_STEP: u64 = 64;
 
+/// Fils sautés par une élection, au plus (fils d'un processus mourant
+/// finis, fils d'un groupe épuisé mis de côté) : chaque saut est en temps
+/// constant, et 64 borne une élection au travail d'une recharge
+/// ([`REFILL_STEP`]), la plus grosse unité déjà servie par battement ; le
+/// reste à l'élection suivante.
+pub const PICK_STEP: u64 = 64;
+
 /// Taille de la `TrapFrame` d'un fil (`silex-trap`, 22 mots).
 pub const THREAD_FRAME_BYTES: u64 = 176;
 
@@ -220,8 +227,12 @@ impl<M: Machine> Kernel<M> {
     /// Prochain fil à élire sur le cœur `cpu`, retiré de sa file ; un fil
     /// d'un processus qui meurt est fini au passage, jamais élu ; un fil
     /// d'un groupe de budget épuisé est mis de côté au passage.
+    /// Au plus [`PICK_STEP`] fils sautés : `None` alors que la file n'est
+    /// pas vide ([`Kernel::thread_queued`]), l'élection reprend à l'appel
+    /// suivant. Chaque mise de côté à l'élection est comptée
+    /// ([`Kernel::thread_late_set_asides`]).
     pub fn thread_pick(&mut self, cpu: usize) -> Option<ThreadRef> {
-        loop {
+        for _ in 0..PICK_STEP {
             let mut q = core::mem::take(&mut self.queues[cpu]);
             let next = q.pop(self);
             self.queues[cpu] = q;
@@ -232,11 +243,26 @@ impl<M: Machine> Kernel<M> {
                 continue;
             }
             if self.thread_exhausted(cpu, t) {
+                self.late_set_asides[cpu] += 1;
                 self.throttle(cpu, t);
                 continue;
             }
             return Some(ThreadRef(t));
         }
+        None
+    }
+
+    /// Un fil attend-il dans une file du cœur `cpu` ?
+    pub fn thread_queued(&self, cpu: usize) -> bool {
+        self.queues[cpu].best().is_some()
+    }
+
+    /// Fils mis de côté à leur élection sur le cœur `cpu` (groupe épuisé
+    /// alors qu'ils étaient déjà en file) : borne haute des préemptions sans
+    /// effet, chacune ayant élu au moins un de ces fils avant de rendre le
+    /// fil qui venait de céder.
+    pub fn thread_late_set_asides(&self, cpu: usize) -> u64 {
+        self.late_set_asides[cpu]
     }
 
     /// Au battement, le fil courant `current` du cœur `cpu` cède-t-il ?

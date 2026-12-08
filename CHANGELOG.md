@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.4.49 — 2026-12-08 · « Porteur de budget éprouvé, élection bornée »
+
+Jalon 1.5, deux points laissés en suspens par la tâche 8 :
+
+- Test aléatoire (hôte et Miri) : arbres de processus, budgets réglés à divers niveaux, fils qui tournent, cèdent ou finissent, morts, kills et fermetures dans tous les ordres ; à chaque pas, tout membre d'un groupe désigne un porteur vivant qui se désigne lui-même. Il a trouvé une fuite : un processus `Created` dont la dernière poignée était fermée restait tenu par ses fils garés, que personne ne pouvait plus démarrer. Il meurt désormais tué, ses fils avec lui (test dédié).
+- Une élection (`thread_pick`) saute au plus 64 fils (`PICK_STEP` : fils de processus mourants finis, fils de groupes épuisés mis de côté), puis rend la main ; le répartiteur recommence sans se reposer tant qu'une file n'est pas vide (`thread_queued`).
+- Les mises de côté à l'élection, borne haute des préemptions sans effet, sont comptées par cœur (`thread_late_set_asides`).
+- Conception (mort d'un processus), manuel (guide du développeur) et plan amendés.
+
 ## 0.4.48 — 2026-12-08 · « Budgets de processeur par groupe »
 
 Jalon 1.5, tâche 8 :

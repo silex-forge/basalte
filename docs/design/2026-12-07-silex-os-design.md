@@ -1687,7 +1687,9 @@ client avant 1.6.
   `Notification` de fin au `Process`. Quand le processus se termine ou
   commet une faute, le noyau le détruit, signale cette notification, et la
   cause se lit avec `process_status`. La notification est signalée à la
-  fin du démontage, quand le quota est revenu au parent (décision 33). Les appelants bloqués sur un `Endpoint`
+  fin du démontage, quand le quota est revenu au parent (décision 33). Un
+  processus pas encore démarré dont la dernière poignée est fermée meurt
+  tué, ses fils garés avec lui : plus personne ne pourrait le démarrer. Les appelants bloqués sur un `Endpoint`
   qui n'a plus aucun détenteur `RECEIVE` reçoivent l'erreur `PeerClosed`.
 - **Relance sans recâblage** : c'est `init` qui crée les `Endpoint` des
   services et qui en garde une poignée. À la relance, il redonne le droit

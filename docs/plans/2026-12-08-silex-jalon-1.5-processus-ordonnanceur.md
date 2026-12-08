@@ -826,7 +826,16 @@ une faute d'`init` : `kernel: init exited (<cause>)`, code d'échec.
    la période est arrondie au battement inférieur. Écarts : le scénario
    `budget` passe `rdi` = 1 à `init` (fonctionnalité `selftest-budget`),
    qui n'y fait que cette épreuve ; `process_set_budget` sur un processus
-   `Created` déjà réglé remplace le réglage.
+   `Created` déjà réglé remplace le réglage. Complété en 0.4.49 : la
+   survie du porteur à tout membre est éprouvée par un test aléatoire
+   (hôte et Miri), qui a trouvé une fuite hors des budgets : un processus
+   `Created` dont la dernière poignée était fermée restait tenu par ses
+   fils garés, sans que personne puisse le démarrer ; il meurt désormais
+   tué. Une élection saute au plus 64 fils (`PICK_STEP`, travail d'une
+   recharge), le répartiteur recommence sans repos tant qu'une file n'est
+   pas vide ; les mises de côté à l'élection, borne haute des préemptions
+   sans effet, sont comptées par cœur (`thread_late_set_asides`, pas de
+   registre libre pour les rendre à l'espace utilisateur).
 9. Attente par adresse.
 10. `init` de test et `probe` (sonde de lecture du noyau comprise) ;
     scénario `boot` et `big-memory` ; scénarios existants adaptés.

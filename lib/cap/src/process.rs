@@ -368,15 +368,15 @@ impl<M: Machine> Kernel<M> {
             && self.account_of(p).used == 0
     }
 
-    /// Fin due d'un processus (liste d'attente) : sans poignée ni référence
-    /// et vivant, il meurt tué ; démonté et compte vide, il passe à
+    /// Fin due d'un processus (liste d'attente) : vivant et sans poignée ni
+    /// référence, ou pas encore démarré et sans poignée, il meurt tué ; démonté et compte vide, il passe à
     /// `Dead` ; mort et plus tenu, son enregistrement est rendu.
     pub(crate) fn end_process(&mut self, p: u64, unreachable: bool) {
         if self.kind(p) == KIND_ROOT {
             return;
         }
         let state = self.state(p);
-        if unreachable && state < PROCESS_DYING {
+        if (unreachable || self.orphan_created(p)) && state < PROCESS_DYING {
             self.start_dying(p, CAUSE_KILLED, EXIT_KILLED);
             return;
         }

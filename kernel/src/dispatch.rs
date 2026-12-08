@@ -251,7 +251,9 @@ fn run_next(mut guard: Guard) -> ! {
         if let Some(next) = k.thread_pick(CPU) {
             break next;
         }
-        if more {
+        // Démontage pas fini, ou élection bornée qui a laissé des fils en
+        // file : pas de repos.
+        if more || k.thread_queued(CPU) {
             continue;
         }
         drop(guard);

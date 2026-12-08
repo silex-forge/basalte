@@ -45,7 +45,7 @@ mod thread;
 pub use aspace::Status;
 pub use notify::{Blocker, NO_DEADLINE, Waited};
 pub use process::{End, REAP_STEP, START_STEP};
-pub use thread::{AfterCall, REFILL_STEP, THREAD_FRAME_BYTES, ThreadRef};
+pub use thread::{AfterCall, PICK_STEP, REFILL_STEP, THREAD_FRAME_BYTES, ThreadRef};
 
 /// Ce que le noyau fournit : mémoire physique, trames, l'invalidation de
 /// la TLB, et le masquage des indices venus de l'espace utilisateur
@@ -411,6 +411,9 @@ pub struct Kernel<M> {
     /// [`Kernel::reap`] qui ont servi au moins une unité), lus par
     /// `system_stats`.
     pub(crate) reap_steps: [u64; CPUS],
+    /// Fils mis de côté à leur élection, par cœur
+    /// ([`Kernel::thread_late_set_asides`]).
+    pub(crate) late_set_asides: [u64; CPUS],
 }
 
 /// Cœurs servis (un seul jusqu'au jalon 1.8, qui l'élève sans autre
@@ -448,6 +451,7 @@ impl<M: Machine> Kernel<M> {
             reaping: [0; CPUS],
             dying: [0; CPUS],
             reap_steps: [0; CPUS],
+            late_set_asides: [0; CPUS],
         };
         k.w(
             root + META,
@@ -716,10 +720,21 @@ impl<M: Machine> Kernel<M> {
         self.maybe_dead(obj);
     }
 
+    /// Sans poignée, `obj` meurt s'il n'est plus tenu, ou si c'est un
+    /// processus pas encore démarré : plus personne ne peut le démarrer, et
+    /// ses fils garés, qui le tiennent, ne tourneraient jamais.
     fn maybe_dead(&mut self, obj: u64) {
-        if self.count(obj) == 0 && self.r(obj + REFS) == 0 {
+        if self.count(obj) == 0 && (self.r(obj + REFS) == 0 || self.orphan_created(obj)) {
             self.schedule(obj);
         }
+    }
+
+    /// `obj` est-il un processus `Created` sans aucune poignée ?
+    pub(crate) fn orphan_created(&self, obj: u64) -> bool {
+        self.count(obj) == 0
+            && self.otype(obj) == ObjectType::Process as u64
+            && self.state(obj) == silex_abi::PROCESS_CREATED
+            && self.kind(obj) != KIND_ROOT
     }
 
     /// Met `obj` dans la liste d'attente (une seule fois).
