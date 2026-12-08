@@ -19,7 +19,7 @@ use core::sync::atomic::{AtomicU64, Ordering};
 use silex_boot_info::PHYS_OFFSET;
 use silex_paging::{
     FrameAllocator, KernelMapRefusal, MapError, Mapper, PageFlags, PageSize, PhysAddr,
-    ProtectError, UnmapError, VirtAddr, kernel_map_refusal, set_page_writable,
+    ProtectError, UnmapError, VirtAddr, kernel_map_refusal, set_page_writable, split_large_page,
     top_level_entry_present, translate, unmap as unmap_entry,
 };
 
@@ -164,6 +164,26 @@ pub fn unmap(virt: VirtAddr) -> Result<PhysAddr, UnmapError> {
 /// toutes (table prise à l'allocateur de trames, au plus une par 2 Mio de
 /// mémoire vive). Faux, sans rien changer, si cette table manque.
 pub fn set_alias_writable(frame: u64, writable: bool) -> bool {
+    let changed = change_alias(frame, writable);
+    if changed {
+        // Tables isolées : les entrées du noyau ne sont pas globales,
+        // d'autres espaces peuvent garder l'ancien droit (ou la grande page)
+        // sous leur PCID. Un seul cœur jusqu'au jalon 1.8.
+        crate::pcid::kernel_mapping_changed();
+    }
+    changed
+}
+
+/// Comme [`set_alias_writable`] vers la lecture seule, invalidée ici
+/// seulement : les PCID des autres espaces sont évincés une fois pour tout
+/// un pas de sceau ([`crate::pcid::kernel_mapping_changed`], par
+/// `Machine::seal_frames_done`), avant qu'aucun autre espace ne tourne.
+pub fn seal_alias(frame: u64) -> bool {
+    change_alias(frame, false)
+}
+
+/// Droit de l'alias de `frame` changé et invalidé par `invlpg` sur ce cœur.
+fn change_alias(frame: u64, writable: bool) -> bool {
     let Ok(virt) = VirtAddr::new(PHYS_OFFSET + frame) else {
         panic!("physmap: frame {frame:#x} has no alias");
     };
@@ -173,23 +193,22 @@ pub fn set_alias_writable(frame: u64, writable: bool) -> bool {
     // leurs entrées de niveau 4) sont lues et écrites, entrée par entrée,
     // sous le verrou `TABLES`.
     let mut access = unsafe { PhysmapTables::new() };
-    let mut alloc = SplitFrames;
-    match set_page_writable(
-        &mut access,
-        &mut alloc,
-        takeover::active_root(),
-        virt,
-        writable,
-    ) {
-        Ok(()) => {}
+    let root = takeover::active_root();
+    // Deux étapes : la découpe (mêmes droits) est invalidée avant que le
+    // droit ne change, pour qu'aucune TLB ne tienne deux tailles aux droits
+    // différents (SDM vol. 3A, 4.10.2.3).
+    match split_large_page(&mut access, &mut SplitFrames, root, virt) {
+        Ok(true) => invalidate(virt),
+        Ok(false) => {}
         Err(ProtectError::OutOfFrames) => return false,
-        Err(ProtectError::NotMapped) => panic!("physmap: frame {frame:#x} has no alias"),
+        Err(ProtectError::NotMapped | ProtectError::Large) => {
+            panic!("physmap: frame {frame:#x} has no alias")
+        }
+    }
+    if set_page_writable(&mut access, root, virt, writable).is_err() {
+        panic!("physmap: alias of {frame:#x} not split");
     }
     invalidate(virt);
-    // Tables isolées : les entrées du noyau ne sont pas globales, d'autres
-    // espaces peuvent garder l'ancien droit (ou la grande page) sous leur
-    // PCID. Un seul cœur jusqu'au jalon 1.8.
-    crate::pcid::kernel_mapping_changed();
     true
 }
 

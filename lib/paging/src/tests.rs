@@ -8,8 +8,8 @@ use crate::{
     ProtectError, Table, TableAccess, Translation, UnmapError, VirtAddr, check_physmap_alias,
     check_physmap_aliases, check_reachable_by_kernel, check_stack_guard, clear_lower_half,
     kernel_map_refusal, lower_half_is_clear, pages_touching, range_is_mapped, range_is_writable,
-    root_from_cr3, set_page_writable, supports_no_execute, top_level_entry_present, translate,
-    unmap, uses_five_level_paging, visit_tables,
+    root_from_cr3, set_page_writable, split_large_page, supports_no_execute,
+    top_level_entry_present, translate, unmap, uses_five_level_paging, visit_tables,
 };
 
 /// Double de test (accès aux tables) : la trame `n` vit à l'adresse `n * PAGE_SIZE`.
@@ -1531,26 +1531,52 @@ fn large_rw_global() -> (Arena, Counter) {
     (access, alloc)
 }
 
+/// Relecture du jalon 1.5 (noyau, M3) : la découpe ne change aucun
+/// droit (seule la taille change, avant `invlpg`), et le droit ne change
+/// jamais sur une grande page.
 #[test]
-fn removing_write_splits_a_large_page_and_keeps_every_other_page() {
+fn a_split_keeps_every_right_and_a_large_page_refuses_a_right_change() {
     let (mut access, mut alloc) = large_rw_global();
     let before = alloc.allocated();
-    set_page_writable(&mut access, &mut alloc, ROOT, va(KERNEL + 0x3000), false).unwrap();
+    assert_eq!(
+        set_page_writable(&mut access, ROOT, va(KERNEL + 0x3000), false),
+        Err(ProtectError::Large)
+    );
+    let t = translate(&mut access, ROOT, va(KERNEL + 0x3000)).unwrap();
+    assert_eq!((t.size, t.flags.writable), (PageSize::Size2M, true));
+    assert_eq!(
+        split_large_page(&mut access, &mut alloc, ROOT, va(KERNEL + 0x3000)),
+        Ok(true)
+    );
     assert_eq!(alloc.allocated(), before + 1, "une table de 4 Kio prise");
-    let sealed = translate(&mut access, ROOT, va(KERNEL + 0x3000)).unwrap();
-    assert_eq!(sealed.phys, PhysAddr::new(0x40_3000));
-    assert_eq!(sealed.size, PageSize::Size4K);
-    assert!(!sealed.flags.writable);
-    assert!(sealed.flags.global && !sealed.flags.executable);
-    for page in [0, 0x2000, 0x4000, 0x1F_F000] {
+    for page in [0, 0x2000, 0x3000, 0x4000, 0x1F_F000] {
         let t = translate(&mut access, ROOT, va(KERNEL + page)).unwrap();
         assert_eq!(t.phys, PhysAddr::new(0x40_0000 + page));
         assert_eq!(t.size, PageSize::Size4K);
         assert!(t.flags.writable && t.flags.global && !t.flags.executable);
     }
-    // Rendu inscriptible : aucune table de plus, la page voisine intacte.
-    set_page_writable(&mut access, &mut alloc, ROOT, va(KERNEL + 0x3000), true).unwrap();
+    // Déjà découpée : rien à faire.
+    assert_eq!(
+        split_large_page(&mut access, &mut alloc, ROOT, va(KERNEL + 0x5000)),
+        Ok(false)
+    );
     assert_eq!(alloc.allocated(), before + 1);
+}
+
+#[test]
+fn removing_write_after_a_split_keeps_every_other_page() {
+    let (mut access, mut alloc) = large_rw_global();
+    split_large_page(&mut access, &mut alloc, ROOT, va(KERNEL + 0x3000)).unwrap();
+    set_page_writable(&mut access, ROOT, va(KERNEL + 0x3000), false).unwrap();
+    let sealed = translate(&mut access, ROOT, va(KERNEL + 0x3000)).unwrap();
+    assert_eq!(sealed.phys, PhysAddr::new(0x40_3000));
+    assert!(!sealed.flags.writable);
+    assert!(sealed.flags.global && !sealed.flags.executable);
+    for page in [0, 0x2000, 0x4000, 0x1F_F000] {
+        let t = translate(&mut access, ROOT, va(KERNEL + page)).unwrap();
+        assert!(t.flags.writable);
+    }
+    set_page_writable(&mut access, ROOT, va(KERNEL + 0x3000), true).unwrap();
     assert!(
         translate(&mut access, ROOT, va(KERNEL + 0x3000))
             .unwrap()
@@ -1567,7 +1593,7 @@ fn a_split_keeps_the_pat_bit_at_its_small_page_place() {
     let pd = PhysAddr::new(access.read(pdpt, 510) & ADDR_MASK);
     let large = access.read(pd, 0);
     access.write(pd, 0, large | (1 << 12));
-    set_page_writable(&mut access, &mut alloc, ROOT, va(KERNEL), false).unwrap();
+    split_large_page(&mut access, &mut alloc, ROOT, va(KERNEL)).unwrap();
     let table = PhysAddr::new(access.read(pd, 0) & ADDR_MASK);
     let small = access.read(table, 1);
     assert_eq!(small & ADDR_MASK, 0x40_1000);
@@ -1581,7 +1607,7 @@ fn a_split_without_a_frame_changes_nothing() {
     let (mut access, mut alloc) = large_rw_global();
     alloc.limit = alloc.next;
     assert_eq!(
-        set_page_writable(&mut access, &mut alloc, ROOT, va(KERNEL + 0x3000), false),
+        split_large_page(&mut access, &mut alloc, ROOT, va(KERNEL + 0x3000)),
         Err(ProtectError::OutOfFrames)
     );
     let t = translate(&mut access, ROOT, va(KERNEL + 0x3000)).unwrap();
@@ -1591,15 +1617,11 @@ fn a_split_without_a_frame_changes_nothing() {
 
 #[test]
 fn a_small_page_changes_in_place_and_an_absent_page_is_refused() {
-    let (mut access, allocated) = with_mapper(8, |m| {
+    let (mut access, _) = with_mapper(8, |m| {
         m.map(va(KERNEL), PhysAddr::new(0x20_0000), PageSize::Size4K, RW)
             .unwrap();
     });
-    let mut alloc = Counter {
-        next: allocated + 1,
-        limit: allocated + 1,
-    };
-    set_page_writable(&mut access, &mut alloc, ROOT, va(KERNEL), false).unwrap();
+    set_page_writable(&mut access, ROOT, va(KERNEL), false).unwrap();
     assert!(
         !translate(&mut access, ROOT, va(KERNEL))
             .unwrap()
@@ -1607,7 +1629,7 @@ fn a_small_page_changes_in_place_and_an_absent_page_is_refused() {
             .writable
     );
     assert_eq!(
-        set_page_writable(&mut access, &mut alloc, ROOT, va(KERNEL + 0x1000), false),
+        set_page_writable(&mut access, ROOT, va(KERNEL + 0x1000), false),
         Err(ProtectError::NotMapped)
     );
 }

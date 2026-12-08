@@ -46,6 +46,8 @@ enum Event {
     Free(u64),
     /// Zone XSAVE d'un fil fini, oubliée avant d'être rendue.
     ThreadState(u64),
+    /// Fin d'un pas de sceau.
+    SealDone,
     Invalidate(u64, u64),
 }
 
@@ -129,6 +131,9 @@ impl Machine for TestMachine {
             "trame {frame:#x} scellée deux fois"
         );
         true
+    }
+    fn seal_frames_done(&mut self) {
+        self.events.push(Event::SealDone);
     }
     fn unseal_frame(&mut self, frame: u64) {
         assert!(self.sealed.remove(&frame), "trame {frame:#x} non scellée");
@@ -3213,6 +3218,15 @@ fn a_seal_takes_at_most_512_pages_per_call_and_maps_nothing_until_done() {
 /// scellait chaque mémoire de la plage avec sa propre borne, soit jusqu'à
 /// 512 pages par mémoire en un appel. Le budget est commun à l'appel :
 /// au plus 512 scellements, `WouldBlock` à épuisement, puis reprise.
+/// Fins de pas de sceau vues par la machine.
+fn seal_ends(k: &Kernel<TestMachine>) -> usize {
+    k.machine
+        .events
+        .iter()
+        .filter(|e| matches!(e, Event::SealDone))
+        .count()
+}
+
 #[test]
 fn protect_to_execute_seals_at_most_512_pages_per_call_across_memories() {
     let pages = 300;
@@ -3229,10 +3243,16 @@ fn protect_to_execute_seals_at_most_512_pages_per_call_across_memories() {
         calls += 1;
         assert!(calls < 10);
         let before = k.machine.sealed.len() as u64;
+        let ends = seal_ends(&k);
         let r = k.sys_memory_protect(&root, me, VA + done * PAGE, 2 * pages - done, R | X);
+        let sealed = k.machine.sealed.len() as u64 - before;
+        assert!(sealed <= 512, "appel {calls}");
+        // Une fin de pas (éviction des PCID du noyau) par mémoire scellée
+        // dans l'appel, jamais une par trame (relecture mémoire, M5).
+        let ends = seal_ends(&k) - ends;
         assert!(
-            k.machine.sealed.len() as u64 - before <= 512,
-            "appel {calls}"
+            (sealed == 0 && ends == 0) || (1..=2).contains(&ends),
+            "appel {calls} : {sealed} trames, {ends} fins de pas"
         );
         match r {
             Ok(n) => done += n,

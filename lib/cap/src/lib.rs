@@ -88,10 +88,15 @@ pub trait Machine: PhysMem + FrameSource + IndexClamp {
 
     /// La trame `frame`, d'une mémoire anonyme qu'on scelle, devient
     /// exécutable par un processus : son alias dans la projection physique
-    /// du noyau passe en lecture seule, invalidé de toute TLB, avant le
-    /// retour. Faux si le noyau ne le peut pas (plus de trame pour une
+    /// du noyau passe en lecture seule, invalidé de toute TLB avant la fin
+    /// du pas ([`Machine::seal_frames_done`]). Faux si le noyau ne le peut pas (plus de trame pour une
     /// table) : rien n'a changé.
     fn seal_frame(&mut self, frame: u64) -> bool;
+
+    /// Fin d'un pas de sceau (une ou plusieurs [`Machine::seal_frame`]
+    /// réussies) : le noyau peut n'invalider qu'ici les traductions que
+    /// d'autres espaces gardent, avant de rendre la main à l'anneau 3.
+    fn seal_frames_done(&mut self);
 
     /// Rend inscriptible l'alias de la trame scellée `frame`, que plus
     /// aucune projection n'atteint, avant qu'elle soit mise à zéro et

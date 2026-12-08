@@ -614,34 +614,29 @@ pub fn unmap<T: TableAccess>(
     Ok(frame_of(entry))
 }
 
-/// Refus de `set_page_writable`.
+/// Refus de `split_large_page` et de `set_page_writable`.
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
 pub enum ProtectError {
     /// Aucune page ne couvre l'adresse (ou une page de 1 Gio, non gérée).
     NotMapped,
     /// Plus de trame pour la table qui découpe une page de 2 Mio.
     OutOfFrames,
+    /// Page de 2 Mio : à découper (et invalider) avant tout changement de
+    /// droit.
+    Large,
 }
 
 /// Bit `PAT` d'une feuille de 2 Mio ; celui d'une feuille de 4 Kio est le
 /// bit 7 (`HUGE` aux niveaux supérieurs).
 const LARGE_PAT: u64 = 1 << 12;
 
-/// Pose (`writable`) ou retire le droit d'écriture de la seule page de
-/// 4 Kio qui couvre `virt` dans les tables de racine `root`. Une page de
-/// 2 Mio qui la couvre est d'abord découpée en 512 pages de 4 Kio de mêmes
-/// droits et mêmes trames (table prise à `alloc`, jamais refusionnée) ;
-/// rien n'est changé si cette table manque. Le changement de taille et de
-/// droit peut rester dans la TLB et dans les caches des structures de
-/// pagination : à l'appelant d'invalider la page (`invlpg`) avant de
-/// compter sur le nouveau droit.
-pub fn set_page_writable<A: FrameAllocator, T: TableAccess>(
+/// Table de niveau 2 et indice de l'entrée qui couvre `virt` dans les
+/// tables de racine `root`, et cette entrée (présente).
+fn pd_entry<T: TableAccess>(
     access: &mut T,
-    alloc: &mut A,
     root: PhysAddr,
     virt: VirtAddr,
-    writable: bool,
-) -> Result<(), ProtectError> {
+) -> Result<(PhysAddr, usize, u64), ProtectError> {
     let mut table = root;
     for level in [4, 3] {
         let entry = access.read(table, index(virt, level));
@@ -655,29 +650,67 @@ pub fn set_page_writable<A: FrameAllocator, T: TableAccess>(
     if entry & PRESENT == 0 {
         return Err(ProtectError::NotMapped);
     }
-    if entry & HUGE != 0 {
-        let small = alloc.allocate_frame().ok_or(ProtectError::OutOfFrames)?;
-        let base = entry & ADDR_MASK & !(SIZE_2M - 1);
-        // Droits de la grande page (bits 0 à 11 sans `HUGE`, et 52 à 63),
-        // `PAT` ramené à sa place d'une feuille de 4 Kio.
-        let mut flags = entry & !(ADDR_MASK | HUGE);
-        if entry & LARGE_PAT != 0 {
-            flags |= HUGE;
-        }
-        for i in 0..TABLE_ENTRIES {
-            access.write(small, i, (base + i as u64 * SIZE_4K) | flags);
-        }
-        // Les niveaux intermédiaires permettent tout (comme le `Mapper`) :
-        // la feuille seule décide.
-        access.write(
-            table,
-            pd_index,
-            (small.as_u64() & ADDR_MASK) | PRESENT | WRITABLE,
-        );
-        table = small;
-    } else {
-        table = frame_of(entry);
+    Ok((table, pd_index, entry))
+}
+
+/// Découpe la page de 2 Mio qui couvre `virt` (tables de racine `root`) en
+/// 512 pages de 4 Kio de **mêmes** droits et mêmes trames (table prise à
+/// `alloc`, jamais refusionnée) ; vrai si elle l'a fait, faux si `virt`
+/// est déjà dans une page de 4 Kio. Rien n'est changé si la table manque.
+/// Aucun droit ne change : la grande page restée dans la TLB et les
+/// petites qui la remplacent ne diffèrent que par la taille (Intel, SDM
+/// vol. 3A, 4.10.2.3 : deux tailles aux attributs différents sont à
+/// proscrire ; Linux, `__split_large_page`). À l'appelant d'invalider la
+/// page (`invlpg`) avant de changer un droit ([`set_page_writable`]).
+pub fn split_large_page<A: FrameAllocator, T: TableAccess>(
+    access: &mut T,
+    alloc: &mut A,
+    root: PhysAddr,
+    virt: VirtAddr,
+) -> Result<bool, ProtectError> {
+    let (table, pd_index, entry) = pd_entry(access, root, virt)?;
+    if entry & HUGE == 0 {
+        return Ok(false);
     }
+    let small = alloc.allocate_frame().ok_or(ProtectError::OutOfFrames)?;
+    let base = entry & ADDR_MASK & !(SIZE_2M - 1);
+    // Droits de la grande page (bits 0 à 11 sans `HUGE`, et 52 à 63),
+    // `PAT` ramené à sa place d'une feuille de 4 Kio.
+    let mut flags = entry & !(ADDR_MASK | HUGE);
+    if entry & LARGE_PAT != 0 {
+        flags |= HUGE;
+    }
+    for i in 0..TABLE_ENTRIES {
+        access.write(small, i, (base + i as u64 * SIZE_4K) | flags);
+    }
+    // Les niveaux intermédiaires permettent tout (comme le `Mapper`) : la
+    // feuille seule décide.
+    access.write(
+        table,
+        pd_index,
+        (small.as_u64() & ADDR_MASK) | PRESENT | WRITABLE,
+    );
+    Ok(true)
+}
+
+/// Pose (`writable`) ou retire le droit d'écriture de la seule page de
+/// 4 Kio qui couvre `virt` dans les tables de racine `root`. Une page de
+/// 2 Mio qui la couvre est refusée (`Large`) sans rien changer : elle se
+/// découpe d'abord ([`split_large_page`]), puis s'invalide, pour que la
+/// taille et le droit ne changent jamais dans la même écriture. Le
+/// changement de droit peut rester dans la TLB : à l'appelant
+/// d'invalider la page (`invlpg`) avant de compter sur le nouveau droit.
+pub fn set_page_writable<T: TableAccess>(
+    access: &mut T,
+    root: PhysAddr,
+    virt: VirtAddr,
+    writable: bool,
+) -> Result<(), ProtectError> {
+    let (_, _, entry) = pd_entry(access, root, virt)?;
+    if entry & HUGE != 0 {
+        return Err(ProtectError::Large);
+    }
+    let table = frame_of(entry);
     let idx = index(virt, 1);
     let entry = access.read(table, idx);
     if entry & PRESENT == 0 {

@@ -135,7 +135,13 @@ impl Machine for KernelMachine {
     }
 
     fn seal_frame(&mut self, frame: u64) -> bool {
-        vmm::set_alias_writable(frame, false)
+        vmm::seal_alias(frame)
+    }
+
+    fn seal_frames_done(&mut self) {
+        // Une éviction des PCID pour tout le pas de sceau, avant la sortie
+        // de l'appel (un seul cœur jusqu'au jalon 1.8).
+        pcid::kernel_mapping_changed();
     }
 
     fn unseal_frame(&mut self, frame: u64) {

@@ -218,9 +218,15 @@ impl<M: Machine> Kernel<M> {
                     }
                 });
                 if let Err(e) = sealed {
+                    if i > from {
+                        self.machine.seal_frames_done();
+                    }
                     self.w(src + M_SEALED_UPTO, i);
                     return Err(e);
                 }
+            }
+            if to > from {
+                self.machine.seal_frames_done();
             }
             self.w(src + M_SEALED_UPTO, to);
             if to < pages {

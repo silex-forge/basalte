@@ -2155,6 +2155,30 @@ client avant 1.6.
     précédent. Décision : `dispatch::start_clock` juste avant `run_user`.
     Preuve : `init` vérifie que son temps de processeur ne dépasse pas le
     temps écoulé depuis l'entrée du noyau.
+  - *Découpe et droit dans la même écriture* (0.4.67, relecture noyau,
+    M3) : `set_page_writable` remplaçait une page de 2 Mio de la
+    projection physique par une table de 4 Kio dont une entrée avait déjà
+    perdu l'écriture, puis invalidait : deux tailles aux droits différents
+    pouvaient cohabiter dans la TLB (SDM vol. 3A, 4.10.2.3). Décision :
+    `split_large_page` (mêmes droits) puis `invlpg`, puis
+    `set_page_writable` (refuse une grande page : `Large`) puis `invlpg`.
+  - *Tables de découpe non payées* (0.4.67, relecture mémoire, M4) : une
+    trame par grande page découpée, prise au noyau et jamais rendue (pas
+    de refusion). Elle est payée par la réserve du noyau
+    (`kernel_reserve` : une trame par 2 Mio de mémoire vive, hors du compte
+    racine), donc jamais prise aux comptes des processus ni au-delà de la
+    borne ; le total est affiché à la fin d'`init`
+    (`physmap: <n> large pages split by seals, <n> kernel frames`). La
+    refusion est écartée : elle coûterait un parcours de 512 entrées par
+    `unseal` pour 0,2 % de mémoire au plus.
+  - *Une éviction des PCID par trame scellée* (0.4.67, relecture mémoire,
+    M5) : `seal_frame` évinçait toutes les cases PCID à chaque trame, 512
+    fois par appel. Décision : `Machine::seal_frames_done`, appelé une
+    fois par mémoire et par pas, avant le retour de l'appel ; `invlpg`
+    reste par trame (cœur courant). L'éviction par trame reste au
+    descellement (`unseal_frame`, borné par le pas du démontage) : un
+    alias en lecture seule resté sous un autre PCID ferait fauter le noyau
+    à la remise à zéro.
   - *Pages de l'arène jamais remises à zéro* (0.4.0) : une plage dérivée
     pour un pilote, rendue puis dérivée pour un autre, montrait les
     tampons du premier. Décision : toute dérivation depuis la racine de

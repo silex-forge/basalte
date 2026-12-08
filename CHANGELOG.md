@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.4.67 — 2026-12-09 · « Découpe de la projection en deux temps, une éviction par pas de sceau »
+
+Relecture du jalon 1.5, partie 2 : noyau M3, mémoire M4 et M5.
+
+- M3 : la découpe d'une page de 2 Mio de la projection physique et le changement de droit se faisaient dans la même écriture, avant `invlpg`. `split_large_page` (mêmes droits) est invalidée avant que `set_page_writable` (qui refuse désormais une grande page : `ProtectError::Large`) ne change le droit.
+- M4 : les tables de découpe sont payées par la réserve du noyau (`kernel_reserve`) ; leur nombre est affiché à la fin d'`init` (`physmap: <n> large pages split by seals, <n> kernel frames`), attendu par le scénario `boot`.
+- M5 : `Machine::seal_frames_done` évince les PCID une fois par mémoire et par pas de sceau, au lieu d'une fois par trame.
+- Tests de l'hôte : découpe sans changement de droit et refus `Large` (mutation : découpe qui retire l'écriture) ; une à deux fins de pas par appel de `memory_protect` sur deux mémoires (mutation : appel retiré, « 512 trames, 0 fins de pas »).
+- Conception et manuel de référence à jour.
+
 ## 0.4.66 — 2026-12-09 · « Interruptions de périphérique servies, temps du premier fil »
 
 Relecture du jalon 1.5, partie 2 (noyau), mineurs M5 et M6 :

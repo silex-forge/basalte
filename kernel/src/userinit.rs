@@ -148,6 +148,11 @@ pub fn run(start_tsc: u64, tsc_hz: u64) -> Exit {
         "pcid: {} reloads after an inactive unmap, all flushed",
         pcid::stale_reloads() - reloads
     );
+    // Grandes pages de la projection physique découpées par les sceaux :
+    // une trame chacune, prise au noyau (à aucun compte), jamais rendue
+    // (au plus une par 2 Mio de mémoire vive).
+    let split = vmm::split_tables();
+    println!("physmap: {split} large pages split by seals, {split} kernel frames");
     exit
 }
 
