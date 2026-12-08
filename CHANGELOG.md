@@ -1,5 +1,49 @@
 # Changelog
 
+## 0.4.40 — 2026-12-08 · « Cycle de vie des processus, démontage incrémental »
+
+Jalon 1.5, tâche 7 (suite) : états des processus, arbre, démontage par
+pas, notification de fin, `process_status` complet.
+
+- **`silex-cap`** (`process.rs`) : états `Created` → `Running`
+  (`process_start`, `MANAGE`) → `Dying` → `Dead`, qui remplacent
+  `FLAG_DYING` et `FLAG_DEAD` ; un fil créé dans un processus `Created`
+  attend `process_start` (`TS_PARKED`) ; `process_grant` (`MANAGE` sur un
+  enfant `Created`, `DUPLICATE` sur la poignée, droits inclus, étiquette
+  gardée) ; liste des fils de chaque processus et arbre des processus
+  (parent, premier enfant, frères) ; `process_kill` tue le sous-arbre par
+  un parcours itératif ; `process_create(quota, bande, notification,
+  bits)` lie une notification de fin (`SEND`), signalée à `Dead`, après
+  le retour de la limite au compte qui l'avait réservée ; `process_status`
+  rend état, cause (`Exited`, `Killed`, `Fault`) et vecteur, code ou
+  adresse de la faute, compte et temps de processeur.
+- **Démontage incrémental** : un processus mourant entre dans la liste
+  de travail de son cœur (`Kernel::reap`, pas de `REAP_STEP` = 64
+  unités) : fils sortis de leur file, de leur attente et de la roue puis
+  finis (leurs poignées fermées partout), cases et pages de la table,
+  projections, entrées des tables de pages, enfants rattachés à son
+  parent. La fin du dernier fil d'un processus démarré le termine
+  (`Exited(0)`).
+- **`silex-sched`** : files d'exécution doublement chaînées
+  (`Links::prev`, `RunQueues::remove`) pour sortir un fil en temps
+  constant.
+- **Noyau** : un pas de démontage à chaque décision de l'ordonnanceur,
+  le démontage fini au repos avant `hlt` ; appels 21, 22, 24 et 25
+  branchés ; temps de processeur compté au TSC à chaque entrée depuis
+  l'anneau 3 ; un appelant dont le processus meurt pendant l'appel ne
+  reprend pas.
+- **`silex-sys`** : `process_create` avec notification, `process_grant`,
+  `process_start`, `process_kill`, `process_status`.
+- **`init` de test** : l'enfant est démarré par `process_start` ; après
+  sa faute, `init` attend sa notification de fin et lit `process_status`
+  : ligne `fault: faulty child killed alone, dead with vector 14 at its
+  address` exigée par `boot`, `big-memory` et `kpti-*`.
+- Décisions : un mort garde dans son compte l'enregistrement de ses
+  enfants vivants (il n'est `Dead` qu'après eux) ; la mort d'une `Memory`
+  relâchée par le démontage reste d'un tenant (proportionnelle à sa
+  taille).
+- Manuel, plan.
+
 ## 0.4.39 — 2026-12-08 · « Notification de fin d'un fil »
 
 Jalon 1.5, tâche 7 (suite) : l'écart « notification de fin refusée »

@@ -17,7 +17,7 @@ use core::sync::atomic::{AtomicU64, Ordering};
 
 use silex_abi::{Error, IndexClamp, SUCCESS, Syscall, ThreadSpec};
 use silex_boot_info::PHYS_OFFSET;
-use silex_cap::{Kernel, ProcessRef, ThreadRef, Waited};
+use silex_cap::{End, Kernel, ProcessRef, REAP_STEP, ThreadRef, Waited};
 use silex_paging::PhysAddr;
 use silex_trap::{TIMER_VECTOR, TrapFrame, USER_CODE_SELECTOR, USER_DATA_SELECTOR};
 
@@ -44,6 +44,18 @@ const CPU: usize = 0;
 /// Fil courant du cœur 0 (les autres cœurs : jalon 1.8) ; `None` hors
 /// d'un fil (l'autotest de l'anneau 3 n'a pas d'objet `Thread`).
 static CURRENT: SpinLock<Option<ThreadRef>> = SpinLock::new(None);
+
+/// TSC du dernier point où le temps du fil courant a été compté (son
+/// élection, puis chaque entrée depuis l'anneau 3). Cœur 0 (par cœur au
+/// jalon 1.8).
+static RUN_TSC: AtomicU64 = AtomicU64::new(0);
+
+/// Compte au processus du fil courant `t` le temps écoulé depuis le
+/// dernier point (anneau 3 et noyau à son service).
+fn charge(k: &mut Kernel<KernelMachine>, t: &ThreadRef) {
+    let now = cpu::rdtsc();
+    k.thread_charge(t, now.wrapping_sub(RUN_TSC.swap(now, Ordering::Relaxed)));
+}
 
 /// Fin du processus racine, rendue au code qui a lancé son premier fil.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -132,6 +144,7 @@ fn tick(f: &mut TrapFrame) -> ! {
     let k = guard.as_mut().expect("entry: kernel not initialised");
     k.thread_tick(CPU, now_tick());
     let t = CURRENT.lock().take().expect("entry: no current thread");
+    charge(k, &t);
     if !k.thread_preempt_at_tick(CPU, &t) {
         *CURRENT.lock() = Some(t);
         drop(guard);
@@ -169,14 +182,20 @@ fn idle() {
 
 /// Élit le fil suivant du cœur et sort vers lui : son espace chargé (s'il
 /// change), son état étendu et sa base de `FS` posés, le résultat d'une
-/// attente finie rendu dans son cadre. Sans fil prêt, le cœur se repose
-/// et sert les échéances à chaque interruption.
+/// attente finie rendu dans son cadre. Chaque décision sert un pas du
+/// démontage des processus mourants ; sans fil prêt, le cœur finit ce
+/// démontage par pas, puis se repose et sert les échéances à chaque
+/// interruption.
 fn run_next(mut guard: Guard) -> ! {
     let next = loop {
         let k = guard.as_mut().expect("entry: kernel not initialised");
         k.thread_tick(CPU, now_tick());
+        let more = k.reap(CPU, REAP_STEP);
         if let Some(next) = k.thread_pick(CPU) {
             break next;
+        }
+        if more {
+            continue;
         }
         drop(guard);
         idle();
@@ -201,6 +220,7 @@ fn run_next(mut guard: Guard) -> ! {
     if CURRENT.lock().replace(next).is_some() {
         panic!("sched: a current thread was replaced");
     }
+    RUN_TSC.store(cpu::rdtsc(), Ordering::Relaxed);
     drop(guard);
     if takeover::active_root().as_u64() != space {
         takeover::load_space(PhysAddr::new(space));
@@ -220,12 +240,19 @@ fn process_ends(exit: Exit) -> ! {
     let mut guard = objects::KERNEL.lock();
     let k = guard.as_mut().expect("entry: kernel not initialised");
     let t = CURRENT.lock().take().expect("entry: no current thread");
+    charge(k, &t);
     if k.thread_in_root(&t) {
         *CURRENT.lock() = Some(t);
         drop(guard);
         finish(exit)
     }
-    k.thread_process_dies(&t);
+    let end = match exit {
+        Exit::Code(code) => End::Exited(code),
+        Exit::Fault {
+            vector, address, ..
+        } => End::Fault { vector, address },
+    };
+    k.thread_process_ends(&t, end);
     // L'état étendu chargé est celui de ce fil : rangé nulle part.
     context::forget();
     k.thread_finished(t);
@@ -265,6 +292,7 @@ fn syscall(f: &mut TrapFrame) -> ! {
     let k = guard.as_mut().expect("entry: kernel not initialised");
     let current = CURRENT.lock();
     let t = current.as_ref().expect("entry: no current thread");
+    charge(k, t);
     let caller = k.thread_process(t);
     let result = match call {
         Some(Syscall::ProcessExit) => {
@@ -292,6 +320,14 @@ fn syscall(f: &mut TrapFrame) -> ! {
         Some(Syscall::MemoryCreate) => k.sys_memory_create(&caller, f.rdi, f.rsi, f.rdx),
         Some(Syscall::MemoryUnmap) => k.sys_memory_unmap(&caller, f.rdi, f.rsi, f.rdx).map(|()| 0),
         Some(Syscall::ProcessCreate) => k.sys_process_create(&caller, f.rdi, f.rsi, f.rdx, f.r10),
+        Some(Syscall::ProcessGrant) => k.sys_process_grant(&caller, f.rdi, f.rsi, f.rdx),
+        Some(Syscall::ProcessStart) => k.sys_process_start(&caller, CPU, f.rdi).map(|()| 0),
+        Some(Syscall::ProcessKill) => k.sys_process_kill(&caller, f.rdi).map(|()| 0),
+        Some(Syscall::ProcessStatus) => k.sys_process_status(&caller, f.rdi).map(|s| {
+            let ns = silex_sched::elapsed_ns(0, s.cpu_cycles, wallclock::tsc_hz());
+            (f.rsi, f.rdx, f.r10, f.r8, f.r9) = (s.code, s.used, s.limit, ns, s.budget_waits);
+            s.state
+        }),
         Some(Syscall::MemoryMap) => k
             .sys_memory_map(&caller, f.rdi, f.rsi, f.rdx, f.r10, f.r8, f.r9)
             .map(|()| 0),
@@ -328,6 +364,15 @@ fn syscall(f: &mut TrapFrame) -> ! {
         Ok(value) => (SUCCESS, value),
         Err(e) => (e.code(), 0),
     };
+    // Le processus de l'appelant meurt (`process_kill` de lui-même ou d'un
+    // ancêtre) : le fil courant ne reprend pas.
+    if current.as_ref().is_some_and(|t| k.thread_must_end(t)) {
+        drop(current);
+        let t = CURRENT.lock().take().expect("entry: no current thread");
+        context::forget();
+        k.thread_finished(t);
+        run_next(guard)
+    }
     // Un réveil a rendu prêt un fil plus prioritaire (`need_resched`) :
     // le fil courant cède, son résultat déjà dans son cadre.
     let yield_now = current

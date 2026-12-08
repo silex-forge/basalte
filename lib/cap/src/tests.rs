@@ -3,7 +3,10 @@ extern crate std;
 use std::collections::{BTreeMap, BTreeSet};
 use std::vec::Vec;
 
-use silex_abi::{INFO_TAG_HIDDEN, MAX_GENERATION};
+use silex_abi::{
+    CAUSE_EXITED, CAUSE_FAULT, CAUSE_KILLED, EXIT_KILLED, INFO_TAG_HIDDEN, MAX_GENERATION,
+    PROCESS_CREATED, PROCESS_DEAD,
+};
 use silex_memobj::{Cache, Kind, PTE_ADDRESS};
 use silex_slab::sim::SimMachine;
 
@@ -166,12 +169,33 @@ fn kernel_with_view(frames: usize, view: Option<u64>) -> Kernel<TestMachine> {
 /// est dans la liste de son objet, les liens sont symétriques, le nombre
 /// de poignées est la longueur de la liste, chaque compte tient son
 /// invariant.
+/// Sert toute la liste de travail du démontage, par pas.
+fn settle(k: &mut Kernel<TestMachine>) {
+    while k.reap(0, REAP_STEP) {}
+}
+
 fn check(k: &Kernel<TestMachine>, processes: &[&ProcessRef]) {
     let mut by_object: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
     let mut writers: BTreeMap<u64, u64> = BTreeMap::new();
     for &&ProcessRef(p) in processes {
-        if k.flags(p) & FLAG_DEAD != 0 {
-            // Un mort n'a plus ni table, ni liste de cases libres, ni espace.
+        if k.state(p) >= PROCESS_DYING {
+            if k.r(p + P_REAP_PHASE) != process::PHASE_DONE {
+                // Démontage en cours : sa table, ce qu'il en reste, est
+                // cohérente.
+                for index in 1..k.r(p + P_NEXT_INDEX) {
+                    if let Some(slot) = k.slot_of(p, index) {
+                        let obj = k.r(slot + S_OBJECT);
+                        if obj != 0 && obj != p {
+                            by_object.entry(obj).or_default().push(slot);
+                        }
+                    }
+                }
+                continue;
+            }
+            // Un démonté n'a plus ni table, ni liste de cases libres, ni
+            // espace, ni fil, ni enfant.
+            assert_eq!(k.r(p + P_THREAD_HEAD), 0);
+            assert_eq!(k.r(p + P_CHILD), 0);
             for field in [P_DIR, P_FREE_SLOT, P_NEXT_INDEX, P_ASPACE, P_MAP_COUNT] {
                 assert_eq!(k.r(p + field), 0);
             }
@@ -510,6 +534,7 @@ fn destroying_an_endpoint_held_in_two_tables_empties_both_and_refunds_everything
     k.sys_object_destroy(&root, child).unwrap();
     assert_eq!(k.lookup(&root, child), Err(Error::InvalidHandle));
     k.put(child_p);
+    settle(&mut k);
     assert_eq!((k.account(&root), k.machine.free_frames()), start);
 }
 
@@ -527,7 +552,8 @@ fn an_object_held_elsewhere_keeps_its_dead_creator_account_alive() {
     k.sys_handle_close(&root, child).unwrap();
     let c = child_p.0;
     k.put(child_p);
-    assert!(k.flags(c) & FLAG_DEAD != 0);
+    settle(&mut k);
+    assert_eq!(k.state(c), PROCESS_DYING, "démonté, compte non vide");
     assert_eq!(k.account_of(c).used, 1, "la page de l'Endpoint");
     assert_eq!(k.account(&root).reserved, 8);
     // La dernière poignée fermée : tout revient.
@@ -548,6 +574,7 @@ fn a_reference_to_a_destroyed_process_never_names_the_one_that_reuses_its_record
     let h = k.sys_process_create(&root, 8, 1, 0, 0).unwrap();
     let stale = k.process_of(&root, h).unwrap();
     k.sys_object_destroy(&root, h).unwrap();
+    settle(&mut k);
     let h2 = k.sys_process_create(&root, 8, 1, 0, 0).unwrap();
     let fresh = k.process_of(&root, h2).unwrap();
     assert_ne!(
@@ -568,6 +595,7 @@ fn a_reference_to_a_destroyed_process_never_names_the_one_that_reuses_its_record
     k.put(fresh);
     k.put(third);
     assert_eq!(k.outstanding(), 1);
+    settle(&mut k);
     assert_eq!((k.account(&root), k.machine.free_frames()), start);
 }
 
@@ -710,7 +738,7 @@ fn process_creation_rules() {
     );
     assert_eq!(
         k.sys_process_create(&root, 4, 1, 9, 0),
-        Err(Error::NotSupported)
+        Err(Error::InvalidArgument)
     );
     assert_eq!(
         k.sys_process_create(&root, 10_000, 1, 0, 0),
@@ -752,6 +780,7 @@ fn a_deep_chain_of_processes_dies_without_recursion() {
     }
     k.put(p);
     k.sys_handle_close(&root, first).unwrap();
+    settle(&mut k);
     assert_eq!((k.account(&root), k.machine.free_frames()), start);
 }
 
@@ -921,7 +950,7 @@ fn random_handle_operations_keep_every_list_consistent() {
         for g in 1..3 {
             let _ = k.sys_memory_unmap(&root, 1, VA + g * (1 << 30), 512);
         }
-        k.drain();
+        settle(&mut k);
         let a = k.account(&root);
         assert_eq!(
             (a.reserved, k.machine.free_frames() as u64 + a.used),
@@ -970,6 +999,7 @@ fn a_dying_space_is_retired_before_any_of_its_frames_returns() {
         .collect();
     k.machine.events.clear();
     k.sys_object_destroy(&root, child).unwrap();
+    settle(&mut k);
     let ev = &k.machine.events;
     let retired = ev.iter().position(|&e| e == Event::Retire(space));
     let first_free = ev.iter().position(|e| matches!(e, Event::Free(_)));
@@ -1382,6 +1412,7 @@ fn a_destroyed_memory_stays_mapped_and_its_frames_come_back_at_the_last_unmap() 
     );
     k.put(cp);
     k.sys_handle_close(&root, child).unwrap();
+    settle(&mut k);
     assert_eq!((k.account(&root), k.machine.free_frames()), start);
 }
 
@@ -1500,6 +1531,7 @@ fn a_dying_process_returns_its_tables_and_projections() {
         .unwrap();
     k.sys_handle_close(&root, m).unwrap();
     k.sys_handle_close(&root, child).unwrap();
+    settle(&mut k);
     assert_eq!((k.account(&root), k.machine.free_frames()), start);
 }
 
@@ -1511,7 +1543,7 @@ fn process_status_reports_the_state_and_the_pages_of_the_account() {
     let s = k.sys_process_status(&root, child).unwrap();
     assert_eq!(s.state, silex_abi::PROCESS_CREATED);
     assert_eq!((s.used, s.limit), (MIN_PROCESS_QUOTA, 40));
-    assert_eq!((s.code, s.cpu_ns, s.budget_waits), (0, 0, 0));
+    assert_eq!((s.code, s.cpu_cycles, s.budget_waits), (0, 0, 0));
     let _ = k.sys_memory_create(&root, 4, 0, child).unwrap();
     assert_eq!(
         k.sys_process_status(&root, child).unwrap().used,
@@ -2002,6 +2034,7 @@ fn an_endpoint_counts_the_handles_that_hold_receive() {
     k.sys_handle_close(&root, send).unwrap();
     assert_eq!(receivers(&k), 2);
     k.sys_object_destroy(&root, child).unwrap();
+    settle(&mut k);
     assert_eq!(receivers(&k), 1);
 }
 
@@ -2356,6 +2389,7 @@ fn unmapping_and_dying_give_the_writable_count_back() {
     check(&k, &[&root, &p]);
     // Le processus meurt : sa dernière projection inscriptible part.
     k.sys_object_destroy(&root, pp).unwrap();
+    settle(&mut k);
     assert_eq!(writers(&k, &root, s), 0);
     k.put(p);
     // Rien ne la projette plus en écriture : le sceau est permis.
@@ -2478,6 +2512,7 @@ fn an_isolated_space_has_a_pair_of_roots_with_the_common_tree_in_its_user_view()
     // La mort rend la paire.
     assert_eq!(k.sys_object_destroy(&root, child), Ok(()));
     k.put(cp);
+    settle(&mut k);
     assert!(k.machine.events.contains(&Event::Free(space + PAGE)));
     k.put(root);
 }
@@ -2520,6 +2555,7 @@ fn a_thread_is_paid_by_its_process_and_keeps_it_until_put() {
     assert_ne!((k.account(&root), k.machine.free_frames()), start);
     k.put_thread(t);
     assert_eq!(k.outstanding(), 1);
+    settle(&mut k);
     assert_eq!((k.account(&root), k.machine.free_frames()), start);
     k.put(root);
 }
@@ -2922,6 +2958,7 @@ fn threads_are_elected_by_band_then_arrival_and_a_dying_process_never_runs() {
         let (_, t) = k
             .sys_thread_create(&root, h, &spec(VA, VA + 16 * PAGE), 64)
             .unwrap();
+        k.sys_process_start(&root, 0, h).unwrap();
         (k.process_of(&root, h).unwrap(), t)
     };
     let (p3, a3) = make(&mut k, 3);
@@ -2938,7 +2975,7 @@ fn threads_are_elected_by_band_then_arrival_and_a_dying_process_never_runs() {
     // Le processus de bande 2 meurt : son fil est fini sans être élu.
     let probe = k.thread_pick(0).unwrap();
     assert_eq!(probe.0, ids[2]);
-    k.thread_process_dies(&probe);
+    k.thread_process_ends(&probe, End::Exited(0));
     k.thread_ready(0, probe);
     let next = k.thread_pick(0).unwrap();
     assert_eq!(next.0, ids[0], "le fil du mourant est passé");
@@ -2950,8 +2987,8 @@ fn threads_are_elected_by_band_then_arrival_and_a_dying_process_never_runs() {
         .sys_thread_create(&root, me, &spec(VA, VA + 16 * PAGE), 64)
         .unwrap();
     assert!(k.thread_in_root(&rt));
-    k.thread_process_dies(&rt);
-    assert_eq!(k.flags(root.0) & FLAG_DYING, 0);
+    k.thread_process_ends(&rt, End::Exited(0));
+    assert_eq!(k.state(root.0), PROCESS_RUNNING);
     // Au battement, un fil prêt plus prioritaire (racine : bande 0) fait
     // céder le courant (bande 3).
     k.thread_ready(0, rt);
@@ -3202,6 +3239,310 @@ fn a_thread_signals_its_end_notification_when_it_finishes() {
     assert_eq!(k.sys_wait(&root, recv, 0), Ok(Waited::Bits(0b100)));
     k.sys_handle_close(&root, recv).unwrap();
     k.sys_handle_close(&root, h).unwrap();
+    check(&k, &[&root]);
+    k.put(root);
+}
+
+// ---- Cycle de vie des processus (tâche 7) ----
+
+/// État de `p` lu par `process_status` depuis la racine : (état, cause et
+/// vecteur, code).
+fn status(k: &mut Kernel<TestMachine>, root: &ProcessRef, h: u64) -> (u64, u64, u64) {
+    let s = k.sys_process_status(root, h).unwrap();
+    (s.state & 0xFF, s.state >> 8, s.code)
+}
+
+#[test]
+fn a_thread_of_a_created_process_waits_for_process_start() {
+    let mut k = kernel(256);
+    let root = k.root();
+    let child = k.sys_process_create(&root, 32, 1, 0, 0).unwrap();
+    let (th, t) = k
+        .sys_thread_create(&root, child, &spec(VA, VA + 16 * PAGE), 64)
+        .unwrap();
+    k.thread_ready(0, t);
+    assert_eq!(k.thread_pick(0), None, "attend process_start");
+    assert_eq!(status(&mut k, &root, child), (PROCESS_CREATED, 0, 0));
+    let read = k
+        .sys_handle_duplicate(&root, child, READ | DUP, 0, 0)
+        .unwrap();
+    assert_eq!(
+        k.sys_process_start(&root, 0, read),
+        Err(Error::AccessDenied)
+    );
+    k.sys_process_start(&root, 0, child).unwrap();
+    assert_eq!(status(&mut k, &root, child).0, PROCESS_RUNNING);
+    assert_eq!(k.sys_process_start(&root, 0, child), Err(Error::BadState));
+    let t = k.thread_pick(0).expect("élu une fois démarré");
+    assert_eq!(k.thread_pick(0), None);
+    // La fin de son dernier fil finit le processus : `Exited(0)`.
+    assert!(k.thread_finished(t));
+    assert_eq!(
+        status(&mut k, &root, child),
+        (PROCESS_DYING, CAUSE_EXITED, 0)
+    );
+    settle(&mut k);
+    assert_eq!(status(&mut k, &root, child).0, PROCESS_DEAD);
+    assert_eq!(
+        k.lookup(&root, th),
+        Err(Error::InvalidHandle),
+        "les poignées d'un fil d'un mort sont fermées : son compte se vide"
+    );
+    k.sys_handle_close(&root, read).unwrap();
+    k.sys_handle_close(&root, child).unwrap();
+    check(&k, &[&root]);
+    k.put(root);
+}
+
+#[test]
+fn process_grant_copies_a_handle_into_a_created_child_only() {
+    let mut k = kernel(256);
+    let root = k.root();
+    let start = (k.account(&root), k.machine.free_frames());
+    let child = k.sys_process_create(&root, 32, 1, 0, 0).unwrap();
+    let cp = k.process_of(&root, child).unwrap();
+    let n = k.sys_notification_create(&root).unwrap();
+    let plain = k.sys_handle_duplicate(&root, n, SEND, 0, 0).unwrap();
+    assert_eq!(
+        k.sys_process_grant(&root, child, plain, SEND),
+        Err(Error::AccessDenied),
+        "DUPLICATE exigé sur h"
+    );
+    let send_dup = k.sys_handle_duplicate(&root, n, SEND | DUP, 0, 0).unwrap();
+    assert_eq!(
+        k.sys_process_grant(&root, child, send_dup, RECEIVE),
+        Err(Error::AccessDenied),
+        "droits au-delà de ceux de h"
+    );
+    let read = k
+        .sys_handle_duplicate(&root, child, READ | DUP, 0, 0)
+        .unwrap();
+    assert_eq!(
+        k.sys_process_grant(&root, read, n, SEND),
+        Err(Error::AccessDenied),
+        "MANAGE exigé sur proc"
+    );
+    let there = k.sys_process_grant(&root, child, n, SEND).unwrap();
+    let cap = k.lookup(&cp, there).unwrap();
+    assert_eq!(
+        (cap.otype, cap.rights),
+        (ObjectType::Notification, Rights::SEND)
+    );
+    k.sys_process_start(&root, 0, child).unwrap();
+    assert_eq!(
+        k.sys_process_grant(&root, child, n, SEND),
+        Err(Error::BadState)
+    );
+    for h in [n, plain, send_dup, read, child] {
+        k.sys_handle_close(&root, h).unwrap();
+    }
+    k.put(cp);
+    settle(&mut k);
+    assert_eq!((k.account(&root), k.machine.free_frames()), start);
+    k.put(root);
+}
+
+#[test]
+fn a_dead_process_signals_its_end_notification_once_its_quota_is_back() {
+    let mut k = kernel(512);
+    let root = k.root();
+    let start = (k.account(&root), k.machine.free_frames());
+    let n = k.sys_notification_create(&root).unwrap();
+    let recv = k.sys_handle_duplicate(&root, n, RECEIVE, 0, 0).unwrap();
+    assert_eq!(
+        k.sys_process_create(&root, 32, 1, recv, 1),
+        Err(Error::AccessDenied),
+        "SEND exigé"
+    );
+    assert_eq!(
+        k.sys_process_create(&root, 32, 1, 0, 1),
+        Err(Error::InvalidArgument)
+    );
+    let child = k.sys_process_create(&root, 64, 1, n, 0b100).unwrap();
+    let cp = k.process_of(&root, child).unwrap();
+    // L'enfant a de quoi démonter : des poignées et des tables.
+    for _ in 0..100 {
+        k.sys_notification_create(&cp).unwrap();
+    }
+    let m = k.sys_memory_create(&root, 1, 0, 0).unwrap();
+    for g in 0..4 {
+        k.sys_memory_map(&root, child, m, VA + g * (1 << 30), 0, 1, R)
+            .unwrap();
+    }
+    k.put(cp);
+    // Un fil de la racine attend la fin.
+    let me = u64::from(silex_abi::INIT_SELF);
+    let (wh, w) = k
+        .sys_thread_create(&root, me, &spec(VA, VA + 16 * PAGE), 64)
+        .unwrap();
+    let Ok(Waited::Block(b)) = k.sys_wait(&root, recv, NO_DEADLINE) else {
+        panic!("attente attendue");
+    };
+    k.thread_block(0, w, b);
+    k.sys_process_kill(&root, child).unwrap();
+    assert_eq!(
+        status(&mut k, &root, child),
+        (PROCESS_DYING, CAUSE_KILLED, EXIT_KILLED)
+    );
+    assert_eq!(k.sys_process_kill(&root, child), Ok(()), "déjà mourant");
+    // Par pas : chacun borné, la notification seulement à la fin.
+    let mut steps = 0;
+    loop {
+        k.machine.events.clear();
+        let more = k.reap(0, REAP_STEP);
+        let frees = k
+            .machine
+            .events
+            .iter()
+            .filter(|e| matches!(e, Event::Free(_)))
+            .count();
+        assert!(frees as u64 <= REAP_STEP, "{frees} trames en un pas");
+        steps += 1;
+        if !more {
+            break;
+        }
+        assert_eq!(status(&mut k, &root, child).0, PROCESS_DYING);
+        assert_eq!(k.thread_pick(0), None, "pas de fin avant Dead");
+    }
+    assert!(steps > 4, "{steps} pas");
+    assert_eq!(status(&mut k, &root, child).0, PROCESS_DEAD);
+    assert_eq!(k.account(&root).reserved, 0, "quota revenu");
+    let w = k.thread_pick(0).expect("réveillé à Dead");
+    assert_eq!(k.thread_take_result(&w), Some((0, 0b100)));
+    k.thread_finished(w);
+    for h in [wh, n, recv, m, child] {
+        k.sys_handle_close(&root, h).unwrap();
+    }
+    settle(&mut k);
+    check(&k, &[&root]);
+    assert_eq!((k.account(&root), k.machine.free_frames()), start);
+    k.put(root);
+}
+
+#[test]
+fn the_threads_of_a_dying_process_leave_their_queue_and_their_wait() {
+    let mut k = kernel(512);
+    let root = k.root();
+    let start = (k.account(&root), k.machine.free_frames());
+    let child = k.sys_process_create(&root, 64, 1, 0, 0).unwrap();
+    let cp = k.process_of(&root, child).unwrap();
+    k.sys_process_start(&root, 0, child).unwrap();
+    let n = k.sys_notification_create(&cp).unwrap();
+    let mut handles = Vec::new();
+    for _ in 0..3 {
+        let (h, t) = k
+            .sys_thread_create(&root, child, &spec(VA, VA + 16 * PAGE), 64)
+            .unwrap();
+        handles.push(h);
+        k.thread_ready(0, t);
+    }
+    // Le premier attend avec échéance, le second sans, le troisième est en
+    // file.
+    for deadline in [5 * silex_sched::TICK_NS, NO_DEADLINE] {
+        let t = k.thread_pick(0).unwrap();
+        let Ok(Waited::Block(b)) = k.sys_wait(&cp, n, deadline) else {
+            panic!("attente attendue");
+        };
+        k.thread_block(0, t, b);
+    }
+    k.put(cp);
+    k.sys_process_kill(&root, child).unwrap();
+    settle(&mut k);
+    assert_eq!(status(&mut k, &root, child).0, PROCESS_DEAD);
+    // Ni file, ni roue, ni poignée de fil.
+    assert_eq!(k.thread_pick(0), None);
+    k.thread_tick(0, 100);
+    assert_eq!(k.thread_pick(0), None);
+    for h in handles {
+        assert_eq!(k.lookup(&root, h), Err(Error::InvalidHandle));
+    }
+    k.sys_handle_close(&root, child).unwrap();
+    settle(&mut k);
+    check(&k, &[&root]);
+    assert_eq!((k.account(&root), k.machine.free_frames()), start);
+    k.put(root);
+}
+
+#[test]
+fn process_kill_takes_the_subtree_and_orphans_go_to_the_grandparent() {
+    let mut k = kernel(1024);
+    let root = k.root();
+    let start = (k.account(&root), k.machine.free_frames());
+    // racine → D → I → X, et S frère de D.
+    let d = k.sys_process_create(&root, 200, 1, 0, 0).unwrap();
+    let s = k.sys_process_create(&root, 16, 1, 0, 0).unwrap();
+    let dp = k.process_of(&root, d).unwrap();
+    let i = k.sys_process_create(&dp, 120, 1, 0, 0).unwrap();
+    let ip = k.process_of(&dp, i).unwrap();
+    let x = k.sys_process_create(&ip, 32, 1, 0, 0).unwrap();
+    let xp = k.process_of(&ip, x).unwrap();
+    // X a un fil (en attente de son démarrage) : il survit à I.
+    let (_, xt) = k
+        .sys_thread_create(&ip, x, &spec(VA, VA + 16 * PAGE), 64)
+        .unwrap();
+    k.thread_ready(0, xt);
+    // I sort (code 3) par son unique fil.
+    k.sys_process_start(&dp, 0, i).unwrap();
+    let (_, it) = k
+        .sys_thread_create(&dp, i, &spec(VA, VA + 16 * PAGE), 64)
+        .unwrap();
+    k.thread_process_ends(&it, End::Exited(3));
+    assert!(k.thread_must_end(&it));
+    k.thread_finished(it);
+    settle(&mut k);
+    assert_eq!(k.r(xp.0 + P_PARENT), dp.0, "X rattaché à D");
+    assert_eq!(k.r(ip.0 + P_CHILD), 0);
+    assert_eq!(k.state(xp.0), PROCESS_CREATED);
+    // Le compte de I porte encore X : I n'est pas encore `Dead`.
+    assert_eq!(k.state(ip.0), PROCESS_DYING);
+    assert_eq!((k.r(ip.0 + P_CAUSE), k.r(ip.0 + P_CODE)), (CAUSE_EXITED, 3));
+    // Tuer D tue X, pas S.
+    k.sys_process_kill(&root, d).unwrap();
+    assert_eq!(k.state(xp.0), PROCESS_DYING);
+    assert_eq!(status(&mut k, &root, s).0, PROCESS_CREATED);
+    settle(&mut k);
+    // X est mort ; I et D gardent l'enregistrement de leur enfant (payé
+    // par eux, tenu ici) : pas encore `Dead`.
+    assert_eq!(k.state(xp.0), PROCESS_DEAD);
+    assert_eq!(k.state(ip.0), PROCESS_DYING);
+    assert_eq!(k.state(dp.0), PROCESS_DYING);
+    for p in [dp, ip, xp] {
+        k.put(p);
+    }
+    for h in [d, s] {
+        k.sys_handle_close(&root, h).unwrap();
+    }
+    settle(&mut k);
+    check(&k, &[&root]);
+    assert_eq!(k.r(root.0 + P_CHILD), 0);
+    assert_eq!((k.account(&root), k.machine.free_frames()), start);
+    k.put(root);
+}
+
+#[test]
+fn a_fault_is_kept_with_its_vector_and_address() {
+    let mut k = kernel(256);
+    let root = k.root();
+    let child = k.sys_process_create(&root, 32, 1, 0, 0).unwrap();
+    k.sys_process_start(&root, 0, child).unwrap();
+    let (th, t) = k
+        .sys_thread_create(&root, child, &spec(VA, VA + 16 * PAGE), 64)
+        .unwrap();
+    k.thread_charge(&t, 1234);
+    k.thread_process_ends(
+        &t,
+        End::Fault {
+            vector: 14,
+            address: 0xdead,
+        },
+    );
+    k.thread_finished(t);
+    let s = k.sys_process_status(&root, child).unwrap();
+    assert_eq!(s.state, PROCESS_DYING | CAUSE_FAULT << 8 | 14 << 16);
+    assert_eq!((s.code, s.cpu_cycles), (0xdead, 1234));
+    k.sys_handle_close(&root, th).unwrap();
+    k.sys_handle_close(&root, child).unwrap();
+    settle(&mut k);
     check(&k, &[&root]);
     k.put(root);
 }

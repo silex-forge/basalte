@@ -48,6 +48,10 @@ pub trait Links {
     /// Suivant dans la file d'exécution (0 : dernier).
     fn next(&self, t: u64) -> u64;
     fn set_next(&mut self, t: u64, next: u64);
+    /// Précédent dans la file d'exécution (0 : premier) : un fil se retire
+    /// de sa file en temps constant ([`RunQueues::remove`]).
+    fn prev(&self, t: u64) -> u64;
+    fn set_prev(&mut self, t: u64, prev: u64);
     /// Voisins dans la case de la roue (0 : aucun).
     fn wheel_prev(&self, t: u64) -> u64;
     fn set_wheel_prev(&mut self, t: u64, prev: u64);
@@ -79,6 +83,7 @@ impl RunQueues {
     pub fn push(&mut self, l: &mut impl Links, t: u64, band: Band) {
         let b = band.0 as usize;
         l.set_next(t, 0);
+        l.set_prev(t, self.tail[b]);
         if self.tail[b] == 0 {
             self.head[b] = t;
         } else {
@@ -99,12 +104,26 @@ impl RunQueues {
         let band = self.best()?;
         let b = band.0 as usize;
         let t = self.head[b];
-        self.head[b] = l.next(t);
-        if self.head[b] == 0 {
-            self.tail[b] = 0;
+        self.remove(l, t, band);
+        Some((t, band))
+    }
+
+    /// Retire le fil `t` de la file de la bande `band`, où il est.
+    pub fn remove(&mut self, l: &mut impl Links, t: u64, band: Band) {
+        let b = band.0 as usize;
+        let (prev, next) = (l.prev(t), l.next(t));
+        if prev == 0 {
+            self.head[b] = next;
+        } else {
+            l.set_next(prev, next);
+        }
+        if next == 0 {
+            self.tail[b] = prev;
+        } else {
+            l.set_prev(next, prev);
         }
         l.set_next(t, 0);
-        Some((t, band))
+        l.set_prev(t, 0);
     }
 
     /// Au battement, le fil courant de bande `current` (aucun : le cœur

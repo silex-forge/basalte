@@ -382,8 +382,26 @@ pub const fn info_word(ty: ObjectType, rights: Rights, tag_hidden: bool) -> u64 
 }
 
 /// État d'un processus rendu par `process_status` (bits 0 à 7) : créé,
-/// pas encore démarré (les autres états arrivent au jalon 1.5).
+/// pas encore démarré.
 pub const PROCESS_CREATED: u64 = 0;
+/// Démarré (`process_start`).
+pub const PROCESS_RUNNING: u64 = 1;
+/// Fini (sortie, mort tuée ou faute), démontage en cours : plus aucun fil
+/// élu.
+pub const PROCESS_DYING: u64 = 2;
+/// Démontage fini, quota revenu au parent, notification de fin signalée.
+pub const PROCESS_DEAD: u64 = 3;
+
+/// Cause de la fin d'un processus (`process_status`, bits 8 à 15 de
+/// `rdi` ; le vecteur d'une faute en bits 16 à 23) : aucune (vivant).
+pub const CAUSE_NONE: u64 = 0;
+/// `process_exit(code)` ou fin du dernier fil (code 0).
+pub const CAUSE_EXITED: u64 = 1;
+/// `process_kill` d'un ancêtre ou de lui-même, ou plus aucune poignée
+/// (code [`EXIT_KILLED`]).
+pub const CAUSE_KILLED: u64 = 2;
+/// Exception venue de l'anneau 3 (code : l'adresse de la faute).
+pub const CAUSE_FAULT: u64 = 3;
 
 /// Accès d'une projection (`memory_map`, `memory_protect`).
 /// Pages au plus d'un `memory_map`, `memory_unmap` ou `memory_protect`

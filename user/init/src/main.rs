@@ -15,10 +15,11 @@ use core::arch::{asm, global_asm};
 use core::sync::atomic::{AtomicU64, Ordering};
 
 use silex_sys::{
-    ACCESS_EXECUTE, ACCESS_READ, ACCESS_WRITE, EXIT_PANIC, Error, INIT_INTERRUPT_ROOT, INIT_SELF,
-    THREAD_SPEC_VERSION, ThreadSpec, clock_now, debug_write, memory_create, memory_map,
-    memory_unmap, notification_create, notify, process_create, process_exit, system_stats,
-    thread_create, thread_exit, thread_set_tls, thread_yield, wait,
+    ACCESS_EXECUTE, ACCESS_READ, ACCESS_WRITE, CAUSE_FAULT, EXIT_PANIC, Error, INIT_INTERRUPT_ROOT,
+    INIT_SELF, PROCESS_CREATED, PROCESS_DEAD, THREAD_SPEC_VERSION, ThreadSpec, clock_now,
+    debug_write, memory_create, memory_map, memory_unmap, notification_create, notify,
+    process_create, process_exit, process_start, process_status, system_stats, thread_create,
+    thread_exit, thread_set_tls, thread_yield, wait,
 };
 
 /// Motifs des deux fils (bit 0 : mode d'arrondi x87 différent).
@@ -321,7 +322,10 @@ fn shared(i: usize) -> &'static AtomicU64 {
 fn child_phase() {
     let me = u64::from(INIT_SELF);
     let rw = ACCESS_READ | ACCESS_WRITE;
-    let child = process_create(64, 0).unwrap_or_else(|_| fail(b"init: child FAILED\n"));
+    // Notification de fin de l'enfant : signalée quand il est `Dead`.
+    let ended = notification_create().unwrap_or_else(|_| fail(b"init: child FAILED\n"));
+    let child =
+        process_create(64, 0, ended, CHILD_END).unwrap_or_else(|_| fail(b"init: child FAILED\n"));
     let code = memory_create(1).unwrap_or_else(|_| fail(b"init: child code FAILED\n"));
     let page = memory_create(1).unwrap_or_else(|_| fail(b"init: shared FAILED\n"));
     let stack = memory_create(4).unwrap_or_else(|_| fail(b"init: child stack FAILED\n"));
@@ -373,6 +377,12 @@ fn child_phase() {
     if thread_create(child, &spec).is_err() {
         fail(b"init: child thread FAILED\n");
     }
+    // Son fil attend `process_start`.
+    if process_status(child).map(|s| s.state) != Ok(PROCESS_CREATED)
+        || process_start(child).is_err()
+    {
+        fail(b"init: child start FAILED\n");
+    }
     // `fs:0` d'init vaut alors `PATTERN_A2` (après `thread_set_tls`).
     if thread_set_tls(core::ptr::from_ref(&TLS_A2) as u64).is_err() {
         fail(b"tls: FAILED\n");
@@ -401,7 +411,22 @@ fn child_phase() {
         fail(b"pcid: FAILED (a page removed while inactive was read after reload)\n");
     }
     say(b"pcid: page removed while inactive unreadable after reload\n");
+    // L'enfant a fauté en relisant la page retirée : il meurt, lui seul
+    // (init tourne), son démontage fini avant la notification.
+    let deadline = clock_now(0).unwrap_or(0) + 2_000_000_000;
+    if wait(ended, deadline) != Ok(CHILD_END) {
+        fail(b"fault: FAILED (no end notification)\n");
+    }
+    let s = process_status(child).unwrap_or_else(|_| fail(b"fault: status FAILED\n"));
+    let expected = PROCESS_DEAD | CAUSE_FAULT << 8 | 14 << 16;
+    if s.state != expected || s.code != PROBE_VA || s.used != 0 || s.cpu_ns == 0 {
+        fail(b"fault: FAILED (status of the faulty child)\n");
+    }
+    say(b"fault: faulty child killed alone, dead with vector 14 at its address\n");
 }
+
+/// Bit de la notification de fin de l'enfant.
+const CHILD_END: u64 = 1 << 3;
 
 /// Fil en attente (`arg` : 0 ou 1) : `wait` sans échéance, puis note ses
 /// bits et son rang de réveil.

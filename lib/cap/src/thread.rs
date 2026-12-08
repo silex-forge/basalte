@@ -6,7 +6,10 @@
 //! rendue au compte noté dans le fil. Le noyau désigne le fil courant de
 //! chaque cœur par une [`ThreadRef`].
 
-use silex_abi::{INIT_SELF, Rights, THREAD_SPEC_VERSION, ThreadSpec};
+use silex_abi::{
+    CAUSE_EXITED, INIT_SELF, PROCESS_CREATED, PROCESS_DYING, PROCESS_RUNNING, Rights,
+    THREAD_SPEC_VERSION, ThreadSpec,
+};
 use silex_memobj::Kind;
 use silex_sched::{Band, Links};
 
@@ -42,9 +45,6 @@ impl<M: Machine> Kernel<M> {
     /// Fil neuf du processus vivant `p` (voir [`Kernel::thread_new`]),
     /// compté parmi ses fils vivants ; rend son adresse, tenue.
     fn new_thread(&mut self, p: u64, xsave_bytes: u64) -> Result<u64, Error> {
-        if self.flags(p) & FLAG_DYING != 0 {
-            return Err(Error::BadState);
-        }
         if xsave_bytes == 0 || xsave_bytes > 2048 {
             return Err(Error::InvalidArgument);
         }
@@ -62,6 +62,12 @@ impl<M: Machine> Kernel<M> {
         self.w(t + T_XSAVE, area);
         self.w(t + T_PROCESS, p);
         self.w(p + P_THREADS, self.r(p + P_THREADS) + 1);
+        let first = self.r(p + P_THREAD_HEAD);
+        self.w(t + T_PROC_NEXT, first);
+        if first != 0 {
+            self.w(first + T_PROC_PREV, t);
+        }
+        self.w(p + P_THREAD_HEAD, t);
         self.hold(p);
         self.hold(t);
         self.outstanding += 1;
@@ -166,14 +172,21 @@ impl<M: Machine> Kernel<M> {
     }
 
     /// Bande du fil `t` : celle de son processus.
-    fn band_of(&self, t: u64) -> Band {
+    pub(crate) fn band_of(&self, t: u64) -> Band {
         let band = self.r(self.r(t + T_PROCESS) + P_BAND);
         // `process_create` n'accepte qu'une bande existante.
         Band::new(band).unwrap_or(Band::LAST)
     }
 
-    /// Met le fil `t` en file du cœur `cpu` (la référence passe à la file).
+    /// Met le fil `t` en file du cœur `cpu` (la référence passe à la file) ;
+    /// dans un processus pas encore démarré, il attend `process_start` (la
+    /// référence passe à sa liste de fils).
     pub fn thread_ready(&mut self, cpu: usize, t: ThreadRef) {
+        if self.state(self.r(t.0 + T_PROCESS)) == PROCESS_CREATED {
+            self.w(t.0 + T_STATE, TS_PARKED);
+            return;
+        }
+        self.w(t.0 + T_STATE, TS_QUEUED);
         let band = self.band_of(t.0);
         let mut q = core::mem::take(&mut self.queues[cpu]);
         q.push(self, t.0, band);
@@ -188,7 +201,8 @@ impl<M: Machine> Kernel<M> {
             let next = q.pop(self);
             self.queues[cpu] = q;
             let (t, _) = next?;
-            if self.process_dying(t) {
+            self.w(t + T_STATE, TS_RUNNING);
+            if self.state(self.r(t + T_PROCESS)) >= PROCESS_DYING {
                 self.thread_finished(ThreadRef(t));
                 continue;
             }
@@ -210,11 +224,6 @@ impl<M: Machine> Kernel<M> {
             .is_some_and(|b| silex_sched::preempt_on_wake(b, Some(self.band_of(current.0))))
     }
 
-    /// Le processus du fil `t` meurt-il ?
-    fn process_dying(&self, t: u64) -> bool {
-        self.flags(self.r(t + T_PROCESS)) & FLAG_DYING != 0
-    }
-
     /// Fils vivants du processus du fil `t` (lui compris).
     pub fn thread_live_count(&self, t: &ThreadRef) -> u64 {
         self.r(self.r(t.0 + T_PROCESS) + P_THREADS)
@@ -225,21 +234,13 @@ impl<M: Machine> Kernel<M> {
         self.r(t.0 + T_PROCESS) == self.root
     }
 
-    /// Le processus du fil `t` meurt (sortie ou faute) : plus aucun de ses
-    /// fils n'est élu ; chacun est fini à son prochain passage en tête de
-    /// file. La racine n'est jamais marquée : sa fin arrête le système.
-    pub fn thread_process_dies(&mut self, t: &ThreadRef) {
-        let p = self.r(t.0 + T_PROCESS);
-        if p != self.root {
-            self.set_flag(p, FLAG_DYING, true);
-        }
-    }
-
     /// Le fil `t` a fini (`thread_exit`, sa mort ou celle de son
     /// processus) : il quitte le compte des fils vivants de son processus,
     /// sa notification de fin est signalée (il ne touche plus sa pile) et
-    /// sa référence est rendue. Vrai s'il était le dernier.
+    /// sa référence est rendue. Vrai s'il était le dernier : un processus
+    /// démarré finit alors (`Exited(0)`).
     pub fn thread_finished(&mut self, t: ThreadRef) -> bool {
+        self.w(t.0 + T_STATE, TS_DONE);
         let end = self.r(t.0 + T_END_NOTIF);
         if end != 0 {
             self.w(t.0 + T_END_NOTIF, 0);
@@ -251,6 +252,9 @@ impl<M: Machine> Kernel<M> {
         let p = self.r(t.0 + T_PROCESS);
         let left = self.r(p + P_THREADS).saturating_sub(1);
         self.w(p + P_THREADS, left);
+        if left == 0 && self.state(p) == PROCESS_RUNNING {
+            self.start_dying(p, CAUSE_EXITED, 0);
+        }
         self.put_thread(t);
         left == 0
     }
@@ -308,6 +312,20 @@ impl<M: Machine> Kernel<M> {
     pub(crate) fn end_thread(&mut self, t: u64) {
         let p = self.r(t + T_PROCESS);
         debug_assert_eq!(self.r(t + OWNER), p);
+        let (prev, next) = (self.r(t + T_PROC_PREV), self.r(t + T_PROC_NEXT));
+        if prev == 0 {
+            self.w(p + P_THREAD_HEAD, next);
+        } else {
+            self.w(prev + T_PROC_NEXT, next);
+        }
+        if next != 0 {
+            self.w(next + T_PROC_PREV, prev);
+        }
+        // Le démontage de `p` en est peut-être à ce fil : il passe au
+        // suivant.
+        if self.state(p) >= PROCESS_DYING && self.r(p + P_REAP_CURSOR) == t {
+            self.w(p + P_REAP_CURSOR, next);
+        }
         let messages = self.r(t + T_MSG_MEM);
         if messages != 0 {
             self.release(messages);
@@ -325,6 +343,14 @@ impl<M: Machine> Links for Kernel<M> {
     }
     fn set_next(&mut self, t: u64, next: u64) {
         self.w(t + T_NEXT, next);
+    }
+    // File d'exécution et liste d'attente ne se recouvrent pas : le même mot
+    // sert de précédent aux deux.
+    fn prev(&self, t: u64) -> u64 {
+        self.r(t + T_WAIT_PREV)
+    }
+    fn set_prev(&mut self, t: u64, prev: u64) {
+        self.w(t + T_WAIT_PREV, prev);
     }
     fn wheel_prev(&self, t: u64) -> u64 {
         self.r(t + T_WHEEL_PREV)

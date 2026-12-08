@@ -14,8 +14,9 @@
 use core::arch::{asm, global_asm};
 
 pub use silex_abi::{
-    ACCESS_EXECUTE, ACCESS_READ, ACCESS_WRITE, EXIT_PANIC, Error, INIT_INTERRUPT_ROOT, INIT_SELF,
-    Syscall, THREAD_SPEC_VERSION, ThreadSpec,
+    ACCESS_EXECUTE, ACCESS_READ, ACCESS_WRITE, CAUSE_EXITED, CAUSE_FAULT, CAUSE_KILLED,
+    EXIT_KILLED, EXIT_PANIC, Error, INIT_INTERRUPT_ROOT, INIT_SELF, PROCESS_CREATED, PROCESS_DEAD,
+    PROCESS_DYING, PROCESS_RUNNING, Syscall, THREAD_SPEC_VERSION, ThreadSpec,
 };
 
 global_asm!(
@@ -126,9 +127,61 @@ pub fn memory_unmap(proc: u64, va: u64, pages: u64) -> Result<(), Error> {
         .map(|_| ())
 }
 
-/// `process_create(quota, bande, 0, 0)` : rend la poignée de l'enfant.
-pub fn process_create(quota: u64, band: u64) -> Result<u64, Error> {
-    syscall(Syscall::ProcessCreate, [quota, band, 0, 0, 0, 0]).result()
+/// `process_create(quota, bande, notification, bits)` : rend la poignée
+/// de l'enfant (état `Created`) ; la notification (0 : aucune) reçoit
+/// `bits` à sa mort.
+pub fn process_create(quota: u64, band: u64, notification: u64, bits: u64) -> Result<u64, Error> {
+    syscall(
+        Syscall::ProcessCreate,
+        [quota, band, notification, bits, 0, 0],
+    )
+    .result()
+}
+
+/// `process_grant(proc, h, droits)` : rend l'indice chez l'enfant.
+pub fn process_grant(proc: u64, h: u64, rights: u64) -> Result<u64, Error> {
+    syscall(Syscall::ProcessGrant, [proc, h, rights, 0, 0, 0]).result()
+}
+
+/// `process_start(proc)`.
+pub fn process_start(proc: u64) -> Result<(), Error> {
+    syscall(Syscall::ProcessStart, [proc, 0, 0, 0, 0, 0])
+        .result()
+        .map(|_| ())
+}
+
+/// `process_kill(proc)` : le processus et ses descendants.
+pub fn process_kill(proc: u64) -> Result<(), Error> {
+    syscall(Syscall::ProcessKill, [proc, 0, 0, 0, 0, 0])
+        .result()
+        .map(|_| ())
+}
+
+/// Ce que rend `process_status`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Status {
+    /// État (bits 0 à 7), cause (8 à 15), vecteur d'une faute (16 à 23).
+    pub state: u64,
+    /// Code de sortie, ou adresse de la faute.
+    pub code: u64,
+    pub used: u64,
+    pub limit: u64,
+    /// Temps de processeur, en nanosecondes.
+    pub cpu_ns: u64,
+    pub budget_waits: u64,
+}
+
+/// `process_status(proc)`.
+pub fn process_status(proc: u64) -> Result<Status, Error> {
+    let raw = syscall(Syscall::ProcessStatus, [proc, 0, 0, 0, 0, 0]);
+    raw.result().map(|state| Status {
+        state,
+        code: raw.more[0],
+        used: raw.more[1],
+        limit: raw.more[2],
+        cpu_ns: raw.more[3],
+        budget_waits: raw.more[4],
+    })
 }
 
 /// `thread_create(proc, spec)` : rend la poignée du fil.

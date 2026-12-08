@@ -3,7 +3,7 @@
 //! des registres telles quelles ; chacune vide la liste d'attente avant de
 //! rendre. Registres et droits exigés : conception d'ensemble, 4.4.
 
-use silex_abi::{BAND_APPLICATIONS, ObjectType, Rights};
+use silex_abi::{BAND_APPLICATIONS, CAUSE_KILLED, EXIT_KILLED, ObjectType, Rights};
 
 use crate::layout::*;
 use crate::{Error, Kernel, Machine, ProcessRef, SET_TAG, checked_rights, info_of};
@@ -103,7 +103,7 @@ impl<M: Machine> Kernel<M> {
         }
         self.close_all(cap.object);
         if cap.otype == ObjectType::Process {
-            self.kill(cap.object);
+            self.start_dying(cap.object, CAUSE_KILLED, EXIT_KILLED);
         }
         self.drain();
         Ok(())
@@ -149,7 +149,10 @@ impl<M: Machine> Kernel<M> {
     /// `process_create(quota, bande, notification, bits)` (20) → poignée.
     /// L'objet est payé par l'appelant ; `quota` pages sont réservées sur
     /// son compte pour l'enfant (au moins [`Kernel::min_process_quota`]) ; bande
-    /// au moins celle de l'appelant. Notification de fin : jalon 1.5.
+    /// au moins celle de l'appelant. Notification de fin : 0 (et `bits`
+    /// nul), ou une `Notification` avec `SEND` et des bits non nuls, tenue
+    /// par l'enfant et signalée à sa mort (`PROCESS_DEAD`). L'enfant naît
+    /// à l'état `Created`, sous l'appelant dans l'arbre des processus.
     pub fn sys_process_create(
         &mut self,
         caller: &ProcessRef,
@@ -159,12 +162,15 @@ impl<M: Machine> Kernel<M> {
         bits: u64,
     ) -> Result<u64, Error> {
         let caller = self.live(caller)?;
-        if bits != 0 || band > BAND_APPLICATIONS {
+        if (notification == 0) != (bits == 0) || band > BAND_APPLICATIONS {
             return Err(Error::InvalidArgument);
         }
-        if notification != 0 {
-            return Err(Error::NotSupported);
-        }
+        let end = if notification == 0 {
+            0
+        } else {
+            self.find_as(caller, notification, ObjectType::Notification, Rights::SEND)?
+                .object
+        };
         if band < self.r(caller + P_BAND) {
             return Err(Error::AccessDenied);
         }
@@ -197,8 +203,19 @@ impl<M: Machine> Kernel<M> {
             )
         });
         self.release(child);
-        if result.is_err() {
-            self.kill(child);
+        match result {
+            Ok(_) => {
+                self.link_child(caller, child);
+                if end != 0 {
+                    self.hold(end);
+                    self.w(child + P_END_NOTIF, end);
+                    self.w(child + P_END_BITS, bits);
+                }
+            }
+            Err(_) => {
+                self.start_dying(child, CAUSE_KILLED, EXIT_KILLED);
+                self.reap_now(child);
+            }
         }
         self.drain();
         Ok(u64::from(result?.raw()))

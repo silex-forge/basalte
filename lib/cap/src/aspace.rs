@@ -1,7 +1,6 @@
 //! Espaces d'adressage des processus : tables de pages à quatre niveaux
 //! (moitié haute copiée de celle du noyau), projections de `Memory`
-//! (`memory_map`, `memory_unmap`, `memory_protect`), fin d'un espace, et
-//! `process_status`. Conception d'ensemble, 4.2 (N9, N11) et 4.4.
+//! (`memory_map`, `memory_unmap`, `memory_protect`). Conception d'ensemble, 4.2 (N9, N11) et 4.4.
 //!
 //! Chaque projection est un enregistrement de slab payé par le processus
 //! dont c'est l'espace, comme les tables qu'elle fait naître. Elle tient
@@ -9,7 +8,7 @@
 //! pas les projections, et ses trames ne reviennent qu'au dernier retrait
 //! (N9).
 
-use silex_abi::{ACCESS_EXECUTE, ACCESS_WRITE, ObjectType, PROCESS_CREATED, Rights};
+use silex_abi::{ACCESS_EXECUTE, ACCESS_WRITE, ObjectType, Rights};
 use silex_memobj::{
     self as memobj, Cache, Kind, PTE_TABLE, cache_of, check_access, frame_of, pte,
     rights_of_access, user_range,
@@ -29,8 +28,9 @@ pub struct Status {
     pub used: u64,
     /// Limite du compte.
     pub limit: u64,
-    /// Temps de processeur consommé, en nanosecondes (jalon 1.5).
-    pub cpu_ns: u64,
+    /// Temps de processeur consommé par ses fils, en cycles du TSC (le
+    /// noyau le rend en nanosecondes).
+    pub cpu_cycles: u64,
     /// Mises en attente pour budget épuisé (jalon 1.5).
     pub budget_waits: u64,
 }
@@ -422,65 +422,10 @@ impl<M: Machine> Kernel<M> {
 
     /// Rend l'enregistrement `rec` (sorti de la table) et relâche sa
     /// `Memory`.
-    fn drop_mapping(&mut self, rec: u64) {
+    pub(crate) fn drop_mapping(&mut self, rec: u64) {
         let mem = self.r(rec + MAP_MEM);
         self.set_writable_pages(rec, 0);
         self.free_record(rec);
         self.release(mem);
-    }
-
-    /// Fin de l'espace d'adressage de `p` (mort) : projections relâchées,
-    /// tables de la moitié basse et racine rendues à son compte.
-    pub(crate) fn drop_address_space(&mut self, p: u64) {
-        let root = self.r(p + P_ASPACE);
-        if root == 0 {
-            return;
-        }
-        let n = self.map_count(p);
-        for i in 0..n {
-            let rec = self.map_at(p, i);
-            self.drop_mapping(rec);
-        }
-        self.map_remove(p, 0, n);
-        for i4 in 0..256 {
-            let e4 = self.r(root + 8 * i4);
-            if e4 & 1 == 0 {
-                continue;
-            }
-            for i3 in 0..512 {
-                let e3 = self.r(frame_of(e4) + 8 * i3);
-                if e3 & 1 == 0 {
-                    continue;
-                }
-                for i2 in 0..512 {
-                    let e2 = self.r(frame_of(e3) + 8 * i2);
-                    if e2 & 1 != 0 {
-                        self.give_frame(p, frame_of(e2));
-                    }
-                }
-                self.give_frame(p, frame_of(e3));
-            }
-            self.give_frame(p, frame_of(e4));
-        }
-        self.w(p + P_ASPACE, 0);
-        self.give_root(p, root);
-    }
-
-    /// `process_status(proc)` (25). `READ` sur `proc`. Le temps de
-    /// processeur et les mises en attente valent 0 jusqu'au jalon 1.5.
-    pub fn sys_process_status(&mut self, caller: &ProcessRef, proc: u64) -> Result<Status, Error> {
-        let caller = self.live(caller)?;
-        let p = self
-            .find_as(caller, proc, ObjectType::Process, Rights::READ)?
-            .object;
-        let a = self.account_of(p);
-        Ok(Status {
-            state: PROCESS_CREATED,
-            code: 0,
-            used: a.used,
-            limit: a.limit,
-            cpu_ns: 0,
-            budget_waits: 0,
-        })
     }
 }

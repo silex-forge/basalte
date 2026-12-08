@@ -738,6 +738,24 @@ une faute d'`init` : `kernel: init exited (<cause>)`, code d'échec.
    `wait: deadline never early, waiters woken in order` de l'`init` de
    test. Fait en 0.4.39 : notification de fin d'un fil dans la
    `ThreadSpec` (`SEND`, bits non nuls), signalée quand le fil a fini.
+   Fait en 0.4.40 : états `Created` → `Running` → `Dying` → `Dead`,
+   `process_start`, `process_grant`, `process_kill` du sous-arbre
+   (itératif), notification de fin à `Dead`, `process_status` complet
+   (cause, vecteur, code ou adresse, temps de processeur), démontage
+   incrémental (liste de travail du cœur, pas de 64 unités à chaque
+   décision et au repos), enfants d'un mort rattachés à son parent ; ligne
+   `fault: faulty child killed alone, …` de l'`init` de test. Écarts et
+   précisions : un processus mort garde dans son compte l'enregistrement
+   (et la réserve) de ses enfants vivants, il n'est donc `Dead` qu'après
+   eux (déplacer un enregistrement de dalle d'un compte à l'autre n'est
+   pas possible) ; au démontage, les poignées des fils du mourant sont
+   fermées partout (le fil est payé par son compte) ; la mort d'une
+   `Memory` relâchée par le démontage (dernière projection) reste d'un
+   tenant, proportionnelle à sa taille (bornée par le quota de son
+   payeur) ; `process_start` et `process_kill` font un pas par fil créé
+   avant et par descendant, chacun payé par un appel antérieur ; les
+   files d'exécution sont doublement chaînées (`Links::prev`) pour qu'un
+   fil en sorte en temps constant.
 8. Groupes de budget, `process_set_budget` ; scénario `budget`.
 9. Attente par adresse.
 10. `init` de test et `probe` (sonde de lecture du noyau comprise) ;

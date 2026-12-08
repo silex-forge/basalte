@@ -358,6 +358,7 @@ pub fn run() {
         fail("teardown");
     }
     k.put(cp);
+    objects::settle(k);
     vmm::unseal_kernel_frame(code);
     vmm::unseal_kernel_frame(top);
     frames::free(code, 0);

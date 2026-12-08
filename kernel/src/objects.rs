@@ -371,6 +371,12 @@ fn physical_width() -> u32 {
 /// à la fin tout est détruit, et le compte racine comme les trames libres
 /// reviennent exactement à leur valeur de départ. Panique décrite au
 /// premier écart.
+/// Sert toute la liste de travail du démontage des processus : autotests
+/// du démarrage, avant que l'ordonnanceur ne la serve par pas.
+pub fn settle(k: &mut Kernel<KernelMachine>) {
+    while k.reap(0, silex_cap::REAP_STEP) {}
+}
+
 pub fn self_test() {
     let mut guard = KERNEL.lock();
     let k = guard.as_mut().expect("caps: kernel not initialised");
@@ -404,6 +410,7 @@ pub fn self_test() {
     }
     // Rendue, la référence laisse finir le processus mort.
     k.put(proc);
+    settle(k);
     if (k.account(&root), frames::counts().0) != start {
         panic!("caps: root account or free frames not restored");
     }
@@ -868,6 +875,7 @@ pub fn quota_exhaust(tsc_hz: u64) {
         panic!("quota: test process not destroyed");
     }
     k.put(proc);
+    settle(k);
     let end = (k.account(&root), frames::counts().0);
     k.put(root);
     drop(guard);

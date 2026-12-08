@@ -4,9 +4,9 @@ use std::vec::Vec;
 use super::*;
 
 /// Mots de liaison simulés : (suivant, précédent de roue, suivant de roue,
-/// échéance) par fil.
+/// échéance, précédent en file) par fil.
 #[derive(Default)]
-struct Words(BTreeMap<u64, [u64; 4]>);
+struct Words(BTreeMap<u64, [u64; 5]>);
 
 impl Words {
     fn get(&self, t: u64, i: usize) -> u64 {
@@ -25,6 +25,12 @@ impl Links for Words {
     }
     fn set_next(&mut self, t: u64, next: u64) {
         self.set(t, 0, next);
+    }
+    fn prev(&self, t: u64) -> u64 {
+        self.get(t, 4)
+    }
+    fn set_prev(&mut self, t: u64, prev: u64) {
+        self.set(t, 4, prev);
     }
     fn wheel_prev(&self, t: u64) -> u64 {
         self.get(t, 1)
@@ -73,6 +79,27 @@ fn the_most_urgent_band_wins_and_each_band_is_first_in_first_out() {
     // La file vidée resservit (queue remise à zéro).
     q.push(&mut l, 40, band(0));
     assert_eq!(q.pop(&mut l), Some((40, band(0))));
+}
+
+#[test]
+fn a_thread_leaves_its_queue_from_any_position() {
+    let mut l = Words::default();
+    let mut q = RunQueues::new();
+    for t in [1, 2, 3, 4] {
+        q.push(&mut l, t, band(2));
+    }
+    q.remove(&mut l, 2, band(2)); // milieu
+    q.remove(&mut l, 1, band(2)); // tête
+    q.remove(&mut l, 4, band(2)); // queue
+    q.push(&mut l, 5, band(2));
+    let order: Vec<u64> = core::iter::from_fn(|| q.pop(&mut l).map(|(t, _)| t)).collect();
+    assert_eq!(order, [3, 5]);
+    for t in 1..=5 {
+        assert_eq!((l.next(t), l.prev(t)), (0, 0), "liens de {t} effacés");
+    }
+    q.push(&mut l, 6, band(1));
+    q.remove(&mut l, 6, band(1)); // seul
+    assert_eq!(q.best(), None);
 }
 
 #[test]

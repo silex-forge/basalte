@@ -109,6 +109,7 @@ impl<M: Machine> Kernel<M> {
     /// référence passe à la liste d'attente).
     pub fn thread_block(&mut self, cpu: usize, t: ThreadRef, b: Blocker) {
         let (t, n) = (t.0, b.notification);
+        self.w(t + T_STATE, TS_WAITING);
         self.hold(n);
         self.w(t + T_WAIT_ON, n);
         let tail = self.r(n + N_TAIL);
@@ -150,6 +151,15 @@ impl<M: Machine> Kernel<M> {
     /// Fin de l'attente du fil `t` : sorti de la liste d'attente et de la
     /// roue, notification relâchée, résultat noté, fil mis en file.
     fn end_wait(&mut self, cpu: usize, t: u64, code: u64, value: u64) {
+        self.unwait(cpu, t);
+        self.w(t + T_RESULT, code + 1);
+        self.w(t + T_VALUE, value);
+        self.thread_ready(cpu, ThreadRef(t));
+    }
+
+    /// Le fil `t` sort de la liste d'attente de sa notification (relâchée)
+    /// et de la roue du cœur `cpu` ; sa référence revient à l'appelant.
+    pub(crate) fn unwait(&mut self, cpu: usize, t: u64) {
         let n = self.r(t + T_WAIT_ON);
         let (prev, next) = (self.r(t + T_WAIT_PREV), self.r(t + T_NEXT));
         if prev == 0 {
@@ -171,10 +181,8 @@ impl<M: Machine> Kernel<M> {
             self.wheels[cpu] = wheel;
             self.w(t + T_DEADLINE, 0);
         }
-        self.w(t + T_RESULT, code + 1);
-        self.w(t + T_VALUE, value);
+        self.w(t + T_STATE, TS_RUNNING);
         self.release(n);
-        self.thread_ready(cpu, ThreadRef(t));
     }
 
     /// Résultat d'une attente finie du fil `t`, retiré : (`rax`, `rdi`).

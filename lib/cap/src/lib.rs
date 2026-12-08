@@ -28,18 +28,22 @@ pub use silex_slab::{FrameSource, PAGE, PhysMem};
 
 use silex_memobj::Exclusions;
 
-use silex_abi::{DUPLICATE_SET_TAG, MAX_GENERATION, MAX_HANDLE_INDEX, info_word};
+use silex_abi::{
+    DUPLICATE_SET_TAG, MAX_GENERATION, MAX_HANDLE_INDEX, PROCESS_DYING, PROCESS_RUNNING, info_word,
+};
 
 mod aspace;
 mod interrupt;
 mod maps;
 mod memory;
 mod notify;
+mod process;
 mod sys;
 mod thread;
 
 pub use aspace::Status;
 pub use notify::{Blocker, NO_DEADLINE, Waited};
+pub use process::{End, REAP_STEP};
 pub use thread::{THREAD_FRAME_BYTES, ThreadRef};
 
 /// Ce que le noyau fournit : mémoire physique, trames, l'invalidation de
@@ -114,11 +118,6 @@ pub mod layout {
     /// Drapeau d'une `Memory` source (anonyme, ou elle-même) : scellée,
     /// plus jamais projetée en écriture.
     pub const FLAG_SEALED: u64 = 1 << 50;
-    /// Drapeau : processus mort (table et espace rendus).
-    pub const FLAG_DEAD: u64 = 1 << 49;
-    /// Drapeau d'un processus : il meurt (sortie ou faute), plus aucun de
-    /// ses fils n'est élu (état `Dying` du plan ; tâche 7 : démontage).
-    pub const FLAG_DYING: u64 = 1 << 51;
 
     // `Process` : compte, têtes du slab, table de poignées, état.
     pub const P_LIMIT: u64 = 40;
@@ -139,7 +138,33 @@ pub mod layout {
     /// Fils vivants (créés, pas encore finis) : la fin du dernier finit le
     /// processus.
     pub const P_THREADS: u64 = P_MAP_INDEX + 8 * MAP_INDEX_PAGES;
-    pub const P_SIZE: u64 = P_THREADS + 8;
+    /// État (`PROCESS_CREATED` à `PROCESS_DEAD` de `silex-abi`).
+    pub const P_STATE: u64 = P_THREADS + 8;
+    /// Cause de la fin (bits 0 à 7) et vecteur d'une faute (8 à 15).
+    pub const P_CAUSE: u64 = P_THREADS + 16;
+    /// Code de sortie, ou adresse de la faute.
+    pub const P_CODE: u64 = P_THREADS + 24;
+    /// Arbre des processus : parent (0 : la racine n'en a pas), premier
+    /// enfant, frères. Un processus y reste tant que son enregistrement
+    /// vit ; ses enfants passent à son parent à la fin de son démontage.
+    pub const P_PARENT: u64 = P_THREADS + 32;
+    pub const P_CHILD: u64 = P_THREADS + 40;
+    pub const P_SIB_PREV: u64 = P_THREADS + 48;
+    pub const P_SIB_NEXT: u64 = P_THREADS + 56;
+    /// Premier de la liste de ses fils (enregistrements vivants, finis ou
+    /// non), chaînés par `T_PROC_PREV` et `T_PROC_NEXT`.
+    pub const P_THREAD_HEAD: u64 = P_THREADS + 64;
+    /// Notification de fin (tenue) et ses bits, signalée à `PROCESS_DEAD`.
+    pub const P_END_NOTIF: u64 = P_THREADS + 72;
+    pub const P_END_BITS: u64 = P_THREADS + 80;
+    /// Temps de processeur consommé par ses fils, en cycles du TSC.
+    pub const P_CPU: u64 = P_THREADS + 88;
+    /// Démontage : suivant dans la liste de travail de son cœur, étape et
+    /// curseur dans l'étape.
+    pub const P_REAP_NEXT: u64 = P_THREADS + 96;
+    pub const P_REAP_PHASE: u64 = P_THREADS + 104;
+    pub const P_REAP_CURSOR: u64 = P_THREADS + 112;
+    pub const P_SIZE: u64 = P_THREADS + 120;
     /// Pages de la table triée des projections : `MAX_MAPPINGS` / 512.
     pub const MAP_INDEX_PAGES: u64 = silex_uspace::MAX_MAPPINGS / MAP_INDEX_ENTRIES;
     /// Enregistrements par page de la table triée.
@@ -211,7 +236,24 @@ pub mod layout {
     /// signalés quand le fil a fini (il ne touche plus sa pile).
     pub const T_END_NOTIF: u64 = T_NEXT + 80;
     pub const T_END_BITS: u64 = T_NEXT + 88;
-    pub const T_SIZE: u64 = T_NEXT + 96;
+    /// Où est le fil (`TS_RUNNING` à `TS_DONE`), et ses voisins dans la
+    /// liste des fils de son processus.
+    pub const T_STATE: u64 = T_NEXT + 96;
+    pub const T_PROC_PREV: u64 = T_NEXT + 104;
+    pub const T_PROC_NEXT: u64 = T_NEXT + 112;
+    pub const T_SIZE: u64 = T_NEXT + 120;
+    /// Fil courant d'un cœur, ou neuf (tenu par qui l'a fabriqué).
+    pub const TS_RUNNING: u64 = 0;
+    /// En file d'exécution (la file tient sa référence).
+    pub const TS_QUEUED: u64 = 1;
+    /// En attente d'une notification (la liste d'attente tient sa
+    /// référence).
+    pub const TS_WAITING: u64 = 2;
+    /// Dans un processus pas encore démarré : attend `process_start` (sa
+    /// liste de fils tient sa référence).
+    pub const TS_PARKED: u64 = 3;
+    /// Fini : plus jamais élu.
+    pub const TS_DONE: u64 = 4;
 
     // `Notification` : mot de bits, tête et queue de la liste des fils en
     // attente (ordre d'arrivée).
@@ -311,6 +353,9 @@ pub struct Kernel<M> {
     /// Roue des échéances de chaque cœur (fils en attente avec échéance,
     /// tenus par la liste d'attente de leur notification).
     pub(crate) wheels: [silex_sched::Wheel; CPUS],
+    /// Liste de travail du démontage de chaque cœur : processus mourants
+    /// chaînés par `P_REAP_NEXT`, servis par pas ([`Kernel::reap`]).
+    pub(crate) reaping: [u64; CPUS],
 }
 
 /// Cœurs servis (un seul jusqu'au jalon 1.8, qui l'élève sans autre
@@ -344,11 +389,13 @@ impl<M: Machine> Kernel<M> {
             outstanding: 0,
             queues: [const { silex_sched::RunQueues::new() }; CPUS],
             wheels: [const { silex_sched::Wheel::new() }; CPUS],
+            reaping: [0; CPUS],
         };
         k.w(
             root + META,
             (ObjectType::Process as u64) << 32 | KIND_ROOT << 40,
         );
+        k.w(root + P_STATE, PROCESS_RUNNING);
         k.set_account(root, Account::new(limit));
         k.init_process(root, 0)?;
         // Indices figés des capacités de départ : servis tout de suite,
@@ -402,7 +449,7 @@ impl<M: Machine> Kernel<M> {
 
     /// Comme [`Kernel::live`], pour une adresse d'objet `Process`.
     pub(crate) fn alive(&self, p: u64) -> Result<u64, Error> {
-        if self.flags(p) & FLAG_DEAD != 0 {
+        if self.state(p) >= PROCESS_DYING {
             return Err(Error::BadState);
         }
         Ok(p)
@@ -456,15 +503,13 @@ impl<M: Machine> Kernel<M> {
         Ok(())
     }
 
-    /// Rembourse `pages` au compte de `p` ; un processus mort dont le
+    /// Rembourse `pages` au compte de `p` ; un processus démonté dont le
     /// compte se vide est mis en attente de sa fin.
     pub(crate) fn refund(&mut self, p: u64, pages: u64) {
         let mut a = self.account_of(p);
         a.refund(pages);
         self.set_account(p, a);
-        if a.used == 0 && self.flags(p) & FLAG_DEAD != 0 {
-            self.schedule(p);
-        }
+        self.maybe_done(p);
     }
 
     /// Une trame mise à zéro, débitée à `p`.
@@ -599,9 +644,7 @@ impl<M: Machine> Kernel<M> {
         let mut a = self.account_of(owner);
         silex_slab::free_object(&mut self.machine, owner + P_SLAB, &mut a, rec);
         self.set_account(owner, a);
-        if a.used == 0 && self.flags(owner) & FLAG_DEAD != 0 {
-            self.schedule(owner);
-        }
+        self.maybe_done(owner);
     }
 
     /// Ajoute une référence interne à `obj`.
@@ -622,7 +665,7 @@ impl<M: Machine> Kernel<M> {
     }
 
     /// Met `obj` dans la liste d'attente (une seule fois).
-    fn schedule(&mut self, obj: u64) {
+    pub(crate) fn schedule(&mut self, obj: u64) {
         if self.flags(obj) & FLAG_PENDING == 0 {
             self.set_flag(obj, FLAG_PENDING, true);
             self.w(obj + PENDING, self.pending);
@@ -646,25 +689,7 @@ impl<M: Machine> Kernel<M> {
     fn end(&mut self, obj: u64) {
         let unreachable = self.count(obj) == 0 && self.r(obj + REFS) == 0;
         match ObjectType::from_u8(self.otype(obj) as u8) {
-            Some(ObjectType::Process) => {
-                if self.kind(obj) == KIND_ROOT {
-                    return;
-                }
-                let flags = self.flags(obj);
-                if unreachable && flags & FLAG_DEAD == 0 {
-                    // Sa fin viendra quand son compte sera vide (`refund`).
-                    self.kill(obj);
-                    return;
-                }
-                let a = self.account_of(obj);
-                if unreachable && flags & FLAG_DEAD != 0 && a.used == 0 {
-                    let owner = self.r(obj + OWNER);
-                    let mut parent = self.account_of(owner);
-                    parent.release_child(a.limit);
-                    self.set_account(owner, parent);
-                    self.free_record(obj);
-                }
-            }
+            Some(ObjectType::Process) => self.end_process(obj, unreachable),
             Some(ObjectType::Memory) if unreachable => self.end_memory(obj),
             Some(ObjectType::Interrupt) if unreachable => self.end_interrupt(obj),
             Some(ObjectType::Thread) if unreachable => self.end_thread(obj),
@@ -692,51 +717,6 @@ impl<M: Machine> Kernel<M> {
         self.w(p + P_BAND, band);
         self.insert(p, p, ObjectType::Process, Rights::SELF_PROCESS, 0)?;
         Ok(())
-    }
-
-    /// Tue `p` : ferme toutes les poignées de sa table, rend sa table (s'il
-    /// en a une : sa construction a pu échouer avant) et son espace. Sa
-    /// liste de cases libres et son prochain indice sont remis à zéro :
-    /// rien ne désigne plus une page rendue. Son compte reste tant qu'un
-    /// objet qu'il a payé vit encore.
-    pub(crate) fn kill(&mut self, p: u64) {
-        if self.flags(p) & FLAG_DEAD != 0 || self.kind(p) == KIND_ROOT {
-            return;
-        }
-        self.set_flag(p, FLAG_DEAD, true);
-        // Plus aucune traduction en cache nulle part avant qu'une trame du
-        // processus (table, page projetée) ne revienne à l'allocateur.
-        let space = self.r(p + P_ASPACE);
-        if space != 0 {
-            self.machine.retire_space(space);
-        }
-        let dir = self.r(p + P_DIR);
-        if dir != 0 {
-            let next = self.r(p + P_NEXT_INDEX);
-            for index in 1..next {
-                let page = self.r(dir + 8 * (index / SLOTS_PER_PAGE));
-                let slot = page + SLOT * (index % SLOTS_PER_PAGE);
-                if page != 0 && self.r(slot + S_OBJECT) != 0 {
-                    self.remove_slot(slot);
-                }
-            }
-            for i in 0..512 {
-                let page = self.r(dir + 8 * i);
-                if page != 0 {
-                    self.give_frame(p, page);
-                }
-            }
-            self.w(p + P_DIR, 0);
-            self.give_frame(p, dir);
-        }
-        self.w(p + P_FREE_SLOT, 0);
-        self.w(p + P_NEXT_INDEX, 0);
-        self.drop_address_space(p);
-        self.maybe_dead(p);
-        // Un compte déjà vide doit tout de même finir.
-        if self.account_of(p).used == 0 {
-            self.schedule(p);
-        }
     }
 
     // ---- Tables de poignées ----
@@ -952,7 +932,7 @@ impl<M: Machine> Kernel<M> {
         let generation = (gen_index & 0xFFFF_FFFF) + 1;
         self.w(slot + S_GEN, (gen_index & !0xFFFF_FFFF) | generation);
         let reserved = p == self.root && gen_index >> 32 <= LAST_BOOT_INDEX;
-        if generation <= u64::from(MAX_GENERATION) && self.flags(p) & FLAG_DEAD == 0 && !reserved {
+        if generation <= u64::from(MAX_GENERATION) && self.state(p) < PROCESS_DYING && !reserved {
             self.w(slot + S_FREE, self.r(p + P_FREE_SLOT));
             self.w(p + P_FREE_SLOT, slot);
         }
