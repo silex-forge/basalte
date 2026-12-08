@@ -17,8 +17,9 @@ use core::arch::asm;
 
 use silex_boot_info::PHYS_OFFSET;
 use silex_paging::{
-    FrameAllocator, KernelMapRefusal, MapError, Mapper, PageFlags, PageSize, PhysAddr, UnmapError,
-    VirtAddr, kernel_map_refusal, top_level_entry_present, translate, unmap as unmap_entry,
+    FrameAllocator, KernelMapRefusal, MapError, Mapper, PageFlags, PageSize, PhysAddr,
+    ProtectError, UnmapError, VirtAddr, kernel_map_refusal, set_page_writable,
+    top_level_entry_present, translate, unmap as unmap_entry,
 };
 
 use crate::layout::KERNEL_HEAP_BASE;
@@ -131,6 +132,43 @@ pub fn unmap(virt: VirtAddr) -> Result<PhysAddr, UnmapError> {
     // Les autres espaces peuvent garder la page sous leur PCID.
     crate::pcid::kernel_mapping_changed();
     Ok(frame)
+}
+
+/// Pose (`writable`) ou retire le droit d'écriture de l'alias de la trame
+/// `frame` dans la projection physique (sceau d'une mémoire exécutable),
+/// puis l'invalide de toute TLB : ici par `invlpg` (entrée globale
+/// comprise), sous les PCID des autres espaces par leur éviction. Une page
+/// de 2 Mio de la projection est découpée en pages de 4 Kio, une fois pour
+/// toutes (table prise à l'allocateur de trames, au plus une par 2 Mio de
+/// mémoire vive). Faux, sans rien changer, si cette table manque.
+pub fn set_alias_writable(frame: u64, writable: bool) -> bool {
+    let Ok(virt) = VirtAddr::new(PHYS_OFFSET + frame) else {
+        panic!("physmap: frame {frame:#x} has no alias");
+    };
+    let _tables = TABLES.lock();
+    // SAFETY: comme dans `map` : seules la racine active et les tables de la
+    // projection physique qu'elle désigne (communes à tous les espaces par
+    // leurs entrées de niveau 4) sont lues et écrites, entrée par entrée,
+    // sous le verrou `TABLES`.
+    let mut access = unsafe { PhysmapTables::new() };
+    let mut alloc = TableFrames;
+    match set_page_writable(
+        &mut access,
+        &mut alloc,
+        takeover::active_root(),
+        virt,
+        writable,
+    ) {
+        Ok(()) => {}
+        Err(ProtectError::OutOfFrames) => return false,
+        Err(ProtectError::NotMapped) => panic!("physmap: frame {frame:#x} has no alias"),
+    }
+    invalidate(virt);
+    // Tables isolées : les entrées du noyau ne sont pas globales, d'autres
+    // espaces peuvent garder l'ancien droit (ou la grande page) sous leur
+    // PCID. Un seul cœur jusqu'au jalon 1.8.
+    crate::pcid::kernel_mapping_changed();
+    true
 }
 
 /// Invalide l'entrée de la TLB de la page qui contient `virt`, globale

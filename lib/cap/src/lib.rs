@@ -69,6 +69,18 @@ pub trait Machine: PhysMem + FrameSource + IndexClamp {
     /// Rend une paire prise par [`Machine::alloc_pair`].
     fn free_pair(&mut self, first: u64);
 
+    /// La trame `frame`, d'une mémoire anonyme qu'on scelle, devient
+    /// exécutable par un processus : son alias dans la projection physique
+    /// du noyau passe en lecture seule, invalidé de toute TLB, avant le
+    /// retour. Faux si le noyau ne le peut pas (plus de trame pour une
+    /// table) : rien n'a changé.
+    fn seal_frame(&mut self, frame: u64) -> bool;
+
+    /// Rend inscriptible l'alias de la trame scellée `frame`, que plus
+    /// aucune projection n'atteint, avant qu'elle soit mise à zéro et
+    /// rendue.
+    fn unseal_frame(&mut self, frame: u64);
+
     /// Met à zéro la trame `frame` (4 Kio). Par défaut mot à mot ; le
     /// noyau le fait d'un bloc.
     fn zero_frame(&mut self, frame: u64) {

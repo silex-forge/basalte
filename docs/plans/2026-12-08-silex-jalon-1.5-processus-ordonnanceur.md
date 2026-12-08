@@ -392,16 +392,16 @@ bhi <immune|hw|loop>, ssb <immune|exposed>`. Sous la fonctionnalité
   Ensuite toute projection ou protection avec `WRITE` est refusée
   (`AccessDenied`). `rt::dl` (étape 5) écrit donc par une projection RW,
   la retire, puis projette RX. Fait en 0.4.26 ; une `ReadOnlyRam` est
-  scellée dès sa naissance (0.4.27). **Reporté** (décision de 0.4.27,
-  coût : une trame scellée garde un alias inscriptible dans la projection
-  physique du noyau, que seul un défaut du noyau pourrait écrire) : au
-  sceau, prendre toutes les pages et passer l'alias de chacune en lecture
-  seule (page de 2 Mio découpée en pages de 4 Kio, table prise dans la
-  réserve du noyau, jamais refusionnée ; `pcid::kernel_mapping_changed`
-  après le retrait du droit d'écriture), et le rendre inscriptible à la
-  libération de la trame. À faire avant le premier chargeur qui scelle
-  une mémoire anonyme (`rt::dl`) ; jusque-là, aucune mémoire anonyme
-  exécutable n'existe.
+  scellée dès sa naissance (0.4.27). Fait en 0.4.29 (reporté en 0.4.27) :
+  au sceau, posé **avant** la projection exécutable, toutes les pages de
+  la source anonyme sont prises et l'alias de chacune passe en lecture
+  seule (`Machine::seal_frame` ; page de 2 Mio découpée en pages de
+  4 Kio, table prise à l'allocateur de trames, jamais refusionnée ;
+  `invlpg` puis `pcid::kernel_mapping_changed`) ; si une table manque,
+  les alias déjà scellés sont rendus, rien n'est projeté
+  (`OutOfMemory`). À la mort de la mémoire, l'alias redevient
+  inscriptible (`Machine::unseal_frame`), la trame est mise à zéro puis
+  rendue. Autotest à chaque démarrage, scénario `seal-alias`.
 - **Placement aléatoire** : le noyau ne fournit aucun générateur aux
   processus (voir la conception d'ensemble : pas de cryptographie dans le
   noyau). Pour `init`, il tire ses adresses de `rdrand` (dix essais) ;
@@ -709,8 +709,9 @@ une faute d'`init` : `kernel: init exited (<cause>)`, code d'échec.
    compte des projections inscriptibles par source, scellement refusé
    tant qu'il n'est pas nul ; alias en lecture seule de l'image de
    démarrage (le texte d'`init` en est projeté sans copie, voir
-   « Chargement d'`init` ») ; travail borné au sens de 1.5 et alias des
-   trames scellées reportés (tâche 7 et premier chargeur) ;
+   « Chargement d'`init` ») ; travail borné au sens de 1.5 reporté
+   (tâche 7) ; alias des trames scellées en lecture seule (0.4.29,
+   scénario `seal-alias`) ;
    chargement d'`init`, placement aléatoire, `user: init entered` ;
    `debug_write` ; scénarios `smep`, `smap`, `exec-alias`, `kpti-forced`,
    `kpti-nopcid`, `kpti-off`.

@@ -256,6 +256,12 @@ impl<M: Machine> Kernel<M> {
         if self.overlaps(p, va, end) {
             return Err(Error::Busy);
         }
+        // Scellée avant d'être exécutable : ses trames ne sont plus
+        // inscriptibles par aucun alias. Une projection qui échoue ensuite
+        // la laisse scellée (le sceau ne se lève jamais).
+        if access & ACCESS_EXECUTE != 0 {
+            self.seal(mem)?;
+        }
         let rec = self.new_record(p, MAP_SIZE)?;
         let at = self.map_lower_bound(p, va);
         if let Err(e) = self.map_insert(p, at, rec) {
@@ -287,9 +293,6 @@ impl<M: Machine> Kernel<M> {
         self.hold(mem);
         if access & ACCESS_WRITE != 0 {
             self.set_writable_pages(rec, pages);
-        }
-        if access & ACCESS_EXECUTE != 0 {
-            self.seal(mem);
         }
         Ok(())
     }
@@ -366,6 +369,11 @@ impl<M: Machine> Kernel<M> {
         if covered != pages {
             return Err(Error::InvalidArgument);
         }
+        if access & ACCESS_EXECUTE != 0 {
+            for i in first..last {
+                self.seal(self.r(self.map_at(p, i) + MAP_MEM))?;
+            }
+        }
         let root = self.r(p + P_ASPACE);
         for i in first..last {
             let rec = self.map_at(p, i);
@@ -388,9 +396,6 @@ impl<M: Machine> Kernel<M> {
                 page += PAGE;
             }
             self.set_writable_pages(rec, writable);
-            if access & ACCESS_EXECUTE != 0 {
-                self.seal(self.r(rec + MAP_MEM));
-            }
         }
         Ok(())
     }

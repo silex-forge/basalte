@@ -68,6 +68,11 @@ selftest-smap = []
 # d'`init` (scénario `exec-alias`) : faute décrite `protection violation,
 # write, supervisor` ; alias inscriptible : `exec-alias: STILL WRITABLE`.
 selftest-exec-alias = []
+# Le noyau écrit par la projection physique dans une trame d'une mémoire
+# anonyme scellée (scénario `seal-alias`) : faute décrite `protection
+# violation, write, supervisor` ; alias inscriptible : `seal-alias: STILL
+# WRITABLE`.
+selftest-seal-alias = []
 # Isolation des tables du noyau imposée (`test-kpti-on`) ou retirée
 # (`test-kpti-off`) quel que soit le processeur (scénarios `kpti-*`) ;
 # ligne `cpu: kpti … (forced)`. Refusées par `cargo xtask dist`.

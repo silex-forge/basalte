@@ -5,11 +5,11 @@ use silex_arch::{ADDR_MASK, PAGE_SIZE};
 use crate::{
     AliasError, CPUID_EXTENDED_FEATURES, CPUID_NX, CR4_LA57, FrameAllocator, KernelMapRefusal,
     KernelRange, LOWER_HALF_ENTRIES, MapError, MapFailure, Mapper, PageFlags, PageSize, PhysAddr,
-    Table, TableAccess, Translation, UnmapError, VirtAddr, check_physmap_alias,
+    ProtectError, Table, TableAccess, Translation, UnmapError, VirtAddr, check_physmap_alias,
     check_physmap_aliases, check_reachable_by_kernel, check_stack_guard, clear_lower_half,
     kernel_map_refusal, lower_half_is_clear, pages_touching, range_is_mapped, range_is_writable,
-    root_from_cr3, supports_no_execute, top_level_entry_present, translate, unmap,
-    uses_five_level_paging, visit_tables,
+    root_from_cr3, set_page_writable, supports_no_execute, top_level_entry_present, translate,
+    unmap, uses_five_level_paging, visit_tables,
 };
 
 /// Double de test (accès aux tables) : la trame `n` vit à l'adresse `n * PAGE_SIZE`.
@@ -1511,4 +1511,103 @@ fn a_leaf_word_can_be_rewritten_by_the_visitor() {
         *slot = Some(entry & !(1 << 8));
     });
     assert!(!translate(&mut arena, root, top).unwrap().flags.global);
+}
+
+// ---- Droit d'écriture d'une page de la projection physique (sceau) ----
+
+/// Une page de 2 Mio inscriptible, globale, non exécutable, en `KERNEL`.
+fn large_rw_global() -> (Arena, Counter) {
+    let mut access = Arena::new(8);
+    let mut alloc = Counter { next: 1, limit: 8 };
+    let flags = PageFlags { global: true, ..RW };
+    Mapper::new(ROOT, &mut alloc, &mut access)
+        .map(
+            va(KERNEL),
+            PhysAddr::new(0x40_0000),
+            PageSize::Size2M,
+            flags,
+        )
+        .unwrap();
+    (access, alloc)
+}
+
+#[test]
+fn removing_write_splits_a_large_page_and_keeps_every_other_page() {
+    let (mut access, mut alloc) = large_rw_global();
+    let before = alloc.allocated();
+    set_page_writable(&mut access, &mut alloc, ROOT, va(KERNEL + 0x3000), false).unwrap();
+    assert_eq!(alloc.allocated(), before + 1, "une table de 4 Kio prise");
+    let sealed = translate(&mut access, ROOT, va(KERNEL + 0x3000)).unwrap();
+    assert_eq!(sealed.phys, PhysAddr::new(0x40_3000));
+    assert_eq!(sealed.size, PageSize::Size4K);
+    assert!(!sealed.flags.writable);
+    assert!(sealed.flags.global && !sealed.flags.executable);
+    for page in [0, 0x2000, 0x4000, 0x1F_F000] {
+        let t = translate(&mut access, ROOT, va(KERNEL + page)).unwrap();
+        assert_eq!(t.phys, PhysAddr::new(0x40_0000 + page));
+        assert_eq!(t.size, PageSize::Size4K);
+        assert!(t.flags.writable && t.flags.global && !t.flags.executable);
+    }
+    // Rendu inscriptible : aucune table de plus, la page voisine intacte.
+    set_page_writable(&mut access, &mut alloc, ROOT, va(KERNEL + 0x3000), true).unwrap();
+    assert_eq!(alloc.allocated(), before + 1);
+    assert!(
+        translate(&mut access, ROOT, va(KERNEL + 0x3000))
+            .unwrap()
+            .flags
+            .writable
+    );
+}
+
+#[test]
+fn a_split_keeps_the_pat_bit_at_its_small_page_place() {
+    let (mut access, mut alloc) = large_rw_global();
+    // Bit PAT d'une feuille de 2 Mio (12) : il passe au bit 7 en 4 Kio.
+    let pdpt = PhysAddr::new(access.read(ROOT, 511) & ADDR_MASK);
+    let pd = PhysAddr::new(access.read(pdpt, 510) & ADDR_MASK);
+    let large = access.read(pd, 0);
+    access.write(pd, 0, large | (1 << 12));
+    set_page_writable(&mut access, &mut alloc, ROOT, va(KERNEL), false).unwrap();
+    let table = PhysAddr::new(access.read(pd, 0) & ADDR_MASK);
+    let small = access.read(table, 1);
+    assert_eq!(small & ADDR_MASK, 0x40_1000);
+    assert_ne!(small & (1 << 7), 0, "PAT au bit 7");
+    assert_ne!(small & (1 << 8), 0, "globale gardée");
+    assert_ne!(small & (1 << 63), 0, "NX gardé");
+}
+
+#[test]
+fn a_split_without_a_frame_changes_nothing() {
+    let (mut access, mut alloc) = large_rw_global();
+    alloc.limit = alloc.next;
+    assert_eq!(
+        set_page_writable(&mut access, &mut alloc, ROOT, va(KERNEL + 0x3000), false),
+        Err(ProtectError::OutOfFrames)
+    );
+    let t = translate(&mut access, ROOT, va(KERNEL + 0x3000)).unwrap();
+    assert_eq!(t.size, PageSize::Size2M);
+    assert!(t.flags.writable);
+}
+
+#[test]
+fn a_small_page_changes_in_place_and_an_absent_page_is_refused() {
+    let (mut access, allocated) = with_mapper(8, |m| {
+        m.map(va(KERNEL), PhysAddr::new(0x20_0000), PageSize::Size4K, RW)
+            .unwrap();
+    });
+    let mut alloc = Counter {
+        next: allocated + 1,
+        limit: allocated + 1,
+    };
+    set_page_writable(&mut access, &mut alloc, ROOT, va(KERNEL), false).unwrap();
+    assert!(
+        !translate(&mut access, ROOT, va(KERNEL))
+            .unwrap()
+            .flags
+            .writable
+    );
+    assert_eq!(
+        set_page_writable(&mut access, &mut alloc, ROOT, va(KERNEL + 0x1000), false),
+        Err(ProtectError::NotMapped)
+    );
 }

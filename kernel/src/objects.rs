@@ -122,10 +122,22 @@ impl Machine for KernelMachine {
     fn zero_frame(&mut self, frame: u64) {
         // SAFETY: `silex-cap` ne met à zéro que des pages de l'arène
         // (mémoire vive `Usable` retirée de l'allocateur, projetée
-        // inscriptible à `PHYS_OFFSET + frame`), alignées sur 4 Kio ;
-        // `&mut self` vient du verrou `KERNEL` : aucune référence Rust ne
-        // porte sur ces octets.
+        // inscriptible à `PHYS_OFFSET + frame`) et les trames d'une mémoire
+        // scellée qui meurt, une fois leur alias rendu inscriptible
+        // (`unseal_frame`) ; alignées sur 4 Kio ; `&mut self` vient du
+        // verrou `KERNEL` : aucune référence Rust ne porte sur ces octets.
         unsafe { core::ptr::write_bytes((PHYS_OFFSET + frame) as *mut u8, 0, 4096) }
+    }
+
+    fn seal_frame(&mut self, frame: u64) -> bool {
+        vmm::set_alias_writable(frame, false)
+    }
+
+    fn unseal_frame(&mut self, frame: u64) {
+        // Scellée, la page est déjà de 4 Kio : aucune table à prendre.
+        if !vmm::set_alias_writable(frame, true) {
+            panic!("seal: alias of {frame:#x} not restored");
+        }
     }
 }
 
@@ -397,6 +409,60 @@ pub fn self_test() {
     }
     k.put(root);
     expect(k.outstanding() == 0, "process reference not returned");
+}
+
+/// Sceau d'une mémoire anonyme (hors du bilan de [`self_test`] : la
+/// découpe d'une page de 2 Mio de la projection physique garde sa table) :
+/// la racine projette exécutable une mémoire de deux pages ; l'alias de
+/// chaque trame dans la projection physique doit être en lecture seule,
+/// puis redevenir inscriptible quand la mémoire meurt. Avec
+/// `selftest-seal-alias` (scénario `seal-alias`), le noyau écrit par cet
+/// alias : faute de page décrite, sinon `seal-alias: STILL WRITABLE`.
+pub fn seal_self_test() {
+    use silex_abi::{ACCESS_EXECUTE, ACCESS_READ, INIT_SELF};
+    const VA: u64 = 0x40_0000;
+    const PAGES: u64 = 2;
+    let mut guard = KERNEL.lock();
+    let k = guard.as_mut().expect("caps: kernel not initialised");
+    let root = k.root();
+    let me = u64::from(INIT_SELF);
+    let m = k
+        .sys_memory_create(&root, PAGES, 0, 0)
+        .unwrap_or_else(|e| panic!("seal: memory_create: {e:?}"));
+    k.sys_memory_map(&root, me, m, VA, 0, PAGES, ACCESS_READ | ACCESS_EXECUTE)
+        .unwrap_or_else(|e| panic!("seal: memory_map: {e:?}"));
+    let mut aliases = [0; PAGES as usize];
+    for (i, alias) in aliases.iter_mut().enumerate() {
+        let frame = k
+            .translate(&root, VA + 4096 * i as u64)
+            .map(silex_memobj::frame_of)
+            .unwrap_or_else(|| panic!("seal: page {i} not mapped"));
+        *alias = PHYS_OFFSET + frame;
+        if crate::physmap::is_writable(takeover::active_root(), *alias, 4096) {
+            panic!("seal: writable alias at {:#x}", *alias);
+        }
+    }
+    #[cfg(feature = "selftest-seal-alias")]
+    {
+        println!("seal-alias: writing {:#x}", aliases[1]);
+        // SAFETY: scénario de test seulement. L'alias désigne une trame
+        // d'une mémoire anonyme de la racine, prise par le sceau, que rien
+        // d'autre ne lit ; l'octet est relu puis réécrit tel quel.
+        unsafe {
+            let p = aliases[1] as *mut u8;
+            p.write_volatile(p.read_volatile());
+        }
+        println!("seal-alias: STILL WRITABLE");
+    }
+    k.sys_memory_unmap(&root, me, VA, PAGES)
+        .and_then(|()| k.sys_handle_close(&root, m))
+        .unwrap_or_else(|e| panic!("seal: release: {e:?}"));
+    for alias in aliases {
+        if !crate::physmap::is_writable(takeover::active_root(), alias, 4096) {
+            panic!("seal: alias at {alias:#x} not restored");
+        }
+    }
+    k.put(root);
 }
 
 /// Exige `cond`, sinon panique en nommant la vérification.

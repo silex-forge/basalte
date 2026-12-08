@@ -1,5 +1,34 @@
 # Changelog
 
+## 0.4.29 — 2026-12-08 · « Alias en lecture seule des mémoires scellées »
+
+Jalon 1.5, report de la tâche 5 : une trame qu'un processus peut
+exécuter n'est plus inscriptible par aucun alias du noyau (52 scénarios).
+
+- **`silex-paging::set_page_writable`** : pose ou retire le droit
+  d'écriture d'une seule page de 4 Kio ; une page de 2 Mio qui la couvre
+  est d'abord découpée en 512 pages de mêmes droits et mêmes trames (bit
+  `PAT` ramené au bit 7), sans rien changer si la table manque
+  (`ProtectError::OutOfFrames`). Quatre tests d'hôte.
+- **`silex-cap`** : `Machine::seal_frame` et `Machine::unseal_frame`.
+  Le sceau d'une source anonyme, posé désormais **avant** la projection
+  (ou la protection) exécutable, prend toutes ses pages et scelle l'alias
+  de chacune ; s'il ne peut finir, il rend les alias déjà scellés et rien
+  n'est projeté (`OutOfMemory`). À la mort de la mémoire : alias rendu
+  inscriptible, trame mise à zéro, puis rendue. La machine simulée panique
+  à toute écriture, mise à zéro ou libération d'une trame scellée ; deux
+  tests (toutes les pages scellées puis rendues ; échec au milieu, par
+  `memory_map` et par `memory_protect`).
+- **Noyau** : `vmm::set_alias_writable` (découpe, `invlpg`,
+  `pcid::kernel_mapping_changed`). Autotest à chaque démarrage
+  (`objects::seal_self_test`, après `caps:`) : alias en lecture seule
+  exigé, puis inscriptible à nouveau à la mort de la mémoire.
+- **Scénario `seal-alias`** (`selftest-seal-alias`) : le noyau écrit par
+  l'alias d'une trame scellée ; faute `(protection violation, write,
+  supervisor)` exigée, `seal-alias: STILL WRITABLE` interdit.
+- Plan amendé (le report de 0.4.27 est levé) ; manuel : scénario, refus
+  du sceau, paniques `seal:`.
+
 ## 0.4.28 — 2026-12-08 · « SMEP, SMAP et alias éprouvés »
 
 Jalon 1.5, tâche 5 : trois scénarios de protection (51 scénarios).

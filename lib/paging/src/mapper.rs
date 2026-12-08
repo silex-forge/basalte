@@ -614,6 +614,84 @@ pub fn unmap<T: TableAccess>(
     Ok(frame_of(entry))
 }
 
+/// Refus de `set_page_writable`.
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+pub enum ProtectError {
+    /// Aucune page ne couvre l'adresse (ou une page de 1 Gio, non gérée).
+    NotMapped,
+    /// Plus de trame pour la table qui découpe une page de 2 Mio.
+    OutOfFrames,
+}
+
+/// Bit `PAT` d'une feuille de 2 Mio ; celui d'une feuille de 4 Kio est le
+/// bit 7 (`HUGE` aux niveaux supérieurs).
+const LARGE_PAT: u64 = 1 << 12;
+
+/// Pose (`writable`) ou retire le droit d'écriture de la seule page de
+/// 4 Kio qui couvre `virt` dans les tables de racine `root`. Une page de
+/// 2 Mio qui la couvre est d'abord découpée en 512 pages de 4 Kio de mêmes
+/// droits et mêmes trames (table prise à `alloc`, jamais refusionnée) ;
+/// rien n'est changé si cette table manque. Le changement de taille et de
+/// droit peut rester dans la TLB et dans les caches des structures de
+/// pagination : à l'appelant d'invalider la page (`invlpg`) avant de
+/// compter sur le nouveau droit.
+pub fn set_page_writable<A: FrameAllocator, T: TableAccess>(
+    access: &mut T,
+    alloc: &mut A,
+    root: PhysAddr,
+    virt: VirtAddr,
+    writable: bool,
+) -> Result<(), ProtectError> {
+    let mut table = root;
+    for level in [4, 3] {
+        let entry = access.read(table, index(virt, level));
+        if entry & PRESENT == 0 || entry & HUGE != 0 {
+            return Err(ProtectError::NotMapped);
+        }
+        table = frame_of(entry);
+    }
+    let pd_index = index(virt, 2);
+    let entry = access.read(table, pd_index);
+    if entry & PRESENT == 0 {
+        return Err(ProtectError::NotMapped);
+    }
+    if entry & HUGE != 0 {
+        let small = alloc.allocate_frame().ok_or(ProtectError::OutOfFrames)?;
+        let base = entry & ADDR_MASK & !(SIZE_2M - 1);
+        // Droits de la grande page (bits 0 à 11 sans `HUGE`, et 52 à 63),
+        // `PAT` ramené à sa place d'une feuille de 4 Kio.
+        let mut flags = entry & !(ADDR_MASK | HUGE);
+        if entry & LARGE_PAT != 0 {
+            flags |= HUGE;
+        }
+        for i in 0..TABLE_ENTRIES {
+            access.write(small, i, (base + i as u64 * SIZE_4K) | flags);
+        }
+        // Les niveaux intermédiaires permettent tout (comme le `Mapper`) :
+        // la feuille seule décide.
+        access.write(
+            table,
+            pd_index,
+            (small.as_u64() & ADDR_MASK) | PRESENT | WRITABLE,
+        );
+        table = small;
+    } else {
+        table = frame_of(entry);
+    }
+    let idx = index(virt, 1);
+    let entry = access.read(table, idx);
+    if entry & PRESENT == 0 {
+        return Err(ProtectError::NotMapped);
+    }
+    let entry = if writable {
+        entry | WRITABLE
+    } else {
+        entry & !WRITABLE
+    };
+    access.write(table, idx, entry);
+    Ok(())
+}
+
 /// Vrai si chaque page de 4 Kio que touche `[start, start + len)` est
 /// projetée dans les tables de racine `root` (vrai si `len == 0`) ; faux si
 /// la plage déborde 2^64 ou touche une adresse non canonique. Les tables

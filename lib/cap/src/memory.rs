@@ -117,7 +117,7 @@ impl<M: Machine> Kernel<M> {
         self.w(obj + M_BASE, base);
         self.w(obj + M_CACHE, cache as u64);
         if new_kind == Kind::ReadOnlyRam {
-            self.seal(obj);
+            self.set_flag(obj, FLAG_SEALED, true);
         }
         if src == self.arena {
             // Une plage tirée de la racine de l'arène passe d'un détenteur à
@@ -178,9 +178,47 @@ impl<M: Machine> Kernel<M> {
     /// exécutable, acceptée seulement si aucune projection inscriptible de
     /// la source n'existe (`M_WRITERS` nul) ; `memory_map` et
     /// `memory_protect` refusent ensuite tout accès en écriture.
-    pub(crate) fn seal(&mut self, mem: u64) {
+    ///
+    /// Une source anonyme prend au sceau toutes ses pages (déjà débitées),
+    /// et l'alias de chacune dans la projection physique du noyau passe en
+    /// lecture seule ([`Machine::seal_frame`]) : plus aucun chemin, même un
+    /// défaut du noyau, n'écrit une trame qu'un processus peut exécuter.
+    /// Si le noyau ne peut pas finir (`OutOfMemory`, plus de trame pour
+    /// découper une grande page), les alias déjà scellés sont rendus et la
+    /// source n'est pas scellée. Travail : une fois par page de la source.
+    pub(crate) fn seal(&mut self, mem: u64) -> Result<(), Error> {
         let src = self.source_of(mem);
+        if self.flags(src) & FLAG_SEALED != 0 {
+            return Ok(());
+        }
+        if self.mem_kind(src) == Kind::Anonymous {
+            for i in 0..self.r(src + M_PAGES) {
+                let sealed = self.back_frame(src, i).and_then(|frame| {
+                    if self.machine.seal_frame(frame) {
+                        Ok(())
+                    } else {
+                        Err(Error::OutOfMemory)
+                    }
+                });
+                if let Err(e) = sealed {
+                    self.unseal_frames(src, i);
+                    return Err(e);
+                }
+            }
+        }
         self.set_flag(src, FLAG_SEALED, true);
+        Ok(())
+    }
+
+    /// Rend inscriptible l'alias du noyau des `count` premières pages de la
+    /// source anonyme `src`, toutes prises et scellées.
+    fn unseal_frames(&mut self, src: u64, count: u64) {
+        let height = self.r(src + M_HEIGHT) as u32;
+        for i in 0..count {
+            if let Some(frame) = memobj::lookup(&self.machine, src + M_ROOT, height, i) {
+                self.machine.unseal_frame(frame);
+            }
+        }
     }
 
     /// Mémoire qui porte les trames de `mem` : la source anonyme d'une
@@ -234,6 +272,18 @@ impl<M: Machine> Kernel<M> {
             Kind::Anonymous => {
                 let pages = self.r(obj + M_PAGES);
                 let height = self.r(obj + M_HEIGHT) as u32;
+                if self.flags(obj) & FLAG_SEALED != 0 {
+                    // Aucune projection ne reste (elles tiennent l'objet) :
+                    // l'alias redevient inscriptible, la trame est mise à
+                    // zéro, puis rendue.
+                    self.unseal_frames(obj, pages);
+                    for i in 0..pages {
+                        if let Some(frame) = memobj::lookup(&self.machine, obj + M_ROOT, height, i)
+                        {
+                            self.machine.zero_frame(frame);
+                        }
+                    }
+                }
                 memobj::free_all(&mut self.machine, obj + M_ROOT, height);
                 let owner = self.r(obj + OWNER);
                 self.refund(owner, pages + memobj::nodes_for(pages));
@@ -316,7 +366,7 @@ impl<M: Machine> Kernel<M> {
         let obj = self.new_object(root, M_SIZE, ObjectType::Memory, Kind::ReadOnlyRam as u64)?;
         // Scellée dès sa naissance : aucune projection inscriptible, jamais
         // (`M_WRITERS` reste nul ; le genre la refuse déjà).
-        self.seal(obj);
+        self.set_flag(obj, FLAG_SEALED, true);
         self.w(obj + M_PAGES, pages);
         self.w(obj + M_BASE, base);
         self.w(obj + M_CACHE, Cache::WriteBack as u64);
@@ -357,7 +407,7 @@ impl<M: Machine> Kernel<M> {
         let obj = self.new_object(p, M_SIZE, ObjectType::Memory, Kind::ReadOnlyRam as u64)?;
         // Scellée dès sa naissance : aucune projection inscriptible, jamais
         // (`M_WRITERS` reste nul ; le genre la refuse déjà).
-        self.seal(obj);
+        self.set_flag(obj, FLAG_SEALED, true);
         self.w(obj + M_PAGES, pages);
         self.w(obj + M_BASE, base);
         self.w(obj + M_CACHE, Cache::WriteBack as u64);

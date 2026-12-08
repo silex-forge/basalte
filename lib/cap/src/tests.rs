@@ -1,6 +1,6 @@
 extern crate std;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::vec::Vec;
 
 use silex_abi::{INFO_TAG_HIDDEN, MAX_GENERATION};
@@ -22,6 +22,11 @@ struct TestMachine {
     events: Vec<Event>,
     /// Entrée 511 de la vue utilisateur si les tables sont isolées.
     view: Option<u64>,
+    /// Trames dont l'alias du noyau est en lecture seule (scellées) : toute
+    /// écriture, mise à zéro ou libération de l'une d'elles panique.
+    sealed: BTreeSet<u64>,
+    /// Nombre de trames que `seal_frame` accepte encore (`None` : toutes).
+    seal_budget: Option<usize>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -49,6 +54,10 @@ impl PhysMem for TestMachine {
         self.sim.read(addr)
     }
     fn write(&mut self, addr: u64, value: u64) {
+        assert!(
+            !self.sealed.contains(&(addr & !(PAGE - 1))),
+            "écriture par l'alias d'une trame scellée {addr:#x}"
+        );
         self.sim.write(addr, value);
     }
 }
@@ -58,6 +67,10 @@ impl FrameSource for TestMachine {
         self.sim.alloc_frame()
     }
     fn free_frame(&mut self, frame: u64) {
+        assert!(
+            !self.sealed.contains(&frame),
+            "trame scellée {frame:#x} rendue"
+        );
         self.events.push(Event::Free(frame));
         self.sim.free_frame(frame);
     }
@@ -78,7 +91,27 @@ impl Machine for TestMachine {
         self.events.push(Event::Retire(root));
     }
     fn zero_frame(&mut self, frame: u64) {
+        assert!(
+            !self.sealed.contains(&frame),
+            "trame scellée {frame:#x} mise à zéro"
+        );
         self.sim.zero_frame(frame);
+    }
+    fn seal_frame(&mut self, frame: u64) -> bool {
+        if let Some(n) = self.seal_budget.as_mut() {
+            if *n == 0 {
+                return false;
+            }
+            *n -= 1;
+        }
+        assert!(
+            self.sealed.insert(frame),
+            "trame {frame:#x} scellée deux fois"
+        );
+        true
+    }
+    fn unseal_frame(&mut self, frame: u64) {
+        assert!(self.sealed.remove(&frame), "trame {frame:#x} non scellée");
     }
     fn user_view_top(&self) -> Option<u64> {
         self.view
@@ -123,6 +156,8 @@ fn kernel_with_view(frames: usize, view: Option<u64>) -> Kernel<TestMachine> {
         flushed: Vec::new(),
         events: Vec::new(),
         view,
+        sealed: BTreeSet::new(),
+        seal_budget: None,
     };
     Kernel::new(m, 4, kernel_root, |m| m.free_frames() as u64).unwrap()
 }
@@ -2161,7 +2196,7 @@ fn a_sealed_memory_is_never_writable_again_through_any_window() {
         .unwrap();
     k.sys_memory_map(&root, 1, w, VA, 0, 2, R).unwrap();
     let src = k.lookup(&root, m).unwrap().object;
-    k.seal(k.lookup(&root, ww).unwrap().object);
+    k.seal(k.lookup(&root, ww).unwrap().object).unwrap();
     for h in [m, w, ww] {
         assert_eq!(
             k.sys_memory_map(&root, 1, h, VA + 16 * PAGE, 0, 1, R | W),
@@ -2636,5 +2671,81 @@ fn the_xsave_area_is_freed_even_when_its_owner_word_was_overwritten() {
     }
     k.put_thread(t);
     assert_eq!((k.account(&root), k.machine.free_frames()), start);
+    k.put(root);
+}
+
+// ---- Alias du noyau des trames scellées ----
+
+/// Trames prises de la mémoire anonyme désignée par `h`, dans l'ordre des
+/// pages.
+fn frames_of(k: &Kernel<TestMachine>, root: &ProcessRef, h: u64) -> Vec<u64> {
+    let src = k.source_of(k.lookup(root, h).unwrap().object);
+    let height = k.r(src + M_HEIGHT) as u32;
+    (0..k.r(src + M_PAGES))
+        .filter_map(|i| silex_memobj::lookup(&k.machine, src + M_ROOT, height, i))
+        .collect()
+}
+
+#[test]
+fn sealing_takes_every_page_and_seals_each_kernel_alias_until_the_frames_are_freed() {
+    let mut k = kernel(256);
+    let root = k.root();
+    let me = u64::from(silex_abi::INIT_SELF);
+    let s = k.sys_memory_create(&root, 6, 0, 0).unwrap();
+    // Une seule page projetée : le sceau prend les six.
+    k.sys_memory_map(&root, me, s, VA, 2, 1, R | X).unwrap();
+    let frames = frames_of(&k, &root, s);
+    assert_eq!(frames.len(), 6, "toutes les pages prises au sceau");
+    assert_eq!(
+        k.machine.sealed,
+        frames.iter().copied().collect::<BTreeSet<_>>()
+    );
+    // Une seconde projection exécutable ne scelle rien de plus.
+    k.sys_memory_map(&root, me, s, VA + 8 * PAGE, 0, 6, R | X)
+        .unwrap();
+    assert_eq!(k.machine.sealed.len(), 6);
+    // La mémoire meurt : chaque alias redevient inscriptible avant que sa
+    // trame soit mise à zéro et rendue (la machine panique sinon).
+    k.sys_memory_unmap(&root, me, VA, 16).unwrap();
+    k.sys_handle_close(&root, s).unwrap();
+    assert!(k.machine.sealed.is_empty());
+    for f in frames {
+        assert!(k.machine.events.contains(&Event::Free(f)));
+    }
+    k.put(root);
+}
+
+#[test]
+fn a_seal_the_kernel_cannot_finish_maps_nothing_and_unseals_what_it_did() {
+    let mut k = kernel(256);
+    let root = k.root();
+    let me = u64::from(silex_abi::INIT_SELF);
+    let s = k.sys_memory_create(&root, 4, 0, 0).unwrap();
+    k.machine.seal_budget = Some(2);
+    assert_eq!(
+        k.sys_memory_map(&root, me, s, VA, 0, 4, R | X),
+        Err(Error::OutOfMemory)
+    );
+    assert!(k.machine.sealed.is_empty(), "rien ne reste scellé à moitié");
+    assert_eq!(k.translate(&root, VA), None, "rien de projeté");
+    // Pas scellée : encore inscriptible.
+    k.sys_memory_map(&root, me, s, VA, 0, 4, R | W).unwrap();
+    k.sys_memory_unmap(&root, me, VA, 4).unwrap();
+    // `memory_protect` vers l'exécution scelle de même, et échoue de même.
+    k.sys_memory_map(&root, me, s, VA, 0, 4, R).unwrap();
+    k.machine.seal_budget = Some(1);
+    assert_eq!(
+        k.sys_memory_protect(&root, me, VA, 4, R | X),
+        Err(Error::OutOfMemory)
+    );
+    assert!(k.machine.sealed.is_empty());
+    assert_ne!(
+        k.translate(&root, VA).unwrap() & (1 << 63),
+        0,
+        "pas exécutable"
+    );
+    k.machine.seal_budget = None;
+    k.sys_memory_protect(&root, me, VA, 4, R | X).unwrap();
+    assert_eq!(k.machine.sealed.len(), 4);
     k.put(root);
 }
