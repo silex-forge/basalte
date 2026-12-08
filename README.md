@@ -18,12 +18,13 @@ sable). Tout le système est localisable et multi-fil partout où c'est
 possible ; quand deux exigences s'opposent, l'ordre tranche : sécurité,
 performance, légèreté, qualité, stabilité, beauté.
 
-**État : 0.2.22 — jalon 1.2 terminé.** Les jalons 1.1 (démarrage) et 1.2
-(mémoire du noyau), premiers des huit de l'étape 1, sont terminés : 0.1.0
-est publiée sur GitHub, 0.2.5 (fin du jalon 1.2) et les versions
-suivantes sont locales — rien d'autre n'est poussé avant que le bureau
+**État : 0.3.0 — jalon 1.3 terminé.** Les jalons 1.1 (démarrage), 1.2
+(mémoire du noyau) et 1.3 (exceptions, interruptions, minuterie), premiers
+des huit de l'étape 1, sont terminés : 0.1.0 est publiée sur GitHub,
+0.2.5 (fin du jalon 1.2), 0.3.0 (fin du jalon 1.3) et les autres
+versions sont locales — rien d'autre n'est poussé avant que le bureau
 fonctionne. Silex démarre sous QEMU, gère
-lui-même sa mémoire, se vérifie, écrit sur le port série et sait passer la
+lui-même sa mémoire, décrit toute exception, fait battre sa minuterie, se vérifie, écrit sur le port série et sait passer la
 main à un autre système. Il n'y a pas encore de bureau, ni de processus, ni
 de fichiers : le noyau affiche ses contrôles puis arrête la machine.
 
@@ -47,7 +48,7 @@ de fichiers : le noyau affiche ses contrôles puis arrête la machine.
   moitié basse de l'espace d'adressage, vérifie ses tables de pages réelles,
   puis arrête QEMU avec le code de succès ; une panique s'affiche sur le
   port série et arrête QEMU en échec.
-- **Exceptions décrites** (jalon 1.3, en cours) : GDT complète, TSS avec
+- **Exceptions, interruptions, minuterie** (jalon 1.3) : GDT complète, TSS avec
   trois piles de secours gardées, IDT de 256 portes ; toute exception du
   processeur est décrite sur le port série (nom, `rip`, code d'erreur,
   `cr2`) au lieu d'une triple faute, débordement de la pile du noyau
@@ -118,7 +119,7 @@ particuliers) :
 ```text
 BdsDxe: loading Boot0002 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
 BdsDxe: starting Boot0002 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
-silex 0.2.22
+silex 0.3.0
 memory: 249 MiB usable
 paging: lower half unmapped
 paging: physmap aliases checked (27 pages)
@@ -202,12 +203,12 @@ La seule dépendance tierce est la crate `uefi`, pour le chargeur et
 ## Feuille de route
 
 Sept étapes ; le jalon N.M donne une version mineure qui suit la
-précédente sans trou. Silex en est à l'**étape 1**, jalons 1.1 et 1.2
+précédente sans trou. Silex en est à l'**étape 1**, jalons 1.1 à 1.3
 faits.
 
 | Étape | Contenu | Ce qu'on voit à la fin | Versions | État |
 |---|---|---|---|---|
-| 1 | Noyau : mémoire, fils, messages, capacités | deux processus isolés qui s'échangent des messages | 0.1.0 – 0.8.0 | en cours (jalons 1.1 et 1.2 faits) |
+| 1 | Noyau : mémoire, fils, messages, capacités | deux processus isolés qui s'échangent des messages | 0.1.0 – 0.8.0 | en cours (jalons 1.1 à 1.3 faits) |
 | 2 | Bus PCI et pilotes virtio (disque, écran, entrées) | une image à l'écran, clavier et tablette lus, disque lu et écrit | 0.9.0 – 0.14.0 | à faire |
 | 3 | Système de fichiers, terminal ; autorisations et quotas (forme texte), localisation | un shell qui lit et écrit des fichiers, en français ou en anglais | 0.15.0 – 0.21.0 | à faire |
 | 4 | Bibliothèque standard Rust sur Silex | un programme Rust ordinaire tourne sur Silex | 0.22.0 – 0.26.0 | à faire |
@@ -224,7 +225,7 @@ répartis :
 |---|---|---|
 | 1.1 | Espace de travail, `xtask`, chargeur UEFI et menu de démarrage, noyau qui écrit sur le port série, banc de test QEMU | fait (version 0.1.0, publiée) |
 | 1.2 | Allocateur de pages physiques, tables de pages, tas du noyau | fait (version 0.2.5, locale) |
-| 1.3 | GDT, IDT, exceptions, APIC local, minuterie | en cours (exceptions décrites) |
+| 1.3 | GDT, IDT, exceptions, APIC local, minuterie | fait (version 0.3.0, locale) |
 | 1.4 | Objets du noyau, table de capacités, quotas ; étiquettes de 64 bits, `handle_info`, modes de cache, arène DMA, message MSI, comptes de pages (N1–N3, N7, N9, N11, N12) | à faire |
 | 1.5 | Mode utilisateur, appels système, processus, ordonnanceur ; heure UTC, budget de processeur, priorités, stockage local aux fils, attente par adresse (N5, N8, N11, N13, N16–N18) | à faire |
 | 1.6 | Messages, mémoire partagée, notifications, interruptions ; échéances, `PeerClosed`, révocation par étiquette, plusieurs fils en réception (N4, N6, N15, N19) | à faire |
@@ -349,10 +350,10 @@ manuel à jour), vérifiée par la porte de qualité locale.
   sécurité visible ; maquettes HTML à construire depuis leurs sources
   ([mode d'emploi](docs/design/desktop/README.md)).
 - Plans des jalons, tâche par tâche :
-  [1.1](docs/plans/2026-12-07-silex-jalon-1.1-demarrage.md) et
-  [1.2](docs/plans/2026-12-07-silex-jalon-1.2-memoire.md) (faits),
+  [1.1](docs/plans/2026-12-07-silex-jalon-1.1-demarrage.md),
+  [1.2](docs/plans/2026-12-07-silex-jalon-1.2-memoire.md) et
   [1.3](docs/plans/2026-12-07-silex-jalon-1.3-interruptions.md)
-  (exceptions, interruptions, minuterie : en cours).
+  (exceptions, interruptions, minuterie) : faits.
 - [Journal des versions](CHANGELOG.md).
 
 ## Licence

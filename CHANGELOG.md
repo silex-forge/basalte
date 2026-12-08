@@ -1,5 +1,38 @@
 # Changelog
 
+## 0.3.0 — 2026-12-08 · « Jalon 1.3 : exceptions, interruptions, minuterie »
+
+Fin du jalon 1.3 (versions 0.2.19 à 0.3.0, locales).
+
+- **Bilan du jalon** : toute exception du noyau décrite au lieu d'une
+  triple faute (GDT complète, TSS et trois piles de secours gardées, IDT
+  de 256 portes, `silex-trap`) ; tables ACPI lues et vérifiées
+  (`silex-acpi`) ; fréquence du TSC par `CPUID` ou mesurée par le
+  chargeur (`silex-tsc`, `BootInfo` version 5) ; APIC local en x2APIC ou
+  xAPIC, 8259 masqués (`silex-apic`) ; minuterie à 100 Hz étalonnée et
+  contrôlée à chaque démarrage ; verrou éprouvé interruptions permises.
+  Trois lignes de plus avant `boot: ok` : `traps: ok`,
+  `apic: x2apic, timer 100 Hz`, `timer: 10 ticks`. Quatre scénarios de
+  plus : `page-fault`, `divide-error`, `stack-overflow`, `no-x2apic`
+  (33 rapides et un lent).
+- **Manuel** : schéma du chemin d'une interruption (guide du
+  développeur, figure 5), « Ce que le jalon 1.3 ajoute », tableau des
+  jalons ; référence : vecteurs. README (état, jalons, plans),
+  présentation du manuel, guide de l'utilisateur, conception (6.1 :
+  sortie attendue ; 6.2 : jalon 1.3 fait).
+- **Mesures** (QEMU 256 Mio, hôte de développement, à cette version) :
+  - noyau (`kernel/src`) : 2 536 lignes de Rust, dont 1 552 hors
+    commentaires et lignes vides (1 592 et 946 à la 0.2.5) ; logique pure
+    ajoutée dans `lib/`, hors tests, hors commentaires et lignes vides :
+    `silex-trap` 307, `silex-acpi` 229, `silex-apic` 147, `silex-tsc` 45 ;
+  - `kernel.elf` : 100 960 octets (99 Kio) ; chargeur `BOOTX64.EFI` :
+    83 968 octets (82 Kio) ;
+  - scénario `boot` (`cargo xtask test boot`, artefacts déjà construits) :
+    0,8 à 1,5 s avec KVM, 1,1 s sans ;
+  - `frames: 63544 free of 63544`, avec et sans KVM ;
+  - fréquence du TSC mesurée par le chargeur : environ 3,69 GHz ;
+    dix battements : 98 à 104 ms observés sous charge.
+
 ## 0.2.22 — 2026-12-08 · « La minuterie bat »
 
 - **Jalon 1.3, tâche 4.** Fréquence du TSC lue par le noyau (`CPUID`,

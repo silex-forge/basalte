@@ -15,7 +15,7 @@
     <p class="brand">
       <a href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><path class="logo-stone" d="M5 22 10 9.5 20 6.5 26.5 14.5 23.5 25.5 11.5 27.5Z"/><path class="logo-spark" d="M25 1.5l1.3 3.4 3.4 1.3-3.4 1.3L25 10.9l-1.3-3.4-3.4-1.3 3.4-1.3z"/></svg>Silex</a>
       <span class="sub">Manuel</span>
-      <span class="version">0.2.22</span>
+      <span class="version">0.3.0</span>
     </p>
     <nav class="site-nav" aria-label="Pages du manuel">
       <ul>
@@ -86,8 +86,8 @@
         <p>Tout le reste — pilotes, systèmes de fichiers, réseau, fenêtrage, SSH — vit dans des processus utilisateur isolés qui communiquent par messages (appel synchrone, tampon court, transfert de poignées ; données volumineuses par mémoire partagée). Le premier processus, <code>init</code>, reçoit toutes les capacités de départ, les distribue selon un manifeste et relance les services qui tombent. Les objectifs, non-objectifs et décisions complètes sont dans <code>docs/design/2026-12-07-silex-os-design.md</code> ; les étapes 2 à 7 ont chacune leur document dans <code>docs/design/</code>, réunis par <code>docs/design/README.md</code> (ordre des étapes, décisions transversales, règle multi-fil, localisation, ajouts au noyau).</p>
         <p>Ces documents demandent au noyau dix-neuf ajouts, numérotés N1 à N19 et répartis sur les jalons 1.4 à 1.8 (<a href="dev.html#jalons">tableau des jalons</a>) : droit <code>DMA</code> et arène DMA de 16 Mio, modes de cache de la mémoire des périphériques, message MSI d'une interruption, échéances sur <code>receive</code> et <code>wait</code>, heure UTC, <code>PeerClosed</code> pour un appel orphelin, <code>handle_info</code>, étiquettes de 64 bits et révocation par étiquette, budget de processeur, affinité et priorité par bandes (les quotas), stockage local aux fils, attente par adresse, plusieurs fils en réception sur un <code>Endpoint</code>. Deux règles valent pour tous les services : un service n'attend jamais, pour répondre, un événement venu d'un service placé au-dessus de lui (<strong>attente vers le bas</strong>) ; tout ce qui est lu dans une mémoire partagée avec un autre processus est <strong>copié avant d'être validé</strong>.</p>
         <aside class="callout planned" aria-label="Prévu">
-          <p class="callout-title">Prévu — étape 1, jalons 1.3 à 1.8</p>
-          <p>Aucun de ces objets n'existe encore, ni aucun des ajouts N1 à N19. Il n'y a ni ordonnanceur, ni mode utilisateur, ni appel système ; le noyau gère sa mémoire (jalon 1.2), rien de plus.</p>
+          <p class="callout-title">Prévu — étape 1, jalons 1.4 à 1.8</p>
+          <p>Aucun de ces objets n'existe encore, ni aucun des ajouts N1 à N19. Il n'y a ni ordonnanceur, ni mode utilisateur, ni appel système ; le noyau gère sa mémoire (jalon 1.2), décrit les exceptions et fait battre sa minuterie (jalon 1.3), rien de plus.</p>
         </aside>
         <h3 id="jalon-1-1">Ce que le jalon 1.1 en implémente</h3>
         <p>Le jalon 1.1 pose les fondations sur lesquelles tout le reste sera vérifié :</p>
@@ -106,6 +106,15 @@
           <li>un <strong>tas du noyau</strong> de 16 Mio, agrandi à la demande (<code>silex-heap</code>), derrière l'allocateur global : <code>Box</code> et <code>Vec</code> sont disponibles ;</li>
           <li>deux scénarios d'épuisement, <code>oom</code> et <code>heap-guard</code> : la mémoire qui manque est refusée proprement, et tout revient ;</li>
           <li>un scénario à 8 Gio de mémoire, <code>big-memory</code> : les métadonnées de l'allocateur de trames et la projection physique tiennent à cette taille, 32 fois celle des autres scénarios.</li>
+        </ul>
+        <h3 id="jalon-1-3">Ce que le jalon 1.3 ajoute</h3>
+        <p>Le jalon 1.3 (version 0.3.0) donne au noyau ses exceptions et ses interruptions (voir <a href="dev.html#trappes">Exceptions et interruptions</a>) :</p>
+        <ul>
+          <li>une <strong>GDT complète</strong>, un <strong>TSS</strong> avec trois piles de secours gardées et une <strong>IDT de 256 portes</strong> : toute exception est décrite (nom, <code>rip</code>, code d'erreur, <code>cr2</code>), débordement de pile compris (<code>silex-trap</code>) ;</li>
+          <li>la lecture vérifiée des <strong>tables ACPI</strong> (<code>silex-acpi</code>) et la fréquence du TSC, par <code>CPUID</code> ou mesurée par le chargeur (<code>silex-tsc</code>, <code>BootInfo</code> version 5) ;</li>
+          <li>l'<strong>APIC local</strong> en x2APIC ou xAPIC, les 8259 masqués, et sa <strong>minuterie</strong> à 100 Hz, étalonnée et contrôlée à chaque démarrage (<code>silex-apic</code>) ;</li>
+          <li>le verrou du noyau éprouvé interruptions permises ;</li>
+          <li>quatre scénarios : <code>page-fault</code>, <code>divide-error</code>, <code>stack-overflow</code>, <code>no-x2apic</code>.</li>
         </ul>
       </section>
 
@@ -574,6 +583,34 @@
         <h3 id="idt">IDT et chemin commun</h3>
         <p>L'IDT a 256 portes d'interruption (type <code>0xE</code> : le processeur masque les interruptions à l'entrée), niveau 0, toutes vers le code du noyau. Chaque vecteur a son point d'entrée, écrit par <code>global_asm!</code> (l'ABI <code>x86-interrupt</code> exigerait nightly) : il empile un code d'erreur nul si le processeur n'en empile pas (seuls les vecteurs 8, 10 à 14, 17 et 21 en ont un, <code>ERROR_CODE_VECTORS</code>, repris tel quel par l'assembleur), puis le numéro du vecteur, et saute au chemin commun. Celui-ci empile les 15 registres généraux, si bien que la pile forme un <code>TrapFrame</code> de 176 octets, appelle <code>trap(&amp;mut TrapFrame)</code> avec la pile alignée sur 16 octets, puis restaure les registres, retire vecteur et code d'erreur, et reprend par <code>iretq</code>. Un code d'erreur oublié ou en trop décale le cadre de 8 octets : <code>trap</code> le voit (cadre mal aligné) et panique.</p>
         <p>La cible <code>x86_64-unknown-none</code> n'a ni zone rouge ni instructions SSE : une trappe peut empiler son cadre sous n'importe quel <code>rsp</code> du noyau, et le chemin commun n'a pas d'état flottant à sauver.</p>
+        <figure class="diagram">
+          <svg viewBox="0 0 640 400" role="img" aria-labelledby="int-t int-d">
+            <title id="int-t">Chemin d'une interruption ou d'une exception</title>
+            <desc id="int-d">De haut en bas : le processeur reçoit un événement (exception, battement de la minuterie de l'APIC local, interruption parasite), lit la porte du vecteur dans l'IDT, change de pile si la porte désigne une pile de secours du TSS (double faute, NMI, erreur machine), masque les interruptions et empile ss, rsp, rflags, cs, rip et parfois un code d'erreur. Le point d'entrée du vecteur empile un code nul s'il n'y en a pas, puis le numéro du vecteur ; le chemin commun empile les 15 registres, ce qui forme le TrapFrame de 176 octets, et appelle trap. trap répartit : vecteur 32, timer::tick puis fin d'interruption ; 255, compté ; point d'arrêt attendu, relevé ; autre, panique décrite. Au retour, registres restaurés, vecteur et code retirés, iretq.</desc>
+            <defs>
+              <marker id="int-a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path class="arrowhead" d="M0 0 10 5 0 10z"/></marker>
+            </defs>
+            <rect class="box-accent" x="130" y="10" width="380" height="34" rx="6"/><text x="320" y="32" text-anchor="middle">exception · battement (32) · parasite (255)</text>
+            <rect class="box" x="130" y="64" width="380" height="46" rx="6"/><text x="320" y="84" text-anchor="middle">processeur : porte de l'IDT, pile de secours</text><text x="320" y="101" text-anchor="middle" class="small">IST1 #DF · IST2 NMI · IST3 #MC ; IF = 0 ; ss rsp rflags cs rip [code]</text>
+            <rect class="box" x="130" y="130" width="380" height="46" rx="6"/><text x="320" y="150" text-anchor="middle" class="mono">silex_trap_entry_&lt;v&gt;</text><text x="320" y="167" text-anchor="middle" class="small">code nul si absent, puis numéro du vecteur</text>
+            <rect class="box" x="130" y="196" width="380" height="46" rx="6"/><text x="320" y="216" text-anchor="middle" class="mono">silex_trap_common</text><text x="320" y="233" text-anchor="middle" class="small">15 registres : TrapFrame de 176 octets, cld, call</text>
+            <rect class="box-accent" x="130" y="262" width="380" height="34" rx="6"/><text x="320" y="284" text-anchor="middle" class="mono">trap(&amp;mut TrapFrame)</text>
+            <rect class="box" x="10" y="320" width="146" height="44" rx="6"/><text x="83" y="339" text-anchor="middle" class="mono">timer::tick</text><text x="83" y="355" text-anchor="middle" class="small">atomiques, EOI</text>
+            <rect class="box" x="166" y="320" width="146" height="44" rx="6"/><text x="239" y="339" text-anchor="middle">parasite</text><text x="239" y="355" text-anchor="middle" class="small">compté, sans EOI</text>
+            <rect class="box" x="322" y="320" width="146" height="44" rx="6"/><text x="395" y="339" text-anchor="middle">int3 attendu</text><text x="395" y="355" text-anchor="middle" class="small">relevé (autotest)</text>
+            <rect class="box-dim" x="478" y="320" width="152" height="44" rx="6"/><text x="554" y="339" text-anchor="middle">autre</text><text x="554" y="355" text-anchor="middle" class="small">panique décrite</text>
+            <path class="line" d="M320 44v17" marker-end="url(#int-a)"/>
+            <path class="line" d="M320 110v17" marker-end="url(#int-a)"/>
+            <path class="line" d="M320 176v17" marker-end="url(#int-a)"/>
+            <path class="line" d="M320 242v17" marker-end="url(#int-a)"/>
+            <path class="line" d="M260 296 83 317" marker-end="url(#int-a)"/>
+            <path class="line" d="M300 296 239 317" marker-end="url(#int-a)"/>
+            <path class="line" d="M340 296 395 317" marker-end="url(#int-a)"/>
+            <path class="line" d="M380 296 554 317" marker-end="url(#int-a)"/>
+            <text x="10" y="390" class="small">Retour des trois premières branches : registres restaurés, vecteur et code retirés (add rsp, 16), iretq.</text>
+          </svg>
+          <figcaption><strong>Figure 5.</strong> Chemin d'une interruption ou d'une exception, de l'événement à <code>trap</code>.</figcaption>
+        </figure>
         <p><code>trap</code> répartit par vecteur : un point d'arrêt attendu par l'autotest est relevé et repris ; une interruption parasite (vecteur 255) est comptée, sans fin d'interruption ; toute autre trappe est une panique décrite par <code>silex_trap::describe</code> (<samp>&lt;nom&gt; at rip &lt;adresse&gt;</samp>, code d'erreur, et pour une faute de page le sens de ce code et <code>cr2</code>). Une faute de page ou une double faute dont <code>cr2</code> est dans la page de garde de la pile du noyau est annoncée comme un débordement de pile. La double faute, la NMI et l'erreur machine passent sur leur pile de secours dès que celles-ci existent (<code>trap::init_ist_stacks</code>, après le tas) ; avant, une exception est servie sur la pile courante.</p>
         <p>Règle des gestionnaires : ni allocation, ni verrou. Un verrou tenu masque les interruptions sur ce cœur, aucune interruption ne peut donc survenir pendant sa tenue ; une exception le peut, mais elle finit en panique, qui n'emploie que l'UART directement.</p>
         <p><strong>Autotest du point d'arrêt</strong> (<code>trap::self_test</code>, à chaque démarrage) : <code>int3</code> avec <code>rax</code> porteur d'une valeur sentinelle ; le gestionnaire désarme l'attente et relève <code>rip</code>, <code>cs</code> et <code>rax</code> du cadre ; l'autotest vérifie que l'exception a été servie, que <code>rip</code> est l'adresse de reprise, <code>cs</code> le code du noyau, <code>rax</code> la sentinelle, et que <code>rax</code> la porte encore après la reprise. Puis <samp>traps: ok</samp>.</p>
@@ -809,7 +846,7 @@
             <tbody>
               <tr><th scope="row">1.1</th><td>Espace de travail, <code>xtask</code>, chargeur UEFI, noyau qui écrit sur le port série, banc de test QEMU</td><td>test QEMU : la bannière apparaît</td><td><span class="state done">fait (version 0.1.0)</span></td></tr>
               <tr><th scope="row">1.2</th><td>Allocateur de pages physiques, tables de pages, tas du noyau</td><td>tests hôte + test QEMU d'allocation</td><td><span class="state done">fait (version 0.2.5)</span></td></tr>
-              <tr><th scope="row">1.3</th><td>GDT, IDT, exceptions, APIC local, minuterie</td><td>test QEMU : une faute est attrapée et décrite ; la minuterie bat ; le verrou rétablit les interruptions permises à son rendu</td><td><span class="state todo">à faire (plan : <code>docs/plans/2026-12-07-silex-jalon-1.3-interruptions.md</code>)</span></td></tr>
+              <tr><th scope="row">1.3</th><td>GDT, IDT, exceptions, APIC local, minuterie</td><td>test QEMU : une faute est attrapée et décrite ; la minuterie bat ; le verrou rétablit les interruptions permises à son rendu</td><td><span class="state done">fait (version 0.3.0)</span></td></tr>
               <tr><th scope="row">1.4</th><td>Objets du noyau, table de capacités, quotas, étiquettes de 64 bits (N12), destruction ; <code>handle_info</code> (N7), modes de cache (N1), arène DMA (N2), message MSI (N3), projections qui gardent leurs pages (N9), comptes de pages (N11)</td><td>tests hôte : droits décroissants, poignée invalide refusée, quota dépassé refusé</td><td><span class="state todo">à faire</span></td></tr>
               <tr><th scope="row">1.5</th><td>Mode utilisateur, entrée <code>syscall</code>, chargement ELF, processus, fils, ordonnanceur préemptif ; heure UTC (N5), préparation d'un enfant et mort des descendants (N8), comptes (N11), budget de processeur (N13), priorité par bandes (N16), stockage local aux fils (N17), attente par adresse (N18)</td><td>test QEMU : deux processus alternent</td><td><span class="state todo">à faire</span></td></tr>
               <tr><th scope="row">1.6</th><td><code>Endpoint</code>, <code>Memory</code> partagé et dérivé, <code>Notification</code> liée, <code>Interrupt</code>, transfert de poignées ; échéances (N4), <code>PeerClosed</code> (N6), révocation par étiquette (N15), plusieurs fils en réception (N19)</td><td>test QEMU : ping/pong ; une interruption logicielle réveille un serveur</td><td><span class="state todo">à faire</span></td></tr>

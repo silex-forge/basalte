@@ -15,7 +15,7 @@
     <p class="brand">
       <a href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><path class="logo-stone" d="M5 22 10 9.5 20 6.5 26.5 14.5 23.5 25.5 11.5 27.5Z"/><path class="logo-spark" d="M25 1.5l1.3 3.4 3.4 1.3-3.4 1.3L25 10.9l-1.3-3.4-3.4-1.3 3.4-1.3z"/></svg>Silex</a>
       <span class="sub">Manuel</span>
-      <span class="version">0.2.22</span>
+      <span class="version">0.3.0</span>
     </p>
     <nav class="site-nav" aria-label="Pages du manuel">
       <ul>
@@ -411,6 +411,7 @@
               <tr><td>100 Hz, vecteur 32, diviseur 16</td><td><code>TICK_HZ</code>, <code>TIMER_VECTOR</code>, <code>DIVIDE_BY_16</code> (<code>silex-apic</code>, <code>silex-trap</code>)</td><td>Battement de la minuterie de l'APIC local</td></tr>
               <tr><td>4 × 5 ms</td><td><code>CALIBRATION_SAMPLES</code>, <code>CALIBRATION_US</code> (<code>silex-apic</code>)</td><td>Étalonnage de la minuterie contre le TSC</td></tr>
               <tr><td>10 battements, 80 à 150 ms, 5 fenêtres</td><td><code>CHECKED_TICKS</code>, <code>MIN_CHECKED_MS</code>, <code>MAX_CHECKED_MS</code>, <code>TICK_CHECK_ATTEMPTS</code> (<code>silex-apic</code>)</td><td>Contrôle de démarrage des battements</td></tr>
+              <tr><td>0 à 31, 32, 33 à 254, 255</td><td><code>classify</code>, <code>VectorKind</code> (<code>silex-trap</code>)</td><td>Vecteurs : exceptions du processeur ; minuterie ; libres pour les interruptions MSI des jalons suivants (inattendus aujourd'hui : panique <samp>unexpected interrupt</samp>) ; parasite</td></tr>
               <tr><td>255</td><td><code>SPURIOUS_VECTOR</code> (<code>silex-trap</code>)</td><td>Vecteur des interruptions parasites de l'APIC local</td></tr>
               <tr><td>1 Mio</td><td><code>MAX_TABLE_LENGTH</code> (<code>silex-acpi</code>)</td><td>Longueur maximale d'une table ACPI acceptée, vérifiée avant toute lecture de son corps</td></tr>
               <tr><td><code>0x3F8</code>, 115 200 bauds 8N1</td><td><code>COM1</code>, <code>silex-uart16550</code></td><td>Port série du noyau</td></tr>

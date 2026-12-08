@@ -583,6 +583,9 @@ paging: physmap excludes non-RAM (0xa0000 unmapped)
 paging: usable regions mapped
 frames: <n> free of <m>
 heap: ok
+traps: ok
+apic: x2apic, timer 100 Hz
+timer: 10 ticks
 init: started
 ping: sending 1
 pong: received 1, replying 2
@@ -599,9 +602,13 @@ Les six premières lignes sont celles que le noyau écrit dès le jalon 1.1
 (0.1.0) ; le jalon 1.2 ajoute `frames: <n> free of <m>` (allocateur de
 trames amorcé : `m` trames données à l'allocateur général — la mémoire
 libre au-dessus de 1 Mio, moins ses métadonnées —, `n` libres) et
-`heap: ok` (tas préparé, autotest réussi). Le noyau les fait suivre de
-`boot: ok` et arrête alors QEMU (neuf lignes dans un démarrage ordinaire,
-douze au plus) ; cinq
+`heap: ok` (tas préparé, autotest réussi) ; le jalon 1.3 ajoute
+`traps: ok` (tables des exceptions chargées, autotest du point d'arrêt),
+`apic: x2apic, timer 100 Hz` (APIC local pris en main, `xapic` sans
+x2APIC, minuterie étalonnée) et `timer: 10 ticks` (dix battements en 80 à
+150 ms du TSC). Le noyau les fait suivre de
+`boot: ok` et arrête alors QEMU (douze lignes dans un démarrage ordinaire,
+quinze au plus) ; cinq
 autres lignes n'y paraissent que dans des cas particuliers : `memory: map
 truncated` juste après la ligne de la mémoire si la carte transmise a été
 tronquée, `memory: unmapped regions reserved` juste après (ou après la
@@ -629,7 +636,7 @@ Chacun est une version livrable, testée.
 |---|---|---|
 | 1.1 | Espace de travail, `xtask`, chargeur UEFI, noyau qui écrit sur le port série, banc de test QEMU | test QEMU : la bannière apparaît |
 | 1.2 | Allocateur de pages physiques, tables de pages, tas du noyau | tests hôte + test QEMU d'allocation |
-| 1.3 | GDT, IDT, exceptions, APIC local, minuterie | test QEMU : une faute est attrapée et décrite ; la minuterie bat |
+| 1.3 | GDT, IDT, exceptions, APIC local, minuterie | test QEMU : une faute est attrapée et décrite ; la minuterie bat (fait : 0.3.0, local) |
 | 1.4 | Objets du noyau, table de capacités, quotas, étiquettes de 64 bits et duplication étiquetée par le détenteur de `RECEIVE` ou de `MANAGE` (N12), destruction ; `handle_info` (N7) ; modes de cache `UC`/`WC` de la mémoire des périphériques (N1) ; arène DMA de 16 Mio et droit `DMA` (N2) ; message MSI d'un `Interrupt` (N3) ; projections qui gardent leurs pages (N9) ; comptes de pages (N11, première partie) | tests hôte : droits décroissants, poignée invalide refusée, quota dépassé refusé, étiquette fabriquée par un simple détenteur de `SEND` refusée, `DMA` jamais ajouté par `memory_derive` |
 | 1.5 | Mode utilisateur, entrée `syscall`, chargement ELF, processus, fils, ordonnanceur préemptif ; heure réelle UTC dans `BootInfo` et `clock_now(Monotonic \| Utc)` (N5) ; `process_grant`, `memory_map` dans un enfant pas encore démarré, `process_kill` des descendants (N8) ; comptes de processeur, `process_status`, `system_stats` (N11) ; budget de processeur par groupe (N13) ; priorité fixée par le créateur, par bandes (N16) ; stockage local aux fils (N17) ; attente par adresse privée au processus (N18) | test QEMU : deux processus alternent ; un processus à budget épuisé attend ; deux fils se réveillent par `futex_wake` |
 | 1.6 | `Endpoint`, `Memory` partagé et dérivé, `Notification` liée, `Interrupt`, transfert de poignées ; échéances absolues sur `receive`, `reply_receive` et `wait` (N4) ; appel orphelin → `PeerClosed` (N6) ; révocation par étiquette `endpoint_revoke` (N15) ; plusieurs fils en réception, réponse par le fil receveur (N19) | test QEMU : ping/pong ; une interruption logicielle réveille un serveur ; `TimedOut` ; serveur tué en plein appel → `PeerClosed` ; révocation qui ferme aussi les poignées en file |
