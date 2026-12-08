@@ -1,7 +1,8 @@
 //! Lecture des tables ACPI nécessaires au noyau, sur un accès à la mémoire
 //! physique fourni par l'appelant ([`PhysicalMemory`]) : RSDP (révision 2
 //! ou plus), XSDT, puis la MADT, d'où viennent l'adresse de l'APIC local,
-//! la présence des 8259 hérités et les IOAPIC. Chaque table est vérifiée avant usage :
+//! la présence des 8259 hérités et les IOAPIC, et la MCFG, d'où viennent
+//! les espaces de configuration PCI Express. Chaque table est vérifiée avant usage :
 //! signature, longueur (bornée, cohérente avec son contenu), somme de
 //! contrôle ; une table illisible ou malformée est une erreur typée, jamais
 //! une panique. Rien n'est alloué : les tables sont lues par petits
@@ -99,6 +100,10 @@ pub enum AcpiError {
     /// table, ou adresse de l'APIC remplacée deux fois ou par une
     /// structure de mauvaise longueur.
     BadMadtEntry { offset: u64 },
+    /// Structure d'allocation de la MCFG invalide à `offset` (depuis le
+    /// début de la table) : dernier bus avant le premier, ou base non
+    /// alignée sur 1 Mio.
+    BadMcfgEntry { offset: u64 },
 }
 
 impl fmt::Display for AcpiError {
@@ -120,6 +125,7 @@ impl fmt::Display for AcpiError {
             Self::BadChecksum { addr } => write!(f, "bad checksum in the table at {addr:#x}"),
             Self::NoMadt => f.write_str("no MADT"),
             Self::BadMadtEntry { offset } => write!(f, "bad MADT entry at offset {offset}"),
+            Self::BadMcfgEntry { offset } => write!(f, "bad MCFG entry at offset {offset}"),
         }
     }
 }
@@ -180,12 +186,74 @@ pub struct IoApic {
     pub gsi_base: u32,
 }
 
-/// Résultat du parcours : la MADT et les plages de la RSDP, de la XSDT et
-/// de la MADT (dans cet ordre), toutes vérifiées.
+/// Résultat du parcours : la MADT, la MCFG (vide si absente) et les
+/// plages de la RSDP, de la XSDT, de la MADT et de la MCFG (dans cet
+/// ordre ; la dernière vide sans MCFG), toutes vérifiées.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AcpiTables {
     pub madt: Madt,
-    pub ranges: [TableRange; 3],
+    pub mcfg: Mcfg,
+    pub ranges: [TableRange; 4],
+}
+
+/// Nombre de structures d'allocation retenues de la MCFG ; les suivantes
+/// sont ignorées (leur espace de configuration reste non dérivable).
+pub const MAX_ECAMS: usize = 8;
+
+/// Espace de configuration PCI Express projeté d'un segment, d'après une
+/// structure d'allocation de la MCFG (16 octets : base, segment, premier
+/// et dernier bus, réservé ; disposition de l'en-tête EDK2
+/// `MemoryMappedConfigurationSpaceAccessTable.h`, d'après la spécification
+/// PCI Firmware 3.0, non lue).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Ecam {
+    pub base: u64,
+    pub segment: u16,
+    pub start_bus: u8,
+    pub end_bus: u8,
+}
+
+/// Octets de l'espace de configuration d'un bus (32 périphériques de 8
+/// fonctions de 4 Kio).
+const ECAM_BUS_BYTES: u64 = 1 << 20;
+
+impl Ecam {
+    /// Plage physique `[début, fin)` de l'espace de configuration, si elle
+    /// est sans ambiguïté : premier bus 0 (la base désigne alors le bus 0
+    /// quelle que soit la lecture de la spécification, non vérifiée), fin
+    /// dans l'espace d'adressage. `None` sinon : rien n'en est rendu
+    /// dérivable.
+    pub fn window(&self) -> Option<(u64, u64)> {
+        if self.start_bus != 0 {
+            return None;
+        }
+        let len = (u64::from(self.end_bus) + 1) * ECAM_BUS_BYTES;
+        Some((self.base, self.base.checked_add(len)?))
+    }
+}
+
+/// Structures d'allocation de la MCFG retenues.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Mcfg {
+    pub list: [Ecam; MAX_ECAMS],
+    pub count: usize,
+}
+
+impl Mcfg {
+    const EMPTY: Self = Self {
+        list: [Ecam {
+            base: 0,
+            segment: 0,
+            start_bus: 0,
+            end_bus: 0,
+        }; MAX_ECAMS],
+        count: 0,
+    };
+
+    /// Espaces de configuration déclarés.
+    pub fn ecams(&self) -> &[Ecam] {
+        &self.list[..self.count]
+    }
 }
 
 /// Longueur de la RSDP de révision 2 (ACPI 2.0 et suivants).
@@ -194,6 +262,10 @@ const RSDP_V2_LENGTH: u64 = 36;
 const RSDP_V1_LENGTH: u64 = 20;
 /// Taille de l'en-tête commun des tables (`DESCRIPTION_HEADER`).
 const HEADER_LENGTH: u64 = 36;
+/// En-tête de la MCFG : l'en-tête commun et 8 octets réservés.
+const MCFG_FIXED_LENGTH: u64 = HEADER_LENGTH + 8;
+/// Structure d'allocation de la MCFG.
+const MCFG_ENTRY_LENGTH: u64 = 16;
 /// Champs fixes de la MADT après l'en-tête : adresse de l'APIC, drapeaux.
 const MADT_FIXED_LENGTH: u64 = HEADER_LENGTH + 8;
 /// Type d'une structure « Local APIC Address Override ».
@@ -321,11 +393,17 @@ fn xsdt_address(mem: &mut impl PhysicalMemory, addr: u64) -> Result<(u64, u64), 
     }
 }
 
-/// Adresse et longueur de la première table `APIC` que désigne la XSDT à
-/// `xsdt` (de longueur `len`, déjà vérifiée). Une entrée dont la signature
-/// est illisible (table d'un fabricant en mémoire réservée, par exemple)
-/// est passée : seule une MADT illisible est une erreur.
-fn find_madt(mem: &mut impl PhysicalMemory, xsdt: u64, len: u64) -> Result<(u64, u64), AcpiError> {
+/// Adresse de la première table de signature `wanted` que désigne la XSDT
+/// à `xsdt` (de longueur `len`, déjà vérifiée), `None` s'il n'y en a pas.
+/// Une entrée dont la signature est illisible (table d'un fabricant en
+/// mémoire réservée, par exemple) est passée : seule une MADT illisible
+/// est une erreur.
+fn find_table(
+    mem: &mut impl PhysicalMemory,
+    xsdt: u64,
+    len: u64,
+    wanted: &[u8; 4],
+) -> Result<Option<u64>, AcpiError> {
     let entries = (len - HEADER_LENGTH) / 8;
     for i in 0..entries {
         let entry: [u8; 8] = read_array(mem, xsdt + HEADER_LENGTH + 8 * i)?;
@@ -333,14 +411,41 @@ fn find_madt(mem: &mut impl PhysicalMemory, xsdt: u64, len: u64) -> Result<(u64,
         let Ok(signature) = read_array::<4>(mem, table) else {
             continue;
         };
-        if &signature == b"APIC" {
-            return Ok((
-                table,
-                checked_table(mem, table, b"APIC", MADT_FIXED_LENGTH, 1)?,
-            ));
+        if &signature == wanted {
+            return Ok(Some(table));
         }
     }
-    Err(AcpiError::NoMadt)
+    Ok(None)
+}
+
+/// Lit la MCFG à `addr` : en-tête vérifié, corps fait de structures de 16
+/// octets ; chacune doit avoir son dernier bus au moins égal au premier et
+/// une base alignée sur 1 Mio.
+fn read_mcfg(mem: &mut impl PhysicalMemory, addr: u64) -> Result<(Mcfg, u64), AcpiError> {
+    let len = checked_table(mem, addr, b"MCFG", MCFG_FIXED_LENGTH, 1)?;
+    if !(len - MCFG_FIXED_LENGTH).is_multiple_of(MCFG_ENTRY_LENGTH) {
+        return Err(AcpiError::BadLength { addr });
+    }
+    let mut mcfg = Mcfg::EMPTY;
+    let mut offset = MCFG_FIXED_LENGTH;
+    while offset < len {
+        let entry: [u8; MCFG_ENTRY_LENGTH as usize] = read_array(mem, addr + offset)?;
+        let ecam = Ecam {
+            base: u64_at(&entry, 0),
+            segment: u16::from_le_bytes([entry[8], entry[9]]),
+            start_bus: entry[10],
+            end_bus: entry[11],
+        };
+        if ecam.end_bus < ecam.start_bus || !ecam.base.is_multiple_of(ECAM_BUS_BYTES) {
+            return Err(AcpiError::BadMcfgEntry { offset });
+        }
+        if mcfg.count < MAX_ECAMS {
+            mcfg.list[mcfg.count] = ecam;
+            mcfg.count += 1;
+        }
+        offset += MCFG_ENTRY_LENGTH;
+    }
+    Ok((mcfg, len))
 }
 
 /// Lit la MADT à `addr`, de longueur `len` (déjà vérifiée) : adresse de
@@ -426,7 +531,9 @@ fn read_madt(mem: &mut impl PhysicalMemory, addr: u64, len: u64) -> Result<Madt,
 }
 
 /// Parcourt les tables à partir de la RSDP à l'adresse physique `rsdp` :
-/// RSDP, XSDT, puis la MADT (première table `APIC` de la XSDT).
+/// RSDP, XSDT, puis la MADT (première table `APIC` de la XSDT, exigée) et
+/// la MCFG (première table `MCFG`, facultative ; malformée, elle est une
+/// erreur).
 pub fn walk(mem: &mut impl PhysicalMemory, rsdp: u64) -> Result<AcpiTables, AcpiError> {
     if rsdp == 0 {
         return Err(AcpiError::NoRsdp);
@@ -434,10 +541,19 @@ pub fn walk(mem: &mut impl PhysicalMemory, rsdp: u64) -> Result<AcpiTables, Acpi
     let (xsdt, rsdp_len) = xsdt_address(mem, rsdp)?;
     // La XSDT : l'en-tête puis des adresses de 8 octets.
     let xsdt_len = checked_table(mem, xsdt, b"XSDT", HEADER_LENGTH, 8)?;
-    let (madt_addr, madt_len) = find_madt(mem, xsdt, xsdt_len)?;
+    let madt_addr = find_table(mem, xsdt, xsdt_len, b"APIC")?.ok_or(AcpiError::NoMadt)?;
+    let madt_len = checked_table(mem, madt_addr, b"APIC", MADT_FIXED_LENGTH, 1)?;
     let madt = read_madt(mem, madt_addr, madt_len)?;
+    let (mcfg, mcfg_range) = match find_table(mem, xsdt, xsdt_len, b"MCFG")? {
+        Some(addr) => {
+            let (mcfg, len) = read_mcfg(mem, addr)?;
+            (mcfg, TableRange { addr, len })
+        }
+        None => (Mcfg::EMPTY, TableRange { addr: 0, len: 0 }),
+    };
     Ok(AcpiTables {
         madt,
+        mcfg,
         ranges: [
             TableRange {
                 addr: rsdp,
@@ -451,6 +567,7 @@ pub fn walk(mem: &mut impl PhysicalMemory, rsdp: u64) -> Result<AcpiTables, Acpi
                 addr: madt_addr,
                 len: madt_len,
             },
+            mcfg_range,
         ],
     })
 }

@@ -248,3 +248,66 @@ fn a_user_range_is_aligned_inside_the_user_half_without_overflow() {
         Err(Error::InvalidArgument)
     );
 }
+
+// ---- Soustraction de plages (ECAM tirée de la mémoire réservée) ----
+
+#[test]
+fn a_range_without_holes_is_itself() {
+    let parts: Vec<_> = without(0x1000, 0x5000, &[]).collect();
+    assert_eq!(parts, [(0x1000, 0x5000)]);
+    assert_eq!(without(5, 5, &[]).count(), 0);
+}
+
+#[test]
+fn the_ecam_of_q35_removes_the_whole_reserved_region() {
+    // OVMF : `EfiReservedMemoryType` de 0xE0000000 à 0xF0000000, la MCFG
+    // désigne exactement cette plage.
+    let ecam = [(0xe000_0000, 0xf000_0000)];
+    assert_eq!(without(0xe000_0000, 0xf000_0000, &ecam).count(), 0);
+    // La mémoire vive réservée, ailleurs, reste entière.
+    let parts: Vec<_> = without(0x0fdd_a000, 0x0fe5_a000, &ecam).collect();
+    assert_eq!(parts, [(0x0fdd_a000, 0x0fe5_a000)]);
+}
+
+#[test]
+fn holes_cut_a_range_in_order_whatever_their_order() {
+    let holes = [(70, 80), (10, 20), (15, 30), (95, 200), (0, 5)];
+    let parts: Vec<_> = without(0, 100, &holes).collect();
+    assert_eq!(parts, [(5, 10), (30, 70), (80, 95)]);
+}
+
+#[test]
+fn subtraction_agrees_with_a_point_by_point_model() {
+    // Toutes les plages et trous sur un petit domaine, comparés point par
+    // point : un point est rendu si et seulement s'il est dans la plage et
+    // hors de tout trou ; les morceaux rendus sont triés, disjoints, non
+    // vides et non contigus.
+    let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+    let mut next = |n: u64| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed % n
+    };
+    let rounds = if cfg!(miri) { 40 } else { 4000 };
+    for _ in 0..rounds {
+        let (a, b) = (next(40), next(40));
+        let (start, end) = (a.min(b), a.max(b));
+        let holes: Vec<(u64, u64)> = (0..next(4))
+            .map(|_| {
+                let (x, y) = (next(40), next(40));
+                (x.min(y), x.max(y))
+            })
+            .collect();
+        let parts: Vec<_> = without(start, end, &holes).collect();
+        for p in 0..40 {
+            let kept = start <= p && p < end && !holes.iter().any(|&(s, e)| s <= p && p < e);
+            let given = parts.iter().any(|&(s, e)| s <= p && p < e);
+            assert_eq!(kept, given, "{start}..{end} {holes:?} {parts:?} {p}");
+        }
+        for w in parts.windows(2) {
+            assert!(w[0].1 < w[1].0, "{parts:?}");
+        }
+        assert!(parts.iter().all(|&(s, e)| s < e));
+    }
+}

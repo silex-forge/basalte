@@ -8,8 +8,9 @@ use silex_arch::PAGE_SIZE;
 pub const BOOT_INFO_MAGIC: u64 = 0x5349_4C45_585F_4249;
 /// Version du format de `BootInfo`. 8 (0.4.1) : `EfiReservedMemoryType` et les
 /// types inconnus deviennent `Firmware` (disposition inchangée, sens changé :
-/// un noyau et un chargeur de versions différentes se refusent).
-pub const BOOT_INFO_VERSION: u32 = 8;
+/// un noyau et un chargeur de versions différentes se refusent). 9 (0.4.12) :
+/// `EfiReservedMemoryType` devient `FirmwareReserved`.
+pub const BOOT_INFO_VERSION: u32 = 9;
 /// Bit 0 de `BootInfo::flags` : la carte du firmware avait plus d'entrées
 /// que la place réservée, ou le rognage des régions `Usable` a perdu une
 /// moitié faute de place (`clip_usable`) ; les régions transmises ne
@@ -78,6 +79,13 @@ pub enum MemoryKind {
     /// comme `Reserved`, mais exclue de la racine des périphériques, où
     /// `Reserved` (MMIO) reste dérivable.
     Firmware = 6,
+    /// `EfiReservedMemoryType` (version 9) : mémoire que le micrologiciel
+    /// réserve sans dire ce qu'elle est. Sous OVMF, de la mémoire vive
+    /// (512 Kio sous 256 Mio) et l'espace de configuration PCI Express
+    /// (ECAM, 256 Mio à `0xE0000000`). Exclue de la racine des
+    /// périphériques comme `Firmware`, sauf la partie qu'une table ACPI
+    /// désigne positivement comme ECAM (MCFG).
+    FirmwareReserved = 7,
 }
 
 /// Plage de pages physiques contiguës de même nature.
@@ -366,6 +374,7 @@ pub fn has_overlapping_usable(regions: &[MemoryRegion]) -> bool {
 
 /// Types de mémoire de la spécification UEFI (`EFI_MEMORY_TYPE`) dont la
 /// nature n'est pas `Reserved`.
+const EFI_RESERVED_MEMORY_TYPE: u32 = 0;
 const EFI_LOADER_CODE: u32 = 1;
 const EFI_LOADER_DATA: u32 = 2;
 const EFI_BOOT_SERVICES_CODE: u32 = 3;
@@ -388,11 +397,12 @@ const EFI_UNACCEPTED_MEMORY: u32 = 15;
 /// sont libres après le passage de relais ; ses données (tables de pages,
 /// `BootInfo`, régions) restent réservées. Seule la MMIO
 /// (`EfiMemoryMappedIO`, `EfiMemoryMappedIOPortSpace`) est `Reserved`,
-/// dérivable par un pilote. Tout le reste est `Firmware`, jamais donné :
-/// services d'exécution, mémoire défectueuse, code PAL, mémoire
-/// persistante, mémoire non acceptée, `EfiReservedMemoryType` (de la
-/// mémoire vive que le micrologiciel garde : reprise de veille, mémoire
-/// volée par un processeur graphique intégré) et tout type inconnu (OEM,
+/// dérivable par un pilote. `EfiReservedMemoryType` est `FirmwareReserved`
+/// (de la mémoire vive que le micrologiciel garde : reprise de veille,
+/// mémoire volée par un processeur graphique intégré ; ou un espace de
+/// périphérique, comme l'ECAM sous OVMF). Tout le reste est `Firmware`,
+/// jamais donné : services d'exécution, mémoire défectueuse, code PAL,
+/// mémoire persistante, mémoire non acceptée et tout type inconnu (OEM,
 /// système, à venir), qui peut être de la mémoire vive. Numéros : énumération `EFI_MEMORY_TYPE` (UEFI 2.10,
 /// 7.2, reprise par `MdePkg/Include/Uefi/UefiMultiPhase.h` d'EDK2).
 pub fn memory_kind_from_uefi(uefi_type: u32, kernel_type: u32) -> MemoryKind {
@@ -413,6 +423,7 @@ pub fn memory_kind_from_uefi(uefi_type: u32, kernel_type: u32) -> MemoryKind {
         | EFI_PAL_CODE
         | EFI_PERSISTENT_MEMORY
         | EFI_UNACCEPTED_MEMORY => MemoryKind::Firmware,
+        EFI_RESERVED_MEMORY_TYPE => MemoryKind::FirmwareReserved,
         EFI_MEMORY_MAPPED_IO | EFI_MEMORY_MAPPED_IO_PORT_SPACE => MemoryKind::Reserved,
         _ => MemoryKind::Firmware,
     }
@@ -897,7 +908,7 @@ mod tests {
         assert_eq!(core::mem::size_of::<FramebufferInfo>(), 24);
         assert_eq!(core::mem::size_of::<BootInfo>(), 88);
         assert_eq!(core::mem::align_of::<BootInfo>(), 8);
-        assert_eq!(BOOT_INFO_VERSION, 8);
+        assert_eq!(BOOT_INFO_VERSION, 9);
         // `flags` occupe le bourrage qui suivait `version`.
         assert_eq!(core::mem::offset_of!(BootInfo, magic), 0);
         assert_eq!(core::mem::offset_of!(BootInfo, version), 8);
@@ -912,6 +923,7 @@ mod tests {
         assert_eq!(core::mem::offset_of!(BootInfo, cpuid_tsc_hz), 80);
         assert_eq!(MemoryKind::Kernel as u32, 5);
         assert_eq!(MemoryKind::Firmware as u32, 6);
+        assert_eq!(MemoryKind::FirmwareReserved as u32, 7);
         assert_eq!(PixelFormat::Bgr as u32, 1);
         assert_eq!(BOOT_INFO_MAGIC.to_be_bytes(), *b"SILEX_BI");
     }
@@ -926,7 +938,7 @@ mod tests {
     #[test]
     fn every_uefi_memory_type_has_its_kind() {
         let expected = [
-            (0, Firmware),         // EfiReservedMemoryType
+            (0, FirmwareReserved), // EfiReservedMemoryType
             (1, Usable),           // EfiLoaderCode
             (2, Loader),           // EfiLoaderData
             (3, Usable),           // EfiBootServicesCode
@@ -965,10 +977,15 @@ mod tests {
     #[test]
     fn firmware_memory_is_neither_ram_nor_reserved() {
         // Hors de la projection physique, comme `Reserved`, mais distinct :
-        // la racine des périphériques l'exclut, alors que `Reserved` (MMIO,
-        // ECAM) y reste dérivable.
-        assert!(!Firmware.is_ram_like());
-        assert_ne!(Firmware, Reserved);
+        // la racine des périphériques l'exclut, alors que `Reserved`
+        // (`EfiMemoryMappedIO`) y reste dérivable. `FirmwareReserved`
+        // (`EfiReservedMemoryType`, mémoire vive réservée ou ECAM sous
+        // OVMF) est exclu aussi, sauf l'ECAM que la MCFG désigne.
+        for kind in [Firmware, FirmwareReserved] {
+            assert!(!kind.is_ram_like());
+            assert_ne!(kind, Reserved);
+        }
+        assert_ne!(Firmware, FirmwareReserved);
     }
 
     #[test]

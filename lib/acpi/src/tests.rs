@@ -144,8 +144,11 @@ fn a_valid_machine_gives_the_local_apic_address_and_the_tables_walked() {
                 addr: MADT_ADDR,
                 len: madt_len
             },
+            // Pas de MCFG : plage vide.
+            TableRange { addr: 0, len: 0 },
         ]
     );
+    assert!(tables.mcfg.ecams().is_empty());
 }
 
 #[test]
@@ -704,4 +707,131 @@ fn io_apics_beyond_the_capacity_are_reported_dropped() {
     let madt = walk(&mut mem, RSDP_ADDR).unwrap().madt;
     assert_eq!(madt.ioapics().len(), MAX_IOAPICS);
     assert!(madt.ioapics_dropped);
+}
+
+// ---- MCFG (espace de configuration PCI Express projeté) ----
+
+const MCFG_ADDR: u64 = 0x7fb7_7000;
+
+/// Structure d'allocation de la MCFG (16 octets : base, segment, premier
+/// et dernier bus, réservé).
+fn ecam_entry(base: u64, segment: u16, start: u8, end: u8) -> Vec<u8> {
+    let mut b = base.to_le_bytes().to_vec();
+    b.extend_from_slice(&segment.to_le_bytes());
+    b.extend_from_slice(&[start, end, 0, 0, 0, 0]);
+    b
+}
+
+/// Machine avec une MCFG de corps `entries` (après les 8 octets réservés).
+fn with_mcfg(entries: &[Vec<u8>]) -> FakeMemory {
+    let mut mem = machine();
+    replace(
+        &mut mem,
+        XSDT_ADDR,
+        xsdt(&[FACP_ADDR, MADT_ADDR, MCFG_ADDR]),
+    );
+    let mut body = vec![0u8; 8];
+    for e in entries {
+        body.extend_from_slice(e);
+    }
+    mem.put(MCFG_ADDR, table(b"MCFG", &body));
+    mem
+}
+
+#[test]
+fn the_ecam_of_q35_is_read_from_the_mcfg() {
+    let mut mem = with_mcfg(&[ecam_entry(0xe000_0000, 0, 0, 255)]);
+    let tables = walk(&mut mem, RSDP_ADDR).unwrap();
+    assert_eq!(
+        tables.mcfg.ecams(),
+        &[Ecam {
+            base: 0xe000_0000,
+            segment: 0,
+            start_bus: 0,
+            end_bus: 255
+        }]
+    );
+    // 256 bus de 1 Mio : 0xE0000000 à 0xF0000000.
+    assert_eq!(
+        tables.mcfg.ecams()[0].window(),
+        Some((0xe000_0000, 0xf000_0000))
+    );
+    assert_eq!(
+        tables.ranges[3],
+        TableRange {
+            addr: MCFG_ADDR,
+            len: 36 + 8 + 16
+        }
+    );
+}
+
+#[test]
+fn an_ecam_whose_first_bus_is_not_zero_has_no_window() {
+    // Le sens de la base quand le premier bus n'est pas 0 n'a pas été
+    // vérifié dans la spécification : rien n'est rendu dérivable.
+    let e = Ecam {
+        base: 0xe000_0000,
+        segment: 0,
+        start_bus: 1,
+        end_bus: 255,
+    };
+    assert_eq!(e.window(), None);
+    let top = Ecam {
+        base: u64::MAX - 0xF_FFFF,
+        segment: 0,
+        start_bus: 0,
+        end_bus: 0,
+    };
+    assert_eq!(top.window(), None);
+    let small = Ecam {
+        base: 0xb000_0000,
+        segment: 1,
+        start_bus: 0,
+        end_bus: 63,
+    };
+    assert_eq!(small.window(), Some((0xb000_0000, 0xb400_0000)));
+}
+
+#[test]
+fn a_malformed_mcfg_is_refused() {
+    // Fin de bus avant le début.
+    let mut mem = with_mcfg(&[ecam_entry(0xe000_0000, 0, 8, 7)]);
+    assert_eq!(
+        walk(&mut mem, RSDP_ADDR),
+        Err(AcpiError::BadMcfgEntry { offset: 44 })
+    );
+    // Base non alignée sur 1 Mio.
+    let mut mem = with_mcfg(&[ecam_entry(0xe000_1000, 0, 0, 255)]);
+    assert_eq!(
+        walk(&mut mem, RSDP_ADDR),
+        Err(AcpiError::BadMcfgEntry { offset: 44 })
+    );
+    // Corps qui n'est pas un nombre entier de structures.
+    let mut mem = with_mcfg(&[vec![0; 8]]);
+    assert_eq!(
+        walk(&mut mem, RSDP_ADDR),
+        Err(AcpiError::BadLength { addr: MCFG_ADDR })
+    );
+    // Somme de contrôle fausse.
+    let mut mem = with_mcfg(&[ecam_entry(0xe000_0000, 0, 0, 255)]);
+    let mut bad = table(
+        b"MCFG",
+        &[&[0u8; 8][..], &ecam_entry(0xe000_0000, 0, 0, 255)].concat(),
+    );
+    bad[9] ^= 1;
+    replace(&mut mem, MCFG_ADDR, bad);
+    assert_eq!(
+        walk(&mut mem, RSDP_ADDR),
+        Err(AcpiError::BadChecksum { addr: MCFG_ADDR })
+    );
+}
+
+#[test]
+fn ecams_beyond_the_capacity_are_not_kept() {
+    let many: Vec<Vec<u8>> = (0..=MAX_ECAMS as u16)
+        .map(|i| ecam_entry(0x1_0000_0000 + u64::from(i) * 0x1000_0000, i, 0, 255))
+        .collect();
+    let mut mem = with_mcfg(&many);
+    let tables = walk(&mut mem, RSDP_ADDR).unwrap();
+    assert_eq!(tables.mcfg.ecams().len(), MAX_ECAMS);
 }

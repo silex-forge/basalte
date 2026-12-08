@@ -216,7 +216,10 @@ règles) ; ce qui les fait vivre arrive ensuite (fils 1.5, messages 1.6).
   ci-dessous), la page de l'APIC local et l'arène DMA. `memory_derive`
   sur la racine refuse (`AccessDenied`) toute sous-plage qui touche une
   exclusion. **`Reserved` n'est pas exclu** : c'est là que la carte UEFI
-  range la MMIO, dont l'ECAM dont l'étape 2 a besoin.
+  range la MMIO, dont l'ECAM dont l'étape 2 a besoin. *Corrigé en
+  0.4.12* : sous OVMF, l'ECAM est `EfiReservedMemoryType` ; ce type a son
+  genre, `FirmwareReserved`, exclu sauf l'ECAM que désigne la MCFG
+  (conception, 6.3).
 - **`BootInfo` version 7** (tâche 1 ; la version 6 est celle de 0.3.2,
   `cpuid_tsc_hz`) : le chargeur distingue désormais
   `Firmware` (services d'exécution UEFI, code et données, mémoire

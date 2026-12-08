@@ -18,7 +18,7 @@ sable). Tout le système est localisable et multi-fil partout où c'est
 possible ; quand deux exigences s'opposent, l'ordre tranche : sécurité,
 performance, légèreté, qualité, stabilité, beauté.
 
-**État : 0.4.11 — jalon 1.4 terminé.** Les jalons 1.1 (démarrage), 1.2
+**État : 0.4.12 — jalon 1.4 terminé.** Les jalons 1.1 (démarrage), 1.2
 (mémoire du noyau), 1.3 (exceptions, interruptions, minuterie) et 1.4
 (objets du noyau et capacités), premiers des huit de l'étape 1, sont
 terminés : 0.1.0 est publiée sur GitHub, 0.2.5 (fin du jalon 1.2), 0.3.0
@@ -138,13 +138,13 @@ cargo xtask test   # les scénarios QEMU, sans fenêtre
 `cargo xtask run` affiche la sortie série dans le terminal. Voici la sortie
 réelle du scénario `boot` (machine virtuelle neuve, sans autre système, donc
 sans menu ; le nombre de Mio dépend de la version d'OVMF) : deux lignes du
-micrologiciel, puis les seize lignes du noyau (vingt au plus dans des
+micrologiciel, puis les dix-sept lignes du noyau (vingt au plus dans des
 cas particuliers) :
 
 ```text
 BdsDxe: loading Boot0002 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
 BdsDxe: starting Boot0002 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
-silex 0.4.11
+silex 0.4.12
 memory: 249 MiB usable
 paging: lower half unmapped
 paging: physmap aliases checked (27 pages)
@@ -158,6 +158,7 @@ ioapic: 24 pins masked (1 IOAPIC, 0 found unmasked)
 tsc: 3687 MHz, measured
 apic: x2apic, timer 100 Hz
 timer: 10 ticks
+devices: ECAM 0xe0000000-0xf0000000 derivable (1 range), 2 reserved firmware ranges refused
 caps: ok
 boot: ok
 ```

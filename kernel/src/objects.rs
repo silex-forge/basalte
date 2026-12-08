@@ -6,9 +6,10 @@
 
 use core::sync::atomic::{AtomicU64, Ordering};
 
-use silex_acpi::Madt;
+use silex_acpi::{AcpiTables, MAX_ECAMS};
 use silex_boot_info::{MemoryKind, MemoryRegion, PHYS_OFFSET};
 use silex_cap::{FrameSource, Kernel, Machine, PhysMem, ProcessRef};
+use silex_memobj::without;
 use silex_paging::{PhysAddr, VirtAddr};
 use silex_trap::{FIRST_FREE_VECTOR, LAST_MSI_VECTOR};
 
@@ -124,6 +125,16 @@ struct Probe {
 /// Plages essayées par l'autotest ([`devices`]).
 const MAX_PROBES: usize = 32;
 
+/// Classe des morceaux de mémoire réservée par le micrologiciel hors de
+/// l'ECAM.
+const RESERVED_CLASS: &str = "reserved firmware memory";
+
+const NO_PROBE: Probe = Probe {
+    class: "",
+    start: 0,
+    end: 0,
+};
+
 struct Probes {
     list: [Probe; MAX_PROBES],
     count: usize,
@@ -144,12 +155,16 @@ impl Probes {
     }
 }
 
+/// Plages que la racine doit refuser.
 static PROBES: SpinLock<Probes> = SpinLock::new(Probes {
-    list: [Probe {
-        class: "",
-        start: 0,
-        end: 0,
-    }; MAX_PROBES],
+    list: [NO_PROBE; MAX_PROBES],
+    count: 0,
+});
+
+/// Plages que la racine doit donner : l'ECAM tirée de la mémoire réservée
+/// par le micrologiciel.
+static DERIVABLE: SpinLock<Probes> = SpinLock::new(Probes {
+    list: [NO_PROBE; MAX_PROBES],
     count: 0,
 });
 
@@ -164,7 +179,8 @@ pub static KERNEL: SpinLock<Option<Kernel<KernelMachine>>> = SpinLock::new(None)
 /// carte incomplète, où une région de mémoire vive pourrait passer pour
 /// un périphérique), arène DMA, racine des interruptions. Panique décrite
 /// sans trame.
-pub fn init(regions: &[MemoryRegion], madt: &Madt, map_complete: bool) {
+pub fn init(regions: &[MemoryRegion], acpi: &AcpiTables, map_complete: bool) {
+    let madt = &acpi.madt;
     let processors = madt.processors;
     let arena = frames::arena();
     let ram: u64 = regions
@@ -191,24 +207,57 @@ pub fn init(regions: &[MemoryRegion], madt: &Madt, map_complete: bool) {
         // Un IOAPIC inconnu n'est ni masqué ni exclu.
         println!("devices: none, too many IOAPICs");
     } else {
+        // Espaces de configuration PCI Express désignés par la MCFG, sans
+        // ambiguïté (`Ecam::window`) : seule partie de la mémoire réservée
+        // par le micrologiciel qui reste dérivable.
+        let mut ecam = [(0, 0); MAX_ECAMS];
+        let mut ecams = 0;
+        for w in acpi.mcfg.ecams().iter().filter_map(|e| e.window()) {
+            ecam[ecams] = w;
+            ecams += 1;
+        }
+        let ecam = &ecam[..ecams];
+        let span = |r: &MemoryRegion| {
+            (
+                r.start,
+                r.start.saturating_add(r.page_count.saturating_mul(4096)),
+            )
+        };
         let mut probes = PROBES.lock();
+        let mut derivable = DERIVABLE.lock();
         for io in madt.ioapics() {
             let page = io.address & !0xFFF;
             probes.add("IOAPIC", page, page + 4096);
         }
-        drop(probes);
+        for r in regions
+            .iter()
+            .filter(|r| r.kind == MemoryKind::FirmwareReserved)
+        {
+            let (start, end) = span(r);
+            for (s, e) in without(start, end, ecam) {
+                probes.add(RESERVED_CLASS, s, e);
+            }
+            for &(ws, we) in ecam {
+                derivable.add("ECAM", start.max(ws), end.min(we));
+            }
+        }
+        drop((probes, derivable));
         let lapic = apic::base_address();
-        // Liste positive : seule la MMIO déclarée (`Reserved`) et les trous
-        // de la carte restent dérivables ; tout autre genre est exclu, ainsi
-        // que les pages de l'APIC local, des IOAPIC et l'arène.
+        // Liste positive : seule la MMIO déclarée (`Reserved`), l'ECAM que
+        // la MCFG désigne dans la mémoire réservée par le micrologiciel et
+        // les trous de la carte restent dérivables ; tout autre genre est
+        // exclu, ainsi que les pages de l'APIC local, des IOAPIC et l'arène.
         let excluded = regions
             .iter()
             .filter(|r| r.kind != MemoryKind::Reserved)
-            .map(|r| {
-                (
-                    r.start,
-                    r.start.saturating_add(r.page_count.saturating_mul(4096)),
-                )
+            .flat_map(|r| {
+                let (start, end) = span(r);
+                let holes = if r.kind == MemoryKind::FirmwareReserved {
+                    ecam
+                } else {
+                    &[]
+                };
+                without(start, end, holes)
             })
             .chain([(lapic, lapic + 4096)])
             // Les IOAPIC, masqués au démarrage : un détenteur de la racine
@@ -437,7 +486,37 @@ fn devices(k: &mut Kernel<KernelMachine>, root: &ProcessRef) {
                 }
             }
         }
+        let refused = probes.list[..probes.count]
+            .iter()
+            .filter(|p| p.class == RESERVED_CLASS)
+            .count();
         drop(probes);
+        // L'ECAM désignée par la MCFG : première et dernière page données.
+        let derivable = DERIVABLE.lock();
+        for probe in &derivable.list[..derivable.count] {
+            for page in [probe.start / 4096, (probe.end - 1) / 4096] {
+                let h = k.sys_memory_derive(root, device_root, page, 1, read, 0);
+                expect(
+                    h.is_ok_and(|h| k.sys_handle_close(root, h).is_ok()),
+                    "ECAM page not derivable from the device root",
+                );
+            }
+        }
+        match derivable.list[..derivable.count].first() {
+            Some(first) => println!(
+                "devices: ECAM {:#x}-{:#x} derivable ({} range{}), {refused} reserved firmware range{} refused",
+                first.start,
+                first.end,
+                derivable.count,
+                if derivable.count > 1 { "s" } else { "" },
+                if refused > 1 { "s" } else { "" },
+            ),
+            None => println!(
+                "devices: no ECAM derivable, {refused} reserved firmware range{} refused",
+                if refused > 1 { "s" } else { "" },
+            ),
+        }
+        drop(derivable);
         let page = frames::alloc_zeroed(0).map_or(0, |f| f.as_u64());
         expect(
             k.sys_memory_derive(root, device_root, page / 4096, 1, read, 0)

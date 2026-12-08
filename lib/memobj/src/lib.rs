@@ -388,5 +388,54 @@ impl Exclusions {
     }
 }
 
+/// Morceaux de `[start, end)` hors de tout trou de `holes` (plages
+/// `[début, fin)`, dans n'importe quel ordre, vides ou chevauchantes
+/// permises), rendus dans l'ordre : triés, disjoints, non vides, non
+/// contigus. Sans allocation ; quadratique en nombre de trous (le noyau en
+/// passe au plus `silex_acpi::MAX_ECAMS`).
+pub fn without(start: u64, end: u64, holes: &[(u64, u64)]) -> Without<'_> {
+    Without {
+        cursor: start,
+        end,
+        holes,
+    }
+}
+
+/// Itérateur de [`without`].
+#[derive(Clone, Debug)]
+pub struct Without<'a> {
+    cursor: u64,
+    end: u64,
+    holes: &'a [(u64, u64)],
+}
+
+impl Iterator for Without<'_> {
+    type Item = (u64, u64);
+
+    fn next(&mut self) -> Option<(u64, u64)> {
+        while self.cursor < self.end {
+            // Le trou non vide qui touche le reste et commence le plus tôt.
+            let next_hole = self
+                .holes
+                .iter()
+                .filter(|&&(s, e)| s < e && e > self.cursor && s < self.end)
+                .min_by_key(|&&(s, _)| s);
+            let Some(&(s, e)) = next_hole else {
+                let piece = (self.cursor, self.end);
+                self.cursor = self.end;
+                return Some(piece);
+            };
+            // Morceau avant le trou, vide si le trou couvre le curseur ;
+            // `e > cursor` : le curseur avance à chaque tour.
+            let piece = (self.cursor, s);
+            self.cursor = e;
+            if piece.0 < piece.1 {
+                return Some(piece);
+            }
+        }
+        None
+    }
+}
+
 #[cfg(test)]
 mod tests;

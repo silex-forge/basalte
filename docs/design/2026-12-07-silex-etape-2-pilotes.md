@@ -163,9 +163,11 @@ une suite d'entrées (adresse de base sur 64 bits, groupe de segments PCI,
 premier et dernier numéro de bus). Silex ne prend que le groupe de
 segments 0 ; une MCFG absente arrête `devmgr` avec `pci: no MCFG` (pas de
 repli sur les ports `0xCF8`/`0xCFC`, anti-objectif). Sous QEMU `q35`, la
-MCFG existe et décrit un ECAM unique (adresse — `0xB000_0000` d'après
-nos souvenirs — à vérifier dans les tables réellement fournies ; le code
-ne dépend pas de la valeur).
+MCFG existe et décrit un ECAM unique : base `0xE000_0000`, bus 0 à
+255, relevé en 0.4.12 dans les tables réellement fournies (la
+carte UEFI d'OVMF range cette plage en `EfiReservedMemoryType` ; le noyau
+la rend dérivable d'après la MCFG, conception 6.3) ; le code ne dépend
+pas de la valeur.
 
 L'adresse de l'espace de configuration d'une fonction est
 `base + ((bus − premier_bus) << 20 | périphérique << 15 | fonction << 12)`,
@@ -923,7 +925,7 @@ image à l'écran, le clavier et la tablette lus, le disque lu et écrit.
 
 - `VIRTIO_BLK_F_MQ`, `num_queues`, et la propriété `num-queues` de `virtio-blk-pci` dans QEMU.
 
-- Adresse de l'ECAM de `q35` (`0xB000_0000` supposée) et contenu de la MCFG fournie par QEMU.
+- Adresse de l'ECAM de `q35` : vérifiée en 0.4.12 (`0xE000_0000`, bus 0 à 255 ; segment non relevé ; d'après la MCFG fournie par QEMU et la carte UEFI d'OVMF).
 - Propriété `disable-legacy=on` pour chaque périphérique virtio utilisé, et identifiants exposés.
 - Disposition des BAR de virtio-pci sous QEMU (table MSI-X dans un BAR à part).
 - Prise en charge de `virtio-vga` par `QemuVideoDxe` (GOP linéaire) ; ce qu'affiche QEMU entre la remise à zéro et le premier scanout ; existence d'un tampon linéaire avec `VirtioGpuDxe`.

@@ -120,7 +120,7 @@ impl PageWindow for TableWindow {
 /// Plages de la RSDP, de la XSDT et de la MADT vérifiées par [`init`],
 /// gardées pour le jalon 1.7 (`init` reçoit les tables) et contrôlées hors
 /// de la mémoire distribuable par [`check_tables_kept`].
-static TABLE_RANGES: SpinLock<Option<[TableRange; 3]>> = SpinLock::new(None);
+static TABLE_RANGES: SpinLock<Option<[TableRange; 4]>> = SpinLock::new(None);
 
 /// Vérifie qu'aucune table gardée n'est dans une région `Usable` de
 /// `regions`, que l'allocateur de trames pourrait distribuer ; panique
@@ -234,8 +234,8 @@ pub fn mask_pic() {
 /// (panique `acpi: <erreur>` sinon), mode choisi par CPUID, adresse de la
 /// MADT comparée à `IA32_APIC_BASE`, x2APIC activé ou page xAPIC
 /// projetée ; puis priorité 0, LINT0 masquée, APIC activé avec le vecteur
-/// parasite. Rend le mode retenu et la MADT lue.
-pub fn init(rsdp: u64) -> (ApicMode, Madt) {
+/// parasite. Rend le mode retenu et les tables lues (MADT, MCFG).
+pub fn init(rsdp: u64) -> (ApicMode, AcpiTables) {
     let tables: AcpiTables = silex_acpi::walk(&mut PageByPage(TableWindow), rsdp)
         .unwrap_or_else(|e| panic!("acpi: {e}"));
     *TABLE_RANGES.lock() = Some(tables.ranges);
@@ -295,7 +295,7 @@ pub fn init(rsdp: u64) -> (ApicMode, Madt) {
     if svr != spurious_register(SPURIOUS_VECTOR) {
         panic!("apic: spurious vector register reads {svr:#x}");
     }
-    (mode, tables.madt)
+    (mode, tables)
 }
 
 /// Projette la page des registres xAPIC, à l'adresse physique `phys`, à

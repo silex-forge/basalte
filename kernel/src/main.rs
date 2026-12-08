@@ -135,9 +135,9 @@ pub extern "sysv64" fn _start(boot_info: *const BootInfo) -> ! {
     #[cfg(feature = "selftest-early-vector-32")]
     selftest::early_vector_32();
     apic::mask_pic();
-    let (mode, madt) = apic::init(boot_info.rsdp);
+    let (mode, acpi) = apic::init(boot_info.rsdp);
     apic::check_tables_kept(regions);
-    let io = apic::mask_ioapics(&madt, regions);
+    let io = apic::mask_ioapics(&acpi.madt, regions);
     println!(
         "ioapic: {} pins masked ({} IOAPIC{}, {} found unmasked)",
         io.pins,
@@ -159,7 +159,7 @@ pub extern "sysv64" fn _start(boot_info: *const BootInfo) -> ! {
     selftest::tick_wall();
     apic::enable_write_combining();
     let map_complete = !boot_info.is_truncated() && !boot_info.unmapped_regions_reserved();
-    objects::init(regions, &madt, map_complete);
+    objects::init(regions, &acpi, map_complete);
     objects::self_test();
     println!("caps: ok");
     #[cfg(feature = "selftest-quota")]

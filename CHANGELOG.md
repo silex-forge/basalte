@@ -1,5 +1,49 @@
 # Changelog
 
+## 0.4.12 — 2026-12-08 · « ECAM tirée de la MCFG, mémoire réservée par le micrologiciel refusée »
+
+- **Faits relevés sous OVMF** (q35, carte UEFI brute à 256 Mio et
+  8 Gio, arbre mémoire de QEMU) : `EfiReservedMemoryType` (type 0) couvre
+  à la fois l'ECAM, `0xE0000000`–`0xF0000000` (attribut UC), 512 Kio de
+  mémoire vive à `0x0FDDA000` (`0x7FDDA000` sous 8 Gio) et
+  `0xFEFFC000`–`0xFF000000` ; la mémoire flash, `0xFFC00000`–4 Gio, est de
+  type 11 ; l'IOAPIC, le HPET, le RCRB du LPC, la zone de l'APIC local et
+  les BAR PCI sont des trous de la carte. La MCFG désigne une ECAM, base
+  `0xE0000000`, bus 0 à 255.
+- **Défaut corrigé** : depuis 0.4.1, le type 0 était `Firmware`, exclu en
+  entier : l'ECAM dont l'étape 2 a besoin n'était pas dérivable.
+- **`BootInfo` version 9** : genre `FirmwareReserved` (7) pour
+  `EfiReservedMemoryType` ; exclu de la racine des périphériques comme
+  `Firmware`, sauf l'ECAM que désigne la MCFG.
+- **`silex-acpi`** : lecture de la MCFG, facultative (structures de 16
+  octets, disposition de l'en-tête EDK2 ; huit au plus ; dernier bus avant
+  le premier ou base non alignée sur 1 Mio : `BadMcfgEntry` ; corps qui
+  n'est pas fait de structures entières : `BadLength`) ; sa plage s'ajoute
+  aux tables contrôlées. `Ecam::window` ne rend une plage que si le
+  premier bus est 0 (sens de la base sans ambiguïté ; la spécification
+  PCI Firmware n'a pas été lue). Quatre tests.
+- **`silex-memobj::without`** : morceaux d'une plage hors d'une liste de
+  trous, sans allocation ; comparé point par point à un modèle sur 4 000
+  cas tirés (40 sous Miri).
+- **Noyau** : chaque région `FirmwareReserved` est exclue moins les
+  fenêtres ECAM. L'autotest dérive la première et la dernière page de
+  l'ECAM (puis les ferme) et se voit refuser celles de chaque morceau
+  réservé hors de l'ECAM ; il écrit
+  `devices: ECAM 0xe0000000-0xf0000000 derivable (1 range), 2 reserved firmware ranges refused`,
+  exigée par `boot` et `big-memory` (au moins 2 refusées).
+- **Mutations** : sept sur la lecture de la MCFG et les fenêtres, quatre
+  sur `without` (deux équivalentes, le code redondant retiré) ; sous QEMU,
+  `FirmwareReserved` laissé dérivable (`caps: reserved firmware memory
+  page 0xfdda000 derived from the device root`), ECAM non retirée
+  (`caps: ECAM page not derivable from the device root`), morceaux
+  réservés non essayés (ligne à 0) : toutes vues échouer.
+- **Documentation** : conception 4.2, 6.3 (« ECAM tirée de la MCFG », avec
+  les faits relevés) et les décisions de 0.3.8 et 0.4.1 qu'elle révise ;
+  plan 1.4 ; adresse de l'ECAM de q35 vérifiée dans la conception de
+  l'étape 2 ; guides de l'utilisateur (dix-sept lignes), du développeur
+  (genres, version, séquence, racine des périphériques, scénarios),
+  référence et README.
+
 ## 0.4.11 — 2026-12-08 · « Broches des IOAPIC masquées, leurs pages hors de la racine des périphériques »
 
 - **Défaut corrigé** : le jalon 1.3 annonçait que 1.4 masquerait les

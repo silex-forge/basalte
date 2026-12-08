@@ -336,11 +336,14 @@ donner à un pilote. Le noyau réserve au démarrage une **arène DMA** de
 La racine des périphériques est une `Memory` de genre `DeviceRoot` qui
 couvre `[0, 2^MAXPHYADDR)` moins une liste d'exclusions tenue par le
 noyau : toute région de la carte qui n'est pas de la MMIO déclarée
-(mémoire vive, régions du micrologiciel — genre `Firmware` de `BootInfo`
-version 8 —, données du chargeur, noyau), la page de l'APIC local et
-l'arène DMA. Seules restent dérivables les régions `Reserved` (types
-UEFI `EfiMemoryMappedIO` et `EfiMemoryMappedIOPortSpace`) et les
-adresses absentes de la carte. Sa poignée ne porte que `DUPLICATE`,
+(mémoire vive, régions du micrologiciel — genres `Firmware` et
+`FirmwareReserved` de `BootInfo` version 9 —, données du chargeur,
+noyau), la page de l'APIC local, celles des IOAPIC et l'arène DMA.
+Seules restent dérivables les régions `Reserved` (types UEFI
+`EfiMemoryMappedIO` et `EfiMemoryMappedIOPortSpace`), les adresses
+absentes de la carte et, dans `FirmwareReserved`
+(`EfiReservedMemoryType`), l'ECAM que désigne positivement la table
+ACPI MCFG (0.4.12, 6.3) ; jamais une région réservée par défaut. Sa poignée ne porte que `DUPLICATE`,
 `TRANSFER` et `MANAGE` : elle ne se projette jamais elle-même ; ses
 dérivées (`Device`) reçoivent les droits demandés parmi `READ`, `WRITE`,
 `MAP`, `DUPLICATE`, `TRANSFER`, `MANAGE`. Le contrôle des exclusions est
@@ -377,7 +380,7 @@ donne la décision et son coût si elle est fausse.
 | 16 | Étape 3, 13.8 : quotas « ajustables par l'utilisateur » ; 4.2 : fixés par le créateur avant le démarrage | aucun appel pour changer le quota, le budget, la bande ou le masque d'un processus lancé ; le réglage vaut au lancement suivant | l'utilisateur relance l'application pour qu'un nouveau quota s'applique |
 | 17 | N14 ne dit pas si l'affinité se fixe avant le démarrage | avant le démarrage, comme le budget et la bande | idem |
 | 20 | N10 : « une `Memory` couvrant les pages » des tables ACPI | copie des tables dans une `Memory` neuve, avec un index | quelques dizaines de Kio ; une projection des pages d'origine aurait exposé la mémoire vive voisine |
-| 22 | racine des périphériques « hors RAM » ; la carte de `BootInfo` range sous `Reserved` à la fois la MMIO (ECAM) et le code du micrologiciel | `BootInfo` v7 (la v6 est prise par 0.3.2) : genre `Firmware` (services d'exécution UEFI), exclu ; `Reserved` reste dérivable. v8 (0.4.1) : `EfiReservedMemoryType` et les types inconnus passent dans `Firmware` ; seule la MMIO déclarée (types 11 et 12) reste `Reserved` | un micrologiciel qui range de la MMIO sous un genre « runtime » la rend inaccessible |
+| 22 | racine des périphériques « hors RAM » ; la carte de `BootInfo` range sous `Reserved` à la fois la MMIO (ECAM) et le code du micrologiciel | `BootInfo` v7 (la v6 est prise par 0.3.2) : genre `Firmware` (services d'exécution UEFI), exclu ; `Reserved` reste dérivable. v8 (0.4.1) : `EfiReservedMemoryType` et les types inconnus passent dans `Firmware` ; seule la MMIO déclarée (types 11 et 12) reste `Reserved`. v9 (0.4.12) : `EfiReservedMemoryType` devient `FirmwareReserved`, exclu sauf l'ECAM que désigne la MCFG | un micrologiciel qui range de la MMIO sous un genre « runtime » la rend inaccessible |
 | 29 | révocation par destruction « invalide toutes les poignées » sans coût dit | liste des poignées de chaque objet ; coût O(poignées) écrit | une destruction d'un objet très partagé ajoute de la latence aux interruptions (≈ 0,2 ms pour 10 000 poignées) |
 | 30 | N8 : `process_kill` tue les descendants ; que deviennent les enfants d'un processus qui sort normalement ? | rattachés à son parent | aucun |
 | 32 | bande « noyau » (N16) alors que le noyau n'a aucun fil | bande 0 réservée à `init` et à ce qu'il y place | aucun |
@@ -1717,7 +1720,9 @@ client avant 1.6.
     données durables, la seconde ne doit pas être touchée avant
     acceptation). Coût : un futur pilote de mémoire persistante demandera
     un amendement. `EfiReservedMemoryType` (0) et la MMIO (11, 12) restent
-    `Reserved`, donc dérivables : OVMF y range l'ECAM.
+    `Reserved`, donc dérivables : OVMF y range l'ECAM. (Révisé en 0.4.1 :
+    le type 0 passe dans `Firmware` ; puis en 0.4.12 : genre
+    `FirmwareReserved`, dérivable seulement là où la MCFG désigne l'ECAM.)
   - *Bornes de l'espace utilisateur* (`silex-abi`) : projections permises
     de `USER_START` = 64 Kio à `USER_END` = `0x7FFF_FFFF_F000` (exclu) ;
     les 64 premiers Kio (pointeur nul ou presque) et la dernière page sous
@@ -1973,7 +1978,8 @@ client avant 1.6.
     0, donc désormais exclue ; la mémoire flash à `0xFFC00000` (4 Mio)
     est de type 11. Coût : le jalon 1.7 devra rendre l'ECAM dérivable par
     une autorisation explicite tirée de la table ACPI `MCFG` (plage retirée
-    des exclusions), au lieu de la trouver dans la carte.
+    des exclusions), au lieu de la trouver dans la carte. (Fait dès
+    0.4.12 : « ECAM tirée de la MCFG », plus bas.)
   - *Un processus mort restait appelant et destination* (0.4.0) : `kill`
     rendait la table et le répertoire mais laissait la liste des cases
     libres et le prochain indice ; un processus détruit par une poignée de
@@ -2300,6 +2306,53 @@ client avant 1.6.
     d'un périphérique hérité ne peut plus jamais arriver, ce que la
     conception voulait (4.2). Ce qui n'est pas prouvé : un IOAPIC réel
     (seul celui de QEMU est éprouvé), un système à plusieurs IOAPIC.
+  - *ECAM tirée de la MCFG* (0.4.12) : depuis 0.4.1, `EfiReservedMemoryType`
+    était `Firmware`, exclu en entier ; l'ECAM, dont l'étape 2 a besoin,
+    n'était donc pas dérivable. Faits relevés sous OVMF (q35, carte UEFI
+    brute écrite par un chargeur d'essai, 256 Mio et 8 Gio, et arbre
+    mémoire de QEMU) : type 0 (`EfiReservedMemoryType`) à
+    `0xE0000000`–`0xF0000000`, attribut UC, exactement l'ECAM de QEMU
+    (`pcie-mmcfg-mmio`, 256 bus) ; type 0 aussi pour 512 Kio de mémoire
+    vive à `0x0FDDA000`–`0x0FE5A000` sous 256 Mio (`0x7FDDA000` sous
+    8 Gio) et pour `0xFEFFC000`–`0xFF000000` (attribut 0) ; type 11
+    (`EfiMemoryMappedIO`) pour la mémoire flash, `0xFFC00000`–4 Gio. Les
+    registres de l'IOAPIC (`0xFEC00000`), du HPET (`0xFED00000`), le
+    RCRB du LPC (`0xFED1C000`), la zone de l'APIC local et des messages
+    MSI (`0xFEE00000`), et les BAR PCI (VGA à `0x80000000`, AHCI à
+    `0x81010000`) sont des trous de la carte. La MCFG de QEMU désigne
+    une seule ECAM : base `0xE0000000`, bus 0 à 255 (le segment n'est pas
+    écrit par le noyau). Règle :
+    est exclu ce que le noyau ou le micrologiciel possède (mémoire vive
+    de tout genre, services d'exécution, mémoire ACPI, page de l'APIC
+    local, pages des IOAPIC, arène) ; est dérivable l'espace qui n'est
+    pas de la mémoire vive (`Reserved`, trous) ; une région
+    `EfiReservedMemoryType` n'est dérivable que là où elle est
+    positivement identifiée comme un espace de périphérique que le noyau
+    connaît par ACPI — l'ECAM de la MCFG —, jamais par défaut. Mise en
+    œuvre : `BootInfo` version 9, genre `FirmwareReserved` (7) pour le
+    type 0 ; `silex-acpi` lit la MCFG (facultative ; huit structures au
+    plus, les suivantes ignorées, donc non dérivables ; malformée :
+    `BadMcfgEntry` ou `BadLength`, le démarrage s'arrête) ;
+    `Ecam::window` ne rend une plage que si le premier bus est 0 : la
+    base désigne alors le bus 0 quelle que soit la lecture de la
+    spécification PCI Firmware, que nous n'avons pas pu lire (disposition
+    prise de l'en-tête EDK2) ; `silex_memobj::without` retire ces plages
+    de chaque région `FirmwareReserved` avant l'exclusion, rien d'autre.
+    Une ECAM annoncée par-dessus de la mémoire vive ou un autre genre
+    reste exclue, l'exclusion étant une union. Preuve : l'autotest dérive
+    la première et la dernière page de l'ECAM et se voit refuser celles
+    de chaque morceau réservé hors de l'ECAM ; la ligne `devices: ECAM
+    0xe0000000-0xf0000000 derivable (1 range), 2 reserved firmware
+    ranges refused` est exigée par `boot` et `big-memory`. Mutations
+    vues échouer : `FirmwareReserved` dérivable (`caps: reserved firmware
+    memory page 0xfdda000 derived from the device root`), ECAM non
+    retirée (`caps: ECAM page not derivable`), morceaux réservés non
+    essayés (ligne à 0). Coût : une table de plus lue au démarrage ;
+    une ECAM au premier bus non nul n'est pas dérivable (un pilote du
+    bus ne l'atteindrait pas) tant que le sens de sa base n'est pas
+    vérifié. Ce qui n'est pas prouvé : que l'ECAM dérivée se lit (aucun
+    pilote ne la projette avant l'étape 2), et le comportement d'un
+    micrologiciel autre qu'OVMF.
 - **Silences et contradictions tranchés par les plans des jalons 1.4 à
   1.8 (6.3).** Numérotation commune avec les tableaux de 4.2, 4.3, 4.4,
   4.6 et 6.2 (et la décision 9 en 4.7).
