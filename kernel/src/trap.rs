@@ -191,9 +191,83 @@ pub fn init_ist_stacks() {
     // processeur ne lit donc pas les champs IST pendant leur écriture.
     // `write_volatile` : l'écriture n'est pas supprimée, rien en Rust ne
     // relisant le TSS.
-    unsafe { TSS.as_ptr().write_volatile(Tss::new(tops)) };
+    unsafe { tss_ptr().write_volatile(Tss::new(tops)) };
     for vector in [DOUBLE_FAULT, NMI, MACHINE_CHECK] {
         set_ist(vector, ist_index(vector));
+    }
+}
+
+/// Alias inscriptible (projection physique) de la page de la GDT et du
+/// TSS, puis de la page de l'IDT, une fois déplacées par [`relocate`] ; 0
+/// avant.
+static TSS_ALIAS: AtomicU64 = AtomicU64::new(0);
+static IDT_ALIAS: AtomicU64 = AtomicU64::new(0);
+
+/// Décalage du TSS dans la page de la GDT.
+pub const TSS_OFFSET: u64 = 64;
+
+/// Déplace la GDT et le TSS dans la page `gdt_page` (adresse en lecture
+/// seule, alias inscriptible `gdt_alias`), l'IDT dans la page `idt_page`
+/// (alias `idt_alias`), et les charge : `ltr` avec `GDTR` sur l'alias
+/// inscriptible (il écrit le bit « occupé »), puis `GDTR` sur l'adresse en
+/// lecture seule. Tous les descripteurs ont déjà leur bit « accédé » : le
+/// processeur n'écrit plus jamais la GDT. Un cœur, interruptions masquées,
+/// une seule fois.
+pub fn relocate(gdt_page: u64, gdt_alias: u64, idt_page: u64, idt_alias: u64) {
+    // SAFETY: les deux pages viennent d'être prises par l'appelant, projetées
+    // à `gdt_page` et `idt_page` (lecture seule) et à leurs alias
+    // (inscriptibles), à personne d'autre ; GDT (56 octets), TSS (104
+    // octets à `TSS_OFFSET`) et IDT (4 096 octets) y tiennent. Les tables
+    // statiques sont lues alors que le processeur ne les écrit pas
+    // (le TSS est déjà marqué occupé, l'IDT n'est jamais écrite par lui).
+    unsafe {
+        let tss = gdt_page + TSS_OFFSET;
+        (gdt_alias as *mut [u64; GDT_ENTRIES]).write_volatile(gdt(tss));
+        ((gdt_alias + TSS_OFFSET) as *mut Tss).write_volatile(TSS.as_ptr().read_volatile());
+        (idt_alias as *mut [[u64; 2]; VECTORS]).write_volatile(IDT.as_ptr().read_volatile());
+        let writable = DescriptorTablePointer {
+            limit: (GDT_ENTRIES * 8 - 1) as u16,
+            base: gdt_alias,
+        };
+        let read_only = DescriptorTablePointer {
+            limit: (GDT_ENTRIES * 8 - 1) as u16,
+            base: gdt_page,
+        };
+        let idt = DescriptorTablePointer {
+            limit: (VECTORS * 16 - 1) as u16,
+            base: idt_page,
+        };
+        // Les sélecteurs chargés désignent des descripteurs identiques :
+        // aucun registre de segment n'est rechargé.
+        asm!(
+            "lgdt [{w}]",
+            "ltr {sel:x}",
+            "lgdt [{r}]",
+            "lidt [{i}]",
+            w = in(reg) &raw const writable,
+            r = in(reg) &raw const read_only,
+            i = in(reg) &raw const idt,
+            sel = in(reg) TSS_SELECTOR,
+            options(nostack, preserves_flags),
+        );
+    }
+    TSS_ALIAS.store(gdt_alias + TSS_OFFSET, Ordering::SeqCst);
+    IDT_ALIAS.store(idt_alias, Ordering::SeqCst);
+}
+
+/// TSS et IDT en service : leurs alias inscriptibles après [`relocate`],
+/// les tables statiques avant.
+fn tss_ptr() -> *mut Tss {
+    match TSS_ALIAS.load(Ordering::SeqCst) {
+        0 => TSS.as_ptr(),
+        alias => alias as *mut Tss,
+    }
+}
+
+fn idt_ptr() -> *mut [[u64; 2]; VECTORS] {
+    match IDT_ALIAS.load(Ordering::SeqCst) {
+        0 => IDT.as_ptr(),
+        alias => alias as *mut [[u64; 2]; VECTORS],
     }
 }
 
@@ -204,12 +278,13 @@ fn set_ist(vector: u8, ist: u8) {
         KERNEL_CODE_SELECTOR,
         ist,
     );
-    // SAFETY: `IDT` statique, un seul cœur, interruptions masquées ; le mot
+    // SAFETY: IDT en service (statique, ou alias inscriptible de sa page
+    // après `relocate`), un seul cœur, interruptions masquées ; le mot
     // bas de la porte (qui porte le champ IST) est écrit d'un seul accès
     // aligné de 8 octets : le processeur lit l'ancienne porte ou la
     // nouvelle, jamais un mélange.
     unsafe {
-        let gate = &raw mut (*IDT.as_ptr())[usize::from(vector)][0];
+        let gate = &raw mut (*idt_ptr())[usize::from(vector)][0];
         gate.write_volatile(low);
     }
 }
@@ -222,7 +297,7 @@ pub fn set_rsp0(top: u64) {
     // pendant l'écriture. Écriture volatile d'un champ du TSS statique,
     // aligné sur 4 octets (`packed(4)`) : `write_unaligned`.
     unsafe {
-        let rsp = &raw mut (*TSS.as_ptr()).rsp;
+        let rsp = &raw mut (*tss_ptr()).rsp;
         rsp.cast::<u64>().write_unaligned(top);
     }
 }

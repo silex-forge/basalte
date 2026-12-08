@@ -14,6 +14,8 @@
 //! 3. lecture de cette adresse : faute de page venue de l'anneau 3 (code
 //!    d'erreur « présente, utilisateur ») ; reprise par `iretq` plus loin ;
 //! 4. `hlt` : instruction privilégiée, `#GP` venu de l'anneau 3 ;
+//!    reprise par `iretq` sur une seconde lecture de la page du noyau, qui
+//!    doit fauter de même ;
 //! 5. boucle : le battement de la minuterie l'interrompt depuis l'anneau
 //!    3, fin de l'autotest.
 //!
@@ -52,8 +54,18 @@ const RESULT_A: u64 = 0xA5A5_0000_0000_0001;
 const RESULT_B: u64 = 0x5A5A_0000_0000_0002;
 
 /// Code d'erreur de faute de page : page présente (bit 0), accès depuis
-/// l'anneau 3 (bit 2) — SDM vol. 3A, 4.7.
-const PF_PRESENT_USER: u64 = 0b101;
+/// l'anneau 3 (bit 2) — SDM vol. 3A, 4.7. Tables isolées, la page du
+/// noyau n'existe pas dans la vue utilisateur : bit 0 nul.
+const PF_PRESENT: u64 = 0b001;
+const PF_USER: u64 = 0b100;
+
+fn kernel_read_code() -> u64 {
+    if crate::features::kpti_on() {
+        PF_USER
+    } else {
+        PF_PRESENT | PF_USER
+    }
+}
 
 global_asm!(
     ".pushsection .rodata.silex_user_probe,\"a\",@progbits",
@@ -92,6 +104,10 @@ global_asm!(
     ".hidden silex_user_probe_privileged",
     "silex_user_probe_privileged:",
     "hlt",
+    ".globl silex_user_probe_read_kernel_again",
+    ".hidden silex_user_probe_read_kernel_again",
+    "silex_user_probe_read_kernel_again:",
+    "mov rax, qword ptr [rdi]",
     ".globl silex_user_probe_spin",
     ".hidden silex_user_probe_spin",
     "silex_user_probe_spin:",
@@ -152,6 +168,7 @@ unsafe extern "C" {
     static silex_user_probe_after_a: u8;
     static silex_user_probe_read_kernel: u8;
     static silex_user_probe_privileged: u8;
+    static silex_user_probe_read_kernel_again: u8;
     static silex_user_probe_spin: u8;
     static silex_user_probe_end: u8;
     fn silex_user_test_enter(frame: *mut TrapFrame, context: *mut [u64; 8]) -> usize;
@@ -200,7 +217,7 @@ static FRAME: Shared<TrapFrame> = Shared(UnsafeCell::new(TrapFrame {
     ss: 0,
 }));
 
-/// Étape attendue (0 à 4).
+/// Étape attendue (0 à 5).
 static STAGE: AtomicU8 = AtomicU8::new(0);
 /// Interruptions servies pendant que le programme tournait.
 static INTERRUPTS: AtomicUsize = AtomicUsize::new(0);
@@ -281,6 +298,9 @@ pub fn run() {
     {
         fail("memory_map");
     }
+    if !k.user_view_ok(&cp) {
+        fail("user view of the test process");
+    }
     let space = k.space_root(&cp).unwrap_or_else(|_| fail("space_root"));
     drop(guard);
     let kernel = takeover::active_root();
@@ -301,6 +321,7 @@ pub fn run() {
     STAGE.store(0, Ordering::SeqCst);
     let old_stack = entry::kernel_stack();
     entry::set_frame(frame);
+    entry::prepare_views();
     // SAFETY: le cadre désigne le début du programme, sélecteurs de
     // l'anneau 3, pile utilisateur projetée ; l'espace du processus de test
     // est chargé (moitié haute du noyau comprise). Les entrées passent
@@ -358,7 +379,7 @@ pub fn entered(f: &mut TrapFrame, interrupted: bool) -> ! {
     let hardware = f.cs == user_cs && f.ss == user_ss;
     if interrupted {
         INTERRUPTS.fetch_add(1, Ordering::Relaxed);
-        if stage == 4 && f.vector == u64::from(TIMER_VECTOR) {
+        if stage == 5 && f.vector == u64::from(TIMER_VECTOR) {
             let spin = user_address(&raw const silex_user_probe_spin);
             let end = user_address(&raw const silex_user_probe_end);
             if !hardware || !(spin..end).contains(&f.rip) || f.rsp != STACK_TOP {
@@ -369,7 +390,7 @@ pub fn entered(f: &mut TrapFrame, interrupted: bool) -> ! {
         // Le programme est arrivé à la boucle sans l'entrée attendue : la
         // lecture du noyau ou l'instruction privilégiée n'a pas fauté.
         let spin = user_address(&raw const silex_user_probe_spin);
-        if stage < 4 && (spin..user_address(&raw const silex_user_probe_end)).contains(&f.rip) {
+        if stage < 5 && (spin..user_address(&raw const silex_user_probe_end)).contains(&f.rip) {
             failed(if stage == 3 { 9 } else { 8 });
         }
         resume(f);
@@ -379,7 +400,7 @@ pub fn entered(f: &mut TrapFrame, interrupted: bool) -> ! {
         1 => second_call(f),
         2 if f.vector == u64::from(PAGE_FAULT)
             && hardware
-            && f.error_code & PF_PRESENT_USER == PF_PRESENT_USER
+            && f.error_code & (PF_PRESENT | PF_USER) == kernel_read_code()
             && f.rip == user_address(&raw const silex_user_probe_read_kernel) =>
         {
             f.rip = user_address(&raw const silex_user_probe_privileged);
@@ -391,11 +412,23 @@ pub fn entered(f: &mut TrapFrame, interrupted: bool) -> ! {
             && hardware
             && f.rip == user_address(&raw const silex_user_probe_privileged) =>
         {
-            f.rip = user_address(&raw const silex_user_probe_spin);
+            f.rip = user_address(&raw const silex_user_probe_read_kernel_again);
             STAGE.store(4, Ordering::SeqCst);
             resume(f)
         }
         3 => failed(9),
+        // Même lecture après une sortie par `iretq` (la première suivait
+        // `sysretq`) : les deux sorties chargent la vue utilisateur.
+        4 if f.vector == u64::from(PAGE_FAULT)
+            && hardware
+            && f.error_code & (PF_PRESENT | PF_USER) == kernel_read_code()
+            && f.rip == user_address(&raw const silex_user_probe_read_kernel_again) =>
+        {
+            f.rip = user_address(&raw const silex_user_probe_spin);
+            STAGE.store(5, Ordering::SeqCst);
+            resume(f)
+        }
+        4 => failed(8),
         _ => failed(0),
     }
 }

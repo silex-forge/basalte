@@ -56,6 +56,11 @@ selftest-early-vector-32 = []
 # laissée active (scénario `ioapic-unmasked`) : elle doit être trouvée
 # non masquée, puis masquée.
 selftest-ioapic-unmasked = []
+# Isolation des tables du noyau imposée (`test-kpti-on`) ou retirée
+# (`test-kpti-off`) quel que soit le processeur (scénarios `kpti-*`) ;
+# ligne `cpu: kpti … (forced)`. Refusées par `cargo xtask dist`.
+test-kpti-on = []
+test-kpti-off = []
 
 [dependencies]
 silex-abi = { path = "../lib/abi" }

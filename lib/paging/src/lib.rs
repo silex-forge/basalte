@@ -13,7 +13,7 @@ pub use mapper::{
     LOWER_HALF_ENTRIES, MapError, Mapper, PageFlags, PageSize, Table, TableAccess, Translation,
     UnmapError, clear_lower_half, kernel_map_refusal, lower_half_is_clear, range_is_mapped,
     range_is_writable, root_from_cr3, supports_no_execute, top_level_entry_present, translate,
-    unmap, uses_five_level_paging, visit_tables,
+    unmap, uses_five_level_paging, visit_leaves, visit_tables,
 };
 pub use physmap::{
     AliasError, KernelRange, MAX_RAM_RANGES, PhysicalMemory, PhysmapPage, PhysmapPages, RamRange,

@@ -94,6 +94,56 @@ fn visit_subtree<T: TableAccess>(
     visit(table);
 }
 
+/// Appelle `visit(va, taille, entrée, remplacement)` sur chaque feuille
+/// présente (4 Kio, 2 Mio, 1 Gio) atteinte depuis les entrées
+/// `root_entries` de la racine `root`, par adresses croissantes ; `va` est
+/// canonique (bits hauts recopiés du bit 47). Si le visiteur pose
+/// `remplacement`, l'entrée est réécrite avec cette valeur.
+pub fn visit_leaves<T: TableAccess>(
+    access: &mut T,
+    root: PhysAddr,
+    root_entries: core::ops::Range<usize>,
+    visit: &mut impl FnMut(u64, u64, u64, &mut Option<u64>),
+) {
+    for idx in root_entries.take_while(|idx| *idx < TABLE_ENTRIES) {
+        let base = (idx as u64) << 39;
+        let va = if base & (1 << 47) != 0 {
+            base | 0xFFFF_0000_0000_0000
+        } else {
+            base
+        };
+        leaves_of(access, root, idx, va, 4, visit);
+    }
+}
+
+fn leaves_of<T: TableAccess>(
+    access: &mut T,
+    table: PhysAddr,
+    idx: usize,
+    va: u64,
+    level: u32,
+    visit: &mut impl FnMut(u64, u64, u64, &mut Option<u64>),
+) {
+    let entry = access.read(table, idx);
+    if entry & PRESENT == 0 {
+        return;
+    }
+    let size = 1u64 << (12 + 9 * (level - 1));
+    if level == 1 || entry & HUGE != 0 && level <= 3 {
+        let mut replacement = None;
+        visit(va, size, entry, &mut replacement);
+        if let Some(word) = replacement {
+            access.write(table, idx, word);
+        }
+        return;
+    }
+    let child = frame_of(entry);
+    let step = 1u64 << (12 + 9 * (level - 2));
+    for i in 0..TABLE_ENTRIES {
+        leaves_of(access, child, i, va + i as u64 * step, level - 1, visit);
+    }
+}
+
 /// Retire toute la moitié basse : entrées 0 à 255 de la table racine
 /// `root` à zéro, une à une.
 pub fn clear_lower_half<T: TableAccess>(access: &mut T, root: PhysAddr) {

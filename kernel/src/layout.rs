@@ -81,6 +81,9 @@ pub const CPU_ENTRY_STRIDE: u64 = 4 * PAGE_SIZE;
 /// Page des paramètres d'entrée.
 pub const ENTRY_PARAMS: u64 = CPU_ENTRY_BASE;
 
+/// Page de l'IDT, seule dans sa page, en lecture seule une fois écrite.
+pub const ENTRY_IDT: u64 = CPU_ENTRY_BASE + PAGE_SIZE;
+
 /// Début de la zone d'entrée du cœur `cpu`.
 pub const fn cpu_entry(cpu: u64) -> u64 {
     CPU_ENTRY_BASE + (cpu + 1) * CPU_ENTRY_STRIDE

@@ -1,5 +1,55 @@
 # Changelog
 
+## 0.4.17 — 2026-12-08 · « Tables du noyau isolées, protections spéculatives »
+
+Jalon 1.5, tâche 3.
+
+- **Verdict** (`silex-cpufeat`, sans `unsafe`) : `kpti` (tables isolées
+  sauf `RDCL_NO` ou AMD et Hygon ; mode imposé par `test-kpti-on` ou
+  `test-kpti-off`) et `spec` (IBRS amélioré, automatique ou classique,
+  IBPB, `verw` si `MD_CLEAR` et pas `MDS_NO` et `TAA_NO`, IBPB à chaque
+  entrée sur AMD 0x17 et 0x19 sans `SRSO_NO`, `BHI_DIS_S` ou boucle de
+  purge, SSB) ; valeurs de `SPEC_CTRL`. Lignes `cpu: kpti …` et
+  `spec: …`.
+- **Isolation** (`kernel/src/entry.rs`, `isolate`) : racine du noyau et
+  racine de chaque espace en paire alignée sur 8 Kio (vue du noyau, vue
+  utilisateur) ; arbre commun de la vue utilisateur (texte d'entrée,
+  paramètres d'entrée, IDT, GDT et TSS, page d'entrée, piles de secours :
+  18 pages), contrôlé feuille par feuille (`silex-uspace`,
+  `entry_view_allowed`) ; pages du noyau non globales hors du texte
+  d'entrée (`silex-paging`, `visit_leaves`), vérifié ; bascules de `CR3`
+  à chaque entrée et sortie, et sur les piles de secours ; PCID
+  utilisateur 0x800, `NOFLUSH` sauf changement d'espace, mort d'espace
+  ou retrait de page sans `INVPCID`. Ligne `kpti: user view holds 18
+  kernel pages, all in the entry area`.
+- **`silex-cap`** : racine en paire et deux pages au compte quand les
+  tables sont isolées (`Machine::user_view_top`, `alloc_pair`,
+  `min_process_quota`), entrées de racine sous 256 écrites dans les deux
+  vues, `user_view_ok`.
+- **GDT, TSS et IDT en lecture seule** dans les deux modes (pages de la
+  zone d'entrée ; `ltr` par l'alias inscriptible) ; `CR4.PCIDE` levé dès
+  que PCID existe ; `SPEC_CTRL` permanent ou IBRS automatique posés une
+  fois.
+- **`silex-uspace`** : `PcidCache` (8 PCID par cœur, pour le changement
+  de contexte de la tâche 5) et `entry_view_allowed`.
+- **Scénarios** `kpti-on`, `kpti-nopcid` (`pcid=off`), `kpti-off` : 44
+  scénarios (45 avec le lent) ; `boot` et `big-memory` exigent `cpu: kpti`
+  et `spec:`. L'autotest de l'anneau 3 relit la page du noyau après une
+  sortie par `iretq` ; le code d'erreur attendu suit le mode (absente si
+  isolées). `cargo xtask dist` refuse un noyau qui porte la marque
+  `SILEX-TEST-BUILD` des fonctionnalités de test.
+- **Constats** : sous KVM sur l'hôte (Intel, `RDCL_NO`) : `kpti off
+  (rdcl_no)`, `v2 eibrs`, `mds verw`, `bhi hw`, `ssb exposed` ; le modèle
+  `max` de QEMU sans KVM s'annonce AMD et sans PCID : `kpti off (amd)`.
+  Les deux modes isolés ne sont donc vus que par les scénarios imposés.
+- **Preuves** : rouge d'abord (E0425, E0422 dans `silex-cpufeat`,
+  `silex-uspace`, `silex-paging` ; `QuotaExceeded` dans `silex-cap`) ;
+  mutations tuées : page de la pile du noyau ajoutée à la vue
+  utilisateur, bascule de `CR3` retirée à l'entrée par interruption
+  (double faute), vue utilisateur égale à celle du noyau, bit « globale »
+  laissé, vue utilisateur non chargée par `iretq` puis par `sysretq`,
+  entrée de racine non recopiée dans la vue utilisateur.
+
 ## 0.4.16 — 2026-12-08 · « Entrée et sortie de l'anneau 3 »
 
 Jalon 1.5, tâche 2.

@@ -14,7 +14,7 @@ use silex_paging::{PhysAddr, VirtAddr};
 use silex_trap::{FIRST_FREE_VECTOR, LAST_MSI_VECTOR};
 
 use crate::sync::SpinLock;
-use crate::{apic, cpu, frames, heap, println, takeover, usercopy, vmm};
+use crate::{apic, cpu, entry, frames, heap, println, takeover, usercopy, vmm};
 
 /// La machine vue par `silex-cap` : mémoire physique par la projection
 /// physique, trames de l'allocateur.
@@ -76,14 +76,15 @@ impl Machine for KernelMachine {
             if let Ok(va) = VirtAddr::new(va) {
                 vmm::invalidate(va);
             }
+            // Tables isolées : la même page sous le PCID utilisateur.
+            entry::invalidate_user_page(va);
         } else {
-            // Espace inactif : `CR4.PCIDE` est nul (vérifié par `init`),
-            // donc le chargement de `CR3` qui l'a quitté a invalidé toutes
-            // ses entrées non globales et ses caches de structures (SDM
-            // vol. 3A, 4.10.4.1) ; ses pages utilisateur ne sont jamais
-            // globales. Rien à faire. Avec les PCID (jalon 1.5), il faudra
-            // `INVPCID` adresse individuelle sur son PCID, ou marquer ce
-            // PCID à vider au prochain chargement ; avec plusieurs cœurs
+            // Espace inactif : tous les espaces partagent le PCID 0 (vue du
+            // noyau) et 0x800 (vue utilisateur) ; tout chargement de `CR3`
+            // vers un autre espace se fait sans `NOFLUSH` (vide le PCID 0,
+            // SDM vol. 3A, 4.10.4.1) et la sortie qui suit vide le PCID
+            // utilisateur (`entry::prepare_views`). Ses pages utilisateur
+            // ne sont jamais globales. Rien à faire. Avec plusieurs cœurs
             // (jalon 1.8), une demande aux cœurs où il est actif.
         }
     }
@@ -97,6 +98,22 @@ impl Machine for KernelMachine {
             let kernel = KERNEL_ROOT.load(Ordering::Relaxed);
             takeover::load_root(PhysAddr::new(kernel));
         }
+        // Sa racine peut resservir à un autre espace : le PCID utilisateur
+        // sera vidé à la prochaine sortie.
+        entry::flush_user_view();
+    }
+
+    fn user_view_top(&self) -> Option<u64> {
+        entry::user_view_top()
+    }
+
+    fn alloc_pair(&mut self) -> Option<u64> {
+        // Bloc d'ordre 1 du buddy : deux trames, aligné sur 8 Kio.
+        frames::alloc_zeroed(1).map(|f| f.as_u64())
+    }
+
+    fn free_pair(&mut self, first: u64) {
+        frames::free(PhysAddr::new(first), 1);
     }
 
     fn zero_frame(&mut self, frame: u64) {
@@ -218,11 +235,6 @@ pub fn init(regions: &'static [MemoryRegion], acpi: &AcpiTables, map_complete: b
     // de la réserve.
     heap::freeze();
     let kernel_root = takeover::active_root().as_u64();
-    // L'invalidation des espaces inactifs repose sur `CR4.PCIDE` nul.
-    assert!(
-        !takeover::pcid_enabled(),
-        "caps: PCID enabled before milestone 1.5"
-    );
     KERNEL_ROOT.store(kernel_root, Ordering::Relaxed);
     let mut kernel = Kernel::new(KernelMachine, reserve, kernel_root, |_| frames::counts().0)
         .unwrap_or_else(|e| panic!("caps: no frame for the root process ({e:?})"));
@@ -750,7 +762,7 @@ pub fn quota_exhaust(tsc_hz: u64) {
     let test = loop {
         match k.sys_process_create(&root, quota, 1, 0, 0) {
             Ok(h) => break h,
-            Err(Error::QuotaExceeded) if quota > silex_cap::MIN_PROCESS_QUOTA => quota -= 1,
+            Err(Error::QuotaExceeded) if quota > k.min_process_quota() => quota -= 1,
             Err(e) => panic!("quota: process_create: {e:?}"),
         }
     };

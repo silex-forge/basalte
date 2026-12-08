@@ -249,6 +249,24 @@ pub mod sim {
             }
         }
 
+        /// Deux trames contiguës, la première alignée sur 8 Kio, mises à
+        /// zéro ; `None` s'il n'y en a pas.
+        pub fn alloc_pair(&mut self) -> Option<u64> {
+            let first = self
+                .free
+                .iter()
+                .copied()
+                .find(|&f| f.is_multiple_of(2 * PAGE) && self.free.contains(&(f + PAGE)))?;
+            for frame in [first, first + PAGE] {
+                self.free.retain(|&f| f != frame);
+                let i = self.frame_index(frame).expect("trame simulée");
+                self.taken[i] = true;
+                let words = PAGE as usize / 8;
+                self.frames[i * words..(i + 1) * words].fill(0);
+            }
+            Some(first)
+        }
+
         fn frame_index(&self, addr: u64) -> Option<usize> {
             let i = usize::try_from(addr.checked_sub(FIRST_FRAME)? / PAGE).ok()?;
             (i < self.taken.len()).then_some(i)

@@ -54,6 +54,18 @@ pub trait Machine: PhysMem + FrameSource + IndexClamp {
     /// rendue. Un seul cœur jusqu'au jalon 1.8, qui l'étendra aux autres.
     fn retire_space(&mut self, root: u64);
 
+    /// Entrée 511 de la vue utilisateur de chaque espace (arbre commun des
+    /// points d'entrée) si les tables du noyau sont isolées ; `None` sinon.
+    /// Isolées, la racine d'un espace est une paire de pages alignée sur
+    /// 8 Kio : vue du noyau, puis vue utilisateur.
+    fn user_view_top(&self) -> Option<u64>;
+
+    /// Deux trames contiguës mises à zéro, la première alignée sur 8 Kio.
+    fn alloc_pair(&mut self) -> Option<u64>;
+
+    /// Rend une paire prise par [`Machine::alloc_pair`].
+    fn free_pair(&mut self, first: u64);
+
     /// Met à zéro la trame `frame` (4 Kio). Par défaut mot à mot ; le
     /// noyau le fait d'un bloc.
     fn zero_frame(&mut self, frame: u64) {
@@ -382,6 +394,60 @@ impl<M: Machine> Kernel<M> {
         }
     }
 
+    /// Racine d'un espace d'adressage, débitée à `p` : une page, ou une
+    /// paire (vue du noyau, vue utilisateur) si les tables sont isolées.
+    pub(crate) fn take_root(&mut self, p: u64) -> Result<u64, Error> {
+        if self.machine.user_view_top().is_none() {
+            return self.take_frame(p);
+        }
+        self.charge(p, 2)?;
+        match self.machine.alloc_pair() {
+            Some(f) => Ok(f),
+            None => {
+                self.refund(p, 2);
+                Err(Error::OutOfMemory)
+            }
+        }
+    }
+
+    /// Rend une racine prise par [`Kernel::take_root`].
+    pub(crate) fn give_root(&mut self, p: u64, root: u64) {
+        if self.machine.user_view_top().is_none() {
+            return self.give_frame(p, root);
+        }
+        self.machine.free_pair(root);
+        self.refund(p, 2);
+    }
+
+    /// Pages d'un processus neuf : répertoire, première page de poignées,
+    /// racine (deux pages si les tables sont isolées).
+    pub fn min_process_quota(&self) -> u64 {
+        MIN_PROCESS_QUOTA + u64::from(self.machine.user_view_top().is_some())
+    }
+
+    /// Écrit l'entrée `i` (sous 256) de la racine `root`, dans les deux
+    /// vues si les tables sont isolées : seul point qui connaît les vues.
+    pub(crate) fn write_root_entry(&mut self, root: u64, i: u64, value: u64) {
+        self.w(root + 8 * i, value);
+        if self.machine.user_view_top().is_some() {
+            self.w(root + PAGE + 8 * i, value);
+        }
+    }
+
+    /// Vrai si la vue utilisateur de `p` est celle attendue : entrées 256 à
+    /// 510 vides, 511 l'arbre commun, 0 à 255 celles de la vue du noyau
+    /// (toujours vrai si les tables ne sont pas isolées).
+    pub fn user_view_ok(&self, p: &ProcessRef) -> bool {
+        let Some(top) = self.machine.user_view_top() else {
+            return true;
+        };
+        let root = self.r(p.0 + P_ASPACE);
+        let view = root + PAGE;
+        (0..256).all(|i| self.r(view + 8 * i) == self.r(root + 8 * i))
+            && (256..511).all(|i| self.r(view + 8 * i) == 0)
+            && self.r(view + 8 * 511) == top
+    }
+
     /// Rend une trame prise par [`Kernel::take_frame`] pour `p`.
     pub(crate) fn give_frame(&mut self, p: u64, frame: u64) {
         self.machine.free_frame(frame);
@@ -523,10 +589,13 @@ impl<M: Machine> Kernel<M> {
     fn init_process(&mut self, p: u64, band: u64) -> Result<(), Error> {
         let dir = self.take_frame(p)?;
         self.w(p + P_DIR, dir);
-        let aspace = self.take_frame(p)?;
+        let aspace = self.take_root(p)?;
         self.w(p + P_ASPACE, aspace);
         for i in 256..512 {
             self.w(aspace + 8 * i, self.r(self.kernel_root + 8 * i));
+        }
+        if let Some(top) = self.machine.user_view_top() {
+            self.w(aspace + PAGE + 8 * 511, top);
         }
         self.w(p + P_NEXT_INDEX, 1);
         self.w(p + P_BAND, band);

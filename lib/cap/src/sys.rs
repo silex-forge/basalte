@@ -6,9 +6,7 @@
 use silex_abi::{BAND_APPLICATIONS, ObjectType, Rights};
 
 use crate::layout::*;
-use crate::{
-    Error, Kernel, MIN_PROCESS_QUOTA, Machine, ProcessRef, SET_TAG, checked_rights, info_of,
-};
+use crate::{Error, Kernel, Machine, ProcessRef, SET_TAG, checked_rights, info_of};
 
 impl<M: Machine> Kernel<M> {
     /// `handle_close(h)` (1).
@@ -150,7 +148,7 @@ impl<M: Machine> Kernel<M> {
 
     /// `process_create(quota, bande, notification, bits)` (20) → poignée.
     /// L'objet est payé par l'appelant ; `quota` pages sont réservées sur
-    /// son compte pour l'enfant (au moins [`MIN_PROCESS_QUOTA`]) ; bande
+    /// son compte pour l'enfant (au moins [`Kernel::min_process_quota`]) ; bande
     /// au moins celle de l'appelant. Notification de fin : jalon 1.5.
     pub fn sys_process_create(
         &mut self,
@@ -170,7 +168,7 @@ impl<M: Machine> Kernel<M> {
         if band < self.r(caller + P_BAND) {
             return Err(Error::AccessDenied);
         }
-        if quota < MIN_PROCESS_QUOTA {
+        if quota < self.min_process_quota() {
             return Err(Error::QuotaExceeded);
         }
         let mut a = self.account_of(caller);

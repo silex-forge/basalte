@@ -20,6 +20,8 @@ struct TestMachine {
     sim: SimMachine,
     flushed: Vec<(u64, u64)>,
     events: Vec<Event>,
+    /// Entrée 511 de la vue utilisateur si les tables sont isolées.
+    view: Option<u64>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -78,6 +80,18 @@ impl Machine for TestMachine {
     fn zero_frame(&mut self, frame: u64) {
         self.sim.zero_frame(frame);
     }
+    fn user_view_top(&self) -> Option<u64> {
+        self.view
+    }
+    fn alloc_pair(&mut self) -> Option<u64> {
+        self.sim.alloc_pair()
+    }
+    fn free_pair(&mut self, first: u64) {
+        for frame in [first, first + PAGE] {
+            self.events.push(Event::Free(frame));
+            self.sim.free_frame(frame);
+        }
+    }
 }
 
 /// Adresse d'un processus, pour lire ses champs dans les tests.
@@ -93,6 +107,13 @@ const KERNEL_ENTRY_256: u64 = 0xA_A000 | 3;
 const KERNEL_ENTRY_511: u64 = 0xB_B000 | 3;
 
 fn kernel(frames: usize) -> Kernel<TestMachine> {
+    kernel_with_view(frames, None)
+}
+
+/// Entrée 511 de la vue utilisateur simulée (arbre commun).
+const COMMON_TREE: u64 = 0xC_C000 | 3;
+
+fn kernel_with_view(frames: usize, view: Option<u64>) -> Kernel<TestMachine> {
     let mut sim = SimMachine::new(frames);
     let kernel_root = sim.alloc_frame().unwrap();
     sim.write(kernel_root + 8 * 256, KERNEL_ENTRY_256);
@@ -101,6 +122,7 @@ fn kernel(frames: usize) -> Kernel<TestMachine> {
         sim,
         flushed: Vec::new(),
         events: Vec::new(),
+        view,
     };
     Kernel::new(m, 4, kernel_root, |m| m.free_frames() as u64).unwrap()
 }
@@ -2202,5 +2224,57 @@ fn an_index_past_the_served_ones_finds_no_slot() {
     // La page existe encore au-delà : seul le contrôle d'indice refuse.
     assert_eq!(k.slot_of(root.0, next), None);
     assert_eq!(k.slot_of(root.0, u64::from(u32::MAX)), None);
+    k.put(root);
+}
+
+// ---- Tables du noyau isolées (jalon 1.5, tâche 3) ----
+
+#[test]
+fn an_isolated_space_has_a_pair_of_roots_with_the_common_tree_in_its_user_view() {
+    let mut k = kernel_with_view(256, Some(COMMON_TREE));
+    let root = k.root();
+    assert!(k.user_view_ok(&root));
+    assert_eq!(k.min_process_quota(), MIN_PROCESS_QUOTA + 1);
+    assert_eq!(
+        k.sys_process_create(&root, MIN_PROCESS_QUOTA, 1, 0, 0),
+        Err(Error::QuotaExceeded)
+    );
+    let child = k.sys_process_create(&root, 16, 1, 0, 0).unwrap();
+    let cp = k.process_of(&root, child).unwrap();
+    let space = k.r(cp.0 + P_ASPACE);
+    assert_eq!(space % (2 * PAGE), 0, "paire alignée sur 8 Kio");
+    // Vue du noyau : la moitié haute du noyau ; vue utilisateur : rien
+    // d'autre que l'arbre commun.
+    assert_eq!(k.r(space + 8 * 511), KERNEL_ENTRY_511);
+    assert_eq!(k.r(space + PAGE + 8 * 511), COMMON_TREE);
+    assert_eq!(k.r(space + PAGE + 8 * 256), 0);
+    assert_eq!(k.account(&cp).used, MIN_PROCESS_QUOTA + 1);
+    assert!(k.user_view_ok(&cp));
+    // Une projection écrit l'entrée de la racine dans les deux vues.
+    let me = u64::from(silex_abi::INIT_SELF);
+    let m = k.sys_memory_create(&cp, 1, 0, 0).unwrap();
+    assert_eq!(k.sys_memory_map(&cp, me, m, VA, 0, 1, R | W), Ok(()));
+    assert_ne!(k.r(space), 0);
+    assert_eq!(k.r(space + PAGE), k.r(space));
+    assert!(k.user_view_ok(&cp));
+    // La mort rend la paire.
+    assert_eq!(k.sys_object_destroy(&root, child), Ok(()));
+    k.put(cp);
+    assert!(k.machine.events.contains(&Event::Free(space + PAGE)));
+    k.put(root);
+}
+
+#[test]
+fn a_flat_space_keeps_a_single_root_page() {
+    let mut k = kernel(256);
+    let root = k.root();
+    assert_eq!(k.min_process_quota(), MIN_PROCESS_QUOTA);
+    let child = k
+        .sys_process_create(&root, MIN_PROCESS_QUOTA, 1, 0, 0)
+        .unwrap();
+    let cp = k.process_of(&root, child).unwrap();
+    assert_eq!(k.account(&cp).used, MIN_PROCESS_QUOTA);
+    assert!(k.user_view_ok(&cp));
+    k.put(cp);
     k.put(root);
 }

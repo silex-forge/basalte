@@ -130,7 +130,7 @@ pub extern "sysv64" fn _start(boot_info: *const BootInfo) -> ! {
     #[cfg(feature = "selftest-heap-guard")]
     selftest::heap_guard();
     trap::init_ist_stacks();
-    entry::init(&entry::Params::default());
+    entry::init();
     trap::self_test();
     println!("traps: ok");
     #[cfg(feature = "selftest-page-fault")]

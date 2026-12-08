@@ -109,3 +109,184 @@ fn the_family_adds_the_extended_family_only_at_0xf() {
     // Intel : famille 6, l'étendue n'est pas ajoutée.
     assert_eq!(display_family(0x0FF0_0655), 6);
 }
+
+// ---- Isolation des tables et exécution spéculative (tâche 3) ----
+
+/// 07H.0 `EDX` : `MD_CLEAR` (10), `SPEC_CTRL` (26), `ARCH_CAPABILITIES`
+/// (29).
+const MD_CLEAR: u32 = 1 << 10;
+const SPEC_CTRL: u32 = 1 << 26;
+const ARCH_CAP: u32 = 1 << 29;
+/// `IA32_ARCH_CAPABILITIES` : `RDCL_NO` (0), `IBRS_ALL` (1), `SSB_NO` (4),
+/// `MDS_NO` (5), `TAA_NO` (8), `BHI_NO` (20).
+const RDCL_NO: u64 = 1 << 0;
+const IBRS_ALL: u64 = 1 << 1;
+const SSB_NO: u64 = 1 << 4;
+const MDS_NO: u64 = 1 << 5;
+const TAA_NO: u64 = 1 << 8;
+const BHI_NO: u64 = 1 << 20;
+
+/// Intel récent, comme l'hôte de développement : IBRS amélioré, immunisé
+/// contre Meltdown et MDS, `BHI_DIS_S` (07H.2 `EDX` bit 4).
+fn intel_recent() -> Cpuid {
+    Cpuid {
+        leaf7_edx: MD_CLEAR | SPEC_CTRL | ARCH_CAP,
+        leaf7_2_edx: 1 << 4,
+        arch_capabilities: RDCL_NO | IBRS_ALL | MDS_NO | TAA_NO | SSB_NO,
+        ..intel()
+    }
+}
+
+/// Intel d'avant 2018 (Skylake) avec microcode : IBRS, IBPB, `MD_CLEAR`,
+/// sans `ARCH_CAPABILITIES`.
+fn intel_skylake() -> Cpuid {
+    Cpuid {
+        leaf7_edx: MD_CLEAR | SPEC_CTRL,
+        ..intel()
+    }
+}
+
+/// AMD Zen 3 (famille 0x19) : IBPB et IBRS (8000_0008H `EBX` 12 et 14),
+/// `SSB_NO` absent, ni IBRS automatique ni `SRSO_NO`.
+fn amd_zen3() -> Cpuid {
+    Cpuid {
+        vendor: Vendor::Amd,
+        family: 0x19,
+        ext8_ebx: 1 << 12 | 1 << 14,
+        ..intel()
+    }
+}
+
+fn kpti_line(c: &Cpuid, force: Option<bool>) -> std::string::String {
+    kpti(c, &Features::from_cpuid(c), force).to_string()
+}
+
+#[test]
+fn kernel_tables_are_isolated_unless_the_processor_is_immune() {
+    assert_eq!(kpti_line(&intel_skylake(), None), "kpti on (pcid)");
+    let no_pcid = Cpuid {
+        leaf1_ecx: intel().leaf1_ecx & !(1 << 17),
+        ..intel_skylake()
+    };
+    assert_eq!(kpti_line(&no_pcid, None), "kpti on (no pcid)");
+    assert_eq!(kpti_line(&intel_recent(), None), "kpti off (rdcl_no)");
+    assert_eq!(kpti_line(&amd_zen3(), None), "kpti off (amd)");
+    let hygon = Cpuid {
+        vendor: Vendor::Hygon,
+        ..amd_zen3()
+    };
+    assert_eq!(kpti_line(&hygon, None), "kpti off (amd)");
+    // Un fabricant inconnu est isolé ; le MSR n'est cru que s'il est annoncé.
+    let other = Cpuid {
+        vendor: Vendor::Other,
+        ..intel_skylake()
+    };
+    assert_eq!(kpti_line(&other, None), "kpti on (pcid)");
+    let unannounced = Cpuid {
+        leaf7_edx: MD_CLEAR | SPEC_CTRL,
+        ..intel_recent()
+    };
+    assert_eq!(kpti_line(&unannounced, None), "kpti on (pcid)");
+}
+
+#[test]
+fn a_test_feature_forces_the_mode_and_says_so() {
+    assert_eq!(
+        kpti_line(&intel_recent(), Some(true)),
+        "kpti on (pcid, forced)"
+    );
+    assert_eq!(
+        kpti_line(&intel_skylake(), Some(false)),
+        "kpti off (forced)"
+    );
+    assert!(
+        kpti(
+            &intel_skylake(),
+            &Features::from_cpuid(&intel_skylake()),
+            None
+        )
+        .on
+    );
+    assert!(!kpti(&amd_zen3(), &Features::from_cpuid(&amd_zen3()), None).on);
+}
+
+#[test]
+fn the_speculation_verdict_of_a_recent_intel() {
+    let s = spec(&intel_recent());
+    assert_eq!(
+        s.to_string(),
+        "v2 eibrs, ibpb on, mds immune, ret ok, bhi hw, ssb immune"
+    );
+    assert!(!s.ibrs_entry() && !s.ibpb_entry() && !s.verw() && !s.bhb_loop());
+    // IBRS et BHI_DIS_S levés une fois, rien à chaque passage.
+    assert_eq!(s.spec_ctrl_always(), 1 | 1 << 10);
+}
+
+#[test]
+fn the_speculation_verdict_of_an_old_intel() {
+    let s = spec(&intel_skylake());
+    assert_eq!(
+        s.to_string(),
+        "v2 ibrs, ibpb on, mds verw, ret ok, bhi loop, ssb exposed"
+    );
+    assert!(s.ibrs_entry() && s.verw() && s.bhb_loop() && !s.ibpb_entry());
+    assert_eq!((s.spec_ctrl_entry(), s.spec_ctrl_exit()), (1, 0));
+    assert_eq!(s.spec_ctrl_always(), 0);
+    // Sans microcode : ni IBRS ni IBPB ni MD_CLEAR.
+    let bare = Cpuid {
+        leaf7_edx: 0,
+        ..intel_skylake()
+    };
+    assert_eq!(
+        spec(&bare).to_string(),
+        "v2 exposed, ibpb absent, mds exposed, ret exposed, bhi loop, ssb exposed"
+    );
+}
+
+#[test]
+fn the_speculation_verdict_of_amd() {
+    let s = spec(&amd_zen3());
+    assert_eq!(
+        s.to_string(),
+        "v2 ibrs, ibpb on, mds immune, ret ibpb-entry, bhi immune, ssb exposed"
+    );
+    assert!(s.ibpb_entry() && s.ibrs_entry() && !s.verw());
+    // IBRS automatique (8000_0021H `EAX` bit 8), SRSO_NO (29), SSB_NO (8000_0008H `EBX` 26).
+    let zen4 = Cpuid {
+        ext21_eax: 1 << 8 | 1 << 29,
+        ext8_ebx: amd_zen3().ext8_ebx | 1 << 26,
+        ..amd_zen3()
+    };
+    let s = spec(&zen4);
+    assert_eq!(
+        s.to_string(),
+        "v2 autoibrs, ibpb on, mds immune, ret ok, bhi immune, ssb immune"
+    );
+    assert!(s.auto_ibrs() && !s.ibrs_entry() && !s.ibpb_entry());
+    // SRSO hors des familles 0x17 et 0x19 : rien.
+    let zen5 = Cpuid {
+        family: 0x1A,
+        ..amd_zen3()
+    };
+    assert_eq!(spec(&zen5).ret, Ret::Ok);
+    let user_kernel_no = Cpuid {
+        ext21_eax: 1 << 30,
+        ..amd_zen3()
+    };
+    assert_eq!(spec(&user_kernel_no).ret, Ret::Ok);
+}
+
+#[test]
+fn bhi_is_immune_with_bhi_no_and_mds_needs_both_mds_no_and_taa_no() {
+    let c = Cpuid {
+        arch_capabilities: intel_recent().arch_capabilities | BHI_NO,
+        ..intel_recent()
+    };
+    assert_eq!(spec(&c).bhi, Bhi::Immune);
+    assert_eq!(spec(&c).spec_ctrl_always(), 1);
+    let taa = Cpuid {
+        arch_capabilities: intel_recent().arch_capabilities & !TAA_NO,
+        ..intel_recent()
+    };
+    assert_eq!(spec(&taa).mds, Mds::Verw);
+}

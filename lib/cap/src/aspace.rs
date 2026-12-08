@@ -66,7 +66,8 @@ impl<M: Machine> Kernel<M> {
     /// Comme [`Kernel::leaf_slot`], les tables manquantes prises et
     /// débitées à `p`.
     fn ensure_leaf_slot(&mut self, p: u64, va: u64) -> Result<u64, Error> {
-        let mut table = self.r(p + P_ASPACE);
+        let root = self.r(p + P_ASPACE);
+        let mut table = root;
         for level in [4, 3, 2] {
             let word = table + 8 * index(va, level);
             let entry = self.r(word);
@@ -74,7 +75,11 @@ impl<M: Machine> Kernel<M> {
                 frame_of(entry)
             } else {
                 let frame = self.take_frame(p)?;
-                self.w(word, frame | PTE_TABLE);
+                if level == 4 {
+                    self.write_root_entry(root, index(va, 4), frame | PTE_TABLE);
+                } else {
+                    self.w(word, frame | PTE_TABLE);
+                }
                 frame
             };
         }
@@ -398,7 +403,7 @@ impl<M: Machine> Kernel<M> {
             self.give_frame(p, frame_of(e4));
         }
         self.w(p + P_ASPACE, 0);
-        self.give_frame(p, root);
+        self.give_root(p, root);
     }
 
     /// `process_status(proc)` (25). `READ` sur `proc`. Le temps de

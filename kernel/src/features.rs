@@ -7,13 +7,21 @@
 //! Bits de `CR0` et `CR4` : Intel SDM vol. 3A, 2.5 ; vérifiés aussi dans
 //! Linux (`uapi/asm/processor-flags.h` : `CR0.MP` 1, `EM` 2, `TS` 3 ;
 //! `CR4.OSFXSR` 9, `OSXMMEXCPT` 10, `UMIP` 11, `OSXSAVE` 18, `SMEP` 20,
-//! `SMAP` 21).
+//! `SMAP` 21, `PCIDE` 17).
+//!
+//! Mode des tables du noyau (isolées ou non) et protections spéculatives :
+//! verdict de `silex-cpufeat` (`kpti`, `spec`), appliqué ici pour ce qui
+//! se règle une fois (`CR4.PCIDE`, `SPEC_CTRL` permanent, IBRS automatique
+//! d'AMD), par `entry` pour ce qui se fait à chaque passage.
 
 use core::arch::asm;
 use core::arch::x86_64::CpuidResult;
 use core::cell::UnsafeCell;
+use core::sync::atomic::{AtomicBool, Ordering};
 
-use silex_cpufeat::{Cpuid, Features, Vendor, accept, display_family, xcr0, xsave_class};
+use silex_cpufeat::{
+    Cpuid, Features, Kpti, Spec, Vendor, accept, display_family, kpti, spec, xcr0, xsave_class,
+};
 
 use crate::sync::SpinLock;
 use crate::{cpu, println};
@@ -27,6 +35,51 @@ const CR4_UMIP: u64 = 1 << 11;
 const CR4_OSXSAVE: u64 = 1 << 18;
 const CR4_SMEP: u64 = 1 << 20;
 const CR4_SMAP: u64 = 1 << 21;
+const CR4_PCIDE: u64 = 1 << 17;
+/// `EFER.AUTOIBRS` (bit 21, AMD ; Linux, `msr-index.h`).
+const EFER_AUTOIBRS: u64 = 1 << 21;
+const MSR_EFER: u32 = 0xC000_0080;
+/// `IA32_SPEC_CTRL`.
+const MSR_SPEC_CTRL: u32 = 0x48;
+
+/// Mode imposé par une fonctionnalité de test.
+const FORCED: Option<bool> = if cfg!(feature = "test-kpti-on") {
+    Some(true)
+} else if cfg!(feature = "test-kpti-off") {
+    Some(false)
+} else {
+    None
+};
+
+/// Marque d'un noyau de test (`xtask`, `TEST_BUILD_MARKER`) : `dist` refuse
+/// tout binaire qui la porte. Lue par `init` pour rester dans le binaire.
+#[cfg(any(feature = "test-kpti-on", feature = "test-kpti-off"))]
+#[used]
+static TEST_BUILD: [u8; 36] = *b"SILEX-TEST-BUILD: protections forced";
+
+#[cfg(all(feature = "test-kpti-on", feature = "test-kpti-off"))]
+compile_error!("test-kpti-on et test-kpti-off s'excluent");
+
+/// Tables du noyau isolées, PCID actif, `INVPCID` présent : lus sans
+/// verrou par les chemins chauds.
+static KPTI: AtomicBool = AtomicBool::new(false);
+static PCID: AtomicBool = AtomicBool::new(false);
+static INVPCID: AtomicBool = AtomicBool::new(false);
+
+/// Tables du noyau isolées (décidé par [`init`]).
+pub fn kpti_on() -> bool {
+    KPTI.load(Ordering::Relaxed)
+}
+
+/// `CR4.PCIDE` levé.
+pub fn pcid_on() -> bool {
+    PCID.load(Ordering::Relaxed)
+}
+
+/// `INVPCID` présent.
+pub fn invpcid() -> bool {
+    INVPCID.load(Ordering::Relaxed)
+}
 
 /// MSR `IA32_ARCH_CAPABILITIES`, présent si `CPUID.(7,0):EDX` bit 29.
 const MSR_ARCH_CAPABILITIES: u32 = 0x10A;
@@ -38,6 +91,10 @@ pub struct Cpu {
     pub xsave_size: u32,
     /// `CR4.UMIP` levé.
     pub umip: bool,
+    /// Mode des tables du noyau.
+    pub kpti: Kpti,
+    /// Protections spéculatives.
+    pub spec: Spec,
 }
 
 static CPU: SpinLock<Option<Cpu>> = SpinLock::new(None);
@@ -132,6 +189,12 @@ pub fn init() {
     if features.umip {
         cr4 |= CR4_UMIP;
     }
+    // `CR4.PCIDE` ne se lève qu'avec `CR3[11:0]` nul (sinon `#GP`, SDM
+    // vol. 3A, 4.10.1) : la racine du chargeur est alignée, `PWT` et `PCD`
+    // nuls.
+    if features.pcid && cpu::cr3() & 0xFFF == 0 {
+        cr4 |= CR4_PCIDE;
+    }
     // SAFETY: chaque bit est annoncé par `CPUID` (SMEP, SMAP, XSAVE exigés
     // ci-dessus, UMIP testé ; `OSFXSR`, `OSXMMEXCPT` existent sur tout
     // processeur 64 bits). Le noyau ne projette aucune page utilisateur
@@ -139,6 +202,21 @@ pub fn init() {
     // aucune des instructions que UMIP réserve à l'anneau 0 hors de
     // l'anneau 0.
     unsafe { cpu::write_cr4(cr4) };
+    let kpti = kpti(&cpuid, &features, FORCED);
+    let spec = spec(&cpuid);
+    KPTI.store(kpti.on, Ordering::Relaxed);
+    PCID.store(cr4 & CR4_PCIDE != 0, Ordering::Relaxed);
+    INVPCID.store(features.invpcid, Ordering::Relaxed);
+    if spec.spec_ctrl_always() != 0 {
+        // SAFETY: `SPEC_CTRL` existe (IBRS amélioré ou `BHI_CTRL` annoncés,
+        // `silex-cpufeat`) ; ses bits ne changent que la spéculation.
+        unsafe { cpu::wrmsr(MSR_SPEC_CTRL, spec.spec_ctrl_always()) };
+    }
+    if spec.auto_ibrs() {
+        // SAFETY: IBRS automatique annoncé (`CPUID 8000_0021H:EAX` bit 8) ;
+        // `EFER.AUTOIBRS` ne change que la spéculation.
+        unsafe { cpu::wrmsr(MSR_EFER, cpu::rdmsr(MSR_EFER) | EFER_AUTOIBRS) };
+    }
     // `CR0.EM` = 0, `CR0.MP` = 1, `CR0.TS` = 0 : x87 et SSE exécutés,
     // jamais de `#NM` (pas de sauvegarde paresseuse, CVE-2018-3665).
     // SAFETY: seuls `MP`, `EM`, `TS` changent ; pagination et protection
@@ -175,12 +253,23 @@ pub fn init() {
     *CPU.lock() = Some(Cpu {
         xsave_size,
         umip: features.umip,
+        kpti,
+        spec,
     });
 }
 
-/// Ligne `cpu: smep smap[ umip], xsave <n> bytes`.
+/// Lignes `cpu: smep smap[ umip], xsave <n> bytes`, `cpu: kpti …`,
+/// `spec: …` et, tables isolées, `kpti: user view holds …`.
 pub fn report() {
     let c = get();
     let umip = if c.umip { " umip" } else { "" };
     println!("cpu: smep smap{umip}, xsave {} bytes", c.xsave_size);
+    println!("cpu: {}", c.kpti);
+    println!("spec: {}", c.spec);
+    if c.kpti.on {
+        println!(
+            "kpti: user view holds {} kernel pages, all in the entry area",
+            crate::entry::user_view_pages()
+        );
+    }
 }

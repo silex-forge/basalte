@@ -21,11 +21,11 @@ use silex_paging::{
     VirtAddr, kernel_map_refusal, top_level_entry_present, translate, unmap as unmap_entry,
 };
 
-use crate::frames;
 use crate::layout::KERNEL_HEAP_BASE;
 use crate::physmap::PhysmapTables;
 use crate::sync::SpinLock;
 use crate::takeover;
+use crate::{features, frames};
 
 /// Exclusivité sur les tables actives du noyau pendant une modification.
 /// Ordre de prise : après le tas, avant les trames.
@@ -77,6 +77,12 @@ impl core::fmt::Display for VmmError {
 /// n'existe pas (`VmmError::Refused`) ; les refus de `Mapper::map` (W^X,
 /// désalignement, page déjà projetée, plus de trame pour une table).
 pub fn map(virt: VirtAddr, phys: PhysAddr, flags: PageFlags) -> Result<(), VmmError> {
+    // Tables isolées : aucune page du noyau n'est globale (une entrée
+    // globale servirait la traduction depuis la vue utilisateur).
+    let flags = PageFlags {
+        global: flags.global && !features::kpti_on(),
+        ..flags
+    };
     let _tables = TABLES.lock();
     // SAFETY: seules la racine active et les tables qu'elle désigne (toutes
     // dans la projection physique, inscriptibles : tables du chargeur en
@@ -134,6 +140,112 @@ pub fn invalidate(virt: VirtAddr) {
     unsafe {
         asm!("invlpg [{}]", in(reg) virt.as_u64(), options(nostack, preserves_flags));
     }
+}
+
+/// Bit « globale » d'une entrée de table.
+const GLOBAL: u64 = 1 << 8;
+
+/// Tables isolées : retire le bit « globale » de toute feuille de la moitié
+/// haute des tables actives hors de `keep` (le texte d'entrée), puis vide
+/// tout le TLB, entrées globales comprises (`CR4.PGE` baissé puis levé,
+/// SDM vol. 3A, 4.10.4.1). Rend le nombre de feuilles changées.
+pub fn clear_globals(keep: core::ops::Range<u64>) -> u64 {
+    let mut cleared = 0;
+    {
+        let _tables = TABLES.lock();
+        // SAFETY: comme dans `map` ; seules des feuilles de la moitié
+        // haute sont réécrites, bit 8 baissé, adresse et droits inchangés.
+        let mut access = unsafe { PhysmapTables::new() };
+        silex_paging::visit_leaves(
+            &mut access,
+            takeover::active_root(),
+            256..512,
+            &mut |va, _, entry, slot| {
+                if entry & GLOBAL != 0 && !keep.contains(&va) {
+                    *slot = Some(entry & !GLOBAL);
+                    cleared += 1;
+                }
+            },
+        );
+    }
+    let cr4 = crate::cpu::cr4();
+    // SAFETY: `CR4.PGE` (bit 7) baissé puis rétabli : seul effet, le vidage
+    // de tout le TLB ; les tables ne changent pas.
+    unsafe {
+        crate::cpu::write_cr4(cr4 & !(1 << 7));
+        crate::cpu::write_cr4(cr4);
+    }
+    cleared
+}
+
+/// Adresse d'une feuille globale de la moitié haute des tables actives
+/// hors de `keep`, s'il en reste une.
+pub fn global_outside(keep: core::ops::Range<u64>) -> Option<u64> {
+    let _tables = TABLES.lock();
+    // SAFETY: comme dans `map`, en lecture.
+    let mut access = unsafe { PhysmapTables::new() };
+    let mut found = None;
+    silex_paging::visit_leaves(
+        &mut access,
+        takeover::active_root(),
+        256..512,
+        &mut |va, _, entry, _| {
+            if entry & GLOBAL != 0 && !keep.contains(&va) && found.is_none() {
+                found = Some(va);
+            }
+        },
+    );
+    found
+}
+
+/// Projette `virt` sur `phys` dans les tables de racine `root` (autres que
+/// les tables actives : arbre commun de la vue utilisateur), tables
+/// manquantes prises à l'allocateur. W^X tenu par `Mapper::map`.
+pub fn map_into(
+    root: PhysAddr,
+    virt: VirtAddr,
+    phys: PhysAddr,
+    flags: PageFlags,
+) -> Result<(), MapError> {
+    let _tables = TABLES.lock();
+    // SAFETY: `root` et ses tables sont des trames de l'allocateur,
+    // projetées inscriptibles dans la projection physique, à l'appelant.
+    let mut access = unsafe { PhysmapTables::new() };
+    let mut alloc = TableFrames;
+    Mapper::new(root, &mut alloc, &mut access).map(virt, phys, PageSize::Size4K, flags)
+}
+
+/// Entrée `index` de la racine `root`.
+pub fn root_entry(root: PhysAddr, index: usize) -> u64 {
+    // SAFETY: comme `map_into`, en lecture.
+    let mut access = unsafe { PhysmapTables::new() };
+    silex_paging::TableAccess::read(&mut access, root, index)
+}
+
+/// Contrôle de la vue utilisateur : chaque feuille de l'entrée 511 de
+/// `root` doit être permise par `regions` (`entry_view_allowed`) ; panique
+/// `kpti: kernel page <adresse> visible in user view` sinon. Rend le
+/// nombre de pages de 4 Kio.
+pub fn check_view(root: PhysAddr, regions: &[silex_uspace::ViewRegion]) -> u64 {
+    let _tables = TABLES.lock();
+    // SAFETY: comme `map_into`, en lecture.
+    let mut access = unsafe { PhysmapTables::new() };
+    let mut pages = 0;
+    silex_paging::visit_leaves(&mut access, root, 256..512, &mut |va, size, entry, _| {
+        let leaf = silex_uspace::Leaf {
+            va,
+            size,
+            user: entry & (1 << 2) != 0,
+            writable: entry & (1 << 1) != 0,
+            executable: entry & (1 << 63) == 0,
+            global: entry & GLOBAL != 0,
+        };
+        if !silex_uspace::entry_view_allowed(regions, &leaf) {
+            panic!("kpti: kernel page {va:#x} visible in user view");
+        }
+        pages += size / 4096;
+    });
+    pages
 }
 
 /// Valeur écrite par `check_remap` dans la première trame.

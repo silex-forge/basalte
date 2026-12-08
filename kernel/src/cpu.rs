@@ -160,6 +160,14 @@ pub unsafe fn write_cr0(value: u64) {
     unsafe { asm!("mov cr0, {}", in(reg) value, options(nostack, preserves_flags)) };
 }
 
+/// Valeur de `CR3`.
+pub fn cr3() -> u64 {
+    let value: u64;
+    // SAFETY: lecture de `CR3`, sans effet de bord, en anneau 0.
+    unsafe { asm!("mov {}, cr3", out(reg) value, options(nomem, nostack, preserves_flags)) };
+    value
+}
+
 /// Valeur de `CR4`.
 pub fn cr4() -> u64 {
     let value: u64;

@@ -169,5 +169,289 @@ pub fn xsave_class(size: u32) -> Option<u32> {
     }
 }
 
+// ---- Isolation des tables du noyau (Meltdown) ----
+
+/// Bits de `IA32_ARCH_CAPABILITIES` (MSR 0x10A ; Linux, `msr-index.h`).
+const ARCH_RDCL_NO: u64 = 1 << 0;
+const ARCH_IBRS_ALL: u64 = 1 << 1;
+const ARCH_SSB_NO: u64 = 1 << 4;
+const ARCH_MDS_NO: u64 = 1 << 5;
+const ARCH_TAA_NO: u64 = 1 << 8;
+const ARCH_BHI_NO: u64 = 1 << 20;
+
+/// `IA32_SPEC_CTRL` : `IBRS` (bit 0), `BHI_DIS_S` (bit 10).
+pub const SPEC_CTRL_IBRS: u64 = 1 << 0;
+pub const SPEC_CTRL_BHI_DIS_S: u64 = 1 << 10;
+
+/// Raison du mode des tables du noyau.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KptiReason {
+    /// Isolé, avec PCID.
+    Pcid,
+    /// Isolé, sans PCID : chaque passage vide le TLB.
+    NoPcid,
+    /// Immunisé : `RDCL_NO`.
+    RdclNo,
+    /// Immunisé : AMD ou Hygon (liste blanche de Linux, `NO_MELTDOWN`).
+    Amd,
+}
+
+/// Mode des tables du noyau.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Kpti {
+    pub on: bool,
+    pub reason: KptiReason,
+    /// Imposé par une fonctionnalité de test.
+    pub forced: bool,
+}
+
+impl fmt::Display for Kpti {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let reason = match self.reason {
+            KptiReason::Pcid => "pcid",
+            KptiReason::NoPcid => "no pcid",
+            KptiReason::RdclNo => "rdcl_no",
+            KptiReason::Amd => "amd",
+        };
+        match (self.on, self.forced) {
+            (true, false) => write!(f, "kpti on ({reason})"),
+            (true, true) => write!(f, "kpti on ({reason}, forced)"),
+            (false, false) => write!(f, "kpti off ({reason})"),
+            (false, true) => f.write_str("kpti off (forced)"),
+        }
+    }
+}
+
+/// `IA32_ARCH_CAPABILITIES`, s'il est annoncé (07H.0 `EDX` bit 29).
+fn arch_capabilities(c: &Cpuid) -> u64 {
+    if bit(c.leaf7_edx, 29) {
+        c.arch_capabilities
+    } else {
+        0
+    }
+}
+
+fn amd_like(c: &Cpuid) -> bool {
+    matches!(c.vendor, Vendor::Amd | Vendor::Hygon)
+}
+
+/// Mode des tables du noyau : isolé sauf processeur immunisé (`RDCL_NO`,
+/// ou AMD et Hygon de toute famille) ; `force` (fonctionnalités de test)
+/// l'impose.
+pub fn kpti(c: &Cpuid, f: &Features, force: Option<bool>) -> Kpti {
+    let immune = if arch_capabilities(c) & ARCH_RDCL_NO != 0 {
+        Some(KptiReason::RdclNo)
+    } else if amd_like(c) {
+        Some(KptiReason::Amd)
+    } else {
+        None
+    };
+    let isolated = if f.pcid {
+        KptiReason::Pcid
+    } else {
+        KptiReason::NoPcid
+    };
+    let on = force.unwrap_or(immune.is_none());
+    Kpti {
+        on,
+        reason: if on {
+            isolated
+        } else {
+            immune.unwrap_or(isolated)
+        },
+        forced: force.is_some(),
+    }
+}
+
+// ---- Exécution spéculative ----
+
+/// Protection du noyau contre l'injection de cible de branchement.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum V2 {
+    /// IBRS amélioré, levé une fois.
+    Eibrs,
+    /// IBRS automatique d'AMD (`EFER` bit 21).
+    AutoIbrs,
+    /// IBRS classique, levé à chaque entrée.
+    Ibrs,
+    Exposed,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mds {
+    /// `verw` avant chaque retour vers l'anneau 3.
+    Verw,
+    Immune,
+    Exposed,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ret {
+    Ok,
+    /// IBPB à chaque entrée depuis l'anneau 3 (SRSO d'AMD).
+    IbpbEntry,
+    Exposed,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Bhi {
+    Immune,
+    /// `SPEC_CTRL.BHI_DIS_S`.
+    Hw,
+    /// Boucle de purge à l'entrée de `syscall`.
+    Loop,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ssb {
+    Immune,
+    Exposed,
+}
+
+/// Verdict des protections spéculatives.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Spec {
+    pub v2: V2,
+    pub ibpb: bool,
+    pub mds: Mds,
+    pub ret: Ret,
+    pub bhi: Bhi,
+    pub ssb: Ssb,
+}
+
+impl Spec {
+    /// IBRS classique : `SPEC_CTRL` écrit à chaque entrée et sortie.
+    pub fn ibrs_entry(&self) -> bool {
+        self.v2 == V2::Ibrs
+    }
+    pub fn auto_ibrs(&self) -> bool {
+        self.v2 == V2::AutoIbrs
+    }
+    pub fn ibpb_entry(&self) -> bool {
+        self.ret == Ret::IbpbEntry
+    }
+    pub fn verw(&self) -> bool {
+        self.mds == Mds::Verw
+    }
+    pub fn bhb_loop(&self) -> bool {
+        self.bhi == Bhi::Loop
+    }
+    /// `SPEC_CTRL` écrit une fois au démarrage.
+    pub fn spec_ctrl_always(&self) -> u64 {
+        let ibrs = if self.v2 == V2::Eibrs {
+            SPEC_CTRL_IBRS
+        } else {
+            0
+        };
+        let bhi = if self.bhi == Bhi::Hw {
+            SPEC_CTRL_BHI_DIS_S
+        } else {
+            0
+        };
+        ibrs | bhi
+    }
+    /// `SPEC_CTRL` à chaque entrée depuis l'anneau 3 (IBRS classique).
+    pub fn spec_ctrl_entry(&self) -> u64 {
+        self.spec_ctrl_always() | if self.ibrs_entry() { SPEC_CTRL_IBRS } else { 0 }
+    }
+    /// `SPEC_CTRL` à chaque sortie vers l'anneau 3.
+    pub fn spec_ctrl_exit(&self) -> u64 {
+        self.spec_ctrl_always()
+    }
+}
+
+impl fmt::Display for Spec {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let v2 = match self.v2 {
+            V2::Eibrs => "eibrs",
+            V2::AutoIbrs => "autoibrs",
+            V2::Ibrs => "ibrs",
+            V2::Exposed => "exposed",
+        };
+        let ibpb = if self.ibpb { "on" } else { "absent" };
+        let mds = match self.mds {
+            Mds::Verw => "verw",
+            Mds::Immune => "immune",
+            Mds::Exposed => "exposed",
+        };
+        let ret = match self.ret {
+            Ret::Ok => "ok",
+            Ret::IbpbEntry => "ibpb-entry",
+            Ret::Exposed => "exposed",
+        };
+        let bhi = match self.bhi {
+            Bhi::Immune => "immune",
+            Bhi::Hw => "hw",
+            Bhi::Loop => "loop",
+        };
+        let ssb = match self.ssb {
+            Ssb::Immune => "immune",
+            Ssb::Exposed => "exposed",
+        };
+        write!(
+            f,
+            "v2 {v2}, ibpb {ibpb}, mds {mds}, ret {ret}, bhi {bhi}, ssb {ssb}"
+        )
+    }
+}
+
+/// Verdict des protections spéculatives (plan du jalon 1.5, « Exécution
+/// spéculative »). Bits : 07H.0 `EDX` 10 `MD_CLEAR`, 26 `SPEC_CTRL` ;
+/// 07H.2 `EDX` 4 `BHI_CTRL` ; 8000_0008H `EBX` 12 IBPB, 14 IBRS, 26
+/// `SSB_NO` ; 8000_0021H `EAX` 8 IBRS automatique, 29 `SRSO_NO`, 30
+/// `SRSO_USER_KERNEL_NO` (Linux, `cpufeatures.h`, `scattered.c`).
+pub fn spec(c: &Cpuid) -> Spec {
+    let arch = arch_capabilities(c);
+    let amd = amd_like(c);
+    let spec_ctrl = bit(c.leaf7_edx, 26);
+    let ibrs = spec_ctrl || amd && bit(c.ext8_ebx, 14);
+    let ibpb = spec_ctrl || amd && bit(c.ext8_ebx, 12);
+    let v2 = if arch & ARCH_IBRS_ALL != 0 {
+        V2::Eibrs
+    } else if amd && bit(c.ext21_eax, 8) {
+        V2::AutoIbrs
+    } else if ibrs {
+        V2::Ibrs
+    } else {
+        V2::Exposed
+    };
+    let mds = if amd || arch & ARCH_MDS_NO != 0 && arch & ARCH_TAA_NO != 0 {
+        Mds::Immune
+    } else if bit(c.leaf7_edx, 10) {
+        Mds::Verw
+    } else {
+        Mds::Exposed
+    };
+    let srso =
+        amd && matches!(c.family, 0x17 | 0x19) && !bit(c.ext21_eax, 29) && !bit(c.ext21_eax, 30);
+    let ret = if srso {
+        if ibpb { Ret::IbpbEntry } else { Ret::Exposed }
+    } else if amd || v2 != V2::Exposed {
+        Ret::Ok
+    } else {
+        Ret::Exposed
+    };
+    let bhi = if amd || arch & ARCH_BHI_NO != 0 {
+        Bhi::Immune
+    } else if bit(c.leaf7_2_edx, 4) {
+        Bhi::Hw
+    } else {
+        Bhi::Loop
+    };
+    let ssb = if arch & ARCH_SSB_NO != 0 || amd && bit(c.ext8_ebx, 26) {
+        Ssb::Immune
+    } else {
+        Ssb::Exposed
+    };
+    Spec {
+        v2,
+        ibpb,
+        mds,
+        ret,
+        bhi,
+        ssb,
+    }
+}
+
 #[cfg(test)]
 mod tests;

@@ -49,10 +49,12 @@ pub fn active_root() -> PhysAddr {
     root_from_cr3(read_cr3())
 }
 
-/// Charge `root` dans `CR3`. `CR4.PCIDE` étant nul, l'écriture invalide
+/// Charge `root` dans `CR3`, PCID 0, sans `NOFLUSH` : l'écriture invalide
 /// toutes les entrées de la TLB et des caches des structures de pagination
 /// associées au PCID 000H, sauf les pages globales (SDM vol. 3A, 4.10.4.1,
-/// « MOV to CR3 ») : rien de l'espace quitté ne reste en cache.
+/// « MOV to CR3 », avec ou sans `CR4.PCIDE`) : rien de l'espace quitté ne
+/// reste en cache sous ce PCID ; le PCID utilisateur des tables isolées
+/// est vidé à la sortie suivante (`entry`).
 pub fn load_root(root: PhysAddr) {
     // SAFETY: `root` est une racine complète dont la moitié haute est celle
     // du noyau (racine du noyau, ou espace d'un processus qui la copie) :
@@ -61,14 +63,6 @@ pub fn load_root(root: PhysAddr) {
     unsafe {
         asm!("mov cr3, {}", in(reg) root.as_u64(), options(nostack, preserves_flags));
     }
-}
-
-/// Vrai si `CR4.PCIDE` (bit 17) est actif.
-pub fn pcid_enabled() -> bool {
-    let cr4: u64;
-    // SAFETY: lecture de `CR4`, sans effet de bord, au niveau 0.
-    unsafe { asm!("mov {}, cr4", out(reg) cr4, options(nomem, nostack, preserves_flags)) };
-    cr4 & (1 << 17) != 0
 }
 
 fn unmap_lower_half() {

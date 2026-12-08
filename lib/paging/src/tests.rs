@@ -1457,3 +1457,58 @@ fn a_kernel_mapping_may_not_create_an_upper_half_top_level_entry() {
         "new upper-half level-4 entry"
     );
 }
+
+// ---- Feuilles d'une moitié de racine (jalon 1.5, tâche 3) ----
+
+#[test]
+fn every_leaf_is_visited_with_its_address_size_and_word() {
+    let mut arena = Arena::new(16);
+    let mut alloc = Counter { next: 1, limit: 16 };
+    let root = PhysAddr::new(0);
+    let top = VirtAddr::new(0xFFFF_FFFF_8000_0000).unwrap();
+    let low = VirtAddr::new(0x40_0000).unwrap();
+    let flags = PageFlags {
+        writable: false,
+        executable: true,
+        user: false,
+        global: true,
+        uncached: false,
+    };
+    let mut m = Mapper::new(root, &mut alloc, &mut arena);
+    m.map(top, PhysAddr::new(0x5000), PageSize::Size4K, flags)
+        .unwrap();
+    m.map(low, PhysAddr::new(0x20_0000), PageSize::Size2M, flags)
+        .unwrap();
+    let mut seen = Vec::new();
+    crate::visit_leaves(&mut arena, root, 256..512, &mut |va, size, entry, _| {
+        seen.push((va, size, entry & 0x1FF));
+    });
+    assert_eq!(seen, [(top.as_u64(), 4096, 0x101)]);
+    let mut seen = Vec::new();
+    crate::visit_leaves(&mut arena, root, 0..512, &mut |va, size, _, _| {
+        seen.push((va, size))
+    });
+    assert_eq!(seen, [(0x40_0000, 0x20_0000), (top.as_u64(), 4096)]);
+}
+
+#[test]
+fn a_leaf_word_can_be_rewritten_by_the_visitor() {
+    let mut arena = Arena::new(16);
+    let mut alloc = Counter { next: 1, limit: 16 };
+    let root = PhysAddr::new(0);
+    let top = VirtAddr::new(0xFFFF_FFFF_8000_0000).unwrap();
+    let flags = PageFlags {
+        writable: true,
+        executable: false,
+        user: false,
+        global: true,
+        uncached: false,
+    };
+    Mapper::new(root, &mut alloc, &mut arena)
+        .map(top, PhysAddr::new(0x5000), PageSize::Size4K, flags)
+        .unwrap();
+    crate::visit_leaves(&mut arena, root, 256..512, &mut |_, _, entry, slot| {
+        *slot = Some(entry & !(1 << 8));
+    });
+    assert!(!translate(&mut arena, root, top).unwrap().flags.global);
+}

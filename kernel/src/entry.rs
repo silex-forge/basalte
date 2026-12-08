@@ -41,8 +41,17 @@ use silex_trap::{
 };
 use silex_uspace::USER_TOP;
 
-use crate::layout::{ENTRY_PARAMS, entry_page};
-use crate::{cpu, frames, vmm};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+
+use silex_arch::PAGE_SIZE;
+use silex_boot_info::PHYS_OFFSET;
+use silex_paging::{PageFlags, PhysAddr, VirtAddr};
+use silex_uspace::ViewRegion;
+
+use crate::layout::{
+    ENTRY_IDT, ENTRY_PARAMS, IST_REGION_BASE, IST_STACK_PAGES, IST_STRIDE, cpu_entry, entry_page,
+};
+use crate::{cpu, features, frames, takeover, trap, vmm};
 
 /// Numéro de « vecteur » d'un cadre rangé par `syscall` (hors des 256
 /// vrais vecteurs) : il décide de la sortie par `sysretq`.
@@ -544,6 +553,8 @@ const _: () = assert!(ERROR_CODE_VECTORS.len() == 10);
 unsafe extern "C" {
     /// Adresses des points d'entrée, par vecteur (`.rodata`).
     static silex_trap_entries: [u64; 256];
+    static __entry_text_start: u8;
+    static __entry_text_end: u8;
     fn silex_syscall_entry();
     fn silex_exit_to_user(frame: *mut TrapFrame) -> !;
 }
@@ -585,6 +596,7 @@ pub unsafe fn exit_to_user(frame: *mut TrapFrame) -> ! {
         panic!("entry: return to {rip:#x}, outside the user space");
     }
     set_frame(frame);
+    prepare_views();
     // SAFETY: contrat ci-dessus ; le chemin de sortie ne lit que le
     // cadre, le bloc d'entrée et les paramètres d'entrée.
     unsafe { silex_exit_to_user(frame) }
@@ -621,52 +633,138 @@ fn block_read(offset: u64) -> u64 {
     unsafe { core::ptr::read_volatile((entry_page(0) + offset) as *const u64) }
 }
 
-/// Valeurs de la page des paramètres d'entrée.
-#[derive(Clone, Copy, Default)]
-pub struct Params {
-    pub kpti: bool,
-    pub verw: bool,
-    pub ibrs: bool,
-    pub ibpb_entry: bool,
-    pub bhb: bool,
-    pub spec_entry: u64,
-    pub spec_exit: u64,
-    pub noflush: u64,
+/// Entrée 511 de la vue utilisateur de chaque espace (arbre commun), 0
+/// si les tables ne sont pas isolées.
+static USER_VIEW_TOP: AtomicU64 = AtomicU64::new(0);
+/// Pages du noyau dans la vue utilisateur (contrôle du démarrage).
+static USER_VIEW_PAGES: AtomicU64 = AtomicU64::new(0);
+/// Racine dont la vue utilisateur a servi la dernière sortie : une autre
+/// racine (ou un espace mort, dont la racine peut resservir) impose de
+/// vider le PCID utilisateur à la prochaine sortie.
+static LAST_USER_ROOT: AtomicU64 = AtomicU64::new(0);
+static FLUSH_USER: AtomicBool = AtomicBool::new(true);
+
+/// `CR3` : vue utilisateur = vue du noyau + 0x1000 ; PCID utilisateur
+/// 0x800 ; `NOFLUSH` (bit 63) — règle de Linux (`PTI_USER_PGTABLE_BIT`,
+/// `X86_CR3_PTI_PCID_USER_BIT`, `X86_CR3_PCID_NOFLUSH`).
+const USER_VIEW_BIT: u64 = 1 << 12;
+const USER_PCID: u64 = 0x800;
+const NOFLUSH: u64 = 1 << 63;
+
+/// Entrée 511 de la vue utilisateur, si les tables sont isolées.
+pub fn user_view_top() -> Option<u64> {
+    match USER_VIEW_TOP.load(Ordering::Relaxed) {
+        0 => None,
+        top => Some(top),
+    }
 }
 
-/// Prépare la zone d'entrée du cœur 0 et `syscall` : page des paramètres
-/// d'entrée (écrite par `params`, puis en lecture seule), page d'entrée
-/// (bloc sous `GS`, pile d'entrée), `TSS.RSP0`, `GS`, MSR de `syscall`.
-/// Après l'allocateur de trames et les piles de secours ; un cœur,
-/// interruptions masquées.
-pub fn init(params: &Params) {
-    let params_frame = frames::alloc_zeroed(0).unwrap_or_else(|| panic!("entry: no frame"));
-    let alias = silex_boot_info::PHYS_OFFSET + params_frame.as_u64();
-    let words = [
-        (P_KPTI, u64::from(params.kpti)),
-        (P_VERW, u64::from(params.verw)),
-        (P_IBRS, u64::from(params.ibrs)),
-        (P_IBPB_ENTRY, u64::from(params.ibpb_entry)),
-        (P_BHB, u64::from(params.bhb)),
-        (P_SPEC_ENTRY, params.spec_entry),
-        (P_SPEC_EXIT, params.spec_exit),
-        (P_NOFLUSH, params.noflush),
+/// Pages du noyau trouvées dans la vue utilisateur au démarrage.
+pub fn user_view_pages() -> u64 {
+    USER_VIEW_PAGES.load(Ordering::Relaxed)
+}
+
+/// La prochaine sortie vide le PCID utilisateur (espace mort, ou page
+/// retirée sans `INVPCID`).
+pub fn flush_user_view() {
+    FLUSH_USER.store(true, Ordering::Relaxed);
+}
+
+/// Retire la page `va` de l'espace actif du PCID utilisateur (tables
+/// isolées, PCID actif) : `INVPCID` de type 0 s'il existe, sinon vidage à
+/// la prochaine sortie. Le PCID du noyau est l'affaire de `invlpg`.
+pub fn invalidate_user_page(va: u64) {
+    if user_view_top().is_none() || !features::pcid_on() {
+        return;
+    }
+    if !features::invpcid() {
+        flush_user_view();
+        return;
+    }
+    let descriptor: [u64; 2] = [USER_PCID, va];
+    // SAFETY: `INVPCID` annoncé (`CPUID.(7,0):EBX` bit 10), `CR4.PCIDE`
+    // levé ; type 0 (une adresse d'un PCID), descripteur de 16 octets sur
+    // la pile, PCID sur 12 bits, adresse canonique (page utilisateur).
+    unsafe {
+        core::arch::asm!(
+            "invpcid {t}, [{d}]",
+            t = in(reg) 0u64,
+            d = in(reg) &raw const descriptor,
+            options(readonly, nostack, preserves_flags),
+        );
+    }
+}
+
+/// `CR3` des deux vues pour la sortie qui vient, d'après la racine active.
+/// Fait par [`exit_to_user`] ; à faire avant toute autre sortie.
+pub fn prepare_views() {
+    if user_view_top().is_none() {
+        return;
+    }
+    let root = takeover::active_root().as_u64();
+    let pcid = features::pcid_on();
+    let noflush = if pcid { NOFLUSH } else { 0 };
+    block_write(B_KERNEL_CR3, root | noflush);
+    let other = LAST_USER_ROOT.swap(root, Ordering::Relaxed) != root;
+    let fresh = FLUSH_USER.swap(false, Ordering::Relaxed) || other;
+    let mut user = root | USER_VIEW_BIT;
+    if pcid {
+        user |= USER_PCID;
+        if !fresh {
+            user |= NOFLUSH;
+        }
+    }
+    block_write(B_USER_CR3, user);
+}
+
+/// Prépare la zone d'entrée du cœur 0 et `syscall` d'après le verdict de
+/// `features` : page des paramètres d'entrée (en lecture seule), page
+/// d'entrée (bloc sous `GS`, pile d'entrée), `TSS.RSP0`, GDT et TSS dans
+/// une page en lecture seule, IDT dans la sienne, MSR de `syscall` ; tables
+/// isolées : racine du noyau en paire alignée, pages du noyau non globales
+/// hors du texte d'entrée, arbre commun de la vue utilisateur construit et
+/// contrôlé. Après l'allocateur de trames et les piles de secours ; un
+/// cœur, interruptions masquées.
+pub fn init() {
+    let cpu = features::get();
+    let kpti = cpu.kpti.on;
+    let spec = cpu.spec;
+    let noflush = if kpti && features::pcid_on() {
+        NOFLUSH
+    } else {
+        0
+    };
+    let params = [
+        (P_KPTI, u64::from(kpti)),
+        (P_VERW, u64::from(spec.verw())),
+        (P_IBRS, u64::from(spec.ibrs_entry())),
+        (P_IBPB_ENTRY, u64::from(spec.ibpb_entry())),
+        (P_BHB, u64::from(spec.bhb_loop())),
+        (P_SPEC_ENTRY, spec.spec_ctrl_entry()),
+        (P_SPEC_EXIT, spec.spec_ctrl_exit()),
+        (P_NOFLUSH, noflush),
         (P_VERW_SELECTOR, u64::from(silex_trap::KERNEL_DATA_SELECTOR)),
     ];
-    for (offset, value) in words {
-        // SAFETY: trame prise ci-dessus, projetée inscriptible à `alias`
+    let params_frame = page();
+    for (offset, value) in params {
+        // SAFETY: trame prise ci-dessus, projetée inscriptible à son alias
         // (projection physique de la mémoire vive), à personne d'autre.
-        unsafe { core::ptr::write_volatile((alias + offset) as *mut u64, value) };
+        unsafe { core::ptr::write_volatile((alias(params_frame) + offset) as *mut u64, value) };
     }
-    map(ENTRY_PARAMS, params_frame.as_u64(), false);
-    let page = frames::alloc_zeroed(0).unwrap_or_else(|| panic!("entry: no frame"));
+    map(ENTRY_PARAMS, params_frame, false);
+    let entry = page();
     let base = entry_page(0);
-    map(base, page.as_u64(), true);
-    let top = base + silex_arch::PAGE_SIZE;
+    map(base, entry, true);
+    let top = base + PAGE_SIZE;
     block_write(B_ENTRY_TOP, top);
     block_write(B_KERNEL_STACK, KERNEL_STACK_TOP);
     const _: () = assert!(BLOCK_SIZE <= 128);
-    crate::trap::set_rsp0(top);
+    trap::set_rsp0(top);
+    let gdt = page();
+    let idt = page();
+    map(cpu_entry(0), gdt, false);
+    map(ENTRY_IDT, idt, false);
+    trap::relocate(cpu_entry(0), alias(gdt), ENTRY_IDT, alias(idt));
     let star = u64::from(KERNEL_CODE_SELECTOR) << 32 | u64::from(SYSRET_BASE_SELECTOR) << 48;
     // SAFETY: MSR architecturaux de tout processeur 64 bits (SDM vol. 4,
     // tableau 2-2) ; `LSTAR` désigne le point d'entrée de `syscall`, dans
@@ -682,15 +780,138 @@ pub fn init(params: &Params) {
         cpu::wrmsr(MSR_KERNEL_GS_BASE, 0);
         cpu::wrmsr(MSR_EFER, cpu::rdmsr(MSR_EFER) | EFER_SCE);
     }
+    if kpti {
+        isolate(gdt, idt, params_frame, entry);
+    }
+}
+
+/// Tables isolées : racine du noyau déplacée dans une paire alignée sur
+/// 8 Kio (le bit 12 de `CR3` distingue les vues, même au repos), pages du
+/// noyau rendues non globales hors du texte d'entrée, arbre commun de la
+/// vue utilisateur construit puis contrôlé.
+fn isolate(gdt: u64, idt: u64, params: u64, entry: u64) {
+    let (text_start, text_end) = entry_text();
+    let pair = frames::alloc_zeroed(1).unwrap_or_else(|| panic!("kpti: no frame"));
+    let old = takeover::active_root();
+    // SAFETY: deux pages prises ci-dessus, à personne d'autre ; la racine
+    // active est lue entière par la projection physique (mémoire vive) et
+    // copiée dans la première : mêmes tables, même espace.
+    unsafe {
+        core::ptr::copy_nonoverlapping(
+            alias(old.as_u64()) as *const u8,
+            alias(pair.as_u64()) as *mut u8,
+            PAGE_SIZE as usize,
+        );
+    }
+    takeover::load_root(pair);
+    vmm::clear_globals(text_start..text_end);
+    if let Some(va) = vmm::global_outside(text_start..text_end) {
+        panic!("kpti: global kernel page at {va:#x}");
+    }
+    let pages = [
+        (ENTRY_PARAMS, params, false),
+        (ENTRY_IDT, idt, false),
+        (cpu_entry(0), gdt, false),
+        (entry_page(0), entry, true),
+    ];
+    let scratch = page();
+    let tree = PhysAddr::new(scratch);
+    let put = |va: u64, frame: u64, writable: bool, executable: bool| {
+        let flags = PageFlags {
+            writable,
+            executable,
+            user: false,
+            global: executable,
+            uncached: false,
+        };
+        let virt = VirtAddr::new(va).unwrap_or_else(|_| panic!("kpti: bad address"));
+        vmm::map_into(tree, virt, PhysAddr::new(frame), flags)
+            .unwrap_or_else(|e| panic!("kpti: cannot map {va:#x} in the user view: {e}"));
+    };
+    let mut va = text_start;
+    while va < text_end {
+        let frame = vmm::physical(va).unwrap_or_else(|| panic!("kpti: entry text unmapped"));
+        put(va, frame, false, true);
+        va += PAGE_SIZE;
+    }
+    for (va, frame, writable) in pages {
+        put(va, frame, writable, false);
+    }
+    for i in 0..silex_trap::IST_STACKS as u64 {
+        let guard = IST_REGION_BASE + i * IST_STRIDE;
+        for p in 1..=IST_STACK_PAGES {
+            let va = guard + p * PAGE_SIZE;
+            let frame = vmm::physical(va).unwrap_or_else(|| panic!("kpti: IST stack unmapped"));
+            put(va, frame, true, false);
+        }
+    }
+    let regions = [
+        ViewRegion {
+            start: text_start,
+            end: text_end,
+            writable: false,
+            executable: true,
+        },
+        ViewRegion {
+            start: ENTRY_PARAMS,
+            end: ENTRY_IDT + PAGE_SIZE,
+            writable: false,
+            executable: false,
+        },
+        ViewRegion {
+            start: cpu_entry(0),
+            end: cpu_entry(0) + PAGE_SIZE,
+            writable: false,
+            executable: false,
+        },
+        ViewRegion {
+            start: entry_page(0),
+            end: entry_page(0) + PAGE_SIZE,
+            writable: true,
+            executable: false,
+        },
+        ViewRegion {
+            start: IST_REGION_BASE,
+            end: IST_REGION_BASE + silex_trap::IST_STACKS as u64 * IST_STRIDE,
+            writable: true,
+            executable: false,
+        },
+    ];
+    let count = vmm::check_view(tree, &regions);
+    let top = vmm::root_entry(tree, 511);
+    USER_VIEW_PAGES.store(count, Ordering::Relaxed);
+    USER_VIEW_TOP.store(top, Ordering::Relaxed);
+    // La racine de travail ne sert qu'à porter l'arbre ; ses tables restent.
+    frames::free(tree, 0);
+}
+
+/// Bornes `[début, fin)` de la section `.entry.text`.
+fn entry_text() -> (u64, u64) {
+    (
+        &raw const __entry_text_start as u64,
+        &raw const __entry_text_end as u64,
+    )
+}
+
+/// Une trame mise à zéro, ou panique.
+fn page() -> u64 {
+    frames::alloc_zeroed(0)
+        .unwrap_or_else(|| panic!("entry: no frame"))
+        .as_u64()
+}
+
+/// Alias inscriptible de la trame `frame` dans la projection physique.
+fn alias(frame: u64) -> u64 {
+    PHYS_OFFSET + frame
 }
 
 /// Projette la page `virt` du noyau sur `frame`, non exécutable.
 fn map(virt: u64, frame: u64, writable: bool) {
-    let flags = silex_paging::PageFlags {
+    let flags = PageFlags {
         writable,
         ..vmm::KERNEL_DATA
     };
-    let virt = silex_paging::VirtAddr::new(virt).unwrap_or_else(|_| panic!("entry: bad address"));
-    vmm::map(virt, silex_paging::PhysAddr::new(frame), flags)
+    let virt = VirtAddr::new(virt).unwrap_or_else(|_| panic!("entry: bad address"));
+    vmm::map(virt, PhysAddr::new(frame), flags)
         .unwrap_or_else(|e| panic!("entry: cannot map {:#x}: {e}", virt.as_u64()));
 }
