@@ -123,9 +123,13 @@ pub extern "sysv64" fn _start(boot_info: *const BootInfo) -> ! {
     selftest::divide_error();
     #[cfg(feature = "selftest-stack-overflow")]
     selftest::stack_overflow();
+    #[cfg(feature = "selftest-early-vector-32")]
+    selftest::early_vector_32();
     apic::mask_pic();
     let mode = apic::init(boot_info.rsdp);
     apic::check_tables_kept(regions);
+    #[cfg(feature = "selftest-interrupt-17")]
+    selftest::interrupt_17();
     let tsc = timer::tsc_frequency(boot_info);
     println!("tsc: {tsc}");
     let tsc_hz = tsc.hz();

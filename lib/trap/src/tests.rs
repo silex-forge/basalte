@@ -55,7 +55,7 @@ fn the_trap_frame_keeps_the_stack_aligned_for_the_call() {
 
 #[test]
 fn each_exception_has_its_name_and_mnemonic() {
-    let expected: [(u8, &str, &str); 22] = [
+    let expected: [(u8, &str, &str); 25] = [
         (0, "#DE", "divide error"),
         (1, "#DB", "debug exception"),
         (2, "NMI", "non-maskable interrupt"),
@@ -78,6 +78,10 @@ fn each_exception_has_its_name_and_mnemonic() {
         (19, "#XM", "SIMD floating-point exception"),
         (20, "#VE", "virtualization exception"),
         (21, "#CP", "control protection exception"),
+        // AMD APM vol. 2 (24593, rév. 3.38), tableau 8-1, 8.2.21 à 8.2.23.
+        (28, "#HV", "hypervisor injection exception"),
+        (29, "#VC", "VMM communication exception"),
+        (30, "#SX", "security exception"),
     ];
     for (vector, mnemonic, name) in expected {
         let e = exception(vector).unwrap();
@@ -86,8 +90,8 @@ fn each_exception_has_its_name_and_mnemonic() {
 }
 
 #[test]
-fn vectors_22_to_31_are_reserved_exceptions_and_32_up_are_not_exceptions() {
-    for vector in 22..32 {
+fn vectors_22_to_27_and_31_are_reserved_exceptions_and_32_up_are_not_exceptions() {
+    for vector in (22..28).chain([31]) {
         let e = exception(vector).unwrap();
         assert_eq!(e.name, "reserved exception", "vecteur {vector}");
         assert!(!e.error_code, "vecteur {vector}");
@@ -99,8 +103,10 @@ fn vectors_22_to_31_are_reserved_exceptions_and_32_up_are_not_exceptions() {
 
 #[test]
 fn exactly_the_exceptions_of_the_sdm_push_an_error_code() {
-    // SDM vol. 3A, tableau 7-1 : #DF, #TS, #NP, #SS, #GP, #PF, #AC, #CP.
-    let with_code = [8, 10, 11, 12, 13, 14, 17, 21];
+    // SDM vol. 3A, tableau 7-1 : #DF, #TS, #NP, #SS, #GP, #PF, #AC, #CP ;
+    // AMD APM vol. 2 (24593, rév. 3.38) : #VC (15.35.5, code égal au code
+    // de #VMEXIT) et #SX (15.12.20) ; #HV sans code (15.36.16).
+    let with_code = [8, 10, 11, 12, 13, 14, 17, 21, 29, 30];
     for vector in 0..=255u8 {
         assert_eq!(
             has_error_code(vector),
@@ -202,15 +208,29 @@ fn a_fault_on_the_stack_guard_page_is_a_stack_overflow() {
 // --- Vecteurs --------------------------------------------------------------
 
 #[test]
-fn vectors_are_exceptions_timer_free_or_spurious() {
+fn a_vector_is_judged_with_the_apic_in_service_bit() {
+    // Sans bit en service : exception de 0 à 31, interruption parasite
+    // sur 255, inattendu ailleurs (32 compris : minuterie non armée ou
+    // APIC pas encore pris en main, `int` logiciel).
     for v in 0..32 {
-        assert_eq!(classify(v), VectorKind::Exception, "vecteur {v}");
+        assert_eq!(classify(v, false), VectorKind::Exception, "vecteur {v}");
     }
-    assert_eq!(classify(32), VectorKind::Timer);
-    for v in 33..=254 {
-        assert_eq!(classify(v), VectorKind::Free, "vecteur {v}");
+    for v in 32..=254 {
+        assert_eq!(classify(v, false), VectorKind::Unexpected, "vecteur {v}");
     }
-    assert_eq!(classify(255), VectorKind::Spurious);
+    assert_eq!(classify(255, false), VectorKind::Spurious);
+    // En service à l'APIC : la minuterie sur 32, une interruption
+    // matérielle inattendue partout ailleurs, y compris sur un vecteur
+    // d'exception (16 à 31, que l'APIC livre : SDM vol. 3A, 13.5.2) et sur
+    // 255 (une interruption parasite ne met aucun bit en service, 13.9).
+    assert_eq!(classify(32, true), VectorKind::Timer);
+    for v in (16..32).chain(33..=255) {
+        assert_eq!(classify(v, true), VectorKind::Unexpected, "vecteur {v}");
+    }
+    // 0 à 15 : vecteurs illégaux pour l'APIC, jamais livrés.
+    for v in 0..16 {
+        assert_eq!(classify(v, true), VectorKind::Exception, "vecteur {v}");
+    }
     assert_eq!((TIMER_VECTOR, SPURIOUS_VECTOR), (32, 255));
     assert_eq!((FIRST_FREE_VECTOR, LAST_FREE_VECTOR), (33, 254));
     // Le vecteur parasite a ses quatre bits bas à 1 (exigence des P6 et

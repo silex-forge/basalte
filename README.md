@@ -18,7 +18,7 @@ sable). Tout le système est localisable et multi-fil partout où c'est
 possible ; quand deux exigences s'opposent, l'ordre tranche : sécurité,
 performance, légèreté, qualité, stabilité, beauté.
 
-**État : 0.3.3 — jalon 1.3 terminé.** Les jalons 1.1 (démarrage), 1.2
+**État : 0.3.4 — jalon 1.3 terminé.** Les jalons 1.1 (démarrage), 1.2
 (mémoire du noyau) et 1.3 (exceptions, interruptions, minuterie), premiers
 des huit de l'étape 1, sont terminés : 0.1.0 est publiée sur GitHub,
 0.2.5 (fin du jalon 1.2), 0.3.0 (fin du jalon 1.3) et les autres
@@ -66,10 +66,10 @@ de fichiers : le noyau affiche ses contrôles puis arrête la machine.
   rendu.
 - **Vérification automatique** : une commande, `cargo xtask check`, enchaîne
   formatage, clippy, tests sur l'hôte, vérification du manuel, Miri et
-  35 scénarios QEMU qui démarrent réellement Silex et lisent sa sortie
+  37 scénarios QEMU qui démarrent réellement Silex et lisent sa sortie
   série (dont un avec 8 Gio de mémoire, et un qui chronomètre la minuterie
   à l'horloge de l'hôte, et un dont les tables ACPI sont hors de la mémoire
-  vive) ; un 36e scénario, lent, éprouve
+  vive) ; un 38e scénario, lent, éprouve
   le chien de garde du micrologiciel.
 - **Archive de la partition de démarrage** (`cargo xtask dist`). La porte
   de qualité est locale : `cargo xtask check`, la suite aussi sans KVM
@@ -121,7 +121,7 @@ particuliers) :
 ```text
 BdsDxe: loading Boot0002 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
 BdsDxe: starting Boot0002 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
-silex 0.3.3
+silex 0.3.4
 memory: 249 MiB usable
 paging: lower half unmapped
 paging: physmap aliases checked (27 pages)

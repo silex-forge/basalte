@@ -39,6 +39,14 @@ selftest-stack-overflow = []
 # Deux lignes écrites à 200 battements d'écart (scénario de test
 # `tick-wall`) : l'hôte chronomètre l'intervalle à sa propre horloge.
 selftest-tick-wall = []
+# Interruption fixe envoyée à soi-même sur le vecteur 17 (#AC, qui empile
+# un code d'erreur) juste après la prise en main de l'APIC (scénario
+# `interrupt-17`) : décrite comme interruption inattendue, pas comme un
+# cadre décalé.
+selftest-interrupt-17 = []
+# `int 32` avant la prise en main de l'APIC (scénario `early-vector-32`) :
+# le vecteur de la minuterie hors service est une interruption inattendue.
+selftest-early-vector-32 = []
 
 [dependencies]
 silex-acpi = { path = "../lib/acpi" }

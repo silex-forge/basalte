@@ -21,7 +21,9 @@ use crate::frames;
     feature = "selftest-page-fault",
     feature = "selftest-divide-error",
     feature = "selftest-stack-overflow",
-    feature = "selftest-tick-wall"
+    feature = "selftest-tick-wall",
+    feature = "selftest-interrupt-17",
+    feature = "selftest-early-vector-32"
 ))]
 use crate::println;
 
@@ -231,4 +233,33 @@ pub fn tick_wall() {
         cpu::wait_for_interrupt();
     }
     println!("tick-wall: {WALL_CHECK_TICKS} ticks");
+}
+
+/// Scénario `interrupt-17` : interruption fixe envoyée à soi-même sur le
+/// vecteur 17, qui est aussi celui de `#AC` (avec code d'erreur) ; l'APIC
+/// la met en service, le noyau doit la décrire comme interruption
+/// inattendue sans lire le cadre.
+#[cfg(feature = "selftest-interrupt-17")]
+pub fn interrupt_17() {
+    use silex_apic::{reg, self_interrupt};
+
+    use crate::{apic, cpu};
+
+    println!("interrupt-17: sending");
+    apic::write(reg::ICR, self_interrupt(17));
+    cpu::serve_pending_interrupts();
+    cpu::wait_for_interrupt();
+    println!("interrupt-17: NOT FAULTED");
+}
+
+/// Scénario `early-vector-32` : `int 32` avant la prise en main de l'APIC ;
+/// le vecteur de la minuterie, hors service, est une interruption
+/// inattendue (et non un battement compté).
+#[cfg(feature = "selftest-early-vector-32")]
+pub fn early_vector_32() {
+    println!("early-vector-32: raising");
+    // SAFETY: `int 32` passe par la porte 32 de l'IDT chargée (niveau 0),
+    // dont le gestionnaire panique ; aucune mémoire n'est touchée.
+    unsafe { core::arch::asm!("int 32", options(nomem, nostack)) };
+    println!("early-vector-32: NOT FAULTED");
 }

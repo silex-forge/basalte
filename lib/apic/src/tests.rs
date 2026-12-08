@@ -7,15 +7,27 @@ use super::*;
 #[test]
 fn x2apic_msrs_are_the_xapic_offsets_divided_by_16_from_0x800() {
     // SDM vol. 3A, tableau 13-6.
-    assert_eq!(x2apic_msr(reg::ID), 0x802);
-    assert_eq!(x2apic_msr(reg::TPR), 0x808);
-    assert_eq!(x2apic_msr(reg::EOI), 0x80B);
-    assert_eq!(x2apic_msr(reg::SVR), 0x80F);
-    assert_eq!(x2apic_msr(reg::LVT_TIMER), 0x832);
-    assert_eq!(x2apic_msr(reg::LVT_LINT0), 0x835);
-    assert_eq!(x2apic_msr(reg::INITIAL_COUNT), 0x838);
-    assert_eq!(x2apic_msr(reg::CURRENT_COUNT), 0x839);
-    assert_eq!(x2apic_msr(reg::DIVIDE_CONFIG), 0x83E);
+    let msrs = [
+        (reg::ID, 0x802),
+        (reg::VERSION, 0x803),
+        (reg::TPR, 0x808),
+        (reg::EOI, 0x80B),
+        (reg::SVR, 0x80F),
+        (reg::LVT_CMCI, 0x82F),
+        (reg::ICR, 0x830),
+        (reg::LVT_TIMER, 0x832),
+        (reg::LVT_THERMAL, 0x833),
+        (reg::LVT_PERFORMANCE, 0x834),
+        (reg::LVT_LINT0, 0x835),
+        (reg::LVT_LINT1, 0x836),
+        (reg::LVT_ERROR, 0x837),
+        (reg::INITIAL_COUNT, 0x838),
+        (reg::CURRENT_COUNT, 0x839),
+        (reg::DIVIDE_CONFIG, 0x83E),
+    ];
+    for (register, msr) in msrs {
+        assert_eq!(register.msr(), msr, "{:#x}", register.offset());
+    }
 }
 
 #[test]
@@ -24,17 +36,73 @@ fn xapic_register_offsets_are_those_of_the_sdm() {
     assert_eq!(
         [
             reg::ID,
+            reg::VERSION,
             reg::TPR,
             reg::EOI,
             reg::SVR,
+            reg::LVT_CMCI,
+            reg::ICR,
             reg::LVT_TIMER,
+            reg::LVT_THERMAL,
+            reg::LVT_PERFORMANCE,
             reg::LVT_LINT0,
+            reg::LVT_LINT1,
+            reg::LVT_ERROR,
             reg::INITIAL_COUNT,
             reg::CURRENT_COUNT,
             reg::DIVIDE_CONFIG,
-        ],
-        [0x20, 0x80, 0xB0, 0xF0, 0x320, 0x350, 0x380, 0x390, 0x3E0]
+        ]
+        .map(Register::offset),
+        [
+            0x20, 0x30, 0x80, 0xB0, 0xF0, 0x2F0, 0x300, 0x320, 0x330, 0x340, 0x350, 0x360, 0x370,
+            0x380, 0x390, 0x3E0
+        ]
     );
+}
+
+#[test]
+fn every_register_is_an_aligned_offset_inside_the_page() {
+    // Un `Register` ne se construit qu'ici : chacun est un décalage de la
+    // page de 4 Kio aligné sur 16, et son MSR est dans 0x800..0x8FF.
+    let mut all = std::vec::Vec::from(reg::ALL);
+    for v in 0..=255u8 {
+        all.push(irr_bit(v).0);
+        all.push(isr_bit(v).0);
+    }
+    for register in all {
+        let offset = register.offset();
+        assert!(offset < 0x400 && offset % 16 == 0, "{offset:#x}");
+        assert!((0x800..0x840).contains(&register.msr()), "{offset:#x}");
+    }
+}
+
+#[test]
+fn the_lvt_entries_to_mask_follow_the_max_lvt_entry_of_the_version_register() {
+    // SDM vol. 3A, 13.4.8 et figure 13-7 : bits 16 à 23, nombre d'entrées
+    // moins 1 ; 4 entrées (Pentium), 5 (P6 : compteurs de performance), 6
+    // (Pentium 4 : capteur thermique), 7 (Nehalem et suivants : CMCI).
+    let base = [
+        reg::LVT_TIMER,
+        reg::LVT_LINT0,
+        reg::LVT_LINT1,
+        reg::LVT_ERROR,
+    ];
+    let version = |max: u32| (max << 16) | 0x15;
+    assert_eq!(lvt_entries(version(3)), base);
+    assert_eq!(lvt_entries(version(4))[4..], [reg::LVT_PERFORMANCE]);
+    assert_eq!(
+        lvt_entries(version(5))[4..],
+        [reg::LVT_PERFORMANCE, reg::LVT_THERMAL]
+    );
+    assert_eq!(
+        lvt_entries(version(6))[4..],
+        [reg::LVT_PERFORMANCE, reg::LVT_THERMAL, reg::LVT_CMCI]
+    );
+    // Au-delà, rien qui ne soit pas connu ; en deçà, les quatre entrées
+    // architecturales.
+    assert_eq!(lvt_entries(version(0xFF)).len(), 7);
+    assert_eq!(lvt_entries(version(0)), base);
+    assert_eq!(lvt_entries(u32::MAX).len(), 7);
 }
 
 #[test]
@@ -67,14 +135,26 @@ fn the_spurious_register_enables_the_apic_with_the_spurious_vector() {
 }
 
 #[test]
-fn the_pending_bit_of_a_vector_is_in_its_irr_register() {
-    // SDM vol. 3A, tableau 13-1 : IRR de 0x200 à 0x270, 32 vecteurs par
-    // registre.
-    assert_eq!(irr_bit(0), (0x200, 1));
-    assert_eq!(irr_bit(32), (0x210, 1));
-    assert_eq!(irr_bit(33), (0x210, 2));
-    assert_eq!(irr_bit(255), (0x270, 1 << 31));
-    assert_eq!(x2apic_msr(irr_bit(32).0), 0x821);
+fn the_pending_and_in_service_bits_of_a_vector_are_in_their_registers() {
+    // SDM vol. 3A, tableau 13-1 : ISR de 0x100 à 0x170, IRR de 0x200 à
+    // 0x270, 32 vecteurs par registre.
+    let irr = |v| {
+        let (register, bit) = irr_bit(v);
+        (register.offset(), bit)
+    };
+    let isr = |v| {
+        let (register, bit) = isr_bit(v);
+        (register.offset(), bit)
+    };
+    assert_eq!(irr(0), (0x200, 1));
+    assert_eq!(irr(32), (0x210, 1));
+    assert_eq!(irr(33), (0x210, 2));
+    assert_eq!(irr(255), (0x270, 1 << 31));
+    assert_eq!(irr_bit(32).0.msr(), 0x821);
+    assert_eq!(isr(17), (0x100, 1 << 17));
+    assert_eq!(isr(32), (0x110, 1));
+    assert_eq!(isr(255), (0x170, 1 << 31));
+    assert_eq!(isr_bit(32).0.msr(), 0x811);
 }
 
 #[test]
@@ -283,4 +363,12 @@ fn a_wrong_timer_fails_on_its_shortest_window_after_every_attempt() {
         check_ticks(&mut timer, 1, FAKE_HZ),
         TickVerdict::TooFast(60)
     );
+}
+
+#[test]
+fn a_self_interrupt_is_fixed_asserted_and_sent_to_self() {
+    // SDM vol. 3A, figure 13-12 : vecteur bits 0 à 7, mode fixe (000),
+    // niveau « assert » (bit 14), raccourci « soi » (bits 18-19 à 01).
+    assert_eq!(self_interrupt(17), 17 | (1 << 14) | (1 << 18));
+    assert_eq!(self_interrupt(255) & 0x7ff, 255);
 }

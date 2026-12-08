@@ -29,11 +29,11 @@ use silex_paging::VirtAddr;
 use silex_trap::{
     BREAKPOINT, DOUBLE_FAULT, ERROR_CODE_VECTORS, GDT_ENTRIES, IST_STACKS, KERNEL_CODE_SELECTOR,
     KERNEL_DATA_SELECTOR, MACHINE_CHECK, NMI, PAGE_FAULT, TSS_SELECTOR, TrapFrame, Tss, VectorKind,
-    classify, describe, gdt, interrupt_gate, is_stack_overflow, ist_index,
+    classify, describe, exception, gdt, interrupt_gate, is_stack_overflow, ist_index,
 };
 
 use crate::layout::{IST_REGION_BASE, IST_STACK_PAGES, IST_STRIDE};
-use crate::{cpu, frames, physmap, takeover, timer, vmm};
+use crate::{apic, cpu, frames, physmap, takeover, timer, vmm};
 
 /// Donnée statique que le noyau écrit pendant le démarrage et que le
 /// processeur lit (GDT, TSS, IDT).
@@ -94,7 +94,7 @@ global_asm!(
     ".macro silex_trap_entry hi, lo",
     ".p2align 4",
     "silex_trap_entry_\\hi\\()_\\lo:",
-    ".if ((\\hi*16+\\lo) == {e0}) || ((\\hi*16+\\lo) == {e1}) || ((\\hi*16+\\lo) == {e2}) || ((\\hi*16+\\lo) == {e3}) || ((\\hi*16+\\lo) == {e4}) || ((\\hi*16+\\lo) == {e5}) || ((\\hi*16+\\lo) == {e6}) || ((\\hi*16+\\lo) == {e7})",
+    ".if ((\\hi*16+\\lo) == {e0}) || ((\\hi*16+\\lo) == {e1}) || ((\\hi*16+\\lo) == {e2}) || ((\\hi*16+\\lo) == {e3}) || ((\\hi*16+\\lo) == {e4}) || ((\\hi*16+\\lo) == {e5}) || ((\\hi*16+\\lo) == {e6}) || ((\\hi*16+\\lo) == {e7}) || ((\\hi*16+\\lo) == {e8}) || ((\\hi*16+\\lo) == {e9})",
     ".else",
     "push 0",
     ".endif",
@@ -167,9 +167,11 @@ global_asm!(
     e5 = const ERROR_CODE_VECTORS[5],
     e6 = const ERROR_CODE_VECTORS[6],
     e7 = const ERROR_CODE_VECTORS[7],
+    e8 = const ERROR_CODE_VECTORS[8],
+    e9 = const ERROR_CODE_VECTORS[9],
     trap = sym trap,
 );
-const _: () = assert!(ERROR_CODE_VECTORS.len() == 8);
+const _: () = assert!(ERROR_CODE_VECTORS.len() == 10);
 
 unsafe extern "C" {
     /// Adresses des points d'entrée, par vecteur (`.rodata`).
@@ -315,13 +317,21 @@ fn set_ist(vector: u8, ist: u8) {
 /// (SDM vol. 3A, 13.9) ; point d'arrêt attendu par l'autotest : relevé ;
 /// tout le reste : panique décrite.
 extern "sysv64" fn trap(frame: &mut TrapFrame) {
+    // Le point d'entrée a empilé un numéro de 0 à 255, à sa place même
+    // quand le cadre est décalé.
+    let vector = frame.vector as u8;
+    let kind = classify(vector, apic::in_service(vector));
+    // Interruption matérielle sur un vecteur d'exception (16 à 31) : elle
+    // arrive sans code d'erreur, le cadre peut être décalé ; rien n'en est
+    // lu.
+    if kind == VectorKind::Unexpected && exception(vector).is_some() {
+        panic!("unexpected interrupt (vector {vector}) on an exception vector");
+    }
     // Un code d'erreur oublié ou en trop décale le cadre de 8 octets.
     if !(&raw const *frame as usize).is_multiple_of(16) {
-        panic!("traps: misaligned trap frame (vector {})", frame.vector);
+        panic!("traps: misaligned trap frame (vector {vector})");
     }
-    // Le point d'entrée a empilé un numéro de 0 à 255.
-    let vector = frame.vector as u8;
-    match classify(vector) {
+    match kind {
         VectorKind::Timer => timer::tick(),
         VectorKind::Spurious => {
             SPURIOUS.fetch_add(1, Ordering::Relaxed);

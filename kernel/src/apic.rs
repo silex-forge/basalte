@@ -7,8 +7,9 @@ use core::sync::atomic::{AtomicU8, Ordering};
 
 use silex_acpi::{AcpiTables, PageByPage, PageWindow, TableRange};
 use silex_apic::{
-    ApicMode, IA32_APIC_BASE, IA32_PAT, LVT_MASKED, PAT_UC, UNCACHED_PAT_INDEX, apic_base_address,
-    apic_enabled, choose_mode, irr_bit, pat_entry, reg, spurious_register, with_x2apic, x2apic_msr,
+    ApicMode, IA32_APIC_BASE, IA32_PAT, LVT_MASKED, PAT_UC, Register, UNCACHED_PAT_INDEX,
+    apic_base_address, apic_enabled, choose_mode, irr_bit, isr_bit, lvt_entries, pat_entry, reg,
+    spurious_register, with_x2apic,
 };
 use silex_arch::PAGE_SIZE;
 use silex_boot_info::{KERNEL_BASE, MemoryRegion, PHYS_OFFSET, overlaps_usable};
@@ -183,7 +184,22 @@ pub fn init(rsdp: u64) -> ApicMode {
         }
     }
     write(reg::TPR, 0);
-    write(reg::LVT_LINT0, LVT_MASKED);
+    // Toute entrée de la LVT que le micrologiciel a pu laisser active est
+    // masquée (minuterie comprise, réarmée par `timer`) : aucune
+    // interruption locale ne part sans que le noyau l'ait voulue. Seules
+    // les entrées qui existent sont écrites (une entrée absente fait
+    // fauter en x2APIC).
+    let entries = lvt_entries(read(reg::VERSION));
+    for &entry in entries {
+        write(entry, LVT_MASKED);
+    }
+    // Relecture : chaque entrée garde son masque (un bit que l'APIC
+    // refuserait laisserait une source locale active).
+    for &entry in entries {
+        if read(entry) & LVT_MASKED == 0 {
+            panic!("apic: LVT entry {:#x} not masked", entry.offset());
+        }
+    }
     write(reg::SVR, spurious_register(SPURIOUS_VECTOR));
     // Relecture : l'accès aux registres marche dans le mode retenu, et
     // l'APIC est activé avec le vecteur parasite.
@@ -209,32 +225,37 @@ fn map_xapic(phys: u64) {
         .unwrap_or_else(|e| panic!("apic: cannot map the xAPIC page: {e}"));
 }
 
-/// Lit le registre de décalage `offset`.
-pub fn read(offset: u32) -> u32 {
+/// Lit le registre `register`. Un registre ne désigne jamais que la page
+/// des registres ou un MSR de l'APIC (`silex_apic::Register`).
+pub fn read(register: Register) -> u32 {
     match MODE.load(Ordering::Relaxed) {
-        // SAFETY: mode x2APIC activé par `init` ; `offset` est un registre
-        // lisible de l'APIC, dont le MSR est `x2apic_msr(offset)`. Les
-        // registres x2APIC font 32 bits : la troncature est voulue.
-        MODE_X2APIC => unsafe { cpu::rdmsr(x2apic_msr(offset)) as u32 },
+        // SAFETY: mode x2APIC activé par `init` ; `register.msr()` est dans
+        // la plage 0x800 à 0x83F des MSR de l'APIC (construction de
+        // `Register`) ; lire un registre en écriture seule y est une faute
+        // décrite, pas un accès mémoire. Les registres x2APIC font 32
+        // bits : la troncature est voulue.
+        MODE_X2APIC => unsafe { cpu::rdmsr(register.msr()) as u32 },
         // SAFETY: la page des registres est projetée à `XAPIC_BASE` (non
-        // cachable) par `init` ; `offset` est le décalage d'un registre
-        // aligné sur 16 octets, dans la page ; lecture de 32 bits alignée,
-        // comme l'exige l'APIC.
-        MODE_XAPIC => unsafe { ((XAPIC_BASE + u64::from(offset)) as *const u32).read_volatile() },
+        // cachable) par `init` ; `register.offset()` est aligné sur 16 et
+        // inférieur à 0x400 (construction de `Register`) : l'accès reste
+        // dans la page ; lecture de 32 bits alignée, comme l'exige l'APIC.
+        MODE_XAPIC => unsafe {
+            ((XAPIC_BASE + u64::from(register.offset())) as *const u32).read_volatile()
+        },
         _ => panic!("apic: not initialised"),
     }
 }
 
-/// Écrit `value` dans le registre de décalage `offset`. Ni verrou ni
-/// allocation : appelée par le gestionnaire de la minuterie.
-pub fn write(offset: u32, value: u32) {
+/// Écrit `value` dans le registre `register`. Ni verrou ni allocation :
+/// appelée par le gestionnaire de la minuterie.
+pub fn write(register: Register, value: u32) {
     match MODE.load(Ordering::Relaxed) {
-        // SAFETY: mode x2APIC activé par `init` ; `offset` est un registre
-        // inscriptible, `value` une valeur que le noyau y écrit à dessein.
-        MODE_X2APIC => unsafe { cpu::wrmsr(x2apic_msr(offset), u64::from(value)) },
-        // SAFETY: voir `read` ; écriture de 32 bits alignée.
+        // SAFETY: mode x2APIC activé par `init` ; MSR de l'APIC (voir
+        // `read`) ; `value` est une valeur que le noyau y écrit à dessein.
+        MODE_X2APIC => unsafe { cpu::wrmsr(register.msr(), u64::from(value)) },
+        // SAFETY: voir `read` ; écriture de 32 bits alignée dans la page.
         MODE_XAPIC => unsafe {
-            ((XAPIC_BASE + u64::from(offset)) as *mut u32).write_volatile(value);
+            ((XAPIC_BASE + u64::from(register.offset())) as *mut u32).write_volatile(value);
         },
         _ => panic!("apic: not initialised"),
     }
@@ -249,6 +270,18 @@ pub fn end_of_interrupt() {
 /// Vrai si une interruption du vecteur `vector` est acceptée par l'APIC et
 /// pas encore servie (bit de l'IRR).
 pub fn pending(vector: u8) -> bool {
-    let (offset, mask) = irr_bit(vector);
-    read(offset) & mask != 0
+    let (register, mask) = irr_bit(vector);
+    read(register) & mask != 0
+}
+
+/// Vrai si une interruption du vecteur `vector` est en service à l'APIC
+/// (bit de l'ISR : acceptée et servie, fin pas encore signalée) ; faux
+/// tant que l'APIC n'est pas pris en main. Ni verrou ni allocation :
+/// appelée au début de chaque trappe.
+pub fn in_service(vector: u8) -> bool {
+    if MODE.load(Ordering::Relaxed) == MODE_NONE {
+        return false;
+    }
+    let (register, mask) = isr_bit(vector);
+    read(register) & mask != 0
 }

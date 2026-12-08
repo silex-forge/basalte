@@ -1,5 +1,47 @@
 # Changelog
 
+## 0.3.4 — 2026-12-08 · « Interruptions reconnues à l'ISR, LVT entièrement masquée »
+
+- **Toute la LVT masquée** : seule `LINT0` l'était, et OVMF laisse `LINT1`
+  en NMI non masquée. `apic::init` masque désormais chaque entrée qui
+  existe (minuterie, `LINT0`, `LINT1`, erreur, puis selon le champ « Max
+  LVT Entry » du registre de version : compteurs de performance, capteur
+  thermique, CMCI — `silex_apic::lvt_entries`, SDM vol. 3A, 13.4.8 et
+  figure 13-8 ; écrire une entrée absente fauterait en x2APIC) et les
+  relit : panique `apic: LVT entry <décalage> not masked` sinon.
+- **Une interruption n'est plus prise pour une exception** : `trap` lit le
+  bit du vecteur dans l'ISR de l'APIC (`apic::in_service`) avant toute
+  chose, et `silex_trap::classify(vector, in_service)` en tire le rôle.
+  Une interruption en service sur un vecteur de 16 à 31 (que l'APIC livre,
+  SDM 13.5.2) est annoncée sans lire le cadre : `unexpected interrupt
+  (vector n) on an exception vector` (elle passait pour `misaligned trap
+  frame`). Le vecteur 32 n'est un battement qu'en service : avant la prise
+  en main de l'APIC ou par `int 32`, c'est une interruption inattendue
+  (il était compté, puis la fin d'interruption paniquait).
+- **IOAPIC** : non touché (Silex n'emploie que MSI et MSI-X) ; une broche
+  laissée active par le micrologiciel, vers tout vecteur de 16 à 254,
+  finit en panique décrite ; le jalon 1.4 masquera toutes les broches.
+- **Registres de l'APIC typés** : `apic::read` et `apic::write` prennent un
+  `silex_apic::Register`, qui ne se construit que dans la bibliothèque
+  (décalage aligné sur 16 dans la page, MSR de 0x800 à 0x83F, testé pour
+  chaque registre, IRR et ISR compris) : l'argument de sûreté vaut par
+  construction. Nouveaux registres : version, ICR, `LVT_CMCI`,
+  `LVT_THERMAL`, `LVT_PERFORMANCE`, `LVT_LINT1`, `LVT_ERROR`, `isr_bit`,
+  `self_interrupt`.
+- **Exceptions AMD** : `#HV` (28), `#VC` (29) et `#SX` (30) nommées ; `#VC`
+  et `#SX` empilent un code d'erreur (manuel AMD vol. 2, rév. 3.38,
+  15.35.5 et 15.12.20), désormais dans `ERROR_CODE_VECTORS` et les points
+  d'entrée ; `#HV` n'en a pas (15.36.16).
+- **Adresse de faute exacte** : les scénarios `lowhalf` et `page-fault`
+  exigent une ligne qui *finit* par `cr2 0x1000` ou `cr2
+  0xffffffffd1000000` (`Expect::EndsWith`) ; `cr2 0x10000` n'est plus
+  accepté.
+- **Deux scénarios** : `interrupt-17` (interruption envoyée à soi par
+  l'ICR sur le vecteur 17) et `early-vector-32` ; 37 scénarios rapides, 31
+  variantes compilées, 38 avec le lent.
+- Manuel (développeur, référence, administrateur), README et conception
+  (révision 0.3.4 des décisions de l'APIC) mis à jour.
+
 ## 0.3.3 — 2026-12-08 · « Tables ACPI hors de la mémoire vive »
 
 - **Une table illisible n'arrête plus la recherche de la MADT** : une

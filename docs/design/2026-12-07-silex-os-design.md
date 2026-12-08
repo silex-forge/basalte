@@ -921,7 +921,9 @@ de plusieurs Gio par processus, à vérifier au jalon 1.5.
     d'entrée produits par `global_asm!` (macro et `.irp` : 256 points de
     16 octets alignés, table de leurs adresses en `.rodata`) ; la liste
     des exceptions à code d'erreur (`ERROR_CODE_VECTORS`, 8, 10 à 14, 17,
-    21 d'après la table 7-1 du SDM) est passée telle quelle à l'assembleur
+    21 d'après la table 7-1 du SDM ; *depuis 0.3.4*, 29 `#VC` et 30 `#SX`
+    d'après le manuel AMD, vol. 2, rév. 3.38, 15.35.5 et 15.12.20 — `#HV`,
+    28, n'en a pas, 15.36.16) est passée telle quelle à l'assembleur
     par des opérandes `const`, et un écart décale le cadre de 8 octets, ce
     que `trap` détecte (cadre non aligné sur 16 : panique). Chemin commun :
     15 registres empilés, `TrapFrame` de 176 octets (format testé dans
@@ -1060,6 +1062,39 @@ de plusieurs Gio par processus, à vérifier au jalon 1.5.
     démarrage.
   - *Vecteur parasite 255* : compté, sans fin d'interruption (SDM vol. 3A,
     13.9).
+  - *Révisé en 0.3.4, entrées de la LVT, vecteurs et registres* :
+    seule `LINT0` était masquée ; OVMF laisse `LINT1` en NMI non masquée,
+    et un micrologiciel peut laisser active toute autre entrée (CMCI,
+    capteur thermique, compteurs de performance, erreur) vers un vecteur de
+    son choix. `init` masque désormais toutes les entrées qui existent
+    (`silex_apic::lvt_entries`, d'après le champ « Max LVT Entry » du
+    registre de version, SDM vol. 3A, 13.4.8 et figure 13-8 : quatre
+    entrées architecturales, puis performance, thermique, CMCI ; écrire le
+    MSR d'une entrée absente est une faute en x2APIC, tableau 13-6) et les
+    relit (`apic: LVT entry … not masked`). Coût : NMI de `LINT1` (bouton
+    ou chien de garde d'une carte ancienne) perdues jusqu'à ce qu'un jalon
+    les arme ; une NMI levée autrement reste décrite. L'IOAPIC n'est pas
+    touché (Silex n'en use jamais, 4.2) : une broche laissée active par le
+    micrologiciel peut viser tout vecteur de 16 à 254 (0 à 15 sont
+    illégaux pour un APIC, 13.5.2) ; le jalon 1.4 masque toutes les broches
+    des IOAPIC de la MADT. D'ici là, et pour toute source oubliée, `trap`
+    lit le bit du vecteur dans l'ISR de l'APIC (`apic::in_service`) avant
+    toute chose : une exception n'en met pas, une interruption acceptée
+    si (13.8.4), une interruption parasite non (13.9). Une interruption en
+    service sur un vecteur d'exception est annoncée sans lire le cadre
+    (`unexpected interrupt (vector n) on an exception vector` : sans code
+    d'erreur, le cadre de 17, 21, 29 ou 30 est décalé, et elle était
+    jusque-là prise pour un cadre mal aligné ou pour l'exception) ; le
+    vecteur 32 n'est un battement qu'en service (avant la prise en main de
+    l'APIC ou par `int 32`, interruption inattendue, et non plus un
+    battement compté). Coût : une lecture de l'ISR par trappe (un `rdmsr`
+    en x2APIC, quelques dizaines de cycles), sans verrou. Scénarios
+    `interrupt-17` (interruption envoyée à soi par l'ICR sur 17) et
+    `early-vector-32`. Les accès aux registres prennent un
+    `silex_apic::Register`, qui ne se construit que dans la bibliothèque
+    (décalage aligné dans la page, MSR de 0x800 à 0x83F) : l'argument de
+    sûreté d'un accès vaut par construction, plus par la discipline de
+    l'appelant.
   - *Tables ACPI* lues par la projection physique : RSDP, XSDT et MADT sont
     en mémoire `AcpiReclaimable` ou `AcpiNvs`, que la projection couvre ;
     chaque plage est vérifiée projetée avant d'être lue, si bien qu'une

@@ -14,32 +14,105 @@
 
 use core::fmt;
 
-/// Décalages des registres de l'APIC local dans sa page (mode xAPIC).
-pub mod reg {
-    /// Identifiant de l'APIC local.
-    pub const ID: u32 = 0x20;
-    /// Priorité des tâches (TPR).
-    pub const TPR: u32 = 0x80;
-    /// Fin d'interruption (EOI), en écriture seule.
-    pub const EOI: u32 = 0xB0;
-    /// Vecteur parasite et activation logicielle (SVR).
-    pub const SVR: u32 = 0xF0;
-    /// Entrée de la minuterie dans la table des vecteurs locaux (LVT).
-    pub const LVT_TIMER: u32 = 0x320;
-    /// Entrée de la broche LINT0.
-    pub const LVT_LINT0: u32 = 0x350;
-    /// Compte initial de la minuterie.
-    pub const INITIAL_COUNT: u32 = 0x380;
-    /// Compte courant de la minuterie, en lecture seule.
-    pub const CURRENT_COUNT: u32 = 0x390;
-    /// Diviseur de la minuterie.
-    pub const DIVIDE_CONFIG: u32 = 0x3E0;
+/// Registre de l'APIC local. Ne se construit que dans ce module (les
+/// constantes de [`reg`], [`irr_bit`], [`isr_bit`]) : chacun est un
+/// décalage de la page de 4 Kio aligné sur 16 (mode xAPIC), et son MSR
+/// est `0x800 + décalage / 16` (mode x2APIC), si bien qu'un accès ne peut
+/// jamais sortir de la page ni de la plage des MSR de l'APIC.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Register(u16);
+
+impl Register {
+    /// Décalage dans la page des registres (mode xAPIC).
+    pub const fn offset(self) -> u32 {
+        self.0 as u32
+    }
+
+    /// MSR du registre en mode x2APIC : `0x800 + décalage / 16`.
+    pub const fn msr(self) -> u32 {
+        0x800 + (self.offset() >> 4)
+    }
 }
 
-/// MSR du registre de décalage xAPIC `offset` en mode x2APIC :
-/// `0x800 + offset / 16`.
-pub const fn x2apic_msr(offset: u32) -> u32 {
-    0x800 + (offset >> 4)
+/// Registres de l'APIC local (SDM vol. 3A, tableaux 13-1 et 13-6).
+pub mod reg {
+    use super::Register;
+
+    /// Identifiant de l'APIC local.
+    pub const ID: Register = Register(0x20);
+    /// Version, et nombre d'entrées de la LVT moins 1 (bits 16 à 23).
+    pub const VERSION: Register = Register(0x30);
+    /// Priorité des tâches (TPR).
+    pub const TPR: Register = Register(0x80);
+    /// Fin d'interruption (EOI), en écriture seule.
+    pub const EOI: Register = Register(0xB0);
+    /// Vecteur parasite et activation logicielle (SVR).
+    pub const SVR: Register = Register(0xF0);
+    /// Entrée de la LVT des erreurs machine corrigées (CMCI).
+    pub const LVT_CMCI: Register = Register(0x2F0);
+    /// Commande d'interruption (ICR), 32 bits bas ; MSR de 64 bits en
+    /// x2APIC. L'écriture envoie l'interruption.
+    pub const ICR: Register = Register(0x300);
+    /// Entrée de la minuterie dans la table des vecteurs locaux (LVT).
+    pub const LVT_TIMER: Register = Register(0x320);
+    /// Entrée du capteur thermique.
+    pub const LVT_THERMAL: Register = Register(0x330);
+    /// Entrée des compteurs de performance.
+    pub const LVT_PERFORMANCE: Register = Register(0x340);
+    /// Entrée de la broche LINT0.
+    pub const LVT_LINT0: Register = Register(0x350);
+    /// Entrée de la broche LINT1.
+    pub const LVT_LINT1: Register = Register(0x360);
+    /// Entrée des erreurs internes de l'APIC.
+    pub const LVT_ERROR: Register = Register(0x370);
+    /// Compte initial de la minuterie.
+    pub const INITIAL_COUNT: Register = Register(0x380);
+    /// Compte courant de la minuterie, en lecture seule.
+    pub const CURRENT_COUNT: Register = Register(0x390);
+    /// Diviseur de la minuterie.
+    pub const DIVIDE_CONFIG: Register = Register(0x3E0);
+
+    /// Tous les registres nommés.
+    pub const ALL: [Register; 16] = [
+        ID,
+        VERSION,
+        TPR,
+        EOI,
+        SVR,
+        LVT_CMCI,
+        ICR,
+        LVT_TIMER,
+        LVT_THERMAL,
+        LVT_PERFORMANCE,
+        LVT_LINT0,
+        LVT_LINT1,
+        LVT_ERROR,
+        INITIAL_COUNT,
+        CURRENT_COUNT,
+        DIVIDE_CONFIG,
+    ];
+}
+
+/// Entrées de la LVT dans l'ordre où les générations les ont ajoutées :
+/// les quatre du Pentium, puis compteurs de performance (P6), capteur
+/// thermique (Pentium 4), CMCI (Nehalem) (SDM vol. 3A, 13.4.8 et 13.5.1).
+const LVT_ENTRIES: [Register; 7] = [
+    reg::LVT_TIMER,
+    reg::LVT_LINT0,
+    reg::LVT_LINT1,
+    reg::LVT_ERROR,
+    reg::LVT_PERFORMANCE,
+    reg::LVT_THERMAL,
+    reg::LVT_CMCI,
+];
+
+/// Entrées de la LVT qui existent d'après le registre de version `version`
+/// (bits 16 à 23 : nombre d'entrées moins 1) : les quatre architecturales
+/// au moins, sept au plus. Écrire une entrée absente fait fauter en mode
+/// x2APIC (MSR réservé), d'où ce compte.
+pub fn lvt_entries(version: u32) -> &'static [Register] {
+    let count = ((version >> 16) & 0xFF) as usize + 1;
+    &LVT_ENTRIES[..count.clamp(4, LVT_ENTRIES.len())]
 }
 
 /// MSR `IA32_APIC_BASE`.
@@ -112,15 +185,37 @@ pub fn spurious_register(vector: u8) -> u32 {
     SVR_ENABLE | u32::from(vector)
 }
 
+/// Valeur de l'ICR qui envoie au processeur lui-même une interruption
+/// fixe sur `vector` (SDM vol. 3A, figure 13-12 : niveau « assert », bit
+/// 14 ; raccourci « soi », bits 18-19 à 01). Sert aux autotests.
+pub fn self_interrupt(vector: u8) -> u32 {
+    u32::from(vector) | (1 << 14) | (1 << 18)
+}
+
 /// Bit 16 d'une entrée de la LVT : masquée.
 pub const LVT_MASKED: u32 = 1 << 16;
-/// Décalage du registre IRR qui porte le vecteur `vector` et masque de
-/// son bit : 32 vecteurs par registre, de 0x200 (vecteurs 0 à 31) à 0x270
-/// (224 à 255). Un bit à 1 : interruption acceptée par l'APIC, pas encore
-/// servie (SDM vol. 3A, 13.8.4).
-pub fn irr_bit(vector: u8) -> (u32, u32) {
-    let v = u32::from(vector);
-    (0x200 + 0x10 * (v / 32), 1 << (v % 32))
+/// Registre IRR qui porte le vecteur `vector` et masque de son bit : 32
+/// vecteurs par registre, de 0x200 (vecteurs 0 à 31) à 0x270 (224 à 255).
+/// Un bit à 1 : interruption acceptée par l'APIC, pas encore servie (SDM
+/// vol. 3A, 13.8.4).
+pub fn irr_bit(vector: u8) -> (Register, u32) {
+    vector_bit(0x200, vector)
+}
+
+/// Registre ISR qui porte le vecteur `vector` et masque de son bit : de
+/// 0x100 à 0x170. Un bit à 1 : interruption servie, fin pas encore
+/// signalée (SDM vol. 3A, 13.8.4).
+pub fn isr_bit(vector: u8) -> (Register, u32) {
+    vector_bit(0x100, vector)
+}
+
+/// Bit du vecteur `vector` dans la suite de huit registres qui commence à
+/// `base` (0x100 ou 0x200).
+fn vector_bit(base: u16, vector: u8) -> (Register, u32) {
+    (
+        Register(base + 0x10 * u16::from(vector / 32)),
+        1 << (vector % 32),
+    )
 }
 
 /// MSR `IA32_PAT` : huit types de mémoire, un par octet (3 bits).

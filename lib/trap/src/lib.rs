@@ -92,10 +92,11 @@ pub struct Exception {
 
 /// Vecteurs des exceptions pour lesquelles le processeur empile un code
 /// d'erreur (SDM vol. 3A, tableau 7-1) : `#DF`, `#TS`, `#NP`, `#SS`, `#GP`,
-/// `#PF`, `#AC`, `#CP`. Les points d'entrée du noyau en suivent la même
+/// `#PF`, `#AC`, `#CP` ; et, chez AMD (APM vol. 2, 24593 rév. 3.38,
+/// 15.35.5 et 15.12.20), `#VC` et `#SX`. Les points d'entrée du noyau en suivent la même
 /// liste ; un écart décale le cadre, ce que le noyau détecte (pile mal
 /// alignée).
-pub const ERROR_CODE_VECTORS: [u8; 8] = [8, 10, 11, 12, 13, 14, 17, 21];
+pub const ERROR_CODE_VECTORS: [u8; 10] = [8, 10, 11, 12, 13, 14, 17, 21, 29, 30];
 
 const fn exc(mnemonic: &'static str, name: &'static str, error_code: bool) -> Exception {
     Exception {
@@ -105,8 +106,10 @@ const fn exc(mnemonic: &'static str, name: &'static str, error_code: bool) -> Ex
     }
 }
 
-/// Exceptions 0 à 21 (SDM vol. 3A, tableau 7-1) ; 22 à 31 sont réservées.
-const EXCEPTIONS: [Exception; 22] = [
+/// Exceptions 0 à 31 : 0 à 21 d'après le SDM (vol. 3A, tableau 7-1), 28 à
+/// 30 d'après AMD (APM vol. 2, tableau 8-1, 8.2.21 à 8.2.23) ; les autres
+/// sont réservées.
+const EXCEPTIONS: [Exception; 32] = [
     exc("#DE", "divide error", false),
     exc("#DB", "debug exception", false),
     exc("NMI", "non-maskable interrupt", false),
@@ -129,17 +132,26 @@ const EXCEPTIONS: [Exception; 22] = [
     exc("#XM", "SIMD floating-point exception", false),
     exc("#VE", "virtualization exception", false),
     exc("#CP", "control protection exception", true),
+    RESERVED,
+    RESERVED,
+    RESERVED,
+    RESERVED,
+    RESERVED,
+    RESERVED,
+    exc("#HV", "hypervisor injection exception", false),
+    exc("#VC", "VMM communication exception", true),
+    exc("#SX", "security exception", true),
+    RESERVED,
 ];
 
+/// Exception réservée, sans code d'erreur.
+const RESERVED: Exception = exc("--", "reserved exception", false);
+
 /// L'exception du vecteur `vector`, `None` au-delà de 31 (interruption).
-/// Les vecteurs 22 à 31, réservés par Intel, sont décrits comme une
-/// exception réservée, sans code d'erreur.
+/// Les vecteurs réservés sont décrits comme une exception réservée, sans
+/// code d'erreur.
 pub fn exception(vector: u8) -> Option<Exception> {
-    match vector {
-        0..=21 => Some(EXCEPTIONS[usize::from(vector)]),
-        22..=31 => Some(exc("--", "reserved exception", false)),
-        _ => None,
-    }
+    EXCEPTIONS.get(usize::from(vector)).copied()
 }
 
 /// Vrai si le processeur empile un code d'erreur pour `vector`.
@@ -293,26 +305,37 @@ pub const LAST_FREE_VECTOR: u8 = 254;
 /// bas sont à 1, comme l'exigent les P6 et Pentium (SDM vol. 3A, 13.9).
 pub const SPURIOUS_VECTOR: u8 = 255;
 
+/// Premier vecteur qu'un APIC peut livrer : 0 à 15 sont illégaux pour
+/// lui, 16 à 31 ne le sont pas (SDM vol. 3A, 13.5.2).
+pub const FIRST_APIC_VECTOR: u8 = 16;
+
 /// Rôle d'un vecteur.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VectorKind {
-    /// 0 à 31 : exceptions du processeur.
+    /// 0 à 31, sans bit en service à l'APIC : exception du processeur.
     Exception,
-    /// 32 : minuterie de l'APIC local.
+    /// 32, en service à l'APIC : minuterie de l'APIC local.
     Timer,
-    /// 33 à 254 : libres (interruptions MSI à venir) ; inattendus.
-    Free,
-    /// 255 : interruption parasite de l'APIC local.
+    /// 255 sans bit en service : interruption parasite de l'APIC local.
     Spurious,
+    /// Tout le reste : interruption matérielle d'un vecteur qui n'a pas de
+    /// gestionnaire (en service à l'APIC, y compris de 16 à 31, où elle
+    /// arrive sans code d'erreur), ou vecteur 32 et plus hors service
+    /// (`int` logiciel, minuterie avant la prise en main de l'APIC).
+    Unexpected,
 }
 
-/// Rôle du vecteur `vector`.
-pub fn classify(vector: u8) -> VectorKind {
-    match vector {
-        0..=31 => VectorKind::Exception,
-        TIMER_VECTOR => VectorKind::Timer,
-        SPURIOUS_VECTOR => VectorKind::Spurious,
-        _ => VectorKind::Free,
+/// Rôle du vecteur `vector` ; `in_service` : son bit est à 1 dans le
+/// registre ISR de l'APIC local (interruption acceptée, pas encore close ;
+/// une exception ni une interruption parasite n'en mettent, SDM vol. 3A,
+/// 13.8.4 et 13.9).
+pub fn classify(vector: u8, in_service: bool) -> VectorKind {
+    match (vector, in_service) {
+        (TIMER_VECTOR, true) => VectorKind::Timer,
+        (SPURIOUS_VECTOR, false) => VectorKind::Spurious,
+        (v, true) if v >= FIRST_APIC_VECTOR => VectorKind::Unexpected,
+        (0..=31, _) => VectorKind::Exception,
+        _ => VectorKind::Unexpected,
     }
 }
 
