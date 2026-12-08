@@ -563,7 +563,7 @@ fn the_table_is_full_at_32767_handles() {
     let root = k.root();
     let e = k.sys_endpoint_create(root).unwrap();
     let mut last = Ok(0);
-    let mut n = 2; // indice 1 : soi ; indice 2 : `e`.
+    let mut n = 8; // indice 1 : soi ; 2 à 7 : réservés ; indice 8 : `e`.
     while last.is_ok() {
         last = k.sys_handle_duplicate(root, e, SEND, 0, 0);
         n += 1;
@@ -1538,20 +1538,58 @@ fn too_many_exclusions_install_no_device_root() {
     assert_eq!(k.install_device_root(12, []), Err(Error::InvalidArgument));
 }
 
+/// Relecture de 0.4.0 (I3) : les indices figés 2 à 7 de la racine sont
+/// réservés. Une capacité absente (arène, racine des périphériques)
+/// laisse son indice vide pour toujours ; un objet créé ensuite ne s'y
+/// pose jamais ; une capacité se pose à son indice dans n'importe quel
+/// ordre ; une poignée de départ fermée ne rend pas son indice.
 #[test]
-fn the_boot_capabilities_take_their_fixed_indices_in_order() {
-    let mut k = kernel_with_arena(256);
-    // L'arène (3) posée, la racine des périphériques (2) ne peut plus
-    // l'être : les indices figés se posent dans l'ordre, et rien ne reste.
-    let before = (k.account(k.root()), k.machine.free_frames());
-    assert_eq!(k.install_device_root(40, []), Err(Error::Busy));
-    assert_eq!((k.account(k.root()), k.machine.free_frames()), before);
-    k.install_interrupt_root(33, 35, 0).unwrap();
+fn the_boot_indices_are_reserved_whatever_is_absent_or_closed() {
+    let mut k = kernel(256);
     let root = k.root();
+    k.install_interrupt_root(33, 35, 0).unwrap();
+    let index = |h: u64| h & u64::from(MAX_HANDLE_INDEX);
+    let mut made = Vec::new();
+    for _ in 0..8 {
+        let h = k.sys_endpoint_create(root).unwrap();
+        assert!(index(h) > 7, "objet dynamique à l'indice {}", index(h));
+        made.push(h);
+    }
+    for i in [2, 3, 4, 6, 7] {
+        assert_eq!(k.lookup(root, i).map(|_| ()), Err(Error::InvalidHandle));
+    }
+    // Hors d'ordre : la racine des périphériques et l'arène après 5, puis
+    // l'indice 4 (tampon d'image du jalon 1.5).
+    k.install_device_root(40, []).unwrap();
+    k.machine.add_ram(ARENA, ARENA + ARENA_PAGES * PAGE);
+    k.install_arena(ARENA, ARENA_PAGES).unwrap();
     assert_eq!(
-        k.lookup(root, IRQ_ROOT).unwrap().otype,
-        ObjectType::Interrupt
+        k.lookup(root, DEVICE_ROOT).unwrap().otype,
+        ObjectType::Memory
     );
+    assert_eq!(k.lookup(root, 3).unwrap().otype, ObjectType::Memory);
+    let obj = k.lookup(root, made[0]).unwrap().object;
+    k.insert_at(root.0, 4, obj, ObjectType::Endpoint, Rights::SEND)
+        .unwrap();
+    assert_eq!(k.lookup(root, 4).unwrap().object, obj);
+    // Un indice réservé occupé : `Busy` ; hors réserve : refusé aussi.
+    assert_eq!(
+        k.insert_at(root.0, 4, obj, ObjectType::Endpoint, Rights::SEND)
+            .map(|_| ()),
+        Err(Error::Busy)
+    );
+    assert_eq!(
+        k.insert_at(root.0, 8, obj, ObjectType::Endpoint, Rights::SEND)
+            .map(|_| ()),
+        Err(Error::InvalidArgument)
+    );
+    // Fermée, la racine des interruptions ne rend pas son indice.
+    k.sys_handle_close(root, IRQ_ROOT).unwrap();
+    for _ in 0..4 {
+        let h = k.sys_endpoint_create(root).unwrap();
+        assert!(index(h) > 7, "indice {} resservi", index(h));
+    }
+    check(&k, &[root]);
 }
 
 #[test]

@@ -149,6 +149,10 @@ pub mod layout {
 
 use layout::*;
 
+/// Dernier indice figé de la table racine (`INIT_SELF` à
+/// `INIT_ACPI_TABLES`) : ces cases ne servent qu'à leur capacité.
+const LAST_BOOT_INDEX: u64 = silex_abi::INIT_ACPI_TABLES as u64;
+
 /// Quota minimal d'un processus : répertoire de sa table, première page de
 /// poignées, racine de son espace d'adressage (l'objet lui-même est payé
 /// par son créateur).
@@ -224,6 +228,11 @@ impl<M: Machine> Kernel<M> {
         );
         k.set_account(root, Account::new(limit));
         k.init_process(root, 0)?;
+        // Indices figés des capacités de départ : servis tout de suite,
+        // vides, hors de la liste des cases libres, pour toujours.
+        while k.r(root + P_NEXT_INDEX) <= LAST_BOOT_INDEX {
+            k.fresh_slot(root)?;
+        }
         Ok(k)
     }
 
@@ -622,10 +631,10 @@ impl<M: Machine> Kernel<M> {
         Ok(slot)
     }
 
-    /// Pose dans la table de `p`, à l'indice `index` encore jamais servi,
-    /// une poignée vers `obj` ; les indices sautés deviennent des cases
-    /// libres. Sert aux indices figés des capacités de départ ; `Busy` si
-    /// l'indice a déjà servi.
+    /// Pose dans la table de la racine `p`, à l'indice figé `index` (2 à
+    /// 7, réservés à sa création), une poignée vers `obj`, dans n'importe
+    /// quel ordre ; `Busy` si la case est occupée, `InvalidArgument` hors
+    /// de la réserve ou hors de la racine.
     pub(crate) fn insert_at(
         &mut self,
         p: u64,
@@ -634,15 +643,13 @@ impl<M: Machine> Kernel<M> {
         otype: ObjectType,
         rights: Rights,
     ) -> Result<Handle, Error> {
-        if index < self.r(p + P_NEXT_INDEX) {
+        if p != self.root || !(2..=LAST_BOOT_INDEX).contains(&index) {
+            return Err(Error::InvalidArgument);
+        }
+        let slot = self.slot_of(p, index).ok_or(Error::InvalidArgument)?;
+        if self.r(slot + S_OBJECT) != 0 {
             return Err(Error::Busy);
         }
-        while self.r(p + P_NEXT_INDEX) < index {
-            let skipped = self.fresh_slot(p)?;
-            self.w(skipped + S_FREE, self.r(p + P_FREE_SLOT));
-            self.w(p + P_FREE_SLOT, skipped);
-        }
-        let slot = self.fresh_slot(p)?;
         Ok(self.fill(slot, p, obj, otype, rights, 0))
     }
 
@@ -709,7 +716,8 @@ impl<M: Machine> Kernel<M> {
         let gen_index = self.r(slot + S_GEN);
         let generation = (gen_index & 0xFFFF_FFFF) + 1;
         self.w(slot + S_GEN, (gen_index & !0xFFFF_FFFF) | generation);
-        if generation <= u64::from(MAX_GENERATION) && self.flags(p) & FLAG_DEAD == 0 {
+        let reserved = p == self.root && gen_index >> 32 <= LAST_BOOT_INDEX;
+        if generation <= u64::from(MAX_GENERATION) && self.flags(p) & FLAG_DEAD == 0 && !reserved {
             self.w(slot + S_FREE, self.r(p + P_FREE_SLOT));
             self.w(p + P_FREE_SLOT, slot);
         }

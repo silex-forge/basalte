@@ -117,7 +117,8 @@ pub static KERNEL: SpinLock<Option<Kernel<KernelMachine>>> = SpinLock::new(None)
 /// Crée le processus racine : son compte reçoit les trames libres moins
 /// la réserve du noyau (une page par tranche de 2 Mio de mémoire vive,
 /// 16 pages, 18 par processeur annoncé). Pose ensuite ses capacités de
-/// départ, dans l'ordre de leurs indices : racine des périphériques (sauf
+/// départ à leurs indices figés (réservés dès la création de la racine,
+/// posés dans n'importe quel ordre) : racine des périphériques (sauf
 /// carte incomplète, où une région de mémoire vive pourrait passer pour
 /// un périphérique), arène DMA, racine des interruptions. Panique décrite
 /// sans trame.
@@ -201,6 +202,16 @@ pub fn self_test() {
     let proc = k
         .process_of(root, test)
         .unwrap_or_else(|e| panic!("caps: process_of: {e:?}"));
+    // Indices figés réservés : un objet créé ne s'y pose jamais, et l'arène
+    // absente (carte réduite) laisse son indice vide.
+    expect(
+        test & 0x7FFF > u64::from(silex_abi::INIT_ACPI_TABLES),
+        "object created at a boot index",
+    );
+    expect(
+        k.lookup(root, u64::from(silex_abi::INIT_DMA_ARENA)).is_ok() == frames::arena().is_some(),
+        "arena index not as installed",
+    );
     handles(k, root, proc);
     projections(k, root, test, proc);
     devices(k, root);

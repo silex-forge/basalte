@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.4.4 — 2026-12-08 · « Indices de départ réservés »
+
+- **Défaut corrigé** : `insert_at` rendait libres les indices sautés de
+  la table racine. Le premier objet créé par la racine prenait l'indice 4
+  (tampon d'image, posé après le 5), et une arène ou une racine des
+  périphériques absente laissait son indice au prochain objet du même
+  type.
+- Les indices 1 (`INIT_SELF`) à 7 (`INIT_ACPI_TABLES`) de la racine sont
+  servis vides à sa création, hors de la liste des cases libres, et n'y
+  entrent jamais, même fermés ; `insert_at` pose à l'un d'eux, dans
+  n'importe quel ordre (`Busy` si la case est occupée, `InvalidArgument`
+  hors de la réserve). Une capacité absente se lit `InvalidHandle` pour
+  toujours.
+- Tests : absences de l'arène et de la racine des périphériques, ordre
+  libre, poignée de départ fermée ; autotest `caps: ok` étendu (objet
+  créé au-delà de 7, indice de l'arène occupé si et seulement si elle
+  existe), qui échoue sous `boot` et `unmapped` avec le comportement de
+  0.4.3. Chaque contrôle montré capable d'échouer.
+- Conception (6.3), référence (`caps: ok`, `dma: none`, `TableFull`) mises
+  à jour.
+
 ## 0.4.3 — 2026-12-08 · « Un espace qui meurt est d'abord retiré »
 
 - **Défaut corrigé** : à la mort d'un processus, ses tables de pages et

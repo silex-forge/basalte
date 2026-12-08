@@ -1833,9 +1833,9 @@ client avant 1.6.
     chemin que la faute de page du jalon 1.5 empruntera ; les nœuds de l'arbre et la trame sont pris
     sans nouveau débit (déjà promis). Coût : aucun.
   - *Indices figés des capacités de départ* : `insert_at` pose une
-    poignée à un indice jamais servi de la table, les indices sautés
-    devenant des cases libres. L'arène est à l'indice 3 de la racine dès
-    0.3.11 ; la racine des périphériques prendra l'indice 2 (tâche 6).
+    poignée à un indice figé de la racine. Depuis 0.4.4, les indices 1 à 7
+    sont réservés à la création de la racine (voir les corrections après
+    relecture, I3).
   - *Parcours des tables des processus dans `silex-cap`*, pas par le
     `Mapper` de `silex-paging` : celui-ci emprunte séparément l'allocateur
     et l'accès aux tables, alors qu'ici les deux passent par la même
@@ -1896,9 +1896,9 @@ client avant 1.6.
     quota ne consomme pas de vecteur) ; identifiant APIC du cœur 0 lu dans
     son registre au démarrage. `silex-cap` dépend de `silex-apic` pour
     l'encodage MSI (une seule définition, testée).
-  - *Capacités de départ posées dans l'ordre de leurs indices* (2, 3, 5) :
-    `insert_at` refuse un indice déjà servi (`Busy`), et un objet tenu par
-    le noyau qui n'a pas trouvé sa place meurt aussitôt.
+  - *Capacités de départ à leurs indices figés* (2, 3, 5) : `insert_at`
+    refuse une case occupée (`Busy`), et un objet tenu par le noyau qui
+    n'a pas trouvé sa place meurt aussitôt. Ordre libre depuis 0.4.4.
   - *Scénario `quota-exhaust`* : le processus reçoit tout ce que la
     racine peut donner et prend ses pages par `Kernel::back_page`
     (512 pages par `Memory`, puis de moitié en moitié jusqu'à une). Ce
@@ -2048,6 +2048,23 @@ client avant 1.6.
     `caps: ok`. Coût : au plus 16 Mio écrits par dérivation depuis la
     racine (toute l'arène), sous le verrou ; le gestionnaire de l'arène
     (jalon 1.7) découpe en plages de la taille des tampons.
+  - *Indices figés non réservés* (0.4.0) : `insert_at` mettait les
+    indices sautés dans la liste des cases libres ; l'indice 4 (tampon
+    d'image, posé après le 5) était pris par le premier objet créé par la
+    racine, et une arène ou une racine des périphériques absente laissait
+    son indice à un objet quelconque du même type, que `init` aurait pris
+    pour elle. Décision : les indices 1 (`INIT_SELF`) à 7
+    (`INIT_ACPI_TABLES`) de la racine sont servis vides dès sa création,
+    hors de la liste des cases libres, et n'y entrent jamais, même
+    fermés ; `insert_at` ne pose qu'à un de ces indices, d'une case vide,
+    dans n'importe quel ordre. Une capacité absente se lit
+    `InvalidHandle` pour toujours. Preuves : test de l'hôte (absences de
+    l'arène et de la racine des périphériques, ordre libre, poignée de
+    départ fermée), autotest `caps: ok` (l'objet créé par la racine est
+    au-delà de 7 ; l'indice 3 occupé si et seulement si l'arène existe ;
+    le comportement de 0.4.0 y échoue sous `boot` et `unmapped`). Coût :
+    six cases (une page de cases de toute façon prise) ; la table racine
+    a 32 761 poignées dynamiques au lieu de 32 766.
 - **Silences et contradictions tranchés par les plans des jalons 1.4 à
   1.8 (6.3).** Numérotation commune avec les tableaux de 4.2, 4.3, 4.4,
   4.6 et 6.2 (et la décision 9 en 4.7).
