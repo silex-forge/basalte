@@ -1,5 +1,32 @@
 # Changelog
 
+## 0.4.42 — 2026-12-08 · « Sceau borné, mort d'une mémoire par pas »
+
+Jalon 1.5, tâche 7 (suite) : plus aucun travail proportionnel à la taille
+d'une mémoire dans un appel ni dans un pas du démontage.
+
+- **`silex-memobj`** : `free_step`, un pas de la libération d'un arbre de
+  pages (une page passée par un rappel puis rendue, ou le plus grand
+  sous-arbre vide sauté ; nœuds vidés rendus), au plus `hauteur + 1`
+  trames par pas.
+- **`silex-cap`** : le sceau scelle au plus 512 pages par appel ; dès le
+  premier pas la source est en cours de scellement (`FLAG_SEALING`, plus
+  jamais inscriptible) ; `memory_map` et `memory_protect` exécutables
+  rendent `WouldBlock` sans rien projeter tant qu'il n'est pas fini. Un
+  sceau qui manque de trame (`OutOfMemory`) garde son travail et reprend
+  au prochain appel (il ne rend plus les alias déjà scellés).
+- La mort d'une mémoire anonyme entre dans la liste de travail du cœur
+  (`dying`), servie par `reap` avant les processus, une unité par pas de
+  `free_step` ; une page scellée retrouve son alias inscriptible, est
+  mise à zéro, puis rendue ; le compte est remboursé à la fin.
+- Noyau : les autotests servent la liste de travail (`settle`) avant de
+  compter les trames rendues ou les alias rendus.
+- Tests de l'hôte : sceau de 1 300 pages en trois appels sans rien
+  projeter, source non inscriptible dès le premier pas ; sceau repris
+  après un manque de trame ; mort d'une mémoire de 1 300 pages en plus de
+  20 services de 64 unités, remboursée à la fin ; libération par pas d'un
+  arbre de hauteur 3 creux.
+
 ## 0.4.41 — 2026-12-08 · « Pages prises à la demande, travail borné par appel »
 
 Jalon 1.5, tâche 7 (suite) : pages paresseuses, `memory_unmap` et

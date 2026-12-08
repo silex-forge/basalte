@@ -976,6 +976,8 @@ fn random_handle_operations_keep_every_list_consistent() {
                 }
             };
             seen[op] += u32::from(ok);
+            // Le noyau sert la liste de travail à chaque décision.
+            k.reap(0, REAP_STEP);
             // Une faute de page, le plus souvent dans une projection.
             let n = k.map_count(p.0);
             let r = &mut faults.0;
@@ -1123,6 +1125,7 @@ fn memory_create_charges_pages_and_nodes_up_front_and_refunds_them() {
         k.back_frame(cap.object, i).unwrap();
     }
     k.sys_handle_close(&root, m).unwrap();
+    settle(&mut k);
     assert_eq!((k.account(&root), k.machine.free_frames()), start);
 }
 
@@ -1152,6 +1155,7 @@ fn memory_create_refuses_bad_sizes_flags_and_a_foreign_account_without_manage() 
     let m = k.sys_memory_create(&root, 4, 0, child).unwrap();
     assert_eq!(k.account(&cp).used, MIN_PROCESS_QUOTA + 4 + 1 + 1);
     k.sys_handle_close(&root, m).unwrap();
+    settle(&mut k);
     assert_eq!(k.account(&cp).used, MIN_PROCESS_QUOTA);
     // Sans `MANAGE` sur le compte désigné : refusé.
     let weak = k
@@ -1210,6 +1214,7 @@ fn a_window_shares_the_frames_of_its_source_and_keeps_it_alive() {
     assert_eq!(k.back_frame(wwo, 0).unwrap(), f);
     k.sys_handle_close(&root, w).unwrap();
     k.sys_handle_close(&root, ww).unwrap();
+    settle(&mut k);
     assert_eq!((k.account(&root), k.machine.free_frames()), start);
 }
 
@@ -1479,6 +1484,7 @@ fn a_destroyed_memory_stays_mapped_and_its_frames_come_back_at_the_last_unmap() 
     // Deux pages, leur nœud, la page de slab de l'objet `Memory` (racine),
     // celle de la dernière projection (enfant), la page de sa table des
     // projections, et les trois tables devenues vides (niveaux 3, 2 et 1).
+    settle(&mut k);
     assert_eq!(k.machine.free_frames(), free + 2 + 1 + 1 + 1 + 1 + 3);
     assert!(
         k.machine
@@ -3036,6 +3042,8 @@ fn sealing_takes_every_page_and_seals_each_kernel_alias_until_the_frames_are_fre
     // trame soit mise à zéro et rendue (la machine panique sinon).
     k.sys_memory_unmap(&root, me, VA, 16).unwrap();
     k.sys_handle_close(&root, s).unwrap();
+    // Morte par pas, dans la liste de travail du démontage.
+    settle(&mut k);
     assert!(k.machine.sealed.is_empty());
     for f in frames {
         assert!(k.machine.events.contains(&Event::Free(f)));
@@ -3043,8 +3051,14 @@ fn sealing_takes_every_page_and_seals_each_kernel_alias_until_the_frames_are_fre
     k.put(root);
 }
 
+/// Un sceau que le noyau ne peut pas finir (plus de trame pour découper
+/// une grande page de la projection physique) ne projette rien ; la source
+/// reste en cours de scellement (jamais plus inscriptible : un sceau
+/// commencé ne se défait pas) et un nouvel appel reprend où il s'était
+/// arrêté. La mort de la mémoire rend inscriptibles les alias déjà
+/// scellés.
 #[test]
-fn a_seal_the_kernel_cannot_finish_maps_nothing_and_unseals_what_it_did() {
+fn a_seal_the_kernel_cannot_finish_maps_nothing_and_resumes_later() {
     let mut k = kernel(256);
     let root = k.root();
     let me = u64::from(silex_abi::INIT_SELF);
@@ -3054,19 +3068,22 @@ fn a_seal_the_kernel_cannot_finish_maps_nothing_and_unseals_what_it_did() {
         k.sys_memory_map(&root, me, s, VA, 0, 4, R | X),
         Err(Error::OutOfMemory)
     );
-    assert!(k.machine.sealed.is_empty(), "rien ne reste scellé à moitié");
-    assert_eq!(k.translate(&root, VA), None, "rien de projeté");
-    // Pas scellée : encore inscriptible.
-    k.sys_memory_map(&root, me, s, VA, 0, 4, R | W).unwrap();
-    k.sys_memory_unmap(&root, me, VA, 4).unwrap();
-    // `memory_protect` vers l'exécution scelle de même, et échoue de même.
+    assert_eq!(k.machine.sealed.len(), 2, "le travail fait reste");
+    assert_eq!(k.map_count(root.0), 0, "rien de projeté");
+    // Plus jamais inscriptible.
+    assert_eq!(
+        k.sys_memory_map(&root, me, s, VA, 0, 4, R | W),
+        Err(Error::AccessDenied)
+    );
+    // `memory_protect` vers l'exécution reprend le sceau, et échoue de
+    // même sans rien changer.
     k.sys_memory_map(&root, me, s, VA, 0, 4, R).unwrap();
     k.machine.seal_budget = Some(1);
     assert_eq!(
         k.sys_memory_protect(&root, me, VA, 4, R | X),
         Err(Error::OutOfMemory)
     );
-    assert!(k.machine.sealed.is_empty());
+    assert_eq!(k.machine.sealed.len(), 3);
     assert_eq!(k.user_fault(&root, VA, R | X), Err(Error::AccessDenied));
     touch(&mut k, &root, VA, 1, R);
     assert_ne!(
@@ -3075,9 +3092,92 @@ fn a_seal_the_kernel_cannot_finish_maps_nothing_and_unseals_what_it_did() {
         "pas exécutable"
     );
     k.machine.seal_budget = None;
-    k.sys_memory_protect(&root, me, VA, 4, R | X).unwrap();
+    assert_eq!(k.sys_memory_protect(&root, me, VA, 4, R | X), Ok(4));
+    assert_eq!(k.machine.sealed.len(), 4);
+    // Une mémoire morte en cours de scellement rend ses alias.
+    let t = k.sys_memory_create(&root, 4, 0, 0).unwrap();
+    k.machine.seal_budget = Some(2);
+    assert_eq!(
+        k.sys_memory_map(&root, me, t, VA + 8 * PAGE, 0, 4, R | X),
+        Err(Error::OutOfMemory)
+    );
+    assert_eq!(k.machine.sealed.len(), 6);
+    k.sys_handle_close(&root, t).unwrap();
+    settle(&mut k);
     assert_eq!(k.machine.sealed.len(), 4);
     k.put(root);
+}
+
+/// Le sceau prend au plus 512 pages par appel : `memory_map` exécutable
+/// rend `WouldBlock` sans rien projeter tant qu'il n'est pas fini, et la
+/// source n'est plus inscriptible dès le premier pas.
+#[test]
+fn a_seal_takes_at_most_512_pages_per_call_and_maps_nothing_until_done() {
+    let pages = if cfg!(miri) { 600 } else { 1300 };
+    let mut k = kernel(pages as usize + 64);
+    let root = k.root();
+    let me = u64::from(silex_abi::INIT_SELF);
+    let s = k.sys_memory_create(&root, pages, 0, 0).unwrap();
+    let mut calls = 0;
+    loop {
+        calls += 1;
+        let before = k.machine.sealed.len() as u64;
+        match k.sys_memory_map(&root, me, s, VA, 0, pages, R | X) {
+            Ok(()) => break,
+            Err(e) => assert_eq!(e, Error::WouldBlock),
+        }
+        assert_eq!(k.machine.sealed.len() as u64, before + 512);
+        assert_eq!(k.map_count(root.0), 0, "rien de projeté");
+        assert_eq!(
+            k.sys_memory_map(&root, me, s, VA + (2 << 30), 0, 1, R | W),
+            Err(Error::AccessDenied),
+            "plus inscriptible dès le premier pas"
+        );
+        check(&k, &[&root]);
+    }
+    assert_eq!(calls, pages.div_ceil(512));
+    assert_eq!(k.machine.sealed.len() as u64, pages);
+    check(&k, &[&root]);
+}
+
+/// La mort d'une mémoire passe par la liste de travail du démontage : au
+/// plus `REAP_STEP` pas (une page et les nœuds qu'elle vide, ou un
+/// sous-arbre vide sauté) à chaque service ; ses trames ne reviennent
+/// qu'après la dernière projection, et son compte n'est remboursé qu'à la
+/// fin.
+#[test]
+fn a_dying_memory_returns_its_frames_by_bounded_steps() {
+    let pages = if cfg!(miri) { 300 } else { 1300 };
+    let mut k = kernel(pages as usize + 64);
+    let root = k.root();
+    let start = (k.account(&root), k.machine.free_frames());
+    let me = u64::from(silex_abi::INIT_SELF);
+    let s = k.sys_memory_create(&root, pages, 0, 0).unwrap();
+    k.sys_memory_map(&root, me, s, VA, 0, pages, R | W).unwrap();
+    touch(&mut k, &root, VA, pages, R | W);
+    k.sys_handle_close(&root, s).unwrap();
+    // Tenue par sa projection : rien ne part.
+    assert!(!k.reap(0, REAP_STEP));
+    let mut done = 0;
+    while done < pages {
+        done += k
+            .sys_memory_unmap(&root, me, VA + done * PAGE, pages - done)
+            .unwrap();
+    }
+    let mut calls = 0;
+    loop {
+        let free = k.machine.free_frames();
+        let more = k.reap(0, REAP_STEP);
+        assert!(k.machine.free_frames() - free <= 3 * REAP_STEP as usize);
+        calls += 1;
+        if !more {
+            break;
+        }
+        assert_ne!(k.account(&root), start.0, "remboursée à la fin seulement");
+    }
+    assert!(calls > pages / REAP_STEP, "{calls} services");
+    assert_eq!((k.account(&root), k.machine.free_frames()), start);
+    check(&k, &[&root]);
 }
 
 // ---- Fils : thread_create, files d'exécution (jalon 1.5, tâche 6) ----
@@ -3235,6 +3335,7 @@ fn a_message_buffer_is_held_with_its_page_until_the_thread_ends() {
     let frame = k.r(t.0 + T_MSG_FRAME);
     k.thread_finished(t);
     k.sys_handle_close(&root, h).unwrap();
+    settle(&mut k);
     assert!(
         k.machine.events.contains(&Event::Free(frame)),
         "page rendue avec le fil"

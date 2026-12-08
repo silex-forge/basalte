@@ -118,6 +118,9 @@ pub mod layout {
     /// Drapeau d'une `Memory` source (anonyme, ou elle-même) : scellée,
     /// plus jamais projetée en écriture.
     pub const FLAG_SEALED: u64 = 1 << 50;
+    /// Drapeau d'une `Memory` source anonyme : sceau commencé, pas fini
+    /// (`M_SEALED_UPTO` pages scellées) ; plus jamais projetée en écriture.
+    pub const FLAG_SEALING: u64 = 1 << 51;
 
     // `Process` : compte, têtes du slab, table de poignées, état.
     pub const P_LIMIT: u64 = 40;
@@ -184,7 +187,13 @@ pub mod layout {
     /// Source (anonyme, ou la `Memory` elle-même) : projections qui ont au
     /// moins une page inscriptible, dans tout processus. Le sceau exige 0.
     pub const M_WRITERS: u64 = 88;
-    pub const M_SIZE: u64 = 96;
+    /// Source anonyme : pages `[0, M_SEALED_UPTO)` scellées (sceau par pas).
+    pub const M_SEALED_UPTO: u64 = 96;
+    /// Mémoire anonyme morte : suivante dans la liste de travail de son
+    /// cœur, et page où reprend sa libération.
+    pub const M_DYING_NEXT: u64 = 104;
+    pub const M_DYING_CURSOR: u64 = 112;
+    pub const M_SIZE: u64 = 120;
 
     // Projection (enregistrement de slab, pas un objet) : pages
     // inscriptibles, adresse, payeur (même place que `OWNER`), pages,
@@ -360,6 +369,9 @@ pub struct Kernel<M> {
     /// Liste de travail du démontage de chaque cœur : processus mourants
     /// chaînés par `P_REAP_NEXT`, servis par pas ([`Kernel::reap`]).
     pub(crate) reaping: [u64; CPUS],
+    /// Mémoires anonymes mortes de chaque cœur, chaînées par
+    /// `M_DYING_NEXT`, libérées par pas avec le démontage.
+    pub(crate) dying: [u64; CPUS],
 }
 
 /// Cœurs servis (un seul jusqu'au jalon 1.8, qui l'élève sans autre
@@ -394,6 +406,7 @@ impl<M: Machine> Kernel<M> {
             queues: [const { silex_sched::RunQueues::new() }; CPUS],
             wheels: [const { silex_sched::Wheel::new() }; CPUS],
             reaping: [0; CPUS],
+            dying: [0; CPUS],
         };
         k.w(
             root + META,

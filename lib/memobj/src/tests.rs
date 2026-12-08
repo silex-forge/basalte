@@ -130,6 +130,57 @@ fn every_page_backed_takes_exactly_its_frame_and_the_promised_nodes() {
     }
 }
 
+/// Libère l'arbre pas à pas : chaque pas rend au plus `height + 1`
+/// trames ; rend (pas, pages vues par `leaf`).
+fn free_by_steps(m: &mut SimMachine, root: u64, h: u32) -> (u64, Vec<u64>) {
+    let (mut cursor, mut steps, mut seen) = (Some(0), 0, Vec::new());
+    while let Some(c) = cursor {
+        let before = m.free_frames();
+        cursor = free_step(m, root, h, c, |_, frame| seen.push(frame));
+        assert!(m.free_frames() - before <= h as usize + 1, "pas {steps}");
+        assert!(cursor.is_none_or(|n| n > c), "le curseur avance");
+        assert!(steps < 1 << 16, "la libération finit");
+        steps += 1;
+    }
+    (steps, seen)
+}
+
+/// La mort d'une mémoire se fait par pas bornés (jalon 1.5) : chaque pas
+/// rend une page (et les nœuds qu'elle vide) ou saute un sous-arbre vide
+/// d'un coup ; au bout, tout est rendu, racine vidée.
+#[test]
+fn freeing_by_steps_returns_everything_in_bounded_steps_and_skips_empty_subtrees() {
+    for pages in [1, 2, 600, 512 * 512 + 1] {
+        let mut m = SimMachine::new(64);
+        let before = m.free_frames();
+        let (root, h) = tree(&mut m, pages);
+        let picked: Vec<u64> = [0, 5, 511, 512, pages / 2, pages - 1]
+            .into_iter()
+            .filter(|&i| i < pages)
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        let mut frames = Vec::new();
+        for &i in &picked {
+            frames.push(back(&mut m, root, h, i).unwrap());
+        }
+        let (steps, seen) = free_by_steps(&mut m, root, h);
+        assert_eq!(seen, frames, "{pages} pages : chaque page vue une fois");
+        assert_eq!(m.read(root), 0);
+        assert_eq!(m.free_frames(), before - 1, "{pages} pages : tout rendu");
+        // Une page par pas, plus un saut par sous-arbre vide de chaque
+        // nœud traversé.
+        assert!(
+            steps <= picked.len() as u64 * (1 + 512 * u64::from(h)),
+            "{steps} pas"
+        );
+    }
+    // Arbre vide : rien à faire.
+    let mut m = SimMachine::new(8);
+    let (root, h) = tree(&mut m, 600);
+    assert_eq!(free_step(&mut m, root, h, 0, |_, _| panic!()), None);
+}
+
 #[test]
 fn an_untouched_page_has_no_frame_and_out_of_range_lookups_find_nothing() {
     let mut m = SimMachine::new(64);

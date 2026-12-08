@@ -119,11 +119,21 @@ impl<M: Machine> Kernel<M> {
         self.maybe_done(p);
     }
 
-    /// Sert au plus `budget` unités de la liste de travail du cœur `cpu` ;
-    /// vrai s'il en reste.
+    /// Sert au plus `budget` unités de la liste de travail du cœur `cpu`
+    /// (mémoires mortes d'abord, une unité par pas de leur libération, puis
+    /// processus mourants) ; vrai s'il en reste.
     pub fn reap(&mut self, cpu: usize, budget: u64) -> bool {
         let mut left = budget;
         while left > 0 {
+            let mem = self.dying[cpu];
+            if mem != 0 {
+                left -= 1;
+                let next = self.r(mem + M_DYING_NEXT);
+                if self.memory_death_step(mem) {
+                    self.dying[cpu] = next;
+                }
+                continue;
+            }
             let p = self.reaping[cpu];
             if p == 0 {
                 break;
@@ -136,7 +146,7 @@ impl<M: Machine> Kernel<M> {
             }
         }
         self.drain();
-        self.reaping[cpu] != 0
+        self.reaping[cpu] != 0 || self.dying[cpu] != 0
     }
 
     /// Démonte `p` d'au plus `budget` unités ; rend les unités servies.

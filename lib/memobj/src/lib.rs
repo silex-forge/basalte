@@ -226,6 +226,55 @@ pub fn free_all<M: PhysMem + FrameSource>(m: &mut M, root: u64, height: u32) {
     m.write(root, 0);
 }
 
+/// Un pas de la libération de l'arbre de hauteur `height` dont la racine
+/// est dans le mot `root`, à partir de la page `cursor` : la page `cursor`,
+/// si elle a une trame, passe par `leaf` puis est rendue ; sinon le plus
+/// grand sous-arbre vide qui la contient est sauté d'un coup. Les nœuds
+/// dont toutes les pages sont passées sont rendus (la racine vidée en
+/// dernier). Au plus `height + 1` trames rendues et `height + 1` mots lus
+/// par pas. Rend le curseur suivant, `None` quand l'arbre est vide.
+pub fn free_step<M: PhysMem + FrameSource>(
+    m: &mut M,
+    root: u64,
+    height: u32,
+    cursor: u64,
+    mut leaf: impl FnMut(&mut M, u64),
+) -> Option<u64> {
+    if m.read(root) == 0 {
+        return None;
+    }
+    // `words[l]` : mot de niveau `l` sur le chemin de `cursor` (il couvre
+    // 512^l pages).
+    let mut words = [0u64; 4];
+    let (mut word, mut level, mut span) = (root, height, FANOUT.pow(height));
+    let next = loop {
+        words[level as usize] = word;
+        let value = m.read(word);
+        if value == 0 {
+            break (cursor / span + 1) * span;
+        }
+        if level == 0 {
+            leaf(m, value);
+            m.free_frame(value);
+            m.write(word, 0);
+            break cursor + 1;
+        }
+        word = value + entry(level, cursor);
+        level -= 1;
+        span /= FANOUT;
+    };
+    // Nœuds au-dessus dont toutes les pages sont passées.
+    for l in level + 1..=height {
+        if !next.is_multiple_of(FANOUT.pow(l)) {
+            break;
+        }
+        let w = words[l as usize];
+        m.free_frame(m.read(w));
+        m.write(w, 0);
+    }
+    (m.read(root) != 0).then_some(next)
+}
+
 /// Accès `access` d'une projection (`memory_map`, `memory_protect`) :
 /// lecture exigée (une page x86 présente se lit toujours), écriture et
 /// exécution permises (jamais les deux sur une même trame : règle du

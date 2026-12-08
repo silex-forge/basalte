@@ -468,6 +468,8 @@ pub fn seal_self_test() {
     k.sys_memory_unmap(&root, me, VA, PAGES)
         .and_then(|_| k.sys_handle_close(&root, m))
         .unwrap_or_else(|e| panic!("seal: release: {e:?}"));
+    // La mémoire meurt par pas : ses alias redeviennent inscriptibles.
+    settle(k);
     for alias in aliases {
         if !crate::physmap::is_writable(takeover::active_root(), alias, 4096) {
             panic!("seal: alias at {alias:#x} not restored");
@@ -553,6 +555,8 @@ fn projections(k: &mut Kernel<KernelMachine>, root: &ProcessRef, test: u64, proc
     );
     let before = frames::counts().0;
     expect(k.sys_memory_unmap(proc, me, VA, 2).is_ok(), "memory_unmap");
+    // La mémoire meurt par pas, dans la liste de travail du démontage.
+    settle(k);
     expect(
         k.translate(proc, VA).is_none() && frames::counts().0 >= before + 3,
         "frames not returned at the last unmap",

@@ -8,6 +8,9 @@ use silex_memobj::{self as memobj, Cache, DEVICE_RIGHTS, DEVICE_ROOT_RIGHTS, Exc
 use crate::layout::*;
 use crate::{Error, Kernel, Machine, PAGE, ProcessRef, checked_rights};
 
+/// Pages scellées au plus par appel (travail borné, plan du jalon 1.5).
+const SEAL_STEP: u64 = 512;
+
 impl<M: Machine> Kernel<M> {
     /// Genre de l'objet `Memory` `obj`.
     pub(crate) fn mem_kind(&self, obj: u64) -> Kind {
@@ -175,7 +178,7 @@ impl<M: Machine> Kernel<M> {
     }
 
     /// Scelle la mémoire source de `mem` : posé par la première projection
-    /// exécutable, acceptée seulement si aucune projection inscriptible de
+    /// exécutable, accepté seulement si aucune projection inscriptible de
     /// la source n'existe (`M_WRITERS` nul) ; `memory_map` et
     /// `memory_protect` refusent ensuite tout accès en écriture.
     ///
@@ -183,16 +186,24 @@ impl<M: Machine> Kernel<M> {
     /// et l'alias de chacune dans la projection physique du noyau passe en
     /// lecture seule ([`Machine::seal_frame`]) : plus aucun chemin, même un
     /// défaut du noyau, n'écrit une trame qu'un processus peut exécuter.
-    /// Si le noyau ne peut pas finir (`OutOfMemory`, plus de trame pour
-    /// découper une grande page), les alias déjà scellés sont rendus et la
-    /// source n'est pas scellée. Travail : une fois par page de la source.
+    /// Travail borné : au plus [`SEAL_STEP`] pages par appel. Dès le premier
+    /// pas, la source est en cours de scellement (`FLAG_SEALING` : plus
+    /// jamais inscriptible) ; tant que le sceau n'est pas fini, l'appel rend
+    /// `WouldBlock` (l'appelant ne projette rien et recommence), et
+    /// `OutOfMemory` si le noyau ne peut pas sceller une page (plus de
+    /// trame pour découper une grande page) : le travail fait reste, un
+    /// nouvel appel reprend à la page suivante. Un sceau commencé ne se
+    /// défait pas ; la mort de la mémoire rend ses alias.
     pub(crate) fn seal(&mut self, mem: u64) -> Result<(), Error> {
         let src = self.source_of(mem);
         if self.flags(src) & FLAG_SEALED != 0 {
             return Ok(());
         }
         if self.mem_kind(src) == Kind::Anonymous {
-            for i in 0..self.r(src + M_PAGES) {
+            self.set_flag(src, FLAG_SEALING, true);
+            let (from, pages) = (self.r(src + M_SEALED_UPTO), self.r(src + M_PAGES));
+            let to = pages.min(from + SEAL_STEP);
+            for i in from..to {
                 let sealed = self.back_frame(src, i).and_then(|frame| {
                     if self.machine.seal_frame(frame) {
                         Ok(())
@@ -201,24 +212,17 @@ impl<M: Machine> Kernel<M> {
                     }
                 });
                 if let Err(e) = sealed {
-                    self.unseal_frames(src, i);
+                    self.w(src + M_SEALED_UPTO, i);
                     return Err(e);
                 }
+            }
+            self.w(src + M_SEALED_UPTO, to);
+            if to < pages {
+                return Err(Error::WouldBlock);
             }
         }
         self.set_flag(src, FLAG_SEALED, true);
         Ok(())
-    }
-
-    /// Rend inscriptible l'alias du noyau des `count` premières pages de la
-    /// source anonyme `src`, toutes prises et scellées.
-    fn unseal_frames(&mut self, src: u64, count: u64) {
-        let height = self.r(src + M_HEIGHT) as u32;
-        for i in 0..count {
-            if let Some(frame) = memobj::lookup(&self.machine, src + M_ROOT, height, i) {
-                self.machine.unseal_frame(frame);
-            }
-        }
     }
 
     /// Mémoire qui porte les trames de `mem` : la source anonyme d'une
@@ -236,7 +240,7 @@ impl<M: Machine> Kernel<M> {
     /// lecture seule par son genre), ni scellée (sur sa source).
     pub(crate) fn writable(&self, mem: u64) -> bool {
         self.mem_kind(mem) != Kind::ReadOnlyRam
-            && self.flags(self.source_of(mem)) & FLAG_SEALED == 0
+            && self.flags(self.source_of(mem)) & (FLAG_SEALED | FLAG_SEALING) == 0
     }
 
     /// Trame de la page `index` de la `Memory` désignée par la poignée `h`
@@ -265,28 +269,18 @@ impl<M: Machine> Kernel<M> {
         memobj::back(&mut self.machine, src + M_ROOT, height, index)
     }
 
-    /// Fin d'un objet `Memory` : trames et nœuds d'une mémoire anonyme
-    /// rendus et remboursés, source d'une fenêtre relâchée.
+    /// Fin d'un objet `Memory` : une mémoire anonyme entre dans la liste de
+    /// travail du cœur 0 (un seul cœur jusqu'au jalon 1.8), qui rend ses
+    /// trames par pas ([`Kernel::memory_death_step`]) ; la source d'une
+    /// fenêtre est relâchée. Aucune projection ne reste : elles tiennent
+    /// l'objet.
     pub(crate) fn end_memory(&mut self, obj: u64) {
         match self.mem_kind(obj) {
             Kind::Anonymous => {
-                let pages = self.r(obj + M_PAGES);
-                let height = self.r(obj + M_HEIGHT) as u32;
-                if self.flags(obj) & FLAG_SEALED != 0 {
-                    // Aucune projection ne reste (elles tiennent l'objet) :
-                    // l'alias redevient inscriptible, la trame est mise à
-                    // zéro, puis rendue.
-                    self.unseal_frames(obj, pages);
-                    for i in 0..pages {
-                        if let Some(frame) = memobj::lookup(&self.machine, obj + M_ROOT, height, i)
-                        {
-                            self.machine.zero_frame(frame);
-                        }
-                    }
-                }
-                memobj::free_all(&mut self.machine, obj + M_ROOT, height);
-                let owner = self.r(obj + OWNER);
-                self.refund(owner, pages + memobj::nodes_for(pages));
+                self.w(obj + M_DYING_CURSOR, 0);
+                self.w(obj + M_DYING_NEXT, self.dying[0]);
+                self.dying[0] = obj;
+                return;
             }
             Kind::Window => {
                 let src = self.r(obj + M_BASE);
@@ -295,6 +289,37 @@ impl<M: Machine> Kernel<M> {
             Kind::Arena | Kind::Device | Kind::DeviceRoot | Kind::ReadOnlyRam => {}
         }
         self.free_record(obj);
+    }
+
+    /// Un pas de la mort de la mémoire anonyme `obj` ([`memobj::free_step`]
+    /// : une page, ou un sous-arbre vide sauté) : une page scellée retrouve
+    /// son alias inscriptible, est mise à zéro, puis rendue. Vrai quand
+    /// tout est rendu : ses pages remboursées, son enregistrement rendu.
+    pub(crate) fn memory_death_step(&mut self, obj: u64) -> bool {
+        let height = self.r(obj + M_HEIGHT) as u32;
+        let cursor = self.r(obj + M_DYING_CURSOR);
+        let sealed = cursor < self.r(obj + M_SEALED_UPTO);
+        let next = memobj::free_step(
+            &mut self.machine,
+            obj + M_ROOT,
+            height,
+            cursor,
+            |m, frame| {
+                if sealed {
+                    m.unseal_frame(frame);
+                    m.zero_frame(frame);
+                }
+            },
+        );
+        if let Some(next) = next {
+            self.w(obj + M_DYING_CURSOR, next);
+            return false;
+        }
+        let pages = self.r(obj + M_PAGES);
+        let owner = self.r(obj + OWNER);
+        self.free_record(obj);
+        self.refund(owner, pages + memobj::nodes_for(pages));
+        true
     }
 
     /// Déclare la racine des périphériques : une `Memory` `DeviceRoot` qui

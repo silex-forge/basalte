@@ -399,7 +399,8 @@ bhi <immune|hw|loop>, ssb <immune|exposed>`. Sous la fonctionnalité
   4 Kio, table prise à l'allocateur de trames, jamais refusionnée ;
   `invlpg` puis `pcid::kernel_mapping_changed`) ; si une table manque,
   les alias déjà scellés sont rendus, rien n'est projeté
-  (`OutOfMemory`). À la mort de la mémoire, l'alias redevient
+  (`OutOfMemory`) — depuis 0.4.42, sceau borné par appel et repris, sans
+  rendre les alias (tâche 7). À la mort de la mémoire, l'alias redevient
   inscriptible (`Machine::unseal_frame`), la trame est mise à zéro puis
   rendue. Autotest à chaque démarrage, scénario `seal-alias`.
 - **Placement aléatoire** : le noyau ne fournit aucun générateur aux
@@ -750,9 +751,9 @@ une faute d'`init` : `kernel: init exited (<cause>)`, code d'échec.
    eux (déplacer un enregistrement de dalle d'un compte à l'autre n'est
    pas possible) ; au démontage, les poignées des fils du mourant sont
    fermées partout (le fil est payé par son compte) ; la mort d'une
-   `Memory` relâchée par le démontage (dernière projection) reste d'un
-   tenant, proportionnelle à sa taille (bornée par le quota de son
-   payeur) ; `process_start` et `process_kill` font un pas par fil créé
+   `Memory` relâchée par le démontage (dernière projection) restait d'un
+   tenant en 0.4.40, proportionnelle à sa taille (corrigé en 0.4.42) ;
+   `process_start` et `process_kill` font un pas par fil créé
    avant et par descendant, chacun payé par un appel antérieur ; les
    files d'exécution sont doublement chaînées (`Links::prev`) pour qu'un
    fil en sorte en temps constant. Fait en 0.4.41 : pages prises à la
@@ -769,7 +770,15 @@ une faute d'`init` : `kernel: init exited (<cause>)`, code d'échec.
    `MAX_MAPPINGS`) au lieu de garder un accès par entrée : une page encore
    absente prend l'accès de sa projection ; `memory_unmap` raccourcit par
    l'avant la projection que l'arrêt coupe ; la borne des tables compte
-   aussi chaque entrée absente sautée d'un niveau supérieur.
+   aussi chaque entrée absente sautée d'un niveau supérieur. Fait en 0.4.42 :
+   sceau borné (au plus 512 pages par appel, `WouldBlock` sans rien
+   projeter tant qu'il n'est pas fini, source non inscriptible dès le
+   premier pas : `FLAG_SEALING`) et mort d'une `Memory` anonyme par pas
+   dans la liste de travail du cœur (`silex_memobj::free_step`, une page
+   ou un sous-arbre vide par unité). Écart : un sceau que le noyau ne peut
+   pas finir (`OutOfMemory`) ne rend plus les alias déjà scellés (travail
+   proportionnel à la taille) ; la source reste en cours de scellement,
+   jamais plus inscriptible, et un nouvel appel reprend.
 8. Groupes de budget, `process_set_budget` ; scénario `budget`.
 9. Attente par adresse.
 10. `init` de test et `probe` (sonde de lecture du noyau comprise) ;
