@@ -15,7 +15,7 @@
     <p class="brand">
       <a href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><path class="logo-stone" d="M5 22 10 9.5 20 6.5 26.5 14.5 23.5 25.5 11.5 27.5Z"/><path class="logo-spark" d="M25 1.5l1.3 3.4 3.4 1.3-3.4 1.3L25 10.9l-1.3-3.4-3.4-1.3 3.4-1.3z"/></svg>Silex</a>
       <span class="sub">Manuel</span>
-      <span class="version">0.2.9</span>
+      <span class="version">0.2.10</span>
     </p>
     <nav class="site-nav" aria-label="Pages du manuel">
       <ul>
@@ -267,7 +267,7 @@ archive : /chemin/du/dépôt/target/dist/silex-&lt;version&gt;-esp.tar.gz</code>
               <tr><td><code>clippy-host</code></td><td><code>cargo clippy --locked --target-dir target --workspace --all-targets -- -D warnings</code></td><td>les lints, avertissements traités comme des erreurs</td></tr>
               <tr><td><code>test-host</code></td><td><code>cargo test --locked --target-dir target</code></td><td>les tests unitaires des bibliothèques et de <code>xtask</code>, sur l'hôte</td></tr>
               <tr><td><code>docs</code></td><td><code>cargo run --locked --target-dir target -p xtask -- docs</code></td><td>ce manuel : version affichée par chaque page, liens internes résolus (page et ancre), aucune ressource externe ; sautée sans <code>docs/manual/</code></td></tr>
-              <tr><td><code>miri</code></td><td><code>cargo +nightly-2026-12-06 miri test --locked --target-dir target -p silex-…</code></td><td>les bibliothèques <code>lib/*</code> sous Miri</td></tr>
+              <tr><td><code>miri-&lt;dossier&gt;</code></td><td><code>cargo +nightly-2026-12-06 miri test --locked --target-dir target -p silex-&lt;dossier&gt;</code></td><td>une bibliothèque <code>lib/&lt;dossier&gt;</code> sous Miri ; une étape par bibliothèque (<code>miri</code> seule, sautée, s'il n'y en a aucune)</td></tr>
               <tr><td><code>clippy-kernel</code></td><td><code>cargo clippy --locked --target-dir target -p silex-kernel --target x86_64-unknown-none -- -D warnings</code></td><td>le noyau, sur sa cible</td></tr>
               <tr><td><code>clippy-boot</code></td><td><code>cargo clippy --locked --target-dir target -p silex-boot --target x86_64-unknown-uefi -- -D warnings</code></td><td>le chargeur, sur sa cible</td></tr>
               <tr><td><code>clippy-testos</code></td><td><code>cargo clippy --locked --target-dir target -p silex-testos --target x86_64-unknown-uefi -- -D warnings</code></td><td>l'application de test</td></tr>
@@ -275,16 +275,17 @@ archive : /chemin/du/dépôt/target/dist/silex-&lt;version&gt;-esp.tar.gz</code>
             </tbody>
           </table>
         </div>
-        <p><strong>Miri à côté du reste.</strong> Miri compile dans son propre dossier (<code>target/miri</code>) et ne dispute rien aux autres étapes : il tourne en même temps qu'elles, qui s'enchaînent dans l'ordre du tableau et s'affichent au fil de l'eau ; la sortie de Miri, recueillie, s'affiche d'un bloc quand elles ont fini. Le temps de <code>check</code> est ainsi celui de Miri, pas la somme (95,2 s au lieu de 120,1 s, mesuré). Une étape en échec arrête toutes les suivantes, comme avant : les autres ne sont pas lancées (<samp>==&gt; &lt;étape&gt; : pas lancée (étape &lt;étape&gt; en échec)</samp>) et Miri, s'il tourne encore, est interrompu avec tous les processus qu'il a lancés (<samp>==&gt; miri : interrompue (étape &lt;étape&gt; en échec)</samp>) : un <code>fmt</code> en échec rend la main en 0,2 s. Un échec de Miri, lui, n'arrête pas les autres étapes, qui venaient avant lui.</p>
+        <p><strong>Miri à côté du reste.</strong> Miri compile dans son propre dossier (<code>target/miri</code>) et ne dispute rien aux autres étapes ; il exécute les tests d'une bibliothèque l'un après l'autre. Chaque bibliothèque a donc son étape <code>miri-&lt;dossier&gt;</code>, et toutes tournent en même temps que les autres étapes, qui s'enchaînent dans l'ordre du tableau et s'affichent au fil de l'eau ; la sortie de chaque étape Miri, recueillie, s'affiche d'un bloc quand les autres ont fini. Le temps de <code>check</code> est ainsi celui de la plus longue bibliothèque sous Miri (<code>silex-paging</code>, environ 40 s), pas la somme : 41,1 s au lieu de 202,1 s avant la 0.2.6 (mesuré sur 16 cœurs avec KVM ; 51,3 s au lieu de 180,0 s sur 4 cœurs sans KVM). Une étape en échec arrête toutes les suivantes, comme avant : les autres ne sont pas lancées (<samp>==&gt; &lt;étape&gt; : pas lancée (étape &lt;étape&gt; en échec)</samp>) et les étapes Miri qui tournent encore sont interrompues avec tous les processus qu'elles ont lancés (<samp>==&gt; miri-&lt;dossier&gt; : interrompue (étape &lt;étape&gt; en échec)</samp>) : un <code>fmt</code> en échec rend la main en 0,2 s. Un échec sous Miri, lui, n'arrête pas les autres étapes, qui venaient avant Miri.</p>
         <p>Chaque étape est annoncée par une ligne <samp>==&gt; &lt;étape&gt; : &lt;commande&gt;</samp>, terminée par une ligne <samp>==&gt; &lt;étape&gt; : &lt;durée&gt;</samp>, et reçoit une entrée standard fermée (sinon Miri peut attendre sur un terminal interactif). <code>target</code> désigne ici le chemin absolu de <code>target/</code> à la racine du dépôt.</p>
         <p><code>check</code> se termine, réussi ou non, par le tableau des durées (puis, en cas d'échec, la ligne <samp>étape &lt;étape&gt; en échec (…)</samp>) : les étapes exécutées, de la plus coûteuse à la moins coûteuse, puis le temps écoulé de toute la commande, qui n'est plus leur somme puisque Miri tourne à côté. C'est par lui qu'on sait où va le temps avant de chercher à l'accélérer :</p>
 <pre class="output"><samp>==&gt; durées
-  miri           95,2 s
-  qemu-test      20,2 s
-  test-host       2,8 s
-  clippy-host     0,5 s
+  miri-paging       41,1 s
+  miri-heap         21,3 s
+  miri-bootmenu     17,0 s
+  qemu-test         16,6 s
+  miri-uart16550    15,1 s
   …
-  total          95,2 s</samp></pre>
+  total             41,1 s</samp></pre>
         <p>L'étape <code>docs</code> peut aussi se lancer seule, après une modification du manuel : <code>cargo xtask docs</code> affiche <samp>manuel vérifié : &lt;n&gt; fichiers, version &lt;X.Y.Z&gt;</samp>, ou chaque problème sur sa ligne (<samp>docs/manual/&lt;page&gt; : …</samp>) puis <samp>erreur : &lt;n&gt; problème(s) dans le manuel</samp>, code 1.</p>
         <p>Les scénarios QEMU seuls se lancent par :</p>
 <pre><code><span class="prompt">$ </span>cargo xtask test
@@ -443,7 +444,7 @@ version écrite : /chemin/du/dépôt/docs/manual/admin.html
               <tr><td><samp>erreur : micrologiciel OVMF introuvable ; chemins essayés :</samp> suivi des chemins, puis de <samp>définir SILEX_OVMF_CODE et SILEX_OVMF_VARS pour indiquer un autre emplacement</samp> ; même texte sous <code>run</code>, <code>test</code> et <code>check</code>, avant toute compilation, code de sortie 1</td><td>OVMF absent, ou installé ailleurs que dans les emplacements connus.</td><td>Installer <code>edk2-ovmf</code> ou <code>ovmf</code> ; sinon définir <code>SILEX_OVMF_CODE</code> <em>et</em> <code>SILEX_OVMF_VARS</code>.</td></tr>
               <tr><td><samp>erreur : No such file or directory (os error 2)</samp> après la construction, ou <samp>lancement de QEMU impossible : …</samp></td><td><code>qemu-system-x86_64</code> introuvable dans le <code>PATH</code>.</td><td>Installer <code>qemu-system-x86</code>.</td></tr>
               <tr><td><samp>erreur : la compilation de silex-kernel a échoué</samp> (ou <code>silex-boot</code>, <code>silex-testos</code>)</td><td>Erreur de Cargo affichée juste au-dessus ; souvent une cible absente de la chaîne d'outils.</td><td>Installer la chaîne avec ses cibles (<a href="admin.html#chaine-outils">voir plus haut</a>).</td></tr>
-              <tr><td><samp>étape miri en échec (exit status: &lt;n&gt;)</samp></td><td>Nightly <code>nightly-2026-12-06</code> ou composant <code>miri</code> ou <code>rust-src</code> absent, ou vrai comportement indéfini détecté.</td><td>Installer le nightly figé avec <code>miri,rust-src</code> ; sinon lire le rapport de Miri.</td></tr>
+              <tr><td><samp>étape miri-&lt;dossier&gt; en échec (exit status: &lt;n&gt;)</samp></td><td>Nightly <code>nightly-2026-12-06</code> ou composant <code>miri</code> ou <code>rust-src</code> absent, ou vrai comportement indéfini détecté.</td><td>Installer le nightly figé avec <code>miri,rust-src</code> ; sinon lire le rapport de Miri.</td></tr>
               <tr><td><samp>délai dépassé (délai : 60 s)</samp></td><td>Machine lente ou sans KVM ; ou démarrage bloqué.</td><td>Augmenter <code>SILEX_TEST_TIMEOUT</code> ; si la sortie s'arrête net, lire sa dernière ligne.</td></tr>
               <tr><td><samp>boot: error: kernel not found</samp></td><td><code>\silex\kernel.elf</code> absent du volume d'où le chargeur a démarré.</td><td>Reconstruire avec <code>cargo xtask build</code> ; sur une partition copiée à la main, vérifier le chemin.</td></tr>
               <tr><td><samp>boot: error: cannot read kernel</samp></td><td>Lecture du fichier interrompue.</td><td>Recopier le fichier ; vérifier le support.</td></tr>

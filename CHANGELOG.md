@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.2.10 — 2026-12-07 · « Une étape Miri par bibliothèque »
+
+- **Miri, une bibliothèque par processus** : Miri exécute les tests d'un
+  paquet l'un après l'autre ; l'étape unique `miri` (`-p` pour chaque
+  bibliothèque, 95,2 s) devient une étape `miri-<dossier>` par
+  bibliothèque de `lib/` (`miri_steps`, testé), chacune dans son groupe :
+  toutes tournent en même temps que les autres étapes, dans le même
+  dossier `target` (mesuré : cargo n'y tient le verrou que pendant la
+  compilation ; les huit ensemble finissent en 39,7 s, celui de
+  `silex-paging` seul en 36,6 s). Sans bibliothèque, une seule étape
+  `miri`, sautée, comme avant ; `check --changed` ne lance que les étapes
+  Miri des paquets de son plan.
+- **Gains mesurés** (16 cœurs, KVM) : `check` 95,2 s → 41,1 s (202,1 s
+  avant la 0.2.6), borné par `miri-paging` (41,1 s ; puis `miri-heap`
+  21,3 s, `qemu-test` 16,6 s). Sur 4 cœurs sans KVM (`taskset -c 0-3`,
+  `SILEX_NO_KVM=1`, `SILEX_TEST_TIMEOUT=180`, comme l'intégration
+  continue) : 180,0 s à la 0.2.5 → 51,3 s ; sur 2 cœurs : 172,5 s →
+  106,5 s ; tous les scénarios réussis.
+- Guide de l'administrateur (étapes, tableau des durées mesuré,
+  dépannage), référence, guide du développeur et README : étapes
+  `miri-<dossier>`.
+
 ## 0.2.9 — 2026-12-07 · « Miri à côté des autres étapes »
 
 - **Miri en même temps que le reste** : Miri compile dans son propre
