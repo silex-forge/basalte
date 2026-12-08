@@ -15,10 +15,11 @@ use core::arch::{asm, global_asm};
 use core::sync::atomic::{AtomicU64, Ordering};
 
 use silex_sys::{
-    ACCESS_EXECUTE, ACCESS_READ, ACCESS_WRITE, CAUSE_FAULT, EXIT_PANIC, Error, INIT_INTERRUPT_ROOT,
-    INIT_SELF, PROCESS_CREATED, PROCESS_DEAD, THREAD_SPEC_VERSION, ThreadSpec, clock_now,
-    debug_write, memory_create, memory_map, memory_protect, memory_unmap, notification_create,
-    notify, process_create, process_exit, process_start, process_status, system_stats,
+    ACCESS_EXECUTE, ACCESS_READ, ACCESS_WRITE, CAUSE_FAULT, CAUSE_KILLED, EXIT_KILLED, EXIT_PANIC,
+    Error, INIT_INTERRUPT_ROOT, INIT_SELF, PROCESS_CREATED, PROCESS_DEAD, Rights, Syscall,
+    THREAD_SPEC_VERSION, ThreadSpec, clock_now, debug_write, handle_close, memory_create,
+    memory_map, memory_protect, memory_unmap, notification_create, notify, process_create,
+    process_exit, process_grant, process_kill, process_start, process_status, system_stats,
     thread_create, thread_exit, thread_set_tls, thread_yield, wait,
 };
 
@@ -199,7 +200,81 @@ global_asm!(
     probe = const PROBE_VA,
 );
 
+global_asm!(
+    ".pushsection .text.silex_kids,\"ax\",@progbits",
+    // Code copié tel quel dans les enfants de `tree_phase` (indépendant de
+    // sa position) ; `rdi` : page partagée (mots : 0 notification à
+    // signaler, 1 « a continué après `notify` », 2 poignée de soi-même, 3
+    // « a repris après sa mise à mort », 4 notification de fin du
+    // petit-enfant, 5 résultat de `thread_create` chez lui plus un, 6
+    // résultat de `process_create` plus un, 7 poignée du petit-enfant ;
+    // octet 512 : `ThreadSpec` de son fil).
+    ".globl silex_kids_start",
+    "silex_kids_start:",
+    // Bande moins prioritaire : réveille `init` par `notify`, puis note
+    // qu'il a continué.
+    ".globl silex_kid_notify",
+    "silex_kid_notify:",
+    "mov rbx, rdi",
+    "mov rdi, [rbx]",
+    "mov esi, 1",
+    "mov eax, {notify}",
+    "syscall",
+    "mov qword ptr [rbx + 8], 1",
+    "2:",
+    "pause",
+    "jmp 2b",
+    // Se tue pendant un appel : ne doit jamais reprendre.
+    ".globl silex_kid_self_kill",
+    "silex_kid_self_kill:",
+    "mov rbx, rdi",
+    "mov rdi, [rbx + 16]",
+    "mov eax, {kill}",
+    "syscall",
+    "mov qword ptr [rbx + 24], 1",
+    "3:",
+    "pause",
+    "jmp 3b",
+    // Crée un petit-enfant (notification de fin reçue par
+    // `process_grant`) et un fil chez lui, jamais démarré : sa référence
+    // le garde en vie si personne ne le tue. Puis tourne.
+    ".globl silex_kid_tree",
+    "silex_kid_tree:",
+    "mov rbx, rdi",
+    "mov edi, {quota}",
+    "mov esi, 1",
+    "mov rdx, [rbx + 32]",
+    "mov r10d, {bit}",
+    "mov eax, {create}",
+    "syscall",
+    "inc rax",
+    "mov [rbx + 48], rax",
+    "mov [rbx + 56], rdi",
+    "lea rsi, [rbx + 512]",
+    "mov eax, {thread}",
+    "syscall",
+    "inc rax",
+    "mov [rbx + 40], rax",
+    "4:",
+    "pause",
+    "jmp 4b",
+    ".globl silex_kids_end",
+    "silex_kids_end:",
+    ".popsection",
+    notify = const Syscall::Notify.number(),
+    kill = const Syscall::ProcessKill.number(),
+    create = const Syscall::ProcessCreate.number(),
+    thread = const Syscall::ThreadCreate.number(),
+    quota = const GRANDCHILD_QUOTA,
+    bit = const END_GRANDCHILD,
+);
+
 unsafe extern "C" {
+    static silex_kids_start: u8;
+    static silex_kids_end: u8;
+    fn silex_kid_notify();
+    fn silex_kid_self_kill();
+    fn silex_kid_tree();
     static silex_child_start: u8;
     static silex_child_end: u8;
     fn silex_child_entry();
@@ -489,12 +564,17 @@ fn wait_phase() {
         fail(b"wait: FAILED (waiters not woken in order of arrival)\n");
     }
     say(b"wait: deadline never early, waiters woken in order, thread ends notified\n");
-    // Le cœur s'est reposé pendant l'échéance.
+    // Le cœur s'est reposé pendant l'échéance, réveillé par la minuterie.
     let root = u64::from(INIT_INTERRUPT_ROOT);
     match system_stats(root, 0) {
-        Ok((free, total, idle, 1)) if free > 0 && free <= total && idle > 0 => {}
+        Ok(s) if s.free > 0 && s.free <= s.total && s.idle_ns > 0 && s.cpus == 1 => {
+            if s.idle_timer_wakes == 0 {
+                fail(b"idle: FAILED (no timer interrupt taken while resting)\n");
+            }
+        }
         _ => fail(b"stats: FAILED\n"),
     }
+    say(b"idle: timer interrupts taken while the core rested\n");
     if system_stats(root, 1).is_ok() || system_stats(u64::from(INIT_SELF), 0).is_ok() {
         fail(b"stats: FAILED (refusals)\n");
     }
@@ -557,7 +637,241 @@ fn lazy_phase() {
     if calls[0] < 2 || calls[1] < 2 {
         fail(b"lazy: FAILED (work not bounded per call)\n");
     }
+    if handle_close(m).is_err() {
+        fail(b"lazy: FAILED (close)\n");
+    }
     say(b"lazy: 640 pages mapped in one call, taken on demand, protected and unmapped in pieces\n");
+}
+
+/// Retire `pages` pages à `va` par appels bornés.
+fn unmap_all(va: u64, pages: u64) {
+    let mut done = 0;
+    while done < pages {
+        match memory_unmap(u64::from(INIT_SELF), va + done * 4096, pages - done) {
+            Ok(n) if n >= 1 => done += n,
+            _ => fail(b"big: FAILED (unmap)\n"),
+        }
+    }
+}
+
+/// Pas de démontage servis jusqu'ici (`system_stats`).
+fn reap_steps() -> u64 {
+    match system_stats(u64::from(INIT_INTERRUPT_ROOT), 0) {
+        Ok(s) => s.reap_steps,
+        Err(_) => fail(b"big: FAILED (stats)\n"),
+    }
+}
+
+/// Grosse mémoire : plus de 512 pages, toutes prises puis scellées (le
+/// sceau rend `WouldBlock` tant qu'il n'est pas fini : on recommence), lue
+/// par la projection exécutable, puis relâchée : sa mort est servie par
+/// la liste de travail, en plusieurs pas.
+const BIG_VA: u64 = 307 << 30;
+const BIG_PAGES: u64 = 600;
+
+fn big_phase() {
+    let me = u64::from(INIT_SELF);
+    let m = memory_create(BIG_PAGES).unwrap_or_else(|_| fail(b"big: FAILED (create)\n"));
+    if memory_map(me, m, BIG_VA, 0, BIG_PAGES, ACCESS_READ | ACCESS_WRITE).is_err() {
+        fail(b"big: FAILED (map)\n");
+    }
+    let word = |i: u64| (BIG_VA + i * 4096) as *mut u64;
+    for i in 0..BIG_PAGES {
+        // SAFETY: page de la projection inscriptible ci-dessus, prise à la
+        // faute ; rien d'autre ne la désigne.
+        unsafe { word(i).write_volatile(i + 1) };
+    }
+    unmap_all(BIG_VA, BIG_PAGES);
+    let mut calls = 0;
+    loop {
+        calls += 1;
+        match memory_map(me, m, BIG_VA, 0, BIG_PAGES, ACCESS_READ | ACCESS_EXECUTE) {
+            Ok(()) => break,
+            Err(Error::WouldBlock) if calls < 100 => {}
+            Err(_) => fail(b"big: FAILED (seal)\n"),
+        }
+    }
+    // SAFETY: pages de la projection exécutable (lisible), en lecture.
+    let read = |i: u64| unsafe { word(i).read_volatile() };
+    if calls < 2 || (0..BIG_PAGES).any(|i| read(i) != i + 1) {
+        fail(b"big: FAILED (seal not resumed, or contents)\n");
+    }
+    unmap_all(BIG_VA, BIG_PAGES);
+    let before = reap_steps();
+    if handle_close(m).is_err() {
+        fail(b"big: FAILED (close)\n");
+    }
+    // Rien de prêt : le cœur finit le démontage par pas, puis se repose.
+    let n = notification_create().unwrap_or_else(|_| fail(b"big: FAILED (wait)\n"));
+    let deadline = clock_now(0).unwrap_or(0) + 20_000_000;
+    if wait(n, deadline) != Err(Error::TimedOut) || handle_close(n).is_err() {
+        fail(b"big: FAILED (wait)\n");
+    }
+    if reap_steps() - before < BIG_PAGES / 64 {
+        fail(b"big: FAILED (death not cut into steps)\n");
+    }
+    say(b"big: 600-page seal resumed on WouldBlock, its death served in bounded steps\n");
+}
+
+/// Enfants de `tree_phase` : code, page partagée (même adresse dans
+/// `init`), quotas, bits de leurs notifications de fin.
+const KID_CODE_VA: u64 = 305 << 30;
+const KID_SHARED_VA: u64 = 306 << 30;
+const KID_QUOTA: u64 = 64;
+const GRANDCHILD_QUOTA: u64 = 16;
+const END_NOTIFY: u64 = 1 << 0;
+const END_SELF: u64 = 1 << 1;
+const END_TREE: u64 = 1 << 2;
+const END_GRANDCHILD: u64 = 1 << 3;
+
+/// Mot `i` de la page partagée avec les enfants de `tree_phase`.
+fn kid(i: usize) -> &'static AtomicU64 {
+    // SAFETY: page projetée RW à `KID_SHARED_VA` (alignée sur une page)
+    // avant tout appel ; ses mots ne sont lus et écrits qu'atomiquement.
+    unsafe { &*((KID_SHARED_VA as *const AtomicU64).add(i)) }
+}
+
+/// Enfant de bande `band`, notification de fin `ends` (bit `bit`), code et
+/// page partagée projetés ; son fil attend `process_start`.
+fn spawn(band: u64, ends: u64, bit: u64, code: u64, page: u64, entry: u64) -> u64 {
+    let child = process_create(KID_QUOTA, band, ends, bit)
+        .unwrap_or_else(|_| fail(b"tree: FAILED (create)\n"));
+    let start = core::ptr::addr_of!(silex_kids_start) as u64;
+    let spec = ThreadSpec {
+        version: THREAD_SPEC_VERSION,
+        entry: entry - start + KID_CODE_VA,
+        // Aucune pile utilisée : le haut de la page partagée.
+        stack: KID_SHARED_VA + 4096,
+        arg: KID_SHARED_VA,
+        ..ThreadSpec::default()
+    };
+    let rx = ACCESS_READ | ACCESS_EXECUTE;
+    if memory_map(child, code, KID_CODE_VA, 0, 1, rx).is_err()
+        || memory_map(child, page, KID_SHARED_VA, 0, 1, ACCESS_READ | ACCESS_WRITE).is_err()
+        || thread_create(child, &spec).is_err()
+    {
+        fail(b"tree: FAILED (setup)\n");
+    }
+    child
+}
+
+/// Démarre `child` ; `FAILED` sinon.
+fn start_kid(child: u64) {
+    if process_start(child).is_err() {
+        fail(b"tree: FAILED (start)\n");
+    }
+}
+
+/// Processus à deux bandes et sous-arbres : un enfant moins prioritaire
+/// réveille `init` par `notify` et cède au retour de l'appel
+/// (`need_resched`) ; un enfant qui se tue pendant un appel ne reprend
+/// pas ; `process_kill` d'un enfant tue son petit-enfant (notification de
+/// fin reçue par `process_grant`).
+fn tree_phase() {
+    let me = u64::from(INIT_SELF);
+    let rw = ACCESS_READ | ACCESS_WRITE;
+    let ends = notification_create().unwrap_or_else(|_| fail(b"tree: FAILED (create)\n"));
+    let code = memory_create(1).unwrap_or_else(|_| fail(b"tree: FAILED (create)\n"));
+    let page = memory_create(1).unwrap_or_else(|_| fail(b"tree: FAILED (create)\n"));
+    let start = core::ptr::addr_of!(silex_kids_start) as u64;
+    let len = core::ptr::addr_of!(silex_kids_end) as u64 - start;
+    if len > 4096
+        || memory_map(me, code, KID_CODE_VA, 0, 1, rw).is_err()
+        || memory_map(me, page, KID_SHARED_VA, 0, 1, rw).is_err()
+    {
+        fail(b"tree: FAILED (setup)\n");
+    }
+    // SAFETY: `len` octets du texte d'init (lisible) vers la page de code
+    // fraîchement projetée RW, sans recouvrement.
+    unsafe {
+        core::ptr::copy_nonoverlapping(start as *const u8, KID_CODE_VA as *mut u8, len as usize)
+    };
+    unmap_all(KID_CODE_VA, 1);
+    // Deux bandes : l'enfant (bande 1) réveille `init` (bande 0).
+    let woken = notification_create().unwrap_or_else(|_| fail(b"tree: FAILED (create)\n"));
+    let low = spawn(
+        1,
+        ends,
+        END_NOTIFY,
+        code,
+        page,
+        silex_kid_notify as *const () as u64,
+    );
+    let send = u64::from(Rights::SEND.bits());
+    let granted =
+        process_grant(low, woken, send).unwrap_or_else(|_| fail(b"tree: FAILED (grant)\n"));
+    kid(0).store(granted, Ordering::SeqCst);
+    start_kid(low);
+    let deadline = clock_now(0).unwrap_or(0) + 2_000_000_000;
+    if wait(woken, deadline) != Ok(1) || kid(1).load(Ordering::SeqCst) != 0 {
+        fail(b"resched: FAILED (the woken thread waited for the caller)\n");
+    }
+    say(b"resched: a lower band woke init, which ran before the caller resumed\n");
+    if process_kill(low).is_err() {
+        fail(b"tree: FAILED (kill)\n");
+    }
+    // Mise à mort de soi-même pendant un appel (poignée reçue par grant).
+    let me_kid = spawn(
+        0,
+        ends,
+        END_SELF,
+        code,
+        page,
+        silex_kid_self_kill as *const () as u64,
+    );
+    let manage = u64::from(Rights::MANAGE.bits());
+    let granted =
+        process_grant(me_kid, me_kid, manage).unwrap_or_else(|_| fail(b"tree: FAILED (grant)\n"));
+    kid(2).store(granted, Ordering::SeqCst);
+    start_kid(me_kid);
+    // Sous-arbre : l'enfant crée un petit-enfant et un fil chez lui, puis
+    // il est tué.
+    let spec = ThreadSpec {
+        version: THREAD_SPEC_VERSION,
+        entry: KID_CODE_VA,
+        stack: KID_SHARED_VA + 4096,
+        ..ThreadSpec::default()
+    };
+    // SAFETY: octets 512 à 575 de la page partagée, projetée RW, que seul
+    // l'enfant lira (après son démarrage).
+    unsafe { ((KID_SHARED_VA + 512) as *mut ThreadSpec).write_volatile(spec) };
+    let tree = spawn(
+        0,
+        ends,
+        END_TREE,
+        code,
+        page,
+        silex_kid_tree as *const () as u64,
+    );
+    let granted =
+        process_grant(tree, ends, send).unwrap_or_else(|_| fail(b"tree: FAILED (grant)\n"));
+    kid(4).store(granted, Ordering::SeqCst);
+    start_kid(tree);
+    while kid(5).load(Ordering::SeqCst) == 0 {
+        thread_yield();
+    }
+    if kid(5).load(Ordering::SeqCst) != 1
+        || kid(6).load(Ordering::SeqCst) != 1
+        || process_kill(tree).is_err()
+    {
+        fail(b"tree: FAILED (grandchild)\n");
+    }
+    let all = END_NOTIFY | END_SELF | END_TREE | END_GRANDCHILD;
+    let mut got = 0;
+    while got != all {
+        got |= wait(ends, deadline).unwrap_or_else(|_| fail(b"tree: FAILED (ends)\n"));
+    }
+    let killed = PROCESS_DEAD | CAUSE_KILLED << 8;
+    for child in [low, me_kid, tree] {
+        match process_status(child) {
+            Ok(s) if s.state == killed && s.code == EXIT_KILLED && s.used == 0 => {}
+            _ => fail(b"tree: FAILED (status)\n"),
+        }
+    }
+    if kid(3).load(Ordering::SeqCst) != 0 {
+        fail(b"tree: FAILED (a self-kill resumed)\n");
+    }
+    say(b"tree: kill took the subtree, granted handles used, a self-kill never resumed\n");
 }
 
 /// Point d'entrée, appelé par `_start` (`silex-sys`) avec `rdi` = 0.
@@ -623,5 +937,7 @@ extern "C" fn silex_main(_arg: u64) -> ! {
     }
     wait_phase();
     lazy_phase();
+    big_phase();
+    tree_phase();
     process_exit(0)
 }

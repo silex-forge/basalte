@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.4.44 — 2026-12-08 · « Scénarios des processus sous QEMU »
+
+Jalon 1.5, tâche 7 (suite) : l'`init` de test éprouve sous QEMU ce qui ne l'était que sur l'hôte.
+
+- `idle: timer interrupts taken while the core rested` : `system_stats` compte les repos du cœur finis par un battement de la minuterie reçu dans l'anneau 0 (`r8`).
+- `big: 600-page seal resumed on WouldBlock, its death served in bounded steps` : 600 pages scellées par une projection exécutable reprise sur `WouldBlock`, puis la mémoire relâchée meurt en au moins 600 / 64 pas, comptés par `system_stats` (`r9`, `Kernel::reap_steps`).
+- `resched: a lower band woke init, which ran before the caller resumed` : `need_resched` entre deux bandes, la notification reçue par `process_grant`.
+- `tree: kill took the subtree, granted handles used, a self-kill never resumed` : `process_kill` d'un enfant emporte son petit-enfant ; un enfant qui se tue pendant l'appel ne reprend pas.
+- `handle_close` branché au répartiteur ; `silex_sys::system_stats` rend une structure `Stats`, `silex_sys::handle_close` ajouté ; l'`init` de test ferme la mémoire de `lazy:`.
+- Banc : quatre lignes exigées par `boot` et `kpti-*` ; manuel (référence des lignes, guide du développeur) et plan amendés.
+
 ## 0.4.43 — 2026-12-08 · « process_kill et process_start bornés par appel »
 
 Jalon 1.5, tâche 7 (suite) :

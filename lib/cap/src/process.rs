@@ -176,8 +176,17 @@ impl<M: Machine> Kernel<M> {
                 self.maybe_done(p);
             }
         }
+        if left < budget {
+            self.reap_steps[cpu] += 1;
+        }
         self.drain();
         self.reaping[cpu] != 0 || self.dying[cpu] != 0
+    }
+
+    /// Pas de la liste de travail servis par le cœur `cpu` (au moins une
+    /// unité chacun) : preuve, sous QEMU, qu'un démontage est découpé.
+    pub fn reap_steps(&self, cpu: usize) -> u64 {
+        self.reap_steps[cpu]
     }
 
     /// Démonte `p` d'au plus `budget` unités ; rend les unités servies.

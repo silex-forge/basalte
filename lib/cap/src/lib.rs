@@ -376,6 +376,10 @@ pub struct Kernel<M> {
     /// Mémoires anonymes mortes de chaque cœur, chaînées par
     /// `M_DYING_NEXT`, libérées par pas avec le démontage.
     pub(crate) dying: [u64; CPUS],
+    /// Pas de la liste de travail servis par chaque cœur (appels de
+    /// [`Kernel::reap`] qui ont servi au moins une unité), lus par
+    /// `system_stats`.
+    pub(crate) reap_steps: [u64; CPUS],
 }
 
 /// Cœurs servis (un seul jusqu'au jalon 1.8, qui l'élève sans autre
@@ -411,6 +415,7 @@ impl<M: Machine> Kernel<M> {
             wheels: [const { silex_sched::Wheel::new() }; CPUS],
             reaping: [0; CPUS],
             dying: [0; CPUS],
+            reap_steps: [0; CPUS],
         };
         k.w(
             root + META,

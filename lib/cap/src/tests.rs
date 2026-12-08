@@ -3165,6 +3165,7 @@ fn a_dying_memory_returns_its_frames_by_bounded_steps() {
             .unwrap();
     }
     let mut calls = 0;
+    let steps = k.reap_steps(0);
     loop {
         let free = k.machine.free_frames();
         let more = k.reap(0, REAP_STEP);
@@ -3176,6 +3177,11 @@ fn a_dying_memory_returns_its_frames_by_bounded_steps() {
         assert_ne!(k.account(&root), start.0, "remboursée à la fin seulement");
     }
     assert!(calls > pages / REAP_STEP, "{calls} services");
+    // Chaque pas qui a servi une unité est compté (`system_stats`) ; un
+    // service sans travail ne l'est pas.
+    assert_eq!(k.reap_steps(0) - steps, calls);
+    assert!(!k.reap(0, REAP_STEP));
+    assert_eq!(k.reap_steps(0) - steps, calls);
     assert_eq!((k.account(&root), k.machine.free_frames()), start);
     check(&k, &[&root]);
 }

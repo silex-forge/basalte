@@ -791,7 +791,15 @@ une faute d'`init` : `kernel: init exited (<cause>)`, code d'échec.
    prêts au plus 64 fils garés par appel, `WouldBlock` tant qu'il en
    reste (le processus est `Running` dès le premier appel). Écart : un
    descendant d'un processus tué vit jusqu'à ce que le démontage
-   l'atteigne, et un appelant qui tue son ancêtre reprend.
+   l'atteigne, et un appelant qui tue son ancêtre reprend. Fait en
+   0.4.44 : scénarios de l'`init` de test (lignes `idle:`, `big:`,
+   `resched:`, `tree:` exigées par `boot` et `kpti-*`) : repos réveillé
+   par la minuterie, sceau de 600 pages repris sur `WouldBlock` et mort
+   découpée en pas, `need_resched` entre deux bandes, `process_grant`,
+   mise à mort de soi-même pendant un appel, `process_kill` d'un
+   sous-arbre. Ajouts : `system_stats` rend aussi les repos finis par un
+   battement (`r8`) et les pas de démontage (`r9`) ; `handle_close` branché
+   au répartiteur.
 8. Groupes de budget, `process_set_budget` ; scénario `budget`.
 9. Attente par adresse.
 10. `init` de test et `probe` (sonde de lecture du noyau comprise) ;

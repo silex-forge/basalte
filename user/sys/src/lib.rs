@@ -16,7 +16,7 @@ use core::arch::{asm, global_asm};
 pub use silex_abi::{
     ACCESS_EXECUTE, ACCESS_READ, ACCESS_WRITE, CAUSE_EXITED, CAUSE_FAULT, CAUSE_KILLED,
     EXIT_KILLED, EXIT_PANIC, Error, INIT_INTERRUPT_ROOT, INIT_SELF, PROCESS_CREATED, PROCESS_DEAD,
-    PROCESS_DYING, PROCESS_RUNNING, Syscall, THREAD_SPEC_VERSION, ThreadSpec,
+    PROCESS_DYING, PROCESS_RUNNING, Rights, Syscall, THREAD_SPEC_VERSION, ThreadSpec,
 };
 
 global_asm!(
@@ -243,12 +243,40 @@ pub fn wait(notification: u64, deadline: u64) -> Result<u64, Error> {
     syscall(Syscall::Wait, [notification, deadline, 0, 0, 0, 0]).result()
 }
 
-/// `system_stats(racine, cœur)` : (trames libres, trames totales, ns de
-/// repos du cœur, cœurs en service).
-pub fn system_stats(root: u64, cpu: u64) -> Result<(u64, u64, u64, u64), Error> {
+/// Ce que rend `system_stats`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Stats {
+    /// Trames libres et totales.
+    pub free: u64,
+    pub total: u64,
+    /// Temps de repos du cœur, en nanosecondes.
+    pub idle_ns: u64,
+    /// Cœurs en service.
+    pub cpus: u64,
+    /// Repos finis par un battement de la minuterie (depuis 0.4.44).
+    pub idle_timer_wakes: u64,
+    /// Pas de démontage servis par le cœur (depuis 0.4.44).
+    pub reap_steps: u64,
+}
+
+/// `system_stats(racine, cœur)`.
+pub fn system_stats(root: u64, cpu: u64) -> Result<Stats, Error> {
     let raw = syscall(Syscall::SystemStats, [root, cpu, 0, 0, 0, 0]);
-    raw.result()
-        .map(|free| (free, raw.more[0], raw.more[1], raw.more[2]))
+    raw.result().map(|free| Stats {
+        free,
+        total: raw.more[0],
+        idle_ns: raw.more[1],
+        cpus: raw.more[2],
+        idle_timer_wakes: raw.more[3],
+        reap_steps: raw.more[4],
+    })
+}
+
+/// `handle_close(h)`.
+pub fn handle_close(h: u64) -> Result<(), Error> {
+    syscall(Syscall::HandleClose, [h, 0, 0, 0, 0, 0])
+        .result()
+        .map(|_| ())
 }
 
 #[cfg(not(test))]

@@ -27,7 +27,7 @@ use crate::entry::{self, SYSCALL_VECTOR};
 use crate::objects::KernelMachine;
 use crate::sync::{SpinLock, SpinLockGuard};
 use crate::{
-    context, cpu, features, frames, objects, takeover, trap, usercopy, usertest, wallclock,
+    context, cpu, features, frames, objects, takeover, timer, trap, usercopy, usertest, wallclock,
 };
 
 /// Taille de la table des appels : tout numéro venu de `rax` est ramené
@@ -215,15 +215,23 @@ pub fn idle_ns() -> u64 {
     silex_sched::elapsed_ns(0, IDLE_TSC.load(Ordering::Relaxed), wallclock::tsc_hz())
 }
 
+/// Repos du cœur 0 finis par un battement de la minuterie reçu dans
+/// l'anneau 0 pendant le `hlt` (`system_stats`).
+static IDLE_TIMER_WAKES: AtomicU64 = AtomicU64::new(0);
+
 /// Repos du cœur : l'état étendu chargé est rangé (le fil qui le tient
 /// peut finir pendant le repos), puis `hlt` interruptions permises
 /// jusqu'à la prochaine interruption (battement compris). Aucun verrou
-/// tenu.
+/// tenu. Un battement servi pendant l'attente est compté.
 fn idle() {
     context::park();
     let start = cpu::rdtsc();
+    let ticks = timer::ticks();
     cpu::wait_for_interrupt();
     IDLE_TSC.fetch_add(cpu::rdtsc().wrapping_sub(start), Ordering::Relaxed);
+    if timer::ticks() != ticks {
+        IDLE_TIMER_WAKES.fetch_add(1, Ordering::Relaxed);
+    }
 }
 
 /// Élit le fil suivant du cœur et sort vers lui : son espace chargé (s'il
@@ -369,6 +377,7 @@ fn syscall(f: &mut TrapFrame) -> ! {
         Some(Syscall::ProcessCreate) => k.sys_process_create(&caller, f.rdi, f.rsi, f.rdx, f.r10),
         Some(Syscall::ProcessGrant) => k.sys_process_grant(&caller, f.rdi, f.rsi, f.rdx),
         Some(Syscall::ProcessStart) => k.sys_process_start(&caller, CPU, f.rdi).map(|()| 0),
+        Some(Syscall::HandleClose) => k.sys_handle_close(&caller, f.rdi).map(|()| 0),
         Some(Syscall::ProcessKill) => k.sys_process_kill(&caller, f.rdi).map(|()| 0),
         Some(Syscall::ProcessStatus) => k.sys_process_status(&caller, f.rdi).map(|s| {
             let ns = silex_sched::elapsed_ns(0, s.cpu_cycles, wallclock::tsc_hz());
@@ -382,6 +391,7 @@ fn syscall(f: &mut TrapFrame) -> ! {
         Some(Syscall::SystemStats) => k.sys_system_stats(&caller, f.rdi, f.rsi).map(|()| {
             let (free, total) = frames::counts();
             (f.rsi, f.rdx, f.r10) = (total, idle_ns(), silex_cap::CPUS as u64);
+            (f.r8, f.r9) = (IDLE_TIMER_WAKES.load(Ordering::Relaxed), k.reap_steps(CPU));
             free
         }),
         Some(Syscall::NotificationCreate) => k.sys_notification_create(&caller),
