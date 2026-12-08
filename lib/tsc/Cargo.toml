@@ -1,0 +1,12 @@
+[package]
+name = "silex-tsc"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "Fréquence du compteur TSC : feuilles CPUID 0x15 et 0x16, mesure du chargeur par Stall, conversions de durées (no_std)"
+publish = false
+
+[lints]
+workspace = true

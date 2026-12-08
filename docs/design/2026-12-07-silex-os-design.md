@@ -935,6 +935,33 @@ de plusieurs Gio par processus, à vérifier au jalon 1.5.
     que des atomiques et des registres du matériel. Coût si c'était trop
     strict : un gestionnaire qui devrait allouer passera par un travail
     différé (notification), ce que le jalon 1.6 prévoit de toute façon.
+  *Décisions du jalon 1.3, tables ACPI et fréquence du TSC (0.2.20)* :
+  - *`silex-acpi`* lit RSDP (révision 2 ou plus ; révision 0 refusée : pas
+    de XSDT), XSDT et MADT sur un trait `PhysicalMemory` ; chaque table est
+    vérifiée (signature, longueur bornée à 1 Mio *avant* toute lecture de
+    son corps, longueur cohérente avec le contenu, pas de débordement de
+    l'espace d'adressage, somme de contrôle), lue par morceaux de 64
+    octets sans allocation ; une table malformée est une erreur typée,
+    jamais une panique (le micrologiciel n'est pas digne de confiance).
+    Coût si la borne de 1 Mio était trop basse : une MADT géante (plusieurs
+    milliers de processeurs) serait refusée ; c'est loin des machines
+    visées.
+  - *Fréquence du TSC* : une crate à part, `silex-tsc`, employée par le
+    chargeur et (tâche 4) par le noyau, pour que le chargeur ne dépende pas
+    de la logique de l'APIC. `CPUID` d'abord (feuille 0x15 si rapport et
+    cristal sont donnés, sinon fréquence de base de la feuille 0x16 ;
+    jamais une feuille au-delà de la plus haute annoncée : sous QEMU sans
+    KVM, la plus haute est 0x0d et la feuille 0x15 rend des valeurs sans
+    sens). À défaut, le chargeur mesure le TSC autour de trois appels à
+    `Stall` de 10 ms et garde le plus court (`Stall` attend *au moins* la
+    durée demandée) ; il ne mesure que si `CPUID` ne donne rien (30 ms
+    épargnées sinon) et transmet 0 dans ce cas : `BootInfo::tsc_hz`
+    (version 5) ne porte que la mesure, le noyau relit `CPUID` lui-même.
+    Relevé : sous QEMU, avec et sans KVM, `CPUID` ne donne pas la
+    fréquence (feuilles 0x15 et 0x16 nulles avec KVM) ; c'est la mesure du
+    chargeur qui sert (3,69 GHz sur la machine de développement, dans les
+    deux cas). Le chemin `CPUID` n'est éprouvé que par les tests de
+    l'hôte.
 - **Ordonnanceur** : préemptif, priorités fixes, tourniquet à priorité égale,
   une file par cœur. Structures par cœur dès le jalon 1.5, même si un seul
   cœur démarre avant 1.8.

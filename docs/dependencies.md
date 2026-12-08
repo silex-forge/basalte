@@ -120,6 +120,10 @@ tierce elles-mêmes, testées sur l'hôte et sous Miri par `cargo xtask check`.
 - **`silex-trap`** (`lib/trap`) : exceptions et interruptions sans
   matériel (cadre de trappe, décodage, descripteurs) ; aucune dépendance.
   Utilisée par le noyau.
+- **`silex-acpi`** (`lib/acpi`) : lecture vérifiée des tables ACPI ;
+  aucune dépendance. Employée par le noyau à partir du jalon 1.3.
+- **`silex-tsc`** (`lib/tsc`) : fréquence du TSC (CPUID, mesure du
+  chargeur) ; aucune dépendance. Utilisée par le chargeur.
 - **`silex-uart16550`** (`lib/uart16550`) et **`silex-bootmenu`**
   (`lib/bootmenu`) : aucune dépendance.
 

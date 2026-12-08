@@ -1,0 +1,462 @@
+use std::vec;
+use std::vec::Vec;
+
+use super::*;
+
+/// Mémoire physique simulée : des plages lisibles, chacune à son adresse ;
+/// toute lecture qui ne tient pas dans une seule plage est refusée.
+#[derive(Default)]
+struct FakeMemory {
+    areas: Vec<(u64, Vec<u8>)>,
+    reads: usize,
+}
+
+impl FakeMemory {
+    fn put(&mut self, addr: u64, bytes: Vec<u8>) {
+        self.areas.push((addr, bytes));
+    }
+}
+
+impl PhysicalMemory for FakeMemory {
+    fn read(&mut self, addr: u64, buf: &mut [u8]) -> bool {
+        self.reads += 1;
+        for (start, bytes) in &self.areas {
+            let Some(offset) = addr.checked_sub(*start) else {
+                continue;
+            };
+            let Ok(offset) = usize::try_from(offset) else {
+                continue;
+            };
+            if let Some(src) = offset
+                .checked_add(buf.len())
+                .and_then(|end| bytes.get(offset..end))
+            {
+                buf.copy_from_slice(src);
+                return true;
+            }
+        }
+        false
+    }
+}
+
+const RSDP_ADDR: u64 = 0x7fb7_e014;
+const XSDT_ADDR: u64 = 0x7fb7_d0e8;
+const FACP_ADDR: u64 = 0x7fb7_9000;
+const MADT_ADDR: u64 = 0x7fb7_8000;
+
+/// Ajuste l'octet `at` pour que la somme de `bytes` soit nulle.
+fn fix_checksum(bytes: &mut [u8], at: usize) {
+    bytes[at] = 0;
+    let sum = bytes.iter().fold(0u8, |s, b| s.wrapping_add(*b));
+    bytes[at] = 0u8.wrapping_sub(sum);
+}
+
+fn rsdp(revision: u8, xsdt: u64) -> Vec<u8> {
+    let mut b = vec![0u8; 36];
+    b[..8].copy_from_slice(b"RSD PTR ");
+    b[9..15].copy_from_slice(b"SILEX ");
+    b[15] = revision;
+    b[16..20].copy_from_slice(&0x7fb7_d000_u32.to_le_bytes());
+    b[20..24].copy_from_slice(&36u32.to_le_bytes());
+    b[24..32].copy_from_slice(&xsdt.to_le_bytes());
+    fix_checksum(&mut b[..20], 8);
+    fix_checksum(&mut b, 32);
+    b
+}
+
+/// Table au format `DESCRIPTION_HEADER` + `body`, somme de contrôle juste.
+fn table(signature: &[u8; 4], body: &[u8]) -> Vec<u8> {
+    let mut b = vec![0u8; 36];
+    b[..4].copy_from_slice(signature);
+    let len = u32::try_from(36 + body.len()).unwrap();
+    b[4..8].copy_from_slice(&len.to_le_bytes());
+    b[8] = 1;
+    b[10..16].copy_from_slice(b"SILEX ");
+    b.extend_from_slice(body);
+    fix_checksum(&mut b, 9);
+    b
+}
+
+fn xsdt(entries: &[u64]) -> Vec<u8> {
+    let body: Vec<u8> = entries.iter().flat_map(|e| e.to_le_bytes()).collect();
+    table(b"XSDT", &body)
+}
+
+/// Corps d'une MADT : adresse de l'APIC local, drapeaux, structures.
+fn madt_body(lapic: u32, flags: u32, entries: &[&[u8]]) -> Vec<u8> {
+    let mut b = Vec::new();
+    b.extend_from_slice(&lapic.to_le_bytes());
+    b.extend_from_slice(&flags.to_le_bytes());
+    for e in entries {
+        b.extend_from_slice(e);
+    }
+    b
+}
+
+/// Structure « Processor Local APIC » (type 0, 8 octets).
+const LOCAL_APIC: [u8; 8] = [0, 8, 0, 0, 1, 0, 0, 0];
+
+/// Structure « Local APIC Address Override » (type 5, 12 octets).
+fn lapic_override(addr: u64) -> Vec<u8> {
+    let mut b = vec![5, 12, 0, 0];
+    b.extend_from_slice(&addr.to_le_bytes());
+    b
+}
+
+/// Machine ordinaire : RSDP → XSDT → (FACP, MADT).
+fn machine() -> FakeMemory {
+    let mut mem = FakeMemory::default();
+    mem.put(RSDP_ADDR, rsdp(2, XSDT_ADDR));
+    mem.put(XSDT_ADDR, xsdt(&[FACP_ADDR, MADT_ADDR]));
+    mem.put(FACP_ADDR, table(b"FACP", &[0; 8]));
+    mem.put(
+        MADT_ADDR,
+        table(b"APIC", &madt_body(0xfee0_0000, 1, &[&LOCAL_APIC])),
+    );
+    mem
+}
+
+fn replace(mem: &mut FakeMemory, addr: u64, bytes: Vec<u8>) {
+    mem.areas.retain(|(a, _)| *a != addr);
+    mem.put(addr, bytes);
+}
+
+#[test]
+fn a_valid_machine_gives_the_local_apic_address_and_the_tables_walked() {
+    let mut mem = machine();
+    let tables = walk(&mut mem, RSDP_ADDR).unwrap();
+    assert_eq!(tables.madt.local_apic_address, 0xfee0_0000);
+    assert!(tables.madt.pcat_compat);
+    let madt_len = 36 + 8 + LOCAL_APIC.len() as u64;
+    assert_eq!(
+        tables.ranges,
+        [
+            TableRange {
+                addr: RSDP_ADDR,
+                len: 36
+            },
+            TableRange {
+                addr: XSDT_ADDR,
+                len: 36 + 16
+            },
+            TableRange {
+                addr: MADT_ADDR,
+                len: madt_len
+            },
+        ]
+    );
+}
+
+#[test]
+fn the_pcat_compat_flag_is_read() {
+    let mut mem = machine();
+    replace(
+        &mut mem,
+        MADT_ADDR,
+        table(b"APIC", &madt_body(0xfee0_0000, 0, &[])),
+    );
+    assert!(!walk(&mut mem, RSDP_ADDR).unwrap().madt.pcat_compat);
+}
+
+#[test]
+fn a_local_apic_address_override_wins_over_the_header() {
+    let mut mem = machine();
+    let over = lapic_override(0x1_fee0_0000);
+    replace(
+        &mut mem,
+        MADT_ADDR,
+        table(
+            b"APIC",
+            &madt_body(0xfee0_0000, 1, &[&LOCAL_APIC, &over, &LOCAL_APIC]),
+        ),
+    );
+    let tables = walk(&mut mem, RSDP_ADDR).unwrap();
+    assert_eq!(tables.madt.local_apic_address, 0x1_fee0_0000);
+}
+
+#[test]
+fn two_address_overrides_are_refused() {
+    let mut mem = machine();
+    let over = lapic_override(0x1_fee0_0000);
+    replace(
+        &mut mem,
+        MADT_ADDR,
+        table(b"APIC", &madt_body(0xfee0_0000, 1, &[&over, &over])),
+    );
+    assert_eq!(
+        walk(&mut mem, RSDP_ADDR),
+        Err(AcpiError::BadMadtEntry { offset: 56 })
+    );
+}
+
+#[test]
+fn an_override_of_the_wrong_length_is_refused() {
+    let mut mem = machine();
+    let mut over = lapic_override(0x1_fee0_0000);
+    over[1] = 10;
+    over.truncate(10);
+    replace(
+        &mut mem,
+        MADT_ADDR,
+        table(b"APIC", &madt_body(0xfee0_0000, 1, &[&over])),
+    );
+    assert_eq!(
+        walk(&mut mem, RSDP_ADDR),
+        Err(AcpiError::BadMadtEntry { offset: 44 })
+    );
+}
+
+#[test]
+fn no_rsdp_is_an_error() {
+    assert_eq!(walk(&mut machine(), 0), Err(AcpiError::NoRsdp));
+}
+
+#[test]
+fn an_unreadable_rsdp_is_an_error() {
+    let mut mem = machine();
+    assert_eq!(
+        walk(&mut mem, 0x1000),
+        Err(AcpiError::Unreadable { addr: 0x1000 })
+    );
+}
+
+#[test]
+fn a_bad_rsdp_signature_is_refused() {
+    let mut mem = machine();
+    let mut r = rsdp(2, XSDT_ADDR);
+    r[7] = b'_';
+    replace(&mut mem, RSDP_ADDR, r);
+    assert_eq!(walk(&mut mem, RSDP_ADDR), Err(AcpiError::BadRsdpSignature));
+}
+
+#[test]
+fn a_wrong_rsdp_checksum_is_refused() {
+    let mut mem = machine();
+    let mut r = rsdp(2, XSDT_ADDR);
+    r[10] ^= 1; // OEMID, dans les 20 premiers octets
+    replace(&mut mem, RSDP_ADDR, r);
+    assert_eq!(walk(&mut mem, RSDP_ADDR), Err(AcpiError::BadRsdpChecksum));
+}
+
+#[test]
+fn a_wrong_extended_checksum_is_refused() {
+    let mut mem = machine();
+    let mut r = rsdp(2, XSDT_ADDR);
+    r[33] = 1; // réservé, couvert seulement par la somme étendue
+    replace(&mut mem, RSDP_ADDR, r);
+    assert_eq!(walk(&mut mem, RSDP_ADDR), Err(AcpiError::BadRsdpChecksum));
+}
+
+#[test]
+fn a_revision_0_rsdp_is_refused() {
+    // ACPI 1.0 : pas de XSDT, seulement une RSDT à adresses de 32 bits.
+    let mut mem = machine();
+    let mut r = rsdp(0, XSDT_ADDR);
+    r.truncate(20);
+    fix_checksum(&mut r, 8);
+    replace(&mut mem, RSDP_ADDR, r);
+    assert_eq!(walk(&mut mem, RSDP_ADDR), Err(AcpiError::RsdpRevision0));
+}
+
+#[test]
+fn an_rsdp_shorter_than_its_v2_layout_is_refused() {
+    let mut mem = machine();
+    let mut r = rsdp(2, XSDT_ADDR);
+    r[20..24].copy_from_slice(&20u32.to_le_bytes());
+    fix_checksum(&mut r[..20], 8);
+    fix_checksum(&mut r, 32);
+    replace(&mut mem, RSDP_ADDR, r);
+    assert_eq!(walk(&mut mem, RSDP_ADDR), Err(AcpiError::BadRsdpLength));
+}
+
+#[test]
+fn a_null_xsdt_address_is_refused() {
+    let mut mem = machine();
+    replace(&mut mem, RSDP_ADDR, rsdp(2, 0));
+    assert_eq!(walk(&mut mem, RSDP_ADDR), Err(AcpiError::NoXsdt));
+}
+
+#[test]
+fn a_bad_xsdt_signature_is_refused() {
+    let mut mem = machine();
+    let mut x = xsdt(&[MADT_ADDR]);
+    x[..4].copy_from_slice(b"RSDT");
+    fix_checksum(&mut x, 9);
+    replace(&mut mem, XSDT_ADDR, x);
+    assert_eq!(
+        walk(&mut mem, RSDP_ADDR),
+        Err(AcpiError::BadSignature {
+            addr: XSDT_ADDR,
+            expected: *b"XSDT"
+        })
+    );
+}
+
+#[test]
+fn a_wrong_xsdt_checksum_is_refused() {
+    let mut mem = machine();
+    let mut x = xsdt(&[FACP_ADDR, MADT_ADDR]);
+    x[40] ^= 0x80;
+    replace(&mut mem, XSDT_ADDR, x);
+    assert_eq!(
+        walk(&mut mem, RSDP_ADDR),
+        Err(AcpiError::BadChecksum { addr: XSDT_ADDR })
+    );
+}
+
+#[test]
+fn an_xsdt_length_past_the_readable_memory_is_refused() {
+    let mut mem = machine();
+    let mut x = xsdt(&[FACP_ADDR, MADT_ADDR]);
+    x[4..8].copy_from_slice(&(36u32 + 8 * 100).to_le_bytes());
+    fix_checksum(&mut x, 9);
+    replace(&mut mem, XSDT_ADDR, x);
+    assert!(matches!(
+        walk(&mut mem, RSDP_ADDR),
+        Err(AcpiError::Unreadable { .. })
+    ));
+}
+
+#[test]
+fn an_xsdt_length_that_is_not_header_plus_whole_entries_is_refused() {
+    let mut mem = machine();
+    for len in [0u32, 35, 36 + 7, 36 + 12] {
+        let mut x = xsdt(&[FACP_ADDR, MADT_ADDR]);
+        x[4..8].copy_from_slice(&len.to_le_bytes());
+        fix_checksum(&mut x, 9);
+        replace(&mut mem, XSDT_ADDR, x);
+        assert_eq!(
+            walk(&mut mem, RSDP_ADDR),
+            Err(AcpiError::BadLength { addr: XSDT_ADDR }),
+            "longueur {len}"
+        );
+    }
+}
+
+#[test]
+fn a_huge_table_length_is_refused_before_any_read_of_its_body() {
+    let mut mem = machine();
+    // En-tête suivi d'un nombre entier d'entrées, juste au-delà de la
+    // borne : seule la borne refuse (sans elle, la somme lirait 1 Mio).
+    let huge = 36 + 8 * 131_068;
+    assert!(huge > MAX_TABLE_LENGTH);
+    let mut x = xsdt(&[FACP_ADDR, MADT_ADDR]);
+    x[4..8].copy_from_slice(&u32::try_from(huge).unwrap().to_le_bytes());
+    fix_checksum(&mut x, 9);
+    replace(&mut mem, XSDT_ADDR, x);
+    mem.reads = 0;
+    assert_eq!(
+        walk(&mut mem, RSDP_ADDR),
+        Err(AcpiError::BadLength { addr: XSDT_ADDR })
+    );
+    // RSDP (deux lectures et deux sommes) et en-tête de la XSDT : rien
+    // d'autre.
+    assert_eq!(mem.reads, 5);
+}
+
+#[test]
+fn a_table_that_wraps_around_the_address_space_is_refused() {
+    let mut mem = machine();
+    let top = u64::MAX - 20;
+    replace(&mut mem, RSDP_ADDR, {
+        let mut r = rsdp(2, top);
+        fix_checksum(&mut r, 32);
+        r
+    });
+    assert!(matches!(
+        walk(&mut mem, RSDP_ADDR),
+        Err(AcpiError::Unreadable { .. } | AcpiError::BadLength { .. })
+    ));
+}
+
+#[test]
+fn no_madt_is_an_error() {
+    let mut mem = machine();
+    replace(&mut mem, XSDT_ADDR, xsdt(&[FACP_ADDR]));
+    assert_eq!(walk(&mut mem, RSDP_ADDR), Err(AcpiError::NoMadt));
+}
+
+#[test]
+fn a_wrong_madt_checksum_is_refused() {
+    let mut mem = machine();
+    let mut m = table(b"APIC", &madt_body(0xfee0_0000, 1, &[&LOCAL_APIC]));
+    m[36] ^= 0x10;
+    replace(&mut mem, MADT_ADDR, m);
+    assert_eq!(
+        walk(&mut mem, RSDP_ADDR),
+        Err(AcpiError::BadChecksum { addr: MADT_ADDR })
+    );
+}
+
+#[test]
+fn a_madt_without_its_fixed_fields_is_refused() {
+    let mut mem = machine();
+    replace(&mut mem, MADT_ADDR, table(b"APIC", &[0; 7]));
+    assert_eq!(
+        walk(&mut mem, RSDP_ADDR),
+        Err(AcpiError::BadLength { addr: MADT_ADDR })
+    );
+}
+
+#[test]
+fn a_madt_entry_shorter_than_its_header_or_past_the_table_is_refused() {
+    let mut mem = machine();
+    // Longueur 0 : sans ce refus, le parcours ne progresserait plus.
+    replace(
+        &mut mem,
+        MADT_ADDR,
+        table(b"APIC", &madt_body(0xfee0_0000, 1, &[&[0, 0, 0, 0]])),
+    );
+    assert_eq!(
+        walk(&mut mem, RSDP_ADDR),
+        Err(AcpiError::BadMadtEntry { offset: 44 })
+    );
+    // Longueur qui déborde de la table.
+    replace(
+        &mut mem,
+        MADT_ADDR,
+        table(
+            b"APIC",
+            &madt_body(0xfee0_0000, 1, &[&LOCAL_APIC, &[0, 200, 0, 0]]),
+        ),
+    );
+    assert_eq!(
+        walk(&mut mem, RSDP_ADDR),
+        Err(AcpiError::BadMadtEntry { offset: 52 })
+    );
+    // Un seul octet restant : pas même l'en-tête d'une structure.
+    replace(
+        &mut mem,
+        MADT_ADDR,
+        table(b"APIC", &madt_body(0xfee0_0000, 1, &[&[9]])),
+    );
+    assert_eq!(
+        walk(&mut mem, RSDP_ADDR),
+        Err(AcpiError::BadMadtEntry { offset: 44 })
+    );
+}
+
+#[test]
+fn an_unreadable_table_listed_by_the_xsdt_is_an_error() {
+    let mut mem = machine();
+    replace(&mut mem, XSDT_ADDR, xsdt(&[0x1234_5000, MADT_ADDR]));
+    assert_eq!(
+        walk(&mut mem, RSDP_ADDR),
+        Err(AcpiError::Unreadable { addr: 0x1234_5000 })
+    );
+}
+
+#[test]
+fn errors_are_named_for_the_kernel_message() {
+    use std::string::ToString;
+    assert_eq!(AcpiError::NoRsdp.to_string(), "no RSDP");
+    assert_eq!(
+        AcpiError::RsdpRevision0.to_string(),
+        "RSDP revision 0 (ACPI 1.0, no XSDT) refused"
+    );
+    assert_eq!(
+        AcpiError::BadChecksum { addr: 0x1000 }.to_string(),
+        "bad checksum in the table at 0x1000"
+    );
+    assert_eq!(AcpiError::NoMadt.to_string(), "no MADT");
+}

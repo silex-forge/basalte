@@ -1,0 +1,322 @@
+//! Lecture des tables ACPI nécessaires au noyau, sur un accès à la mémoire
+//! physique fourni par l'appelant ([`PhysicalMemory`]) : RSDP (révision 2
+//! ou plus), XSDT, puis la MADT, d'où viennent l'adresse de l'APIC local et
+//! la présence des 8259 hérités. Chaque table est vérifiée avant usage :
+//! signature, longueur (bornée, cohérente avec son contenu), somme de
+//! contrôle ; une table illisible ou malformée est une erreur typée, jamais
+//! une panique. Rien n'est alloué : les tables sont lues par petits
+//! morceaux, sans tampon de leur taille.
+//!
+//! Réutilisable hors du noyau : l'étape 2 y ajoute la table `MCFG`, lue en
+//! espace utilisateur.
+//!
+//! Référence : ACPI 6.5, 5.2.5.3 (RSDP, tableau 5.3), 5.2.6 (en-tête,
+//! tableau 5.4), 5.2.8 (XSDT, tableau 5.8), 5.2.12 (MADT, tableaux 5.19 à
+//! 5.21 et 5.29).
+#![no_std]
+#![forbid(unsafe_code)]
+
+use core::fmt;
+
+/// Accès en lecture à la mémoire physique (inversion de dépendance : le
+/// noyau lit par sa projection physique, les tests par une mémoire simulée).
+pub trait PhysicalMemory {
+    /// Copie dans `buf` les `buf.len()` octets à partir de l'adresse
+    /// physique `addr` ; faux, sans rien garantir de `buf`, si une partie
+    /// de la plage n'est pas lisible.
+    fn read(&mut self, addr: u64, buf: &mut [u8]) -> bool;
+}
+
+/// Refus de la lecture des tables.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AcpiError {
+    /// Le chargeur n'a pas transmis de RSDP (adresse 0).
+    NoRsdp,
+    /// La plage qui commence à `addr` n'est pas lisible.
+    Unreadable { addr: u64 },
+    /// Signature de la RSDP autre que `RSD PTR `.
+    BadRsdpSignature,
+    /// Somme des 20 premiers octets, ou somme étendue, non nulle.
+    BadRsdpChecksum,
+    /// RSDP de révision 0 (ACPI 1.0) : pas de XSDT.
+    RsdpRevision0,
+    /// Longueur de la RSDP inférieure à sa disposition de révision 2, ou
+    /// au-delà de la borne [`MAX_TABLE_LENGTH`].
+    BadRsdpLength,
+    /// Adresse de la XSDT nulle.
+    NoXsdt,
+    /// La table à `addr` n'a pas la signature attendue.
+    BadSignature { addr: u64, expected: [u8; 4] },
+    /// Longueur de la table à `addr` incohérente : plus courte que ses
+    /// champs, au-delà de [`MAX_TABLE_LENGTH`], ou (XSDT) pas un nombre
+    /// entier d'entrées ; ou table qui sort de l'espace d'adressage.
+    BadLength { addr: u64 },
+    /// Somme de contrôle non nulle de la table à `addr`.
+    BadChecksum { addr: u64 },
+    /// Aucune table `APIC` dans la XSDT.
+    NoMadt,
+    /// Structure de la MADT invalide à `offset` (depuis le début de la
+    /// table) : longueur inférieure à son en-tête ou qui déborde de la
+    /// table, ou adresse de l'APIC remplacée deux fois ou par une
+    /// structure de mauvaise longueur.
+    BadMadtEntry { offset: u64 },
+}
+
+impl fmt::Display for AcpiError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NoRsdp => f.write_str("no RSDP"),
+            Self::Unreadable { addr } => write!(f, "table at {addr:#x} not readable"),
+            Self::BadRsdpSignature => f.write_str("bad RSDP signature"),
+            Self::BadRsdpChecksum => f.write_str("bad RSDP checksum"),
+            Self::RsdpRevision0 => f.write_str("RSDP revision 0 (ACPI 1.0, no XSDT) refused"),
+            Self::BadRsdpLength => f.write_str("bad RSDP length"),
+            Self::NoXsdt => f.write_str("no XSDT"),
+            Self::BadSignature { addr, expected } => write!(
+                f,
+                "table at {addr:#x} is not {}",
+                core::str::from_utf8(expected).unwrap_or("?")
+            ),
+            Self::BadLength { addr } => write!(f, "bad length of the table at {addr:#x}"),
+            Self::BadChecksum { addr } => write!(f, "bad checksum in the table at {addr:#x}"),
+            Self::NoMadt => f.write_str("no MADT"),
+            Self::BadMadtEntry { offset } => write!(f, "bad MADT entry at offset {offset}"),
+        }
+    }
+}
+
+/// Plus grande longueur acceptée pour une table (et la RSDP) : 1 Mio. Une
+/// longueur aberrante est refusée avant toute lecture du corps de la table.
+pub const MAX_TABLE_LENGTH: u64 = 1024 * 1024;
+
+/// Plage physique d'une table parcourue.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TableRange {
+    pub addr: u64,
+    pub len: u64,
+}
+
+/// Ce que le noyau tire de la MADT.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Madt {
+    /// Adresse physique des registres de l'APIC local : celle de l'en-tête
+    /// de la MADT, ou celle d'une structure « Local APIC Address Override »
+    /// qui la remplace.
+    pub local_apic_address: u64,
+    /// Drapeau `PCAT_COMPAT` : deux 8259 hérités présents, à masquer.
+    pub pcat_compat: bool,
+}
+
+/// Résultat du parcours : la MADT et les plages de la RSDP, de la XSDT et
+/// de la MADT (dans cet ordre), toutes vérifiées.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AcpiTables {
+    pub madt: Madt,
+    pub ranges: [TableRange; 3],
+}
+
+/// Longueur de la RSDP de révision 2 (ACPI 2.0 et suivants).
+const RSDP_V2_LENGTH: u64 = 36;
+/// Octets couverts par la somme de contrôle d'ACPI 1.0.
+const RSDP_V1_LENGTH: u64 = 20;
+/// Taille de l'en-tête commun des tables (`DESCRIPTION_HEADER`).
+const HEADER_LENGTH: u64 = 36;
+/// Champs fixes de la MADT après l'en-tête : adresse de l'APIC, drapeaux.
+const MADT_FIXED_LENGTH: u64 = HEADER_LENGTH + 8;
+/// Type d'une structure « Local APIC Address Override ».
+const LAPIC_ADDRESS_OVERRIDE: u8 = 5;
+/// Sa longueur.
+const LAPIC_ADDRESS_OVERRIDE_LENGTH: u8 = 12;
+
+/// Lit `N` octets à `addr`.
+fn read_array<const N: usize>(
+    mem: &mut impl PhysicalMemory,
+    addr: u64,
+) -> Result<[u8; N], AcpiError> {
+    let mut buf = [0; N];
+    if addr.checked_add(N as u64).is_none() {
+        return Err(AcpiError::BadLength { addr });
+    }
+    if mem.read(addr, &mut buf) {
+        Ok(buf)
+    } else {
+        Err(AcpiError::Unreadable { addr })
+    }
+}
+
+fn u32_at(bytes: &[u8], at: usize) -> u32 {
+    u32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]])
+}
+
+fn u64_at(bytes: &[u8], at: usize) -> u64 {
+    let mut b = [0; 8];
+    b.copy_from_slice(&bytes[at..at + 8]);
+    u64::from_le_bytes(b)
+}
+
+/// Somme modulo 256 des `len` octets à `addr`, lus par morceaux.
+fn checksum(mem: &mut impl PhysicalMemory, addr: u64, len: u64) -> Result<u8, AcpiError> {
+    let mut chunk = [0u8; 64];
+    let mut sum = 0u8;
+    let mut done = 0;
+    while done < len {
+        let n = (len - done).min(chunk.len() as u64);
+        let at = addr + done;
+        // `n` est au plus 64 : la conversion est exacte.
+        let part = &mut chunk[..n as usize];
+        if !mem.read(at, part) {
+            return Err(AcpiError::Unreadable { addr: at });
+        }
+        sum = part.iter().fold(sum, |s, b| s.wrapping_add(*b));
+        done += n;
+    }
+    Ok(sum)
+}
+
+/// Longueur de la table à `addr`, après vérification de sa signature, de
+/// sa longueur (au moins `min_len`, au plus [`MAX_TABLE_LENGTH`], l'en-tête
+/// suivi d'un nombre entier de mots de `unit` octets, sans sortir de
+/// l'espace d'adressage) puis de sa somme de contrôle.
+fn checked_table(
+    mem: &mut impl PhysicalMemory,
+    addr: u64,
+    signature: &[u8; 4],
+    min_len: u64,
+    unit: u64,
+) -> Result<u64, AcpiError> {
+    let header: [u8; HEADER_LENGTH as usize] = read_array(mem, addr)?;
+    if &header[..4] != signature {
+        return Err(AcpiError::BadSignature {
+            addr,
+            expected: *signature,
+        });
+    }
+    let len = u64::from(u32_at(&header, 4));
+    if len < min_len
+        || len > MAX_TABLE_LENGTH
+        || !(len - HEADER_LENGTH).is_multiple_of(unit)
+        || addr.checked_add(len).is_none()
+    {
+        return Err(AcpiError::BadLength { addr });
+    }
+    if checksum(mem, addr, len)? != 0 {
+        return Err(AcpiError::BadChecksum { addr });
+    }
+    Ok(len)
+}
+
+/// Adresse de la XSDT, d'après la RSDP à `addr` (vérifiée : signature,
+/// révision 2 ou plus, longueur, deux sommes de contrôle) ; rend aussi la
+/// longueur de la RSDP.
+fn xsdt_address(mem: &mut impl PhysicalMemory, addr: u64) -> Result<(u64, u64), AcpiError> {
+    let rsdp: [u8; RSDP_V1_LENGTH as usize] = read_array(mem, addr)?;
+    if &rsdp[..8] != b"RSD PTR " {
+        return Err(AcpiError::BadRsdpSignature);
+    }
+    if checksum(mem, addr, RSDP_V1_LENGTH)? != 0 {
+        return Err(AcpiError::BadRsdpChecksum);
+    }
+    if rsdp[15] == 0 {
+        return Err(AcpiError::RsdpRevision0);
+    }
+    let v2: [u8; RSDP_V2_LENGTH as usize] = read_array(mem, addr)?;
+    let len = u64::from(u32_at(&v2, 20));
+    if !(RSDP_V2_LENGTH..=MAX_TABLE_LENGTH).contains(&len) || addr.checked_add(len).is_none() {
+        return Err(AcpiError::BadRsdpLength);
+    }
+    if checksum(mem, addr, len)? != 0 {
+        return Err(AcpiError::BadRsdpChecksum);
+    }
+    match u64_at(&v2, 24) {
+        0 => Err(AcpiError::NoXsdt),
+        xsdt => Ok((xsdt, len)),
+    }
+}
+
+/// Adresse et longueur de la première table `APIC` que désigne la XSDT à
+/// `xsdt` (de longueur `len`, déjà vérifiée).
+fn find_madt(mem: &mut impl PhysicalMemory, xsdt: u64, len: u64) -> Result<(u64, u64), AcpiError> {
+    let entries = (len - HEADER_LENGTH) / 8;
+    for i in 0..entries {
+        let entry: [u8; 8] = read_array(mem, xsdt + HEADER_LENGTH + 8 * i)?;
+        let table = u64::from_le_bytes(entry);
+        let signature: [u8; 4] = read_array(mem, table)?;
+        if &signature == b"APIC" {
+            return Ok((
+                table,
+                checked_table(mem, table, b"APIC", MADT_FIXED_LENGTH, 1)?,
+            ));
+        }
+    }
+    Err(AcpiError::NoMadt)
+}
+
+/// Lit la MADT à `addr`, de longueur `len` (déjà vérifiée) : adresse de
+/// l'APIC local (remplacée par une structure de type 5 s'il y en a une, une
+/// seule permise), drapeau `PCAT_COMPAT` ; chaque structure doit tenir dans
+/// la table et mesurer au moins ses deux octets d'en-tête.
+fn read_madt(mem: &mut impl PhysicalMemory, addr: u64, len: u64) -> Result<Madt, AcpiError> {
+    let fixed: [u8; 8] = read_array(mem, addr + HEADER_LENGTH)?;
+    let mut madt = Madt {
+        local_apic_address: u64::from(u32_at(&fixed, 0)),
+        pcat_compat: u32_at(&fixed, 4) & 1 != 0,
+    };
+    let mut overridden = false;
+    let mut offset = MADT_FIXED_LENGTH;
+    while offset < len {
+        let bad = AcpiError::BadMadtEntry { offset };
+        if len - offset < 2 {
+            return Err(bad);
+        }
+        let [kind, entry_len]: [u8; 2] = read_array(mem, addr + offset)?;
+        if entry_len < 2 || u64::from(entry_len) > len - offset {
+            return Err(bad);
+        }
+        if kind == LAPIC_ADDRESS_OVERRIDE {
+            if overridden || entry_len != LAPIC_ADDRESS_OVERRIDE_LENGTH {
+                return Err(bad);
+            }
+            let entry: [u8; LAPIC_ADDRESS_OVERRIDE_LENGTH as usize] =
+                read_array(mem, addr + offset)?;
+            madt.local_apic_address = u64_at(&entry, 4);
+            overridden = true;
+        }
+        offset += u64::from(entry_len);
+    }
+    Ok(madt)
+}
+
+/// Parcourt les tables à partir de la RSDP à l'adresse physique `rsdp` :
+/// RSDP, XSDT, puis la MADT (première table `APIC` de la XSDT).
+pub fn walk(mem: &mut impl PhysicalMemory, rsdp: u64) -> Result<AcpiTables, AcpiError> {
+    if rsdp == 0 {
+        return Err(AcpiError::NoRsdp);
+    }
+    let (xsdt, rsdp_len) = xsdt_address(mem, rsdp)?;
+    // La XSDT : l'en-tête puis des adresses de 8 octets.
+    let xsdt_len = checked_table(mem, xsdt, b"XSDT", HEADER_LENGTH, 8)?;
+    let (madt_addr, madt_len) = find_madt(mem, xsdt, xsdt_len)?;
+    let madt = read_madt(mem, madt_addr, madt_len)?;
+    Ok(AcpiTables {
+        madt,
+        ranges: [
+            TableRange {
+                addr: rsdp,
+                len: rsdp_len,
+            },
+            TableRange {
+                addr: xsdt,
+                len: xsdt_len,
+            },
+            TableRange {
+                addr: madt_addr,
+                len: madt_len,
+            },
+        ],
+    })
+}
+
+#[cfg(test)]
+extern crate std;
+#[cfg(test)]
+mod tests;

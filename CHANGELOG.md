@@ -1,5 +1,38 @@
 # Changelog
 
+## 0.2.20 — 2026-12-08 · « Tables ACPI et fréquence du TSC »
+
+- **Jalon 1.3, tâche 2.** **`silex-acpi`** (`lib/acpi`, nouvelle crate de
+  logique, hôte et Miri) : RSDP (révision 2 ou plus), XSDT et MADT lues
+  sur un trait `PhysicalMemory`, chacune vérifiée (signature, longueur
+  bornée à 1 Mio avant toute lecture du corps et cohérente avec le
+  contenu, pas de débordement de l'espace d'adressage, somme de
+  contrôle) ; adresse de l'APIC local (remplacement de type 5 compris),
+  drapeau `PCAT_COMPAT`, plages lues ; erreurs typées, jamais de panique,
+  aucune allocation. 25 tests sur des tables fabriquées, valides et
+  malformées.
+- **`silex-tsc`** (`lib/tsc`, nouvelle crate de logique) : fréquence du
+  TSC par `CPUID` (feuille 0x15, puis 0x16, jamais au-delà de la plus
+  haute feuille annoncée), par la mesure du chargeur (plus court des
+  échantillons), conversion d'une durée en cycles. 7 tests.
+- **Chargeur** : si `CPUID` ne donne pas la fréquence du TSC, il la
+  mesure par `lfence; rdtsc` autour de trois appels à `Stall` de 10 ms et
+  la transmet dans **`BootInfo::tsc_hz`** (nouveau champ, décalage 72 ;
+  `BootInfo` passe à 80 octets, **version 5**) ; 0 sinon.
+- Relevé sous QEMU : la plus haute feuille `CPUID` est 0x23 avec KVM
+  (feuilles 0x15 et 0x16 nulles) et 0x0d sans KVM (la feuille 0x15 y rend
+  des valeurs sans sens, d'où la borne) ; la mesure du chargeur sert dans
+  les deux cas : 3 687 560 600 Hz avec KVM, 3 692 069 200 Hz sans.
+- Tests écrits avant le code et vus en échec (24 sur 25 pour
+  `silex-acpi`, 6 sur 6 pour `silex-tsc`, disposition de `BootInfo`) ;
+  mutations détectées : borne de 1 Mio retirée (le test de la longueur
+  géante, qui ne la touchait pas, a été corrigé pour la viser), somme de
+  contrôle ignorée, lecture des feuilles sans la borne, plus long
+  échantillon retenu.
+- Manuel (guide du développeur : crates, étapes du chargeur, `BootInfo` ;
+  référence : valeurs fixes), README, conception (6.3),
+  `docs/dependencies.md`.
+
 ## 0.2.19 — 2026-12-08 · « Exceptions décrites »
 
 - **Jalon 1.3, tâche 1** : le noyau attrape toute exception du processeur
