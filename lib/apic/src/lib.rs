@@ -235,7 +235,7 @@ pub const MIN_CHECKED_MS: u64 = 80;
 /// Durée maximale de [`CHECKED_TICKS`] battements, en ms : 50 % au-dessus.
 pub const MAX_CHECKED_MS: u64 = 150;
 /// Fenêtres de [`CHECKED_TICKS`] battements mesurées au plus avant de
-/// conclure qu'une minuterie est trop lente.
+/// conclure que la minuterie est fausse.
 pub const TICK_CHECK_ATTEMPTS: u32 = 5;
 
 /// Verdict sur une fenêtre de [`CHECKED_TICKS`] battements, avec sa durée
@@ -252,19 +252,18 @@ pub enum TickVerdict {
 }
 
 impl TickVerdict {
-    /// Vrai si une nouvelle fenêtre peut conclure autrement : un battement
-    /// perdu ne peut qu'allonger une fenêtre (la minuterie périodique ne
-    /// bat jamais en avance sur sa grille, SDM vol. 3A, 13.5.4), si bien
-    /// que seule une fenêtre trop lente peut venir de la charge de l'hôte.
-    pub fn worth_retrying(self) -> bool {
-        matches!(self, Self::TooSlow(_))
+    /// Durée de la fenêtre, en ms.
+    pub fn ms(self) -> u64 {
+        match self {
+            Self::Ok(ms) | Self::TooFast(ms) | Self::TooSlow(ms) => ms,
+        }
     }
 }
 
 /// Verdict sur `elapsed` cycles du TSC, à `tsc_hz`, entre l'armement de la
-/// minuterie et son [`CHECKED_TICKS`]-ième battement. Une erreur sur
-/// `tsc_hz` ne change pas le verdict : l'étalonnage l'a reportée sur la
-/// période, et la mesure la retire.
+/// minuterie et son [`CHECKED_TICKS`]-ième battement. Ce verdict compare
+/// la minuterie au TSC qui l'a étalonnée : il ne dit rien d'une erreur sur
+/// `tsc_hz` elle-même, que l'étalonnage reporte sur la période.
 pub fn judge_ticks(elapsed: u64, tsc_hz: u64) -> TickVerdict {
     let ms = if tsc_hz == 0 {
         u64::MAX
@@ -278,6 +277,52 @@ pub fn judge_ticks(elapsed: u64, tsc_hz: u64) -> TickVerdict {
     } else {
         TickVerdict::Ok(ms)
     }
+}
+
+/// Accès du contrôle des battements à la minuterie, fournis par le noyau
+/// (et simulés par les tests).
+pub trait TickTimer {
+    /// Arrête la minuterie, sert le battement qui attendait peut-être,
+    /// remet le compte des battements à zéro et met la minuterie en mode
+    /// périodique, sans l'armer.
+    fn prepare(&mut self);
+    /// Lit le TSC.
+    fn rdtsc(&mut self) -> u64;
+    /// Écrit le compte initial `count` : la minuterie démarre.
+    fn start(&mut self, count: u32);
+    /// Attend le [`CHECKED_TICKS`]-ième battement et rend le TSC que son
+    /// gestionnaire a relevé.
+    fn last_tick_tsc(&mut self) -> u64;
+}
+
+/// Contrôle de démarrage des battements : arme `timer` au compte `count`
+/// et juge la durée de [`CHECKED_TICKS`] battements, jusqu'à
+/// [`TICK_CHECK_ATTEMPTS`] fenêtres.
+///
+/// Le TSC est lu avant l'écriture qui démarre la minuterie : une pause de
+/// la machine virtuelle entre les deux, des battements perdus ou un
+/// gestionnaire servi en retard ne peuvent qu'allonger la mesure. Un seul
+/// écart la raccourcit : un battement de la fenêtre précédente servi après
+/// la remise à zéro, au plus une période. Aucune fenêtre hors bornes,
+/// d'un côté ou de l'autre, n'est donc un verdict à elle seule : la
+/// première fenêtre dans les bornes conclut ; si aucune ne l'est, le
+/// verdict est celui de la plus courte, la moins touchée par l'hôte.
+pub fn check_ticks(timer: &mut impl TickTimer, count: u32, tsc_hz: u64) -> TickVerdict {
+    let mut shortest: Option<TickVerdict> = None;
+    for _ in 0..TICK_CHECK_ATTEMPTS {
+        timer.prepare();
+        let armed = timer.rdtsc();
+        timer.start(count);
+        let elapsed = timer.last_tick_tsc().wrapping_sub(armed);
+        let verdict = judge_ticks(elapsed, tsc_hz);
+        if let TickVerdict::Ok(_) = verdict {
+            return verdict;
+        }
+        if shortest.is_none_or(|s| verdict.ms() < s.ms()) {
+            shortest = Some(verdict);
+        }
+    }
+    shortest.unwrap_or(TickVerdict::TooSlow(u64::MAX))
 }
 
 #[cfg(test)]

@@ -1012,15 +1012,26 @@ de plusieurs Gio par processus, à vérifier au jalon 1.5.
   - *Contrôle des battements contre l'horloge de l'invité* : de
     l'armement au dixième battement, au TSC ; une erreur sur la fréquence
     du TSC se retrouve à l'identique dans l'étalonnage et dans la mesure
-    et s'annule. La charge de l'hôte ne peut qu'allonger une fenêtre (un
-    battement perdu ou retardé, jamais avancé : le compte se recharge à
-    zéro), si bien qu'une fenêtre trop lente est mesurée de nouveau, cinq
-    fois au plus, et qu'une fenêtre trop rapide est une panique immédiate ;
-    les bornes 80 et 150 ms ne bougent pas. Coût si c'était faux (un
-    hyperviseur qui rattraperait des battements perdus en rafale) : une
-    fausse panique « trop rapide » ; non observé (98 à 104 ms sous QEMU
-    sans KVM, quatre scénarios à la fois sur deux cœurs). Pas de scénario
-    exécuté seul.
+    et s'annule. *Révisé en 0.3.1* : le TSC de l'armement est lu *avant*
+    l'écriture du compte initial qui démarre la minuterie (lu après, une
+    pause de la machine virtuelle entre les deux raccourcissait la mesure
+    et donnait une fausse panique « trop rapide », jamais remesurée). Dès
+    lors, une pause, des battements perdus ou un gestionnaire servi en
+    retard ne font qu'allonger une fenêtre ; un seul écart la raccourcit,
+    d'une période au plus : un battement de la fenêtre précédente servi
+    après la remise à zéro. Règle (`silex_apic::check_ticks`) : aucune
+    fenêtre hors bornes n'est un verdict à elle seule, d'un côté ou de
+    l'autre ; la première fenêtre dans les bornes conclut, cinq fenêtres
+    au plus ; si aucune ne l'est, le verdict est celui de la plus courte
+    (la moins touchée par l'hôte, puisque l'hôte n'allonge). Une minuterie
+    fausse de façon constante échoue donc toujours ; les bornes 80 et
+    150 ms ne bougent pas. Coût si c'était faux : une minuterie un peu
+    trop rapide dont une fenêtre serait allongée par l'hôte pile dans les
+    bornes passerait ce contrôle-là ; un hyperviseur qui rattraperait des
+    battements en rafale ne les avance pas sur leur grille, il ne fait
+    qu'en retarder. Prouvé sur l'hôte par une minuterie simulée qui
+    injecte une pause après l'armement, des battements perdus, un
+    battement en retard. Pas de scénario exécuté seul.
   - *Gestionnaire de la minuterie* : un atomique compte, un autre garde le
     TSC du battement guetté, fin d'interruption écrite (0 : toute autre
     valeur fait fauter en x2APIC) ; ni allocation ni verrou ni attente

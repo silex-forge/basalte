@@ -172,8 +172,6 @@ fn calibration_takes_four_samples_of_5_ms() {
 fn ten_ticks_must_take_between_80_and_150_ms_of_tsc() {
     let hz = 2_000_000_000;
     let ms = |m: u64| m * hz / 1000;
-    assert_eq!(TICK_HZ, 100);
-    assert_eq!(CHECKED_TICKS, 10);
     assert_eq!(judge_ticks(ms(100), hz), TickVerdict::Ok(100));
     assert_eq!(judge_ticks(ms(80), hz), TickVerdict::Ok(80));
     assert_eq!(judge_ticks(ms(150), hz), TickVerdict::Ok(150));
@@ -184,13 +182,105 @@ fn ten_ticks_must_take_between_80_and_150_ms_of_tsc() {
     assert_eq!(judge_ticks(1000, 0), TickVerdict::TooSlow(u64::MAX));
 }
 
+/// Minuterie simulée : horloge du TSC à 1 GHz, période réelle du
+/// battement, et pour chaque fenêtre une pause de la machine virtuelle
+/// juste après l'écriture du compte initial et un décalage du dernier
+/// battement (positif : battements perdus ; négatif : battement en retard
+/// de la fenêtre précédente compté dans celle-ci).
+struct FakeTimer {
+    clock: u64,
+    period_ms: u64,
+    windows: std::vec::Vec<(u64, i64)>,
+    started_at: u64,
+    used: usize,
+}
+
+const FAKE_HZ: u64 = 1_000_000_000;
+const MS: u64 = FAKE_HZ / 1000;
+
+impl FakeTimer {
+    fn new(period_ms: u64, windows: &[(u64, i64)]) -> Self {
+        Self {
+            clock: 1_000 * MS,
+            period_ms,
+            windows: windows.to_vec(),
+            started_at: 0,
+            used: 0,
+        }
+    }
+
+    fn window(&self) -> (u64, i64) {
+        self.windows.get(self.used).copied().unwrap_or((0, 0))
+    }
+}
+
+impl TickTimer for FakeTimer {
+    fn prepare(&mut self) {
+        self.clock += MS;
+    }
+
+    fn rdtsc(&mut self) -> u64 {
+        self.clock
+    }
+
+    fn start(&mut self, _count: u32) {
+        self.started_at = self.clock;
+        // La machine virtuelle perd le processeur juste après l'écriture.
+        self.clock += self.window().0 * MS;
+    }
+
+    fn last_tick_tsc(&mut self) -> u64 {
+        let (_, shift) = self.window();
+        let last = self.started_at + CHECKED_TICKS * self.period_ms * MS;
+        let last = last.saturating_add_signed(shift * MS as i64);
+        self.clock = self.clock.max(last);
+        self.used += 1;
+        last
+    }
+}
+
 #[test]
-fn only_a_slow_window_is_measured_again_a_bounded_number_of_times() {
-    // Un battement perdu (machine virtuelle préemptée) ne peut qu'allonger
-    // une fenêtre, jamais la raccourcir : trop lente, elle est mesurée de
-    // nouveau ; trop rapide, c'est une faute de la minuterie.
-    assert_eq!(TICK_CHECK_ATTEMPTS, 5);
-    assert!(TickVerdict::TooSlow(200).worth_retrying());
-    assert!(!TickVerdict::TooFast(50).worth_retrying());
-    assert!(!TickVerdict::Ok(100).worth_retrying());
+fn a_pause_right_after_arming_cannot_shorten_the_window() {
+    // TSC lu avant l'écriture du compte initial : 30 ms de pause après
+    // l'écriture allongent la mesure au lieu de la raccourcir à 70 ms.
+    let mut timer = FakeTimer::new(10, &[(30, 0)]);
+    assert_eq!(check_ticks(&mut timer, 1, FAKE_HZ), TickVerdict::Ok(100));
+    assert_eq!(timer.used, 1);
+}
+
+#[test]
+fn one_window_out_of_range_is_measured_again_in_either_direction() {
+    // Battements perdus (pause de l'hôte) : trop lente, mesurée de nouveau.
+    let mut timer = FakeTimer::new(10, &[(0, 200), (0, 0)]);
+    assert_eq!(check_ticks(&mut timer, 1, FAKE_HZ), TickVerdict::Ok(100));
+    assert_eq!(timer.used, 2);
+    // Battement en retard de la fenêtre précédente : trop rapide, mesurée
+    // de nouveau.
+    let mut timer = FakeTimer::new(10, &[(0, -25), (0, 0)]);
+    assert_eq!(check_ticks(&mut timer, 1, FAKE_HZ), TickVerdict::Ok(100));
+    assert_eq!(timer.used, 2);
+}
+
+#[test]
+fn a_wrong_timer_fails_on_its_shortest_window_after_every_attempt() {
+    // 200 Hz : toutes les fenêtres à 50 ms, même allongées par l'hôte.
+    let mut timer = FakeTimer::new(5, &[(0, 0), (0, 20), (0, 0), (40, 0), (0, 0)]);
+    assert_eq!(
+        check_ticks(&mut timer, 1, FAKE_HZ),
+        TickVerdict::TooFast(50)
+    );
+    assert_eq!(timer.used, TICK_CHECK_ATTEMPTS as usize);
+    // 50 Hz : toutes à 200 ms ou plus.
+    let mut timer = FakeTimer::new(20, &[(0, 100), (0, 0), (0, 50)]);
+    assert_eq!(
+        check_ticks(&mut timer, 1, FAKE_HZ),
+        TickVerdict::TooSlow(200)
+    );
+    assert_eq!(timer.used, TICK_CHECK_ATTEMPTS as usize);
+    // Le verdict suit la plus courte fenêtre, quelle que soit sa place.
+    let mut timer = FakeTimer::new(20, &[(0, 0), (0, 0), (0, -140)]);
+    assert_eq!(
+        check_ticks(&mut timer, 1, FAKE_HZ),
+        TickVerdict::TooFast(60)
+    );
 }

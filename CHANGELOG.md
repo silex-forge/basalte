@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.3.1 — 2026-12-08 · « Contrôle des battements sûr sous charge »
+
+- **TSC lu avant l'armement** : le contrôle des battements lit le TSC
+  avant l'écriture du compte initial qui démarre la minuterie, et non
+  plus après ; une pause de la machine virtuelle entre les deux
+  raccourcissait la mesure et donnait une fausse panique « trop rapide »
+  qui n'était jamais remesurée.
+- **Règle des fenêtres revue** (`silex_apic::check_ticks`) : une pause,
+  des battements perdus ou un gestionnaire servi en retard ne font
+  qu'allonger une fenêtre ; un battement de la fenêtre précédente la
+  raccourcit d'une période au plus. Aucune fenêtre hors bornes n'est donc
+  un verdict à elle seule, d'un côté ou de l'autre : la première dans les
+  bornes conclut, cinq fenêtres au plus ; sinon le verdict est celui de
+  la plus courte. Bornes inchangées (80 à 150 ms).
+- **Minuterie simulée sur l'hôte** : le contrôle passe par le trait
+  `TickTimer`, que le noyau implémente et que les tests simulent (pause
+  injectée après l'armement, battements perdus, battement en retard,
+  minuterie à 200 et 50 Hz).
+- Panique unique : `timer: 10 ticks took <n> ms at best in 5 windows
+  (expected 80 to 150)`. Manuel (guide du développeur, référence) et
+  conception mis à jour.
+
 ## 0.3.0 — 2026-12-08 · « Jalon 1.3 : exceptions, interruptions, minuterie »
 
 Fin du jalon 1.3 (versions 0.2.19 à 0.3.0, locales).

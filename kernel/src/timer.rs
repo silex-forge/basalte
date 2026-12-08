@@ -11,8 +11,8 @@ use core::sync::atomic::{AtomicU64, Ordering};
 
 use silex_apic::{
     CALIBRATION_SAMPLES, CALIBRATION_US, CHECKED_TICKS, CalibrationSample, DIVIDE_BY_16,
-    MAX_CHECKED_MS, MIN_CHECKED_MS, Reading, TICK_CHECK_ATTEMPTS, TICK_HZ, TickVerdict,
-    initial_count, judge_ticks, lvt_timer_one_shot_masked, lvt_timer_periodic, reg, timer_hz,
+    MAX_CHECKED_MS, MIN_CHECKED_MS, Reading, TICK_CHECK_ATTEMPTS, TICK_HZ, TickTimer, TickVerdict,
+    check_ticks, initial_count, lvt_timer_one_shot_masked, lvt_timer_periodic, reg, timer_hz,
 };
 use silex_boot_info::BootInfo;
 use silex_trap::TIMER_VECTOR;
@@ -104,49 +104,45 @@ pub fn tick_count(timer_hz: u64) -> u32 {
         .unwrap_or_else(|| panic!("timer: no tick count for {timer_hz} Hz"))
 }
 
-/// Arrête la minuterie, sert le battement qui attendait peut-être, remet
-/// le compte à zéro, guette le battement `CHECKED_TICKS` puis arme la
-/// minuterie, périodique, au compte `count` ; rend le TSC de l'armement.
-fn arm(count: u32) -> u64 {
-    apic::write(reg::INITIAL_COUNT, 0);
-    cpu::serve_pending_interrupts();
-    TICKS.store(0, Ordering::SeqCst);
-    WATCHED_TSC.store(0, Ordering::SeqCst);
-    WATCHED_TICK.store(CHECKED_TICKS, Ordering::SeqCst);
-    apic::write(reg::LVT_TIMER, lvt_timer_periodic(TIMER_VECTOR));
-    // L'écriture du compte initial démarre la minuterie ; le TSC est lu
-    // après, si bien que la durée mesurée ne peut que sous-estimer.
-    apic::write(reg::INITIAL_COUNT, count);
-    cpu::rdtsc()
-}
+/// La minuterie de l'APIC local vue par le contrôle des battements.
+struct ApicTimer;
 
-/// Contrôle de démarrage : la minuterie, armée au compte `count`, bat
-/// `CHECKED_TICKS` fois en `MIN_CHECKED_MS` à `MAX_CHECKED_MS` ms du TSC.
-/// Les battements sont attendus interruptions permises dans `hlt`
-/// seulement. Une fenêtre trop lente est mesurée de nouveau (battements
-/// perdus quand la machine virtuelle n'avait pas le processeur), jusqu'à
-/// `TICK_CHECK_ATTEMPTS` fois ; une fenêtre trop rapide est une panique
-/// immédiate. La minuterie reste armée.
-pub fn check(count: u32, tsc_hz: u64) {
-    let mut verdict = TickVerdict::TooSlow(0);
-    for _ in 0..TICK_CHECK_ATTEMPTS {
-        let armed = arm(count);
+impl TickTimer for ApicTimer {
+    fn prepare(&mut self) {
+        apic::write(reg::INITIAL_COUNT, 0);
+        cpu::serve_pending_interrupts();
+        TICKS.store(0, Ordering::SeqCst);
+        WATCHED_TSC.store(0, Ordering::SeqCst);
+        WATCHED_TICK.store(CHECKED_TICKS, Ordering::SeqCst);
+        apic::write(reg::LVT_TIMER, lvt_timer_periodic(TIMER_VECTOR));
+    }
+
+    fn rdtsc(&mut self) -> u64 {
+        cpu::rdtsc()
+    }
+
+    fn start(&mut self, count: u32) {
+        apic::write(reg::INITIAL_COUNT, count);
+    }
+
+    fn last_tick_tsc(&mut self) -> u64 {
         while ticks() < CHECKED_TICKS {
             cpu::wait_for_interrupt();
         }
-        let elapsed = WATCHED_TSC.load(Ordering::SeqCst).wrapping_sub(armed);
-        verdict = judge_ticks(elapsed, tsc_hz);
-        if !verdict.worth_retrying() {
-            break;
-        }
+        WATCHED_TSC.load(Ordering::SeqCst)
     }
-    match verdict {
+}
+
+/// Contrôle de démarrage : la minuterie, armée au compte `count`, bat
+/// `CHECKED_TICKS` fois en `MIN_CHECKED_MS` à `MAX_CHECKED_MS` ms du TSC
+/// (règle des fenêtres : `silex_apic::check_ticks`). Les battements sont
+/// attendus interruptions permises dans `hlt` seulement. La minuterie
+/// reste armée.
+pub fn check(count: u32, tsc_hz: u64) {
+    match check_ticks(&mut ApicTimer, count, tsc_hz) {
         TickVerdict::Ok(_) => {}
-        TickVerdict::TooFast(ms) => panic!(
-            "timer: {CHECKED_TICKS} ticks took {ms} ms (expected {MIN_CHECKED_MS} to {MAX_CHECKED_MS})"
-        ),
-        TickVerdict::TooSlow(ms) => panic!(
-            "timer: {CHECKED_TICKS} ticks took {ms} ms in each of {TICK_CHECK_ATTEMPTS} windows (expected {MIN_CHECKED_MS} to {MAX_CHECKED_MS})"
+        TickVerdict::TooFast(ms) | TickVerdict::TooSlow(ms) => panic!(
+            "timer: {CHECKED_TICKS} ticks took {ms} ms at best in {TICK_CHECK_ATTEMPTS} windows (expected {MIN_CHECKED_MS} to {MAX_CHECKED_MS})"
         ),
     }
 }
