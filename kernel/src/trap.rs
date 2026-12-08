@@ -28,9 +28,9 @@ use silex_arch::PAGE_SIZE;
 use silex_boot_info::KERNEL_STACK_GUARD;
 use silex_paging::VirtAddr;
 use silex_trap::{
-    BREAKPOINT, DOUBLE_FAULT, GDT_ENTRIES, IST_STACKS, KERNEL_CODE_SELECTOR, KERNEL_DATA_SELECTOR,
-    MACHINE_CHECK, NMI, PAGE_FAULT, TSS_SELECTOR, TrapFrame, Tss, VectorKind, classify, describe,
-    exception, gdt, interrupt_gate, is_stack_overflow, ist_index,
+    BREAKPOINT, DOUBLE_FAULT, FIRST_FREE_VECTOR, GDT_ENTRIES, IST_STACKS, KERNEL_CODE_SELECTOR,
+    KERNEL_DATA_SELECTOR, MACHINE_CHECK, NMI, PAGE_FAULT, TSS_SELECTOR, TrapFrame, Tss, VectorKind,
+    classify, describe, exception, gdt, interrupt_gate, is_stack_overflow, ist_index,
 };
 
 use crate::layout::{IST_REGION_BASE, IST_STACK_PAGES, IST_STRIDE};
@@ -345,14 +345,52 @@ pub extern "sysv64" fn kernel_trap(frame: &mut TrapFrame) {
     }
 }
 
+/// Interruptions de périphérique reçues (vecteurs 33 à 254 en service),
+/// comptées et acquittées : personne ne les reçoit avant `interrupt_bind`
+/// (jalon 1.6).
+static DEVICE: AtomicU64 = AtomicU64::new(0);
+
+/// Interruptions de périphérique reçues depuis le démarrage.
+pub fn device_interrupts() -> u64 {
+    DEVICE.load(Ordering::Relaxed)
+}
+
+/// Contrôle du démarrage : une interruption envoyée à soi-même sur le
+/// premier vecteur des périphériques est comptée et acquittée (plus en
+/// service), sans panique ; sinon, panique.
+pub fn check_device_interrupt() {
+    use silex_apic::{reg, self_interrupt};
+
+    let before = device_interrupts();
+    apic::write(reg::ICR, self_interrupt(FIRST_FREE_VECTOR));
+    // Livrée au plus tard après le `sti` qui suit sa mise en attente ; un
+    // nombre fixe de fenêtres borne l'attente.
+    for _ in 0..1000 {
+        cpu::serve_pending_interrupts();
+        if !apic::pending(FIRST_FREE_VECTOR) {
+            break;
+        }
+    }
+    if device_interrupts() != before + 1 || apic::in_service(FIRST_FREE_VECTOR) {
+        panic!("traps: device interrupt not counted and acknowledged");
+    }
+}
+
 /// Sert l'interruption de genre `kind`, d'où qu'elle vienne : battement de
 /// la minuterie, interruption parasite (comptée, sans fin d'interruption,
-/// SDM vol. 3A, 13.9). Faux si ce n'est pas une interruption servie ici.
+/// SDM vol. 3A, 13.9), interruption d'un périphérique (comptée, fin
+/// d'interruption : un détenteur de périphérique qui programme un MSI ou
+/// une broche ne fait pas paniquer le noyau). Faux si ce n'est pas une
+/// interruption servie ici.
 pub fn interrupt(kind: VectorKind) -> bool {
     match kind {
         VectorKind::Timer => timer::tick(),
         VectorKind::Spurious => {
             SPURIOUS.fetch_add(1, Ordering::Relaxed);
+        }
+        VectorKind::Device => {
+            DEVICE.fetch_add(1, Ordering::Relaxed);
+            apic::end_of_interrupt();
         }
         _ => return false,
     }

@@ -61,6 +61,13 @@ fn charge(k: &mut Kernel<KernelMachine>, t: &ThreadRef) {
     k.thread_charge(CPU, t, cycles, ns);
 }
 
+/// Le premier fil lancé par `entry::run_user` part : son temps est compté
+/// depuis maintenant (sinon depuis la mise sous tension, ou depuis la fin
+/// du fil précédent, avec le travail du noyau entre les deux).
+pub fn start_clock() {
+    RUN_TSC.store(cpu::rdtsc(), Ordering::Relaxed);
+}
+
 /// Fin du processus racine, rendue au code qui a lancé son premier fil.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Exit {

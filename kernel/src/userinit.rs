@@ -218,6 +218,7 @@ unsafe fn run_thread(
     }
     announce();
     let changes = entry::space_changes();
+    dispatch::start_clock();
     // SAFETY: cadre écrit ci-dessus (`rip` exécutable par le contrat,
     // sélecteurs de l'anneau 3) ; l'espace de la racine est chargé ; aucun
     // autre `run_user` en cours (contrat).

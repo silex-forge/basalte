@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.4.66 — 2026-12-09 · « Interruptions de périphérique servies, temps du premier fil »
+
+Relecture du jalon 1.5, partie 2 (noyau), mineurs M5 et M6 :
+
+- M6 : un vecteur de 33 à 254 en service à l'APIC (MSI ou broche d'IOAPIC programmés par le détenteur d'un périphérique) faisait paniquer le noyau ; il est désormais `VectorKind::Device`, compté et acquitté, depuis l'anneau 0 comme depuis l'anneau 3. Contrôle du démarrage (interruption envoyée à soi sur le vecteur 33), panique `traps: device interrupt not counted and acknowledged` sinon. Vecteurs 16 à 31 programmés par ce détenteur : écart consigné dans la conception (remappage de l'IOMMU, étape 2).
+- M5 : le temps de processeur du fil lancé par `run_user` partait de la mise sous tension (sonde) ou de la fin du fil précédent ; `dispatch::start_clock` le fait partir du lancement. `init` vérifie que son temps ne dépasse pas le temps écoulé depuis l'entrée du noyau.
+- Tests : `classify` sur l'hôte ; scénario `boot` (mutations : arme `Device` retirée, panique `unexpected interrupt (vector 33)` ; horloge non posée, `init: cpu time FAILED`).
+- Conception et manuel de référence à jour.
+
 ## 0.4.65 — 2026-12-09 · « Budget de sceau commun à l'appel »
 
 Relecture du jalon 1.5, partie 2 (mémoire), constat important I1 :

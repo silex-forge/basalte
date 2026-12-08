@@ -219,12 +219,16 @@ fn a_vector_is_judged_with_the_apic_in_service_bit() {
         assert_eq!(classify(v, false), VectorKind::Unexpected, "vecteur {v}");
     }
     assert_eq!(classify(255, false), VectorKind::Spurious);
-    // En service à l'APIC : la minuterie sur 32, une interruption
-    // matérielle inattendue partout ailleurs, y compris sur un vecteur
-    // d'exception (16 à 31, que l'APIC livre : SDM vol. 3A, 13.5.2) et sur
-    // 255 (une interruption parasite ne met aucun bit en service, 13.9).
+    // En service à l'APIC : la minuterie sur 32 ; un périphérique de 33 à
+    // 254 (servi : compté et acquitté, depuis 0.4.66) ; une interruption
+    // matérielle inattendue sur un vecteur d'exception (16 à 31, que
+    // l'APIC livre : SDM vol. 3A, 13.5.2) et sur 255 (une interruption
+    // parasite ne met aucun bit en service, 13.9).
     assert_eq!(classify(32, true), VectorKind::Timer);
-    for v in (16..32).chain(33..=255) {
+    for v in 33..=254 {
+        assert_eq!(classify(v, true), VectorKind::Device, "vecteur {v}");
+    }
+    for v in (16..32).chain([255]) {
         assert_eq!(classify(v, true), VectorKind::Unexpected, "vecteur {v}");
     }
     // 0 à 15 : vecteurs illégaux pour l'APIC, jamais livrés.

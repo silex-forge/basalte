@@ -1828,12 +1828,24 @@ fn bench_phase() -> ! {
     process_exit(0)
 }
 
+/// Temps de processeur de la racine compté depuis le lancement de son
+/// fil (relecture, M5) : jamais plus que le temps écoulé depuis l'entrée
+/// du noyau (compté depuis la mise sous tension, il le dépasserait).
+fn cpu_time_check() {
+    let s = process_status(u64::from(INIT_SELF))
+        .unwrap_or_else(|_| fail(b"init: cpu time FAILED (status)\n"));
+    if s.cpu_ns > clock_now(0).unwrap_or(0) {
+        fail(b"init: cpu time FAILED (counted from before the kernel)\n");
+    }
+}
+
 /// Point d'entrée, appelé par `_start` (`silex-sys`) avec `rdi` = 0, ou 1
 /// dans le scénario `budget`, et `rsi` l'adresse du tampon de messages.
 #[unsafe(no_mangle)]
 extern "C" fn silex_main(arg: u64, messages: u64) -> ! {
     say(b"init: started\n");
     messages_check(messages);
+    cpu_time_check();
     if arg == ARG_BUDGET {
         budget_phase()
     }

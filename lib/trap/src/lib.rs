@@ -325,6 +325,11 @@ pub enum VectorKind {
     Timer,
     /// 255 sans bit en service : interruption parasite de l'APIC local.
     Spurious,
+    /// 33 à 254, en service à l'APIC : interruption d'un périphérique
+    /// (MSI ou broche d'IOAPIC programmée par le détenteur d'un
+    /// périphérique). Comptée et acquittée tant que `interrupt_bind` (1.6)
+    /// ne la remet à personne.
+    Device,
     /// Tout le reste : interruption matérielle d'un vecteur qui n'a pas de
     /// gestionnaire (en service à l'APIC, y compris de 16 à 31, où elle
     /// arrive sans code d'erreur), ou vecteur 32 et plus hors service
@@ -340,6 +345,7 @@ pub fn classify(vector: u8, in_service: bool) -> VectorKind {
     match (vector, in_service) {
         (TIMER_VECTOR, true) => VectorKind::Timer,
         (SPURIOUS_VECTOR, false) => VectorKind::Spurious,
+        (FIRST_FREE_VECTOR..=LAST_FREE_VECTOR, true) => VectorKind::Device,
         (v, true) if v >= FIRST_APIC_VECTOR => VectorKind::Unexpected,
         (0..=31, _) => VectorKind::Exception,
         _ => VectorKind::Unexpected,

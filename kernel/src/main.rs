@@ -171,6 +171,7 @@ pub extern "sysv64" fn _start(boot_info: *const BootInfo) -> ! {
     println!("apic: {mode}, timer {TICK_HZ} Hz");
     timer::check(tick_count, tsc_hz);
     println!("timer: {CHECKED_TICKS} ticks");
+    trap::check_device_interrupt();
     sync::check_interrupts_with_timer(tsc_hz);
     #[cfg(feature = "selftest-tick-wall")]
     selftest::tick_wall();

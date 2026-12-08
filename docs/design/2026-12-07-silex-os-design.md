@@ -2135,6 +2135,26 @@ client avant 1.6.
     commencée n'est pas marquée en cours de scellement. Preuve : test de
     l'hôte (deux mémoires de 300 pages, au plus 512 scellements par
     appel).
+  - *Interruption de périphérique fatale* (0.4.66, relecture noyau, M6) :
+    un vecteur de 33 à 254 en service (MSI programmé par le détenteur d'un
+    périphérique, broche d'IOAPIC démasquée par le détenteur de la racine
+    des périphériques) faisait paniquer le noyau. Décision :
+    `VectorKind::Device`, compté et acquitté (EOI) d'où qu'il vienne, en
+    attendant `interrupt_bind` (1.6) ; contrôle du démarrage par une
+    interruption envoyée à soi sur le vecteur 33. Écart consigné : un
+    vecteur de 16 à 31 programmé par ce même détenteur arrive sans code
+    d'erreur sur une porte qui en attend un (cadre décalé) ; le noyau ne
+    peut pas le distinguer d'une exception à l'entrée. Le risque est celui
+    d'un pilote de confiance qui programme son matériel contre le noyau
+    (droit de la racine des périphériques, que seul `init` reçoit) ; la
+    réponse est le remappage des interruptions de l'IOMMU, au jalon des
+    pilotes (étape 2), qui filtre les vecteurs.
+  - *Temps du premier fil faux* (0.4.66, relecture noyau, M5) : `RUN_TSC`
+    n'était posé que par `run_next` ; le fil lancé par `run_user` était
+    compté depuis la mise sous tension (sonde) ou depuis la fin du fil
+    précédent. Décision : `dispatch::start_clock` juste avant `run_user`.
+    Preuve : `init` vérifie que son temps de processeur ne dépasse pas le
+    temps écoulé depuis l'entrée du noyau.
   - *Pages de l'arène jamais remises à zéro* (0.4.0) : une plage dérivée
     pour un pilote, rendue puis dérivée pour un autre, montrait les
     tampons du premier. Décision : toute dérivation depuis la racine de
