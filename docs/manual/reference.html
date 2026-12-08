@@ -15,7 +15,7 @@
     <p class="brand">
       <a href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><path class="logo-stone" d="M5 22 10 9.5 20 6.5 26.5 14.5 23.5 25.5 11.5 27.5Z"/><path class="logo-spark" d="M25 1.5l1.3 3.4 3.4 1.3-3.4 1.3L25 10.9l-1.3-3.4-3.4-1.3 3.4-1.3z"/></svg>Silex</a>
       <span class="sub">Manuel</span>
-      <span class="version">0.3.14</span>
+      <span class="version">0.4.0</span>
     </p>
     <nav class="site-nav" aria-label="Pages du manuel">
       <ul>
@@ -45,6 +45,7 @@
             <li><a href="reference.html#messages-xtask"><code>cargo xtask</code></a></li>
           </ol>
         </li>
+        <li><a href="reference.html#erreurs-droits">Erreurs et droits du noyau</a></li>
         <li><a href="reference.html#codes-sortie">Codes de sortie</a></li>
         <li><a href="reference.html#volume">Volume de démarrage</a></li>
         <li><a href="reference.html#constantes">Valeurs fixes</a></li>
@@ -345,6 +346,54 @@
               <tr><td><samp>==&gt; miri-&lt;dossier&gt; : interrompue (étape &lt;étape&gt; en échec)</samp></td><td><code>check</code> : une autre étape a échoué pendant que Miri tournait sur cette bibliothèque ; Miri et tous ses processus sont tués.</td></tr>
               <tr><td><samp>étape &lt;étape&gt; en échec (&lt;statut&gt;)</samp></td><td>L'étape a échoué ; <code>check</code> s'arrête et l'affiche après le tableau <samp>==&gt; durées</samp>, code 1.</td></tr>
               <tr><td><samp>étape &lt;étape&gt; : lancement impossible (&lt;détail&gt;)</samp></td><td>Le programme de l'étape n'a pas pu être lancé.</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section aria-labelledby="erreurs-droits">
+        <h2 id="erreurs-droits">Erreurs et droits du noyau</h2>
+        <p>Depuis le jalon 1.4, les fonctions <code>sys_*</code> de <code>silex-cap</code> rendent une <code>silex_abi::Error</code> ; le jalon 1.5 la mettra dans <code>rax</code> (0 = succès). Le noyau ne panique jamais sur une valeur venue d'un processus.</p>
+        <div class="table-wrap">
+          <table>
+            <caption>Codes d'erreur (<code>silex_abi::Error</code>)</caption>
+            <thead><tr><th scope="col">Code</th><th scope="col">Nom</th><th scope="col">Quand</th></tr></thead>
+            <tbody>
+              <tr><td>1</td><td><code>InvalidHandle</code></td><td>Poignée nulle, hors table, de génération périmée, fermée ou dont l'objet est détruit.</td></tr>
+              <tr><td>2</td><td><code>WrongType</code></td><td>La poignée ne désigne pas le type attendu (une <code>Endpoint</code> passée à <code>memory_map</code>…).</td></tr>
+              <tr><td>3</td><td><code>AccessDenied</code></td><td>Droit manquant ; droits demandés au-delà de ceux de la source (jamais réduits en silence) ; étiquette demandée sans <code>RECEIVE</code> ni <code>MANAGE</code> ; plage dérivée de la racine des périphériques qui touche une exclusion.</td></tr>
+              <tr><td>4</td><td><code>InvalidArgument</code></td><td>Valeur hors bornes, bit réservé non nul, adresse non alignée ou hors de l'espace utilisateur, sous-plage qui dépasse la source, projection coupée par <code>memory_unmap</code>, racine des interruptions passée où un vecteur est attendu.</td></tr>
+              <tr><td>5</td><td><code>BadAddress</code></td><td>Pointeur utilisateur invalide : prévu (jalon 1.5).</td></tr>
+              <tr><td>6</td><td><code>QuotaExceeded</code></td><td>Le compte qui paierait n'a plus de pages (objet, pages et nœuds d'une <code>Memory</code>, case de table, table de pages, projection, quota d'un enfant).</td></tr>
+              <tr><td>7</td><td><code>OutOfMemory</code></td><td>Le noyau manque de trames malgré le quota : invariant violé, jamais observé (le scénario <code>quota-exhaust</code> le vérifie).</td></tr>
+              <tr><td>8</td><td><code>TimedOut</code></td><td>Prévu (jalons 1.5 et 1.6).</td></tr>
+              <tr><td>9</td><td><code>PeerClosed</code></td><td>Prévu (jalon 1.6).</td></tr>
+              <tr><td>10</td><td><code>WouldBlock</code></td><td>Prévu (jalons 1.5 et 1.6).</td></tr>
+              <tr><td>11</td><td><code>BadState</code></td><td>État qui ne permet pas l'opération : processus sans espace d'adressage (mort) à <code>memory_map</code>.</td></tr>
+              <tr><td>12</td><td><code>TableFull</code></td><td>32 767 poignées atteintes dans la table du processus.</td></tr>
+              <tr><td>13</td><td><code>NotSupported</code></td><td>Possibilité absente de ce jalon ou de cette machine : accès d'exécution (jalon 1.5), message MSI vers un identifiant APIC au-delà de 255.</td></tr>
+              <tr><td>14</td><td><code>Busy</code></td><td>Projection qui en chevauche une autre ; indice de départ déjà occupé (<code>insert_at</code>).</td></tr>
+              <tr><td>15</td><td><code>Exhausted</code></td><td>Plus de vecteur libre dans la réserve 33 à 249.</td></tr>
+              <tr><td>16</td><td><code>UnknownSyscall</code></td><td>Numéro d'appel inconnu : prévu (jalon 1.5).</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p>Droits d'une poignée (<code>silex_abi::Rights</code>, 16 bits). Un droit sans objet pour le type est refusé (<code>InvalidArgument</code>) ; une copie n'a jamais plus de droits que sa source. Le créateur d'un objet reçoit tous les droits du type sauf <code>DMA</code> ; la case 1 de chaque table (le processus lui-même) n'a que <code>READ</code> et <code>MAP</code> ; la racine des interruptions n'a pas <code>RECEIVE</code> ; une poignée étiquetée (copie d'une <code>Endpoint</code> avec <code>SET_TAG</code>) ne peut porter que <code>SEND</code>, <code>DUPLICATE</code> et <code>TRANSFER</code> (<code>AccessDenied</code> sinon).</p>
+        <div class="table-wrap">
+          <table>
+            <caption>Droits</caption>
+            <thead><tr><th scope="col">Bit</th><th scope="col">Nom</th><th scope="col">Permet</th><th scope="col">Types</th></tr></thead>
+            <tbody>
+              <tr><td>0</td><td><code>READ</code></td><td>lire l'état ; projeter en lecture</td><td><code>Process</code>, <code>Thread</code>, <code>Memory</code>, <code>Interrupt</code></td></tr>
+              <tr><td>1</td><td><code>WRITE</code></td><td>projeter en écriture</td><td><code>Memory</code></td></tr>
+              <tr><td>2</td><td><code>EXECUTE</code></td><td>projeter en exécution (jalon 1.5 ; jamais sur l'arène ni sur une mémoire de périphérique)</td><td><code>Memory</code></td></tr>
+              <tr><td>3</td><td><code>MAP</code></td><td>projeter une <code>Memory</code> ; projeter dans l'espace d'un <code>Process</code></td><td><code>Process</code>, <code>Memory</code></td></tr>
+              <tr><td>4</td><td><code>SEND</code></td><td>envoyer un message ou une notification (jalons 1.5 et 1.6)</td><td><code>Endpoint</code>, <code>Notification</code></td></tr>
+              <tr><td>5</td><td><code>RECEIVE</code></td><td>recevoir (jalons 1.5 et 1.6) ; prouver le droit de lire une étiquette (<code>handle_info</code>) ; poser une étiquette sur une copie d'<code>Endpoint</code></td><td><code>Endpoint</code>, <code>Notification</code>, <code>Interrupt</code> (pas la racine)</td></tr>
+              <tr><td>6</td><td><code>DUPLICATE</code></td><td>copier la poignée (<code>handle_duplicate</code>) ; dériver une <code>Memory</code></td><td>tous</td></tr>
+              <tr><td>7</td><td><code>TRANSFER</code></td><td>passer la poignée dans un message (jalon 1.6)</td><td>tous</td></tr>
+              <tr><td>8</td><td><code>MANAGE</code></td><td>détruire l'objet ; créer au compte d'un <code>Process</code> ; créer un vecteur, lire son message MSI ; poser une étiquette</td><td>tous</td></tr>
+              <tr><td>9</td><td><code>DMA</code></td><td>lire l'adresse physique (<code>memory_physical</code>) ; jamais donné au créateur, seulement l'arène et ses dérivées qui l'ont demandé</td><td><code>Memory</code></td></tr>
             </tbody>
           </table>
         </div>

@@ -1,5 +1,46 @@
 # Changelog
 
+## 0.4.0 — 2026-12-08 · « Objets du noyau et capacités »
+
+- **Fin du jalon 1.4** : objets du noyau, tables de poignées, droits
+  décroissants, étiquettes, comptes de pages ; `Memory` de tous les
+  genres, arène DMA, racine des périphériques, PAT en `WC`, espaces
+  d'adressage sans fil et projections, vecteurs d'interruption et message
+  MSI — fonctions du noyau, appelées par l'autotest `caps: ok` et par le
+  scénario `quota-exhaust` ; le jalon 1.5 les branchera sur `syscall`.
+- Guide du développeur : jalon 1.4 marqué fait, figure 6 (liste des
+  poignées d'un objet à travers les tables). Référence : nouvelle section
+  « Erreurs et droits du noyau » (les seize codes d'erreur et quand le
+  noyau les rend ; les dix droits, ce qu'ils permettent, sur quels types).
+  Accueil et guide de l'utilisateur : jalons 1.1 à 1.4 faits.
+- README (état, feuille de route) et conception (6.1 : `dma:` et
+  `caps: ok` dans la sortie attendue, quinze lignes, dix-neuf au plus ;
+  6.2 : jalon 1.4 fait ; 6.3 : lignes relevées, coût de la révocation
+  mesuré) mis à jour.
+- Test `runner::tests::each_line_is_stamped_when_it_is_read` rendu
+  indépendant de la charge (un échec vu pendant `check`) : la seconde
+  ligne n'est plus écrite après un `sleep` mais après que la première a
+  été vue par la boucle, 300 ms plus tard ; l'écart vérifié ne mesure
+  plus le retard du lecteur. Aucune borne relâchée.
+- **Mesures** (0.4.0) :
+  - noyau (`kernel/src`) : 3 247 lignes de Rust, dont 2 060 hors
+    commentaires et lignes vides (2 711 et 1 650 à la 0.3.7) ; la logique
+    du jalon est hors du noyau : `lib/cap` 1 190 lignes hors tests,
+    `lib/memobj` 256 ;
+  - `kernel.elf` : 140 920 octets (138 Kio, 111 576 à la 0.3.7) ;
+    chargeur `BOOTX64.EFI` : 83 968 octets (82 Kio, inchangé) ;
+  - scénario `boot` (`cargo xtask test boot`, artefacts déjà construits) :
+    1,5 s avec KVM, 1,1 à 1,2 s sans ;
+  - `frames: 59439 free of 59439`, avec et sans KVM (63 542 à la 0.3.7 :
+    les 4 096 trames de l'arène DMA et 7 autres en moins, autant
+    que les 29 Kio gagnés par l'image du noyau ; non vérifié trame à
+    trame) ;
+  - coûts (`quota-exhaust`, TSC) : création d'une `Endpoint` 20 ns avec
+    KVM, 360 à 374 ns sans ; recherche d'une poignée 1 à 2 ns, 12 ns
+    sans ; destruction 2 à 3 ns par poignée (objet tenu par 1 001
+    poignées), 29 ns sans ;
+  - `quota: exhausted at 59226 pages` sous 256 Mio.
+
 ## 0.3.14 — 2026-12-08 · « Épuisement d'un quota »
 
 - **Jalon 1.4, tâche 7.** Nouveau scénario **`quota-exhaust`**

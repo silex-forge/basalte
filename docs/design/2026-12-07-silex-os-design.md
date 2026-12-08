@@ -880,11 +880,13 @@ paging: physmap aliases checked (<n> pages)
 paging: physmap excludes non-RAM (0xa0000 unmapped)
 paging: usable regions mapped
 frames: <n> free of <m>
+dma: 16 MiB at 0x<adresse>
 heap: ok
 traps: ok
 tsc: <n> MHz, measured
 apic: x2apic, timer 100 Hz
 timer: 10 ticks
+caps: ok
 init: started
 ping: sending 1
 pong: received 1, replying 2
@@ -906,9 +908,11 @@ libre au-dessus de 1 Mio, moins ses métadonnées —, `n` libres) et
 `tsc: <n> MHz, measured` (fréquence du TSC retenue et son origine, depuis
 0.3.2), `apic: x2apic, timer 100 Hz` (APIC local pris en main, `xapic` sans
 x2APIC, minuterie étalonnée) et `timer: 10 ticks` (dix battements en 80 à
-150 ms du TSC). Le noyau les fait suivre de
-`boot: ok` et arrête alors QEMU (treize lignes dans un démarrage ordinaire,
-seize au plus) ; cinq
+150 ms du TSC) ; le jalon 1.4 ajoute `dma: 16 MiB at 0x<adresse>` (arène
+DMA ; `dma: none, no 16 MiB contiguous region` à sa place s'il n'y a pas
+16 Mio contigus) et `caps: ok` (autotest des objets et capacités). Le
+noyau les fait suivre de `boot: ok` et arrête alors QEMU (quinze lignes
+dans un démarrage ordinaire, dix-neuf au plus, depuis 0.4.0) ; six
 autres lignes n'y paraissent que dans des cas particuliers : `memory: map
 truncated` juste après la ligne de la mémoire si la carte transmise a été
 tronquée, `memory: unmapped regions reserved` juste après (ou après la
@@ -916,7 +920,9 @@ ligne de la mémoire) si le chargeur a transmis `Reserved` de la mémoire
 vive que sa projection ne couvrait pas, `frames: <k> usable frames (<n>
 MiB) left unmanaged, no room for their metadata` juste après la ligne des
 trames si les métadonnées de l'allocateur n'ont tenu qu'en laissant de
-côté les plus hautes régions libres, et, à la place de la cinquième,
+côté les plus hautes régions libres, `devices: none, memory map
+incomplete` (ou `devices: none, too many excluded ranges`) juste avant
+`caps: ok` si le noyau ne pose pas de racine des périphériques, et, à la place de la cinquième,
 `paging: physmap non-RAM check skipped (map truncated)` si la carte
 transmise a été tronquée ou `paging: physmap non-RAM check skipped
 (0xa0000 listed as RAM)` si le firmware décrit `0xA0000` comme de la
@@ -924,7 +930,7 @@ mémoire vive. Les lignes `init:`, `ping:` et `pong:` appartiennent aux
 jalons 1.5 à 1.7 (processus, messages, `init`) ; `boot: ok`, ligne de fin
 du jalon 1.1, disparaît quand le noyau lance `init`. Les jalons 1.4 à 1.8
 ajoutent des lignes du noyau à cette sortie (décision 19, 6.3) : `dma:`
-(arène DMA, 1.4), `caps: ok` (autotest des objets et capacités, 1.4),
+et `caps: ok` (1.4, faits),
 `cpu:` (protections du processeur, 1.5), `user: init entered at <n> ms`
 (1.5) et `smp:` (1.8) ; `boot: ok` disparaît au jalon 1.5. Le compte des
 lignes d'un démarrage ordinaire est refait par chaque jalon qui en ajoute.
@@ -942,7 +948,7 @@ Chacun est une version livrable, testée.
 | 1.1 | Espace de travail, `xtask`, chargeur UEFI, noyau qui écrit sur le port série, banc de test QEMU | test QEMU : la bannière apparaît |
 | 1.2 | Allocateur de pages physiques, tables de pages, tas du noyau | tests hôte + test QEMU d'allocation |
 | 1.3 | GDT, IDT, exceptions, APIC local, minuterie | test QEMU : une faute est attrapée et décrite ; la minuterie bat (fait : 0.3.0, local) |
-| 1.4 | Objets du noyau (les six types, avec leurs règles), table de capacités, quotas, étiquettes de 64 bits et duplication étiquetée par le détenteur de `RECEIVE` ou de `MANAGE` (N12), destruction ; `handle_info` (N7) ; `Memory` et `memory_derive` pour tous les genres, modes de cache `UC`/`WC` de la mémoire des périphériques (N1) ; arène DMA de 16 Mio et droit `DMA` (N2) ; objet `Interrupt`, sa création et son message MSI (N3) ; `process_create`, espaces d'adressage et `memory_map` sans fil, projections qui gardent leurs pages (N9) ; comptes de pages (N11, première partie) | tests hôte : droits décroissants, poignée invalide refusée, quota dépassé refusé, étiquette fabriquée par un simple détenteur de `SEND` refusée, `DMA` jamais ajouté par `memory_derive` |
+| 1.4 | Objets du noyau (les six types, avec leurs règles), table de capacités, quotas, étiquettes de 64 bits et duplication étiquetée par le détenteur de `RECEIVE` ou de `MANAGE` (N12), destruction ; `handle_info` (N7) ; `Memory` et `memory_derive` pour tous les genres, modes de cache `UC`/`WC` de la mémoire des périphériques (N1) ; arène DMA de 16 Mio et droit `DMA` (N2) ; objet `Interrupt`, sa création et son message MSI (N3) ; `process_create`, espaces d'adressage et `memory_map` sans fil, projections qui gardent leurs pages (N9) ; comptes de pages (N11, première partie) | tests hôte : droits décroissants, poignée invalide refusée, quota dépassé refusé, étiquette fabriquée par un simple détenteur de `SEND` refusée, `DMA` jamais ajouté par `memory_derive` (fait : 0.4.0, local) |
 | 1.5 | Mode utilisateur, entrée `syscall`, chargement ELF, exécution des processus, fils, ordonnanceur préemptif ; `Notification` (`notification_create`, `notify`, `wait` avec échéance) et notification de fin d'un processus ; isolation des tables du noyau et protections contre l'exécution spéculative (4.6) ; heure réelle UTC dans `BootInfo` et `clock_now(Monotonic \| Utc)` (N5) ; `process_grant`, `memory_map` dans un enfant pas encore démarré, `process_kill` des descendants (N8) ; comptes de processeur, `process_status`, `system_stats` (N11) ; budget de processeur par groupe (N13) ; priorité fixée par le créateur, par bandes (N16) ; stockage local aux fils (N17) ; attente par adresse privée au processus (N18) | test QEMU : deux processus alternent ; un processus à budget épuisé attend ; deux fils se réveillent par `futex_wake` |
 | 1.6 | Messages sur `Endpoint`, `Notification` liée à une `Endpoint`, liaison, acquittement et livraison des `Interrupt`, transfert de poignées ; échéances absolues sur `receive` et `reply_receive` (N4 ; celles de `wait` dès 1.5) ; appel orphelin → `PeerClosed` (N6) ; révocation par étiquette `endpoint_revoke` (N15) ; plusieurs fils en réception, réponse par le fil receveur (N19) | test QEMU : ping/pong ; une interruption logicielle réveille un serveur ; `TimedOut` ; serveur tué en plein appel → `PeerClosed` ; révocation qui ferme aussi les poignées en file |
 | 1.7 | `init`, manifeste, surveillance et relance ; tables ACPI en lecture seule pour `init` (N10) | scénario complet de 6.1 |
@@ -1893,6 +1899,12 @@ client avant 1.6.
     gardent). Les coûts (création, recherche, destruction par poignée)
     sont mesurés dans la même variante, pour ne pas en compiler une de
     plus ; la ligne `cost:` est exigée, ses valeurs non.
+  - *Coût de la révocation, mesuré* (0.3.14, 256 Mio, une table, cases
+    chaudes dans le cache) : destruction d'un objet tenu par 1 001
+    poignées, 2 à 3 ns par poignée sous KVM, 29 ns sans KVM (estimation
+    du plan : 20 ns) ; création d'une `Endpoint` 20 ns, recherche d'une
+    poignée 1 à 2 ns. Poignées réparties sur des tables froides : non
+    mesuré, le coût par poignée y serait celui d'un défaut de cache.
   - *Tailles des objets vérifiées à la compilation du noyau* (`const`
     asserts : `Process` ≤ 512, `Memory` ≤ 128, `Endpoint` ≤ 128,
     `Interrupt` ≤ 64, projection ≤ 64) ; `Thread` et `Notification`
@@ -2024,7 +2036,10 @@ client avant 1.6.
   `abi`, `quota`, `slab`, `cap`, `memobj` (1.4), `cpufeat`, `uspace`,
   `sched`, `bootimg` (1.5), `msg`, `interleave` (1.6), `manifest` (1.7),
   `smp` (1.8) — et dans quatre crates existantes étendues : `elf`, `acpi`,
-  `boot-info`, `frame-alloc`. Relevé à 0.3.6 : 1 650 lignes.
+  `boot-info`, `frame-alloc`. Relevé à 0.3.6 : 1 650 lignes ; à 0.4.0
+  (fin du jalon 1.4) : 2 060 lignes dans `kernel/src` (+410 pour 1 100
+  visées), la logique du jalon étant dans `cap` (1 190 lignes hors
+  tests) et `memobj` (256), qui ne sont pas comptées ici.
 
 ### 6.4 Laissé au plan et au constructeur
 
