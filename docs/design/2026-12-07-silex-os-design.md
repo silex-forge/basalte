@@ -693,7 +693,8 @@ retard).
   automatique, sinon IBRS classique à chaque entrée, IBPB à chaque
   changement d'espace utilisateur et remplissage du RSB (Spectre v2,
   Retbleed, SRSO, BHI) ; `verw` avant chaque retour en mode utilisateur si
-  le processeur est concerné par MDS ; état x87/SSE/AVX sauvé à chaque
+  le processeur est concerné par MDS, TAA, les données périmées des E/S,
+  RFDS ou TSA (verdict de `silex-cpufeat`, depuis 0.4.57) ; état x87/SSE/AVX sauvé à chaque
   changement de fil. Le processeur doit offrir SMEP, SMAP et XSAVE, comme
   NX : sinon le noyau refuse de démarrer.
 - **Expositions acceptées et nommées** (affichées sur la ligne `spec:` du
@@ -718,7 +719,7 @@ numérotation est commune à tous les tableaux de ce type dans ce document.
 | 42 | `UMIP`, `CR4.TSD` : non dits | `UMIP` levé s'il existe ; `rdtsc` permis | canal de temps |
 | 43 | Spectre v1 : non dit | masquage des indices venus de l'espace utilisateur après contrôle (`IndexClamp`, `cmp ; sbb` en `asm!`) ; `lfence` après `swapgs` conditionnel | quelques cycles par appel ; un indice oublié reste exploitable (contrôle : liste des points dans le plan 1.5) |
 | 44 | Spectre v2, Retbleed, SRSO, BHI : non dits ; retpolines impossibles en Rust stable | IBRS amélioré ou automatique, sinon IBRS classique à chaque entrée ; IBPB à chaque changement d'espace utilisateur, chemin rapide compris, et remplissage du RSB ; AMD familles 0x17/0x19 sans `SRSO_NO` : IBPB à chaque entrée ; BHI : `BHI_DIS_S` ou boucle de purge | **conflit sécurité / performance tranché pour la sécurité** : la cible de 1 µs peut être manquée à cause d'IBPB (consigné, pas corrigé) ; sur ces processeurs AMD, appels système plusieurs fois plus lents |
-| 45 | MDS, TAA, données périmées des E/S, L1TF : non dits | `verw` avant chaque retour en mode utilisateur si `MD_CLEAR` et pas `MDS_NO` ; entrées de tables non présentes toujours nulles ; frères SMT arrêtés en 1.8 sur un processeur concerné | quelques centaines de cycles par retour ; jusqu'à la moitié des processeurs logiques perdus |
+| 45 | MDS, TAA, données périmées des E/S, L1TF : non dits | `verw` avant chaque retour en mode utilisateur si une famille effaçable est touchée (MDS sans `MDS_NO`, TAA avec TSX sans `TAA_NO`, données périmées des E/S, RFDS, TSA d'AMD ; 0.4.57) ; entrées de tables non présentes toujours nulles ; frères SMT arrêtés en 1.8 sur un processeur concerné | quelques centaines de cycles par retour ; jusqu'à la moitié des processeurs logiques perdus |
 | 46 | contournement de stockage (SSB), familles du seul microcode (GDS…), canaux entre frères SMT : non dits | **expositions acceptées et nommées** sur la ligne `spec:` ; `SSBD` par processus avec le premier compilateur à la volée ; `STIBP` levé dès que des frères tournent | un code étranger dans le même processus qu'un secret pourrait le lire (aucun à l'étape 1) ; sans microcode à jour, fuites du microcode non couvertes |
 | 47 | 1 µs « sur la machine de référence » : laquelle, avec quelles protections ? | cible jugée sur un processeur immunisé contre Meltdown, toutes les autres protections actives ; chiffre du mode isolé consigné sans cible ; non jugée sous IBPB à chaque entrée | la cible peut ne jamais être jugée si la machine de développement est un Intel concerné par Meltdown |
 - **Limite connue** : sans IOMMU, un pilote qui programme un périphérique

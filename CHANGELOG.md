@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.4.57 — 2026-12-08 · « Verdict spéculatif aux règles de Linux »
+
+Relecture du jalon 1.5, remarques I4, I5 et mineurs 6, 7, 8 (règles relues dans les sources de Linux, `common.c`, `bugs.c`, `amd.c`, `cpufeatures.h`, `scattered.c`, `msr-index.h`, `intel-family.h`, `entry_64.S`) :
+
+- `silex-cpufeat` : `Mds` remplacé par `Stale`, familles touchées effacées par `verw` ou exposées : MDS, TAA (avec TSX seulement : `RTM` ou `TSX_CTRL_MSR`), données périmées des E/S projetées (modèles de la liste de Linux sans `FBSDP_NO`, `PSDP_NO`, `SBDR_SSDP_NO` ; effacées avec `FB_CLEAR` ou `MD_CLEAR` et `L1D_FLUSH`), RFDS (`RFDS_CLEAR` ou modèles Atom, sauf `RFDS_NO`), TSA d'AMD 0x19 et 0x1A (sans les trois `TSA_*_NO` ; effacée avec `VERW_CLEAR`). Ligne `spec:` : `stale immune`, ou `stale verw[…] exposed[…]`.
+- SRSO : AMD 0x17, 0x19, 0x1A et Hygon 0x18 (Dhyana manquait, 0x1A aussi) ; `ret ibpb-entry` exige `IBPB_BRTYPE` (8000_0021H `EAX` 28, implicite sur AMD 0x17), sinon `ret exposed`.
+- ITS (Intel) nommé : `its exposed` sans `ITS_NO` ni `BHI_CTRL`, sous un hyperviseur ou d'un modèle touché ; aucune atténuation possible sans trampolines.
+- `Cpuid` lit le modèle affiché (`display_model`) et 8000_0021H `ECX`.
+- Entrée : IBRS, IBPB puis la boucle de purge de l'historique (ordre de Linux), à chaque entrée depuis l'anneau 3 ; la boucle reste 5 × 5, comme `clear_bhb_loop` de Linux aujourd'hui (le 12 × 7 rapporté par la relecture n'y est pas).
+- Scénarios `spec-ibrs` (`boot`) et `nmi-user-ibrs`, processeur privé d'`ARCH_CAPABILITIES` et de `BHI_CTRL` : sous KVM sur l'hôte Intel, IBRS classique, boucle de purge et `verw` exécutés à chaque passage, `SPEC_CTRL` lu et rétabli par le chemin des piles de secours ; aucun ne faute.
+- Tests de l'hôte : un vecteur par règle ; neuf mutations du verdict, chacune tuée.
+- Manuel (référence des lignes, guide du développeur, nombres de scénarios), README et conception à jour.
+
 ## 0.4.56 — 2026-12-08 · « clac partout, NMI de l'anneau 3 éprouvée »
 
 Relecture du jalon 1.5, remarques I3 et I7 :

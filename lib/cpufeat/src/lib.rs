@@ -52,6 +52,18 @@ pub fn display_family(leaf1_eax: u32) -> u32 {
     }
 }
 
+/// Modèle affiché d'après `EAX` de la feuille 1 : modèle de base (bits
+/// 7:4), plus le modèle étendu (bits 19:16) décalé de 4 quand la famille
+/// affichée est 6 ou plus (Linux, `x86_model`).
+pub fn display_model(leaf1_eax: u32) -> u32 {
+    let base = (leaf1_eax >> 4) & 0xF;
+    if display_family(leaf1_eax) >= 6 {
+        base | ((leaf1_eax >> 16) & 0xF) << 4
+    } else {
+        base
+    }
+}
+
 /// Les mots de `CPUID` (et le MSR `IA32_ARCH_CAPABILITIES`) que lit le
 /// noyau ; une feuille au-delà de la plus haute annoncée vaut 0.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -59,6 +71,8 @@ pub struct Cpuid {
     pub vendor: Vendor,
     /// Famille affichée ([`display_family`]).
     pub family: u32,
+    /// Modèle affiché ([`display_model`]).
+    pub model: u32,
     /// Feuille 01H, `ECX`.
     pub leaf1_ecx: u32,
     /// Feuille 01H, `EDX`.
@@ -73,8 +87,9 @@ pub struct Cpuid {
     pub leafd1_eax: u32,
     /// Feuille 8000_0008H, `EBX`.
     pub ext8_ebx: u32,
-    /// Feuille 8000_0021H, `EAX`.
+    /// Feuille 8000_0021H, `EAX` et `ECX`.
     pub ext21_eax: u32,
+    pub ext21_ecx: u32,
     /// MSR 0x10A, lu seulement si 07H.0 `EDX` bit 29 l'annonce (0 sinon).
     pub arch_capabilities: u64,
 }
@@ -233,8 +248,16 @@ const ARCH_RDCL_NO: u64 = 1 << 0;
 const ARCH_IBRS_ALL: u64 = 1 << 1;
 const ARCH_SSB_NO: u64 = 1 << 4;
 const ARCH_MDS_NO: u64 = 1 << 5;
+const ARCH_TSX_CTRL_MSR: u64 = 1 << 7;
 const ARCH_TAA_NO: u64 = 1 << 8;
+const ARCH_SBDR_SSDP_NO: u64 = 1 << 13;
+const ARCH_FBSDP_NO: u64 = 1 << 14;
+const ARCH_PSDP_NO: u64 = 1 << 15;
+const ARCH_FB_CLEAR: u64 = 1 << 17;
 const ARCH_BHI_NO: u64 = 1 << 20;
+const ARCH_RFDS_NO: u64 = 1 << 27;
+const ARCH_RFDS_CLEAR: u64 = 1 << 28;
+const ARCH_ITS_NO: u64 = 1 << 62;
 
 /// `IA32_SPEC_CTRL` : `IBRS` (bit 0), `BHI_DIS_S` (bit 10).
 pub const SPEC_CTRL_IBRS: u64 = 1 << 0;
@@ -334,12 +357,60 @@ pub enum V2 {
     Exposed,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Mds {
-    /// `verw` avant chaque retour vers l'anneau 3.
-    Verw,
-    Immune,
-    Exposed,
+/// Familles de fuites par les tampons du processeur que `verw` efface
+/// (bits de [`Stale`]) : MDS, TAA (Intel), données périmées des E/S
+/// projetées (« MMIO stale data », Intel), RFDS (cœurs Atom d'Intel), TSA
+/// (AMD Zen 3 à 5).
+pub const STALE_MDS: u8 = 1 << 0;
+pub const STALE_TAA: u8 = 1 << 1;
+pub const STALE_MMIO: u8 = 1 << 2;
+pub const STALE_RFDS: u8 = 1 << 3;
+pub const STALE_TSA: u8 = 1 << 4;
+const STALE_NAMES: [(u8, &str); 5] = [
+    (STALE_MDS, "mds"),
+    (STALE_TAA, "taa"),
+    (STALE_MMIO, "mmio"),
+    (STALE_RFDS, "rfds"),
+    (STALE_TSA, "tsa"),
+];
+
+/// Familles touchées : effacées par `verw` avant chaque retour vers
+/// l'anneau 3 (`cleared`), ou sans le microcode qui le permet (`exposed`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Stale {
+    pub cleared: u8,
+    pub exposed: u8,
+}
+
+impl fmt::Display for Stale {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.cleared | self.exposed == 0 {
+            return f.write_str("immune");
+        }
+        let mut first = true;
+        for (set, label) in [(self.cleared, "verw"), (self.exposed, "exposed")] {
+            if set == 0 {
+                continue;
+            }
+            if !first {
+                f.write_str(" ")?;
+            }
+            first = false;
+            write!(f, "{label}[")?;
+            let mut inner = true;
+            for (bit, name) in STALE_NAMES {
+                if set & bit != 0 {
+                    if !inner {
+                        f.write_str(" ")?;
+                    }
+                    inner = false;
+                    f.write_str(name)?;
+                }
+            }
+            f.write_str("]")?;
+        }
+        Ok(())
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -370,10 +441,14 @@ pub enum Ssb {
 pub struct Spec {
     pub v2: V2,
     pub ibpb: bool,
-    pub mds: Mds,
+    pub stale: Stale,
     pub ret: Ret,
     pub bhi: Bhi,
     pub ssb: Ssb,
+    /// Touché par ITS (Intel, « Indirect Target Selection ») : sans
+    /// atténuation (elle demande des trampolines que le compilateur ne
+    /// produit pas), l'exposition est nommée.
+    pub its: bool,
 }
 
 impl Spec {
@@ -387,8 +462,10 @@ impl Spec {
     pub fn ibpb_entry(&self) -> bool {
         self.ret == Ret::IbpbEntry
     }
+    /// `verw` avant chaque retour vers l'anneau 3 : une famille au moins
+    /// est touchée et effaçable.
     pub fn verw(&self) -> bool {
-        self.mds == Mds::Verw
+        self.stale.cleared != 0
     }
     pub fn bhb_loop(&self) -> bool {
         self.bhi == Bhi::Loop
@@ -426,11 +503,6 @@ impl fmt::Display for Spec {
             V2::Exposed => "exposed",
         };
         let ibpb = if self.ibpb { "on" } else { "absent" };
-        let mds = match self.mds {
-            Mds::Verw => "verw",
-            Mds::Immune => "immune",
-            Mds::Exposed => "exposed",
-        };
         let ret = match self.ret {
             Ret::Ok => "ok",
             Ret::IbpbEntry => "ibpb-entry",
@@ -445,18 +517,109 @@ impl fmt::Display for Spec {
             Ssb::Immune => "immune",
             Ssb::Exposed => "exposed",
         };
+        let its = if self.its { "exposed" } else { "immune" };
         write!(
             f,
-            "v2 {v2}, ibpb {ibpb}, mds {mds}, ret {ret}, bhi {bhi}, ssb {ssb}"
+            "v2 {v2}, ibpb {ibpb}, stale {}, ret {ret}, bhi {bhi}, ssb {ssb}, its {its}",
+            self.stale
         )
     }
 }
 
+/// Modèles Intel de famille 6 touchés par les données périmées des E/S
+/// projetées (Linux, `common.c`, `cpu_vuln_blacklist`, drapeau `MMIO` ;
+/// numéros d'`intel-family.h`) : Haswell X, Broadwell D et X, Skylake X,
+/// L et S, Kaby Lake L et S, Ice Lake L, D et X, Comet Lake et Comet Lake
+/// L, Lakefield, Rocket Lake, Tremont, Tremont D et L.
+const MMIO_MODELS: [u32; 18] = [
+    0x3F, 0x56, 0x4F, 0x55, 0x4E, 0x5E, 0x8E, 0x9E, 0x7E, 0x6C, 0x6A, 0xA5, 0xA6, 0x8A, 0xA7, 0x96,
+    0x86, 0x9C,
+];
+/// Modèles touchés par RFDS (même table, drapeau `RFDS`) : Alder Lake et
+/// L, Raptor Lake, P et S, Gracemont, Tremont, D et L, Goldmont, D et
+/// Plus. Alder et Raptor Lake ne le sont que s'ils ont des cœurs Atom ;
+/// Silex, sans topologie, les compte touchés.
+const RFDS_MODELS: [u32; 12] = [
+    0x97, 0x9A, 0xB7, 0xBA, 0xBF, 0xBE, 0x96, 0x86, 0x9C, 0x5C, 0x5F, 0x7A,
+];
+/// Modèles touchés par ITS (même table, drapeau `ITS`) : Skylake X, Kaby
+/// Lake L et S, Ice Lake L, D et X, Comet Lake et L, Tiger Lake L et S,
+/// Rocket Lake. Linux exclut les premiers paliers (stepping) de Skylake X
+/// et de Kaby Lake ; Silex, sans palier, les compte touchés.
+const ITS_MODELS: [u32; 11] = [
+    0x55, 0x8E, 0x9E, 0x7E, 0x6C, 0x6A, 0xA5, 0xA6, 0x8C, 0x8D, 0xA7,
+];
+
+/// Familles d'un Intel (ou d'un fabricant inconnu) que `verw` efface,
+/// touchées puis effaçables (Linux, `cpu_set_bug_bits`,
+/// `mmio_update_mitigation`, `vulnerable_to_rfds`) :
+/// - MDS sans `MDS_NO` ; TAA sans `TAA_NO`, avec TSX (`RTM`, 07H.0 `EBX`
+///   11, ou `TSX_CTRL_MSR`, bit 7) : effacées avec `MD_CLEAR` ;
+/// - données périmées des E/S : modèle de la liste sans les trois bits
+///   `FBSDP_NO`, `PSDP_NO`, `SBDR_SSDP_NO` ; effacées avec `FB_CLEAR`, ou
+///   `MD_CLEAR` et `L1D_FLUSH` (07H.0 `EDX` 28) ;
+/// - RFDS sans `RFDS_NO`, avec `RFDS_CLEAR` ou un modèle de la liste ;
+///   effacée avec `RFDS_CLEAR`.
+fn intel_stale(c: &Cpuid, arch: u64) -> Stale {
+    let md_clear = bit(c.leaf7_edx, 10);
+    let model = |list: &[u32]| c.family == 6 && list.contains(&c.model);
+    let mut s = Stale::default();
+    let mut family = |which: u8, touched: bool, clearable: bool| {
+        if touched {
+            if clearable {
+                s.cleared |= which;
+            } else {
+                s.exposed |= which;
+            }
+        }
+    };
+    family(STALE_MDS, arch & ARCH_MDS_NO == 0, md_clear);
+    let tsx = bit(c.leaf7_ebx, 11) || arch & ARCH_TSX_CTRL_MSR != 0;
+    family(STALE_TAA, arch & ARCH_TAA_NO == 0 && tsx, md_clear);
+    let mmio_no = ARCH_FBSDP_NO | ARCH_PSDP_NO | ARCH_SBDR_SSDP_NO;
+    family(
+        STALE_MMIO,
+        arch & mmio_no != mmio_no && model(&MMIO_MODELS),
+        arch & ARCH_FB_CLEAR != 0 || md_clear && bit(c.leaf7_edx, 28),
+    );
+    family(
+        STALE_RFDS,
+        arch & ARCH_RFDS_NO == 0 && (arch & ARCH_RFDS_CLEAR != 0 || model(&RFDS_MODELS)),
+        arch & ARCH_RFDS_CLEAR != 0,
+    );
+    s
+}
+
+/// TSA d'AMD (Linux, `cpu_set_bug_bits`, `tsa_select_mitigation`) :
+/// familles 0x19 et 0x1A sans les trois bits `TSA_SQ_NO`, `TSA_L1_NO`,
+/// `TSA_FILL_NO` (8000_0021H `ECX` 1, 2, 7) ; effacée par `verw` avec
+/// `VERW_CLEAR` (8000_0021H `EAX` 5).
+fn amd_stale(c: &Cpuid) -> Stale {
+    let tsa_no = bit(c.ext21_ecx, 1) && bit(c.ext21_ecx, 2) && bit(c.ext21_ecx, 7);
+    if c.vendor != Vendor::Amd || !matches!(c.family, 0x19 | 0x1A) || tsa_no {
+        return Stale::default();
+    }
+    if bit(c.ext21_eax, 5) {
+        Stale {
+            cleared: STALE_TSA,
+            exposed: 0,
+        }
+    } else {
+        Stale {
+            cleared: 0,
+            exposed: STALE_TSA,
+        }
+    }
+}
+
 /// Verdict des protections spéculatives (plan du jalon 1.5, « Exécution
-/// spéculative »). Bits : 07H.0 `EDX` 10 `MD_CLEAR`, 26 `SPEC_CTRL` ;
-/// 07H.2 `EDX` 4 `BHI_CTRL` ; 8000_0008H `EBX` 12 IBPB, 14 IBRS, 26
-/// `SSB_NO` ; 8000_0021H `EAX` 8 IBRS automatique, 29 `SRSO_NO`, 30
-/// `SRSO_USER_KERNEL_NO` (Linux, `cpufeatures.h`, `scattered.c`).
+/// spéculative »). Bits : 01H `ECX` 31 hyperviseur ; 07H.0 `EDX` 10
+/// `MD_CLEAR`, 26 `SPEC_CTRL`, 28 `L1D_FLUSH` ; 07H.2 `EDX` 4 `BHI_CTRL` ;
+/// 8000_0008H `EBX` 12 IBPB, 14 IBRS, 26 `SSB_NO` ; 8000_0021H `EAX` 5
+/// `VERW_CLEAR`, 8 IBRS automatique, 28 `IBPB_BRTYPE`, 29 `SRSO_NO`, 30
+/// `SRSO_USER_KERNEL_NO`, `ECX` 1, 2, 7 `TSA_*_NO` ; `ARCH_CAPABILITIES`
+/// 13 à 15, 17, 27, 28, 62 (Linux, `cpufeatures.h`, `scattered.c`,
+/// `msr-index.h`, `common.c`, `bugs.c`, `amd.c`).
 pub fn spec(c: &Cpuid) -> Spec {
     let arch = arch_capabilities(c);
     let amd = amd_like(c);
@@ -472,17 +635,28 @@ pub fn spec(c: &Cpuid) -> Spec {
     } else {
         V2::Exposed
     };
-    let mds = if amd || arch & ARCH_MDS_NO != 0 && arch & ARCH_TAA_NO != 0 {
-        Mds::Immune
-    } else if bit(c.leaf7_edx, 10) {
-        Mds::Verw
+    let stale = if amd {
+        amd_stale(c)
     } else {
-        Mds::Exposed
+        intel_stale(c, arch)
     };
-    let srso =
-        amd && matches!(c.family, 0x17 | 0x19) && !bit(c.ext21_eax, 29) && !bit(c.ext21_eax, 30);
+    // SRSO : AMD 0x17, 0x19, 0x1A, Hygon 0x18 (`cpu_vuln_blacklist`).
+    // L'IBPB d'entrée ne l'atténue que s'il vide aussi les prédictions de
+    // type de branchement : `IBPB_BRTYPE`, implicite sur AMD 0x17 seulement
+    // (`amd.c`) ; sans lui, exposé.
+    let srso_family = match c.vendor {
+        Vendor::Amd => matches!(c.family, 0x17 | 0x19 | 0x1A),
+        Vendor::Hygon => c.family == 0x18,
+        _ => false,
+    };
+    let srso = srso_family && !bit(c.ext21_eax, 29) && !bit(c.ext21_eax, 30);
+    let brtype = bit(c.ext21_eax, 28) || c.vendor == Vendor::Amd && c.family == 0x17;
     let ret = if srso {
-        if ibpb { Ret::IbpbEntry } else { Ret::Exposed }
+        if ibpb && brtype {
+            Ret::IbpbEntry
+        } else {
+            Ret::Exposed
+        }
     } else if amd || v2 != V2::Exposed {
         Ret::Ok
     } else {
@@ -500,13 +674,20 @@ pub fn spec(c: &Cpuid) -> Spec {
     } else {
         Ssb::Exposed
     };
+    // ITS (`vulnerable_to_its`) : Intel sans `ITS_NO` ni `BHI_CTRL`, sous
+    // un hyperviseur (l'hôte peut être touché) ou d'un modèle de la liste.
+    let its = c.vendor == Vendor::Intel
+        && arch & ARCH_ITS_NO == 0
+        && !bit(c.leaf7_2_edx, 4)
+        && (bit(c.leaf1_ecx, 31) || c.family == 6 && ITS_MODELS.contains(&c.model));
     Spec {
         v2,
         ibpb,
-        mds,
+        stale,
         ret,
         bhi,
         ssb,
+        its,
     }
 }
 

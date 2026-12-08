@@ -19,8 +19,8 @@ use core::cell::UnsafeCell;
 use core::sync::atomic::{AtomicBool, Ordering};
 
 use silex_cpufeat::{
-    CR4_PCIDE, Cpuid, Features, Kpti, Spec, Vendor, accept, display_family, kpti, spec, xcr0,
-    xsave_class,
+    CR4_PCIDE, Cpuid, Features, Kpti, Spec, Vendor, accept, display_family, display_model, kpti,
+    spec, xcr0, xsave_class,
 };
 
 use crate::sync::SpinLock;
@@ -158,6 +158,7 @@ fn read_cpuid() -> Cpuid {
     Cpuid {
         vendor: Vendor::from_leaf0(leaf0.ebx, leaf0.ecx, leaf0.edx),
         family: display_family(leaf1.eax),
+        model: display_model(leaf1.eax),
         leaf1_ecx: leaf1.ecx,
         leaf1_edx: leaf1.edx,
         leaf7_ebx: leaf7.ebx,
@@ -167,6 +168,7 @@ fn read_cpuid() -> Cpuid {
         leafd1_eax: leaf(0xD, 1).eax,
         ext8_ebx: ext(0x8000_0008).ebx,
         ext21_eax: ext(0x8000_0021).eax,
+        ext21_ecx: ext(0x8000_0021).ecx,
         arch_capabilities,
     }
 }
