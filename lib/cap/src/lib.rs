@@ -44,6 +44,21 @@ pub trait Machine: PhysMem + FrameSource {
     /// `root` : appelé après chaque entrée retirée ou réduite, avant que la
     /// trame ou l'adresse ne resservent.
     fn invalidate(&mut self, root: u64, va: u64);
+
+    /// L'espace de racine `root` meurt : après cet appel, aucun cœur ne
+    /// garde de traduction ni de structure de pagination en cache qui
+    /// passe par lui (le cœur courant en sort s'il y est). Appelé avant
+    /// qu'aucune de ses tables ni aucune trame qu'il projetait ne soit
+    /// rendue. Un seul cœur jusqu'au jalon 1.8, qui l'étendra aux autres.
+    fn retire_space(&mut self, root: u64);
+
+    /// Met à zéro la trame `frame` (4 Kio). Par défaut mot à mot ; le
+    /// noyau le fait d'un bloc.
+    fn zero_frame(&mut self, frame: u64) {
+        for i in 0..PAGE / 8 {
+            self.write(frame + 8 * i, 0);
+        }
+    }
 }
 
 /// Disposition des objets, en octets depuis le début de l'objet. Chaque
@@ -174,6 +189,9 @@ pub struct Kernel<M> {
     pub(crate) vectors: interrupt::Vectors,
     /// Identifiant APIC du cœur 0 (les autres cœurs : jalon 1.8).
     pub(crate) apic_id: u32,
+    /// Objet `Arena` racine (0 : pas d'arène) : une dérivation depuis lui
+    /// met sa plage à zéro.
+    pub(crate) arena: u64,
 }
 
 impl<M: Machine> Kernel<M> {
@@ -198,6 +216,7 @@ impl<M: Machine> Kernel<M> {
             exclusions: Exclusions::new(),
             vectors: interrupt::NO_VECTOR,
             apic_id: 0,
+            arena: 0,
         };
         k.w(
             root + META,
@@ -468,6 +487,12 @@ impl<M: Machine> Kernel<M> {
             return;
         }
         self.set_flag(p, FLAG_DEAD, true);
+        // Plus aucune traduction en cache nulle part avant qu'une trame du
+        // processus (table, page projetée) ne revienne à l'allocateur.
+        let space = self.r(p + P_ASPACE);
+        if space != 0 {
+            self.machine.retire_space(space);
+        }
         let dir = self.r(p + P_DIR);
         if dir != 0 {
             let next = self.r(p + P_NEXT_INDEX);

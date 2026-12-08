@@ -14,10 +14,18 @@ const RECEIVE: u64 = Rights::RECEIVE.bits() as u64;
 const DUP: u64 = Rights::DUPLICATE.bits() as u64;
 const TRANSFER: u64 = Rights::TRANSFER.bits() as u64;
 
-/// Machine simulée qui note les invalidations de la TLB demandées.
+/// Machine simulée qui note les invalidations de la TLB demandées, et dans
+/// quel ordre les espaces sont retirés et les trames rendues.
 struct TestMachine {
     sim: SimMachine,
     flushed: Vec<(u64, u64)>,
+    events: Vec<Event>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Event {
+    Retire(u64),
+    Free(u64),
 }
 
 impl core::ops::Deref for TestMachine {
@@ -47,6 +55,7 @@ impl FrameSource for TestMachine {
         self.sim.alloc_frame()
     }
     fn free_frame(&mut self, frame: u64) {
+        self.events.push(Event::Free(frame));
         self.sim.free_frame(frame);
     }
 }
@@ -54,6 +63,12 @@ impl FrameSource for TestMachine {
 impl Machine for TestMachine {
     fn invalidate(&mut self, root: u64, va: u64) {
         self.flushed.push((root, va));
+    }
+    fn retire_space(&mut self, root: u64) {
+        self.events.push(Event::Retire(root));
+    }
+    fn zero_frame(&mut self, frame: u64) {
+        self.sim.zero_frame(frame);
     }
 }
 
@@ -77,6 +92,7 @@ fn kernel(frames: usize) -> Kernel<TestMachine> {
     let m = TestMachine {
         sim,
         flushed: Vec::new(),
+        events: Vec::new(),
     };
     Kernel::new(m, 4, kernel_root, |m| m.free_frames() as u64).unwrap()
 }
@@ -412,6 +428,7 @@ fn a_dead_process_is_refused_as_a_caller() {
     assert_eq!(k.sys_interrupt_msi_message(child, me), Err(Error::BadState));
     // Son espace n'existe plus ; son compte reste lisible.
     assert_eq!(k.translate(child, VA), None);
+    assert_eq!(k.space_root(child), Err(Error::BadState));
     let _ = k.account(child);
     // Ni comme source ni comme destination d'une copie.
     let e = k.sys_endpoint_create(root).unwrap();
@@ -653,6 +670,60 @@ fn kernel_with_arena(frames: usize) -> Kernel<TestMachine> {
     k.machine.add_ram(ARENA, ARENA + ARENA_PAGES * PAGE);
     k.install_arena(ARENA, ARENA_PAGES).unwrap();
     k
+}
+
+/// Relecture de 0.4.0 (I2) : un processus meurt alors que ses tables et
+/// une mémoire qu'il projetait reviennent à l'allocateur. Son espace doit
+/// être retiré (aucune traduction en cache nulle part) avant la première
+/// trame rendue, table ou page projetée.
+#[test]
+fn a_dying_space_is_retired_before_any_of_its_frames_returns() {
+    let mut k = kernel(256);
+    let root = k.root();
+    let child = k.sys_process_create(root, 64, 1, 0, 0).unwrap();
+    let cp = k.process_of(root, child).unwrap();
+    let m = k.sys_memory_create(root, 4, 0, 0).unwrap();
+    k.sys_memory_map(root, child, m, VA, 0, 4, R | W).unwrap();
+    k.sys_handle_close(root, m).unwrap();
+    let space = k.r(cp + P_ASPACE);
+    let frames: Vec<u64> = (0..4)
+        .map(|i| k.translate(cp, VA + i * PAGE).unwrap() & PTE_ADDRESS)
+        .collect();
+    k.machine.events.clear();
+    k.sys_object_destroy(root, child).unwrap();
+    let ev = &k.machine.events;
+    let retired = ev.iter().position(|&e| e == Event::Retire(space));
+    let first_free = ev.iter().position(|e| matches!(e, Event::Free(_)));
+    assert!(retired.is_some(), "espace jamais retiré : {ev:?}");
+    assert!(
+        retired < first_free,
+        "trame rendue avant le retrait : {ev:?}"
+    );
+    for f in frames {
+        assert!(ev.contains(&Event::Free(f)), "page projetée {f:#x} rendue");
+    }
+    assert!(ev.contains(&Event::Free(space)));
+}
+
+/// Relecture de 0.4.0 (M4) : une plage de l'arène dérivée pour un premier
+/// pilote, écrite, rendue, puis dérivée pour un second : le second ne doit
+/// rien voir du premier.
+#[test]
+fn an_arena_range_is_zeroed_before_it_is_given_again() {
+    let mut k = kernel_with_arena(64);
+    let root = k.root();
+    let arena = u64::from(silex_abi::INIT_DMA_ARENA);
+    let rw = READ | WRITE | MAP | DMA;
+    let a = k.sys_memory_derive(root, arena, 10, 2, rw, 0).unwrap();
+    for i in 0..2 * PAGE / 8 {
+        k.machine
+            .write(ARENA + 10 * PAGE + 8 * i, 0xA5A5_A5A5_A5A5_A5A5);
+    }
+    k.sys_handle_close(root, a).unwrap();
+    let _b = k.sys_memory_derive(root, arena, 10, 2, rw, 0).unwrap();
+    for i in 0..2 * PAGE / 8 {
+        assert_eq!(k.machine.read(ARENA + 10 * PAGE + 8 * i), 0, "mot {i}");
+    }
 }
 
 #[test]

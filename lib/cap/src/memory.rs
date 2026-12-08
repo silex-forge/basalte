@@ -116,6 +116,14 @@ impl<M: Machine> Kernel<M> {
         self.w(obj + M_PAGES, pages);
         self.w(obj + M_BASE, base);
         self.w(obj + M_CACHE, cache as u64);
+        if src == self.arena {
+            // Une plage tirée de la racine de l'arène passe d'un détenteur à
+            // un autre : rien du précédent ne doit rester (au plus toute
+            // l'arène, 4 096 pages).
+            for i in 0..pages {
+                self.machine.zero_frame(base + i * PAGE);
+            }
+        }
         self.insert_new(caller, obj, rights)
     }
 
@@ -254,6 +262,7 @@ impl<M: Machine> Kernel<M> {
         self.w(obj + M_BASE, base);
         self.w(obj + M_CACHE, Cache::WriteBack as u64);
         self.hold(obj);
+        self.arena = obj;
         let rights = Rights::valid_for(ObjectType::Memory).without(Rights::EXECUTE);
         let placed = self.insert_at(
             root,

@@ -234,6 +234,21 @@ pub mod sim {
             self.ram.push((start, end));
         }
 
+        /// Met à zéro la page `frame`, trame prise ou page d'une plage
+        /// déclarée, d'un bloc (un `write` par mot serait lent sous Miri).
+        pub fn zero_frame(&mut self, frame: u64) {
+            let words = PAGE as usize / 8;
+            match self.slot(frame) {
+                Some(w) => self.frames[w..w + words].fill(0),
+                None => {
+                    let end = frame + PAGE;
+                    let mut rest = self.extra.split_off(&frame);
+                    let mut after = rest.split_off(&end);
+                    self.extra.append(&mut after);
+                }
+            }
+        }
+
         fn frame_index(&self, addr: u64) -> Option<usize> {
             let i = usize::try_from(addr.checked_sub(FIRST_FRAME)? / PAGE).ok()?;
             (i < self.taken.len()).then_some(i)

@@ -4,6 +4,8 @@
 //! est dans `silex-cap`, testée sur l'hôte et sous Miri ; ce module ne
 //! fournit que la machine.
 
+use core::sync::atomic::{AtomicU64, Ordering};
+
 use silex_boot_info::{MemoryKind, MemoryRegion, PHYS_OFFSET};
 use silex_cap::{FrameSource, Kernel, Machine, PhysMem, ProcessRef};
 use silex_paging::{PhysAddr, VirtAddr};
@@ -55,16 +57,46 @@ impl FrameSource for KernelMachine {
     }
 }
 
+/// Racine des tables du noyau, où le cœur revient quand l'espace actif
+/// meurt (posée par [`init`]).
+static KERNEL_ROOT: AtomicU64 = AtomicU64::new(0);
+
 impl Machine for KernelMachine {
     fn invalidate(&mut self, root: u64, va: u64) {
-        // Un espace inactif n'a rien dans la TLB : seul l'espace actif est
-        // concerné (un seul cœur jusqu'au jalon 1.8, qui ajoutera
-        // l'invalidation sur les autres cœurs).
-        if takeover::active_root().as_u64() == root
-            && let Ok(va) = VirtAddr::new(va)
-        {
-            vmm::invalidate(va);
+        if takeover::active_root().as_u64() == root {
+            if let Ok(va) = VirtAddr::new(va) {
+                vmm::invalidate(va);
+            }
+        } else {
+            // Espace inactif : `CR4.PCIDE` est nul (vérifié par `init`),
+            // donc le chargement de `CR3` qui l'a quitté a invalidé toutes
+            // ses entrées non globales et ses caches de structures (SDM
+            // vol. 3A, 4.10.4.1) ; ses pages utilisateur ne sont jamais
+            // globales. Rien à faire. Avec les PCID (jalon 1.5), il faudra
+            // `INVPCID` adresse individuelle sur son PCID, ou marquer ce
+            // PCID à vider au prochain chargement ; avec plusieurs cœurs
+            // (jalon 1.8), une demande aux cœurs où il est actif.
         }
+    }
+
+    fn retire_space(&mut self, root: u64) {
+        // L'espace qui meurt est actif : le cœur revient à la racine du
+        // noyau, ce qui vide tout ce qui le concerne (voir `load_root`).
+        // Inactif : rien en cache (voir `invalidate`). Un seul cœur
+        // jusqu'au jalon 1.8.
+        if takeover::active_root().as_u64() == root {
+            let kernel = KERNEL_ROOT.load(Ordering::Relaxed);
+            takeover::load_root(PhysAddr::new(kernel));
+        }
+    }
+
+    fn zero_frame(&mut self, frame: u64) {
+        // SAFETY: `silex-cap` ne met à zéro que des pages de l'arène
+        // (mémoire vive `Usable` retirée de l'allocateur, projetée
+        // inscriptible à `PHYS_OFFSET + frame`), alignées sur 4 Kio ;
+        // `&mut self` vient du verrou `KERNEL` : aucune référence Rust ne
+        // porte sur ces octets.
+        unsafe { core::ptr::write_bytes((PHYS_OFFSET + frame) as *mut u8, 0, 4096) }
     }
 }
 
@@ -98,6 +130,12 @@ pub fn init(regions: &[MemoryRegion], processors: u32, map_complete: bool) {
         .sum();
     let reserve = silex_quota::kernel_reserve(ram, u64::from(processors));
     let kernel_root = takeover::active_root().as_u64();
+    // L'invalidation des espaces inactifs repose sur `CR4.PCIDE` nul.
+    assert!(
+        !takeover::pcid_enabled(),
+        "caps: PCID enabled before milestone 1.5"
+    );
+    KERNEL_ROOT.store(kernel_root, Ordering::Relaxed);
     let mut kernel = Kernel::new(KernelMachine, reserve, kernel_root, |_| frames::counts().0)
         .unwrap_or_else(|e| panic!("caps: no frame for the root process ({e:?})"));
     if !map_complete {
@@ -167,6 +205,7 @@ pub fn self_test() {
     projections(k, root, test, proc);
     devices(k, root);
     memory(k, root, proc);
+    active_space(k, root);
     if k.sys_object_destroy(root, test).is_err() || k.lookup(root, test).is_ok() {
         panic!("caps: test process not destroyed");
     }
@@ -254,6 +293,39 @@ fn projections(k: &mut Kernel<KernelMachine>, root: ProcessRef, test: u64, proc:
         status.is_ok_and(|s| (s.used, s.limit) == (a.used, a.limit)),
         "process_status",
     );
+}
+
+/// Mort d'un espace actif : le cœur charge l'espace d'un processus, qui
+/// est détruit ; le cœur doit être revenu à la racine du noyau avant que
+/// les tables ne soient rendues (sinon il s'exécuterait sur des trames
+/// libres).
+fn active_space(k: &mut Kernel<KernelMachine>, root: ProcessRef) {
+    use silex_abi::{ACCESS_READ, ACCESS_WRITE, INIT_SELF};
+    let kernel = takeover::active_root();
+    let h = k.sys_process_create(root, 16, 1, 0, 0);
+    expect(h.is_ok(), "process_create for the active space");
+    let h = h.unwrap_or(0);
+    let p = k.process_of(root, h);
+    expect(p.is_ok(), "process_of for the active space");
+    let Ok(p) = p else { return };
+    let me = u64::from(INIT_SELF);
+    let m = k.sys_memory_create(p, 1, 0, 0).unwrap_or(0);
+    expect(
+        k.sys_memory_map(p, me, m, 0x40_0000, 0, 1, ACCESS_READ | ACCESS_WRITE)
+            .is_ok(),
+        "memory_map in the active space",
+    );
+    let space = k.space_root(p).unwrap_or(0);
+    takeover::load_root(PhysAddr::new(space));
+    expect(
+        takeover::active_root().as_u64() == space,
+        "space not loaded",
+    );
+    expect(
+        k.sys_object_destroy(root, h).is_ok(),
+        "destroy of the active space",
+    );
+    expect(takeover::active_root() == kernel, "dead space still active");
 }
 
 /// Périphériques et interruptions : une page de mémoire vive refusée à la
@@ -370,6 +442,24 @@ fn memory(k: &mut Kernel<KernelMachine>, root: ProcessRef, proc: ProcessRef) {
         "memory_physical in the arena",
     );
     if let Ok(h) = dma {
+        let _ = k.sys_handle_close(root, h);
+    }
+    // Une plage rendue puis tirée à nouveau de la racine revient à zéro.
+    let page = arena.start + 4 * 4096;
+    KernelMachine.write(page + 8, 0x5113_A5A5_0000_0004);
+    let again = k.sys_memory_derive(
+        root,
+        u64::from(INIT_DMA_ARENA),
+        4,
+        1,
+        rights(Rights::DMA),
+        0,
+    );
+    expect(
+        again.is_ok() && KernelMachine.read(page + 8) == 0,
+        "arena range given again without zeroing",
+    );
+    if let Ok(h) = again {
         let _ = k.sys_handle_close(root, h);
     }
 }

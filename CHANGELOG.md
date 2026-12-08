@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.4.3 — 2026-12-08 · « Un espace qui meurt est d'abord retiré »
+
+- **Défaut corrigé** : à la mort d'un processus, ses tables de pages et
+  les pages qu'il projetait revenaient à l'allocateur sans qu'aucune
+  traduction ne soit invalidée, et `invalidate` ignorait les espaces
+  inactifs.
+- Nouvelle obligation de la machine, `Machine::retire_space` : appelée au
+  début de `kill`, avant toute trame rendue ; le noyau ramène le cœur à
+  la racine du noyau si l'espace mourant est actif (l'écriture de `CR3`,
+  `CR4.PCIDE` nul, vide les entrées non globales et les caches de
+  structures : SDM vol. 3A, 4.10.4.1) ; la branche de l'espace inactif
+  de `invalidate` est écrite et justifiée ; `objects::init` vérifie que
+  `CR4.PCIDE` est nul. `Kernel::space_root` donne la racine d'un
+  processus vivant.
+- **Arène** : toute dérivation depuis sa racine met la plage à zéro
+  (`Machine::zero_frame`) ; un pilote ne voit plus les tampons du
+  précédent.
+- Tests : journal de la machine simulée (retrait avant la première trame
+  rendue), plage de l'arène rendue puis tirée à nouveau (zéro), mise à
+  zéro d'une page de la simulation ; autotest `caps: ok` étendu (cœur
+  placé dans l'espace d'un processus détruit, plage de l'arène remise à
+  zéro). Chaque contrôle montré capable d'échouer, sur l'hôte et sous
+  QEMU.
+- Conception (6.3 : ce que les PCID et les autres cœurs exigeront),
+  guide du développeur et référence (`caps: ok`) mis à jour.
+
 ## 0.4.2 — 2026-12-08 · « Un processus mort ne peut plus rien »
 
 - **Défaut corrigé** : `kill` rendait la table et le répertoire d'un

@@ -81,6 +81,12 @@ impl<M: Machine> Kernel<M> {
         Ok(table + 8 * index(va, 1))
     }
 
+    /// Racine des tables de `p` (vivant), à charger dans `CR3` pour
+    /// l'exécuter (ordonnanceur du jalon 1.5, autotest du noyau).
+    pub fn space_root(&self, p: ProcessRef) -> Result<u64, Error> {
+        Ok(self.r(self.live(p)? + P_ASPACE))
+    }
+
     /// Entrée de la page `va` dans l'espace de `p`, si elle est présente.
     pub fn translate(&self, p: ProcessRef, va: u64) -> Option<u64> {
         self.entry(p.0, va)

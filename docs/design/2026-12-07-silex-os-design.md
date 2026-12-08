@@ -1865,7 +1865,9 @@ client avant 1.6.
   - *Invalidation de la TLB par `Machine::invalidate`*, après chaque
     entrée retirée ou réduite ; le noyau n'invalide que si l'espace est
     actif sur le cœur courant (un seul cœur). Le jalon 1.8 y ajoutera
-    l'invalidation sur les autres cœurs.
+    l'invalidation sur les autres cœurs. Depuis 0.4.3, la branche de
+    l'espace inactif est écrite et justifiée (voir les corrections
+    après relecture, I2).
   - *État `PROCESS_CREATED` = 0* dans `silex-abi`, seul état avant le
     jalon 1.5 ; le processus racine a aussi son espace (celui d'`init`).
   - *PAT* : l'entrée 4 passe à `WC` par `wrmsr`, `wbinvd`, vidage de la
@@ -2006,6 +2008,46 @@ client avant 1.6.
     prises (`Usable`), racine du noyau (`Loader`, lue seulement), jamais un
     mot nul ou périmé suivi (I1 corrigé), les deux genres projetés
     inscriptibles pour toute la vie du noyau.
+  - *Un espace mourait sans être retiré* (0.4.0) : à la mort d'un
+    processus, ses tables et les pages qu'il projetait revenaient à
+    l'allocateur sans qu'aucune traduction ne soit invalidée ;
+    `invalidate` ignorait les espaces inactifs. Décision : nouvelle
+    obligation de la machine, `Machine::retire_space(racine)`, appelée au
+    début de `kill`, avant toute trame rendue (table des poignées, tables
+    de pages, pages projetées) : après l'appel, aucun cœur ne garde de
+    traduction ni de structure en cache passant par cet espace. Le noyau :
+    si l'espace est actif, le cœur charge la racine du noyau (`CR4.PCIDE`
+    nul : l'écriture de `CR3` invalide toutes les entrées non globales et
+    les caches de structures du PCID 000H, SDM vol. 3A, 4.10.4.1) ;
+    inactif, rien n'est en cache pour la même raison, les pages
+    utilisateur n'étant jamais globales. `objects::init` vérifie que
+    `CR4.PCIDE` est nul. Preuves : test de l'hôte (journal : retrait avant
+    la première trame rendue), autotest `caps: ok` (le cœur charge
+    l'espace d'un processus qui est détruit, il doit être revenu à la
+    racine du noyau). Coût : une lecture de `CR3` par mort de processus.
+    **Ce que les PCID exigeront (jalon 1.5)** : un espace inactif garde
+    alors ses traductions marquées de son PCID ; `invalidate` sur un
+    espace inactif devra employer `INVPCID` adresse individuelle (type 0)
+    sur son PCID, ou marquer ce PCID à vider au prochain chargement
+    (chargement de `CR3` avec le bit 63 nul) ; `retire_space` devra vider
+    le PCID (`INVPCID` contexte unique, type 1) avant de le rendre au
+    cache de 8 PCID du cœur ; un PCID repris pour un autre espace sera
+    toujours vidé au chargement. **Plusieurs cœurs (jalon 1.8)** : les
+    deux opérations devront joindre chaque cœur où l'espace a pu être
+    actif depuis son dernier vidage, et attendre leur accusé avant de
+    rendre la moindre trame.
+  - *Pages de l'arène jamais remises à zéro* (0.4.0) : une plage dérivée
+    pour un pilote, rendue puis dérivée pour un autre, montrait les
+    tampons du premier. Décision : toute dérivation depuis la racine de
+    l'arène met sa plage à zéro (`Machine::zero_frame`, d'un bloc dans le
+    noyau) ; une dérivation d'une plage déjà tirée ne le fait pas (son
+    détenteur la partage, il ne la donne pas). Pas de mise à zéro à la
+    mort d'une dérivée : elle effacerait une plage encore tenue par une
+    autre dérivée qui la recouvre. Les trames de l'allocateur sont déjà
+    mises à zéro à chaque prise. Preuves : test de l'hôte et autotest
+    `caps: ok`. Coût : au plus 16 Mio écrits par dérivation depuis la
+    racine (toute l'arène), sous le verrou ; le gestionnaire de l'arène
+    (jalon 1.7) découpe en plages de la taille des tampons.
 - **Silences et contradictions tranchés par les plans des jalons 1.4 à
   1.8 (6.3).** Numérotation commune avec les tableaux de 4.2, 4.3, 4.4,
   4.6 et 6.2 (et la décision 9 en 4.7).

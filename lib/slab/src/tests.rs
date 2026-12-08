@@ -180,3 +180,30 @@ fn the_simulated_machine_refuses_reads_outside_taken_frames() {
     let r = std::panic::catch_unwind(|| SimMachine::new(1).read(0x1000));
     assert!(r.is_err());
 }
+
+#[test]
+fn the_simulated_machine_zeroes_one_page_and_nothing_else() {
+    let mut m = SimMachine::new(2);
+    let f = m.alloc_frame().unwrap();
+    let g = m.alloc_frame().unwrap();
+    m.write(f + 8, 1);
+    m.write(g, 2);
+    m.zero_frame(f);
+    assert_eq!((m.read(f + 8), m.read(g)), (0, 2));
+    // Plage déclarée : la page visée seulement, bornes comprises.
+    m.add_ram(0x100_0000, 0x100_3000);
+    for (addr, v) in [
+        (0x100_0FF8, 1),
+        (0x100_1000, 2),
+        (0x100_1FF8, 3),
+        (0x100_2000, 4),
+    ] {
+        m.write(addr, v);
+    }
+    m.zero_frame(0x100_1000);
+    let got: std::vec::Vec<u64> = [0x100_0FF8, 0x100_1000, 0x100_1FF8, 0x100_2000]
+        .iter()
+        .map(|&a| m.read(a))
+        .collect();
+    assert_eq!(got, [1, 0, 0, 4]);
+}
