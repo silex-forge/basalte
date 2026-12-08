@@ -143,7 +143,10 @@ test dont le rôle est choisi par l'argument `rdi` reçu au démarrage).
   protections d'entrée (« Exécution spéculative »), puis passe sur la
   pile du cœur. Aucune recopie sur ce chemin.
 - **`GS`** : `IA32_GS_BASE` (0xC000_0101) = bloc d'entrée du cœur, qui
-  pointe le bloc complet du cœur (`CpuLocal`, dans le tas),
+  pointe le bloc complet du cœur (`CpuLocal`, pris dans le tas **avant
+  son gel** : le tas est figé au début d'`objects::init` depuis 0.4.7, et
+  plus rien ne s'y alloue ensuite ; un bloc par processeur annoncé par la
+  MADT, tous pris avant le gel, voir 1.8),
   `IA32_KERNEL_GS_BASE` (0xC000_0102) = 0 (le `GS` utilisateur, toujours
   nul). `swapgs` à l'entrée et à la sortie de chaque passage par
   l'anneau 3, décidé par le `CS` du cadre. Les gestionnaires à pile de
@@ -337,6 +340,28 @@ bhi <immune|hw|loop>, ssb <immune|exposed>`. Sous la fonctionnalité
   (adresse de l'instruction → adresse de reprise) : page paresseuse
   permise → prise et reprise ; sinon `BadAddress`. Aucune autre
   instruction du noyau ne lit l'espace utilisateur (SMAP le garantit).
+- **Travail borné par appel** (suite de `MAX_MAP_PAGES` de 1.4) : en 1.4,
+  `memory_map`, `memory_unmap` et `memory_protect` couvrent au plus 512
+  pages par appel parce que les pages sont présentes dès la projection.
+  Avec les pages prises à la demande, cette borne limite la longueur
+  d'une projection, pas le travail : une réservation de 4 Gio
+  demanderait 2 048 appels et 2 048 enregistrements, chacun parcourant
+  toute la liste des projections sous le verrou. Décision pour 1.5 :
+  une projection paresseuse n'écrit aucune entrée de page, sa longueur
+  n'est bornée que par l'espace utilisateur ; ce qui est borné par appel,
+  c'est le travail : au plus 512 entrées de page écrites ou effacées et
+  au plus 512 pages de tables parcourues ; `memory_protect` et
+  `memory_unmap` d'une plage plus longue s'arrêtent à cette borne et
+  rendent le nombre de pages traitées, l'appelant reprend à la suite ; les projections d'un
+  processus sont rangées dans une table triée par adresse
+  (`silex-uspace`, recherche et insertion logarithmiques, arbre B de
+  pages de slab payées par le processus) ; un processus a au plus
+  `MAX_MAPPINGS` = 4 096 projections (au-delà `Exhausted`), chacune
+  débitée à son compte. Preuves : une projection de 4 Gio en un appel,
+  sans entrée écrite ; 4 096 projections puis la 4 097e refusée ;
+  compteur de travail du noyau de test (`TestMachine`) : jamais plus de
+  512 entrées écrites par appel, quel que soit le nombre de projections ;
+  recherche dans 4 096 projections en au plus 12 comparaisons.
 - **Pages prises à la demande** : une faute de page utilisateur dans une
   projection d'une `Anonymous` dont la page n'a pas encore de trame et
   dont les droits permettent l'accès → trame mise à zéro, rangée dans la
@@ -345,7 +370,20 @@ bhi <immune|hw|loop>, ssb <immune|exposed>`. Sous la fonctionnalité
   qui donne les espaces de plusieurs Gio de l'étape 5 sans les remplir.
 - **Projections exécutables** (règle de 1.2, 6.3) : une projection avec
   `EXECUTE` **scelle** la `Memory` : refusée (`Busy`) si une projection
-  inscriptible de ses trames existe ; toutes ses pages sont prises ; l'alias
+  inscriptible de ses trames existe — dans n'importe quel processus et par
+  n'importe quelle fenêtre : la source anonyme tient un compte de ses
+  projections inscriptibles (`M_WRITERS`), tenu par `memory_map`,
+  `memory_protect` (passage de R à RW et retour, page par page : chaque
+  projection compte ses pages inscriptibles, la source compte les
+  projections qui en ont au moins une), `memory_unmap` et
+  `drop_address_space` ; le sceau se pose sur la source (fait en 1.4) et
+  n'est accepté que si ce compte est nul. Preuves : P projette RW une
+  fenêtre W de la source S, Q projette S en RX : refusé (`Busy`) ; P
+  repasse W en R par `memory_protect` : accepté ; l'oracle de la
+  propriété des poignées vérifie à chaque pas que le compte égale le
+  nombre de projections ayant une page inscriptible. (Non ajouté en
+  1.4 : la protection page par page en ferait un état que rien ne lit
+  avant le sceau de 1.5, et la liste des projections est refaite ici.) ; toutes ses pages sont prises ; l'alias
   de chacune dans la projection physique passe en lecture seule (une page
   de 2 Mio de la projection est découpée en pages de 4 Kio, table prise
   dans la réserve du noyau de 1.4, jamais refusionnée) ; ensuite toute
@@ -424,7 +462,11 @@ bhi <immune|hw|loop>, ssb <immune|exposed>`. Sous la fonctionnalité
   l'état `Created` (`BadState` sinon), `DUPLICATE` sur `h`, droits inclus
   dans ceux de `h` ; l'étiquette est gardée ; rend l'indice dans la table
   de l'enfant. `memory_map` dans un enfant est permis à tout état à qui
-  tient `MAP` (que `MANAGE` comprend).
+  tient `MAP` **et** `MANAGE` sur lui (`MANAGE` ne comprend pas `MAP` ;
+  les tables et l'enregistrement sont payés par l'enfant, et débiter un
+  autre compte que le sien exige `MANAGE` : règle de 1.4, depuis 0.4.5,
+  conception 4.4). `memory_unmap` et `memory_protect` chez l'enfant
+  exigent `MAP`.
 - **`thread_create(proc, spec)`** : `spec` pointe un `ThreadSpec`
   `#[repr(C)]` de 64 octets copié puis validé : version (1), `entry`,
   `stack`, `fs_base`, `arg` (rendu dans `rdi`), tampon de messages
@@ -629,11 +671,18 @@ une faute d'`init` : `kernel: init exited (<cause>)`, code d'échec.
    `cpu: kpti`, `spec:`, `kpti:` ; fonctionnalités `test-kpti-on` et
    `test-kpti-off`, refus dans `dist` ; `xtask` exécute les scénarios
    dans les deux modes.
-4. `silex-bootimg`, `silex-elf` (PIE), `BootInfo` v8 (image, UTC) dans le
+4. `silex-bootimg`, `silex-elf` (PIE), `BootInfo` version 10 (image,
+   UTC ; la 8 et la 9 sont prises par 1.4 : genre `Firmware` en 0.4.1,
+   genre de la mémoire réservée par le micrologiciel en 0.4.12) dans le
    chargeur et le noyau ; `xtask` construit `user/*` et l'image ;
    `user/sys`.
 5. Fils et changement de contexte (`FS_BASE`, XSAVE, PCID, IBPB et RSB au
-   changement d'espace) ; scellement et alias en lecture seule ;
+   changement d'espace) ; le répartiteur prend la `ProcessRef` du
+   processus du fil courant à l'entrée et la rend (`Kernel::put`) à la
+   sortie (une référence tient son processus depuis 0.4.9) ; table
+   triée des projections, travail borné par appel, `MAX_MAPPINGS` ;
+   compte des projections inscriptibles par source, scellement refusé
+   tant qu'il n'est pas nul, et alias en lecture seule ;
    chargement d'`init`, placement aléatoire, `user: init entered` ;
    `debug_write` ; scénarios `smep`, `smap`, `exec-alias`, `kpti-forced`,
    `kpti-nopcid`, `kpti-off`.

@@ -474,8 +474,8 @@ laisse son numéro vide.
 | 10 | `memory_create` | pages, drapeaux (0), compte (`Process`, 0 = soi) | `rdi` h | `MANAGE` sur le compte désigné | 1.4 |
 | 11 | `memory_derive` | h, décalage (pages), pages, droits, cache (0 `UC`/défaut, 1 `WC`) | `rdi` h | `DUPLICATE` ; `WC` sur `Device` seulement | 1.4 |
 | 12 | `memory_map` | proc, mem, adresse, décalage (pages), pages (≤ `MAX_MAP_PAGES` = 512), accès (R 1, W 2, X 4) | — | `MAP` sur les deux, et `MANAGE` sur proc s'il n'est pas l'appelant ; accès ⊆ `READ`/`WRITE`/`EXECUTE` de mem | 1.4 (X : 1.5) |
-| 13 | `memory_unmap` | proc, adresse, pages (≤ 512) | — | `MAP` sur proc | 1.4 |
-| 14 | `memory_protect` | proc, adresse, pages (≤ 512), accès | — | `MAP` sur proc ; ≤ droits de la projection | 1.4 (X : 1.5) |
+| 13 | `memory_unmap` | proc, adresse, pages (≤ 512 en 1.4 ; en 1.5, longueur libre, travail borné à 512 entrées, pages traitées rendues) | — | `MAP` sur proc | 1.4 |
+| 14 | `memory_protect` | proc, adresse, pages (≤ 512 en 1.4 ; en 1.5, comme `memory_unmap`), accès | — | `MAP` sur proc ; ≤ droits de la projection | 1.4 (X : 1.5) |
 | 15 | `memory_physical` | h | `rdi` adresse physique | `DMA` | 1.4 |
 | 20 | `process_create` | quota (pages), bande, notification de fin (0 = aucune), bits | `rdi` h | bande ≥ celle de l'appelant ; `SEND` sur la notification | 1.4 (notification : 1.5) |
 | 21 | `process_grant` | proc, h, droits | `rdi` indice chez l'enfant | `MANAGE` sur proc (`Created`) ; `DUPLICATE` sur h | 1.5 |
@@ -1834,8 +1834,8 @@ client avant 1.6.
     sans nouveau débit (déjà promis). Coût : aucun.
   - *Indices figés des capacités de départ* : `insert_at` pose une
     poignée à un indice figé de la racine. Depuis 0.4.4, les indices 1 à 7
-    sont réservés à la création de la racine (voir les corrections après
-    relecture, I3).
+    sont réservés à la création de la racine (voir les corrections de
+    0.4.1 et suivantes).
   - *Parcours des tables des processus dans `silex-cap`*, pas par le
     `Mapper` de `silex-paging` : celui-ci emprunte séparément l'allocateur
     et l'accès aux tables, alors qu'ici les deux passent par la même
@@ -1850,11 +1850,11 @@ client avant 1.6.
   - *Tables et projections payées par le processus dont c'est l'espace*,
     pas par l'appelant : ce sont ses structures, rendues à sa mort.
     Depuis 0.4.5, l'appelant doit avoir `MAP` et `MANAGE` sur ce
-    processus s'il n'est pas lui-même (voir les corrections après
-    relecture, M2).
+    processus s'il n'est pas lui-même (voir les corrections de 0.4.1 et
+    suivantes).
   - *Tables intermédiaires gardées jusqu'à la mort* (jusqu'à 0.4.4) :
     `memory_unmap` ne rendait que les entrées. Depuis 0.4.5, les tables
-    devenues vides sont rendues (M2).
+    devenues vides sont rendues.
   - *`memory_unmap` par projections entières* : une plage qui coupe une
     projection est refusée (`InvalidArgument`), les trous sont ignorés.
     Pas de découpe d'enregistrement : plus simple et sans allocation au
@@ -1867,7 +1867,7 @@ client avant 1.6.
     actif sur le cœur courant (un seul cœur). Le jalon 1.8 y ajoutera
     l'invalidation sur les autres cœurs. Depuis 0.4.3, la branche de
     l'espace inactif est écrite et justifiée (voir les corrections
-    après relecture, I2).
+    de 0.4.1 et suivantes).
   - *État `PROCESS_CREATED` = 0* dans `silex-abi`, seul état avant le
     jalon 1.5 ; le processus racine a aussi son espace (celui d'`init`).
   - *PAT* : l'entrée 4 passe à `WC` par `wrmsr`, `wbinvd`, vidage de la
@@ -1906,8 +1906,8 @@ client avant 1.6.
     l'allocateur. Les coûts (création, recherche, destruction par poignée)
     sont mesurés dans la même variante, pour ne pas en compiler une de
     plus. Depuis 0.4.7, la réserve du noyau et les valeurs des coûts sont
-    aussi vérifiées (voir les corrections après relecture, M6 et écart
-    10).
+    aussi vérifiées (voir les corrections de 0.4.1 et
+    suivantes).
   - *Coût de la révocation, mesuré* (0.3.14, 256 Mio, une table, cases
     chaudes dans le cache) : destruction d'un objet tenu par 1 001
     poignées, 2 à 3 ns par poignée sous KVM, 29 ns sans KVM (estimation
@@ -1923,7 +1923,7 @@ client avant 1.6.
     des poignées ; les écrire seuls aurait livré du code mort. La tâche 2
     livre les deux crates et le compte des processeurs ; la tâche 3 les
     branche dans le noyau.
-- **Corrections du jalon 1.4 après relecture (0.4.1 et suivantes)** —
+- **Corrections du jalon 1.4 (0.4.1 et suivantes)** —
   chacune avec sa décision et son coût.
   - *La racine des périphériques se projetait telle quelle* (0.4.0,
     critique) : sa poignée portait `READ`, `WRITE` et `MAP`, et
@@ -1995,7 +1995,7 @@ client avant 1.6.
     poignées étendue aux processus morts comme appelants et destinations
     (le noyau tient chaque processus créé, comme ses fils le feront).
     Coût : un test de drapeau par entrée et par destination.
-  - *Frontière de confiance en type* (écart 3) : l'interface publique de
+  - *Frontière de confiance en type* : l'interface publique de
     `silex-cap` ne prend plus d'adresse brute d'objet : `machine`,
     `Cap::object`, `Cap::slot`, `drain`, `lookup_as` deviennent internes ;
     `lookup`, `account`, `translate`, `copy_handle` prennent des
@@ -2006,7 +2006,7 @@ client avant 1.6.
     ne lisait que ses trames ; il lit aussi la racine des tables du noyau
     (trame `Loader`, moitié haute copiée). Commentaire exact : trames
     prises (`Usable`), racine du noyau (`Loader`, lue seulement), jamais un
-    mot nul ou périmé suivi (I1 corrigé), les deux genres projetés
+    mot nul ou périmé suivi (corrigé en 0.4.2), les deux genres projetés
     inscriptibles pour toute la vie du noyau.
   - *Un espace mourait sans être retiré* (0.4.0) : à la mort d'un
     processus, ses tables et les pages qu'il projetait revenaient à
@@ -2107,8 +2107,7 @@ client avant 1.6.
     quatre). Coût : un enregistrement de projection par tranche de 2 Mio.
     La mort d'un processus, elle, parcourt tout son espace sous le
     verrou : obligation du jalon 1.8 (ci-dessous).
-  - *Sceau : contrôlé dès 1.4, posé sur la source* (relecture : « ce qui
-    mordra au jalon 1.5 ») : `MAP_ALLOWED` gardait `WRITE` de la poignée
+  - *Sceau : contrôlé dès 1.4, posé sur la source* : `MAP_ALLOWED` gardait `WRITE` de la poignée
     et `memory_protect` ne regardait que lui ; un sceau tenu par objet
     aurait été contourné par une fenêtre (RW par l'une, RX par l'autre,
     mêmes trames). Décision : drapeau `FLAG_SEALED` sur la mémoire source
@@ -2134,7 +2133,7 @@ client avant 1.6.
     vecteur ne revienne à la réserve ; une interruption arrivée sur un
     vecteur libre est comptée comme parasite. Coût : au plus 256 essais
     par création.
-  - *Obligations écrites pour les jalons suivants* (relecture) :
+  - *Obligations écrites pour les jalons suivants* :
     **jalon 1.5, KPTI** : `init_process` ne copie que la moitié haute
     du noyau ; la vue utilisateur (moitié haute réduite aux trampolines
     d'entrée) et l'invalidation des deux vues (deux PCID par espace)
@@ -2166,7 +2165,7 @@ client avant 1.6.
     plus après le démarrage ; un besoin futur d'allocation dynamique dans
     le noyau devra être débité à un compte, ou pris dans la réserve et
     ajouté à son calcul.
-  - *Coûts mesurés sans contrôle* (écart 10) : la ligne `cost:` était
+  - *Coûts mesurés sans contrôle* : la ligne `cost:` était
     exigée, ses valeurs non. Décision : le noyau garde le minimum de cinq
     tours ; sous KVM, `xtask` exige au plus 60, 20 et 30 ns (dix fois les
     minimums relevés en 0.4.7 : 6, 1 à 2, 3) ; sans KVM (relevé : 71 à 83,
@@ -2187,7 +2186,7 @@ client avant 1.6.
     structure de remplacement de l'adresse de l'APIC mal formée (elle
     change l'adresse de l'APIC : pas de devinette). Coût : un processeur
     fantôme possible dans le compte, 18 pages de réserve en plus.
-  - *Propriété aléatoire limitée aux `Endpoint`* (M7) : la suite aléatoire
+  - *Propriété aléatoire limitée aux `Endpoint`* : la suite aléatoire
     de 0.4.0 ne créait que des `Endpoint` et des processus. Décision :
     elle tire désormais douze opérations (création d'`Endpoint`, de
     processus, de `Memory`, dérivation, projection et retrait chez soi ou
@@ -2243,6 +2242,33 @@ client avant 1.6.
     oublier un `put` dans l'autotest fait paniquer `boot`. Coût : un
     incrément et un décrément par référence ; un processus dont toutes les
     poignées sont fermées vit jusqu'au `put` de la dernière référence.
+  - *Ce que le jalon 1.5 doit à ces corrections* (0.4.10) : le plan 1.5
+    disait `memory_map` dans un enfant permis « à qui tient `MAP` (que
+    `MANAGE` comprend) » : corrigé (`MAP` et `MANAGE`, la règle de
+    0.4.5). La borne `MAX_MAP_PAGES` limite la longueur d'une projection,
+    pas le travail, dès que les pages sont prises à la demande : le plan
+    1.5 borne le travail par appel (512 entrées écrites ou effacées, 512
+    pages de tables parcourues ; `memory_unmap` et `memory_protect` d'une
+    plage plus longue rendent les pages traitées et se reprennent), range
+    les projections dans une table triée (`silex-uspace`, recherche
+    logarithmique) et borne leur nombre par processus (`MAX_MAPPINGS` =
+    4 096, chacune débitée), avec leurs preuves. Le sceau de 1.5 exige
+    qu'aucune projection inscriptible de la source n'existe : le plan
+    ajoute un compte par source (`M_WRITERS`, projections ayant au moins
+    une page inscriptible, tenu par `memory_map`, `memory_protect` page
+    par page, `memory_unmap` et `drop_address_space`), lu par le sceau
+    (`Busy` s'il n'est pas nul) et vérifié par l'oracle de la propriété.
+    Décision : ce compte n'est pas ajouté en 1.4. La protection y est page
+    par page, donc le compte demande un compte de pages inscriptibles par
+    projection, tenu à chaque `memory_protect` ; rien ne le lirait avant
+    le sceau de 1.5 (aujourd'hui appelé par les tests seuls), et la liste
+    des projections qu'il suit est refaite en 1.5. Coût si c'est faux :
+    rien de visible en 1.4 (aucune projection exécutable n'est permise,
+    `EXECUTE` y est refusé) ; en 1.5, une tâche de plus, écrite avec ses
+    tests. Le plan 1.5 dit aussi que le répartiteur prend la référence
+    du processus courant à l'entrée et la rend à la sortie (0.4.9), et
+    les plans 1.5 et 1.8 prennent les blocs par cœur (`CpuLocal`) dans
+    le tas avant son gel (0.4.7), un par processeur annoncé.
 - **Silences et contradictions tranchés par les plans des jalons 1.4 à
   1.8 (6.3).** Numérotation commune avec les tableaux de 4.2, 4.3, 4.4,
   4.6 et 6.2 (et la décision 9 en 4.7).

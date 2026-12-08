@@ -591,7 +591,7 @@ fn processors_enabled_or_online_capable_are_counted() {
     assert_eq!(walk(&mut mem, RSDP_ADDR).unwrap().madt.processors, 3);
 }
 
-/// Relecture de 0.4.0 (M9) : une structure de processeur d'une longueur
+/// Défaut de 0.4.0 : une structure de processeur d'une longueur
 /// non standard (8 pour le Local APIC, 16 pour le x2APIC, ACPI 6.5,
 /// 5.2.12.2 et 5.2.12.12) ne fait plus échouer la MADT : elle est sautée
 /// par son champ de longueur. Ses drapeaux sont lus s'ils tiennent dans

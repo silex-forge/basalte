@@ -437,7 +437,7 @@ fn an_object_held_elsewhere_keeps_its_dead_creator_account_alive() {
     assert_eq!((k.account(&root), k.machine.free_frames()), start);
 }
 
-/// Relecture de 0.4.0 (I1) : un processus tué par une poignée de lui-même
+/// Défaut de 0.4.0 : un processus tué par une poignée de lui-même
 /// copiée dans sa table, puis qui appelle encore. Chaque appel doit être
 /// refusé (`BadState`) sans toucher une trame rendue ni la page 0.
 #[test]
@@ -564,7 +564,7 @@ fn a_dead_process_pays_nothing_and_receives_no_handle() {
     k.drain();
 }
 
-/// Relecture de 0.4.0 (I1, second chemin) : la construction d'un processus
+/// Défaut de 0.4.0, second chemin : la construction d'un processus
 /// qui échoue à l'une de ses trames (allocateur vide malgré le quota) ne
 /// lit pas la page 0 comme un répertoire ; tout est rendu.
 #[test]
@@ -680,7 +680,7 @@ fn the_table_is_full_at_32767_handles() {
 
 #[test]
 fn random_handle_operations_keep_every_list_consistent() {
-    // Relecture de 0.4.0 (M7) : tous les genres d'objets (`Endpoint`,
+    // Défaut de 0.4.0 : tous les genres d'objets (`Endpoint`,
     // `Process`, `Memory` anonyme, fenêtre, tirée de l'arène, `Interrupt`),
     // des droits tirés parmi ceux de la source, projections, retraits et
     // protections, copies entre tables, processus morts appelants et
@@ -845,7 +845,7 @@ fn kernel_with_arena(frames: usize) -> Kernel<TestMachine> {
     k
 }
 
-/// Relecture de 0.4.0 (I2) : un processus meurt alors que ses tables et
+/// Défaut de 0.4.0 : un processus meurt alors que ses tables et
 /// une mémoire qu'il projetait reviennent à l'allocateur. Son espace doit
 /// être retiré (aucune traduction en cache nulle part) avant la première
 /// trame rendue, table ou page projetée.
@@ -878,7 +878,7 @@ fn a_dying_space_is_retired_before_any_of_its_frames_returns() {
     assert!(ev.contains(&Event::Free(space)));
 }
 
-/// Relecture de 0.4.0 (M4) : une plage de l'arène dérivée pour un premier
+/// Défaut de 0.4.0 : une plage de l'arène dérivée pour un premier
 /// pilote, écrite, rendue, puis dérivée pour un second : le second ne doit
 /// rien voir du premier.
 #[test]
@@ -1726,7 +1726,7 @@ fn too_many_exclusions_install_no_device_root() {
     assert_eq!(k.install_device_root(12, []), Err(Error::InvalidArgument));
 }
 
-/// Relecture de 0.4.0 (I3) : les indices figés 2 à 7 de la racine sont
+/// Défaut de 0.4.0 : les indices figés 2 à 7 de la racine sont
 /// réservés. Une capacité absente (arène, racine des périphériques)
 /// laisse son indice vide pour toujours ; un objet créé ensuite ne s'y
 /// pose jamais ; une capacité se pose à son indice dans n'importe quel
@@ -1869,7 +1869,7 @@ fn interrupt_calls_check_the_root_the_core_and_manage() {
 
 const MANAGE_BITS: u64 = Rights::MANAGE.bits() as u64;
 
-// ---- Corrections après relecture de 0.4.0 (M1, M2, M3, M5) ----
+// ---- Défauts de 0.4.0 corrigés en 0.4.5 ----
 
 /// M1 : le nombre de détenteurs de `RECEIVE` d'une `Endpoint` (dont le
 /// jalon 1.6 tire la fin d'un canal) suit chaque poignée posée ou vidée.

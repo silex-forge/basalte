@@ -96,7 +96,10 @@ n'alloue rien.
   1.3, `IST_REGION_BASE + cœur × 3 × IST_STRIDE`), page GDT et TSS, page
   d'entrée (bloc d'entrée et pile d'entrée) — ces deux pages à
   `CPU_ENTRY_BASE + cœur × 16 Kio` (1.5). Le bloc du cœur complet
-  (`CpuLocal`) est pris dans le tas. **Les piles de secours et les deux
+  (`CpuLocal`) est pris dans le tas avant son gel (au début
+  d'`objects::init`, depuis 0.4.7) : un bloc pour chaque processeur
+  annoncé par la MADT, tous pris par le cœur de démarrage avant le gel ;
+  un cœur réveillé n'alloue rien. **Les piles de secours et les deux
   pages d'entrée de chaque cœur sont projetées aussi dans l'arbre commun
   des vues utilisateur** avant que le cœur ne passe en mode utilisateur
   (voir « Isolation des tables du noyau sur plusieurs cœurs »).

@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.4.10 — 2026-12-08 · « Obligations du jalon 1.5 écrites dans son plan »
+
+- **Plan 1.5** : `memory_map` dans un enfant exige `MAP` et `MANAGE` sur
+  lui (la règle du code depuis 0.4.5 ; le plan disait que `MANAGE`
+  comprenait `MAP`). Travail borné par appel une fois les pages prises à
+  la demande (512 entrées écrites ou effacées, 512 pages de tables
+  parcourues, `memory_unmap` et `memory_protect` reprenables), table
+  triée des projections, au plus 4 096 projections par processus, avec
+  leurs preuves. Compte des projections inscriptibles par source
+  (`M_WRITERS`), exigé nul par le sceau, avec ses preuves. Le
+  répartiteur prend et rend la référence du processus courant.
+  `BootInfo` de l'image de démarrage : version 10.
+- **Plans 1.5 et 1.8** : les blocs par cœur (`CpuLocal`) sont pris dans
+  le tas avant son gel, un par processeur annoncé.
+- **Conception** : tableau des appels (`memory_unmap`, `memory_protect`
+  en 1.5), décision de ne pas tenir le compte des projections
+  inscriptibles dès 1.4 (rien ne le lirait avant le sceau de 1.5, la
+  protection page par page en ferait un état de plus), avec son coût.
+- Commentaires de tests et intitulés de la conception reformulés.
+
 ## 0.4.9 — 2026-12-08 · « Une référence de processus tient son processus »
 
 - **`ProcessRef` tenue** (`silex-cap`) : `Kernel::root` et
@@ -224,7 +244,7 @@
   projetée ; propriété : suites aléatoires de dérivations, projections,
   protections et retraits sur la racine et ses dérivées, aucune trame
   exclue atteinte. Chaque contrôle montré capable d'échouer.
-- Conception (4.2, 6.3 : corrections après relecture), README, guide du
+- Conception (4.2, 6.3 : corrections de 0.4.1 et suivantes), README, guide du
   développeur (périphériques, conversion des types UEFI, `BootInfo`
   version 8) et référence (`caps: ok`, `AccessDenied`, droits) mis à jour.
 
