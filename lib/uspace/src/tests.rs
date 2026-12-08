@@ -324,6 +324,19 @@ fn the_init_stack_lies_in_64_to_128_gib_above_a_guard_page() {
 }
 
 #[test]
+fn the_init_message_buffer_lies_under_the_stack_guard_page_in_its_range() {
+    for r in [0, 7, u64::MAX / 5, u64::MAX] {
+        let l = init_layout(0, r, 4096).unwrap();
+        let bottom = l.stack_top - INIT_STACK_PAGES * 4096;
+        // Tampon, page de garde, pile : un débordement de la pile faute
+        // sur la garde avant d'atteindre le tampon.
+        assert_eq!(l.messages(), bottom - 2 * 4096, "{l:?}");
+        assert!(l.messages() >= 64 * GIB, "{l:?}");
+    }
+    assert_eq!(init_layout(0, 0, 4096).unwrap().messages(), 64 * GIB);
+}
+
+#[test]
 fn an_init_image_too_large_for_its_range_is_refused() {
     assert!(init_layout(0, 0, GIB).is_some());
     assert_eq!(init_layout(0, 0, GIB + 1), None);

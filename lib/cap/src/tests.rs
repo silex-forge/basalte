@@ -3448,6 +3448,43 @@ fn a_message_buffer_is_held_with_its_page_until_the_thread_ends() {
 }
 
 #[test]
+fn the_first_thread_of_init_takes_a_message_buffer_once_under_the_same_rules() {
+    let mut k = kernel(256);
+    let root = k.root();
+    let m = k.sys_memory_create(&root, 2, 0, 0).unwrap();
+    let ro = k.sys_memory_derive(&root, m, 0, 2, READ | MAP, 0).unwrap();
+    let t = k.thread_new(&root, XSAVE).unwrap();
+    assert_eq!(
+        k.thread_set_messages(&root, &t, ro, 0).err(),
+        Some(Error::AccessDenied)
+    );
+    assert_eq!(
+        k.thread_set_messages(&root, &t, m, 2).err(),
+        Some(Error::InvalidArgument)
+    );
+    assert_eq!(k.r(t.0 + T_MSG_MEM), 0);
+    k.thread_set_messages(&root, &t, m, 1).unwrap();
+    assert_eq!(
+        k.thread_set_messages(&root, &t, m, 0).err(),
+        Some(Error::BadState)
+    );
+    let mem = k.lookup(&root, m).unwrap().object;
+    k.sys_handle_close(&root, m).unwrap();
+    k.sys_handle_close(&root, ro).unwrap();
+    assert_eq!(k.r(t.0 + T_MSG_MEM), mem);
+    let frame = k.r(t.0 + T_MSG_FRAME);
+    assert!(frame != 0 && k.machine.is_taken(frame));
+    k.thread_finished(t);
+    settle(&mut k);
+    assert!(
+        k.machine.events.contains(&Event::Free(frame)),
+        "page rendue avec le fil"
+    );
+    check(&k, &[&root]);
+    k.put(root);
+}
+
+#[test]
 fn threads_are_elected_by_band_then_arrival_and_a_dying_process_never_runs() {
     let mut k = kernel(1024);
     let root = k.root();

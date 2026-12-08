@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.4.51 — 2026-12-08 · « Appels du jalon 1.4 servis depuis l'anneau 3 »
+
+Jalon 1.5, tâche 10 (premier morceau) :
+
+- Le répartiteur sert depuis l'anneau 3 `handle_duplicate` (2), `handle_info` (3, trois résultats), `object_destroy` (4), `memory_derive` (11), `memory_physical` (15), `endpoint_create` (40), `interrupt_create` (60) et `interrupt_msi_message` (63, deux résultats), qui rendaient `NotSupported`.
+- Les appels des jalons suivants sont nommés un à un dans le répartiteur (`process_set_cpus`, `endpoint_revoke` à `reply_receive`, `notification_bind`, `interrupt_bind`, `interrupt_ack` : `NotSupported`) : un appel ajouté à `silex-abi` ne compile plus sans être servi ou rangé ; `interrupt_trigger` (73) rend `UnknownSyscall` sans `debug-syscalls`, comme `debug_write`.
+- Tampon de messages du fil initial d'`init` (prévu par le plan) : une page projetée sous la page de garde de la pile (`InitLayout::messages`, plage de la pile décalée d'une page), tenue par le fil (`Kernel::thread_set_messages`, mêmes règles que `thread_create`, `BadState` au second), adresse passée dans `rsi`.
+- `silex-sys` : `handle_duplicate`, `handle_info` (`Info`), `object_destroy`, `memory_derive`, `memory_physical`, `endpoint_create`, `interrupt_create`, `interrupt_msi_message` ; `silex_main(arg, messages)`.
+- `init` de test : écrit et relit son tampon de messages ; ligne `calls: …`, chaque appel servi réussi puis refusé au moins une fois (scénarios `boot`, `big-memory`, `kpti-*`).
+- Tests sur l'hôte (tampon du fil initial, place du tampon sous la garde) ; manuel (guide du développeur, référence des lignes et des erreurs) et plan amendés.
+
 ## 0.4.50 — 2026-12-08 · « Attente par adresse »
 
 Jalon 1.5, tâche 9 :

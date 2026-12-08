@@ -13,6 +13,8 @@
 //! - Pile de [`INIT_STACK_PAGES`] pages sous une page de garde ; fil
 //!   initial (objet `Thread`) avec `rdi` = 0 (1 avec `selftest-budget` :
 //!   l'`init` de test n'éprouve alors que les budgets de processeur).
+//! - Tampon de messages du fil initial : une page sous la page de garde de
+//!   la pile, tenue par le fil, son adresse dans `rsi`.
 //!
 //! Les poignées des segments sont fermées une fois projetés : la table
 //! d'`init` ne garde que ses capacités de départ.
@@ -103,15 +105,36 @@ pub fn run(start_tsc: u64, tsc_hz: u64) -> Exit {
     )
     .and_then(|()| k.sys_handle_close(&root, stack))
     .unwrap_or_else(|e| panic!("init: stack ({e:?})"));
+    // Tampon de messages du fil initial (inutilisé avant 1.6) : une page
+    // projetée sous la garde de la pile, son adresse rendue dans `rsi` ;
+    // le fil tient l'objet, dont la poignée est fermée au lancement.
+    let messages = k
+        .sys_memory_create(&root, 1, 0, 0)
+        .and_then(|h| {
+            k.sys_memory_map(
+                &root,
+                me,
+                h,
+                layout.messages(),
+                0,
+                1,
+                ACCESS_READ | ACCESS_WRITE,
+            )
+            .map(|()| h)
+        })
+        .unwrap_or_else(|e| panic!("init: messages ({e:?})"));
     k.put(root);
     drop(guard);
     let ms = (cpu::rdtsc() - start_tsc) * 1000 / tsc_hz.max(1);
     // SAFETY: `rip` est le point d'entrée d'`init`, dans son texte projeté
     // exécutable ; `rsp` le haut de sa pile projetée.
     let (exit, _) = unsafe {
-        run_thread(layout.base + pie.entry(), layout.stack_top, || {
-            println!("user: init entered at {ms} ms");
-        })
+        run_thread(
+            layout.base + pie.entry(),
+            layout.stack_top,
+            Some((messages, layout.messages())),
+            || println!("user: init entered at {ms} ms"),
+        )
     };
     // Espaces rechargés après avoir perdu une traduction inactifs pendant
     // la vie d'`init` : chacun a été vidé (sinon panique au chargement).
@@ -124,19 +147,33 @@ pub fn run(start_tsc: u64, tsc_hz: u64) -> Exit {
 
 /// Lance un fil neuf du processus racine à `rip`, pile `rsp`, dans
 /// l'espace de la racine ; `announce` est appelé juste avant le passage à
-/// l'anneau 3. Rend la fin du fil et si la sortie vers lui a changé
-/// d'espace (IBPB, RSB). Le fil est rendu ensuite.
+/// l'anneau 3. `messages` : poignée (fermée ici) et adresse d'un tampon de
+/// messages donné au fil, adresse rendue dans `rsi`. Rend la fin du fil
+/// et si la sortie vers lui a changé d'espace (IBPB, RSB). Le fil est
+/// rendu ensuite.
 ///
 /// # Safety
 /// `rip` est dans une projection exécutable de l'espace de la racine ;
 /// aucun autre `run_user` en cours, aucun fil courant.
-unsafe fn run_thread(rip: u64, rsp: u64, announce: impl FnOnce()) -> (Exit, bool) {
+unsafe fn run_thread(
+    rip: u64,
+    rsp: u64,
+    messages: Option<(u64, u64)>,
+    announce: impl FnOnce(),
+) -> (Exit, bool) {
     let mut guard = objects::KERNEL.lock();
     let k = guard.as_mut().expect("init: kernel not initialised");
     let root = k.root();
     let thread = k
         .thread_new(&root, u64::from(features::get().xsave_size))
         .unwrap_or_else(|e| panic!("init: thread ({e:?})"));
+    let mut rsi = 0;
+    if let Some((h, va)) = messages {
+        k.thread_set_messages(&root, &thread, h, 0)
+            .and_then(|()| k.sys_handle_close(&root, h))
+            .unwrap_or_else(|e| panic!("init: messages ({e:?})"));
+        rsi = va;
+    }
     let area = k.thread_xsave(&thread);
     let fs_base = k.thread_fs_base(&thread);
     context::init_area(area);
@@ -152,6 +189,7 @@ unsafe fn run_thread(rip: u64, rsp: u64, announce: impl FnOnce()) -> (Exit, bool
             rsp,
             ss: u64::from(USER_DATA_SELECTOR | 3),
             rdi: INIT_ARG,
+            rsi,
             ..TrapFrame::default()
         });
     }
@@ -322,7 +360,7 @@ fn fsgsbase_probe() {
     drop(guard);
     // SAFETY: `PROBE_VA` vient d'être projetée exécutable dans l'espace de
     // la racine ; aucun fil courant, aucun `run_user` en cours.
-    let (exit, changed) = unsafe { run_thread(PROBE_VA, PROBE_VA + PAGE, || {}) };
+    let (exit, changed) = unsafe { run_thread(PROBE_VA, PROBE_VA + PAGE, None, || {}) };
     if !changed {
         panic!("entry: no barrier on the switch to the root's space");
     }

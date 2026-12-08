@@ -15,13 +15,15 @@ use core::arch::{asm, global_asm};
 use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 use silex_sys::{
-    ACCESS_EXECUTE, ACCESS_READ, ACCESS_WRITE, CAUSE_FAULT, CAUSE_KILLED, EXIT_KILLED, EXIT_PANIC,
-    Error, INIT_INTERRUPT_ROOT, INIT_SELF, PROCESS_CREATED, PROCESS_DEAD, Rights, Syscall,
-    THREAD_SPEC_VERSION, ThreadSpec, clock_now, debug_write, futex_wait, futex_wake, handle_close,
-    memory_create, memory_map, memory_protect, memory_unmap, notification_create, notify,
-    process_create, process_exit, process_grant, process_kill, process_set_budget, process_start,
-    process_status, syscall, system_stats, thread_create, thread_exit, thread_set_tls,
-    thread_yield, wait,
+    ACCESS_EXECUTE, ACCESS_READ, ACCESS_WRITE, CACHE_UNCACHED, CACHE_WRITE_COMBINING, CAUSE_FAULT,
+    CAUSE_KILLED, DUPLICATE_SET_TAG, EXIT_KILLED, EXIT_PANIC, Error, INIT_DMA_ARENA,
+    INIT_INTERRUPT_ROOT, INIT_SELF, ObjectType, PROCESS_CREATED, PROCESS_DEAD, Rights, Syscall,
+    THREAD_SPEC_VERSION, ThreadSpec, clock_now, debug_write, endpoint_create, futex_wait,
+    futex_wake, handle_close, handle_duplicate, handle_info, info_word, interrupt_create,
+    interrupt_msi_message, memory_create, memory_derive, memory_map, memory_physical,
+    memory_protect, memory_unmap, notification_create, notify, object_destroy, process_create,
+    process_exit, process_grant, process_kill, process_set_budget, process_start, process_status,
+    syscall, system_stats, thread_create, thread_exit, thread_set_tls, thread_yield, wait,
 };
 
 /// Motifs des deux fils (bit 0 : mode d'arrondi x87 différent).
@@ -1022,14 +1024,125 @@ fn tree_phase() {
     say(b"tree: kill took the subtree, granted handles used, a self-kill never resumed\n");
 }
 
+/// Tampon de messages du fil initial, page projetée par le noyau (adresse
+/// reçue dans `rsi`) : inscriptible, lisible, alignée.
+fn messages_check(messages: u64) {
+    if messages == 0 || !messages.is_multiple_of(4096) {
+        fail(b"init: message buffer FAILED (no address)\n");
+    }
+    let word = messages as *mut u64;
+    // SAFETY: page projetée en lecture et écriture par le noyau pour ce
+    // fil ; une page absente ferait mourir `init` d'une faute, que `xtask`
+    // voit.
+    let seen = unsafe {
+        word.add(511).write_volatile(PATTERN_C);
+        word.add(511).read_volatile()
+    };
+    if seen != PATTERN_C {
+        fail(b"init: message buffer FAILED\n");
+    }
+}
+
+/// Les appels du jalon 1.4 servis depuis l'anneau 3, chacun réussi puis
+/// refusé au moins une fois.
+fn calls_phase() {
+    let bad = |what: &[u8]| -> ! {
+        say(b"calls: ");
+        say(what);
+        fail(b" FAILED\n")
+    };
+    let r = |rights: Rights| u64::from(rights.bits());
+    let mem = memory_create(2).unwrap_or_else(|_| bad(b"memory_create"));
+    // `handle_duplicate` (2) avec réduction de droits, `handle_info` (3).
+    let dup = handle_duplicate(mem, r(Rights::READ | Rights::DUPLICATE), 0, 0)
+        .unwrap_or_else(|_| bad(b"handle_duplicate"));
+    match handle_info(dup, 0) {
+        Ok(i)
+            if i.word == info_word(ObjectType::Memory, Rights::READ | Rights::DUPLICATE, false)
+                && i.bytes == 2 * 4096
+                && i.tag == 0 => {}
+        _ => bad(b"handle_info"),
+    }
+    if handle_duplicate(dup, r(Rights::READ), 1, DUPLICATE_SET_TAG) != Err(Error::WrongType)
+        || handle_info(0xFFFF, 0) != Err(Error::InvalidHandle)
+    {
+        bad(b"handle refusals");
+    }
+    // `memory_derive` (11) : une page, lecture seule ; hors de la source
+    // ou `WC` sur une mémoire anonyme : refus.
+    let derived = memory_derive(mem, 1, 1, r(Rights::READ), CACHE_UNCACHED)
+        .unwrap_or_else(|_| bad(b"memory_derive"));
+    if handle_info(derived, 0).map(|i| i.bytes) != Ok(4096)
+        || memory_derive(mem, 1, 2, r(Rights::READ), CACHE_UNCACHED).is_ok()
+        || memory_derive(mem, 0, 1, r(Rights::READ), CACHE_WRITE_COMBINING).is_ok()
+    {
+        bad(b"memory_derive");
+    }
+    // `memory_physical` (15) : `DMA` exigé ; l'arène manque quand la
+    // carte n'a pas 16 Mio contigus (scénarios `truncate`, `unmapped`).
+    let arena = u64::from(INIT_DMA_ARENA);
+    match memory_physical(arena) {
+        Ok(pa) if pa != 0 && pa.is_multiple_of(4096) => {}
+        Err(Error::InvalidHandle) => {}
+        _ => bad(b"memory_physical"),
+    }
+    if memory_physical(mem) != Err(Error::AccessDenied) {
+        bad(b"memory_physical refusal");
+    }
+    // `endpoint_create` (40), étiquette posée par le détenteur de
+    // `RECEIVE`, lue seulement sur preuve, refusée au simple `SEND`.
+    let ep = endpoint_create().unwrap_or_else(|_| bad(b"endpoint_create"));
+    let tagged = handle_duplicate(ep, r(Rights::SEND), 0x51_1E, DUPLICATE_SET_TAG)
+        .unwrap_or_else(|_| bad(b"tagged duplicate"));
+    let hidden = handle_info(tagged, 0);
+    let shown = handle_info(tagged, ep);
+    if hidden.map(|i| (i.tag, i.word >> 24 & 1)) != Ok((0, 1))
+        || shown.map(|i| (i.tag, i.word >> 24 & 1)) != Ok((0x51_1E, 0))
+        || handle_duplicate(tagged, r(Rights::SEND), 1, DUPLICATE_SET_TAG)
+            != Err(Error::AccessDenied)
+    {
+        bad(b"endpoint tags");
+    }
+    // `interrupt_create` (60) au cœur 0, `interrupt_msi_message` (63) :
+    // adresse de l'APIC local, donnée qui porte le vecteur.
+    let root = u64::from(INIT_INTERRUPT_ROOT);
+    let irq = interrupt_create(root, 0).unwrap_or_else(|_| bad(b"interrupt_create"));
+    match interrupt_msi_message(irq) {
+        Ok((address, data)) if address & 0xFFF0_0000 == 0xFEE0_0000 && data & 0xFF >= 32 => {}
+        _ => bad(b"interrupt_msi_message"),
+    }
+    if interrupt_create(root, 1).is_ok()
+        || interrupt_msi_message(root) != Err(Error::InvalidArgument)
+    {
+        bad(b"interrupt refusals");
+    }
+    // `object_destroy` (4) : `MANAGE` exigé ; vide toutes les poignées.
+    if object_destroy(tagged) != Err(Error::AccessDenied) || object_destroy(ep).is_err() {
+        bad(b"object_destroy");
+    }
+    if handle_info(tagged, 0) != Err(Error::InvalidHandle) {
+        bad(b"object_destroy left a handle");
+    }
+    for h in [tagged, ep] {
+        let _ = handle_close(h);
+    }
+    for h in [irq, derived, dup, mem] {
+        if handle_close(h).is_err() {
+            bad(b"handle_close");
+        }
+    }
+    say(b"calls: handles duplicated, described, destroyed; memory derived; DMA address; endpoint tag; MSI message; each refused\n");
+}
+
 /// Argument d'`init` du scénario `budget` (noyau `selftest-budget`).
 const ARG_BUDGET: u64 = 1;
 
 /// Point d'entrée, appelé par `_start` (`silex-sys`) avec `rdi` = 0, ou 1
-/// dans le scénario `budget`.
+/// dans le scénario `budget`, et `rsi` l'adresse du tampon de messages.
 #[unsafe(no_mangle)]
-extern "C" fn silex_main(arg: u64) -> ! {
+extern "C" fn silex_main(arg: u64, messages: u64) -> ! {
     say(b"init: hello\n");
+    messages_check(messages);
     if arg == ARG_BUDGET {
         budget_phase()
     }
@@ -1095,5 +1208,6 @@ extern "C" fn silex_main(arg: u64) -> ! {
     lazy_phase();
     big_phase();
     tree_phase();
+    calls_phase();
     process_exit(0)
 }

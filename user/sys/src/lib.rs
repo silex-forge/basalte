@@ -5,20 +5,23 @@
 //! Convention d'appel (conception, 4.4) : numéro dans `rax`, arguments
 //! dans `rdi`, `rsi`, `rdx`, `r10`, `r8`, `r9` ; `syscall` détruit `rcx`
 //! et `r11` ; retour dans `rax` (0 ou code d'erreur), résultats dans
-//! `rdi`, `rsi`, `rdx`, `r10`, `r8`, `r9` (un seul pour l'instant : `rdi`).
+//! `rdi`, `rsi`, `rdx`, `r10`, `r8`, `r9`.
 //!
-//! Un programme définit `silex_main(arg: u64) -> !`, appelé par `_start`
-//! avec le mot `rdi` reçu du noyau.
+//! Un programme définit `silex_main(arg: u64, messages: u64) -> !` (le
+//! second mot : `rsi`, adresse du tampon de messages du fil initial
+//! d'`init`, 0 ailleurs), appelé par `_start` avec les mots reçus du
+//! noyau.
 #![no_std]
 
 use core::arch::{asm, global_asm};
 use core::sync::atomic::AtomicU32;
 
 pub use silex_abi::{
-    ACCESS_EXECUTE, ACCESS_READ, ACCESS_WRITE, CAUSE_EXITED, CAUSE_FAULT, CAUSE_KILLED,
-    EXIT_KILLED, EXIT_PANIC, Error, FUTEX_AGAIN, FUTEX_STEP, INIT_INTERRUPT_ROOT, INIT_SELF,
-    PROCESS_CREATED, PROCESS_DEAD, PROCESS_DYING, PROCESS_RUNNING, Rights, Syscall,
-    THREAD_SPEC_VERSION, ThreadSpec,
+    ACCESS_EXECUTE, ACCESS_READ, ACCESS_WRITE, CACHE_UNCACHED, CACHE_WRITE_COMBINING, CAUSE_EXITED,
+    CAUSE_FAULT, CAUSE_KILLED, DUPLICATE_SET_TAG, EXIT_KILLED, EXIT_PANIC, Error, FUTEX_AGAIN,
+    FUTEX_STEP, INIT_DMA_ARENA, INIT_INTERRUPT_ROOT, INIT_SELF, ObjectType, PROCESS_CREATED,
+    PROCESS_DEAD, PROCESS_DYING, PROCESS_RUNNING, Rights, Syscall, THREAD_SPEC_VERSION, ThreadSpec,
+    info_word,
 };
 
 global_asm!(
@@ -325,6 +328,69 @@ pub fn handle_close(h: u64) -> Result<(), Error> {
     syscall(Syscall::HandleClose, [h, 0, 0, 0, 0, 0])
         .result()
         .map(|_| ())
+}
+
+/// `handle_duplicate(h, droits, étiquette, drapeaux)` → nouvelle poignée.
+pub fn handle_duplicate(h: u64, rights: u64, tag: u64, flags: u64) -> Result<u64, Error> {
+    syscall(Syscall::HandleDuplicate, [h, rights, tag, flags, 0, 0]).result()
+}
+
+/// Ce que rend `handle_info` : mot (type, droits, drapeaux), taille en
+/// octets d'une `Memory`, étiquette.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Info {
+    pub word: u64,
+    pub bytes: u64,
+    pub tag: u64,
+}
+
+/// `handle_info(h, preuve)`.
+pub fn handle_info(h: u64, proof: u64) -> Result<Info, Error> {
+    let raw = syscall(Syscall::HandleInfo, [h, proof, 0, 0, 0, 0]);
+    raw.result().map(|word| Info {
+        word,
+        bytes: raw.more[0],
+        tag: raw.more[1],
+    })
+}
+
+/// `object_destroy(h)`.
+pub fn object_destroy(h: u64) -> Result<(), Error> {
+    syscall(Syscall::ObjectDestroy, [h, 0, 0, 0, 0, 0])
+        .result()
+        .map(|_| ())
+}
+
+/// `memory_derive(h, décalage, pages, droits, cache)` → poignée.
+pub fn memory_derive(
+    h: u64,
+    offset: u64,
+    pages: u64,
+    rights: u64,
+    cache: u64,
+) -> Result<u64, Error> {
+    syscall(Syscall::MemoryDerive, [h, offset, pages, rights, cache, 0]).result()
+}
+
+/// `memory_physical(h)` → adresse physique de base.
+pub fn memory_physical(h: u64) -> Result<u64, Error> {
+    syscall(Syscall::MemoryPhysical, [h, 0, 0, 0, 0, 0]).result()
+}
+
+/// `endpoint_create()` → poignée.
+pub fn endpoint_create() -> Result<u64, Error> {
+    syscall(Syscall::EndpointCreate, [0; 6]).result()
+}
+
+/// `interrupt_create(racine, cœur)` → poignée.
+pub fn interrupt_create(root: u64, cpu: u64) -> Result<u64, Error> {
+    syscall(Syscall::InterruptCreate, [root, cpu, 0, 0, 0, 0]).result()
+}
+
+/// `interrupt_msi_message(irq)` → (adresse, donnée).
+pub fn interrupt_msi_message(irq: u64) -> Result<(u64, u64), Error> {
+    let raw = syscall(Syscall::InterruptMsiMessage, [irq, 0, 0, 0, 0, 0]);
+    raw.result().map(|address| (address, raw.more[0]))
 }
 
 #[cfg(not(test))]

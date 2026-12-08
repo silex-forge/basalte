@@ -153,15 +153,7 @@ impl<M: Machine> Kernel<M> {
         let (msg_mem, msg_frame) = if messages == 0 {
             (0, 0)
         } else {
-            let wanted = Rights::READ | Rights::WRITE | Rights::MAP;
-            let mem = self
-                .find_as(caller, messages, ObjectType::Memory, wanted)?
-                .object;
-            if !matches!(self.mem_kind(mem), Kind::Anonymous | Kind::Window) || !self.writable(mem)
-            {
-                return Err(Error::InvalidArgument);
-            }
-            (mem, self.back_frame(mem, spec.message_page)?)
+            self.message_buffer(caller, messages, spec.message_page)?
         };
         let t = self.new_thread(p, xsave_bytes)?;
         let h = match self.insert(caller, t, ObjectType::Thread, Rights::READ, 0) {
@@ -178,11 +170,48 @@ impl<M: Machine> Kernel<M> {
             self.w(t + T_END_BITS, spec.end_bits);
         }
         if msg_mem != 0 {
-            self.hold(msg_mem);
-            self.w(t + T_MSG_MEM, msg_mem);
-            self.w(t + T_MSG_FRAME, msg_frame);
+            self.attach_messages(t, msg_mem, msg_frame);
         }
         Ok((h, ThreadRef(t)))
+    }
+
+    /// Tampon de messages désigné par la poignée `h` de `caller` : une
+    /// `Memory` anonyme (ou fenêtre) inscriptible avec `READ`, `WRITE`,
+    /// `MAP` ; rend l'objet et la trame de sa page `page`, prise aussitôt.
+    fn message_buffer(&mut self, caller: u64, h: u64, page: u64) -> Result<(u64, u64), Error> {
+        let wanted = Rights::READ | Rights::WRITE | Rights::MAP;
+        let mem = self.find_as(caller, h, ObjectType::Memory, wanted)?.object;
+        if !matches!(self.mem_kind(mem), Kind::Anonymous | Kind::Window) || !self.writable(mem) {
+            return Err(Error::InvalidArgument);
+        }
+        Ok((mem, self.back_frame(mem, page)?))
+    }
+
+    /// Le fil `t` tient `mem` et la trame `frame` de son tampon.
+    fn attach_messages(&mut self, t: u64, mem: u64, frame: u64) {
+        self.hold(mem);
+        self.w(t + T_MSG_MEM, mem);
+        self.w(t + T_MSG_FRAME, frame);
+    }
+
+    /// Donne au fil neuf `t` de `caller` (le fil initial d'`init`, que le
+    /// noyau fabrique sans `thread_create`) le tampon de messages de la
+    /// poignée `h`, page `page` : mêmes règles que `thread_create`.
+    /// `BadState` si `t` en a déjà un.
+    pub fn thread_set_messages(
+        &mut self,
+        caller: &ProcessRef,
+        t: &ThreadRef,
+        h: u64,
+        page: u64,
+    ) -> Result<(), Error> {
+        let caller = self.live(caller)?;
+        if self.r(t.0 + T_MSG_MEM) != 0 {
+            return Err(Error::BadState);
+        }
+        let (mem, frame) = self.message_buffer(caller, h, page)?;
+        self.attach_messages(t.0, mem, frame);
+        Ok(())
     }
 
     /// `thread_set_tls(base)` (29) pour le fil `t` : base de `FS` dans la

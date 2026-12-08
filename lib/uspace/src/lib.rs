@@ -57,6 +57,15 @@ pub struct InitLayout {
     pub stack_top: u64,
 }
 
+impl InitLayout {
+    /// Page du tampon de messages du fil initial (plan du jalon 1.5,
+    /// « Image de démarrage ») : sous la page de garde de la pile, dans la
+    /// même plage.
+    pub const fn messages(&self) -> u64 {
+        self.stack_top - INIT_STACK_PAGES * PAGE - 2 * PAGE
+    }
+}
+
 /// Placement d'une image d'`init` de `span` octets d'après deux mots
 /// aléatoires : `image` choisit la base, `stack` le sommet de la pile.
 /// `None` pour une étendue nulle ou au-delà de [`INIT_MAX_SPAN`].
@@ -66,7 +75,8 @@ pub const fn init_layout(image: u64, stack: u64, span: u64) -> Option<InitLayout
     }
     let image_slots = (IMAGE_RANGE.1 - IMAGE_RANGE.0 - span) / BIG_PAGE + 1;
     let base = IMAGE_RANGE.0 + image % image_slots * BIG_PAGE;
-    let lowest_top = STACK_RANGE.0 + PAGE + INIT_STACK_PAGES * PAGE;
+    // Tampon de messages et page de garde sous la pile.
+    let lowest_top = STACK_RANGE.0 + 2 * PAGE + INIT_STACK_PAGES * PAGE;
     let stack_slots = (STACK_RANGE.1 - lowest_top) / PAGE + 1;
     let stack_top = lowest_top + stack % stack_slots * PAGE;
     Some(InitLayout { base, stack_top })

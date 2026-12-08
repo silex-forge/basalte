@@ -445,7 +445,10 @@ bhi <immune|hw|loop>, ssb <immune|exposed>`. Sous la fonctionnalité
   (0.4.26). Segments inscriptibles : une `Memory` par segment (débitée
   au compte d'`init`), copie par la projection physique, relocations
   `RELATIVE` appliquées, `RELRO` remis en lecture seule ;
-  pile, tampon de messages, fil initial avec `rdi` = 0. `init` reçoit le
+  pile, tampon de messages, fil initial avec `rdi` = 0. (Amendé en 0.4.51 :
+  le tampon de messages est une page projetée sous la page de garde de la
+  pile, dans la plage de la pile, tenue par le fil initial comme par
+  `thread_create` ; son adresse arrive dans `rsi`.) `init` reçoit le
   compte racine (toutes les trames libres moins la réserve), la bande
   `kernel` et ses capacités de départ aux indices figés (conception d'ensemble) : 1 lui-même, 2 racine des périphériques, 3 arène DMA,
   4 tampon d'affichage, 5 racine des interruptions, 6 image de démarrage

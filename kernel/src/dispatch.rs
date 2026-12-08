@@ -432,7 +432,45 @@ fn syscall(f: &mut TrapFrame) -> ! {
         Some(Syscall::DebugWrite) => debug_write(k, &caller, f.rdi, f.rsi),
         #[cfg(not(feature = "debug-syscalls"))]
         Some(Syscall::DebugWrite) => Err(Error::UnknownSyscall),
-        Some(_) => Err(Error::NotSupported),
+        Some(Syscall::HandleDuplicate) => {
+            k.sys_handle_duplicate(&caller, f.rdi, f.rsi, f.rdx, f.r10)
+        }
+        Some(Syscall::HandleInfo) => k.sys_handle_info(&caller, f.rdi, f.rsi).map(|(w, n, tag)| {
+            (f.rsi, f.rdx) = (n, tag);
+            w
+        }),
+        Some(Syscall::ObjectDestroy) => k.sys_object_destroy(&caller, f.rdi).map(|()| 0),
+        Some(Syscall::MemoryDerive) => {
+            k.sys_memory_derive(&caller, f.rdi, f.rsi, f.rdx, f.r10, f.r8)
+        }
+        Some(Syscall::MemoryPhysical) => k.sys_memory_physical(&caller, f.rdi),
+        Some(Syscall::EndpointCreate) => k.sys_endpoint_create(&caller),
+        Some(Syscall::InterruptCreate) => k.sys_interrupt_create(&caller, f.rdi, f.rsi),
+        Some(Syscall::InterruptMsiMessage) => {
+            k.sys_interrupt_msi_message(&caller, f.rdi)
+                .map(|(address, data)| {
+                    f.rsi = data;
+                    address
+                })
+        }
+        // Appels des jalons suivants (conception, 4.4) : messages et
+        // liaisons (1.6), affinité (1.8). Liste fermée : un appel ajouté à
+        // `silex-abi` ne compile pas tant qu'il n'est pas rangé ici ou servi.
+        Some(
+            Syscall::ProcessSetCpus
+            | Syscall::EndpointRevoke
+            | Syscall::Call
+            | Syscall::Receive
+            | Syscall::Reply
+            | Syscall::ReplyReceive
+            | Syscall::NotificationBind
+            | Syscall::InterruptBind
+            | Syscall::InterruptAck,
+        ) => Err(Error::NotSupported),
+        #[cfg(feature = "debug-syscalls")]
+        Some(Syscall::InterruptTrigger) => Err(Error::NotSupported),
+        #[cfg(not(feature = "debug-syscalls"))]
+        Some(Syscall::InterruptTrigger) => Err(Error::UnknownSyscall),
         None => Err(Error::UnknownSyscall),
     };
     k.put(caller);
