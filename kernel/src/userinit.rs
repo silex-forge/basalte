@@ -341,7 +341,7 @@ fn fsgsbase_probe() {
         panic!("pcid: a reused slot was loaded with a flush");
     }
     let mut byte = [0u8; 1];
-    let before = usercopy::copy_from_user(&mut byte, PROBE_VA);
+    let before = usercopy::copy_from_user(&mut byte, PROBE_VA, &mut usercopy::no_pager);
     takeover::load_root(kernel);
     if before.is_err() {
         panic!("init: gs probe page unreadable");
@@ -364,7 +364,7 @@ fn fsgsbase_probe() {
     if pcid && pcid::flushes().0 != start.0 + 1 {
         panic!("pcid: the reload after an inactive unmap did not flush");
     }
-    let after = usercopy::copy_from_user(&mut byte, PROBE_VA);
+    let after = usercopy::copy_from_user(&mut byte, PROBE_VA, &mut usercopy::no_pager);
     takeover::load_root(kernel);
     if after.is_ok() {
         panic!("pcid: a stale translation survived the unmap");

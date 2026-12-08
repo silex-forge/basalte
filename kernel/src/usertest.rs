@@ -296,6 +296,9 @@ pub fn run() {
             ACCESS_READ | ACCESS_EXECUTE,
         )
         .is_err()
+        // Pile paresseuse : prise ici, l'autotest de l'anneau 3 n'a pas de
+        // fil pour servir sa faute.
+        || k.user_fault(&cp, STACK_VA, ACCESS_READ | ACCESS_WRITE).is_err()
     {
         fail("memory_map");
     }
@@ -307,6 +310,7 @@ pub fn run() {
     // deux vues avant le passage à l'anneau 3 (défaut de 0.4.18).
     if k.sys_memory_map(&root, child, stack, LONE_VA, 0, 1, ACCESS_READ)
         .is_err()
+        || k.user_fault(&cp, LONE_VA, ACCESS_READ).is_err()
         || k.sys_memory_unmap(&root, child, LONE_VA, 1).is_err()
     {
         fail("lone mapping");
@@ -490,25 +494,26 @@ fn first_call(f: &mut TrapFrame) -> ! {
     if !frame_ok {
         failed(1);
     }
-    if usercopy::read_user_u64(f.rsp) != Ok(STACK_WORD) {
+    if usercopy::read_user_u64(f.rsp, &mut usercopy::no_pager) != Ok(STACK_WORD) {
         failed(2);
     }
     if usercopy::read_without_stac(f.rsp).is_some() {
         failed(3);
     }
-    if usercopy::copy_to_user(f.rsp, &NEW_WORD.to_le_bytes()).is_err()
-        || usercopy::read_user_u64(f.rsp) != Ok(NEW_WORD)
+    if usercopy::copy_to_user(f.rsp, &NEW_WORD.to_le_bytes(), &mut usercopy::no_pager).is_err()
+        || usercopy::read_user_u64(f.rsp, &mut usercopy::no_pager) != Ok(NEW_WORD)
     {
         failed(4);
     }
-    if usercopy::copy_to_user(CODE_VA, &[0]) != Err(Error::BadAddress) {
+    if usercopy::copy_to_user(CODE_VA, &[0], &mut usercopy::no_pager) != Err(Error::BadAddress) {
         failed(5);
     }
-    if usercopy::read_user_u64(STACK_VA - 4096) != Err(Error::BadAddress) {
+    if usercopy::read_user_u64(STACK_VA - 4096, &mut usercopy::no_pager) != Err(Error::BadAddress) {
         failed(6);
     }
-    if usercopy::read_user_u64(PHYS_OFFSET) != Err(Error::BadAddress)
-        || usercopy::read_user_u64(silex_uspace::USER_TOP - 4) != Err(Error::BadAddress)
+    if usercopy::read_user_u64(PHYS_OFFSET, &mut usercopy::no_pager) != Err(Error::BadAddress)
+        || usercopy::read_user_u64(silex_uspace::USER_TOP - 4, &mut usercopy::no_pager)
+            != Err(Error::BadAddress)
     {
         failed(11);
     }

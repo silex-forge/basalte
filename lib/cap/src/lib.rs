@@ -189,13 +189,17 @@ pub mod layout {
     // Projection (enregistrement de slab, pas un objet) : pages
     // inscriptibles, adresse, payeur (même place que `OWNER`), pages,
     // `Memory` tenue, droits `READ`/`WRITE`/`EXECUTE` de la poignée qui l'a
-    // faite (borne de `memory_protect`).
+    // faite (borne de `memory_protect`), première page de la `Memory`
+    // projetée, accès de toute la projection (`ACCESS_*`, celui des pages
+    // prises à la demande).
     pub const MAP_WPAGES: u64 = 0;
     pub const MAP_START: u64 = 8;
     pub const MAP_PAGES: u64 = 24;
     pub const MAP_MEM: u64 = 32;
     pub const MAP_ALLOWED: u64 = 40;
-    pub const MAP_SIZE: u64 = 48;
+    pub const MAP_OFFSET: u64 = 48;
+    pub const MAP_ACCESS: u64 = 56;
+    pub const MAP_SIZE: u64 = 64;
 
     // `Interrupt` : vecteur et cœur (un vecteur) ; genre de la racine.
     pub const I_VECTOR: u64 = 40;

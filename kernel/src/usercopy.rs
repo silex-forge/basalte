@@ -3,7 +3,10 @@
 //! (`silex_uspace::user_range`), lève `AC` le temps d'un `rep movsb`
 //! (`stac`, `clac` : SMAP, SDM vol. 3A, 4.6.1), et une faute de page sur
 //! l'adresse utilisateur reprend au point de reprise de la table des
-//! exceptions (`BadAddress`) au lieu de paniquer.
+//! exceptions au lieu de paniquer : la copie rend ce qui reste à copier,
+//! le pager de l'appelant prend la page paresseuse qui manque
+//! (`Kernel::user_fault`) et la copie reprend où elle s'était arrêtée ;
+//! sinon `BadAddress`.
 //!
 //! La table des exceptions ne contient que les instructions de ce module ;
 //! [`fixup`] n'est consulté que pour une faute de page venue de l'anneau 0
@@ -11,14 +14,17 @@
 
 use core::arch::{asm, global_asm};
 
-use silex_abi::{Error, IndexClamp};
+use silex_abi::{ACCESS_READ, ACCESS_WRITE, Error, IndexClamp};
 use silex_uspace::{is_user_address, user_range};
 
 global_asm!(
     ".pushsection .text.silex_usercopy,\"ax\",@progbits",
     // `silex_copy_user(dst = rdi, src = rsi, len = rdx) -> rax` : 0 copié,
-    // 1 faute. Même code dans les deux sens : seule la plage utilisateur
-    // change de côté.
+    // sinon les octets qui restaient (`rcx`, au moins 1) quand l'octet
+    // `len - rax` a fauté. `rep movsb` faute avec `rcx`, `rsi` et `rdi`
+    // à jour de ce qui est copié, pour être reprise (SDM vol. 2B, `REP`,
+    // écrit de mémoire). Même code dans les deux sens : seule la plage
+    // utilisateur change de côté.
     ".p2align 4",
     ".globl silex_copy_user",
     ".hidden silex_copy_user",
@@ -32,7 +38,7 @@ global_asm!(
     "ret",
     "silex_copy_user_fixup:",
     "clac",
-    "mov eax, 1",
+    "mov rax, rcx",
     "ret",
     // `silex_read_user_without_stac(src = rdi) -> (rax = valeur, rdx = 0)`
     // ou `rdx = 1` si la lecture faute. Sert seulement à l'autotest de
@@ -88,42 +94,79 @@ pub fn fixup(rip: u64, cr2: u64) -> Option<u64> {
     table.iter().find(|e| e[0] == rip).map(|e| e[1])
 }
 
+/// Prend la page utilisateur `va` (alignée) pour l'accès `ACCESS_*`
+/// donné ; vrai si elle vient d'être prise. Ne rend vrai que pour une page
+/// absente devenue présente : une copie ne reprend donc qu'au plus une
+/// fois par page de sa plage.
+pub type Pager<'a> = dyn FnMut(u64, u64) -> bool + 'a;
+
+/// Pager qui ne prend rien : toute page absente est `BadAddress`.
+pub fn no_pager(_va: u64, _access: u64) -> bool {
+    false
+}
+
+/// Copie de `len` octets entre `kernel` et l'adresse utilisateur `user`
+/// (vers l'utilisateur si `to_user`), reprise après chaque page prise par
+/// `pager`.
+fn copy(
+    kernel: *mut u8,
+    user: u64,
+    len: usize,
+    to_user: bool,
+    pager: &mut Pager,
+) -> Result<(), Error> {
+    user_range(user, len as u64).ok_or(Error::BadAddress)?;
+    let access = if to_user {
+        ACCESS_READ | ACCESS_WRITE
+    } else {
+        ACCESS_READ
+    };
+    let mut done = 0;
+    while done < len {
+        let (k, u) = (kernel.wrapping_add(done), (user + done as u64) as *mut u8);
+        let (dst, src) = if to_user {
+            (u, k.cast_const())
+        } else {
+            (k, u.cast_const())
+        };
+        // SAFETY: `kernel..kernel + len` est un tampon du noyau valide
+        // (en écriture si c'est la destination) ; `user..user + len` est
+        // dans l'espace utilisateur (vérifié) : une page absente ou
+        // interdite faute et reprend au point de reprise, sans rien écrire
+        // au-delà de la plage. `AC` n'est levé que pendant `rep movsb`.
+        let left = unsafe { silex_copy_user(dst, src, len - done) } as usize;
+        if left == 0 {
+            return Ok(());
+        }
+        // L'octet `len - left` a fauté : sa page est absente ou interdite.
+        done = len - left;
+        if !pager((user + done as u64) & !0xFFF, access) {
+            return Err(Error::BadAddress);
+        }
+    }
+    Ok(())
+}
+
 /// Copie `dst.len()` octets depuis l'adresse utilisateur `src` de l'espace
 /// actif. `BadAddress` si la plage sort de l'espace utilisateur ou si une
-/// page manque (ou n'est pas lisible).
-pub fn copy_from_user(dst: &mut [u8], src: u64) -> Result<(), Error> {
-    user_range(src, dst.len() as u64).ok_or(Error::BadAddress)?;
-    // SAFETY: `dst` est un tampon du noyau valide en écriture sur toute sa
-    // longueur ; `src..src + len` est dans l'espace utilisateur (vérifié) :
-    // une page absente faute et reprend au point de reprise, sans rien
-    // écrire au-delà de `dst`. `AC` n'est levé que pendant `rep movsb`.
-    let faulted = unsafe { silex_copy_user(dst.as_mut_ptr(), src as *const u8, dst.len()) };
-    if faulted == 0 {
-        Ok(())
-    } else {
-        Err(Error::BadAddress)
-    }
+/// page manque (ou n'est pas lisible) et que `pager` ne la prend pas.
+pub fn copy_from_user(dst: &mut [u8], src: u64, pager: &mut Pager) -> Result<(), Error> {
+    copy(dst.as_mut_ptr(), src, dst.len(), false, pager)
 }
 
 /// Copie `src` vers l'adresse utilisateur `dst` de l'espace actif.
 /// `BadAddress` si la plage sort de l'espace utilisateur, ou si une page
-/// manque ou n'est pas inscriptible.
-pub fn copy_to_user(dst: u64, src: &[u8]) -> Result<(), Error> {
-    user_range(dst, src.len() as u64).ok_or(Error::BadAddress)?;
-    // SAFETY: comme `copy_from_user`, en sens inverse ; `src` est lisible
-    // sur toute sa longueur. Une page en lecture seule faute (`CR0.WP`).
-    let faulted = unsafe { silex_copy_user(dst as *mut u8, src.as_ptr(), src.len()) };
-    if faulted == 0 {
-        Ok(())
-    } else {
-        Err(Error::BadAddress)
-    }
+/// manque ou n'est pas inscriptible (`CR0.WP`) et que `pager` ne la prend
+/// pas.
+pub fn copy_to_user(dst: u64, src: &[u8], pager: &mut Pager) -> Result<(), Error> {
+    // La source n'est que lue : le pointeur mutable ne sert qu'au sens.
+    copy(src.as_ptr().cast_mut(), dst, src.len(), true, pager)
 }
 
 /// Lit un mot de 8 octets à l'adresse utilisateur `src`.
-pub fn read_user_u64(src: u64) -> Result<u64, Error> {
+pub fn read_user_u64(src: u64, pager: &mut Pager) -> Result<u64, Error> {
     let mut bytes = [0u8; 8];
-    copy_from_user(&mut bytes, src)?;
+    copy_from_user(&mut bytes, src, pager)?;
     Ok(u64::from_le_bytes(bytes))
 }
 

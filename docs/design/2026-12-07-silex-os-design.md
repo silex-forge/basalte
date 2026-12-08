@@ -480,7 +480,7 @@ laisse son numéro vide.
 | 4 | `object_destroy` | h | — | `MANAGE` | 1.4 |
 | 10 | `memory_create` | pages, drapeaux (0), compte (`Process`, 0 = soi) | `rdi` h | `MANAGE` sur le compte désigné | 1.4 |
 | 11 | `memory_derive` | h, décalage (pages), pages, droits, cache (0 `UC`/défaut, 1 `WC`) | `rdi` h | `DUPLICATE` ; `WC` sur `Device` seulement | 1.4 |
-| 12 | `memory_map` | proc, mem, adresse, décalage (pages), pages (≤ `MAX_MAP_PAGES` = 512), accès (R 1, W 2, X 4) | — | `MAP` sur les deux, et `MANAGE` sur proc s'il n'est pas l'appelant ; accès ⊆ `READ`/`WRITE`/`EXECUTE` de mem | 1.4 (X : 1.5) |
+| 12 | `memory_map` | proc, mem, adresse, décalage (pages), pages (≤ `MAX_MAP_PAGES` = 512 en 1.4 ; en 1.5, longueur libre pour une mémoire anonyme ou une fenêtre, dont aucune entrée n'est écrite : pages prises à la faute ; ≤ 512 pour les autres genres, présents dès le retour), accès (R 1, W 2, X 4) | — | `MAP` sur les deux, et `MANAGE` sur proc s'il n'est pas l'appelant ; accès ⊆ `READ`/`WRITE`/`EXECUTE` de mem | 1.4 (X : 1.5) |
 | 13 | `memory_unmap` | proc, adresse, pages (≤ 512 en 1.4 ; en 1.5, longueur libre, travail borné à 512 entrées, pages traitées rendues) | — | `MAP` sur proc | 1.4 |
 | 14 | `memory_protect` | proc, adresse, pages (≤ 512 en 1.4 ; en 1.5, comme `memory_unmap`), accès | — | `MAP` sur proc ; ≤ droits de la projection | 1.4 (X : 1.5) |
 | 15 | `memory_physical` | h | `rdi` adresse physique | `DMA` | 1.4 |

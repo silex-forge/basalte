@@ -15,7 +15,9 @@
 
 use core::sync::atomic::{AtomicU64, Ordering};
 
-use silex_abi::{Error, IndexClamp, SUCCESS, Syscall, ThreadSpec};
+use silex_abi::{
+    ACCESS_EXECUTE, ACCESS_READ, ACCESS_WRITE, Error, IndexClamp, SUCCESS, Syscall, ThreadSpec,
+};
 use silex_boot_info::PHYS_OFFSET;
 use silex_cap::{End, Kernel, ProcessRef, REAP_STEP, ThreadRef, Waited};
 use silex_paging::PhysAddr;
@@ -111,6 +113,9 @@ pub fn user_entry(frame: *mut TrapFrame) -> ! {
         } else {
             f.rip
         };
+        if f.vector == PAGE_FAULT && page_taken(address, f.error_code) {
+            resume(f)
+        }
         process_ends(Exit::Fault {
             vector: f.vector,
             error: f.error_code,
@@ -121,6 +126,47 @@ pub fn user_entry(frame: *mut TrapFrame) -> ! {
     // (`int n` d'un vecteur du noyau faute en `#GP`, portes de niveau 0) :
     // un vecteur que personne ne sert est un défaut du noyau.
     panic!("entry: unexpected vector {} from ring 3", f.vector);
+}
+
+/// Bits du code d'erreur d'une faute de page (SDM vol. 3A, 4.7) :
+/// écriture, lecture d'instruction.
+const PF_WRITE: u64 = 1 << 1;
+const PF_FETCH: u64 = 1 << 4;
+
+/// Accès `ACCESS_*` que tentait une faute de page de code d'erreur
+/// `error`.
+fn fault_access(error: u64) -> u64 {
+    let mut access = ACCESS_READ;
+    if error & PF_WRITE != 0 {
+        access |= ACCESS_WRITE;
+    }
+    if error & PF_FETCH != 0 {
+        access |= ACCESS_EXECUTE;
+    }
+    access
+}
+
+/// Faute de page de l'anneau 3 à `address` : vrai si la page manquante
+/// d'une projection paresseuse vient d'être prise (le fil reprend son
+/// instruction), faux si le processus doit mourir.
+fn page_taken(address: u64, error: u64) -> bool {
+    let mut guard = objects::KERNEL.lock();
+    let k = guard.as_mut().expect("entry: kernel not initialised");
+    let current = CURRENT.lock();
+    let t = current.as_ref().expect("entry: no current thread");
+    let p = k.thread_process(t);
+    let taken = k.user_fault(&p, address, fault_access(error)).is_ok();
+    k.put(p);
+    taken
+}
+
+/// Pager des copies d'un appel système au nom de `caller` : prend la page
+/// `va` pour l'accès `access`, vrai si elle l'est désormais.
+fn pager<'a>(
+    k: &'a mut Kernel<KernelMachine>,
+    caller: &'a ProcessRef,
+) -> impl FnMut(u64, u64) -> bool + 'a {
+    move |va, access| k.user_fault(caller, va, access).is_ok()
 }
 
 /// Reprend le fil courant avec le cadre `f`.
@@ -318,7 +364,8 @@ fn syscall(f: &mut TrapFrame) -> ! {
         }),
         Some(Syscall::ThreadCreate) => thread_create(k, &caller, f.rdi, f.rsi),
         Some(Syscall::MemoryCreate) => k.sys_memory_create(&caller, f.rdi, f.rsi, f.rdx),
-        Some(Syscall::MemoryUnmap) => k.sys_memory_unmap(&caller, f.rdi, f.rsi, f.rdx).map(|()| 0),
+        Some(Syscall::MemoryUnmap) => k.sys_memory_unmap(&caller, f.rdi, f.rsi, f.rdx),
+        Some(Syscall::MemoryProtect) => k.sys_memory_protect(&caller, f.rdi, f.rsi, f.rdx, f.r10),
         Some(Syscall::ProcessCreate) => k.sys_process_create(&caller, f.rdi, f.rsi, f.rdx, f.r10),
         Some(Syscall::ProcessGrant) => k.sys_process_grant(&caller, f.rdi, f.rsi, f.rdx),
         Some(Syscall::ProcessStart) => k.sys_process_start(&caller, CPU, f.rdi).map(|()| 0),
@@ -351,7 +398,7 @@ fn syscall(f: &mut TrapFrame) -> ! {
             Err(e) => Err(e),
         },
         #[cfg(feature = "debug-syscalls")]
-        Some(Syscall::DebugWrite) => debug_write(f.rdi, f.rsi),
+        Some(Syscall::DebugWrite) => debug_write(k, &caller, f.rdi, f.rsi),
         #[cfg(not(feature = "debug-syscalls"))]
         Some(Syscall::DebugWrite) => Err(Error::UnknownSyscall),
         Some(_) => Err(Error::NotSupported),
@@ -399,7 +446,7 @@ fn thread_create(
     spec: u64,
 ) -> Result<u64, Error> {
     let mut bytes = [0u8; ThreadSpec::BYTES];
-    usercopy::copy_from_user(&mut bytes, spec)?;
+    usercopy::copy_from_user(&mut bytes, spec, &mut pager(k, caller))?;
     let spec = ThreadSpec::from_bytes(&bytes);
     let xsave = u64::from(features::get().xsave_size);
     let (h, t) = k.sys_thread_create(caller, proc, &spec, xsave)?;
@@ -443,7 +490,12 @@ const DEBUG_WRITE_MAX: u64 = 4096;
 /// le texte est copié par morceaux et écrit sur la console, chaque octet
 /// hors de l'ASCII imprimable (saut de ligne excepté) remplacé par `?`.
 #[cfg(feature = "debug-syscalls")]
-fn debug_write(src: u64, len: u64) -> Result<u64, Error> {
+fn debug_write(
+    k: &mut Kernel<KernelMachine>,
+    caller: &ProcessRef,
+    src: u64,
+    len: u64,
+) -> Result<u64, Error> {
     if len > DEBUG_WRITE_MAX {
         return Err(Error::InvalidArgument);
     }
@@ -452,7 +504,7 @@ fn debug_write(src: u64, len: u64) -> Result<u64, Error> {
     let mut done = 0;
     while done < len {
         let n = (len - done).min(chunk.len() as u64) as usize;
-        usercopy::copy_from_user(&mut chunk[..n], src + done)?;
+        usercopy::copy_from_user(&mut chunk[..n], src + done, &mut pager(k, caller))?;
         for b in &mut chunk[..n] {
             if !(b.is_ascii_graphic() || *b == b' ' || *b == b'\n') {
                 *b = b'?';

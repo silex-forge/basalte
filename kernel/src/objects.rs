@@ -440,8 +440,12 @@ pub fn seal_self_test() {
         .unwrap_or_else(|e| panic!("seal: memory_map: {e:?}"));
     let mut aliases = [0; PAGES as usize];
     for (i, alias) in aliases.iter_mut().enumerate() {
+        let va = VA + 4096 * i as u64;
+        // Projection paresseuse : la page vient à la faute.
+        k.user_fault(&root, va, ACCESS_READ | ACCESS_EXECUTE)
+            .unwrap_or_else(|e| panic!("seal: page {i} not taken: {e:?}"));
         let frame = k
-            .translate(&root, VA + 4096 * i as u64)
+            .translate(&root, va)
             .map(silex_memobj::frame_of)
             .unwrap_or_else(|| panic!("seal: page {i} not mapped"));
         *alias = PHYS_OFFSET + frame;
@@ -462,7 +466,7 @@ pub fn seal_self_test() {
         println!("seal-alias: STILL WRITABLE");
     }
     k.sys_memory_unmap(&root, me, VA, PAGES)
-        .and_then(|()| k.sys_handle_close(&root, m))
+        .and_then(|_| k.sys_handle_close(&root, m))
         .unwrap_or_else(|e| panic!("seal: release: {e:?}"));
     for alias in aliases {
         if !crate::physmap::is_writable(takeover::active_root(), alias, 4096) {
@@ -526,6 +530,14 @@ fn projections(k: &mut Kernel<KernelMachine>, root: &ProcessRef, test: u64, proc
             .is_ok(),
         "memory_map",
     );
+    // Projection paresseuse : aucune entrée avant la faute de page.
+    expect(k.translate(proc, VA).is_none(), "lazy projection written");
+    for va in [VA, VA + 4096] {
+        expect(
+            k.user_fault(proc, va, ACCESS_READ | ACCESS_WRITE).is_ok(),
+            "page fault in a projection",
+        );
+    }
     let frame = k.translate(proc, VA + 4096).map(silex_memobj::frame_of);
     expect(frame.is_some(), "projection not in the tables");
     let frame = frame.unwrap_or(0);
@@ -570,7 +582,9 @@ fn active_space(k: &mut Kernel<KernelMachine>, root: &ProcessRef) {
     let m = k.sys_memory_create(&p, 1, 0, 0).unwrap_or(0);
     expect(
         k.sys_memory_map(&p, me, m, 0x40_0000, 0, 1, ACCESS_READ | ACCESS_WRITE)
-            .is_ok(),
+            .is_ok()
+            && k.user_fault(&p, 0x40_0000, ACCESS_READ | ACCESS_WRITE)
+                .is_ok(),
         "memory_map in the active space",
     );
     let space = k.space_root(&p).unwrap_or(0);

@@ -8,7 +8,9 @@
 //! pas les projections, et ses trames ne reviennent qu'au dernier retrait
 //! (N9).
 
-use silex_abi::{ACCESS_EXECUTE, ACCESS_WRITE, ObjectType, Rights};
+use silex_abi::{
+    ACCESS_EXECUTE, ACCESS_WRITE, MAX_MAP_PAGES, ObjectType, Rights, USER_END, USER_START,
+};
 use silex_memobj::{
     self as memobj, Cache, Kind, PTE_TABLE, cache_of, check_access, frame_of, pte,
     rights_of_access, user_range,
@@ -41,8 +43,10 @@ const fn index(va: u64, level: u32) -> u64 {
     (va >> (12 + 9 * (level - 1))) & 0x1FF
 }
 
-/// Bit « inscriptible » d'une entrée de page (SDM vol. 3A, 4.5).
-const PTE_WRITABLE: u64 = 1 << 1;
+/// Travail d'un appel sur les tables de pages (plan du jalon 1.5, « Travail
+/// borné par appel ») : entrées présentes de niveau 1 écrites ou effacées,
+/// et tables parcourues.
+pub(crate) const WALK_BUDGET: u64 = 512;
 
 /// Droits d'une `Memory` qui comptent pour une projection.
 const MAPPABLE: Rights = Rights::READ.union(Rights::WRITE).union(Rights::EXECUTE);
@@ -114,6 +118,132 @@ impl<M: Machine> Kernel<M> {
         let slot = self.leaf_slot(p, va)?;
         let entry = self.r(slot);
         (entry & 1 != 0).then_some(entry)
+    }
+
+    /// Parcourt les entrées présentes de niveau 1 qui couvrent `[start,
+    /// end)` dans l'espace de `p` : `leaf(k, mot, adresse)` sur chacune,
+    /// `table_done(k, adresse)` à la fin de chaque table de niveau 1 (une
+    /// adresse qu'elle couvre). Travail borné : au plus [`WALK_BUDGET`]
+    /// entrées présentes et [`WALK_BUDGET`] tables (une table de niveau 1
+    /// parcourue, ou une entrée absente d'un niveau supérieur sautée avec
+    /// tout ce qu'elle couvrirait). Rend l'adresse où le parcours s'arrête
+    /// (`end` s'il est fini) ; il avance toujours d'au moins une page.
+    fn walk(
+        &mut self,
+        p: u64,
+        start: u64,
+        end: u64,
+        mut leaf: impl FnMut(&mut Self, u64, u64),
+        mut table_done: impl FnMut(&mut Self, u64),
+    ) -> u64 {
+        let root = self.r(p + P_ASPACE);
+        let (mut va, mut tables, mut entries) = (start, 0, 0);
+        'chunks: while va < end && tables < WALK_BUDGET && entries < WALK_BUDGET {
+            tables += 1;
+            let mut table = root;
+            for level in [4, 3, 2] {
+                let entry = self.r(table + 8 * index(va, level));
+                if entry & 1 == 0 {
+                    // Rien sous cette entrée : saut jusqu'à la suivante.
+                    let span = 1u64 << (12 + 9 * (level - 1));
+                    va = (va & !(span - 1)) + span;
+                    continue 'chunks;
+                }
+                table = frame_of(entry);
+            }
+            let stop = (((va >> 21) + 1) << 21).min(end);
+            while va < stop && entries < WALK_BUDGET {
+                let slot = table + 8 * index(va, 1);
+                if self.r(slot) & 1 != 0 {
+                    leaf(self, slot, va);
+                    entries += 1;
+                }
+                va += PAGE;
+            }
+            table_done(self, va - PAGE);
+        }
+        va.min(end)
+    }
+
+    /// Coupe en deux la projection de `p` qui contient `at` strictement
+    /// (rien sinon) : la seconde moitié, un enregistrement neuf payé par
+    /// `p`, tient elle aussi la `Memory`. `Exhausted`, `QuotaExceeded`,
+    /// `OutOfMemory` : rien n'a changé.
+    fn split_at(&mut self, p: u64, at: u64) -> Result<(), Error> {
+        let i = self.map_lower_bound(p, at);
+        if i == 0 {
+            return Ok(());
+        }
+        let rec = self.map_at(p, i - 1);
+        let (start, pages) = (self.r(rec + MAP_START), self.r(rec + MAP_PAGES));
+        if self.map_end(rec) <= at {
+            return Ok(());
+        }
+        let head = (at - start) / PAGE;
+        let tail = self.new_record(p, MAP_SIZE)?;
+        if let Err(e) = self.map_insert(p, i, tail) {
+            self.free_record(tail);
+            return Err(e);
+        }
+        let (mem, access) = (self.r(rec + MAP_MEM), self.r(rec + MAP_ACCESS));
+        self.w(tail + MAP_START, at);
+        self.w(tail + MAP_PAGES, pages - head);
+        self.w(tail + MAP_MEM, mem);
+        self.w(tail + MAP_ALLOWED, self.r(rec + MAP_ALLOWED));
+        self.w(tail + MAP_OFFSET, self.r(rec + MAP_OFFSET) + head);
+        self.w(tail + MAP_ACCESS, access);
+        self.hold(mem);
+        self.w(rec + MAP_PAGES, head);
+        if access & ACCESS_WRITE != 0 {
+            self.set_writable_pages(rec, head);
+            self.set_writable_pages(tail, pages - head);
+        }
+        Ok(())
+    }
+
+    /// Faute de page à `va` dans l'espace de `p` pour l'accès `access`
+    /// (`ACCESS_*` : lecture, plus l'écriture ou l'exécution tentée), venue
+    /// de l'anneau 3 ou d'une copie du noyau (`usercopy`). Une page absente
+    /// d'une projection d'une mémoire anonyme (ou d'une fenêtre) dont
+    /// l'accès le permet est prise (trame de la mémoire, mise à zéro à sa
+    /// première prise, tables manquantes débitées à `p`) et projetée avec
+    /// l'accès de la projection. Hors de toute projection : `BadAddress` ;
+    /// accès refusé ou page déjà présente (violation de droits) :
+    /// `AccessDenied` ; sans quota pour une table : `QuotaExceeded`. Le
+    /// répartiteur fait mourir le processus sur toute erreur.
+    ///
+    /// Aucune invalidation : une entrée absente n'est jamais gardée en
+    /// TLB, et la faute a retiré toute traduction de cette adresse (SDM
+    /// vol. 3A, chapitre 4.10 ; écrit de mémoire, section à vérifier).
+    pub fn user_fault(&mut self, p: &ProcessRef, va: u64, access: u64) -> Result<(), Error> {
+        let p = self.live(p)?;
+        if self.r(p + P_ASPACE) == 0 || !(USER_START..USER_END).contains(&va) {
+            return Err(Error::BadAddress);
+        }
+        let page = va & !(PAGE - 1);
+        // Dernière projection qui commence à `page` ou avant.
+        let i = self.map_lower_bound(p, page + 1);
+        if i == 0 {
+            return Err(Error::BadAddress);
+        }
+        let rec = self.map_at(p, i - 1);
+        if self.map_end(rec) <= page {
+            return Err(Error::BadAddress);
+        }
+        let allowed = self.r(rec + MAP_ACCESS);
+        let mem = self.r(rec + MAP_MEM);
+        if access & !allowed != 0
+            || !matches!(self.mem_kind(mem), Kind::Anonymous | Kind::Window)
+            || self.entry(p, page).is_some()
+        {
+            return Err(Error::AccessDenied);
+        }
+        let index = self.r(rec + MAP_OFFSET) + (page - self.r(rec + MAP_START)) / PAGE;
+        let slot = self.ensure_leaf_slot(p, page)?;
+        let frame = self.back_frame(mem, index)?;
+        let cache = Cache::from_u64(self.r(mem + M_CACHE)).unwrap_or(Cache::Uncached);
+        self.w(slot, pte(frame, allowed, cache));
+        Ok(())
     }
 
     /// Retire les pages `[va, va + pages)` des tables de `p` (une absente
@@ -212,9 +342,13 @@ impl<M: Machine> Kernel<M> {
     /// `memory_map(proc, mem, adresse, décalage, pages, accès)` (12). `MAP`
     /// sur les deux ; accès inclus dans les droits `READ`/`WRITE`/`EXECUTE`
     /// de `mem` ; plage alignée dans l'espace utilisateur, sans chevaucher
-    /// une projection (`Busy`). Les pages sont présentes dès le retour (la
-    /// faute de page du jalon 1.5 n'existe pas encore). Sans quota pour une
-    /// table, rien n'est projeté (les tables déjà prises restent).
+    /// une projection (`Busy`). Une mémoire anonyme (ou une fenêtre) est
+    /// projetée sans écrire d'entrée, quelle que soit sa longueur : ses
+    /// pages sont prises à la faute ([`Kernel::user_fault`]). Les autres
+    /// genres (sans arbre de trames) sont présents dès le retour, au plus
+    /// `MAX_MAP_PAGES` pages par appel (`InvalidArgument` au-delà) ; sans
+    /// quota pour une table, rien n'est projeté (les tables déjà prises
+    /// restent).
     #[allow(clippy::too_many_arguments)]
     pub fn sys_memory_map(
         &mut self,
@@ -250,7 +384,8 @@ impl<M: Machine> Kernel<M> {
         if self.r(p + P_ASPACE) == 0 {
             return Err(Error::BadState);
         }
-        if pages == 0 {
+        let lazy = matches!(self.mem_kind(mem), Kind::Anonymous | Kind::Window);
+        if !lazy && pages > MAX_MAP_PAGES {
             return Err(Error::InvalidArgument);
         }
         if self.overlaps(p, va, end) {
@@ -269,7 +404,7 @@ impl<M: Machine> Kernel<M> {
             return Err(e);
         }
         let cache = Cache::from_u64(self.r(mem + M_CACHE)).unwrap_or(Cache::Uncached);
-        for i in 0..pages {
+        for i in (0..pages).filter(|_| !lazy) {
             let page = va + i * PAGE;
             let filled = self.ensure_leaf_slot(p, page).and_then(|slot| {
                 let frame = self.frame_at(mem, offset + i)?;
@@ -290,6 +425,8 @@ impl<M: Machine> Kernel<M> {
         self.w(rec + MAP_PAGES, pages);
         self.w(rec + MAP_MEM, mem);
         self.w(rec + MAP_ALLOWED, u64::from((mc.rights & MAPPABLE).bits()));
+        self.w(rec + MAP_OFFSET, offset);
+        self.w(rec + MAP_ACCESS, access);
         self.hold(mem);
         if access & ACCESS_WRITE != 0 {
             self.set_writable_pages(rec, pages);
@@ -297,16 +434,20 @@ impl<M: Machine> Kernel<M> {
         Ok(())
     }
 
-    /// `memory_unmap(proc, adresse, pages)` (13). `MAP` sur `proc`. Retire
-    /// chaque projection contenue dans la plage ; les trous sont ignorés ;
-    /// une projection coupée par la plage : `InvalidArgument`, rien retiré.
+    /// `memory_unmap(proc, adresse, pages)` (13) → pages traitées. `MAP`
+    /// sur `proc`. Retire chaque projection contenue dans la plage ; les
+    /// trous sont ignorés ; une projection coupée par la plage :
+    /// `InvalidArgument`, rien retiré. Travail borné ([`Kernel::walk`]) :
+    /// l'appel s'arrête après `n` pages, efface leurs entrées, rend les
+    /// tables vidées, retire les projections finies et raccourcit celle qui
+    /// déborde ; l'appelant reprend à `adresse + n × 4096`.
     pub fn sys_memory_unmap(
         &mut self,
         caller: &ProcessRef,
         proc: u64,
         va: u64,
         pages: u64,
-    ) -> Result<(), Error> {
+    ) -> Result<u64, Error> {
         let caller = self.live(caller)?;
         let p = self.target(caller, proc, Rights::MAP)?;
         let end = user_range(va, pages)?;
@@ -319,22 +460,56 @@ impl<M: Machine> Kernel<M> {
         {
             return Err(Error::InvalidArgument);
         }
-        for i in lo..hi {
-            let rec = self.map_at(p, i);
-            let (s, n) = (self.r(rec + MAP_START), self.r(rec + MAP_PAGES));
-            self.clear_pages(p, s, n);
-            self.prune(p, s, s + n * PAGE);
-            self.drop_mapping(rec);
+        let root = self.r(p + P_ASPACE);
+        let stop = self.walk(
+            p,
+            va,
+            end,
+            |k, slot, page| {
+                k.w(slot, 0);
+                k.machine.invalidate(root, page);
+            },
+            |k, page| k.prune_at(p, page),
+        );
+        // Projections qui commencent avant l'arrêt : `[lo, cut)` ; la
+        // dernière garde ses pages d'après l'arrêt.
+        let mut cut = self.map_lower_bound(p, stop);
+        if cut > lo {
+            let rec = self.map_at(p, cut - 1);
+            if self.map_end(rec) > stop {
+                self.trim_front(rec, stop);
+                cut -= 1;
+            }
         }
-        self.map_remove(p, lo, hi);
+        for i in lo..cut {
+            self.drop_mapping(self.map_at(p, i));
+        }
+        self.map_remove(p, lo, cut);
         self.drain();
-        Ok(())
+        Ok((stop - va) / PAGE)
     }
 
-    /// `memory_protect(proc, adresse, pages, accès)` (14). `MAP` sur
-    /// `proc` ; chaque page de la plage projetée (`InvalidArgument`
-    /// sinon), l'accès inclus dans les droits de sa projection
-    /// (`AccessDenied` sinon) ; rien n'est changé en cas de refus.
+    /// La projection `rec` commence désormais à `at` (dans sa plage) : ses
+    /// pages d'avant, dont les entrées sont effacées, la quittent.
+    fn trim_front(&mut self, rec: u64, at: u64) {
+        let cut = (at - self.r(rec + MAP_START)) / PAGE;
+        let pages = self.r(rec + MAP_PAGES) - cut;
+        self.w(rec + MAP_START, at);
+        self.w(rec + MAP_PAGES, pages);
+        self.w(rec + MAP_OFFSET, self.r(rec + MAP_OFFSET) + cut);
+        if self.r(rec + MAP_ACCESS) & ACCESS_WRITE != 0 {
+            self.set_writable_pages(rec, pages);
+        }
+    }
+
+    /// `memory_protect(proc, adresse, pages, accès)` (14) → pages traitées.
+    /// `MAP` sur `proc` ; chaque page de la plage projetée
+    /// (`InvalidArgument` sinon), l'accès inclus dans les droits de sa
+    /// projection (`AccessDenied` sinon) ; rien n'est changé en cas de
+    /// refus. Travail borné ([`Kernel::walk`]) : l'appel s'arrête après `n`
+    /// pages ; les projections sont coupées à `adresse` et à l'arrêt
+    /// (`Exhausted` au-delà de `MAX_MAPPINGS`, rien n'a changé que la
+    /// coupe) ; l'appelant reprend à `adresse + n × 4096`.
     pub fn sys_memory_protect(
         &mut self,
         caller: &ProcessRef,
@@ -342,7 +517,7 @@ impl<M: Machine> Kernel<M> {
         va: u64,
         pages: u64,
         access: u64,
-    ) -> Result<(), Error> {
+    ) -> Result<u64, Error> {
         let caller = self.live(caller)?;
         let p = self.target(caller, proc, Rights::MAP)?;
         check_access(access)?;
@@ -374,30 +549,30 @@ impl<M: Machine> Kernel<M> {
                 self.seal(self.r(self.map_at(p, i) + MAP_MEM))?;
             }
         }
-        let root = self.r(p + P_ASPACE);
-        for i in first..last {
+        // Jusqu'où va le travail de cet appel, puis les projections coupées
+        // à ses bornes : chacune garde un seul accès.
+        let stop = self.walk(p, va, end, |_, _, _| {}, |_, _| {});
+        self.split_at(p, va)?;
+        self.split_at(p, stop)?;
+        let write = access & ACCESS_WRITE != 0;
+        for i in self.map_lower_bound(p, va)..self.map_lower_bound(p, stop) {
             let rec = self.map_at(p, i);
-            let (s, e) = (self.r(rec + MAP_START), self.map_end(rec));
-            let mut writable = self.r(rec + MAP_WPAGES);
-            let mut page = s.max(va);
-            while page < e.min(end) {
-                if let Some(slot) = self.leaf_slot(p, page) {
-                    let old = self.r(slot);
-                    let was = old & PTE_WRITABLE != 0;
-                    let now = access & ACCESS_WRITE != 0;
-                    self.w(slot, pte(frame_of(old), access, cache_of(old)));
-                    self.machine.invalidate(root, page);
-                    if was && !now {
-                        writable -= 1;
-                    } else if now && !was {
-                        writable += 1;
-                    }
-                }
-                page += PAGE;
-            }
-            self.set_writable_pages(rec, writable);
+            self.w(rec + MAP_ACCESS, access);
+            self.set_writable_pages(rec, if write { self.r(rec + MAP_PAGES) } else { 0 });
         }
-        Ok(())
+        let root = self.r(p + P_ASPACE);
+        self.walk(
+            p,
+            va,
+            stop,
+            |k, slot, page| {
+                let old = k.r(slot);
+                k.w(slot, pte(frame_of(old), access, cache_of(old)));
+                k.machine.invalidate(root, page);
+            },
+            |_, _| {},
+        );
+        Ok((stop - va) / PAGE)
     }
 
     /// Contrôle d'une projection exécutable de `mem` (règle de 1.2, 6.3 :

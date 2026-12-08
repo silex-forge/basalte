@@ -17,9 +17,9 @@ use core::sync::atomic::{AtomicU64, Ordering};
 use silex_sys::{
     ACCESS_EXECUTE, ACCESS_READ, ACCESS_WRITE, CAUSE_FAULT, EXIT_PANIC, Error, INIT_INTERRUPT_ROOT,
     INIT_SELF, PROCESS_CREATED, PROCESS_DEAD, THREAD_SPEC_VERSION, ThreadSpec, clock_now,
-    debug_write, memory_create, memory_map, memory_unmap, notification_create, notify,
-    process_create, process_exit, process_start, process_status, system_stats, thread_create,
-    thread_exit, thread_set_tls, thread_yield, wait,
+    debug_write, memory_create, memory_map, memory_protect, memory_unmap, notification_create,
+    notify, process_create, process_exit, process_start, process_status, system_stats,
+    thread_create, thread_exit, thread_set_tls, thread_yield, wait,
 };
 
 /// Motifs des deux fils (bit 0 : mode d'arrondi x87 différent).
@@ -500,6 +500,66 @@ fn wait_phase() {
     }
 }
 
+/// Projection paresseuse : 640 pages (au-delà des 512 pages d'un appel du
+/// jalon 1.4, assez peu pour la carte de 7 Mio du scénario `truncate`),
+/// dont 520 prises à l'écriture (plus de 512 entrées).
+const LAZY_VA: u64 = 304 << 30;
+const LAZY_PAGES: u64 = 640;
+const LAZY_TOUCHED: u64 = 520;
+
+/// Pages prises à la demande : une projection de `LAZY_PAGES` pages en un
+/// appel, des pages prises par l'écriture de l'anneau 3 et par une copie
+/// du noyau (la `ThreadSpec` lue dans une page jamais touchée : son
+/// contenu nul est refusé, pas son adresse), puis `memory_protect` et
+/// `memory_unmap` repris à la suite jusqu'au bout, chacun en plusieurs
+/// appels (plus de 512 entrées).
+fn lazy_phase() {
+    let me = u64::from(INIT_SELF);
+    let m = memory_create(LAZY_PAGES).unwrap_or_else(|_| fail(b"lazy: FAILED (create)\n"));
+    let rw = ACCESS_READ | ACCESS_WRITE;
+    if memory_map(me, m, LAZY_VA, 0, LAZY_PAGES, rw).is_err() {
+        fail(b"lazy: FAILED (map in one call)\n");
+    }
+    let word = |i: u64| (LAZY_VA + i * 4096) as *mut u64;
+    for i in 0..LAZY_TOUCHED {
+        // SAFETY: page de la projection inscriptible ci-dessus, prise à la
+        // faute ; rien d'autre ne la désigne.
+        unsafe { word(i).write_volatile(i + 1) };
+    }
+    // SAFETY: page de la projection, jamais touchée : nulle une fois prise.
+    let spec = unsafe { &*(word(LAZY_PAGES - 1) as *const ThreadSpec) };
+    if !matches!(thread_create(me, spec), Err(e) if e != Error::BadAddress) {
+        fail(b"lazy: FAILED (kernel copy from an untouched page)\n");
+    }
+    // SAFETY: pages de la projection, en lecture.
+    let read = |i: u64| unsafe { word(i).read_volatile() };
+    if (0..LAZY_TOUCHED).any(|i| read(i) != i + 1) || read(LAZY_PAGES - 1) != 0 {
+        fail(b"lazy: FAILED (contents)\n");
+    }
+    let mut calls = [0u64; 2];
+    for (n, call) in calls.iter_mut().enumerate() {
+        let mut done = 0;
+        while done < LAZY_PAGES {
+            let at = LAZY_VA + done * 4096;
+            let left = LAZY_PAGES - done;
+            let r = if n == 0 {
+                memory_protect(me, at, left, ACCESS_READ)
+            } else {
+                memory_unmap(me, at, left)
+            };
+            match r {
+                Ok(pages) if pages >= 1 && pages <= left => done += pages,
+                _ => fail(b"lazy: FAILED (protect or unmap)\n"),
+            }
+            *call += 1;
+        }
+    }
+    if calls[0] < 2 || calls[1] < 2 {
+        fail(b"lazy: FAILED (work not bounded per call)\n");
+    }
+    say(b"lazy: 640 pages mapped in one call, taken on demand, protected and unmapped in pieces\n");
+}
+
 /// Point d'entrée, appelé par `_start` (`silex-sys`) avec `rdi` = 0.
 #[unsafe(no_mangle)]
 extern "C" fn silex_main(_arg: u64) -> ! {
@@ -562,5 +622,6 @@ extern "C" fn silex_main(_arg: u64) -> ! {
         Err(_) => say(b"clock: utc absent\n"),
     }
     wait_phase();
+    lazy_phase();
     process_exit(0)
 }

@@ -120,11 +120,16 @@ pub fn memory_map(
         .map(|_| ())
 }
 
-/// `memory_unmap(proc, adresse, pages)`.
-pub fn memory_unmap(proc: u64, va: u64, pages: u64) -> Result<(), Error> {
-    syscall(Syscall::MemoryUnmap, [proc, va, pages, 0, 0, 0])
-        .result()
-        .map(|_| ())
+/// `memory_unmap(proc, adresse, pages)` → pages traitées par cet appel
+/// (travail borné : l'appelant reprend à la suite tant qu'il en reste).
+pub fn memory_unmap(proc: u64, va: u64, pages: u64) -> Result<u64, Error> {
+    syscall(Syscall::MemoryUnmap, [proc, va, pages, 0, 0, 0]).result()
+}
+
+/// `memory_protect(proc, adresse, pages, accès)` → pages traitées par cet
+/// appel (comme [`memory_unmap`]).
+pub fn memory_protect(proc: u64, va: u64, pages: u64, access: u64) -> Result<u64, Error> {
+    syscall(Syscall::MemoryProtect, [proc, va, pages, access, 0, 0]).result()
 }
 
 /// `process_create(quota, bande, notification, bits)` : rend la poignée

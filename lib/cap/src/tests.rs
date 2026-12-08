@@ -30,6 +30,8 @@ struct TestMachine {
     sealed: BTreeSet<u64>,
     /// Nombre de trames que `seal_frame` accepte encore (`None` : toutes).
     seal_budget: Option<usize>,
+    /// Pages lues, si on les compte.
+    reads: core::cell::RefCell<Option<BTreeSet<u64>>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -54,6 +56,9 @@ impl core::ops::DerefMut for TestMachine {
 
 impl PhysMem for TestMachine {
     fn read(&self, addr: u64) -> u64 {
+        if let Some(pages) = self.reads.borrow_mut().as_mut() {
+            pages.insert(addr & !(PAGE - 1));
+        }
         self.sim.read(addr)
     }
     fn write(&mut self, addr: u64, value: u64) {
@@ -161,6 +166,7 @@ fn kernel_with_view(frames: usize, view: Option<u64>) -> Kernel<TestMachine> {
         view,
         sealed: BTreeSet::new(),
         seal_budget: None,
+        reads: core::cell::RefCell::new(None),
     };
     Kernel::new(m, 4, kernel_root, |m| m.free_frames() as u64).unwrap()
 }
@@ -217,7 +223,8 @@ fn check(k: &Kernel<TestMachine>, processes: &[&ProcessRef]) {
                 "trame {f:#x} projetée sans être prise"
             );
         }
-        let mut pages = 0;
+        let entries: BTreeMap<u64, u64> = lower_entries(k, p).into_iter().collect();
+        let mut present = 0;
         let mut previous_end = 0;
         let n = k.map_count(p);
         assert!(n <= silex_uspace::MAX_MAPPINGS);
@@ -235,18 +242,38 @@ fn check(k: &Kernel<TestMachine>, processes: &[&ProcessRef]) {
             // Triée par adresse, sans chevauchement.
             assert!(start >= previous_end, "table triée");
             previous_end = k.map_end(rec);
-            pages += k.r(rec + MAP_PAGES);
-            // Pages inscriptibles notées = pages inscriptibles des tables ;
-            // la source compte les projections qui en ont.
-            let writable = (0..k.r(rec + MAP_PAGES))
-                .filter(|&j| k.entry(p, start + j * PAGE).is_some_and(|e| e & 2 != 0))
-                .count() as u64;
+            let pages = k.r(rec + MAP_PAGES);
+            let access = k.r(rec + MAP_ACCESS);
+            let mem = k.r(rec + MAP_MEM);
+            // Pages inscriptibles notées = pages de la projection si son
+            // accès permet l'écriture (prises ou à prendre) ; la source
+            // compte les projections qui en ont.
+            let writable = if access & W != 0 { pages } else { 0 };
             assert_eq!(k.r(rec + MAP_WPAGES), writable, "pages inscriptibles");
             if writable != 0 {
-                *writers.entry(k.source_of(k.r(rec + MAP_MEM))).or_default() += 1;
+                *writers.entry(k.source_of(mem)).or_default() += 1;
             }
+            // Chaque page présente porte l'accès de sa projection et la
+            // trame de sa page dans la `Memory` ; une mémoire sans arbre
+            // est présente partout.
+            let mut here = 0;
+            for (&va, &e) in entries.range(start..previous_end) {
+                let j = k.r(rec + MAP_OFFSET) + (va - start) / PAGE;
+                assert_eq!(e & 2 != 0, access & W != 0, "écriture de {va:#x}");
+                assert_eq!(e & (1 << 63) == 0, access & X != 0, "exécution de {va:#x}");
+                assert_eq!(
+                    Some(e & PTE_ADDRESS),
+                    page_frame(k, mem, j),
+                    "trame de {va:#x}"
+                );
+                here += 1;
+            }
+            if !matches!(k.mem_kind(mem), Kind::Anonymous | Kind::Window) {
+                assert_eq!(here, pages, "projection présente dès sa naissance");
+            }
+            present += here;
         }
-        assert_eq!(leaves.len() as u64, pages, "pages présentes et projetées");
+        assert_eq!(leaves.len() as u64, present, "pages présentes et projetées");
         for index in 1..k.r(p + P_NEXT_INDEX) {
             let slot = k.slot_of(p, index).unwrap();
             let obj = k.r(slot + S_OBJECT);
@@ -288,7 +315,32 @@ fn check(k: &Kernel<TestMachine>, processes: &[&ProcessRef]) {
 }
 
 /// Trames des pages présentes de la moitié basse de l'espace de `p`.
+/// Trame de la page `j` de `mem`, sans la prendre si elle manque.
+fn page_frame(k: &Kernel<TestMachine>, mem: u64, j: u64) -> Option<u64> {
+    match k.mem_kind(mem) {
+        Kind::Anonymous | Kind::Window => {
+            let src = k.source_of(mem);
+            let j = if src == mem {
+                j
+            } else {
+                k.r(mem + M_OFFSET) + j
+            };
+            let height = k.r(src + M_HEIGHT) as u32;
+            silex_memobj::lookup(&k.machine, src + M_ROOT, height, j)
+        }
+        _ => Some(k.r(mem + M_BASE) + j * PAGE),
+    }
+}
+
 fn lower_leaves(k: &Kernel<TestMachine>, p: u64) -> Vec<u64> {
+    lower_entries(k, p)
+        .into_iter()
+        .map(|(_, e)| e & PTE_ADDRESS)
+        .collect()
+}
+
+/// Adresse et entrée de chaque page présente de la moitié basse de `p`.
+fn lower_entries(k: &Kernel<TestMachine>, p: u64) -> Vec<(u64, u64)> {
     let mut out = Vec::new();
     let root = k.r(p + P_ASPACE);
     if root == 0 {
@@ -313,7 +365,7 @@ fn lower_leaves(k: &Kernel<TestMachine>, p: u64) -> Vec<u64> {
                 for i1 in 0..512 {
                     let e1 = k.r((e2 & PTE_ADDRESS) + 8 * i1);
                     if present(e1) {
-                        out.push(e1 & PTE_ADDRESS);
+                        out.push((i4 << 39 | i3 << 30 | i2 << 21 | i1 << 12, e1));
                     }
                 }
             }
@@ -828,6 +880,8 @@ fn random_handle_operations_keep_every_list_consistent() {
         let mut procs = Vec::from([k.root()]);
         let mut owned: Vec<u64> = Vec::new();
         let mut seen = [0u32; 12];
+        // Fautes de page, tirées à part (la suite des opérations reste).
+        let mut faults = (Rng(seed ^ 0xFA17), 0u32);
         let steps = if cfg!(miri) { 60 } else { 1500 };
         for _ in 0..steps {
             let i = rng.next() as usize % procs.len();
@@ -911,6 +965,7 @@ fn random_handle_operations_keep_every_list_consistent() {
                     };
                     k.sys_memory_protect(p, 1, va, pages, access).is_ok()
                 }
+                // Faute de page (pages prises à la demande).
                 _ => {
                     let (c, irq) = if rng.next().is_multiple_of(2) {
                         (&root, IRQ_ROOT)
@@ -921,6 +976,17 @@ fn random_handle_operations_keep_every_list_consistent() {
                 }
             };
             seen[op] += u32::from(ok);
+            // Une faute de page, le plus souvent dans une projection.
+            let n = k.map_count(p.0);
+            let r = &mut faults.0;
+            let at = if n != 0 && !r.next().is_multiple_of(4) {
+                let rec = k.map_at(p.0, r.next() % n);
+                k.r(rec + MAP_START) + r.next() % k.r(rec + MAP_PAGES) * PAGE
+            } else {
+                va
+            };
+            let want = R | (r.next() & (W | X));
+            faults.1 += u32::from(k.user_fault(p, at, want).is_ok());
             procs.extend(born);
             check(&k, &procs.iter().collect::<Vec<_>>());
         }
@@ -928,8 +994,9 @@ fn random_handle_operations_keep_every_list_consistent() {
         // sous Miri, trop peu de pas pour cela ; Miri y cherche les
         // comportements indéfinis).
         assert!(
-            cfg!(miri) || seen.iter().all(|&n| n > 0),
-            "graine {seed} : {seen:?}"
+            cfg!(miri) || seen.iter().all(|&n| n > 0) && faults.1 > 0,
+            "graine {seed} : {seen:?}, {} fautes servies",
+            faults.1
         );
         // Tout fermer : la racine retrouve son compte et les trames.
         for h in owned {
@@ -992,6 +1059,7 @@ fn a_dying_space_is_retired_before_any_of_its_frames_returns() {
     let cp = k.process_of(&root, child).unwrap();
     let m = k.sys_memory_create(&root, 4, 0, 0).unwrap();
     k.sys_memory_map(&root, child, m, VA, 0, 4, R | W).unwrap();
+    touch(&mut k, &cp, VA, 4, R | W);
     k.sys_handle_close(&root, m).unwrap();
     let space = k.r(cp.0 + P_ASPACE);
     let frames: Vec<u64> = (0..4)
@@ -1286,8 +1354,12 @@ fn memory_map_puts_the_frames_of_a_memory_in_the_tables_of_the_process() {
     let mo = k.lookup(&root, m).unwrap().object;
     let used = k.account(&cp).used;
     k.sys_memory_map(&root, child, m, VA, 1, 3, R | W).unwrap();
-    // Tables de niveaux 3, 2 et 1, une page de slab pour la projection et
-    // une page de la table des projections.
+    // Une page de slab pour la projection et une page de la table des
+    // projections ; les pages viennent à la faute, avec les tables de
+    // niveaux 3, 2 et 1.
+    assert_eq!(k.account(&cp).used, used + 1 + 1);
+    assert_eq!(k.translate(&cp, VA), None);
+    touch(&mut k, &cp, VA, 3, R | W);
     assert_eq!(k.account(&cp).used, used + 3 + 1 + 1);
     for i in 0..3 {
         let e = k.translate(&cp, VA + i * PAGE).unwrap();
@@ -1300,6 +1372,7 @@ fn memory_map_puts_the_frames_of_a_memory_in_the_tables_of_the_process() {
     // En lecture seule : pas de bit d'écriture.
     k.sys_memory_map(&root, child, m, VA + 16 * PAGE, 0, 1, R)
         .unwrap();
+    touch(&mut k, &cp, VA + 16 * PAGE, 1, R);
     assert_eq!(k.translate(&cp, VA + 16 * PAGE).unwrap() & 2, 0);
 }
 
@@ -1385,6 +1458,8 @@ fn a_destroyed_memory_stays_mapped_and_its_frames_come_back_at_the_last_unmap() 
     k.sys_memory_map(&root, child, m, VA, 0, 2, R | W).unwrap();
     k.sys_memory_map(&root, child, m, VA + 8 * PAGE, 1, 1, R)
         .unwrap();
+    touch(&mut k, &cp, VA, 2, R | W);
+    touch(&mut k, &cp, VA + 8 * PAGE, 1, R);
     let frame = k.translate(&cp, VA + PAGE).unwrap() & PTE_ADDRESS;
     k.machine.write(frame, 0x5117);
     k.sys_object_destroy(&root, m).unwrap();
@@ -1426,6 +1501,8 @@ fn memory_unmap_takes_whole_projections_only_and_ignores_holes() {
     k.sys_memory_map(&root, child, m, VA, 0, 4, R).unwrap();
     k.sys_memory_map(&root, child, m, VA + 8 * PAGE, 0, 1, R)
         .unwrap();
+    touch(&mut k, &cp, VA, 4, R);
+    touch(&mut k, &cp, VA + 8 * PAGE, 1, R);
     // Une projection coupée : refusé, rien n'est retiré.
     assert_eq!(
         k.sys_memory_unmap(&root, child, VA, 2),
@@ -1464,6 +1541,8 @@ fn memory_protect_never_goes_beyond_the_rights_of_the_projection() {
     k.sys_memory_map(&root, child, m, VA, 0, 4, R | W).unwrap();
     k.sys_memory_map(&root, child, ro, VA + 4 * PAGE, 0, 4, R)
         .unwrap();
+    touch(&mut k, &cp, VA, 4, R | W);
+    touch(&mut k, &cp, VA + 4 * PAGE, 4, R);
     let aspace = k.r(cp.0 + P_ASPACE);
     // Retirer l'écriture : bit effacé, TLB invalidée.
     k.sys_memory_protect(&root, child, VA + PAGE, 2, R).unwrap();
@@ -1504,7 +1583,8 @@ fn a_projection_that_runs_out_of_quota_leaves_nothing_behind() {
     // Processus, page de slab, page de la table des projections, tables.
     let child = k.sys_process_create(&root, 3 + 1 + 1 + 3, 1, 0, 0).unwrap();
     let cp = k.process_of(&root, child).unwrap();
-    let m = k.sys_memory_create(&root, 2, 0, 0).unwrap();
+    // Une mémoire sans arbre est projetée tout de suite.
+    let m = hand_memory(&mut k, Kind::Arena, ARENA, 2);
     let mo = k.lookup(&root, m).unwrap().object;
     let across = 0x20_0000 - PAGE;
     assert_eq!(
@@ -1515,6 +1595,18 @@ fn a_projection_that_runs_out_of_quota_leaves_nothing_behind() {
     assert_eq!(k.r(mo + REFS), 0);
     // Une page seule tient.
     k.sys_memory_map(&root, child, m, across, 0, 1, R).unwrap();
+    k.sys_memory_unmap(&root, child, across, 1).unwrap();
+    // Une mémoire anonyme est projetée sans table : la faute de la seconde
+    // page, faute de quota pour sa table, ne prend rien.
+    let a = k.sys_memory_create(&root, 2, 0, 0).unwrap();
+    k.sys_memory_map(&root, child, a, across, 0, 2, R).unwrap();
+    k.user_fault(&cp, across, R).unwrap();
+    assert_eq!(
+        k.user_fault(&cp, across + PAGE, R),
+        Err(Error::QuotaExceeded)
+    );
+    assert_eq!(k.translate(&cp, across + PAGE), None);
+    check(&k, &[&root, &cp]);
 }
 
 #[test]
@@ -2072,11 +2164,13 @@ fn unmapping_returns_the_tables_it_emptied() {
     let start = k.account(&cp);
     // Un premier passage prend les pages de `m` (qui restent à `m`).
     k.sys_memory_map(&root, child, m, VA, 0, 2, R).unwrap();
+    touch(&mut k, &cp, VA, 2, R);
     k.sys_memory_unmap(&root, child, VA, 2).unwrap();
     let before = (k.account(&cp), k.machine.free_frames());
     assert_eq!(before.0, start);
     for va in [VA, VA + (2 << 20), VA + (1 << 30), VA + (512 << 30)] {
         k.sys_memory_map(&root, child, m, va, 0, 2, R).unwrap();
+        touch(&mut k, &cp, va, 2, R);
         assert!(k.account(&cp).used > before.0.used);
         // Tables des niveaux 3, 2 et 1 qui mènent à `va`.
         let mut tables = Vec::new();
@@ -2100,6 +2194,8 @@ fn unmapping_returns_the_tables_it_emptied() {
     k.sys_memory_map(&root, child, m, VA, 0, 1, R).unwrap();
     k.sys_memory_map(&root, child, m, VA + 511 * PAGE, 1, 1, R)
         .unwrap();
+    touch(&mut k, &cp, VA, 1, R);
+    touch(&mut k, &cp, VA + 511 * PAGE, 1, R);
     k.sys_memory_unmap(&root, child, VA, 1).unwrap();
     assert!(k.translate(&cp, VA + 511 * PAGE).is_some());
     k.sys_memory_unmap(&root, child, VA + 511 * PAGE, 1)
@@ -2130,26 +2226,220 @@ fn the_handle_count_of_an_object_never_carries_into_its_type() {
 /// `MAX_MAP_PAGES` pages au plus par `memory_map`, `memory_unmap`,
 /// `memory_protect`.
 #[test]
-fn a_mapping_call_covers_at_most_max_map_pages() {
+fn an_eager_mapping_covers_at_most_max_map_pages_per_call() {
     let mut k = kernel(1024);
     let root = k.root();
     let max = silex_abi::MAX_MAP_PAGES;
-    let m = k.sys_memory_create(&root, max + 1, 0, 0).unwrap();
+    // Une mémoire sans arbre (ici une arène) est projetée tout de suite :
+    // au plus `MAX_MAP_PAGES` entrées par appel.
+    let m = hand_memory(&mut k, Kind::Arena, 0x100_0000, max + 1);
     assert_eq!(
         k.sys_memory_map(&root, 1, m, VA, 0, max + 1, R),
         Err(Error::InvalidArgument)
     );
     k.sys_memory_map(&root, 1, m, VA, 0, max, R).unwrap();
+    assert_eq!(k.sys_memory_protect(&root, 1, VA, max, R), Ok(max));
+    assert_eq!(k.sys_memory_unmap(&root, 1, VA, max), Ok(max));
+}
+
+/// Donne au compte de la racine une limite de `pages` pages (une mémoire
+/// de plusieurs Gio est débitée à sa création, sans trame prise).
+fn widen_root(k: &mut Kernel<TestMachine>, pages: u64) {
+    let root = k.root().0;
+    let mut a = k.account_of(root);
+    a.limit = pages;
+    k.set_account(root, a);
+}
+
+/// Prend par la faute de page les pages `[va, va + pages)` de `p`.
+fn touch(k: &mut Kernel<TestMachine>, p: &ProcessRef, va: u64, pages: u64, access: u64) {
+    for i in 0..pages {
+        k.user_fault(p, va + i * PAGE, access).unwrap();
+    }
+}
+
+/// Une projection d'une mémoire anonyme n'écrit aucune entrée : 4 Gio en
+/// un appel, sans trame ni table prise ; la faute de page prend la page
+/// (trame de la mémoire, accès de la projection) si la projection le
+/// permet, sinon rien.
+#[test]
+fn a_lazy_mapping_writes_no_entry_until_a_fault_takes_its_page() {
+    let mut k = kernel(256);
+    widen_root(&mut k, 1 << 22);
+    let root = k.root();
+    let pages = 1 << 20;
+    let m = k.sys_memory_create(&root, pages, 0, 0).unwrap();
+    let mo = k.lookup(&root, m).unwrap().object;
+    let free = k.machine.free_frames();
+    k.sys_memory_map(&root, 1, m, VA, 0, pages, R | W).unwrap();
+    // Une page de slab pour l'enregistrement, une pour la table des
+    // projections : aucune table de pages, aucune trame de la mémoire.
+    assert_eq!(k.machine.free_frames(), free - 2);
+    assert_eq!(k.translate(&root, VA), None);
+    let last = VA + (pages - 1) * PAGE;
+    k.user_fault(&root, last + 123, R | W).unwrap();
+    let e = k.translate(&root, last).unwrap();
+    assert_eq!(e & PTE_ADDRESS, k.back_frame(mo, pages - 1).unwrap());
+    assert_eq!(e & 0b111, 0b111, "présente, inscriptible, utilisateur");
+    assert_ne!(e & (1 << 63), 0, "jamais exécutable");
+    // Déjà présente : une faute sur elle est une violation de droits.
+    assert_eq!(k.user_fault(&root, last, R | W), Err(Error::AccessDenied));
+    // Exécution : la projection ne la permet pas, rien n'est pris.
+    assert_eq!(k.user_fault(&root, VA, R | X), Err(Error::AccessDenied));
+    assert_eq!(k.translate(&root, VA), None);
+    // Hors de toute projection, ou hors de l'espace utilisateur.
+    assert_eq!(k.user_fault(&root, VA - PAGE, R), Err(Error::BadAddress));
+    assert_eq!(k.user_fault(&root, last + PAGE, R), Err(Error::BadAddress));
+    assert_eq!(k.user_fault(&root, u64::MAX, R), Err(Error::BadAddress));
+    // En lecture seule : prise sans le bit d'écriture ; une écriture est
+    // refusée.
+    let m2 = k.sys_memory_create(&root, 2, 0, 0).unwrap();
+    k.sys_memory_map(&root, 1, m2, 0x10_0000, 1, 1, R).unwrap();
     assert_eq!(
-        k.sys_memory_protect(&root, 1, VA, max + 1, R),
-        Err(Error::InvalidArgument)
+        k.user_fault(&root, 0x10_0000, R | W),
+        Err(Error::AccessDenied)
     );
-    k.sys_memory_protect(&root, 1, VA, max, R).unwrap();
-    assert_eq!(
-        k.sys_memory_unmap(&root, 1, VA, max + 1),
-        Err(Error::InvalidArgument)
-    );
-    k.sys_memory_unmap(&root, 1, VA, max).unwrap();
+    k.user_fault(&root, 0x10_0000, R).unwrap();
+    let mo2 = k.lookup(&root, m2).unwrap().object;
+    let e = k.translate(&root, 0x10_0000).unwrap();
+    assert_eq!(e & PTE_ADDRESS, k.back_frame(mo2, 1).unwrap());
+    assert_eq!(e & 2, 0);
+    check(&k, &[&root]);
+}
+
+/// Pages de tables lues pendant `f` (au plus une par trame).
+fn pages_read<T>(
+    k: &mut Kernel<TestMachine>,
+    f: impl FnOnce(&mut Kernel<TestMachine>) -> T,
+) -> (T, usize) {
+    k.machine.reads.borrow_mut().replace(BTreeSet::new());
+    let out = f(k);
+    let read = k.machine.reads.borrow_mut().take().unwrap().len();
+    (out, read)
+}
+
+fn invalidations(k: &Kernel<TestMachine>) -> usize {
+    k.machine
+        .events
+        .iter()
+        .filter(|e| matches!(e, Event::Invalidate(..)))
+        .count()
+}
+
+/// `memory_protect` et `memory_unmap` écrivent ou effacent au plus 512
+/// entrées par appel et rendent le nombre de pages traitées ; l'appelant
+/// reprend à la suite. Une projection coupée par l'arrêt garde le reste
+/// de ses pages, avec leur accès.
+#[test]
+fn protect_and_unmap_touch_at_most_512_entries_per_call_and_say_how_far() {
+    // Sous Miri, moins de pages : toujours plus de 512.
+    let pages = if cfg!(miri) { 600 } else { 1300 };
+    let mut k = kernel(2 * pages as usize + 64);
+    let root = k.root();
+    // Deux projections qui ne commencent pas au début d'une table.
+    let (a, b) = (VA + 100 * PAGE, VA + 2048 * PAGE + 37 * PAGE);
+    for va in [a, b] {
+        let m = k.sys_memory_create(&root, pages, 0, 0).unwrap();
+        k.sys_memory_map(&root, 1, m, va, 0, pages, R | W).unwrap();
+        touch(&mut k, &root, va, pages, R | W);
+    }
+    let mut done = 0;
+    let mut calls = 0;
+    while done < pages {
+        let before = invalidations(&k);
+        let n = k
+            .sys_memory_protect(&root, 1, a + done * PAGE, pages - done, R)
+            .unwrap();
+        assert!((1..=512).contains(&n), "{n} pages");
+        assert!(invalidations(&k) - before <= 512);
+        // Les pages traitées sont en lecture seule, la suivante pas encore.
+        assert_eq!(
+            k.translate(&root, a + (done + n - 1) * PAGE).unwrap() & 2,
+            0
+        );
+        if done + n < pages {
+            assert_eq!(k.translate(&root, a + (done + n) * PAGE).unwrap() & 2, 2);
+        }
+        check(&k, &[&root]);
+        done += n;
+        calls += 1;
+    }
+    assert_eq!(calls, pages.div_ceil(512));
+    // Retrait d'une projection entière, en plusieurs appels : celle-ci
+    // raccourcit à chaque arrêt et garde ses pages d'après.
+    let (mut done, mut calls) = (0, 0);
+    while done < pages {
+        let before = invalidations(&k);
+        let n = k
+            .sys_memory_unmap(&root, 1, b + done * PAGE, pages - done)
+            .unwrap();
+        assert!((1..=512).contains(&n), "{n} pages");
+        assert!(invalidations(&k) - before <= 3 * 512);
+        assert_eq!(k.translate(&root, b + (done + n - 1) * PAGE), None);
+        assert_eq!(
+            k.user_fault(&root, b + (done + n - 1) * PAGE, R),
+            Err(Error::BadAddress)
+        );
+        if done + n < pages {
+            assert!(k.translate(&root, b + (done + n) * PAGE).is_some());
+        }
+        check(&k, &[&root]);
+        done += n;
+        calls += 1;
+    }
+    assert_eq!(calls, pages.div_ceil(512));
+    assert_eq!(k.translate(&root, b), None);
+}
+
+/// Une projection de 4 Gio dont une page est prise dans une table de
+/// niveau 1 sur quatre : défaire ou protéger toute la plage parcourt au
+/// plus 512 tables par appel (une table de niveau 1, ou une entrée absente
+/// sautée) ; les pages lues sont celles des tables, plus quelques pages
+/// fixes (processus, table des projections, slab).
+#[test]
+fn a_long_sparse_range_walks_at_most_512_tables_per_call() {
+    // Sous Miri, trois tables très espacées : les entrées sautées entre
+    // elles dépassent toujours 512.
+    let (tables, spacing): (u64, u64) = if cfg!(miri) { (3, 256) } else { (400, 4) };
+    let mut k = kernel(2048);
+    widen_root(&mut k, 1 << 22);
+    let root = k.root();
+    let pages = 1 << 20;
+    let m = k.sys_memory_create(&root, pages, 0, 0).unwrap();
+    k.sys_memory_map(&root, 1, m, VA, 0, pages, R | W).unwrap();
+    for i in 0..tables {
+        k.user_fault(&root, VA + i * spacing * 512 * PAGE, R | W)
+            .unwrap();
+    }
+    let mut done = 0;
+    let mut calls = 0;
+    while done < pages {
+        let (n, read) = pages_read(&mut k, |k| {
+            k.sys_memory_protect(&root, 1, VA + done * PAGE, pages - done, R)
+        });
+        assert!(read <= 512 + 16, "{read} pages lues");
+        done += n.unwrap();
+        calls += 1;
+    }
+    // Moins de 512 entrées, mais plus de 512 tables et entrées sautées.
+    assert!(calls >= 2);
+    let used = k.account(&root).used;
+    let mut done = 0;
+    let mut calls = 0;
+    while done < pages {
+        let (n, read) = pages_read(&mut k, |k| {
+            k.sys_memory_unmap(&root, 1, VA + done * PAGE, pages - done)
+        });
+        assert!(read <= 512 + 16, "{read} pages lues");
+        done += n.unwrap();
+        calls += 1;
+    }
+    // Sous Miri, les tables vidées rendues en chemin laissent sauter de
+    // plus grands pans : un appel suffit.
+    assert!(calls >= 2 || cfg!(miri));
+    // Trames de la mémoire toujours tenues par elle ; tables rendues.
+    assert!(k.account(&root).used <= used - tables);
+    check(&k, &[&root]);
 }
 
 // ---- Ce qui servira aux jalons 1.5 à 1.7, posé dès 1.4 ----
@@ -2357,6 +2647,7 @@ fn the_seal_waits_until_no_process_maps_the_source_writable() {
     assert_eq!(writers(&k, &root, s), 0);
     check(&k, &[&root, &p, &q]);
     k.sys_memory_map(&root, qq, s, VA, 0, 4, R | X).unwrap();
+    touch(&mut k, &q, VA, 1, R | X);
     assert_eq!(k.translate(&q, VA).unwrap() & (1 << 63), 0, "exécutable");
     check(&k, &[&root, &p, &q]);
     // Scellée : plus aucun accès en écriture, par aucune poignée.
@@ -2500,12 +2791,13 @@ fn an_isolated_space_has_a_pair_of_roots_with_the_common_tree_in_its_user_view()
     let me = u64::from(silex_abi::INIT_SELF);
     let m = k.sys_memory_create(&cp, 1, 0, 0).unwrap();
     assert_eq!(k.sys_memory_map(&cp, me, m, VA, 0, 1, R | W), Ok(()));
+    touch(&mut k, &cp, VA, 1, R | W);
     assert_ne!(k.r(space), 0);
     assert_eq!(k.r(space + PAGE), k.r(space));
     assert!(k.user_view_ok(&cp));
     // Le retrait vide l'entrée de la racine dans les deux vues (défaut de
     // 0.4.18 : la vue utilisateur gardait la table de niveau 3 rendue).
-    assert_eq!(k.sys_memory_unmap(&cp, me, VA, 1), Ok(()));
+    assert_eq!(k.sys_memory_unmap(&cp, me, VA, 1), Ok(1));
     assert_eq!(k.r(space), 0);
     assert_eq!(k.r(space + PAGE), 0);
     assert!(k.user_view_ok(&cp));
@@ -2775,6 +3067,8 @@ fn a_seal_the_kernel_cannot_finish_maps_nothing_and_unseals_what_it_did() {
         Err(Error::OutOfMemory)
     );
     assert!(k.machine.sealed.is_empty());
+    assert_eq!(k.user_fault(&root, VA, R | X), Err(Error::AccessDenied));
+    touch(&mut k, &root, VA, 1, R);
     assert_ne!(
         k.translate(&root, VA).unwrap() & (1 << 63),
         0,

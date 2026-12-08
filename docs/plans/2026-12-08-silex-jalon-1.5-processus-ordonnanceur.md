@@ -755,7 +755,21 @@ une faute d'`init` : `kernel: init exited (<cause>)`, code d'échec.
    payeur) ; `process_start` et `process_kill` font un pas par fil créé
    avant et par descendant, chacun payé par un appel antérieur ; les
    files d'exécution sont doublement chaînées (`Links::prev`) pour qu'un
-   fil en sorte en temps constant.
+   fil en sorte en temps constant. Fait en 0.4.41 : pages prises à la
+   demande (projection d'une `Anonymous` ou d'une `Window` sans entrée
+   écrite, de longueur libre ; faute de l'anneau 3 et pager des copies
+   d'`usercopy` servis par `Kernel::user_fault`), `memory_protect` (14,
+   branché au répartiteur) et `memory_unmap` bornés par appel, qui rendent
+   les pages traitées ; ligne `lazy: …` de l'`init` de test. Précisions :
+   les genres sans arbre de trames (arène, périphérique, `ReadOnlyRam`)
+   restent projetés dès l'appel, au plus 512 pages ; chaque projection a
+   un seul accès (`MAP_ACCESS`) et son décalage (`MAP_OFFSET`), et
+   `memory_protect` coupe les projections à ses bornes et à son arrêt
+   (enregistrement neuf payé par le processus, `Exhausted` au-delà de
+   `MAX_MAPPINGS`) au lieu de garder un accès par entrée : une page encore
+   absente prend l'accès de sa projection ; `memory_unmap` raccourcit par
+   l'avant la projection que l'arrêt coupe ; la borne des tables compte
+   aussi chaque entrée absente sautée d'un niveau supérieur.
 8. Groupes de budget, `process_set_budget` ; scénario `budget`.
 9. Attente par adresse.
 10. `init` de test et `probe` (sonde de lecture du noyau comprise) ;

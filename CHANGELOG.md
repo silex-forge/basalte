@@ -1,5 +1,38 @@
 # Changelog
 
+## 0.4.41 — 2026-12-08 · « Pages prises à la demande, travail borné par appel »
+
+Jalon 1.5, tâche 7 (suite) : pages paresseuses, `memory_unmap` et
+`memory_protect` bornés par appel.
+
+- **`silex-cap`** (`aspace.rs`) : une projection d'une mémoire anonyme ou
+  d'une fenêtre n'écrit aucune entrée, quelle que soit sa longueur ;
+  `Kernel::user_fault(p, adresse, accès)` prend la page (trame de la
+  `Memory`, tables débitées au processus) si la projection le permet
+  (`BadAddress` hors projection, `AccessDenied` sinon). Les autres genres
+  restent présents dès l'appel, au plus 512 pages. Chaque projection garde
+  son accès (`MAP_ACCESS`) et son décalage (`MAP_OFFSET`).
+- `memory_unmap` et `memory_protect` parcourent les tables par un
+  parcours borné (`walk` : 512 entrées présentes, 512 tables ou entrées
+  absentes sautées) et rendent le nombre de pages traitées ;
+  `memory_protect` coupe les projections à ses bornes, `memory_unmap`
+  raccourcit celle que l'arrêt coupe et rend les tables vidées à chaque
+  table parcourue.
+- **`silex-memobj`** : `user_range` ne borne plus la longueur.
+- **Noyau** : faute de page de l'anneau 3 servie (`dispatch::page_taken`)
+  avant la mort du processus ; copies d'`usercopy` reprises après la prise
+  de la page manquante par le pager de l'appel (le point de reprise rend
+  les octets restants) ; `memory_protect` (14) branché ; autotests adaptés
+  (pages prises par `user_fault`).
+- **`silex-sys`** : `memory_unmap` rend les pages traitées,
+  `memory_protect` ajouté. `init` de test : ligne `lazy: 640 pages mapped
+  in one call, taken on demand, protected and unmapped in pieces`.
+- Tests de l'hôte : projection de 4 Gio sans entrée écrite, fautes servies
+  ou refusées, au plus 512 entrées par appel et projections coupées ou
+  raccourcies, au plus 512 tables lues par appel sur une plage creuse ;
+  l'oracle vérifie l'accès et la trame de chaque page présente ; fautes de
+  page dans le test aléatoire.
+
 ## 0.4.40 — 2026-12-08 · « Cycle de vie des processus, démontage incrémental »
 
 Jalon 1.5, tâche 7 (suite) : états des processus, arbre, démontage par

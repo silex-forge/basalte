@@ -241,7 +241,14 @@ fn a_user_range_is_aligned_inside_the_user_half_without_overflow() {
     assert_eq!(user_range(USER_START, 0), Err(Error::InvalidArgument));
     let max = silex_abi::MAX_MAP_PAGES;
     assert_eq!(user_range(USER_START, max), Ok(USER_START + max * 4096));
-    assert_eq!(user_range(USER_START, max + 1), Err(Error::InvalidArgument));
+    // Sans borne de longueur (jalon 1.5) : le travail est borné par appel,
+    // pas la plage.
+    assert_eq!(
+        user_range(USER_START, max + 1),
+        Ok(USER_START + (max + 1) * 4096)
+    );
+    let all = (USER_END - USER_START) / 4096;
+    assert_eq!(user_range(USER_START, all), Ok(USER_END));
     assert_eq!(
         user_range(USER_START, u64::MAX / 4096),
         Err(Error::InvalidArgument)
