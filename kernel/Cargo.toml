@@ -36,6 +36,9 @@ selftest-divide-error = []
 # de la pile est touchée, la double faute est décrite depuis sa pile de
 # secours.
 selftest-stack-overflow = []
+# Deux lignes écrites à 200 battements d'écart (scénario de test
+# `tick-wall`) : l'hôte chronomètre l'intervalle à sa propre horloge.
+selftest-tick-wall = []
 
 [dependencies]
 silex-acpi = { path = "../lib/acpi" }

@@ -7,7 +7,7 @@ use silex_arch::PAGE_SIZE;
 /// Signature de `BootInfo` : « SILEX_BI ».
 pub const BOOT_INFO_MAGIC: u64 = 0x5349_4C45_585F_4249;
 /// Version du format de `BootInfo`.
-pub const BOOT_INFO_VERSION: u32 = 5;
+pub const BOOT_INFO_VERSION: u32 = 6;
 /// Bit 0 de `BootInfo::flags` : la carte du firmware avait plus d'entrées
 /// que la place réservée, ou le rognage des régions `Usable` a perdu une
 /// moitié faute de place (`clip_usable`) ; les régions transmises ne
@@ -135,10 +135,12 @@ pub struct BootInfo {
     /// Adresse physique de la RSDP ; 0 = absente.
     pub rsdp: u64,
     /// Fréquence du TSC en Hz mesurée par le chargeur autour du service
-    /// `Stall`, quand `CPUID` ne la donne pas (feuilles 0x15 et 0x16) ;
-    /// 0 = non mesurée (`CPUID` la donne, ou la mesure a échoué). Le noyau
-    /// préfère toujours `CPUID`.
+    /// `Stall`, toujours, que `CPUID` la donne ou non ; 0 = la mesure a
+    /// échoué. Base de temps du noyau (`silex_tsc::choose_tsc_hz`).
     pub tsc_hz: u64,
+    /// Fréquence du TSC en Hz donnée par `CPUID` (feuille 0x15) ; 0 = non
+    /// donnée. Le noyau ne la retient que d'accord avec `tsc_hz`.
+    pub cpuid_tsc_hz: u64,
 }
 
 impl BootInfo {
@@ -604,6 +606,7 @@ mod tests {
             },
             rsdp: 0,
             tsc_hz: 0,
+            cpuid_tsc_hz: 0,
         }
     }
 
@@ -844,9 +847,9 @@ mod tests {
     #[test]
     fn shared_layout_is_pinned() {
         assert_eq!(core::mem::size_of::<FramebufferInfo>(), 24);
-        assert_eq!(core::mem::size_of::<BootInfo>(), 80);
+        assert_eq!(core::mem::size_of::<BootInfo>(), 88);
         assert_eq!(core::mem::align_of::<BootInfo>(), 8);
-        assert_eq!(BOOT_INFO_VERSION, 5);
+        assert_eq!(BOOT_INFO_VERSION, 6);
         // `flags` occupe le bourrage qui suivait `version`.
         assert_eq!(core::mem::offset_of!(BootInfo, magic), 0);
         assert_eq!(core::mem::offset_of!(BootInfo, version), 8);
@@ -858,6 +861,7 @@ mod tests {
         assert_eq!(core::mem::offset_of!(BootInfo, framebuffer), 40);
         assert_eq!(core::mem::offset_of!(BootInfo, rsdp), 64);
         assert_eq!(core::mem::offset_of!(BootInfo, tsc_hz), 72);
+        assert_eq!(core::mem::offset_of!(BootInfo, cpuid_tsc_hz), 80);
         assert_eq!(MemoryKind::Kernel as u32, 5);
         assert_eq!(PixelFormat::Bgr as u32, 1);
         assert_eq!(BOOT_INFO_MAGIC.to_be_bytes(), *b"SILEX_BI");

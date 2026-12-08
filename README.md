@@ -18,7 +18,7 @@ sable). Tout le système est localisable et multi-fil partout où c'est
 possible ; quand deux exigences s'opposent, l'ordre tranche : sécurité,
 performance, légèreté, qualité, stabilité, beauté.
 
-**État : 0.3.1 — jalon 1.3 terminé.** Les jalons 1.1 (démarrage), 1.2
+**État : 0.3.2 — jalon 1.3 terminé.** Les jalons 1.1 (démarrage), 1.2
 (mémoire du noyau) et 1.3 (exceptions, interruptions, minuterie), premiers
 des huit de l'étape 1, sont terminés : 0.1.0 est publiée sur GitHub,
 0.2.5 (fin du jalon 1.2), 0.3.0 (fin du jalon 1.3) et les autres
@@ -66,8 +66,9 @@ de fichiers : le noyau affiche ses contrôles puis arrête la machine.
   rendu.
 - **Vérification automatique** : une commande, `cargo xtask check`, enchaîne
   formatage, clippy, tests sur l'hôte, vérification du manuel, Miri et
-  33 scénarios QEMU qui démarrent réellement Silex et lisent sa sortie
-  série (dont un avec 8 Gio de mémoire) ; un 34e scénario, lent, éprouve
+  34 scénarios QEMU qui démarrent réellement Silex et lisent sa sortie
+  série (dont un avec 8 Gio de mémoire, et un qui chronomètre la minuterie
+  à l'horloge de l'hôte) ; un 35e scénario, lent, éprouve
   le chien de garde du micrologiciel.
 - **Archive de la partition de démarrage** (`cargo xtask dist`). La porte
   de qualité est locale : `cargo xtask check`, la suite aussi sans KVM
@@ -119,7 +120,7 @@ particuliers) :
 ```text
 BdsDxe: loading Boot0002 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
 BdsDxe: starting Boot0002 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
-silex 0.3.1
+silex 0.3.2
 memory: 249 MiB usable
 paging: lower half unmapped
 paging: physmap aliases checked (27 pages)
@@ -190,7 +191,7 @@ soit, et affichent toutes les erreurs ensemble, une par ligne.
 | `lib/heap/` | `silex-heap` | Tas par classes de taille sur une région virtuelle bornée, mémoire abstraite par un trait. |
 | `lib/paging/` | `silex-paging` | Adresses typées, tables de pages à 4 niveaux, projection de la mémoire physique. |
 | `lib/trap/` | `silex-trap` | Exceptions et interruptions sans matériel : cadre de trappe, décodage et description des exceptions, descripteurs de la GDT, du TSS et de l'IDT. |
-| `lib/tsc/` | `silex-tsc` | Fréquence du TSC : CPUID (feuilles 0x15, 0x16) ou mesure du chargeur autour de `Stall`. |
+| `lib/tsc/` | `silex-tsc` | Fréquence du TSC : mesure du chargeur autour de `Stall`, base de temps ; CPUID (feuille 0x15) retenu seulement d'accord avec elle ; bornes de vraisemblance. |
 | `lib/uart16550/` | `silex-uart16550` | Pilote du port série UART 16550. |
 | `test/testos/` | `silex-testos` | Application UEFI de test qui joue « l'autre système » ; jamais livrée. |
 | `xtask/` | `xtask` | Construction, partition EFI, QEMU, scénarios, `check`, `dist`, `docs`, `bump`. |

@@ -234,6 +234,9 @@ pub const CHECKED_TICKS: u64 = 10;
 pub const MIN_CHECKED_MS: u64 = 80;
 /// Durée maximale de [`CHECKED_TICKS`] battements, en ms : 50 % au-dessus.
 pub const MAX_CHECKED_MS: u64 = 150;
+/// Battements entre les deux lignes que le scénario `tick-wall` chronomètre
+/// à l'horloge de l'hôte : 200, soit 2 s à [`TICK_HZ`].
+pub const WALL_CHECK_TICKS: u64 = 200;
 /// Fenêtres de [`CHECKED_TICKS`] battements mesurées au plus avant de
 /// conclure que la minuterie est fausse.
 pub const TICK_CHECK_ATTEMPTS: u32 = 5;

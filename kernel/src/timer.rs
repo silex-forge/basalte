@@ -16,7 +16,7 @@ use silex_apic::{
 };
 use silex_boot_info::BootInfo;
 use silex_trap::TIMER_VECTOR;
-use silex_tsc::{tsc_cycles, tsc_hz_with_cpuid};
+use silex_tsc::{TscFrequency, choose_tsc_hz, tsc_cycles};
 
 use crate::{apic, cpu};
 
@@ -42,18 +42,13 @@ pub fn ticks() -> u64 {
     TICKS.load(Ordering::SeqCst)
 }
 
-/// Fréquence du TSC : `CPUID` d'abord (feuilles 0x15, 0x16), sinon la
-/// mesure du chargeur (`BootInfo::tsc_hz`) ; panique si aucune ne la donne.
-pub fn tsc_hz(boot_info: &BootInfo) -> u64 {
-    let cpuid = |leaf| {
-        let r = cpu::cpuid(leaf);
-        [r.eax, r.ebx, r.ecx, r.edx]
-    };
-    match tsc_hz_with_cpuid(cpuid) {
-        Some((hz, _)) => hz,
-        None if boot_info.tsc_hz != 0 => boot_info.tsc_hz,
-        None => panic!("timer: TSC frequency unknown"),
-    }
+/// Fréquence du TSC, d'après la mesure du chargeur (`BootInfo::tsc_hz`)
+/// et `CPUID` (`BootInfo::cpuid_tsc_hz`) : la mesure est la base de temps,
+/// `CPUID` n'est retenu que d'accord avec elle
+/// (`silex_tsc::choose_tsc_hz`) ; panique si la mesure est absente ou
+/// invraisemblable.
+pub fn tsc_frequency(boot_info: &BootInfo) -> TscFrequency {
+    choose_tsc_hz(boot_info.tsc_hz, boot_info.cpuid_tsc_hz).unwrap_or_else(|e| panic!("timer: {e}"))
 }
 
 /// Lecture du compte courant encadrée par deux lectures du TSC.

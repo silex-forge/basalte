@@ -20,7 +20,8 @@ use crate::frames;
     feature = "selftest-heap-guard",
     feature = "selftest-page-fault",
     feature = "selftest-divide-error",
-    feature = "selftest-stack-overflow"
+    feature = "selftest-stack-overflow",
+    feature = "selftest-tick-wall"
 ))]
 use crate::println;
 
@@ -208,4 +209,26 @@ fn recurse(depth: u64) -> u64 {
     } else {
         frame[1]
     }
+}
+
+/// Scénario `tick-wall` : deux lignes à `WALL_CHECK_TICKS` battements
+/// d'écart, la première juste après un battement ; l'hôte chronomètre
+/// l'intervalle à sa propre horloge, indépendante du TSC qui a étalonné la
+/// minuterie. Attente interruptions permises dans `hlt` seulement.
+#[cfg(feature = "selftest-tick-wall")]
+pub fn tick_wall() {
+    use silex_apic::WALL_CHECK_TICKS;
+
+    use crate::{cpu, timer};
+
+    let before = timer::ticks();
+    while timer::ticks() == before {
+        cpu::wait_for_interrupt();
+    }
+    let start = timer::ticks();
+    println!("tick-wall: start");
+    while timer::ticks() < start + WALL_CHECK_TICKS {
+        cpu::wait_for_interrupt();
+    }
+    println!("tick-wall: {WALL_CHECK_TICKS} ticks");
 }

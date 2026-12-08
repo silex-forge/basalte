@@ -1,5 +1,35 @@
 # Changelog
 
+## 0.3.2 — 2026-12-08 · « Une base de temps vérifiée »
+
+- **Le contrôle des battements n'était pas une preuve du temps** : il
+  mesure au même TSC qui a étalonné la minuterie, si bien qu'une
+  fréquence du TSC fausse d'un facteur k donnait une minuterie à 100/k Hz
+  acceptée. Le manuel dit désormais ce que `timer: 10 ticks` prouve
+  (l'accord de la minuterie et du TSC) et ce qu'il ne prouve pas.
+- **Feuille `CPUID` 0x16 abandonnée** : le SDM (vol. 1, tableau 21-54) la
+  réserve à l'affichage. La feuille 0x15 n'est retenue que complète
+  (rapport et fréquence du cristal, tableau 21-53).
+- **Le chargeur mesure toujours** le TSC autour de `Stall` et transmet la
+  mesure et la valeur de `CPUID` (`BootInfo` version 6, champ
+  `cpuid_tsc_hz`, 88 octets).
+- **La mesure est la base de temps** (`silex_tsc::choose_tsc_hz`) :
+  `CPUID` n'est retenu que s'il s'en écarte de 1 % au plus ; au-delà, la
+  mesure l'emporte. Nouvelle ligne `tsc: <n> MHz, measured` (ou
+  `cpuid (measured <m> MHz)`, ou `measured (cpuid <n> MHz ignored)`).
+- **Fréquence invraisemblable refusée** : hors de 100 MHz à 20 GHz, ou
+  absente, panique `timer: implausible TSC frequency <n> Hz` au lieu d'un
+  étalonnage qui ne finirait pas (remplace `TSC frequency unknown`).
+- **Scénario `tick-wall`** (noyau `selftest-tick-wall`) : le banc relève
+  l'instant de lecture de chaque ligne et exige 1,6 à 3 s entre deux
+  lignes écrites à 200 battements d'écart (2 s attendues). Relevé : 2000
+  à 2006 ms avec et sans KVM, la suite entière en parallèle. Fréquence du
+  TSC doublée à la main : `boot` passe, `tick-wall` échoue (4001 ms).
+- 34 scénarios rapides (28 variantes compilées) et 1 lent. Manuel (quatre
+  guides), README et conception mis à jour ; les lignes du démarrage
+  ordinaire passent à treize, seize au plus (le guide de l'utilisateur
+  oubliait la ligne des trames laissées de côté).
+
 ## 0.3.1 — 2026-12-08 · « Contrôle des battements sûr sous charge »
 
 - **TSC lu avant l'armement** : le contrôle des battements lit le TSC

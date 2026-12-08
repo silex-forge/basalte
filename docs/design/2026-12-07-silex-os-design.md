@@ -584,6 +584,7 @@ paging: usable regions mapped
 frames: <n> free of <m>
 heap: ok
 traps: ok
+tsc: <n> MHz, measured
 apic: x2apic, timer 100 Hz
 timer: 10 ticks
 init: started
@@ -604,11 +605,12 @@ trames amorcé : `m` trames données à l'allocateur général — la mémoire
 libre au-dessus de 1 Mio, moins ses métadonnées —, `n` libres) et
 `heap: ok` (tas préparé, autotest réussi) ; le jalon 1.3 ajoute
 `traps: ok` (tables des exceptions chargées, autotest du point d'arrêt),
-`apic: x2apic, timer 100 Hz` (APIC local pris en main, `xapic` sans
+`tsc: <n> MHz, measured` (fréquence du TSC retenue et son origine, depuis
+0.3.2), `apic: x2apic, timer 100 Hz` (APIC local pris en main, `xapic` sans
 x2APIC, minuterie étalonnée) et `timer: 10 ticks` (dix battements en 80 à
 150 ms du TSC). Le noyau les fait suivre de
-`boot: ok` et arrête alors QEMU (douze lignes dans un démarrage ordinaire,
-quinze au plus) ; cinq
+`boot: ok` et arrête alors QEMU (treize lignes dans un démarrage ordinaire,
+seize au plus) ; cinq
 autres lignes n'y paraissent que dans des cas particuliers : `memory: map
 truncated` juste après la ligne de la mémoire si la carte transmise a été
 tronquée, `memory: unmapped regions reserved` juste après (ou après la
@@ -969,6 +971,38 @@ de plusieurs Gio par processus, à vérifier au jalon 1.5.
     chargeur qui sert (3,69 GHz sur la machine de développement, dans les
     deux cas). Le chemin `CPUID` n'est éprouvé que par les tests de
     l'hôte.
+    *Révisé en 0.3.2* : le contrôle des battements mesure au même TSC qui
+    a étalonné la minuterie ; une fréquence du TSC fausse d'un facteur k
+    donnait une minuterie à 100/k Hz que `timer: 10 ticks` acceptait.
+    D'où : (1) la feuille 0x16 n'est plus lue (SDM vol. 1, 253665-093,
+    tableau 21-54 : fréquences « selon la spécification », « ne doivent
+    servir à rien d'autre » qu'à l'affichage) ; la feuille 0x15 n'est
+    retenue que complète (tableau 21-53 : TSC = `ECX` × `EBX` / `EAX`,
+    chaque champ nul « non énuméré ») ; (2) le chargeur mesure toujours
+    (30 ms de démarrage en plus quand `CPUID` répond) et transmet les deux
+    (`BootInfo` version 6, `tsc_hz` et `cpuid_tsc_hz`) ; (3) la mesure est
+    la base de temps (`silex_tsc::choose_tsc_hz`) : invraisemblable (hors
+    de 100 MHz à 20 GHz, ou absente), panique `timer: implausible TSC
+    frequency <n> Hz` au lieu d'un étalonnage sans fin ; `CPUID` n'est
+    retenu que s'il s'en écarte de 1 % au plus (plus précis qu'une mesure
+    de 10 ms), sinon la mesure l'emporte et la ligne `tsc:` le dit. La
+    sécurité passe avant la précision : un hyperviseur qui met à l'échelle
+    le TSC de l'invité sans corriger `CPUID` ne trompe plus le noyau. Coût
+    si c'était faux : `Stall` qui dépasserait sa durée de plus de 1 %
+    ferait écarter un `CPUID` juste au profit d'une mesure trop haute
+    d'autant (la minuterie battrait 1 % trop lentement, ce que le
+    scénario `tick-wall` tolère) ; (4) contrôle indépendant du TSC : le
+    scénario `tick-wall` chronomètre à l'horloge de l'hôte 200 battements
+    entre deux lignes (instant de lecture de chaque ligne relevé par le
+    fil qui lit la sortie de QEMU) et exige 1,6 à 3 s pour 2 s attendues.
+    Bornes asymétriques comme les écarts : une ligne lue en retard ou un
+    battement perdu n'ajoutent qu'une fraction, une base de temps fausse
+    d'un facteur 1,5 (ou d'un quart en trop vite) en sort ; relevé 2000 à
+    2006 ms avec et sans KVM, la suite entière en parallèle, donc pas de
+    scénario exécuté seul. Fréquence du TSC doublée à la main : `boot`
+    passe, `tick-wall` échoue (4001 ms). Le chemin `CPUID` reste éprouvé
+    par les seuls tests de l'hôte : QEMU 11.1 laisse la feuille 0x15 nulle
+    avec KVM (même avec `tsc-frequency`), et sans KVM jusqu'à `level=0x16`.
   *Décisions du jalon 1.3, APIC local (0.2.21)* :
   - *8259 masqués sans condition* (ports `0x21` et `0xA1`, convention
     PC/AT, non vérifiée dans une spécification à jour), avant toute

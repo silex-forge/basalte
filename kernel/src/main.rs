@@ -125,12 +125,16 @@ pub extern "sysv64" fn _start(boot_info: *const BootInfo) -> ! {
     selftest::stack_overflow();
     apic::mask_pic();
     let mode = apic::init(boot_info.rsdp);
-    let tsc_hz = timer::tsc_hz(boot_info);
+    let tsc = timer::tsc_frequency(boot_info);
+    println!("tsc: {tsc}");
+    let tsc_hz = tsc.hz();
     let tick_count = timer::tick_count(timer::calibrate(tsc_hz));
     println!("apic: {mode}, timer {TICK_HZ} Hz");
     timer::check(tick_count, tsc_hz);
     println!("timer: {CHECKED_TICKS} ticks");
     sync::check_interrupts_with_timer(tsc_hz);
+    #[cfg(feature = "selftest-tick-wall")]
+    selftest::tick_wall();
     println!("boot: ok");
     exit_qemu(ExitCode::Success)
 }
