@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.4.47 — 2026-12-08 · « Un fil qui se tue ne reprend jamais, prouvé »
+
+Jalon 1.5, preuve laissée en suspens en 0.4.44 :
+
+- L'issue du retour d'un appel système est décidée dans `silex-cap` (`Kernel::thread_after_call` → `AfterCall::End`, `Yield` ou `Resume`) : la fin du processus de l'appelant passe avant tout `need_resched`. Test de l'hôte ; le répartiteur la traite par un `match` exhaustif.
+- Toute entrée depuis l'anneau 3 (appel, exception) d'un fil dont le processus meurt panique (`entry: a thread of a dying process ran in ring 3`). Retirer la fin du fil au retour d'un appel qui tue son propre processus ne passait inaperçu d'aucun test (le fil repris fautait aussitôt sur son espace retiré) : la ligne `tree:` de `boot` et `kpti-*` le voit désormais.
+- Manuel (référence des messages, guide du développeur).
+
 ## 0.4.46 — 2026-12-08 · « Miri de silex-cap ramené sous quatre minutes »
 
 Jalon 1.5, tâche 7 (fin) :

@@ -31,6 +31,20 @@ pub const THREAD_FRAME_BYTES: u64 = 176;
 #[must_use = "une référence de fil se rend par Kernel::put_thread"]
 pub struct ThreadRef(pub(crate) u64);
 
+/// Sort du fil courant au retour d'un appel système
+/// ([`Kernel::thread_after_call`]). Le répartiteur la traite par un
+/// `match` exhaustif : aucune issue ne peut y être oubliée.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AfterCall {
+    /// Il reprend dans l'anneau 3.
+    Resume,
+    /// Il passe en bout de file, un fil plus urgent est élu.
+    Yield,
+    /// Son processus meurt : il est fini sans reprendre (son espace est
+    /// retiré, rien de lui ne doit plus s'exécuter).
+    End,
+}
+
 impl<M: Machine> Kernel<M> {
     /// Fil neuf du processus vivant `p`, payé par son compte, avec une zone
     /// XSAVE de `xsave_bytes` octets (1 à 2048, alignée sur 64 octets, mise
@@ -222,6 +236,21 @@ impl<M: Machine> Kernel<M> {
         self.queues[cpu]
             .best()
             .is_some_and(|b| silex_sched::preempt_on_wake(b, Some(self.band_of(current.0))))
+    }
+
+    /// Ce que devient le fil courant `current` du cœur `cpu` au retour d'un
+    /// appel servi en son nom : il finit si son processus meurt (l'appel
+    /// l'a tué, `process_kill` ou fermeture de la dernière poignée de
+    /// lui-même), même si un fil plus urgent attend ; sinon il cède à un
+    /// fil plus urgent (`need_resched`) ; sinon il reprend.
+    pub fn thread_after_call(&self, cpu: usize, current: &ThreadRef) -> AfterCall {
+        if self.thread_must_end(current) {
+            AfterCall::End
+        } else if self.thread_should_yield(cpu, current) {
+            AfterCall::Yield
+        } else {
+            AfterCall::Resume
+        }
     }
 
     /// Fils vivants du processus du fil `t` (lui compris).

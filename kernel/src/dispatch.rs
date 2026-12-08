@@ -19,7 +19,7 @@ use silex_abi::{
     ACCESS_EXECUTE, ACCESS_READ, ACCESS_WRITE, Error, IndexClamp, SUCCESS, Syscall, ThreadSpec,
 };
 use silex_boot_info::PHYS_OFFSET;
-use silex_cap::{End, Kernel, ProcessRef, REAP_STEP, ThreadRef, Waited};
+use silex_cap::{AfterCall, End, Kernel, ProcessRef, REAP_STEP, ThreadRef, Waited};
 use silex_paging::PhysAddr;
 use silex_trap::{TIMER_VECTOR, TrapFrame, USER_CODE_SELECTOR, USER_DATA_SELECTOR};
 
@@ -104,6 +104,7 @@ pub fn user_entry(frame: *mut TrapFrame) -> ! {
         }
         resume(f)
     }
+    ensure_alive();
     if f.vector == SYSCALL_VECTOR {
         syscall(f)
     }
@@ -421,29 +422,46 @@ fn syscall(f: &mut TrapFrame) -> ! {
         Ok(value) => (SUCCESS, value),
         Err(e) => (e.code(), 0),
     };
-    // Le processus de l'appelant meurt (`process_kill` ou `object_destroy`
-    // de lui-même) : le fil courant ne reprend pas. Un ancêtre tué ne tue
-    // l'appelant qu'au fil de son démontage (`thread_pick` ne l'élit plus).
-    if current.as_ref().is_some_and(|t| k.thread_must_end(t)) {
-        drop(current);
-        let t = CURRENT.lock().take().expect("entry: no current thread");
-        context::forget();
-        k.thread_finished(t);
-        run_next(guard)
-    }
-    // Un réveil a rendu prêt un fil plus prioritaire (`need_resched`) :
-    // le fil courant cède, son résultat déjà dans son cadre.
-    let yield_now = current
-        .as_ref()
-        .is_some_and(|t| k.thread_should_yield(CPU, t));
+    let after = k.thread_after_call(CPU, current.as_ref().expect("entry: no current thread"));
     drop(current);
-    if yield_now {
-        let t = CURRENT.lock().take().expect("entry: no current thread");
-        k.thread_ready(CPU, t);
-        run_next(guard)
+    match after {
+        // Le processus de l'appelant meurt (`process_kill` ou
+        // `object_destroy` de lui-même) : le fil courant ne reprend pas (son
+        // espace est retiré). Un ancêtre tué ne tue l'appelant qu'au fil de
+        // son démontage (`thread_pick` ne l'élit plus).
+        AfterCall::End => {
+            let t = CURRENT.lock().take().expect("entry: no current thread");
+            context::forget();
+            k.thread_finished(t);
+            run_next(guard)
+        }
+        // Un réveil a rendu prêt un fil plus prioritaire (`need_resched`) :
+        // le fil courant cède, son résultat déjà dans son cadre.
+        AfterCall::Yield => {
+            let t = CURRENT.lock().take().expect("entry: no current thread");
+            k.thread_ready(CPU, t);
+            run_next(guard)
+        }
+        AfterCall::Resume => {
+            drop(guard);
+            resume(f)
+        }
     }
-    drop(guard);
-    resume(f)
+}
+
+/// Un fil n'entre depuis l'anneau 3 (appel, exception) que si son
+/// processus vit : un fil dont le processus meurt n'est plus jamais élu ni
+/// repris ([`AfterCall::End`]). Un seul cœur : sur plusieurs (jalon 1.8),
+/// un autre cœur pourra tuer le processus d'un fil qui tourne ici, et ce
+/// contrôle deviendra une fin du fil au lieu d'une panique.
+fn ensure_alive() {
+    let guard = objects::KERNEL.lock();
+    let k = guard.as_ref().expect("entry: kernel not initialised");
+    let current = CURRENT.lock();
+    let t = current.as_ref().expect("entry: no current thread");
+    if k.thread_must_end(t) {
+        panic!("entry: a thread of a dying process ran in ring 3");
+    }
 }
 
 /// `thread_create(proc, spec)` (28) : la `ThreadSpec` est copiée de

@@ -44,7 +44,7 @@ mod thread;
 pub use aspace::Status;
 pub use notify::{Blocker, NO_DEADLINE, Waited};
 pub use process::{End, REAP_STEP, START_STEP};
-pub use thread::{THREAD_FRAME_BYTES, ThreadRef};
+pub use thread::{AfterCall, THREAD_FRAME_BYTES, ThreadRef};
 
 /// Ce que le noyau fournit : mémoire physique, trames, l'invalidation de
 /// la TLB, et le masquage des indices venus de l'espace utilisateur

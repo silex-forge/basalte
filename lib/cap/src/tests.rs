@@ -3699,6 +3699,41 @@ fn a_wake_in_a_more_urgent_band_makes_the_current_thread_yield() {
 }
 
 #[test]
+fn after_a_call_a_thread_resumes_yields_or_ends_and_ending_comes_first() {
+    let mut k = kernel(256);
+    let root = k.root();
+    let h = k.sys_process_create(&root, 64, 3, 0, 0).unwrap();
+    k.sys_process_start(&root, 0, h).unwrap();
+    let (_, t) = k
+        .sys_thread_create(&root, h, &spec(VA, VA + 16 * PAGE), 64)
+        .unwrap();
+    k.thread_ready(0, t);
+    let current = k.thread_pick(0).unwrap();
+    assert_eq!(k.thread_after_call(0, &current), AfterCall::Resume);
+    // Un fil de la bande 0 prêt : le fil courant (bande 3) cède.
+    let (_, urgent) = k
+        .sys_thread_create(
+            &root,
+            u64::from(silex_abi::INIT_SELF),
+            &spec(VA, VA + 16 * PAGE),
+            64,
+        )
+        .unwrap();
+    k.thread_ready(0, urgent);
+    assert_eq!(k.thread_after_call(0, &current), AfterCall::Yield);
+    // Son processus meurt pendant l'appel (comme `process_kill` de
+    // lui-même) : il ne reprend pas, même si un autre fil attend.
+    k.sys_process_kill(&root, h).unwrap();
+    assert_eq!(k.thread_after_call(0, &current), AfterCall::End);
+    k.thread_finished(current);
+    let urgent = k.thread_pick(0).unwrap();
+    k.thread_finished(urgent);
+    k.sys_handle_close(&root, h).unwrap();
+    settle(&mut k);
+    k.put(root);
+}
+
+#[test]
 fn a_thread_signals_its_end_notification_when_it_finishes() {
     let mut k = kernel(256);
     let root = k.root();
