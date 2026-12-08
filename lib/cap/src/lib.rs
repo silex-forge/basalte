@@ -32,6 +32,7 @@ use silex_abi::{DUPLICATE_SET_TAG, MAX_GENERATION, MAX_HANDLE_INDEX, info_word};
 
 mod aspace;
 mod interrupt;
+mod maps;
 mod memory;
 mod sys;
 mod thread;
@@ -111,9 +112,18 @@ pub mod layout {
     pub const P_FREE_SLOT: u64 = 120;
     pub const P_NEXT_INDEX: u64 = 128;
     pub const P_ASPACE: u64 = 136;
-    pub const P_MAPS: u64 = 144;
+    /// Nombre de projections ; leurs enregistrements, triés par adresse,
+    /// sont rangés dans au plus `MAP_INDEX_PAGES` pages de 512 mots
+    /// (trames débitées au processus) dont les adresses suivent
+    /// `P_MAP_INDEX`.
+    pub const P_MAP_COUNT: u64 = 144;
     pub const P_BAND: u64 = 152;
-    pub const P_SIZE: u64 = 160;
+    pub const P_MAP_INDEX: u64 = 160;
+    pub const P_SIZE: u64 = P_MAP_INDEX + 8 * MAP_INDEX_PAGES;
+    /// Pages de la table triée des projections : `MAX_MAPPINGS` / 512.
+    pub const MAP_INDEX_PAGES: u64 = silex_uspace::MAX_MAPPINGS / MAP_INDEX_ENTRIES;
+    /// Enregistrements par page de la table triée.
+    pub const MAP_INDEX_ENTRIES: u64 = 512;
     /// Genre du processus racine, jamais détruit.
     pub const KIND_ROOT: u64 = 1;
 
@@ -126,13 +136,16 @@ pub mod layout {
     pub const M_CACHE: u64 = 64;
     pub const M_BASE: u64 = 72;
     pub const M_OFFSET: u64 = 80;
-    pub const M_SIZE: u64 = 88;
+    /// Source (anonyme, ou la `Memory` elle-même) : projections qui ont au
+    /// moins une page inscriptible, dans tout processus. Le sceau exige 0.
+    pub const M_WRITERS: u64 = 88;
+    pub const M_SIZE: u64 = 96;
 
-    // Projection (enregistrement de slab, pas un objet) : suivante de la
-    // liste du processus, adresse, payeur (même place que `OWNER`), pages,
+    // Projection (enregistrement de slab, pas un objet) : pages
+    // inscriptibles, adresse, payeur (même place que `OWNER`), pages,
     // `Memory` tenue, droits `READ`/`WRITE`/`EXECUTE` de la poignée qui l'a
     // faite (borne de `memory_protect`).
-    pub const MAP_NEXT: u64 = 0;
+    pub const MAP_WPAGES: u64 = 0;
     pub const MAP_START: u64 = 8;
     pub const MAP_PAGES: u64 = 24;
     pub const MAP_MEM: u64 = 32;

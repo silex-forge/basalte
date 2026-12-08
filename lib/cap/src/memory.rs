@@ -171,11 +171,10 @@ impl<M: Machine> Kernel<M> {
         }
     }
 
-    /// Scelle la mémoire source de `mem`. Le jalon 1.5 l'appellera à la
-    /// première projection exécutable (refusée s'il existe une projection
-    /// inscriptible) ; dès 1.4, `memory_map` et `memory_protect` respectent
-    /// le sceau.
-    #[cfg_attr(not(test), expect(dead_code, reason = "appelée au jalon 1.5"))]
+    /// Scelle la mémoire source de `mem` : posé par la première projection
+    /// exécutable, acceptée seulement si aucune projection inscriptible de
+    /// la source n'existe (`M_WRITERS` nul) ; `memory_map` et
+    /// `memory_protect` refusent ensuite tout accès en écriture.
     pub(crate) fn seal(&mut self, mem: u64) {
         let src = self.source_of(mem);
         self.set_flag(src, FLAG_SEALED, true);

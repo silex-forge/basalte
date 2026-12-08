@@ -133,11 +133,15 @@ fn kernel_with_view(frames: usize, view: Option<u64>) -> Kernel<TestMachine> {
 /// invariant.
 fn check(k: &Kernel<TestMachine>, processes: &[&ProcessRef]) {
     let mut by_object: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
+    let mut writers: BTreeMap<u64, u64> = BTreeMap::new();
     for &&ProcessRef(p) in processes {
         if k.flags(p) & FLAG_DEAD != 0 {
             // Un mort n'a plus ni table, ni liste de cases libres, ni espace.
-            for field in [P_DIR, P_FREE_SLOT, P_NEXT_INDEX, P_ASPACE, P_MAPS] {
+            for field in [P_DIR, P_FREE_SLOT, P_NEXT_INDEX, P_ASPACE, P_MAP_COUNT] {
                 assert_eq!(k.r(p + field), 0);
+            }
+            for page in 0..MAP_INDEX_PAGES {
+                assert_eq!(k.r(p + P_MAP_INDEX + 8 * page), 0);
             }
             continue;
         }
@@ -155,10 +159,33 @@ fn check(k: &Kernel<TestMachine>, processes: &[&ProcessRef]) {
             );
         }
         let mut pages = 0;
-        let mut rec = k.r(p + P_MAPS);
-        while rec != 0 {
+        let mut previous_end = 0;
+        let n = k.map_count(p);
+        assert!(n <= silex_uspace::MAX_MAPPINGS);
+        for page in 0..MAP_INDEX_PAGES {
+            let used = page < n.div_ceil(MAP_INDEX_ENTRIES);
+            assert_eq!(
+                k.r(p + P_MAP_INDEX + 8 * page) != 0,
+                used,
+                "page {page} de la table"
+            );
+        }
+        for i in 0..n {
+            let rec = k.map_at(p, i);
+            let start = k.r(rec + MAP_START);
+            // Triée par adresse, sans chevauchement.
+            assert!(start >= previous_end, "table triée");
+            previous_end = k.map_end(rec);
             pages += k.r(rec + MAP_PAGES);
-            rec = k.r(rec + MAP_NEXT);
+            // Pages inscriptibles notées = pages inscriptibles des tables ;
+            // la source compte les projections qui en ont.
+            let writable = (0..k.r(rec + MAP_PAGES))
+                .filter(|&j| k.entry(p, start + j * PAGE).is_some_and(|e| e & 2 != 0))
+                .count() as u64;
+            assert_eq!(k.r(rec + MAP_WPAGES), writable, "pages inscriptibles");
+            if writable != 0 {
+                *writers.entry(k.source_of(k.r(rec + MAP_MEM))).or_default() += 1;
+            }
         }
         assert_eq!(leaves.len() as u64, pages, "pages présentes et projetées");
         for index in 1..k.r(p + P_NEXT_INDEX) {
@@ -169,6 +196,11 @@ fn check(k: &Kernel<TestMachine>, processes: &[&ProcessRef]) {
                 by_object.entry(obj).or_default().push(slot);
             }
         }
+    }
+    // Compte des projections inscriptibles de chaque source vue (les
+    // processus passés sont tous ceux qui projettent).
+    for (&src, &count) in &writers {
+        assert_eq!(k.r(src + M_WRITERS), count, "M_WRITERS de {src:#x}");
     }
     for (obj, slots) in by_object {
         let mut walked = Vec::new();
@@ -806,8 +838,9 @@ fn random_handle_operations_keep_every_list_consistent() {
                 }
                 10 => {
                     // Le plus souvent sur une projection existante.
-                    let rec = k.r(p.0 + P_MAPS);
-                    let (va, pages) = if rec != 0 && !rng.next().is_multiple_of(4) {
+                    let n = k.map_count(p.0);
+                    let (va, pages) = if n != 0 && !rng.next().is_multiple_of(4) {
+                        let rec = k.map_at(p.0, rng.next() % n);
                         (k.r(rec + MAP_START), k.r(rec + MAP_PAGES))
                     } else {
                         (va, pages)
@@ -1188,8 +1221,9 @@ fn memory_map_puts_the_frames_of_a_memory_in_the_tables_of_the_process() {
     let mo = k.lookup(&root, m).unwrap().object;
     let used = k.account(&cp).used;
     k.sys_memory_map(&root, child, m, VA, 1, 3, R | W).unwrap();
-    // Tables de niveaux 3, 2 et 1, et une page de slab pour la projection.
-    assert_eq!(k.account(&cp).used, used + 3 + 1);
+    // Tables de niveaux 3, 2 et 1, une page de slab pour la projection et
+    // une page de la table des projections.
+    assert_eq!(k.account(&cp).used, used + 3 + 1 + 1);
     for i in 0..3 {
         let e = k.translate(&cp, VA + i * PAGE).unwrap();
         assert_eq!(e & PTE_ADDRESS, k.back_frame(mo, 1 + i).unwrap());
@@ -1234,10 +1268,6 @@ fn memory_map_checks_rights_access_range_and_overlap_before_any_change() {
     assert_eq!(
         map(&mut k, weak_child, m, VA, 0, 1, R),
         Err(Error::AccessDenied)
-    );
-    assert_eq!(
-        map(&mut k, child, m, VA, 0, 1, R | X),
-        Err(Error::NotSupported)
     );
     assert_eq!(
         map(&mut k, child, m, VA, 0, 1, W),
@@ -1307,9 +1337,9 @@ fn a_destroyed_memory_stays_mapped_and_its_frames_come_back_at_the_last_unmap() 
     );
     k.sys_memory_unmap(&root, child, VA + 8 * PAGE, 1).unwrap();
     // Deux pages, leur nœud, la page de slab de l'objet `Memory` (racine),
-    // celle de la dernière projection (enfant) et les trois tables
-    // devenues vides (niveaux 3, 2 et 1).
-    assert_eq!(k.machine.free_frames(), free + 2 + 1 + 1 + 1 + 3);
+    // celle de la dernière projection (enfant), la page de sa table des
+    // projections, et les trois tables devenues vides (niveaux 3, 2 et 1).
+    assert_eq!(k.machine.free_frames(), free + 2 + 1 + 1 + 1 + 1 + 3);
     assert!(
         k.machine
             .flushed
@@ -1390,10 +1420,13 @@ fn memory_protect_never_goes_beyond_the_rights_of_the_projection() {
         k.sys_memory_protect(&root, child, VA + 7 * PAGE, 2, R),
         Err(Error::InvalidArgument)
     );
+    // Exécutable sur place alors que la source a une projection
+    // inscriptible (celle-ci) : refusé, le sceau attend un compte nul.
     assert_eq!(
         k.sys_memory_protect(&root, child, VA, 1, R | X),
-        Err(Error::NotSupported)
+        Err(Error::Busy)
     );
+    check(&k, &[&root, &cp]);
 }
 
 #[test]
@@ -1402,7 +1435,8 @@ fn a_projection_that_runs_out_of_quota_leaves_nothing_behind() {
     let root = k.root();
     // Base (3), slab de la projection (1), tables de niveaux 3, 2 et une
     // de niveau 1 : la seconde table de niveau 1 n'a plus de place.
-    let child = k.sys_process_create(&root, 3 + 1 + 3, 1, 0, 0).unwrap();
+    // Processus, page de slab, page de la table des projections, tables.
+    let child = k.sys_process_create(&root, 3 + 1 + 1 + 3, 1, 0, 0).unwrap();
     let cp = k.process_of(&root, child).unwrap();
     let m = k.sys_memory_create(&root, 2, 0, 0).unwrap();
     let mo = k.lookup(&root, m).unwrap().object;
@@ -2212,16 +2246,149 @@ fn a_read_only_memory_without_execute_is_not_mapped_executable() {
     k.put(root);
 }
 
+/// Nombre de projections inscriptibles de la source de la poignée `h`.
+fn writers(k: &Kernel<TestMachine>, root: &ProcessRef, h: u64) -> u64 {
+    let obj = k.lookup(root, h).unwrap().object;
+    k.r(k.source_of(obj) + M_WRITERS)
+}
+
 #[test]
-fn a_writable_memory_is_not_mapped_executable_before_the_seal_exists() {
-    let mut k = kernel(256);
+fn the_seal_waits_until_no_process_maps_the_source_writable() {
+    // Plan, « Projections exécutables » : P projette RW une fenêtre W de la
+    // source S, Q projette S en RX : refusé (`Busy`) ; P repasse W en R :
+    // accepté, S scellée, plus jamais inscriptible.
+    let mut k = kernel(512);
+    let root = k.root();
+    let pp = k.sys_process_create(&root, 64, 1, 0, 0).unwrap();
+    let qq = k.sys_process_create(&root, 64, 1, 0, 0).unwrap();
+    let (p, q) = (
+        k.process_of(&root, pp).unwrap(),
+        k.process_of(&root, qq).unwrap(),
+    );
+    let s = k.sys_memory_create(&root, 4, 0, 0).unwrap();
+    let w = k
+        .sys_memory_derive(&root, s, 1, 2, READ | WRITE | MAP, 0)
+        .unwrap();
+    k.sys_memory_map(&root, pp, w, VA, 0, 2, R | W).unwrap();
+    assert_eq!(writers(&k, &root, s), 1);
+    check(&k, &[&root, &p, &q]);
+    assert_eq!(
+        k.sys_memory_map(&root, qq, s, VA, 0, 4, R | X),
+        Err(Error::Busy)
+    );
+    // Une page de W en lecture seule : la projection garde une page
+    // inscriptible, le compte ne bouge pas.
+    k.sys_memory_protect(&root, pp, VA, 1, R).unwrap();
+    assert_eq!(writers(&k, &root, s), 1);
+    check(&k, &[&root, &p, &q]);
+    assert_eq!(
+        k.sys_memory_map(&root, qq, s, VA, 0, 4, R | X),
+        Err(Error::Busy)
+    );
+    k.sys_memory_protect(&root, pp, VA + PAGE, 1, R).unwrap();
+    assert_eq!(writers(&k, &root, s), 0);
+    check(&k, &[&root, &p, &q]);
+    k.sys_memory_map(&root, qq, s, VA, 0, 4, R | X).unwrap();
+    assert_eq!(k.translate(&q, VA).unwrap() & (1 << 63), 0, "exécutable");
+    check(&k, &[&root, &p, &q]);
+    // Scellée : plus aucun accès en écriture, par aucune poignée.
+    for h in [s, w] {
+        assert_eq!(
+            k.sys_memory_map(&root, pp, h, VA + 64 * PAGE, 0, 1, R | W),
+            Err(Error::AccessDenied)
+        );
+    }
+    assert_eq!(
+        k.sys_memory_protect(&root, pp, VA, 2, R | W),
+        Err(Error::AccessDenied)
+    );
+    check(&k, &[&root, &p, &q]);
+}
+
+#[test]
+fn unmapping_and_dying_give_the_writable_count_back() {
+    let mut k = kernel(512);
+    let root = k.root();
+    let pp = k.sys_process_create(&root, 64, 1, 0, 0).unwrap();
+    let p = k.process_of(&root, pp).unwrap();
+    let s = k.sys_memory_create(&root, 2, 0, 0).unwrap();
+    k.sys_memory_map(&root, pp, s, VA, 0, 1, R | W).unwrap();
+    k.sys_memory_map(&root, pp, s, VA + 4 * PAGE, 1, 1, R | W)
+        .unwrap();
+    assert_eq!(writers(&k, &root, s), 2);
+    k.sys_memory_unmap(&root, pp, VA, 1).unwrap();
+    assert_eq!(writers(&k, &root, s), 1);
+    check(&k, &[&root, &p]);
+    // Le processus meurt : sa dernière projection inscriptible part.
+    k.sys_object_destroy(&root, pp).unwrap();
+    assert_eq!(writers(&k, &root, s), 0);
+    k.put(p);
+    // Rien ne la projette plus en écriture : le sceau est permis.
+    let me = u64::from(silex_abi::INIT_SELF);
+    k.sys_memory_map(&root, me, s, VA, 0, 2, R | X).unwrap();
+    k.put(root);
+}
+
+#[test]
+fn arena_and_device_memory_are_never_executable() {
+    let mut k = kernel_with_arena(256);
     let root = k.root();
     let me = u64::from(silex_abi::INIT_SELF);
+    let arena = u64::from(silex_abi::INIT_DMA_ARENA);
+    assert!(matches!(
+        k.sys_memory_map(&root, me, arena, VA, 0, 1, R | X),
+        Err(Error::NotSupported | Error::AccessDenied)
+    ));
+    k.put(root);
+}
+
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "4 096 projections : une dizaine de minutes sous Miri ; exécuté par test-host"
+)]
+fn mappings_stay_sorted_and_the_one_past_max_mappings_is_exhausted() {
+    let mut k = kernel(1024);
+    let root = k.root();
+    let pp = k.sys_process_create(&root, 512, 1, 0, 0).unwrap();
+    let p = k.process_of(&root, pp).unwrap();
     let m = k.sys_memory_create(&root, 1, 0, 0).unwrap();
+    let max = silex_uspace::MAX_MAPPINGS;
+    // Dans l'ordre, sauf le début, le milieu et la fin, insérés ensuite :
+    // insertions aux trois sortes de places (peu de glissements : Miri).
+    let late = [0, max / 2, max - 1];
+    let order = (0..max).filter(|i| !late.contains(i)).chain(late);
+    for i in order {
+        k.sys_memory_map(&root, pp, m, VA + 2 * i * PAGE, 0, 1, R)
+            .unwrap();
+    }
+    assert_eq!(k.map_count(p.0), max);
+    check(&k, &[&root, &p]);
     assert_eq!(
-        k.sys_memory_map(&root, me, m, VA, 0, 1, R | X),
-        Err(Error::NotSupported)
+        k.sys_memory_map(&root, pp, m, VA + 2 * max * PAGE, 0, 1, R),
+        Err(Error::Exhausted)
     );
+    // Chevauchement trouvé par la table triée, au début, au milieu, à la
+    // fin.
+    for i in [0, max / 2, max - 1] {
+        assert_eq!(
+            k.sys_memory_map(&root, pp, m, VA + 2 * i * PAGE, 0, 1, R),
+            Err(Error::Busy)
+        );
+    }
+    // Un retrait au milieu rend une place.
+    k.sys_memory_unmap(&root, pp, VA + 2 * (max / 2) * PAGE, 1)
+        .unwrap();
+    k.sys_memory_map(&root, pp, m, VA + 2 * max * PAGE, 0, 1, R)
+        .unwrap();
+    check(&k, &[&root, &p]);
+    // 512 projections retirées : une page de la table revient.
+    let used = k.account(&p).used;
+    k.sys_memory_unmap(&root, pp, VA, 512).unwrap();
+    k.sys_memory_unmap(&root, pp, VA + 512 * PAGE, 512).unwrap();
+    check(&k, &[&root, &p]);
+    assert!(k.account(&p).used < used);
+    k.put(p);
     k.put(root);
 }
 

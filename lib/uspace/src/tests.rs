@@ -53,6 +53,38 @@ fn user_addresses_are_inside_the_bounds() {
     assert!(!is_user_address(0xFFFF_FFFF_8000_0000));
 }
 
+// ---- Table triée des projections (jalon 1.5, tâche 5) ----
+
+#[test]
+fn lower_bound_finds_the_first_key_not_below() {
+    let keys = [0x1_0000u64, 0x2_0000, 0x5_0000, 0x9_0000];
+    let at = |i: usize| keys[i];
+    assert_eq!(lower_bound(4, 0, at), 0);
+    assert_eq!(lower_bound(4, 0x1_0000, at), 0);
+    assert_eq!(lower_bound(4, 0x1_0001, at), 1);
+    assert_eq!(lower_bound(4, 0x5_0000, at), 2);
+    assert_eq!(lower_bound(4, 0x8_0000, at), 3);
+    assert_eq!(lower_bound(4, u64::MAX, at), 4);
+    assert_eq!(lower_bound(0, 7, |_| unreachable!()), 0);
+}
+
+#[test]
+fn a_search_among_max_mappings_takes_at_most_13_comparisons() {
+    // 4 097 réponses possibles (avant la première, …, après la dernière) :
+    // ⌈log2(4097)⌉ = 13 comparaisons au moins dans le pire cas.
+    assert_eq!(MAX_MAPPINGS, 4096);
+    let n = MAX_MAPPINGS as usize;
+    for key in [0, 1, 4095 * 2, 4096 * 2 + 1, 2 * 2047 + 1, u64::MAX] {
+        let mut comparisons = 0;
+        let i = lower_bound(n, key, |i| {
+            comparisons += 1;
+            i as u64 * 2
+        });
+        assert!(comparisons <= 13, "{comparisons} comparaisons pour {key}");
+        assert_eq!(i, (key.div_ceil(2) as usize).min(n));
+    }
+}
+
 // ---- PCID (jalon 1.5, tâche 3) ----
 
 #[test]

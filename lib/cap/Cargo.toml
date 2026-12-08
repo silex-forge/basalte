@@ -16,6 +16,7 @@ silex-apic = { path = "../apic" }
 silex-memobj = { path = "../memobj" }
 silex-quota = { path = "../quota" }
 silex-slab = { path = "../slab" }
+silex-uspace = { path = "../uspace" }
 
 [dev-dependencies]
 silex-slab = { path = "../slab", features = ["sim"] }

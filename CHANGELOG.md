@@ -1,5 +1,32 @@
 # Changelog
 
+## 0.4.26 — 2026-12-08 · « Projections triées, sceau sur compte nul »
+
+Jalon 1.5, tâche 5 : table des projections et sceau.
+
+- **`silex-uspace`** : `MAX_MAPPINGS` = 4096, et `lower_bound` (au plus
+  13 comparaisons pour 4096 clés). Le « 12 » du plan était impossible
+  (4097 réponses possibles) ; le plan est corrigé.
+- **`silex-cap`, table triée** (`maps.rs`) : les projections d'un
+  processus sont rangées par adresse dans au plus 8 pages de 512 mots,
+  débitées au processus et rendues quand la table rétrécit. Elles
+  remplacent la liste chaînée (`P_MAPS`, `MAP_NEXT`). Chevauchement,
+  retrait et protection passent par la dichotomie. Au-delà de 4096
+  projections : `Exhausted`. Une projection de 0 page est refusée.
+- **Compte des projections inscriptibles** : `MAP_WPAGES` par
+  projection, `M_WRITERS` sur la source. Il est tenu par `memory_map`,
+  `memory_protect` (page par page), `memory_unmap` et la mort d'un
+  espace.
+- **Sceau** : une projection ou une protection exécutable d'une mémoire
+  anonyme (ou d'une fenêtre) est refusée (`Busy`) tant que la source a
+  une projection inscriptible, la projection elle-même comprise. Une
+  fois acceptée, elle scelle la source. Arène et périphériques restent
+  `NotSupported`.
+- **Tests** : sceau du plan (P RW sur une fenêtre, Q RX refusé puis
+  accepté), comptes rendus au retrait et à la mort, 4096 projections
+  puis `Exhausted`. L'oracle `check` vérifie que la table est triée, les
+  pages de la table, les pages inscriptibles et `M_WRITERS`.
+
 ## 0.4.25 — 2026-12-08 · « Un PCID par espace »
 
 Jalon 1.5, tâche 5 : le cache de PCID est branché.

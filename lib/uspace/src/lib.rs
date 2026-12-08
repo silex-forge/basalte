@@ -72,6 +72,26 @@ pub const fn init_layout(image: u64, stack: u64, span: u64) -> Option<InitLayout
     Some(InitLayout { base, stack_top })
 }
 
+/// Projections d'un processus au plus (au-delà : `Exhausted`).
+pub const MAX_MAPPINGS: u64 = 4096;
+
+/// Premier indice `i` de `[0, len)` dont la clé `key_at(i)` n'est pas
+/// inférieure à `key` (`len` si aucune), les clés croissantes. Au plus
+/// ⌈log2(len + 1)⌉ appels de `key_at` : 13 pour [`MAX_MAPPINGS`]. Table
+/// triée des projections d'un espace (clé : adresse de début).
+pub fn lower_bound(len: usize, key: u64, mut key_at: impl FnMut(usize) -> u64) -> usize {
+    let (mut low, mut high) = (0, len);
+    while low < high {
+        let mid = low + (high - low) / 2;
+        if key_at(mid) < key {
+            low = mid + 1;
+        } else {
+            high = mid;
+        }
+    }
+    low
+}
+
 /// Cases du cache de PCID d'un cœur.
 pub const PCID_SLOTS: usize = 8;
 

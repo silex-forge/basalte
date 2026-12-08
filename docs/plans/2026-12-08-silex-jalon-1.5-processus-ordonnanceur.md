@@ -353,15 +353,20 @@ bhi <immune|hw|loop>, ssb <immune|exposed>`. Sous la fonctionnalité
   au plus 512 pages de tables parcourues ; `memory_protect` et
   `memory_unmap` d'une plage plus longue s'arrêtent à cette borne et
   rendent le nombre de pages traitées, l'appelant reprend à la suite ; les projections d'un
-  processus sont rangées dans une table triée par adresse
-  (`silex-uspace`, recherche et insertion logarithmiques, arbre B de
-  pages de slab payées par le processus) ; un processus a au plus
+  processus sont rangées dans une table triée par adresse (fait en
+  0.4.26 : tableau des enregistrements dans au plus 8 pages de 512 mots
+  débitées au processus, recherche par dichotomie
+  `silex_uspace::lower_bound` ; l'insertion et le retrait déplacent la
+  suite de la table, au plus 4 096 mots : plus léger qu'un arbre B, et
+  borné) ; un processus a au plus
   `MAX_MAPPINGS` = 4 096 projections (au-delà `Exhausted`), chacune
   débitée à son compte. Preuves : une projection de 4 Gio en un appel,
   sans entrée écrite ; 4 096 projections puis la 4 097e refusée ;
   compteur de travail du noyau de test (`TestMachine`) : jamais plus de
   512 entrées écrites par appel, quel que soit le nombre de projections ;
-  recherche dans 4 096 projections en au plus 12 comparaisons.
+  recherche dans 4 096 projections en au plus 13 comparaisons (4 097
+  réponses possibles : ⌈log2 4097⌉ = 13 ; le « 12 » d'origine était
+  impossible).
 - **Pages prises à la demande** : une faute de page utilisateur dans une
   projection d'une `Anonymous` dont la page n'a pas encore de trame et
   dont les droits permettent l'accès → trame mise à zéro, rangée dans la

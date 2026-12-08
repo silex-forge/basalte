@@ -41,6 +41,9 @@ const fn index(va: u64, level: u32) -> u64 {
     (va >> (12 + 9 * (level - 1))) & 0x1FF
 }
 
+/// Bit « inscriptible » d'une entrée de page (SDM vol. 3A, 4.5).
+const PTE_WRITABLE: u64 = 1 << 1;
+
 /// Droits d'une `Memory` qui comptent pour une projection.
 const MAPPABLE: Rights = Rights::READ.union(Rights::WRITE).union(Rights::EXECUTE);
 
@@ -167,17 +170,29 @@ impl<M: Machine> Kernel<M> {
         }
     }
 
-    /// Vrai si une projection de `p` touche `[start, end)`.
+    /// Vrai si une projection de `p` touche `[start, end)` (`start` <
+    /// `end`) : la table est triée et sans chevauchement, seules la
+    /// projection qui précède `start` et celle qui suit peuvent toucher.
     fn overlaps(&self, p: u64, start: u64, end: u64) -> bool {
-        let mut rec = self.r(p + P_MAPS);
-        while rec != 0 {
-            let s = self.r(rec + MAP_START);
-            if s < end && start < s + self.r(rec + MAP_PAGES) * PAGE {
-                return true;
-            }
-            rec = self.r(rec + MAP_NEXT);
+        let i = self.map_lower_bound(p, start);
+        (i > 0 && self.map_end(self.map_at(p, i - 1)) > start)
+            || (i < self.map_count(p) && self.r(self.map_at(p, i) + MAP_START) < end)
+    }
+
+    /// La projection `rec` a désormais `pages` pages inscriptibles : la
+    /// source de sa `Memory` compte les projections qui en ont au moins
+    /// une (`M_WRITERS`, condition du sceau).
+    fn set_writable_pages(&mut self, rec: u64, pages: u64) {
+        let old = self.r(rec + MAP_WPAGES);
+        self.w(rec + MAP_WPAGES, pages);
+        if (old == 0) != (pages == 0) {
+            let src = self.source_of(self.r(rec + MAP_MEM));
+            let writers = self.r(src + M_WRITERS);
+            self.w(
+                src + M_WRITERS,
+                if pages == 0 { writers - 1 } else { writers + 1 },
+            );
         }
-        false
     }
 
     /// Trame (ou adresse physique) de la page `index` de `mem`, seul
@@ -235,10 +250,18 @@ impl<M: Machine> Kernel<M> {
         if self.r(p + P_ASPACE) == 0 {
             return Err(Error::BadState);
         }
+        if pages == 0 {
+            return Err(Error::InvalidArgument);
+        }
         if self.overlaps(p, va, end) {
             return Err(Error::Busy);
         }
         let rec = self.new_record(p, MAP_SIZE)?;
+        let at = self.map_lower_bound(p, va);
+        if let Err(e) = self.map_insert(p, at, rec) {
+            self.free_record(rec);
+            return Err(e);
+        }
         let cache = Cache::from_u64(self.r(mem + M_CACHE)).unwrap_or(Cache::Uncached);
         for i in 0..pages {
             let page = va + i * PAGE;
@@ -251,6 +274,7 @@ impl<M: Machine> Kernel<M> {
                 Err(e) => {
                     self.clear_pages(p, va, i);
                     self.prune(p, va, end);
+                    self.map_remove(p, at, at + 1);
                     self.free_record(rec);
                     return Err(e);
                 }
@@ -260,9 +284,13 @@ impl<M: Machine> Kernel<M> {
         self.w(rec + MAP_PAGES, pages);
         self.w(rec + MAP_MEM, mem);
         self.w(rec + MAP_ALLOWED, u64::from((mc.rights & MAPPABLE).bits()));
-        self.w(rec + MAP_NEXT, self.r(p + P_MAPS));
-        self.w(p + P_MAPS, rec);
         self.hold(mem);
+        if access & ACCESS_WRITE != 0 {
+            self.set_writable_pages(rec, pages);
+        }
+        if access & ACCESS_EXECUTE != 0 {
+            self.seal(mem);
+        }
         Ok(())
     }
 
@@ -279,31 +307,23 @@ impl<M: Machine> Kernel<M> {
         let caller = self.live(caller)?;
         let p = self.target(caller, proc, Rights::MAP)?;
         let end = user_range(va, pages)?;
-        let mut rec = self.r(p + P_MAPS);
-        while rec != 0 {
-            let s = self.r(rec + MAP_START);
-            let e = s + self.r(rec + MAP_PAGES) * PAGE;
-            if s < end && va < e && (s < va || e > end) {
-                return Err(Error::InvalidArgument);
-            }
-            rec = self.r(rec + MAP_NEXT);
+        // Projections qui commencent dans la plage : `[lo, hi)`. Celle qui
+        // précède ne doit pas y entrer, la dernière ne doit pas en sortir.
+        let lo = self.map_lower_bound(p, va);
+        let hi = self.map_lower_bound(p, end);
+        if lo > 0 && self.map_end(self.map_at(p, lo - 1)) > va
+            || hi > lo && self.map_end(self.map_at(p, hi - 1)) > end
+        {
+            return Err(Error::InvalidArgument);
         }
-        let mut link = p + P_MAPS;
-        let mut rec = self.r(link);
-        while rec != 0 {
-            let next = self.r(rec + MAP_NEXT);
-            let s = self.r(rec + MAP_START);
-            if s >= va && s < end {
-                self.w(link, next);
-                let n = self.r(rec + MAP_PAGES);
-                self.clear_pages(p, s, n);
-                self.prune(p, s, s + n * PAGE);
-                self.drop_mapping(rec);
-            } else {
-                link = rec + MAP_NEXT;
-            }
-            rec = next;
+        for i in lo..hi {
+            let rec = self.map_at(p, i);
+            let (s, n) = (self.r(rec + MAP_START), self.r(rec + MAP_PAGES));
+            self.clear_pages(p, s, n);
+            self.prune(p, s, s + n * PAGE);
+            self.drop_mapping(rec);
         }
+        self.map_remove(p, lo, hi);
         self.drain();
         Ok(())
     }
@@ -325,55 +345,81 @@ impl<M: Machine> Kernel<M> {
         check_access(access)?;
         let end = user_range(va, pages)?;
         let wanted = rights_of_access(access);
+        // Projections qui touchent la plage : `[first, last)`.
+        let mut first = self.map_lower_bound(p, va);
+        if first > 0 && self.map_end(self.map_at(p, first - 1)) > va {
+            first -= 1;
+        }
+        let last = self.map_lower_bound(p, end);
         let mut covered = 0;
-        let mut rec = self.r(p + P_MAPS);
-        while rec != 0 {
-            let s = self.r(rec + MAP_START);
-            let e = s + self.r(rec + MAP_PAGES) * PAGE;
-            if s < end && va < e {
-                let allowed = Rights::from_bits(self.r(rec + MAP_ALLOWED)).unwrap_or(Rights::NONE);
-                let mem = self.r(rec + MAP_MEM);
-                if !wanted.is_subset_of(allowed)
-                    || access & ACCESS_WRITE != 0 && !self.writable(mem)
-                {
-                    return Err(Error::AccessDenied);
-                }
-                self.executable(mem, access)?;
-                covered += (e.min(end) - s.max(va)) / PAGE;
+        for i in first..last {
+            let rec = self.map_at(p, i);
+            let (s, e) = (self.r(rec + MAP_START), self.map_end(rec));
+            let allowed = Rights::from_bits(self.r(rec + MAP_ALLOWED)).unwrap_or(Rights::NONE);
+            let mem = self.r(rec + MAP_MEM);
+            if !wanted.is_subset_of(allowed) || access & ACCESS_WRITE != 0 && !self.writable(mem) {
+                return Err(Error::AccessDenied);
             }
-            rec = self.r(rec + MAP_NEXT);
+            self.executable(mem, access)?;
+            covered += (e.min(end) - s.max(va)) / PAGE;
         }
         if covered != pages {
             return Err(Error::InvalidArgument);
         }
         let root = self.r(p + P_ASPACE);
-        for i in 0..pages {
-            let page = va + i * PAGE;
-            if let Some(slot) = self.leaf_slot(p, page) {
-                let e = self.r(slot);
-                self.w(slot, pte(frame_of(e), access, cache_of(e)));
-                self.machine.invalidate(root, page);
+        for i in first..last {
+            let rec = self.map_at(p, i);
+            let (s, e) = (self.r(rec + MAP_START), self.map_end(rec));
+            let mut writable = self.r(rec + MAP_WPAGES);
+            let mut page = s.max(va);
+            while page < e.min(end) {
+                if let Some(slot) = self.leaf_slot(p, page) {
+                    let old = self.r(slot);
+                    let was = old & PTE_WRITABLE != 0;
+                    let now = access & ACCESS_WRITE != 0;
+                    self.w(slot, pte(frame_of(old), access, cache_of(old)));
+                    self.machine.invalidate(root, page);
+                    if was && !now {
+                        writable -= 1;
+                    } else if now && !was {
+                        writable += 1;
+                    }
+                }
+                page += PAGE;
+            }
+            self.set_writable_pages(rec, writable);
+            if access & ACCESS_EXECUTE != 0 {
+                self.seal(self.r(rec + MAP_MEM));
             }
         }
         Ok(())
     }
 
-    /// Contrôle d'une projection exécutable de `mem` : une `Memory` qu'on
-    /// ne peut plus projeter en écriture (genre `ReadOnlyRam`, ou source
-    /// scellée) peut l'être ; une `Memory` inscriptible attend le sceau
-    /// (compte des projections inscriptibles, tâche 5 du jalon 1.5) :
-    /// `NotSupported`. Jamais une trame à la fois inscriptible et
-    /// exécutable.
+    /// Contrôle d'une projection exécutable de `mem` (règle de 1.2, 6.3 :
+    /// jamais une trame à la fois inscriptible et exécutable, dans aucun
+    /// processus) : une `ReadOnlyRam` ou une source déjà scellée peut
+    /// l'être ; une mémoire anonyme (ou une fenêtre) le peut si aucune
+    /// projection inscriptible de sa source n'existe (`Busy` sinon), et
+    /// l'appelant la scelle une fois la projection faite ; arène et
+    /// périphériques jamais (`NotSupported`).
     fn executable(&self, mem: u64, access: u64) -> Result<(), Error> {
-        if access & ACCESS_EXECUTE != 0 && self.writable(mem) {
-            return Err(Error::NotSupported);
+        if access & ACCESS_EXECUTE == 0 || !self.writable(mem) {
+            return Ok(());
         }
-        Ok(())
+        match self.mem_kind(mem) {
+            Kind::Anonymous | Kind::Window if self.r(self.source_of(mem) + M_WRITERS) == 0 => {
+                Ok(())
+            }
+            Kind::Anonymous | Kind::Window => Err(Error::Busy),
+            _ => Err(Error::NotSupported),
+        }
     }
 
-    /// Rend l'enregistrement `rec` et relâche sa `Memory`.
+    /// Rend l'enregistrement `rec` (sorti de la table) et relâche sa
+    /// `Memory`.
     fn drop_mapping(&mut self, rec: u64) {
         let mem = self.r(rec + MAP_MEM);
+        self.set_writable_pages(rec, 0);
         self.free_record(rec);
         self.release(mem);
     }
@@ -385,13 +431,12 @@ impl<M: Machine> Kernel<M> {
         if root == 0 {
             return;
         }
-        let mut rec = self.r(p + P_MAPS);
-        while rec != 0 {
-            let next = self.r(rec + MAP_NEXT);
+        let n = self.map_count(p);
+        for i in 0..n {
+            let rec = self.map_at(p, i);
             self.drop_mapping(rec);
-            rec = next;
         }
-        self.w(p + P_MAPS, 0);
+        self.map_remove(p, 0, n);
         for i4 in 0..256 {
             let e4 = self.r(root + 8 * i4);
             if e4 & 1 == 0 {
