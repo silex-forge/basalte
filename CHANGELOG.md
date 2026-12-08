@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.4.20 — 2026-12-08 · « Un `syscall` sous `USER_TOP` ne fait plus paniquer le noyau »
+
+Correctif de sécurité (relecture des tâches 1 à 4 du jalon 1.5, I1).
+
+- **Défaut corrigé** : un `syscall` placé dans les deux derniers octets de
+  la dernière page projetable rend `rip = USER_TOP` ; `exit_to_user`
+  paniquait sur `rip >= USER_TOP`. Tout processus pouvait arrêter le
+  système d'une instruction.
+- **Noyau** : `exit_to_user` ne refuse plus qu'un `rip` non canonique
+  (≥ 2^47), que le processeur ne rend jamais (seul un défaut du noyau y
+  mène ; panique `entry: return to non-canonical <adresse>`). `USER_TOP`
+  sort par `iretq` (la garde de `sysretq` reste `rcx < USER_TOP`) et la
+  faute d'exécution arrive à l'anneau 3. Revue des autres contrôles du
+  chemin de sortie : `cs`, `ss` et `rflags` sont forcés ou assainis, sans
+  panique ; aucune autre valeur venue de l'utilisateur n'atteint une
+  panique (le cas d'un `rsp` non canonique rendu par `iretq` reste à la
+  passe de correctifs, mineur 1 de la relecture).
+- **Autotest de l'anneau 3** : deux étapes de plus — `syscall` à
+  `USER_TOP - 2` (cadre de vecteur 256, `rip = rcx = USER_TOP`), puis
+  faute de page de l'anneau 3 sur `USER_TOP`. L'ancien garde fait échouer
+  `boot` et `kpti-on` en panique.
+
 ## 0.4.19 — 2026-12-08 · « Retrait d'une table vide : l'entrée de racine quitte aussi la vue utilisateur »
 
 Correctif de sécurité (relecture des tâches 1 à 4 du jalon 1.5, C1).

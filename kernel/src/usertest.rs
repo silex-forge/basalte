@@ -16,7 +16,12 @@
 //! 4. `hlt` : instruction privilégiée, `#GP` venu de l'anneau 3 ;
 //!    reprise par `iretq` sur une seconde lecture de la page du noyau, qui
 //!    doit fauter de même ;
-//! 5. boucle : le battement de la minuterie l'interrompt depuis l'anneau
+//! 5. `syscall` placé dans les deux derniers octets de la dernière page
+//!    projetable (sous `USER_TOP`) : `rip` rendu = `USER_TOP`, sortie par
+//!    `iretq` ;
+//! 6. l'exécution à `USER_TOP` faute à l'anneau 3 (jamais de panique du
+//!    noyau) ; reprise sur la boucle ;
+//! 7. boucle : le battement de la minuterie l'interrompt depuis l'anneau
 //!    3, fin de l'autotest.
 //!
 //! Chaque entrée inattendue, ou un écart, termine l'autotest en panique qui
@@ -41,6 +46,11 @@ use crate::{frames, objects, takeover, usercopy};
 const CODE_VA: u64 = 0x40_0000;
 const STACK_VA: u64 = 0x80_0000;
 const STACK_TOP: u64 = STACK_VA + 4096;
+/// Dernière page projetable : un `syscall` dans ses deux derniers octets.
+const TOP_VA: u64 = silex_uspace::USER_TOP - 4096;
+const TOP_SYSCALL: u64 = silex_uspace::USER_TOP - 2;
+/// Étape de la boucle finale.
+const SPIN_STAGE: u8 = 7;
 /// Page projetée puis retirée, seule dans l'entrée 3 de la racine.
 const LONE_VA: u64 = 3 << 39;
 
@@ -219,13 +229,13 @@ static FRAME: Shared<TrapFrame> = Shared(UnsafeCell::new(TrapFrame {
     ss: 0,
 }));
 
-/// Étape attendue (0 à 5).
+/// Étape attendue (0 à `SPIN_STAGE`).
 static STAGE: AtomicU8 = AtomicU8::new(0);
 /// Interruptions servies pendant que le programme tournait.
 static INTERRUPTS: AtomicUsize = AtomicUsize::new(0);
 
 /// Écarts possibles, rendus par `silex_user_test_leave` (indice + 1).
-const FAILURES: [&str; 12] = [
+const FAILURES: [&str; 14] = [
     "unexpected entry",
     "first syscall frame",
     "usercopy read of the user stack",
@@ -238,6 +248,8 @@ const FAILURES: [&str; 12] = [
     "privileged instruction did not fault",
     "timer interrupt frame",
     "usercopy outside the user range",
+    "syscall below USER_TOP",
+    "fetch at USER_TOP did not fault in ring 3",
 ];
 
 /// Lance le programme de test et vérifie chacune de ses entrées ; panique
@@ -249,6 +261,16 @@ pub fn run() {
     let root = k.root();
     let start = (k.account(&root), frames::counts().0);
     let code = frames::alloc_zeroed(0).unwrap_or_else(|| panic!("entry: no frame"));
+    let top = frames::alloc_zeroed(0).unwrap_or_else(|| panic!("entry: no frame"));
+    // SAFETY: trame prise à l'instant, à personne d'autre, projetée
+    // inscriptible dans la projection physique ; deux octets à la fin.
+    unsafe {
+        core::ptr::copy_nonoverlapping(
+            [0x0F_u8, 0x05].as_ptr(),
+            (PHYS_OFFSET + top.as_u64() + 4094) as *mut u8,
+            2,
+        );
+    }
     let probe = (&raw const silex_user_probe) as usize;
     let len = (&raw const silex_user_probe_end) as usize - probe;
     // SAFETY: la trame vient d'être prise, à personne d'autre, projetée
@@ -274,6 +296,9 @@ pub fn run() {
     let text = k
         .read_only_memory(&root, code.as_u64(), 1, rights)
         .unwrap_or_else(|_| fail("read_only_memory"));
+    let top_text = k
+        .read_only_memory(&root, top.as_u64(), 1, rights)
+        .unwrap_or_else(|_| fail("read_only_memory"));
     let stack = k
         .sys_memory_create(&root, 1, 0, 0)
         .unwrap_or_else(|_| fail("memory_create"));
@@ -295,6 +320,16 @@ pub fn run() {
             0,
             1,
             ACCESS_READ | ACCESS_WRITE,
+        )
+        .is_err()
+        || k.sys_memory_map(
+            &root,
+            child,
+            top_text,
+            TOP_VA,
+            0,
+            1,
+            ACCESS_READ | ACCESS_EXECUTE,
         )
         .is_err()
     {
@@ -349,12 +384,14 @@ pub fn run() {
     let root = k.root();
     if k.sys_object_destroy(&root, child).is_err()
         || k.sys_handle_close(&root, text).is_err()
+        || k.sys_handle_close(&root, top_text).is_err()
         || k.sys_handle_close(&root, stack).is_err()
     {
         fail("teardown");
     }
     k.put(cp);
     frames::free(code, 0);
+    frames::free(top, 0);
     if (k.account(&root), frames::counts().0) != start {
         fail("account or free frames not restored");
     }
@@ -393,7 +430,7 @@ pub fn entered(f: &mut TrapFrame, interrupted: bool) -> ! {
     let hardware = f.cs == user_cs && f.ss == user_ss;
     if interrupted {
         INTERRUPTS.fetch_add(1, Ordering::Relaxed);
-        if stage == 5 && f.vector == u64::from(TIMER_VECTOR) {
+        if stage == SPIN_STAGE && f.vector == u64::from(TIMER_VECTOR) {
             let spin = user_address(&raw const silex_user_probe_spin);
             let end = user_address(&raw const silex_user_probe_end);
             if !hardware || !(spin..end).contains(&f.rip) || f.rsp != STACK_TOP {
@@ -404,7 +441,9 @@ pub fn entered(f: &mut TrapFrame, interrupted: bool) -> ! {
         // Le programme est arrivé à la boucle sans l'entrée attendue : la
         // lecture du noyau ou l'instruction privilégiée n'a pas fauté.
         let spin = user_address(&raw const silex_user_probe_spin);
-        if stage < 5 && (spin..user_address(&raw const silex_user_probe_end)).contains(&f.rip) {
+        if stage < SPIN_STAGE
+            && (spin..user_address(&raw const silex_user_probe_end)).contains(&f.rip)
+        {
             failed(if stage == 3 { 9 } else { 8 });
         }
         resume(f);
@@ -438,11 +477,30 @@ pub fn entered(f: &mut TrapFrame, interrupted: bool) -> ! {
             && f.error_code & (PF_PRESENT | PF_USER) == kernel_read_code()
             && f.rip == user_address(&raw const silex_user_probe_read_kernel_again) =>
         {
-            f.rip = user_address(&raw const silex_user_probe_spin);
+            f.rip = TOP_SYSCALL;
             STAGE.store(5, Ordering::SeqCst);
             resume(f)
         }
         4 => failed(8),
+        // `syscall` à `USER_TOP - 2` : `rip` rendu = `USER_TOP`, hors de la
+        // sortie par `sysretq` ; reprise par `iretq`, sans panique.
+        5 if f.vector == SYSCALL_VECTOR && f.rip == silex_uspace::USER_TOP && f.rcx == f.rip => {
+            STAGE.store(6, Ordering::SeqCst);
+            resume(f)
+        }
+        5 => failed(12),
+        // L'exécution à `USER_TOP` (jamais projetable) : faute de page de
+        // l'anneau 3, sur l'instruction elle-même.
+        6 if f.vector == u64::from(PAGE_FAULT)
+            && hardware
+            && f.error_code & PF_USER != 0
+            && f.rip == silex_uspace::USER_TOP =>
+        {
+            f.rip = user_address(&raw const silex_user_probe_spin);
+            STAGE.store(SPIN_STAGE, Ordering::SeqCst);
+            resume(f)
+        }
+        6 => failed(13),
         _ => failed(0),
     }
 }

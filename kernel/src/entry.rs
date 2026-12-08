@@ -122,6 +122,11 @@ pub const fn user_rflags(saved: u64) -> u64 {
 
 const _: () = assert!(size_of::<TrapFrame>() == 176);
 
+/// Fin (exclue) de la moitié basse canonique (adresses sur 48 bits, SDM
+/// vol. 1, 3.3.7.1).
+const CANONICAL_USER_END: u64 = 1 << 47;
+const _: () = assert!(USER_TOP < CANONICAL_USER_END);
+
 // Points d'entrée des 256 vecteurs (16 octets chacun : une page), le
 // chemin commun, celui des piles de secours, l'entrée de `syscall` et les
 // sorties. Tout est dans `.entry.text`.
@@ -582,7 +587,7 @@ extern "sysv64" fn user_trap(frame: *mut TrapFrame) -> ! {
 ///
 /// `frame` désigne une `TrapFrame` vivante, dans la projection physique
 /// ou dans les données du noyau, dont `cs` et `ss` sont les sélecteurs
-/// utilisateur (niveau 3) et `rip` une adresse utilisateur ; l'espace
+/// utilisateur (niveau 3) et `rip` canonique de la moitié basse ; l'espace
 /// d'adressage du fil est chargé (vue du noyau) et `CR3` de sa vue
 /// utilisateur est écrit dans le bloc d'entrée (tables isolées) ;
 /// interruptions masquées.
@@ -591,9 +596,14 @@ pub unsafe fn exit_to_user(frame: *mut TrapFrame) -> ! {
     // vivante.
     let rip = unsafe { (*frame).rip };
     // `iretq` vers un `rip` non canonique lèverait `#GP` à l'anneau 0,
-    // `GS` et `CR3` déjà ceux de l'utilisateur : refusé avant.
-    if rip >= USER_TOP {
-        panic!("entry: return to {rip:#x}, outside the user space");
+    // `GS` et `CR3` déjà ceux de l'utilisateur : refusé avant. Un `rip`
+    // venu du processeur est toujours canonique (au pire `USER_TOP`, après
+    // un `syscall` dans les deux derniers octets de la dernière page
+    // projetable : sortie par `iretq`, la faute arrive à l'anneau 3) ; un
+    // `rip` écrit par le noyau est contrôlé par l'appel qui le fournit.
+    // Seul un défaut du noyau mène donc ici.
+    if rip >= CANONICAL_USER_END {
+        panic!("entry: return to non-canonical {rip:#x}");
     }
     set_frame(frame);
     prepare_views();
