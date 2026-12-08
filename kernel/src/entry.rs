@@ -894,6 +894,7 @@ pub fn prepare_views() {
     if !fresh {
         user |= NOFLUSH;
     }
+    crate::pcid::note_user_load(user);
     block_write(B_USER_CR3, user);
 }
 

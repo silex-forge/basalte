@@ -319,7 +319,12 @@ fn fsgsbase_probe() {
     // Lecture de la page dans l'espace de la racine : sa traduction entre
     // dans le TLB sous le PCID de l'espace (vue du noyau).
     let kernel = takeover::active_root();
+    let start = pcid::flushes();
     takeover::load_space(PhysAddr::new(space));
+    // Case reprise : chargée avec `NOFLUSH` (rien d'émis sans).
+    if pcid && pcid::flushes() != start {
+        panic!("pcid: a reused slot was loaded with a flush");
+    }
     let mut byte = [0u8; 1];
     let before = usercopy::copy_from_user(&mut byte, PROBE_VA);
     takeover::load_root(kernel);
@@ -335,12 +340,27 @@ fn fsgsbase_probe() {
         panic!("pcid: an unmap in an inactive space kept its slot");
     }
     // Rechargé, l'espace ne doit plus traduire la page retirée : une case
-    // reprise avec `NOFLUSH` la lirait encore.
+    // reprise avec `NOFLUSH` la lirait encore. Preuve déterministe : le
+    // chargement a réellement émis une écriture de `CR3` sans `NOFLUSH`
+    // (compteur tenu sur la valeur écrite) ; la relecture, qui dépend de ce
+    // que la TLB matérielle garde, la complète.
+    let start = pcid::flushes();
     takeover::load_space(PhysAddr::new(space));
+    if pcid && pcid::flushes().0 != start.0 + 1 {
+        panic!("pcid: the reload after an inactive unmap did not flush");
+    }
     let after = usercopy::copy_from_user(&mut byte, PROBE_VA);
     takeover::load_root(kernel);
     if after.is_ok() {
         panic!("pcid: a stale translation survived the unmap");
+    }
+    if pcid {
+        let (k, u) = pcid::flushes();
+        println!(
+            "pcid: reused slot kept, reload after an inactive unmap flushed ({k} kernel, {u} user flushes)"
+        );
+    } else {
+        println!("pcid: off");
     }
     frames::free(code, 0);
     match exit {

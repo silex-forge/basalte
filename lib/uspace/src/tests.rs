@@ -1,3 +1,5 @@
+extern crate std;
+
 use super::*;
 
 #[test]
@@ -327,4 +329,204 @@ fn an_init_image_too_large_for_its_range_is_refused() {
     assert_eq!(init_layout(0, 0, GIB + 1), None);
     assert_eq!(init_layout(0, 0, 0), None);
     assert_eq!(init_layout(0, 0, u64::MAX), None);
+}
+
+// ---- Cache de PCID contre un modèle de TLB ----
+
+/// TLB simulée : chaque entrée est la traduction de la page `va` de
+/// l'espace `root`, à la génération `generation` de sa projection, rangée
+/// sous l'étiquette `tag` (PCID ; `| 0x800` pour la vue utilisateur).
+/// Une page du noyau (`KERNEL_VA`) est commune à tous les espaces.
+struct Tlb {
+    entries: std::vec::Vec<(u16, u64, u64, u64)>,
+}
+
+const USER_TAG: u16 = 0x800;
+const KERNEL_VA: u64 = 99;
+const ROOTS: u64 = 12;
+const PAGES: u64 = 4;
+
+/// Générateur xorshift : suites reproductibles, sans dépendance.
+struct Rng(u64);
+
+impl Rng {
+    fn below(&mut self, n: u64) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0 % n
+    }
+}
+
+/// Le cœur simulé : le cache sous test, la TLB, l'état des projections, et
+/// la règle d'une sortie (vidage demandé par le cache, ou `INVPCID`).
+struct Core {
+    cache: PcidCache,
+    tlb: Tlb,
+    /// Génération de chaque page de chaque espace ; `KERNEL_VA` à part.
+    generation: std::collections::BTreeMap<(u64, u64), u64>,
+    kernel_generation: u64,
+    active: u64,
+    tag: u16,
+    invpcid: bool,
+    /// Accès servis par la TLB (preuve que le modèle exerce les reprises).
+    hits: u64,
+}
+
+impl Core {
+    fn current(&self, root: u64, va: u64) -> u64 {
+        if va == KERNEL_VA {
+            self.kernel_generation
+        } else {
+            self.generation.get(&(root, va)).copied().unwrap_or(0)
+        }
+    }
+
+    fn flush_tag(&mut self, tag: u16) {
+        self.tlb.entries.retain(|e| e.0 != tag);
+    }
+
+    fn invlpg(&mut self, tag: u16, va: u64) {
+        self.tlb.entries.retain(|e| !(e.0 == tag && e.2 == va));
+    }
+
+    /// `mov cr3` vers l'espace `root` (vue du noyau).
+    fn load(&mut self, root: u64) {
+        let p = self.cache.assign(root);
+        if p.fresh {
+            self.flush_tag(p.pcid);
+        }
+        self.active = root;
+        self.tag = p.pcid;
+    }
+
+    /// Accès à `va` sous l'étiquette `tag` : une entrée présente doit être
+    /// celle de l'espace actif, à la génération courante.
+    fn access(&mut self, tag: u16, va: u64) {
+        let want = self.current(self.active, va);
+        let hit = self
+            .tlb
+            .entries
+            .iter()
+            .find(|e| e.0 == tag && e.2 == va)
+            .copied();
+        match hit {
+            Some((_, root, _, generation)) => {
+                assert!(
+                    va == KERNEL_VA || root == self.active,
+                    "page {va} de l'espace {root} lue depuis {}",
+                    self.active
+                );
+                assert_eq!(generation, want, "traduction périmée de la page {va}");
+                self.hits += 1;
+            }
+            None => self.tlb.entries.push((tag, self.active, va, want)),
+        }
+    }
+
+    /// Sortie vers la vue utilisateur, accès, retour au noyau.
+    fn user_access(&mut self, va: u64) {
+        let p = self
+            .cache
+            .user_view(self.active)
+            .expect("espace actif en cache");
+        assert_eq!(p.pcid, self.tag);
+        let tag = p.pcid | USER_TAG;
+        if p.fresh {
+            self.flush_tag(tag);
+        }
+        self.access(tag, va);
+    }
+
+    /// Page `va` retirée de l'espace `root`.
+    fn unmap(&mut self, root: u64, va: u64) {
+        *self.generation.entry((root, va)).or_default() += 1;
+        if root == self.active {
+            self.invlpg(self.tag, va);
+            if self.invpcid {
+                self.invlpg(self.tag | USER_TAG, va);
+            } else {
+                self.cache.flush_user_view(root);
+            }
+        } else {
+            self.cache.invalidate(root);
+        }
+    }
+
+    /// Espace `root` mort, sa racine reprise par un nouvel espace.
+    fn retire(&mut self, root: u64) {
+        for va in 0..PAGES {
+            *self.generation.entry((root, va)).or_default() += 1;
+        }
+        self.cache.invalidate(root);
+    }
+
+    /// Page du noyau changée (non globale : tables isolées).
+    fn kernel_change(&mut self) {
+        self.kernel_generation += 1;
+        self.invlpg(self.tag, KERNEL_VA);
+        self.cache.invalidate_all_but(self.active);
+    }
+}
+
+fn run_model(seed: u64, steps: u64) -> u64 {
+    let mut rng = Rng(seed);
+    let mut core = Core {
+        cache: PcidCache::new(),
+        tlb: Tlb {
+            entries: std::vec::Vec::new(),
+        },
+        generation: std::collections::BTreeMap::new(),
+        kernel_generation: 0,
+        active: 0,
+        tag: 0,
+        invpcid: seed.is_multiple_of(2),
+        hits: 0,
+    };
+    core.load(1);
+    for _ in 0..steps {
+        let va = rng.below(PAGES);
+        match rng.below(10) {
+            0 | 1 => {
+                let root = 1 + rng.below(ROOTS);
+                if root != core.active {
+                    core.load(root);
+                }
+            }
+            2 | 3 => core.access(core.tag, va),
+            4 | 5 => core.user_access(va),
+            6 => core.unmap(core.active, va),
+            7 => core.unmap(1 + rng.below(ROOTS), va),
+            8 => {
+                let root = 1 + rng.below(ROOTS);
+                if root != core.active {
+                    core.retire(root);
+                }
+            }
+            _ => {
+                if rng.below(4) == 0 {
+                    core.kernel_change();
+                } else {
+                    core.access(core.tag, KERNEL_VA);
+                }
+            }
+        }
+    }
+    core.hits
+}
+
+#[test]
+fn the_pcid_cache_never_lets_a_stale_or_foreign_translation_be_read() {
+    // Douze espaces pour huit cases : reprises, évictions, retraits dans
+    // un espace actif et inactif, pages du noyau changées ; avec et sans
+    // `INVPCID`. Le modèle doit aussi servir des accès depuis la TLB
+    // (sinon il ne prouverait rien des cases reprises).
+    let steps = if cfg!(miri) { 2_000 } else { 50_000 };
+    for seed in 1..=8_u64 {
+        let hits = run_model(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15), steps);
+        assert!(
+            hits > steps / 10,
+            "seed {seed} : {hits} accès servis par la TLB"
+        );
+    }
 }

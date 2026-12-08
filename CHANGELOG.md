@@ -1,5 +1,33 @@
 # Changelog
 
+## 0.4.30 — 2026-12-08 · « Vidage du PCID prouvé sans compter sur la TLB »
+
+Jalon 1.5, report de la tâche 5 : le contrôle « un retrait dans un
+espace inactif est honoré au rechargement » ne dépend plus de ce que la
+TLB matérielle garde (il manquait la faute une fois sur douze sous KVM).
+
+- **Hôte** : `PcidCache` éprouvé contre un modèle de TLB (étiquettes
+  PCID et `| 0x800`, génération de chaque projection) : douze espaces
+  pour huit cases, chargements, accès des deux vues, retraits dans
+  l'espace actif (`invlpg`, puis `INVPCID` ou vidage de la vue
+  utilisateur) et inactif, morts d'espaces, pages du noyau changées ;
+  huit suites de 50 000 pas, avec et sans `INVPCID`. Toute traduction
+  périmée ou d'un autre espace lue fait échouer le test ; il exige aussi
+  qu'une part des accès soit servie par la TLB (cases reprises exercées).
+- **Noyau** : `pcid::note_kernel_load` et `pcid::note_user_load` comptent
+  les écritures de `CR3` sans `NOFLUSH` sur la valeur réellement écrite
+  (`takeover::load_space`, `entry::prepare_views`). Contrôle du
+  démarrage : le chargement de la case reprise ne vide rien (`panic:
+  pcid: a reused slot was loaded with a flush`), celui qui suit le
+  retrait dans l'espace inactif vide exactement une fois (`panic: pcid:
+  the reload after an inactive unmap did not flush`) ; la relecture de
+  la page retirée reste en complément.
+- Nouvelle ligne `pcid: reused slot kept, reload after an inactive unmap
+  flushed (<k> kernel, <u> user flushes)`, ou `pcid: off` : exigée par
+  `boot`, `kpti-on`, `kpti-off` ; `pcid: off` par `kpti-nopcid`.
+- Manuel : guide du développeur (PCID par espace), référence (ligne et
+  paniques).
+
 ## 0.4.29 — 2026-12-08 · « Alias en lecture seule des mémoires scellées »
 
 Jalon 1.5, report de la tâche 5 : une trame qu'un processus peut

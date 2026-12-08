@@ -20,6 +20,8 @@
 //! Sans PCID (`CR4.PCIDE` baissé), tout chargement de `CR3` vide la TLB
 //! (hors globales) : ce module ne fait rien.
 
+use core::sync::atomic::{AtomicU64, Ordering};
+
 use silex_uspace::PcidCache;
 
 use crate::sync::SpinLock;
@@ -30,6 +32,39 @@ pub const NOFLUSH: u64 = 1 << 63;
 
 /// Cache du cœur 0 (les autres cœurs : jalon 1.8, un cache chacun).
 static CACHE: SpinLock<PcidCache> = SpinLock::new(PcidCache::new());
+
+/// Écritures de `CR3` sans `NOFLUSH` réellement émises par le cœur 0 vers un
+/// espace utilisateur : vue du noyau (`takeover::load_space`), vue
+/// utilisateur (valeur rangée pour la sortie, `entry::prepare_views`).
+/// Comptées sur la valeur écrite, pas sur la décision du cache : un
+/// chemin de chargement qui ignorerait la décision se voit ici, sans
+/// dépendre de ce que la TLB matérielle garde ou perd. Par cœur au jalon
+/// 1.8.
+static KERNEL_FLUSHES: AtomicU64 = AtomicU64::new(0);
+static USER_FLUSHES: AtomicU64 = AtomicU64::new(0);
+
+/// Note la valeur `value` écrite dans `CR3` pour la vue du noyau d'un
+/// espace utilisateur.
+pub fn note_kernel_load(value: u64) {
+    if features::pcid_on() && value & NOFLUSH == 0 {
+        KERNEL_FLUSHES.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+/// Note la valeur `value` rangée pour la sortie vers la vue utilisateur.
+pub fn note_user_load(value: u64) {
+    if features::pcid_on() && value & NOFLUSH == 0 {
+        USER_FLUSHES.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+/// Vidages émis jusqu'ici : (vue du noyau, vue utilisateur).
+pub fn flushes() -> (u64, u64) {
+    (
+        KERNEL_FLUSHES.load(Ordering::Relaxed),
+        USER_FLUSHES.load(Ordering::Relaxed),
+    )
+}
 
 /// `CR3` (vue du noyau) qui charge l'espace de racine `root`.
 pub fn load_value(root: u64) -> u64 {
