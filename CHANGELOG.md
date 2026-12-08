@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.4.68 — 2026-12-09 · « Sélecteurs remis à zéro, barrière des copies, marque de test partout »
+
+Relecture du jalon 1.5, partie 2 (noyau), mineurs M1, M2, M4, M7 et M8 :
+
+- M4 : `DS`, `ES`, `FS` et `GS` chargés par un fil passaient au fil suivant, d'un autre processus. `switch_to` les remet au sélecteur nul (base de `GS` préservée) ; `init` le vérifie (mutation : `selectors: FAILED (data selectors of another thread kept)`).
+- M2 : `lfence` après `stac` dans `silex_copy_user`, barrière spéculative après le contrôle de plage ; test de `xtask` sur le noyau construit (mutation : `stac … sans lfence`).
+- M7 : nouvelle fonctionnalité `test-build`, impliquée par toutes les autres (`bench` et `selftest-*` compris), qui pose la marque `SILEX-TEST-BUILD` refusée par `dist` ; test de `xtask` sur `kernel/Cargo.toml` (mutation : `bench sans test-build`). Décision consignée sur l'`init` de test embarqué par `dist`.
+- M1 et M8 vérifiés : déjà traités par 0.4.55, 0.4.56 et 0.4.60 (registres effacés à l'entrée, `clac` et `SPEC_CTRL` sur le chemin IST, relocations refusées) ; BHB des interruptions et page d'entrée consignés dans la conception.
+- Conception et manuel de référence à jour.
+
 ## 0.4.67 — 2026-12-09 · « Découpe de la projection en deux temps, une éviction par pas de sceau »
 
 Relecture du jalon 1.5, partie 2 : noyau M3, mémoire M4 et M5.

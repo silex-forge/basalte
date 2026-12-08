@@ -2179,6 +2179,29 @@ client avant 1.6.
     descellement (`unseal_frame`, borné par le pas du démontage) : un
     alias en lecture seule resté sous un autre PCID ferait fauter le noyau
     à la remise à zéro.
+  - *Durcissements de l'entrée et des copies* (0.4.68, relecture noyau) :
+    M1 (registres utilisateur laissés dans le noyau) était déjà corrigé
+    par 0.4.55 (`silex_scrub` sur les trois chemins d'entrée, contrôlé par
+    `silex_scrub_check`). M2 : `lfence` après `stac` dans
+    `silex_copy_user` (barrière spéculative après `user_range`), vérifiée
+    sur le binaire construit (chaque `stac` suivi de `lfence`). M4 :
+    `DS`, `ES`, `FS`, `GS` remis au sélecteur nul par `switch_to` quand un
+    fil en a chargé un (canal caché entre processus), base de `GS` relue
+    et réécrite ; preuve dans `init` (un fil charge 0x1b, le suivant lit
+    des sélecteurs nuls). M7 : toute fonctionnalité du noyau implique
+    `test-build`, qui pose la marque `SILEX-TEST-BUILD` refusée par `dist`
+    (`bench` et `selftest-*` n'en avaient pas) ; décision sur l'`init`
+    livré : `dist` embarque l'`init` de test tant qu'aucun `init` de
+    production n'existe ; sans `debug-syscalls`, ses lignes tombent en
+    `UnknownSyscall` et ses sondes fautent dans son propre espace, sans
+    autre effet. M8 : chemin IST (`clac`, `SPEC_CTRL`) et relocations hors
+    `mem_size` ou en lecture seule (`RelocationOutOfBounds`) déjà traités
+    par 0.4.56 et 0.4.60. Entrée par interruption ou exception sans purge
+    de l'historique des branches : conforme à Linux (seul `syscall` la
+    purge ; une interruption ne laisse pas l'anneau 3 choisir le
+    branchement indirect qui suit). Page d'entrée lisible dans la vue
+    utilisateur (`B_KERNEL_CR3`, sommet de pile, cadre) : à revoir avant
+    toute randomisation de l'emplacement du noyau.
   - *Pages de l'arène jamais remises à zéro* (0.4.0) : une plage dérivée
     pour un pilote, rendue puis dérivée pour un autre, montrait les
     tampons du premier. Décision : toute dérivation depuis la racine de

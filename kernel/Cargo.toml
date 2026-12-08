@@ -16,83 +16,86 @@ test = false
 bench = false
 
 [features]
+# Noyau de test : impliquée par chaque fonctionnalité ci-dessous ; pose la
+# marque `SILEX-TEST-BUILD` que `cargo xtask dist` refuse.
+test-build = []
 # Panique volontaire juste après la bannière (scénario de test `panic`).
-selftest-panic = []
+selftest-panic = ["test-build"]
 # Lecture volontaire à l'adresse 0x1000 après le retrait de la moitié basse
 # (scénario de test `lowhalf`) : doit finir en faute de page décrite.
-selftest-lowhalf = []
+selftest-lowhalf = ["test-build"]
 # Épuisement volontaire des trames après `heap: ok` (scénario de test
 # `oom`) : refus propre de l'allocateur et du tas, puis tout est rendu.
-selftest-oom = []
+selftest-oom = ["test-build"]
 # Blocs de 1 Mio alloués jusqu'au refus du tas (scénario de test
 # `heap-guard`) : la borne `KERNEL_HEAP_MAX` refuse, trames libres à l'appui.
-selftest-heap-guard = []
+selftest-heap-guard = ["test-build"]
 # Un processus au quota de toutes les trames que la racine peut donner crée
 # des `Memory` dont il prend chaque page, jusqu'au refus du quota (scénario
 # de test `quota-exhaust`) : l'allocateur ne doit jamais manquer avant.
-selftest-quota = []
+selftest-quota = ["test-build"]
 # Lecture d'une adresse non projetée, juste après la région du tas
 # (scénario de test `page-fault`) : faute de page décrite.
-selftest-page-fault = []
+selftest-page-fault = ["test-build"]
 # Division par zéro (scénario de test `divide-error`) : exception décrite.
-selftest-divide-error = []
+selftest-divide-error = ["test-build"]
 # Récursion sans fin (scénario de test `stack-overflow`) : la page de garde
 # de la pile est touchée, la double faute est décrite depuis sa pile de
 # secours.
-selftest-stack-overflow = []
+selftest-stack-overflow = ["test-build"]
 # Deux lignes écrites à 200 battements d'écart (scénario de test
 # `tick-wall`) : l'hôte chronomètre l'intervalle à sa propre horloge.
-selftest-tick-wall = []
+selftest-tick-wall = ["test-build"]
 # Interruption fixe envoyée à soi-même sur le vecteur 17 (#AC, qui empile
 # un code d'erreur) juste après la prise en main de l'APIC (scénario
 # `interrupt-17`) : décrite comme interruption inattendue, pas comme un
 # cadre décalé.
-selftest-interrupt-17 = []
+selftest-interrupt-17 = ["test-build"]
 # `int 32` avant la prise en main de l'APIC (scénario `early-vector-32`) :
 # le vecteur de la minuterie hors service est une interruption inattendue.
-selftest-early-vector-32 = []
+selftest-early-vector-32 = ["test-build"]
 # Broche 23 de l'IOAPIC démasquée (vecteur 0x41, sans source) juste avant
 # le masquage de toutes les broches, comme un micrologiciel qui l'aurait
 # laissée active (scénario `ioapic-unmasked`) : elle doit être trouvée
 # non masquée, puis masquée.
-selftest-ioapic-unmasked = []
+selftest-ioapic-unmasked = ["test-build"]
 # Le noyau appelle une page exécutable du processus d'`init` (scénario
 # `smep`) : faute de page décrite `protection violation, instruction
 # fetch, supervisor` ; sans SMEP, `smep: NOT ENFORCED`.
-selftest-smep = []
+selftest-smep = ["test-build"]
 # Le noyau lit une page du processus d'`init` hors d'`usercopy` (scénario
 # `smap`) : faute décrite `protection violation, read, supervisor` ; sans
 # SMAP, `smap: NOT ENFORCED`.
-selftest-smap = []
+selftest-smap = ["test-build"]
 # Le noyau écrit par la projection physique dans une trame du texte
 # d'`init` (scénario `exec-alias`) : faute décrite `protection violation,
 # write, supervisor` ; alias inscriptible : `exec-alias: STILL WRITABLE`.
-selftest-exec-alias = []
+selftest-exec-alias = ["test-build"]
 # Le noyau écrit par la projection physique dans une trame d'une mémoire
 # anonyme scellée (scénario `seal-alias`) : faute décrite `protection
 # violation, write, supervisor` ; alias inscriptible : `seal-alias: STILL
 # WRITABLE`.
-selftest-seal-alias = []
+selftest-seal-alias = ["test-build"]
 # `init` reçoit `rdi` = 1 (scénario `budget`) : l'`init` de test n'éprouve
 # que les budgets de processeur (une sonde à 20 ms par 100 ms pendant 1 s).
-selftest-budget = []
+selftest-budget = ["test-build"]
 # `init` reçoit `rdi` = 3 (scénario `nmi-user`) : une sonde tourne à
 # l'anneau 3 avec `AC` levé, l'hôte envoie une NMI par le moniteur de QEMU ;
 # la NMI venue de l'anneau 3 est décrite puis reprise au lieu de paniquer.
-selftest-nmi = []
+selftest-nmi = ["test-build"]
 # Mesures (scénarios `bench`, `bench-kpti`, `bench-flat`) : ligne `spec:
 # cost …` (1 000 fois chaque primitive) ; `init` reçoit `rdi` = 2 et ne
 # fait que mesurer l'appel nul et les changements de fil et de processus.
-bench = []
+bench = ["test-build"]
 # Isolation des tables du noyau imposée (`test-kpti-on`) ou retirée
 # (`test-kpti-off`) quel que soit le processeur (scénarios `kpti-*`) ;
 # ligne `cpu: kpti … (forced)`. Refusées par `cargo xtask dist`.
-test-kpti-on = []
-test-kpti-off = []
+test-kpti-on = ["test-build"]
+test-kpti-off = ["test-build"]
 # Appels de développement (`debug_write`) : présents dans chaque noyau de
 # `cargo xtask run` et `test` (l'`init` de test écrit ses lignes par eux),
 # refusés par `cargo xtask dist`.
-debug-syscalls = []
+debug-syscalls = ["test-build"]
 
 [dependencies]
 silex-abi = { path = "../lib/abi" }

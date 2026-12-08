@@ -737,6 +737,69 @@ extern "C" fn waiter(arg: u64) -> ! {
     thread_exit()
 }
 
+/// Fil qui charge le sélecteur de données de l'anneau 3 dans `DS`, `ES`,
+/// `FS` et `GS`, puis sort.
+extern "C" fn selector_setter(_arg: u64) -> ! {
+    // SAFETY: 0x1b est le segment de données de l'anneau 3 (DPL 3, déjà
+    // « accédé ») ; la base de `FS` de ce fil devient 0, sans usage ici.
+    unsafe {
+        asm!(
+            "mov ds, {s:x}",
+            "mov es, {s:x}",
+            "mov fs, {s:x}",
+            "mov gs, {s:x}",
+            s = in(reg) 0x1bu16,
+            options(nostack, preserves_flags),
+        );
+    }
+    thread_exit()
+}
+
+/// Sélecteurs `DS`, `ES`, `FS`, `GS` de ce fil.
+fn data_selectors() -> [u16; 4] {
+    let (ds, es, fs, gs): (u16, u16, u16, u16);
+    // SAFETY: lecture des registres de segment, sans effet.
+    unsafe {
+        asm!(
+            "mov {0:x}, ds",
+            "mov {1:x}, es",
+            "mov {2:x}, fs",
+            "mov {3:x}, gs",
+            out(reg) ds,
+            out(reg) es,
+            out(reg) fs,
+            out(reg) gs,
+            options(nomem, nostack, preserves_flags),
+        );
+    }
+    [ds, es, fs, gs]
+}
+
+/// Sélecteurs de données remis à zéro à chaque changement de fil
+/// (relecture du jalon 1.5, noyau, M4) : ceux qu'un autre fil a chargés
+/// ne passent jamais à celui qui reprend (canal caché entre processus).
+fn selector_phase() {
+    let done = notification_create().unwrap_or_else(|_| fail(b"selectors: create FAILED\n"));
+    let spec = ThreadSpec {
+        version: THREAD_SPEC_VERSION,
+        entry: selector_setter as *const () as u64,
+        stack: STACK_VA + STACK_PAGES / 2 * 4096,
+        handles: done << 32,
+        end_bits: 1,
+        ..ThreadSpec::default()
+    };
+    if thread_create(u64::from(INIT_SELF), &spec).is_err() {
+        fail(b"selectors: thread FAILED\n");
+    }
+    if wait(done, u64::MAX) != Ok(1) {
+        fail(b"selectors: end FAILED\n");
+    }
+    if data_selectors() != [0; 4] {
+        fail(b"selectors: FAILED (data selectors of another thread kept)\n");
+    }
+    let _ = handle_close(done);
+}
+
 /// Notifications : bits rendus et effacés ; une échéance jamais servie en
 /// avance (init seul prêt : le cœur se repose jusqu'au battement) ; deux
 /// fils en attente réveillés dans l'ordre d'arrivée, chacun avec ses bits.
@@ -1913,6 +1976,7 @@ extern "C" fn silex_main(arg: u64, messages: u64) -> ! {
         Err(_) => say(b"clock: utc absent\n"),
     }
     wait_phase();
+    selector_phase();
     futex_phase();
     lazy_phase();
     big_phase();

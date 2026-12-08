@@ -31,6 +31,13 @@ global_asm!(
     "silex_copy_user:",
     "mov rcx, rdx",
     "stac",
+    // Barrière spéculative (relecture du jalon 1.5, noyau, M2) : le
+    // contrôle de plage (`user_range`) est un branchement ; mal prédit,
+    // `rep movsb` lirait d'avance une adresse du noyau choisie par
+    // l'appelant. `lfence` attend la fin des instructions qui précèdent,
+    // branchement résolu compris (Linux : `barrier_nospec` de
+    // `copy_from_user`).
+    "lfence",
     "silex_copy_user_fault:",
     "rep movsb",
     "clac",

@@ -17,7 +17,8 @@
 //!   ancêtre, l'élection d'un fil de processus mourant) : l'état chargé ne
 //!   désigne jamais une zone rendue.
 //!
-//! MSR : `IA32_FS_BASE` 0xC000_0100, `IA32_KERNEL_GS_BASE` 0xC000_0102
+//! MSR : `IA32_FS_BASE` 0xC000_0100, `IA32_GS_BASE` 0xC000_0101,
+//! `IA32_KERNEL_GS_BASE` 0xC000_0102
 //! (Linux, `arch/x86/include/asm/msr-index.h`).
 
 use core::arch::asm;
@@ -29,6 +30,7 @@ use crate::{cpu, features};
 
 const MSR_FS_BASE: u32 = 0xC000_0100;
 const MSR_KERNEL_GS_BASE: u32 = 0xC000_0102;
+const MSR_GS_BASE: u32 = 0xC000_0101;
 
 /// Décalage de `XSTATE_BV` dans l'en-tête XSAVE (SDM vol. 1, 13.4.2).
 const XSTATE_BV: usize = 512;
@@ -73,11 +75,56 @@ pub fn switch_to(area: u64, fs_base: u64) {
         }
         LOADED.store(area, Ordering::Relaxed);
     }
+    clear_data_selectors();
     // SAFETY: MSR d'architecture en mode long ; `fs_base` est canonique
     // (contrat), 0 l'est : `wrmsr` ne faute pas.
     unsafe {
         cpu::wrmsr(MSR_FS_BASE, fs_base);
         cpu::wrmsr(MSR_KERNEL_GS_BASE, 0);
+    }
+}
+
+/// Sélecteurs `DS`, `ES`, `FS` et `GS` remis à zéro (relecture du jalon
+/// 1.5, noyau, M4) : ils ne sont pas rangés par fil, et ceux qu'un fil a
+/// chargés passeraient au suivant, d'un autre processus (canal caché).
+/// Rien à faire s'ils sont déjà nuls (cas courant). Charger `GS` peut
+/// changer sa base (celle du bloc du cœur, sous `swapgs`) : elle est
+/// relue avant et réécrite après ; la base de `FS` est réécrite ensuite
+/// par `switch_to`.
+fn clear_data_selectors() {
+    let (ds, es, fs, gs): (u16, u16, u16, u16);
+    // SAFETY: lecture des registres de segment, sans effet.
+    unsafe {
+        asm!(
+            "mov {0:x}, ds",
+            "mov {1:x}, es",
+            "mov {2:x}, fs",
+            "mov {3:x}, gs",
+            out(reg) ds,
+            out(reg) es,
+            out(reg) fs,
+            out(reg) gs,
+            options(nomem, nostack, preserves_flags),
+        );
+    }
+    if ds | es | fs | gs == 0 {
+        return;
+    }
+    // SAFETY: le sélecteur nul se charge dans `DS`, `ES`, `FS` et `GS` en
+    // mode 64 bits sans faute ; interruptions masquées (répartiteur), la
+    // base de `GS` est rendue avant tout accès par `GS`. MSR
+    // d'architecture, valeur relue : `wrmsr` ne faute pas.
+    unsafe {
+        let base = cpu::rdmsr(MSR_GS_BASE);
+        asm!(
+            "mov ds, {0:x}",
+            "mov es, {0:x}",
+            "mov fs, {0:x}",
+            "mov gs, {0:x}",
+            in(reg) 0u16,
+            options(nostack, preserves_flags),
+        );
+        cpu::wrmsr(MSR_GS_BASE, base);
     }
 }
 

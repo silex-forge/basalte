@@ -45,10 +45,11 @@ const FORCED: Option<bool> = if cfg!(feature = "test-kpti-on") {
 };
 
 /// Marque d'un noyau de test (`xtask`, `TEST_BUILD_MARKER`) : `dist` refuse
-/// tout binaire qui la porte. Lue par `init` pour rester dans le binaire.
-#[cfg(any(feature = "test-kpti-on", feature = "test-kpti-off"))]
+/// tout binaire qui la porte. Chaque fonctionnalité de test (`selftest-*`,
+/// `bench`, `test-kpti-*`, `debug-syscalls`) implique `test-build`.
+#[cfg(feature = "test-build")]
 #[used]
-static TEST_BUILD: [u8; 36] = *b"SILEX-TEST-BUILD: protections forced";
+static TEST_BUILD: [u8; 28] = *b"SILEX-TEST-BUILD: test build";
 
 #[cfg(all(feature = "test-kpti-on", feature = "test-kpti-off"))]
 compile_error!("test-kpti-on et test-kpti-off s'excluent");
