@@ -146,6 +146,58 @@ pub fn check_kernel_aliases(root: PhysAddr) -> u64 {
     checked
 }
 
+/// Première page du noyau dont la trame est dans la plage physique
+/// `[start, end)` : texte, données constantes, données et `.bss`, pile
+/// (chaque page traduite par les tables actives de racine `root`), racine
+/// et chaque table de pages qu'elle désigne. Rend le nom de la partie.
+/// Sert à refuser une image de démarrage qui couvrirait de la mémoire
+/// `Loader` du noyau.
+pub fn kernel_frame_in(root: PhysAddr, start: u64, end: u64) -> Option<&'static str> {
+    let inside = |frame: u64| (start..end).contains(&frame);
+    let stack_bottom = KERNEL_STACK_TOP - KERNEL_STACK_PAGES * PAGE_SIZE;
+    let parts: [(&'static str, u64, u64); 4] = [
+        (
+            "text",
+            &raw const __text_start as u64,
+            &raw const __text_end as u64,
+        ),
+        (
+            "rodata",
+            &raw const __rodata_start as u64,
+            &raw const __rodata_end as u64,
+        ),
+        (
+            "data",
+            &raw const __data_start as u64,
+            &raw const __bss_end as u64,
+        ),
+        ("stack", stack_bottom, KERNEL_STACK_TOP),
+    ];
+    // SAFETY: seules la racine active et les tables qu'elle désigne sont
+    // parcourues (par `translate` et `visit_tables`), en lecture ; rien
+    // d'autre ne les emprunte pendant l'appel.
+    let mut tables = unsafe { PhysmapTables::new() };
+    for (name, from, to) in parts {
+        for va in (from & !(PAGE_SIZE - 1)..to).step_by(PAGE_SIZE as usize) {
+            let frame = VirtAddr::new(va)
+                .ok()
+                .and_then(|v| translate(&mut tables, root, v))
+                .map(|t| t.phys.as_u64() & !(PAGE_SIZE - 1));
+            if frame.is_some_and(inside) {
+                return Some(name);
+            }
+        }
+    }
+    if inside(root.as_u64()) {
+        return Some("page tables");
+    }
+    let mut hit = false;
+    silex_paging::visit_tables(&mut tables, root, 0..TABLE_ENTRIES, &mut |t| {
+        hit |= inside(t.as_u64());
+    });
+    hit.then_some("page tables")
+}
+
 /// Adresse physique témoin d'un trou de la mémoire vive : début de la zone
 /// VGA historique (`0xA0000`-`0xBFFFF`), jamais de la mémoire vive sur un
 /// PC.

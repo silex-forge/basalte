@@ -313,9 +313,12 @@ pub enum BootImageCheck {
 /// Vérifie l'image de démarrage `(addr, len)` du `BootInfo` contre les
 /// régions transmises : la mémoire `Loader` reste réservée au noyau, une
 /// image ailleurs pourrait être réutilisée sous lui. Carte tronquée
-/// (`truncated`) : la région de l'image peut manquer ; il suffit alors
-/// qu'elle ne chevauche aucune région `Usable` transmise (le noyau ne
-/// donne jamais que celles-là).
+/// (`truncated`) : la région de l'image peut manquer ; chaque région
+/// transmise qu'elle touche doit alors être `Loader` (ni `Usable`, que le
+/// noyau donne, ni `Kernel` ou réservée). Dans les deux cas, le noyau
+/// vérifie en plus que l'image ne touche aucune de ses propres pages
+/// `Loader` (image du noyau, pile, tables, `BootInfo`, régions) : ce
+/// contrôle-ci ne les connaît pas.
 pub fn boot_image_check(
     regions: &[MemoryRegion],
     addr: u64,
@@ -330,7 +333,12 @@ pub fn boot_image_check(
     }
     let (mut at, end) = (addr - PHYS_OFFSET, addr - PHYS_OFFSET + len);
     if truncated {
-        return if overlaps_usable(regions, at, len) {
+        let foreign = regions.iter().any(|r| {
+            r.kind != MemoryKind::Loader
+                && at < r.start.saturating_add(r.len_bytes())
+                && r.start < end
+        });
+        return if foreign {
             BootImageCheck::Invalid
         } else {
             BootImageCheck::Valid
@@ -1693,11 +1701,25 @@ mod tests {
             boot_image_check(&r, at(0x20_0000), u64::MAX, false),
             BootImageCheck::Invalid
         );
-        // Carte tronquée : seule compte l'absence de chevauchement avec une
-        // région `Usable` transmise.
+        // Carte tronquée : l'image peut sortir des régions transmises, mais
+        // chaque région transmise qu'elle touche doit être `Loader`
+        // (défaut de 0.4.18 : seules les régions `Usable` étaient exclues,
+        // l'image pouvait couvrir le noyau ou une région réservée).
         assert_eq!(
             boot_image_check(&r, at(0x40_0000), 10, true),
             BootImageCheck::Valid
+        );
+        assert_eq!(
+            boot_image_check(&r, at(0x20_2000), 0x4000, true),
+            BootImageCheck::Valid
+        );
+        assert_eq!(
+            boot_image_check(&r, at(0x30_0000), 10, true),
+            BootImageCheck::Invalid
+        );
+        assert_eq!(
+            boot_image_check(&r, at(0x2F_F000), 0x2000, true),
+            BootImageCheck::Invalid
         );
         assert_eq!(
             boot_image_check(&r, at(0x10_0000), 10, true),

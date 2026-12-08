@@ -1,5 +1,35 @@
 # Changelog
 
+## 0.4.21 — 2026-12-08 · « L'image de démarrage ne peut plus couvrir la mémoire du noyau »
+
+Correctif de sécurité (relecture des tâches 1 à 4 du jalon 1.5, I9).
+
+- **Défaut corrigé** : le noyau vérifiait que l'image de démarrage est
+  dans de la mémoire `Loader`, pas qu'elle est disjointe de sa propre
+  mémoire `Loader` (tables de pages, `BootInfo`, tableau des régions).
+  Une erreur du chargeur aurait fait de ces pages une `ReadOnlyRam`
+  projetée dans `init` à la tâche 5 : tables du noyau lisibles depuis
+  l'anneau 3. Sous carte tronquée, seule une région `Usable` transmise
+  était exclue.
+- **`silex-boot-info`** : `boot_image_check`, carte tronquée : chaque
+  région transmise que l'image touche doit être `Loader` (ni `Usable`, ni
+  `Kernel`, ni réservée).
+- **Noyau** : `physmap::kernel_frame_in` cherche une trame du texte, des
+  données, de la pile, de la racine ou de toute table de pages active
+  dans l'image (adresses physiques : `boot_image - PHYS_OFFSET`) ; le
+  `BootInfo` et le tableau des régions sont aussi exclus. Paniques
+  `boot image: overlaps the kernel <partie>`, `… the boot info`, `… the
+  memory map`. La mémoire vive sous carte tronquée reste attestée par la
+  projection physique (elle ne couvre que la mémoire vive ; l'image doit
+  y être projetée).
+- **Chargeur** : fonctionnalités `selftest-bootimg-over-bootinfo` et
+  `selftest-bootimg-over-tables` (image annoncée sur la page du
+  `BootInfo`, sur la table racine).
+- **Scénarios** `bootimg-over-bootinfo` et `bootimg-over-tables` (48
+  scénarios) : l'ancien noyau acceptait ces images et ne s'arrêtait
+  qu'au format (`bad boot image magic`). Les segments et la pile du noyau
+  sont des régions `Kernel`, déjà refusées par le contrôle des régions.
+
 ## 0.4.20 — 2026-12-08 · « Un `syscall` sous `USER_TOP` ne fait plus paniquer le noyau »
 
 Correctif de sécurité (relecture des tâches 1 à 4 du jalon 1.5, I1).

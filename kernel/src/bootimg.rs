@@ -1,12 +1,13 @@
 //! Image de démarrage (jalon 1.5) : les programmes que le chargeur a lus
 //! dans `\silex\boot.img` et laissés en mémoire `Loader`, réservée au
-//! noyau. Vérifiée avant toute lecture (adresse, pages projetées, format
+//! noyau. Vérifiée avant toute lecture (adresse, pages projetées, aucune
+//! page `Loader` du noyau couverte, format
 //! `silex-bootimg`), puis `init` vérifié comme exécutable indépendant de la
 //! position (`silex_elf::pie`).
 
 use core::sync::atomic::{AtomicU64, Ordering};
 
-use silex_boot_info::{BootImageCheck, BootInfo, MemoryRegion, boot_image_check};
+use silex_boot_info::{BootImageCheck, BootInfo, MemoryRegion, PHYS_OFFSET, boot_image_check};
 use silex_bootimg::Image;
 use silex_elf::pie::Pie;
 
@@ -27,8 +28,25 @@ pub fn init(boot_info: &BootInfo, regions: &[MemoryRegion]) {
         BootImageCheck::Absent => panic!("boot image: absent"),
         BootImageCheck::Invalid => panic!("boot image: outside loader memory"),
     }
+    // La projection physique ne couvre que la mémoire vive (contrôlé au
+    // démarrage, `check_non_ram_unmapped`, quand la carte le permet) :
+    // projetée, l'image est en mémoire vive, même sous une carte tronquée.
     if !physmap::is_mapped(takeover::active_root(), addr, len) {
         panic!("boot image: unmapped");
+    }
+    // Adresses physiques : `Valid` garantit `addr >= PHYS_OFFSET`.
+    let (start, end) = (addr - PHYS_OFFSET, addr - PHYS_OFFSET + len);
+    if let Some(part) = physmap::kernel_frame_in(takeover::active_root(), start, end) {
+        panic!("boot image: overlaps the kernel {part}");
+    }
+    let info = core::ptr::from_ref(boot_info) as u64 - PHYS_OFFSET;
+    let map = regions.as_ptr() as u64 - PHYS_OFFSET;
+    let touches = |from: u64, bytes: u64| from < end && start < from + bytes;
+    if touches(info, size_of::<BootInfo>() as u64) {
+        panic!("boot image: overlaps the boot info");
+    }
+    if touches(map, size_of_val(regions) as u64) {
+        panic!("boot image: overlaps the memory map");
     }
     ADDR.store(addr, Ordering::Relaxed);
     LEN.store(len, Ordering::Relaxed);
