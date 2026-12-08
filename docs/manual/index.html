@@ -15,7 +15,7 @@
     <p class="brand">
       <a href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><path class="logo-stone" d="M5 22 10 9.5 20 6.5 26.5 14.5 23.5 25.5 11.5 27.5Z"/><path class="logo-spark" d="M25 1.5l1.3 3.4 3.4 1.3-3.4 1.3L25 10.9l-1.3-3.4-3.4-1.3 3.4-1.3z"/></svg>Silex</a>
       <span class="sub">Manuel</span>
-      <span class="version">0.2.21</span>
+      <span class="version">0.2.22</span>
     </p>
     <nav class="site-nav" aria-label="Pages du manuel">
       <ul>
@@ -67,7 +67,7 @@
           <li>Il charge le noyau, construit ses tables de pages et lui passe la main.</li>
           <li>Le noyau prend le contrôle du processeur, affiche sur le port série sa bannière, la mémoire utilisable, la confirmation que la moitié basse de l'espace d'adressage est retirée et le résultat de ses contrôles de la projection de la mémoire physique, puis arrête la machine virtuelle.</li>
           <li>Le noyau gère lui-même sa mémoire : il distribue les pages de mémoire physique libres, projette et retire des pages dans ses tables, et dispose d'un tas pour ses propres structures ; il éprouve tout cela à chaque démarrage (<samp>frames: … free of …</samp>, <samp>heap: ok</samp>).</li>
-          <li>Le noyau attrape les exceptions du processeur et les décrit sur le port série (nom, adresse de l'instruction, code d'erreur, adresse fautive) au lieu de laisser la machine redémarrer ; il l'éprouve à chaque démarrage (<samp>traps: ok</samp>). Il lit et vérifie les tables ACPI du micrologiciel et prend en main le contrôleur d'interruptions de son processeur (<samp>apic: x2apic</samp>).</li>
+          <li>Le noyau attrape les exceptions du processeur et les décrit sur le port série (nom, adresse de l'instruction, code d'erreur, adresse fautive) au lieu de laisser la machine redémarrer ; il l'éprouve à chaque démarrage (<samp>traps: ok</samp>). Il lit et vérifie les tables ACPI du micrologiciel et prend en main le contrôleur d'interruptions de son processeur, dont la minuterie bat 100 fois par seconde (<samp>apic: x2apic, timer 100 Hz</samp>, <samp>timer: 10 ticks</samp>).</li>
           <li>Une suite de vérifications automatiques (formatage, lints, tests sur l'hôte, vérification de ce manuel, Miri, scénarios QEMU) se lance d'une seule commande.</li>
         </ul>
         <aside class="callout warning" aria-label="Attention">

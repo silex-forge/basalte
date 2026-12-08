@@ -1,5 +1,44 @@
 # Changelog
 
+## 0.2.22 — 2026-12-08 · « La minuterie bat »
+
+- **Jalon 1.3, tâche 4.** Fréquence du TSC lue par le noyau (`CPUID`,
+  sinon `BootInfo::tsc_hz`) ; **étalonnage** de la minuterie de l'APIC
+  local contre le TSC (diviseur 16, quatre fenêtres de 5 ms, lectures
+  encadrées, la mieux encadrée gagne) ; **battement périodique à
+  100 Hz** sur le vecteur 32 ; interruptions permises seulement dans
+  l'attente `sti; hlt; cli`. Ligne `apic: x2apic, timer 100 Hz`.
+- **Contrôle des battements** : dix battements en 80 à 150 ms du TSC de
+  l'invité, de l'armement au dixième (TSC relevé par le gestionnaire) ;
+  fenêtre trop lente mesurée de nouveau, cinq fois au plus (un battement
+  perdu ne peut qu'allonger) ; trop rapide : panique. Ligne
+  **`timer: 10 ticks`**. Relevé : 98 à 104 ms sous QEMU sans KVM, quatre
+  scénarios à la fois sur deux cœurs (`taskset`), sans nouvelle mesure.
+- **Gestionnaire** `timer::tick` : atomiques et fin d'interruption
+  seulement (ni allocation, ni verrou, ni attente).
+- **Verrou éprouvé interruptions permises**
+  (`sync::check_interrupts_with_timer`, silencieux) : masquées pendant la
+  tenue et permises au rendu ; deux verrous imbriqués ; battement arrivé
+  pendant la tenue (bit de l'IRR) servi seulement au rendu. Le premier
+  essai a échoué faute d'une instruction après `sti` avant la relecture du
+  compte (fenêtre d'une instruction, SDM vol. 3A, 7.8.1) :
+  `cpu::instruction_boundary`.
+- **`silex-apic`** : entrées de la minuterie, diviseur, étalonnage
+  (`timer_hz`, `initial_count`), verdict sur les battements
+  (`judge_ticks`, `TickVerdict`). 15 tests (7 vus en échec d'abord).
+- Scénarios `boot`, `big-memory` et `no-x2apic` : nouvelles lignes,
+  vues manquantes avec le noyau de la 0.2.21.
+- Mutations détectées : verrou sans `cli` (`sync: interrupts enabled
+  while a lock is held`), rendu sans `sti` (`… not enabled again after
+  unlock`), rendu toujours avec `sti` (`… after the banner's unlock`),
+  battement à 200 Hz (`10 ticks took 50 ms`), à 50 Hz (`200 ms in each of
+  5 windows`) ; sans fin d'interruption, le scénario `boot` échoue sur
+  son délai.
+- Manuel (guide du développeur : minuterie, séquence, scénarios ;
+  référence : lignes, paniques `timer:` et `sync:`, valeurs fixes ;
+  guides de l'utilisateur et de l'administrateur), README, conception
+  (6.3, verrous ; écart au plan : contrôle du verrou après la minuterie).
+
 ## 0.2.21 — 2026-12-08 · « APIC local »
 
 - **Jalon 1.3, tâche 3.** Le noyau masque les deux 8259 hérités, lit et

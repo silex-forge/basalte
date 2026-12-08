@@ -994,6 +994,38 @@ de plusieurs Gio par processus, à vérifier au jalon 1.5.
     chaque plage est vérifiée projetée avant d'être lue, si bien qu'une
     adresse hors de la mémoire vive est refusée (`not readable`) au lieu
     de fauter.
+  *Décisions du jalon 1.3, minuterie (0.2.22)* :
+  - *Étalonnage* : minuterie « une fois », masquée, partie de
+    `u32::MAX`, diviseur 16 ; quatre fenêtres de 5 ms au TSC, chaque
+    lecture du compte encadrée par deux `lfence; rdtsc` ; la fenêtre la
+    mieux encadrée gagne (une préemption de la machine virtuelle pendant
+    une lecture élargit son encadrement et l'écarte). Le compte qui ne
+    décroît pas (masque qui arrêterait le décompte : le SDM ne dit pas
+    explicitement qu'il continue) est une panique décrite.
+  - *Contrôle des battements contre l'horloge de l'invité* : de
+    l'armement au dixième battement, au TSC ; une erreur sur la fréquence
+    du TSC se retrouve à l'identique dans l'étalonnage et dans la mesure
+    et s'annule. La charge de l'hôte ne peut qu'allonger une fenêtre (un
+    battement perdu ou retardé, jamais avancé : le compte se recharge à
+    zéro), si bien qu'une fenêtre trop lente est mesurée de nouveau, cinq
+    fois au plus, et qu'une fenêtre trop rapide est une panique immédiate ;
+    les bornes 80 et 150 ms ne bougent pas. Coût si c'était faux (un
+    hyperviseur qui rattraperait des battements perdus en rafale) : une
+    fausse panique « trop rapide » ; non observé (98 à 104 ms sous QEMU
+    sans KVM, quatre scénarios à la fois sur deux cœurs). Pas de scénario
+    exécuté seul.
+  - *Gestionnaire de la minuterie* : un atomique compte, un autre garde le
+    TSC du battement guetté, fin d'interruption écrite (0 : toute autre
+    valeur fait fauter en x2APIC) ; ni allocation ni verrou ni attente
+    (règle des gestionnaires).
+  - *Attente* : `sti; hlt; cli` (la fenêtre d'une instruction après `sti`
+    garantit qu'aucune interruption n'est servie avant `hlt`, SDM vol. 3A,
+    7.8.1) ; une minuterie muette laisse le noyau dans `hlt`, et le
+    scénario échoue sur son délai plutôt que par une panique décrite.
+  - *Écart au plan* : le contrôle du verrou interruptions permises tourne
+    après `timer: 10 ticks`, non avant `traps: ok` : il lui faut les 8259
+    masqués, l'APIC et la minuterie. Le contrôle du chemin masqué reste à
+    l'entrée du noyau.
 - **Ordonnanceur** : préemptif, priorités fixes, tourniquet à priorité égale,
   une file par cœur. Structures par cœur dès le jalon 1.5, même si un seul
   cœur démarre avant 1.8.
@@ -1135,11 +1167,12 @@ de plusieurs Gio par processus, à vérifier au jalon 1.5.
     qui tient un verrou ; il pourrait donc allouer sans interblocage, mais
     le jalon 1.3 l'interdit (règle des gestionnaires, section
     « Interruptions ») et il ne doit jamais bloquer (ni attendre un
-    événement, ni dormir). Contrôle de démarrage silencieux
-    (`sync::check_interrupt_masking`) : interruptions masquées avant,
-    pendant et après la tenue d'un verrou ; le rétablissement d'un drapeau
-    levé ne sera éprouvé qu'au jalon 1.3, quand les interruptions seront
-    permises.
+    événement, ni dormir). Contrôles de démarrage silencieux : à l'entrée
+    (`sync::check_interrupt_masking`), interruptions masquées avant,
+    pendant et après la tenue d'un verrou ; depuis le jalon 1.3, une fois
+    la minuterie battante (`sync::check_interrupts_with_timer`), le chemin
+    entré interruptions permises, deux verrous imbriqués, et un battement
+    arrivé pendant la tenue servi seulement au rendu.
 - **Pas de tas dans les chemins critiques** : messages et changements de
   contexte n'allouent pas.
 - **Erreurs** : chaque appel système renvoie un code d'erreur d'une

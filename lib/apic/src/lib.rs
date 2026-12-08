@@ -1,11 +1,12 @@
 //! APIC local, sans accès au matériel : registres (décalages xAPIC et MSR
 //! x2APIC), choix du mode, valeurs à écrire, registre IRR, entrée de la PAT
-//! des pages non cachables. Le noyau fait les accès.
+//! des pages non cachables, étalonnage de la minuterie par le TSC et
+//! verdict sur ses battements. Le noyau fait les accès.
 //!
 //! Références : Intel SDM vol. 3A (253668-093), 13.4.4 et figure 13-5
 //! (`IA32_APIC_BASE`), tableau 13-1 (registres xAPIC), 13.12.1, figure
 //! 13-26 et tableau 13-6 (x2APIC), 13.12.5 (transitions d'état), figure
-//! 13-8 (LVT), 13.8.4 (IRR), 13.9 et figure 13-23 (registre du vecteur
+//! 13-8 (LVT), 13.5.4 et figure 13-10 (minuterie, diviseur), 13.8.4 (IRR), 13.9 et figure 13-23 (registre du vecteur
 //! parasite), 14.12.3 et 14.12.4, tableaux 14-11 et 14-12 (PAT) ; vol. 2A,
 //! `CPUID` feuille 01H.
 #![no_std]
@@ -134,6 +135,149 @@ pub const PAT_UC: u8 = 0x00;
 /// Type de mémoire de l'entrée `index` (0 à 7) de la PAT `pat`.
 pub fn pat_entry(pat: u64, index: u32) -> u8 {
     ((pat >> (8 * index)) & 0x7) as u8
+}
+
+// --- Minuterie ----------------------------------------------------------------
+
+/// Bits 17 et 18 de l'entrée de la minuterie à `01` : périodique (à `00` :
+/// une fois).
+const LVT_TIMER_PERIODIC: u32 = 1 << 17;
+
+/// Entrée de la minuterie : périodique, non masquée, livraison fixe sur
+/// `vector`.
+pub fn lvt_timer_periodic(vector: u8) -> u32 {
+    LVT_TIMER_PERIODIC | u32::from(vector)
+}
+
+/// Entrée de la minuterie pendant l'étalonnage : une fois, masquée (le
+/// compte décroît sans qu'aucune interruption ne parte ; l'étalonnage
+/// vérifie qu'il décroît).
+pub fn lvt_timer_one_shot_masked(vector: u8) -> u32 {
+    LVT_MASKED | u32::from(vector)
+}
+
+/// Diviseur de la minuterie : par 16 (bits 0, 1 et 3 du registre à
+/// `011`, SDM vol. 3A, figure 13-10).
+pub const DIVIDE_BY_16: u32 = 0b0011;
+
+/// Échantillons d'étalonnage.
+pub const CALIBRATION_SAMPLES: usize = 4;
+/// Durée d'un échantillon d'étalonnage, mesurée au TSC : 5 ms.
+pub const CALIBRATION_US: u64 = 5_000;
+
+/// Lecture du compte courant de la minuterie encadrée par deux lectures du
+/// TSC.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Reading {
+    pub tsc_before: u64,
+    pub count: u32,
+    pub tsc_after: u64,
+}
+
+impl Reading {
+    /// Incertitude sur l'instant de la lecture, en cycles du TSC.
+    fn spread(&self) -> u64 {
+        self.tsc_after.saturating_sub(self.tsc_before)
+    }
+
+    /// Instant estimé de la lecture : le milieu de l'encadrement.
+    fn midpoint(&self) -> u64 {
+        self.tsc_before + self.spread() / 2
+    }
+}
+
+/// Un échantillon d'étalonnage : une lecture au début et une à la fin
+/// d'une attente mesurée au TSC, la minuterie décomptant de son côté.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CalibrationSample {
+    pub start: Reading,
+    pub end: Reading,
+}
+
+/// Fréquence de la minuterie (décomptes par seconde, diviseur compris)
+/// d'après les échantillons `samples` et la fréquence du TSC `tsc_hz` :
+/// l'échantillon dont l'encadrement est le plus étroit (le moins touché
+/// par une préemption de la machine virtuelle ou une interruption de
+/// l'hôte) est retenu. `None` si aucun échantillon n'est possible (le
+/// compte doit décroître pendant que le TSC avance).
+pub fn timer_hz(samples: &[CalibrationSample], tsc_hz: u64) -> Option<u64> {
+    let best = samples
+        .iter()
+        .filter(|s| s.end.count < s.start.count && s.end.midpoint() > s.start.midpoint())
+        .min_by_key(|s| s.start.spread() + s.end.spread())?;
+    let counts = u128::from(best.start.count - best.end.count);
+    let cycles = u128::from(best.end.midpoint() - best.start.midpoint());
+    u64::try_from(counts * u128::from(tsc_hz) / cycles).ok()
+}
+
+/// Compte initial de la minuterie pour `ticks_per_second` battements par
+/// seconde à `timer_hz` décomptes par seconde, arrondi au plus proche ;
+/// `None` s'il est nul ou ne tient pas sur 32 bits.
+pub fn initial_count(timer_hz: u64, ticks_per_second: u64) -> Option<u32> {
+    if ticks_per_second == 0 {
+        return None;
+    }
+    let count =
+        (u128::from(timer_hz) + u128::from(ticks_per_second) / 2) / u128::from(ticks_per_second);
+    u32::try_from(count).ok().filter(|&c| c != 0)
+}
+
+// --- Battements -----------------------------------------------------------------
+
+/// Battements par seconde : un toutes les 10 ms (résolution des
+/// échéances).
+pub const TICK_HZ: u64 = 100;
+/// Battements comptés par le contrôle de démarrage.
+pub const CHECKED_TICKS: u64 = 10;
+/// Durée minimale de [`CHECKED_TICKS`] battements, en ms : 20 % sous les
+/// 100 ms attendues.
+pub const MIN_CHECKED_MS: u64 = 80;
+/// Durée maximale de [`CHECKED_TICKS`] battements, en ms : 50 % au-dessus.
+pub const MAX_CHECKED_MS: u64 = 150;
+/// Fenêtres de [`CHECKED_TICKS`] battements mesurées au plus avant de
+/// conclure qu'une minuterie est trop lente.
+pub const TICK_CHECK_ATTEMPTS: u32 = 5;
+
+/// Verdict sur une fenêtre de [`CHECKED_TICKS`] battements, avec sa durée
+/// en ms (arrondie à l'inférieur, saturée).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TickVerdict {
+    /// Entre [`MIN_CHECKED_MS`] et [`MAX_CHECKED_MS`].
+    Ok(u64),
+    /// Moins de [`MIN_CHECKED_MS`] : la minuterie bat trop vite.
+    TooFast(u64),
+    /// Plus de [`MAX_CHECKED_MS`] : minuterie trop lente, ou battements
+    /// perdus pendant que la machine virtuelle n'avait pas le processeur.
+    TooSlow(u64),
+}
+
+impl TickVerdict {
+    /// Vrai si une nouvelle fenêtre peut conclure autrement : un battement
+    /// perdu ne peut qu'allonger une fenêtre (la minuterie périodique ne
+    /// bat jamais en avance sur sa grille, SDM vol. 3A, 13.5.4), si bien
+    /// que seule une fenêtre trop lente peut venir de la charge de l'hôte.
+    pub fn worth_retrying(self) -> bool {
+        matches!(self, Self::TooSlow(_))
+    }
+}
+
+/// Verdict sur `elapsed` cycles du TSC, à `tsc_hz`, entre l'armement de la
+/// minuterie et son [`CHECKED_TICKS`]-ième battement. Une erreur sur
+/// `tsc_hz` ne change pas le verdict : l'étalonnage l'a reportée sur la
+/// période, et la mesure la retire.
+pub fn judge_ticks(elapsed: u64, tsc_hz: u64) -> TickVerdict {
+    let ms = if tsc_hz == 0 {
+        u64::MAX
+    } else {
+        u64::try_from(u128::from(elapsed) * 1000 / u128::from(tsc_hz)).unwrap_or(u64::MAX)
+    };
+    if ms < MIN_CHECKED_MS {
+        TickVerdict::TooFast(ms)
+    } else if ms > MAX_CHECKED_MS {
+        TickVerdict::TooSlow(ms)
+    } else {
+        TickVerdict::Ok(ms)
+    }
 }
 
 #[cfg(test)]

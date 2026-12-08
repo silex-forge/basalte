@@ -90,3 +90,107 @@ fn the_pat_entry_chosen_by_pcd_and_pwt_must_be_uncacheable() {
     assert_eq!(pat_entry(reset | (0x06 << 24), UNCACHED_PAT_INDEX), 0x06);
     assert_eq!(pat_entry(u64::MAX, 7), 0x07);
 }
+
+#[test]
+fn the_timer_lvt_is_periodic_on_its_vector_and_can_be_masked() {
+    // SDM vol. 3A, figure 13-8 : mode de la minuterie bits 17-18 (01 :
+    // périodique, 00 : une fois), masque bit 16.
+    assert_eq!(lvt_timer_periodic(32), 32 | (1 << 17));
+    assert_eq!(lvt_timer_one_shot_masked(32), 32 | (1 << 16));
+    // Diviser par 16 : bits 0, 1 et 3 à 011 (figure 13-10).
+    assert_eq!(DIVIDE_BY_16, 0b0011);
+}
+
+fn reading(tsc_before: u64, count: u32, tsc_after: u64) -> Reading {
+    Reading {
+        tsc_before,
+        count,
+        tsc_after,
+    }
+}
+
+#[test]
+fn the_timer_frequency_is_counts_per_tsc_cycle_times_the_tsc_frequency() {
+    // TSC à 2 GHz ; 10 ms = 20 000 000 cycles ; 625 000 décomptes en
+    // 10 ms → 62,5 MHz (bus de 1 GHz divisé par 16).
+    let sample = CalibrationSample {
+        start: reading(1000, 4_000_000_000, 1000),
+        end: reading(20_001_000, 4_000_000_000 - 625_000, 20_001_000),
+    };
+    assert_eq!(timer_hz(&[sample], 2_000_000_000), Some(62_500_000));
+}
+
+#[test]
+fn the_most_precise_sample_is_kept() {
+    // Le premier a une incertitude de 2 000 000 cycles (une préemption
+    // entre deux lectures) ; le second, de 40.
+    let blurred = CalibrationSample {
+        start: reading(0, 4_000_000_000, 2_000_000),
+        end: reading(20_000_000, 4_000_000_000 - 700_000, 20_000_000),
+    };
+    let sharp = CalibrationSample {
+        start: reading(100_000_000, 4_000_000_000, 100_000_020),
+        end: reading(120_000_000, 4_000_000_000 - 625_000, 120_000_020),
+    };
+    assert_eq!(timer_hz(&[blurred, sharp], 2_000_000_000), Some(62_500_000));
+    assert_eq!(timer_hz(&[sharp, blurred], 2_000_000_000), Some(62_500_000));
+}
+
+#[test]
+fn an_impossible_sample_gives_no_frequency() {
+    let backwards = CalibrationSample {
+        start: reading(1000, 100, 1000),
+        end: reading(2000, 200, 2000),
+    };
+    let still = CalibrationSample {
+        start: reading(1000, 100, 1000),
+        end: reading(1000, 50, 1000),
+    };
+    assert_eq!(timer_hz(&[backwards], 2_000_000_000), None);
+    assert_eq!(timer_hz(&[still], 2_000_000_000), None);
+    assert_eq!(timer_hz(&[], 2_000_000_000), None);
+}
+
+#[test]
+fn the_initial_count_gives_the_tick_rate() {
+    assert_eq!(initial_count(62_500_000, 100), Some(625_000));
+    // Arrondi au plus proche.
+    assert_eq!(initial_count(1_000_051, 100), Some(10_001));
+    assert_eq!(initial_count(1_000_049, 100), Some(10_000));
+    assert_eq!(initial_count(10, 100), None);
+    assert_eq!(initial_count(u64::MAX, 100), None);
+    assert_eq!(initial_count(1_000, 0), None);
+}
+
+#[test]
+fn calibration_takes_four_samples_of_5_ms() {
+    assert_eq!(CALIBRATION_SAMPLES, 4);
+    assert_eq!(CALIBRATION_US, 5_000);
+}
+
+#[test]
+fn ten_ticks_must_take_between_80_and_150_ms_of_tsc() {
+    let hz = 2_000_000_000;
+    let ms = |m: u64| m * hz / 1000;
+    assert_eq!(TICK_HZ, 100);
+    assert_eq!(CHECKED_TICKS, 10);
+    assert_eq!(judge_ticks(ms(100), hz), TickVerdict::Ok(100));
+    assert_eq!(judge_ticks(ms(80), hz), TickVerdict::Ok(80));
+    assert_eq!(judge_ticks(ms(150), hz), TickVerdict::Ok(150));
+    assert_eq!(judge_ticks(ms(79), hz), TickVerdict::TooFast(79));
+    assert_eq!(judge_ticks(ms(151), hz), TickVerdict::TooSlow(151));
+    assert_eq!(judge_ticks(0, hz), TickVerdict::TooFast(0));
+    assert_eq!(judge_ticks(u64::MAX, 1), TickVerdict::TooSlow(u64::MAX));
+    assert_eq!(judge_ticks(1000, 0), TickVerdict::TooSlow(u64::MAX));
+}
+
+#[test]
+fn only_a_slow_window_is_measured_again_a_bounded_number_of_times() {
+    // Un battement perdu (machine virtuelle préemptée) ne peut qu'allonger
+    // une fenêtre, jamais la raccourcir : trop lente, elle est mesurée de
+    // nouveau ; trop rapide, c'est une faute de la minuterie.
+    assert_eq!(TICK_CHECK_ATTEMPTS, 5);
+    assert!(TickVerdict::TooSlow(200).worth_retrying());
+    assert!(!TickVerdict::TooFast(50).worth_retrying());
+    assert!(!TickVerdict::Ok(100).worth_retrying());
+}

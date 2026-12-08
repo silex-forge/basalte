@@ -2,9 +2,9 @@
 //! tenu. Chaque structure partagée a le sien : la console, l'allocateur de
 //! trames, les tables du noyau et le tas.
 //!
-//! Un seul cœur tourne jusqu'au jalon 1.8 et les interruptions restent
-//! masquées jusqu'au jalon 1.3 : le verrou n'est encore jamais disputé.
-//! Règle, pour quand elles seront permises : prendre un verrou enregistre
+//! Un seul cœur tourne jusqu'au jalon 1.8 : le verrou n'est encore jamais
+//! disputé. Depuis le jalon 1.3, les interruptions sont permises dans la
+//! boucle d'attente du noyau. Règle : prendre un verrou enregistre
 //! le drapeau d'interruption (`RFLAGS.IF`) puis masque les interruptions ;
 //! le rendre libère le verrou puis remet le drapeau tel qu'il était. Un
 //! gestionnaire d'interruption ne peut donc jamais interrompre, sur le même
@@ -24,7 +24,11 @@ use core::cell::UnsafeCell;
 use core::ops::{Deref, DerefMut};
 use core::sync::atomic::{AtomicBool, Ordering};
 
-use crate::cpu::{disable_interrupts, enable_interrupts, interrupts_enabled};
+use silex_trap::TIMER_VECTOR;
+use silex_tsc::tsc_cycles;
+
+use crate::cpu::{self, disable_interrupts, enable_interrupts, interrupts_enabled};
+use crate::{apic, timer};
 
 /// Verrou tournant minimal : un drapeau atomique protège la valeur ; les
 /// interruptions sont masquées tant que le garde existe.
@@ -100,13 +104,13 @@ impl<T> Drop for SpinLockGuard<'_, T> {
 }
 
 /// Contrôle de démarrage du verrou, silencieux s'il réussit, sur le chemin
-/// entré interruptions masquées (le seul jusqu'au jalon 1.3) : elles le
+/// entré interruptions masquées (le seul avant la minuterie) : elles le
 /// sont encore après les verrous déjà pris et rendus (console, pour la
 /// bannière), pendant qu'un verrou est tenu, et après qu'il est rendu.
 /// Panique en nommant l'écart.
 pub fn check_interrupt_masking() {
     if interrupts_enabled() {
-        panic!("sync: interrupts enabled before milestone 1.3");
+        panic!("sync: interrupts enabled after the banner's unlock");
     }
     let lock = SpinLock::new(());
     {
@@ -118,4 +122,73 @@ pub fn check_interrupt_masking() {
     if interrupts_enabled() {
         panic!("sync: interrupts enabled after unlock");
     }
+}
+
+/// Attente au plus longue d'un battement de la minuterie pendant
+/// [`check_interrupts_with_timer`] : 1 s, cent fois la période.
+const TICK_WAIT_US: u64 = 1_000_000;
+
+/// Contrôle de démarrage du verrou interruptions permises, silencieux s'il
+/// réussit, la minuterie battant (`timer::check` passé) et interruptions
+/// masquées à l'appel :
+/// - entré interruptions permises, un verrou les masque pendant sa tenue
+///   et les permet de nouveau à son rendu ;
+/// - deux verrous imbriqués, rendus dans l'ordre inverse : masquées tant
+///   que l'un est tenu, permises après le rendu du premier pris ;
+/// - un battement arrivé pendant la tenue (bit de l'IRR levé, attendu au
+///   plus `TICK_WAIT_US` au TSC) n'est pas servi avant le rendu, et l'est
+///   dès le rendu (servi au plus tard à la fin de l'instruction qui suit
+///   `sti`).
+///
+/// Panique en nommant l'écart. Interruptions masquées au retour.
+pub fn check_interrupts_with_timer(tsc_hz: u64) {
+    if interrupts_enabled() {
+        panic!("sync: interrupts enabled before the lock check");
+    }
+    let outer = SpinLock::new(());
+    let inner = SpinLock::new(());
+    enable_interrupts();
+    {
+        let _guard = outer.lock();
+        if interrupts_enabled() {
+            panic!("sync: interrupts enabled while a lock is held");
+        }
+    }
+    if !interrupts_enabled() {
+        panic!("sync: interrupts not enabled again after unlock");
+    }
+    {
+        let _outer = outer.lock();
+        {
+            let _inner = inner.lock();
+        }
+        if interrupts_enabled() {
+            panic!("sync: interrupts enabled after the inner unlock");
+        }
+    }
+    if !interrupts_enabled() {
+        panic!("sync: interrupts not enabled again after the outer unlock");
+    }
+    let served = {
+        let _guard = outer.lock();
+        let before = timer::ticks();
+        let deadline = cpu::rdtsc().saturating_add(tsc_cycles(tsc_hz, TICK_WAIT_US));
+        while !apic::pending(TIMER_VECTOR) {
+            if cpu::rdtsc() > deadline {
+                panic!("sync: no timer tick pending within 1 s");
+            }
+            core::hint::spin_loop();
+        }
+        if timer::ticks() != before {
+            panic!("sync: timer tick served while a lock is held");
+        }
+        before
+    };
+    // Le rendu a exécuté `sti` : le battement en attente est servi à la
+    // fin de l'instruction qui le suit, au plus tard ce `nop`.
+    cpu::instruction_boundary();
+    if timer::ticks() == served {
+        panic!("sync: pending timer tick not served after unlock");
+    }
+    disable_interrupts();
 }

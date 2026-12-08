@@ -1,5 +1,6 @@
 //! Instructions privilégiées du processeur employées par le noyau, chacune
-//! dans une petite fonction : drapeau d'interruption, MSR, `CPUID`, `CR2`.
+//! dans une petite fonction : drapeau d'interruption, attente, MSR, TSC,
+//! `CPUID`, `CR2`.
 
 use core::arch::asm;
 use core::arch::x86_64::{__cpuid_count, CpuidResult};
@@ -39,6 +40,40 @@ pub fn enable_interrupts() {
     unsafe { asm!("sti", options(nostack, preserves_flags)) };
 }
 
+/// Attend la prochaine interruption, interruptions permises le temps de
+/// l'attente seulement : `sti` puis `hlt`, puis `cli` au retour. `sti`
+/// ne prend effet qu'après l'instruction qui le suit : aucune interruption
+/// ne peut être servie entre `sti` et `hlt`, donc aucune n'est manquée
+/// (sinon `hlt` attendrait la suivante). À n'appeler qu'interruptions
+/// masquées, sans verrou tenu.
+pub fn wait_for_interrupt() {
+    // SAFETY: `sti; hlt; cli` en anneau 0 ; le gestionnaire servi pendant
+    // l'attente préserve tous les registres (chemin commun des points
+    // d'entrée) ; barrière du compilateur (pas de `nomem`) : les compteurs
+    // écrits par le gestionnaire sont relus après.
+    unsafe { asm!("sti", "hlt", "cli", options(nostack, preserves_flags)) };
+}
+
+/// Sert les interruptions déjà en attente, puis les masque de nouveau :
+/// `sti`, une instruction (`sti` ne prend effet qu'après celle qui le
+/// suit), `cli`. À n'appeler qu'interruptions masquées, sans verrou tenu.
+pub fn serve_pending_interrupts() {
+    // SAFETY: comme `wait_for_interrupt`, sans `hlt` : `nop` ouvre la
+    // fenêtre où une interruption en attente est servie.
+    unsafe { asm!("sti", "nop", "cli", options(nostack, preserves_flags)) };
+}
+
+/// Une instruction sans effet (`nop`), barrière du compilateur : les
+/// accès qui la suivent dans le programme restent après elle. Après un
+/// `sti`, une interruption en attente est servie au plus tard à la fin de
+/// l'instruction qui suit `sti` (SDM vol. 3A, 7.8.1) : elle l'est donc
+/// avant tout ce qui suit cette fonction.
+pub fn instruction_boundary() {
+    // SAFETY: `nop` ne fait rien ; sans `nomem`, l'asm ordonne les accès
+    // mémoire du compilateur autour de lui.
+    unsafe { asm!("nop", options(nostack, preserves_flags)) };
+}
+
 /// Lit le MSR `msr`.
 ///
 /// # Safety
@@ -69,6 +104,19 @@ pub unsafe fn wrmsr(msr: u32, value: u64) {
     unsafe {
         asm!("wrmsr", in("ecx") msr, in("eax") low, in("edx") high, options(nostack, preserves_flags));
     }
+}
+
+/// Compteur d'horodatage (TSC). `lfence` avant `rdtsc` : la lecture n'est
+/// pas avancée avant les instructions qui la précèdent (SDM vol. 2B,
+/// `RDTSC`), ce que demandent les mesures encadrées de l'étalonnage.
+pub fn rdtsc() -> u64 {
+    let (low, high): (u32, u32);
+    // SAFETY: `lfence` et `rdtsc` ne lisent ni n'écrivent la mémoire ;
+    // `rdtsc` est permis en anneau 0 quel que soit `CR4.TSD`.
+    unsafe {
+        asm!("lfence", "rdtsc", out("eax") low, out("edx") high, options(nomem, nostack, preserves_flags));
+    }
+    (u64::from(high) << 32) | u64::from(low)
 }
 
 /// `CPUID` de la feuille `leaf`, sous-feuille 0. Une feuille au-delà de la

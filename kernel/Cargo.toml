@@ -46,6 +46,7 @@ silex-frame-alloc = { path = "../lib/frame-alloc" }
 silex-heap = { path = "../lib/heap" }
 silex-paging = { path = "../lib/paging" }
 silex-trap = { path = "../lib/trap" }
+silex-tsc = { path = "../lib/tsc" }
 silex-uart16550 = { path = "../lib/uart16550" }
 
 [lints]

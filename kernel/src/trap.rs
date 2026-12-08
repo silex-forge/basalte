@@ -33,7 +33,7 @@ use silex_trap::{
 };
 
 use crate::layout::{IST_REGION_BASE, IST_STACK_PAGES, IST_STRIDE};
-use crate::{cpu, frames, physmap, takeover, vmm};
+use crate::{cpu, frames, physmap, takeover, timer, vmm};
 
 /// Donnée statique que le noyau écrit pendant le démarrage et que le
 /// processeur lit (GDT, TSS, IDT).
@@ -310,9 +310,10 @@ fn set_ist(vector: u8, ist: u8) {
 }
 
 /// Fonction Rust du chemin commun : `frame` est le cadre de la trappe, sur
-/// la pile où le processeur l'a empilée. Interruption parasite : comptée, sans fin d'interruption (SDM vol. 3A,
-/// 13.9) ; point d'arrêt attendu par l'autotest : relevé ; tout le reste :
-/// panique décrite.
+/// la pile où le processeur l'a empilée. Battement de la minuterie :
+/// `timer::tick` ; interruption parasite : comptée, sans fin d'interruption
+/// (SDM vol. 3A, 13.9) ; point d'arrêt attendu par l'autotest : relevé ;
+/// tout le reste : panique décrite.
 extern "sysv64" fn trap(frame: &mut TrapFrame) {
     // Un code d'erreur oublié ou en trop décale le cadre de 8 octets.
     if !(&raw const *frame as usize).is_multiple_of(16) {
@@ -321,6 +322,7 @@ extern "sysv64" fn trap(frame: &mut TrapFrame) {
     // Le point d'entrée a empilé un numéro de 0 à 255.
     let vector = frame.vector as u8;
     match classify(vector) {
+        VectorKind::Timer => timer::tick(),
         VectorKind::Spurious => {
             SPURIOUS.fetch_add(1, Ordering::Relaxed);
         }

@@ -8,7 +8,7 @@ use core::sync::atomic::{AtomicU8, Ordering};
 use silex_acpi::{AcpiTables, PhysicalMemory};
 use silex_apic::{
     ApicMode, IA32_APIC_BASE, IA32_PAT, LVT_MASKED, PAT_UC, UNCACHED_PAT_INDEX, apic_base_address,
-    apic_enabled, choose_mode, pat_entry, reg, spurious_register, with_x2apic, x2apic_msr,
+    apic_enabled, choose_mode, irr_bit, pat_entry, reg, spurious_register, with_x2apic, x2apic_msr,
 };
 use silex_boot_info::{KERNEL_BASE, PHYS_OFFSET};
 use silex_paging::{PageFlags, PhysAddr, VirtAddr};
@@ -167,4 +167,17 @@ pub fn write(offset: u32, value: u32) {
         },
         _ => panic!("apic: not initialised"),
     }
+}
+
+/// Fin d'interruption : écrire 0 dans `EOI` (en x2APIC, toute autre valeur
+/// est une faute).
+pub fn end_of_interrupt() {
+    write(reg::EOI, 0);
+}
+
+/// Vrai si une interruption du vecteur `vector` est acceptée par l'APIC et
+/// pas encore servie (bit de l'IRR).
+pub fn pending(vector: u8) -> bool {
+    let (offset, mask) = irr_bit(vector);
+    read(offset) & mask != 0
 }

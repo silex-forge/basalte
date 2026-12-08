@@ -17,12 +17,14 @@ mod port;
 mod selftest;
 mod sync;
 mod takeover;
+mod timer;
 mod trap;
 mod vmm;
 
 use core::fmt::Write;
 use core::panic::PanicInfo;
 
+use silex_apic::{CHECKED_TICKS, TICK_HZ};
 use silex_boot_info::{
     BootInfo, MemoryRegion, NonRamCheck, are_valid_regions, has_overlapping_usable,
     is_boot_info_address, is_valid_header, is_valid_phys_offset, usable_bytes,
@@ -123,7 +125,12 @@ pub extern "sysv64" fn _start(boot_info: *const BootInfo) -> ! {
     selftest::stack_overflow();
     apic::mask_pic();
     let mode = apic::init(boot_info.rsdp);
-    println!("apic: {mode}");
+    let tsc_hz = timer::tsc_hz(boot_info);
+    let tick_count = timer::tick_count(timer::calibrate(tsc_hz));
+    println!("apic: {mode}, timer {TICK_HZ} Hz");
+    timer::check(tick_count, tsc_hz);
+    println!("timer: {CHECKED_TICKS} ticks");
+    sync::check_interrupts_with_timer(tsc_hz);
     println!("boot: ok");
     exit_qemu(ExitCode::Success)
 }
