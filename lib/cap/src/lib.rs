@@ -139,13 +139,23 @@ use layout::*;
 /// par son créateur).
 pub const MIN_PROCESS_QUOTA: u64 = 3;
 
+/// Un processus vivant ou mort, tel que le noyau le désigne : l'appelant
+/// d'un appel système (le processus du fil courant au jalon 1.5) ou un
+/// processus nommé par une poignée ([`Kernel::process_of`]). Seule
+/// `silex-cap` en fabrique : une adresse brute d'objet ne peut pas entrer
+/// par l'interface publique. Valide tant que l'objet est tenu (poignée,
+/// fil, référence du noyau) ; un processus mort reste désignable mais tout
+/// appel en son nom est refusé (`BadState`, [`Kernel::live`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ProcessRef(pub(crate) u64);
+
 /// Une poignée trouvée dans une table.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Cap {
     /// Adresse de la case.
-    pub slot: u64,
+    pub(crate) slot: u64,
     /// Adresse de l'objet.
-    pub object: u64,
+    pub(crate) object: u64,
     pub otype: ObjectType,
     pub rights: Rights,
     pub tag: u64,
@@ -154,7 +164,7 @@ pub struct Cap {
 /// Le noyau : la machine, le processus racine, les objets en attente, les
 /// exclusions de la racine des périphériques, la réserve des vecteurs.
 pub struct Kernel<M> {
-    pub machine: M,
+    pub(crate) machine: M,
     root: u64,
     /// Racine des tables du noyau, dont chaque espace copie la moitié haute.
     kernel_root: u64,
@@ -199,8 +209,39 @@ impl<M: Machine> Kernel<M> {
     }
 
     /// Processus racine.
-    pub fn root(&self) -> u64 {
-        self.root
+    pub fn root(&self) -> ProcessRef {
+        ProcessRef(self.root)
+    }
+
+    /// Le processus désigné par la poignée `raw` de `caller`.
+    pub fn process_of(&self, caller: ProcessRef, raw: u64) -> Result<ProcessRef, Error> {
+        let cap = self.find_as(self.live(caller)?, raw, ObjectType::Process, Rights::NONE)?;
+        Ok(ProcessRef(cap.object))
+    }
+
+    /// Adresse de `p` s'il est vivant ; `BadState` s'il est mort. Toute
+    /// entrée publique résout son appelant (et ses processus cibles) par
+    /// cette fonction : un processus mort n'a plus de table, plus d'espace,
+    /// et son compte ne doit plus rien payer.
+    pub(crate) fn live(&self, p: ProcessRef) -> Result<u64, Error> {
+        self.alive(p.0)
+    }
+
+    /// Comme [`Kernel::live`], pour une adresse d'objet `Process`.
+    pub(crate) fn alive(&self, p: u64) -> Result<u64, Error> {
+        if self.flags(p) & FLAG_DEAD != 0 {
+            return Err(Error::BadState);
+        }
+        Ok(p)
+    }
+
+    /// Processus vivant désigné par la poignée `raw` de `caller`, portant
+    /// `needed`.
+    pub(crate) fn target(&self, caller: u64, raw: u64, needed: Rights) -> Result<u64, Error> {
+        let p = self
+            .find_as(caller, raw, ObjectType::Process, needed)?
+            .object;
+        self.alive(p)
     }
 
     pub(crate) fn r(&self, addr: u64) -> u64 {
@@ -214,7 +255,11 @@ impl<M: Machine> Kernel<M> {
     // ---- Comptes ----
 
     /// Compte du processus `p`.
-    pub fn account(&self, p: u64) -> Account {
+    pub fn account(&self, p: ProcessRef) -> Account {
+        self.account_of(p.0)
+    }
+
+    pub(crate) fn account_of(&self, p: u64) -> Account {
         Account {
             limit: self.r(p + P_LIMIT),
             used: self.r(p + P_USED),
@@ -228,9 +273,11 @@ impl<M: Machine> Kernel<M> {
         self.w(p + P_RESERVED, a.reserved);
     }
 
-    /// Débite `pages` au compte de `p`.
+    /// Débite `pages` au compte de `p` (vivant : un processus mort ne paie
+    /// plus rien, `BadState`).
     pub(crate) fn charge(&mut self, p: u64, pages: u64) -> Result<(), Error> {
-        let mut a = self.account(p);
+        self.alive(p)?;
+        let mut a = self.account_of(p);
         a.charge(pages)?;
         self.set_account(p, a);
         Ok(())
@@ -239,7 +286,7 @@ impl<M: Machine> Kernel<M> {
     /// Rembourse `pages` au compte de `p` ; un processus mort dont le
     /// compte se vide est mis en attente de sa fin.
     pub(crate) fn refund(&mut self, p: u64, pages: u64) {
-        let mut a = self.account(p);
+        let mut a = self.account_of(p);
         a.refund(pages);
         self.set_account(p, a);
         if a.used == 0 && self.flags(p) & FLAG_DEAD != 0 {
@@ -291,7 +338,8 @@ impl<M: Machine> Kernel<M> {
     /// Enregistrement neuf de `size` octets, mis à zéro, payé par le compte
     /// de `p` (noté à la place `OWNER`).
     pub(crate) fn new_record(&mut self, p: u64, size: u64) -> Result<u64, Error> {
-        let mut a = self.account(p);
+        self.alive(p)?;
+        let mut a = self.account_of(p);
         let obj = silex_slab::alloc(&mut self.machine, p + P_SLAB, &mut a, size);
         self.set_account(p, a);
         let obj = obj?;
@@ -316,7 +364,7 @@ impl<M: Machine> Kernel<M> {
     /// Rend la case de slab de `obj` au compte qui l'a payée.
     pub(crate) fn free_record(&mut self, obj: u64) {
         let owner = self.r(obj + OWNER);
-        let mut a = self.account(owner);
+        let mut a = self.account_of(owner);
         silex_slab::free_object(&mut self.machine, owner + P_SLAB, &mut a, obj);
         self.set_account(owner, a);
         if a.used == 0 && self.flags(owner) & FLAG_DEAD != 0 {
@@ -352,7 +400,7 @@ impl<M: Machine> Kernel<M> {
 
     /// Fait mourir les objets en attente, en boucle : un objet qui meurt
     /// peut en mettre d'autres en attente, jamais par un appel récursif.
-    pub fn drain(&mut self) {
+    pub(crate) fn drain(&mut self) {
         while self.pending != 0 {
             let obj = self.pending;
             self.pending = self.r(obj + PENDING);
@@ -376,10 +424,10 @@ impl<M: Machine> Kernel<M> {
                     self.kill(obj);
                     return;
                 }
-                let a = self.account(obj);
+                let a = self.account_of(obj);
                 if unreachable && flags & FLAG_DEAD != 0 && a.used == 0 {
                     let owner = self.r(obj + OWNER);
-                    let mut parent = self.account(owner);
+                    let mut parent = self.account_of(owner);
                     parent.release_child(a.limit);
                     self.set_account(owner, parent);
                     self.free_record(obj);
@@ -410,34 +458,41 @@ impl<M: Machine> Kernel<M> {
         Ok(())
     }
 
-    /// Tue `p` : ferme toutes les poignées de sa table, rend sa table.
-    /// Son compte reste tant qu'un objet qu'il a payé vit encore.
+    /// Tue `p` : ferme toutes les poignées de sa table, rend sa table (s'il
+    /// en a une : sa construction a pu échouer avant) et son espace. Sa
+    /// liste de cases libres et son prochain indice sont remis à zéro :
+    /// rien ne désigne plus une page rendue. Son compte reste tant qu'un
+    /// objet qu'il a payé vit encore.
     pub(crate) fn kill(&mut self, p: u64) {
         if self.flags(p) & FLAG_DEAD != 0 || self.kind(p) == KIND_ROOT {
             return;
         }
         self.set_flag(p, FLAG_DEAD, true);
-        let next = self.r(p + P_NEXT_INDEX);
         let dir = self.r(p + P_DIR);
-        for index in 1..next {
-            let page = self.r(dir + 8 * (index / SLOTS_PER_PAGE));
-            let slot = page + SLOT * (index % SLOTS_PER_PAGE);
-            if self.r(slot + S_OBJECT) != 0 {
-                self.remove_slot(slot);
+        if dir != 0 {
+            let next = self.r(p + P_NEXT_INDEX);
+            for index in 1..next {
+                let page = self.r(dir + 8 * (index / SLOTS_PER_PAGE));
+                let slot = page + SLOT * (index % SLOTS_PER_PAGE);
+                if page != 0 && self.r(slot + S_OBJECT) != 0 {
+                    self.remove_slot(slot);
+                }
             }
-        }
-        for i in 0..512 {
-            let page = self.r(dir + 8 * i);
-            if page != 0 {
-                self.give_frame(p, page);
+            for i in 0..512 {
+                let page = self.r(dir + 8 * i);
+                if page != 0 {
+                    self.give_frame(p, page);
+                }
             }
+            self.w(p + P_DIR, 0);
+            self.give_frame(p, dir);
         }
-        self.w(p + P_DIR, 0);
-        self.give_frame(p, dir);
+        self.w(p + P_FREE_SLOT, 0);
+        self.w(p + P_NEXT_INDEX, 0);
         self.drop_address_space(p);
         self.maybe_dead(p);
         // Un compte déjà vide doit tout de même finir.
-        if self.account(p).used == 0 {
+        if self.account_of(p).used == 0 {
             self.schedule(p);
         }
     }
@@ -454,10 +509,15 @@ impl<M: Machine> Kernel<M> {
         (page != 0).then_some(page + SLOT * (index % SLOTS_PER_PAGE))
     }
 
+    /// Poignée `raw` de la table de `p` (`BadState` si `p` est mort).
+    pub fn lookup(&self, p: ProcessRef, raw: u64) -> Result<Cap, Error> {
+        self.find(self.live(p)?, raw)
+    }
+
     /// Poignée `raw` de la table de `p` : `InvalidHandle` pour un indice
     /// nul, hors table, une génération périmée, une case vide, ou une
     /// valeur dont les 32 bits du haut ne sont pas nuls.
-    pub fn lookup(&self, p: u64, raw: u64) -> Result<Cap, Error> {
+    pub(crate) fn find(&self, p: u64, raw: u64) -> Result<Cap, Error> {
         let h = Handle::from_register(raw).ok_or(Error::InvalidHandle)?;
         let slot = self
             .slot_of(p, u64::from(h.index()))
@@ -478,14 +538,14 @@ impl<M: Machine> Kernel<M> {
 
     /// Poignée `raw` de type `otype` portant `needed` : `WrongType`, puis
     /// `AccessDenied`.
-    pub fn lookup_as(
+    pub(crate) fn find_as(
         &self,
         p: u64,
         raw: u64,
         otype: ObjectType,
         needed: Rights,
     ) -> Result<Cap, Error> {
-        let cap = self.lookup(p, raw)?;
+        let cap = self.find(p, raw)?;
         if cap.otype != otype {
             return Err(Error::WrongType);
         }
@@ -495,8 +555,9 @@ impl<M: Machine> Kernel<M> {
         Ok(cap)
     }
 
-    /// Pose dans la table de `p` une poignée vers `obj` ; `TableFull` à
-    /// 32 767 poignées, `QuotaExceeded` si une page de cases manque.
+    /// Pose dans la table de `p` (vivant, `BadState` sinon) une poignée
+    /// vers `obj` ; `TableFull` à 32 767 poignées, `QuotaExceeded` si une
+    /// page de cases manque.
     pub(crate) fn insert(
         &mut self,
         p: u64,
@@ -505,6 +566,7 @@ impl<M: Machine> Kernel<M> {
         rights: Rights,
         tag: u64,
     ) -> Result<Handle, Error> {
+        self.alive(p)?;
         let free = self.r(p + P_FREE_SLOT);
         let slot = if free != 0 {
             self.w(p + P_FREE_SLOT, self.r(free + S_FREE));
@@ -648,12 +710,13 @@ impl<M: Machine> Kernel<M> {
     /// noyau (autotest) et les tests.
     pub fn copy_handle(
         &mut self,
-        from: u64,
+        from: ProcessRef,
         raw: u64,
-        to: u64,
+        to: ProcessRef,
         rights: u64,
     ) -> Result<Handle, Error> {
-        let cap = self.lookup(from, raw)?;
+        let (from, to) = (self.live(from)?, self.live(to)?);
+        let cap = self.find(from, raw)?;
         let rights = checked_rights(cap, rights)?;
         self.insert(to, cap.object, cap.otype, rights, cap.tag)
     }

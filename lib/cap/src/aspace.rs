@@ -16,7 +16,7 @@ use silex_memobj::{
 };
 
 use crate::layout::*;
-use crate::{Error, Kernel, Machine, PAGE};
+use crate::{Error, Kernel, Machine, PAGE, ProcessRef};
 
 /// Ce que rend `process_status` (25).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -49,6 +49,10 @@ impl<M: Machine> Kernel<M> {
     /// si ses tables existent.
     fn leaf_slot(&self, p: u64, va: u64) -> Option<u64> {
         let mut table = self.r(p + P_ASPACE);
+        if table == 0 {
+            // Processus mort : plus d'espace.
+            return None;
+        }
         for level in [4, 3, 2] {
             let entry = self.r(table + 8 * index(va, level));
             if entry & 1 == 0 {
@@ -78,7 +82,11 @@ impl<M: Machine> Kernel<M> {
     }
 
     /// Entrée de la page `va` dans l'espace de `p`, si elle est présente.
-    pub fn translate(&self, p: u64, va: u64) -> Option<u64> {
+    pub fn translate(&self, p: ProcessRef, va: u64) -> Option<u64> {
+        self.entry(p.0, va)
+    }
+
+    pub(crate) fn entry(&self, p: u64, va: u64) -> Option<u64> {
         let slot = self.leaf_slot(p, va)?;
         let entry = self.r(slot);
         (entry & 1 != 0).then_some(entry)
@@ -117,7 +125,7 @@ impl<M: Machine> Kernel<M> {
     /// aucune trame (`AccessDenied`).
     pub(crate) fn frame_at(&mut self, mem: u64, index: u64) -> Result<u64, Error> {
         match self.mem_kind(mem) {
-            Kind::Anonymous | Kind::Window => self.back_page(mem, index),
+            Kind::Anonymous | Kind::Window => self.back_frame(mem, index),
             Kind::Device => self.device_range(self.r(mem + M_BASE) + index * PAGE, 1),
             Kind::DeviceRoot => Err(Error::AccessDenied),
             Kind::Arena | Kind::ReadOnlyRam => Ok(self.r(mem + M_BASE) + index * PAGE),
@@ -133,7 +141,7 @@ impl<M: Machine> Kernel<M> {
     #[allow(clippy::too_many_arguments)]
     pub fn sys_memory_map(
         &mut self,
-        caller: u64,
+        caller: ProcessRef,
         proc: u64,
         mem: u64,
         va: u64,
@@ -141,10 +149,9 @@ impl<M: Machine> Kernel<M> {
         pages: u64,
         access: u64,
     ) -> Result<(), Error> {
-        let p = self
-            .lookup_as(caller, proc, ObjectType::Process, Rights::MAP)?
-            .object;
-        let mc = self.lookup_as(caller, mem, ObjectType::Memory, Rights::MAP)?;
+        let caller = self.live(caller)?;
+        let p = self.target(caller, proc, Rights::MAP)?;
+        let mc = self.find_as(caller, mem, ObjectType::Memory, Rights::MAP)?;
         check_access(access)?;
         if !rights_of_access(access).is_subset_of(mc.rights) {
             return Err(Error::AccessDenied);
@@ -190,14 +197,13 @@ impl<M: Machine> Kernel<M> {
     /// une projection coupée par la plage : `InvalidArgument`, rien retiré.
     pub fn sys_memory_unmap(
         &mut self,
-        caller: u64,
+        caller: ProcessRef,
         proc: u64,
         va: u64,
         pages: u64,
     ) -> Result<(), Error> {
-        let p = self
-            .lookup_as(caller, proc, ObjectType::Process, Rights::MAP)?
-            .object;
+        let caller = self.live(caller)?;
+        let p = self.target(caller, proc, Rights::MAP)?;
         let end = user_range(va, pages)?;
         let mut rec = self.r(p + P_MAPS);
         while rec != 0 {
@@ -232,15 +238,14 @@ impl<M: Machine> Kernel<M> {
     /// (`AccessDenied` sinon) ; rien n'est changé en cas de refus.
     pub fn sys_memory_protect(
         &mut self,
-        caller: u64,
+        caller: ProcessRef,
         proc: u64,
         va: u64,
         pages: u64,
         access: u64,
     ) -> Result<(), Error> {
-        let p = self
-            .lookup_as(caller, proc, ObjectType::Process, Rights::MAP)?
-            .object;
+        let caller = self.live(caller)?;
+        let p = self.target(caller, proc, Rights::MAP)?;
         check_access(access)?;
         let end = user_range(va, pages)?;
         let wanted = rights_of_access(access);
@@ -320,11 +325,12 @@ impl<M: Machine> Kernel<M> {
 
     /// `process_status(proc)` (25). `READ` sur `proc`. Le temps de
     /// processeur et les mises en attente valent 0 jusqu'au jalon 1.5.
-    pub fn sys_process_status(&mut self, caller: u64, proc: u64) -> Result<Status, Error> {
+    pub fn sys_process_status(&mut self, caller: ProcessRef, proc: u64) -> Result<Status, Error> {
+        let caller = self.live(caller)?;
         let p = self
-            .lookup_as(caller, proc, ObjectType::Process, Rights::READ)?
+            .find_as(caller, proc, ObjectType::Process, Rights::READ)?
             .object;
-        let a = self.account(p);
+        let a = self.account_of(p);
         Ok(Status {
             state: PROCESS_CREATED,
             code: 0,

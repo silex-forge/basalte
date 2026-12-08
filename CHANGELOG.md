@@ -1,5 +1,34 @@
 # Changelog
 
+## 0.4.2 — 2026-12-08 · « Un processus mort ne peut plus rien »
+
+- **Défaut corrigé** : `kill` rendait la table et le répertoire d'un
+  processus mais laissait sa liste de cases libres et son prochain
+  indice. Un processus détruit par une poignée de lui-même, qui appelait
+  encore, écrivait dans des trames rendues à l'allocateur ou lisait la
+  page physique 0 comme répertoire ; la construction d'un processus qui
+  échouait à sa première trame lisait aussi la page 0.
+- `ProcessRef` : type opaque fabriqué par `silex-cap` seule
+  (`Kernel::root`, `Kernel::process_of`) ; chaque fonction `sys_*`
+  résout son appelant par `Kernel::live` (`BadState` s'il est mort), et
+  ses processus visés par `Kernel::target` (sauf `process_status`, qui
+  lit un mort). `insert`, `new_record` et `charge` refusent un mort ;
+  `kill` remet la liste et l'indice à zéro et saute un répertoire nul ;
+  le parcours des tables s'arrête sur un espace nul.
+- Frontière de confiance en type : `machine`, `Cap::object`, `drain`,
+  `lookup_as` deviennent internes ; `lookup`, `account`, `translate`,
+  `copy_handle` prennent des `ProcessRef` ; `back_page` prend une poignée
+  `Memory` portant `READ`.
+- Commentaire `SAFETY` de `KernelMachine` rendu exact (la racine des
+  tables du noyau, trame `Loader`, est lue).
+- Tests : l'attaque exacte puis chaque appel système (`BadState`), les
+  défenses internes, l'échec de construction à chacune des trois trames,
+  la propriété des poignées étendue aux processus morts (appelants et
+  destinations) avec des droits tirés parmi ceux de la source. Chaque
+  contrôle montré capable d'échouer.
+- Conception (6.3), guide du développeur et référence (`BadState`) mis à
+  jour.
+
 ## 0.4.1 — 2026-12-08 · « La racine des périphériques ne se projette plus »
 
 - **Défaut critique corrigé** : depuis 0.3.13, la poignée de la racine

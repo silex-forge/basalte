@@ -6,7 +6,7 @@ use silex_abi::{INIT_INTERRUPT_ROOT, ObjectType, Rights};
 use silex_apic::{msi_address, msi_data};
 
 use crate::layout::*;
-use crate::{Error, Kernel, Machine};
+use crate::{Error, Kernel, Machine, ProcessRef};
 
 /// Vecteurs : un bit par vecteur, levé s'il est pris ou hors de la réserve.
 pub(crate) type Vectors = [u64; 4];
@@ -28,7 +28,7 @@ impl<M: Machine> Kernel<M> {
         if first > last {
             return Err(Error::InvalidArgument);
         }
-        let root = self.root();
+        let root = self.root;
         let obj = self.new_object(root, I_SIZE, ObjectType::Interrupt, KIND_INTERRUPT_ROOT)?;
         self.hold(obj);
         let rights = Rights::valid_for(ObjectType::Interrupt).without(Rights::RECEIVE);
@@ -50,8 +50,14 @@ impl<M: Machine> Kernel<M> {
     /// `interrupt_create(racine, cœur)` (60) → poignée. `MANAGE` sur une
     /// racine ; cœur 0 seul avant le jalon 1.8 ; le plus petit vecteur
     /// libre (`Exhausted` sinon) ; l'objet est payé par l'appelant.
-    pub fn sys_interrupt_create(&mut self, caller: u64, root: u64, cpu: u64) -> Result<u64, Error> {
-        let cap = self.lookup_as(caller, root, ObjectType::Interrupt, Rights::MANAGE)?;
+    pub fn sys_interrupt_create(
+        &mut self,
+        caller: ProcessRef,
+        root: u64,
+        cpu: u64,
+    ) -> Result<u64, Error> {
+        let caller = self.live(caller)?;
+        let cap = self.find_as(caller, root, ObjectType::Interrupt, Rights::MANAGE)?;
         if self.kind(cap.object) != KIND_INTERRUPT_ROOT || cpu != 0 {
             return Err(Error::InvalidArgument);
         }
@@ -73,10 +79,11 @@ impl<M: Machine> Kernel<M> {
     /// APIC au-delà de 255 : `NotSupported`.
     pub fn sys_interrupt_msi_message(
         &mut self,
-        caller: u64,
+        caller: ProcessRef,
         irq: u64,
     ) -> Result<(u64, u64), Error> {
-        let cap = self.lookup_as(caller, irq, ObjectType::Interrupt, Rights::MANAGE)?;
+        let caller = self.live(caller)?;
+        let cap = self.find_as(caller, irq, ObjectType::Interrupt, Rights::MANAGE)?;
         if self.kind(cap.object) == KIND_INTERRUPT_ROOT {
             return Err(Error::InvalidArgument);
         }

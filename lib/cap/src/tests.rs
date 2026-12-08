@@ -57,6 +57,14 @@ impl Machine for TestMachine {
     }
 }
 
+/// Adresse d'un processus, pour lire ses champs dans les tests.
+impl core::ops::Add<u64> for ProcessRef {
+    type Output = u64;
+    fn add(self, offset: u64) -> u64 {
+        self.0 + offset
+    }
+}
+
 /// Entrées de la moitié haute de la racine du noyau simulée.
 const KERNEL_ENTRY_256: u64 = 0xA_A000 | 3;
 const KERNEL_ENTRY_511: u64 = 0xB_B000 | 3;
@@ -77,13 +85,17 @@ fn kernel(frames: usize) -> Kernel<TestMachine> {
 /// est dans la liste de son objet, les liens sont symétriques, le nombre
 /// de poignées est la longueur de la liste, chaque compte tient son
 /// invariant.
-fn check(k: &Kernel<TestMachine>, processes: &[u64]) {
+fn check(k: &Kernel<TestMachine>, processes: &[ProcessRef]) {
     let mut by_object: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
-    for &p in processes {
+    for &ProcessRef(p) in processes {
         if k.flags(p) & FLAG_DEAD != 0 {
+            // Un mort n'a plus ni table, ni liste de cases libres, ni espace.
+            for field in [P_DIR, P_FREE_SLOT, P_NEXT_INDEX, P_ASPACE, P_MAPS] {
+                assert_eq!(k.r(p + field), 0);
+            }
             continue;
         }
-        assert!(k.account(p).is_consistent());
+        assert!(k.account_of(p).is_consistent());
         for index in 1..k.r(p + P_NEXT_INDEX) {
             let slot = k.slot_of(p, index).unwrap();
             let obj = k.r(slot + S_OBJECT);
@@ -116,7 +128,7 @@ fn the_root_process_holds_itself_at_index_1_with_read_and_map_only() {
     let mut k = kernel(64);
     let root = k.root();
     let cap = k.lookup(root, 1).unwrap();
-    assert_eq!(cap.object, root);
+    assert_eq!(cap.object, root.0);
     assert_eq!(cap.otype, ObjectType::Process);
     assert_eq!(cap.rights, Rights::SELF_PROCESS);
     // Elle ne se donne pas.
@@ -311,7 +323,7 @@ fn destroying_an_endpoint_held_in_two_tables_empties_both_and_refunds_everything
     let root = k.root();
     let start = (k.account(root), k.machine.free_frames());
     let child = k.sys_process_create(root, 8, 1, 0, 0).unwrap();
-    let child_p = k.lookup(root, child).unwrap().object;
+    let child_p = k.process_of(root, child).unwrap();
     let e = k.sys_endpoint_create(root).unwrap();
     let there = k.copy_handle(root, e, child_p, SEND).unwrap();
     let there = u64::from(there.raw());
@@ -331,18 +343,138 @@ fn an_object_held_elsewhere_keeps_its_dead_creator_account_alive() {
     let root = k.root();
     let start = (k.account(root), k.machine.free_frames());
     let child = k.sys_process_create(root, 8, 1, 0, 0).unwrap();
-    let child_p = k.lookup(root, child).unwrap().object;
+    let child_p = k.process_of(root, child).unwrap();
     // L'enfant crée une `Endpoint` (payée par lui) ; la racine en garde
     // une copie, puis l'enfant meurt.
     let e = k.sys_endpoint_create(child_p).unwrap();
     let here = k.copy_handle(child_p, e, root, SEND).unwrap();
     k.sys_handle_close(root, child).unwrap();
-    assert!(k.flags(child_p) & FLAG_DEAD != 0);
+    assert!(k.flags(child_p.0) & FLAG_DEAD != 0);
     assert_eq!(k.account(child_p).used, 1, "la page de l'Endpoint");
     assert_eq!(k.account(root).reserved, 8);
     // La dernière poignée fermée : tout revient.
     k.sys_handle_close(root, u64::from(here.raw())).unwrap();
     assert_eq!((k.account(root), k.machine.free_frames()), start);
+}
+
+/// Relecture de 0.4.0 (I1) : un processus tué par une poignée de lui-même
+/// copiée dans sa table, puis qui appelle encore. Chaque appel doit être
+/// refusé (`BadState`) sans toucher une trame rendue ni la page 0.
+#[test]
+fn a_dead_process_is_refused_as_a_caller() {
+    let mut k = kernel(256);
+    let root = k.root();
+    let child_h = k.sys_process_create(root, 32, 1, 0, 0).unwrap();
+    let child = k.process_of(root, child_h).unwrap();
+    // Le noyau tient l'objet, comme le fera un fil au jalon 1.5.
+    k.hold(child.0);
+    let rights =
+        u64::from((Rights::READ | Rights::MAP | Rights::MANAGE | Rights::DUPLICATE).bits());
+    let me = u64::from(k.copy_handle(root, child_h, child, rights).unwrap().raw());
+    let e = k.sys_endpoint_create(child).unwrap();
+    k.sys_handle_close(child, e).unwrap();
+    k.sys_object_destroy(child, me).unwrap();
+    assert_eq!(k.sys_endpoint_create(child), Err(Error::BadState));
+    assert_eq!(k.sys_memory_create(child, 1, 0, 0), Err(Error::BadState));
+    assert_eq!(
+        k.sys_process_create(child, 3, 1, 0, 0),
+        Err(Error::BadState)
+    );
+    assert_eq!(k.sys_handle_close(child, me), Err(Error::BadState));
+    assert_eq!(
+        k.sys_handle_duplicate(child, me, 0, 0, 0),
+        Err(Error::BadState)
+    );
+    assert_eq!(
+        k.sys_handle_info(child, me, 0).map(|_| ()),
+        Err(Error::BadState)
+    );
+    assert_eq!(k.sys_object_destroy(child, me), Err(Error::BadState));
+    assert_eq!(
+        k.sys_memory_map(child, me, me, VA, 0, 1, R),
+        Err(Error::BadState)
+    );
+    assert_eq!(k.sys_memory_unmap(child, me, VA, 1), Err(Error::BadState));
+    assert_eq!(
+        k.sys_memory_protect(child, me, VA, 1, R),
+        Err(Error::BadState)
+    );
+    assert_eq!(
+        k.sys_memory_derive(child, me, 0, 1, 0, 0),
+        Err(Error::BadState)
+    );
+    assert_eq!(k.sys_memory_physical(child, me), Err(Error::BadState));
+    assert_eq!(
+        k.sys_process_status(child, me).map(|_| ()),
+        Err(Error::BadState)
+    );
+    assert_eq!(k.sys_interrupt_create(child, me, 0), Err(Error::BadState));
+    assert_eq!(k.sys_interrupt_msi_message(child, me), Err(Error::BadState));
+    // Son espace n'existe plus ; son compte reste lisible.
+    assert_eq!(k.translate(child, VA), None);
+    let _ = k.account(child);
+    // Ni comme source ni comme destination d'une copie.
+    let e = k.sys_endpoint_create(root).unwrap();
+    assert_eq!(k.copy_handle(root, e, child, SEND), Err(Error::BadState));
+    assert_eq!(k.copy_handle(child, me, root, 0), Err(Error::BadState));
+    k.release(child.0);
+    k.drain();
+}
+
+/// Défense en profondeur derrière [`Kernel::live`] : même appelés de
+/// l'intérieur, un processus mort ne reçoit plus de poignée et ne paie
+/// plus rien.
+#[test]
+fn a_dead_process_pays_nothing_and_receives_no_handle() {
+    let mut k = kernel(128);
+    let root = k.root();
+    let h = k.sys_process_create(root, 16, 1, 0, 0).unwrap();
+    let c = k.process_of(root, h).unwrap().0;
+    k.hold(c);
+    let e = k.sys_endpoint_create(root).unwrap();
+    let obj = k.lookup(root, e).unwrap().object;
+    k.sys_object_destroy(root, h).unwrap();
+    assert_eq!(
+        k.insert(c, obj, ObjectType::Endpoint, Rights::SEND, 0)
+            .map(|_| ()),
+        Err(Error::BadState)
+    );
+    assert_eq!(k.new_record(c, 64), Err(Error::BadState));
+    assert_eq!(k.charge(c, 1), Err(Error::BadState));
+    assert_eq!(k.take_frame(c), Err(Error::BadState));
+    assert_eq!(k.process_of(ProcessRef(c), 1), Err(Error::BadState));
+    k.release(c);
+    k.drain();
+}
+
+/// Relecture de 0.4.0 (I1, second chemin) : la construction d'un processus
+/// qui échoue à l'une de ses trames (allocateur vide malgré le quota) ne
+/// lit pas la page 0 comme un répertoire ; tout est rendu.
+#[test]
+fn a_process_whose_construction_fails_at_any_frame_leaves_nothing() {
+    // L'échec à la première (répertoire), à la deuxième (espace) et à la
+    // troisième trame (page de cases de la poignée de soi).
+    for left in 0..3 {
+        let mut k = kernel(64);
+        let root = k.root();
+        // Une page de slab des `Process` existe déjà chez la racine.
+        let first = k.sys_process_create(root, 3, 1, 0, 0).unwrap();
+        let before = k.account(root);
+        let mut taken = Vec::new();
+        while k.machine.free_frames() > left {
+            taken.push(k.machine.alloc_frame().unwrap());
+        }
+        assert_eq!(
+            k.sys_process_create(root, 3, 1, 0, 0),
+            Err(Error::OutOfMemory)
+        );
+        assert_eq!(k.account(root), before);
+        assert_eq!(k.machine.free_frames(), left);
+        for f in taken {
+            k.machine.free_frame(f);
+        }
+        k.sys_object_destroy(root, first).unwrap();
+    }
 }
 
 #[test]
@@ -374,13 +506,16 @@ fn process_creation_rules() {
     assert_eq!(cap.rights, Rights::for_creator(ObjectType::Process));
     // Une bande plus prioritaire que la sienne : refusée.
     assert_eq!(
-        k.sys_process_create(cap.object, 3, 1, 0, 0),
+        k.sys_process_create(ProcessRef(cap.object), 3, 1, 0, 0),
         Err(Error::AccessDenied)
     );
     // Sa propre table : soi à l'indice 1, compte débité de sa table et de
     // sa racine.
-    assert_eq!(k.lookup(cap.object, 1).unwrap().object, cap.object);
-    assert_eq!(k.account(cap.object).used, MIN_PROCESS_QUOTA);
+    assert_eq!(
+        k.lookup(ProcessRef(cap.object), 1).unwrap().object,
+        cap.object
+    );
+    assert_eq!(k.account_of(cap.object).used, MIN_PROCESS_QUOTA);
     assert_eq!(k.account(root).reserved, 6);
 }
 
@@ -391,12 +526,12 @@ fn a_deep_chain_of_processes_dies_without_recursion() {
     let start = (k.account(root), k.machine.free_frames());
     let depth = if cfg!(miri) { 20 } else { 300 };
     let first = k.sys_process_create(root, 4 * depth + 8, 1, 0, 0).unwrap();
-    let mut p = k.lookup(root, first).unwrap().object;
+    let mut p = k.process_of(root, first).unwrap();
     for d in 1..depth {
         let h = k
             .sys_process_create(p, 4 * (depth - d) + 4, 1, 0, 0)
             .unwrap();
-        p = k.lookup(p, h).unwrap().object;
+        p = k.process_of(p, h).unwrap();
     }
     k.sys_handle_close(root, first).unwrap();
     assert_eq!((k.account(root), k.machine.free_frames()), start);
@@ -431,29 +566,31 @@ fn random_handle_operations_keep_every_list_consistent() {
         let root = k.root();
         let start = (k.account(root), k.machine.free_frames());
         let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15));
+        // Chaque processus créé reste tenu par le noyau (comme par son fil
+        // au jalon 1.5) : vivant ou mort, il reste appelant et destination.
         let mut procs = Vec::from([root]);
-        // Processus créés et leur poignée chez la racine : un processus
-        // n'est suivi que tant que cette poignée le désigne encore (son
-        // objet peut être rendu, puis réutilisé, après sa mort).
-        let mut owned: Vec<(u64, u64)> = Vec::new();
+        let mut owned: Vec<u64> = Vec::new();
         let steps = if cfg!(miri) { 120 } else { 800 };
         for _ in 0..steps {
             let p = procs[rng.next() as usize % procs.len()];
-            if k.flags(p) & FLAG_DEAD != 0 {
-                continue;
-            }
-            let top = k.r(p + P_NEXT_INDEX);
+            let top = k.r(p + P_NEXT_INDEX).max(1);
             let any = 1 + rng.next() % top;
-            let any = match k.slot_of(p, any) {
+            let any = match k.slot_of(p.0, any) {
                 Some(s) => (k.r(s + S_GEN) & 0xFFFF_FFFF) << 15 | any,
                 None => any,
+            };
+            // Droits tirés parmi ceux de la source : la plupart des copies
+            // sont permises, et chaque refus est une vraie règle.
+            let rights = match k.lookup(p, any) {
+                Ok(c) => u64::from(c.rights.bits()) & rng.next(),
+                Err(_) => rng.next() & 0x3FF,
             };
             match rng.next() % 6 {
                 0 => {
                     let _ = k.sys_endpoint_create(p);
                 }
                 1 => {
-                    let _ = k.sys_handle_duplicate(p, any, rng.next() & 0x3FF, 0, 0);
+                    let _ = k.sys_handle_duplicate(p, any, rights, 0, 0);
                 }
                 2 => {
                     let _ = k.sys_handle_close(p, any);
@@ -463,35 +600,34 @@ fn random_handle_operations_keep_every_list_consistent() {
                 }
                 4 => {
                     let to = procs[rng.next() as usize % procs.len()];
-                    if k.flags(to) & FLAG_DEAD == 0 {
-                        let _ = k.copy_handle(p, any, to, rng.next() & 0x3FF);
-                    }
+                    let _ = k.copy_handle(p, any, to, rights);
                 }
                 _ => {
-                    if let Ok(h) = k.sys_process_create(root, 8, 1, 0, 0) {
-                        let q = k.lookup(root, h).unwrap().object;
+                    if let Ok(h) = k.sys_process_create(p, 8, 1, 0, 0) {
+                        let q = k.process_of(p, h).unwrap();
+                        k.hold(q.0);
                         procs.push(q);
-                        owned.push((q, h));
+                        if p == root {
+                            owned.push(h);
+                        }
                     }
                 }
             }
-            owned.retain(|&(q, h)| {
-                k.lookup(root, h).map(|c| c.object) == Ok(q) && k.flags(q) & FLAG_DEAD == 0
-            });
-            procs = core::iter::once(root)
-                .chain(owned.iter().map(|&(q, _)| q))
-                .collect();
             check(&k, &procs);
         }
         // Tout fermer : la racine retrouve son compte et les trames.
-        for (_, h) in owned {
+        for h in owned {
             let _ = k.sys_object_destroy(root, h);
         }
         for index in 2..k.r(root + P_NEXT_INDEX) {
-            let slot = k.slot_of(root, index).unwrap();
+            let slot = k.slot_of(root.0, index).unwrap();
             if k.r(slot + S_OBJECT) != 0 {
                 k.remove_slot(slot);
             }
+        }
+        k.drain();
+        for &q in &procs[1..] {
+            k.release(q.0);
         }
         k.drain();
         let a = k.account(root);
@@ -536,7 +672,7 @@ fn memory_create_charges_pages_and_nodes_up_front_and_refunds_them() {
     assert_eq!(cap.rights, Rights::for_creator(ObjectType::Memory));
     // Pages prises (comme le fera la faute de page), puis tout rendu.
     for i in [0, 599, 300] {
-        k.back_page(cap.object, i).unwrap();
+        k.back_frame(cap.object, i).unwrap();
     }
     k.sys_handle_close(root, m).unwrap();
     assert_eq!((k.account(root), k.machine.free_frames()), start);
@@ -563,7 +699,7 @@ fn memory_create_refuses_bad_sizes_flags_and_a_foreign_account_without_manage() 
         Err(Error::QuotaExceeded)
     );
     let child = k.sys_process_create(root, 16, 1, 0, 0).unwrap();
-    let cp = k.lookup(root, child).unwrap().object;
+    let cp = k.process_of(root, child).unwrap();
     // Payée par l'enfant, sur désignation de la racine (`MANAGE`).
     let m = k.sys_memory_create(root, 4, 0, child).unwrap();
     assert_eq!(k.account(cp).used, MIN_PROCESS_QUOTA + 4 + 1 + 1);
@@ -587,7 +723,7 @@ fn the_quota_of_a_process_is_exhausted_by_memory_create() {
     let mut k = kernel(512);
     let root = k.root();
     let child = k.sys_process_create(root, 64, 1, 0, 0).unwrap();
-    let cp = k.lookup(root, child).unwrap().object;
+    let cp = k.process_of(root, child).unwrap();
     let mut made = 0;
     loop {
         match k.sys_memory_create(cp, 8, 0, 0) {
@@ -610,20 +746,20 @@ fn a_window_shares_the_frames_of_its_source_and_keeps_it_alive() {
     let start = (k.account(root), k.machine.free_frames());
     let m = k.sys_memory_create(root, 16, 0, 0).unwrap();
     let src = k.lookup(root, m).unwrap().object;
-    let f = k.back_page(src, 5).unwrap();
+    let f = k.back_frame(src, 5).unwrap();
     let w = k
         .sys_memory_derive(root, m, 4, 4, READ | MAP | DUP, 0)
         .unwrap();
     let wo = k.lookup(root, w).unwrap().object;
-    assert_eq!(k.back_page(wo, 1).unwrap(), f, "page 5 de la source");
+    assert_eq!(k.back_frame(wo, 1).unwrap(), f, "page 5 de la source");
     // Fenêtre d'une fenêtre : rapportée à la source.
     let ww = k.sys_memory_derive(root, w, 1, 2, READ, 0).unwrap();
     let wwo = k.lookup(root, ww).unwrap().object;
-    assert_eq!(k.back_page(wwo, 0).unwrap(), f);
+    assert_eq!(k.back_frame(wwo, 0).unwrap(), f);
     assert_eq!(k.sys_handle_info(root, ww, 0).unwrap().1, 2 * PAGE);
     // La source fermée vit tant qu'une fenêtre la tient.
     k.sys_handle_close(root, m).unwrap();
-    assert_eq!(k.back_page(wwo, 0).unwrap(), f);
+    assert_eq!(k.back_frame(wwo, 0).unwrap(), f);
     k.sys_handle_close(root, w).unwrap();
     k.sys_handle_close(root, ww).unwrap();
     assert_eq!((k.account(root), k.machine.free_frames()), start);
@@ -741,7 +877,7 @@ fn a_process_gets_its_own_root_with_the_kernel_upper_half_and_an_empty_lower_hal
     let mut k = kernel(256);
     let root = k.root();
     let child = k.sys_process_create(root, 16, 1, 0, 0).unwrap();
-    let cp = k.lookup(root, child).unwrap().object;
+    let cp = k.process_of(root, child).unwrap();
     let aspace = k.r(cp + P_ASPACE);
     assert_ne!(aspace, 0);
     assert_ne!(aspace, k.r(root + P_ASPACE));
@@ -762,7 +898,7 @@ fn memory_map_puts_the_frames_of_a_memory_in_the_tables_of_the_process() {
     let mut k = kernel(256);
     let root = k.root();
     let child = k.sys_process_create(root, 64, 1, 0, 0).unwrap();
-    let cp = k.lookup(root, child).unwrap().object;
+    let cp = k.process_of(root, child).unwrap();
     let m = k.sys_memory_create(root, 4, 0, 0).unwrap();
     let mo = k.lookup(root, m).unwrap().object;
     let used = k.account(cp).used;
@@ -771,7 +907,7 @@ fn memory_map_puts_the_frames_of_a_memory_in_the_tables_of_the_process() {
     assert_eq!(k.account(cp).used, used + 3 + 1);
     for i in 0..3 {
         let e = k.translate(cp, VA + i * PAGE).unwrap();
-        assert_eq!(e & PTE_ADDRESS, k.back_page(mo, 1 + i).unwrap());
+        assert_eq!(e & PTE_ADDRESS, k.back_frame(mo, 1 + i).unwrap());
         assert_eq!(e & 0b111, 0b111, "présente, inscriptible, utilisateur");
         assert_ne!(e & (1 << 63), 0, "jamais exécutable");
     }
@@ -798,7 +934,7 @@ fn memory_map_checks_rights_access_range_and_overlap_before_any_change() {
     let map = |k: &mut Kernel<TestMachine>, p, mem, va, off, n, acc| {
         k.sys_memory_map(root, p, mem, va, off, n, acc)
     };
-    let cp = k.lookup(root, child).unwrap().object;
+    let cp = k.process_of(root, child).unwrap();
     let before = (k.account(cp), k.machine.free_frames());
     assert_eq!(
         map(&mut k, child, ro, VA, 0, 1, R | W),
@@ -862,7 +998,7 @@ fn a_destroyed_memory_stays_mapped_and_its_frames_come_back_at_the_last_unmap() 
     let root = k.root();
     let start = (k.account(root), k.machine.free_frames());
     let child = k.sys_process_create(root, 64, 1, 0, 0).unwrap();
-    let cp = k.lookup(root, child).unwrap().object;
+    let cp = k.process_of(root, child).unwrap();
     let m = k.sys_memory_create(root, 2, 0, 0).unwrap();
     k.sys_memory_map(root, child, m, VA, 0, 2, R | W).unwrap();
     k.sys_memory_map(root, child, m, VA + 8 * PAGE, 1, 1, R)
@@ -900,7 +1036,7 @@ fn memory_unmap_takes_whole_projections_only_and_ignores_holes() {
     let mut k = kernel(256);
     let root = k.root();
     let child = k.sys_process_create(root, 64, 1, 0, 0).unwrap();
-    let cp = k.lookup(root, child).unwrap().object;
+    let cp = k.process_of(root, child).unwrap();
     let m = k.sys_memory_create(root, 4, 0, 0).unwrap();
     k.sys_memory_map(root, child, m, VA, 0, 4, R).unwrap();
     k.sys_memory_map(root, child, m, VA + 8 * PAGE, 0, 1, R)
@@ -937,7 +1073,7 @@ fn memory_protect_never_goes_beyond_the_rights_of_the_projection() {
     let mut k = kernel(256);
     let root = k.root();
     let child = k.sys_process_create(root, 64, 1, 0, 0).unwrap();
-    let cp = k.lookup(root, child).unwrap().object;
+    let cp = k.process_of(root, child).unwrap();
     let m = k.sys_memory_create(root, 4, 0, 0).unwrap();
     let ro = k.sys_memory_derive(root, m, 0, 4, READ | MAP, 0).unwrap();
     k.sys_memory_map(root, child, m, VA, 0, 4, R | W).unwrap();
@@ -978,7 +1114,7 @@ fn a_projection_that_runs_out_of_quota_leaves_nothing_behind() {
     // Base (3), slab de la projection (1), tables de niveaux 3, 2 et une
     // de niveau 1 : la seconde table de niveau 1 n'a plus de place.
     let child = k.sys_process_create(root, 3 + 1 + 3, 1, 0, 0).unwrap();
-    let cp = k.lookup(root, child).unwrap().object;
+    let cp = k.process_of(root, child).unwrap();
     let m = k.sys_memory_create(root, 2, 0, 0).unwrap();
     let mo = k.lookup(root, m).unwrap().object;
     let across = 0x20_0000 - PAGE;
@@ -1136,14 +1272,14 @@ fn a_device_memory_over_an_excluded_range_is_never_mapped() {
     // `[0xFD000, 0x101000)` : trois pages hors de la mémoire vive, puis la
     // première trame simulée (la racine des tables du noyau).
     let obj = k
-        .new_object(root, M_SIZE, ObjectType::Memory, Kind::Device as u64)
+        .new_object(root.0, M_SIZE, ObjectType::Memory, Kind::Device as u64)
         .unwrap();
     k.w(obj + M_PAGES, 4);
     k.w(obj + M_BASE, 0xF_D000);
     k.w(obj + M_CACHE, Cache::Uncached as u64);
     let h = u64::from(
         k.insert(
-            root,
+            root.0,
             obj,
             ObjectType::Memory,
             Rights::READ | Rights::WRITE | Rights::MAP,
@@ -1175,7 +1311,7 @@ fn no_sequence_of_device_operations_reaches_an_excluded_frame() {
     let root = k.root();
     let me = u64::from(silex_abi::INIT_SELF);
     let child = k.sys_process_create(root, 128, 1, 0, 0).unwrap();
-    let cp = k.lookup(root, child).unwrap().object;
+    let cp = k.process_of(root, child).unwrap();
     let exclusions = k.exclusions.clone();
     // Adresses visées : mémoire vive simulée (trames du noyau et des
     // tables), bords des exclusions, APIC local, périphériques.
@@ -1229,7 +1365,8 @@ fn no_sequence_of_device_operations_reaches_an_excluded_frame() {
                     let frame = e & PTE_ADDRESS;
                     assert!(
                         !exclusions.touches(frame, frame + PAGE),
-                        "{frame:#x} atteinte par {p:#x}"
+                        "{frame:#x} atteinte par {:#x}",
+                        p.0
                     );
                 }
             }
@@ -1291,7 +1428,7 @@ fn device_memory_is_mapped_uncached_or_write_combining() {
     let mut k = kernel_with_devices(256);
     let root = k.root();
     let child = k.sys_process_create(root, 64, 1, 0, 0).unwrap();
-    let cp = k.lookup(root, child).unwrap().object;
+    let cp = k.process_of(root, child).unwrap();
     let uc = k
         .sys_memory_derive(root, DEVICE_ROOT, MMIO / PAGE, 2, READ | WRITE | MAP, 0)
         .unwrap();
@@ -1418,7 +1555,7 @@ fn interrupt_calls_check_the_root_the_core_and_manage() {
     let child = k
         .sys_process_create(root, MIN_PROCESS_QUOTA, 1, 0, 0)
         .unwrap();
-    let cp = k.lookup(root, child).unwrap().object;
+    let cp = k.process_of(root, child).unwrap();
     let there = k
         .copy_handle(root, IRQ_ROOT, cp, DUP | MANAGE_BITS)
         .unwrap();

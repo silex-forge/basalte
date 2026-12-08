@@ -5,7 +5,7 @@
 //! fournit que la machine.
 
 use silex_boot_info::{MemoryKind, MemoryRegion, PHYS_OFFSET};
-use silex_cap::{FrameSource, Kernel, Machine, PhysMem};
+use silex_cap::{FrameSource, Kernel, Machine, PhysMem, ProcessRef};
 use silex_paging::{PhysAddr, VirtAddr};
 use silex_trap::{FIRST_FREE_VECTOR, LAST_MSI_VECTOR};
 
@@ -18,20 +18,29 @@ pub struct KernelMachine;
 
 impl PhysMem for KernelMachine {
     fn read(&self, addr: u64) -> u64 {
-        // SAFETY: `silex-cap` ne lit que des trames qu'il a prises par
-        // `alloc_frame` (pages de slab, tables de poignées, objets), toutes
-        // de la mémoire vive `Usable` projetée inscriptible à
-        // `PHYS_OFFSET + addr` (voir `frames::alloc_zeroed`) ; l'adresse
-        // est alignée sur 8 (décalages de mots). Ses tests sur la machine
-        // simulée paniquent à tout accès hors d'une trame prise. Lecture
-        // volatile : la mémoire est partagée avec ce que le noyau projette.
+        // SAFETY: `silex-cap` ne lit que trois sortes de trames : celles
+        // qu'il a prises par `alloc_frame` (pages de slab, tables de
+        // poignées, objets, tables de pages des processus), toutes de la
+        // mémoire vive `Usable` ; la racine des tables du noyau
+        // (`kernel_root`, trame `Loader` de `takeover`), dont il copie la
+        // moitié haute ; et rien d'autre : il ne suit jamais un mot nul ou
+        // périmé (un processus mort n'a plus de répertoire, `kill` saute un
+        // répertoire nul, testé sur la machine simulée, qui panique à tout
+        // accès hors d'une trame prise ou ajoutée). `Usable` et `Loader`
+        // sont projetées inscriptibles à `PHYS_OFFSET + addr` pour toute la
+        // vie du noyau (projection physique, voir `vmm::map`) ; l'adresse est alignée sur 8
+        // (décalages de mots). Lecture volatile : la mémoire est partagée
+        // avec ce que le noyau projette.
         unsafe { core::ptr::read_volatile((PHYS_OFFSET + addr) as *const u64) }
     }
 
     fn write(&mut self, addr: u64, value: u64) {
-        // SAFETY: mêmes trames que pour `read` ; `&mut self` vient du verrou
-        // `KERNEL`, seul chemin vers ces objets : aucune autre référence
-        // vers ce mot n'existe pendant l'écriture.
+        // SAFETY: les trames prises par `alloc_frame` seulement (la racine
+        // du noyau n'est jamais écrite : `silex-cap` en copie les entrées
+        // dans une trame à lui), projetées inscriptibles comme pour `read` ;
+        // `&mut self` vient du verrou `KERNEL`, seul chemin vers ces
+        // objets : aucune autre référence vers ce mot n'existe pendant
+        // l'écriture.
         unsafe { core::ptr::write_volatile((PHYS_OFFSET + addr) as *mut u64, value) }
     }
 }
@@ -151,7 +160,9 @@ pub fn self_test() {
     let test = k
         .sys_process_create(root, 64, 1, 0, 0)
         .unwrap_or_else(|e| panic!("caps: process_create: {e:?}"));
-    let proc = k.lookup(root, test).map(|c| c.object).unwrap_or(0);
+    let proc = k
+        .process_of(root, test)
+        .unwrap_or_else(|e| panic!("caps: process_of: {e:?}"));
     handles(k, root, proc);
     projections(k, root, test, proc);
     devices(k, root);
@@ -173,7 +184,7 @@ fn expect(cond: bool, what: &str) {
 
 /// Poignées : duplication réduite puis élargissement refusé, poignée
 /// fermée refusée, `Endpoint` détenue dans deux tables détruite.
-fn handles(k: &mut Kernel<KernelMachine>, root: u64, proc: u64) {
+fn handles(k: &mut Kernel<KernelMachine>, root: ProcessRef, proc: ProcessRef) {
     use silex_abi::{Error, Rights};
     let send = u64::from(Rights::SEND.bits());
     let dup = u64::from(Rights::DUPLICATE.bits());
@@ -207,7 +218,7 @@ fn handles(k: &mut Kernel<KernelMachine>, root: u64, proc: u64) {
 /// Projections (N9) : une `Memory` projetée dans l'espace du processus de
 /// test, détruite, reste lisible par ses tables ; ses trames reviennent au
 /// `memory_unmap`. `process_status` rend le compte du processus.
-fn projections(k: &mut Kernel<KernelMachine>, root: u64, test: u64, proc: u64) {
+fn projections(k: &mut Kernel<KernelMachine>, root: ProcessRef, test: u64, proc: ProcessRef) {
     use silex_abi::{ACCESS_READ, ACCESS_WRITE, INIT_SELF};
     const VA: u64 = 0x40_0000;
     const PATTERN: u64 = 0x5113_C0DE_0000_0009;
@@ -221,14 +232,14 @@ fn projections(k: &mut Kernel<KernelMachine>, root: u64, test: u64, proc: u64) {
     let frame = k.translate(proc, VA + 4096).map(silex_memobj::frame_of);
     expect(frame.is_some(), "projection not in the tables");
     let frame = frame.unwrap_or(0);
-    k.machine.write(frame, PATTERN);
+    KernelMachine.write(frame, PATTERN);
     expect(
         k.sys_object_destroy(proc, m).is_ok(),
         "object_destroy of a memory",
     );
     expect(
         k.translate(proc, VA + 4096).map(silex_memobj::frame_of) == Some(frame)
-            && k.machine.read(frame) == PATTERN,
+            && KernelMachine.read(frame) == PATTERN,
         "projection lost with the handles",
     );
     let before = frames::counts().0;
@@ -250,7 +261,7 @@ fn projections(k: &mut Kernel<KernelMachine>, root: u64, test: u64, proc: u64) {
 /// de la racine (sur une page de l'allocateur et sur la racine des tables
 /// du noyau) ; un vecteur créé, son message MSI vers le cœur 0, puis
 /// détruit.
-fn devices(k: &mut Kernel<KernelMachine>, root: u64) {
+fn devices(k: &mut Kernel<KernelMachine>, root: ProcessRef) {
     use silex_abi::{
         ACCESS_READ, ACCESS_WRITE, Error, INIT_DEVICE_ROOT, INIT_INTERRUPT_ROOT, INIT_SELF, Rights,
     };
@@ -300,16 +311,13 @@ fn devices(k: &mut Kernel<KernelMachine>, root: u64) {
 /// Mémoire : pages prises puis rendues, quota épuisé par `memory_create`,
 /// arène dérivée sans `DMA` refusée à `memory_physical`, avec `DMA` rendue
 /// dans l'arène.
-fn memory(k: &mut Kernel<KernelMachine>, root: u64, proc: u64) {
+fn memory(k: &mut Kernel<KernelMachine>, root: ProcessRef, proc: ProcessRef) {
     use silex_abi::{Error, INIT_DMA_ARENA, Rights};
     let m = k.sys_memory_create(proc, 8, 0, 0);
     expect(m.is_ok(), "memory_create");
-    let obj = k
-        .lookup(proc, m.unwrap_or(0))
-        .map(|c| c.object)
-        .unwrap_or(0);
+    let m = m.unwrap_or(0);
     expect(
-        (0..8).all(|i| k.back_page(obj, i).is_ok()),
+        (0..8).all(|i| k.back_page(proc, m, i).is_ok()),
         "pages of an anonymous memory not backed",
     );
     let mut refused = Ok(0);
@@ -390,14 +398,15 @@ pub fn quota_exhaust(tsc_hz: u64) {
             Err(e) => panic!("quota: process_create: {e:?}"),
         }
     };
-    let proc = k.lookup(root, test).map(|c| c.object).unwrap_or(0);
+    let proc = k
+        .process_of(root, test)
+        .unwrap_or_else(|e| panic!("quota: process_of: {e:?}"));
     let mut chunk = 512;
     while chunk > 0 {
         match k.sys_memory_create(proc, chunk, 0, 0) {
             Ok(h) => {
-                let obj = k.lookup(proc, h).map(|c| c.object).unwrap_or(0);
                 for i in 0..chunk {
-                    if let Err(e) = k.back_page(obj, i) {
+                    if let Err(e) = k.back_page(proc, h, i) {
                         panic!("quota: frame allocator empty before the quota ({e:?})");
                     }
                 }

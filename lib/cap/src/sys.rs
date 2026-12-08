@@ -6,12 +6,15 @@
 use silex_abi::{BAND_APPLICATIONS, ObjectType, Rights};
 
 use crate::layout::*;
-use crate::{Error, Kernel, MIN_PROCESS_QUOTA, Machine, SET_TAG, checked_rights, info_of};
+use crate::{
+    Error, Kernel, MIN_PROCESS_QUOTA, Machine, ProcessRef, SET_TAG, checked_rights, info_of,
+};
 
 impl<M: Machine> Kernel<M> {
     /// `handle_close(h)` (1).
-    pub fn sys_handle_close(&mut self, caller: u64, h: u64) -> Result<(), Error> {
-        let cap = self.lookup(caller, h)?;
+    pub fn sys_handle_close(&mut self, caller: ProcessRef, h: u64) -> Result<(), Error> {
+        let caller = self.live(caller)?;
+        let cap = self.find(caller, h)?;
         self.remove_slot(cap.slot);
         self.drain();
         Ok(())
@@ -24,13 +27,14 @@ impl<M: Machine> Kernel<M> {
     /// valoir 0 et la copie garde celle de la source.
     pub fn sys_handle_duplicate(
         &mut self,
-        caller: u64,
+        caller: ProcessRef,
         h: u64,
         rights: u64,
         tag: u64,
         flags: u64,
     ) -> Result<u64, Error> {
-        let cap = self.lookup(caller, h)?;
+        let caller = self.live(caller)?;
+        let cap = self.find(caller, h)?;
         if flags & !SET_TAG != 0 || (flags & SET_TAG == 0 && tag != 0) {
             return Err(Error::InvalidArgument);
         }
@@ -60,15 +64,16 @@ impl<M: Machine> Kernel<M> {
     /// l'étiquette soit nulle ou non (rien n'en fuit).
     pub fn sys_handle_info(
         &mut self,
-        caller: u64,
+        caller: ProcessRef,
         h: u64,
         proof: u64,
     ) -> Result<(u64, u64, u64), Error> {
-        let cap = self.lookup(caller, h)?;
+        let caller = self.live(caller)?;
+        let cap = self.find(caller, h)?;
         let proven = if proof == 0 {
             false
         } else {
-            let p = self.lookup(caller, proof)?;
+            let p = self.find(caller, proof)?;
             p.object == cap.object
                 && (p.rights.contains(Rights::RECEIVE) || p.rights.contains(Rights::MANAGE))
         };
@@ -92,8 +97,9 @@ impl<M: Machine> Kernel<M> {
     /// `object_destroy(h)` (4), `MANAGE` : vide toutes les poignées de
     /// l'objet, dans toutes les tables ; un processus est tué. Ce que le
     /// noyau tient encore (projections, dérivées) garde l'objet en vie.
-    pub fn sys_object_destroy(&mut self, caller: u64, h: u64) -> Result<(), Error> {
-        let cap = self.lookup(caller, h)?;
+    pub fn sys_object_destroy(&mut self, caller: ProcessRef, h: u64) -> Result<(), Error> {
+        let caller = self.live(caller)?;
+        let cap = self.find(caller, h)?;
         if !cap.rights.contains(Rights::MANAGE) {
             return Err(Error::AccessDenied);
         }
@@ -106,7 +112,8 @@ impl<M: Machine> Kernel<M> {
     }
 
     /// `endpoint_create()` (40) → poignée, tous les droits de l'`Endpoint`.
-    pub fn sys_endpoint_create(&mut self, caller: u64) -> Result<u64, Error> {
+    pub fn sys_endpoint_create(&mut self, caller: ProcessRef) -> Result<u64, Error> {
+        let caller = self.live(caller)?;
         let obj = self.new_object(caller, E_SIZE, ObjectType::Endpoint, 0)?;
         self.handle_for(caller, obj, ObjectType::Endpoint)
     }
@@ -136,12 +143,13 @@ impl<M: Machine> Kernel<M> {
     /// au moins celle de l'appelant. Notification de fin : jalon 1.5.
     pub fn sys_process_create(
         &mut self,
-        caller: u64,
+        caller: ProcessRef,
         quota: u64,
         band: u64,
         notification: u64,
         bits: u64,
     ) -> Result<u64, Error> {
+        let caller = self.live(caller)?;
         if bits != 0 || band > BAND_APPLICATIONS {
             return Err(Error::InvalidArgument);
         }
@@ -154,13 +162,13 @@ impl<M: Machine> Kernel<M> {
         if quota < MIN_PROCESS_QUOTA {
             return Err(Error::QuotaExceeded);
         }
-        let mut a = self.account(caller);
+        let mut a = self.account_of(caller);
         a.reserve_child(quota)?;
         self.set_account(caller, a);
         let child = match self.new_object(caller, P_SIZE, ObjectType::Process, 0) {
             Ok(c) => c,
             Err(e) => {
-                let mut a = self.account(caller);
+                let mut a = self.account_of(caller);
                 a.release_child(quota);
                 self.set_account(caller, a);
                 return Err(e);

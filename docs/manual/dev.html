@@ -15,7 +15,7 @@
     <p class="brand">
       <a href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><path class="logo-stone" d="M5 22 10 9.5 20 6.5 26.5 14.5 23.5 25.5 11.5 27.5Z"/><path class="logo-spark" d="M25 1.5l1.3 3.4 3.4 1.3-3.4 1.3L25 10.9l-1.3-3.4-3.4-1.3 3.4-1.3z"/></svg>Silex</a>
       <span class="sub">Manuel</span>
-      <span class="version">0.4.1</span>
+      <span class="version">0.4.2</span>
     </p>
     <nav class="site-nav" aria-label="Pages du manuel">
       <ul>
@@ -692,6 +692,7 @@
       <section aria-labelledby="objets">
         <h2 id="objets">Objets du noyau et capacités</h2>
         <p>Depuis la 0.3.10 (jalon 1.4, terminé en 0.4.0), le noyau a des objets, des tables de poignées et des comptes de pages. Toute la logique est dans <code>silex-cap</code> (sur <code>silex-abi</code>, <code>silex-quota</code> et <code>silex-slab</code>), testée sur l'hôte et sous Miri par une machine simulée ; <code>kernel/src/objects.rs</code> ne fournit que la machine (<code>KernelMachine</code> : mots lus et écrits par la projection physique, trames de l'allocateur) et le verrou <code>KERNEL</code> qui garde l'unique <code>Kernel</code>.</p>
+        <p>Depuis la 0.4.2, l'interface publique de <code>silex-cap</code> ne prend plus d'adresse d'objet : l'appelant de chaque fonction <code>sys_*</code> est un <code>ProcessRef</code>, fabriqué par <code>silex-cap</code> seule (<code>Kernel::root</code>, <code>Kernel::process_of(appelant, poignée)</code>). Un processus mort reste désignable, mais toute fonction appelée en son nom ou qui le vise rend <code>BadState</code> (sauf <code>process_status</code>, qui lit un mort) ; il ne reçoit plus de poignée et ne paie plus rien. Un processus peut se détruire par une poignée de lui-même : c'est sa sortie.</p>
         <ul>
           <li><strong>Processus racine</strong> (<code>objects::init</code>, juste avant l'autotest) : une trame à lui, hors compte ; son compte reçoit les trames libres moins la réserve du noyau (<code>silex_quota::kernel_reserve</code> : une page par tranche de 2 Mio de mémoire vive, 16 pages, 18 par processeur annoncé par la MADT). Il ne meurt jamais.</li>
           <li><strong>Objets sur pages de slab</strong> : chaque objet est payé par le compte qui le crée, dans les pages de slab de ce compte (classes de 64 à 2 048 octets, page vide rendue aussitôt) ; jamais sur le tas du noyau. Un <code>Process</code> (160 octets, classe 256) porte son compte (limite, pages débitées, pages réservées à ses enfants), ses têtes de slab et sa table.</li>

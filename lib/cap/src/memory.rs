@@ -6,7 +6,7 @@ use silex_abi::{INIT_DEVICE_ROOT, INIT_DMA_ARENA, ObjectType, Rights};
 use silex_memobj::{self as memobj, Cache, DEVICE_RIGHTS, DEVICE_ROOT_RIGHTS, Exclusions, Kind};
 
 use crate::layout::*;
-use crate::{Error, Kernel, Machine, PAGE, checked_rights};
+use crate::{Error, Kernel, Machine, PAGE, ProcessRef, checked_rights};
 
 impl<M: Machine> Kernel<M> {
     /// Genre de l'objet `Memory` `obj`.
@@ -20,11 +20,12 @@ impl<M: Machine> Kernel<M> {
     /// l'objet ; les trames ne sont prises qu'à la première utilisation.
     pub fn sys_memory_create(
         &mut self,
-        caller: u64,
+        caller: ProcessRef,
         pages: u64,
         flags: u64,
         account: u64,
     ) -> Result<u64, Error> {
+        let caller = self.live(caller)?;
         if flags != 0 {
             return Err(Error::InvalidArgument);
         }
@@ -32,8 +33,7 @@ impl<M: Machine> Kernel<M> {
         let payer = if account == 0 {
             caller
         } else {
-            self.lookup_as(caller, account, ObjectType::Process, Rights::MANAGE)?
-                .object
+            self.target(caller, account, Rights::MANAGE)?
         };
         let promised = pages + memobj::nodes_for(pages);
         self.charge(payer, promised)?;
@@ -75,14 +75,15 @@ impl<M: Machine> Kernel<M> {
     /// plage de périphérique qui touche une exclusion : `AccessDenied`.
     pub fn sys_memory_derive(
         &mut self,
-        caller: u64,
+        caller: ProcessRef,
         h: u64,
         offset: u64,
         pages: u64,
         rights: u64,
         cache: u64,
     ) -> Result<u64, Error> {
-        let cap = self.lookup(caller, h)?;
+        let caller = self.live(caller)?;
+        let cap = self.find(caller, h)?;
         if cap.otype != ObjectType::Memory {
             return Err(Error::WrongType);
         }
@@ -153,19 +154,29 @@ impl<M: Machine> Kernel<M> {
 
     /// `memory_physical(h)` (15) → adresse physique de base. `DMA` exigé :
     /// seule l'arène et ses dérivées le portent.
-    pub fn sys_memory_physical(&mut self, caller: u64, h: u64) -> Result<u64, Error> {
-        let cap = self.lookup_as(caller, h, ObjectType::Memory, Rights::DMA)?;
+    pub fn sys_memory_physical(&mut self, caller: ProcessRef, h: u64) -> Result<u64, Error> {
+        let caller = self.live(caller)?;
+        let cap = self.find_as(caller, h, ObjectType::Memory, Rights::DMA)?;
         match self.mem_kind(cap.object) {
             Kind::Arena => Ok(self.r(cap.object + M_BASE)),
             _ => Err(Error::AccessDenied),
         }
     }
 
+    /// Trame de la page `index` de la `Memory` désignée par la poignée `h`
+    /// de `p` (`READ` exigé), prise si elle manque : le chemin de la faute
+    /// de page du jalon 1.5, offert au noyau pour ses autotests.
+    pub fn back_page(&mut self, p: ProcessRef, h: u64, index: u64) -> Result<u64, Error> {
+        let p = self.live(p)?;
+        let obj = self.find_as(p, h, ObjectType::Memory, Rights::READ)?.object;
+        self.back_frame(obj, index)
+    }
+
     /// Trame de la page `index` de la mémoire anonyme ou de la fenêtre
     /// `obj`, prise à la première demande (chemin de la faute de page du
     /// jalon 1.5). Ses trames sont déjà débitées : `OutOfMemory` ne peut
     /// venir que d'un invariant global violé.
-    pub fn back_page(&mut self, obj: u64, index: u64) -> Result<u64, Error> {
+    pub(crate) fn back_frame(&mut self, obj: u64, index: u64) -> Result<u64, Error> {
         let (src, index) = match self.mem_kind(obj) {
             Kind::Window => (self.r(obj + M_BASE), self.r(obj + M_OFFSET) + index),
             Kind::Anonymous => (obj, index),
@@ -216,7 +227,7 @@ impl<M: Machine> Kernel<M> {
         for (start, end) in excluded {
             exclusions.add(start, end)?;
         }
-        let root = self.root();
+        let root = self.root;
         let obj = self.new_object(root, M_SIZE, ObjectType::Memory, Kind::DeviceRoot as u64)?;
         self.w(obj + M_PAGES, 1 << (width - 12));
         self.w(obj + M_CACHE, Cache::Uncached as u64);
@@ -237,7 +248,7 @@ impl<M: Machine> Kernel<M> {
     /// par la racine et tenu par le noyau (il ne meurt jamais), poignée à
     /// l'indice `INIT_DMA_ARENA` de la racine avec `DMA`, sans `EXECUTE`.
     pub fn install_arena(&mut self, base: u64, pages: u64) -> Result<(), Error> {
-        let root = self.root();
+        let root = self.root;
         let obj = self.new_object(root, M_SIZE, ObjectType::Memory, Kind::Arena as u64)?;
         self.w(obj + M_PAGES, pages);
         self.w(obj + M_BASE, base);

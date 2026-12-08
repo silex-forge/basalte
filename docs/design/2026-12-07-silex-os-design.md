@@ -1829,8 +1829,8 @@ client avant 1.6.
     au compte nommé par `memory_create` (sinon le créateur paierait une
     case de slab pour une mémoire dont il ne porte pas la charge) ; une
     dérivée est payée par l'appelant. Coût : aucun.
-  - *Pages prises par `Kernel::back_page`* : le chemin que la faute de page
-    du jalon 1.5 empruntera ; les nœuds de l'arbre et la trame sont pris
+  - *Pages prises par `Kernel::back_page`* (par poignée depuis 0.4.2) : le
+    chemin que la faute de page du jalon 1.5 empruntera ; les nœuds de l'arbre et la trame sont pris
     sans nouveau débit (déjà promis). Coût : aucun.
   - *Indices figés des capacités de départ* : `insert_at` pose une
     poignée à un indice jamais servi de la table, les indices sautés
@@ -1970,6 +1970,42 @@ client avant 1.6.
     est de type 11. Coût : le jalon 1.7 devra rendre l'ECAM dérivable par
     une autorisation explicite tirée de la table ACPI `MCFG` (plage retirée
     des exclusions), au lieu de la trouver dans la carte.
+  - *Un processus mort restait appelant et destination* (0.4.0) : `kill`
+    rendait la table et le répertoire mais laissait la liste des cases
+    libres et le prochain indice ; un processus détruit par une poignée de
+    lui-même (ce que fera `process_grant` au jalon 1.5) écrivait ensuite
+    dans des trames rendues, ou lisait la page physique 0 comme
+    répertoire ; la construction d'un processus qui échouait à sa
+    première trame faisait de même. Décision : un processus mort est
+    inutilisable par construction. `ProcessRef` (type opaque, fabriqué
+    par `silex-cap` seule : `Kernel::root`, `Kernel::process_of`) désigne
+    l'appelant de toute entrée publique, qui le résout par `Kernel::live`
+    (`BadState` s'il est mort) ; un processus cible l'est par
+    `Kernel::target`, sauf pour `process_status`, qui lit un mort. Défense
+    en profondeur : `insert`, `new_record` et `charge` (donc `take_frame`)
+    refusent un mort ; `kill` remet la liste et l'indice à zéro et saute
+    un répertoire nul ; le parcours des tables s'arrête sur un espace nul.
+    Un processus peut se détruire lui-même (c'est sa sortie) : ses appels
+    suivants sont refusés, le fil qui le tient (jalon 1.5) le fait sortir.
+    Preuves : l'attaque exacte suivie de chaque appel système (`BadState`
+    partout, aucun accès hors trame sur la machine simulée), l'échec de la
+    construction à chacune de ses trois trames, et la propriété des
+    poignées étendue aux processus morts comme appelants et destinations
+    (le noyau tient chaque processus créé, comme ses fils le feront).
+    Coût : un test de drapeau par entrée et par destination.
+  - *Frontière de confiance en type* (écart 3) : l'interface publique de
+    `silex-cap` ne prend plus d'adresse brute d'objet : `machine`,
+    `Cap::object`, `Cap::slot`, `drain`, `lookup_as` deviennent internes ;
+    `lookup`, `account`, `translate`, `copy_handle` prennent des
+    `ProcessRef` ; `back_page` prend une poignée `Memory` (`READ` exigé).
+    Le noyau lit et écrit ses pages d'essai par sa propre machine. Coût :
+    aucun à l'exécution.
+  - *`SAFETY` de `KernelMachine`* : le commentaire disait que `silex-cap`
+    ne lisait que ses trames ; il lit aussi la racine des tables du noyau
+    (trame `Loader`, moitié haute copiée). Commentaire exact : trames
+    prises (`Usable`), racine du noyau (`Loader`, lue seulement), jamais un
+    mot nul ou périmé suivi (I1 corrigé), les deux genres projetés
+    inscriptibles pour toute la vie du noyau.
 - **Silences et contradictions tranchés par les plans des jalons 1.4 à
   1.8 (6.3).** Numérotation commune avec les tableaux de 4.2, 4.3, 4.4,
   4.6 et 6.2 (et la décision 9 en 4.7).
