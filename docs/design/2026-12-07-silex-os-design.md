@@ -489,7 +489,7 @@ laisse son numéro vide.
 | 22 | `process_start` | proc | — | `MANAGE` | 1.5 |
 | 23 | `process_exit` | code | (ne revient pas) | — | 1.5 |
 | 24 | `process_kill` | proc | — | `MANAGE` | 1.5 |
-| 25 | `process_status` | proc | `rdi` état (0–7), cause (8–15), vecteur (16–23) ; `rsi` code ou adresse de faute ; `rdx` pages débitées ; `r10` limite ; `r8` ns de processeur ; `r9` mises en attente pour budget | `READ` | 1.4 (pages) / 1.5 |
+| 25 | `process_status` | proc | `rdi` état (0–7), cause (8–15), vecteur (16–23), octet bas du code d'erreur de l'exception (24–31, depuis 0.4.52) ; `rsi` code ou adresse de faute ; `rdx` pages débitées ; `r10` limite ; `r8` ns de processeur ; `r9` mises en attente pour budget | `READ` | 1.4 (pages) / 1.5 |
 | 26 | `process_set_budget` | proc, temps (ns), période (ns) | — | `MANAGE` (`Created`) ; appelant dans le groupe racine | 1.5 |
 | 27 | `process_set_cpus` | proc, masque | — | `MANAGE` (`Created`) ; masque ⊆ celui de l'appelant | 1.8 |
 | 28 | `thread_create` | proc, pointeur vers `ThreadSpec` | `rdi` h du fil | `MAP` si proc est l'appelant, `MANAGE` sinon | 1.5 |

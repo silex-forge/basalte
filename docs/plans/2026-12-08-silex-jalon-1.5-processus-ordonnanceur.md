@@ -626,6 +626,34 @@ sondes, par `debug_write`. Quand `init` se termine avec le code 0, le
 noyau arrête QEMU avec le code de succès ; avec tout autre code ou sur
 une faute d'`init` : `kernel: init exited (<cause>)`, code d'échec.
 
+**Amendé en 0.4.52** (tâche 10). Lignes réelles, dans l'ordre : `init:
+started`, puis les lignes des tâches 6 à 9 (`pcid:`, `fault: faulty child
+…`, `sched:`, `tls:`, `fpu:`, `clock:`, `wait:`, `idle:`, `futex: 2 woken by
+one wake, refusals and deadline checked`, `lazy:`, `big:`, `resched:`,
+`tree: kill took the subtree, …` — elle remplace `kill: tree of 2
+killed`), `calls: …` (appels du jalon 1.4 servis depuis l'anneau 3,
+0.4.51), les trois `fault: probe killed (…)`, `vm: <n> MiB mapped, first
+and last page touched`, `abi: hostile arguments refused`, `init: all
+checks passed` ; le noyau écrit ensuite `pcid: <n> reloads after an
+inactive unmap, all flushed`. Écarts : (1) les sondes ne sont pas un
+second programme `probe` de l'image de démarrage (`init` devrait alors
+charger un ELF, travail du jalon 1.7) mais du code indépendant de sa
+position copié par `init` dans un processus enfant, comme les enfants des
+tâches 6 et 8 ; (2) `process_status` rend l'octet bas du code d'erreur de
+l'exception (bits 24–31 de `rdi`) : c'est lui qui distingue `not present`
+de `protection` et l'écriture de la pile qui déborde ; (3) le texte
+d'entrée du noyau est placé à la fin du texte et non au début : au début,
+la page `KERNEL_BASE` était le texte d'entrée, présent dans la vue
+utilisateur, et la sonde y voyait `protection` en mode isolé ; (4) `vm:`
+projette min(4 Gio, trois quarts des trames libres) et non la moitié :
+avec 8 Gio, la moitié des trames libres fait 4069 Mio, sous les 4096
+exigés ; (5) le mot de la sonde du noyau est vérifié par `xtask` d'après
+la ligne `cpu: kpti` qui la précède, dans tout scénario
+(`kernel_probe_mismatch`) ; (6) les scénarios `budget-kpti` et
+`budget-flat` passent l'épreuve des budgets dans les deux modes forcés,
+les autres lignes à code utilisateur l'étant déjà par `kpti-on`,
+`kpti-nopcid` et `kpti-off`.
+
 ## Preuves
 
 - **Hôte et Miri** : `silex-cpufeat` (chaque refus, `XCR0` sans AVX,

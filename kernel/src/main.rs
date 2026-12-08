@@ -200,7 +200,8 @@ pub extern "sysv64" fn _start(boot_info: *const BootInfo) -> ! {
             exit_qemu(ExitCode::Failure)
         }
     }
-    println!("boot: ok");
+    // `init` a fini en code 0 : sa dernière ligne, `init: all checks
+    // passed`, tient lieu de l'ancien `boot: ok`.
     exit_qemu(ExitCode::Success)
 }
 

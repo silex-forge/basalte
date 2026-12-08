@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.4.52 — 2026-12-08 · « Sondes, projection géante, fin d'init »
+
+Jalon 1.5, tâche 10 (second morceau) :
+
+- `init` de test : `init: started` (au lieu de `init: hello`) ; trois sondes, chacune un processus enfant tué par sa faute et décrite par `process_status` : déréférence de 0 (`fault: probe killed (page fault at 0x0)`), pile qui déborde (`… (stack overflow at 0x<adresse>)`), lecture de `KERNEL_BASE` (`… (kernel read at 0xffffffff80000000, not present|protection)`) ; `vm: <n> MiB mapped, first and last page touched` (min(4 Gio, trois quarts des trames libres), 4096 Mio avec 8 Gio) ; `abi: hostile arguments refused` ; enfin `init: all checks passed` et `process_exit(0)`.
+- Le noyau n'écrit plus `boot: ok` : la fin d'`init` en code 0 arrête QEMU en succès ; tous les scénarios attendent ou interdisent `init: all checks passed`.
+- `process_status` rend l'octet bas du code d'erreur de l'exception (bits 24–31 de `rdi`) ; `silex_cap::End::Fault` porte ce code.
+- Texte d'entrée du noyau placé à la fin du texte : la première page du noyau n'est plus dans la vue utilisateur en mode isolé (la sonde y voyait `protection`).
+- `xtask` : le mot de la sonde du noyau doit correspondre à la ligne `cpu: kpti` qui la précède (`kernel_probe_mismatch`), dans tout scénario ; `big-memory` attend `vm: 4096 MiB…` ; nouveaux scénarios `budget-kpti` et `budget-flat` (budgets dans les deux modes forcés des tables du noyau).
+- Conception (`process_status`), manuel (guides, référence des lignes, scénarios) et plan amendés (écarts listés dans la section « Sortie série attendue »).
+
 ## 0.4.51 — 2026-12-08 · « Appels du jalon 1.4 servis depuis l'anneau 3 »
 
 Jalon 1.5, tâche 10 (premier morceau) :

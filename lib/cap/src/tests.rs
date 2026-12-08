@@ -4215,12 +4215,17 @@ fn a_fault_is_kept_with_its_vector_and_address() {
         &t,
         End::Fault {
             vector: 14,
+            error: 0x1_0007,
             address: 0xdead,
         },
     );
     k.thread_finished(t);
     let s = k.sys_process_status(&root, child).unwrap();
-    assert_eq!(s.state, PROCESS_DYING | CAUSE_FAULT << 8 | 14 << 16);
+    // Octet bas du code d'erreur (présente, écriture, utilisateur) en 24–31.
+    assert_eq!(
+        s.state,
+        PROCESS_DYING | CAUSE_FAULT << 8 | 14 << 16 | 7 << 24
+    );
     assert_eq!((s.code, s.cpu_cycles), (0xdead, 1234));
     k.sys_handle_close(&root, th).unwrap();
     k.sys_handle_close(&root, child).unwrap();

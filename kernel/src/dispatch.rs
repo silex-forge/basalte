@@ -308,8 +308,14 @@ fn process_ends(exit: Exit) -> ! {
     let end = match exit {
         Exit::Code(code) => End::Exited(code),
         Exit::Fault {
-            vector, address, ..
-        } => End::Fault { vector, address },
+            vector,
+            error,
+            address,
+        } => End::Fault {
+            vector,
+            error,
+            address,
+        },
     };
     k.thread_process_ends(&t, end);
     // L'état étendu chargé est celui de ce fil : rangé nulle part.

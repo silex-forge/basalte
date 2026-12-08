@@ -18,7 +18,7 @@ use silex_sys::{
     ACCESS_EXECUTE, ACCESS_READ, ACCESS_WRITE, CACHE_UNCACHED, CACHE_WRITE_COMBINING, CAUSE_FAULT,
     CAUSE_KILLED, DUPLICATE_SET_TAG, EXIT_KILLED, EXIT_PANIC, Error, INIT_DMA_ARENA,
     INIT_INTERRUPT_ROOT, INIT_SELF, ObjectType, PROCESS_CREATED, PROCESS_DEAD, Rights, Syscall,
-    THREAD_SPEC_VERSION, ThreadSpec, clock_now, debug_write, endpoint_create, futex_wait,
+    THREAD_SPEC_VERSION, ThreadSpec, USER_END, clock_now, debug_write, endpoint_create, futex_wait,
     futex_wake, handle_close, handle_duplicate, handle_info, info_word, interrupt_create,
     interrupt_msi_message, memory_create, memory_derive, memory_map, memory_physical,
     memory_protect, memory_unmap, notification_create, notify, object_destroy, process_create,
@@ -32,6 +32,8 @@ const PATTERN_B: u64 = 0xA5A5_0000_2222_0001;
 const PATTERN_A2: u64 = 0x3C3C_0000_3333_0000;
 /// Processus enfant : code, pile, page partagée, page sonde (même adresse
 /// dans `init` pour la page partagée).
+/// Base du noyau (`silex_boot_info::KERNEL_BASE`), lue par une sonde.
+const KERNEL_BASE: u64 = 0xFFFF_FFFF_8000_0000;
 const CHILD_CODE_VA: u64 = 300 << 30;
 const CHILD_STACK_VA: u64 = 301 << 30;
 const SHARED_VA: u64 = 302 << 30;
@@ -277,7 +279,41 @@ global_asm!(
     bit = const END_GRANDCHILD,
 );
 
+global_asm!(
+    ".pushsection .text.silex_probes,\"ax\",@progbits",
+    // Sondes fautives, copiées telles quelles dans un processus enfant
+    // (indépendantes de leur position) ; chacune meurt d'une faute de page.
+    ".globl silex_probes_start",
+    "silex_probes_start:",
+    // Déréférence de l'adresse 0.
+    ".globl silex_probe_null",
+    "silex_probe_null:",
+    "xor eax, eax",
+    "mov rax, [rax]",
+    "ud2",
+    // Pile qui déborde : empile sans fin jusqu'à la page sous la pile.
+    ".globl silex_probe_overflow",
+    "silex_probe_overflow:",
+    "push rax",
+    "jmp silex_probe_overflow",
+    // Lecture de la première page du noyau (`KERNEL_BASE`).
+    ".globl silex_probe_kernel",
+    "silex_probe_kernel:",
+    "movabs rax, {kernel}",
+    "mov rax, [rax]",
+    "ud2",
+    ".globl silex_probes_end",
+    "silex_probes_end:",
+    ".popsection",
+    kernel = const KERNEL_BASE,
+);
+
 unsafe extern "C" {
+    static silex_probes_start: u8;
+    static silex_probes_end: u8;
+    fn silex_probe_null();
+    fn silex_probe_overflow();
+    fn silex_probe_kernel();
     static silex_kids_start: u8;
     static silex_kids_end: u8;
     fn silex_kid_notify();
@@ -519,7 +555,8 @@ fn child_phase() {
         fail(b"fault: FAILED (no end notification)\n");
     }
     let s = process_status(child).unwrap_or_else(|_| fail(b"fault: status FAILED\n"));
-    let expected = PROCESS_DEAD | CAUSE_FAULT << 8 | 14 << 16;
+    // Lecture d'une page absente en mode utilisateur : code d'erreur 4.
+    let expected = page_fault(4);
     if s.state != expected || s.code != PROBE_VA || s.used != 0 || s.cpu_ns == 0 {
         fail(b"fault: FAILED (status of the faulty child)\n");
     }
@@ -740,12 +777,12 @@ fn lazy_phase() {
 }
 
 /// Retire `pages` pages à `va` par appels bornés.
-fn unmap_all(va: u64, pages: u64) {
+fn unmap_all(va: u64, pages: u64, failed: &[u8]) {
     let mut done = 0;
     while done < pages {
         match memory_unmap(u64::from(INIT_SELF), va + done * 4096, pages - done) {
             Ok(n) if n >= 1 => done += n,
-            _ => fail(b"big: FAILED (unmap)\n"),
+            _ => fail(failed),
         }
     }
 }
@@ -777,7 +814,7 @@ fn big_phase() {
         // faute ; rien d'autre ne la désigne.
         unsafe { word(i).write_volatile(i + 1) };
     }
-    unmap_all(BIG_VA, BIG_PAGES);
+    unmap_all(BIG_VA, BIG_PAGES, b"big: FAILED (unmap)\n");
     let mut calls = 0;
     loop {
         calls += 1;
@@ -792,7 +829,7 @@ fn big_phase() {
     if calls < 2 || (0..BIG_PAGES).any(|i| read(i) != i + 1) {
         fail(b"big: FAILED (seal not resumed, or contents)\n");
     }
-    unmap_all(BIG_VA, BIG_PAGES);
+    unmap_all(BIG_VA, BIG_PAGES, b"big: FAILED (unmap)\n");
     let before = reap_steps();
     if handle_close(m).is_err() {
         fail(b"big: FAILED (close)\n");
@@ -862,24 +899,24 @@ fn start_kid(child: u64) {
 /// `silex_kids_end`, projetée RW le temps de l'écrire) et page partagée
 /// avec eux, projetée RW à `KID_SHARED_VA`.
 fn kids_code() -> (u64, u64) {
-    let me = u64::from(INIT_SELF);
-    let rw = ACCESS_READ | ACCESS_WRITE;
-    let code = memory_create(1).unwrap_or_else(|_| fail(b"kids: FAILED (create)\n"));
+    let code = code_page(
+        core::ptr::addr_of!(silex_kids_start) as u64,
+        core::ptr::addr_of!(silex_kids_end) as u64,
+        KID_CODE_VA,
+    );
     let page = memory_create(1).unwrap_or_else(|_| fail(b"kids: FAILED (create)\n"));
-    let start = core::ptr::addr_of!(silex_kids_start) as u64;
-    let len = core::ptr::addr_of!(silex_kids_end) as u64 - start;
-    if len > 4096
-        || memory_map(me, code, KID_CODE_VA, 0, 1, rw).is_err()
-        || memory_map(me, page, KID_SHARED_VA, 0, 1, rw).is_err()
+    if memory_map(
+        u64::from(INIT_SELF),
+        page,
+        KID_SHARED_VA,
+        0,
+        1,
+        ACCESS_READ | ACCESS_WRITE,
+    )
+    .is_err()
     {
         fail(b"kids: FAILED (setup)\n");
     }
-    // SAFETY: `len` octets du texte d'init (lisible) vers la page de code
-    // fraîchement projetée RW, sans recouvrement.
-    unsafe {
-        core::ptr::copy_nonoverlapping(start as *const u8, KID_CODE_VA as *mut u8, len as usize)
-    };
-    unmap_all(KID_CODE_VA, 1);
     (code, page)
 }
 
@@ -1134,6 +1171,233 @@ fn calls_phase() {
     say(b"calls: handles duplicated, described, destroyed; memory derived; DMA address; endpoint tag; MSI message; each refused\n");
 }
 
+/// Page de code neuve : copie des octets `[start, end)` du texte d'`init`,
+/// écrite par une projection RW à `va` retirée ensuite (la mémoire, plus
+/// inscriptible chez personne, se projette alors exécutable).
+fn code_page(start: u64, end: u64, va: u64) -> u64 {
+    let len = end - start;
+    let code = memory_create(1).unwrap_or_else(|_| fail(b"code: FAILED (create)\n"));
+    if len > 4096
+        || memory_map(
+            u64::from(INIT_SELF),
+            code,
+            va,
+            0,
+            1,
+            ACCESS_READ | ACCESS_WRITE,
+        )
+        .is_err()
+    {
+        fail(b"code: FAILED (setup)\n");
+    }
+    // SAFETY: `len` octets du texte d'init (lisible) vers la page de code
+    // fraîchement projetée RW, sans recouvrement.
+    unsafe { core::ptr::copy_nonoverlapping(start as *const u8, va as *mut u8, len as usize) };
+    unmap_all(va, 1, b"code: FAILED (unmap)\n");
+    code
+}
+
+/// Écrit `prefix`, `n` en hexadécimal, `end` et un saut de ligne.
+fn say_hex(prefix: &[u8], n: u64, end: &[u8]) {
+    let mut buf = [0u8; 128];
+    buf[..prefix.len()].copy_from_slice(prefix);
+    let mut at = prefix.len();
+    let digits = (64 - n.leading_zeros()).div_ceil(4).max(1);
+    for i in (0..digits).rev() {
+        buf[at] = b"0123456789abcdef"[(n >> (4 * i) & 0xF) as usize];
+        at += 1;
+    }
+    buf[at..at + end.len()].copy_from_slice(end);
+    at += end.len();
+    buf[at] = b'\n';
+    say(&buf[..=at]);
+}
+
+/// Sondes fautives : code à `PROBE_CODE_VA`, pile d'une page à
+/// `PROBE_STACK_VA` sans rien dessous, dans chaque processus sonde.
+const PROBE_CODE_VA: u64 = 320 << 30;
+const PROBE_STACK_VA: u64 = 321 << 30;
+/// Bit de la notification de fin d'une sonde.
+const PROBE_END: u64 = 1 << 4;
+
+/// Mot d'état d'un processus mort d'une faute de page de code d'erreur
+/// `error` (bits 0 présente, 1 écriture, 2 utilisateur).
+const fn page_fault(error: u64) -> u64 {
+    PROCESS_DEAD | CAUSE_FAULT << 8 | 14 << 16 | error << 24
+}
+
+/// Lance la sonde `entry` (dans la page `code`) dans un processus neuf,
+/// attend sa fin et rend son mot d'état et l'adresse de sa faute.
+fn run_probe(code: u64, entry: u64) -> (u64, u64) {
+    let ended = notification_create().unwrap_or_else(|_| fail(b"fault: FAILED (notification)\n"));
+    let child = process_create(KID_QUOTA, 0, ended, PROBE_END)
+        .unwrap_or_else(|_| fail(b"fault: FAILED (create)\n"));
+    let stack = memory_create(1).unwrap_or_else(|_| fail(b"fault: FAILED (stack)\n"));
+    let start = core::ptr::addr_of!(silex_probes_start) as u64;
+    let spec = ThreadSpec {
+        version: THREAD_SPEC_VERSION,
+        entry: entry - start + PROBE_CODE_VA,
+        stack: PROBE_STACK_VA + 4096,
+        ..ThreadSpec::default()
+    };
+    if memory_map(
+        child,
+        code,
+        PROBE_CODE_VA,
+        0,
+        1,
+        ACCESS_READ | ACCESS_EXECUTE,
+    )
+    .is_err()
+        || memory_map(
+            child,
+            stack,
+            PROBE_STACK_VA,
+            0,
+            1,
+            ACCESS_READ | ACCESS_WRITE,
+        )
+        .is_err()
+        || thread_create(child, &spec).is_err()
+        || process_start(child).is_err()
+    {
+        fail(b"fault: FAILED (probe setup)\n");
+    }
+    let deadline = clock_now(0).unwrap_or(0) + 2_000_000_000;
+    if wait(ended, deadline) != Ok(PROBE_END) {
+        fail(b"fault: FAILED (probe never ended)\n");
+    }
+    let s = process_status(child).unwrap_or_else(|_| fail(b"fault: FAILED (status)\n"));
+    for h in [child, stack, ended] {
+        if handle_close(h).is_err() {
+            fail(b"fault: FAILED (close)\n");
+        }
+    }
+    (s.state, s.code)
+}
+
+/// Trois sondes tuées par leur faute, lue par `process_status` (cause,
+/// vecteur, code d'erreur, adresse), le système continuant : déréférence
+/// de 0, pile qui déborde, lecture de `KERNEL_BASE` (page absente de la
+/// vue utilisateur en mode isolé, présente et réservée au superviseur
+/// sinon ; `xtask` exige le mot du mode de la ligne `cpu: kpti`).
+fn fault_phase() {
+    let code = code_page(
+        core::ptr::addr_of!(silex_probes_start) as u64,
+        core::ptr::addr_of!(silex_probes_end) as u64,
+        PROBE_CODE_VA,
+    );
+    // Lecture absente en mode utilisateur : 4 ; écriture : 6 ; lecture
+    // d'une page présente du superviseur : 5.
+    if run_probe(code, silex_probe_null as *const () as u64) != (page_fault(4), 0) {
+        fail(b"fault: FAILED (null probe)\n");
+    }
+    say(b"fault: probe killed (page fault at 0x0)\n");
+    let (state, at) = run_probe(code, silex_probe_overflow as *const () as u64);
+    if state != page_fault(6) || at != PROBE_STACK_VA - 8 {
+        fail(b"fault: FAILED (stack overflow probe)\n");
+    }
+    say_hex(b"fault: probe killed (stack overflow at 0x", at, b")");
+    let (state, at) = run_probe(code, silex_probe_kernel as *const () as u64);
+    let how: &[u8] = match state {
+        s if s == page_fault(4) => b"not present",
+        s if s == page_fault(5) => b"protection",
+        _ => fail(b"fault: FAILED (kernel read probe)\n"),
+    };
+    if at != KERNEL_BASE || handle_close(code).is_err() {
+        fail(b"fault: FAILED (kernel read probe)\n");
+    }
+    say(b"fault: probe killed (kernel read at 0xffffffff80000000, ");
+    say(how);
+    say(b")\n");
+}
+
+/// Projection géante : à `VM_VA`, au plus 4 Gio.
+const VM_VA: u64 = 1 << 40;
+const VM_MAX_PAGES: u64 = 1 << 20;
+
+/// Une `Memory` de min(4 Gio, trois quarts des trames libres) projetée en un
+/// appel, sa première et sa dernière page touchées et relues, puis
+/// retirée par morceaux et relâchée.
+fn vm_phase() {
+    let me = u64::from(INIT_SELF);
+    let free = system_stats(u64::from(INIT_INTERRUPT_ROOT), 0)
+        .map(|s| s.free)
+        .unwrap_or_else(|_| fail(b"vm: FAILED (stats)\n"));
+    let pages = (free - free / 4).min(VM_MAX_PAGES);
+    let m = memory_create(pages).unwrap_or_else(|_| fail(b"vm: FAILED (create)\n"));
+    if memory_map(me, m, VM_VA, 0, pages, ACCESS_READ | ACCESS_WRITE).is_err() {
+        fail(b"vm: FAILED (map)\n");
+    }
+    let first = VM_VA as *mut u64;
+    let last = (VM_VA + (pages - 1) * 4096) as *mut u64;
+    // SAFETY: première et dernière page de la projection inscriptible
+    // ci-dessus, prises à la faute ; rien d'autre ne les désigne.
+    let seen = unsafe {
+        first.write_volatile(PATTERN_A);
+        last.write_volatile(PATTERN_B);
+        (first.read_volatile(), last.read_volatile())
+    };
+    if seen != (PATTERN_A, PATTERN_B) {
+        fail(b"vm: FAILED (contents)\n");
+    }
+    unmap_all(VM_VA, pages, b"vm: FAILED (unmap)\n");
+    if handle_close(m).is_err() {
+        fail(b"vm: FAILED (close)\n");
+    }
+    say_numbers(
+        &[(b"vm: ", pages / 256)],
+        b" MiB mapped, first and last page touched",
+    );
+}
+
+/// Arguments hostiles : chacun rend son erreur, le noyau ne panique pas.
+fn abi_phase() {
+    let me = u64::from(INIT_SELF);
+    let rw = ACCESS_READ | ACCESS_WRITE;
+    let valid = ThreadSpec {
+        version: THREAD_SPEC_VERSION,
+        entry: thread_b as *const () as u64,
+        stack: STACK_VA + STACK_PAGES * 4096,
+        ..ThreadSpec::default()
+    };
+    let spec_at = |at: u64| syscall(Syscall::ThreadCreate, [me, at, 0, 0, 0, 0]).result();
+    let m = memory_create(2).unwrap_or_else(|_| fail(b"abi: FAILED (create)\n"));
+    let refused = [
+        // Pointeurs dans la moitié haute ou qui franchissent `USER_END`.
+        spec_at(KERNEL_BASE) == Err(Error::BadAddress),
+        spec_at(USER_END - 32) == Err(Error::BadAddress),
+        syscall(Syscall::DebugWrite, [KERNEL_BASE, 8, 0, 0, 0, 0]).result()
+            == Err(Error::BadAddress),
+        // `ThreadSpec` à `entry` ou `fs_base` non canonique.
+        thread_create(
+            me,
+            &ThreadSpec {
+                entry: 1 << 47,
+                ..valid
+            },
+        ) == Err(Error::InvalidArgument),
+        thread_create(
+            me,
+            &ThreadSpec {
+                fs_base: 1 << 63,
+                ..valid
+            },
+        ) == Err(Error::InvalidArgument),
+        // La page à `USER_END` (jamais projetable) et une plage qui y entre.
+        memory_map(me, m, USER_END, 0, 1, rw).is_err(),
+        memory_map(me, m, USER_END - 4096, 0, 2, rw).is_err(),
+        // Droits et accès inventés.
+        handle_duplicate(m, 1 << 12, 0, 0).is_err(),
+        memory_derive(m, 0, 1, 1 << 12, CACHE_UNCACHED).is_err(),
+        memory_map(me, m, STACK_VA - 16 * 4096, 0, 1, 1 << 3).is_err(),
+    ];
+    if refused.iter().any(|ok| !ok) || handle_close(m).is_err() {
+        fail(b"abi: FAILED\n");
+    }
+    say(b"abi: hostile arguments refused\n");
+}
+
 /// Argument d'`init` du scénario `budget` (noyau `selftest-budget`).
 const ARG_BUDGET: u64 = 1;
 
@@ -1141,7 +1405,7 @@ const ARG_BUDGET: u64 = 1;
 /// dans le scénario `budget`, et `rsi` l'adresse du tampon de messages.
 #[unsafe(no_mangle)]
 extern "C" fn silex_main(arg: u64, messages: u64) -> ! {
-    say(b"init: hello\n");
+    say(b"init: started\n");
     messages_check(messages);
     if arg == ARG_BUDGET {
         budget_phase()
@@ -1209,5 +1473,9 @@ extern "C" fn silex_main(arg: u64, messages: u64) -> ! {
     big_phase();
     tree_phase();
     calls_phase();
+    fault_phase();
+    vm_phase();
+    abi_phase();
+    say(b"init: all checks passed\n");
     process_exit(0)
 }

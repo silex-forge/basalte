@@ -38,8 +38,13 @@ pub const START_STEP: u64 = 64;
 pub enum End {
     /// `process_exit(code)`.
     Exited(u64),
-    /// Exception venue de l'anneau 3 : vecteur, adresse.
-    Fault { vector: u64, address: u64 },
+    /// Exception venue de l'anneau 3 : vecteur, code d'erreur (son octet
+    /// bas est rendu par `process_status`), adresse.
+    Fault {
+        vector: u64,
+        error: u64,
+        address: u64,
+    },
 }
 
 // Étapes du démontage (`P_REAP_PHASE`).
@@ -416,8 +421,13 @@ impl<M: Machine> Kernel<M> {
         let p = self.r(t.0 + T_PROCESS);
         match end {
             End::Exited(code) => self.start_dying(p, CAUSE_EXITED, code),
-            End::Fault { vector, address } => {
-                self.start_dying(p, CAUSE_FAULT | (vector & 0xFF) << 8, address);
+            End::Fault {
+                vector,
+                error,
+                address,
+            } => {
+                let cause = CAUSE_FAULT | (vector & 0xFF) << 8 | (error & 0xFF) << 16;
+                self.start_dying(p, cause, address);
             }
         }
     }

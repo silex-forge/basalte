@@ -18,7 +18,7 @@ sable). Tout le système est localisable et multi-fil partout où c'est
 possible ; quand deux exigences s'opposent, l'ordre tranche : sécurité,
 performance, légèreté, qualité, stabilité, beauté.
 
-**État : 0.4.51 — jalon 1.5 en cours.** Les jalons 1.1 (démarrage), 1.2
+**État : 0.4.52 — jalon 1.5 en cours.** Les jalons 1.1 (démarrage), 1.2
 (mémoire du noyau), 1.3 (exceptions, interruptions, minuterie) et 1.4
 (objets du noyau et capacités), premiers des huit de l'étape 1, sont
 terminés : 0.1.0 est publiée sur GitHub, 0.2.5 (fin du jalon 1.2), 0.3.0
@@ -89,7 +89,7 @@ de fichiers : le noyau affiche ses contrôles puis arrête la machine.
   rendu.
 - **Vérification automatique** : une commande, `cargo xtask check`, enchaîne
   formatage, clippy, tests sur l'hôte, vérification du manuel, Miri et
-  53 scénarios QEMU qui démarrent réellement Silex et lisent sa sortie
+  55 scénarios QEMU qui démarrent réellement Silex et lisent sa sortie
   série (dont un avec 8 Gio de mémoire, et un qui chronomètre la minuterie
   à l'horloge de l'hôte, et un dont les tables ACPI sont hors de la mémoire
   vive) ; un 53e scénario, lent, éprouve
@@ -144,7 +144,7 @@ cas particuliers) :
 ```text
 BdsDxe: loading Boot0002 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
 BdsDxe: starting Boot0002 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
-silex 0.4.51
+silex 0.4.52
 memory: 249 MiB usable
 paging: lower half unmapped
 paging: physmap aliases checked (49 pages)
@@ -160,10 +160,10 @@ apic: x2apic, timer 100 Hz
 timer: 10 ticks
 devices: ECAM 0xe0000000-0xf0000000 derivable (1 range), 2 reserved firmware ranges refused
 caps: ok
-boot: ok
+init: all checks passed
 ```
 
-Après `boot: ok`, QEMU s'arrête de lui-même et `run` affiche
+Après `init: all checks passed`, QEMU s'arrête de lui-même et `run` affiche
 `QEMU terminé (exit status: 33)` : le code 33 signifie le succès. Chaque
 ligne est expliquée dans le
 [guide de l'utilisateur](docs/manual/user.html#sortie-attendue).
