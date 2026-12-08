@@ -55,11 +55,20 @@ use crate::pcid::NOFLUSH;
 use crate::{cpu, features, frames, takeover, trap, vmm};
 
 /// Numéro de « vecteur » d'un cadre rangé par `syscall` (hors des 256
-/// vrais vecteurs) : il décide de la sortie par `sysretq`.
+/// vrais vecteurs) : il décide de la sortie par `sysretq`. Un cadre qui le
+/// garde peut voir son `rip` ou ses `rflags` réécrits (réveil d'un appel
+/// bloquant) : la sortie contrôle `rip` (sinon `iretq`) et assainit
+/// `rflags` ; elle ne rend ni `rcx` ni `r11`, que `syscall` écrase par
+/// définition. Qui voudrait rendre ces deux registres (débogueur futur)
+/// changerait le vecteur du cadre.
 pub const SYSCALL_VECTOR: u64 = 256;
 
-// Bloc d'entrée du cœur, au début de sa page d'entrée, désigné par `GS`
-// dans le noyau. Décalages en octets.
+// Bloc d'entrée du cœur, à la fin de sa page d'entrée, désigné par `GS`
+// dans le noyau ; la pile d'entrée descend du bloc vers le début de la
+// page, sous lequel la page de la GDT et du TSS est en lecture seule : une
+// récursion sur la pile d'entrée faute (puis double faute, pile de
+// secours) au lieu d'écraser le bloc (relecture du jalon 1.5, mineur 2).
+// Décalages en octets.
 /// `rsp` utilisateur sauvé par `syscall`, et rendu par `sysretq`.
 const B_USER_RSP: u64 = 0;
 /// Fin (exclue) de la `TrapFrame` du fil courant.
@@ -76,6 +85,13 @@ const B_SCRATCH: u64 = 40;
 const B_ENTRY_TOP: u64 = 48;
 /// Taille du bloc ; la pile d'entrée occupe le reste de la page.
 const BLOCK_SIZE: u64 = 64;
+const _: () = assert!(BLOCK_SIZE.is_multiple_of(16) && B_ENTRY_TOP + 8 <= BLOCK_SIZE);
+
+/// Bloc d'entrée du cœur `cpu` (base de `GS` dans le noyau, sommet de sa
+/// pile d'entrée) : les `BLOCK_SIZE` derniers octets de sa page d'entrée.
+const fn block_base(cpu: u64) -> u64 {
+    entry_page(cpu) + PAGE_SIZE - BLOCK_SIZE
+}
 
 // Paramètres d'entrée (page `ENTRY_PARAMS`, en lecture seule dans les deux
 // vues une fois écrite). Mots de 8 octets.
@@ -933,12 +949,12 @@ fn block_write(offset: u64, value: u64) {
     // `init` (appelé avant toute entrée), et ce mot du bloc n'est lu que
     // par les chemins d'entrée et de sortie, qui ne s'exécutent pas pendant
     // l'écriture (un seul cœur, interruptions masquées dans le noyau).
-    unsafe { core::ptr::write_volatile((entry_page(0) + offset) as *mut u64, value) }
+    unsafe { core::ptr::write_volatile((block_base(0) + offset) as *mut u64, value) }
 }
 
 fn block_read(offset: u64) -> u64 {
     // SAFETY: comme `block_write`, en lecture.
-    unsafe { core::ptr::read_volatile((entry_page(0) + offset) as *const u64) }
+    unsafe { core::ptr::read_volatile((block_base(0) + offset) as *const u64) }
 }
 
 /// Entrée 511 de la vue utilisateur de chaque espace (arbre commun), 0
@@ -1040,8 +1056,11 @@ pub fn init() {
     } else {
         0
     };
+    // `P_KPTI` reste nul jusqu'au chargement de la paire (`isolate`) : une
+    // NMI prise avant calculerait la vue du noyau d'après une racine qui
+    // n'en est pas une (relecture du jalon 1.5, mineur 3).
     let params = [
-        (P_KPTI, u64::from(kpti)),
+        (P_KPTI, 0),
         (P_VERW, u64::from(spec.verw())),
         (P_IBRS, u64::from(spec.ibrs_entry())),
         (P_IBPB_ENTRY, u64::from(spec.ibpb_entry())),
@@ -1059,9 +1078,9 @@ pub fn init() {
     }
     map(ENTRY_PARAMS, params_frame, false);
     let entry = page();
-    let base = entry_page(0);
-    map(base, entry, true);
-    let top = base + PAGE_SIZE;
+    map(entry_page(0), entry, true);
+    let base = block_base(0);
+    let top = base;
     block_write(B_ENTRY_TOP, top);
     block_write(B_KERNEL_STACK, KERNEL_STACK_TOP);
     const _: () = assert!(BLOCK_SIZE <= 128);
@@ -1109,7 +1128,20 @@ fn isolate(gdt: u64, idt: u64, params: u64, entry: u64) {
             PAGE_SIZE as usize,
         );
     }
+    // SAFETY: comme l'écriture ci-dessous, en lecture.
+    if unsafe { core::ptr::read_volatile((alias(params) + P_KPTI) as *const u64) } != 0 {
+        panic!("kpti: P_KPTI set before the pair is loaded");
+    }
     takeover::load_root(pair);
+    // La paire est chargée : le chemin des piles de secours peut désormais
+    // déduire la vue du noyau de `CR3`. Écrit par l'alias inscriptible de
+    // la page des paramètres (en lecture seule à `ENTRY_PARAMS`).
+    // SAFETY: trame des paramètres prise par `init`, projetée inscriptible
+    // à son alias ; un mot aligné, lu par l'assembleur d'entrée seulement.
+    unsafe { core::ptr::write_volatile((alias(params) + P_KPTI) as *mut u64, 1) };
+    // L'ancienne racine (page `LOADER_DATA` du chargeur, hors de
+    // l'allocateur de trames, comme toute la mémoire du chargeur) n'est pas
+    // rendue : une page (relecture du jalon 1.5, mineur 15).
     vmm::clear_globals(text_start..text_end);
     if let Some(va) = vmm::global_outside(text_start..text_end) {
         panic!("kpti: global kernel page at {va:#x}");

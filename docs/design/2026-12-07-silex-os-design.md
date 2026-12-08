@@ -704,7 +704,27 @@ retard).
   à jour ; canaux entre frères SMT — `STIBP` levé dès que des frères
   tournent ; canal de temps de `rdtsc`, permis aux processus ; sur un
   processeur sans `rdrand`, placement aléatoire d'`init` faible (TSC et
-  ligne d'avertissement).
+  ligne d'avertissement) ; ITS (Intel, `its exposed`), faute de
+  trampolines produits par le compilateur. Tables isolées seulement (où
+  Meltdown lit par définition ce que la vue utilisateur projette) : le
+  bloc sous `GS` (`B_KERNEL_CR3`, adresse physique de la racine du noyau ;
+  adresse du cadre du fil dans la projection physique ; sommet de la
+  pile du noyau), les piles de secours (registres du noyau d'une NMI,
+  double faute ou erreur machine prise à l'anneau 0), les bases de la GDT
+  et du TSS ; Linux expose le même ensemble et Silex n'a pas de placement
+  aléatoire du noyau : la fuite d'adresses physiques est acceptée
+  (relecture du jalon 1.5, mineur 14).
+- **Règles pour plus tard** (relecture du jalon 1.5, mineurs 12 et 13) :
+  `#DB` et `#BP` n'ont pas de pile de secours, ce qui ne vaut que tant
+  que l'anneau 3 ne peut pas programmer `DR7` ; toute interface de
+  débogage future déplace d'abord `#DB` sur une pile de secours (sinon
+  `mov ss` suivi de `syscall`, CVE-2018-8897, pousserait un cadre à
+  l'anneau 0 sur une pile choisie par l'utilisateur). Un `sysretq` après
+  une entrée par interruption laisse sur AMD un cache de `SS` aux
+  attributs inutilisables (`X86_BUG_SYSRET_SS_ATTRS` de Linux) : sans
+  effet en mode 64 bits, seul mode de l'anneau 3 (la GDT n'a pas de
+  segment de code 32 bits) ; un mode de compatibilité futur rechargerait
+  `SS` à chaque changement de fil, comme Linux.
 
 **Silences et contradictions tranchés par les plans (4.6).** La
 numérotation est commune à tous les tableaux de ce type dans ce document.

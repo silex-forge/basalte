@@ -284,3 +284,57 @@ fn the_entry_must_be_in_the_text() {
         ElfError::EntryOutsideCode
     );
 }
+
+#[test]
+fn load_segments_must_rise_without_sharing_a_page() {
+    // Relecture du jalon 1.5, mineur 10 : texte et données dans une même
+    // page donneraient un alias inscriptible du code.
+    let mut b = Builder::new();
+    b.phdrs[1].vaddr = 0x800;
+    b.phdrs[1].offset = 0x800;
+    assert_eq!(
+        Pie::parse(&b.build()).unwrap_err(),
+        ElfError::MisalignedSegment
+    );
+    let mut b = Builder::new();
+    b.phdrs[0].memsz = 0x1001;
+    assert_eq!(
+        Pie::parse(&b.build()).unwrap_err(),
+        ElfError::SegmentsOverlap
+    );
+    // Ordre décroissant : refusé aussi (l'ELF les veut croissants).
+    let mut b = Builder::new();
+    b.phdrs.swap(0, 1);
+    assert_eq!(
+        Pie::parse(&b.build()).unwrap_err(),
+        ElfError::SegmentsOverlap
+    );
+}
+
+#[test]
+fn the_image_span_is_bounded() {
+    let mut b = Builder::new();
+    b.phdrs[1].memsz = MAX_SPAN - DATA;
+    assert!(Pie::parse(&b.build()).is_ok());
+    b.phdrs[1].memsz = MAX_SPAN - DATA + 1;
+    assert_eq!(Pie::parse(&b.build()).unwrap_err(), ElfError::SpanTooLarge);
+}
+
+#[test]
+fn relro_must_lie_inside_a_writable_load_segment() {
+    let mut b = Builder::new();
+    b.phdrs[3].vaddr = 0;
+    b.phdrs[3].memsz = 0x800;
+    assert_eq!(
+        Pie::parse(&b.build()).unwrap_err(),
+        ElfError::RelroOutsideWritable
+    );
+    let mut b = Builder::new();
+    b.phdrs[3].memsz = 0x3001;
+    assert_eq!(
+        Pie::parse(&b.build()).unwrap_err(),
+        ElfError::RelroOutsideWritable
+    );
+    b.phdrs[3].memsz = 0x3000;
+    assert!(Pie::parse(&b.build()).is_ok());
+}

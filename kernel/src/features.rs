@@ -202,7 +202,7 @@ pub fn init() {
     if cpu::cr4() != cr4 {
         panic!("cpu: CR4 is {:#x}, expected {cr4:#x}", cpu::cr4());
     }
-    let kpti = kpti(&cpuid, &features, FORCED);
+    let kpti = kpti(&cpuid, cr4 & CR4_PCIDE != 0, FORCED);
     let spec = spec(&cpuid);
     KPTI.store(kpti.on, Ordering::Relaxed);
     PCID.store(cr4 & CR4_PCIDE != 0, Ordering::Relaxed);

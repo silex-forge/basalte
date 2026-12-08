@@ -103,3 +103,18 @@ fn writing_refuses_bad_input() {
         Err(ImageError::BadName)
     );
 }
+
+#[test]
+fn the_padding_after_the_image_must_be_zero() {
+    let mut pages = std::vec![0u8; 8192];
+    pages[..5000].fill(0xAA);
+    assert!(padding_is_zero(&pages, 5000));
+    pages[8191] = 1;
+    assert!(!padding_is_zero(&pages, 5000));
+    pages[8191] = 0;
+    pages[5000] = 1;
+    assert!(!padding_is_zero(&pages, 5000));
+    assert!(padding_is_zero(&pages, 5001));
+    assert!(padding_is_zero(&pages, 8192));
+    assert!(!padding_is_zero(&pages, 8193));
+}

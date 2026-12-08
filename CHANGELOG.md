@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.4.60 — 2026-12-08 · « Mineurs de la relecture du jalon 1.5 »
+
+Relecture du jalon 1.5, mineurs 1, 2, 3, 5, 9 à 15 :
+
+- 1 : sonde de l'init de test qui charge un `rsp` non canonique puis appelle le noyau en boucle 30 ms : retours par `sysretq` et `iretq` sans faute du noyau, sous KVM (Intel) et en émulation (modèles `max` et `EPYC`) ; la ligne devient `… ac and non-canonical rsp spins interrupted`.
+- 2 : bloc d'entrée (base de `GS`) à la fin de la page d'entrée, pile d'entrée en dessous : un débordement faute sur la page en lecture seule de la GDT au lieu d'écraser le bloc.
+- 3 : `P_KPTI` écrit après le chargement de la paire de racines (une NMI prise avant aurait déduit une mauvaise vue du noyau) ; panique `kpti: P_KPTI set before the pair is loaded` sinon.
+- 5 : la raison de la ligne `cpu: kpti on (…)` suit `CR4.PCIDE` effectivement levé, plus `CPUID`.
+- 9 : `slot_of` sur une table vide : lecture spéculative de `dir[0]`, dans la page du répertoire ; écrit en commentaire.
+- 10 : exécutables indépendants de la position : segments `PT_LOAD` croissants sans page commune, image d'au plus 1 Gio, `PT_GNU_RELRO` dans un segment inscriptible.
+- 11 : fin de la dernière page de l'image de démarrage contrôlée nulle (`padding_is_zero`), panique sinon.
+- 12, 13, 14 : conception : erratum `SYSRET` d'AMD sans effet en mode 64 bits seul, `#DB` sur une pile de secours avant toute interface de débogage, données lisibles par Meltdown dans la vue utilisateur acceptées et nommées.
+- 15 : ancienne racine (page du chargeur, hors de l'allocateur) non rendue, écrit en commentaire.
+- Vecteur 256 : ce qu'un cadre d'appel peut voir réécrit, documenté.
+- Tests : vecteurs de l'hôte (ELF, image, raison kpti), mutations tuées ; manuel de référence à jour.
+
 ## 0.4.59 — 2026-12-08 · « Vue utilisateur contrôlée à chaque création »
 
 Relecture du jalon 1.5, remarque I8 :

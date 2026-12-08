@@ -224,6 +224,17 @@ impl<'a> Image<'a> {
     }
 }
 
+/// Vrai si les octets de `pages` après les `len` premiers (fin de la
+/// dernière page de l'image) sont tous nuls : le texte d'`init` est
+/// projeté depuis les pages de l'image, sans copie, et rien de la mémoire
+/// du chargeur ne doit y paraître (le chargeur les met à zéro). `false` si
+/// `len` dépasse `pages`.
+pub fn padding_is_zero(pages: &[u8], len: usize) -> bool {
+    pages
+        .get(len..)
+        .is_some_and(|tail| tail.iter().all(|&b| b == 0))
+}
+
 /// Longueur d'une image dont les fichiers ont les longueurs `lens`.
 pub fn image_len(lens: &[usize]) -> usize {
     table_end(lens.len())

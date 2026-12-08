@@ -335,12 +335,27 @@ global_asm!(
     "3:",
     "pause",
     "jmp 3b",
+    // `rsp` non canonique, puis des appels (numéro invalide) en boucle :
+    // chaque retour par `sysretq` (appel) ou `iretq` (minuterie) rend ce
+    // `rsp` sans que le noyau faute (relecture du jalon 1.5, mineur 1).
+    ".globl silex_probe_rsp_spin",
+    "silex_probe_rsp_spin:",
+    "mov rax, {noncanonical}",
+    "mov rsp, rax",
+    "4:",
+    "mov eax, 0xFFFF",
+    "syscall",
+    "jmp 4b",
     ".globl silex_probes_end",
     "silex_probes_end:",
     ".popsection",
     kernel = const KERNEL_BASE,
     ac = const RFLAGS_AC,
+    noncanonical = const NONCANONICAL_RSP,
 );
+
+/// `rsp` non canonique de la sonde `silex_probe_rsp_spin`.
+const NONCANONICAL_RSP: u64 = 0x8000_0000_0000_0000;
 
 /// `RFLAGS.AC` (bit 18).
 const RFLAGS_AC: u32 = 1 << 18;
@@ -353,6 +368,7 @@ unsafe extern "C" {
     fn silex_probe_kernel();
     fn silex_probe_ac();
     fn silex_probe_ac_spin();
+    fn silex_probe_rsp_spin();
     static silex_kids_start: u8;
     static silex_kids_end: u8;
     fn silex_kid_notify();
@@ -1380,10 +1396,21 @@ fn fault_phase() {
         fail(b"fault: FAILED (ac spin probe never ended)\n");
     }
     let _ = end_probe(child, stack, ended);
+    // `rsp` non canonique rendu par `sysretq` et `iretq`.
+    let (child, stack, ended) = start_probe(code, silex_probe_rsp_spin as *const () as u64);
+    let deadline = clock_now(0).unwrap_or(0) + 30_000_000;
+    if wait(ended, deadline) != Err(Error::TimedOut) || process_kill(child).is_err() {
+        fail(b"fault: FAILED (rsp spin probe)\n");
+    }
+    let deadline = clock_now(0).unwrap_or(0) + 2_000_000_000;
+    if wait(ended, deadline) != Ok(PROBE_END) {
+        fail(b"fault: FAILED (rsp spin probe never ended)\n");
+    }
+    let _ = end_probe(child, stack, ended);
     if handle_close(code).is_err() {
         fail(b"fault: FAILED (close)\n");
     }
-    say(b"fault: probe killed (invalid opcode with ac set), ac spin interrupted\n");
+    say(b"fault: probe killed (invalid opcode with ac set), ac and non-canonical rsp spins interrupted\n");
 }
 
 /// Argument d'`init` du scénario `nmi-user` (noyau `selftest-nmi`).

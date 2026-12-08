@@ -317,8 +317,9 @@ fn amd_like(c: &Cpuid) -> bool {
 
 /// Mode des tables du noyau : isolé sauf processeur immunisé (`RDCL_NO`,
 /// ou AMD et Hygon de toute famille) ; `force` (fonctionnalités de test)
-/// l'impose.
-pub fn kpti(c: &Cpuid, f: &Features, force: Option<bool>) -> Kpti {
+/// l'impose. `pcid` : `CR4.PCIDE` effectivement levé (le noyau peut le
+/// refuser alors que `CPUID` l'annonce) ; la raison affichée en dépend.
+pub fn kpti(c: &Cpuid, pcid: bool, force: Option<bool>) -> Kpti {
     let immune = if arch_capabilities(c) & ARCH_RDCL_NO != 0 {
         Some(KptiReason::RdclNo)
     } else if amd_like(c) {
@@ -326,7 +327,7 @@ pub fn kpti(c: &Cpuid, f: &Features, force: Option<bool>) -> Kpti {
     } else {
         None
     };
-    let isolated = if f.pcid {
+    let isolated = if pcid {
         KptiReason::Pcid
     } else {
         KptiReason::NoPcid

@@ -227,7 +227,7 @@ fn amd_zen3() -> Cpuid {
 }
 
 fn kpti_line(c: &Cpuid, force: Option<bool>) -> std::string::String {
-    kpti(c, &Features::from_cpuid(c), force).to_string()
+    kpti(c, Features::from_cpuid(c).pcid, force).to_string()
 }
 
 #[test]
@@ -268,15 +268,22 @@ fn a_test_feature_forces_the_mode_and_says_so() {
         kpti_line(&intel_skylake(), Some(false)),
         "kpti off (forced)"
     );
-    assert!(
-        kpti(
-            &intel_skylake(),
-            &Features::from_cpuid(&intel_skylake()),
-            None
-        )
-        .on
+    assert!(kpti(&intel_skylake(), true, None).on);
+    assert!(!kpti(&amd_zen3(), true, None).on);
+}
+
+#[test]
+fn the_kpti_reason_follows_the_pcid_actually_enabled() {
+    // Relecture du jalon 1.5, mineur 5 : `PCID` annoncé mais `CR4.PCIDE`
+    // refusé par le noyau : « no pcid ».
+    assert_eq!(
+        kpti(&intel_skylake(), false, None).to_string(),
+        "kpti on (no pcid)"
     );
-    assert!(!kpti(&amd_zen3(), &Features::from_cpuid(&amd_zen3()), None).on);
+    assert_eq!(
+        kpti(&intel_skylake(), true, None).to_string(),
+        "kpti on (pcid)"
+    );
 }
 
 #[test]

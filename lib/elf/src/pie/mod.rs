@@ -4,7 +4,10 @@
 //! exigé, non exécutable ; ni `PT_TLS`, ni `PT_INTERP` ; table dynamique
 //! réduite à `DT_RELA` (relocations `R_X86_64_RELATIVE` seules, chacune
 //! dans un segment inscriptible) ; `PT_GNU_RELRO` rendu pour être remis en
-//! lecture seule après les relocations.
+//! lecture seule après les relocations, contenu dans un segment `PT_LOAD`
+//! inscriptible. Segments `PT_LOAD` croissants (ce que l'ELF exige), sans
+//! page commune (sinon un alias inscriptible du code) ; image d'au plus
+//! [`MAX_SPAN`] octets une fois chargée.
 //!
 //! Valeurs : System V ABI, AMD64 supplement (`R_X86_64_RELATIVE` = 8,
 //! `Elf64_Rela` de 24 octets) ; `PT_GNU_STACK` 0x6474_E551,
@@ -18,6 +21,10 @@ const PT_DYNAMIC: u64 = 2;
 const PT_INTERP: u64 = 3;
 const PT_TLS: u64 = 7;
 const PT_GNU_STACK: u64 = 0x6474_E551;
+
+/// Étendue maximale d'une image chargée (1 Gio) : `base + span` ne
+/// déborde jamais et reste loin de `USER_TOP`.
+pub const MAX_SPAN: u64 = 1 << 30;
 const PT_GNU_RELRO: u64 = 0x6474_E552;
 
 const DT_NULL: u64 = 0;
@@ -74,7 +81,13 @@ impl<'a> Pie<'a> {
                     let end = vaddr
                         .checked_add(memsz)
                         .ok_or(ElfError::SegmentOutOfBounds)?;
-                    span = span.max(end.next_multiple_of(4096));
+                    if vaddr < span {
+                        return Err(ElfError::SegmentsOverlap);
+                    }
+                    span = end.next_multiple_of(4096);
+                    if span > MAX_SPAN {
+                        return Err(ElfError::SpanTooLarge);
+                    }
                 }
                 PT_GNU_STACK => stack = Some(flags),
                 PT_TLS => return Err(ElfError::ThreadLocal),
@@ -91,6 +104,14 @@ impl<'a> Pie<'a> {
         }
         if stack.is_none_or(|flags| flags & PF_X != 0) {
             return Err(ElfError::ExecutableStack);
+        }
+        if let Some((start, end)) = relro {
+            let inside = file
+                .segments()
+                .any(|s| s.flags.write && start >= s.virt_addr && end <= s.virt_addr + s.mem_size);
+            if !inside {
+                return Err(ElfError::RelroOutsideWritable);
+            }
         }
         let mut pie = Self {
             file,

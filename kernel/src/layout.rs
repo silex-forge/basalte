@@ -70,8 +70,9 @@ const _: () = assert!(IOAPIC_WINDOW.is_multiple_of(PAGE_SIZE));
 /// Zone d'entrée des cœurs (jalon 1.5) : 64 Mio au-dessus des piles de
 /// secours, dans la dernière entrée de la racine. Page 0 : paramètres
 /// d'entrée (`ENTRY_PARAMS`), en lecture seule. Cœur `i` à
-/// `cpu_entry(i)` : page 0 GDT et TSS, page 1 page d'entrée (bloc
-/// d'entrée sous `GS`, pile d'entrée jusqu'à la fin de la page), pages 2
+/// `cpu_entry(i)` : page 0 GDT et TSS (lecture seule), page 1 page
+/// d'entrée (pile d'entrée depuis le bloc d'entrée sous `GS`, à la fin de
+/// la page, vers son début ; un débordement faute sur la page 0), pages 2
 /// et 3 jamais projetées (gardes).
 pub const CPU_ENTRY_BASE: u64 = 0xFFFF_FFFF_E400_0000;
 

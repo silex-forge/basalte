@@ -60,6 +60,16 @@ pub fn init(boot_info: &BootInfo, regions: &[MemoryRegion]) {
         }
         page += 4096;
     }
+    // Fin de la dernière page, projetée elle aussi : nulle (relecture du
+    // jalon 1.5, mineur 11).
+    let rounded = (addr + len).next_multiple_of(4096) - addr;
+    // SAFETY: pages de l'image en mémoire vive, projetées (contrôlé
+    // ci-dessus) jusqu'à la fin de la dernière, lues seulement ; personne
+    // ne les écrit (aucun alias inscriptible).
+    let pages = unsafe { core::slice::from_raw_parts(addr as *const u8, rounded as usize) };
+    if !silex_bootimg::padding_is_zero(pages, len as usize) {
+        panic!("boot image: padding after the image not zero");
+    }
     ADDR.store(addr, Ordering::Relaxed);
     LEN.store(len, Ordering::Relaxed);
     let image = image();

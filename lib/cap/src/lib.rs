@@ -817,6 +817,11 @@ impl<M: Machine> Kernel<M> {
     /// (indice sous `P_NEXT_INDEX`, masqué après le contrôle : un indice
     /// venu d'un processus ne sert jamais, même spéculativement, à lire
     /// au-delà de la table) et si sa page existe.
+    ///
+    /// Table vide (`P_NEXT_INDEX` nul, processus mort) : en spéculation,
+    /// l'indice masqué vaut 0 et la lecture porte sur `dir[0]`, dans la
+    /// page du répertoire de `p`, que `dir != 0` garantit (comme
+    /// `array_index_nospec` de Linux) ; rien hors de la table.
     fn slot_of(&self, p: u64, index: u64) -> Option<u64> {
         let dir = self.r(p + P_DIR);
         if dir == 0 {

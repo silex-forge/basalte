@@ -66,6 +66,12 @@ pub enum ElfError {
     UnsupportedRelocation,
     /// Relocation hors d'un segment inscriptible.
     RelocationOutOfBounds,
+    /// Segments `PT_LOAD` non croissants, ou qui partagent une page.
+    SegmentsOverlap,
+    /// Image de plus de `MAX_SPAN` octets une fois chargée.
+    SpanTooLarge,
+    /// `PT_GNU_RELRO` hors d'un segment `PT_LOAD` inscriptible.
+    RelroOutsideWritable,
 }
 
 impl fmt::Display for ElfError {
@@ -88,6 +94,9 @@ impl fmt::Display for ElfError {
             Self::Dynamic => "interpreter or shared library requested",
             Self::UnsupportedRelocation => "unsupported relocation",
             Self::RelocationOutOfBounds => "relocation outside writable segments",
+            Self::SegmentsOverlap => "load segments not ascending or sharing a page",
+            Self::SpanTooLarge => "image too large",
+            Self::RelroOutsideWritable => "relro outside a writable segment",
         };
         f.write_str(text)
     }
