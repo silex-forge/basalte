@@ -19,7 +19,7 @@ use silex_abi::{
     ACCESS_EXECUTE, ACCESS_READ, ACCESS_WRITE, Error, IndexClamp, SUCCESS, Syscall, ThreadSpec,
 };
 use silex_boot_info::PHYS_OFFSET;
-use silex_cap::{AfterCall, End, Kernel, ProcessRef, REAP_STEP, ThreadRef, Waited};
+use silex_cap::{AfterCall, End, Kernel, ProcessRef, ThreadRef, Waited};
 use silex_paging::PhysAddr;
 use silex_trap::{TIMER_VECTOR, TrapFrame, USER_CODE_SELECTOR, USER_DATA_SELECTOR};
 
@@ -186,12 +186,15 @@ fn finish(exit: Exit) -> ! {
     entry::return_to_kernel(0)
 }
 
-/// Battement venu de l'anneau 3 : le fil courant cède s'il est dû
-/// (tourniquet), sinon reprend.
+/// Battement venu de l'anneau 3 : échéances et un pas du démontage
+/// servis ; le fil courant cède s'il est dû (tourniquet, budget épuisé,
+/// processus mourant), sinon reprend.
 fn tick(f: &mut TrapFrame) -> ! {
     let mut guard = objects::KERNEL.lock();
     let k = guard.as_mut().expect("entry: kernel not initialised");
-    k.thread_tick(CPU, now_tick());
+    // Un pas du démontage à chaque battement, même si le fil courant
+    // reprend : un fil qui calcule sans appel ne l'arrête pas.
+    k.serve_tick(CPU, now_tick());
     let t = CURRENT.lock().take().expect("entry: no current thread");
     charge(k, &t);
     if !k.thread_preempt_at_tick(CPU, &t) {
@@ -246,8 +249,7 @@ fn idle() {
 fn run_next(mut guard: Guard) -> ! {
     let next = loop {
         let k = guard.as_mut().expect("entry: kernel not initialised");
-        k.thread_tick(CPU, now_tick());
-        let more = k.reap(CPU, REAP_STEP);
+        let more = k.serve_tick(CPU, now_tick());
         if let Some(next) = k.thread_pick(CPU) {
             break next;
         }

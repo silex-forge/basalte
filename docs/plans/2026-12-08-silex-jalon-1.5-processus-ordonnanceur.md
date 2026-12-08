@@ -473,7 +473,10 @@ sans KVM ; chiffres sous KVM consignés dans le guide du développeur.)
 - **Démontage incrémental** : le démontage d'un processus (poignées
   fermées, projections retirées, trames rendues) est une liste de travail
   par cœur, servie par pas de 64 unités à chaque décision de
-  l'ordonnanceur et au repos. Raison : le noyau n'est pas préemptible ;
+  l'ordonnanceur, à chaque battement (même quand le fil courant reprend :
+  un fil qui calcule sans appel ne l'arrête pas, depuis 0.4.62) et au
+  repos ; le fil courant d'un processus mourant cède au battement.
+  Raison : le noyau n'est pas préemptible ;
   un démontage de 8 Gio d'un seul tenant bloquerait les battements des
   dizaines de millisecondes. La **notification de fin** est envoyée à
   `Dead`, quand le quota est revenu au parent (un superviseur qui relance

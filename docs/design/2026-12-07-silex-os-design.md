@@ -2090,6 +2090,17 @@ client avant 1.6.
     gardée par `kernel/`). Preuves : tests de l'hôte (oubli avant le
     retour de la trame, par le démontage et par l'élection), scénario
     `boot` (`orphan:` : un petit-enfant qui calcule tue son parent).
+  - *Démontage arrêté par un fil qui calcule* (0.4.62, relecture, I1) :
+    `reap` n'était servi qu'aux décisions de l'ordonnanceur ; un fil seul
+    prêt qui ne faisait aucun appel reprenait à chaque battement sans
+    décision, et un processus tué restait `Dying` (réserve jamais rendue,
+    fin jamais signalée). Décision : `Kernel::serve_tick` (échéances,
+    recharges, puis un pas de `REAP_STEP`) à chaque battement, que le fil
+    reprenne ou non ; le fil courant d'un processus mourant cède au
+    battement (`thread_preempt_at_tick`), l'élection le finit. Coût : au
+    plus 64 unités de plus par battement. Preuves : tests de l'hôte
+    (processus tué mort par les seuls battements ; fil courant d'un
+    mourant qui cède), scénario `boot` (`reap:`).
   - *Pages de l'arène jamais remises à zéro* (0.4.0) : une plage dérivée
     pour un pilote, rendue puis dérivée pour un autre, montrait les
     tampons du premier. Décision : toute dérivation depuis la racine de

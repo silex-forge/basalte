@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.4.62 — 2026-12-09 · « Démontage servi à chaque battement »
+
+Relecture du jalon 1.5, partie 2 (processus), constat important I1 :
+
+- `reap` n'était servi qu'aux décisions de l'ordonnanceur : un fil seul prêt qui calcule sans appel reprenait à chaque battement, et un processus tué restait `Dying` sans limite (réserve jamais rendue, fin jamais signalée).
+- `Kernel::serve_tick` : échéances, recharges, puis un pas borné du démontage (`REAP_STEP`) ; appelé par le battement venu de l'anneau 3 (même quand le fil reprend) et par `run_next`.
+- Le fil courant d'un processus mourant cède au battement (`thread_preempt_at_tick`), même seul prêt : l'élection le finit.
+- Tests de l'hôte : processus tué mort par les seuls battements, fil courant d'un mourant qui cède (mutations : pas retiré, règle retirée, tests en échec) ; scénario `boot`, ligne `reap:` (mutation : battement sans pas de démontage, `reap: FAILED`).
+- Plan, conception et manuel (développeur, référence) à jour.
+
 ## 0.4.61 — 2026-12-08 · « Zone XSAVE oubliée avant d'être rendue »
 
 Relecture du jalon 1.5, partie 2, constat critique C1 :

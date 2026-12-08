@@ -183,6 +183,18 @@ impl<M: Machine> Kernel<M> {
         self.refill_groups(cpu, tick);
     }
 
+    /// Battement du cœur `cpu` (minuterie ou décision de l'ordonnanceur) :
+    /// échéances et recharges jusqu'à `tick` ([`Kernel::thread_tick`]),
+    /// puis un pas borné du démontage ([`REAP_STEP`] unités). Servi à chaque
+    /// battement, même quand le fil courant reprend sans élection : un fil
+    /// qui calcule sans appel n'arrête pas le démontage. Vrai s'il en reste.
+    ///
+    /// [`REAP_STEP`]: crate::REAP_STEP
+    pub fn serve_tick(&mut self, cpu: usize, tick: u64) -> bool {
+        self.thread_tick(cpu, tick);
+        self.reap(cpu, crate::REAP_STEP)
+    }
+
     /// Fin de l'attente du fil `t` : sorti de la liste d'attente et de la
     /// roue, notification relâchée, résultat noté, fil mis en file.
     pub(crate) fn end_wait(&mut self, cpu: usize, t: u64, code: u64, value: u64) {

@@ -295,10 +295,13 @@ impl<M: Machine> Kernel<M> {
     }
 
     /// Au battement, le fil courant `current` du cœur `cpu` cède-t-il ?
-    /// Oui si son groupe de budget est épuisé (il sera mis de côté par
-    /// [`Kernel::thread_ready`]), ou pour le tourniquet.
+    /// Oui si son processus meurt (le démontage d'un ancêtre l'a atteint :
+    /// il sera fini à l'élection, même seul prêt), si son groupe de budget
+    /// est épuisé (il sera mis de côté par [`Kernel::thread_ready`]), ou
+    /// pour le tourniquet.
     pub fn thread_preempt_at_tick(&self, cpu: usize, current: &ThreadRef) -> bool {
-        self.thread_exhausted(cpu, current.0)
+        self.thread_must_end(current)
+            || self.thread_exhausted(cpu, current.0)
             || self.queues[cpu].preempt_at_tick(Some(self.band_of(current.0)))
     }
 

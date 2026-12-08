@@ -1294,6 +1294,32 @@ fn orphan_phase(code: u64, page: u64) {
     say(b"orphan: a computing grandchild killed its parent, its loaded state forgotten at its end\n");
 }
 
+const END_IDLE: u64 = 1 << 0;
+const END_SPINNER: u64 = 1 << 1;
+
+/// Démontage servi au battement (relecture, I1) : un enfant jamais
+/// démarré est tué pendant qu'un autre calcule seul, sans appel, et
+/// qu'`init` attend la fin du premier. Le démontage doit avancer d'un pas
+/// à chaque battement, sans élection.
+fn reap_phase(code: u64, page: u64) {
+    let ends = notification_create().unwrap_or_else(|_| fail(b"reap: FAILED (create)\n"));
+    let spin = silex_kid_spin as *const () as u64;
+    let idle = spawn(0, ends, END_IDLE, code, page, spin);
+    let spinner = spawn(0, ends, END_SPINNER, code, page, spin);
+    start_kid(spinner);
+    if process_kill(idle).is_err() {
+        fail(b"reap: FAILED (kill)\n");
+    }
+    let deadline = clock_now(0).unwrap_or(0) + 1_000_000_000;
+    if wait(ends, deadline) != Ok(END_IDLE) {
+        fail(b"reap: FAILED (teardown stalled behind a computing thread)\n");
+    }
+    if process_kill(spinner).is_err() || wait(ends, deadline) != Ok(END_SPINNER) {
+        fail(b"reap: FAILED (spinner)\n");
+    }
+    say(b"reap: a killed child died while another computed alone\n");
+}
+
 /// Tampon de messages du fil initial, page projetée par le noyau (adresse
 /// reçue dans `rsi`) : inscriptible, lisible, alignée.
 fn messages_check(messages: u64) {
@@ -1880,6 +1906,7 @@ extern "C" fn silex_main(arg: u64, messages: u64) -> ! {
     big_phase();
     let (code, page) = tree_phase();
     orphan_phase(code, page);
+    reap_phase(code, page);
     calls_phase();
     fault_phase();
     vm_phase();

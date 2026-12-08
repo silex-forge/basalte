@@ -4153,6 +4153,59 @@ fn assert_forgotten_first(k: &Kernel<TestMachine>, area: u64) {
     assert!(page_back.is_none_or(|back| forgotten < Some(back)));
 }
 
+/// Défaut de 0.4.53 (relecture, I1) : le démontage n'était servi qu'aux
+/// élections ; un fil qui calcule seul, sans appel, l'arrêtait. Chaque
+/// battement en sert un pas : un processus tué meurt sans aucune élection.
+#[test]
+fn the_teardown_progresses_on_ticks_without_any_election() {
+    let mut k = kernel(1024);
+    let root = k.root();
+    let child = k.sys_process_create(&root, 64, 1, 0, 0).unwrap();
+    let m = k.sys_memory_create(&root, 8, 0, 0).unwrap();
+    k.sys_memory_map(&root, child, m, VA, 0, 8, R | W).unwrap();
+    k.sys_process_kill(&root, child).unwrap();
+    let mut ticks = 0;
+    while status(&mut k, &root, child).0 != PROCESS_DEAD {
+        ticks += 1;
+        assert!(ticks < 1000, "démontage arrêté sans élection");
+        k.serve_tick(0, ticks);
+    }
+    assert!(ticks > 1, "démontage d'un seul pas : test sans objet");
+    for h in [child, m] {
+        k.sys_handle_close(&root, h).unwrap();
+    }
+    settle(&mut k);
+    check(&k, &[&root]);
+    k.put(root);
+}
+
+/// Même relecture : le fil courant d'un processus qui meurt cède au
+/// battement même seul prêt (l'élection le finit), au lieu de calculer
+/// sans fin pendant que son démontage l'attend.
+#[test]
+fn a_running_thread_of_a_dying_process_yields_at_the_tick() {
+    let mut k = kernel(512);
+    let root = k.root();
+    let child = k.sys_process_create(&root, 64, 1, 0, 0).unwrap();
+    let (th, t) = k
+        .sys_thread_create(&root, child, &spec(VA, VA + 16 * PAGE), 64)
+        .unwrap();
+    k.sys_process_start(&root, 0, child).unwrap();
+    k.thread_ready(0, t);
+    let t = k.thread_pick(0).unwrap();
+    assert!(!k.thread_preempt_at_tick(0, &t), "seul prêt, il reprend");
+    k.sys_process_kill(&root, child).unwrap();
+    assert!(k.thread_preempt_at_tick(0, &t));
+    k.thread_ready(0, t);
+    assert_eq!(k.thread_pick(0), None);
+    for h in [th, child] {
+        k.sys_handle_close(&root, h).unwrap();
+    }
+    settle(&mut k);
+    check(&k, &[&root]);
+    k.put(root);
+}
+
 #[test]
 fn process_kill_takes_the_subtree_and_orphans_go_to_the_grandparent() {
     let mut k = kernel(1024);
