@@ -12,11 +12,13 @@
 #![no_std]
 
 use core::arch::{asm, global_asm};
+use core::sync::atomic::AtomicU32;
 
 pub use silex_abi::{
     ACCESS_EXECUTE, ACCESS_READ, ACCESS_WRITE, CAUSE_EXITED, CAUSE_FAULT, CAUSE_KILLED,
-    EXIT_KILLED, EXIT_PANIC, Error, INIT_INTERRUPT_ROOT, INIT_SELF, PROCESS_CREATED, PROCESS_DEAD,
-    PROCESS_DYING, PROCESS_RUNNING, Rights, Syscall, THREAD_SPEC_VERSION, ThreadSpec,
+    EXIT_KILLED, EXIT_PANIC, Error, FUTEX_AGAIN, FUTEX_STEP, INIT_INTERRUPT_ROOT, INIT_SELF,
+    PROCESS_CREATED, PROCESS_DEAD, PROCESS_DYING, PROCESS_RUNNING, Rights, Syscall,
+    THREAD_SPEC_VERSION, ThreadSpec,
 };
 
 global_asm!(
@@ -253,6 +255,40 @@ pub fn notify(notification: u64, bits: u64) -> Result<(), Error> {
 /// monotones, 0 ne pas attendre, `u64::MAX` aucune.
 pub fn wait(notification: u64, deadline: u64) -> Result<u64, Error> {
     syscall(Syscall::Wait, [notification, deadline, 0, 0, 0, 0]).result()
+}
+
+/// `futex_wait(adresse, valeur, échéance)` : attend sur le mot `word` tant
+/// qu'il vaut `value`, jusqu'à un `futex_wake` (`Ok`) ou l'échéance
+/// (`TimedOut` ; absolue en ns monotones, `u64::MAX` aucune) ; `WouldBlock`
+/// si le mot diffère ou si l'échéance est 0. Un parcours des clés pas fini
+/// ([`FUTEX_AGAIN`]) est recommencé.
+pub fn futex_wait(word: &AtomicU32, value: u32, deadline: u64) -> Result<(), Error> {
+    let addr = word.as_ptr() as u64;
+    loop {
+        match syscall(Syscall::FutexWait, [addr, value.into(), deadline, 0, 0, 0]).result() {
+            Ok(FUTEX_AGAIN) => continue,
+            r => return r.map(|_| ()),
+        }
+    }
+}
+
+/// `futex_wake(adresse, n)` : réveille au plus `n` fils qui attendent sur
+/// `word`, dans l'ordre d'arrivée, et rend leur nombre. Le noyau en réveille
+/// au plus [`FUTEX_STEP`] par appel, et rend un parcours des clés pas fini
+/// (`rsi` = 1) sans rien réveiller : l'enveloppe recommence.
+pub fn futex_wake(word: &AtomicU32, n: u64) -> Result<u64, Error> {
+    let addr = word.as_ptr() as u64;
+    let mut woken = 0;
+    while woken < n {
+        let raw = syscall(Syscall::FutexWake, [addr, n - woken, 0, 0, 0, 0]);
+        let partial = raw.more[0] != 0;
+        let got = raw.result()?;
+        woken += got;
+        if !partial && got < FUTEX_STEP {
+            break;
+        }
+    }
+    Ok(woken)
 }
 
 /// Ce que rend `system_stats`.

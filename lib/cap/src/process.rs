@@ -196,7 +196,7 @@ impl<M: Machine> Kernel<M> {
             let cursor = self.r(p + P_REAP_CURSOR);
             let (phase, next) = match self.r(p + P_REAP_PHASE) {
                 PHASE_CHILDREN => self.reap_child(p),
-                PHASE_THREADS => self.reap_thread(cursor),
+                PHASE_THREADS => self.reap_thread(p, cursor),
                 PHASE_HANDLES => self.reap_handle(p, cursor),
                 PHASE_DIR => self.reap_dir(p, cursor),
                 PHASE_MAPS => self.reap_mapping(p),
@@ -213,8 +213,11 @@ impl<M: Machine> Kernel<M> {
     /// Le fil `t` (0 : plus aucun) : ses poignées fermées partout, sorti
     /// de sa file ou de son attente, fini. Un fil courant d'un cœur
     /// (`TS_RUNNING`) est fini par ce cœur, qui voit son processus mourir.
-    fn reap_thread(&mut self, t: u64) -> (u64, u64) {
+    /// Après le dernier, la page des seaux de `p` (plus aucun fil n'y
+    /// attend, et un mourant n'en attend plus) est rendue.
+    fn reap_thread(&mut self, p: u64, t: u64) -> (u64, u64) {
         if t == 0 {
+            self.futex_release(p);
             return (PHASE_HANDLES, 1);
         }
         let next = self.r(t + T_PROC_NEXT);

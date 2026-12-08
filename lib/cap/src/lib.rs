@@ -34,6 +34,7 @@ use silex_abi::{
 
 mod aspace;
 mod budget;
+pub mod futex;
 mod interrupt;
 mod maps;
 mod memory;
@@ -43,6 +44,7 @@ mod sys;
 mod thread;
 
 pub use aspace::Status;
+pub use futex::FutexWake;
 pub use notify::{Blocker, NO_DEADLINE, Waited};
 pub use process::{End, REAP_STEP, START_STEP};
 pub use thread::{AfterCall, PICK_STEP, REFILL_STEP, THREAD_FRAME_BYTES, ThreadRef};
@@ -196,7 +198,10 @@ pub mod layout {
     /// queues (`silex_sched::RunQueues::parts`), chaînées comme une file.
     pub const P_THROTTLED_HEAD: u64 = P_THREADS + 200;
     pub const P_THROTTLED_TAIL: u64 = P_THROTTLED_HEAD + 8 * silex_sched::BANDS as u64;
-    pub const P_SIZE: u64 = P_THROTTLED_TAIL + 8 * silex_sched::BANDS as u64;
+    /// Page des 512 seaux de l'attente par adresse (trame débitée au
+    /// processus, prise au premier `futex_wait` ; 0 : aucune).
+    pub const P_FUTEX: u64 = P_THROTTLED_TAIL + 8 * silex_sched::BANDS as u64;
+    pub const P_SIZE: u64 = P_FUTEX + 8;
     /// Pages de la table triée des projections : `MAX_MAPPINGS` / 512.
     pub const MAP_INDEX_PAGES: u64 = silex_uspace::MAX_MAPPINGS / MAP_INDEX_ENTRIES;
     /// Enregistrements par page de la table triée.
@@ -283,13 +288,21 @@ pub mod layout {
     pub const T_STATE: u64 = T_NEXT + 96;
     pub const T_PROC_PREV: u64 = T_NEXT + 104;
     pub const T_PROC_NEXT: u64 = T_NEXT + 112;
-    pub const T_SIZE: u64 = T_NEXT + 120;
+    /// Adresse attendue par `futex_wait` (0 : le fil n'attend pas sur une
+    /// adresse) ; le fil est alors dans la liste circulaire de sa clé par
+    /// `T_NEXT` et `T_WAIT_PREV`. Le premier fil d'une clé est dans la liste
+    /// circulaire des clés de son seau par `T_KEY_PREV` et `T_KEY_NEXT`
+    /// (0 : pas en tête).
+    pub const T_FUTEX: u64 = T_NEXT + 120;
+    pub const T_KEY_PREV: u64 = T_NEXT + 128;
+    pub const T_KEY_NEXT: u64 = T_NEXT + 136;
+    pub const T_SIZE: u64 = T_NEXT + 144;
     /// Fil courant d'un cœur, ou neuf (tenu par qui l'a fabriqué).
     pub const TS_RUNNING: u64 = 0;
     /// En file d'exécution (la file tient sa référence).
     pub const TS_QUEUED: u64 = 1;
-    /// En attente d'une notification (la liste d'attente tient sa
-    /// référence).
+    /// En attente d'une notification ou d'une adresse (la liste d'attente
+    /// tient sa référence).
     pub const TS_WAITING: u64 = 2;
     /// Dans un processus pas encore démarré : attend `process_start` (sa
     /// liste de fils tient sa référence).
@@ -396,7 +409,7 @@ pub struct Kernel<M> {
     /// par une référence.
     pub(crate) queues: [silex_sched::RunQueues; CPUS],
     /// Roue des échéances de chaque cœur (fils en attente avec échéance,
-    /// tenus par la liste d'attente de leur notification).
+    /// tenus par la liste d'attente de leur notification ou de leur clé).
     pub(crate) wheels: [silex_sched::Wheel; CPUS],
     /// Roue des groupes de budget de chaque cœur : un groupe qui a des fils
     /// mis de côté y attend la fin de sa période (`P_GROUP_*`).

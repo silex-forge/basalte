@@ -11,6 +11,7 @@ use silex_memobj::{Cache, Kind, PTE_ADDRESS};
 use silex_slab::sim::SimMachine;
 
 use super::*;
+use futex::{FUTEX_AGAIN, FUTEX_STEP, FutexWake};
 
 const SEND: u64 = Rights::SEND.bits() as u64;
 const RECEIVE: u64 = Rights::RECEIVE.bits() as u64;
@@ -202,7 +203,14 @@ fn check(k: &Kernel<TestMachine>, processes: &[&ProcessRef]) {
             // espace, ni fil, ni enfant.
             assert_eq!(k.r(p + P_THREAD_HEAD), 0);
             assert_eq!(k.r(p + P_CHILD), 0);
-            for field in [P_DIR, P_FREE_SLOT, P_NEXT_INDEX, P_ASPACE, P_MAP_COUNT] {
+            for field in [
+                P_DIR,
+                P_FREE_SLOT,
+                P_NEXT_INDEX,
+                P_ASPACE,
+                P_MAP_COUNT,
+                P_FUTEX,
+            ] {
                 assert_eq!(k.r(p + field), 0);
             }
             for page in 0..MAP_INDEX_PAGES {
@@ -4714,5 +4722,562 @@ fn an_election_skips_at_most_pick_step_threads_and_counts_late_set_asides() {
     settle(&mut k);
     check(&k, &[&root]);
     assert_eq!(k.r(root.0 + P_CHILD), 0);
+    k.put(root);
+}
+
+// ---- Attente par adresse ----
+
+/// Lecteur d'un mot qui vaut `v`, et qui note qu'il a été appelé.
+fn word(
+    v: u32,
+    read: &core::cell::Cell<bool>,
+) -> impl FnOnce(&mut Kernel<TestMachine>) -> Result<u32, Error> + '_ {
+    move |_| {
+        read.set(true);
+        Ok(v)
+    }
+}
+
+/// `futex_wait` de `t` (fil de `p`) sur `addr` (mot à 0), sans échéance :
+/// le fil attend.
+fn futex_block(
+    k: &mut Kernel<TestMachine>,
+    p: &ProcessRef,
+    t: ThreadRef,
+    addr: u64,
+    deadline: u64,
+) {
+    let read = core::cell::Cell::new(false);
+    let b = loop {
+        match k.sys_futex_wait(p, addr, 0, deadline, word(0, &read)) {
+            Ok(Waited::Block(b)) => break b,
+            Ok(Waited::Bits(FUTEX_AGAIN)) => continue,
+            other => panic!("attente attendue : {other:?}"),
+        }
+    };
+    k.thread_block(0, t, b);
+}
+
+/// `futex_wake` recommencé tant que le parcours est partiel.
+fn futex_wake(k: &mut Kernel<TestMachine>, p: &ProcessRef, addr: u64, n: u64) -> u64 {
+    loop {
+        let w = k.sys_futex_wake(p, 0, addr, n).unwrap();
+        if !w.partial {
+            return w.woken;
+        }
+        assert_eq!(w.woken, 0);
+    }
+}
+
+/// Fils neufs de `p` (`INIT_SELF` s'il est la racine, sinon par la
+/// poignée `h` de la racine).
+fn threads_of(
+    k: &mut Kernel<TestMachine>,
+    caller: &ProcessRef,
+    h: u64,
+    n: usize,
+) -> Vec<ThreadRef> {
+    (0..n)
+        .map(|_| {
+            k.sys_thread_create(caller, h, &spec(VA, VA + 16 * PAGE), 64)
+                .unwrap()
+                .1
+        })
+        .collect()
+}
+
+/// Les seaux de `p` sont des listes circulaires bien formées de clés
+/// distinctes, rangées au bon seau ; chaque clé est une liste circulaire de
+/// fils en attente de `p` sur son adresse. Rend le nombre de fils vus.
+fn check_futex(k: &Kernel<TestMachine>, p: u64) -> u64 {
+    let page = k.r(p + P_FUTEX);
+    if page == 0 {
+        return 0;
+    }
+    let mut seen = 0;
+    for i in 0..futex::FUTEX_BUCKETS {
+        let head = k.r(page + 8 * i);
+        if head == 0 {
+            continue;
+        }
+        let mut keys = BTreeSet::new();
+        let mut key = head;
+        let mut descents = 0;
+        loop {
+            let next_key = k.r(key + T_KEY_NEXT);
+            if k.r(next_key + T_FUTEX) <= k.r(key + T_FUTEX) {
+                descents += 1;
+            }
+            let addr = k.r(key + T_FUTEX);
+            assert_eq!(futex::bucket_index(addr), i, "clé au mauvais seau");
+            assert!(keys.insert(addr), "clé {addr:#x} deux fois");
+            assert_eq!(k.r(k.r(key + T_KEY_NEXT) + T_KEY_PREV), key);
+            let mut t = key;
+            loop {
+                assert_eq!(k.r(t + T_STATE), TS_WAITING);
+                assert_eq!(k.r(t + T_PROCESS), p);
+                assert_eq!(k.r(t + T_FUTEX), addr);
+                assert_eq!(k.r(t + T_WAIT_ON), 0);
+                assert_eq!(k.r(k.r(t + T_NEXT) + T_WAIT_PREV), t);
+                if t != key {
+                    assert_eq!(k.r(t + T_KEY_NEXT), 0, "un seul fil de tête par clé");
+                }
+                seen += 1;
+                t = k.r(t + T_NEXT);
+                if t == key {
+                    break;
+                }
+            }
+            key = k.r(key + T_KEY_NEXT);
+            if key == head {
+                break;
+            }
+        }
+        assert_eq!(descents, 1, "anneau trié par adresse");
+    }
+    seen
+}
+
+/// Adresses de l'espace utilisateur qui tombent dans le seau de `VA`.
+fn colliding(n: usize) -> Vec<u64> {
+    let want = futex::bucket_index(VA);
+    (0..)
+        .map(|i| VA + 4 * i)
+        .filter(|&a| futex::bucket_index(a) == want)
+        .take(n)
+        .collect()
+}
+
+#[test]
+fn futex_wait_checks_address_and_value_before_any_wait() {
+    let mut k = kernel(256);
+    let root = k.root();
+    let read = core::cell::Cell::new(false);
+    let wait = |k: &mut Kernel<TestMachine>, addr: u64, value: u64, deadline: u64, v: u32| {
+        read.set(false);
+        let r = k.sys_futex_wait(&root, addr, value, deadline, word(v, &read));
+        (r, read.get())
+    };
+    // Refus avant toute lecture : alignement, plage, valeur sur 32 bits.
+    assert_eq!(
+        wait(&mut k, VA + 2, 0, NO_DEADLINE, 0),
+        (Err(Error::InvalidArgument), false)
+    );
+    let (min, top) = (silex_uspace::USER_MIN, silex_uspace::USER_TOP);
+    for addr in [0, min - 4, top - 2, top, 1 << 63, u64::MAX - 3] {
+        let (r, read) = wait(&mut k, addr, 0, NO_DEADLINE, 0);
+        assert!(!read, "{addr:#x} lu");
+        let want = if addr.is_multiple_of(4) {
+            Error::BadAddress
+        } else {
+            Error::InvalidArgument
+        };
+        assert_eq!(r, Err(want), "{addr:#x}");
+    }
+    let (r, read) = wait(&mut k, top - 4, 0, 0, 0);
+    assert_eq!(
+        (r, read),
+        (Err(Error::WouldBlock), true),
+        "dernier mot permis"
+    );
+    assert_eq!(
+        wait(&mut k, VA, 1 << 32, NO_DEADLINE, 0),
+        (Err(Error::InvalidArgument), false)
+    );
+    // Une faute de la lecture rend son erreur.
+    let fault = k.sys_futex_wait(&root, VA, 0, NO_DEADLINE, |_| Err(Error::BadAddress));
+    assert_eq!(fault, Err(Error::BadAddress));
+    // Mot différent, ou échéance 0 : rien n'attend, aucune page prise.
+    let used = k.account(&root).used;
+    assert_eq!(
+        wait(&mut k, VA, 7, NO_DEADLINE, 8),
+        (Err(Error::WouldBlock), true)
+    );
+    assert_eq!(wait(&mut k, VA, 7, 0, 7), (Err(Error::WouldBlock), true));
+    assert_eq!(k.account(&root).used, used);
+    assert_eq!(k.r(root.0 + P_FUTEX), 0);
+    // Mot égal : l'attente, et la page des seaux débitée à l'appelant.
+    assert!(matches!(
+        wait(&mut k, VA, 7, NO_DEADLINE, 7),
+        (Ok(Waited::Block(_)), true)
+    ));
+    assert_eq!(k.account(&root).used, used + 1);
+    assert_ne!(k.r(root.0 + P_FUTEX), 0);
+    // `futex_wake` : même adresse validée, sans lecture ; personne : 0.
+    assert_eq!(
+        k.sys_futex_wake(&root, 0, VA + 1, 1),
+        Err(Error::InvalidArgument)
+    );
+    assert_eq!(k.sys_futex_wake(&root, 0, 0, 1), Err(Error::BadAddress));
+    assert_eq!(
+        k.sys_futex_wake(&root, 0, VA, 1),
+        Ok(FutexWake {
+            woken: 0,
+            partial: false
+        })
+    );
+    check(&k, &[&root]);
+    k.put(root);
+}
+
+#[test]
+fn futex_wake_serves_one_exact_key_in_order_of_arrival() {
+    let mut k = kernel(512);
+    let root = k.root();
+    let me = u64::from(silex_abi::INIT_SELF);
+    let other = colliding(2)[1];
+    let mut ts = threads_of(&mut k, &root, me, 4);
+    let ids: Vec<u64> = ts.iter().map(|t| t.0).collect();
+    // 0 et 1 sur VA, 2 sur une autre adresse du même seau, 3 sur VA.
+    for (t, addr) in ts.drain(..).zip([VA, VA, other, VA]) {
+        futex_block(&mut k, &root, t, addr, NO_DEADLINE);
+    }
+    assert_eq!(check_futex(&k, root.0), 4);
+    assert_eq!(futex_wake(&mut k, &root, VA, 1), 1);
+    assert_eq!(futex_wake(&mut k, &root, VA + 4, 9), 0, "clé exacte");
+    assert_eq!(futex_wake(&mut k, &root, VA, 0), 0);
+    assert_eq!(check_futex(&k, root.0), 3);
+    assert_eq!(futex_wake(&mut k, &root, VA, 9), 2);
+    let order: Vec<ThreadRef> = core::iter::from_fn(|| k.thread_pick(0)).collect();
+    assert_eq!(
+        order.iter().map(|t| t.0).collect::<Vec<_>>(),
+        [ids[0], ids[1], ids[3]]
+    );
+    for t in &order {
+        assert_eq!(k.thread_take_result(t), Some((SUCCESS_CODE, 0)));
+    }
+    // L'autre clé du seau est restée.
+    assert_eq!(check_futex(&k, root.0), 1);
+    assert_eq!(futex_wake(&mut k, &root, other, 1), 1);
+    let last = k.thread_pick(0).unwrap();
+    assert_eq!(last.0, ids[2]);
+    assert_eq!(check_futex(&k, root.0), 0);
+    for t in order.into_iter().chain([last]) {
+        k.thread_finished(t);
+    }
+    check(&k, &[&root]);
+    k.put(root);
+}
+
+#[test]
+fn futex_wake_takes_at_most_64_threads_per_call() {
+    let mut k = kernel(2048);
+    let root = k.root();
+    let me = u64::from(silex_abi::INIT_SELF);
+    let n = FUTEX_STEP + 6;
+    for t in threads_of(&mut k, &root, me, n as usize) {
+        futex_block(&mut k, &root, t, VA, NO_DEADLINE);
+    }
+    assert_eq!(futex_wake(&mut k, &root, VA, u64::MAX), FUTEX_STEP);
+    assert_eq!(check_futex(&k, root.0), 6);
+    assert_eq!(futex_wake(&mut k, &root, VA, u64::MAX), 6);
+    while let Some(t) = k.thread_pick(0) {
+        k.thread_finished(t);
+    }
+    check(&k, &[&root]);
+    k.put(root);
+}
+
+#[test]
+fn a_bucket_is_walked_at_most_64_keys_per_call_and_resumes() {
+    let mut k = kernel(2048);
+    let root = k.root();
+    let me = u64::from(silex_abi::INIT_SELF);
+    let n = FUTEX_STEP as usize + 6;
+    let addrs = colliding(n + 1);
+    for (t, &addr) in threads_of(&mut k, &root, me, n).into_iter().zip(&addrs) {
+        futex_block(&mut k, &root, t, addr, NO_DEADLINE);
+    }
+    assert_eq!(check_futex(&k, root.0), n as u64);
+    // Pas de clé de l'anneau depuis la tête du seau jusqu'à la clé `addr`.
+    let bucket = k.r(root.0 + P_FUTEX) + 8 * futex::bucket_index(VA);
+    let steps_to = |k: &Kernel<TestMachine>, addr: u64| {
+        let mut key = k.r(bucket);
+        let mut steps = 0;
+        while k.r(key + T_FUTEX) != addr {
+            key = k.r(key + T_KEY_NEXT);
+            steps += 1;
+        }
+        steps
+    };
+    // La clé 64 pas après la tête : un premier appel partiel, le suivant la
+    // trouve.
+    let mut key = k.r(bucket);
+    for _ in 0..FUTEX_STEP {
+        key = k.r(key + T_KEY_NEXT);
+    }
+    let last = k.r(key + T_FUTEX);
+    assert_eq!(steps_to(&k, last), FUTEX_STEP);
+    assert_eq!(
+        k.sys_futex_wake(&root, 0, last, 1),
+        Ok(FutexWake {
+            woken: 0,
+            partial: true
+        })
+    );
+    assert_eq!(
+        k.sys_futex_wake(&root, 0, last, 1),
+        Ok(FutexWake {
+            woken: 1,
+            partial: false
+        })
+    );
+    // Une clé neuve, après la plus grande : un appel partiel par tranche de
+    // 64 pas jusqu'à elle, puis l'attente.
+    let read = core::cell::Cell::new(false);
+    let fresh = addrs[n];
+    let biggest = *addrs[..n].iter().filter(|&&a| a != last).max().unwrap();
+    // La tête est n'importe où dans l'anneau : ici, la plus petite clé.
+    while k.r(k.r(bucket) + T_FUTEX) != addrs[0] {
+        let next = k.r(k.r(bucket) + T_KEY_NEXT);
+        k.w(bucket, next);
+    }
+    let expected = steps_to(&k, biggest) / FUTEX_STEP;
+    assert!(expected >= 1, "le test doit traverser une rotation");
+    let mut again = 0;
+    let b = loop {
+        match k.sys_futex_wait(&root, fresh, 0, NO_DEADLINE, word(0, &read)) {
+            Ok(Waited::Bits(FUTEX_AGAIN)) => again += 1,
+            Ok(Waited::Block(b)) => break b,
+            other => panic!("{other:?}"),
+        }
+    };
+    assert_eq!(again, expected, "au plus 64 clés par appel");
+    let t = threads_of(&mut k, &root, me, 1).pop().unwrap();
+    k.thread_block(0, t, b);
+    assert_eq!(check_futex(&k, root.0), n as u64);
+    // Une adresse absente d'un seau parcouru en deux appels : 0.
+    assert_eq!(futex_wake(&mut k, &root, colliding(n + 2)[n + 1], 1), 0);
+    for &addr in addrs.iter() {
+        futex_wake(&mut k, &root, addr, 1);
+    }
+    assert_eq!(check_futex(&k, root.0), 0);
+    while let Some(t) = k.thread_pick(0) {
+        k.thread_finished(t);
+    }
+    check(&k, &[&root]);
+    k.put(root);
+}
+
+#[test]
+fn a_futex_deadline_takes_the_thread_out_of_its_key() {
+    let mut k = kernel(512);
+    let root = k.root();
+    let me = u64::from(silex_abi::INIT_SELF);
+    let tick = silex_sched::TICK_NS;
+    let mut ts = threads_of(&mut k, &root, me, 3);
+    let ids: Vec<u64> = ts.iter().map(|t| t.0).collect();
+    // Le fil de tête échoit, puis celui du milieu d'une autre clé.
+    for (t, (addr, deadline)) in
+        ts.drain(..)
+            .zip([(VA, 3 * tick), (VA, NO_DEADLINE), (VA + 4, 5 * tick)])
+    {
+        futex_block(&mut k, &root, t, addr, deadline);
+    }
+    k.thread_tick(0, 3);
+    let a = k.thread_pick(0).unwrap();
+    assert_eq!(a.0, ids[0]);
+    assert_eq!(k.thread_take_result(&a), Some((Error::TimedOut.code(), 0)));
+    assert_eq!(check_futex(&k, root.0), 2);
+    k.thread_tick(0, 5);
+    let c = k.thread_pick(0).unwrap();
+    assert_eq!(c.0, ids[2]);
+    assert_eq!(check_futex(&k, root.0), 1);
+    // Réveillé avant son échéance : hors de la roue.
+    assert_eq!(futex_wake(&mut k, &root, VA, 5), 1);
+    let b = k.thread_pick(0).unwrap();
+    assert_eq!(b.0, ids[1]);
+    k.thread_tick(0, 100);
+    assert_eq!(k.thread_pick(0), None);
+    for t in [a, b, c] {
+        k.thread_finished(t);
+    }
+    check(&k, &[&root]);
+    k.put(root);
+}
+
+#[test]
+fn futex_keys_belong_to_one_process_and_die_with_it() {
+    let mut k = kernel(1024);
+    let root = k.root();
+    let start = (k.account(&root), k.machine.free_frames());
+    let me = u64::from(silex_abi::INIT_SELF);
+    let h = k.sys_process_create(&root, 64, 1, 0, 0).unwrap();
+    k.sys_process_start(&root, 0, h).unwrap();
+    let p = k.process_of(&root, h).unwrap();
+    let mine = threads_of(&mut k, &root, me, 1).pop().unwrap();
+    futex_block(&mut k, &root, mine, VA, NO_DEADLINE);
+    let theirs = threads_of(&mut k, &root, h, 3);
+    let child_used = k.account(&p).used;
+    for t in theirs {
+        futex_block(&mut k, &p, t, VA, NO_DEADLINE);
+    }
+    assert_eq!(
+        k.account(&p).used,
+        child_used + 1,
+        "page des seaux de l'enfant"
+    );
+    // Même adresse, autre espace : le réveil de l'enfant ne touche pas la
+    // racine.
+    assert_eq!(futex_wake(&mut k, &p, VA, 1), 1);
+    let woken = k.thread_pick(0).unwrap();
+    assert_eq!(k.r(woken.0 + T_PROCESS), p.0);
+    k.thread_ready(0, woken);
+    assert_eq!(check_futex(&k, p.0), 2);
+    assert_eq!(check_futex(&k, root.0), 1);
+    // Tué : ses fils sortent de leur clé, sa page revient.
+    k.sys_process_kill(&root, h).unwrap();
+    settle(&mut k);
+    assert_eq!(k.r(p.0 + P_FUTEX), 0);
+    assert_eq!(k.thread_pick(0), None);
+    assert_eq!(check_futex(&k, root.0), 1);
+    k.put(p);
+    k.sys_handle_close(&root, h).unwrap();
+    for idx in LAST_BOOT_INDEX + 1..k.r(root.0 + P_NEXT_INDEX) {
+        let obj = k.slot_of(root.0, idx).map_or(0, |s| k.r(s + S_OBJECT));
+        if obj != 0 && k.otype(obj) == ObjectType::Thread as u64 && k.r(obj + T_PROCESS) != root.0 {
+            let raw = handle_to(&k, root.0, obj).unwrap();
+            k.sys_handle_close(&root, raw).unwrap();
+        }
+    }
+    settle(&mut k);
+    assert_eq!(futex_wake(&mut k, &root, VA, 1), 1);
+    let t = k.thread_pick(0).unwrap();
+    k.thread_finished(t);
+    check(&k, &[&root]);
+    assert_eq!(k.r(root.0 + P_CHILD), 0);
+    let _ = start;
+    k.put(root);
+}
+
+/// Fils prêts élus dans l'ordre, chacun avec le résultat `code`, rendus à
+/// `idle` ; rend leurs adresses.
+fn take_ready(k: &mut Kernel<TestMachine>, idle: &mut Vec<ThreadRef>, code: u64) -> Vec<u64> {
+    let mut ids = Vec::new();
+    while let Some(t) = k.thread_pick(0) {
+        assert_eq!(k.thread_take_result(&t), Some((code, 0)));
+        ids.push(t.0);
+        idle.push(t);
+    }
+    ids
+}
+
+#[test]
+fn interleaved_bucket_walks_keep_one_sorted_key_per_address_and_arrival_order() {
+    use std::collections::VecDeque;
+    let miri = cfg!(miri);
+    let (rounds, threads, keys, frames) = if miri {
+        (200, 90, 80, 2048)
+    } else {
+        (4000, 160, 120, 4096)
+    };
+    let mut k = kernel(frames);
+    let root = k.root();
+    let me = u64::from(silex_abi::INIT_SELF);
+    let tick = silex_sched::TICK_NS;
+    let addrs = colliding(keys);
+    let mut rng = Rng(0xF07E);
+    let mut idle: Vec<ThreadRef> = threads_of(&mut k, &root, me, threads);
+    // Fils qui ont reçu `FUTEX_AGAIN` : leur `futex_wait` reprendra plus
+    // tard, entrelacé avec les autres (fil préempté dans l'enveloppe).
+    let mut resuming: Vec<(ThreadRef, u64, u64)> = Vec::new();
+    // Modèle : fils en attente de chaque adresse, dans l'ordre d'arrivée,
+    // et leur échéance (battement, 0 : aucune).
+    // Plus de 64 clés dans le seau dès le départ : 66 fils en attente sur
+    // des adresses distinctes, et 8 autres dont l'attente reprendra.
+    let mut model: BTreeMap<u64, VecDeque<(u64, u64)>> = BTreeMap::new();
+    for (i, &addr) in addrs[..74].iter().enumerate() {
+        let t = idle.pop().unwrap();
+        if i % 9 == 8 {
+            resuming.push((t, addr, 0));
+        } else {
+            model.entry(addr).or_default().push_back((t.0, 0));
+            futex_block(&mut k, &root, t, addr, NO_DEADLINE);
+        }
+    }
+    let mut now = 1;
+    let mut again = 0;
+    k.thread_tick(0, now);
+    for _ in 0..rounds {
+        match rng.next() % 10 {
+            0..=2 if !idle.is_empty() => {
+                let t = idle.swap_remove(rng.next() as usize % idle.len());
+                let addr = addrs[rng.next() as usize % addrs.len()];
+                let when = if rng.next().is_multiple_of(3) {
+                    now + 1 + rng.next() % 20
+                } else {
+                    0
+                };
+                resuming.push((t, addr, when));
+            }
+            3..=6 if !resuming.is_empty() => {
+                let (t, addr, when) = resuming.swap_remove(rng.next() as usize % resuming.len());
+                let deadline = if when == 0 { NO_DEADLINE } else { when * tick };
+                let read = core::cell::Cell::new(false);
+                match k.sys_futex_wait(&root, addr, 0, deadline, word(0, &read)) {
+                    Ok(Waited::Bits(FUTEX_AGAIN)) => {
+                        again += 1;
+                        resuming.push((t, addr, when));
+                    }
+                    Ok(Waited::Block(b)) => {
+                        model.entry(addr).or_default().push_back((t.0, when));
+                        k.thread_block(0, t, b);
+                    }
+                    other => panic!("{other:?}"),
+                }
+            }
+            7 => {
+                let addr = addrs[rng.next() as usize % addrs.len()];
+                let n = [1, 2, 3, 200][rng.next() as usize % 4];
+                let woken = futex_wake(&mut k, &root, addr, n);
+                let q = model.entry(addr).or_default();
+                let want: Vec<u64> = (0..woken).map(|_| q.pop_front().unwrap().0).collect();
+                assert!(
+                    q.is_empty() || woken == n.min(FUTEX_STEP),
+                    "réveils manquants"
+                );
+                let got = take_ready(&mut k, &mut idle, SUCCESS_CODE);
+                assert_eq!(got, want, "ordre d'arrivée");
+            }
+            8 => {
+                now += 1 + rng.next() % 4;
+                k.thread_tick(0, now);
+                let mut expired = BTreeSet::new();
+                for q in model.values_mut() {
+                    q.retain(|&(t, when)| {
+                        let gone = when != 0 && when <= now;
+                        if gone {
+                            expired.insert(t);
+                        }
+                        !gone
+                    });
+                }
+                let got: BTreeSet<u64> = take_ready(&mut k, &mut idle, Error::TimedOut.code())
+                    .into_iter()
+                    .collect();
+                assert_eq!(got, expired, "échéances");
+            }
+            _ => {}
+        }
+        let waiting: u64 = model.values().map(|q| q.len() as u64).sum();
+        if !miri || rng.next().is_multiple_of(10) {
+            assert_eq!(check_futex(&k, root.0), waiting);
+        }
+    }
+    assert!(again > 0, "des parcours partiels entrelacés");
+    for addr in addrs {
+        while futex_wake(&mut k, &root, addr, u64::MAX) != 0 {}
+    }
+    assert_eq!(check_futex(&k, root.0), 0);
+    while let Some(t) = k.thread_pick(0) {
+        k.thread_finished(t);
+    }
+    for t in idle
+        .into_iter()
+        .chain(resuming.into_iter().map(|(t, _, _)| t))
+    {
+        k.thread_finished(t);
+    }
+    check(&k, &[&root]);
     k.put(root);
 }

@@ -24,12 +24,43 @@ pub enum Waited {
     Block(Blocker),
 }
 
-/// Attente décidée par [`Kernel::sys_wait`] : notification et battement
-/// d'échéance (0 : aucune).
+/// Attente décidée par [`Kernel::sys_wait`] (notification) ou
+/// [`Kernel::sys_futex_wait`] (adresse, son seau et la clé de tête qui
+/// l'attend déjà, 0 : clé neuve insérée après `after`), et battement d'échéance (0 : aucune).
 #[derive(Debug, PartialEq, Eq)]
 pub struct Blocker {
     notification: u64,
+    futex: u64,
+    bucket: u64,
+    key: u64,
+    after: u64,
     tick: u64,
+}
+
+impl Blocker {
+    /// Attente de l'adresse `addr` dans le seau `bucket`, derrière la clé
+    /// de tête `key` (0 : neuve, insérée après la clé `after`), jusqu'à
+    /// l'échéance `deadline` (non nulle).
+    pub(crate) fn futex(addr: u64, bucket: u64, key: u64, after: u64, deadline: u64) -> Self {
+        Self {
+            notification: 0,
+            futex: addr,
+            bucket,
+            key,
+            after,
+            tick: deadline_tick(deadline),
+        }
+    }
+}
+
+/// Battement d'une échéance absolue non nulle en ns monotones : le premier
+/// qui ne la précède pas ; 0 pour [`NO_DEADLINE`].
+fn deadline_tick(deadline: u64) -> u64 {
+    if deadline == NO_DEADLINE {
+        0
+    } else {
+        silex_sched::tick_at_or_after(deadline).max(1)
+    }
 }
 
 impl<M: Machine> Kernel<M> {
@@ -94,14 +125,13 @@ impl<M: Machine> Kernel<M> {
         if deadline == 0 {
             return Err(Error::WouldBlock);
         }
-        let tick = if deadline == NO_DEADLINE {
-            0
-        } else {
-            silex_sched::tick_at_or_after(deadline).max(1)
-        };
         Ok(Waited::Block(Blocker {
             notification: n,
-            tick,
+            futex: 0,
+            bucket: 0,
+            key: 0,
+            after: 0,
+            tick: deadline_tick(deadline),
         }))
     }
 
@@ -110,17 +140,21 @@ impl<M: Machine> Kernel<M> {
     pub fn thread_block(&mut self, cpu: usize, t: ThreadRef, b: Blocker) {
         let (t, n) = (t.0, b.notification);
         self.w(t + T_STATE, TS_WAITING);
-        self.hold(n);
-        self.w(t + T_WAIT_ON, n);
-        let tail = self.r(n + N_TAIL);
-        self.w(t + T_WAIT_PREV, tail);
-        self.w(t + T_NEXT, 0);
-        if tail == 0 {
-            self.w(n + N_HEAD, t);
+        if b.futex != 0 {
+            self.futex_enqueue(t, b.futex, b.bucket, b.key, b.after);
         } else {
-            self.w(tail + T_NEXT, t);
+            self.hold(n);
+            self.w(t + T_WAIT_ON, n);
+            let tail = self.r(n + N_TAIL);
+            self.w(t + T_WAIT_PREV, tail);
+            self.w(t + T_NEXT, 0);
+            if tail == 0 {
+                self.w(n + N_HEAD, t);
+            } else {
+                self.w(tail + T_NEXT, t);
+            }
+            self.w(n + N_TAIL, t);
         }
-        self.w(n + N_TAIL, t);
         if b.tick != 0 {
             let mut wheel = core::mem::take(&mut self.wheels[cpu]);
             wheel.insert(self, t, b.tick);
@@ -151,7 +185,7 @@ impl<M: Machine> Kernel<M> {
 
     /// Fin de l'attente du fil `t` : sorti de la liste d'attente et de la
     /// roue, notification relâchée, résultat noté, fil mis en file.
-    fn end_wait(&mut self, cpu: usize, t: u64, code: u64, value: u64) {
+    pub(crate) fn end_wait(&mut self, cpu: usize, t: u64, code: u64, value: u64) {
         self.unwait(cpu, t);
         self.w(t + T_RESULT, code + 1);
         self.w(t + T_VALUE, value);
@@ -159,8 +193,14 @@ impl<M: Machine> Kernel<M> {
     }
 
     /// Le fil `t` sort de la liste d'attente de sa notification (relâchée)
-    /// et de la roue du cœur `cpu` ; sa référence revient à l'appelant.
+    /// ou de sa clé, et de la roue du cœur `cpu` ; sa référence revient à
+    /// l'appelant.
     pub(crate) fn unwait(&mut self, cpu: usize, t: u64) {
+        if self.r(t + T_FUTEX) != 0 {
+            self.futex_unlink(t);
+            self.leave_wheel(cpu, t);
+            return;
+        }
         let n = self.r(t + T_WAIT_ON);
         let (prev, next) = (self.r(t + T_WAIT_PREV), self.r(t + T_NEXT));
         if prev == 0 {
@@ -176,6 +216,13 @@ impl<M: Machine> Kernel<M> {
         self.w(t + T_NEXT, 0);
         self.w(t + T_WAIT_PREV, 0);
         self.w(t + T_WAIT_ON, 0);
+        self.leave_wheel(cpu, t);
+        self.release(n);
+    }
+
+    /// Le fil `t`, sorti de son attente, quitte la roue du cœur `cpu` et
+    /// redevient courant.
+    fn leave_wheel(&mut self, cpu: usize, t: u64) {
         if self.r(t + T_DEADLINE) != 0 {
             let mut wheel = core::mem::take(&mut self.wheels[cpu]);
             wheel.remove(self, t);
@@ -183,7 +230,6 @@ impl<M: Machine> Kernel<M> {
             self.w(t + T_DEADLINE, 0);
         }
         self.w(t + T_STATE, TS_RUNNING);
-        self.release(n);
     }
 
     /// Résultat d'une attente finie du fil `t`, retiré : (`rax`, `rdi`).

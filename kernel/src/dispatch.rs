@@ -404,7 +404,20 @@ fn syscall(f: &mut TrapFrame) -> ! {
         }),
         Some(Syscall::NotificationCreate) => k.sys_notification_create(&caller),
         Some(Syscall::Notify) => k.sys_notify(&caller, CPU, f.rdi, f.rsi).map(|()| 0),
-        Some(Syscall::Wait) => match k.sys_wait(&caller, f.rdi, f.rsi) {
+        Some(Syscall::FutexWake) => k.sys_futex_wake(&caller, CPU, f.rdi, f.rsi).map(|w| {
+            f.rsi = u64::from(w.partial);
+            w.woken
+        }),
+        // `wait` et `futex_wait` : le mot est lu par la copie gardée, sous le
+        // verrou du noyau, dans le même appel que la mise en attente.
+        Some(call @ (Syscall::Wait | Syscall::FutexWait)) => match if call == Syscall::Wait {
+            k.sys_wait(&caller, f.rdi, f.rsi)
+        } else {
+            let addr = f.rdi;
+            k.sys_futex_wait(&caller, addr, f.rsi, f.rdx, |k| {
+                usercopy::read_user_u32(addr, &mut pager(k, &caller))
+            })
+        } {
             Ok(Waited::Bits(bits)) => Ok(bits),
             Ok(Waited::Block(b)) => {
                 k.put(caller);

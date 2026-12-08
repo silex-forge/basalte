@@ -544,13 +544,17 @@ bhi <immune|hw|loop>, ssb <immune|exposed>`. Sous la fonctionnalité
 - **Attente par adresse (N18)** : `futex_wait(adresse, valeur, échéance)`
   exige une adresse alignée sur 4 (`InvalidArgument`), lit le mot par
   `read_user_u32`, rend `WouldBlock` s'il diffère, sinon bloque ;
-  `futex_wake(adresse, n)` réveille au plus `n` fils dans l'ordre
-  d'arrivée et rend leur nombre. Clé = adresse virtuelle dans le
-  processus (un processus = un espace) : rien n'est partagé entre
+  `futex_wake(adresse, n)` réveille au plus `min(n, 64)` fils dans
+  l'ordre d'arrivée et rend leur nombre. Clé exacte = (espace, adresse
+  virtuelle) ; un processus = un espace : rien n'est partagé entre
   processus. Seaux : une page de 512 têtes de liste par processus, prise
-  au premier `futex_wait` et débitée au processus. La lecture et la mise
-  en attente sont atomiques parce que tout appel passe sous `KERNEL`
-  (sur plusieurs cœurs en 1.8, `futex_wake` prend le même verrou).
+  au premier `futex_wait` qui attend et débitée au processus, rendue à
+  son démontage. Chaque clé porte sa propre file de fils (la clé est son
+  premier fil). Parcours des clés d'un seau borné à 64 par appel, avec
+  reprise (résultat partiel, l'enveloppe de `silex-sys` boucle). La
+  lecture et la mise en attente sont atomiques parce que tout appel passe
+  sous `KERNEL` (sur plusieurs cœurs en 1.8, `futex_wake` prend le même
+  verrou).
 - **Temps (N5, N11)** : `clock_now(Monotonic)` = nanosecondes depuis
   l'entrée du noyau, `(tsc − tsc₀) × 10⁹ / tsc_hz` en 128 bits ;
   `clock_now(Utc)` = heure de `BootInfo` + écoulé. Temps de processeur
@@ -836,7 +840,25 @@ une faute d'`init` : `kernel: init exited (<cause>)`, code d'échec.
    pas vide ; les mises de côté à l'élection, borne haute des préemptions
    sans effet, sont comptées par cœur (`thread_late_set_asides`, pas de
    registre libre pour les rendre à l'espace utilisateur).
-9. Attente par adresse.
+9. Attente par adresse. Fait en 0.4.50 (`silex_cap::futex`). Décision
+   imposée à l'implémenteur, qui amende la conception d'ensemble de ce
+   plan (travail borné par appel) : attente rangée par clé exacte, file
+   par clé, `futex_wake` borné à `min(n, 64)` réveils, parcours d'un seau
+   borné à 64 clés avec reprise. Précisions : une clé n'est pas un
+   enregistrement mais son premier fil (`T_KEY_PREV`, `T_KEY_NEXT`), aucune
+   mémoire prise par attente ; chaque seau est un anneau de clés **triées
+   par adresse** dont la tête tourne : l'absence d'une clé se décide
+   localement (l'adresse tombe entre deux voisines), si bien que la reprise
+   ne garde aucun état et reste juste quand d'autres fils font tourner le
+   seau entre deux appels (un anneau non trié tournait sans fin sur une clé
+   absente, et une reprise à curseur aurait été faussée par les rotations
+   des autres) ; résultat partiel : `futex_wait` rend `FUTEX_AGAIN` (1,
+   `silex-abi`) sans attendre, `futex_wake` rend 0 avec `rsi` = 1 ;
+   échéance 0 ou mot différent : `WouldBlock` ; adresse non alignée ou
+   valeur sur plus de 32 bits : `InvalidArgument` ; mot hors de l'espace
+   utilisateur ou lecture qui faute : `BadAddress`. Ligne de l'`init` de
+   test : `futex: 2 woken by one wake, refusals and deadline checked`
+   (scénarios `boot`, `big-memory`, `kpti-*`).
 10. `init` de test et `probe` (sonde de lecture du noyau comprise) ;
     scénario `boot` et `big-memory` ; scénarios existants adaptés.
 11. Manuel (guide du développeur : entrée du noyau avec schéma de la pile

@@ -170,6 +170,13 @@ pub fn read_user_u64(src: u64, pager: &mut Pager) -> Result<u64, Error> {
     Ok(u64::from_le_bytes(bytes))
 }
 
+/// Lit un mot de 4 octets à l'adresse utilisateur `src` (`futex_wait`).
+pub fn read_user_u32(src: u64, pager: &mut Pager) -> Result<u32, Error> {
+    let mut bytes = [0u8; 4];
+    copy_from_user(&mut bytes, src, pager)?;
+    Ok(u32::from_le_bytes(bytes))
+}
+
 /// Lit `src` sans lever `AC` : sous SMAP, une page utilisateur projetée
 /// doit fauter (`None`). Autotest seulement.
 pub fn read_without_stac(src: u64) -> Option<u64> {

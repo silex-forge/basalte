@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.4.50 — 2026-12-08 · « Attente par adresse »
+
+Jalon 1.5, tâche 9 :
+
+- `futex_wait(adresse, valeur, échéance)` (55) et `futex_wake(adresse, n)` (56) servis : adresse alignée sur 4 et valeur sur 32 bits (`InvalidArgument`), mot dans l'espace utilisateur et lu par la copie gardée (`BadAddress` en cas de faute, jamais de panique), `WouldBlock` si le mot diffère ou si l'échéance est 0, attente sur la clé exacte (espace, adresse) avec échéance servie par la roue (`TimedOut`) ; lecture et mise en attente dans le même appel, sous le verrou du noyau : aucun réveil perdu.
+- `futex_wake` réveille au plus `min(n, 64)` fils dans l'ordre d'arrivée et rend leur nombre.
+- Rangement : une page de 512 seaux par processus, prise au premier `futex_wait` qui attend, débitée à son compte, rendue à son démontage ; chaque seau est un anneau de clés triées par adresse, une clé étant son premier fil en attente (aucune mémoire prise par attente). Parcours borné à 64 clés par appel, avec reprise sans état : `futex_wait` rend `FUTEX_AGAIN` (1), `futex_wake` 0 avec `rsi` = 1 ; `silex_sys::futex_wait` et `futex_wake` recommencent.
+- Un fil d'un processus qui meurt sort de sa clé ; `usercopy::read_user_u32`.
+- Tests sur l'hôte et sous Miri (refus, clé exacte et ordre d'arrivée, borne des réveils, parcours repris, échéances, clés par processus et mort, test aléatoire de parcours entrelacés) ; `init` de test : ligne `futex: 2 woken by one wake, refusals and deadline checked`.
+- `cargo xtask check` : le test aléatoire de l'attente par adresse a sa propre étape Miri (`miri-cap-futex`).
+- Manuel (guide du développeur, référence des lignes et des erreurs) et plan amendés.
+
 ## 0.4.49 — 2026-12-08 · « Porteur de budget éprouvé, élection bornée »
 
 Jalon 1.5, deux points laissés en suspens par la tâche 8 :

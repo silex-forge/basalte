@@ -12,15 +12,16 @@
 #![no_main]
 
 use core::arch::{asm, global_asm};
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 use silex_sys::{
     ACCESS_EXECUTE, ACCESS_READ, ACCESS_WRITE, CAUSE_FAULT, CAUSE_KILLED, EXIT_KILLED, EXIT_PANIC,
     Error, INIT_INTERRUPT_ROOT, INIT_SELF, PROCESS_CREATED, PROCESS_DEAD, Rights, Syscall,
-    THREAD_SPEC_VERSION, ThreadSpec, clock_now, debug_write, handle_close, memory_create,
-    memory_map, memory_protect, memory_unmap, notification_create, notify, process_create,
-    process_exit, process_grant, process_kill, process_set_budget, process_start, process_status,
-    system_stats, thread_create, thread_exit, thread_set_tls, thread_yield, wait,
+    THREAD_SPEC_VERSION, ThreadSpec, clock_now, debug_write, futex_wait, futex_wake, handle_close,
+    memory_create, memory_map, memory_protect, memory_unmap, notification_create, notify,
+    process_create, process_exit, process_grant, process_kill, process_set_budget, process_start,
+    process_status, syscall, system_stats, thread_create, thread_exit, thread_set_tls,
+    thread_yield, wait,
 };
 
 /// Motifs des deux fils (bit 0 : mode d'arrondi x87 différent).
@@ -602,6 +603,76 @@ fn wait_phase() {
         fail(b"stats: FAILED (refusals)\n");
     }
 }
+/// Adresse utilisateur jamais projetée (`futex_wait` y rend `BadAddress`).
+const FUTEX_UNMAPPED_VA: u64 = 310 << 30;
+
+/// Mot sur lequel attendent les fils de `futex_phase`.
+static FUTEX_WORD: AtomicU32 = AtomicU32::new(0);
+/// Fils de `futex_phase` réveillés avec le mot à 1.
+static FUTEX_WOKEN: AtomicU64 = AtomicU64::new(0);
+
+/// Fil de `futex_phase` : attend tant que le mot vaut 0.
+extern "C" fn futex_sleeper(_: u64) -> ! {
+    if futex_wait(&FUTEX_WORD, 0, u64::MAX).is_ok() && FUTEX_WORD.load(Ordering::SeqCst) == 1 {
+        FUTEX_WOKEN.fetch_add(1, Ordering::SeqCst);
+    }
+    thread_exit()
+}
+
+/// Attente par adresse : refus (alignement, adresse hors de l'espace ou
+/// absente, valeur sur plus de 32 bits), mot différent, échéance ; puis
+/// deux fils endormis réveillés par un seul `futex_wake(…, 2)` qui rend 2.
+fn futex_phase() {
+    let word = core::ptr::from_ref(&FUTEX_WORD) as u64;
+    let raw = |addr: u64, value: u64, deadline: u64| {
+        syscall(Syscall::FutexWait, [addr, value, deadline, 0, 0, 0]).result()
+    };
+    if raw(word + 2, 0, u64::MAX) != Err(Error::InvalidArgument)
+        || raw(word, 1 << 32, u64::MAX) != Err(Error::InvalidArgument)
+        || raw(0xFFFF_8000_0000_0000, 0, u64::MAX) != Err(Error::BadAddress)
+        || raw(FUTEX_UNMAPPED_VA, 0, u64::MAX) != Err(Error::BadAddress)
+        || futex_wait(&FUTEX_WORD, 5, u64::MAX) != Err(Error::WouldBlock)
+        || futex_wake(&FUTEX_WORD, 1) != Ok(0)
+    {
+        fail(b"futex: refusals FAILED\n");
+    }
+    let deadline = clock_now(0).unwrap_or(0) + 20_000_000;
+    if futex_wait(&FUTEX_WORD, 0, deadline) != Err(Error::TimedOut)
+        || clock_now(0).unwrap_or(0) < deadline
+    {
+        fail(b"futex: deadline FAILED\n");
+    }
+    let done = notification_create().unwrap_or_else(|_| fail(b"futex: create FAILED\n"));
+    for i in 0..2 {
+        let spec = ThreadSpec {
+            version: THREAD_SPEC_VERSION,
+            entry: futex_sleeper as *const () as u64,
+            stack: STACK_VA + (i + 1) * STACK_PAGES / 2 * 4096,
+            handles: done << 32,
+            end_bits: 1 << i,
+            ..ThreadSpec::default()
+        };
+        if thread_create(u64::from(INIT_SELF), &spec).is_err() {
+            fail(b"futex: thread FAILED\n");
+        }
+    }
+    // Chacun s'endort à son tour (même bande, tourniquet).
+    for _ in 0..4 {
+        thread_yield();
+    }
+    FUTEX_WORD.store(1, Ordering::SeqCst);
+    if futex_wake(&FUTEX_WORD, 2) != Ok(2) {
+        fail(b"futex: FAILED (one wake did not take both sleepers)\n");
+    }
+    let mut ended = 0;
+    while ended != 0b11 {
+        ended |= wait(done, u64::MAX).unwrap_or_else(|_| fail(b"futex: end FAILED\n"));
+    }
+    if FUTEX_WOKEN.load(Ordering::SeqCst) != 2 {
+        fail(b"futex: FAILED (a sleeper woke without the new value)\n");
+    }
+    say(b"futex: 2 woken by one wake, refusals and deadline checked\n");
+}
 
 /// Projection paresseuse : 640 pages (au-delà des 512 pages d'un appel du
 /// jalon 1.4, assez peu pour la carte de 7 Mio du scénario `truncate`),
@@ -1020,6 +1091,7 @@ extern "C" fn silex_main(arg: u64) -> ! {
         Err(_) => say(b"clock: utc absent\n"),
     }
     wait_phase();
+    futex_phase();
     lazy_phase();
     big_phase();
     tree_phase();

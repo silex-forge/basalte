@@ -422,6 +422,14 @@ pub const BAND_SERVICES: u64 = 1;
 pub const BAND_SESSION: u64 = 2;
 pub const BAND_APPLICATIONS: u64 = 3;
 
+/// Valeur rendue par `futex_wait` dont le parcours des clés n'est pas fini
+/// (au plus [`FUTEX_STEP`] par appel) : le fil n'attend pas, l'appel est à
+/// refaire (0 : réveillé par `futex_wake`).
+pub const FUTEX_AGAIN: u64 = 1;
+/// Clés examinées dans un seau, et fils réveillés par `futex_wake`, au plus
+/// par appel.
+pub const FUTEX_STEP: u64 = 64;
+
 /// Première adresse projetable dans un espace utilisateur : les 64
 /// premiers Kio ne le sont jamais (un pointeur nul ou presque faute).
 pub const USER_START: u64 = 0x1_0000;
