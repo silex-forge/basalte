@@ -59,6 +59,17 @@ impl Machine for KernelMachine {
     }
 }
 
+// Tailles visées des objets (plan du jalon 1.4) : chacun tient dans sa
+// classe de slab ; une projection tient dans la plus petite.
+const _: () = {
+    use silex_cap::layout::{E_SIZE, I_SIZE, M_SIZE, MAP_SIZE, P_SIZE};
+    assert!(P_SIZE <= 512);
+    assert!(M_SIZE <= 128);
+    assert!(E_SIZE <= 128);
+    assert!(I_SIZE <= 64);
+    assert!(MAP_SIZE <= 64);
+};
+
 /// Le noyau des objets ; `None` avant [`init`].
 pub static KERNEL: SpinLock<Option<Kernel<KernelMachine>>> = SpinLock::new(None);
 
@@ -330,4 +341,96 @@ fn memory(k: &mut Kernel<KernelMachine>, root: u64, proc: u64) {
     if let Ok(h) = dma {
         let _ = k.sys_handle_close(root, h);
     }
+}
+
+/// Épuisement d'un quota (scénario `quota-exhaust`) : un processus reçoit
+/// tout ce que la racine peut donner, crée des `Memory` (512 pages, puis
+/// de moitié en moitié) et en prend chaque page par `back_page`, le chemin
+/// de la faute de page à venir, jusqu'au refus de son quota. L'allocateur
+/// de trames ne doit jamais manquer avant (la réserve du noyau l'en
+/// garde) ; tout détruit, le compte racine et les trames libres reviennent.
+#[cfg(feature = "selftest-quota")]
+pub fn quota_exhaust(tsc_hz: u64) {
+    use silex_abi::Error;
+    let mut guard = KERNEL.lock();
+    let k = guard.as_mut().expect("quota: kernel not initialised");
+    let root = k.root();
+    // Mesures d'abord : la table racine y grandit, ses pages restent.
+    let (create, lookup, destroy) = costs(k, tsc_hz);
+    let start = (k.account(root), frames::counts().0);
+    // L'objet `Process` prend peut-être une page de slab à la racine.
+    let mut quota = k.account(root).free();
+    let test = loop {
+        match k.sys_process_create(root, quota, 1, 0, 0) {
+            Ok(h) => break h,
+            Err(Error::QuotaExceeded) if quota > silex_cap::MIN_PROCESS_QUOTA => quota -= 1,
+            Err(e) => panic!("quota: process_create: {e:?}"),
+        }
+    };
+    let proc = k.lookup(root, test).map(|c| c.object).unwrap_or(0);
+    let mut chunk = 512;
+    while chunk > 0 {
+        match k.sys_memory_create(proc, chunk, 0, 0) {
+            Ok(h) => {
+                let obj = k.lookup(proc, h).map(|c| c.object).unwrap_or(0);
+                for i in 0..chunk {
+                    if let Err(e) = k.back_page(obj, i) {
+                        panic!("quota: frame allocator empty before the quota ({e:?})");
+                    }
+                }
+            }
+            Err(Error::QuotaExceeded) => chunk /= 2,
+            Err(e) => panic!("quota: memory_create: {e:?}"),
+        }
+    }
+    let used = k.account(proc).used;
+    if k.sys_object_destroy(root, test).is_err() {
+        panic!("quota: test process not destroyed");
+    }
+    let end = (k.account(root), frames::counts().0);
+    drop(guard);
+    if end != start {
+        panic!("quota: root account or free frames not restored");
+    }
+    println!("cost: object {create} ns, lookup {lookup} ns, destroy {destroy} ns per handle");
+    println!("quota: exhausted at {used} pages, frames intact");
+}
+
+/// Coûts mesurés au TSC, en nanosecondes : créer une `Endpoint` (moyenne
+/// sur 1 000), trouver une poignée (moyenne sur 100 000), détruire un
+/// objet tenu par 1 000 poignées (par poignée). Tout est rendu.
+#[cfg(feature = "selftest-quota")]
+fn costs(k: &mut Kernel<KernelMachine>, tsc_hz: u64) -> (u64, u64, u64) {
+    const OBJECTS: u64 = 1000;
+    const LOOKUPS: u64 = 100_000;
+    const COPIES: u64 = 1000;
+    let ns = |cycles: u64, n: u64| cycles * 1_000_000_000 / tsc_hz.max(1) / n;
+    let root = k.root();
+    let mut made = [0u64; OBJECTS as usize];
+    let t0 = cpu::rdtsc();
+    for h in made.iter_mut() {
+        *h = k.sys_endpoint_create(root).unwrap_or(0);
+    }
+    let create = ns(cpu::rdtsc() - t0, OBJECTS);
+    let t0 = cpu::rdtsc();
+    let mut found = 0;
+    for i in 0..LOOKUPS {
+        found += u64::from(k.lookup(root, made[(i % OBJECTS) as usize]).is_ok());
+    }
+    let lookup = ns(cpu::rdtsc() - t0, LOOKUPS);
+    expect(found == LOOKUPS, "cost: lookup failed");
+    for &h in &made[1..] {
+        let _ = k.sys_handle_close(root, h);
+    }
+    let all = u64::from(silex_abi::Rights::for_creator(silex_abi::ObjectType::Endpoint).bits());
+    for _ in 0..COPIES {
+        expect(
+            k.sys_handle_duplicate(root, made[0], all, 0, 0).is_ok(),
+            "cost: duplicate",
+        );
+    }
+    let t0 = cpu::rdtsc();
+    expect(k.sys_object_destroy(root, made[0]).is_ok(), "cost: destroy");
+    let destroy = ns(cpu::rdtsc() - t0, COPIES + 1);
+    (create, lookup, destroy)
 }

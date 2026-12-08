@@ -154,6 +154,8 @@ pub extern "sysv64" fn _start(boot_info: *const BootInfo) -> ! {
     objects::init(regions, madt.processors, map_complete);
     objects::self_test();
     println!("caps: ok");
+    #[cfg(feature = "selftest-quota")]
+    objects::quota_exhaust(tsc_hz);
     println!("boot: ok");
     exit_qemu(ExitCode::Success)
 }

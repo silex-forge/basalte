@@ -27,6 +27,10 @@ selftest-oom = []
 # Blocs de 1 Mio alloués jusqu'au refus du tas (scénario de test
 # `heap-guard`) : la borne `KERNEL_HEAP_MAX` refuse, trames libres à l'appui.
 selftest-heap-guard = []
+# Un processus au quota de toutes les trames que la racine peut donner crée
+# des `Memory` dont il prend chaque page, jusqu'au refus du quota (scénario
+# de test `quota-exhaust`) : l'allocateur ne doit jamais manquer avant.
+selftest-quota = []
 # Lecture d'une adresse non projetée, juste après la région du tas
 # (scénario de test `page-fault`) : faute de page décrite.
 selftest-page-fault = []

@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.3.14 — 2026-12-08 · « Épuisement d'un quota »
+
+- **Jalon 1.4, tâche 7.** Nouveau scénario **`quota-exhaust`**
+  (fonctionnalité `selftest-quota`, 38 scénarios, 32 variantes) : un
+  processus au quota de tout ce que la racine peut donner crée des
+  `Memory` et en prend chaque page par `back_page` jusqu'au refus du
+  quota ; l'allocateur de trames ne manque jamais avant ; tout détruit,
+  compte racine et trames revenus. Ligne `quota: exhausted at <n> pages,
+  frames intact` avec n ≥ 27 320 (mesuré : 59 226 pour 59 439 trames
+  libres sous 256 Mio). Nouvelle attente `Expect::AtLeastEnding`.
+- Coûts mesurés dans la même variante (ligne `cost:`) : sous KVM,
+  création d'une `Endpoint` 20 ns, recherche d'une poignée 2 ns,
+  destruction 3 ns par poignée ; sans KVM, 374, 12 et 29 ns.
+- `big-memory` exige désormais la ligne `dma:` et `caps: ok` à 8 Gio.
+- Tailles des objets vérifiées par `const` asserts dans le noyau.
+- Décisions consignées en 6.3 (ce que prouve `quota-exhaust` et ce qu'il
+  ne prouve pas, tailles). README (38 scénarios), guide de
+  l'administrateur (compte des scénarios et des variantes), guide du
+  développeur (tableau des scénarios : `boot`, `truncate`, `unmapped`,
+  `big-memory` remis à jour, `quota-exhaust` ajouté) et référence mis à
+  jour.
+
 ## 0.3.13 — 2026-12-08 · « Périphériques, PAT et interruptions »
 
 - **Jalon 1.4, tâche 6.** Racine des périphériques (indice 2 de la

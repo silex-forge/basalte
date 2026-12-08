@@ -1883,6 +1883,20 @@ client avant 1.6.
   - *Capacités de départ posées dans l'ordre de leurs indices* (2, 3, 5) :
     `insert_at` refuse un indice déjà servi (`Busy`), et un objet tenu par
     le noyau qui n'a pas trouvé sa place meurt aussitôt.
+  - *Scénario `quota-exhaust`* : le processus reçoit tout ce que la
+    racine peut donner et prend ses pages par `Kernel::back_page`
+    (512 pages par `Memory`, puis de moitié en moitié jusqu'à une). Ce
+    qu'il prouve : chaque page promise a sa trame, le quota refuse avant
+    l'allocateur. Ce qu'il ne prouve pas : la taille de la réserve du
+    noyau, qu'aucune allocation non débitée n'emploie encore pendant
+    l'épuisement (une réserve mise à 0 y passe ; ses tests de l'hôte la
+    gardent). Les coûts (création, recherche, destruction par poignée)
+    sont mesurés dans la même variante, pour ne pas en compiler une de
+    plus ; la ligne `cost:` est exigée, ses valeurs non.
+  - *Tailles des objets vérifiées à la compilation du noyau* (`const`
+    asserts : `Process` ≤ 512, `Memory` ≤ 128, `Endpoint` ≤ 128,
+    `Interrupt` ≤ 64, projection ≤ 64) ; `Thread` et `Notification`
+    arrivent au jalon 1.5.
   - *Partie noyau de la tâche 2 reportée à la tâche 3* : le compte racine
     et les objets sur pages de slab n'ont aucun appelant avant la table
     des poignées ; les écrire seuls aurait livré du code mort. La tâche 2
