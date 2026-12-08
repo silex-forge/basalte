@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.4.43 — 2026-12-08 · « process_kill et process_start bornés par appel »
+
+Jalon 1.5, tâche 7 (suite) :
+
+- `process_kill` ne marque plus que le processus visé (`P_KILL_TREE`) : son démontage tue ses enfants, une unité par enfant, et chacun tue les siens à son tour. Un descendant déjà mourant mais pas encore démonté tue encore les siens.
+- Le démontage commence par les enfants (rattachés au parent du mourant, tués s'il a été tué) au lieu de finir par eux.
+- Un mourant entre dans la liste de travail juste derrière sa tête : un démontage qui tue ou relâche un processus pendant son pas reste en tête, et l'entrée ajoutée n'est plus perdue quand ce démontage finit dans le même pas (défaut latent corrigé).
+- `process_start` rend prêts au plus 64 fils garés par appel (`START_STEP`) et rend `WouldBlock` tant qu'il en reste ; le processus est `Running` dès le premier appel. `silex_sys::process_start` recommence de lui-même.
+- La fin d'un fil ne déplace le curseur du démontage que dans l'étape des fils (ailleurs le curseur est un indice).
+- Plan, manuel (guide du développeur, codes d'erreur : `WouldBlock`, `BadState`) amendés.
+
 ## 0.4.42 — 2026-12-08 · « Sceau borné, mort d'une mémoire par pas »
 
 Jalon 1.5, tâche 7 (suite) : plus aucun travail proportionnel à la taille

@@ -3891,11 +3891,11 @@ fn process_kill_takes_the_subtree_and_orphans_go_to_the_grandparent() {
     // Le compte de I porte encore X : I n'est pas encore `Dead`.
     assert_eq!(k.state(ip.0), PROCESS_DYING);
     assert_eq!((k.r(ip.0 + P_CAUSE), k.r(ip.0 + P_CODE)), (CAUSE_EXITED, 3));
-    // Tuer D tue X, pas S.
+    // Tuer D tue X (au démontage de D), pas S.
     k.sys_process_kill(&root, d).unwrap();
-    assert_eq!(k.state(xp.0), PROCESS_DYING);
-    assert_eq!(status(&mut k, &root, s).0, PROCESS_CREATED);
+    assert_eq!(k.state(dp.0), PROCESS_DYING);
     settle(&mut k);
+    assert_eq!(status(&mut k, &root, s).0, PROCESS_CREATED);
     // X est mort ; I et D gardent l'enregistrement de leur enfant (payé
     // par eux, tenu ici) : pas encore `Dead`.
     assert_eq!(k.state(xp.0), PROCESS_DEAD);
@@ -3911,6 +3911,116 @@ fn process_kill_takes_the_subtree_and_orphans_go_to_the_grandparent() {
     check(&k, &[&root]);
     assert_eq!(k.r(root.0 + P_CHILD), 0);
     assert_eq!((k.account(&root), k.machine.free_frames()), start);
+    k.put(root);
+}
+
+/// `process_kill` ne marque que le processus visé : la descente dans le
+/// sous-arbre est faite par son démontage, un enfant par unité, et un
+/// descendant déjà mourant tue encore les siens.
+#[test]
+fn process_kill_marks_one_process_and_its_teardown_kills_the_subtree() {
+    let mut k = kernel(1024);
+    let root = k.root();
+    let start = (k.account(&root), k.machine.free_frames());
+    // racine → A → {B, C}, B → E ; B sort avant la mort de A.
+    let a = k.sys_process_create(&root, 300, 1, 0, 0).unwrap();
+    let ap = k.process_of(&root, a).unwrap();
+    let b = k.sys_process_create(&ap, 120, 1, 0, 0).unwrap();
+    let c = k.sys_process_create(&ap, 32, 1, 0, 0).unwrap();
+    let bp = k.process_of(&ap, b).unwrap();
+    let cp = k.process_of(&ap, c).unwrap();
+    let e = k.sys_process_create(&bp, 32, 1, 0, 0).unwrap();
+    let ep = k.process_of(&bp, e).unwrap();
+    // B a un fil, qui sortira après la mort de A.
+    let (_, bt) = k
+        .sys_thread_create(&ap, b, &spec(VA, VA + 16 * PAGE), 64)
+        .unwrap();
+    k.thread_ready(0, bt);
+    k.sys_process_start(&ap, 0, b).unwrap();
+    k.sys_process_kill(&root, a).unwrap();
+    assert_eq!(k.state(ap.0), PROCESS_DYING);
+    for p in [&bp, &cp, &ep] {
+        assert!(k.state(p.0) < PROCESS_DYING, "un seul processus par appel");
+    }
+    // B sort de lui-même (pas encore démonté) avant que A ne le tue : il
+    // tuera encore E.
+    let bt = k.thread_pick(0).unwrap();
+    k.thread_process_ends(&bt, End::Exited(0));
+    k.thread_finished(bt);
+    assert_eq!(k.r(bp.0 + P_CAUSE), CAUSE_EXITED);
+    // Une unité : le premier enfant de A.
+    k.reap(0, 1);
+    assert_eq!(k.r(cp.0 + P_CAUSE), CAUSE_KILLED, "C, premier enfant de A");
+    assert_eq!(k.state(ep.0), PROCESS_CREATED);
+    settle(&mut k);
+    for p in [&ap, &bp, &cp, &ep] {
+        assert!(k.state(p.0) >= PROCESS_DYING);
+    }
+    assert_eq!(
+        k.r(ep.0 + P_CAUSE),
+        CAUSE_KILLED,
+        "le sous-arbre de B aussi"
+    );
+    assert_eq!(k.state(ep.0), PROCESS_DEAD);
+    for p in [ap, bp, cp, ep] {
+        k.put(p);
+    }
+    k.sys_handle_close(&root, a).unwrap();
+    settle(&mut k);
+    check(&k, &[&root]);
+    assert_eq!(k.r(root.0 + P_CHILD), 0);
+    assert_eq!((k.account(&root), k.machine.free_frames()), start);
+    k.put(root);
+}
+
+/// `process_start` rend prêts au plus [`START_STEP`] fils garés par appel
+/// et rend `WouldBlock` tant qu'il en reste ; un fil créé entre deux appels
+/// est prêt aussitôt.
+#[test]
+fn process_start_readies_parked_threads_in_bounded_steps() {
+    let mut k = kernel(1024);
+    let root = k.root();
+    let child = k.sys_process_create(&root, 200, 1, 0, 0).unwrap();
+    let total = START_STEP + 2;
+    for _ in 0..total {
+        let (_, t) = k
+            .sys_thread_create(&root, child, &spec(VA, VA + 16 * PAGE), 64)
+            .unwrap();
+        k.thread_ready(0, t);
+    }
+    assert_eq!(k.sys_process_start(&root, 0, child), Err(Error::WouldBlock));
+    assert_eq!(status(&mut k, &root, child).0, PROCESS_RUNNING);
+    // Les fils élus reviennent en file : on compte les fils en file.
+    let mut queued = 0;
+    let mut seen = Vec::new();
+    while let Some(t) = k.thread_pick(0) {
+        seen.push(t);
+        queued += 1;
+    }
+    assert_eq!(queued, START_STEP);
+    for t in seen {
+        k.thread_ready(0, t);
+    }
+    let (_, late) = k
+        .sys_thread_create(&root, child, &spec(VA, VA + 16 * PAGE), 64)
+        .unwrap();
+    k.thread_ready(0, late);
+    k.sys_process_start(&root, 0, child).unwrap();
+    assert_eq!(k.sys_process_start(&root, 0, child), Err(Error::BadState));
+    let mut all = Vec::new();
+    while let Some(t) = k.thread_pick(0) {
+        all.push(t);
+    }
+    assert_eq!(all.len() as u64, total + 1);
+    k.sys_process_kill(&root, child).unwrap();
+    for t in all {
+        k.thread_finished(t);
+    }
+    settle(&mut k);
+    assert_eq!(status(&mut k, &root, child).0, PROCESS_DEAD);
+    k.sys_handle_close(&root, child).unwrap();
+    settle(&mut k);
+    check(&k, &[&root]);
     k.put(root);
 }
 

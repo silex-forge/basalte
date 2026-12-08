@@ -12,8 +12,11 @@
 //! file ou de son attente et fini, une case de la table de poignées
 //! examinée, une page de la table rendue, une projection retirée, une
 //! entrée d'une table de pages examinée (et sa table rendue), un enfant
-//! rattaché. Étapes, dans l'ordre : fils, poignées, pages de la table,
-//! projections, tables de pages, enfants.
+//! rattaché (et tué, si le mourant a été tué par `process_kill`). Étapes,
+//! dans l'ordre : enfants, fils, poignées, pages de la table, projections,
+//! tables de pages. Les enfants d'abord : la descente de `process_kill`
+//! dans le sous-arbre se fait ainsi au rythme du démontage, sans attendre
+//! la fin de celui du parent.
 
 use silex_abi::{
     CAUSE_EXITED, CAUSE_FAULT, CAUSE_KILLED, EXIT_KILLED, PROCESS_CREATED, PROCESS_DEAD,
@@ -27,6 +30,9 @@ use crate::{Cap, Error, Kernel, Machine, ObjectType, ProcessRef, Rights, ThreadR
 /// Unités de démontage servies par pas (plan du jalon 1.5).
 pub const REAP_STEP: u64 = 64;
 
+/// Fils garés rendus prêts par appel de `process_start`.
+pub const START_STEP: u64 = 64;
+
 /// Fin d'un processus vue du fil qui la provoque.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum End {
@@ -37,12 +43,12 @@ pub enum End {
 }
 
 // Étapes du démontage (`P_REAP_PHASE`).
-const PHASE_THREADS: u64 = 0;
-const PHASE_HANDLES: u64 = 1;
-const PHASE_DIR: u64 = 2;
-const PHASE_MAPS: u64 = 3;
-const PHASE_TABLES: u64 = 4;
-const PHASE_CHILDREN: u64 = 5;
+const PHASE_CHILDREN: u64 = 0;
+pub(crate) const PHASE_THREADS: u64 = 1;
+const PHASE_HANDLES: u64 = 2;
+const PHASE_DIR: u64 = 3;
+const PHASE_MAPS: u64 = 4;
+const PHASE_TABLES: u64 = 5;
 pub(crate) const PHASE_DONE: u64 = 6;
 
 /// Entrées par table de pages.
@@ -89,8 +95,10 @@ impl<M: Machine> Kernel<M> {
     /// `code` : plus aucun de ses fils n'est élu, plus aucun appel en son
     /// nom n'est servi, son espace est retiré de tout cache de traduction
     /// avant qu'une de ses trames ne revienne, et son démontage entre dans
-    /// la liste de travail du cœur 0 (un seul cœur jusqu'au jalon 1.8). La
-    /// racine ne meurt jamais : sa fin arrête le système.
+    /// la liste de travail du cœur 0 (un seul cœur jusqu'au jalon 1.8),
+    /// juste derrière sa tête : le démontage en cours (qui peut tuer) reste
+    /// en tête et rien n'est perdu quand il finit. La racine ne meurt
+    /// jamais : sa fin arrête le système.
     pub(crate) fn start_dying(&mut self, p: u64, cause: u64, code: u64) {
         if self.kind(p) == KIND_ROOT || self.state(p) >= PROCESS_DYING {
             return;
@@ -102,19 +110,42 @@ impl<M: Machine> Kernel<M> {
         if space != 0 {
             self.machine.retire_space(space);
         }
-        self.w(p + P_REAP_PHASE, PHASE_THREADS);
-        self.w(p + P_REAP_CURSOR, self.r(p + P_THREAD_HEAD));
-        self.w(p + P_REAP_NEXT, self.reaping[0]);
-        self.reaping[0] = p;
+        self.w(p + P_REAP_PHASE, PHASE_CHILDREN);
+        self.w(p + P_REAP_CURSOR, 0);
+        let head = self.reaping[0];
+        if head == 0 {
+            self.w(p + P_REAP_NEXT, 0);
+            self.reaping[0] = p;
+        } else {
+            self.w(p + P_REAP_NEXT, self.r(head + P_REAP_NEXT));
+            self.w(head + P_REAP_NEXT, p);
+        }
     }
 
-    /// Démontage complet et immédiat de `p`, qui vient d'entrer en tête de
-    /// la liste de travail : construction ratée d'un enfant, qui n'a ni
-    /// fil, ni projection, ni plus de quatre pages.
+    /// `p` et, par son démontage, tout son sous-arbre meurent tués (déjà
+    /// mourant, il tue encore ses enfants s'il ne les a pas rattachés).
+    fn kill_tree(&mut self, p: u64) {
+        if self.kind(p) == KIND_ROOT {
+            return;
+        }
+        self.w(p + P_KILL_TREE, 1);
+        self.start_dying(p, CAUSE_KILLED, EXIT_KILLED);
+    }
+
+    /// Démontage complet et immédiat de `p`, qui vient d'entrer dans la
+    /// liste de travail (en tête ou juste derrière) : construction ratée
+    /// d'un enfant, qui n'a ni enfant, ni fil, ni projection, ni plus de
+    /// quatre pages.
     pub(crate) fn reap_now(&mut self, p: u64) {
-        debug_assert_eq!(self.reaping[0], p);
         self.teardown(p, u64::MAX);
-        self.reaping[0] = self.r(p + P_REAP_NEXT);
+        let head = self.reaping[0];
+        let next = self.r(p + P_REAP_NEXT);
+        if head == p {
+            self.reaping[0] = next;
+        } else {
+            debug_assert_eq!(self.r(head + P_REAP_NEXT), p);
+            self.w(head + P_REAP_NEXT, next);
+        }
         self.w(p + P_REAP_NEXT, 0);
         self.maybe_done(p);
     }
@@ -155,12 +186,12 @@ impl<M: Machine> Kernel<M> {
         while used < budget {
             let cursor = self.r(p + P_REAP_CURSOR);
             let (phase, next) = match self.r(p + P_REAP_PHASE) {
+                PHASE_CHILDREN => self.reap_child(p),
                 PHASE_THREADS => self.reap_thread(cursor),
                 PHASE_HANDLES => self.reap_handle(p, cursor),
                 PHASE_DIR => self.reap_dir(p, cursor),
                 PHASE_MAPS => self.reap_mapping(p),
                 PHASE_TABLES => self.reap_tables(p, cursor),
-                PHASE_CHILDREN => self.reap_child(p),
                 _ => return used,
             };
             self.w(p + P_REAP_PHASE, phase);
@@ -255,13 +286,13 @@ impl<M: Machine> Kernel<M> {
     fn reap_tables(&mut self, p: u64, c: u64) -> (u64, u64) {
         let root = self.r(p + P_ASPACE);
         if root == 0 {
-            return (PHASE_CHILDREN, 0);
+            return (PHASE_DONE, 0);
         }
         let (i4, i3, i2) = (c >> 20, (c >> 10) & 0x3FF, c & 0x3FF);
         if i4 == ENTRIES / 2 {
             self.w(p + P_ASPACE, 0);
             self.give_root(p, root);
-            return (PHASE_CHILDREN, 0);
+            return (PHASE_DONE, 0);
         }
         let next_i4 = (i4 + 1) << 20;
         let e4 = self.r(root + 8 * i4);
@@ -290,11 +321,16 @@ impl<M: Machine> Kernel<M> {
         (PHASE_TABLES, c + 1)
     }
 
-    /// Premier enfant de `p` rattaché au parent de `p`.
+    /// Premier enfant de `p` rattaché au parent de `p` ; tué d'abord si `p`
+    /// l'a été par `process_kill`. Un mourant n'a plus d'enfant neuf : une
+    /// fois la liste vide, elle le reste.
     fn reap_child(&mut self, p: u64) -> (u64, u64) {
         let c = self.r(p + P_CHILD);
         if c == 0 {
-            return (PHASE_DONE, 0);
+            return (PHASE_THREADS, self.r(p + P_THREAD_HEAD));
+        }
+        if self.r(p + P_KILL_TREE) != 0 {
+            self.kill_tree(c);
         }
         self.unlink_child(c);
         let parent = self.r(p + P_PARENT);
@@ -381,9 +417,14 @@ impl<M: Machine> Kernel<M> {
         self.w(p + P_CPU, self.r(p + P_CPU).saturating_add(cycles));
     }
 
-    /// `process_start(proc)` (22) : `MANAGE`, état `Created` (`BadState`
-    /// sinon) ; les fils déjà créés entrent dans la file du cœur `cpu`.
-    /// Travail : un pas par fil créé avant, chacun payé par un appel.
+    /// `process_start(proc)` (22) : `MANAGE`, état `Created`, ou `Running`
+    /// avec des fils garés restants (`BadState` sinon). Le processus passe
+    /// à `Running` dès le premier appel (un fil créé ensuite est prêt
+    /// aussitôt) ; au plus [`START_STEP`] fils garés entrent dans la file
+    /// du cœur `cpu` par appel, `WouldBlock` tant qu'il en reste
+    /// (l'appelant recommence). Le curseur (`P_REAP_CURSOR`) ne désigne
+    /// qu'un fil garé, qui ne finit qu'à la mort du processus, laquelle
+    /// remplace le curseur.
     pub fn sys_process_start(
         &mut self,
         caller: &ProcessRef,
@@ -392,17 +433,24 @@ impl<M: Machine> Kernel<M> {
     ) -> Result<(), Error> {
         let caller = self.live(caller)?;
         let p = self.target(caller, proc, Rights::MANAGE)?;
-        if self.state(p) != PROCESS_CREATED {
-            return Err(Error::BadState);
-        }
+        let mut t = match self.state(p) {
+            PROCESS_CREATED => self.r(p + P_THREAD_HEAD),
+            PROCESS_RUNNING if self.r(p + P_REAP_CURSOR) != 0 => self.r(p + P_REAP_CURSOR),
+            _ => return Err(Error::BadState),
+        };
         self.w(p + P_STATE, PROCESS_RUNNING);
-        let mut t = self.r(p + P_THREAD_HEAD);
-        while t != 0 {
+        let mut left = START_STEP;
+        while t != 0 && left > 0 {
             let next = self.r(t + T_PROC_NEXT);
             if self.r(t + T_STATE) == TS_PARKED {
                 self.thread_ready(cpu, ThreadRef(t));
             }
             t = next;
+            left -= 1;
+        }
+        self.w(p + P_REAP_CURSOR, t);
+        if t != 0 {
+            return Err(Error::WouldBlock);
         }
         Ok(())
     }
@@ -429,34 +477,19 @@ impl<M: Machine> Kernel<M> {
         Ok(u64::from(handle.raw()))
     }
 
-    /// `process_kill(proc)` (24) : `MANAGE` ; `proc` et tout son
-    /// sous-arbre meurent (cause `Killed`), parcours itératif. Un appelant
-    /// qui se tue lui-même (ou un ancêtre) ne reprend pas.
+    /// `process_kill(proc)` (24) : `MANAGE` ; `proc` meurt (cause
+    /// `Killed`) et son démontage tue ses enfants, dont chaque démontage
+    /// tue les leurs : travail constant par appel, la descente dans le
+    /// sous-arbre se fait par la liste de travail, une unité par enfant.
+    /// Un appelant qui se tue lui-même ne reprend pas ; un descendant de
+    /// `proc` meurt quand le démontage l'atteint.
     pub fn sys_process_kill(&mut self, caller: &ProcessRef, proc: u64) -> Result<(), Error> {
         let caller = self.live(caller)?;
         let top = self
             .find_as(caller, proc, ObjectType::Process, Rights::MANAGE)?
             .object;
-        let mut n = top;
-        loop {
-            self.start_dying(n, CAUSE_KILLED, EXIT_KILLED);
-            let child = self.r(n + P_CHILD);
-            if child != 0 {
-                n = child;
-                continue;
-            }
-            loop {
-                if n == top {
-                    return Ok(());
-                }
-                let sibling = self.r(n + P_SIB_NEXT);
-                if sibling != 0 {
-                    n = sibling;
-                    break;
-                }
-                n = self.r(n + P_PARENT);
-            }
-        }
+        self.kill_tree(top);
+        Ok(())
     }
 
     /// `process_status(proc)` (25), `READ` : état, cause et vecteur, code

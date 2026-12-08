@@ -148,14 +148,19 @@ pub fn process_grant(proc: u64, h: u64, rights: u64) -> Result<u64, Error> {
     syscall(Syscall::ProcessGrant, [proc, h, rights, 0, 0, 0]).result()
 }
 
-/// `process_start(proc)`.
+/// `process_start(proc)` : le noyau rend prêts au plus 64 fils garés par
+/// appel et rend `WouldBlock` tant qu'il en reste ; on recommence.
 pub fn process_start(proc: u64) -> Result<(), Error> {
-    syscall(Syscall::ProcessStart, [proc, 0, 0, 0, 0, 0])
-        .result()
-        .map(|_| ())
+    loop {
+        match syscall(Syscall::ProcessStart, [proc, 0, 0, 0, 0, 0]).result() {
+            Err(Error::WouldBlock) => continue,
+            r => return r.map(|_| ()),
+        }
+    }
 }
 
-/// `process_kill(proc)` : le processus et ses descendants.
+/// `process_kill(proc)` : le processus, puis ses descendants au fil de son
+/// démontage.
 pub fn process_kill(proc: u64) -> Result<(), Error> {
     syscall(Syscall::ProcessKill, [proc, 0, 0, 0, 0, 0])
         .result()

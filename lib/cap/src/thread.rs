@@ -322,8 +322,12 @@ impl<M: Machine> Kernel<M> {
             self.w(next + T_PROC_PREV, prev);
         }
         // Le démontage de `p` en est peut-être à ce fil : il passe au
-        // suivant.
-        if self.state(p) >= PROCESS_DYING && self.r(p + P_REAP_CURSOR) == t {
+        // suivant (dans l'étape des fils seulement : ailleurs le curseur est
+        // un indice, qui pourrait valoir l'adresse du fil).
+        if self.state(p) >= PROCESS_DYING
+            && self.r(p + P_REAP_PHASE) == crate::process::PHASE_THREADS
+            && self.r(p + P_REAP_CURSOR) == t
+        {
             self.w(p + P_REAP_CURSOR, next);
         }
         let messages = self.r(t + T_MSG_MEM);

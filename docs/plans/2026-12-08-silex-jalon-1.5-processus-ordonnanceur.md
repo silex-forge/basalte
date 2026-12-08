@@ -478,10 +478,13 @@ bhi <immune|hw|loop>, ssb <immune|exposed>`. Sous la fonctionnalité
   0xFFFF_FF01, `OUT_OF_MEMORY` = 0xFFFF_FF02, `KILLED` = 0xFFFF_FF03,
   `FAULT` = 0xFFFF_FF04 (étape 3, 4.4). La fin du dernier fil est
   `Exited(0)`.
-- **`process_kill` des descendants (N8)** : le processus et tout son
-  sous-arbre passent à `Dying` (parcours itératif, pas de récursion sur
-  la pile du cœur). Quand un processus se termine, **ses enfants sont
-  rattachés à son parent** : un superviseur qui tue `devmgr` tue aussi
+- **`process_kill` des descendants (N8)** : le processus visé passe à
+  `Dying`, marqué tué avec son sous-arbre ; son démontage commence par
+  ses enfants, qu'il tue (une unité par enfant), et chacun tue les siens
+  à son tour : travail constant par appel, pas de récursion sur la pile
+  du cœur (amendé en 0.4.43 : jusque-là, l'appel parcourait tout le
+  sous-arbre). Quand un processus se termine, **ses enfants sont
+  rattachés à son parent** (au début de son démontage) : un superviseur qui tue `devmgr` tue aussi
   les pilotes lancés par un intermédiaire déjà mort (risque R4 de
   l'étape 2).
 - **`process_grant(proc, h, droits)` (N8)** : `MANAGE` sur `proc` à
@@ -753,8 +756,8 @@ une faute d'`init` : `kernel: init exited (<cause>)`, code d'échec.
    fermées partout (le fil est payé par son compte) ; la mort d'une
    `Memory` relâchée par le démontage (dernière projection) restait d'un
    tenant en 0.4.40, proportionnelle à sa taille (corrigé en 0.4.42) ;
-   `process_start` et `process_kill` font un pas par fil créé
-   avant et par descendant, chacun payé par un appel antérieur ; les
+   `process_start` et `process_kill` faisaient un pas par fil créé
+   avant et par descendant (borné en 0.4.43) ; les
    files d'exécution sont doublement chaînées (`Links::prev`) pour qu'un
    fil en sorte en temps constant. Fait en 0.4.41 : pages prises à la
    demande (projection d'une `Anonymous` ou d'une `Window` sans entrée
@@ -778,7 +781,17 @@ une faute d'`init` : `kernel: init exited (<cause>)`, code d'échec.
    ou un sous-arbre vide par unité). Écart : un sceau que le noyau ne peut
    pas finir (`OutOfMemory`) ne rend plus les alias déjà scellés (travail
    proportionnel à la taille) ; la source reste en cours de scellement,
-   jamais plus inscriptible, et un nouvel appel reprend.
+   jamais plus inscriptible, et un nouvel appel reprend. Fait en 0.4.43 :
+   `process_kill` ne marque que le processus visé (`P_KILL_TREE`), son
+   démontage tue ses enfants ; les enfants sont la première étape du
+   démontage (et non plus la dernière) ; un mourant entre dans la liste
+   de travail juste derrière sa tête (un démontage qui tue ou relâche un
+   processus le garde en tête : en tête, l'entrée ajoutée pendant un
+   démontage fini dans le même pas était perdue) ; `process_start` rend
+   prêts au plus 64 fils garés par appel, `WouldBlock` tant qu'il en
+   reste (le processus est `Running` dès le premier appel). Écart : un
+   descendant d'un processus tué vit jusqu'à ce que le démontage
+   l'atteigne, et un appelant qui tue son ancêtre reprend.
 8. Groupes de budget, `process_set_budget` ; scénario `budget`.
 9. Attente par adresse.
 10. `init` de test et `probe` (sonde de lecture du noyau comprise) ;

@@ -15,7 +15,7 @@
     <p class="brand">
       <a href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><path class="logo-stone" d="M5 22 10 9.5 20 6.5 26.5 14.5 23.5 25.5 11.5 27.5Z"/><path class="logo-spark" d="M25 1.5l1.3 3.4 3.4 1.3-3.4 1.3L25 10.9l-1.3-3.4-3.4-1.3 3.4-1.3z"/></svg>Silex</a>
       <span class="sub">Manuel</span>
-      <span class="version">0.4.42</span>
+      <span class="version">0.4.43</span>
     </p>
     <nav class="site-nav" aria-label="Pages du manuel">
       <ul>
@@ -406,8 +406,8 @@
               <tr><td>7</td><td><code>OutOfMemory</code></td><td>Le noyau manque de trames malgré le quota : invariant violé, jamais observé (le scénario <code>quota-exhaust</code> le vérifie).</td></tr>
               <tr><td>8</td><td><code>TimedOut</code></td><td>Prévu (jalons 1.5 et 1.6).</td></tr>
               <tr><td>9</td><td><code>PeerClosed</code></td><td>Prévu (jalon 1.6).</td></tr>
-              <tr><td>10</td><td><code>WouldBlock</code></td><td>Prévu (jalons 1.5 et 1.6).</td></tr>
-              <tr><td>11</td><td><code>BadState</code></td><td>État qui ne permet pas l'opération : appelant mort (toute fonction, depuis 0.4.2), processus visé mourant ou mort (<code>memory_map</code>, <code>memory_unmap</code>, <code>memory_protect</code>, <code>memory_create</code> pour un compte désigné, <code>process_start</code>, <code>process_grant</code> ; <code>process_status</code> lit un mort), <code>process_start</code> ou <code>process_grant</code> d'un processus déjà démarré (depuis 0.4.40).</td></tr>
+              <tr><td>10</td><td><code>WouldBlock</code></td><td><code>wait</code> d'échéance 0 sans bit présent (depuis 0.4.38) ; travail borné pas encore fini, que l'appelant reprend par un nouvel appel : sceau d'une source (depuis 0.4.42), <code>process_start</code> avec plus de 64 fils garés (depuis 0.4.43).</td></tr>
+              <tr><td>11</td><td><code>BadState</code></td><td>État qui ne permet pas l'opération : appelant mort (toute fonction, depuis 0.4.2), processus visé mourant ou mort (<code>memory_map</code>, <code>memory_unmap</code>, <code>memory_protect</code>, <code>memory_create</code> pour un compte désigné, <code>process_start</code>, <code>process_grant</code> ; <code>process_status</code> lit un mort), <code>process_start</code> d'un processus déjà démarré dont tous les fils garés sont prêts, ou <code>process_grant</code> d'un processus déjà démarré (depuis 0.4.40).</td></tr>
               <tr><td>12</td><td><code>TableFull</code></td><td>32 767 poignées atteintes dans la table du processus (dans la table racine, les indices 2 à 7 sont réservés aux capacités de départ : 32 761 poignées dynamiques au plus) ; <code>u32::MAX</code> poignées vers un même objet.</td></tr>
               <tr><td>13</td><td><code>NotSupported</code></td><td>Possibilité absente de ce jalon ou de cette machine : accès d'exécution à l'arène ou à un périphérique, message MSI vers un identifiant APIC au-delà de 255.</td></tr>
               <tr><td>14</td><td><code>Busy</code></td><td>Projection qui en chevauche une autre ; indice de départ déjà occupé (<code>insert_at</code>) ; projection ou protection exécutable d'une mémoire dont la source a encore une projection inscriptible (depuis 0.4.26).</td></tr>

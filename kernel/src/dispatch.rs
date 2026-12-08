@@ -411,8 +411,9 @@ fn syscall(f: &mut TrapFrame) -> ! {
         Ok(value) => (SUCCESS, value),
         Err(e) => (e.code(), 0),
     };
-    // Le processus de l'appelant meurt (`process_kill` de lui-même ou d'un
-    // ancêtre) : le fil courant ne reprend pas.
+    // Le processus de l'appelant meurt (`process_kill` ou `object_destroy`
+    // de lui-même) : le fil courant ne reprend pas. Un ancêtre tué ne tue
+    // l'appelant qu'au fil de son démontage (`thread_pick` ne l'élit plus).
     if current.as_ref().is_some_and(|t| k.thread_must_end(t)) {
         drop(current);
         let t = CURRENT.lock().take().expect("entry: no current thread");

@@ -43,7 +43,7 @@ mod thread;
 
 pub use aspace::Status;
 pub use notify::{Blocker, NO_DEADLINE, Waited};
-pub use process::{End, REAP_STEP};
+pub use process::{End, REAP_STEP, START_STEP};
 pub use thread::{THREAD_FRAME_BYTES, ThreadRef};
 
 /// Ce que le noyau fournit : mémoire physique, trames, l'invalidation de
@@ -149,7 +149,7 @@ pub mod layout {
     pub const P_CODE: u64 = P_THREADS + 24;
     /// Arbre des processus : parent (0 : la racine n'en a pas), premier
     /// enfant, frères. Un processus y reste tant que son enregistrement
-    /// vit ; ses enfants passent à son parent à la fin de son démontage.
+    /// vit ; ses enfants passent à son parent au début de son démontage.
     pub const P_PARENT: u64 = P_THREADS + 32;
     pub const P_CHILD: u64 = P_THREADS + 40;
     pub const P_SIB_PREV: u64 = P_THREADS + 48;
@@ -163,11 +163,15 @@ pub mod layout {
     /// Temps de processeur consommé par ses fils, en cycles du TSC.
     pub const P_CPU: u64 = P_THREADS + 88;
     /// Démontage : suivant dans la liste de travail de son cœur, étape et
-    /// curseur dans l'étape.
+    /// curseur dans l'étape. Avant la mort, le curseur est celui de
+    /// `process_start` (prochain fil garé à rendre prêt, 0 : aucun).
     pub const P_REAP_NEXT: u64 = P_THREADS + 96;
     pub const P_REAP_PHASE: u64 = P_THREADS + 104;
     pub const P_REAP_CURSOR: u64 = P_THREADS + 112;
-    pub const P_SIZE: u64 = P_THREADS + 120;
+    /// Tué par `process_kill` (`P_KILL_TREE`) : son démontage tue ses
+    /// enfants au lieu de seulement les rattacher.
+    pub const P_KILL_TREE: u64 = P_THREADS + 120;
+    pub const P_SIZE: u64 = P_THREADS + 128;
     /// Pages de la table triée des projections : `MAX_MAPPINGS` / 512.
     pub const MAP_INDEX_PAGES: u64 = silex_uspace::MAX_MAPPINGS / MAP_INDEX_ENTRIES;
     /// Enregistrements par page de la table triée.
