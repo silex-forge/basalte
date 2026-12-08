@@ -15,7 +15,7 @@
     <p class="brand">
       <a href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><path class="logo-stone" d="M5 22 10 9.5 20 6.5 26.5 14.5 23.5 25.5 11.5 27.5Z"/><path class="logo-spark" d="M25 1.5l1.3 3.4 3.4 1.3-3.4 1.3L25 10.9l-1.3-3.4-3.4-1.3 3.4-1.3z"/></svg>Silex</a>
       <span class="sub">Manuel</span>
-      <span class="version">0.2.8</span>
+      <span class="version">0.2.9</span>
     </p>
     <nav class="site-nav" aria-label="Pages du manuel">
       <ul>
@@ -256,7 +256,7 @@ archive : /chemin/du/dépôt/target/dist/silex-&lt;version&gt;-esp.tar.gz</code>
 
       <section aria-labelledby="tests">
         <h2 id="tests">La suite de tests</h2>
-        <p>Une seule commande lance toutes les vérifications, dans l'ordre, et s'arrête à la première qui échoue :</p>
+        <p>Une seule commande lance toutes les vérifications et s'arrête à la première qui échoue :</p>
 <pre><code><span class="prompt">$ </span>cargo xtask check</code></pre>
         <div class="table-wrap">
           <table>
@@ -275,15 +275,16 @@ archive : /chemin/du/dépôt/target/dist/silex-&lt;version&gt;-esp.tar.gz</code>
             </tbody>
           </table>
         </div>
+        <p><strong>Miri à côté du reste.</strong> Miri compile dans son propre dossier (<code>target/miri</code>) et ne dispute rien aux autres étapes : il tourne en même temps qu'elles, qui s'enchaînent dans l'ordre du tableau et s'affichent au fil de l'eau ; la sortie de Miri, recueillie, s'affiche d'un bloc quand elles ont fini. Le temps de <code>check</code> est ainsi celui de Miri, pas la somme (95,2 s au lieu de 120,1 s, mesuré). Une étape en échec arrête toutes les suivantes, comme avant : les autres ne sont pas lancées (<samp>==&gt; &lt;étape&gt; : pas lancée (étape &lt;étape&gt; en échec)</samp>) et Miri, s'il tourne encore, est interrompu avec tous les processus qu'il a lancés (<samp>==&gt; miri : interrompue (étape &lt;étape&gt; en échec)</samp>) : un <code>fmt</code> en échec rend la main en 0,2 s. Un échec de Miri, lui, n'arrête pas les autres étapes, qui venaient avant lui.</p>
         <p>Chaque étape est annoncée par une ligne <samp>==&gt; &lt;étape&gt; : &lt;commande&gt;</samp>, terminée par une ligne <samp>==&gt; &lt;étape&gt; : &lt;durée&gt;</samp>, et reçoit une entrée standard fermée (sinon Miri peut attendre sur un terminal interactif). <code>target</code> désigne ici le chemin absolu de <code>target/</code> à la racine du dépôt.</p>
-        <p><code>check</code> se termine, réussi ou non, par le tableau des durées : les étapes exécutées, de la plus coûteuse à la moins coûteuse, puis le temps écoulé de toute la commande. C'est par lui qu'on sait où va le temps avant de chercher à l'accélérer :</p>
+        <p><code>check</code> se termine, réussi ou non, par le tableau des durées (puis, en cas d'échec, la ligne <samp>étape &lt;étape&gt; en échec (…)</samp>) : les étapes exécutées, de la plus coûteuse à la moins coûteuse, puis le temps écoulé de toute la commande, qui n'est plus leur somme puisque Miri tourne à côté. C'est par lui qu'on sait où va le temps avant de chercher à l'accélérer :</p>
 <pre class="output"><samp>==&gt; durées
-  qemu-test      102,1 s
-  miri            94,4 s
-  test-host        4,0 s
-  clippy-host      0,8 s
+  miri           95,2 s
+  qemu-test      20,2 s
+  test-host       2,8 s
+  clippy-host     0,5 s
   …
-  total          202,1 s</samp></pre>
+  total          95,2 s</samp></pre>
         <p>L'étape <code>docs</code> peut aussi se lancer seule, après une modification du manuel : <code>cargo xtask docs</code> affiche <samp>manuel vérifié : &lt;n&gt; fichiers, version &lt;X.Y.Z&gt;</samp>, ou chaque problème sur sa ligne (<samp>docs/manual/&lt;page&gt; : …</samp>) puis <samp>erreur : &lt;n&gt; problème(s) dans le manuel</samp>, code 1.</p>
         <p>Les scénarios QEMU seuls se lancent par :</p>
 <pre><code><span class="prompt">$ </span>cargo xtask test

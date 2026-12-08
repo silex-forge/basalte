@@ -1,5 +1,42 @@
 # Changelog
 
+## 0.2.9 — 2026-12-07 · « Miri à côté des autres étapes »
+
+- **Miri en même temps que le reste** : Miri compile dans son propre
+  dossier (`target/miri`) et ne dispute pas le verrou de `target` aux
+  autres étapes ; `check` le lance à côté d'elles (`lanes`, fonction pure
+  testée), qui s'enchaînent dans leur ordre et s'affichent au fil de
+  l'eau. La sortie de Miri, recueillie (sorties standard et d'erreur dans
+  un même tube, dans l'ordre), s'affiche d'un bloc après elles. Mesuré :
+  `check` 120,1 s → 95,2 s (Miri 95,2 s, le reste 23,8 s pendant ce
+  temps) ; le total du tableau `==> durées` est le temps écoulé, plus la
+  somme des étapes.
+- **Mêmes échecs qu'en séquence** : la première étape en échec arrête
+  toutes les suivantes (`==> <étape> : pas lancée (étape <étape> en
+  échec)`), et Miri, s'il tourne encore, est interrompu
+  (`==> miri : interrompue (…)`) avec tous les processus qu'il a lancés
+  (`kill_tree` : arbre lu dans `/proc`, arrêté par `SIGSTOP` jusqu'à ce
+  qu'il ne grandisse plus, puis tué ; testé avec un `sleep` petit-enfant
+  qui garde la sortie ouverte). Un `fmt` en échec rend la main en 0,2 s
+  (93,0 s si Miri était attendu). Un échec de Miri n'arrête pas les autres
+  étapes, qui venaient avant lui. Miri reste dans le groupe de processus
+  de `xtask` : un Ctrl-C l'arrête avec le reste (vérifié : aucun
+  processus restant 3 s après).
+- **Deux tests rendus indépendants de la charge**, révélés par la charge
+  de Miri pendant `test-host` :
+  `run_with_timeout_stops_the_child_when_the_input_cannot_be_written`
+  échouait 4 fois sur 30 sous charge (un autre test lançant un processus
+  au même moment garde brièvement une copie de l'extrémité de lecture du
+  tube, entre son `fork` et son `exec`, et un texte court s'écrivait sans
+  erreur dans le tampon) : il écrit maintenant 4 Mio, plus que tout
+  tampon de tube, et l'écriture échoue dès la fermeture de la dernière
+  copie. Les tests de `parallel` ne comptent plus sur des durées
+  (rendez-vous au lieu de `sleep`) : l'un échouait 1 fois sur 10 sous
+  charge. 30 exécutions de toute la suite de `xtask` sous charge (24
+  processus de calcul sur 16 cœurs) : aucun échec.
+- Guide de l'administrateur, référence, guide du développeur et README :
+  Miri en parallèle, nouveaux messages, tableau des durées mesuré.
+
 ## 0.2.8 — 2026-12-07 · « Chaque variante compilée une fois, avant QEMU »
 
 - **Compilations d'abord** : `test` compile, avant le premier scénario,
