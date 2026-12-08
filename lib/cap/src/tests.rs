@@ -26,6 +26,7 @@ struct TestMachine {
 enum Event {
     Retire(u64),
     Free(u64),
+    Invalidate(u64, u64),
 }
 
 impl core::ops::Deref for TestMachine {
@@ -63,6 +64,7 @@ impl FrameSource for TestMachine {
 impl Machine for TestMachine {
     fn invalidate(&mut self, root: u64, va: u64) {
         self.flushed.push((root, va));
+        self.events.push(Event::Invalidate(root, va));
     }
     fn retire_space(&mut self, root: u64) {
         self.events.push(Event::Retire(root));
@@ -1090,9 +1092,10 @@ fn a_destroyed_memory_stays_mapped_and_its_frames_come_back_at_the_last_unmap() 
         "une projection la tient encore"
     );
     k.sys_memory_unmap(root, child, VA + 8 * PAGE, 1).unwrap();
-    // Deux pages, leur nœud, la page de slab de l'objet `Memory` (racine) et
-    // celle de la dernière projection (enfant).
-    assert_eq!(k.machine.free_frames(), free + 2 + 1 + 1 + 1);
+    // Deux pages, leur nœud, la page de slab de l'objet `Memory` (racine),
+    // celle de la dernière projection (enfant) et les trois tables
+    // devenues vides (niveaux 3, 2 et 1).
+    assert_eq!(k.machine.free_frames(), free + 2 + 1 + 1 + 1 + 3);
     assert!(
         k.machine
             .flushed
@@ -1679,3 +1682,145 @@ fn interrupt_calls_check_the_root_the_core_and_manage() {
 }
 
 const MANAGE_BITS: u64 = Rights::MANAGE.bits() as u64;
+
+// ---- Corrections après relecture de 0.4.0 (M1, M2, M3, M5) ----
+
+/// M1 : le nombre de détenteurs de `RECEIVE` d'une `Endpoint` (dont le
+/// jalon 1.6 tire la fin d'un canal) suit chaque poignée posée ou vidée.
+#[test]
+fn an_endpoint_counts_the_handles_that_hold_receive() {
+    let mut k = kernel(128);
+    let root = k.root();
+    let e = k.sys_endpoint_create(root).unwrap();
+    let obj = k.lookup(root, e).unwrap().object;
+    let receivers = |k: &Kernel<TestMachine>| k.r(obj + E_RECEIVERS);
+    assert_eq!(receivers(&k), 1);
+    let both = k
+        .sys_handle_duplicate(root, e, SEND | RECEIVE | DUP, 0, 0)
+        .unwrap();
+    assert_eq!(receivers(&k), 2);
+    let send = k.sys_handle_duplicate(root, e, SEND, 0, 0).unwrap();
+    assert_eq!(receivers(&k), 2);
+    let child = k.sys_process_create(root, 16, 1, 0, 0).unwrap();
+    let cp = k.process_of(root, child).unwrap();
+    k.copy_handle(root, both, cp, RECEIVE).unwrap();
+    assert_eq!(receivers(&k), 3);
+    k.sys_handle_close(root, both).unwrap();
+    k.sys_handle_close(root, send).unwrap();
+    assert_eq!(receivers(&k), 2);
+    k.sys_object_destroy(root, child).unwrap();
+    assert_eq!(receivers(&k), 1);
+}
+
+/// M2 : projeter dans un autre processus débite son compte : il faut
+/// `MANAGE` sur lui, `MAP` ne suffit plus ; dans son propre espace, `MAP`
+/// suffit.
+#[test]
+fn mapping_into_another_process_needs_manage() {
+    let mut k = kernel(256);
+    let root = k.root();
+    let child = k.sys_process_create(root, 64, 1, 0, 0).unwrap();
+    let cp = k.process_of(root, child).unwrap();
+    let map_only = k.sys_handle_duplicate(root, child, MAP, 0, 0).unwrap();
+    let m = k.sys_memory_create(root, 1, 0, 0).unwrap();
+    assert_eq!(
+        k.sys_memory_map(root, map_only, m, VA, 0, 1, R),
+        Err(Error::AccessDenied)
+    );
+    k.sys_memory_map(root, child, m, VA, 0, 1, R).unwrap();
+    // Le processus lui-même, par sa poignée de soi (`READ | MAP`).
+    let own = k.sys_memory_create(cp, 1, 0, 0).unwrap();
+    k.sys_memory_map(cp, 1, own, VA + PAGE, 0, 1, R).unwrap();
+}
+
+/// M2 : une projection retirée rend les tables devenues vides ; répétée à
+/// des adresses qui demandent chacune de nouvelles tables, elle ne laisse
+/// rien au compte du processus.
+#[test]
+fn unmapping_returns_the_tables_it_emptied() {
+    let mut k = kernel(256);
+    let root = k.root();
+    let child = k.sys_process_create(root, 64, 1, 0, 0).unwrap();
+    let cp = k.process_of(root, child).unwrap();
+    let m = k.sys_memory_create(root, 2, 0, 0).unwrap();
+    let start = k.account(cp);
+    // Un premier passage prend les pages de `m` (qui restent à `m`).
+    k.sys_memory_map(root, child, m, VA, 0, 2, R).unwrap();
+    k.sys_memory_unmap(root, child, VA, 2).unwrap();
+    let before = (k.account(cp), k.machine.free_frames());
+    assert_eq!(before.0, start);
+    for va in [VA, VA + (2 << 20), VA + (1 << 30), VA + (512 << 30)] {
+        k.sys_memory_map(root, child, m, va, 0, 2, R).unwrap();
+        assert!(k.account(cp).used > before.0.used);
+        // Tables des niveaux 3, 2 et 1 qui mènent à `va`.
+        let mut tables = Vec::new();
+        let mut table = k.r(cp + P_ASPACE);
+        for shift in [39, 30, 21] {
+            table = k.r(table + 8 * ((va >> shift) & 0x1FF)) & PTE_ADDRESS;
+            tables.push(table);
+        }
+        k.machine.events.clear();
+        k.sys_memory_unmap(root, child, va, 2).unwrap();
+        assert_eq!((k.account(cp), k.machine.free_frames()), before, "{va:#x}");
+        // Chaque table rendue l'est juste après une invalidation.
+        let ev = &k.machine.events;
+        for t in tables {
+            let at = ev.iter().position(|&e| e == Event::Free(t)).unwrap();
+            assert!(matches!(ev[at - 1], Event::Invalidate(..)), "{ev:?}");
+        }
+    }
+    // Deux projections dans la même table, la seconde sur sa dernière
+    // entrée : la première retirée garde la table de la seconde.
+    k.sys_memory_map(root, child, m, VA, 0, 1, R).unwrap();
+    k.sys_memory_map(root, child, m, VA + 511 * PAGE, 1, 1, R)
+        .unwrap();
+    k.sys_memory_unmap(root, child, VA, 1).unwrap();
+    assert!(k.translate(cp, VA + 511 * PAGE).is_some());
+    k.sys_memory_unmap(root, child, VA + 511 * PAGE, 1).unwrap();
+    assert_eq!((k.account(cp), k.machine.free_frames()), before);
+}
+
+/// M3 : le nombre de poignées d'un objet est sur 32 bits, sous son type ;
+/// à la limite, une poignée de plus est refusée et le type reste intact.
+#[test]
+fn the_handle_count_of_an_object_never_carries_into_its_type() {
+    let mut k = kernel(64);
+    let root = k.root();
+    let e = k.sys_endpoint_create(root).unwrap();
+    let obj = k.lookup(root, e).unwrap().object;
+    let meta = k.r(obj + META);
+    k.w(obj + META, meta - 1 + u64::from(u32::MAX - 1));
+    k.sys_handle_duplicate(root, e, SEND, 0, 0).unwrap();
+    assert_eq!(k.r(obj + META) & 0xFFFF_FFFF, u64::from(u32::MAX));
+    assert_eq!(
+        k.sys_handle_duplicate(root, e, SEND, 0, 0),
+        Err(Error::TableFull)
+    );
+    assert_eq!(k.r(obj + META) >> 32, meta >> 32, "type et genre intacts");
+}
+
+/// M5 : le travail fait sous le verrou par un appel est borné :
+/// `MAX_MAP_PAGES` pages au plus par `memory_map`, `memory_unmap`,
+/// `memory_protect`.
+#[test]
+fn a_mapping_call_covers_at_most_max_map_pages() {
+    let mut k = kernel(1024);
+    let root = k.root();
+    let max = silex_abi::MAX_MAP_PAGES;
+    let m = k.sys_memory_create(root, max + 1, 0, 0).unwrap();
+    assert_eq!(
+        k.sys_memory_map(root, 1, m, VA, 0, max + 1, R),
+        Err(Error::InvalidArgument)
+    );
+    k.sys_memory_map(root, 1, m, VA, 0, max, R).unwrap();
+    assert_eq!(
+        k.sys_memory_protect(root, 1, VA, max + 1, R),
+        Err(Error::InvalidArgument)
+    );
+    k.sys_memory_protect(root, 1, VA, max, R).unwrap();
+    assert_eq!(
+        k.sys_memory_unmap(root, 1, VA, max + 1),
+        Err(Error::InvalidArgument)
+    );
+    k.sys_memory_unmap(root, 1, VA, max).unwrap();
+}

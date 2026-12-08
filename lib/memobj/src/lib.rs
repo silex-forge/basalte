@@ -253,10 +253,15 @@ pub const fn rights_of_access(access: u64) -> Rights {
 }
 
 /// Fin (exclue) de la plage `[start, start + pages × 4096)` si elle est
-/// alignée sur la page, non vide et dans `[USER_START, USER_END)`, sans
+/// alignée sur la page, non vide, d'au plus [`silex_abi::MAX_MAP_PAGES`]
+/// pages (travail borné par appel) et dans `[USER_START, USER_END)`, sans
 /// dépassement ; `InvalidArgument` sinon.
 pub const fn user_range(start: u64, pages: u64) -> Result<u64, Error> {
-    if pages == 0 || !start.is_multiple_of(4096) || start < USER_START {
+    if pages == 0
+        || pages > silex_abi::MAX_MAP_PAGES
+        || !start.is_multiple_of(4096)
+        || start < USER_START
+    {
         return Err(Error::InvalidArgument);
     }
     match pages.checked_mul(4096) {

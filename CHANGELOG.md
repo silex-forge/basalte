@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.4.5 — 2026-12-08 · « Comptes, tables et travail bornés »
+
+- **`E_RECEIVERS` tenu** : le nombre de poignées portant `RECEIVE` vers
+  une `Endpoint` suit chaque poignée posée ou vidée (le jalon 1.6 en tire
+  la fin d'un canal).
+- **Projeter chez un autre exige `MANAGE`** sur lui : ses tables et
+  l'enregistrement sont payés par son compte ; sa poignée de soi suffit
+  pour lui-même. `memory_unmap` (et un `memory_map` qui échoue) rend les
+  tables devenues vides, chacune après invalidation de son entrée : un
+  détenteur de `MAP` ne peut plus remplir le quota d'un processus de
+  tables orphelines.
+- **Nombre de poignées d'un objet** : `TableFull` à `u32::MAX`, jamais de
+  retenue dans l'octet du type.
+- **Travail borné sous le verrou** : `MAX_MAP_PAGES` = 512 pages au plus
+  par `memory_map`, `memory_unmap`, `memory_protect` (`silex-abi`,
+  contrôlé par `silex_memobj::user_range`).
+- Tests : un par défaut, reproduit d'abord (compte de `RECEIVE`, refus
+  sans `MANAGE`, tables rendues à quatre adresses et table partagée
+  gardée jusqu'à sa dernière entrée, invalidation avant chaque table
+  rendue, limite du compte, borne des pages) ; chaque contrôle montré
+  capable d'échouer.
+- Conception (table des appels système, 6.3), guide du développeur et
+  référence (`AccessDenied`, `InvalidArgument`, `TableFull`) mis à jour.
+
 ## 0.4.4 — 2026-12-08 · « Indices de départ réservés »
 
 - **Défaut corrigé** : `insert_at` rendait libres les indices sautés de

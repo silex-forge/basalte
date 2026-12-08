@@ -601,6 +601,7 @@ impl<M: Machine> Kernel<M> {
         tag: u64,
     ) -> Result<Handle, Error> {
         self.alive(p)?;
+        self.has_room(p, obj)?;
         let free = self.r(p + P_FREE_SLOT);
         let slot = if free != 0 {
             self.w(p + P_FREE_SLOT, self.r(free + S_FREE));
@@ -650,6 +651,7 @@ impl<M: Machine> Kernel<M> {
         if self.r(slot + S_OBJECT) != 0 {
             return Err(Error::Busy);
         }
+        self.has_room(p, obj)?;
         Ok(self.fill(slot, p, obj, otype, rights, 0))
     }
 
@@ -687,8 +689,22 @@ impl<M: Machine> Kernel<M> {
             self.w(head + S_PREV, slot);
         }
         self.w(obj + HANDLES, slot);
+        // Jamais de retenue dans le type : `has_room` a refusé à u32::MAX.
         self.w(obj + META, self.r(obj + META) + 1);
+        if otype == ObjectType::Endpoint && rights.contains(Rights::RECEIVE) {
+            self.w(obj + E_RECEIVERS, self.r(obj + E_RECEIVERS) + 1);
+        }
         handle
+    }
+
+    /// `TableFull` si `obj` (autre que `p`, dont la poignée de soi n'est
+    /// pas comptée) a déjà `u32::MAX` poignées : le compte, sur les bits 0
+    /// à 31 de `META`, ne déborde jamais dans le type.
+    fn has_room(&self, p: u64, obj: u64) -> Result<(), Error> {
+        if obj != p && self.r(obj + META) & 0xFFFF_FFFF == u64::from(u32::MAX) {
+            return Err(Error::TableFull);
+        }
+        Ok(())
     }
 
     /// Vide la case `slot` : la retire de la liste de son objet, avance sa
@@ -697,6 +713,12 @@ impl<M: Machine> Kernel<M> {
     pub(crate) fn remove_slot(&mut self, slot: u64) {
         let obj = self.r(slot + S_OBJECT);
         let p = self.r(slot + S_TABLE);
+        let held = self.r(slot + S_RIGHTS);
+        if held >> 16 & 0xFF == ObjectType::Endpoint as u64
+            && held & u64::from(Rights::RECEIVE.bits()) != 0
+        {
+            self.w(obj + E_RECEIVERS, self.r(obj + E_RECEIVERS) - 1);
+        }
         if obj != p {
             let prev = self.r(slot + S_PREV);
             let next = self.r(slot + S_NEXT);

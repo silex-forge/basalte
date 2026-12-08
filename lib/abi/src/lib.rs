@@ -386,6 +386,9 @@ pub const fn info_word(ty: ObjectType, rights: Rights, tag_hidden: bool) -> u64 
 pub const PROCESS_CREATED: u64 = 0;
 
 /// Accès d'une projection (`memory_map`, `memory_protect`).
+/// Pages au plus d'un `memory_map`, `memory_unmap` ou `memory_protect`
+/// (2 Mio) : borne du travail fait sous le verrou du noyau par un appel.
+pub const MAX_MAP_PAGES: u64 = 512;
 pub const ACCESS_READ: u64 = 1;
 pub const ACCESS_WRITE: u64 = 2;
 pub const ACCESS_EXECUTE: u64 = 4;

@@ -111,6 +111,47 @@ impl<M: Machine> Kernel<M> {
         }
     }
 
+    /// Rend à `p` les tables de la moitié basse devenues vides qui
+    /// couvrent `[start, end)` (au plus `MAX_MAP_PAGES` pages : deux
+    /// tables de chaque niveau). Chaque entrée retirée est invalidée avant
+    /// que sa table ne revienne à l'allocateur (`INVLPG` vide aussi les
+    /// caches de structures de pagination du PCID courant, SDM vol. 3A,
+    /// 4.10.4.1).
+    fn prune(&mut self, p: u64, start: u64, end: u64) {
+        const SPAN: u64 = 1 << 21;
+        let mut va = start & !(SPAN - 1);
+        while va < end {
+            self.prune_at(p, va);
+            va += SPAN;
+        }
+    }
+
+    fn prune_at(&mut self, p: u64, va: u64) {
+        let root = self.r(p + P_ASPACE);
+        // Entrées des niveaux 4, 3 et 2 qui mènent à `va`.
+        let mut words = [0u64; 3];
+        let mut table = root;
+        for (i, level) in [4, 3, 2].into_iter().enumerate() {
+            let word = table + 8 * index(va, level);
+            let entry = self.r(word);
+            if entry & 1 == 0 {
+                return;
+            }
+            words[i] = word;
+            table = frame_of(entry);
+        }
+        // Du niveau 1 vers le haut, tant que la table est vide.
+        for &word in words.iter().rev() {
+            let child = frame_of(self.r(word));
+            if (0..512).any(|i| self.r(child + 8 * i) != 0) {
+                return;
+            }
+            self.w(word, 0);
+            self.machine.invalidate(root, va);
+            self.give_frame(p, child);
+        }
+    }
+
     /// Vrai si une projection de `p` touche `[start, end)`.
     fn overlaps(&self, p: u64, start: u64, end: u64) -> bool {
         let mut rec = self.r(p + P_MAPS);
@@ -156,7 +197,14 @@ impl<M: Machine> Kernel<M> {
         access: u64,
     ) -> Result<(), Error> {
         let caller = self.live(caller)?;
-        let p = self.target(caller, proc, Rights::MAP)?;
+        // Les tables et l'enregistrement sont payés par le processus dont
+        // c'est l'espace : débiter un autre compte que le sien exige
+        // `MANAGE` sur lui (conception, 4.4, ligne 11).
+        let pc = self.find_as(caller, proc, ObjectType::Process, Rights::MAP)?;
+        if pc.object != caller && !pc.rights.contains(Rights::MANAGE) {
+            return Err(Error::AccessDenied);
+        }
+        let p = self.alive(pc.object)?;
         let mc = self.find_as(caller, mem, ObjectType::Memory, Rights::MAP)?;
         check_access(access)?;
         if !rights_of_access(access).is_subset_of(mc.rights) {
@@ -183,6 +231,7 @@ impl<M: Machine> Kernel<M> {
                 Ok((slot, frame)) => self.w(slot, pte(frame, access, cache)),
                 Err(e) => {
                     self.clear_pages(p, va, i);
+                    self.prune(p, va, end);
                     self.free_record(rec);
                     return Err(e);
                 }
@@ -227,7 +276,9 @@ impl<M: Machine> Kernel<M> {
             let s = self.r(rec + MAP_START);
             if s >= va && s < end {
                 self.w(link, next);
-                self.clear_pages(p, s, self.r(rec + MAP_PAGES));
+                let n = self.r(rec + MAP_PAGES);
+                self.clear_pages(p, s, n);
+                self.prune(p, s, s + n * PAGE);
                 self.drop_mapping(rec);
             } else {
                 link = rec + MAP_NEXT;

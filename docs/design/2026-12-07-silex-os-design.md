@@ -473,9 +473,9 @@ laisse son numéro vide.
 | 4 | `object_destroy` | h | — | `MANAGE` | 1.4 |
 | 10 | `memory_create` | pages, drapeaux (0), compte (`Process`, 0 = soi) | `rdi` h | `MANAGE` sur le compte désigné | 1.4 |
 | 11 | `memory_derive` | h, décalage (pages), pages, droits, cache (0 `UC`/défaut, 1 `WC`) | `rdi` h | `DUPLICATE` ; `WC` sur `Device` seulement | 1.4 |
-| 12 | `memory_map` | proc, mem, adresse, décalage (pages), pages, accès (R 1, W 2, X 4) | — | `MAP` sur les deux ; accès ⊆ `READ`/`WRITE`/`EXECUTE` de mem | 1.4 (X : 1.5) |
-| 13 | `memory_unmap` | proc, adresse, pages | — | `MAP` sur proc | 1.4 |
-| 14 | `memory_protect` | proc, adresse, pages, accès | — | `MAP` sur proc ; ≤ droits de la projection | 1.4 (X : 1.5) |
+| 12 | `memory_map` | proc, mem, adresse, décalage (pages), pages (≤ `MAX_MAP_PAGES` = 512), accès (R 1, W 2, X 4) | — | `MAP` sur les deux, et `MANAGE` sur proc s'il n'est pas l'appelant ; accès ⊆ `READ`/`WRITE`/`EXECUTE` de mem | 1.4 (X : 1.5) |
+| 13 | `memory_unmap` | proc, adresse, pages (≤ 512) | — | `MAP` sur proc | 1.4 |
+| 14 | `memory_protect` | proc, adresse, pages (≤ 512), accès | — | `MAP` sur proc ; ≤ droits de la projection | 1.4 (X : 1.5) |
 | 15 | `memory_physical` | h | `rdi` adresse physique | `DMA` | 1.4 |
 | 20 | `process_create` | quota (pages), bande, notification de fin (0 = aucune), bits | `rdi` h | bande ≥ celle de l'appelant ; `SEND` sur la notification | 1.4 (notification : 1.5) |
 | 21 | `process_grant` | proc, h, droits | `rdi` indice chez l'enfant | `MANAGE` sur proc (`Created`) ; `DUPLICATE` sur h | 1.5 |
@@ -1846,15 +1846,15 @@ client avant 1.6.
   - *Pages présentes dès `memory_map`* jusqu'au jalon 1.5, qui n'a pas
     encore de faute de page utilisateur : les trames, déjà débitées à la
     création, sont seulement prises plus tôt. Coût : `memory_map` en
-    O(pages).
+    O(pages), borné depuis 0.4.5 (`MAX_MAP_PAGES`).
   - *Tables et projections payées par le processus dont c'est l'espace*,
     pas par l'appelant : ce sont ses structures, rendues à sa mort.
-    L'appelant doit avoir `MAP` sur ce processus. Coût : un gestionnaire
-    peut consommer le quota d'un processus qu'il gère, ce que `MAP` lui
-    permet déjà.
-  - *Tables intermédiaires gardées jusqu'à la mort* : `memory_unmap` ne
-    rend que les entrées. Coût : au plus quelques pages par région déjà
-    projetée, toujours à la charge du processus.
+    Depuis 0.4.5, l'appelant doit avoir `MAP` et `MANAGE` sur ce
+    processus s'il n'est pas lui-même (voir les corrections après
+    relecture, M2).
+  - *Tables intermédiaires gardées jusqu'à la mort* (jusqu'à 0.4.4) :
+    `memory_unmap` ne rendait que les entrées. Depuis 0.4.5, les tables
+    devenues vides sont rendues (M2).
   - *`memory_unmap` par projections entières* : une plage qui coupe une
     projection est refusée (`InvalidArgument`), les trous sont ignorés.
     Pas de découpe d'enregistrement : plus simple et sans allocation au
@@ -2065,6 +2065,48 @@ client avant 1.6.
     le comportement de 0.4.0 y échoue sous `boot` et `unmapped`). Coût :
     six cases (une page de cases de toute façon prise) ; la table racine
     a 32 761 poignées dynamiques au lieu de 32 766.
+  - *`E_RECEIVERS` jamais tenu* (0.4.0) : le plan prévoyait le compte des
+    détenteurs de `RECEIVE` d'une `Endpoint`, dont le jalon 1.6 tire la
+    fin d'un canal (`PeerClosed` quand il tombe à 0). Décision : le tenir
+    dès maintenant, dans `fill` et `remove_slot`, seuls lieux où une
+    poignée apparaît ou disparaît (copie, duplication, fermeture,
+    destruction, mort du processus). Preuve : test de l'hôte. Coût : un
+    test de type et de droit par poignée posée ou vidée.
+  - *Projeter chez un autre débitait son compte avec `MAP` seul*
+    (0.4.0) ; tables gardées jusqu'à la mort. Une poignée `MAP` sur P
+    suffisait à remplir son quota de tables (projeter, retirer,
+    recommencer ailleurs). Décision (règle : un compte n'est débité que
+    par lui-même ou par qui a `MANAGE` sur lui, conception 4.4,
+    ligne 11) : `memory_map` exige `MANAGE` sur le processus visé s'il
+    n'est pas l'appelant ; sa poignée de soi (`READ | MAP`) suffit pour
+    lui-même. `memory_unmap` rend les tables devenues vides (niveaux 1,
+    2 et 3, jamais la racine), chacune après invalidation de son entrée
+    (`INVLPG` vide aussi les caches de structures du PCID courant, SDM
+    vol. 3A, 4.10.4.1) ; de même un `memory_map` qui échoue. Les tables
+    gardées sont ainsi bornées par les pages projetées : au plus trois
+    par projection. Preuves : tests de l'hôte (refus sans `MANAGE` ;
+    projeter et retirer à quatre adresses qui demandent chacune de
+    nouvelles tables, compte et trames revenus ; table partagée gardée
+    tant qu'une entrée, même la dernière, sert ; chaque table rendue juste
+    après une invalidation). Coût : au plus six tables parcourues
+    (512 lectures chacune) par projection retirée.
+  - *Retenue du nombre de poignées dans le type* (0.4.0) : le compte, sur
+    les bits 0 à 31 de `META`, débordait dans l'octet du type à 2^32
+    poignées. Décision : `TableFull` à `u32::MAX` poignées vers un même
+    objet (`has_room`, avant de prendre une case). Coût : une comparaison
+    par poignée posée.
+  - *Travail non borné sous le verrou* (0.4.0) : un `memory_map` de la
+    taille d'un quota parcourait des dizaines de millions de pages avant
+    d'échouer. Décision : `MAX_MAP_PAGES` = 512 pages (2 Mio) au plus par
+    `memory_map`, `memory_unmap` et `memory_protect` (`InvalidArgument`
+    au-delà, dans `silex_memobj::user_range`). Borne du travail d'un
+    appel : 512 entrées écrites et invalidées, au plus trois tables prises
+    ou six parcourues, et un passage sur la liste des projections du
+    processus (longueur bornée par son quota). Une projection plus grande
+    se fait en plusieurs appels contigus (un tampon d'image de 8 Mio :
+    quatre). Coût : un enregistrement de projection par tranche de 2 Mio.
+    La mort d'un processus, elle, parcourt tout son espace sous le
+    verrou : obligation du jalon 1.8 (ci-dessous).
 - **Silences et contradictions tranchés par les plans des jalons 1.4 à
   1.8 (6.3).** Numérotation commune avec les tableaux de 4.2, 4.3, 4.4,
   4.6 et 6.2 (et la décision 9 en 4.7).
