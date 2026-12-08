@@ -2126,6 +2126,15 @@ client avant 1.6.
     attente du cœur, sans écriture ; roue à deux niveaux si une mesure le
     demande. Preuves : tests de l'hôte (roue : 201 échus servis par
     tranches de 64 ; noyau : 100 fils sur la même échéance, 64 puis 36).
+  - *Sceau non borné par appel* (0.4.65, relecture mémoire, I1) :
+    `memory_protect` vers X scellait chaque mémoire de la plage avec sa
+    propre borne de 512 pages, soit jusqu'à 4 096 × 512 scellements en un
+    appel, verrou du noyau tenu. Décision : un budget de sceau commun à
+    l'appel (`seal(mem, &mut budget)`, `SEAL_STEP` en tout) ; épuisé,
+    `WouldBlock` avant toute écriture d'entrée, et une mémoire pas encore
+    commencée n'est pas marquée en cours de scellement. Preuve : test de
+    l'hôte (deux mémoires de 300 pages, au plus 512 scellements par
+    appel).
   - *Pages de l'arène jamais remises à zéro* (0.4.0) : une plage dérivée
     pour un pilote, rendue puis dérivée pour un autre, montrait les
     tampons du premier. Décision : toute dérivation depuis la racine de

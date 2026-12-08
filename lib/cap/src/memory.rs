@@ -9,7 +9,7 @@ use crate::layout::*;
 use crate::{Error, Kernel, Machine, PAGE, ProcessRef, checked_rights};
 
 /// Pages scellées au plus par appel (travail borné, plan du jalon 1.5).
-const SEAL_STEP: u64 = 512;
+pub(crate) const SEAL_STEP: u64 = 512;
 
 impl<M: Machine> Kernel<M> {
     /// Genre de l'objet `Memory` `obj`.
@@ -186,23 +186,29 @@ impl<M: Machine> Kernel<M> {
     /// et l'alias de chacune dans la projection physique du noyau passe en
     /// lecture seule ([`Machine::seal_frame`]) : plus aucun chemin, même un
     /// défaut du noyau, n'écrit une trame qu'un processus peut exécuter.
-    /// Travail borné : au plus [`SEAL_STEP`] pages par appel. Dès le premier
-    /// pas, la source est en cours de scellement (`FLAG_SEALING` : plus
-    /// jamais inscriptible) ; tant que le sceau n'est pas fini, l'appel rend
-    /// `WouldBlock` (l'appelant ne projette rien et recommence), et
+    /// Travail borné : au plus `budget` pages, décomptées de `budget`
+    /// (commun à toutes les mémoires d'un appel système, [`SEAL_STEP`] en
+    /// tout). Dès le premier pas, la source est en cours de scellement
+    /// (`FLAG_SEALING` : plus jamais inscriptible) ; tant que le sceau n'est
+    /// pas fini, l'appel rend `WouldBlock` (l'appelant ne projette rien et
+    /// recommence ; budget épuisé avant cette mémoire : rien de fait), et
     /// `OutOfMemory` si le noyau ne peut pas sceller une page (plus de
     /// trame pour découper une grande page) : le travail fait reste, un
     /// nouvel appel reprend à la page suivante. Un sceau commencé ne se
     /// défait pas ; la mort de la mémoire rend ses alias.
-    pub(crate) fn seal(&mut self, mem: u64) -> Result<(), Error> {
+    pub(crate) fn seal(&mut self, mem: u64, budget: &mut u64) -> Result<(), Error> {
         let src = self.source_of(mem);
         if self.flags(src) & FLAG_SEALED != 0 {
             return Ok(());
         }
         if self.mem_kind(src) == Kind::Anonymous {
+            if *budget == 0 {
+                return Err(Error::WouldBlock);
+            }
             self.set_flag(src, FLAG_SEALING, true);
             let (from, pages) = (self.r(src + M_SEALED_UPTO), self.r(src + M_PAGES));
-            let to = pages.min(from + SEAL_STEP);
+            let to = pages.min(from + *budget);
+            *budget -= to - from;
             for i in from..to {
                 let sealed = self.back_frame(src, i).and_then(|frame| {
                     if self.machine.seal_frame(frame) {

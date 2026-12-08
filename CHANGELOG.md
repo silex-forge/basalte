@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.4.65 — 2026-12-09 · « Budget de sceau commun à l'appel »
+
+Relecture du jalon 1.5, partie 2 (mémoire), constat important I1 :
+
+- `memory_protect` vers X scellait chaque mémoire de la plage avec sa propre borne de 512 pages : jusqu'à 4 096 × 512 scellements en un seul appel.
+- `seal(mem, &mut budget)` : un budget commun à tout l'appel (`SEAL_STEP` = 512 pages) ; épuisé, `WouldBlock` avant toute écriture d'entrée, l'appel suivant reprend ; une mémoire pas encore commencée n'est pas marquée en cours de scellement.
+- Test de l'hôte : deux mémoires de 300 pages protégées X dans une plage, au plus 512 scellements par appel (mutation : budget par mémoire, test en échec).
+- Conception et manuel développeur à jour.
+
 ## 0.4.64 — 2026-12-09 · « Échéances bornées par battement »
 
 Relecture du jalon 1.5, partie 2 (processus), constat important I3 :

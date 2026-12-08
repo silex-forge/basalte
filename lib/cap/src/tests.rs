@@ -2593,7 +2593,8 @@ fn a_sealed_memory_is_never_writable_again_through_any_window() {
         .unwrap();
     k.sys_memory_map(&root, 1, w, VA, 0, 2, R).unwrap();
     let src = k.lookup(&root, m).unwrap().object;
-    k.seal(k.lookup(&root, ww).unwrap().object).unwrap();
+    k.seal(k.lookup(&root, ww).unwrap().object, &mut 512)
+        .unwrap();
     for h in [m, w, ww] {
         assert_eq!(
             k.sys_memory_map(&root, 1, h, VA + 16 * PAGE, 0, 1, R | W),
@@ -3205,6 +3206,41 @@ fn a_seal_takes_at_most_512_pages_per_call_and_maps_nothing_until_done() {
     }
     assert_eq!(calls, pages.div_ceil(512));
     assert_eq!(k.machine.sealed.len() as u64, pages);
+    check(&k, &[&root]);
+}
+
+/// Défaut de 0.4.53 (relecture mémoire, I1) : `memory_protect` vers X
+/// scellait chaque mémoire de la plage avec sa propre borne, soit jusqu'à
+/// 512 pages par mémoire en un appel. Le budget est commun à l'appel :
+/// au plus 512 scellements, `WouldBlock` à épuisement, puis reprise.
+#[test]
+fn protect_to_execute_seals_at_most_512_pages_per_call_across_memories() {
+    let pages = 300;
+    let mut k = kernel(2 * pages as usize + 128);
+    let root = k.root();
+    let me = u64::from(silex_abi::INIT_SELF);
+    for i in 0..2 {
+        let m = k.sys_memory_create(&root, pages, 0, 0).unwrap();
+        k.sys_memory_map(&root, me, m, VA + i * pages * PAGE, 0, pages, R)
+            .unwrap();
+    }
+    let (mut calls, mut done) = (0, 0);
+    while done < 2 * pages {
+        calls += 1;
+        assert!(calls < 10);
+        let before = k.machine.sealed.len() as u64;
+        let r = k.sys_memory_protect(&root, me, VA + done * PAGE, 2 * pages - done, R | X);
+        assert!(
+            k.machine.sealed.len() as u64 - before <= 512,
+            "appel {calls}"
+        );
+        match r {
+            Ok(n) => done += n,
+            Err(e) => assert_eq!(e, Error::WouldBlock),
+        }
+        check(&k, &[&root]);
+    }
+    assert_eq!(k.machine.sealed.len() as u64, 2 * pages);
     check(&k, &[&root]);
 }
 

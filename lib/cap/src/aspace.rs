@@ -402,7 +402,7 @@ impl<M: Machine> Kernel<M> {
         // inscriptibles par aucun alias. Une projection qui échoue ensuite
         // la laisse scellée (le sceau ne se lève jamais).
         if access & ACCESS_EXECUTE != 0 {
-            self.seal(mem)?;
+            self.seal(mem, &mut { crate::memory::SEAL_STEP })?;
         }
         let rec = self.new_record(p, MAP_SIZE)?;
         let at = self.map_lower_bound(p, va);
@@ -557,9 +557,13 @@ impl<M: Machine> Kernel<M> {
         if covered != pages {
             return Err(Error::InvalidArgument);
         }
+        // Un seul budget de sceau pour tout l'appel, quel que soit le nombre
+        // de mémoires de la plage : épuisé, `WouldBlock` avant toute
+        // écriture d'entrée ; l'appel suivant reprend où le sceau en est.
         if access & ACCESS_EXECUTE != 0 {
+            let mut budget = crate::memory::SEAL_STEP;
             for i in first..last {
-                self.seal(self.r(self.map_at(p, i) + MAP_MEM))?;
+                self.seal(self.r(self.map_at(p, i) + MAP_MEM), &mut budget)?;
             }
         }
         // Jusqu'où va le travail de cet appel, puis les projections coupées
