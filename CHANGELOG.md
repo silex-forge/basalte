@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.4.59 — 2026-12-08 · « Vue utilisateur contrôlée à chaque création »
+
+Relecture du jalon 1.5, remarque I8 :
+
+- `process_create` contrôle la vue utilisateur du nouvel espace (`user_view_ok` : moitié basse égale à la vue du noyau, entrées 256 à 510 vides, 511 sur l'arbre commun) avant de le rendre ; une entrée du noyau visible serait un bogue du noyau, pas une valeur d'appelant : le noyau s'arrête (`kpti: kernel page visible in the user view`) plutôt que de l'exposer. La conception le promettait (n° 26) ; seul le démarrage et l'oracle du test aléatoire le vérifiaient.
+- Test de l'hôte : une paire salie par la machine de test fait paniquer la création (mutation : contrôle retiré, test en échec).
+- Manuel de référence : la panique.
+
 ## 0.4.58 — 2026-12-08 · « Indice de page masqué »
 
 Relecture du jalon 1.5, remarque I6 :

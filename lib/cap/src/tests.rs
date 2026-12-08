@@ -1237,6 +1237,18 @@ fn a_page_index_is_clamped_against_the_source_length_before_the_tree_walk() {
 }
 
 #[test]
+#[should_panic(expected = "kpti: kernel page visible in the user view")]
+fn a_process_whose_user_view_shows_a_kernel_entry_is_refused_by_a_panic() {
+    // Relecture du jalon 1.5, I8 : la vue utilisateur d'un processus neuf
+    // est contrôlée à sa création ; une paire salie (bogue de l'allocateur)
+    // arrête le noyau au lieu d'exposer une entrée du noyau.
+    let mut k = kernel_with_view(256, Some(COMMON_TREE));
+    k.machine.dirty_pair = Some(0xBAD | 1);
+    let root = k.root();
+    let _ = k.sys_process_create(&root, 64, 1, 0, 0);
+}
+
+#[test]
 fn a_window_shares_the_frames_of_its_source_and_keeps_it_alive() {
     let mut k = kernel(256);
     let root = k.root();

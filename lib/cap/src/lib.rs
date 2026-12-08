@@ -799,6 +799,12 @@ impl<M: Machine> Kernel<M> {
         if let Some(top) = self.machine.user_view_top() {
             self.w(aspace + PAGE + 8 * 511, top);
         }
+        // Vue utilisateur contrôlée à la création (conception, n° 26) : une
+        // entrée du noyau visible à l'anneau 3 serait un bogue du noyau, pas
+        // une valeur d'appelant ; le noyau s'arrête plutôt que de l'exposer.
+        if !self.user_view_ok(&ProcessRef(p)) {
+            panic!("kpti: kernel page visible in the user view");
+        }
         self.w(p + P_NEXT_INDEX, 1);
         self.w(p + P_BAND, band);
         self.insert(p, p, ObjectType::Process, Rights::SELF_PROCESS, 0)?;
