@@ -125,6 +125,7 @@ pub extern "sysv64" fn _start(boot_info: *const BootInfo) -> ! {
     selftest::stack_overflow();
     apic::mask_pic();
     let mode = apic::init(boot_info.rsdp);
+    apic::check_tables_kept(regions);
     let tsc = timer::tsc_frequency(boot_info);
     println!("tsc: {tsc}");
     let tsc_hz = tsc.hz();

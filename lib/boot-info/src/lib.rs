@@ -487,6 +487,19 @@ impl MemoryKind {
     }
 }
 
+/// Vrai si la plage physique `[start, start + len)` (bornée à la fin de
+/// l'espace d'adressage) a au moins un octet dans une région `Usable` de
+/// `regions` : l'allocateur de trames pourrait la distribuer.
+pub fn overlaps_usable(regions: &[MemoryRegion], start: u64, len: u64) -> bool {
+    let end = start.saturating_add(len);
+    start < end
+        && regions.iter().any(|r| {
+            r.kind == MemoryKind::Usable
+                && start < r.start.saturating_add(r.len_bytes())
+                && r.start < end
+        })
+}
+
 /// Vrai si une région de mémoire vive de `regions` contient l'adresse
 /// physique `addr`.
 pub fn is_ram_like_at(regions: &[MemoryRegion], addr: u64) -> bool {
@@ -1026,6 +1039,24 @@ mod tests {
             assert!(kind.is_ram_like(), "{kind:?}");
         }
         assert!(!Reserved.is_ram_like());
+    }
+
+    #[test]
+    fn a_range_overlaps_usable_memory_when_one_byte_is_in_a_usable_region() {
+        let r = [
+            region(0x1000, 2, Usable),
+            region(0x3000, 1, AcpiReclaimable),
+            region(0x4000, 1, Usable),
+        ];
+        assert!(overlaps_usable(&r, 0x2FFF, 1));
+        assert!(overlaps_usable(&r, 0x2F00, 0x200));
+        assert!(!overlaps_usable(&r, 0x3000, 0x1000));
+        assert!(overlaps_usable(&r, 0x3000, 0x1001));
+        assert!(overlaps_usable(&r, 0x0, 0x1001));
+        assert!(!overlaps_usable(&r, 0x0, 0x1000));
+        assert!(!overlaps_usable(&r, 0x2000, 0));
+        assert!(!overlaps_usable(&r, 0x5000, u64::MAX));
+        assert!(overlaps_usable(&r, 0x4FFF, u64::MAX));
     }
 
     #[test]

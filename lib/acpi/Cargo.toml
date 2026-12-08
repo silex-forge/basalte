@@ -8,5 +8,8 @@ rust-version.workspace = true
 description = "Lecture des tables ACPI (RSDP, XSDT, MADT) sur un accès à la mémoire physique, avec contrôle des sommes et des longueurs (no_std)"
 publish = false
 
+[dependencies]
+silex-arch = { path = "../arch" }
+
 [lints]
 workspace = true

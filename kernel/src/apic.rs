@@ -5,18 +5,20 @@
 
 use core::sync::atomic::{AtomicU8, Ordering};
 
-use silex_acpi::{AcpiTables, PhysicalMemory};
+use silex_acpi::{AcpiTables, PageByPage, PageWindow, TableRange};
 use silex_apic::{
     ApicMode, IA32_APIC_BASE, IA32_PAT, LVT_MASKED, PAT_UC, UNCACHED_PAT_INDEX, apic_base_address,
     apic_enabled, choose_mode, irr_bit, pat_entry, reg, spurious_register, with_x2apic, x2apic_msr,
 };
-use silex_boot_info::{KERNEL_BASE, PHYS_OFFSET};
+use silex_arch::PAGE_SIZE;
+use silex_boot_info::{KERNEL_BASE, MemoryRegion, PHYS_OFFSET, overlaps_usable};
 use silex_paging::{PageFlags, PhysAddr, VirtAddr};
 use silex_trap::SPURIOUS_VECTOR;
 use silex_uart16550::PortIo;
 
-use crate::layout::XAPIC_BASE;
+use crate::layout::{ACPI_WINDOW, XAPIC_BASE};
 use crate::port::X86Ports;
+use crate::sync::SpinLock;
 use crate::{cpu, physmap, takeover, vmm};
 
 /// Aucun APIC configuré.
@@ -39,29 +41,94 @@ const XAPIC_FLAGS: PageFlags = PageFlags {
     uncached: true,
 };
 
-/// Lecture des tables ACPI par la projection physique, chaque plage
-/// vérifiée projetée avant d'être lue.
-struct PhysmapMemory;
+/// Projection d'une page de table ACPI dans la fenêtre : lecture seule,
+/// non exécutable, non cachable (la page peut ne pas être de la mémoire
+/// vive), non globale.
+const ACPI_WINDOW_FLAGS: PageFlags = PageFlags {
+    writable: false,
+    executable: false,
+    user: false,
+    global: false,
+    uncached: true,
+};
 
-impl PhysicalMemory for PhysmapMemory {
-    fn read(&mut self, addr: u64, buf: &mut [u8]) -> bool {
-        let len = buf.len() as u64;
-        let Some(virt) = addr.checked_add(PHYS_OFFSET) else {
+/// Lecture des tables ACPI page par page : par la projection physique si
+/// la page y est, sinon par la fenêtre `ACPI_WINDOW`, projetée le temps de
+/// la copie puis retirée (RSDP dans la zone du BIOS, table en mémoire
+/// réservée).
+struct TableWindow;
+
+/// Une seule lecture par la fenêtre à la fois.
+static WINDOW: SpinLock<()> = SpinLock::new(());
+
+impl TableWindow {
+    /// Copie depuis `virt`, adresse déjà vérifiée lisible.
+    ///
+    /// # Safety
+    ///
+    /// Les `buf.len()` octets à partir de `virt` doivent être projetés et
+    /// lisibles pendant toute la copie, et ne pas recouvrir `buf`.
+    unsafe fn copy(virt: u64, buf: &mut [u8]) {
+        // Lecture volatile : la page peut ne pas être de la mémoire
+        // ordinaire, chaque octet est lu une fois.
+        for (i, byte) in buf.iter_mut().enumerate() {
+            // SAFETY: `virt + i` est dans les `buf.len()` octets projetés et
+            // lisibles que garantit l'appelant ; tout motif est valide pour
+            // un octet.
+            *byte = unsafe { core::ptr::read_volatile((virt as *const u8).add(i)) };
+        }
+    }
+}
+
+impl PageWindow for TableWindow {
+    fn read_in_page(&mut self, page: u64, offset: usize, buf: &mut [u8]) -> bool {
+        let Some(physmap_page) = page.checked_add(PHYS_OFFSET) else {
             return false;
         };
-        if virt.checked_add(len).is_none_or(|end| end > KERNEL_BASE)
-            || !physmap::is_mapped(takeover::active_root(), virt, len)
+        if physmap_page
+            .checked_add(PAGE_SIZE)
+            .is_some_and(|end| end <= KERNEL_BASE)
+            && physmap::is_mapped(takeover::active_root(), physmap_page, PAGE_SIZE)
         {
+            // SAFETY: la page est dans la moitié de la projection physique
+            // et projetée dans les tables actives (vérifié ci-dessus) ;
+            // `offset + buf.len() <= PAGE_SIZE` (contrat de `PageWindow`) ;
+            // `buf` est sur la pile ou dans les données du noyau, hors de la
+            // projection.
+            unsafe { Self::copy(physmap_page + offset as u64, buf) };
+            return true;
+        }
+        let _window = WINDOW.lock();
+        let virt =
+            VirtAddr::new(ACPI_WINDOW).unwrap_or_else(|_| panic!("acpi: non-canonical window"));
+        if vmm::map(virt, PhysAddr::new(page), ACPI_WINDOW_FLAGS).is_err() {
             return false;
         }
-        // SAFETY: `[virt, virt + len)` est dans la moitié de la projection
-        // physique et chacune de ses pages est projetée dans les tables
-        // actives (vérifié ci-dessus) : la copie ne peut pas fauter. Les
-        // octets sont copiés tels quels dans `buf`, qui ne recouvre pas la
-        // projection (pile ou données du noyau) ; tout motif est valide
-        // pour des octets.
-        unsafe { core::ptr::copy_nonoverlapping(virt as *const u8, buf.as_mut_ptr(), buf.len()) };
+        // SAFETY: la page vient d'être projetée à `ACPI_WINDOW`, en lecture,
+        // et le reste jusqu'au retrait ci-dessous (le verrou `WINDOW` est
+        // tenu) ; `offset + buf.len() <= PAGE_SIZE` ; `buf` n'est pas dans
+        // la fenêtre.
+        unsafe { Self::copy(ACPI_WINDOW + offset as u64, buf) };
+        // La trame n'appartient pas au noyau : elle n'est pas rendue.
+        vmm::unmap(virt).unwrap_or_else(|e| panic!("acpi: cannot unmap the window: {e}"));
         true
+    }
+}
+
+/// Plages de la RSDP, de la XSDT et de la MADT vérifiées par [`init`],
+/// gardées pour le jalon 1.7 (`init` reçoit les tables) et contrôlées hors
+/// de la mémoire distribuable par [`check_tables_kept`].
+static TABLE_RANGES: SpinLock<Option<[TableRange; 3]>> = SpinLock::new(None);
+
+/// Vérifie qu'aucune table gardée n'est dans une région `Usable` de
+/// `regions`, que l'allocateur de trames pourrait distribuer ; panique
+/// `acpi: table at <adresse> lies in usable memory` sinon.
+pub fn check_tables_kept(regions: &[MemoryRegion]) {
+    let ranges = (*TABLE_RANGES.lock()).unwrap_or_else(|| panic!("acpi: tables not walked"));
+    for range in ranges {
+        if overlaps_usable(regions, range.addr, range.len) {
+            panic!("acpi: table at {:#x} lies in usable memory", range.addr);
+        }
     }
 }
 
@@ -80,8 +147,12 @@ pub fn mask_pic() {
 /// projetée ; puis priorité 0, LINT0 masquée, APIC activé avec le vecteur
 /// parasite. Rend le mode retenu.
 pub fn init(rsdp: u64) -> ApicMode {
-    let tables: AcpiTables =
-        silex_acpi::walk(&mut PhysmapMemory, rsdp).unwrap_or_else(|e| panic!("acpi: {e}"));
+    let tables: AcpiTables = silex_acpi::walk(&mut PageByPage(TableWindow), rsdp)
+        .unwrap_or_else(|e| panic!("acpi: {e}"));
+    *TABLE_RANGES.lock() = Some(tables.ranges);
+    if physmap::is_mapped(takeover::active_root(), ACPI_WINDOW, PAGE_SIZE) {
+        panic!("acpi: table window left mapped");
+    }
     let leaf1 = cpu::cpuid(1);
     let mode = choose_mode(leaf1.ecx, leaf1.edx).unwrap_or_else(|| panic!("apic: no local APIC"));
     // SAFETY: `IA32_APIC_BASE` existe dès que CPUID annonce un APIC local

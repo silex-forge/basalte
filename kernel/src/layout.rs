@@ -51,3 +51,10 @@ pub const XAPIC_BASE: u64 = 0xFFFF_FFFF_F000_0000;
 
 const _: () = assert!(XAPIC_BASE >= IST_REGION_BASE + silex_trap::IST_STACKS as u64 * IST_STRIDE);
 const _: () = assert!(XAPIC_BASE.is_multiple_of(PAGE_SIZE));
+
+/// Fenêtre d'une page où le noyau projette, le temps d'une lecture, une
+/// page de table ACPI hors de la projection physique : en lecture seule,
+/// non exécutable, non cachable, retirée aussitôt (`apic::TableWindow`).
+pub const ACPI_WINDOW: u64 = XAPIC_BASE + PAGE_SIZE;
+
+const _: () = assert!(ACPI_WINDOW.is_multiple_of(PAGE_SIZE));

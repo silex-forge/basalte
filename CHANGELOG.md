@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.3.3 — 2026-12-08 · « Tables ACPI hors de la mémoire vive »
+
+- **Une table illisible n'arrête plus la recherche de la MADT** : une
+  entrée de la XSDT dont la signature est illisible (table d'un fabricant
+  en mémoire réservée) est passée ; seules une RSDP, une XSDT ou une MADT
+  illisibles sont des erreurs.
+- **Fenêtre de lecture des tables** : les lectures sont découpées par page
+  (`silex_acpi::PageByPage` sur le trait `PageWindow`) ; une page hors de
+  la projection physique est projetée le temps de la copie à
+  `ACPI_WINDOW` (`0xFFFF_FFFF_F000_1000`), en lecture seule, non
+  exécutable, non cachable, puis retirée, sa trame jamais rendue. Une
+  RSDP dans la zone du BIOS ou une table en mémoire réservée se lisent
+  ainsi ; panique `acpi: table window left mapped` si la fenêtre reste
+  projetée.
+- **Plages des tables gardées** (`TABLE_RANGES`, pour le jalon 1.7) et
+  vérifiées hors des régions `Usable` (`silex_boot_info::overlaps_usable`,
+  panique `acpi: table at <adresse> lies in usable memory`).
+- **Scénario `acpi-reserved`** : chargeur `selftest-acpi-reserved` qui
+  transmet les régions ACPI `Reserved` ; toutes les tables passent par la
+  fenêtre (`acpi: table at 0xfe6b014 not readable` avant la révision).
+  `silex-acpi` dépend désormais de `silex-arch` (taille de page).
+- 35 scénarios rapides (29 variantes compilées) et 1 lent. Manuel, README
+  et conception mis à jour.
+
 ## 0.3.2 — 2026-12-08 · « Une base de temps vérifiée »
 
 - **Le contrôle des battements n'était pas une preuve du temps** : il

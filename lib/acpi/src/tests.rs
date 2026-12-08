@@ -2,6 +2,7 @@ use std::vec;
 use std::vec::Vec;
 
 use super::*;
+use silex_arch::PAGE_SIZE;
 
 /// Mémoire physique simulée : des plages lisibles, chacune à son adresse ;
 /// toute lecture qui ne tient pas dans une seule plage est refusée.
@@ -437,13 +438,107 @@ fn a_madt_entry_shorter_than_its_header_or_past_the_table_is_refused() {
 }
 
 #[test]
-fn an_unreadable_table_listed_by_the_xsdt_is_an_error() {
+fn an_unreadable_table_before_the_madt_is_skipped() {
+    // Une SSDT ou une table d'un fabricant en mémoire illisible, avant la
+    // MADT dans la XSDT : la MADT reste trouvée.
     let mut mem = machine();
-    replace(&mut mem, XSDT_ADDR, xsdt(&[0x1234_5000, MADT_ADDR]));
+    replace(
+        &mut mem,
+        XSDT_ADDR,
+        xsdt(&[0x1234_5000, FACP_ADDR, MADT_ADDR]),
+    );
+    let tables = walk(&mut mem, RSDP_ADDR).unwrap();
+    assert_eq!(tables.madt.local_apic_address, 0xfee0_0000);
+    assert_eq!(tables.ranges[2].addr, MADT_ADDR);
+}
+
+#[test]
+fn an_unreadable_xsdt_entry_without_a_madt_after_it_is_no_madt() {
+    let mut mem = machine();
+    replace(&mut mem, XSDT_ADDR, xsdt(&[FACP_ADDR, 0x1234_5000]));
+    assert_eq!(walk(&mut mem, RSDP_ADDR), Err(AcpiError::NoMadt));
+}
+
+#[test]
+fn an_unreadable_madt_body_is_an_error() {
+    // Signature lisible, corps tronqué : la MADT elle-même est illisible.
+    let mut mem = machine();
+    replace(&mut mem, MADT_ADDR, b"APIC".to_vec());
     assert_eq!(
         walk(&mut mem, RSDP_ADDR),
-        Err(AcpiError::Unreadable { addr: 0x1234_5000 })
+        Err(AcpiError::Unreadable { addr: MADT_ADDR })
     );
+}
+
+/// Fenêtre simulée sur la mémoire de `machine` : une page à la fois,
+/// projetée puis retirée à chaque lecture ; les pages illisibles sont
+/// refusées.
+struct FakeWindow {
+    mem: FakeMemory,
+    /// (page, décalage, longueur) de chaque lecture, dans l'ordre.
+    reads: Vec<(u64, usize, usize)>,
+    unreadable: Vec<u64>,
+}
+
+impl PageWindow for FakeWindow {
+    fn read_in_page(&mut self, page: u64, offset: usize, buf: &mut [u8]) -> bool {
+        assert_eq!(page % PAGE_SIZE, 0, "page alignée");
+        assert!(
+            offset + buf.len() <= PAGE_SIZE as usize,
+            "lecture dans la page"
+        );
+        self.reads.push((page, offset, buf.len()));
+        if self.unreadable.contains(&page) {
+            return false;
+        }
+        // La mémoire simulée ne lit qu'une plage à la fois : chaque
+        // morceau tient dans une page, donc dans la plage qui le couvre.
+        self.mem.read(page + offset as u64, buf)
+    }
+}
+
+fn window(mem: FakeMemory) -> PageByPage<FakeWindow> {
+    PageByPage(FakeWindow {
+        mem,
+        reads: Vec::new(),
+        unreadable: Vec::new(),
+    })
+}
+
+#[test]
+fn reads_are_split_at_page_boundaries() {
+    let mut mem = FakeMemory::default();
+    mem.put(0x1ff0, (0..48u8).collect());
+    let mut w = window(mem);
+    let mut buf = [0u8; 40];
+    assert!(w.read(0x1ff4, &mut buf));
+    assert_eq!(buf.to_vec(), (4..44u8).collect::<Vec<_>>());
+    assert_eq!(w.0.reads, [(0x1000, 0xff4, 12), (0x2000, 0, 28)]);
+    // Rien à lire : rien n'est projeté.
+    assert!(w.read(0x5000, &mut []));
+    assert_eq!(w.0.reads.len(), 2);
+    // Une page illisible fait échouer toute la lecture.
+    w.0.unreadable.push(0x2000);
+    assert!(!w.read(0x1ff4, &mut buf));
+    // Fin au-delà de l'espace d'adressage : refusée sans lecture.
+    let before = w.0.reads.len();
+    assert!(!w.read(u64::MAX - 3, &mut buf));
+    assert_eq!(w.0.reads.len(), before);
+}
+
+#[test]
+fn an_rsdp_in_the_legacy_bios_area_across_a_page_is_read_through_the_window() {
+    // RSDP à cheval sur deux pages de la zone du BIOS (0xE0000 à 0xFFFFF),
+    // hors de toute mémoire vive : lue page par page.
+    let legacy = 0xF_0FF0;
+    let mut mem = machine();
+    mem.areas.retain(|(a, _)| *a != RSDP_ADDR);
+    mem.put(legacy, rsdp(2, XSDT_ADDR));
+    let mut w = window(mem);
+    let tables = walk(&mut w, legacy).unwrap();
+    assert_eq!(tables.madt.local_apic_address, 0xfee0_0000);
+    assert!(w.0.reads.contains(&(0xF_0000, 0xFF0, 16)));
+    assert!(w.0.reads.contains(&(0xF_1000, 0, 20)));
 }
 
 #[test]

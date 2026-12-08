@@ -18,6 +18,8 @@
 
 use core::fmt;
 
+use silex_arch::PAGE_SIZE;
+
 /// Accès en lecture à la mémoire physique (inversion de dépendance : le
 /// noyau lit par sa projection physique, les tests par une mémoire simulée).
 pub trait PhysicalMemory {
@@ -25,6 +27,43 @@ pub trait PhysicalMemory {
     /// physique `addr` ; faux, sans rien garantir de `buf`, si une partie
     /// de la plage n'est pas lisible.
     fn read(&mut self, addr: u64, buf: &mut [u8]) -> bool;
+}
+
+/// Lecture d'une page physique à la fois : le noyau projette la page dans
+/// une fenêtre temporaire (lecture seule, non exécutable) et la retire
+/// aussitôt après, quand elle n'est pas dans sa projection de la mémoire
+/// vive.
+pub trait PageWindow {
+    /// Copie dans `buf` les `buf.len()` octets de la page physique `page`
+    /// (alignée sur `PAGE_SIZE`) à partir de `offset`, avec
+    /// `offset + buf.len() <= PAGE_SIZE` ; faux si la page n'est pas
+    /// lisible.
+    fn read_in_page(&mut self, page: u64, offset: usize, buf: &mut [u8]) -> bool;
+}
+
+/// [`PhysicalMemory`] qui découpe chaque lecture aux limites des pages et
+/// la confie, morceau par morceau, à une [`PageWindow`].
+pub struct PageByPage<W>(pub W);
+
+impl<W: PageWindow> PhysicalMemory for PageByPage<W> {
+    fn read(&mut self, addr: u64, buf: &mut [u8]) -> bool {
+        if addr.checked_add(buf.len() as u64).is_none() {
+            return false;
+        }
+        let mut addr = addr;
+        let mut rest = buf;
+        while !rest.is_empty() {
+            let offset = (addr % PAGE_SIZE) as usize;
+            let n = rest.len().min(PAGE_SIZE as usize - offset);
+            let (chunk, tail) = rest.split_at_mut(n);
+            if !self.0.read_in_page(addr - offset as u64, offset, chunk) {
+                return false;
+            }
+            addr += n as u64;
+            rest = tail;
+        }
+        true
+    }
 }
 
 /// Refus de la lecture des tables.
@@ -234,13 +273,17 @@ fn xsdt_address(mem: &mut impl PhysicalMemory, addr: u64) -> Result<(u64, u64), 
 }
 
 /// Adresse et longueur de la première table `APIC` que désigne la XSDT à
-/// `xsdt` (de longueur `len`, déjà vérifiée).
+/// `xsdt` (de longueur `len`, déjà vérifiée). Une entrée dont la signature
+/// est illisible (table d'un fabricant en mémoire réservée, par exemple)
+/// est passée : seule une MADT illisible est une erreur.
 fn find_madt(mem: &mut impl PhysicalMemory, xsdt: u64, len: u64) -> Result<(u64, u64), AcpiError> {
     let entries = (len - HEADER_LENGTH) / 8;
     for i in 0..entries {
         let entry: [u8; 8] = read_array(mem, xsdt + HEADER_LENGTH + 8 * i)?;
         let table = u64::from_le_bytes(entry);
-        let signature: [u8; 4] = read_array(mem, table)?;
+        let Ok(signature) = read_array::<4>(mem, table) else {
+            continue;
+        };
         if &signature == b"APIC" {
             return Ok((
                 table,

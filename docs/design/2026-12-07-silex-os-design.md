@@ -955,6 +955,36 @@ de plusieurs Gio par processus, à vérifier au jalon 1.5.
     Coût si la borne de 1 Mio était trop basse : une MADT géante (plusieurs
     milliers de processeurs) serait refusée ; c'est loin des machines
     visées.
+    *Révisé en 0.3.3* : le noyau ne lisait les tables que par sa projection
+    physique (mémoire vive, ACPI récupérable et NVS) et la recherche de la
+    MADT s'arrêtait à la première entrée illisible de la XSDT ; une RSDP
+    dans la zone du BIOS (0xE0000 à 0xFFFFF, souvent absente de la carte
+    ou réservée) ou une table de fabricant en mémoire réservée avant la
+    MADT arrêtaient le démarrage. Désormais : une entrée dont la signature
+    est illisible est passée (seules RSDP, XSDT et MADT illisibles sont
+    des erreurs) ; les lectures sont découpées par page
+    (`silex_acpi::PageByPage`) et une page hors de la projection est
+    projetée le temps de la copie dans une fenêtre d'une page
+    (`ACPI_WINDOW`, juste après `XAPIC_BASE`) : lecture seule, non
+    exécutable, non cachable (la page peut ne pas être de la mémoire
+    vive ; une lecture non cachable ne laisse rien dans les caches),
+    retirée aussitôt et jamais rendue à l'allocateur ; le parcours vérifie
+    ensuite que la fenêtre n'est plus projetée. Coût : une projection et
+    un `invlpg` par morceau de 64 octets hors de la projection, au
+    démarrage seulement. Risque accepté : la page lue est celle que le
+    micrologiciel désigne ; une table qui pointerait sur des registres de
+    périphérique serait lue (en lecture seulement, quatre octets pour une
+    table autre que la MADT). Éprouvé sous QEMU par le scénario
+    `acpi-reserved` (chargeur qui transmet les régions ACPI `Reserved` :
+    toutes les tables passent par la fenêtre ; panique `acpi: table at …
+    not readable` avant la révision). Une RSDP dans la zone du BIOS n'est
+    éprouvée que sur l'hôte : OVMF la place en mémoire ACPI, et le banc ne
+    peut pas la déplacer. Les plages de la RSDP, de la XSDT et de la MADT
+    sont gardées (`TABLE_RANGES`, comme le plan le prévoyait, pour le
+    jalon 1.7) et vérifiées hors des régions `Usable` (panique `acpi:
+    table at … lies in usable memory`) : l'allocateur ne peut pas les
+    distribuer avant que `init` les lise ; ce refus n'est éprouvé que sur
+    l'hôte.
   - *Fréquence du TSC* : une crate à part, `silex-tsc`, employée par le
     chargeur et (tâche 4) par le noyau, pour que le chargeur ne dépende pas
     de la logique de l'APIC. `CPUID` d'abord (feuille 0x15 si rapport et
