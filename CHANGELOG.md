@@ -1,5 +1,45 @@
 # Changelog
 
+## 0.2.19 — 2026-12-08 · « Exceptions décrites »
+
+- **Jalon 1.3, tâche 1** : le noyau attrape toute exception du processeur
+  et la décrit sur le port série au lieu de finir en triple faute :
+  `panic: <nom> at rip <adresse>[, error <code>]`, et pour une faute de
+  page le sens du code d'erreur et `cr2` ; une faute dans la page de garde
+  de la pile du noyau est annoncée `kernel stack overflow`.
+- **`silex-trap`** (`lib/trap`, nouvelle crate de logique, hôte et Miri) :
+  format de `TrapFrame` (176 octets), exceptions 0 à 31 (nom, mnémonique,
+  code d'erreur, table 7-1 du SDM), bits du code d'erreur d'une faute de
+  page, description d'une faute, vecteurs (0–31 exceptions, 32 minuterie,
+  33–254 libres, 255 parasite), piles de secours par vecteur, encodage de
+  la GDT, du descripteur de TSS, du TSS et des portes de l'IDT.
+- **GDT complète** (nul, code et données du noyau, données et code
+  utilisateur, TSS) dans l'ordre de `SYSCALL`/`SYSRET`, en `.data` (`ltr`
+  y écrit) ; **TSS** avec trois **piles de secours** de 16 Kio (double
+  faute, NMI, erreur machine) prises dans l'allocateur de trames, chacune
+  au-dessus d'une page de garde vérifiée non projetée ; **IDT de 256
+  portes** chargée dès l'entrée du noyau, points d'entrée en
+  `global_asm!`, chemin commun unique, liste des codes d'erreur partagée
+  avec la crate, cadre mal aligné détecté.
+- **Autotest du point d'arrêt** à chaque démarrage (`int3`, cadre relu,
+  registres restaurés) : nouvelle ligne `traps: ok`.
+- **Scénarios** : `page-fault`, `divide-error`, `stack-overflow` (double
+  faute servie sur sa pile de secours) ; `lowhalf` attend désormais la
+  faute de page décrite (`cr2 0x1000`, code 35) au lieu d'une triple
+  faute ; `boot` et `big-memory` attendent `traps: ok`. 32 scénarios
+  rapides et un lent, 27 variantes compilées.
+- **Règle des gestionnaires** écrite dans la conception : ni allocation ni
+  verrou dans un gestionnaire d'interruption (plus stricte que ce que le
+  verrou permettait).
+- Tests et scénarios écrits avant le code et vus en échec ; mutations
+  (code d'erreur de `#PF` oublié, `rax` non relevé ou non restauré, double
+  faute sans pile de secours) toutes détectées.
+- Manuel (guide du développeur : section « Exceptions et interruptions »,
+  séquence de démarrage, scénarios ; référence : `traps: ok`, paniques des
+  exceptions ; guides de l'utilisateur et de l'administrateur, dont
+  l'exemple de `cargo xtask test` avec la règle de 0.2.17), README,
+  conception (4.6, 6.3), `docs/dependencies.md`.
+
 ## 0.2.18 — 2026-12-08 · « Archive des seuls fichiers suivis »
 
 - **`NOTICE` dans l'archive** : `cargo xtask dist` joint le fichier

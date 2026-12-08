@@ -402,7 +402,10 @@ des messages envoyés à des services.
   exécutable, limitée à la mémoire vive et sans alias inscriptible du
   texte ni des constantes du noyau (vérifiée par le noyau à chaque
   démarrage), moitié basse retirée par le noyau à son entrée, GDT propre
-  et IDT vide. Rien d'autre : il n'y a encore ni espace utilisateur, ni
+  et IDT vide. Au jalon 1.3 (0.2.19) : GDT complète, TSS et IDT de 256
+  portes chargés dès l'entrée du noyau, toute exception décrite au lieu
+  d'une triple faute, piles de secours avec page de garde pour la double
+  faute, la NMI et l'erreur machine. Rien d'autre : il n'y a encore ni espace utilisateur, ni
   capacités. Arrivent ensuite : les capacités et les droits décroissants
   au jalon 1.4 ; SMEP, SMAP, le placement aléatoire des espaces
   d'adressage des processus, les pages de garde des piles utilisateur et
@@ -857,13 +860,15 @@ de plusieurs Gio par processus, à vérifier au jalon 1.5.
     (projection identité, RWX sous OVMF) : elle ne sert qu'au chargeur
     jusqu'au saut, et rien de ce que reçoit le noyau n'y pointe.
   - *Le noyau fait d'abord*, avant tout le reste : il charge sa propre GDT
-    (nul, code 64 bits, données), recharge `CS` et les registres de
-    données, charge une IDT vide (limite 0 : jusqu'au jalon 1.3, toute
-    exception est une triple faute), puis met à zéro les entrées 0 à 255 de
-    la table racine et recharge `CR3`. Il vérifie ensuite, en relisant la
-    racine, que la moitié basse est vide (`paging: lower half unmapped`) ;
-    le scénario `lowhalf` prouve qu'une lecture à `0x1000` fait alors
-    s'arrêter la machine. Il contrôle enfin, dans les tables actives, l'alias
+    (jusqu'au jalon 1.2 : nul, code 64 bits, données ; depuis le jalon 1.3,
+    la GDT complète décrite plus bas), recharge `CS` et les registres de
+    données, charge le TSS et l'IDT (jusqu'au jalon 1.2, une IDT vide :
+    toute exception était une triple faute), puis met à zéro les entrées
+    0 à 255 de la table racine et recharge `CR3`. Il vérifie ensuite, en
+    relisant la racine, que la moitié basse est vide (`paging: lower half
+    unmapped`) ; le scénario `lowhalf` prouve qu'une lecture à `0x1000`
+    est alors une faute de page (décrite depuis le jalon 1.3, `cr2
+    0x1000`). Il contrôle enfin, dans les tables actives, l'alias
     dans la projection physique de chaque page de son texte, de ses données
     constantes, de ses données (`.bss` comprise) et de sa pile, bornées par
     les symboles de `kernel/linker.ld` : feuille de 4 Kio sur la même
@@ -886,6 +891,50 @@ de plusieurs Gio par processus, à vérifier au jalon 1.5.
   en lecture seule (N10, jalon 1.7).
   Les points d'entrée d'interruption sont écrits en assembleur (`global_asm!`
   ou fonctions `naked`), puisque l'ABI `x86-interrupt` exige nightly.
+  *Décisions du jalon 1.3, exceptions (0.2.19)* :
+  - *GDT* (`silex_trap::gdt`) : nul, code et données du noyau (`0x08`,
+    `0x10`), données puis code utilisateur (`0x18`, `0x20`), TSS (`0x28`,
+    16 octets) — l'ordre de `SYSCALL` (`SS = CS + 8`) et de `SYSRET`
+    (base `0x10` : `SS = base + 8`, `CS = base + 16`). Dans `.data` et non
+    plus `.rodata` : `ltr` écrit le bit « occupé » du descripteur du TSS
+    (SDM vol. 3A, `LTR`) ; coût si c'était faux : une faute au chargement
+    du TSS, vue au premier démarrage.
+  - *TSS* : piles de secours seulement (pas de `RSP0` avant le jalon 1.5),
+    base de la carte des ports au-delà de la limite (aucun port permis hors
+    du niveau 0). IST1 double faute, IST2 NMI, IST3 erreur machine : trois
+    piles de 16 Kio prises dans l'allocateur de trames et projetées à
+    `0xFFFF_FFFF_E000_0000 + i × 20 Kio`, chacune au-dessus d'une page de
+    garde jamais projetée (vérifié au démarrage). Avant leur création
+    (après le tas), une exception est servie sur la pile courante ; un
+    débordement de pile à ce moment-là finirait encore en triple faute.
+  - *IDT* dans `.data`, 256 portes d'interruption (type `0xE` : le
+    processeur masque les interruptions à l'entrée), niveau 0. Points
+    d'entrée produits par `global_asm!` (macro et `.irp` : 256 points de
+    16 octets alignés, table de leurs adresses en `.rodata`) ; la liste
+    des exceptions à code d'erreur (`ERROR_CODE_VECTORS`, 8, 10 à 14, 17,
+    21 d'après la table 7-1 du SDM) est passée telle quelle à l'assembleur
+    par des opérandes `const`, et un écart décale le cadre de 8 octets, ce
+    que `trap` détecte (cadre non aligné sur 16 : panique). Chemin commun :
+    15 registres empilés, `TrapFrame` de 176 octets (format testé dans
+    `silex-trap`), `cld`, appel de `trap(&mut TrapFrame)` pile alignée,
+    restauration, `iretq`. Cible sans zone rouge ni SSE (vérifié dans sa
+    spécification) : rien d'autre à sauver.
+  - *Exception = panique décrite* (`silex_trap::describe`) : `<nom> at rip
+    <adresse>`, code d'erreur s'il y en a un, et pour une faute de page le
+    sens du code (`not present`/`protection violation`, `read`/`write`/
+    `instruction fetch`, `supervisor`/`user`, bits rares) et `cr2`. Une
+    faute de page ou double faute dont `cr2` est dans la garde de la pile
+    du noyau est annoncée `kernel stack overflow`. Panique, et non reprise :
+    une exception dans le noyau est un bogue.
+  - *Autotest* à chaque démarrage : `int3`, cadre relu (`rip` de reprise,
+    `cs` du noyau, `rax` sentinelle) et registres restaurés après la
+    reprise ; `traps: ok`.
+  - *Règle des gestionnaires* (plus stricte que celle des verrous
+    ci-dessous, qui suffirait contre l'interblocage) : un gestionnaire
+    d'interruption n'alloue rien et ne prend aucun verrou ; il ne touche
+    que des atomiques et des registres du matériel. Coût si c'était trop
+    strict : un gestionnaire qui devrait allouer passera par un travail
+    différé (notification), ce que le jalon 1.6 prévoit de toute façon.
 - **Ordonnanceur** : préemptif, priorités fixes, tourniquet à priorité égale,
   une file par cœur. Structures par cœur dès le jalon 1.5, même si un seul
   cœur démarre avant 1.8.
@@ -1024,9 +1073,10 @@ de plusieurs Gio par processus, à vérifier au jalon 1.5.
     masquées les garde donc masquées, et les gardes se rendent dans
     l'ordre inverse de leur prise. Conséquence pour le jalon 1.3 : un
     gestionnaire d'interruption n'interrompt jamais, sur son cœur, un code
-    qui tient un verrou ; il peut allouer (trames, tas, projections) sans
-    interblocage, mais ne doit jamais bloquer (ni attendre un événement,
-    ni dormir). Contrôle de démarrage silencieux
+    qui tient un verrou ; il pourrait donc allouer sans interblocage, mais
+    le jalon 1.3 l'interdit (règle des gestionnaires, section
+    « Interruptions ») et il ne doit jamais bloquer (ni attendre un
+    événement, ni dormir). Contrôle de démarrage silencieux
     (`sync::check_interrupt_masking`) : interruptions masquées avant,
     pendant et après la tenue d'un verrou ; le rétablissement d'un drapeau
     levé ne sera éprouvé qu'au jalon 1.3, quand les interruptions seront

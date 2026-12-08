@@ -1,6 +1,6 @@
-//! Autotests de la mémoire réservés à des scénarios de test, chacun derrière
-//! sa fonctionnalité cargo : ils épuisent volontairement une ressource, ce
-//! qu'un démarrage ordinaire ne fait jamais.
+//! Autotests réservés à des scénarios de test, chacun derrière sa
+//! fonctionnalité cargo : ils épuisent volontairement une ressource ou
+//! provoquent une exception, ce qu'un démarrage ordinaire ne fait jamais.
 
 #[cfg(any(feature = "selftest-oom", feature = "selftest-heap-guard"))]
 use core::alloc::Layout;
@@ -15,7 +15,13 @@ use silex_heap::PAGE;
 
 #[cfg(any(feature = "selftest-oom", feature = "selftest-heap-guard"))]
 use crate::frames;
-#[cfg(any(feature = "selftest-oom", feature = "selftest-heap-guard"))]
+#[cfg(any(
+    feature = "selftest-oom",
+    feature = "selftest-heap-guard",
+    feature = "selftest-page-fault",
+    feature = "selftest-divide-error",
+    feature = "selftest-stack-overflow"
+))]
 use crate::println;
 
 /// Scénario `oom` : alloue des trames une à une jusqu'au refus de
@@ -139,4 +145,67 @@ pub fn heap_guard() {
         panic!("heap-guard: pages or frames not returned");
     }
     println!("heap-guard: all pages returned");
+}
+
+/// Scénario `page-fault` : lit l'octet qui suit la région du tas, jamais
+/// projeté (le scénario `heap-guard` le vérifie) ; la faute de page doit
+/// être décrite, `cr2` compris, et arrêter QEMU en échec.
+#[cfg(feature = "selftest-page-fault")]
+pub fn page_fault() {
+    use crate::layout::{KERNEL_HEAP_BASE, KERNEL_HEAP_MAX};
+
+    println!(
+        "page-fault: reading {:#x}",
+        KERNEL_HEAP_BASE + KERNEL_HEAP_MAX
+    );
+    // SAFETY: lecture volontairement hors de toute donnée Rust, d'une
+    // adresse canonique de la moitié haute que rien ne projette : elle
+    // faute toujours, et la faute de page finit en panique décrite.
+    let _ = unsafe { ((KERNEL_HEAP_BASE + KERNEL_HEAP_MAX) as *const u8).read_volatile() };
+    println!("page-fault: NOT FAULTED");
+}
+
+/// Scénario `divide-error` : `div` par zéro ; l'exception doit être
+/// décrite et arrêter QEMU en échec.
+#[cfg(feature = "selftest-divide-error")]
+pub fn divide_error() {
+    println!("divide-error: dividing by zero");
+    // SAFETY: `div ecx` avec `ecx = 0` lève `#DE` avant d'écrire quoi que
+    // ce soit ; les registres touchés sont déclarés. Ni mémoire ni pile.
+    unsafe {
+        core::arch::asm!(
+            "xor edx, edx",
+            "mov eax, 1",
+            "xor ecx, ecx",
+            "div ecx",
+            out("eax") _,
+            out("ecx") _,
+            out("edx") _,
+            options(nomem, nostack),
+        );
+    }
+    println!("divide-error: NOT FAULTED");
+}
+
+/// Scénario `stack-overflow` : récursion sans fin, 512 octets de pile par
+/// appel, jusqu'à la page de garde de la pile du noyau ; la faute ne
+/// pouvant être empilée sur cette pile, le processeur lève une double
+/// faute, servie sur sa pile de secours et décrite.
+#[cfg(feature = "selftest-stack-overflow")]
+pub fn stack_overflow() {
+    println!("stack-overflow: recursing");
+    let depth = recurse(0);
+    println!("stack-overflow: NOT FAULTED ({depth})");
+}
+
+/// Appel récursif dont le compilateur ne peut ni supprimer le cadre ni
+/// faire une boucle : le tableau passe par `black_box`, la condition aussi.
+#[cfg(feature = "selftest-stack-overflow")]
+fn recurse(depth: u64) -> u64 {
+    let frame = core::hint::black_box([depth; 64]);
+    if core::hint::black_box(true) {
+        recurse(depth + 1) + frame[0]
+    } else {
+        frame[1]
+    }
 }

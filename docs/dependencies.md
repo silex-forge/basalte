@@ -117,6 +117,9 @@ tierce elles-mêmes, testées sur l'hôte et sous Miri par `cargo xtask check`.
   (`PhysAddr`).
 - **`silex-heap`** (`lib/heap`) : logique du tas du noyau ; dépend de
   `silex-arch` (`PAGE_SIZE`).
+- **`silex-trap`** (`lib/trap`) : exceptions et interruptions sans
+  matériel (cadre de trappe, décodage, descripteurs) ; aucune dépendance.
+  Utilisée par le noyau.
 - **`silex-uart16550`** (`lib/uart16550`) et **`silex-bootmenu`**
   (`lib/bootmenu`) : aucune dépendance.
 

@@ -6,6 +6,7 @@
 extern crate alloc;
 
 mod console;
+mod cpu;
 mod exit;
 mod frames;
 mod heap;
@@ -15,6 +16,7 @@ mod port;
 mod selftest;
 mod sync;
 mod takeover;
+mod trap;
 mod vmm;
 
 use core::fmt::Write;
@@ -34,8 +36,8 @@ const BYTES_PER_MIB: u64 = 1024 * 1024;
 /// Point d'entrée, appelé par le chargeur avec `rsp = KERNEL_STACK_TOP - 8`
 /// (adresse de retour nulle empilée, comme après un `call`), interruptions
 /// coupées et NX actif. Commence par reprendre la main sur le processeur
-/// (GDT, IDT, retrait de la moitié basse) : ensuite, plus rien de la moitié
-/// basse n'est accessible.
+/// (GDT, TSS, IDT, retrait de la moitié basse) : ensuite, plus rien de la
+/// moitié basse n'est accessible, et toute exception est décrite.
 ///
 /// `boot_info` arrive en pointeur brut : sa signature et sa version sont lues
 /// champ par champ avant qu'une référence `&BootInfo` n'existe (voir
@@ -109,6 +111,15 @@ pub extern "sysv64" fn _start(boot_info: *const BootInfo) -> ! {
     selftest::oom();
     #[cfg(feature = "selftest-heap-guard")]
     selftest::heap_guard();
+    trap::init_ist_stacks();
+    trap::self_test();
+    println!("traps: ok");
+    #[cfg(feature = "selftest-page-fault")]
+    selftest::page_fault();
+    #[cfg(feature = "selftest-divide-error")]
+    selftest::divide_error();
+    #[cfg(feature = "selftest-stack-overflow")]
+    selftest::stack_overflow();
     println!("boot: ok");
     exit_qemu(ExitCode::Success)
 }

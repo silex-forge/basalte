@@ -1,0 +1,477 @@
+//! Exceptions et interruptions x86_64, sans accès au matériel : format du
+//! cadre de trappe ([`TrapFrame`]) que le chemin commun des points d'entrée
+//! du noyau construit, décodage des exceptions (nom, code d'erreur, bits du
+//! code d'une faute de page) et description d'une faute, attribution des
+//! vecteurs et des piles de secours, encodage des descripteurs de la GDT,
+//! de l'IDT et du TSS.
+//!
+//! Références : Intel SDM, vol. 3A (253668-093) — tableau 7-1 (exceptions),
+//! figure 7-11 (code d'erreur d'une faute de page), figure 7-8 (portes de
+//! l'IDT en mode 64 bits), 7.14.2 (cadre empilé), 7.14.5 (IST), figure 10-4
+//! (descripteur de TSS), figure 10-11 (TSS 64 bits), tableau 3-2 (types des
+//! descripteurs système) ; vol. 2B, `SYSCALL` et `SYSRET` (ordre des
+//! sélecteurs).
+#![no_std]
+#![forbid(unsafe_code)]
+
+use core::fmt;
+
+// --- Cadre de trappe -------------------------------------------------------
+
+/// Registres sauvés par le chemin commun des points d'entrée, puis vecteur,
+/// code d'erreur (réel, ou 0 poussé par le point d'entrée quand le
+/// processeur n'en empile pas) et cadre empilé par le processeur.
+///
+/// Ordre en mémoire, de l'adresse la plus basse à la plus haute : l'inverse
+/// des `push` du chemin commun (`rax` poussé le premier, `r15` le dernier),
+/// puis ce que le point d'entrée et le processeur ont poussé avant.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TrapFrame {
+    pub r15: u64,
+    pub r14: u64,
+    pub r13: u64,
+    pub r12: u64,
+    pub r11: u64,
+    pub r10: u64,
+    pub r9: u64,
+    pub r8: u64,
+    pub rbp: u64,
+    pub rdi: u64,
+    pub rsi: u64,
+    pub rdx: u64,
+    pub rcx: u64,
+    pub rbx: u64,
+    pub rax: u64,
+    /// Numéro du vecteur, poussé par le point d'entrée.
+    pub vector: u64,
+    /// Code d'erreur du processeur, ou 0.
+    pub error_code: u64,
+    pub rip: u64,
+    pub cs: u64,
+    pub rflags: u64,
+    pub rsp: u64,
+    pub ss: u64,
+}
+
+/// Registres généraux sauvés par le chemin commun (tous sauf `rsp`).
+pub const SAVED_REGISTERS: usize = 15;
+
+/// Taille de [`TrapFrame`] : 22 mots de 8 octets, multiple de 16 — le
+/// processeur aligne la pile sur 16 octets avant d'empiler son cadre
+/// (SDM vol. 3A, 7.14.2), qui fait 48 octets avec le code d'erreur ; le
+/// vecteur et les 15 registres en ajoutent 128 : la pile reste alignée sur
+/// 16 octets pour l'appel de la fonction Rust.
+pub const TRAP_FRAME_SIZE: usize = 22 * 8;
+
+const _: () = assert!(size_of::<TrapFrame>() == TRAP_FRAME_SIZE);
+
+// --- Exceptions ------------------------------------------------------------
+
+/// Vecteur de la double faute (`#DF`).
+pub const DOUBLE_FAULT: u8 = 8;
+/// Vecteur de l'interruption non masquable.
+pub const NMI: u8 = 2;
+/// Vecteur de l'erreur machine (`#MC`).
+pub const MACHINE_CHECK: u8 = 18;
+/// Vecteur de la faute de page (`#PF`).
+pub const PAGE_FAULT: u8 = 14;
+/// Vecteur du point d'arrêt (`int3`, `#BP`).
+pub const BREAKPOINT: u8 = 3;
+
+/// Une exception du processeur (vecteurs 0 à 31).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Exception {
+    /// Mnémonique du SDM (`#PF`…), `--` pour une exception sans mnémonique.
+    pub mnemonic: &'static str,
+    /// Nom écrit dans la panique.
+    pub name: &'static str,
+    /// Le processeur empile un code d'erreur.
+    pub error_code: bool,
+}
+
+/// Vecteurs des exceptions pour lesquelles le processeur empile un code
+/// d'erreur (SDM vol. 3A, tableau 7-1) : `#DF`, `#TS`, `#NP`, `#SS`, `#GP`,
+/// `#PF`, `#AC`, `#CP`. Les points d'entrée du noyau en suivent la même
+/// liste ; un écart décale le cadre, ce que le noyau détecte (pile mal
+/// alignée).
+pub const ERROR_CODE_VECTORS: [u8; 8] = [8, 10, 11, 12, 13, 14, 17, 21];
+
+const fn exc(mnemonic: &'static str, name: &'static str, error_code: bool) -> Exception {
+    Exception {
+        mnemonic,
+        name,
+        error_code,
+    }
+}
+
+/// Exceptions 0 à 21 (SDM vol. 3A, tableau 7-1) ; 22 à 31 sont réservées.
+const EXCEPTIONS: [Exception; 22] = [
+    exc("#DE", "divide error", false),
+    exc("#DB", "debug exception", false),
+    exc("NMI", "non-maskable interrupt", false),
+    exc("#BP", "breakpoint", false),
+    exc("#OF", "overflow", false),
+    exc("#BR", "bound range exceeded", false),
+    exc("#UD", "invalid opcode", false),
+    exc("#NM", "device not available", false),
+    exc("#DF", "double fault", true),
+    exc("--", "coprocessor segment overrun", false),
+    exc("#TS", "invalid TSS", true),
+    exc("#NP", "segment not present", true),
+    exc("#SS", "stack-segment fault", true),
+    exc("#GP", "general protection fault", true),
+    exc("#PF", "page fault", true),
+    exc("--", "reserved exception", false),
+    exc("#MF", "x87 floating-point error", false),
+    exc("#AC", "alignment check", true),
+    exc("#MC", "machine check", false),
+    exc("#XM", "SIMD floating-point exception", false),
+    exc("#VE", "virtualization exception", false),
+    exc("#CP", "control protection exception", true),
+];
+
+/// L'exception du vecteur `vector`, `None` au-delà de 31 (interruption).
+/// Les vecteurs 22 à 31, réservés par Intel, sont décrits comme une
+/// exception réservée, sans code d'erreur.
+pub fn exception(vector: u8) -> Option<Exception> {
+    match vector {
+        0..=21 => Some(EXCEPTIONS[usize::from(vector)]),
+        22..=31 => Some(exc("--", "reserved exception", false)),
+        _ => None,
+    }
+}
+
+/// Vrai si le processeur empile un code d'erreur pour `vector`.
+pub fn has_error_code(vector: u8) -> bool {
+    exception(vector).is_some_and(|e| e.error_code)
+}
+
+/// Code d'erreur d'une faute de page (SDM vol. 3A, figure 7-11).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PageFaultError(pub u64);
+
+impl PageFaultError {
+    fn bit(self, n: u32) -> bool {
+        self.0 & (1 << n) != 0
+    }
+    /// P : violation de droits sur une page présente (sinon page absente).
+    pub fn present(self) -> bool {
+        self.bit(0)
+    }
+    /// W/R : accès en écriture (sinon en lecture).
+    pub fn write(self) -> bool {
+        self.bit(1)
+    }
+    /// U/S : accès en mode utilisateur (sinon superviseur).
+    pub fn user(self) -> bool {
+        self.bit(2)
+    }
+    /// RSVD : bit réservé à 1 dans une entrée de table.
+    pub fn reserved_bit(self) -> bool {
+        self.bit(3)
+    }
+    /// I/D : lecture d'instruction.
+    pub fn instruction_fetch(self) -> bool {
+        self.bit(4)
+    }
+    /// PK : clé de protection.
+    pub fn protection_key(self) -> bool {
+        self.bit(5)
+    }
+    /// SS : accès à une pile fantôme.
+    pub fn shadow_stack(self) -> bool {
+        self.bit(6)
+    }
+    /// HLAT : pendant la pagination HLAT.
+    pub fn hlat(self) -> bool {
+        self.bit(7)
+    }
+    /// SGX : contrôle d'accès propre à SGX.
+    pub fn sgx(self) -> bool {
+        self.bit(15)
+    }
+}
+
+impl fmt::Display for PageFaultError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let cause = if self.present() {
+            "protection violation"
+        } else {
+            "not present"
+        };
+        let access = if self.instruction_fetch() {
+            "instruction fetch"
+        } else if self.write() {
+            "write"
+        } else {
+            "read"
+        };
+        let mode = if self.user() { "user" } else { "supervisor" };
+        write!(f, "{cause}, {access}, {mode}")?;
+        for (set, name) in [
+            (self.reserved_bit(), "reserved bit"),
+            (self.protection_key(), "protection key"),
+            (self.shadow_stack(), "shadow stack"),
+            (self.hlat(), "HLAT"),
+            (self.sgx(), "SGX"),
+        ] {
+            if set {
+                write!(f, ", {name}")?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Description d'une trappe fatale, écrite par la panique du noyau :
+/// `<nom> at rip <rip>[, error <code>[ (<bits d'une faute de page>)]][, cr2
+/// <cr2>]` ; une interruption qui n'est pas une exception est nommée par
+/// son vecteur.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Description {
+    vector: u64,
+    error_code: u64,
+    rip: u64,
+    cr2: u64,
+}
+
+/// Description de la trappe `frame` ; `cr2` (adresse fautive) n'est écrit
+/// que pour une faute de page.
+pub fn describe(frame: &TrapFrame, cr2: u64) -> Description {
+    Description {
+        vector: frame.vector,
+        error_code: frame.error_code,
+        rip: frame.rip,
+        cr2,
+    }
+}
+
+impl fmt::Display for Description {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let exception = u8::try_from(self.vector).ok().and_then(exception);
+        let Some(e) = exception else {
+            return write!(
+                f,
+                "unexpected interrupt (vector {}) at rip {:#x}",
+                self.vector, self.rip
+            );
+        };
+        write!(f, "{} at rip {:#x}", e.name, self.rip)?;
+        if e.error_code {
+            write!(f, ", error {:#x}", self.error_code)?;
+        }
+        if self.vector == u64::from(PAGE_FAULT) {
+            write!(
+                f,
+                " ({}), cr2 {:#x}",
+                PageFaultError(self.error_code),
+                self.cr2
+            )?;
+        }
+        Ok(())
+    }
+}
+
+/// Vrai si la trappe `vector` vient sans doute d'un débordement de pile :
+/// faute de page, ou double faute (la faute de page n'a pas pu être
+/// empilée), dont l'adresse fautive `cr2` est dans la page de garde qui
+/// commence à `guard`.
+pub fn is_stack_overflow(vector: u8, cr2: u64, guard: u64) -> bool {
+    (vector == PAGE_FAULT || vector == DOUBLE_FAULT) && cr2 >= guard && cr2 - guard < 4096
+}
+
+// --- Vecteurs --------------------------------------------------------------
+
+/// Vecteur de la minuterie de l'APIC local.
+pub const TIMER_VECTOR: u8 = 32;
+/// Premier vecteur libre pour les interruptions MSI des jalons suivants.
+pub const FIRST_FREE_VECTOR: u8 = 33;
+/// Dernier vecteur libre.
+pub const LAST_FREE_VECTOR: u8 = 254;
+/// Vecteur des interruptions parasites de l'APIC local : ses quatre bits
+/// bas sont à 1, comme l'exigent les P6 et Pentium (SDM vol. 3A, 13.9).
+pub const SPURIOUS_VECTOR: u8 = 255;
+
+/// Rôle d'un vecteur.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VectorKind {
+    /// 0 à 31 : exceptions du processeur.
+    Exception,
+    /// 32 : minuterie de l'APIC local.
+    Timer,
+    /// 33 à 254 : libres (interruptions MSI à venir) ; inattendus.
+    Free,
+    /// 255 : interruption parasite de l'APIC local.
+    Spurious,
+}
+
+/// Rôle du vecteur `vector`.
+pub fn classify(vector: u8) -> VectorKind {
+    match vector {
+        0..=31 => VectorKind::Exception,
+        TIMER_VECTOR => VectorKind::Timer,
+        SPURIOUS_VECTOR => VectorKind::Spurious,
+        _ => VectorKind::Free,
+    }
+}
+
+/// Nombre de piles de secours (IST) : double faute, NMI, erreur machine.
+pub const IST_STACKS: usize = 3;
+
+/// Indice de la pile de secours (1 à 7 ; 0 = pas de changement de pile) de
+/// la porte du vecteur `vector` : 1 pour la double faute, 2 pour la NMI,
+/// 3 pour l'erreur machine. Ces trois-là peuvent survenir quand la pile
+/// courante est inutilisable (débordement, NMI au milieu d'un changement de
+/// pile).
+pub fn ist_index(vector: u8) -> u8 {
+    match vector {
+        DOUBLE_FAULT => 1,
+        NMI => 2,
+        MACHINE_CHECK => 3,
+        _ => 0,
+    }
+}
+
+// --- Descripteurs ----------------------------------------------------------
+
+/// Sélecteur du code du noyau (entrée 1).
+pub const KERNEL_CODE_SELECTOR: u16 = 0x08;
+/// Sélecteur des données du noyau (entrée 2) : `SYSCALL` charge
+/// `SS = STAR[47:32] + 8`, juste après le code du noyau.
+pub const KERNEL_DATA_SELECTOR: u16 = 0x10;
+/// Base des sélecteurs de `SYSRET` (`STAR[63:48]`) : `SYSRET` vers le mode
+/// 64 bits charge `SS = base + 8` et `CS = base + 16`, niveau 3 forcé.
+pub const SYSRET_BASE_SELECTOR: u16 = 0x10;
+/// Sélecteur des données utilisateur (entrée 3), sans son RPL.
+pub const USER_DATA_SELECTOR: u16 = 0x18;
+/// Sélecteur du code utilisateur 64 bits (entrée 4), sans son RPL.
+pub const USER_CODE_SELECTOR: u16 = 0x20;
+/// Sélecteur du TSS (entrées 5 et 6 : un descripteur système de 16 octets).
+pub const TSS_SELECTOR: u16 = 0x28;
+/// Entrées de la GDT.
+pub const GDT_ENTRIES: usize = 7;
+
+/// Descripteur de segment plat (base 0, limite 0xFFFFF, granularité de
+/// 4 Kio, présent, accédé) de niveau `dpl` : `type_bits` dans les bits 40
+/// à 43, drapeaux `L`/`D` dans les bits 53 et 54.
+const fn flat(type_bits: u64, dpl: u8, long: bool) -> u64 {
+    let size = if long { 1 << 53 } else { 1 << 54 };
+    0xFFFF                          // limite 15:0
+        | (type_bits << 40)
+        | (1 << 44)                 // S : code ou données
+        | ((dpl as u64 & 3) << 45)
+        | (1 << 47)                 // P
+        | (0xF << 48)               // limite 19:16
+        | size
+        | (1 << 55) // G
+}
+
+/// Descripteur de code 64 bits (`L = 1`, `D = 0`), exécution et lecture,
+/// accédé, de niveau `dpl`.
+pub const fn code_descriptor(dpl: u8) -> u64 {
+    flat(0xB, dpl, true)
+}
+
+/// Descripteur de données, lecture et écriture, accédé, de niveau `dpl`.
+pub const fn data_descriptor(dpl: u8) -> u64 {
+    flat(0x3, dpl, false)
+}
+
+/// Taille d'un [`Tss`] : sa limite est `TSS_SIZE - 1`.
+pub const TSS_SIZE: usize = 104;
+
+/// Descripteur du TSS (16 octets) : TSS 64 bits disponible (type 9),
+/// présent, niveau 0, base `base`, limite `TSS_SIZE - 1` (SDM vol. 3A,
+/// figure 10-4).
+pub const fn tss_descriptor(base: u64) -> [u64; 2] {
+    let limit = (TSS_SIZE - 1) as u64;
+    let low = (limit & 0xFFFF)
+        | ((base & 0xFF_FFFF) << 16)
+        | (0x9 << 40)
+        | (1 << 47)
+        | (((limit >> 16) & 0xF) << 48)
+        | (((base >> 24) & 0xFF) << 56);
+    [low, base >> 32]
+}
+
+/// GDT du noyau, dans l'ordre qu'exigent `SYSCALL` et `SYSRET` : nul, code
+/// et données du noyau, données puis code utilisateur, puis le TSS dont la
+/// base est `tss_base`.
+pub const fn gdt(tss_base: u64) -> [u64; GDT_ENTRIES] {
+    let [tss_low, tss_high] = tss_descriptor(tss_base);
+    [
+        0,
+        code_descriptor(0),
+        data_descriptor(0),
+        data_descriptor(3),
+        code_descriptor(3),
+        tss_low,
+        tss_high,
+    ]
+}
+
+/// TSS 64 bits (SDM vol. 3A, figure 10-11) : piles des niveaux 0 à 2,
+/// piles de secours (IST1 à IST7), base de la carte des ports.
+#[repr(C, packed(4))]
+#[derive(Debug, Clone, Copy)]
+pub struct Tss {
+    reserved0: u32,
+    /// `RSP0` à `RSP2`.
+    pub rsp: [u64; 3],
+    reserved1: u64,
+    /// `IST1` à `IST7` : sommets (exclus) des piles de secours.
+    pub ist: [u64; 7],
+    reserved2: u64,
+    reserved3: u16,
+    /// Décalage de la carte des ports d'E/S depuis la base du TSS.
+    pub iomap_base: u16,
+}
+
+const _: () = assert!(size_of::<Tss>() == TSS_SIZE);
+
+impl Tss {
+    /// TSS dont les piles de secours sont `ist`, sans pile de niveau 0 à 2
+    /// (aucun passage du mode utilisateur au noyau avant le jalon 1.5) et
+    /// sans carte des ports : sa base est la taille du TSS, au-delà de la
+    /// limite du segment, si bien que tout accès aux ports hors du niveau 0
+    /// est refusé.
+    pub const fn new(ist: [u64; 7]) -> Self {
+        Self {
+            reserved0: 0,
+            rsp: [0; 3],
+            reserved1: 0,
+            ist,
+            reserved2: 0,
+            reserved3: 0,
+            iomap_base: TSS_SIZE as u16,
+        }
+    }
+}
+
+/// Type d'une porte d'interruption 64 bits : le processeur masque les
+/// interruptions (`IF = 0`) à l'entrée.
+const INTERRUPT_GATE: u64 = 0xE;
+
+/// Porte d'interruption 64 bits (16 octets) vers `handler`, dans le
+/// segment de code `selector`, niveau 0, présente, pile de secours `ist`
+/// (0 : pas de changement de pile) — SDM vol. 3A, figure 7-8.
+///
+/// # Panics
+///
+/// Si `ist` dépasse 7 : le champ n'a que trois bits.
+pub const fn interrupt_gate(handler: u64, selector: u16, ist: u8) -> [u64; 2] {
+    assert!(ist <= 7, "IST index beyond 7");
+    let low = (handler & 0xFFFF)
+        | ((selector as u64) << 16)
+        | ((ist as u64) << 32)
+        | (INTERRUPT_GATE << 40)
+        | (1 << 47)
+        | (((handler >> 16) & 0xFFFF) << 48);
+    [low, handler >> 32]
+}
+
+#[cfg(test)]
+extern crate std;
+#[cfg(test)]
+mod tests;

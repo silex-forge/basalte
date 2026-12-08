@@ -18,7 +18,7 @@ sable). Tout le système est localisable et multi-fil partout où c'est
 possible ; quand deux exigences s'opposent, l'ordre tranche : sécurité,
 performance, légèreté, qualité, stabilité, beauté.
 
-**État : 0.2.18 — jalon 1.2 terminé.** Les jalons 1.1 (démarrage) et 1.2
+**État : 0.2.19 — jalon 1.2 terminé.** Les jalons 1.1 (démarrage) et 1.2
 (mémoire du noyau), premiers des huit de l'étape 1, sont terminés : 0.1.0
 est publiée sur GitHub, 0.2.5 (fin du jalon 1.2) et les versions
 suivantes sont locales — rien d'autre n'est poussé avant que le bureau
@@ -47,6 +47,11 @@ de fichiers : le noyau affiche ses contrôles puis arrête la machine.
   moitié basse de l'espace d'adressage, vérifie ses tables de pages réelles,
   puis arrête QEMU avec le code de succès ; une panique s'affiche sur le
   port série et arrête QEMU en échec.
+- **Exceptions décrites** (jalon 1.3, en cours) : GDT complète, TSS avec
+  trois piles de secours gardées, IDT de 256 portes ; toute exception du
+  processeur est décrite sur le port série (nom, `rip`, code d'erreur,
+  `cr2`) au lieu d'une triple faute, débordement de la pile du noyau
+  compris ; autotest du point d'arrêt à chaque démarrage (`traps: ok`).
 - **Mémoire du noyau** : allocateur de trames physiques (buddy binaire,
   `silex-frame-alloc`), projection et retrait de pages dans ses propres
   tables (avec invalidation de la TLB), tas de 16 Mio agrandi à la demande
@@ -55,8 +60,8 @@ de fichiers : le noyau affiche ses contrôles puis arrête la machine.
   rendu.
 - **Vérification automatique** : une commande, `cargo xtask check`, enchaîne
   formatage, clippy, tests sur l'hôte, vérification du manuel, Miri et
-  29 scénarios QEMU qui démarrent réellement Silex et lisent sa sortie
-  série (dont un avec 8 Gio de mémoire) ; un 30e scénario, lent, éprouve
+  32 scénarios QEMU qui démarrent réellement Silex et lisent sa sortie
+  série (dont un avec 8 Gio de mémoire) ; un 33e scénario, lent, éprouve
   le chien de garde du micrologiciel.
 - **Archive de la partition de démarrage** (`cargo xtask dist`). La porte
   de qualité est locale : `cargo xtask check`, la suite aussi sans KVM
@@ -108,7 +113,7 @@ particuliers) :
 ```text
 BdsDxe: loading Boot0002 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
 BdsDxe: starting Boot0002 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
-silex 0.2.18
+silex 0.2.19
 memory: 249 MiB usable
 paging: lower half unmapped
 paging: physmap aliases checked (27 pages)
@@ -169,13 +174,14 @@ soit, et affichent toutes les erreurs ensemble, une par ligne.
 | Dossier | Crate | Rôle |
 |---|---|---|
 | `boot/` | `silex-boot` | Chargeur UEFI : menu, lecture et projection du noyau, carte mémoire, passage de relais. |
-| `kernel/` | `silex-kernel` | Noyau : prise de contrôle du processeur, console série, panique, arrêt de QEMU. |
+| `kernel/` | `silex-kernel` | Noyau : prise de contrôle du processeur, exceptions, mémoire, console série, panique, arrêt de QEMU. |
 | `lib/arch/` | `silex-arch` | Constantes de la machine et du périphérique de test `isa-debug-exit` de QEMU. |
 | `lib/boot-info/` | `silex-boot-info` | Contrat entre le chargeur et le noyau : `BootInfo` et régions mémoire. |
 | `lib/bootmenu/` | `silex-bootmenu` | Logique du menu de démarrage : entrées `Boot####`, `BootOrder`, machine à états, texte affiché. |
 | `lib/elf/` | `silex-elf` | Lecture validée d'un exécutable ELF64 x86-64. |
 | `lib/frame-alloc/` | `silex-frame-alloc` | Allocateur de trames physiques par compagnons (buddy), métadonnées fournies par l'appelant. |
 | `lib/heap/` | `silex-heap` | Tas par classes de taille sur une région virtuelle bornée, mémoire abstraite par un trait. |
+| `lib/trap/` | `silex-trap` | Exceptions et interruptions sans matériel : cadre de trappe, décodage et description des exceptions, descripteurs de la GDT, du TSS et de l'IDT. |
 | `lib/paging/` | `silex-paging` | Adresses typées, tables de pages à 4 niveaux, projection de la mémoire physique. |
 | `lib/uart16550/` | `silex-uart16550` | Pilote du port série UART 16550. |
 | `test/testos/` | `silex-testos` | Application UEFI de test qui joue « l'autre système » ; jamais livrée. |
@@ -211,7 +217,7 @@ répartis :
 |---|---|---|
 | 1.1 | Espace de travail, `xtask`, chargeur UEFI et menu de démarrage, noyau qui écrit sur le port série, banc de test QEMU | fait (version 0.1.0, publiée) |
 | 1.2 | Allocateur de pages physiques, tables de pages, tas du noyau | fait (version 0.2.5, locale) |
-| 1.3 | GDT, IDT, exceptions, APIC local, minuterie | à faire |
+| 1.3 | GDT, IDT, exceptions, APIC local, minuterie | en cours (exceptions décrites) |
 | 1.4 | Objets du noyau, table de capacités, quotas ; étiquettes de 64 bits, `handle_info`, modes de cache, arène DMA, message MSI, comptes de pages (N1–N3, N7, N9, N11, N12) | à faire |
 | 1.5 | Mode utilisateur, appels système, processus, ordonnanceur ; heure UTC, budget de processeur, priorités, stockage local aux fils, attente par adresse (N5, N8, N11, N13, N16–N18) | à faire |
 | 1.6 | Messages, mémoire partagée, notifications, interruptions ; échéances, `PeerClosed`, révocation par étiquette, plusieurs fils en réception (N4, N6, N15, N19) | à faire |
@@ -339,7 +345,7 @@ manuel à jour), vérifiée par la porte de qualité locale.
   [1.1](docs/plans/2026-12-07-silex-jalon-1.1-demarrage.md) et
   [1.2](docs/plans/2026-12-07-silex-jalon-1.2-memoire.md) (faits),
   [1.3](docs/plans/2026-12-07-silex-jalon-1.3-interruptions.md)
-  (exceptions, interruptions, minuterie : prochain jalon).
+  (exceptions, interruptions, minuterie : en cours).
 - [Journal des versions](CHANGELOG.md).
 
 ## Licence

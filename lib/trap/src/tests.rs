@@ -1,0 +1,322 @@
+use core::mem::{offset_of, size_of};
+use std::string::ToString;
+
+use super::*;
+
+// --- Cadre de trappe -------------------------------------------------------
+
+#[test]
+fn the_trap_frame_is_the_pushed_registers_then_vector_error_and_cpu_frame() {
+    // Ordre inverse des `push` du chemin commun : le dernier poussé (r15)
+    // est à l'adresse la plus basse.
+    let order = [
+        offset_of!(TrapFrame, r15),
+        offset_of!(TrapFrame, r14),
+        offset_of!(TrapFrame, r13),
+        offset_of!(TrapFrame, r12),
+        offset_of!(TrapFrame, r11),
+        offset_of!(TrapFrame, r10),
+        offset_of!(TrapFrame, r9),
+        offset_of!(TrapFrame, r8),
+        offset_of!(TrapFrame, rbp),
+        offset_of!(TrapFrame, rdi),
+        offset_of!(TrapFrame, rsi),
+        offset_of!(TrapFrame, rdx),
+        offset_of!(TrapFrame, rcx),
+        offset_of!(TrapFrame, rbx),
+        offset_of!(TrapFrame, rax),
+        offset_of!(TrapFrame, vector),
+        offset_of!(TrapFrame, error_code),
+        offset_of!(TrapFrame, rip),
+        offset_of!(TrapFrame, cs),
+        offset_of!(TrapFrame, rflags),
+        offset_of!(TrapFrame, rsp),
+        offset_of!(TrapFrame, ss),
+    ];
+    for (i, offset) in order.iter().enumerate() {
+        assert_eq!(*offset, i * 8, "champ n° {i}");
+    }
+    assert_eq!(size_of::<TrapFrame>(), TRAP_FRAME_SIZE);
+    assert_eq!(TRAP_FRAME_SIZE, 22 * 8);
+    assert_eq!(SAVED_REGISTERS, 15);
+    assert_eq!(offset_of!(TrapFrame, vector), SAVED_REGISTERS * 8);
+}
+
+#[test]
+fn the_trap_frame_keeps_the_stack_aligned_for_the_call() {
+    // Le processeur aligne la pile sur 16 octets avant d'empiler son cadre
+    // (SDM vol. 3A, 7.14.2) ; cadre du processeur (5 mots) + code d'erreur
+    // (réel ou fictif) = 48 octets, puis le vecteur et les 15 registres :
+    // la pile est alignée sur 16 au moment de l'appel de `trap`.
+    assert_eq!(TRAP_FRAME_SIZE % 16, 0);
+}
+
+// --- Exceptions ------------------------------------------------------------
+
+#[test]
+fn each_exception_has_its_name_and_mnemonic() {
+    let expected: [(u8, &str, &str); 22] = [
+        (0, "#DE", "divide error"),
+        (1, "#DB", "debug exception"),
+        (2, "NMI", "non-maskable interrupt"),
+        (3, "#BP", "breakpoint"),
+        (4, "#OF", "overflow"),
+        (5, "#BR", "bound range exceeded"),
+        (6, "#UD", "invalid opcode"),
+        (7, "#NM", "device not available"),
+        (8, "#DF", "double fault"),
+        (9, "--", "coprocessor segment overrun"),
+        (10, "#TS", "invalid TSS"),
+        (11, "#NP", "segment not present"),
+        (12, "#SS", "stack-segment fault"),
+        (13, "#GP", "general protection fault"),
+        (14, "#PF", "page fault"),
+        (15, "--", "reserved exception"),
+        (16, "#MF", "x87 floating-point error"),
+        (17, "#AC", "alignment check"),
+        (18, "#MC", "machine check"),
+        (19, "#XM", "SIMD floating-point exception"),
+        (20, "#VE", "virtualization exception"),
+        (21, "#CP", "control protection exception"),
+    ];
+    for (vector, mnemonic, name) in expected {
+        let e = exception(vector).unwrap();
+        assert_eq!((e.mnemonic, e.name), (mnemonic, name), "vecteur {vector}");
+    }
+}
+
+#[test]
+fn vectors_22_to_31_are_reserved_exceptions_and_32_up_are_not_exceptions() {
+    for vector in 22..32 {
+        let e = exception(vector).unwrap();
+        assert_eq!(e.name, "reserved exception", "vecteur {vector}");
+        assert!(!e.error_code, "vecteur {vector}");
+    }
+    for vector in 32..=255 {
+        assert!(exception(vector).is_none(), "vecteur {vector}");
+    }
+}
+
+#[test]
+fn exactly_the_exceptions_of_the_sdm_push_an_error_code() {
+    // SDM vol. 3A, tableau 7-1 : #DF, #TS, #NP, #SS, #GP, #PF, #AC, #CP.
+    let with_code = [8, 10, 11, 12, 13, 14, 17, 21];
+    for vector in 0..=255u8 {
+        assert_eq!(
+            has_error_code(vector),
+            with_code.contains(&vector),
+            "vecteur {vector}"
+        );
+    }
+    assert_eq!(ERROR_CODE_VECTORS, with_code);
+}
+
+#[test]
+fn page_fault_error_bits_are_decoded() {
+    let none = PageFaultError(0);
+    assert!(!none.present() && !none.write() && !none.user());
+    assert_eq!(none.to_string(), "not present, read, supervisor");
+
+    assert_eq!(
+        PageFaultError(0b10).to_string(),
+        "not present, write, supervisor"
+    );
+    assert_eq!(
+        PageFaultError(0b111).to_string(),
+        "protection violation, write, user"
+    );
+    assert_eq!(
+        PageFaultError(0b1_0001).to_string(),
+        "protection violation, instruction fetch, supervisor"
+    );
+    assert_eq!(
+        PageFaultError(0b1000).to_string(),
+        "not present, read, supervisor, reserved bit"
+    );
+    assert_eq!(
+        PageFaultError((1 << 5) | (1 << 6) | (1 << 7) | (1 << 15)).to_string(),
+        "not present, read, supervisor, protection key, shadow stack, HLAT, SGX"
+    );
+    let all = PageFaultError(0x80ff);
+    assert!(all.present() && all.write() && all.user());
+    assert!(all.reserved_bit() && all.instruction_fetch() && all.protection_key());
+    assert!(all.shadow_stack() && all.hlat() && all.sgx());
+}
+
+fn frame(vector: u64, error_code: u64, rip: u64) -> TrapFrame {
+    TrapFrame {
+        vector,
+        error_code,
+        rip,
+        ..TrapFrame::default()
+    }
+}
+
+#[test]
+fn a_fault_is_described_by_name_rip_error_code_and_cr2() {
+    let pf = frame(14, 0b10, 0xffff_ffff_8000_1234);
+    assert_eq!(
+        describe(&pf, 0xffff_ffff_d100_0000).to_string(),
+        "page fault at rip 0xffffffff80001234, error 0x2 (not present, write, supervisor), \
+         cr2 0xffffffffd1000000"
+    );
+    let de = frame(0, 0, 0xffff_ffff_8000_0010);
+    assert_eq!(
+        describe(&de, 0x1234).to_string(),
+        "divide error at rip 0xffffffff80000010"
+    );
+    let gp = frame(13, 0x18, 0x10);
+    assert_eq!(
+        describe(&gp, 0).to_string(),
+        "general protection fault at rip 0x10, error 0x18"
+    );
+    let df = frame(8, 0, 0x10);
+    assert_eq!(
+        describe(&df, 0).to_string(),
+        "double fault at rip 0x10, error 0x0"
+    );
+}
+
+#[test]
+fn an_interrupt_that_is_no_exception_is_described_by_its_vector() {
+    assert_eq!(
+        describe(&frame(77, 0, 0x10), 0).to_string(),
+        "unexpected interrupt (vector 77) at rip 0x10"
+    );
+}
+
+#[test]
+fn a_fault_on_the_stack_guard_page_is_a_stack_overflow() {
+    let guard = 0xffff_ffff_bffe_f000;
+    for vector in [PAGE_FAULT, DOUBLE_FAULT] {
+        assert!(is_stack_overflow(vector, guard, guard));
+        assert!(is_stack_overflow(vector, guard + 4095, guard));
+        assert!(!is_stack_overflow(vector, guard + 4096, guard));
+        assert!(!is_stack_overflow(vector, guard - 1, guard));
+    }
+    assert!(!is_stack_overflow(13, guard, guard));
+    // Pas de débordement de l'arithmétique en haut de l'espace.
+    assert!(!is_stack_overflow(PAGE_FAULT, 0, u64::MAX - 10));
+}
+
+// --- Vecteurs --------------------------------------------------------------
+
+#[test]
+fn vectors_are_exceptions_timer_free_or_spurious() {
+    for v in 0..32 {
+        assert_eq!(classify(v), VectorKind::Exception, "vecteur {v}");
+    }
+    assert_eq!(classify(32), VectorKind::Timer);
+    for v in 33..=254 {
+        assert_eq!(classify(v), VectorKind::Free, "vecteur {v}");
+    }
+    assert_eq!(classify(255), VectorKind::Spurious);
+    assert_eq!((TIMER_VECTOR, SPURIOUS_VECTOR), (32, 255));
+    assert_eq!((FIRST_FREE_VECTOR, LAST_FREE_VECTOR), (33, 254));
+    // Le vecteur parasite a ses quatre bits bas à 1 (exigence des P6 et
+    // Pentium, SDM vol. 3A, 13.9 ; sans effet ailleurs).
+    assert_eq!(SPURIOUS_VECTOR & 0x0f, 0x0f);
+}
+
+#[test]
+fn double_fault_nmi_and_machine_check_have_their_own_stacks() {
+    assert_eq!(ist_index(DOUBLE_FAULT), 1);
+    assert_eq!(ist_index(NMI), 2);
+    assert_eq!(ist_index(MACHINE_CHECK), 3);
+    for v in 0..=255u8 {
+        if ![DOUBLE_FAULT, NMI, MACHINE_CHECK].contains(&v) {
+            assert_eq!(ist_index(v), 0, "vecteur {v}");
+        }
+    }
+    assert_eq!(IST_STACKS, 3);
+}
+
+// --- Descripteurs ----------------------------------------------------------
+
+#[test]
+fn selectors_follow_the_order_syscall_and_sysret_require() {
+    // SYSCALL : CS = STAR[47:32], SS = STAR[47:32] + 8 ; SYSRET (64 bits) :
+    // SS = STAR[63:48] + 8, CS = STAR[63:48] + 16 (SDM vol. 2B).
+    assert_eq!(KERNEL_CODE_SELECTOR, 0x08);
+    assert_eq!(KERNEL_DATA_SELECTOR, KERNEL_CODE_SELECTOR + 8);
+    assert_eq!(USER_DATA_SELECTOR, SYSRET_BASE_SELECTOR + 8);
+    assert_eq!(USER_CODE_SELECTOR, SYSRET_BASE_SELECTOR + 16);
+    assert_eq!(TSS_SELECTOR, 0x28);
+    assert_eq!(GDT_ENTRIES, 7);
+}
+
+#[test]
+fn segment_descriptors_are_flat_64_bit_code_and_data() {
+    // Code : type 0xB (exécution/lecture, accédé), S, P, L = 1, D = 0, G.
+    assert_eq!(code_descriptor(0), 0x00AF_9B00_0000_FFFF);
+    assert_eq!(data_descriptor(0), 0x00CF_9300_0000_FFFF);
+    // Niveau 3 : DPL dans les bits 45 et 46.
+    assert_eq!(code_descriptor(3), 0x00AF_FB00_0000_FFFF);
+    assert_eq!(data_descriptor(3), 0x00CF_F300_0000_FFFF);
+}
+
+#[test]
+fn the_gdt_holds_null_kernel_user_and_tss_in_that_order() {
+    let base = 0xffff_ffff_8012_3456;
+    let gdt = gdt(base);
+    assert_eq!(gdt[0], 0);
+    assert_eq!(gdt[1], code_descriptor(0));
+    assert_eq!(gdt[2], data_descriptor(0));
+    assert_eq!(gdt[3], data_descriptor(3));
+    assert_eq!(gdt[4], code_descriptor(3));
+    let [low, high] = tss_descriptor(base);
+    assert_eq!((gdt[5], gdt[6]), (low, high));
+}
+
+#[test]
+fn the_tss_descriptor_is_a_present_available_64_bit_tss() {
+    let [low, high] = tss_descriptor(0x1122_3344_5566_7788);
+    // Limite 103 (taille - 1), base 23:0, type 9, P, base 31:24 ; mot haut :
+    // base 63:32, type du mot haut nul (SDM vol. 3A, figure 10-4).
+    assert_eq!(low & 0xffff, 103);
+    assert_eq!((low >> 16) & 0xff_ffff, 0x66_7788);
+    assert_eq!((low >> 40) & 0xf, 0x9);
+    assert_eq!((low >> 44) & 1, 0, "S nul : descripteur système");
+    assert_eq!((low >> 45) & 3, 0, "DPL 0");
+    assert_eq!((low >> 47) & 1, 1, "présent");
+    assert_eq!((low >> 48) & 0xf, 0, "limite 19:16");
+    assert_eq!((low >> 56) & 0xff, 0x55);
+    assert_eq!(high, 0x1122_3344);
+}
+
+#[test]
+fn the_tss_has_the_64_bit_layout() {
+    // SDM vol. 3A, figure 10-11.
+    assert_eq!(size_of::<Tss>(), 104);
+    assert_eq!(offset_of!(Tss, rsp), 4);
+    assert_eq!(offset_of!(Tss, ist), 36);
+    assert_eq!(offset_of!(Tss, iomap_base), 102);
+    let tss = Tss::new([1, 2, 3, 0, 0, 0, 0]);
+    let ist = tss.ist;
+    assert_eq!(ist, [1, 2, 3, 0, 0, 0, 0]);
+    let rsp = tss.rsp;
+    assert_eq!(rsp, [0; 3]);
+    // Pas de carte des ports : la base est au-delà de la limite.
+    let iomap = tss.iomap_base;
+    assert_eq!(iomap, 104);
+}
+
+#[test]
+fn an_interrupt_gate_points_to_its_handler_with_its_stack() {
+    let handler = 0xffff_ffff_8001_2345_u64;
+    let [low, high] = interrupt_gate(handler, KERNEL_CODE_SELECTOR, 2);
+    // SDM vol. 3A, figure 7-8.
+    assert_eq!(low & 0xffff, 0x2345);
+    assert_eq!((low >> 16) & 0xffff, u64::from(KERNEL_CODE_SELECTOR));
+    assert_eq!((low >> 32) & 0x7, 2, "IST");
+    assert_eq!((low >> 35) & 0x1f, 0);
+    assert_eq!((low >> 40) & 0xf, 0xE, "porte d'interruption 64 bits");
+    assert_eq!((low >> 44) & 1, 0);
+    assert_eq!((low >> 45) & 3, 0, "DPL 0");
+    assert_eq!((low >> 47) & 1, 1, "présente");
+    assert_eq!((low >> 48) & 0xffff, 0x8001);
+    assert_eq!(high, 0xffff_ffff);
+    // Le champ IST n'a que trois bits : un indice au-delà de 7 est refusé
+    // plutôt que tronqué en silence.
+    assert!(std::panic::catch_unwind(|| interrupt_gate(0, 8, 8)).is_err());
+}

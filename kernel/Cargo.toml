@@ -19,7 +19,7 @@ bench = false
 # Panique volontaire juste après la bannière (scénario de test `panic`).
 selftest-panic = []
 # Lecture volontaire à l'adresse 0x1000 après le retrait de la moitié basse
-# (scénario de test `lowhalf`) : doit finir en triple faute.
+# (scénario de test `lowhalf`) : doit finir en faute de page décrite.
 selftest-lowhalf = []
 # Épuisement volontaire des trames après `heap: ok` (scénario de test
 # `oom`) : refus propre de l'allocateur et du tas, puis tout est rendu.
@@ -27,6 +27,15 @@ selftest-oom = []
 # Blocs de 1 Mio alloués jusqu'au refus du tas (scénario de test
 # `heap-guard`) : la borne `KERNEL_HEAP_MAX` refuse, trames libres à l'appui.
 selftest-heap-guard = []
+# Lecture d'une adresse non projetée, juste après la région du tas
+# (scénario de test `page-fault`) : faute de page décrite.
+selftest-page-fault = []
+# Division par zéro (scénario de test `divide-error`) : exception décrite.
+selftest-divide-error = []
+# Récursion sans fin (scénario de test `stack-overflow`) : la page de garde
+# de la pile est touchée, la double faute est décrite depuis sa pile de
+# secours.
+selftest-stack-overflow = []
 
 [dependencies]
 silex-arch = { path = "../lib/arch" }
@@ -34,6 +43,7 @@ silex-boot-info = { path = "../lib/boot-info" }
 silex-frame-alloc = { path = "../lib/frame-alloc" }
 silex-heap = { path = "../lib/heap" }
 silex-paging = { path = "../lib/paging" }
+silex-trap = { path = "../lib/trap" }
 silex-uart16550 = { path = "../lib/uart16550" }
 
 [lints]

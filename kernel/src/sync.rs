@@ -8,8 +8,9 @@
 //! le drapeau d'interruption (`RFLAGS.IF`) puis masque les interruptions ;
 //! le rendre libère le verrou puis remet le drapeau tel qu'il était. Un
 //! gestionnaire d'interruption ne peut donc jamais interrompre, sur le même
-//! cœur, un code qui tient un verrou : il peut allouer (trames, tas) sans
-//! interblocage, mais ne doit jamais bloquer. Sur un chemin déjà entré
+//! cœur, un code qui tient un verrou ; il pourrait donc allouer sans
+//! interblocage, mais la règle des gestionnaires (module `trap`) le lui
+//! interdit, comme de prendre un verrou ou de bloquer. Sur un chemin déjà entré
 //! interruptions masquées, prendre et rendre un verrou les laisse
 //! masquées. Les gardes se rendent dans l'ordre inverse de leur prise (ce
 //! que fait la portée des variables en Rust) : le premier pris remet le
@@ -19,46 +20,11 @@
 //! tables du noyau (`vmm`), puis trames ; la console n'est jamais prise en
 //! tenant l'un d'eux.
 
-use core::arch::asm;
 use core::cell::UnsafeCell;
 use core::ops::{Deref, DerefMut};
 use core::sync::atomic::{AtomicBool, Ordering};
 
-/// Bit `IF` de `RFLAGS` : interruptions masquables permises.
-const RFLAGS_IF: u64 = 1 << 9;
-
-/// Valeur de `RFLAGS`.
-fn rflags() -> u64 {
-    let flags: u64;
-    // SAFETY: `pushfq` empile `RFLAGS` (8 octets sur la pile du noyau, qui
-    // a la place : l'asm n'est pas `nostack`), `pop` le reprend aussitôt
-    // dans un registre ; la pile revient à son état et aucun drapeau
-    // n'est modifié.
-    unsafe { asm!("pushfq", "pop {}", out(reg) flags, options(preserves_flags)) };
-    flags
-}
-
-/// Vrai si les interruptions masquables sont permises (`RFLAGS.IF`).
-fn interrupts_enabled() -> bool {
-    rflags() & RFLAGS_IF != 0
-}
-
-/// Masque les interruptions masquables (`cli`).
-fn disable_interrupts() {
-    // SAFETY: `cli` ne touche que `RFLAGS.IF` (le noyau tourne en anneau
-    // 0, l'instruction est permise) ; sans `nomem`, l'asm est aussi une
-    // barrière du compilateur : aucun accès mémoire n'est déplacé avant.
-    unsafe { asm!("cli", options(nostack, preserves_flags)) };
-}
-
-/// Permet les interruptions masquables (`sti`).
-fn enable_interrupts() {
-    // SAFETY: `sti` ne touche que `RFLAGS.IF` (anneau 0) ; n'est appelée
-    // que pour remettre l'état trouvé à la prise d'un verrou, donc
-    // seulement si les interruptions étaient déjà permises. Barrière du
-    // compilateur, comme `cli`.
-    unsafe { asm!("sti", options(nostack, preserves_flags)) };
-}
+use crate::cpu::{disable_interrupts, enable_interrupts, interrupts_enabled};
 
 /// Verrou tournant minimal : un drapeau atomique protège la valeur ; les
 /// interruptions sont masquées tant que le garde existe.

@@ -1,7 +1,7 @@
 //! Disposition de la moitié haute propre au noyau, au-delà de ce que le
 //! chargeur y pose (`silex_boot_info` : projection physique, noyau, pile).
 
-use silex_arch::LARGE_PAGE_SIZE;
+use silex_arch::{LARGE_PAGE_SIZE, PAGE_SIZE};
 use silex_boot_info::KERNEL_STACK_TOP;
 
 /// Début de la région virtuelle du tas du noyau : 256 Mio au-dessus du
@@ -21,3 +21,24 @@ const _: () = assert!(KERNEL_HEAP_MAX.is_multiple_of(LARGE_PAGE_SIZE));
 // La région tient dans l'espace d'adressage, sans déborder 2^64.
 const _: () = assert!(KERNEL_HEAP_BASE.checked_add(KERNEL_HEAP_MAX).is_some());
 const _: () = assert!(KERNEL_HEAP_BASE.is_multiple_of(LARGE_PAGE_SIZE));
+
+/// Début de la région des piles de secours (IST) : 256 Mio au-dessus du
+/// tas, dans la dernière entrée de la racine. Chaque pile occupe
+/// `IST_STRIDE` octets : une page de garde jamais projetée, puis
+/// `IST_STACK_PAGES` pages ; la première pile commence à la base.
+pub const IST_REGION_BASE: u64 = 0xFFFF_FFFF_E000_0000;
+
+/// Pages de chaque pile de secours : 16 Kio, de quoi décrire une faute et
+/// paniquer (formatage, UART) sans toucher la garde.
+pub const IST_STACK_PAGES: u64 = 4;
+
+/// Pas entre deux piles de secours : la garde puis la pile.
+pub const IST_STRIDE: u64 = (IST_STACK_PAGES + 1) * PAGE_SIZE;
+
+const _: () = assert!(IST_REGION_BASE >= KERNEL_HEAP_BASE + KERNEL_HEAP_MAX);
+// Les trois piles tiennent dans l'espace d'adressage.
+const _: () = assert!(
+    IST_REGION_BASE
+        .checked_add(silex_trap::IST_STACKS as u64 * IST_STRIDE)
+        .is_some()
+);

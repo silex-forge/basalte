@@ -12,12 +12,13 @@ members = [
     "lib/bootmenu",
     "lib/frame-alloc",
     "lib/heap",
+    "lib/trap",
     "test/testos",
 ]
-default-members = ["xtask", "lib/arch", "lib/elf", "lib/boot-info", "lib/paging", "lib/uart16550", "lib/bootmenu", "lib/frame-alloc", "lib/heap"]
+default-members = ["xtask", "lib/arch", "lib/elf", "lib/boot-info", "lib/paging", "lib/uart16550", "lib/bootmenu", "lib/frame-alloc", "lib/heap", "lib/trap"]
 
 [workspace.package]
-version = "0.2.18"
+version = "0.2.19"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/yrbane/silex"
