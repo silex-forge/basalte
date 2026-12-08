@@ -18,7 +18,7 @@ sable). Tout le système est localisable et multi-fil partout où c'est
 possible ; quand deux exigences s'opposent, l'ordre tranche : sécurité,
 performance, légèreté, qualité, stabilité, beauté.
 
-**État : 0.2.15 — jalon 1.2 terminé.** Les jalons 1.1 (démarrage) et 1.2
+**État : 0.2.16 — jalon 1.2 terminé.** Les jalons 1.1 (démarrage) et 1.2
 (mémoire du noyau), premiers des huit de l'étape 1, sont terminés : 0.1.0
 est publiée sur GitHub, 0.2.5 (fin du jalon 1.2) et les versions
 suivantes sont locales — rien d'autre n'est poussé avant que le bureau
@@ -108,7 +108,7 @@ particuliers) :
 ```text
 BdsDxe: loading Boot0002 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
 BdsDxe: starting Boot0002 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
-silex 0.2.15
+silex 0.2.16
 memory: 249 MiB usable
 paging: lower half unmapped
 paging: physmap aliases checked (27 pages)
@@ -335,8 +335,11 @@ manuel à jour), vérifiée par la porte de qualité locale.
   six schémas en clair et sombre, typographie, icônes, composants,
   sécurité visible ; maquettes HTML à construire depuis leurs sources
   ([mode d'emploi](docs/design/desktop/README.md)).
-- [Plan du jalon 1.1](docs/plans/2026-12-07-silex-jalon-1.1-demarrage.md) :
-  comment le jalon a été construit, tâche par tâche.
+- Plans des jalons, tâche par tâche :
+  [1.1](docs/plans/2026-12-07-silex-jalon-1.1-demarrage.md) et
+  [1.2](docs/plans/2026-12-07-silex-jalon-1.2-memoire.md) (faits),
+  [1.3](docs/plans/2026-12-07-silex-jalon-1.3-interruptions.md)
+  (exceptions, interruptions, minuterie : prochain jalon).
 - [Journal des versions](CHANGELOG.md).
 
 ## Licence

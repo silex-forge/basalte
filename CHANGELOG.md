@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.2.16 — 2026-12-08 · « Plan du jalon 1.3 »
+
+- **Plan du jalon 1.3** (exceptions, interruptions, minuterie) versé dans
+  `docs/plans/2026-12-07-silex-jalon-1.3-interruptions.md`, accordé aux
+  documents d'étape : battement de 10 ms (résolution des échéances N4 et
+  des budgets N13), TSC étalonné pour `clock_now` et l'heure UTC (N5),
+  `silex-acpi` réutilisable par l'étape 2 (`MCFG`) et pages des tables
+  gardées pour `init` (N10), page de l'APIC local réservée au noyau,
+  vecteurs 33 à 254 pour MSI.
+- **Étalonnage sans PIT** : à défaut de CPUID, la fréquence du TSC est
+  mesurée par le chargeur contre le service UEFI `Stall` et transmise
+  dans `BootInfo` (le PIT est un anti-objectif de la conception).
+- **Verrou et interruptions** : le chemin « interruptions permises,
+  masquées pendant la tenue, permises de nouveau au rendu », non
+  éprouvable au jalon 1.2, devient un contrôle de démarrage du jalon 1.3
+  (verrous imbriqués et battement différé compris).
+- Versions intermédiaires du jalon à partir de 0.2.17, locales.
+- README (plans des jalons 1.1 à 1.3), guide du développeur (jalon 1.3).
+
 ## 0.2.15 — 2026-12-08 · « Sept étapes : spécifications et conception amendée »
 
 - **Spécifications des étapes 2 à 7** versées dans `docs/design/` :
