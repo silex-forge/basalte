@@ -1596,7 +1596,7 @@ fn the_boot_indices_are_reserved_whatever_is_absent_or_closed() {
 }
 
 #[test]
-fn interrupt_create_takes_the_lowest_free_vector_and_destruction_returns_it() {
+fn interrupt_create_exhausts_the_reserve_and_destruction_returns_the_vector() {
     let mut k = kernel(256);
     k.install_interrupt_root(33, 35, 7).unwrap();
     let root = k.root();
@@ -1612,6 +1612,7 @@ fn interrupt_create_takes_the_lowest_free_vector_and_destruction_returns_it() {
     assert_eq!(msg(&mut k, vectors[0]), Ok((0xFEE0_7000, 33)));
     assert_eq!(msg(&mut k, vectors[2]), Ok((0xFEE0_7000, 35)));
     k.sys_handle_close(root, vectors[1]).unwrap();
+    // Seul libre, 34 est repris (après un tour complet de la réserve).
     let again = k.sys_interrupt_create(root, IRQ_ROOT, 0).unwrap();
     assert_eq!(msg(&mut k, again), Ok((0xFEE0_7000, 34)));
     for h in [vectors[0], vectors[2], again] {
@@ -1823,4 +1824,97 @@ fn a_mapping_call_covers_at_most_max_map_pages() {
         Err(Error::InvalidArgument)
     );
     k.sys_memory_unmap(root, 1, VA, max).unwrap();
+}
+
+// ---- Ce qui servira aux jalons 1.5 à 1.7, posé dès 1.4 ----
+
+/// Un vecteur rendu n'est pas repris tout de suite : un périphérique
+/// encore programmé sur lui interromprait son nouveau détenteur. Les
+/// vecteurs sont pris en tournant ; un vecteur rendu ne revient qu'après
+/// tous les autres libres.
+#[test]
+fn a_freed_vector_is_reused_only_after_every_other_free_vector() {
+    let mut k = kernel(256);
+    k.install_interrupt_root(33, 40, 0).unwrap();
+    let root = k.root();
+    let vec_of = |k: &mut Kernel<TestMachine>, h| k.sys_interrupt_msi_message(root, h).unwrap().1;
+    let a = k.sys_interrupt_create(root, IRQ_ROOT, 0).unwrap();
+    assert_eq!(vec_of(&mut k, a), 33);
+    k.sys_handle_close(root, a).unwrap();
+    let got: Vec<u64> = (0..8)
+        .map(|_| {
+            let h = k.sys_interrupt_create(root, IRQ_ROOT, 0).unwrap();
+            vec_of(&mut k, h)
+        })
+        .collect();
+    assert_eq!(got, [34, 35, 36, 37, 38, 39, 40, 33]);
+}
+
+/// Mémoire marquée à la main (aucun créateur au jalon 1.4).
+fn hand_memory(k: &mut Kernel<TestMachine>, kind: Kind, base: u64, pages: u64) -> u64 {
+    let root = k.root();
+    let obj = k
+        .new_object(root.0, M_SIZE, ObjectType::Memory, kind as u64)
+        .unwrap();
+    k.w(obj + M_PAGES, pages);
+    k.w(obj + M_BASE, base);
+    k.w(obj + M_CACHE, Cache::WriteBack as u64);
+    let all = Rights::READ | Rights::WRITE | Rights::MAP | Rights::DUPLICATE;
+    u64::from(
+        k.insert(root.0, obj, ObjectType::Memory, all, 0)
+            .unwrap()
+            .raw(),
+    )
+}
+
+/// `ReadOnlyRam` (image de démarrage au jalon 1.5, copie des tables ACPI
+/// au jalon 1.7) est en lecture seule par son genre, quels que soient les
+/// droits de la poignée.
+#[test]
+fn read_only_ram_is_never_mapped_writable_whatever_the_rights() {
+    let mut k = kernel_with_arena(64);
+    let root = k.root();
+    let h = hand_memory(&mut k, Kind::ReadOnlyRam, ARENA, 2);
+    assert_eq!(
+        k.sys_memory_map(root, 1, h, VA, 0, 2, R | W),
+        Err(Error::AccessDenied)
+    );
+    k.sys_memory_map(root, 1, h, VA, 0, 2, R).unwrap();
+    assert_eq!(
+        k.sys_memory_protect(root, 1, VA, 2, R | W),
+        Err(Error::AccessDenied)
+    );
+}
+
+/// Une `Memory` scellée (jalon 1.5 : à sa première projection
+/// exécutable) ne se projette plus en écriture, ni par une fenêtre, ni
+/// par `memory_protect` d'une projection en lecture faite avant : le
+/// sceau est sur la mémoire source, pas sur une poignée ni une fenêtre.
+#[test]
+fn a_sealed_memory_is_never_writable_again_through_any_window() {
+    let mut k = kernel(256);
+    let root = k.root();
+    let m = k.sys_memory_create(root, 4, 0, 0).unwrap();
+    let w = k
+        .sys_memory_derive(root, m, 1, 2, READ | WRITE | MAP | DUP, 0)
+        .unwrap();
+    let ww = k
+        .sys_memory_derive(root, w, 0, 1, READ | WRITE | MAP, 0)
+        .unwrap();
+    k.sys_memory_map(root, 1, w, VA, 0, 2, R).unwrap();
+    let src = k.lookup(root, m).unwrap().object;
+    k.seal(k.lookup(root, ww).unwrap().object);
+    for h in [m, w, ww] {
+        assert_eq!(
+            k.sys_memory_map(root, 1, h, VA + 16 * PAGE, 0, 1, R | W),
+            Err(Error::AccessDenied)
+        );
+    }
+    assert_eq!(
+        k.sys_memory_protect(root, 1, VA, 2, R | W),
+        Err(Error::AccessDenied)
+    );
+    k.sys_memory_map(root, 1, ww, VA + 16 * PAGE, 0, 1, R)
+        .unwrap();
+    assert!(k.flags(src) & FLAG_SEALED != 0, "sceau posé sur la source");
 }

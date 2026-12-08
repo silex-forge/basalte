@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.4.6 — 2026-12-08 · « Sceau, lecture seule et vecteurs en quarantaine »
+
+- **Sceau sur la source** : `FLAG_SEALED` est porté par la mémoire
+  anonyme source (une fenêtre partage ses trames) ; `memory_map` et
+  `memory_protect` refusent `WRITE` sur une mémoire scellée, par
+  quelque poignée ou fenêtre que ce soit. Le jalon 1.5 posera le sceau à
+  la première projection exécutable.
+- **`ReadOnlyRam` en lecture seule par son genre** : jamais projetée ni
+  protégée en écriture, quels que soient les droits de la poignée.
+- **Vecteurs MSI pris en tournant** : un vecteur rendu ne revient
+  qu'après tous les autres vecteurs libres ; le masquage de la source à
+  la fin d'un `Interrupt` est une obligation écrite du jalon 1.6.
+- Obligations écrites dans la conception (6.3) : vue utilisateur de KPTI
+  (1.5), démontage hors du verrou unique et PAT sur chaque cœur (1.8).
+- Tests : sceau posé par une fenêtre de fenêtre puis projection et
+  protection en écriture refusées par la source, la fenêtre et la
+  sous-fenêtre ; `ReadOnlyRam` ; ordre des vecteurs après un vecteur
+  rendu. Chaque contrôle montré capable d'échouer.
+- Guide du développeur mis à jour.
+
 ## 0.4.5 — 2026-12-08 · « Comptes, tables et travail bornés »
 
 - **`E_RECEIVERS` tenu** : le nombre de poignées portant `RECEIVE` vers

@@ -2107,6 +2107,47 @@ client avant 1.6.
     quatre). Coût : un enregistrement de projection par tranche de 2 Mio.
     La mort d'un processus, elle, parcourt tout son espace sous le
     verrou : obligation du jalon 1.8 (ci-dessous).
+  - *Sceau : contrôlé dès 1.4, posé sur la source* (relecture : « ce qui
+    mordra au jalon 1.5 ») : `MAP_ALLOWED` gardait `WRITE` de la poignée
+    et `memory_protect` ne regardait que lui ; un sceau tenu par objet
+    aurait été contourné par une fenêtre (RW par l'une, RX par l'autre,
+    mêmes trames). Décision : drapeau `FLAG_SEALED` sur la mémoire source
+    (`source_of` : la source anonyme d'une fenêtre, sinon elle-même) ;
+    `memory_map` et `memory_protect` refusent `WRITE` sur une mémoire
+    scellée (`AccessDenied`), à chaque appel. `seal` existe, appelé
+    seulement par les tests : le jalon 1.5 l'appellera à la première
+    projection exécutable (refusée, `Busy`, s'il existe une projection
+    inscriptible de la source). Coût : une lecture de drapeau par
+    projection ou protection en écriture.
+  - *`ReadOnlyRam` en lecture seule par son genre* : `memory_map` et
+    `memory_protect` refusent `WRITE` sur elle quels que soient les droits
+    de la poignée (scénario `acpi-ro` du jalon 1.7). Coût : aucun.
+  - *Vecteur MSI rendu repris aussitôt* : un périphérique encore
+    programmé sur l'ancien vecteur aurait interrompu son nouveau
+    détenteur. Décision, règle : les vecteurs sont pris en tournant à
+    partir de celui qui suit le dernier pris ; un vecteur rendu ne revient
+    qu'après tous les autres vecteurs libres de la réserve (217). Ce
+    n'est qu'un délai : **obligation du jalon 1.6** : à la fin d'un
+    `Interrupt`, le pilote ou le noyau masque la source (MSI-X : bit de
+    masque de l'entrée ; MSI : bit de masque par vecteur s'il existe,
+    sinon désactivation de MSI dans la configuration PCI) avant que le
+    vecteur ne revienne à la réserve ; une interruption arrivée sur un
+    vecteur libre est comptée comme parasite. Coût : au plus 256 essais
+    par création.
+  - *Obligations écrites pour les jalons suivants* (relecture) :
+    **jalon 1.5, KPTI** : `init_process` ne copie que la moitié haute
+    du noyau ; la vue utilisateur (moitié haute réduite aux trampolines
+    d'entrée) et l'invalidation des deux vues (deux PCID par espace)
+    restent à écrire, avec `retire_space` et `invalidate` sur les deux.
+    **Jalon 1.8, démontage hors du verrou unique** : `close_all` (jusqu'à
+    2^32 poignées d'un objet), `kill` (jusqu'à 32 767 cases et 256 × 512
+    entrées de tables) tiennent `KERNEL`, interruptions masquées ; avec
+    plusieurs cœurs, ce démontage devra se faire par morceaux, l'objet
+    marqué mort d'abord (plus aucun appel ne le trouve), le reste rendu
+    hors du verrou ou par tranches bornées. **Jalon 1.8, PAT sur chaque
+    cœur** : l'entrée 4 de la PAT doit être programmée à `WC` sur chaque
+    cœur, par la même procédure (SDM 14.12.4), avant qu'une projection
+    `WC` n'y soit visible (avant que le cœur n'entre dans l'ordonnanceur).
 - **Silences et contradictions tranchés par les plans des jalons 1.4 à
   1.8 (6.3).** Numérotation commune avec les tableaux de 4.2, 4.3, 4.4,
   4.6 et 6.2 (et la décision 9 en 4.7).

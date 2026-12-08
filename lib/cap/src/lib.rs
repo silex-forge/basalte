@@ -80,6 +80,9 @@ pub mod layout {
 
     /// Drapeau : l'objet est dans la liste d'attente.
     pub const FLAG_PENDING: u64 = 1 << 48;
+    /// Drapeau d'une `Memory` source (anonyme, ou elle-même) : scellée,
+    /// plus jamais projetée en écriture.
+    pub const FLAG_SEALED: u64 = 1 << 50;
     /// Drapeau : processus mort (table et espace rendus).
     pub const FLAG_DEAD: u64 = 1 << 49;
 
@@ -191,6 +194,8 @@ pub struct Kernel<M> {
     pub(crate) exclusions: Exclusions,
     /// Vecteurs pris ou hors de la réserve.
     pub(crate) vectors: interrupt::Vectors,
+    /// Prochain vecteur essayé : la réserve est parcourue en tournant.
+    pub(crate) next_vector: u8,
     /// Identifiant APIC du cœur 0 (les autres cœurs : jalon 1.8).
     pub(crate) apic_id: u32,
     /// Objet `Arena` racine (0 : pas d'arène) : une dérivation depuis lui
@@ -219,6 +224,7 @@ impl<M: Machine> Kernel<M> {
             pending: 0,
             exclusions: Exclusions::new(),
             vectors: interrupt::NO_VECTOR,
+            next_vector: 0,
             apic_id: 0,
             arena: 0,
         };

@@ -9,7 +9,7 @@
 //! pas les projections, et ses trames ne reviennent qu'au dernier retrait
 //! (N9).
 
-use silex_abi::{ObjectType, PROCESS_CREATED, Rights};
+use silex_abi::{ACCESS_WRITE, ObjectType, PROCESS_CREATED, Rights};
 use silex_memobj::{
     self as memobj, Cache, Kind, PTE_TABLE, cache_of, check_access, frame_of, pte,
     rights_of_access, user_range,
@@ -210,8 +210,11 @@ impl<M: Machine> Kernel<M> {
         if !rights_of_access(access).is_subset_of(mc.rights) {
             return Err(Error::AccessDenied);
         }
-        let end = user_range(va, pages)?;
         let mem = mc.object;
+        if access & ACCESS_WRITE != 0 && !self.writable(mem) {
+            return Err(Error::AccessDenied);
+        }
+        let end = user_range(va, pages)?;
         memobj::sub_range(self.r(mem + M_PAGES), offset, pages)?;
         if self.r(p + P_ASPACE) == 0 {
             return Err(Error::BadState);
@@ -313,7 +316,9 @@ impl<M: Machine> Kernel<M> {
             let e = s + self.r(rec + MAP_PAGES) * PAGE;
             if s < end && va < e {
                 let allowed = Rights::from_bits(self.r(rec + MAP_ALLOWED)).unwrap_or(Rights::NONE);
-                if !wanted.is_subset_of(allowed) {
+                if !wanted.is_subset_of(allowed)
+                    || access & ACCESS_WRITE != 0 && !self.writable(self.r(rec + MAP_MEM))
+                {
                     return Err(Error::AccessDenied);
                 }
                 covered += (e.min(end) - s.max(va)) / PAGE;

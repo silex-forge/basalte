@@ -171,6 +171,34 @@ impl<M: Machine> Kernel<M> {
         }
     }
 
+    /// Scelle la mémoire source de `mem`. Le jalon 1.5 l'appellera à la
+    /// première projection exécutable (refusée s'il existe une projection
+    /// inscriptible) ; dès 1.4, `memory_map` et `memory_protect` respectent
+    /// le sceau.
+    #[cfg_attr(not(test), expect(dead_code, reason = "appelée au jalon 1.5"))]
+    pub(crate) fn seal(&mut self, mem: u64) {
+        let src = self.source_of(mem);
+        self.set_flag(src, FLAG_SEALED, true);
+    }
+
+    /// Mémoire qui porte les trames de `mem` : la source anonyme d'une
+    /// fenêtre, sinon `mem` elle-même. Le sceau y est posé et lu : une
+    /// fenêtre partage les trames de sa source.
+    pub(crate) fn source_of(&self, mem: u64) -> u64 {
+        if self.mem_kind(mem) == Kind::Window {
+            self.r(mem + M_BASE)
+        } else {
+            mem
+        }
+    }
+
+    /// Vrai si `mem` peut être projetée en écriture : ni `ReadOnlyRam` (en
+    /// lecture seule par son genre), ni scellée (sur sa source).
+    pub(crate) fn writable(&self, mem: u64) -> bool {
+        self.mem_kind(mem) != Kind::ReadOnlyRam
+            && self.flags(self.source_of(mem)) & FLAG_SEALED == 0
+    }
+
     /// Trame de la page `index` de la `Memory` désignée par la poignée `h`
     /// de `p` (`READ` exigé), prise si elle manque : le chemin de la faute
     /// de page du jalon 1.5, offert au noyau pour ses autotests.

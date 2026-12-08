@@ -48,8 +48,10 @@ impl<M: Machine> Kernel<M> {
     }
 
     /// `interrupt_create(racine, cœur)` (60) → poignée. `MANAGE` sur une
-    /// racine ; cœur 0 seul avant le jalon 1.8 ; le plus petit vecteur
-    /// libre (`Exhausted` sinon) ; l'objet est payé par l'appelant.
+    /// racine ; cœur 0 seul avant le jalon 1.8 ; le premier vecteur libre
+    /// à partir de celui qui suit le dernier pris, en tournant
+    /// (`Exhausted` sinon) : un vecteur rendu ne revient qu'après tous les
+    /// autres libres. L'objet est payé par l'appelant.
     pub fn sys_interrupt_create(
         &mut self,
         caller: ProcessRef,
@@ -61,15 +63,14 @@ impl<M: Machine> Kernel<M> {
         if self.kind(cap.object) != KIND_INTERRUPT_ROOT || cpu != 0 {
             return Err(Error::InvalidArgument);
         }
-        let (word, bit) = self
-            .vectors
-            .iter()
-            .enumerate()
-            .find_map(|(i, w)| (*w != u64::MAX).then(|| (i, w.trailing_ones())))
+        let v = (0..=255u8)
+            .map(|i| self.next_vector.wrapping_add(i))
+            .find(|&v| self.vectors[usize::from(v / 64)] & 1 << (v % 64) == 0)
             .ok_or(Error::Exhausted)?;
         let obj = self.new_object(caller, I_SIZE, ObjectType::Interrupt, 0)?;
-        self.vectors[word] |= 1 << bit;
-        self.w(obj + I_VECTOR, 64 * word as u64 + u64::from(bit));
+        self.vectors[usize::from(v / 64)] |= 1 << (v % 64);
+        self.next_vector = v.wrapping_add(1);
+        self.w(obj + I_VECTOR, u64::from(v));
         self.w(obj + I_CPU, cpu);
         self.handle_for(caller, obj, ObjectType::Interrupt)
     }
