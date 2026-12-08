@@ -4,7 +4,8 @@
 //!
 //! Convention d'appel (conception, 4.4) : numéro dans `rax`, arguments
 //! dans `rdi`, `rsi`, `rdx`, `r10`, `r8`, `r9` ; `syscall` détruit `rcx`
-//! et `r11` ; retour dans `rax` (0 ou code d'erreur) et `rdx`.
+//! et `r11` ; retour dans `rax` (0 ou code d'erreur), résultats dans
+//! `rdi`, `rsi`, `rdx`, `r10`, `r8`, `r9` (un seul pour l'instant : `rdi`).
 //!
 //! Un programme définit `silex_main(arg: u64) -> !`, appelé par `_start`
 //! avec le mot `rdi` reçu du noyau.
@@ -26,19 +27,19 @@ global_asm!(
     ".popsection",
 );
 
-/// Résultat brut d'un appel : `rax`, `rdx`.
+/// Résultat brut d'un appel : `rax`, `rdi`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Raw {
     pub rax: u64,
-    pub rdx: u64,
+    pub rdi: u64,
 }
 
 impl Raw {
-    /// `Ok(rdx)` si `rax` vaut 0, l'erreur sinon (code inconnu :
+    /// `Ok(rdi)` si `rax` vaut 0, l'erreur sinon (code inconnu :
     /// `InvalidArgument`).
     pub fn result(self) -> Result<u64, Error> {
         if self.rax == silex_abi::SUCCESS {
-            Ok(self.rdx)
+            Ok(self.rdi)
         } else {
             Err(Error::from_code(self.rax).unwrap_or(Error::InvalidArgument))
         }
@@ -48,27 +49,28 @@ impl Raw {
 /// Appel système `call` avec six arguments (les absents à zéro).
 #[inline]
 pub fn syscall(call: Syscall, args: [u64; 6]) -> Raw {
-    let (rax, rdx): (u64, u64);
+    let (rax, rdi): (u64, u64);
     // SAFETY: `syscall` entre dans le noyau, qui ne touche que les
-    // registres de la convention (`rcx`, `r11` détruits, `rax`, `rdx`
-    // rendus) et la mémoire que les arguments désignent selon l'appel ;
-    // la pile n'est pas utilisée par l'instruction.
+    // registres de la convention (`rcx`, `r11` détruits, `rax` et les
+    // registres des résultats rendus) et la mémoire que les arguments
+    // désignent selon l'appel ; la pile n'est pas utilisée par
+    // l'instruction.
     unsafe {
         asm!(
             "syscall",
             inlateout("rax") call.number() => rax,
-            in("rdi") args[0],
-            in("rsi") args[1],
-            inlateout("rdx") args[2] => rdx,
-            in("r10") args[3],
-            in("r8") args[4],
-            in("r9") args[5],
+            inlateout("rdi") args[0] => rdi,
+            inlateout("rsi") args[1] => _,
+            inlateout("rdx") args[2] => _,
+            inlateout("r10") args[3] => _,
+            inlateout("r8") args[4] => _,
+            inlateout("r9") args[5] => _,
             lateout("rcx") _,
             lateout("r11") _,
             options(nostack),
         );
     }
-    Raw { rax, rdx }
+    Raw { rax, rdi }
 }
 
 /// Termine le processus avec le code `code`.

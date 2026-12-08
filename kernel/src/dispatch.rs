@@ -134,7 +134,9 @@ fn syscall(f: &mut TrapFrame) -> ! {
     k.put(caller);
     drop(guard);
     drop(current);
-    (f.rax, f.rdx) = match result {
+    // Résultat dans `rdi` (conception, 4.4 : les résultats dans `rdi`,
+    // `rsi`, `rdx`, `r10`, `r8`, `r9`).
+    (f.rax, f.rdi) = match result {
         Ok(value) => (SUCCESS, value),
         Err(e) => (e.code(), 0),
     };

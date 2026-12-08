@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.4.33 — 2026-12-08 · « Résultat d'un appel système dans rdi »
+
+Correctif d'un écart trouvé en route : le noyau rendait le résultat d'un
+appel dans `rdx`, alors que la conception (4.4) et le manuel le placent
+dans `rdi` (les résultats dans `rdi`, `rsi`, `rdx`, `r10`, `r8`, `r9`).
+
+- `dispatch` : résultat dans `rdi`.
+- `silex-sys` : `Raw { rax, rdi }` ; l'enveloppe déclare désormais tous
+  les registres d'arguments comme rendus par le noyau (ils pourront
+  porter des résultats).
+- Aucun appel servi n'avait encore de résultat non nul (`debug_write`
+  rend 0) : la preuve vient avec `clock_now` (tâche 6).
+
 ## 0.4.32 — 2026-12-08 · « silex-sched : files, tourniquet, roue des échéances »
 
 Jalon 1.5, tâche 6 (logique pure, sur l'hôte et sous Miri).
