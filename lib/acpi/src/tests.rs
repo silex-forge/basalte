@@ -555,3 +555,64 @@ fn errors_are_named_for_the_kernel_message() {
     );
     assert_eq!(AcpiError::NoMadt.to_string(), "no MADT");
 }
+
+/// Structure « Processor Local x2APIC » (type 9, 16 octets) d'identifiant
+/// `id` et de drapeaux `flags`.
+fn local_x2apic(id: u32, flags: u32) -> Vec<u8> {
+    let mut b = vec![9, 16, 0, 0];
+    b.extend_from_slice(&id.to_le_bytes());
+    b.extend_from_slice(&flags.to_le_bytes());
+    b.extend_from_slice(&0u32.to_le_bytes());
+    b
+}
+
+#[test]
+fn processors_enabled_or_online_capable_are_counted() {
+    let mut mem = machine();
+    assert_eq!(walk(&mut mem, RSDP_ADDR).unwrap().madt.processors, 1);
+    // Désactivé (drapeaux 0) : pas compté ; « Online Capable » (bit 1) :
+    // compté, il peut être mis en ligne ; x2APIC compté de même.
+    let disabled = [0u8, 8, 1, 1, 0, 0, 0, 0];
+    let capable = [0u8, 8, 2, 2, 2, 0, 0, 0];
+    let x2 = local_x2apic(300, 1);
+    let x2_off = local_x2apic(301, 0);
+    replace(
+        &mut mem,
+        MADT_ADDR,
+        table(
+            b"APIC",
+            &madt_body(
+                0xfee0_0000,
+                1,
+                &[&LOCAL_APIC, &disabled, &capable, &x2, &x2_off],
+            ),
+        ),
+    );
+    assert_eq!(walk(&mut mem, RSDP_ADDR).unwrap().madt.processors, 3);
+}
+
+#[test]
+fn a_processor_structure_of_the_wrong_length_is_refused() {
+    let mut mem = machine();
+    replace(
+        &mut mem,
+        MADT_ADDR,
+        table(b"APIC", &madt_body(0xfee0_0000, 1, &[&[0, 6, 0, 0, 1, 0]])),
+    );
+    assert_eq!(
+        walk(&mut mem, RSDP_ADDR),
+        Err(AcpiError::BadMadtEntry { offset: 44 })
+    );
+    let mut short = local_x2apic(1, 1);
+    short[1] = 12;
+    short.truncate(12);
+    replace(
+        &mut mem,
+        MADT_ADDR,
+        table(b"APIC", &madt_body(0xfee0_0000, 1, &[&short])),
+    );
+    assert_eq!(
+        walk(&mut mem, RSDP_ADDR),
+        Err(AcpiError::BadMadtEntry { offset: 44 })
+    );
+}

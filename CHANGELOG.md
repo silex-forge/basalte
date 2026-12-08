@@ -1,5 +1,35 @@
 # Changelog
 
+## 0.3.9 — 2026-12-08 · « Comptes de pages et objets par compte »
+
+- **Jalon 1.4, tâche 2.** Nouvelle crate `silex-quota` (`lib/quota`, sans
+  `unsafe`, hôte et Miri) : `Account` (limite, pages débitées, pages
+  réservées aux comptes enfants), invariant `used + reserved ≤ limit`,
+  refus `QuotaExceeded` qui ne change rien, débit et réserve sans
+  dépassement arithmétique, remboursement au-delà du débit traité comme une
+  faute du noyau ; `kernel_reserve` (une page par tranche de 2 Mio de
+  mémoire vive, 16 pour les vues utilisateur, 18 par processeur) et
+  `root_limit`. 7 tests, dont une suite aléatoire sur un arbre de comptes
+  (40 graines de 400 opérations ; une de 120 sous Miri).
+- Nouvelle crate `silex-slab` (`lib/slab`, sans `unsafe`, hôte et Miri) :
+  objets du noyau par compte sur des pages physiques vues par mots
+  (`PhysMem`) et prises par `FrameSource` ; classes de 64 à 2 048 octets,
+  en-tête de 64 octets par page, liste des pages partielles par classe,
+  page vide rendue et remboursée, objet mis à zéro à l'allocation,
+  `OutOfMemory` sans rien débiter si l'allocateur est vide. Machine simulée
+  `sim` (trames dans un tableau de mots, `alloc` seulement) qui panique à
+  tout accès hors d'une trame prise, lecture après libération comprise.
+  7 tests, dont une
+  suite aléatoire (aucun chevauchement, aucune écriture croisée, débit égal
+  aux pages tenues).
+- `silex-acpi` : la MADT rend le nombre de processeurs annoncés (types 0
+  et 9, drapeau `Enabled` ou `Online Capable`) ; une structure de
+  processeur de mauvaise longueur rend la MADT invalide. 2 tests.
+- Écarts au plan consignés en 6.3 : pages partielles en liste (le « au plus
+  une par classe » du plan est faux), partie noyau de la tâche reportée à
+  la tâche 3, faute d'appelant.
+- README, guide du développeur et `docs/dependencies.md` mis à jour.
+
 ## 0.3.8 — 2026-12-08 · « Interface figée et genre `Firmware` »
 
 - **Jalon 1.4, tâche 1.** Nouvelle crate `silex-abi` (`lib/abi`, sans

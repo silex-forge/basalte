@@ -1707,6 +1707,40 @@ client avant 1.6.
     les 64 premiers Kio (pointeur nul ou presque) et la dernière page sous
     le trou canonique (retour `sysret` vers une adresse non canonique)
     ne sont jamais projetés. Coût : 64 Kio et une page d'adresses perdus.
+  - *Pages partielles du slab en liste* : le plan promettait « au plus une
+    page partielle par classe et par compte ». C'est faux dès que les
+    libérations sont quelconques (deux objets survivants dans deux pages
+    font deux pages partielles) ; l'empêcher demanderait de déplacer des
+    objets, donc de changer leurs adresses. Chaque classe tient la liste
+    doublement chaînée de ses pages qui ont une case libre ; une page
+    pleine en sort, une page vide est rendue et remboursée aussitôt. La
+    fragmentation reste à la charge du compte qui la cause, bornée par son
+    quota (sécurité inchangée). Coût : jusqu'à une page par objet vivant
+    dans le pire cas, payé par le compte fautif seul.
+  - *En-tête de page de 64 octets* : liens, tête des cases libres, nombre
+    de cases prises, classe ; les cases suivent, alignées sur 64 octets
+    (63 objets de 64 octets par page, 15 de 256, 1 de 2 048). Retrouver la
+    page d'un objet est un masque d'adresse. Coût : 64 octets par page.
+  - *Mémoire vue par mots* : `silex-slab` (et les crates qui en dépendent)
+    ne lit et n'écrit la mémoire physique que par mots de 64 bits
+    (`PhysMem`) et ne prend ses trames que par `FrameSource` : la logique
+    reste sans `unsafe`, et les tests de l'hôte comme Miri l'exécutent sur
+    une machine simulée qui panique à tout accès hors d'une trame prise.
+    Coût : des objets décrits par décalages de mots plutôt que par des
+    structures Rust ; le noyau n'implémente que les deux traits.
+  - *Processeurs annoncés* : la réserve du noyau compte 18 pages par
+    processeur de la MADT ; `silex-acpi` compte les structures « Processor
+    Local APIC » (type 0, 8 octets) et « Processor Local x2APIC » (type 9,
+    16 octets) dont le drapeau `Enabled` ou `Online Capable` est levé
+    (disposition vérifiée sur `Acpi65.h` d'EDK2 ; le site de l'ACPI a
+    refusé la lecture). Une structure de processeur d'une autre longueur
+    rend la MADT invalide. Coût si un micrologiciel décrit un processeur
+    par les deux structures : 18 pages de réserve en trop.
+  - *Partie noyau de la tâche 2 reportée à la tâche 3* : le compte racine
+    et les objets sur pages de slab n'ont aucun appelant avant la table
+    des poignées ; les écrire seuls aurait livré du code mort. La tâche 2
+    livre les deux crates et le compte des processeurs ; la tâche 3 les
+    branche dans le noyau.
 - **Silences et contradictions tranchés par les plans des jalons 1.4 à
   1.8 (6.3).** Numérotation commune avec les tableaux de 4.2, 4.3, 4.4,
   4.6 et 6.2 (et la décision 9 en 4.7).

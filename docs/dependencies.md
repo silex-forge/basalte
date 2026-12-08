@@ -127,6 +127,11 @@ tierce elles-mêmes, testées sur l'hôte et sous Miri par `cargo xtask check`.
 - **`silex-abi`** (`lib/abi`) : interface figée entre le noyau et l'espace
   utilisateur (appels, erreurs, droits, poignées) ; aucune dépendance.
   Employée par le noyau à partir du jalon 1.4.
+- **`silex-quota`** (`lib/quota`) : comptes de pages ; dépend de
+  `silex-abi` (codes d'erreur).
+- **`silex-slab`** (`lib/slab`) : objets du noyau par compte ; dépend de
+  `silex-abi` et `silex-quota`. Sa fonctionnalité `sim` (machine simulée,
+  avec `alloc`) ne sert qu'aux tests de l'hôte.
 - **`silex-uart16550`** (`lib/uart16550`) et **`silex-bootmenu`**
   (`lib/bootmenu`) : aucune dépendance.
 

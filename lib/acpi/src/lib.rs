@@ -144,6 +144,12 @@ pub struct Madt {
     pub local_apic_address: u64,
     /// Drapeau `PCAT_COMPAT` : deux 8259 hérités présents, à masquer.
     pub pcat_compat: bool,
+    /// Processeurs annoncés : structures « Processor Local APIC » (type 0)
+    /// et « Processor Local x2APIC » (type 9) dont le drapeau `Enabled`
+    /// (bit 0) ou `Online Capable` (bit 1) est levé. Un processeur décrit
+    /// par les deux structures compte deux fois : la réserve du noyau
+    /// qu'on en tire n'est que plus large.
+    pub processors: u32,
 }
 
 /// Résultat du parcours : la MADT et les plages de la RSDP, de la XSDT et
@@ -166,6 +172,12 @@ const MADT_FIXED_LENGTH: u64 = HEADER_LENGTH + 8;
 const LAPIC_ADDRESS_OVERRIDE: u8 = 5;
 /// Sa longueur.
 const LAPIC_ADDRESS_OVERRIDE_LENGTH: u8 = 12;
+/// Structures de processeur : type, longueur, décalage des drapeaux
+/// (structures de l'ACPI 6.5, vérifiées sur `Acpi65.h` d'EDK2).
+const LOCAL_APIC: (u8, u8, u64) = (0, 8, 4);
+const LOCAL_X2APIC: (u8, u8, u64) = (9, 16, 8);
+/// Drapeaux `Enabled` et `Online Capable`.
+const PROCESSOR_PRESENT: u32 = 0b11;
 
 /// Lit `N` octets à `addr`.
 fn read_array<const N: usize>(
@@ -297,12 +309,14 @@ fn find_madt(mem: &mut impl PhysicalMemory, xsdt: u64, len: u64) -> Result<(u64,
 /// Lit la MADT à `addr`, de longueur `len` (déjà vérifiée) : adresse de
 /// l'APIC local (remplacée par une structure de type 5 s'il y en a une, une
 /// seule permise), drapeau `PCAT_COMPAT` ; chaque structure doit tenir dans
-/// la table et mesurer au moins ses deux octets d'en-tête.
+/// la table et mesurer au moins ses deux octets d'en-tête ; processeurs
+/// annoncés comptés, chaque structure de processeur à sa longueur exacte.
 fn read_madt(mem: &mut impl PhysicalMemory, addr: u64, len: u64) -> Result<Madt, AcpiError> {
     let fixed: [u8; 8] = read_array(mem, addr + HEADER_LENGTH)?;
     let mut madt = Madt {
         local_apic_address: u64::from(u32_at(&fixed, 0)),
         pcat_compat: u32_at(&fixed, 4) & 1 != 0,
+        processors: 0,
     };
     let mut overridden = false;
     let mut offset = MADT_FIXED_LENGTH;
@@ -323,6 +337,17 @@ fn read_madt(mem: &mut impl PhysicalMemory, addr: u64, len: u64) -> Result<Madt,
                 read_array(mem, addr + offset)?;
             madt.local_apic_address = u64_at(&entry, 4);
             overridden = true;
+        }
+        for (ty, length, flags_at) in [LOCAL_APIC, LOCAL_X2APIC] {
+            if kind == ty {
+                if entry_len != length {
+                    return Err(bad);
+                }
+                let flags: [u8; 4] = read_array(mem, addr + offset + flags_at)?;
+                if u32::from_le_bytes(flags) & PROCESSOR_PRESENT != 0 {
+                    madt.processors = madt.processors.saturating_add(1);
+                }
+            }
         }
         offset += u64::from(entry_len);
     }
