@@ -15,6 +15,10 @@ use crate::{Kernel, Machine, ProcessRef, ThreadRef};
 /// Échéance « pas d'échéance » de `wait`.
 pub const NO_DEADLINE: u64 = u64::MAX;
 
+/// Fils de processus mourants sautés au plus par signal d'une
+/// notification (même borne que les autres pas du noyau).
+pub const SIGNAL_SKIP: u64 = 64;
+
 /// Ce que `wait` décide sans bloquer, ou la mise en attente à faire.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Waited {
@@ -91,16 +95,53 @@ impl<M: Machine> Kernel<M> {
     }
 
     /// Ajoute `bits` à la notification `n` et réveille son premier fil en
-    /// attente, s'il y en a un et si des bits sont présents.
+    /// attente d'un processus vivant, s'il y en a un et si des bits sont
+    /// présents. Un fil en tête d'un processus qui meurt (pas encore atteint
+    /// par son démontage) ne reçoit rien : il sort de l'attente sans bits et
+    /// sera fini à l'élection. Au plus [`SIGNAL_SKIP`] sautés par appel ;
+    /// au-delà, les bits restent dans la notification, et chaque fil sorti
+    /// ensuite par le démontage les repasse au suivant (`unwait_dying`) :
+    /// aucun bit ni réveil perdu.
     pub(crate) fn signal(&mut self, cpu: usize, n: u64, bits: u64) {
         let all = self.r(n + N_BITS) | bits;
-        let t = self.r(n + N_HEAD);
-        if t == 0 || all == 0 {
-            self.w(n + N_BITS, all);
-            return;
+        let mut skipped = 0;
+        loop {
+            let t = self.r(n + N_HEAD);
+            if t == 0 || all == 0 {
+                self.w(n + N_BITS, all);
+                return;
+            }
+            if self.state(self.r(t + T_PROCESS)) < silex_abi::PROCESS_DYING {
+                self.w(n + N_BITS, 0);
+                self.end_wait(cpu, t, SUCCESS, all);
+                return;
+            }
+            if skipped == SIGNAL_SKIP {
+                self.w(n + N_BITS, all);
+                return;
+            }
+            skipped += 1;
+            // Sa notification est tenue par l'appelant de `signal` (poignée,
+            // ou processus qui signale sa fin) : la sortie ne la rend pas.
+            self.end_wait(cpu, t, SUCCESS, 0);
         }
-        self.w(n + N_BITS, 0);
-        self.end_wait(cpu, t, SUCCESS, all);
+    }
+
+    /// Le fil `t`, en attente d'une notification, en sort parce que son
+    /// processus meurt (démontage) : si des bits attendent et qu'un autre
+    /// fil attend encore, le premier d'entre eux les reçoit.
+    pub(crate) fn unwait_dying(&mut self, cpu: usize, t: u64) {
+        let n = if self.r(t + T_FUTEX) == 0 {
+            self.r(t + T_WAIT_ON)
+        } else {
+            0
+        };
+        let others = n != 0 && (self.r(t + T_NEXT) != 0 || self.r(t + T_WAIT_PREV) != 0);
+        self.unwait(cpu, t);
+        // Un autre fil attend encore : il tient `n`, vivante.
+        if others && self.r(n + N_BITS) != 0 {
+            self.signal(cpu, n, 0);
+        }
     }
 
     /// `wait(notif, échéance)` (53), `RECEIVE` : bits présents rendus et

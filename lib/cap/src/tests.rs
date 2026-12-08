@@ -4206,6 +4206,91 @@ fn a_running_thread_of_a_dying_process_yields_at_the_tick() {
     k.put(root);
 }
 
+/// Enfant démarré de la racine dont `threads` fils attendent, dans
+/// l'ordre, la notification `n` de la racine (poignée donnée par
+/// `process_grant`) : (poignée de l'enfant, ses fils).
+fn waiting_child(
+    k: &mut Kernel<TestMachine>,
+    root: &ProcessRef,
+    n: u64,
+    threads: usize,
+) -> (u64, Vec<u64>) {
+    let child = k.sys_process_create(root, 512, 1, 0, 0).unwrap();
+    let granted = k.sys_process_grant(root, child, n, RECEIVE).unwrap();
+    k.sys_process_start(root, 0, child).unwrap();
+    let cp = k.process_of(root, child).unwrap();
+    let mut ts = Vec::new();
+    for _ in 0..threads {
+        let (h, t) = k
+            .sys_thread_create(root, child, &spec(VA, VA + 16 * PAGE), 64)
+            .unwrap();
+        k.sys_handle_close(root, h).unwrap();
+        ts.push(t.0);
+        k.thread_ready(0, t);
+        let t = k.thread_pick(0).unwrap();
+        let Ok(Waited::Block(b)) = k.sys_wait(&cp, granted, NO_DEADLINE) else {
+            panic!("attente attendue");
+        };
+        k.thread_block(0, t, b);
+    }
+    k.put(cp);
+    (child, ts)
+}
+
+/// Défaut de 0.4.53 (relecture, I2) : le fil en tête d'une notification
+/// appartient à un processus tué, que son démontage n'a pas encore
+/// atteint ; `notify` lui donnait tous les bits, il était fini sans avoir
+/// tourné, et le fil suivant (vivant) n'était jamais réveillé.
+#[test]
+fn a_notification_skips_the_waiters_of_a_dying_process() {
+    let mut k = kernel(4096);
+    let root = k.root();
+    let n = k.sys_notification_create(&root).unwrap();
+    let (a, _) = waiting_child(&mut k, &root, n, 1);
+    let (b, tb) = waiting_child(&mut k, &root, n, 1);
+    k.sys_process_kill(&root, a).unwrap();
+    k.sys_notify(&root, 0, n, 0b101).unwrap();
+    let t = k.thread_pick(0).expect("le fil vivant réveillé");
+    assert_eq!(t.0, tb[0]);
+    assert_eq!(k.thread_take_result(&t), Some((silex_abi::SUCCESS, 0b101)));
+    k.thread_finished(t);
+    for h in [a, b, n] {
+        k.sys_handle_close(&root, h).unwrap();
+    }
+    settle(&mut k);
+    check(&k, &[&root]);
+    k.put(root);
+}
+
+/// Même défaut, au-delà de la borne d'un signal : les bits restent dans
+/// la notification, et le démontage, en sortant les fils du mourant, les
+/// repasse au premier fil vivant.
+#[test]
+fn bits_left_past_the_skip_bound_reach_the_live_waiter_at_the_teardown() {
+    let mut k = kernel(4096);
+    let root = k.root();
+    let n = k.sys_notification_create(&root).unwrap();
+    let (a, _) = waiting_child(&mut k, &root, n, SIGNAL_SKIP as usize + 1);
+    let (b, tb) = waiting_child(&mut k, &root, n, 1);
+    k.sys_process_kill(&root, a).unwrap();
+    k.sys_notify(&root, 0, n, 0b11).unwrap();
+    // Borne atteinte : personne de vivant réveillé, rien de perdu.
+    assert_eq!(k.thread_pick(0), None);
+    settle(&mut k);
+    let t = k
+        .thread_pick(0)
+        .expect("le fil vivant réveillé par le démontage");
+    assert_eq!(t.0, tb[0]);
+    assert_eq!(k.thread_take_result(&t), Some((silex_abi::SUCCESS, 0b11)));
+    k.thread_finished(t);
+    for h in [a, b, n] {
+        k.sys_handle_close(&root, h).unwrap();
+    }
+    settle(&mut k);
+    check(&k, &[&root]);
+    k.put(root);
+}
+
 #[test]
 fn process_kill_takes_the_subtree_and_orphans_go_to_the_grandparent() {
     let mut k = kernel(1024);

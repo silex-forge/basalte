@@ -2101,6 +2101,19 @@ client avant 1.6.
     plus 64 unités de plus par battement. Preuves : tests de l'hôte
     (processus tué mort par les seuls battements ; fil courant d'un
     mourant qui cède), scénario `boot` (`reap:`).
+  - *Réveil donné à un fil mourant* (0.4.63, relecture, I2) : un fil
+    d'un processus tué reste dans la liste d'attente de sa notification
+    jusqu'à ce que le démontage l'atteigne ; `signal` lui donnait tous les
+    bits, il était fini sans avoir tourné, et le fil vivant suivant
+    n'était jamais réveillé. Décision : `signal` sort sans bits les fils
+    de tête d'un mourant (`SIGNAL_SKIP` = 64 au plus par signal) ; borne
+    atteinte, les bits restent dans la notification, et `reap_thread`, en
+    sortant un fil en attente d'un mourant (`unwait_dying`), les repasse
+    au premier fil restant : aucun bit ni réveil perdu, travail borné.
+    Futex : pas concerné (les fils d'une clé et le réveilleur sont du même
+    processus, `P_FUTEX` ; un réveilleur vivant n'a pas de fil mourant
+    dans ses clés). Preuves : deux tests de l'hôte (saut ; borne dépassée
+    puis bits repassés par le démontage).
   - *Pages de l'arène jamais remises à zéro* (0.4.0) : une plage dérivée
     pour un pilote, rendue puis dérivée pour un autre, montrait les
     tampons du premier. Décision : toute dérivation depuis la racine de

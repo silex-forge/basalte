@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.4.63 — 2026-12-09 · « Aucun réveil donné à un fil mourant »
+
+Relecture du jalon 1.5, partie 2 (processus), constat important I2 :
+
+- Le fil en tête d'une notification pouvait appartenir à un processus tué que son démontage n'avait pas encore atteint : `notify` (et les notifications de fin) lui donnaient tous les bits, il était fini sans avoir tourné, et le fil vivant suivant n'était jamais réveillé.
+- `signal` sort sans bits les fils de tête d'un mourant (au plus `SIGNAL_SKIP` = 64 par signal) et réveille le premier fil vivant ; borne atteinte, les bits restent dans la notification.
+- `reap_thread` sort un fil en attente d'un mourant par `unwait_dying`, qui repasse les bits restants au premier fil qui attend encore : aucun bit ni réveil perdu, travail borné.
+- Futex : examiné, pas concerné (réveilleur et fils d'une clé du même processus).
+- Tests de l'hôte : saut d'un fil mourant ; 65 fils mourants en tête puis bits repassés par le démontage (mutations : saut retiré, repasse retirée, tests en échec).
+- Conception et manuel développeur à jour.
+
 ## 0.4.62 — 2026-12-09 · « Démontage servi à chaque battement »
 
 Relecture du jalon 1.5, partie 2 (processus), constat important I1 :
