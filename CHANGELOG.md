@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.4.53 — 2026-12-08 · « Mesures »
+
+Jalon 1.5, tâche 10 (troisième morceau) :
+
+- Fonctionnalité `bench` du noyau : `spec: cost ibpb <n> ns, verw <n> ns, cr3 <n> ns, ibrs <n> ns` (1 000 fois chaque primitive, `absent` si non offerte ou non employée) ; `init` reçoit `rdi` = 2 et écrit `bench: null call <n> ns, thread switch <n> ns, process switch <n> ns` (appel sans service, deux fils puis deux processus qui se cèdent la main, 10 000 fois chacun).
+- Scénarios `bench`, `bench-kpti`, `bench-flat` (mode naturel, isolé forcé, immunisé forcé), seuls sur le banc, bornes larges valables sans KVM.
+- Sous KVM (machine de développement) : appel nul 93 ns sans isolation, 220 ns avec ; changement de fil 350 / 490 ns ; de processus 615 / 780 ns ; IBPB 101 ns, `verw` 5 ns, `CR3` 61 / 85 ns, IBRS 94 ns.
+- `cargo xtask check` : `clippy-kernel` compile le noyau avec `bench` (le module des mesures n'existe qu'avec elle).
+- Manuel (guide du développeur, référence des lignes) et plan amendés.
+
 ## 0.4.52 — 2026-12-08 · « Sondes, projection géante, fin d'init »
 
 Jalon 1.5, tâche 10 (second morceau) :

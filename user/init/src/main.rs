@@ -268,6 +268,12 @@ global_asm!(
     "silex_kid_spin:",
     "pause",
     "jmp silex_kid_spin",
+    // Mesure de `bench_phase` : cède sans fin.
+    ".globl silex_kid_yield",
+    "silex_kid_yield:",
+    "mov eax, {yield_}",
+    "syscall",
+    "jmp silex_kid_yield",
     ".globl silex_kids_end",
     "silex_kids_end:",
     ".popsection",
@@ -275,6 +281,7 @@ global_asm!(
     kill = const Syscall::ProcessKill.number(),
     create = const Syscall::ProcessCreate.number(),
     thread = const Syscall::ThreadCreate.number(),
+    yield_ = const Syscall::ThreadYield.number(),
     quota = const GRANDCHILD_QUOTA,
     bit = const END_GRANDCHILD,
 );
@@ -320,6 +327,7 @@ unsafe extern "C" {
     fn silex_kid_self_kill();
     fn silex_kid_tree();
     fn silex_kid_spin();
+    fn silex_kid_yield();
     static silex_child_start: u8;
     static silex_child_end: u8;
     fn silex_child_entry();
@@ -1400,6 +1408,91 @@ fn abi_phase() {
 
 /// Argument d'`init` du scénario `budget` (noyau `selftest-budget`).
 const ARG_BUDGET: u64 = 1;
+/// Argument d'`init` des scénarios `bench*` (noyau `bench`).
+const ARG_BENCH: u64 = 2;
+/// Répétitions de chaque mesure de `bench_phase`.
+const BENCH_ROUNDS: u64 = 10_000;
+/// Fin demandée au fil de `bench_phase`.
+static BENCH_STOP: AtomicU64 = AtomicU64::new(0);
+
+/// Second fil de `bench_phase` : cède jusqu'à la fin demandée.
+extern "C" fn bench_yielder(_: u64) -> ! {
+    while BENCH_STOP.load(Ordering::SeqCst) == 0 {
+        thread_yield();
+    }
+    thread_exit()
+}
+
+/// ns de l'horloge monotone.
+fn now() -> u64 {
+    clock_now(0).unwrap_or_else(|_| fail(b"bench: FAILED (clock)\n"))
+}
+
+/// Mesures (scénarios `bench`, `bench-kpti`, `bench-flat`), `init` seul
+/// avec ses aides : aller-retour d'un appel nul (numéro sans service,
+/// `process_set_cpus`, qui rend `NotSupported` après l'entrée, le verrou
+/// et le compte du temps) ; changement de fil (deux fils d'`init` qui se
+/// cèdent la main : deux changements par tour) ; changement de processus
+/// (`init` et un enfant de même bande qui se cèdent la main). Chaque
+/// changement compte un `thread_yield` entier (entrée, élection, sortie).
+fn bench_phase() -> ! {
+    let me = u64::from(INIT_SELF);
+    let start = now();
+    for _ in 0..BENCH_ROUNDS {
+        let _ = syscall(Syscall::ProcessSetCpus, [0; 6]);
+    }
+    let call = (now() - start) / BENCH_ROUNDS;
+    let stack = memory_create(STACK_PAGES).unwrap_or_else(|_| fail(b"bench: FAILED (stack)\n"));
+    let spec = ThreadSpec {
+        version: THREAD_SPEC_VERSION,
+        entry: bench_yielder as *const () as u64,
+        stack: STACK_VA + STACK_PAGES * 4096,
+        ..ThreadSpec::default()
+    };
+    if memory_map(
+        me,
+        stack,
+        STACK_VA,
+        0,
+        STACK_PAGES,
+        ACCESS_READ | ACCESS_WRITE,
+    )
+    .is_err()
+        || thread_create(me, &spec).is_err()
+    {
+        fail(b"bench: FAILED (thread)\n");
+    }
+    thread_yield();
+    let start = now();
+    for _ in 0..BENCH_ROUNDS {
+        thread_yield();
+    }
+    let thread = (now() - start) / (2 * BENCH_ROUNDS);
+    // Le fil voit la fin au tour suivant et se termine.
+    BENCH_STOP.store(1, Ordering::SeqCst);
+    thread_yield();
+    let (code, page) = kids_code();
+    let child = spawn(0, 0, 0, code, page, silex_kid_yield as *const () as u64);
+    start_kid(child);
+    thread_yield();
+    let start = now();
+    for _ in 0..BENCH_ROUNDS {
+        thread_yield();
+    }
+    let process = (now() - start) / (2 * BENCH_ROUNDS);
+    if process_kill(child).is_err() {
+        fail(b"bench: FAILED (kill)\n");
+    }
+    say_numbers(
+        &[
+            (b"bench: null call ", call),
+            (b" ns, thread switch ", thread),
+            (b" ns, process switch ", process),
+        ],
+        b" ns",
+    );
+    process_exit(0)
+}
 
 /// Point d'entrée, appelé par `_start` (`silex-sys`) avec `rdi` = 0, ou 1
 /// dans le scénario `budget`, et `rsi` l'adresse du tampon de messages.
@@ -1409,6 +1502,9 @@ extern "C" fn silex_main(arg: u64, messages: u64) -> ! {
     messages_check(messages);
     if arg == ARG_BUDGET {
         budget_phase()
+    }
+    if arg == ARG_BENCH {
+        bench_phase()
     }
     let me = u64::from(INIT_SELF);
     let stack = memory_create(STACK_PAGES).unwrap_or_else(|_| fail(b"init: stack FAILED\n"));

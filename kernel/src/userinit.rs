@@ -32,11 +32,14 @@ use silex_uspace::{INIT_STACK_PAGES, init_layout};
 
 use crate::dispatch::{self, Exit};
 
-/// Argument d'`init` (`rdi`) : 0, ou 1 dans le scénario `budget` (l'`init`
+/// Argument d'`init` (`rdi`) : 0 ; 2 avec `bench` (mesures seules) ; 1 dans
+/// le scénario `budget` (l'`init`
 /// de test ne fait que l'épreuve des budgets de processeur, seule sur le
 /// banc parce que sa mesure dépend du temps).
 const INIT_ARG: u64 = if cfg!(feature = "selftest-budget") {
     1
+} else if cfg!(feature = "bench") {
+    2
 } else {
     0
 };

@@ -325,7 +325,12 @@ Ligne, après `cpu:` : `spec: v2 <eibrs|autoibrs|ibrs|exposed>, ibpb
 <on|absent>, mds <verw|immune|exposed>, ret <ok|ibpb-entry|exposed>,
 bhi <immune|hw|loop>, ssb <immune|exposed>`. Sous la fonctionnalité
 `bench`, le noyau mesure au démarrage 1 000 fois chaque primitive et
-écrit `spec: cost ibpb <n> ns, verw <n> ns, cr3 <n> ns, ibrs <n> ns`.
+écrit `spec: cost ibpb <n> ns, verw <n> ns, cr3 <n> ns, ibrs <n> ns`. (Amendé en 0.4.53 : `absent` pour une primitive non offerte ou non
+employée ; `ibrs` mesure la paire lever-rendre. La même fonctionnalité
+donne `rdi` = 2 à l'`init` de test, qui écrit `bench: null call <n> ns,
+thread switch <n> ns, process switch <n> ns` ; scénarios `bench`,
+`bench-kpti` et `bench-flat`, seuls sur le banc, bornes larges valables
+sans KVM ; chiffres sous KVM consignés dans le guide du développeur.)
 
 ### Mémoire utilisateur
 

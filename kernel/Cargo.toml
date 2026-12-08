@@ -76,6 +76,10 @@ selftest-seal-alias = []
 # `init` reçoit `rdi` = 1 (scénario `budget`) : l'`init` de test n'éprouve
 # que les budgets de processeur (une sonde à 20 ms par 100 ms pendant 1 s).
 selftest-budget = []
+# Mesures (scénarios `bench`, `bench-kpti`, `bench-flat`) : ligne `spec:
+# cost …` (1 000 fois chaque primitive) ; `init` reçoit `rdi` = 2 et ne
+# fait que mesurer l'appel nul et les changements de fil et de processus.
+bench = []
 # Isolation des tables du noyau imposée (`test-kpti-on`) ou retirée
 # (`test-kpti-off`) quel que soit le processeur (scénarios `kpti-*`) ;
 # ligne `cpu: kpti … (forced)`. Refusées par `cargo xtask dist`.

@@ -6,6 +6,8 @@
 extern crate alloc;
 
 mod apic;
+#[cfg(feature = "bench")]
+mod bench;
 mod bootimg;
 mod console;
 mod context;
@@ -179,6 +181,8 @@ pub extern "sysv64" fn _start(boot_info: *const BootInfo) -> ! {
     objects::seal_self_test();
     println!("caps: ok");
     features::report();
+    #[cfg(feature = "bench")]
+    bench::spec_cost(tsc_hz);
     usertest::run();
     println!("entry: ok");
     #[cfg(feature = "selftest-quota")]
