@@ -26,8 +26,11 @@ pub use silex_abi::{Error, Handle, ObjectType, Rights};
 pub use silex_quota::Account;
 pub use silex_slab::{FrameSource, PAGE, PhysMem};
 
+use silex_memobj::Exclusions;
+
 use silex_abi::{DUPLICATE_SET_TAG, MAX_GENERATION, MAX_HANDLE_INDEX, info_word};
 
+mod memory;
 mod sys;
 
 /// Ce que le noyau fournit : mémoire physique et trames.
@@ -71,6 +74,17 @@ pub mod layout {
     /// Genre du processus racine, jamais détruit.
     pub const KIND_ROOT: u64 = 1;
 
+    // `Memory` : taille, racine de l'arbre des pages (anonyme), hauteur,
+    // mode de cache, base physique (arène, périphérique, lecture seule) ou
+    // source (fenêtre), décalage dans la source (fenêtre), en pages.
+    pub const M_PAGES: u64 = 40;
+    pub const M_ROOT: u64 = 48;
+    pub const M_HEIGHT: u64 = 56;
+    pub const M_CACHE: u64 = 64;
+    pub const M_BASE: u64 = 72;
+    pub const M_OFFSET: u64 = 80;
+    pub const M_SIZE: u64 = 88;
+
     // `Endpoint` : nombre de détenteurs de `RECEIVE` (jalon 1.6).
     pub const E_RECEIVERS: u64 = 40;
     pub const E_SIZE: u64 = 48;
@@ -111,11 +125,13 @@ pub struct Cap {
     pub tag: u64,
 }
 
-/// Le noyau : la machine, le processus racine, les objets en attente.
+/// Le noyau : la machine, le processus racine, les objets en attente, les
+/// exclusions de la racine des périphériques.
 pub struct Kernel<M> {
     pub machine: M,
     root: u64,
     pending: u64,
+    pub(crate) exclusions: Exclusions,
 }
 
 impl<M: Machine> Kernel<M> {
@@ -133,6 +149,7 @@ impl<M: Machine> Kernel<M> {
             machine,
             root,
             pending: 0,
+            exclusions: Exclusions::new(),
         };
         k.w(
             root + META,
@@ -323,6 +340,7 @@ impl<M: Machine> Kernel<M> {
                     self.free_record(obj);
                 }
             }
+            Some(ObjectType::Memory) if unreachable => self.end_memory(obj),
             Some(_) if unreachable => self.free_record(obj),
             _ => {}
         }
@@ -440,21 +458,65 @@ impl<M: Machine> Kernel<M> {
             self.w(free + S_FREE, 0);
             free
         } else {
-            let index = self.r(p + P_NEXT_INDEX);
-            if index > u64::from(MAX_HANDLE_INDEX) {
-                return Err(Error::TableFull);
-            }
-            let dir = self.r(p + P_DIR);
-            let entry = dir + 8 * (index / SLOTS_PER_PAGE);
-            if self.r(entry) == 0 {
-                let page = self.take_frame(p)?;
-                self.w(entry, page);
-            }
-            self.w(p + P_NEXT_INDEX, index + 1);
-            let slot = self.r(entry) + SLOT * (index % SLOTS_PER_PAGE);
-            self.w(slot + S_GEN, index << 32);
-            slot
+            self.fresh_slot(p)?
         };
+        Ok(self.fill(slot, p, obj, otype, rights, tag))
+    }
+
+    /// Case jamais servie, à l'indice suivant de la table de `p` (page de
+    /// cases prise et débitée si elle manque).
+    fn fresh_slot(&mut self, p: u64) -> Result<u64, Error> {
+        let index = self.r(p + P_NEXT_INDEX);
+        if index > u64::from(MAX_HANDLE_INDEX) {
+            return Err(Error::TableFull);
+        }
+        let dir = self.r(p + P_DIR);
+        let entry = dir + 8 * (index / SLOTS_PER_PAGE);
+        if self.r(entry) == 0 {
+            let page = self.take_frame(p)?;
+            self.w(entry, page);
+        }
+        self.w(p + P_NEXT_INDEX, index + 1);
+        let slot = self.r(entry) + SLOT * (index % SLOTS_PER_PAGE);
+        self.w(slot + S_GEN, index << 32);
+        Ok(slot)
+    }
+
+    /// Pose dans la table de `p`, à l'indice `index` encore jamais servi,
+    /// une poignée vers `obj` ; les indices sautés deviennent des cases
+    /// libres. Sert aux indices figés des capacités de départ ; `Busy` si
+    /// l'indice a déjà servi.
+    pub(crate) fn insert_at(
+        &mut self,
+        p: u64,
+        index: u64,
+        obj: u64,
+        otype: ObjectType,
+        rights: Rights,
+    ) -> Result<Handle, Error> {
+        if index < self.r(p + P_NEXT_INDEX) {
+            return Err(Error::Busy);
+        }
+        while self.r(p + P_NEXT_INDEX) < index {
+            let skipped = self.fresh_slot(p)?;
+            self.w(skipped + S_FREE, self.r(p + P_FREE_SLOT));
+            self.w(p + P_FREE_SLOT, skipped);
+        }
+        let slot = self.fresh_slot(p)?;
+        Ok(self.fill(slot, p, obj, otype, rights, 0))
+    }
+
+    /// Remplit la case `slot` de la table de `p` et la chaîne en tête de la
+    /// liste des poignées de `obj`.
+    fn fill(
+        &mut self,
+        slot: u64,
+        p: u64,
+        obj: u64,
+        otype: ObjectType,
+        rights: Rights,
+        tag: u64,
+    ) -> Handle {
         self.w(slot + S_OBJECT, obj);
         self.w(slot + S_TAG, tag);
         self.w(slot + S_TABLE, p);
@@ -462,12 +524,13 @@ impl<M: Machine> Kernel<M> {
             slot + S_RIGHTS,
             u64::from(rights.bits()) | (otype as u64) << 16,
         );
+        let gen_index = self.r(slot + S_GEN);
+        let handle = Handle::new((gen_index >> 32) as u32, (gen_index & 0xFFFF_FFFF) as u32)
+            .expect("cap: slot index and generation in range");
         if obj == p {
             // Poignée de soi : hors de la liste et du compte des poignées,
             // elle ne garde pas le processus en vie ; sa table la vide.
-            let gen_index = self.r(slot + S_GEN);
-            let handle = Handle::new((gen_index >> 32) as u32, (gen_index & 0xFFFF_FFFF) as u32);
-            return Ok(handle.expect("cap: slot index and generation in range"));
+            return handle;
         }
         // En tête de la liste des poignées de l'objet.
         let head = self.r(obj + HANDLES);
@@ -478,9 +541,7 @@ impl<M: Machine> Kernel<M> {
         }
         self.w(obj + HANDLES, slot);
         self.w(obj + META, self.r(obj + META) + 1);
-        let gen_index = self.r(slot + S_GEN);
-        let handle = Handle::new((gen_index >> 32) as u32, (gen_index & 0xFFFF_FFFF) as u32);
-        Ok(handle.expect("cap: slot index and generation in range"))
+        handle
     }
 
     /// Vide la case `slot` : la retire de la liste de son objet, avance sa

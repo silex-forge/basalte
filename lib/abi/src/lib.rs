@@ -256,6 +256,11 @@ impl Rights {
         self.0 & !other.0 == 0
     }
 
+    /// `self` privé des droits de `other`.
+    pub const fn without(self, other: Self) -> Self {
+        Self(self.0 & !other.0)
+    }
+
     /// Vrai si `self` porte tous les droits de `other`.
     pub const fn contains(self, other: Self) -> bool {
         other.is_subset_of(self)

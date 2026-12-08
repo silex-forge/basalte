@@ -1,0 +1,202 @@
+//! Objets `Memory` : création, dérivation, adresse physique de l'arène,
+//! pages prises à la demande, fin. Règles de `silex-memobj` ; conception
+//! d'ensemble, 4.2 (genres, N1, N2) et 4.4.
+
+use silex_abi::{INIT_DMA_ARENA, ObjectType, Rights};
+use silex_memobj::{self as memobj, Cache, Kind};
+
+use crate::layout::*;
+use crate::{Error, Kernel, Machine, PAGE, checked_rights};
+
+impl<M: Machine> Kernel<M> {
+    /// Genre de l'objet `Memory` `obj`.
+    pub(crate) fn mem_kind(&self, obj: u64) -> Kind {
+        Kind::from_u64(self.kind(obj)).unwrap_or(Kind::Device)
+    }
+
+    /// `memory_create(pages, drapeaux, compte)` (10) → poignée. Les pages et
+    /// les nœuds de leur arbre sont débités à la création au compte désigné
+    /// (`MANAGE` sur ce `Process` ; 0 : l'appelant), qui paie aussi
+    /// l'objet ; les trames ne sont prises qu'à la première utilisation.
+    pub fn sys_memory_create(
+        &mut self,
+        caller: u64,
+        pages: u64,
+        flags: u64,
+        account: u64,
+    ) -> Result<u64, Error> {
+        if flags != 0 {
+            return Err(Error::InvalidArgument);
+        }
+        memobj::check_pages(pages)?;
+        let payer = if account == 0 {
+            caller
+        } else {
+            self.lookup_as(caller, account, ObjectType::Process, Rights::MANAGE)?
+                .object
+        };
+        let promised = pages + memobj::nodes_for(pages);
+        self.charge(payer, promised)?;
+        let obj = match self.new_object(payer, M_SIZE, ObjectType::Memory, Kind::Anonymous as u64) {
+            Ok(obj) => obj,
+            Err(e) => {
+                self.refund(payer, promised);
+                return Err(e);
+            }
+        };
+        self.w(obj + M_PAGES, pages);
+        self.w(obj + M_HEIGHT, u64::from(memobj::height(pages)));
+        self.w(obj + M_CACHE, Cache::WriteBack as u64);
+        self.handle_for(caller, obj, ObjectType::Memory)
+    }
+
+    /// `memory_derive(h, décalage, pages, droits, cache)` (11) → poignée.
+    /// `DUPLICATE` sur `h` ; sous-plage de la source ; droits inclus dans
+    /// ceux de `h` (`DMA` ne vient donc jamais d'ailleurs que de l'arène) ;
+    /// `WC` sur une mémoire de périphérique seulement ; plage de la racine
+    /// des périphériques qui touche une exclusion : `AccessDenied`.
+    pub fn sys_memory_derive(
+        &mut self,
+        caller: u64,
+        h: u64,
+        offset: u64,
+        pages: u64,
+        rights: u64,
+        cache: u64,
+    ) -> Result<u64, Error> {
+        let cap = self.lookup(caller, h)?;
+        if cap.otype != ObjectType::Memory {
+            return Err(Error::WrongType);
+        }
+        let src = cap.object;
+        let rights = checked_rights(cap, rights)?;
+        memobj::sub_range(self.r(src + M_PAGES), offset, pages)?;
+        let kind = self.mem_kind(src);
+        let cache = memobj::cache_for(kind, cache)?;
+        let (new_kind, base, held) = match kind {
+            Kind::Anonymous => (Kind::Window, src, Some(src)),
+            Kind::Window => {
+                let root = self.r(src + M_BASE);
+                let total = self.r(src + M_OFFSET) + offset;
+                return self.new_window(caller, root, total, pages, rights);
+            }
+            Kind::Device => {
+                let start = self.r(src + M_BASE) + offset * PAGE;
+                if self.exclusions.touches(start, start + pages * PAGE) {
+                    return Err(Error::AccessDenied);
+                }
+                (Kind::Device, start, None)
+            }
+            Kind::Arena | Kind::ReadOnlyRam => (kind, self.r(src + M_BASE) + offset * PAGE, None),
+        };
+        if let Some(src) = held {
+            return self.new_window(caller, src, offset, pages, rights);
+        }
+        let obj = self.new_object(caller, M_SIZE, ObjectType::Memory, new_kind as u64)?;
+        self.w(obj + M_PAGES, pages);
+        self.w(obj + M_BASE, base);
+        self.w(obj + M_CACHE, cache as u64);
+        self.insert_new(caller, obj, rights)
+    }
+
+    /// Fenêtre de `pages` pages à partir de la page `offset` de la mémoire
+    /// anonyme `src`, qu'elle garde en vie.
+    fn new_window(
+        &mut self,
+        caller: u64,
+        src: u64,
+        offset: u64,
+        pages: u64,
+        rights: Rights,
+    ) -> Result<u64, Error> {
+        let obj = self.new_object(caller, M_SIZE, ObjectType::Memory, Kind::Window as u64)?;
+        self.w(obj + M_PAGES, pages);
+        self.w(obj + M_BASE, src);
+        self.w(obj + M_OFFSET, offset);
+        self.w(obj + M_CACHE, Cache::WriteBack as u64);
+        self.hold(src);
+        self.insert_new(caller, obj, rights)
+    }
+
+    /// Poignée de droits `rights` vers l'objet neuf `obj` ; sans place dans
+    /// la table, l'objet meurt aussitôt.
+    fn insert_new(&mut self, caller: u64, obj: u64, rights: Rights) -> Result<u64, Error> {
+        match self.insert(caller, obj, ObjectType::Memory, rights, 0) {
+            Ok(h) => Ok(u64::from(h.raw())),
+            Err(e) => {
+                self.hold(obj);
+                self.release(obj);
+                self.drain();
+                Err(e)
+            }
+        }
+    }
+
+    /// `memory_physical(h)` (15) → adresse physique de base. `DMA` exigé :
+    /// seule l'arène et ses dérivées le portent.
+    pub fn sys_memory_physical(&mut self, caller: u64, h: u64) -> Result<u64, Error> {
+        let cap = self.lookup_as(caller, h, ObjectType::Memory, Rights::DMA)?;
+        match self.mem_kind(cap.object) {
+            Kind::Arena => Ok(self.r(cap.object + M_BASE)),
+            _ => Err(Error::AccessDenied),
+        }
+    }
+
+    /// Trame de la page `index` de la mémoire anonyme ou de la fenêtre
+    /// `obj`, prise à la première demande (chemin de la faute de page du
+    /// jalon 1.5). Ses trames sont déjà débitées : `OutOfMemory` ne peut
+    /// venir que d'un invariant global violé.
+    pub fn back_page(&mut self, obj: u64, index: u64) -> Result<u64, Error> {
+        let (src, index) = match self.mem_kind(obj) {
+            Kind::Window => (self.r(obj + M_BASE), self.r(obj + M_OFFSET) + index),
+            Kind::Anonymous => (obj, index),
+            _ => return Err(Error::InvalidArgument),
+        };
+        if index >= self.r(src + M_PAGES) {
+            return Err(Error::InvalidArgument);
+        }
+        let height = self.r(src + M_HEIGHT) as u32;
+        memobj::back(&mut self.machine, src + M_ROOT, height, index)
+    }
+
+    /// Fin d'un objet `Memory` : trames et nœuds d'une mémoire anonyme
+    /// rendus et remboursés, source d'une fenêtre relâchée.
+    pub(crate) fn end_memory(&mut self, obj: u64) {
+        match self.mem_kind(obj) {
+            Kind::Anonymous => {
+                let pages = self.r(obj + M_PAGES);
+                let height = self.r(obj + M_HEIGHT) as u32;
+                memobj::free_all(&mut self.machine, obj + M_ROOT, height);
+                let owner = self.r(obj + OWNER);
+                self.refund(owner, pages + memobj::nodes_for(pages));
+            }
+            Kind::Window => {
+                let src = self.r(obj + M_BASE);
+                self.release(src);
+            }
+            Kind::Arena | Kind::Device | Kind::ReadOnlyRam => {}
+        }
+        self.free_record(obj);
+    }
+
+    /// Déclare l'arène DMA (`pages` pages à `base`) : un objet `Arena` payé
+    /// par la racine et tenu par le noyau (il ne meurt jamais), poignée à
+    /// l'indice `INIT_DMA_ARENA` de la racine avec `DMA`, sans `EXECUTE`.
+    pub fn install_arena(&mut self, base: u64, pages: u64) -> Result<(), Error> {
+        let root = self.root();
+        let obj = self.new_object(root, M_SIZE, ObjectType::Memory, Kind::Arena as u64)?;
+        self.w(obj + M_PAGES, pages);
+        self.w(obj + M_BASE, base);
+        self.w(obj + M_CACHE, Cache::WriteBack as u64);
+        self.hold(obj);
+        let rights = Rights::valid_for(ObjectType::Memory).without(Rights::EXECUTE);
+        self.insert_at(
+            root,
+            u64::from(INIT_DMA_ARENA),
+            obj,
+            ObjectType::Memory,
+            rights,
+        )?;
+        Ok(())
+    }
+}

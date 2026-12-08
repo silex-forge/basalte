@@ -420,6 +420,7 @@ fn a_region_entirely_used_by_the_metadata_hands_over_nothing() {
         meta_start: 0x10_0000,
         meta_pages: 4,
         unmanaged: 0,
+        arena: None,
     };
     assert_eq!(plan.handed_over(range(0x10_0000, 4)), None);
     assert_eq!(plan.handed_over(range(0x10_0000, 0)), None);
@@ -537,4 +538,83 @@ fn a_buffer_larger_than_the_index_limit_is_refused() {
     assert_eq!(crate::MAX_FRAMES, u64::from(u32::MAX));
     assert!(FrameAllocator::accepts_len(crate::MAX_FRAMES as usize));
     assert!(!FrameAllocator::accepts_len(crate::MAX_FRAMES as usize + 1));
+}
+
+const MIB: u64 = 0x10_0000;
+
+#[test]
+fn the_arena_is_carved_aligned_in_the_first_region_that_holds_it_after_the_metadata() {
+    // Région 1 : 1 Mio à 6 Mio, trop petite pour 16 Mio. Région 2 : 8 Mio
+    // à 40 Mio, qui commence par… rien (les métadonnées sont en région 1).
+    let usable = [
+        range(MIB, 5 * MIB / PAGE_SIZE),
+        range(8 * MIB + 0x3000, 32 * MIB / PAGE_SIZE),
+    ];
+    let plan = plan_bootstrap(usable.iter().copied())
+        .unwrap()
+        .with_arena(usable.iter().copied(), 16 * MIB, 2 * MIB)
+        .unwrap();
+    let arena = plan.arena.unwrap();
+    // Première adresse alignée sur 2 Mio dans la région 2 : 10 Mio.
+    assert_eq!(arena, range(10 * MIB, 16 * MIB / PAGE_SIZE));
+    // La région 2 est donnée en deux morceaux autour de l'arène.
+    let pieces = plan.pieces(usable[1]);
+    assert_eq!(
+        pieces,
+        [
+            Some(range(8 * MIB + 0x3000, (2 * MIB - 0x3000) / PAGE_SIZE)),
+            Some(range(
+                26 * MIB,
+                (8 * MIB + 0x3000 + 32 * MIB - 26 * MIB) / PAGE_SIZE
+            )),
+        ]
+    );
+    // La région 1 n'est pas touchée (un seul morceau, celui d'avant).
+    assert_eq!(plan.pieces(usable[0]), [plan.handed_over(usable[0]), None]);
+}
+
+#[test]
+fn the_arena_never_overlaps_the_metadata() {
+    // Une seule grande région : les métadonnées en tête, l'arène après,
+    // alignée.
+    let usable = [range(2 * MIB, 64 * MIB / PAGE_SIZE)];
+    let plan = plan_bootstrap(usable.iter().copied())
+        .unwrap()
+        .with_arena(usable.iter().copied(), 16 * MIB, 2 * MIB)
+        .unwrap();
+    let arena = plan.arena.unwrap();
+    let meta_end = plan.meta_start + plan.meta_pages * PAGE_SIZE;
+    assert!(arena.start >= meta_end);
+    assert_eq!(arena.start % (2 * MIB), 0);
+    assert_eq!(arena.start, 4 * MIB);
+    // Les morceaux et l'arène couvrent exactement ce qui était donné.
+    let given = plan.handed_over(usable[0]).unwrap();
+    let pieces: u64 = plan
+        .pieces(usable[0])
+        .iter()
+        .flatten()
+        .map(|p| p.pages)
+        .sum();
+    assert_eq!(pieces + arena.pages, given.pages);
+}
+
+#[test]
+fn without_room_for_the_arena_the_plan_is_refused() {
+    let usable = [
+        range(MIB, 15 * MIB / PAGE_SIZE),
+        range(20 * MIB, 17 * MIB / PAGE_SIZE),
+    ];
+    let plan = plan_bootstrap(usable.iter().copied()).unwrap();
+    // 17 Mio à 20 Mio : la première adresse alignée est 20 Mio, il reste
+    // 17 Mio ; mais avec un alignement de 8 Mio, 24 Mio + 16 > 37 Mio.
+    assert!(
+        plan.with_arena(usable.iter().copied(), 16 * MIB, 2 * MIB)
+            .is_some()
+    );
+    assert!(
+        plan.with_arena(usable.iter().copied(), 16 * MIB, 8 * MIB)
+            .is_none()
+    );
+    // Sans arène : un seul morceau, celui de `handed_over`.
+    assert_eq!(plan.pieces(usable[1]), [plan.handed_over(usable[1]), None]);
 }

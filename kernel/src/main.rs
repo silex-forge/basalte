@@ -100,6 +100,14 @@ pub extern "sysv64" fn _start(boot_info: *const BootInfo) -> ! {
     let unmanaged = frames::init(regions);
     let (free, total) = frames::counts();
     println!("frames: {free} free of {total}");
+    match frames::arena() {
+        Some(arena) => println!(
+            "dma: {} MiB at {:#x}",
+            frames::DMA_ARENA_BYTES / BYTES_PER_MIB,
+            arena.start
+        ),
+        None => println!("dma: none, no 16 MiB contiguous region"),
+    }
     if unmanaged > 0 {
         println!(
             "frames: {unmanaged} usable frames ({} MiB) left unmanaged, no room for their metadata",

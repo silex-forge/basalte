@@ -1,5 +1,49 @@
 # Changelog
 
+## 0.3.11 — 2026-12-08 · « Mémoire et arène DMA »
+
+- **Jalon 1.4, tâche 4.** Nouvelle crate `silex-memobj` (`lib/memobj`,
+  sans `unsafe`, hôte et Miri) : genres de `Memory` (`Anonymous`,
+  `Window`, `Arena`, `Device`, `ReadOnlyRam`), modes de cache (`WC` sur une
+  mémoire de périphérique seulement), sous-plages sans dépassement,
+  taille bornée à 2²⁴ pages, arbre des pages en nœuds de 512 entrées
+  (hauteur 0 à 3, nœuds comptés par `nodes_for`, pris à la demande avec
+  la page), exclusions triées et fusionnées de la racine des
+  périphériques. 10 tests.
+- `silex-cap` : `memory_create` (pages et nœuds débités à la création au
+  compte désigné, `MANAGE` exigé sur un autre compte ; trames prises à la
+  première utilisation par `Kernel::back_page`, chemin de la future faute
+  de page), `memory_derive` (`DUPLICATE`, sous-plage, droits jamais
+  agrandis, `DMA` jamais ajouté ; fenêtre qui partage les trames de sa
+  source et la garde en vie, fenêtre de fenêtre rapportée à la source ;
+  sous-arène), `memory_physical` (`DMA` exigé, arène seulement),
+  `handle_info` rend la taille d'une `Memory`, fin d'une mémoire anonyme
+  (trames et nœuds rendus et remboursés), `insert_at` pour les indices
+  figés de départ, arène déclarée à l'indice 3 de la racine (tenue par le
+  noyau, sans `EXECUTE`). 7 tests de plus, dont une suite aléatoire de
+  dérivations. `silex-abi` : `Rights::without`.
+- `silex-frame-alloc` : `Bootstrap::with_arena` (16 Mio alignés sur 2 Mio
+  à la plus basse adresse de la première part qui les contient, jamais
+  sous 1 Mio ni sur les métadonnées) et `Bootstrap::pieces` (la région
+  privée de l'arène). 3 tests.
+- Noyau : arène DMA découpée avant l'amorçage de l'allocateur, mise à
+  zéro, nouvelle ligne **`dma: 16 MiB at 0x<adresse>`** après `frames:`
+  (dont le total ne la compte plus). Sans place (cartes réduites de
+  `truncate` et `unmapped`), le noyau démarre sans arène et écrit
+  `dma: none, no 16 MiB contiguous region` (écart au plan, qui prévoyait
+  une panique : ces scénarios doivent démarrer) ; les deux scénarios
+  exigent cette ligne, `boot` l'interdit.
+  L'autotest `caps: ok` prend les pages d'une mémoire anonyme, épuise le
+  quota du processus de test par `memory_create`, vérifie `memory_physical`
+  refusé sans `DMA` et rendu dans l'arène avec. Le scénario `boot` exige
+  la ligne `dma:`.
+- Décisions consignées en 6.3 (place de l'arène, démarrage sans arène,
+  arène sans `EXECUTE`,
+  fenêtres rapportées à la source, exclusions à chaque dérivation, indices
+  figés). README, guide de l'utilisateur (quinze lignes, dix-huit au
+  plus), référence, guide du développeur (allocateur de trames, objets,
+  figure du démarrage, crates) et `docs/dependencies.md` mis à jour.
+
 ## 0.3.10 — 2026-12-08 · « Poignées, droits et étiquettes »
 
 - **Jalon 1.4, tâche 3.** Nouvelle crate `silex-cap` (`lib/cap`, sans

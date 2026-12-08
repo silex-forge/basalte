@@ -192,6 +192,8 @@ fn subset_and_union_behave_as_sets() {
     assert!(a.contains(Rights::MAP));
     assert!(!a.contains(Rights::MAP | Rights::WRITE));
     assert_eq!(a & Rights::MAP, Rights::MAP);
+    assert_eq!(a.without(Rights::MAP), Rights::READ);
+    assert_eq!(a.without(Rights::WRITE), a);
 }
 
 #[test]

@@ -442,3 +442,230 @@ fn random_handle_operations_keep_every_list_consistent() {
         );
     }
 }
+
+// ---- Mémoire (jalon 1.4, tâche 4) ----
+
+const READ: u64 = Rights::READ.bits() as u64;
+const WRITE: u64 = Rights::WRITE.bits() as u64;
+const MAP: u64 = Rights::MAP.bits() as u64;
+const DMA: u64 = Rights::DMA.bits() as u64;
+const ARENA: u64 = 0x100_0000;
+const ARENA_PAGES: u64 = 4096;
+
+/// Noyau avec une arène DMA déclarée à l'indice 3 de la racine.
+fn kernel_with_arena(frames: usize) -> Kernel<SimMachine> {
+    let mut k = kernel(frames);
+    k.machine.add_ram(ARENA, ARENA + ARENA_PAGES * PAGE);
+    k.install_arena(ARENA, ARENA_PAGES).unwrap();
+    k
+}
+
+#[test]
+fn memory_create_charges_pages_and_nodes_up_front_and_refunds_them() {
+    let mut k = kernel(1024);
+    let root = k.root();
+    let start = (k.account(root), k.machine.free_frames());
+    let used = k.account(root).used;
+    // 600 pages : 600 + 3 nœuds promis, plus une page de slab.
+    let m = k.sys_memory_create(root, 600, 0, 0).unwrap();
+    assert_eq!(k.account(root).used, used + 600 + 3 + 1);
+    // Rien n'est pris tant que rien n'est touché.
+    assert_eq!(k.machine.free_frames(), start.1 - 1);
+    let (word, size, _) = k.sys_handle_info(root, m, 0).unwrap();
+    assert_eq!((word & 0xFF, size), (ObjectType::Memory as u64, 600 * PAGE));
+    let cap = k.lookup(root, m).unwrap();
+    assert_eq!(cap.rights, Rights::for_creator(ObjectType::Memory));
+    // Pages prises (comme le fera la faute de page), puis tout rendu.
+    for i in [0, 599, 300] {
+        k.back_page(cap.object, i).unwrap();
+    }
+    k.sys_handle_close(root, m).unwrap();
+    assert_eq!((k.account(root), k.machine.free_frames()), start);
+}
+
+#[test]
+fn memory_create_refuses_bad_sizes_flags_and_a_foreign_account_without_manage() {
+    let mut k = kernel(256);
+    let root = k.root();
+    assert_eq!(
+        k.sys_memory_create(root, 0, 0, 0),
+        Err(Error::InvalidArgument)
+    );
+    assert_eq!(
+        k.sys_memory_create(root, (1 << 24) + 1, 0, 0),
+        Err(Error::InvalidArgument)
+    );
+    assert_eq!(
+        k.sys_memory_create(root, 1, 1, 0),
+        Err(Error::InvalidArgument)
+    );
+    assert_eq!(
+        k.sys_memory_create(root, 1 << 24, 0, 0),
+        Err(Error::QuotaExceeded)
+    );
+    let child = k.sys_process_create(root, 16, 1, 0, 0).unwrap();
+    let cp = k.lookup(root, child).unwrap().object;
+    // Payée par l'enfant, sur désignation de la racine (`MANAGE`).
+    let m = k.sys_memory_create(root, 4, 0, child).unwrap();
+    assert_eq!(k.account(cp).used, 2 + 4 + 1 + 1);
+    k.sys_handle_close(root, m).unwrap();
+    assert_eq!(k.account(cp).used, 2);
+    // Sans `MANAGE` sur le compte désigné : refusé.
+    let weak = k
+        .sys_handle_duplicate(root, child, DUP | READ, 0, 0)
+        .unwrap();
+    assert_eq!(
+        k.sys_memory_create(root, 4, 0, weak),
+        Err(Error::AccessDenied)
+    );
+    // Le compte désigné doit être un processus.
+    let e = k.sys_endpoint_create(root).unwrap();
+    assert_eq!(k.sys_memory_create(root, 4, 0, e), Err(Error::WrongType));
+}
+
+#[test]
+fn the_quota_of_a_process_is_exhausted_by_memory_create() {
+    let mut k = kernel(512);
+    let root = k.root();
+    let child = k.sys_process_create(root, 64, 1, 0, 0).unwrap();
+    let cp = k.lookup(root, child).unwrap().object;
+    let mut made = 0;
+    loop {
+        match k.sys_memory_create(cp, 8, 0, 0) {
+            Ok(_) => made += 1,
+            Err(e) => {
+                assert_eq!(e, Error::QuotaExceeded);
+                break;
+            }
+        }
+    }
+    assert!(made >= 5);
+    let a = k.account(cp);
+    assert!(a.free() < 8 + 1 + 1);
+}
+
+#[test]
+fn a_window_shares_the_frames_of_its_source_and_keeps_it_alive() {
+    let mut k = kernel(256);
+    let root = k.root();
+    let start = (k.account(root), k.machine.free_frames());
+    let m = k.sys_memory_create(root, 16, 0, 0).unwrap();
+    let src = k.lookup(root, m).unwrap().object;
+    let f = k.back_page(src, 5).unwrap();
+    let w = k
+        .sys_memory_derive(root, m, 4, 4, READ | MAP | DUP, 0)
+        .unwrap();
+    let wo = k.lookup(root, w).unwrap().object;
+    assert_eq!(k.back_page(wo, 1).unwrap(), f, "page 5 de la source");
+    // Fenêtre d'une fenêtre : rapportée à la source.
+    let ww = k.sys_memory_derive(root, w, 1, 2, READ, 0).unwrap();
+    let wwo = k.lookup(root, ww).unwrap().object;
+    assert_eq!(k.back_page(wwo, 0).unwrap(), f);
+    assert_eq!(k.sys_handle_info(root, ww, 0).unwrap().1, 2 * PAGE);
+    // La source fermée vit tant qu'une fenêtre la tient.
+    k.sys_handle_close(root, m).unwrap();
+    assert_eq!(k.back_page(wwo, 0).unwrap(), f);
+    k.sys_handle_close(root, w).unwrap();
+    k.sys_handle_close(root, ww).unwrap();
+    assert_eq!((k.account(root), k.machine.free_frames()), start);
+}
+
+#[test]
+fn memory_derive_checks_range_rights_and_cache() {
+    let mut k = kernel(256);
+    let root = k.root();
+    let m = k.sys_memory_create(root, 16, 0, 0).unwrap();
+    assert_eq!(
+        k.sys_memory_derive(root, m, 15, 2, READ, 0),
+        Err(Error::InvalidArgument)
+    );
+    assert_eq!(
+        k.sys_memory_derive(root, m, 0, 0, READ, 0),
+        Err(Error::InvalidArgument)
+    );
+    assert_eq!(
+        k.sys_memory_derive(root, m, u64::MAX, 2, READ, 0),
+        Err(Error::InvalidArgument)
+    );
+    // `WC` hors d'une mémoire de périphérique.
+    assert_eq!(
+        k.sys_memory_derive(root, m, 0, 1, READ, 1),
+        Err(Error::InvalidArgument)
+    );
+    // Droits : jamais plus que la source ; `DMA` jamais ajouté.
+    let ro = k.sys_memory_derive(root, m, 0, 4, READ | DUP, 0).unwrap();
+    assert_eq!(
+        k.sys_memory_derive(root, ro, 0, 1, READ | WRITE, 0),
+        Err(Error::AccessDenied)
+    );
+    assert_eq!(
+        k.sys_memory_derive(root, m, 0, 1, READ | DMA, 0),
+        Err(Error::AccessDenied)
+    );
+    // Sans `DUPLICATE` : refusé.
+    let bare = k.sys_memory_derive(root, m, 0, 4, READ, 0).unwrap();
+    assert_eq!(
+        k.sys_memory_derive(root, bare, 0, 1, READ, 0),
+        Err(Error::AccessDenied)
+    );
+    // Pas une `Memory` : `WrongType`.
+    let e = k.sys_endpoint_create(root).unwrap();
+    assert_eq!(
+        k.sys_memory_derive(root, e, 0, 1, 0, 0),
+        Err(Error::WrongType)
+    );
+}
+
+#[test]
+fn the_arena_keeps_dma_only_when_asked_and_present_and_memory_physical_requires_it() {
+    let mut k = kernel_with_arena(256);
+    let root = k.root();
+    let arena = u64::from(silex_abi::INIT_DMA_ARENA);
+    let cap = k.lookup(root, arena).unwrap();
+    assert!(cap.rights.contains(Rights::DMA));
+    assert!(!cap.rights.contains(Rights::EXECUTE));
+    assert_eq!(k.sys_memory_physical(root, arena), Ok(ARENA));
+    // Dérivée avec `DMA` : adresse décalée.
+    let d = k
+        .sys_memory_derive(root, arena, 16, 8, READ | WRITE | DMA | DUP, 0)
+        .unwrap();
+    assert_eq!(k.sys_memory_physical(root, d), Ok(ARENA + 16 * PAGE));
+    // Dérivée sans `DMA` : `memory_physical` refusé, et `DMA` ne revient
+    // jamais par une dérivation suivante.
+    let plain = k.sys_memory_derive(root, d, 0, 4, READ | DUP, 0).unwrap();
+    assert_eq!(k.sys_memory_physical(root, plain), Err(Error::AccessDenied));
+    assert_eq!(
+        k.sys_memory_derive(root, plain, 0, 1, READ | DMA, 0),
+        Err(Error::AccessDenied)
+    );
+    // Une mémoire anonyme n'a jamais `DMA`.
+    let m = k.sys_memory_create(root, 1, 0, 0).unwrap();
+    assert_eq!(k.sys_memory_physical(root, m), Err(Error::AccessDenied));
+    // L'arène survit à la destruction de ses poignées (tenue par le noyau).
+    k.sys_object_destroy(root, arena).unwrap();
+    assert_eq!(k.sys_memory_physical(root, d), Ok(ARENA + 16 * PAGE));
+}
+
+/// Suite aléatoire de dérivations : aucun ensemble de droits ne grandit,
+/// `DMA` n'apparaît jamais là où la source ne l'avait pas.
+#[test]
+fn no_sequence_of_derivations_adds_a_right_or_dma() {
+    let mut k = kernel_with_arena(512);
+    let root = k.root();
+    let mut rng = Rng(0xD1A);
+    let m = k.sys_memory_create(root, 64, 0, 0).unwrap();
+    let mut handles = Vec::from([m, u64::from(silex_abi::INIT_DMA_ARENA)]);
+    let rounds = if cfg!(miri) { 40 } else { 400 };
+    for _ in 0..rounds {
+        let h = handles[rng.next() as usize % handles.len()];
+        let src = k.lookup(root, h).unwrap();
+        let pages = k.sys_handle_info(root, h, 0).unwrap().1 / PAGE;
+        let off = rng.next() % pages;
+        let n = 1 + rng.next() % (pages - off);
+        if let Ok(new) = k.sys_memory_derive(root, h, off, n, rng.next() & 0x3FF, 0) {
+            let got = k.lookup(root, new).unwrap().rights;
+            assert!(got.is_subset_of(src.rights));
+            handles.push(new);
+        }
+    }
+}

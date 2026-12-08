@@ -1782,6 +1782,47 @@ client avant 1.6.
     suivante y ajoutant ses vérifications. Une copie de poignée entre deux
     tables faite par le noyau (`copy_handle`, base du `process_grant` du
     jalon 1.5) sert à l'autotest. Coût : aucun.
+  - *Place de l'arène DMA* : `Bootstrap::with_arena` (au lieu d'un
+    argument de `plan_bootstrap`, que ses tests et le noyau appellent
+    déjà) la prend à la plus basse adresse alignée sur 2 Mio de la
+    première part donnée à l'allocateur qui la contient, au-dessus de
+    1 Mio et après les métadonnées ; `Bootstrap::pieces` donne la région
+    privée de l'arène. Raison : une adresse basse laisse leur chance aux
+    périphériques qui ne savent adresser que 32 bits.
+  - *Sans place pour l'arène, démarrage sans elle* (écart au plan, qui
+    prévoyait la panique `dma: no 16 MiB contiguous region`) : les
+    scénarios `truncate` et `unmapped` démarrent volontairement sur une
+    carte réduite à quelques Mio, et leur raison d'être est que le système
+    démarre quand même. Le noyau écrit `dma: none, no 16 MiB contiguous
+    region`, n'installe pas d'arène (l'indice 3 de la racine reste vide)
+    et l'autotest saute ses vérifications de l'arène. Coût : une machine
+    réelle sans arène démarre mais ses pilotes DMA seront refusés au
+    jalon 1.7, au lieu d'un refus de démarrer ; le scénario `boot` exige
+    l'arène, donc une régression sur la machine de test reste vue.
+  - *Arène tenue par le noyau, sans `EXECUTE`* : l'objet `Arena` porte une
+    référence du noyau (il ne meurt jamais, `object_destroy` n'en vide
+    que les poignées) ; sa poignée de départ porte tous les droits d'une
+    `Memory` sauf `EXECUTE` (un tampon de périphérique n'est jamais du
+    code). Coût : aucun.
+  - *Fenêtres rapportées à la source* : une fenêtre d'une fenêtre désigne
+    directement la mémoire anonyme d'origine, décalages cumulés ; elle ne
+    tient que celle-ci. Une chaîne de fenêtres ne coûte donc jamais plus
+    qu'un pas pour trouver une trame. Coût : aucun.
+  - *Exclusions contrôlées à chaque dérivation d'un `Device`*, pas
+    seulement depuis la racine : une plage déjà sûre le reste, et le
+    contrôle (recherche dichotomique dans 128 plages au plus) ne coûte
+    presque rien. Coût : aucun.
+  - *Objet `Memory` anonyme payé par le compte désigné* : comme ses pages,
+    au compte nommé par `memory_create` (sinon le créateur paierait une
+    case de slab pour une mémoire dont il ne porte pas la charge) ; une
+    dérivée est payée par l'appelant. Coût : aucun.
+  - *Pages prises par `Kernel::back_page`* : le chemin que la faute de page
+    du jalon 1.5 empruntera ; les nœuds de l'arbre et la trame sont pris
+    sans nouveau débit (déjà promis). Coût : aucun.
+  - *Indices figés des capacités de départ* : `insert_at` pose une
+    poignée à un indice jamais servi de la table, les indices sautés
+    devenant des cases libres. L'arène est à l'indice 3 de la racine dès
+    0.3.11 ; la racine des périphériques prendra l'indice 2 (tâche 6).
   - *Partie noyau de la tâche 2 reportée à la tâche 3* : le compte racine
     et les objets sur pages de slab n'ont aucun appelant avant la table
     des poignées ; les écrire seuls aurait livré du code mort. La tâche 2

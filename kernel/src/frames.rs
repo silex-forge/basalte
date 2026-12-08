@@ -4,7 +4,9 @@
 //! métadonnées, pris dans la mémoire libre et atteint par la projection
 //! physique. La mémoire libre sous 1 Mio (`LOW_MEMORY_END`) n'est jamais
 //! donnée à l'allocateur : elle reste en réserve pour le démarrage des
-//! autres cœurs (jalon 1.8).
+//! autres cœurs (jalon 1.8). L'arène DMA (16 Mio contigus, jalon 1.4) est
+//! découpée avant l'amorçage : le buddy, qui s'arrête à 4 Mio, ne pourrait
+//! pas la fournir.
 
 use core::sync::atomic::{AtomicBool, Ordering};
 
@@ -55,6 +57,11 @@ pub fn init(regions: &[MemoryRegion]) -> u64 {
     let Some(plan) = plan_bootstrap(usable(regions)) else {
         panic!("frames: no usable region can hold the allocator metadata");
     };
+    // Sans région assez grande (cartes réduites), le noyau démarre sans
+    // arène : les pilotes qui en ont besoin seront refusés, pas le système.
+    let plan = plan
+        .with_arena(usable(regions), DMA_ARENA_BYTES, DMA_ARENA_ALIGN)
+        .unwrap_or(plan);
     let len = plan.frames as usize;
     let bytes = len * size_of::<FrameMeta>();
     let virt = PHYS_OFFSET + plan.meta_start;
@@ -87,10 +94,7 @@ pub fn init(regions: &[MemoryRegion]) -> u64 {
     let meta = unsafe { core::slice::from_raw_parts_mut(ptr, len) };
     let mut alloc = FrameAllocator::new(meta)
         .unwrap_or_else(|e| panic!("frames: allocator metadata refused: {e}"));
-    for range in usable(regions) {
-        let Some(part) = plan.handed_over(range) else {
-            continue;
-        };
+    for part in usable(regions).flat_map(|r| plan.pieces(r)).flatten() {
         if let Err(e) = alloc.add_region(PhysAddr::new(part.start), part.pages) {
             panic!(
                 "frames: region {:#x} ({} pages): {e}",
@@ -99,7 +103,35 @@ pub fn init(regions: &[MemoryRegion]) -> u64 {
         }
     }
     *FRAMES.lock() = Some(alloc);
+    if let Some(arena) = plan.arena {
+        // SAFETY: l'arène est faite de trames entières d'une part donnée par
+        // `handed_over` (région `Usable`, au-dessus de 1 Mio, hors des
+        // métadonnées), jamais données à l'allocateur (`pieces` les retire) :
+        // rien d'autre n'y accède. Ces trames sont projetées inscriptibles à
+        // `PHYS_OFFSET + adresse` (même argument que `alloc_zeroed`).
+        unsafe {
+            core::ptr::write_bytes(
+                (PHYS_OFFSET + arena.start) as *mut u8,
+                0,
+                DMA_ARENA_BYTES as usize,
+            );
+        }
+        *ARENA.lock() = Some(arena);
+    }
     plan.unmanaged
+}
+
+/// Taille de l'arène DMA (N2).
+pub const DMA_ARENA_BYTES: u64 = 16 << 20;
+/// Alignement de l'arène DMA : une page de 2 Mio.
+const DMA_ARENA_ALIGN: u64 = 2 << 20;
+
+/// L'arène DMA, découpée par `init`.
+static ARENA: SpinLock<Option<FrameRange>> = SpinLock::new(None);
+
+/// L'arène DMA ; `None` avant `init` ou sans région assez grande.
+pub fn arena() -> Option<FrameRange> {
+    *ARENA.lock()
 }
 
 /// Alloue un bloc de `2^order` trames et le met à zéro avant de le rendre :

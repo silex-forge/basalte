@@ -82,8 +82,11 @@ impl<M: Machine> Kernel<M> {
     }
 
     /// Taille rendue par `handle_info` : celle d'une `Memory`, 0 ailleurs.
-    pub(crate) fn size_of(&self, _obj: u64, _otype: ObjectType) -> u64 {
-        0
+    pub(crate) fn size_of(&self, obj: u64, otype: ObjectType) -> u64 {
+        match otype {
+            ObjectType::Memory => self.r(obj + M_PAGES) * crate::PAGE,
+            _ => 0,
+        }
     }
 
     /// `object_destroy(h)` (4), `MANAGE` : vide toutes les poignées de

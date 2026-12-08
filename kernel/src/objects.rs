@@ -52,14 +52,20 @@ pub static KERNEL: SpinLock<Option<Kernel<KernelMachine>>> = SpinLock::new(None)
 /// la réserve du noyau (une page par tranche de 2 Mio de mémoire vive,
 /// 16 pages, 18 par processeur annoncé). Panique décrite sans trame.
 pub fn init(regions: &[MemoryRegion], processors: u32) {
+    let arena = frames::arena();
     let ram: u64 = regions
         .iter()
         .filter(|r| r.kind.is_ram_like())
         .map(|r| r.page_count)
         .sum();
     let reserve = silex_quota::kernel_reserve(ram, u64::from(processors));
-    let kernel = Kernel::new(KernelMachine, reserve, |_| frames::counts().0)
+    let mut kernel = Kernel::new(KernelMachine, reserve, |_| frames::counts().0)
         .unwrap_or_else(|e| panic!("caps: no frame for the root process ({e:?})"));
+    if let Some(arena) = arena {
+        kernel
+            .install_arena(arena.start, arena.pages)
+            .unwrap_or_else(|e| panic!("caps: DMA arena not installed ({e:?})"));
+    }
     *KERNEL.lock() = Some(kernel);
 }
 
@@ -78,6 +84,7 @@ pub fn self_test() {
         .unwrap_or_else(|e| panic!("caps: process_create: {e:?}"));
     let proc = k.lookup(root, test).map(|c| c.object).unwrap_or(0);
     handles(k, root, proc);
+    memory(k, root, proc);
     if k.sys_object_destroy(root, test).is_err() || k.lookup(root, test).is_ok() {
         panic!("caps: test process not destroyed");
     }
@@ -124,4 +131,73 @@ fn handles(k: &mut Kernel<KernelMachine>, root: u64, proc: u64) {
             && k.lookup(root, there) == Err(Error::InvalidHandle),
         "handle survived object_destroy",
     );
+}
+
+/// Mémoire : pages prises puis rendues, quota épuisé par `memory_create`,
+/// arène dérivée sans `DMA` refusée à `memory_physical`, avec `DMA` rendue
+/// dans l'arène.
+fn memory(k: &mut Kernel<KernelMachine>, root: u64, proc: u64) {
+    use silex_abi::{Error, INIT_DMA_ARENA, Rights};
+    let m = k.sys_memory_create(proc, 8, 0, 0);
+    expect(m.is_ok(), "memory_create");
+    let obj = k
+        .lookup(proc, m.unwrap_or(0))
+        .map(|c| c.object)
+        .unwrap_or(0);
+    expect(
+        (0..8).all(|i| k.back_page(obj, i).is_ok()),
+        "pages of an anonymous memory not backed",
+    );
+    let mut refused = Ok(0);
+    for _ in 0..64 {
+        refused = k.sys_memory_create(proc, 8, 0, 0);
+        if refused.is_err() {
+            break;
+        }
+    }
+    expect(
+        refused == Err(Error::QuotaExceeded),
+        "quota not exhausted by memory_create",
+    );
+    // Sans arène (carte réduite), rien de plus à vérifier.
+    let Some(arena) = frames::arena() else {
+        return;
+    };
+    let rights = |r: Rights| u64::from(r.bits());
+    let all = rights(Rights::READ | Rights::WRITE | Rights::MAP | Rights::DMA | Rights::DUPLICATE);
+    let here = k.copy_handle(root, u64::from(INIT_DMA_ARENA), proc, all);
+    expect(here.is_ok(), "arena copied to the test process");
+    let here = here.map_or(0, |h| u64::from(h.raw()));
+    let plain = k.sys_memory_derive(
+        root,
+        u64::from(INIT_DMA_ARENA),
+        0,
+        1,
+        rights(Rights::READ),
+        0,
+    );
+    expect(
+        plain.is_ok_and(|h| k.sys_memory_physical(root, h) == Err(Error::AccessDenied)),
+        "memory_physical without DMA",
+    );
+    if let Ok(h) = plain {
+        let _ = k.sys_handle_close(root, h);
+    }
+    let _ = k.sys_handle_close(proc, here);
+    let dma = k.sys_memory_derive(
+        root,
+        u64::from(INIT_DMA_ARENA),
+        4,
+        1,
+        rights(Rights::DMA),
+        0,
+    );
+    let address = dma.and_then(|h| k.sys_memory_physical(root, h));
+    expect(
+        address == Ok(arena.start + 4 * 4096),
+        "memory_physical in the arena",
+    );
+    if let Ok(h) = dma {
+        let _ = k.sys_handle_close(root, h);
+    }
 }

@@ -370,6 +370,9 @@ pub struct Bootstrap {
     /// Trames libres gérables (au-dessus de `LOW_MEMORY_END`) laissées hors
     /// de l'allocateur parce qu'elles sont au-delà de `frames`.
     pub unmanaged: u64,
+    /// Plage contiguë découpée avant l'amorçage (l'arène DMA du jalon
+    /// 1.4), jamais donnée à l'allocateur ; voir [`Bootstrap::with_arena`].
+    pub arena: Option<FrameRange>,
 }
 
 impl Bootstrap {
@@ -387,6 +390,56 @@ impl Bootstrap {
             start: first * PAGE_SIZE,
             pages: end - first,
         })
+    }
+
+    /// Le même plan, avec une plage de `bytes` octets alignée sur `align`
+    /// (puissance de deux, multiple de la page) découpée dans la première
+    /// part donnée à l'allocateur ([`Bootstrap::handed_over`]) qui la
+    /// contient, à sa plus basse adresse alignée : jamais sous 1 Mio, jamais
+    /// sur les métadonnées. `None` si aucune région n'a la place.
+    pub fn with_arena(
+        &self,
+        usable: impl Iterator<Item = FrameRange>,
+        bytes: u64,
+        align: u64,
+    ) -> Option<Self> {
+        let arena = usable
+            .filter_map(|r| self.handed_over(r))
+            .find_map(|part| {
+                let start = part.start.checked_next_multiple_of(align)?;
+                let end = part.start + part.pages * PAGE_SIZE;
+                (start.checked_add(bytes)? <= end).then_some(FrameRange {
+                    start,
+                    pages: bytes / PAGE_SIZE,
+                })
+            })?;
+        Some(Self {
+            arena: Some(arena),
+            ..*self
+        })
+    }
+
+    /// Morceaux de la région libre `region` à donner à l'allocateur : la
+    /// part de [`Bootstrap::handed_over`], privée de l'arène si elle la
+    /// porte (deux morceaux au plus, celui d'avant puis celui d'après).
+    pub fn pieces(&self, region: FrameRange) -> [Option<FrameRange>; 2] {
+        let Some(part) = self.handed_over(region) else {
+            return [None, None];
+        };
+        let end = part.start + part.pages * PAGE_SIZE;
+        match self.arena {
+            Some(a) if a.start >= part.start && a.start < end => {
+                let a_end = a.start + a.pages * PAGE_SIZE;
+                let piece = |s: u64, e: u64| {
+                    (s < e).then_some(FrameRange {
+                        start: s,
+                        pages: (e - s) / PAGE_SIZE,
+                    })
+                };
+                [piece(part.start, a.start), piece(a_end, end)]
+            }
+            _ => [Some(part), None],
+        }
     }
 }
 
@@ -417,6 +470,7 @@ pub fn plan_bootstrap(usable: impl Iterator<Item = FrameRange> + Clone) -> Optio
                 meta_start,
                 meta_pages: meta_pages(frames),
                 unmanaged,
+                arena: None,
             });
         }
         limit = frames;
