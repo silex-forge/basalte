@@ -274,6 +274,100 @@ global_asm!(
     "mov eax, {yield_}",
     "syscall",
     "jmp silex_kid_yield",
+    // Parent de `orphan_phase` (mots 8 à 14 de la page partagée : 8
+    // mémoire du code, 9 page partagée, 10 poignée `MANAGE` de soi-même,
+    // 11 « prêt » (1) ou « échec » (2), 12 poignée de soi chez l'enfant ;
+    // octet 1024 : `ThreadSpec` du fil de l'enfant) : crée un enfant, y
+    // projette code et page, lui donne sa propre poignée, y crée un fil,
+    // le démarre, puis tourne.
+    ".globl silex_kid_orphan_parent",
+    "silex_kid_orphan_parent:",
+    "mov rbx, rdi",
+    "mov edi, {quota}",
+    "xor esi, esi",
+    "xor edx, edx",
+    "xor r10d, r10d",
+    "mov eax, {create}",
+    "syscall",
+    "test rax, rax",
+    "jnz 9f",
+    "mov r12, rdi",
+    "mov rdi, r12",
+    "mov rsi, [rbx + 64]",
+    "mov rdx, {code_va}",
+    "xor r10d, r10d",
+    "mov r8d, 1",
+    "mov r9d, {rx}",
+    "mov eax, {map}",
+    "syscall",
+    "test rax, rax",
+    "jnz 9f",
+    "mov rdi, r12",
+    "mov rsi, [rbx + 72]",
+    "mov rdx, {shared_va}",
+    "xor r10d, r10d",
+    "mov r8d, 1",
+    "mov r9d, {rw}",
+    "mov eax, {map}",
+    "syscall",
+    "test rax, rax",
+    "jnz 9f",
+    "mov rdi, r12",
+    "mov rsi, [rbx + 80]",
+    "mov edx, {manage}",
+    "mov eax, {grant}",
+    "syscall",
+    "test rax, rax",
+    "jnz 9f",
+    "mov [rbx + 96], rdi",
+    "mov rdi, r12",
+    "lea rsi, [rbx + 1024]",
+    "mov eax, {thread}",
+    "syscall",
+    "test rax, rax",
+    "jnz 9f",
+    "5:",
+    "mov rdi, r12",
+    "mov eax, {start}",
+    "syscall",
+    "cmp rax, {would_block}",
+    "je 5b",
+    "test rax, rax",
+    "jnz 9f",
+    "mov qword ptr [rbx + 88], 1",
+    "6:",
+    "pause",
+    "jmp 6b",
+    "9:",
+    "mov qword ptr [rbx + 88], 2",
+    "jmp 6b",
+    // Fil de l'enfant : charge un état étendu non initial (`xmm0` à
+    // `xmm7`), le note (mot 13), tue son propre parent (mot 14 : résultat
+    // plus un ; il reprend, son processus ne mourra qu'au démontage), puis
+    // calcule seul, l'état toujours chargé, jusqu'à sa fin.
+    ".globl silex_kid_orphan_child",
+    "silex_kid_orphan_child:",
+    "mov rbx, rdi",
+    "mov rax, {pattern}",
+    "movq xmm0, rax",
+    "punpcklqdq xmm0, xmm0",
+    "movdqa xmm1, xmm0",
+    "movdqa xmm2, xmm0",
+    "movdqa xmm3, xmm0",
+    "movdqa xmm4, xmm0",
+    "movdqa xmm5, xmm0",
+    "movdqa xmm6, xmm0",
+    "movdqa xmm7, xmm0",
+    "mov qword ptr [rbx + 104], 1",
+    "mov rdi, [rbx + 96]",
+    "mov eax, {kill}",
+    "syscall",
+    "inc rax",
+    "mov [rbx + 112], rax",
+    "7:",
+    "paddq xmm0, xmm1",
+    "pause",
+    "jmp 7b",
     ".globl silex_kids_end",
     "silex_kids_end:",
     ".popsection",
@@ -282,8 +376,18 @@ global_asm!(
     create = const Syscall::ProcessCreate.number(),
     thread = const Syscall::ThreadCreate.number(),
     yield_ = const Syscall::ThreadYield.number(),
+    map = const Syscall::MemoryMap.number(),
+    grant = const Syscall::ProcessGrant.number(),
+    start = const Syscall::ProcessStart.number(),
+    would_block = const Error::WouldBlock as u64,
     quota = const GRANDCHILD_QUOTA,
     bit = const END_GRANDCHILD,
+    code_va = const KID_CODE_VA,
+    shared_va = const KID_SHARED_VA,
+    rx = const ACCESS_READ | ACCESS_EXECUTE,
+    rw = const ACCESS_READ | ACCESS_WRITE,
+    manage = const Rights::MANAGE.bits(),
+    pattern = const ORPHAN_PATTERN,
 );
 
 global_asm!(
@@ -376,6 +480,8 @@ unsafe extern "C" {
     fn silex_kid_tree();
     fn silex_kid_spin();
     fn silex_kid_yield();
+    fn silex_kid_orphan_parent();
+    fn silex_kid_orphan_child();
     static silex_child_start: u8;
     static silex_child_end: u8;
     fn silex_child_entry();
@@ -1026,8 +1132,9 @@ fn budget_phase() -> ! {
 /// réveille `init` par `notify` et cède au retour de l'appel
 /// (`need_resched`) ; un enfant qui se tue pendant un appel ne reprend
 /// pas ; `process_kill` d'un enfant tue son petit-enfant (notification de
-/// fin reçue par `process_grant`).
-fn tree_phase() {
+/// fin reçue par `process_grant`). Rend la page de code et la page
+/// partagée des enfants.
+fn tree_phase() -> (u64, u64) {
     let ends = notification_create().unwrap_or_else(|_| fail(b"tree: FAILED (create)\n"));
     let (code, page) = kids_code();
     // Deux bandes : l'enfant (bande 1) réveille `init` (bande 0).
@@ -1115,6 +1222,76 @@ fn tree_phase() {
         fail(b"tree: FAILED (a self-kill resumed)\n");
     }
     say(b"tree: kill took the subtree, granted handles used, a self-kill never resumed\n");
+    (code, page)
+}
+
+/// Motif de l'état étendu du fil de `orphan_phase`.
+const ORPHAN_PATTERN: u64 = 0x0F0F_0000_5555_0001;
+const END_ORPHAN: u64 = 1 << 0;
+
+/// Fil tué par le démontage d'un ancêtre, état étendu chargé (défaut de
+/// 0.4.53, relecture C1) : `init` → P → C ; le fil de C charge `xmm0` à
+/// `xmm7`, tue P (sa propre poignée, reçue de P) et calcule seul pendant
+/// qu'`init` attend. Le démontage de P atteint C et finit ce fil : sa zone
+/// XSAVE est rendue alors que son état est encore dans les registres.
+/// Elle doit être oubliée avant (le noyau panique si une trame rendue
+/// porte l'état chargé).
+fn orphan_phase(code: u64, page: u64) {
+    for i in 8..15 {
+        kid(i).store(0, Ordering::SeqCst);
+    }
+    let start = core::ptr::addr_of!(silex_kids_start) as u64;
+    let entry = silex_kid_orphan_child as *const () as u64;
+    let spec = ThreadSpec {
+        version: THREAD_SPEC_VERSION,
+        entry: entry - start + KID_CODE_VA,
+        stack: KID_SHARED_VA + 4096,
+        arg: KID_SHARED_VA,
+        ..ThreadSpec::default()
+    };
+    // SAFETY: octets 1024 à 1087 de la page partagée, projetée RW, que seul
+    // le parent lira (après son démarrage).
+    unsafe { ((KID_SHARED_VA + 1024) as *mut ThreadSpec).write_volatile(spec) };
+    let ends = notification_create().unwrap_or_else(|_| fail(b"orphan: FAILED (create)\n"));
+    let parent = spawn(
+        0,
+        ends,
+        END_ORPHAN,
+        code,
+        page,
+        silex_kid_orphan_parent as *const () as u64,
+    );
+    let map = Rights::MAP.bits() | Rights::READ.bits();
+    let grants = [
+        (code, u64::from(map | Rights::EXECUTE.bits())),
+        (page, u64::from(map | Rights::WRITE.bits())),
+        (
+            parent,
+            u64::from(Rights::MANAGE.bits() | Rights::DUPLICATE.bits()),
+        ),
+    ];
+    for (i, (h, rights)) in grants.into_iter().enumerate() {
+        let granted =
+            process_grant(parent, h, rights).unwrap_or_else(|_| fail(b"orphan: FAILED (grant)\n"));
+        kid(8 + i).store(granted, Ordering::SeqCst);
+    }
+    start_kid(parent);
+    let deadline = clock_now(0).unwrap_or(0) + 2_000_000_000;
+    if wait(ends, deadline) != Ok(END_ORPHAN) {
+        fail(b"orphan: FAILED (end)\n");
+    }
+    let killed = PROCESS_DEAD | CAUSE_KILLED << 8;
+    match process_status(parent) {
+        Ok(s) if s.state == killed && s.used == 0 => {}
+        _ => fail(b"orphan: FAILED (status)\n"),
+    }
+    if kid(11).load(Ordering::SeqCst) != 1
+        || kid(13).load(Ordering::SeqCst) != 1
+        || kid(14).load(Ordering::SeqCst) != 1
+    {
+        fail(b"orphan: FAILED (setup or kill)\n");
+    }
+    say(b"orphan: a computing grandchild killed its parent, its loaded state forgotten at its end\n");
 }
 
 /// Tampon de messages du fil initial, page projetée par le noyau (adresse
@@ -1701,7 +1878,8 @@ extern "C" fn silex_main(arg: u64, messages: u64) -> ! {
     futex_phase();
     lazy_phase();
     big_phase();
-    tree_phase();
+    let (code, page) = tree_phase();
+    orphan_phase(code, page);
     calls_phase();
     fault_phase();
     vm_phase();

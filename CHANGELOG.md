@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.4.61 — 2026-12-08 · « Zone XSAVE oubliée avant d'être rendue »
+
+Relecture du jalon 1.5, partie 2, constat critique C1 :
+
+- Un fil sorti sans finir garde son état étendu chargé ; si le démontage d'un ancêtre tué (`reap`) ou l'élection (`thread_pick`, fil d'un mourant) le finissait avant le rangement, sa zone XSAVE revenait au slab et le `XSAVEOPT` suivant (`switch_to` ou repos du cœur) écrivait dans la case rendue.
+- Nouvelle obligation de la machine `Machine::forget_thread_state(zone)`, appelée par `end_thread` avant de rendre la zone, quel que soit le chemin qui finit le fil ; le noyau oublie l'état chargé s'il est le sien (`context::forget_area`).
+- Garde : `free_frame` panique (`context: extended state of a finished thread at …, frame returned`) si la trame rendue porte l'état chargé.
+- Autres pointeurs du noyau vers un objet que `reap` peut rendre, examinés et consignés dans la conception (racine active, `LAST_SPACE`, case PCID, fil courant, `B_FRAME_END`, base de `FS`, pile du cœur, tampon de messages).
+- Tests : deux tests de l'hôte (oubli avant le retour de la trame, par le démontage et par l'élection ; mutation : appel retiré, tests en échec) ; scénario `boot`, ligne `orphan:` : le fil d'un petit-enfant charge `xmm0` à `xmm7`, tue son parent et calcule seul (mutation : oubli retiré côté noyau, panique de la garde).
+- Manuel (développeur, référence) et conception à jour.
+
 ## 0.4.60 — 2026-12-08 · « Mineurs de la relecture du jalon 1.5 »
 
 Relecture du jalon 1.5, mineurs 1, 2, 3, 5, 9 à 15 :

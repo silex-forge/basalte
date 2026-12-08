@@ -66,6 +66,14 @@ pub trait Machine: PhysMem + FrameSource + IndexClamp {
     /// rendue. Un seul cœur jusqu'au jalon 1.8, qui l'étendra aux autres.
     fn retire_space(&mut self, root: u64);
 
+    /// Le fil de zone XSAVE `area` est fini et sa zone va être rendue :
+    /// après cet appel, aucun cœur ne rangera plus d'état étendu dans
+    /// `area` (si son état est encore chargé, il est oublié, pas rangé).
+    /// Appelé avant que la zone ne soit rendue, par tout chemin qui finit un
+    /// fil (le sien, son démontage, son élection alors que son processus
+    /// meurt).
+    fn forget_thread_state(&mut self, area: u64);
+
     /// Entrée 511 de la vue utilisateur de chaque espace (arbre commun des
     /// points d'entrée) si les tables du noyau sont isolées ; `None` sinon.
     /// Isolées, la racine d'un espace est une paire de pages alignée sur

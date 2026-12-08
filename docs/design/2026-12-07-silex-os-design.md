@@ -2069,6 +2069,27 @@ client avant 1.6.
     deux opérations devront joindre chaque cœur où l'espace a pu être
     actif depuis son dernier vidage, et attendre leur accusé avant de
     rendre la moindre trame.
+  - *Zone XSAVE rendue sous l'état chargé* (0.4.61, relecture du jalon
+    1.5, C1) : un fil sorti sans finir (battement, `thread_yield`,
+    attente) garde son état étendu dans les registres ; `run_next` sert le
+    démontage et l'élection avant de le ranger. Si un ancêtre de ce fil
+    venait d'être tué, `reap` (ou `thread_pick`, fil d'un mourant) finissait
+    le fil et rendait sa zone XSAVE ; le `XSAVEOPT` suivant (`switch_to` ou
+    `park`) écrivait dans la case rendue (lien du slab, ou trame rendue).
+    Décision : nouvelle obligation de la machine,
+    `Machine::forget_thread_state(zone)`, appelée par `end_thread` avant de
+    rendre la zone, quel que soit le chemin qui finit le fil ; le noyau
+    oublie l'état chargé s'il est le sien (`context::forget_area`). Garde :
+    `free_frame` panique si la trame rendue porte l'état chargé. Autres
+    pointeurs du noyau vers un objet que `reap` peut rendre, examinés :
+    racine de l'espace actif et `LAST_SPACE` (`retire_space`), case PCID
+    (`pcid::evict`), fil courant (`CURRENT` vide pendant `run_next`),
+    `B_FRAME_END` (cadre du fil sorti, jamais lu avant la sortie suivante,
+    qui le récrit), base de `FS` (valeur dans un MSR, pas un pointeur),
+    pile du cœur (au cœur, pas au fil), tampon de messages (aucune adresse
+    gardée par `kernel/`). Preuves : tests de l'hôte (oubli avant le
+    retour de la trame, par le démontage et par l'élection), scénario
+    `boot` (`orphan:` : un petit-enfant qui calcule tue son parent).
   - *Pages de l'arène jamais remises à zéro* (0.4.0) : une plage dérivée
     pour un pilote, rendue puis dérivée pour un autre, montrait les
     tampons du premier. Décision : toute dérivation depuis la racine de

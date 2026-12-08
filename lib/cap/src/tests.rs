@@ -44,6 +44,8 @@ struct TestMachine {
 enum Event {
     Retire(u64),
     Free(u64),
+    /// Zone XSAVE d'un fil fini, oubliée avant d'être rendue.
+    ThreadState(u64),
     Invalidate(u64, u64),
 }
 
@@ -104,6 +106,9 @@ impl Machine for TestMachine {
     }
     fn retire_space(&mut self, root: u64) {
         self.events.push(Event::Retire(root));
+    }
+    fn forget_thread_state(&mut self, area: u64) {
+        self.events.push(Event::ThreadState(area));
     }
     fn zero_frame(&mut self, frame: u64) {
         assert!(
@@ -4075,6 +4080,77 @@ fn the_threads_of_a_dying_process_leave_their_queue_and_their_wait() {
     check(&k, &[&root]);
     assert_eq!((k.account(&root), k.machine.free_frames()), start);
     k.put(root);
+}
+
+/// Défaut de 0.4.53 (relecture, C1) : un fil sorti sans finir garde son
+/// état étendu chargé ; son processus meurt par le démontage d'un ancêtre,
+/// et sa zone XSAVE revenait au slab sans que la machine le sache (le
+/// rangement suivant écrivait dans la case rendue). Chaque zone d'un fil
+/// fini doit être oubliée avant qu'une trame ne revienne.
+#[test]
+fn a_reaped_thread_state_is_forgotten_before_its_area_returns() {
+    let mut k = kernel(1024);
+    let root = k.root();
+    // racine → D → X, un fil de X en file (sorti au battement).
+    let d = k.sys_process_create(&root, 200, 1, 0, 0).unwrap();
+    let dp = k.process_of(&root, d).unwrap();
+    k.sys_process_start(&root, 0, d).unwrap();
+    let x = k.sys_process_create(&dp, 64, 1, 0, 0).unwrap();
+    let (_, xt) = k
+        .sys_thread_create(&dp, x, &spec(VA, VA + 16 * PAGE), 64)
+        .unwrap();
+    k.sys_process_start(&dp, 0, x).unwrap();
+    let area = k.thread_xsave(&xt);
+    k.thread_ready(0, xt);
+    k.machine.events.clear();
+    k.sys_process_kill(&root, d).unwrap();
+    settle(&mut k);
+    assert_forgotten_first(&k, area);
+    k.put(dp);
+    k.sys_handle_close(&root, d).unwrap();
+    settle(&mut k);
+    check(&k, &[&root]);
+    k.put(root);
+}
+
+/// Même défaut par l'élection : le fil en file d'un processus qui vient de
+/// mourir est fini par `thread_pick`, sa zone oubliée avant d'être rendue.
+#[test]
+fn a_thread_finished_by_the_election_has_its_state_forgotten() {
+    let mut k = kernel(512);
+    let root = k.root();
+    let child = k.sys_process_create(&root, 64, 1, 0, 0).unwrap();
+    let (th, t) = k
+        .sys_thread_create(&root, child, &spec(VA, VA + 16 * PAGE), 64)
+        .unwrap();
+    k.sys_process_start(&root, 0, child).unwrap();
+    let area = k.thread_xsave(&t);
+    k.thread_ready(0, t);
+    k.sys_process_kill(&root, child).unwrap();
+    k.machine.events.clear();
+    assert_eq!(k.thread_pick(0), None);
+    // La poignée du fil le garde : sa zone part avec la dernière référence.
+    for h in [th, child] {
+        k.sys_handle_close(&root, h).unwrap();
+    }
+    settle(&mut k);
+    assert_forgotten_first(&k, area);
+    check(&k, &[&root]);
+    k.put(root);
+}
+
+/// La zone `area` a été oubliée, avant le retour de sa trame s'il a eu lieu.
+fn assert_forgotten_first(k: &Kernel<TestMachine>, area: u64) {
+    let ev = &k.machine.events;
+    let forgotten = ev.iter().position(|&e| e == Event::ThreadState(area));
+    let page_back = ev
+        .iter()
+        .position(|&e| e == Event::Free(area & !(PAGE - 1)));
+    assert!(
+        forgotten.is_some(),
+        "zone {area:#x} jamais oubliée : {ev:?}"
+    );
+    assert!(page_back.is_none_or(|back| forgotten < Some(back)));
 }
 
 #[test]

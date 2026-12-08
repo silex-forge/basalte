@@ -11,6 +11,11 @@
 //!   reçoit la base du fil, `KERNEL_GS_BASE` (la base de `GS` que `swapgs`
 //!   rendra à l'utilisateur) 0.
 //! - [`forget`] : le fil chargé est fini ; son état n'est rangé nulle part.
+//! - [`forget_area`] : la zone d'un fil fini va être rendue ; si c'est celle
+//!   de l'état chargé, il est oublié. `silex-cap` l'appelle à la fin de
+//!   chaque fil, quel que soit le chemin (le fil courant, le démontage d'un
+//!   ancêtre, l'élection d'un fil de processus mourant) : l'état chargé ne
+//!   désigne jamais une zone rendue.
 //!
 //! MSR : `IA32_FS_BASE` 0xC000_0100, `IA32_KERNEL_GS_BASE` 0xC000_0102
 //! (Linux, `arch/x86/include/asm/msr-index.h`).
@@ -88,6 +93,23 @@ pub fn set_fs_base(base: u64) {
 /// part, et sa zone peut être rendue.
 pub fn forget() {
     LOADED.store(0, Ordering::Relaxed);
+}
+
+/// La zone XSAVE `area` (adresse physique) d'un fil fini va être rendue :
+/// si l'état chargé est le sien, il est oublié (rangé nulle part).
+pub fn forget_area(area: u64) {
+    let _ = LOADED.compare_exchange(area, 0, Ordering::Relaxed, Ordering::Relaxed);
+}
+
+/// Contrôle d'une trame rendue à l'allocateur (`frame`, adresse physique
+/// de 4 Kio) : l'état chargé n'y est pas rangé. Sinon, le prochain
+/// `XSAVEOPT` écrirait dans une trame qui peut déjà servir ailleurs : défaut
+/// du noyau, panique.
+pub fn check_not_loaded_in(frame: u64) {
+    let loaded = LOADED.load(Ordering::Relaxed);
+    if loaded != 0 && loaded & !0xFFF == frame {
+        panic!("context: extended state of a finished thread at {loaded:#x}, frame returned");
+    }
 }
 
 /// Range l'état chargé dans la zone de son fil, qui n'est plus chargé

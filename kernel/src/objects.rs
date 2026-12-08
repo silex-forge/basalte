@@ -14,7 +14,7 @@ use silex_paging::{PhysAddr, VirtAddr};
 use silex_trap::{FIRST_FREE_VECTOR, LAST_MSI_VECTOR};
 
 use crate::sync::SpinLock;
-use crate::{apic, cpu, entry, frames, heap, pcid, println, takeover, usercopy, vmm};
+use crate::{apic, context, cpu, entry, frames, heap, pcid, println, takeover, usercopy, vmm};
 
 /// La machine vue par `silex-cap` : mémoire physique par la projection
 /// physique, trames de l'allocateur.
@@ -55,6 +55,7 @@ impl FrameSource for KernelMachine {
     }
 
     fn free_frame(&mut self, frame: u64) {
+        context::check_not_loaded_in(frame);
         frames::free(PhysAddr::new(frame), 0);
     }
 }
@@ -104,6 +105,10 @@ impl Machine for KernelMachine {
         // Une sortie vers cette racine sera un changement d'espace (IBPB,
         // RSB).
         entry::forget_space(root);
+    }
+
+    fn forget_thread_state(&mut self, area: u64) {
+        context::forget_area(area);
     }
 
     fn user_view_top(&self) -> Option<u64> {

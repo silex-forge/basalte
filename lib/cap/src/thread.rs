@@ -437,7 +437,12 @@ impl<M: Machine> Kernel<M> {
         if messages != 0 {
             self.release(messages);
         }
-        self.free_paid(p, self.r(t + T_XSAVE));
+        // L'état chargé d'un cœur peut encore désigner cette zone (fil sorti
+        // sans finir, puis fini par le démontage ou l'élection) : oublié
+        // avant que la case ne revienne au slab.
+        let area = self.r(t + T_XSAVE);
+        self.machine.forget_thread_state(area);
+        self.free_paid(p, area);
         self.free_record(t);
         self.release(p);
     }
