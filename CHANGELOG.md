@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.3.5 — 2026-12-08 · « Tâches de test bornées par la mémoire »
+
+- **Nombre de cœurs inconnu : une tâche**, comme promis : `test` passait
+  `available_parallelism()` réduit à 1 cœur en cas d'erreur, donc deux
+  tâches. `default_jobs` prend désormais `Option<NonZeroUsize>`
+  (`available_parallelism().ok()`, via `host_default_jobs`) ; `None` donne
+  une tâche.
+- **Tâches bornées par la mémoire** : au plus une machine virtuelle par
+  384 Mio de `MemAvailable` (`/proc/meminfo`, `mem_available_mib` ; 256
+  Mio de mémoire de la machine, que `oom` touche entière, et 128 Mio pour
+  QEMU et OVMF, `vm_footprint_mib`), et au plus 32 (`MAX_DEFAULT_JOBS`).
+  Mesuré sur 16 cœurs (37 scénarios, avec KVM / sans KVM) : 8 tâches
+  18,0 s / 14,7 s, 16 tâches 12,9 s / 10,5 s, 32 tâches 10,8 s / 10,0 s,
+  48 tâches 11,7 s / 10,5 s. RSS d'une machine de 256 Mio : 170 Mio au
+  plus ; `big-memory` (8 Gio) : 123 Mio.
+- **Test d'étalonnage utile** : `calibration_takes_four_samples_of_5_ms`,
+  qui recopiait deux constantes, devient une propriété : une fenêtre ne
+  vide jamais le compte pour toute horloge dont le compte de 100 Hz tient
+  sur 32 bits, une horloge lente compte encore 300 décomptes, et
+  l'étalonnage coûte 20 ms au plus (ces deux-là vérifiés à la compilation).
+- README, guide de l'administrateur, référence et guide du développeur
+  mis à jour.
+
 ## 0.3.4 — 2026-12-08 · « Interruptions reconnues à l'ISR, LVT entièrement masquée »
 
 - **Toute la LVT masquée** : seule `LINT0` l'était, et OVMF laisse `LINT1`

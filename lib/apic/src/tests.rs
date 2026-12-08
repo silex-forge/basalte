@@ -243,9 +243,17 @@ fn the_initial_count_gives_the_tick_rate() {
 }
 
 #[test]
-fn calibration_takes_four_samples_of_5_ms() {
-    assert_eq!(CALIBRATION_SAMPLES, 4);
-    assert_eq!(CALIBRATION_US, 5_000);
+fn a_calibration_window_never_runs_the_count_out() {
+    // Le compte repart de u32::MAX à chaque échantillon. Toute horloge dont
+    // le compte de 100 Hz tient sur 32 bits (la plus rapide que le noyau
+    // accepte) décompte moins que cela pendant une fenêtre.
+    let fastest = u64::from(u32::MAX) * TICK_HZ;
+    assert!(initial_count(fastest, TICK_HZ).is_some());
+    assert!(initial_count(fastest + TICK_HZ, TICK_HZ).is_none());
+    let counted = u128::from(fastest) * u128::from(CALIBRATION_US) / 1_000_000;
+    assert!(counted < u128::from(u32::MAX), "{counted}");
+    // Horloge lente et coût au démarrage : assertions à la compilation, à
+    // côté des constantes.
 }
 
 #[test]

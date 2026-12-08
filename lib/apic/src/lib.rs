@@ -259,6 +259,13 @@ pub const DIVIDE_BY_16: u32 = 0b0011;
 pub const CALIBRATION_SAMPLES: usize = 4;
 /// Durée d'un échantillon d'étalonnage, mesurée au TSC : 5 ms.
 pub const CALIBRATION_US: u64 = 5_000;
+// Une horloge lente (bus de 1 MHz divisé par 16) compte encore 300
+// décomptes par fenêtre : un décompte d'erreur pèse moins de 0,4 %.
+const _: () = assert!(1_000_000 / 16 * CALIBRATION_US / 1_000_000 >= 300);
+// Coût au démarrage : 20 ms au plus, et plusieurs fenêtres pour pouvoir en
+// écarter une préemptée.
+const _: () = assert!(CALIBRATION_SAMPLES as u64 * CALIBRATION_US <= 20_000);
+const _: () = assert!(CALIBRATION_SAMPLES >= 2);
 
 /// Lecture du compte courant de la minuterie encadrée par deux lectures du
 /// TSC.

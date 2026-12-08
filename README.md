@@ -18,7 +18,7 @@ sable). Tout le système est localisable et multi-fil partout où c'est
 possible ; quand deux exigences s'opposent, l'ordre tranche : sécurité,
 performance, légèreté, qualité, stabilité, beauté.
 
-**État : 0.3.4 — jalon 1.3 terminé.** Les jalons 1.1 (démarrage), 1.2
+**État : 0.3.5 — jalon 1.3 terminé.** Les jalons 1.1 (démarrage), 1.2
 (mémoire du noyau) et 1.3 (exceptions, interruptions, minuterie), premiers
 des huit de l'étape 1, sont terminés : 0.1.0 est publiée sur GitHub,
 0.2.5 (fin du jalon 1.2), 0.3.0 (fin du jalon 1.3) et les autres
@@ -121,7 +121,7 @@ particuliers) :
 ```text
 BdsDxe: loading Boot0002 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
 BdsDxe: starting Boot0002 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
-silex 0.3.4
+silex 0.3.5
 memory: 249 MiB usable
 paging: lower half unmapped
 paging: physmap aliases checked (27 pages)
@@ -149,7 +149,7 @@ retard est refusé au lieu d'être récrit en silence.
 | `cargo xtask check --changed [<git-ref>]` | Boucle rapide : seulement ce que les fichiers modifiés depuis `<git-ref>` (par défaut `HEAD`) peuvent toucher ; affiche son plan avant de l'exécuter et se termine par ``rappel : --changed est une boucle rapide ; avant chaque commit, `cargo xtask check` complet``. |
 | `cargo xtask build` | Compile le chargeur et le noyau et assemble la partition EFI dans `target/run/esp` ; affiche `ESP assemblée : <chemin>`. |
 | `cargo xtask run` | Comme `build`, puis démarre QEMU avec une fenêtre ; affiche `QEMU terminé (<statut>)`. |
-| `cargo xtask test [--jobs <n>]` | Tous les scénarios QEMU sauf les lents, sans fenêtre, `<n>` à la fois au plus (par défaut `SILEX_TEST_JOBS`, sinon deux par cœur) ; les lignes de résultat restent dans l'ordre des scénarios ; affiche `scénario <nom> ... ok (<durée>)` ou `scénario <nom> ... FAILED (<durée>) : <raison>`. |
+| `cargo xtask test [--jobs <n>]` | Tous les scénarios QEMU sauf les lents, sans fenêtre, `<n>` à la fois au plus (par défaut `SILEX_TEST_JOBS`, sinon deux par cœur, bornés par la mémoire disponible et à 32) ; les lignes de résultat restent dans l'ordre des scénarios ; affiche `scénario <nom> ... ok (<durée>)` ou `scénario <nom> ... FAILED (<durée>) : <raison>`. |
 | `cargo xtask test --slow` | Tous les scénarios, lents compris : le lent (`watchdog`, environ 6 minutes, presque toujours à attendre) tourne à côté des autres, sans occuper de tâche ; la commande dure le temps du lent. |
 | `cargo xtask test <nom>…` | Les seuls scénarios nommés, lents compris. |
 | `cargo xtask test --list` | Chaque scénario, `normal` ou `lent`, et ce qu'il prouve. |
@@ -169,7 +169,7 @@ plus le nightly de Miri.
 | `SILEX_OVMF_VARS` | Modèle des variables d'OVMF, jamais modifié : chaque scénario en reçoit une copie neuve. | emplacements connus |
 | `SILEX_NO_KVM` | `1` : émulation (TCG) imposée même si KVM est utilisable ; `0` ou vide : KVM s'il est utilisable. Toute autre valeur est refusée. | KVM si utilisable |
 | `SILEX_TEST_TIMEOUT` | Délai de chaque exécution de QEMU, en secondes (nombre entier supérieur à zéro) ; toute autre valeur est refusée avant de compiler. | `60` |
-| `SILEX_TEST_JOBS` | Nombre de scénarios exécutés en même temps quand `--jobs` n'est pas donné (nombre entier supérieur à zéro ; `1` : un à la fois) ; toute autre valeur est refusée avant de compiler. | deux par cœur (1 si le nombre de cœurs est inconnu) |
+| `SILEX_TEST_JOBS` | Nombre de scénarios exécutés en même temps quand `--jobs` n'est pas donné (nombre entier supérieur à zéro ; `1` : un à la fois) ; toute autre valeur est refusée avant de compiler. | deux par cœur, au plus une machine par 384 Mio de `MemAvailable`, au plus 32 (1 si le nombre de cœurs est inconnu) |
 
 Une valeur de `SILEX_NO_KVM`, `SILEX_TEST_TIMEOUT` ou `SILEX_TEST_JOBS` qui
 n'est pas de l'Unicode valide est refusée ; les chemins d'OVMF sont lus tels quels.
