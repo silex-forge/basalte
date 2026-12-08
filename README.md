@@ -18,7 +18,7 @@ sable). Tout le système est localisable et multi-fil partout où c'est
 possible ; quand deux exigences s'opposent, l'ordre tranche : sécurité,
 performance, légèreté, qualité, stabilité, beauté.
 
-**État : 0.4.6 — jalon 1.4 terminé.** Les jalons 1.1 (démarrage), 1.2
+**État : 0.4.7 — jalon 1.4 terminé.** Les jalons 1.1 (démarrage), 1.2
 (mémoire du noyau), 1.3 (exceptions, interruptions, minuterie) et 1.4
 (objets du noyau et capacités), premiers des huit de l'étape 1, sont
 terminés : 0.1.0 est publiée sur GitHub, 0.2.5 (fin du jalon 1.2), 0.3.0
@@ -84,7 +84,7 @@ de fichiers : le noyau affiche ses contrôles puis arrête la machine.
 - **Mémoire du noyau** : allocateur de trames physiques (buddy binaire,
   `silex-frame-alloc`), projection et retrait de pages dans ses propres
   tables (avec invalidation de la TLB), tas de 16 Mio agrandi à la demande
-  (`silex-heap`) derrière l'allocateur global : `Box` et `Vec` dans le
+  jusqu'à la création des objets du noyau, figé ensuite (`silex-heap`) derrière l'allocateur global : `Box` et `Vec` dans le
   noyau. Épuisement des trames et du tas éprouvé : refus propre, tout
   rendu.
 - **Vérification automatique** : une commande, `cargo xtask check`, enchaîne
@@ -144,7 +144,7 @@ cas particuliers) :
 ```text
 BdsDxe: loading Boot0002 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
 BdsDxe: starting Boot0002 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
-silex 0.4.6
+silex 0.4.7
 memory: 249 MiB usable
 paging: lower half unmapped
 paging: physmap aliases checked (27 pages)

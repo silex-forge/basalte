@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.4.7 — 2026-12-08 · « Réserve vérifiée, coûts bornés, MADT tolérante »
+
+- **Tas figé** au début d'`objects::init` (`heap::freeze`, vérifié par un
+  bloc d'une page refusé) : il ne prend plus de trame non débitée, la
+  réserve du noyau n'a plus à couvrir sa croissance.
+- **Réserve du noyau vérifiée** : `quota-exhaust` calcule la réserve
+  effective, panique si elle n'est pas entière à l'épuisement du quota et
+  écrit `quota: kernel reserve <n> frames kept` ; `xtask` exige au moins
+  98 trames, calculé sans le noyau. Une réserve mise à 0 échoue désormais
+  sous QEMU.
+- **Coûts bornés sous KVM** : minimum de cinq tours dans le noyau ;
+  `xtask` exige au plus 60, 20 et 30 ns (création, recherche, destruction
+  par poignée) sous KVM, rapporte seulement sans KVM.
+- **MADT** : une structure de processeur d'une longueur non standard est
+  sautée par son champ de longueur (drapeaux lus s'ils y tiennent, sinon
+  processeur compté) au lieu d'arrêter le démarrage (ACPI 6.5, tables
+  5.21, 5.22 et 5.34, lues dans la spécification).
+- Tests : `silex-acpi` (trois structures non standard puis une normale),
+  `xtask` (ligne de la réserve, bornes des coûts) ; sous QEMU, réserve à
+  0, tas non figé et création vingt fois plus lente échouent. Chaque
+  contrôle montré capable d'échouer.
+- Conception (6.3), README, guide du développeur (tas, scénarios, ACPI)
+  et référence (lignes `cost:` et `quota: kernel reserve`) mis à jour.
+
 ## 0.4.6 — 2026-12-08 · « Sceau, lecture seule et vecteurs en quarantaine »
 
 - **Sceau sur la source** : `FLAG_SEALED` est porté par la mémoire

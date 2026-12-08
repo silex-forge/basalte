@@ -172,10 +172,11 @@ const MADT_FIXED_LENGTH: u64 = HEADER_LENGTH + 8;
 const LAPIC_ADDRESS_OVERRIDE: u8 = 5;
 /// Sa longueur.
 const LAPIC_ADDRESS_OVERRIDE_LENGTH: u8 = 12;
-/// Structures de processeur : type, longueur, décalage des drapeaux
-/// (structures de l'ACPI 6.5, vérifiées sur `Acpi65.h` d'EDK2).
-const LOCAL_APIC: (u8, u8, u64) = (0, 8, 4);
-const LOCAL_X2APIC: (u8, u8, u64) = (9, 16, 8);
+/// Structures de processeur : type, décalage des drapeaux (ACPI 6.5,
+/// tables 5.22 et 5.34 : longueurs standard 8 et 16, drapeaux aux octets
+/// 4 et 8).
+const LOCAL_APIC: (u8, u64) = (0, 4);
+const LOCAL_X2APIC: (u8, u64) = (9, 8);
 /// Drapeaux `Enabled` et `Online Capable`.
 const PROCESSOR_PRESENT: u32 = 0b11;
 
@@ -338,13 +339,20 @@ fn read_madt(mem: &mut impl PhysicalMemory, addr: u64, len: u64) -> Result<Madt,
             madt.local_apic_address = u64_at(&entry, 4);
             overridden = true;
         }
-        for (ty, length, flags_at) in [LOCAL_APIC, LOCAL_X2APIC] {
+        for (ty, flags_at) in [LOCAL_APIC, LOCAL_X2APIC] {
             if kind == ty {
-                if entry_len != length {
-                    return Err(bad);
-                }
-                let flags: [u8; 4] = read_array(mem, addr + offset + flags_at)?;
-                if u32::from_le_bytes(flags) & PROCESSOR_PRESENT != 0 {
+                // Longueur standard 8 ou 16 (ACPI 6.5, 5.2.12.2 et
+                // 5.2.12.12) ; une autre est sautée par son champ de
+                // longueur, comme le reste. Drapeaux lus s'ils tiennent
+                // dans la structure ; sinon le processeur est compté : le
+                // compte dimensionne la réserve, compter trop est sûr.
+                let present = if u64::from(entry_len) >= flags_at + 4 {
+                    let flags: [u8; 4] = read_array(mem, addr + offset + flags_at)?;
+                    u32::from_le_bytes(flags) & PROCESSOR_PRESENT != 0
+                } else {
+                    true
+                };
+                if present {
                     madt.processors = madt.processors.saturating_add(1);
                 }
             }

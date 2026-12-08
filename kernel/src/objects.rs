@@ -12,7 +12,7 @@ use silex_paging::{PhysAddr, VirtAddr};
 use silex_trap::{FIRST_FREE_VECTOR, LAST_MSI_VECTOR};
 
 use crate::sync::SpinLock;
-use crate::{apic, cpu, frames, println, takeover, vmm};
+use crate::{apic, cpu, frames, heap, println, takeover, vmm};
 
 /// La machine vue par `silex-cap` : mémoire physique par la projection
 /// physique, trames de l'allocateur.
@@ -130,6 +130,9 @@ pub fn init(regions: &[MemoryRegion], processors: u32, map_complete: bool) {
         .map(|r| r.page_count)
         .sum();
     let reserve = silex_quota::kernel_reserve(ram, u64::from(processors));
+    // Le tas ne grandit plus : rien de non débité ne prend de trame hors
+    // de la réserve.
+    heap::freeze();
     let kernel_root = takeover::active_root().as_u64();
     // L'invalidation des espaces inactifs repose sur `CR4.PCIDE` nul.
     assert!(
@@ -490,6 +493,8 @@ pub fn quota_exhaust(tsc_hz: u64) {
     // Mesures d'abord : la table racine y grandit, ses pages restent.
     let (create, lookup, destroy) = costs(k, tsc_hz);
     let start = (k.account(root), frames::counts().0);
+    // Réserve du noyau : les trames libres que nul compte ne peut prendre.
+    let reserve = start.1.saturating_sub(start.0.free());
     // L'objet `Process` prend peut-être une page de slab à la racine.
     let mut quota = k.account(root).free();
     let test = loop {
@@ -517,6 +522,13 @@ pub fn quota_exhaust(tsc_hz: u64) {
         }
     }
     let used = k.account(proc).used;
+    // Tout ce qui était promis est pris, sauf ce que la racine et le
+    // processus n'ont pas pu dépenser : la réserve doit être intacte.
+    let unspent = k.account(root).free() + k.account(proc).free();
+    let left = frames::counts().0;
+    if left < reserve + unspent {
+        panic!("quota: kernel reserve eaten ({left} frames left, {reserve} reserved)");
+    }
     if k.sys_object_destroy(root, test).is_err() {
         panic!("quota: test process not destroyed");
     }
@@ -526,14 +538,31 @@ pub fn quota_exhaust(tsc_hz: u64) {
         panic!("quota: root account or free frames not restored");
     }
     println!("cost: object {create} ns, lookup {lookup} ns, destroy {destroy} ns per handle");
+    println!("quota: kernel reserve {reserve} frames kept");
     println!("quota: exhausted at {used} pages, frames intact");
 }
 
 /// Coûts mesurés au TSC, en nanosecondes : créer une `Endpoint` (moyenne
 /// sur 1 000), trouver une poignée (moyenne sur 100 000), détruire un
-/// objet tenu par 1 000 poignées (par poignée). Tout est rendu.
+/// objet tenu par 1 001 poignées (par poignée) ; le minimum de cinq
+/// tours. Tout est rendu.
 #[cfg(feature = "selftest-quota")]
 fn costs(k: &mut Kernel<KernelMachine>, tsc_hz: u64) -> (u64, u64, u64) {
+    // Minimum de cinq tours : une interruption ou un hôte chargé n'allonge
+    // qu'un tour ; `xtask` borne les valeurs sous KVM.
+    const ROUNDS: usize = 5;
+    let mut best = (u64::MAX, u64::MAX, u64::MAX);
+    for _ in 0..ROUNDS {
+        let (c, l, d) = cost_round(k, tsc_hz);
+        best = (best.0.min(c), best.1.min(l), best.2.min(d));
+    }
+    best
+}
+
+/// Un tour de mesure : création de 1 000 `Endpoint`, 100 000 recherches,
+/// destruction d'un objet tenu par 1 001 poignées.
+#[cfg(feature = "selftest-quota")]
+fn cost_round(k: &mut Kernel<KernelMachine>, tsc_hz: u64) -> (u64, u64, u64) {
     const OBJECTS: u64 = 1000;
     const LOOKUPS: u64 = 100_000;
     const COPIES: u64 = 1000;

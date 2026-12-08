@@ -8,6 +8,7 @@
 //! allocation of <n> bytes failed`).
 
 use core::alloc::{GlobalAlloc, Layout};
+use core::sync::atomic::{AtomicBool, Ordering};
 // L'autotest fait passer chaque pointeur rendu par `alloc` par `black_box` :
 // sans cela, le compilateur peut supprimer une allocation dont il voit tout
 // l'usage et la tenir pour réussie sans appeler le tas.
@@ -35,12 +36,18 @@ fn virt(addr: u64) -> VirtAddr {
     VirtAddr::new(addr).unwrap_or_else(|_| panic!("heap: non-canonical address {addr:#x}"))
 }
 
+/// Vrai après [`freeze`] : le tas ne prend plus de trame.
+static FROZEN: AtomicBool = AtomicBool::new(false);
+
 /// La mémoire du tas : pages projetées par `vmm`, trames mises à zéro par
 /// l'allocateur de trames, liens lus et écrits dans les blocs libres.
 struct KernelHeapMemory;
 
 impl HeapMemory for KernelHeapMemory {
     fn map_page(&mut self, addr: u64) -> bool {
+        if FROZEN.load(Ordering::Relaxed) {
+            return false;
+        }
         let Some(frame) = frames::alloc_zeroed(0) else {
             return false;
         };
@@ -147,6 +154,24 @@ pub fn init() {
             other => panic!("heap: prepare {chunk:#x}: unmap gave {other:?}"),
         }
         chunk += silex_arch::LARGE_PAGE_SIZE;
+    }
+}
+
+/// Fige le tas avant que les comptes ne se partagent la mémoire
+/// (`objects::init`) : il garde ses pages projetées, n'en prend plus
+/// aucune (une allocation qui en demanderait rend nul, donc la panique
+/// `memory allocation … failed`) ; la réserve du noyau n'a pas à couvrir
+/// sa croissance. Vérifie aussitôt qu'un bloc d'une page est refusé.
+pub fn freeze() {
+    FROZEN.store(true, Ordering::Relaxed);
+    let layout =
+        Layout::from_size_align(PAGE, PAGE).unwrap_or_else(|_| panic!("heap: bad freeze layout"));
+    // SAFETY: `layout` a une taille non nulle.
+    let p = black_box(unsafe { alloc::alloc::alloc(layout) });
+    if !p.is_null() {
+        // SAFETY: bloc rendu par `alloc` avec ce `layout`, rendu une fois.
+        unsafe { alloc::alloc::dealloc(p, layout) };
+        panic!("heap: grew after the freeze");
     }
 }
 

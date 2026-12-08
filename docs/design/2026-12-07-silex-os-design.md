@@ -1903,12 +1903,11 @@ client avant 1.6.
     racine peut donner et prend ses pages par `Kernel::back_page`
     (512 pages par `Memory`, puis de moitié en moitié jusqu'à une). Ce
     qu'il prouve : chaque page promise a sa trame, le quota refuse avant
-    l'allocateur. Ce qu'il ne prouve pas : la taille de la réserve du
-    noyau, qu'aucune allocation non débitée n'emploie encore pendant
-    l'épuisement (une réserve mise à 0 y passe ; ses tests de l'hôte la
-    gardent). Les coûts (création, recherche, destruction par poignée)
+    l'allocateur. Les coûts (création, recherche, destruction par poignée)
     sont mesurés dans la même variante, pour ne pas en compiler une de
-    plus ; la ligne `cost:` est exigée, ses valeurs non.
+    plus. Depuis 0.4.7, la réserve du noyau et les valeurs des coûts sont
+    aussi vérifiées (voir les corrections après relecture, M6 et écart
+    10).
   - *Coût de la révocation, mesuré* (0.3.14, 256 Mio, une table, cases
     chaudes dans le cache) : destruction d'un objet tenu par 1 001
     poignées, 2 à 3 ns par poignée sous KVM, 29 ns sans KVM (estimation
@@ -2148,6 +2147,45 @@ client avant 1.6.
     cœur** : l'entrée 4 de la PAT doit être programmée à `WC` sur chaque
     cœur, par la même procédure (SDM 14.12.4), avant qu'une projection
     `WC` n'y soit visible (avant que le cœur n'entre dans l'ordonnanceur).
+  - *Réserve du noyau sans rapport avec le tas* (0.4.0) : le tas grandissait
+    à la demande, sans débit, jusqu'à 16 Mio, alors que la réserve
+    (une page par 2 Mio, 16, 18 par processeur : 162 pages sous 256 Mio)
+    ne le couvrait pas ; une réserve mise à 0 passait `quota-exhaust`.
+    Décision : le tas est figé au début d'`objects::init` (`heap::freeze`,
+    vérifié aussitôt par un bloc d'une page refusé) : il garde ses pages,
+    n'en prend plus ; le noyau n'alloue rien sur le tas après le démarrage
+    (aucun `Box` ni `Vec` hors des autotests du tas). La réserve ne couvre
+    que ce que son calcul annonce (découpe de la projection physique et
+    vues de KPTI au jalon 1.5, piles et tables par processeur au jalon
+    1.8). `quota-exhaust` calcule la réserve effective (trames libres
+    moins ce que la racine peut encore promettre), exige qu'elle soit
+    entière à l'épuisement (panique sinon) et l'écrit ; `xtask` exige au
+    moins `QUOTA_MIN_RESERVE` = 98, calculé sans le noyau. Une réserve
+    mise à 0 échoue désormais sous QEMU. Coût : un tas qui ne grandit
+    plus après le démarrage ; un besoin futur d'allocation dynamique dans
+    le noyau devra être débité à un compte, ou pris dans la réserve et
+    ajouté à son calcul.
+  - *Coûts mesurés sans contrôle* (écart 10) : la ligne `cost:` était
+    exigée, ses valeurs non. Décision : le noyau garde le minimum de cinq
+    tours ; sous KVM, `xtask` exige au plus 60, 20 et 30 ns (dix fois les
+    minimums relevés en 0.4.7 : 6, 1 à 2, 3) ; sans KVM (relevé : 71 à 83,
+    12, 20 à 21), les valeurs sont seulement rapportées. Une création
+    vingt fois plus lente échoue (vérifié). Coût : cinq tours de mesure
+    au lieu d'un (quelques millisecondes).
+  - *Structure de processeur de longueur non standard fatale* (0.4.0,
+    MADT) : un micrologiciel qui démarrait en 0.3.6 paniquait pour un
+    compte qui ne sert qu'à la réserve. Décision : une structure Local
+    APIC ou x2APIC d'une longueur autre que 8 ou 16 (ACPI 6.5, tables
+    5.22 et 5.34, lues dans la spécification) est sautée par son champ de
+    longueur ; ses drapeaux (octets 4 et 8) sont lus s'ils tiennent dans
+    la structure, sinon le processeur est compté : compter trop agrandit
+    la réserve, ce qui est sûr. La spécification ne prévoit pas de
+    longueur plus grande pour ces types ; elle fait sauter les types
+    réservés par leur longueur (table 5.21). Une longueur nulle, plus
+    petite que 2 ou qui dépasse la table reste fatale, comme une
+    structure de remplacement de l'adresse de l'APIC mal formée (elle
+    change l'adresse de l'APIC : pas de devinette). Coût : un processeur
+    fantôme possible dans le compte, 18 pages de réserve en plus.
 - **Silences et contradictions tranchés par les plans des jalons 1.4 à
   1.8 (6.3).** Numérotation commune avec les tableaux de 4.2, 4.3, 4.4,
   4.6 et 6.2 (et la décision 9 en 4.7).

@@ -591,28 +591,31 @@ fn processors_enabled_or_online_capable_are_counted() {
     assert_eq!(walk(&mut mem, RSDP_ADDR).unwrap().madt.processors, 3);
 }
 
+/// Relecture de 0.4.0 (M9) : une structure de processeur d'une longueur
+/// non standard (8 pour le Local APIC, 16 pour le x2APIC, ACPI 6.5,
+/// 5.2.12.2 et 5.2.12.12) ne fait plus échouer la MADT : elle est sautée
+/// par son champ de longueur. Ses drapeaux sont lus s'ils tiennent dans
+/// la structure ; sinon le processeur est compté (le compte ne sert qu'à
+/// dimensionner la réserve du noyau : compter trop est sûr).
 #[test]
-fn a_processor_structure_of_the_wrong_length_is_refused() {
+fn a_processor_structure_of_a_non_standard_length_is_skipped_by_its_length() {
     let mut mem = machine();
+    let short = [0u8, 6, 1, 1, 0, 0];
+    let long_disabled = [0u8, 10, 2, 2, 0, 0, 0, 0, 0xAA, 0xAA];
+    let mut short_x2 = local_x2apic(300, 1);
+    short_x2[1] = 12;
+    short_x2.truncate(12);
     replace(
         &mut mem,
         MADT_ADDR,
-        table(b"APIC", &madt_body(0xfee0_0000, 1, &[&[0, 6, 0, 0, 1, 0]])),
+        table(
+            b"APIC",
+            &madt_body(
+                0xfee0_0000,
+                1,
+                &[&short, &long_disabled, &short_x2, &LOCAL_APIC],
+            ),
+        ),
     );
-    assert_eq!(
-        walk(&mut mem, RSDP_ADDR),
-        Err(AcpiError::BadMadtEntry { offset: 44 })
-    );
-    let mut short = local_x2apic(1, 1);
-    short[1] = 12;
-    short.truncate(12);
-    replace(
-        &mut mem,
-        MADT_ADDR,
-        table(b"APIC", &madt_body(0xfee0_0000, 1, &[&short])),
-    );
-    assert_eq!(
-        walk(&mut mem, RSDP_ADDR),
-        Err(AcpiError::BadMadtEntry { offset: 44 })
-    );
+    assert_eq!(walk(&mut mem, RSDP_ADDR).unwrap().madt.processors, 3);
 }
