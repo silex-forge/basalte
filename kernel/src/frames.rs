@@ -68,6 +68,7 @@ pub fn init(regions: &[MemoryRegion]) -> u64 {
     if !physmap::is_writable(takeover::active_root(), virt, bytes as u64) {
         panic!("frames: allocator metadata not writable in the physical mapping");
     }
+    *METADATA.lock() = (plan.meta_start, bytes as u64);
     let ptr = virt as *mut FrameMeta;
     for i in 0..len {
         // SAFETY: `ptr + i` est dans les `bytes` octets à partir de
@@ -125,6 +126,17 @@ pub fn init(regions: &[MemoryRegion]) -> u64 {
 pub const DMA_ARENA_BYTES: u64 = 16 << 20;
 /// Alignement de l'arène DMA : une page de 2 Mio.
 const DMA_ARENA_ALIGN: u64 = 2 << 20;
+
+/// Métadonnées de l'allocateur : adresse physique et taille en octets,
+/// posées par `init`.
+static METADATA: SpinLock<(u64, u64)> = SpinLock::new((0, 0));
+
+/// Plage physique `[début, fin)` des métadonnées de l'allocateur (vide
+/// avant `init`).
+pub fn metadata() -> (u64, u64) {
+    let (start, bytes) = *METADATA.lock();
+    (start, start + bytes)
+}
 
 /// L'arène DMA, découpée par `init`.
 static ARENA: SpinLock<Option<FrameRange>> = SpinLock::new(None);

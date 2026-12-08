@@ -1,5 +1,56 @@
 # Changelog
 
+## 0.4.13 — 2026-12-08 · « Chaque exclusion de la racine des périphériques éprouvée par l'autotest »
+
+- **Autotest** : la racine des périphériques doit refuser la première et
+  la dernière page de chaque région d'un genre exclu, de chaque morceau
+  de mémoire réservée par le micrologiciel hors de l'ECAM, des IOAPIC, de
+  l'APIC local, des tables ACPI lues et de l'arène, et une page du code,
+  des données, de la pile, du tas, de la racine des tables de pages, de
+  la dalle (processus racine) et des métadonnées de l'allocateur. Toutes
+  sont essayées ; chaque page donnée est écrite
+  (`caps: <classe> page 0x… derived from the device root`) avant la
+  panique `caps: <n> excluded pages derived from the device root`.
+- **Défaut corrigé** : quand le micrologiciel range ses tables ACPI dans
+  une région `Reserved` (scénario `acpi-reserved`), les tables lues
+  étaient dérivables de la racine ; leurs plages sont désormais exclues.
+- **Exclusion retirée** : celle de l'arène DMA, redondante avec sa région
+  `Usable` (aucune mutation ne pouvait la montrer utile) ; l'arène reste
+  essayée.
+- **Mutations sous QEMU** (chacune vue échouer, aucune laissée) : retirer
+  `Usable` (régions, métadonnées de l'allocateur, arène, tas, dalle),
+  `Kernel` (régions, code, données, pile), `Loader` (régions, racine des
+  tables), `AcpiReclaimable`, `AcpiNvs`, `Firmware` (régions),
+  `FirmwareReserved` (morceaux à `0xFDDA000` et `0xFEFFC000`), la page de
+  l'APIC local, les pages des IOAPIC (`boot`), les tables ACPI
+  (`acpi-reserved`) ; adresse d'une sonde inconnue (`caps: probe address
+  unknown`).
+- **Outils du noyau** : `vmm::physical` (adresse physique d'une adresse
+  virtuelle), `frames::metadata`, `apic::table_ranges`,
+  `ProcessRef::address`.
+- **Documentation** : conception 4.2 et 6.3 (« Chaque exclusion
+  éprouvée »), guide du développeur et référence ; la sortie du scénario
+  `boot` du README remise à sa valeur réelle (pages vérifiées, trames,
+  adresse de l'arène).
+- **Mesures** (0.4.13, mêmes méthodes qu'en 0.4.0 et 0.4.8) :
+  - noyau (`kernel/src`) : 3 849 lignes de Rust, dont 2 488 hors
+    commentaires et lignes vides (3 456 et 2 193 à la 0.4.8) ; hors tests
+    et hors commentaires, `lib/cap` 1 394 lignes (1 372), `lib/memobj`
+    305 (269), `lib/acpi` 395, `lib/apic` 300 ;
+  - `kernel.elf` : 171 200 octets (167 Kio, 150 552 à la 0.4.8) ;
+    chargeur `BOOTX64.EFI` : 83 968 octets (82 Kio, inchangé) ;
+  - scénario `boot` (`cargo xtask test boot`, artefacts déjà construits) :
+    0,8 à 2,5 s avec KVM, 1,1 à 1,2 s sans ;
+  - `frames: 59432 free of 59432` (`boot`), 59 431 dans `quota-exhaust`,
+    avec et sans KVM (59 438 et 59 436 à la 0.4.8 ; non vérifié trame à
+    trame) ;
+  - `quota-exhaust` : `quota: exhausted at 59217 pages`, réserve du noyau
+    160 trames gardées ;
+  - coûts (minimum de cinq tours, TSC) : création d'une `Endpoint` 6 à
+    7 ns avec KVM, 72 ns sans ; recherche d'une poignée 1 à 2 ns, 12 ns
+    sans ; destruction 3 ns par poignée (objet tenu par 1 001 poignées),
+    20 ns sans.
+
 ## 0.4.12 — 2026-12-08 · « ECAM tirée de la MCFG, mémoire réservée par le micrologiciel refusée »
 
 - **Faits relevés sous OVMF** (q35, carte UEFI brute à 256 Mio et

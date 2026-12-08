@@ -338,8 +338,9 @@ couvre `[0, 2^MAXPHYADDR)` moins une liste d'exclusions tenue par le
 noyau : toute région de la carte qui n'est pas de la MMIO déclarée
 (mémoire vive, régions du micrologiciel — genres `Firmware` et
 `FirmwareReserved` de `BootInfo` version 9 —, données du chargeur,
-noyau), la page de l'APIC local, celles des IOAPIC et l'arène DMA.
-Seules restent dérivables les régions `Reserved` (types UEFI
+noyau), la page de l'APIC local, celles des IOAPIC et celles des tables
+ACPI lues ; l'arène DMA l'est par sa région `Usable`. Seules restent
+dérivables les régions `Reserved` (types UEFI
 `EfiMemoryMappedIO` et `EfiMemoryMappedIOPortSpace`), les adresses
 absentes de la carte et, dans `FirmwareReserved`
 (`EfiReservedMemoryType`), l'ECAM que désigne positivement la table
@@ -2353,6 +2354,33 @@ client avant 1.6.
     vérifié. Ce qui n'est pas prouvé : que l'ECAM dérivée se lit (aucun
     pilote ne la projette avant l'étape 2), et le comportement d'un
     micrologiciel autre qu'OVMF.
+  - *Chaque exclusion éprouvée* (0.4.13) : l'autotest ne refusait qu'une
+    page de mémoire vive et la racine des tables du noyau ; une exclusion
+    manquante pouvait passer. Il essaie désormais, et doit se voir
+    refuser, la première et la dernière page de chaque région d'un genre
+    exclu (`Usable`, `Loader`, `Kernel`, `AcpiReclaimable`, `AcpiNvs`,
+    `Firmware`), de chaque morceau de `FirmwareReserved` hors de l'ECAM,
+    des IOAPIC, de l'APIC local, des tables ACPI lues et de l'arène, et
+    une page de chaque chose que le noyau tient (code, données, pile, tas,
+    racine des tables de pages, page de la dalle du processus racine,
+    métadonnées de l'allocateur). Toutes sont essayées avant la panique ;
+    chaque page donnée est écrite. Retirer une exclusion fait échouer
+    `caps:` : chacun des sept genres (`Usable` découvre métadonnées de
+    l'allocateur, arène, tas et dalle en plus de ses régions ; `Kernel`,
+    le code, les données et la pile ; `Loader`, la racine des tables),
+    l'APIC local, les IOAPIC (`boot`), et les tables ACPI
+    (`acpi-reserved`, où le chargeur les transmet `Reserved`). Ce dernier
+    cas était un trou : sous un micrologiciel qui range ses tables ACPI
+    dans de la MMIO déclarée, les tables lues étaient dérivables ; elles
+    sont désormais exclues par leurs plages (les autres tables d'une
+    telle région, que le noyau ne lit pas, ne le sont pas). L'exclusion
+    propre de l'arène, redondante avec sa région `Usable`, est retirée :
+    aucune mutation ne pouvait la montrer utile. Coût : quelques dizaines
+    de dérivations refusées au démarrage (recherche dichotomique dans 128
+    plages au plus) ; `ProcessRef::address` et `vmm::physical` existent
+    pour l'autotest. Ce qui n'est pas prouvé : les tables de pages prises
+    à l'allocateur après la racine, couvertes par les régions `Usable`
+    sans être nommées.
 - **Silences et contradictions tranchés par les plans des jalons 1.4 à
   1.8 (6.3).** Numérotation commune avec les tableaux de 4.2, 4.3, 4.4,
   4.6 et 6.2 (et la décision 9 en 4.7).

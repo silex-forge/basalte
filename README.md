@@ -18,7 +18,7 @@ sable). Tout le système est localisable et multi-fil partout où c'est
 possible ; quand deux exigences s'opposent, l'ordre tranche : sécurité,
 performance, légèreté, qualité, stabilité, beauté.
 
-**État : 0.4.12 — jalon 1.4 terminé.** Les jalons 1.1 (démarrage), 1.2
+**État : 0.4.13 — jalon 1.4 terminé.** Les jalons 1.1 (démarrage), 1.2
 (mémoire du noyau), 1.3 (exceptions, interruptions, minuterie) et 1.4
 (objets du noyau et capacités), premiers des huit de l'étape 1, sont
 terminés : 0.1.0 est publiée sur GitHub, 0.2.5 (fin du jalon 1.2), 0.3.0
@@ -144,14 +144,14 @@ cas particuliers) :
 ```text
 BdsDxe: loading Boot0002 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
 BdsDxe: starting Boot0002 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
-silex 0.4.12
+silex 0.4.13
 memory: 249 MiB usable
 paging: lower half unmapped
-paging: physmap aliases checked (27 pages)
+paging: physmap aliases checked (49 pages)
 paging: physmap excludes non-RAM (0xa0000 unmapped)
 paging: usable regions mapped
-frames: 63552 free of 63552
-dma: 16 MiB at 0x1000000
+frames: 59432 free of 59432
+dma: 16 MiB at 0xa00000
 heap: ok
 traps: ok
 ioapic: 24 pins masked (1 IOAPIC, 0 found unmasked)

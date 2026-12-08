@@ -125,6 +125,20 @@ struct Probe {
 /// Plages essayées par l'autotest ([`devices`]).
 const MAX_PROBES: usize = 32;
 
+/// Nom d'un genre de région, pour un message.
+fn kind_name(kind: MemoryKind) -> &'static str {
+    match kind {
+        MemoryKind::Usable => "Usable region",
+        MemoryKind::Reserved => "Reserved region",
+        MemoryKind::AcpiReclaimable => "AcpiReclaimable region",
+        MemoryKind::AcpiNvs => "AcpiNvs region",
+        MemoryKind::Loader => "Loader region",
+        MemoryKind::Kernel => "Kernel region",
+        MemoryKind::Firmware => "Firmware region",
+        MemoryKind::FirmwareReserved => "FirmwareReserved region",
+    }
+}
+
 /// Classe des morceaux de mémoire réservée par le micrologiciel hors de
 /// l'ECAM.
 const RESERVED_CLASS: &str = "reserved firmware memory";
@@ -155,6 +169,10 @@ impl Probes {
     }
 }
 
+/// Carte mémoire, gardée pour l'autotest : chaque région d'un genre exclu
+/// est essayée.
+static REGIONS: SpinLock<&'static [MemoryRegion]> = SpinLock::new(&[]);
+
 /// Plages que la racine doit refuser.
 static PROBES: SpinLock<Probes> = SpinLock::new(Probes {
     list: [NO_PROBE; MAX_PROBES],
@@ -179,7 +197,7 @@ pub static KERNEL: SpinLock<Option<Kernel<KernelMachine>>> = SpinLock::new(None)
 /// carte incomplète, où une région de mémoire vive pourrait passer pour
 /// un périphérique), arène DMA, racine des interruptions. Panique décrite
 /// sans trame.
-pub fn init(regions: &[MemoryRegion], acpi: &AcpiTables, map_complete: bool) {
+pub fn init(regions: &'static [MemoryRegion], acpi: &AcpiTables, map_complete: bool) {
     let madt = &acpi.madt;
     let processors = madt.processors;
     let arena = frames::arena();
@@ -242,11 +260,16 @@ pub fn init(regions: &[MemoryRegion], acpi: &AcpiTables, map_complete: bool) {
             }
         }
         drop((probes, derivable));
+        *REGIONS.lock() = regions;
         let lapic = apic::base_address();
         // Liste positive : seule la MMIO déclarée (`Reserved`), l'ECAM que
         // la MCFG désigne dans la mémoire réservée par le micrologiciel et
         // les trous de la carte restent dérivables ; tout autre genre est
-        // exclu, ainsi que les pages de l'APIC local, des IOAPIC et l'arène.
+        // exclu, ainsi que les pages de l'APIC local, des IOAPIC et des
+        // tables ACPI lues. L'arène DMA et tout ce que le noyau prend
+        // (image, pile, tables de pages, tas, dalle, métadonnées de
+        // l'allocateur) sont dans des régions exclues par leur genre ;
+        // l'autotest les essaie toutes.
         let excluded = regions
             .iter()
             .filter(|r| r.kind != MemoryKind::Reserved)
@@ -267,7 +290,14 @@ pub fn init(regions: &[MemoryRegion], acpi: &AcpiTables, map_complete: bool) {
                 let page = io.address & !0xFFF;
                 (page, page + 4096)
             }))
-            .chain(arena.map(|a| (a.start, a.start + a.pages * 4096)));
+            // Les tables ACPI lues, si le micrologiciel les range dans une
+            // région `Reserved` (scénario `acpi-reserved`).
+            .chain(apic::table_ranges().into_iter().map(|t| {
+                (
+                    t.addr & !0xFFF,
+                    t.addr.saturating_add(t.len).next_multiple_of(4096),
+                )
+            }));
         match kernel.install_device_root(physical_width(), excluded) {
             Ok(()) => {}
             Err(silex_abi::Error::Exhausted) => println!("devices: none, too many excluded ranges"),
@@ -470,21 +500,72 @@ fn devices(k: &mut Kernel<KernelMachine>, root: &ProcessRef) {
     const VA: u64 = 0x40_0000;
     let device_root = u64::from(INIT_DEVICE_ROOT);
     if k.lookup(root, device_root).is_ok() {
-        // Chaque classe exclue : première et dernière page refusées.
+        // Chaque classe exclue : première et dernière page refusées. Toutes
+        // sont essayées avant la panique, chaque page donnée écrite : une
+        // exclusion manquante nomme toutes les classes qu'elle découvre.
         let read = u64::from((Rights::READ | Rights::MAP).bits());
-        let probes = PROBES.lock();
-        for probe in &probes.list[..probes.count] {
-            for page in [probe.start / 4096, (probe.end - 1) / 4096] {
+        let mut derived = 0u32;
+        let mut refuse = |class: &str, start: u64, end: u64| {
+            if start >= end {
+                return;
+            }
+            for page in [start / 4096, (end - 1) / 4096] {
                 if k.sys_memory_derive(root, device_root, page, 1, read, 0)
                     != Err(Error::AccessDenied)
                 {
-                    panic!(
-                        "caps: {} page {:#x} derived from the device root",
-                        probe.class,
+                    println!(
+                        "caps: {class} page {:#x} derived from the device root",
                         page * 4096
                     );
+                    derived += 1;
                 }
             }
+        };
+        let probes = PROBES.lock();
+        for probe in &probes.list[..probes.count] {
+            refuse(probe.class, probe.start, probe.end);
+        }
+        // Chaque région d'un genre exclu (la mémoire réservée par le
+        // micrologiciel l'est morceau par morceau, ci-dessus).
+        for r in REGIONS
+            .lock()
+            .iter()
+            .filter(|r| !matches!(r.kind, MemoryKind::Reserved | MemoryKind::FirmwareReserved))
+        {
+            let end = r.start.saturating_add(r.page_count.saturating_mul(4096));
+            refuse(kind_name(r.kind), r.start, end);
+        }
+        // Ce que le noyau tient, chacun par une de ses pages.
+        let page_of = |virt: u64| vmm::physical(virt).map_or((0, 0), |p| (p, p + 1));
+        let local = 0u64;
+        for (class, (start, end)) in [
+            ("kernel code", page_of(devices as fn(_, _) as usize as u64)),
+            ("kernel data", page_of(&PROBES as *const _ as u64)),
+            ("kernel stack", page_of(&local as *const u64 as u64)),
+            ("heap", page_of(crate::layout::KERNEL_HEAP_BASE)),
+            ("page tables", {
+                let r = takeover::active_root().as_u64();
+                (r, r + 4096)
+            }),
+            ("slab", (root.address(), root.address() + 1)),
+            ("allocator metadata", frames::metadata()),
+            ("local APIC", {
+                let l = apic::base_address();
+                (l, l + 4096)
+            }),
+        ] {
+            expect(start < end, "probe address unknown");
+            refuse(class, start, end);
+        }
+        // Une petite machine démarre sans arène.
+        if let Some(a) = frames::arena() {
+            refuse("DMA arena", a.start, a.start + a.pages * 4096);
+        }
+        for t in apic::table_ranges() {
+            refuse("ACPI table", t.addr, t.addr.saturating_add(t.len));
+        }
+        if derived > 0 {
+            panic!("caps: {derived} excluded pages derived from the device root");
         }
         let refused = probes.list[..probes.count]
             .iter()

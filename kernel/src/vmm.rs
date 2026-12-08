@@ -94,6 +94,16 @@ pub fn map(virt: VirtAddr, phys: PhysAddr, flags: PageFlags) -> Result<(), VmmEr
         .map_err(VmmError::Map)
 }
 
+/// Adresse physique de l'octet `virt` dans les tables actives, si une
+/// page le couvre.
+pub fn physical(virt: u64) -> Option<u64> {
+    let virt = VirtAddr::new(virt).ok()?;
+    let _tables = TABLES.lock();
+    // SAFETY: comme dans `map` ; parcours en lecture seulement.
+    let mut access = unsafe { PhysmapTables::new() };
+    translate(&mut access, takeover::active_root(), virt).map(|t| t.phys.as_u64())
+}
+
 /// Vrai si l'entrée de niveau 4 qui couvre `virt` existe dans les tables
 /// actives.
 pub fn top_level_present(virt: VirtAddr) -> bool {

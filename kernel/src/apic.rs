@@ -122,6 +122,12 @@ impl PageWindow for TableWindow {
 /// de la mémoire distribuable par [`check_tables_kept`].
 static TABLE_RANGES: SpinLock<Option<[TableRange; 4]>> = SpinLock::new(None);
 
+/// Plages des tables ACPI lues par `init` (RSDP, XSDT, MADT, MCFG ; vide
+/// pour une table absente) ; vides avant `init`.
+pub fn table_ranges() -> [TableRange; 4] {
+    (*TABLE_RANGES.lock()).unwrap_or([TableRange { addr: 0, len: 0 }; 4])
+}
+
 /// Vérifie qu'aucune table gardée n'est dans une région `Usable` de
 /// `regions`, que l'allocateur de trames pourrait distribuer ; panique
 /// `acpi: table at <adresse> lies in usable memory` sinon.

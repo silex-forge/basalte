@@ -177,6 +177,15 @@ pub const MIN_PROCESS_QUOTA: u64 = 3;
 #[must_use = "une référence de processus se rend par Kernel::put"]
 pub struct ProcessRef(pub(crate) u64);
 
+impl ProcessRef {
+    /// Adresse physique de l'enregistrement du processus, dans une page de
+    /// la dalle : l'autotest du noyau vérifie que la racine des
+    /// périphériques la refuse.
+    pub fn address(&self) -> u64 {
+        self.0
+    }
+}
+
 /// Une poignée trouvée dans une table.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Cap {
