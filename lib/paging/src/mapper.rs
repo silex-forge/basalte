@@ -7,6 +7,8 @@ use crate::addr::{PhysAddr, VirtAddr};
 const PRESENT: u64 = 1 << 0;
 const WRITABLE: u64 = 1 << 1;
 const USER: u64 = 1 << 2;
+/// `PWT` et `PCD` : entrée 3 de la PAT, non cachable (`PageFlags::uncached`).
+const UNCACHED: u64 = (1 << 3) | (1 << 4);
 const HUGE: u64 = 1 << 7;
 const GLOBAL: u64 = 1 << 8;
 const NO_EXECUTE: u64 = 1 << 63;
@@ -136,6 +138,11 @@ pub struct PageFlags {
     pub user: bool,
     /// Entrée globale (survit aux changements d'espace d'adressage).
     pub global: bool,
+    /// Mémoire non cachable : bits `PCD` et `PWT`, qui choisissent l'entrée
+    /// 3 de la PAT (UC après la réinitialisation, SDM vol. 3A, 13.12.4 ;
+    /// le noyau vérifie qu'elle l'est restée). Pour les registres d'un
+    /// périphérique, jamais pour la mémoire vive.
+    pub uncached: bool,
 }
 
 /// Taille d'une page projetée.
@@ -217,6 +224,9 @@ fn leaf_entry(phys: PhysAddr, size: PageSize, flags: PageFlags) -> u64 {
     if flags.global {
         e |= GLOBAL;
     }
+    if flags.uncached {
+        e |= UNCACHED;
+    }
     if !flags.executable {
         e |= NO_EXECUTE;
     }
@@ -229,6 +239,7 @@ fn flags_of(entry: u64) -> PageFlags {
         executable: entry & NO_EXECUTE == 0,
         user: entry & USER != 0,
         global: entry & GLOBAL != 0,
+        uncached: entry & UNCACHED == UNCACHED,
     }
 }
 

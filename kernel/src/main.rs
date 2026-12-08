@@ -5,6 +5,7 @@
 
 extern crate alloc;
 
+mod apic;
 mod console;
 mod cpu;
 mod exit;
@@ -120,6 +121,9 @@ pub extern "sysv64" fn _start(boot_info: *const BootInfo) -> ! {
     selftest::divide_error();
     #[cfg(feature = "selftest-stack-overflow")]
     selftest::stack_overflow();
+    apic::mask_pic();
+    let mode = apic::init(boot_info.rsdp);
+    println!("apic: {mode}");
     println!("boot: ok");
     exit_qemu(ExitCode::Success)
 }

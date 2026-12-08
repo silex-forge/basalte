@@ -18,7 +18,7 @@ sable). Tout le système est localisable et multi-fil partout où c'est
 possible ; quand deux exigences s'opposent, l'ordre tranche : sécurité,
 performance, légèreté, qualité, stabilité, beauté.
 
-**État : 0.2.20 — jalon 1.2 terminé.** Les jalons 1.1 (démarrage) et 1.2
+**État : 0.2.21 — jalon 1.2 terminé.** Les jalons 1.1 (démarrage) et 1.2
 (mémoire du noyau), premiers des huit de l'étape 1, sont terminés : 0.1.0
 est publiée sur GitHub, 0.2.5 (fin du jalon 1.2) et les versions
 suivantes sont locales — rien d'autre n'est poussé avant que le bureau
@@ -52,6 +52,9 @@ de fichiers : le noyau affiche ses contrôles puis arrête la machine.
   processeur est décrite sur le port série (nom, `rip`, code d'erreur,
   `cr2`) au lieu d'une triple faute, débordement de la pile du noyau
   compris ; autotest du point d'arrêt à chaque démarrage (`traps: ok`).
+  Tables ACPI lues et vérifiées (`silex-acpi`), APIC local en mode x2APIC
+  ou, à défaut, xAPIC (page des registres projetée non cachable), 8259
+  hérités masqués (`apic: x2apic`).
 - **Mémoire du noyau** : allocateur de trames physiques (buddy binaire,
   `silex-frame-alloc`), projection et retrait de pages dans ses propres
   tables (avec invalidation de la TLB), tas de 16 Mio agrandi à la demande
@@ -60,8 +63,8 @@ de fichiers : le noyau affiche ses contrôles puis arrête la machine.
   rendu.
 - **Vérification automatique** : une commande, `cargo xtask check`, enchaîne
   formatage, clippy, tests sur l'hôte, vérification du manuel, Miri et
-  32 scénarios QEMU qui démarrent réellement Silex et lisent sa sortie
-  série (dont un avec 8 Gio de mémoire) ; un 33e scénario, lent, éprouve
+  33 scénarios QEMU qui démarrent réellement Silex et lisent sa sortie
+  série (dont un avec 8 Gio de mémoire) ; un 34e scénario, lent, éprouve
   le chien de garde du micrologiciel.
 - **Archive de la partition de démarrage** (`cargo xtask dist`). La porte
   de qualité est locale : `cargo xtask check`, la suite aussi sans KVM
@@ -113,7 +116,7 @@ particuliers) :
 ```text
 BdsDxe: loading Boot0002 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
 BdsDxe: starting Boot0002 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
-silex 0.2.20
+silex 0.2.21
 memory: 249 MiB usable
 paging: lower half unmapped
 paging: physmap aliases checked (27 pages)

@@ -39,6 +39,7 @@ pub const KERNEL_DATA: PageFlags = PageFlags {
     executable: false,
     user: false,
     global: true,
+    uncached: false,
 };
 
 /// Trames des tables intermédiaires : prises dans l'allocateur de trames,

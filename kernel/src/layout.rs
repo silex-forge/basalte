@@ -42,3 +42,12 @@ const _: () = assert!(
         .checked_add(silex_trap::IST_STACKS as u64 * IST_STRIDE)
         .is_some()
 );
+
+/// Page des registres de l'APIC local en mode xAPIC : 256 Mio au-dessus des
+/// piles de secours, dans la dernière entrée de la racine, hors de la
+/// projection physique (qui ne couvre que la mémoire vive). Projetée non
+/// cachable et non exécutable par `apic::init`, seulement si x2APIC manque.
+pub const XAPIC_BASE: u64 = 0xFFFF_FFFF_F000_0000;
+
+const _: () = assert!(XAPIC_BASE >= IST_REGION_BASE + silex_trap::IST_STACKS as u64 * IST_STRIDE);
+const _: () = assert!(XAPIC_BASE.is_multiple_of(PAGE_SIZE));

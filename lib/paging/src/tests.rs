@@ -74,12 +74,14 @@ const RX: PageFlags = PageFlags {
     executable: true,
     user: false,
     global: false,
+    uncached: false,
 };
 const RW: PageFlags = PageFlags {
     writable: true,
     executable: false,
     user: false,
     global: false,
+    uncached: false,
 };
 const KERNEL: u64 = 0xFFFF_FFFF_8000_0000;
 
@@ -193,6 +195,7 @@ fn map_rejects_writable_executable() {
         executable: true,
         user: false,
         global: false,
+        uncached: false,
     };
     let (_, allocated) = with_mapper(8, |m| {
         let r = m.map(
@@ -476,6 +479,7 @@ fn user_flag_propagates_to_intermediate_entries() {
         executable: false,
         user: true,
         global: false,
+        uncached: false,
     };
     let (arena, _) = with_mapper(8, |m| {
         m.map(
@@ -515,6 +519,7 @@ fn raw_entries_match_the_x86_64_layout() {
         executable: false,
         user: false,
         global: false,
+        uncached: false,
     };
     // Racine → PDPT (trame 1) → PD (trame 2) → PT (trame 3), chaque fois à l'indice 1.
     let (arena, _) = with_mapper(8, |m| {
@@ -537,6 +542,7 @@ fn raw_entries_match_the_x86_64_layout() {
         executable: true,
         user: false,
         global: true,
+        uncached: false,
     };
     let (arena, _) = with_mapper(8, |m| {
         m.map(
@@ -552,6 +558,38 @@ fn raw_entries_match_the_x86_64_layout() {
         arena.tables[2][0], 0x0000_0000_0040_0181,
         "PD : feuille 2 Mio"
     );
+}
+
+#[test]
+fn an_uncached_page_sets_pcd_and_pwt_and_reads_back_uncached() {
+    // Registres d'un périphérique : inscriptible, non exécutable, non
+    // cachable. PWT (bit 3) et PCD (bit 4) choisissent l'entrée 3 de la
+    // PAT (SDM vol. 3A, tableau 13-11) ; le bit PAT (7) reste nul.
+    let mmio = PageFlags {
+        writable: true,
+        executable: false,
+        user: false,
+        global: true,
+        uncached: true,
+    };
+    let (arena, _) = with_mapper(8, |m| {
+        m.map(
+            va(KERNEL),
+            PhysAddr::new(0xFEE0_0000),
+            PageSize::Size4K,
+            mmio,
+        )
+        .unwrap();
+        assert_eq!(
+            m.translate(va(KERNEL)),
+            Some(Translation {
+                phys: PhysAddr::new(0xFEE0_0000),
+                size: PageSize::Size4K,
+                flags: mmio,
+            })
+        );
+    });
+    assert_eq!(arena.tables[3][0], 0x8000_0000_FEE0_011B, "PT : feuille UC");
 }
 
 #[test]
@@ -744,6 +782,7 @@ const NX_RO: PageFlags = PageFlags {
     executable: false,
     user: false,
     global: false,
+    uncached: false,
 };
 
 /// Noyau projeté à `KERNEL` sur `FRAME` (droits `kernel`), alias posé à

@@ -962,6 +962,38 @@ de plusieurs Gio par processus, à vérifier au jalon 1.5.
     chargeur qui sert (3,69 GHz sur la machine de développement, dans les
     deux cas). Le chemin `CPUID` n'est éprouvé que par les tests de
     l'hôte.
+  *Décisions du jalon 1.3, APIC local (0.2.21)* :
+  - *8259 masqués sans condition* (ports `0x21` et `0xA1`, convention
+    PC/AT, non vérifiée dans une spécification à jour), avant toute
+    permission des interruptions, que la MADT annonce `PCAT_COMPAT` ou non :
+    écrire le masque d'un contrôleur absent est sans effet, en oublier un
+    présent laisserait arriver des interruptions sur les vecteurs 8 à 15
+    (des exceptions).
+  - *Adresse de l'APIC* : celle de la MADT (remplacement de type 5
+    compris) doit égaler celle d'`IA32_APIC_BASE`, sinon panique ; aucune
+    des deux n'est crue seule. Coût si un micrologiciel déplace l'APIC sans
+    mettre la MADT à jour : refus de démarrer, décrit.
+  - *x2APIC d'abord* (registres par MSR : pas de projection, pas de page
+    non cachable, accès sérialisés) ; xAPIC à défaut, page des registres
+    projetée à `XAPIC_BASE` (`0xFFFF_FFFF_F000_0000`), hors de la
+    projection physique, non exécutable, non cachable par `PCD`+`PWT`
+    (entrée 3 de la PAT, UC à la réinitialisation, SDM vol. 3A tableaux
+    14-11 et 14-12) ; le noyau vérifie dans `IA32_PAT` que cette entrée est
+    restée UC plutôt que de réécrire la PAT (réécrire exige de vider caches
+    et TLB). Le scénario `no-x2apic` éprouve ce chemin avec et sans KVM.
+    Ce qui n'est pas prouvé : que la page soit réellement non cachable
+    (QEMU ne modélise pas les caches ; seul l'encodage est testé sur
+    l'hôte).
+  - *Relecture du registre du vecteur parasite* après activation : preuve
+    que l'accès aux registres marche dans le mode retenu, à chaque
+    démarrage.
+  - *Vecteur parasite 255* : compté, sans fin d'interruption (SDM vol. 3A,
+    13.9).
+  - *Tables ACPI* lues par la projection physique : RSDP, XSDT et MADT sont
+    en mémoire `AcpiReclaimable` ou `AcpiNvs`, que la projection couvre ;
+    chaque plage est vérifiée projetée avant d'être lue, si bien qu'une
+    adresse hors de la mémoire vive est refusée (`not readable`) au lieu
+    de fauter.
 - **Ordonnanceur** : préemptif, priorités fixes, tourniquet à priorité égale,
   une file par cœur. Structures par cœur dès le jalon 1.5, même si un seul
   cœur démarre avant 1.8.

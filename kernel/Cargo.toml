@@ -38,6 +38,8 @@ selftest-divide-error = []
 selftest-stack-overflow = []
 
 [dependencies]
+silex-acpi = { path = "../lib/acpi" }
+silex-apic = { path = "../lib/apic" }
 silex-arch = { path = "../lib/arch" }
 silex-boot-info = { path = "../lib/boot-info" }
 silex-frame-alloc = { path = "../lib/frame-alloc" }

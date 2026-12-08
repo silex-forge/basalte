@@ -1,5 +1,38 @@
 # Changelog
 
+## 0.2.21 — 2026-12-08 · « APIC local »
+
+- **Jalon 1.3, tâche 3.** Le noyau masque les deux 8259 hérités, lit et
+  vérifie les tables ACPI (RSDP transmise par le chargeur, XSDT, MADT ;
+  panique `acpi: …` sinon), compare l'adresse de l'APIC donnée par la MADT
+  à celle d'`IA32_APIC_BASE`, puis prend l'APIC local en mode **x2APIC**
+  (registres par MSR) ou, à défaut, **xAPIC** : page des registres
+  projetée à `XAPIC_BASE` (`0xFFFF_FFFF_F000_0000`), non exécutable, non
+  cachable, après vérification que l'entrée 3 de la PAT est UC. Priorité
+  0, LINT0 masquée, APIC activé avec le vecteur parasite 255, registre
+  relu. Nouvelle ligne **`apic: x2apic`** (ou `apic: xapic`).
+- **`silex-apic`** (`lib/apic`, nouvelle crate de logique) : registres
+  xAPIC et MSR x2APIC, choix du mode par `CPUID`, `IA32_APIC_BASE`,
+  registre du vecteur parasite, bit de l'IRR d'un vecteur, entrée de la
+  PAT. 7 tests.
+- **`silex-paging`** : `PageFlags::uncached` (bits `PCD` et `PWT`), relu
+  par la traduction ; test de l'encodage d'une feuille non cachable.
+- **Scénario `no-x2apic`** : QEMU sans x2APIC (`-cpu …,x2apic=off`,
+  nouveau champ `Scenario::cpu_flags`, `QemuCommand::cpu_flags`), le
+  noyau prend le mode xAPIC ; `boot` et `big-memory` attendent
+  `apic: x2apic` (QEMU l'offre avec et sans KVM). 33 scénarios rapides et
+  un lent.
+- Tests et scénarios écrits avant le code et vus en échec (7 sur 7 pour
+  `silex-apic`, feuille non cachable, 3 tests de `xtask`, `boot` et
+  `no-x2apic` sans la ligne `apic:`) ; mutations détectées : x2APIC jamais
+  choisi (`boot` échoue), page xAPIC non projetée (faute de page décrite
+  dans `no-x2apic`), propriété `x2apic=off` non transmise à QEMU
+  (`no-x2apic` voit `apic: x2apic`, test de `xtask` en échec).
+- Manuel (guide du développeur : APIC local, séquence de démarrage,
+  crates, scénarios ; référence : ligne `apic:`, paniques `acpi:` et
+  `apic:` ; guides de l'utilisateur et de l'administrateur), README,
+  conception (6.3).
+
 ## 0.2.20 — 2026-12-08 · « Tables ACPI et fréquence du TSC »
 
 - **Jalon 1.3, tâche 2.** **`silex-acpi`** (`lib/acpi`, nouvelle crate de

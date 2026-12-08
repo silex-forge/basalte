@@ -1,0 +1,12 @@
+[package]
+name = "silex-apic"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "APIC local : registres xAPIC et x2APIC, choix du mode, valeurs des registres, IRR, PAT ; puis étalonnage et contrôle de la minuterie (no_std)"
+publish = false
+
+[lints]
+workspace = true
