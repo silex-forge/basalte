@@ -1,5 +1,39 @@
 # Changelog
 
+## 0.4.14 — 2026-12-08 · « Coûts mesurés sur des tours étalés »
+
+- **Défaut constaté** : une suite parallèle sous KVM a échoué sur
+  `quota-exhaust` (`coût de création : 64 ns, au-delà de 60 ns sous
+  KVM` ; `cost: object 64 ns, lookup 16 ns, destroy 16 ns per handle`) :
+  les cinq tours consécutifs ont tous été ralentis par la charge de
+  l'hôte, qui dure plus qu'eux.
+- **Correction, sans relâcher la borne** : le noyau prend le minimum de
+  25 paires de tours, une par battement de la minuterie (étalées sur
+  250 ms), le verrou du noyau rendu entre deux paires ; deux tours par
+  paire, le premier après `hlt` trouvant le processeur refroidi
+  (création à 13 ou 14 ns avec un seul tour par attente).
+- **Documentation** : conception 6.3 (« Coûts mesurés sans contrôle »,
+  révisé), référence (ligne `cost:`).
+- **Mesures** (0.4.14, mêmes méthodes qu'en 0.4.0 et 0.4.8) :
+  - noyau (`kernel/src`) : 3 862 lignes de Rust, dont 2 495 hors
+    commentaires et lignes vides (3 456 et 2 193 à la 0.4.8) ; hors tests
+    et hors commentaires, `lib/cap` 1 394 lignes (1 372), `lib/memobj`
+    305 (269), `lib/acpi` 395, `lib/apic` 300 ;
+  - `kernel.elf` : 171 240 octets (167 Kio, 150 552 à la 0.4.8) ;
+    chargeur `BOOTX64.EFI` : 83 968 octets (82 Kio, inchangé) ;
+  - scénario `boot` (`cargo xtask test boot`, artefacts déjà construits) :
+    0,8 à 2,5 s avec KVM, 1,1 à 1,2 s sans ; `quota-exhaust` 1,1 à 2,8 s
+    avec KVM, 1,5 s sans ;
+  - `frames: 59432 free of 59432` (`boot`), 59 431 dans `quota-exhaust`,
+    avec et sans KVM (59 438 et 59 436 à la 0.4.8 ; non vérifié trame à
+    trame) ;
+  - `quota-exhaust` : `quota: exhausted at 59217 pages`, réserve du noyau
+    160 trames gardées ;
+  - coûts (minimum de 25 paires de tours, TSC) : création d'une
+    `Endpoint` 6 ns avec KVM, 66 ns sans ; recherche d'une poignée 1 ns,
+    11 ns sans ; destruction 3 ns par poignée (objet tenu par 1 001
+    poignées), 19 à 20 ns sans.
+
 ## 0.4.13 — 2026-12-08 · « Chaque exclusion de la racine des périphériques éprouvée par l'autotest »
 
 - **Autotest** : la racine des périphériques doit refuser la première et

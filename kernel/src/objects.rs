@@ -730,11 +730,11 @@ fn memory(k: &mut Kernel<KernelMachine>, root: &ProcessRef, proc: &ProcessRef) {
 #[cfg(feature = "selftest-quota")]
 pub fn quota_exhaust(tsc_hz: u64) {
     use silex_abi::Error;
+    // Mesures d'abord : la table racine y grandit, ses pages restent.
+    let (create, lookup, destroy) = costs(tsc_hz);
     let mut guard = KERNEL.lock();
     let k = guard.as_mut().expect("quota: kernel not initialised");
     let root = k.root();
-    // Mesures d'abord : la table racine y grandit, ses pages restent.
-    let (create, lookup, destroy) = costs(k, tsc_hz);
     let start = (k.account(&root), frames::counts().0);
     // Réserve du noyau : les trames libres que nul compte ne peut prendre.
     let reserve = start.1.saturating_sub(start.0.free());
@@ -789,17 +789,30 @@ pub fn quota_exhaust(tsc_hz: u64) {
 
 /// Coûts mesurés au TSC, en nanosecondes : créer une `Endpoint` (moyenne
 /// sur 1 000), trouver une poignée (moyenne sur 100 000), détruire un
-/// objet tenu par 1 001 poignées (par poignée) ; le minimum de cinq
-/// tours. Tout est rendu.
+/// objet tenu par 1 001 poignées (par poignée) ; le minimum de 25 paires
+/// de tours, un battement de la minuterie (10 ms) entre deux paires. Tout
+/// est rendu. À appeler interruptions masquées, sans verrou tenu.
 #[cfg(feature = "selftest-quota")]
-fn costs(k: &mut Kernel<KernelMachine>, tsc_hz: u64) -> (u64, u64, u64) {
-    // Minimum de cinq tours : une interruption ou un hôte chargé n'allonge
-    // qu'un tour ; `xtask` borne les valeurs sous KVM.
-    const ROUNDS: usize = 5;
+fn costs(tsc_hz: u64) -> (u64, u64, u64) {
+    // Un hôte chargé peut ralentir plusieurs tours de suite (cinq tours
+    // consécutifs, jusqu'à 0.4.13, ont tous été mesurés dix fois trop
+    // lents sous 32 machines en parallèle) : les tours sont étalés sur
+    // 250 ms et le minimum est retenu ; `xtask` borne les valeurs sous KVM.
+    // Deux tours de suite après chaque attente : le premier, juste après
+    // `hlt`, trouve le processeur et ses caches refroidis (création
+    // mesurée deux fois plus lente, 13 à 14 ns au lieu de 6 à 7).
+    const SLOTS: usize = 25;
     let mut best = (u64::MAX, u64::MAX, u64::MAX);
-    for _ in 0..ROUNDS {
-        let (c, l, d) = cost_round(k, tsc_hz);
-        best = (best.0.min(c), best.1.min(l), best.2.min(d));
+    for slot in 0..SLOTS {
+        if slot > 0 {
+            cpu::wait_for_interrupt();
+        }
+        let mut guard = KERNEL.lock();
+        let k = guard.as_mut().expect("cost: kernel not initialised");
+        for _ in 0..2 {
+            let (c, l, d) = cost_round(k, tsc_hz);
+            best = (best.0.min(c), best.1.min(l), best.2.min(d));
+        }
     }
     best
 }

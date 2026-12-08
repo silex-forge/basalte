@@ -2181,7 +2181,19 @@ client avant 1.6.
     minimums relevés en 0.4.7 : 6, 1 à 2, 3) ; sans KVM (relevé : 71 à 83,
     12, 20 à 21), les valeurs sont seulement rapportées. Une création
     vingt fois plus lente échoue (vérifié). Coût : cinq tours de mesure
-    au lieu d'un (quelques millisecondes).
+    au lieu d'un (quelques millisecondes). *Révisé en 0.4.14* : sous la
+    charge de la suite parallèle, les cinq tours consécutifs ont une fois
+    tous été mesurés dix fois trop lents (`cost: object 64 ns, lookup
+    16 ns, destroy 16 ns`, au-delà de la borne de 60) : la charge de
+    l'hôte dure plus que cinq tours. La borne n'est pas relâchée ; le
+    noyau prend le minimum de 25 paires de tours séparées chacune par un
+    battement de la minuterie (10 ms), étalées sur 250 ms, le verrou du
+    noyau rendu entre deux ; deux tours par paire, car le premier après
+    `hlt` trouve le processeur refroidi (création mesurée 13 à 14 ns au
+    lieu de 6 à 7 avec un seul tour). Coût : 250 ms de plus pour
+    `quota-exhaust`. Ce qui n'est
+    pas prouvé : qu'une charge de plus de 250 ms ne fasse jamais échouer
+    la mesure (dix suites avec KVM vertes après la révision).
   - *Structure de processeur de longueur non standard fatale* (0.4.0,
     MADT) : un micrologiciel qui démarrait en 0.3.6 paniquait pour un
     compte qui ne sert qu'à la réserve. Décision : une structure Local
