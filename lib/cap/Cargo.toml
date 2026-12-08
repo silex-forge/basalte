@@ -9,9 +9,10 @@ description = "Objets du noyau Silex, tables de poignées, droits, étiquettes e
 publish = false
 
 [dependencies]
-# Bibliothèques de l'espace de travail : nombres figés, mémoire, comptes,
-# slab.
+# Bibliothèques de l'espace de travail : nombres figés, messages MSI,
+# mémoire, comptes, slab.
 silex-abi = { path = "../abi" }
+silex-apic = { path = "../apic" }
 silex-memobj = { path = "../memobj" }
 silex-quota = { path = "../quota" }
 silex-slab = { path = "../slab" }

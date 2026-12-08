@@ -119,6 +119,15 @@ pub fn rdtsc() -> u64 {
     (u64::from(high) << 32) | u64::from(low)
 }
 
+/// Écrit en mémoire puis invalide toutes les lignes des caches du cœur
+/// (`wbinvd`). Lent (le temps de vider les caches) : réservé au démarrage.
+pub fn write_back_and_invalidate_caches() {
+    // SAFETY: `wbinvd` en anneau 0 : les lignes modifiées sont écrites en
+    // mémoire avant d'être invalidées, aucune donnée n'est perdue ; sans
+    // effet sur la pile ni sur les drapeaux.
+    unsafe { asm!("wbinvd", options(nostack, preserves_flags)) };
+}
+
 /// `CPUID` de la feuille `leaf`, sous-feuille 0. Une feuille au-delà de la
 /// plus haute annoncée n'est pas une faute mais rend les valeurs d'une
 /// autre feuille : l'appelant ne lit que des feuilles annoncées.

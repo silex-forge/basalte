@@ -18,7 +18,7 @@ sable). Tout le système est localisable et multi-fil partout où c'est
 possible ; quand deux exigences s'opposent, l'ordre tranche : sécurité,
 performance, légèreté, qualité, stabilité, beauté.
 
-**État : 0.3.12 — jalon 1.3 terminé.** Les jalons 1.1 (démarrage), 1.2
+**État : 0.3.13 — jalon 1.3 terminé.** Les jalons 1.1 (démarrage), 1.2
 (mémoire du noyau) et 1.3 (exceptions, interruptions, minuterie), premiers
 des huit de l'étape 1, sont terminés : 0.1.0 est publiée sur GitHub,
 0.2.5 (fin du jalon 1.2), 0.3.0 (fin du jalon 1.3) et les autres
@@ -71,7 +71,10 @@ de fichiers : le noyau affiche ses contrôles puis arrête la machine.
   (espaces d'adressage par processus, projections qui gardent leur mémoire
   en vie, jamais exécutables avant le jalon 1.5), `process_status`
   (fonctions du noyau, pas encore d'entrée `syscall`) ;
-  arène DMA de 16 Mio contigus découpée avant l'allocateur (`dma:`) ;
+  `interrupt_create`, `interrupt_msi_message` ; arène DMA de 16 Mio
+  contigus découpée avant l'allocateur (`dma:`) ; racine des périphériques
+  (tout l'espace physique moins la mémoire vive, le micrologiciel et
+  l'APIC local) ; entrée 4 de la PAT en `WC` ;
   autotest à chaque démarrage (`caps: ok`).
 - **Mémoire du noyau** : allocateur de trames physiques (buddy binaire,
   `silex-frame-alloc`), projection et retrait de pages dans ses propres
@@ -130,13 +133,13 @@ cargo xtask test   # les scénarios QEMU, sans fenêtre
 `cargo xtask run` affiche la sortie série dans le terminal. Voici la sortie
 réelle du scénario `boot` (machine virtuelle neuve, sans autre système, donc
 sans menu ; le nombre de Mio dépend de la version d'OVMF) : deux lignes du
-micrologiciel, puis les quinze lignes du noyau (dix-huit au plus dans des
+micrologiciel, puis les quinze lignes du noyau (dix-neuf au plus dans des
 cas particuliers) :
 
 ```text
 BdsDxe: loading Boot0002 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
 BdsDxe: starting Boot0002 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
-silex 0.3.12
+silex 0.3.13
 memory: 249 MiB usable
 paging: lower half unmapped
 paging: physmap aliases checked (27 pages)

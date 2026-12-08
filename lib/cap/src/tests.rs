@@ -1030,3 +1030,240 @@ fn process_status_reports_the_state_and_the_pages_of_the_account() {
     let e = k.sys_endpoint_create(root).unwrap();
     assert_eq!(k.sys_process_status(root, e), Err(Error::WrongType));
 }
+
+// ---- Racine des périphériques et interruptions (jalon 1.4, tâche 6) ----
+
+const DEVICE_ROOT: u64 = silex_abi::INIT_DEVICE_ROOT as u64;
+const IRQ_ROOT: u64 = silex_abi::INIT_INTERRUPT_ROOT as u64;
+const MMIO: u64 = 0xFEBC_0000;
+
+/// Noyau avec une racine des périphériques de 40 bits : mémoire vive à
+/// `[0x10_0000, 0x800_0000)`, page de l'APIC local exclue.
+fn kernel_with_devices(frames: usize) -> Kernel<TestMachine> {
+    let mut k = kernel(frames);
+    k.install_device_root(40, [(0x10_0000, 0x800_0000), (0xFEE0_0000, 0xFEE0_1000)])
+        .unwrap();
+    k
+}
+
+#[test]
+fn the_device_root_covers_the_physical_space_without_execute_or_dma() {
+    let mut k = kernel_with_devices(256);
+    let root = k.root();
+    let cap = k.lookup(root, DEVICE_ROOT).unwrap();
+    assert_eq!(cap.otype, ObjectType::Memory);
+    assert!(!cap.rights.contains(Rights::EXECUTE));
+    assert!(!cap.rights.contains(Rights::DMA));
+    assert!(
+        cap.rights
+            .contains(Rights::MAP | Rights::WRITE | Rights::DUPLICATE)
+    );
+    assert_eq!(k.sys_handle_info(root, DEVICE_ROOT, 0).unwrap().1, 1 << 40);
+    assert_eq!(
+        k.sys_memory_physical(root, DEVICE_ROOT),
+        Err(Error::AccessDenied)
+    );
+    // Le noyau la tient : détruire ses poignées ne la tue pas.
+    let dup = k
+        .sys_handle_duplicate(root, DEVICE_ROOT, DUP | READ | MAP, 0, 0)
+        .unwrap();
+    k.sys_object_destroy(root, DEVICE_ROOT).unwrap();
+    assert_eq!(k.lookup(root, dup).map(|_| ()), Err(Error::InvalidHandle));
+}
+
+#[test]
+fn a_device_range_that_touches_an_exclusion_is_refused_edges_included() {
+    let mut k = kernel_with_devices(256);
+    let root = k.root();
+    let derive = |k: &mut Kernel<TestMachine>, addr: u64, pages: u64| {
+        k.sys_memory_derive(
+            root,
+            DEVICE_ROOT,
+            addr / PAGE,
+            pages,
+            READ | WRITE | MAP | DUP,
+            0,
+        )
+    };
+    // Mémoire vive : refusée, à chaque bord.
+    for (addr, pages) in [
+        (0x10_0000, 1),
+        (0x7FF_F000, 1),
+        (0xF_F000, 2),
+        (0x7FF_F000, 4),
+        (0x400_0000, 1),
+    ] {
+        assert_eq!(
+            derive(&mut k, addr, pages),
+            Err(Error::AccessDenied),
+            "{addr:#x}"
+        );
+    }
+    // Juste avant et juste après : permis.
+    assert!(derive(&mut k, 0xF_F000, 1).is_ok());
+    assert!(derive(&mut k, 0x800_0000, 1).is_ok());
+    // Page de l'APIC local : refusée ; ses voisines : permises.
+    assert_eq!(derive(&mut k, 0xFEE0_0000, 1), Err(Error::AccessDenied));
+    assert!(derive(&mut k, 0xFEDF_F000, 1).is_ok());
+    assert!(derive(&mut k, 0xFEE0_1000, 1).is_ok());
+    // Jusqu'au bord de l'exclusion, puis une dérivée de cette dérivée.
+    let wide = derive(&mut k, 0xFED0_0000, 0x100).unwrap();
+    assert!(
+        k.sys_memory_derive(root, wide, 0xF0, 0x10, READ | DUP, 0)
+            .is_ok()
+    );
+    assert_eq!(derive(&mut k, 0xFED0_0000, 0x101), Err(Error::AccessDenied));
+    // Hors de l'espace physique : refusé.
+    assert_eq!(
+        derive(&mut k, (1 << 40) - PAGE, 2),
+        Err(Error::InvalidArgument)
+    );
+}
+
+#[test]
+fn device_memory_is_mapped_uncached_or_write_combining() {
+    let mut k = kernel_with_devices(256);
+    let root = k.root();
+    let child = k.sys_process_create(root, 64, 1, 0, 0).unwrap();
+    let cp = k.lookup(root, child).unwrap().object;
+    let uc = k
+        .sys_memory_derive(root, DEVICE_ROOT, MMIO / PAGE, 2, READ | WRITE | MAP, 0)
+        .unwrap();
+    let wc = k
+        .sys_memory_derive(root, DEVICE_ROOT, MMIO / PAGE + 4, 1, READ | WRITE | MAP, 1)
+        .unwrap();
+    k.sys_memory_map(root, child, uc, VA, 0, 2, R | W).unwrap();
+    k.sys_memory_map(root, child, wc, VA + 4 * PAGE, 0, 1, R | W)
+        .unwrap();
+    let e = k.translate(cp, VA + PAGE).unwrap();
+    assert_eq!(e & PTE_ADDRESS, MMIO + PAGE);
+    assert_eq!(e & (8 | 16 | 128), 8 | 16, "UC : PCD|PWT");
+    let e = k.translate(cp, VA + 4 * PAGE).unwrap();
+    assert_eq!(e & PTE_ADDRESS, MMIO + 4 * PAGE);
+    assert_eq!(e & (8 | 16 | 128), 128, "WC : bit PAT");
+    // Un mode inconnu : refusé.
+    assert_eq!(
+        k.sys_memory_derive(root, DEVICE_ROOT, MMIO / PAGE, 1, READ, 2),
+        Err(Error::InvalidArgument)
+    );
+}
+
+#[test]
+fn too_many_exclusions_install_no_device_root() {
+    let mut k = kernel(256);
+    let root = k.root();
+    let start = k.account(root);
+    let many = (0..silex_memobj::EXCLUSIONS as u64 + 1).map(|i| (i * 0x2000, i * 0x2000 + 0x1000));
+    assert_eq!(k.install_device_root(40, many), Err(Error::Exhausted));
+    assert_eq!(
+        k.lookup(root, DEVICE_ROOT).map(|_| ()),
+        Err(Error::InvalidHandle)
+    );
+    assert_eq!(k.account(root), start);
+    assert_eq!(k.install_device_root(53, []), Err(Error::InvalidArgument));
+    assert_eq!(k.install_device_root(12, []), Err(Error::InvalidArgument));
+}
+
+#[test]
+fn the_boot_capabilities_take_their_fixed_indices_in_order() {
+    let mut k = kernel_with_arena(256);
+    // L'arène (3) posée, la racine des périphériques (2) ne peut plus
+    // l'être : les indices figés se posent dans l'ordre, et rien ne reste.
+    let before = (k.account(k.root()), k.machine.free_frames());
+    assert_eq!(k.install_device_root(40, []), Err(Error::Busy));
+    assert_eq!((k.account(k.root()), k.machine.free_frames()), before);
+    k.install_interrupt_root(33, 35, 0).unwrap();
+    let root = k.root();
+    assert_eq!(
+        k.lookup(root, IRQ_ROOT).unwrap().otype,
+        ObjectType::Interrupt
+    );
+}
+
+#[test]
+fn interrupt_create_takes_the_lowest_free_vector_and_destruction_returns_it() {
+    let mut k = kernel(256);
+    k.install_interrupt_root(33, 35, 7).unwrap();
+    let root = k.root();
+    let start = k.account(root);
+    let vectors: Vec<u64> = (0..3)
+        .map(|_| k.sys_interrupt_create(root, IRQ_ROOT, 0).unwrap())
+        .collect();
+    assert_eq!(
+        k.sys_interrupt_create(root, IRQ_ROOT, 0),
+        Err(Error::Exhausted)
+    );
+    let msg = |k: &mut Kernel<TestMachine>, h| k.sys_interrupt_msi_message(root, h);
+    assert_eq!(msg(&mut k, vectors[0]), Ok((0xFEE0_7000, 33)));
+    assert_eq!(msg(&mut k, vectors[2]), Ok((0xFEE0_7000, 35)));
+    k.sys_handle_close(root, vectors[1]).unwrap();
+    let again = k.sys_interrupt_create(root, IRQ_ROOT, 0).unwrap();
+    assert_eq!(msg(&mut k, again), Ok((0xFEE0_7000, 34)));
+    for h in [vectors[0], vectors[2], again] {
+        k.sys_handle_close(root, h).unwrap();
+    }
+    assert_eq!(k.account(root), start);
+}
+
+#[test]
+fn interrupt_calls_check_the_root_the_core_and_manage() {
+    let mut k = kernel(256);
+    k.install_interrupt_root(33, 249, 300).unwrap();
+    let root = k.root();
+    assert_eq!(
+        k.sys_interrupt_create(root, IRQ_ROOT, 1),
+        Err(Error::InvalidArgument)
+    );
+    let v = k.sys_interrupt_create(root, IRQ_ROOT, 0).unwrap();
+    // Un vecteur n'est pas une racine ; la racine n'a pas de message.
+    assert_eq!(
+        k.sys_interrupt_create(root, v, 0),
+        Err(Error::InvalidArgument)
+    );
+    assert_eq!(
+        k.sys_interrupt_msi_message(root, IRQ_ROOT),
+        Err(Error::InvalidArgument)
+    );
+    // Identifiant APIC au-delà de 8 bits : pas de message possible.
+    assert_eq!(
+        k.sys_interrupt_msi_message(root, v),
+        Err(Error::NotSupported)
+    );
+    let weak = k
+        .sys_handle_duplicate(root, IRQ_ROOT, DUP | READ, 0, 0)
+        .unwrap();
+    assert_eq!(
+        k.sys_interrupt_create(root, weak, 0),
+        Err(Error::AccessDenied)
+    );
+    let weak_v = k.sys_handle_duplicate(root, v, DUP | READ, 0, 0).unwrap();
+    assert_eq!(
+        k.sys_interrupt_msi_message(root, weak_v),
+        Err(Error::AccessDenied)
+    );
+    let e = k.sys_endpoint_create(root).unwrap();
+    assert_eq!(k.sys_interrupt_create(root, e, 0), Err(Error::WrongType));
+    // Le créateur a tous les droits du type.
+    assert_eq!(
+        k.lookup(root, v).unwrap().rights,
+        Rights::for_creator(ObjectType::Interrupt)
+    );
+    // Payé par l'appelant : un processus sans quota ne crée rien.
+    let child = k
+        .sys_process_create(root, MIN_PROCESS_QUOTA, 1, 0, 0)
+        .unwrap();
+    let cp = k.lookup(root, child).unwrap().object;
+    let there = k
+        .copy_handle(root, IRQ_ROOT, cp, DUP | MANAGE_BITS)
+        .unwrap();
+    assert_eq!(
+        k.sys_interrupt_create(cp, u64::from(there.raw()), 0),
+        Err(Error::QuotaExceeded)
+    );
+    // Le vecteur n'a pas été consommé : le suivant est 34.
+    let w = k.sys_interrupt_create(root, IRQ_ROOT, 0).unwrap();
+    let vec_of = |k: &Kernel<TestMachine>, h| k.r(k.lookup(root, h).unwrap().object + I_VECTOR);
+    assert_eq!((vec_of(&k, v), vec_of(&k, w)), (33, 34));
+}
+
+const MANAGE_BITS: u64 = Rights::MANAGE.bits() as u64;

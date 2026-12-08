@@ -7,9 +7,9 @@ use core::sync::atomic::{AtomicU8, Ordering};
 
 use silex_acpi::{AcpiTables, Madt, PageByPage, PageWindow, TableRange};
 use silex_apic::{
-    ApicMode, IA32_APIC_BASE, IA32_PAT, LVT_MASKED, PAT_UC, Register, UNCACHED_PAT_INDEX,
-    apic_base_address, apic_enabled, choose_mode, irr_bit, isr_bit, lvt_entries, pat_entry, reg,
-    spurious_register, with_x2apic,
+    ApicMode, IA32_APIC_BASE, IA32_PAT, LVT_MASKED, PAT_UC, PAT_WC, Register, UNCACHED_PAT_INDEX,
+    WRITE_COMBINING_PAT_INDEX, apic_base_address, apic_enabled, apic_id, choose_mode, irr_bit,
+    isr_bit, lvt_entries, pat_entry, pat_with, reg, spurious_register, with_x2apic,
 };
 use silex_arch::PAGE_SIZE;
 use silex_boot_info::{KERNEL_BASE, MemoryRegion, PHYS_OFFSET, overlaps_usable};
@@ -223,6 +223,48 @@ fn map_xapic(phys: u64) {
     let virt = VirtAddr::new(XAPIC_BASE).unwrap_or_else(|_| panic!("apic: non-canonical base"));
     vmm::map(virt, PhysAddr::new(phys), XAPIC_FLAGS)
         .unwrap_or_else(|e| panic!("apic: cannot map the xAPIC page: {e}"));
+}
+
+/// Programme l'entrée 4 de la PAT à `WC` (N1), les autres inchangées,
+/// puis vide les caches et la TLB (entrées globales comprises) et relit :
+/// la procédure de la SDM (vol. 3A, 14.12.4). Panique décrite si la
+/// relecture diffère. Appelée au démarrage, avant toute projection `WC`.
+pub fn enable_write_combining() {
+    // SAFETY: `IA32_PAT` existe sur tout processeur x86_64 ; lecture sans
+    // effet.
+    let pat = unsafe { cpu::rdmsr(IA32_PAT) };
+    let wanted = pat_with(pat, WRITE_COMBINING_PAT_INDEX, PAT_WC);
+    // SAFETY: `WC` (01H) est un type défini (tableau 14-10) : pas de `#GP`.
+    // Aucune projection n'emploie encore l'entrée 4 (aucune entrée du
+    // noyau ne porte le bit PAT d'une page de 4 Kio, ni le bit 12 d'une
+    // grande page) : aucun type ne change sous une page en service.
+    unsafe { cpu::wrmsr(IA32_PAT, wanted) };
+    cpu::write_back_and_invalidate_caches();
+    takeover::flush_tlb();
+    // SAFETY: comme la première lecture.
+    let read = unsafe { cpu::rdmsr(IA32_PAT) };
+    if read != wanted {
+        panic!("pat: entry {WRITE_COMBINING_PAT_INDEX} not write-combining (IA32_PAT {read:#x})");
+    }
+}
+
+/// Identifiant APIC du cœur courant (bits 31 à 24 du registre en xAPIC,
+/// le registre entier en x2APIC).
+pub fn local_id() -> u32 {
+    let mode = match MODE.load(Ordering::Relaxed) {
+        MODE_X2APIC => ApicMode::X2Apic,
+        MODE_XAPIC => ApicMode::XApic,
+        _ => panic!("apic: not initialised"),
+    };
+    apic_id(mode, read(reg::ID))
+}
+
+/// Adresse physique de la page des registres de l'APIC local
+/// (`IA32_APIC_BASE`), même en x2APIC où elle ne sert pas.
+pub fn base_address() -> u64 {
+    // SAFETY: `IA32_APIC_BASE` existe (vérifié par `init`) ; lecture sans
+    // effet.
+    apic_base_address(unsafe { cpu::rdmsr(IA32_APIC_BASE) })
 }
 
 /// Lit le registre `register`. Un registre ne désigne jamais que la page

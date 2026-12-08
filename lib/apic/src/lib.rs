@@ -7,7 +7,8 @@
 //! (`IA32_APIC_BASE`), tableau 13-1 (registres xAPIC), 13.12.1, figure
 //! 13-26 et tableau 13-6 (x2APIC), 13.12.5 (transitions d'état), figure
 //! 13-8 (LVT), 13.5.4 et figure 13-10 (minuterie, diviseur), 13.8.4 (IRR), 13.9 et figure 13-23 (registre du vecteur
-//! parasite), 14.12.3 et 14.12.4, tableaux 14-11 et 14-12 (PAT) ; vol. 2A,
+//! parasite), 13.11.1 et 13.11.2 (messages MSI), 14.12.3 et 14.12.4,
+//! tableaux 14-10 à 14-12 (PAT) ; vol. 2A,
 //! `CPUID` feuille 01H.
 #![no_std]
 #![forbid(unsafe_code)]
@@ -230,6 +231,48 @@ pub const PAT_UC: u8 = 0x00;
 /// Type de mémoire de l'entrée `index` (0 à 7) de la PAT `pat`.
 pub fn pat_entry(pat: u64, index: u32) -> u8 {
     ((pat >> (8 * index)) & 0x7) as u8
+}
+
+/// Type de mémoire « combinaison d'écritures » (WC) dans une entrée de la
+/// PAT (SDM vol. 3A, tableau 14-10).
+pub const PAT_WC: u8 = 0x01;
+/// Entrée de la PAT que choisit le bit PAT seul (`PCD = PWT = 0`) : PAT4
+/// (tableau 14-11), WB à la mise sous tension, programmée à `WC` par le
+/// noyau pour les mémoires de périphérique qui le demandent.
+pub const WRITE_COMBINING_PAT_INDEX: u32 = 4;
+
+/// `pat` dont l'entrée `index` (0 à 7) prend le type `ty` ; les autres
+/// entrées ne changent pas, les bits réservés de l'octet sont mis à zéro.
+pub fn pat_with(pat: u64, index: u32, ty: u8) -> u64 {
+    let shift = 8 * index;
+    (pat & !(0xFF << shift)) | (u64::from(ty & 0x7) << shift)
+}
+
+/// Identifiant APIC lu dans le registre `reg::ID` valant `raw` (SDM vol.
+/// 3A, 13.4.6, figure 13-6) : bits 31 à 24 en xAPIC, les 32 bits en
+/// x2APIC.
+pub fn apic_id(mode: ApicMode, raw: u32) -> u32 {
+    match mode {
+        ApicMode::XApic => raw >> 24,
+        ApicMode::X2Apic => raw,
+    }
+}
+
+// --- Interruptions signalées par message -------------------------------------
+
+/// Adresse d'un message MSI vers le cœur d'identifiant APIC `apic_id`
+/// (SDM vol. 3A, 13.11.1, figure 13-24) : `0xFEE` en bits 31 à 20,
+/// destination physique en bits 19 à 12, sans redirection (`RH = DM = 0`).
+/// `None` au-delà de 255 : un identifiant x2APIC plus large ne s'exprime
+/// pas sans remappage des interruptions.
+pub fn msi_address(apic_id: u32) -> Option<u64> {
+    (apic_id <= 0xFF).then(|| 0xFEE0_0000 | u64::from(apic_id) << 12)
+}
+
+/// Donnée d'un message MSI (13.11.2, figure 13-25) : le vecteur en bits 7
+/// à 0, livraison fixe (bits 10 à 8 à 0), front montant (bit 15 à 0).
+pub fn msi_data(vector: u8) -> u64 {
+    u64::from(vector)
 }
 
 // --- Minuterie ----------------------------------------------------------------

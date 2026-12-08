@@ -149,7 +149,9 @@ pub extern "sysv64" fn _start(boot_info: *const BootInfo) -> ! {
     sync::check_interrupts_with_timer(tsc_hz);
     #[cfg(feature = "selftest-tick-wall")]
     selftest::tick_wall();
-    objects::init(regions, madt.processors);
+    apic::enable_write_combining();
+    let map_complete = !boot_info.is_truncated() && !boot_info.unmapped_regions_reserved();
+    objects::init(regions, madt.processors, map_complete);
     objects::self_test();
     println!("caps: ok");
     println!("boot: ok");

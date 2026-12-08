@@ -233,6 +233,10 @@ fn a_vector_is_judged_with_the_apic_in_service_bit() {
     }
     assert_eq!((TIMER_VECTOR, SPURIOUS_VECTOR), (32, 255));
     assert_eq!((FIRST_FREE_VECTOR, LAST_FREE_VECTOR), (33, 254));
+    // MSI de 33 à 249 ; 250 à 254 gardés pour les interruptions entre
+    // processeurs du jalon 1.8.
+    assert_eq!((FIRST_FREE_VECTOR, LAST_MSI_VECTOR), (33, 249));
+    assert_eq!(LAST_FREE_VECTOR - LAST_MSI_VECTOR, 5);
     // Le vecteur parasite a ses quatre bits bas à 1 (exigence des P6 et
     // Pentium, SDM vol. 3A, 13.9 ; sans effet ailleurs).
     assert_eq!(SPURIOUS_VECTOR & 0x0f, 0x0f);

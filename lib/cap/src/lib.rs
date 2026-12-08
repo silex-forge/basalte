@@ -31,6 +31,7 @@ use silex_memobj::Exclusions;
 use silex_abi::{DUPLICATE_SET_TAG, MAX_GENERATION, MAX_HANDLE_INDEX, info_word};
 
 mod aspace;
+mod interrupt;
 mod memory;
 mod sys;
 
@@ -104,6 +105,12 @@ pub mod layout {
     pub const MAP_ALLOWED: u64 = 40;
     pub const MAP_SIZE: u64 = 48;
 
+    // `Interrupt` : vecteur et cœur (un vecteur) ; genre de la racine.
+    pub const I_VECTOR: u64 = 40;
+    pub const I_CPU: u64 = 48;
+    pub const I_SIZE: u64 = 56;
+    pub const KIND_INTERRUPT_ROOT: u64 = 1;
+
     // `Endpoint` : nombre de détenteurs de `RECEIVE` (jalon 1.6).
     pub const E_RECEIVERS: u64 = 40;
     pub const E_SIZE: u64 = 48;
@@ -145,7 +152,7 @@ pub struct Cap {
 }
 
 /// Le noyau : la machine, le processus racine, les objets en attente, les
-/// exclusions de la racine des périphériques.
+/// exclusions de la racine des périphériques, la réserve des vecteurs.
 pub struct Kernel<M> {
     pub machine: M,
     root: u64,
@@ -153,6 +160,10 @@ pub struct Kernel<M> {
     kernel_root: u64,
     pending: u64,
     pub(crate) exclusions: Exclusions,
+    /// Vecteurs pris ou hors de la réserve.
+    pub(crate) vectors: interrupt::Vectors,
+    /// Identifiant APIC du cœur 0 (les autres cœurs : jalon 1.8).
+    pub(crate) apic_id: u32,
 }
 
 impl<M: Machine> Kernel<M> {
@@ -175,6 +186,8 @@ impl<M: Machine> Kernel<M> {
             kernel_root,
             pending: 0,
             exclusions: Exclusions::new(),
+            vectors: interrupt::NO_VECTOR,
+            apic_id: 0,
         };
         k.w(
             root + META,
@@ -373,6 +386,7 @@ impl<M: Machine> Kernel<M> {
                 }
             }
             Some(ObjectType::Memory) if unreachable => self.end_memory(obj),
+            Some(ObjectType::Interrupt) if unreachable => self.end_interrupt(obj),
             Some(_) if unreachable => self.free_record(obj),
             _ => {}
         }

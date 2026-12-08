@@ -301,6 +301,10 @@ pub const TIMER_VECTOR: u8 = 32;
 pub const FIRST_FREE_VECTOR: u8 = 33;
 /// Dernier vecteur libre.
 pub const LAST_FREE_VECTOR: u8 = 254;
+/// Dernier vecteur de la réserve MSI (`FIRST_FREE_VECTOR` à celui-ci) :
+/// 250 à 254 sont gardés pour les interruptions entre processeurs du
+/// jalon 1.8.
+pub const LAST_MSI_VECTOR: u8 = 249;
 /// Vecteur des interruptions parasites de l'APIC local : ses quatre bits
 /// bas sont à 1, comme l'exigent les P6 et Pentium (SDM vol. 3A, 13.9).
 pub const SPURIOUS_VECTOR: u8 = 255;

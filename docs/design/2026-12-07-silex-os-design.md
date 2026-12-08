@@ -1855,6 +1855,34 @@ client avant 1.6.
     l'invalidation sur les autres cœurs.
   - *État `PROCESS_CREATED` = 0* dans `silex-abi`, seul état avant le
     jalon 1.5 ; le processus racine a aussi son espace (celui d'`init`).
+  - *PAT* : l'entrée 4 passe à `WC` par `wrmsr`, `wbinvd`, vidage de la
+    TLB par bascule de `CR4.PGE` (entrées globales et caches des
+    structures de pagination, SDM 5.10.4.1), relecture ; aucune page
+    n'emploie encore l'entrée 4. Pas d'alias `WC` d'une page cachable :
+    la racine des périphériques exclut la mémoire vive et la projection
+    physique exclut ce qui n'en est pas (règle de 14.12.4). Coût : un
+    `wbinvd` au démarrage.
+  - *Pas de racine des périphériques sur une carte incomplète* : carte
+    tronquée ou mémoire vive rendue `Reserved` par le chargeur, une région
+    de mémoire vive pourrait passer pour un périphérique ; de même au-delà
+    de 128 plages exclues après fusion. Le noyau l'écrit (`devices: none,
+    memory map incomplete` ou `… too many excluded ranges`) et démarre.
+    Coût : aucun pilote sur une telle machine (les scénarios `truncate` et
+    `unmapped` le montrent).
+  - *Exclusions* : régions `is_ram_like` et `Firmware`, page
+    d'`IA32_APIC_BASE` (même en x2APIC, où elle ne sert pas), arène
+    (déjà dans `Usable`, ajoutée pour ne pas dépendre de la carte).
+  - *`MAXPHYADDR` sans la réduction de TME* : une page au-delà de la
+    largeur réduite ferait fauter son processus au jalon 1.5, pas le
+    noyau. Coût : une racine un peu plus large que l'utile.
+  - *Racine des interruptions sans `RECEIVE`* (une racine ne se lie
+    pas) ; vecteur pris seulement après le débit de l'objet (un refus de
+    quota ne consomme pas de vecteur) ; identifiant APIC du cœur 0 lu dans
+    son registre au démarrage. `silex-cap` dépend de `silex-apic` pour
+    l'encodage MSI (une seule définition, testée).
+  - *Capacités de départ posées dans l'ordre de leurs indices* (2, 3, 5) :
+    `insert_at` refuse un indice déjà servi (`Busy`), et un objet tenu par
+    le noyau qui n'a pas trouvé sa place meurt aussitôt.
   - *Partie noyau de la tâche 2 reportée à la tâche 3* : le compte racine
     et les objets sur pages de slab n'ont aucun appelant avant la table
     des poignées ; les écrire seuls aurait livré du code mort. La tâche 2
@@ -1920,10 +1948,22 @@ client avant 1.6.
     ne teste `RDCL_NO` qu'après cette liste. Le SDM et l'APM d'AMD n'ont
     pas été consultés pour ces points.
 
-  **À vérifier** par le jalon qui s'en sert : PAT, écriture de l'entrée 4
-  à `WC` sans le protocole complet de changement (1.4) ; format exact de
-  l'adresse et de la donnée d'un message MSI (1.4) ; genres UEFI rangés
-  sous `Firmware` (1.4) ; SMEP, SMAP, UMIP, XSAVE, XSAVEOPT, AVX, `rdrand`
+  **Vérifiés au jalon 1.4** dans le SDM vol. 3A (325384-093US) : la
+  procédure de changement de la PAT (14.12.4 : invalider toutes les
+  entrées concernées de la TLB, globales comprises, et les caches des
+  structures de pagination, vider les caches « dans certains cas » ; le
+  protocole complet de 14.11.8 n'est qu'une des façons de le faire) ;
+  encodage `WC` = 01H (tableau 14-10) et indice PAT = 4·PAT + 2·PCD + PWT
+  (tableau 14-11, bit PAT 7 d'une entrée de 4 Kio) ; format du message
+  MSI (13.11.1 et 13.11.2 : `0FEEH` en bits 31 à 20, destination en 19 à
+  12, `RH` bit 3, `DM` bit 2 ; vecteur en bits 7 à 0, livraison en 10 à 8,
+  front en 15 ; un identifiant x2APIC de 32 bits ne s'exprime pas) ;
+  identifiant APIC (13.4.6, figure 13-6) ; `MAXPHYADDR` =
+  `CPUID.80000008H:EAX[7:0]`, au plus 52, réduit par TME actif (2.2.1).
+  Genres UEFI rangés sous `Firmware` : vérifiés au jalon 1.4 sur les en-têtes
+  d'EDK2, le site de l'UEFI n'ayant pas été joignable.
+
+  **À vérifier** par le jalon qui s'en sert : SMEP, SMAP, UMIP, XSAVE, XSAVEOPT, AVX, `rdrand`
   offerts par QEMU `-cpu max` sans KVM (1.5) ; `XSAVEOPT` après copie d'un
   gabarit dans la zone d'un nouveau fil (1.5) ; sortie par défaut de
   `x86_64-unknown-none` : exécutable statique indépendant de la position

@@ -133,7 +133,8 @@ tierce elles-mêmes, testées sur l'hôte et sous Miri par `cargo xtask check`.
   `silex-abi` et `silex-quota`. Sa fonctionnalité `sim` (machine simulée,
   avec `alloc`) ne sert qu'aux tests de l'hôte.
 - **`silex-cap`** (`lib/cap`) : objets du noyau et capacités ; dépend de
-  `silex-abi`, `silex-memobj`, `silex-quota` et `silex-slab` (ce dernier avec `sim` pour
+  `silex-abi`, `silex-apic` (messages MSI), `silex-memobj`, `silex-quota`
+  et `silex-slab` (ce dernier avec `sim` pour
   ses seuls tests). Employée par le noyau à partir du jalon 1.4, avec
   `silex-abi` et `silex-quota`.
 - **`silex-memobj`** (`lib/memobj`) : objets `Memory` (genres, dérivation,

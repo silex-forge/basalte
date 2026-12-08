@@ -1,5 +1,37 @@
 # Changelog
 
+## 0.3.13 — 2026-12-08 · « Périphériques, PAT et interruptions »
+
+- **Jalon 1.4, tâche 6.** Racine des périphériques (indice 2 de la
+  racine) : une `Memory` `Device` sur `[0, 2^MAXPHYADDR)`, sans `EXECUTE`
+  ni `DMA`, tenue par le noyau ; toute dérivation qui touche la mémoire
+  vive, le micrologiciel, la page de l'APIC local ou l'arène est refusée
+  (`AccessDenied`), `Reserved` reste dérivable. Sur une carte tronquée ou
+  dont de la mémoire vive a été mise de côté, ou au-delà de 128 plages
+  exclues, aucune racine n'est posée et le noyau écrit **`devices: none,
+  …`** ; les scénarios `truncate` et `unmapped` exigent cette ligne,
+  `boot` et `big-memory` l'interdisent.
+- PAT : l'entrée 4 est programmée à `WC` au démarrage (`wrmsr`,
+  `wbinvd`, TLB vidée entrées globales comprises, relecture ; panique
+  `pat: entry 4 not write-combining` sinon). `memory_derive(…, 1)` d'une
+  mémoire de périphérique donne des pages `WC` (bit PAT), `UC` par défaut.
+- Interruptions : racine (indice 5, vecteurs 33 à 249 ; 250 à 254 gardés
+  pour le jalon 1.8, `silex_trap::LAST_MSI_VECTOR`), `interrupt_create`
+  (`MANAGE`, cœur 0, plus petit vecteur libre, `Exhausted`, vecteur rendu
+  à la destruction), `interrupt_msi_message` (`0xFEE00000 | id << 12`,
+  vecteur ; `NotSupported` au-delà de l'identifiant APIC 255).
+- `silex-apic` : `pat_with`, `PAT_WC`, `WRITE_COMBINING_PAT_INDEX`,
+  `apic_id`, `msi_address`, `msi_data` (3 tests) ; `silex-cap` :
+  `install_device_root`, `install_interrupt_root`, objets `Interrupt`
+  (7 tests). Formats vérifiés dans le SDM vol. 3A (14.12.3, 14.12.4,
+  tableaux 14-10 et 14-11 ; 13.11.1, 13.11.2 ; 13.4.6 ; 2.2.1).
+- L'autotest `caps: ok` refuse une page de mémoire vive à la racine des
+  périphériques et vérifie le message MSI d'un vecteur créé.
+- Décisions consignées en 6.3 ; faits matériels de 1.4 passés de « à
+  vérifier » à vérifiés. Guide de l'utilisateur (dix-neuf lignes au
+  plus), référence, guide du développeur, README et
+  `docs/dependencies.md` mis à jour.
+
 ## 0.3.12 — 2026-12-08 · « Espaces d'adressage et projections »
 
 - **Jalon 1.4, tâche 5.** Chaque processus, racine compris, a son espace

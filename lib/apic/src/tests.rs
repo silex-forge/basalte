@@ -380,3 +380,40 @@ fn a_self_interrupt_is_fixed_asserted_and_sent_to_self() {
     assert_eq!(self_interrupt(17), 17 | (1 << 14) | (1 << 18));
     assert_eq!(self_interrupt(255) & 0x7ff, 255);
 }
+
+#[test]
+fn entry_4_of_the_pat_becomes_write_combining_and_the_others_stay() {
+    // SDM vol. 3A, tableau 14-10 : WC = 01H ; tableau 14-11 : le bit PAT
+    // seul choisit PAT4.
+    let reset = 0x0007_0406_0007_0406;
+    assert_eq!((PAT_WC, WRITE_COMBINING_PAT_INDEX), (0x01, 4));
+    let wc = pat_with(reset, WRITE_COMBINING_PAT_INDEX, PAT_WC);
+    assert_eq!(wc, 0x0007_0401_0007_0406);
+    for i in [0, 1, 2, 3, 5, 6, 7] {
+        assert_eq!(pat_entry(wc, i), pat_entry(reset, i), "entrée {i}");
+    }
+    // Les bits réservés de l'octet sont mis à zéro.
+    assert_eq!(pat_with(u64::MAX, 4, PAT_WC), 0xFFFF_FF01_FFFF_FFFF);
+}
+
+#[test]
+fn an_msi_message_targets_one_apic_id_with_fixed_edge_delivery() {
+    // SDM vol. 3A, 13.11.1 et 13.11.2 : 0FEEH en bits 31:20, destination en
+    // 19:12, RH et DM à 0 ; vecteur en 7:0, livraison fixe, front.
+    assert_eq!(msi_address(0), Some(0xFEE0_0000));
+    assert_eq!(msi_address(1), Some(0xFEE0_1000));
+    assert_eq!(msi_address(255), Some(0xFEEF_F000));
+    // Un identifiant x2APIC au-delà de 8 bits ne s'exprime pas (13.11.1).
+    assert_eq!(msi_address(256), None);
+    assert_eq!(msi_data(33), 33);
+    assert_eq!(msi_data(249), 249);
+}
+
+#[test]
+fn the_apic_id_is_the_high_byte_in_xapic_mode_and_the_whole_register_in_x2apic_mode() {
+    // SDM vol. 3A, 13.4.6, figure 13-6.
+    assert_eq!(apic_id(ApicMode::XApic, 0x0300_0000), 3);
+    assert_eq!(apic_id(ApicMode::XApic, 0xFF12_3456), 0xFF);
+    assert_eq!(apic_id(ApicMode::X2Apic, 0x0000_0123), 0x123);
+    assert_eq!(apic_id(ApicMode::X2Apic, u32::MAX), u32::MAX);
+}

@@ -4,12 +4,13 @@
 //! est dans `silex-cap`, testée sur l'hôte et sous Miri ; ce module ne
 //! fournit que la machine.
 
-use silex_boot_info::{MemoryRegion, PHYS_OFFSET};
+use silex_boot_info::{MemoryKind, MemoryRegion, PHYS_OFFSET};
 use silex_cap::{FrameSource, Kernel, Machine, PhysMem};
 use silex_paging::{PhysAddr, VirtAddr};
+use silex_trap::{FIRST_FREE_VECTOR, LAST_MSI_VECTOR};
 
 use crate::sync::SpinLock;
-use crate::{frames, takeover, vmm};
+use crate::{apic, cpu, frames, println, takeover, vmm};
 
 /// La machine vue par `silex-cap` : mémoire physique par la projection
 /// physique, trames de l'allocateur.
@@ -63,8 +64,12 @@ pub static KERNEL: SpinLock<Option<Kernel<KernelMachine>>> = SpinLock::new(None)
 
 /// Crée le processus racine : son compte reçoit les trames libres moins
 /// la réserve du noyau (une page par tranche de 2 Mio de mémoire vive,
-/// 16 pages, 18 par processeur annoncé). Panique décrite sans trame.
-pub fn init(regions: &[MemoryRegion], processors: u32) {
+/// 16 pages, 18 par processeur annoncé). Pose ensuite ses capacités de
+/// départ, dans l'ordre de leurs indices : racine des périphériques (sauf
+/// carte incomplète, où une région de mémoire vive pourrait passer pour
+/// un périphérique), arène DMA, racine des interruptions. Panique décrite
+/// sans trame.
+pub fn init(regions: &[MemoryRegion], processors: u32, map_complete: bool) {
     let arena = frames::arena();
     let ram: u64 = regions
         .iter()
@@ -75,12 +80,49 @@ pub fn init(regions: &[MemoryRegion], processors: u32) {
     let kernel_root = takeover::active_root().as_u64();
     let mut kernel = Kernel::new(KernelMachine, reserve, kernel_root, |_| frames::counts().0)
         .unwrap_or_else(|e| panic!("caps: no frame for the root process ({e:?})"));
+    if !map_complete {
+        println!("devices: none, memory map incomplete");
+    } else {
+        let lapic = apic::base_address();
+        let excluded = regions
+            .iter()
+            .filter(|r| r.kind.is_ram_like() || r.kind == MemoryKind::Firmware)
+            .map(|r| {
+                (
+                    r.start,
+                    r.start.saturating_add(r.page_count.saturating_mul(4096)),
+                )
+            })
+            .chain([(lapic, lapic + 4096)])
+            .chain(arena.map(|a| (a.start, a.start + a.pages * 4096)));
+        match kernel.install_device_root(physical_width(), excluded) {
+            Ok(()) => {}
+            Err(silex_abi::Error::Exhausted) => println!("devices: none, too many excluded ranges"),
+            Err(e) => panic!("caps: device root not installed ({e:?})"),
+        }
+    }
     if let Some(arena) = arena {
         kernel
             .install_arena(arena.start, arena.pages)
             .unwrap_or_else(|e| panic!("caps: DMA arena not installed ({e:?})"));
     }
+    kernel
+        .install_interrupt_root(FIRST_FREE_VECTOR, LAST_MSI_VECTOR, apic::local_id())
+        .unwrap_or_else(|e| panic!("caps: interrupt root not installed ({e:?})"));
     *KERNEL.lock() = Some(kernel);
+}
+
+/// Largeur des adresses physiques (`MAXPHYADDR`) : `CPUID.80000008H:EAX`
+/// bits 7 à 0, 36 sans cette feuille, au plus 52 (SDM vol. 3A, 2.2.1 et
+/// 4.1.4). Une réduction par le chiffrement de la mémoire (TME) n'est pas
+/// déduite : une page au-delà ferait fauter son processus, pas le noyau.
+fn physical_width() -> u32 {
+    let width = if cpu::cpuid(0x8000_0000).eax >= 0x8000_0008 {
+        cpu::cpuid(0x8000_0008).eax & 0xFF
+    } else {
+        36
+    };
+    width.min(52)
 }
 
 /// Autotest `caps: ok`, à chaque démarrage : les appels système du jalon
@@ -99,6 +141,7 @@ pub fn self_test() {
     let proc = k.lookup(root, test).map(|c| c.object).unwrap_or(0);
     handles(k, root, proc);
     projections(k, root, test, proc);
+    devices(k, root);
     memory(k, root, proc);
     if k.sys_object_destroy(root, test).is_err() || k.lookup(root, test).is_ok() {
         panic!("caps: test process not destroyed");
@@ -186,6 +229,37 @@ fn projections(k: &mut Kernel<KernelMachine>, root: u64, test: u64, proc: u64) {
     expect(
         status.is_ok_and(|s| (s.used, s.limit) == (a.used, a.limit)),
         "process_status",
+    );
+}
+
+/// Périphériques et interruptions : une page de mémoire vive refusée à la
+/// racine des périphériques ; un vecteur créé, son message MSI vers le
+/// cœur 0, puis détruit.
+fn devices(k: &mut Kernel<KernelMachine>, root: u64) {
+    use silex_abi::{Error, INIT_DEVICE_ROOT, INIT_INTERRUPT_ROOT, Rights};
+    let device_root = u64::from(INIT_DEVICE_ROOT);
+    if k.lookup(root, device_root).is_ok() {
+        let page = frames::alloc_zeroed(0).map_or(0, |f| f.as_u64());
+        let read = u64::from(Rights::READ.bits());
+        expect(
+            k.sys_memory_derive(root, device_root, page / 4096, 1, read, 0)
+                == Err(Error::AccessDenied),
+            "RAM page derived from the device root",
+        );
+        frames::free(PhysAddr::new(page), 0);
+    }
+    let irq = k.sys_interrupt_create(root, u64::from(INIT_INTERRUPT_ROOT), 0);
+    expect(irq.is_ok(), "interrupt_create");
+    let irq = irq.unwrap_or(0);
+    let id = u64::from(apic::local_id());
+    let expected = (id <= 0xFF).then(|| (0xFEE0_0000 | id << 12, u64::from(FIRST_FREE_VECTOR)));
+    expect(
+        k.sys_interrupt_msi_message(root, irq).ok() == expected,
+        "interrupt_msi_message",
+    );
+    expect(
+        k.sys_handle_close(root, irq).is_ok(),
+        "interrupt handle_close",
     );
 }
 

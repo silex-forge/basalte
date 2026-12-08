@@ -60,8 +60,9 @@ fn unmap_lower_half() {
 }
 
 /// Vide la TLB : recharge `CR3`, puis, si `CR4.PGE` est actif, le bascule
-/// pour vider aussi les entrées globales.
-fn flush_tlb() {
+/// pour vider aussi les entrées globales et les caches des structures de
+/// pagination (SDM vol. 3A, 5.10.4.1).
+pub fn flush_tlb() {
     // SAFETY: `CR3` reçoit sa propre valeur : même racine, seule la TLB est
     // vidée. Basculer `CR4.PGE` (bit 7) vide aussi les entrées globales et
     // rétablit la valeur d'origine. Le noyau ne s'exécute que dans la moitié

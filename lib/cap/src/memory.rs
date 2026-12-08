@@ -2,7 +2,8 @@
 //! pages prises à la demande, fin. Règles de `silex-memobj` ; conception
 //! d'ensemble, 4.2 (genres, N1, N2) et 4.4.
 
-use silex_abi::{INIT_DMA_ARENA, ObjectType, Rights};
+use silex_abi::{INIT_DEVICE_ROOT, INIT_DMA_ARENA, ObjectType, Rights};
+use silex_memobj::Exclusions;
 use silex_memobj::{self as memobj, Cache, Kind};
 
 use crate::layout::*;
@@ -179,6 +180,42 @@ impl<M: Machine> Kernel<M> {
         self.free_record(obj);
     }
 
+    /// Déclare la racine des périphériques : une `Memory` `Device` qui
+    /// couvre `[0, 2^width)` (`width` : `MAXPHYADDR`, 13 à 52), privée des
+    /// plages `excluded` (mémoire vive, micrologiciel, APIC local, arène),
+    /// payée par la racine et tenue par le noyau, poignée à l'indice
+    /// `INIT_DEVICE_ROOT` sans `EXECUTE` ni `DMA`. Trop d'exclusions :
+    /// `Exhausted`, rien n'est posé.
+    pub fn install_device_root(
+        &mut self,
+        width: u32,
+        excluded: impl IntoIterator<Item = (u64, u64)>,
+    ) -> Result<(), Error> {
+        if !(13..=52).contains(&width) {
+            return Err(Error::InvalidArgument);
+        }
+        let mut exclusions = Exclusions::new();
+        for (start, end) in excluded {
+            exclusions.add(start, end)?;
+        }
+        let root = self.root();
+        let obj = self.new_object(root, M_SIZE, ObjectType::Memory, Kind::Device as u64)?;
+        self.w(obj + M_PAGES, 1 << (width - 12));
+        self.w(obj + M_CACHE, Cache::Uncached as u64);
+        self.hold(obj);
+        let rights = Rights::valid_for(ObjectType::Memory).without(Rights::EXECUTE | Rights::DMA);
+        let placed = self.insert_at(
+            root,
+            u64::from(INIT_DEVICE_ROOT),
+            obj,
+            ObjectType::Memory,
+            rights,
+        );
+        self.unless_placed(obj, placed)?;
+        self.exclusions = exclusions;
+        Ok(())
+    }
+
     /// Déclare l'arène DMA (`pages` pages à `base`) : un objet `Arena` payé
     /// par la racine et tenu par le noyau (il ne meurt jamais), poignée à
     /// l'indice `INIT_DMA_ARENA` de la racine avec `DMA`, sans `EXECUTE`.
@@ -190,13 +227,28 @@ impl<M: Machine> Kernel<M> {
         self.w(obj + M_CACHE, Cache::WriteBack as u64);
         self.hold(obj);
         let rights = Rights::valid_for(ObjectType::Memory).without(Rights::EXECUTE);
-        self.insert_at(
+        let placed = self.insert_at(
             root,
             u64::from(INIT_DMA_ARENA),
             obj,
             ObjectType::Memory,
             rights,
-        )?;
+        );
+        self.unless_placed(obj, placed)
+    }
+
+    /// Un objet de départ tenu par le noyau qui n'a pas trouvé son indice
+    /// meurt aussitôt.
+    pub(crate) fn unless_placed<T>(
+        &mut self,
+        obj: u64,
+        placed: Result<T, Error>,
+    ) -> Result<(), Error> {
+        if let Err(e) = placed {
+            self.release(obj);
+            self.drain();
+            return Err(e);
+        }
         Ok(())
     }
 }
