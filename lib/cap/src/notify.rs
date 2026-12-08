@@ -146,6 +146,7 @@ impl<M: Machine> Kernel<M> {
             self.w(t + T_DEADLINE, 0);
             self.end_wait(cpu, t, Error::TimedOut.code(), 0);
         }
+        self.refill_groups(cpu, tick);
     }
 
     /// Fin de l'attente du fil `t` : sorti de la liste d'attente et de la

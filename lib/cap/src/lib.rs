@@ -33,6 +33,7 @@ use silex_abi::{
 };
 
 mod aspace;
+mod budget;
 mod interrupt;
 mod maps;
 mod memory;
@@ -44,7 +45,7 @@ mod thread;
 pub use aspace::Status;
 pub use notify::{Blocker, NO_DEADLINE, Waited};
 pub use process::{End, REAP_STEP, START_STEP};
-pub use thread::{AfterCall, THREAD_FRAME_BYTES, ThreadRef};
+pub use thread::{AfterCall, REFILL_STEP, THREAD_FRAME_BYTES, ThreadRef};
 
 /// Ce que le noyau fournit : mémoire physique, trames, l'invalidation de
 /// la TLB, et le masquage des indices venus de l'espace utilisateur
@@ -171,7 +172,31 @@ pub mod layout {
     /// Tué par `process_kill` (`P_KILL_TREE`) : son démontage tue ses
     /// enfants au lieu de seulement les rattacher.
     pub const P_KILL_TREE: u64 = P_THREADS + 120;
-    pub const P_SIZE: u64 = P_THREADS + 128;
+    /// Groupe de budget (N13) : le processus qui le porte (lui-même s'il
+    /// le porte ; 0 : groupe racine, illimité). Hérité du créateur.
+    /// L'enregistrement du porteur survit à tout membre : chaque membre est
+    /// payé par le compte de son créateur, membre lui aussi, et un compte
+    /// qui tient un enregistrement garde son processus en vie.
+    pub const P_GROUP: u64 = P_THREADS + 128;
+    /// Mises en attente de ses fils pour budget épuisé (N11).
+    pub const P_BUDGET_WAITS: u64 = P_THREADS + 136;
+    /// Budget du groupe qu'il porte (`silex_sched::Budget`) : temps par
+    /// période (ns), période (battements), temps consommé (ns), fin de la
+    /// période (battement).
+    pub const P_BUDGET_TIME: u64 = P_THREADS + 144;
+    pub const P_BUDGET_PERIOD: u64 = P_THREADS + 152;
+    pub const P_BUDGET_USED: u64 = P_THREADS + 160;
+    pub const P_BUDGET_END: u64 = P_THREADS + 168;
+    /// Groupe dans la roue des groupes de son cœur : voisins et échéance
+    /// (0 : hors de la roue). Il y est tant qu'il a des fils mis de côté.
+    pub const P_GROUP_WHEEL_PREV: u64 = P_THREADS + 176;
+    pub const P_GROUP_WHEEL_NEXT: u64 = P_THREADS + 184;
+    pub const P_GROUP_DEADLINE: u64 = P_THREADS + 192;
+    /// Fils mis de côté (groupe épuisé) : une liste par bande, têtes puis
+    /// queues (`silex_sched::RunQueues::parts`), chaînées comme une file.
+    pub const P_THROTTLED_HEAD: u64 = P_THREADS + 200;
+    pub const P_THROTTLED_TAIL: u64 = P_THROTTLED_HEAD + 8 * silex_sched::BANDS as u64;
+    pub const P_SIZE: u64 = P_THROTTLED_TAIL + 8 * silex_sched::BANDS as u64;
     /// Pages de la table triée des projections : `MAX_MAPPINGS` / 512.
     pub const MAP_INDEX_PAGES: u64 = silex_uspace::MAX_MAPPINGS / MAP_INDEX_ENTRIES;
     /// Enregistrements par page de la table triée.
@@ -271,6 +296,9 @@ pub mod layout {
     pub const TS_PARKED: u64 = 3;
     /// Fini : plus jamais élu.
     pub const TS_DONE: u64 = 4;
+    /// Mis de côté jusqu'à la période suivante de son groupe de budget
+    /// épuisé (la liste du groupe tient sa référence).
+    pub const TS_THROTTLED: u64 = 5;
 
     // `Notification` : mot de bits, tête et queue de la liste des fils en
     // attente (ordre d'arrivée).
@@ -370,6 +398,9 @@ pub struct Kernel<M> {
     /// Roue des échéances de chaque cœur (fils en attente avec échéance,
     /// tenus par la liste d'attente de leur notification).
     pub(crate) wheels: [silex_sched::Wheel; CPUS],
+    /// Roue des groupes de budget de chaque cœur : un groupe qui a des fils
+    /// mis de côté y attend la fin de sa période (`P_GROUP_*`).
+    pub(crate) group_wheels: [silex_sched::Wheel; CPUS],
     /// Liste de travail du démontage de chaque cœur : processus mourants
     /// chaînés par `P_REAP_NEXT`, servis par pas ([`Kernel::reap`]).
     pub(crate) reaping: [u64; CPUS],
@@ -413,6 +444,7 @@ impl<M: Machine> Kernel<M> {
             outstanding: 0,
             queues: [const { silex_sched::RunQueues::new() }; CPUS],
             wheels: [const { silex_sched::Wheel::new() }; CPUS],
+            group_wheels: [const { silex_sched::Wheel::new() }; CPUS],
             reaping: [0; CPUS],
             dying: [0; CPUS],
             reap_steps: [0; CPUS],

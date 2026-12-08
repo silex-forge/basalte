@@ -44,7 +44,7 @@ impl Band {
 /// Mots de liaison d'un fil, rangés par le noyau dans son enregistrement.
 /// File d'exécution et roue ne se recouvrent pas : un fil prêt n'attend
 /// pas d'échéance.
-pub trait Links {
+pub trait Links: WheelLinks {
     /// Suivant dans la file d'exécution (0 : dernier).
     fn next(&self, t: u64) -> u64;
     fn set_next(&mut self, t: u64, next: u64);
@@ -52,6 +52,11 @@ pub trait Links {
     /// de sa file en temps constant ([`RunQueues::remove`]).
     fn prev(&self, t: u64) -> u64;
     fn set_prev(&mut self, t: u64, prev: u64);
+}
+
+/// Mots de liaison d'une entrée de la roue des échéances (un fil, ou un
+/// groupe de budget qui attend sa période suivante).
+pub trait WheelLinks {
     /// Voisins dans la case de la roue (0 : aucun).
     fn wheel_prev(&self, t: u64) -> u64;
     fn set_wheel_prev(&mut self, t: u64, prev: u64);
@@ -126,6 +131,38 @@ impl RunQueues {
         l.set_prev(t, 0);
     }
 
+    /// Têtes et queues des listes, une par bande, pour les ranger hors de
+    /// la structure (enregistrement d'un groupe de budget).
+    pub const fn parts(&self) -> ([u64; BANDS], [u64; BANDS]) {
+        (self.head, self.tail)
+    }
+
+    /// Listes rangées par [`RunQueues::parts`].
+    pub const fn from_parts(head: [u64; BANDS], tail: [u64; BANDS]) -> Self {
+        Self { head, tail }
+    }
+
+    /// Met au bout de chaque file de `self` la file de même bande de
+    /// `other`, dans son ordre ; `other` est vidé. Temps constant (une
+    /// jonction par bande), quel que soit le nombre de fils.
+    pub fn append(&mut self, l: &mut impl Links, other: &mut Self) {
+        for b in 0..BANDS {
+            let (head, tail) = (other.head[b], other.tail[b]);
+            if head == 0 {
+                continue;
+            }
+            l.set_prev(head, self.tail[b]);
+            if self.tail[b] == 0 {
+                self.head[b] = head;
+            } else {
+                l.set_next(self.tail[b], head);
+            }
+            self.tail[b] = tail;
+            other.head[b] = 0;
+            other.tail[b] = 0;
+        }
+    }
+
     /// Au battement, le fil courant de bande `current` (aucun : le cœur
     /// est au repos) cède-t-il ? Oui si un fil prêt est d'une bande au
     /// moins aussi prioritaire : tourniquet d'un battement à bande égale,
@@ -182,7 +219,7 @@ impl Wheel {
 
     /// Inscrit le fil `t` (dans aucune case) pour le battement `tick`. Un
     /// battement déjà servi le sera au prochain [`Wheel::advance`].
-    pub fn insert(&mut self, l: &mut impl Links, t: u64, tick: u64) {
+    pub fn insert(&mut self, l: &mut impl WheelLinks, t: u64, tick: u64) {
         let tick = tick.max(self.now + 1);
         let slot = (tick % WHEEL_SLOTS) as usize;
         let head = self.slots[slot];
@@ -196,7 +233,7 @@ impl Wheel {
     }
 
     /// Retire le fil `t`, inscrit par [`Wheel::insert`].
-    pub fn remove(&mut self, l: &mut impl Links, t: u64) {
+    pub fn remove(&mut self, l: &mut impl WheelLinks, t: u64) {
         let (prev, next) = (l.wheel_prev(t), l.wheel_next(t));
         if prev == 0 {
             self.slots[(l.deadline(t) % WHEEL_SLOTS) as usize] = next;
@@ -215,7 +252,7 @@ impl Wheel {
     /// `WHEEL_SLOTS` cases parcourues, quel que soit l'écart. `expired`
     /// reçoit aussi les liens : il peut réemployer ceux de la roue du fil
     /// qu'on lui passe (déjà sorti).
-    pub fn advance<L: Links>(
+    pub fn advance<L: WheelLinks>(
         &mut self,
         l: &mut L,
         tick: u64,
@@ -238,6 +275,78 @@ impl Wheel {
             }
         }
         self.now = tick;
+    }
+}
+
+/// Plus courte période d'un budget de processeur : 100 ms.
+pub const BUDGET_PERIOD_MIN_NS: u64 = 100_000_000;
+/// Plus longue période d'un budget : 10 s.
+pub const BUDGET_PERIOD_MAX_NS: u64 = 10_000_000_000;
+/// Plus petit temps par période : 10 ms (un battement).
+pub const BUDGET_TIME_MIN_NS: u64 = 10_000_000;
+/// Plus grand temps par période, en périodes (somme sur les cœurs).
+pub const BUDGET_TIME_MAX_PERIODS: u64 = 64;
+
+/// Budget de processeur d'un groupe (N13) : au plus `time_ns` de temps de
+/// processeur (somme de ses fils, sur tous les cœurs) par période de
+/// `period_ticks` battements. Précision : un battement (10 ms), la période
+/// est arrondie au battement inférieur. Le noyau en range les champs dans
+/// l'enregistrement du processus qui porte le groupe.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Budget {
+    pub time_ns: u64,
+    pub period_ticks: u64,
+    /// Temps consommé dans la période courante (dette de la précédente
+    /// comprise).
+    pub used_ns: u64,
+    /// Battement où finit la période courante.
+    pub end_tick: u64,
+}
+
+impl Budget {
+    /// Budget de `time_ns` par `period_ns`, première période commencée au
+    /// battement `now_tick` ; `None` hors des bornes (période de 100 ms à
+    /// 10 s, temps de 10 ms à 64 périodes).
+    pub fn new(time_ns: u64, period_ns: u64, now_tick: u64) -> Option<Self> {
+        if !(BUDGET_PERIOD_MIN_NS..=BUDGET_PERIOD_MAX_NS).contains(&period_ns)
+            || time_ns < BUDGET_TIME_MIN_NS
+            || time_ns > period_ns * BUDGET_TIME_MAX_PERIODS
+        {
+            return None;
+        }
+        let period_ticks = period_ns / TICK_NS;
+        Some(Self {
+            time_ns,
+            period_ticks,
+            used_ns: 0,
+            end_tick: now_tick.saturating_add(period_ticks),
+        })
+    }
+
+    /// Ajoute `ns` au temps consommé (saturé).
+    pub fn charge(&mut self, ns: u64) {
+        self.used_ns = self.used_ns.saturating_add(ns);
+    }
+
+    /// Passe aux périodes finies avant le battement `now_tick` compris :
+    /// chacune rend `time_ns` ; un dépassement reste dû à la période
+    /// suivante, jamais plus d'une période entière (des battements perdus
+    /// n'affament pas le groupe). Temps constant.
+    pub fn roll(&mut self, now_tick: u64) {
+        if now_tick < self.end_tick {
+            return;
+        }
+        let missed = (now_tick - self.end_tick) / self.period_ticks + 1;
+        let refill = self.time_ns.saturating_mul(missed);
+        self.used_ns = self.used_ns.saturating_sub(refill).min(self.time_ns);
+        self.end_tick = self
+            .end_tick
+            .saturating_add(missed.saturating_mul(self.period_ticks));
+    }
+
+    /// La période courante est-elle épuisée ?
+    pub const fn exhausted(&self) -> bool {
+        self.used_ns >= self.time_ns
     }
 }
 

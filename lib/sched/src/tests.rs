@@ -32,6 +32,9 @@ impl Links for Words {
     fn set_prev(&mut self, t: u64, prev: u64) {
         self.set(t, 4, prev);
     }
+}
+
+impl WheelLinks for Words {
     fn wheel_prev(&self, t: u64) -> u64 {
         self.get(t, 1)
     }
@@ -234,4 +237,101 @@ fn time_is_computed_on_128_bits_and_never_goes_back() {
     assert_eq!(elapsed_ns(0, 10, 0), 0);
     assert_eq!(utc_ns(7, 100, 100 + hz, hz), 7 + 1_000_000_000);
     assert_eq!(utc_ns(u64::MAX, 0, hz, hz), u64::MAX);
+}
+
+#[test]
+fn lists_are_appended_band_by_band_in_order_and_the_source_is_emptied() {
+    let mut l = Words::default();
+    let mut q = RunQueues::new();
+    q.push(&mut l, 1, band(2));
+    let mut aside = RunQueues::new();
+    aside.push(&mut l, 2, band(2));
+    aside.push(&mut l, 3, band(2));
+    aside.push(&mut l, 4, band(0));
+    // Mots rangés ailleurs, puis relus : même liste.
+    let (head, tail) = aside.parts();
+    let mut aside = RunQueues::from_parts(head, tail);
+    q.append(&mut l, &mut aside);
+    assert_eq!(aside.best(), None);
+    assert_eq!(aside.parts(), ([0; BANDS], [0; BANDS]));
+    // Les liens arrière sont justes : un fil ajouté sort du milieu.
+    q.remove(&mut l, 2, band(2));
+    q.push(&mut l, 5, band(2));
+    let order: Vec<u64> = core::iter::from_fn(|| q.pop(&mut l).map(|(t, _)| t)).collect();
+    assert_eq!(order, [4, 1, 3, 5]);
+    // Vers une file vide, depuis une file vide.
+    let mut empty = RunQueues::new();
+    let mut one = RunQueues::new();
+    one.push(&mut l, 6, band(3));
+    empty.append(&mut l, &mut one);
+    empty.append(&mut l, &mut RunQueues::new());
+    assert_eq!(empty.pop(&mut l), Some((6, band(3))));
+    assert_eq!(empty.pop(&mut l), None);
+}
+
+const MS: u64 = 1_000_000;
+
+#[test]
+fn a_budget_is_bounded_in_time_and_period() {
+    assert!(Budget::new(10 * MS, 100 * MS, 0).is_some());
+    assert!(Budget::new(64 * 10_000 * MS, 10_000 * MS, 0).is_some());
+    for (time, period) in [
+        (10 * MS, 100 * MS - 1),
+        (10 * MS, 10_000 * MS + 1),
+        (10 * MS - 1, 100 * MS),
+        (64 * 100 * MS + 1, 100 * MS),
+        (0, 0),
+        (u64::MAX, u64::MAX),
+        (u64::MAX, 100 * MS),
+    ] {
+        assert_eq!(Budget::new(time, period, 0), None, "{time} par {period}");
+    }
+    // Période en battements entiers (précision : un battement).
+    let b = Budget::new(20 * MS, 105 * MS, 7).unwrap();
+    assert_eq!((b.period_ticks, b.end_tick, b.used_ns), (10, 17, 0));
+}
+
+#[test]
+fn a_budget_runs_out_then_refills_at_the_next_period() {
+    let mut b = Budget::new(20 * MS, 100 * MS, 0).unwrap();
+    b.charge(10 * MS);
+    b.roll(5);
+    assert!(!b.exhausted());
+    b.charge(10 * MS);
+    assert!(b.exhausted());
+    b.roll(9);
+    assert!(b.exhausted(), "pas de recharge avant la fin de la période");
+    b.roll(10);
+    assert!(!b.exhausted());
+    assert_eq!((b.used_ns, b.end_tick), (0, 20));
+}
+
+#[test]
+fn an_overrun_is_paid_in_the_next_period_but_never_more_than_one() {
+    let mut b = Budget::new(20 * MS, 100 * MS, 0).unwrap();
+    b.charge(25 * MS);
+    b.roll(10);
+    assert_eq!(b.used_ns, 5 * MS);
+    // Une dette énorme (battements perdus) ne coûte qu'une période.
+    b.charge(u64::MAX);
+    assert_eq!(b.used_ns, u64::MAX);
+    b.roll(20);
+    assert_eq!(b.used_ns, 20 * MS);
+    assert!(b.exhausted());
+    b.roll(30);
+    assert!(!b.exhausted());
+}
+
+#[test]
+fn a_long_pause_rolls_every_missed_period_at_once() {
+    let mut b = Budget::new(20 * MS, 100 * MS, 0).unwrap();
+    b.charge(20 * MS);
+    b.roll(1_005);
+    assert_eq!((b.used_ns, b.end_tick), (0, 1_010));
+    // Bornes extrêmes : rien ne déborde.
+    b.roll(u64::MAX);
+    assert_eq!(b.used_ns, 0);
+    assert!(b.end_tick > u64::MAX - 1_000 || b.end_tick == u64::MAX);
+    b.roll(u64::MAX);
+    assert!(!b.exhausted());
 }

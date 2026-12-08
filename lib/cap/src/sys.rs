@@ -190,6 +190,8 @@ impl<M: Machine> Kernel<M> {
             }
         };
         self.w(child + P_LIMIT, quota);
+        // Le groupe de budget du créateur (N13).
+        self.w(child + P_GROUP, self.r(caller + P_GROUP));
         // Une référence le temps de la construction : un échec fait mourir
         // l'enfant par le chemin ordinaire (table rendue, réserve rendue).
         self.hold(child);

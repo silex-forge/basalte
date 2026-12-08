@@ -810,7 +810,23 @@ une faute d'`init` : `kernel: init exited (<cause>)`, code d'échec.
    `silex-cap` réduite (boucle vide par page de `memory_map` paresseux
    retirée ; sous Miri seulement, invariants du test aléatoire vérifiés
    tous les dix pas ; quatre tests longs dans leur propre étape Miri).
-8. Groupes de budget, `process_set_budget` ; scénario `budget`.
+8. Groupes de budget, `process_set_budget` ; scénario `budget`. Fait en
+   0.4.48 (`silex_cap::budget`, `silex_sched::Budget`). Précisions : les
+   champs d'un groupe sont dans l'enregistrement de son porteur, sans
+   compte de références (chaque membre est payé par le compte de son
+   créateur, membre aussi : le porteur ne peut être `Dead`, donc rendu,
+   avant le dernier membre) ; un fil d'un groupe épuisé est mis de côté
+   quand il cède (battement, retour d'appel, réveil, `thread_yield`) ou,
+   s'il était déjà en file, à son élection (sortir d'un coup tous les fils
+   du groupe serait proportionnel à leur nombre) : un fil mis de côté plus
+   tard peut encore provoquer un `need_resched` ou une préemption sans
+   effet ; le groupe attend sa période suivante dans une roue des groupes
+   par cœur et rend au plus 64 fils par battement (`REFILL_STEP`) ; un
+   dépassement est dû à la période suivante, au plus une période entière ;
+   la période est arrondie au battement inférieur. Écarts : le scénario
+   `budget` passe `rdi` = 1 à `init` (fonctionnalité `selftest-budget`),
+   qui n'y fait que cette épreuve ; `process_set_budget` sur un processus
+   `Created` déjà réglé remplace le réglage.
 9. Attente par adresse.
 10. `init` de test et `probe` (sonde de lecture du noyau comprise) ;
     scénario `boot` et `big-memory` ; scénarios existants adaptés.

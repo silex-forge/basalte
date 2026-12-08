@@ -11,7 +11,7 @@ use silex_abi::{
     THREAD_SPEC_VERSION, ThreadSpec,
 };
 use silex_memobj::Kind;
-use silex_sched::{Band, Links};
+use silex_sched::{Band, Links, WheelLinks};
 
 use crate::layout::*;
 use crate::{Error, Kernel, Machine, ObjectType, ProcessRef};
@@ -19,6 +19,10 @@ use crate::{Error, Kernel, Machine, ObjectType, ProcessRef};
 /// Fin de la moitié basse canonique : toute base de `FS` doit être
 /// au-dessous (`wrmsr` d'une base non canonique faute dans le noyau).
 const CANONICAL_USER_END: u64 = 0x0000_8000_0000_0000;
+
+/// Fils mis de côté rendus aux files à chaque battement, au plus (le
+/// reste au battement suivant) : borne le travail d'un battement.
+pub const REFILL_STEP: u64 = 64;
 
 /// Taille de la `TrapFrame` d'un fil (`silex-trap`, 22 mots).
 pub const THREAD_FRAME_BYTES: u64 = 176;
@@ -194,10 +198,16 @@ impl<M: Machine> Kernel<M> {
 
     /// Met le fil `t` en file du cœur `cpu` (la référence passe à la file) ;
     /// dans un processus pas encore démarré, il attend `process_start` (la
-    /// référence passe à sa liste de fils).
+    /// référence passe à sa liste de fils) ; d'un groupe de budget épuisé,
+    /// il est mis de côté jusqu'à la période suivante (la référence passe
+    /// au groupe).
     pub fn thread_ready(&mut self, cpu: usize, t: ThreadRef) {
         if self.state(self.r(t.0 + T_PROCESS)) == PROCESS_CREATED {
             self.w(t.0 + T_STATE, TS_PARKED);
+            return;
+        }
+        if self.thread_exhausted(cpu, t.0) {
+            self.throttle(cpu, t.0);
             return;
         }
         self.w(t.0 + T_STATE, TS_QUEUED);
@@ -208,7 +218,8 @@ impl<M: Machine> Kernel<M> {
     }
 
     /// Prochain fil à élire sur le cœur `cpu`, retiré de sa file ; un fil
-    /// d'un processus qui meurt est fini au passage, jamais élu.
+    /// d'un processus qui meurt est fini au passage, jamais élu ; un fil
+    /// d'un groupe de budget épuisé est mis de côté au passage.
     pub fn thread_pick(&mut self, cpu: usize) -> Option<ThreadRef> {
         loop {
             let mut q = core::mem::take(&mut self.queues[cpu]);
@@ -220,13 +231,20 @@ impl<M: Machine> Kernel<M> {
                 self.thread_finished(ThreadRef(t));
                 continue;
             }
+            if self.thread_exhausted(cpu, t) {
+                self.throttle(cpu, t);
+                continue;
+            }
             return Some(ThreadRef(t));
         }
     }
 
     /// Au battement, le fil courant `current` du cœur `cpu` cède-t-il ?
+    /// Oui si son groupe de budget est épuisé (il sera mis de côté par
+    /// [`Kernel::thread_ready`]), ou pour le tourniquet.
     pub fn thread_preempt_at_tick(&self, cpu: usize, current: &ThreadRef) -> bool {
-        self.queues[cpu].preempt_at_tick(Some(self.band_of(current.0)))
+        self.thread_exhausted(cpu, current.0)
+            || self.queues[cpu].preempt_at_tick(Some(self.band_of(current.0)))
     }
 
     /// Un fil prêt du cœur `cpu` est-il d'une bande plus prioritaire que
@@ -241,12 +259,13 @@ impl<M: Machine> Kernel<M> {
     /// Ce que devient le fil courant `current` du cœur `cpu` au retour d'un
     /// appel servi en son nom : il finit si son processus meurt (l'appel
     /// l'a tué, `process_kill` ou fermeture de la dernière poignée de
-    /// lui-même), même si un fil plus urgent attend ; sinon il cède à un
-    /// fil plus urgent (`need_resched`) ; sinon il reprend.
+    /// lui-même), même si un fil plus urgent attend ; sinon il cède si son
+    /// groupe de budget est épuisé (il sera mis de côté) ou à un fil plus
+    /// urgent (`need_resched`) ; sinon il reprend.
     pub fn thread_after_call(&self, cpu: usize, current: &ThreadRef) -> AfterCall {
         if self.thread_must_end(current) {
             AfterCall::End
-        } else if self.thread_should_yield(cpu, current) {
+        } else if self.thread_exhausted(cpu, current.0) || self.thread_should_yield(cpu, current) {
             AfterCall::Yield
         } else {
             AfterCall::Resume
@@ -385,6 +404,10 @@ impl<M: Machine> Links for Kernel<M> {
     fn set_prev(&mut self, t: u64, prev: u64) {
         self.w(t + T_WAIT_PREV, prev);
     }
+}
+
+/// Liens des fils dans la roue des échéances.
+impl<M: Machine> WheelLinks for Kernel<M> {
     fn wheel_prev(&self, t: u64) -> u64 {
         self.r(t + T_WHEEL_PREV)
     }

@@ -52,11 +52,13 @@ static CURRENT: SpinLock<Option<ThreadRef>> = SpinLock::new(None);
 /// jalon 1.8).
 static RUN_TSC: AtomicU64 = AtomicU64::new(0);
 
-/// Compte au processus du fil courant `t` le temps écoulé depuis le
-/// dernier point (anneau 3 et noyau à son service).
+/// Compte au processus du fil courant `t` (et à son groupe de budget) le
+/// temps écoulé depuis le dernier point (anneau 3 et noyau à son service).
 fn charge(k: &mut Kernel<KernelMachine>, t: &ThreadRef) {
     let now = cpu::rdtsc();
-    k.thread_charge(t, now.wrapping_sub(RUN_TSC.swap(now, Ordering::Relaxed)));
+    let cycles = now.wrapping_sub(RUN_TSC.swap(now, Ordering::Relaxed));
+    let ns = silex_sched::elapsed_ns(0, cycles, wallclock::tsc_hz());
+    k.thread_charge(CPU, t, cycles, ns);
 }
 
 /// Fin du processus racine, rendue au code qui a lancé son premier fil.
@@ -379,6 +381,9 @@ fn syscall(f: &mut TrapFrame) -> ! {
         Some(Syscall::ProcessGrant) => k.sys_process_grant(&caller, f.rdi, f.rsi, f.rdx),
         Some(Syscall::ProcessStart) => k.sys_process_start(&caller, CPU, f.rdi).map(|()| 0),
         Some(Syscall::HandleClose) => k.sys_handle_close(&caller, f.rdi).map(|()| 0),
+        Some(Syscall::ProcessSetBudget) => k
+            .sys_process_set_budget(&caller, CPU, f.rdi, f.rsi, f.rdx)
+            .map(|()| 0),
         Some(Syscall::ProcessKill) => k.sys_process_kill(&caller, f.rdi).map(|()| 0),
         Some(Syscall::ProcessStatus) => k.sys_process_status(&caller, f.rdi).map(|s| {
             let ns = silex_sched::elapsed_ns(0, s.cpu_cycles, wallclock::tsc_hz());

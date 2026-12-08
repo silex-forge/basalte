@@ -19,8 +19,8 @@ use silex_sys::{
     Error, INIT_INTERRUPT_ROOT, INIT_SELF, PROCESS_CREATED, PROCESS_DEAD, Rights, Syscall,
     THREAD_SPEC_VERSION, ThreadSpec, clock_now, debug_write, handle_close, memory_create,
     memory_map, memory_protect, memory_unmap, notification_create, notify, process_create,
-    process_exit, process_grant, process_kill, process_start, process_status, system_stats,
-    thread_create, thread_exit, thread_set_tls, thread_yield, wait,
+    process_exit, process_grant, process_kill, process_set_budget, process_start, process_status,
+    system_stats, thread_create, thread_exit, thread_set_tls, thread_yield, wait,
 };
 
 /// Motifs des deux fils (bit 0 : mode d'arrondi x87 différent).
@@ -258,6 +258,11 @@ global_asm!(
     "4:",
     "pause",
     "jmp 4b",
+    // Sonde de `budget_phase` : tourne sans fin.
+    ".globl silex_kid_spin",
+    "silex_kid_spin:",
+    "pause",
+    "jmp silex_kid_spin",
     ".globl silex_kids_end",
     "silex_kids_end:",
     ".popsection",
@@ -275,6 +280,7 @@ unsafe extern "C" {
     fn silex_kid_notify();
     fn silex_kid_self_kill();
     fn silex_kid_tree();
+    fn silex_kid_spin();
     static silex_child_start: u8;
     static silex_child_end: u8;
     fn silex_child_entry();
@@ -361,9 +367,27 @@ fn fail(line: &[u8]) -> ! {
 
 /// Écrit `prefix`, `n` en décimal, puis un saut de ligne.
 fn say_number(prefix: &[u8], n: u64) {
-    let mut buf = [0u8; 64];
-    let mut at = prefix.len();
-    buf[..at].copy_from_slice(prefix);
+    say_numbers(&[(prefix, n)], b"");
+}
+
+/// Écrit chaque texte suivi de son nombre en décimal, puis `end` et un
+/// saut de ligne (au plus 128 octets).
+fn say_numbers(parts: &[(&[u8], u64)], end: &[u8]) {
+    let mut buf = [0u8; 128];
+    let mut at = 0;
+    for (text, n) in parts {
+        buf[at..at + text.len()].copy_from_slice(text);
+        at += text.len();
+        at = push_number(&mut buf, at, *n);
+    }
+    buf[at..at + end.len()].copy_from_slice(end);
+    at += end.len();
+    buf[at] = b'\n';
+    say(&buf[..=at]);
+}
+
+/// Écrit `n` en décimal dans `buf` à partir de `at` ; rend la fin.
+fn push_number(buf: &mut [u8], mut at: usize, n: u64) -> usize {
     let mut digits = [0u8; 20];
     let mut len = 0;
     let mut v = n;
@@ -379,8 +403,7 @@ fn say_number(prefix: &[u8], n: u64) {
         buf[at] = *d;
         at += 1;
     }
-    buf[at] = b'\n';
-    say(&buf[..=at]);
+    at
 }
 
 /// Mot `i` de la page partagée.
@@ -762,24 +785,21 @@ fn start_kid(child: u64) {
     }
 }
 
-/// Processus à deux bandes et sous-arbres : un enfant moins prioritaire
-/// réveille `init` par `notify` et cède au retour de l'appel
-/// (`need_resched`) ; un enfant qui se tue pendant un appel ne reprend
-/// pas ; `process_kill` d'un enfant tue son petit-enfant (notification de
-/// fin reçue par `process_grant`).
-fn tree_phase() {
+/// Page de code des enfants (copie de `silex_kids_start` à
+/// `silex_kids_end`, projetée RW le temps de l'écrire) et page partagée
+/// avec eux, projetée RW à `KID_SHARED_VA`.
+fn kids_code() -> (u64, u64) {
     let me = u64::from(INIT_SELF);
     let rw = ACCESS_READ | ACCESS_WRITE;
-    let ends = notification_create().unwrap_or_else(|_| fail(b"tree: FAILED (create)\n"));
-    let code = memory_create(1).unwrap_or_else(|_| fail(b"tree: FAILED (create)\n"));
-    let page = memory_create(1).unwrap_or_else(|_| fail(b"tree: FAILED (create)\n"));
+    let code = memory_create(1).unwrap_or_else(|_| fail(b"kids: FAILED (create)\n"));
+    let page = memory_create(1).unwrap_or_else(|_| fail(b"kids: FAILED (create)\n"));
     let start = core::ptr::addr_of!(silex_kids_start) as u64;
     let len = core::ptr::addr_of!(silex_kids_end) as u64 - start;
     if len > 4096
         || memory_map(me, code, KID_CODE_VA, 0, 1, rw).is_err()
         || memory_map(me, page, KID_SHARED_VA, 0, 1, rw).is_err()
     {
-        fail(b"tree: FAILED (setup)\n");
+        fail(b"kids: FAILED (setup)\n");
     }
     // SAFETY: `len` octets du texte d'init (lisible) vers la page de code
     // fraîchement projetée RW, sans recouvrement.
@@ -787,6 +807,63 @@ fn tree_phase() {
         core::ptr::copy_nonoverlapping(start as *const u8, KID_CODE_VA as *mut u8, len as usize)
     };
     unmap_all(KID_CODE_VA, 1);
+    (code, page)
+}
+
+/// Budget de la sonde de `budget_phase` : 20 ms par 100 ms.
+const PROBE_TIME_NS: u64 = 20_000_000;
+const PROBE_PERIOD_NS: u64 = 100_000_000;
+/// Durée de l'épreuve, à l'horloge monotone.
+const BUDGET_RUN_NS: u64 = 1_000_000_000;
+
+/// Scénario `budget` (`rdi` = 1) : une sonde de bande 1 qui tourne sans
+/// fin, au budget de 20 ms par 100 ms, pendant qu'`init` attend 1 s ; son
+/// temps de processeur et ses mises en attente sont écrits, `xtask` les
+/// borne. Réglages refusés : hors bornes, appelant sans `MANAGE`, après le
+/// démarrage. Puis `init` sort (code 0).
+fn budget_phase() -> ! {
+    let (code, page) = kids_code();
+    let probe = spawn(1, 0, 0, code, page, silex_kid_spin as *const () as u64);
+    let me = u64::from(INIT_SELF);
+    if process_set_budget(probe, PROBE_TIME_NS, 10_000_000) != Err(Error::InvalidArgument)
+        || process_set_budget(probe, 5_000_000, PROBE_PERIOD_NS) != Err(Error::InvalidArgument)
+        || process_set_budget(me, PROBE_TIME_NS, PROBE_PERIOD_NS) != Err(Error::AccessDenied)
+        || process_set_budget(probe, PROBE_TIME_NS, PROBE_PERIOD_NS).is_err()
+    {
+        fail(b"budget: FAILED (set)\n");
+    }
+    start_kid(probe);
+    if process_set_budget(probe, PROBE_TIME_NS, PROBE_PERIOD_NS) != Err(Error::BadState) {
+        fail(b"budget: FAILED (set after start)\n");
+    }
+    let n = notification_create().unwrap_or_else(|_| fail(b"budget: FAILED (create)\n"));
+    let deadline = clock_now(0).unwrap_or(0) + BUDGET_RUN_NS;
+    if wait(n, deadline) != Err(Error::TimedOut) {
+        fail(b"budget: FAILED (wait)\n");
+    }
+    let s = process_status(probe).unwrap_or_else(|_| fail(b"budget: FAILED (status)\n"));
+    if process_kill(probe).is_err() {
+        fail(b"budget: FAILED (kill)\n");
+    }
+    say_numbers(
+        &[
+            (b"budget: ", s.cpu_ns / 1_000_000),
+            (b" ms of cpu in ", BUDGET_RUN_NS / 1_000_000),
+            (b" ms, throttled ", s.budget_waits),
+        ],
+        b" times",
+    );
+    process_exit(0)
+}
+
+/// Processus à deux bandes et sous-arbres : un enfant moins prioritaire
+/// réveille `init` par `notify` et cède au retour de l'appel
+/// (`need_resched`) ; un enfant qui se tue pendant un appel ne reprend
+/// pas ; `process_kill` d'un enfant tue son petit-enfant (notification de
+/// fin reçue par `process_grant`).
+fn tree_phase() {
+    let ends = notification_create().unwrap_or_else(|_| fail(b"tree: FAILED (create)\n"));
+    let (code, page) = kids_code();
     // Deux bandes : l'enfant (bande 1) réveille `init` (bande 0).
     let woken = notification_create().unwrap_or_else(|_| fail(b"tree: FAILED (create)\n"));
     let low = spawn(
@@ -874,10 +951,17 @@ fn tree_phase() {
     say(b"tree: kill took the subtree, granted handles used, a self-kill never resumed\n");
 }
 
-/// Point d'entrée, appelé par `_start` (`silex-sys`) avec `rdi` = 0.
+/// Argument d'`init` du scénario `budget` (noyau `selftest-budget`).
+const ARG_BUDGET: u64 = 1;
+
+/// Point d'entrée, appelé par `_start` (`silex-sys`) avec `rdi` = 0, ou 1
+/// dans le scénario `budget`.
 #[unsafe(no_mangle)]
-extern "C" fn silex_main(_arg: u64) -> ! {
+extern "C" fn silex_main(arg: u64) -> ! {
     say(b"init: hello\n");
+    if arg == ARG_BUDGET {
+        budget_phase()
+    }
     let me = u64::from(INIT_SELF);
     let stack = memory_create(STACK_PAGES).unwrap_or_else(|_| fail(b"init: stack FAILED\n"));
     if memory_map(

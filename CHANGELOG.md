@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.4.48 — 2026-12-08 · « Budgets de processeur par groupe »
+
+Jalon 1.5, tâche 8 :
+
+- `process_set_budget(proc, temps_ns, période_ns)` (26) : `proc`, pas encore démarré (`BadState` sinon, `MANAGE` exigé), porte un groupe de budget neuf pour lui et ses futurs descendants ; période de 100 ms à 10 s, temps de 10 ms à 64 périodes (`InvalidArgument`) ; refusé (`AccessDenied`) à un appelant qui est lui-même dans un groupe limité. Un enfant rejoint le groupe de son créateur ; le groupe racine est illimité.
+- Temps de processeur compté au groupe à chaque entrée depuis l'anneau 3 et à l'élection (TSC converti en ns). Un fil d'un groupe épuisé est mis de côté quand il cède (battement, retour d'appel, réveil) ou à son élection, jusqu'à la période suivante, servie au battement par une roue des groupes (au plus 64 fils rendus par battement) ; chaque mise de côté est comptée, `process_status` la rend dans `r9`. Un dépassement est dû à la période suivante, au plus une période entière. Précision : 10 ms.
+- `silex-sched` : `Budget` (bornes, périodes, dette), `WheelLinks` séparé de `Links` (la roue sert aussi aux groupes), `RunQueues::append`, `parts`, `from_parts`.
+- Scénario `budget` (nouveau, seul sur le banc ; noyau `selftest-budget`, `init` reçoit `rdi` = 1) : une sonde à 20 ms par 100 ms tourne 1 s d'horloge ; `budget: <n> ms of cpu in 1000 ms, throttled <k> times` avec `n` de 150 à 260 et `k` ≥ 8 (mesuré : 225 ms, 11 fois). `silex_sys::process_set_budget`.
+- Manuel (guide du développeur, référence des lignes et des erreurs) et plan amendés.
+
 ## 0.4.47 — 2026-12-08 · « Un fil qui se tue ne reprend jamais, prouvé »
 
 Jalon 1.5, preuve laissée en suspens en 0.4.44 :

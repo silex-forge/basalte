@@ -159,6 +159,18 @@ pub fn process_start(proc: u64) -> Result<(), Error> {
     }
 }
 
+/// `process_set_budget(proc, temps_ns, période_ns)` : `proc` (pas encore
+/// démarré) porte un groupe de budget neuf, pour lui et ses futurs
+/// descendants.
+pub fn process_set_budget(proc: u64, time_ns: u64, period_ns: u64) -> Result<(), Error> {
+    syscall(
+        Syscall::ProcessSetBudget,
+        [proc, time_ns, period_ns, 0, 0, 0],
+    )
+    .result()
+    .map(|_| ())
+}
+
 /// `process_kill(proc)` : le processus, puis ses descendants au fil de son
 /// démontage.
 pub fn process_kill(proc: u64) -> Result<(), Error> {

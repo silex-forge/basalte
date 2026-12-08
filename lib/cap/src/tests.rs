@@ -4163,7 +4163,7 @@ fn a_fault_is_kept_with_its_vector_and_address() {
     let (th, t) = k
         .sys_thread_create(&root, child, &spec(VA, VA + 16 * PAGE), 64)
         .unwrap();
-    k.thread_charge(&t, 1234);
+    k.thread_charge(0, &t, 1234, 0);
     k.thread_process_ends(
         &t,
         End::Fault {
@@ -4177,6 +4177,285 @@ fn a_fault_is_kept_with_its_vector_and_address() {
     assert_eq!((s.code, s.cpu_cycles), (0xdead, 1234));
     k.sys_handle_close(&root, th).unwrap();
     k.sys_handle_close(&root, child).unwrap();
+    settle(&mut k);
+    check(&k, &[&root]);
+    k.put(root);
+}
+
+const MS: u64 = 1_000_000;
+
+/// Enfant démarré de bande `band`, de budget `time` par 100 ms s'il n'est
+/// pas nul, avec un fil prêt dans la file du cœur 0.
+fn budgeted(
+    k: &mut Kernel<TestMachine>,
+    root: &ProcessRef,
+    band: u64,
+    time: u64,
+) -> (u64, ProcessRef, u64) {
+    let h = k.sys_process_create(root, 64, band, 0, 0).unwrap();
+    if time != 0 {
+        k.sys_process_set_budget(root, 0, h, time, 100 * MS)
+            .unwrap();
+    }
+    k.sys_process_start(root, 0, h).unwrap();
+    let (th, t) = k
+        .sys_thread_create(root, h, &spec(VA, VA + 16 * PAGE), 64)
+        .unwrap();
+    k.thread_ready(0, t);
+    let p = k.process_of(root, h).unwrap();
+    (h, p, th)
+}
+
+#[test]
+fn process_set_budget_needs_manage_a_created_process_bounds_and_an_unlimited_caller() {
+    let mut k = kernel(512);
+    let root = k.root();
+    let me = u64::from(silex_abi::INIT_SELF);
+    let c = k.sys_process_create(&root, 128, 1, 0, 0).unwrap();
+    let set = |k: &mut Kernel<TestMachine>, caller: &ProcessRef, h: u64, time: u64, period: u64| {
+        k.sys_process_set_budget(caller, 0, h, time, period)
+    };
+    assert_eq!(set(&mut k, &root, c, 20 * MS, 100 * MS), Ok(()));
+    // Encore `Created` : un nouveau réglage remplace le précédent.
+    assert_eq!(set(&mut k, &root, c, 30 * MS, 200 * MS), Ok(()));
+    for (time, period) in [(9 * MS, 100 * MS), (10 * MS, 99 * MS), (u64::MAX, u64::MAX)] {
+        assert_eq!(
+            set(&mut k, &root, c, time, period),
+            Err(Error::InvalidArgument)
+        );
+    }
+    let read = k.sys_handle_duplicate(&root, c, READ, 0, 0).unwrap();
+    assert_eq!(
+        set(&mut k, &root, read, 20 * MS, 100 * MS),
+        Err(Error::AccessDenied)
+    );
+    assert_eq!(
+        set(&mut k, &root, 999, 20 * MS, 100 * MS),
+        Err(Error::InvalidHandle)
+    );
+    let n = k.sys_notification_create(&root).unwrap();
+    assert_eq!(
+        set(&mut k, &root, n, 20 * MS, 100 * MS),
+        Err(Error::WrongType)
+    );
+    // La poignée de soi-même n'a pas `MANAGE`.
+    assert_eq!(
+        set(&mut k, &root, me, 20 * MS, 100 * MS),
+        Err(Error::AccessDenied)
+    );
+    // Un enfant de `c` rejoint son groupe ; `c`, limité, ne peut rien
+    // régler, pas même plus petit.
+    let cp = k.process_of(&root, c).unwrap();
+    let g = k.sys_process_create(&cp, 32, 1, 0, 0).unwrap();
+    let gp = k.process_of(&cp, g).unwrap();
+    assert_eq!(k.r(gp.0 + P_GROUP), cp.0);
+    assert_eq!(
+        set(&mut k, &cp, g, 10 * MS, 100 * MS),
+        Err(Error::AccessDenied)
+    );
+    k.sys_process_start(&root, 0, c).unwrap();
+    assert_eq!(
+        set(&mut k, &root, c, 20 * MS, 100 * MS),
+        Err(Error::BadState)
+    );
+    // La racine est illimitée : un enfant direct reste dans son groupe.
+    let free = k.sys_process_create(&root, 32, 1, 0, 0).unwrap();
+    let fp = k.process_of(&root, free).unwrap();
+    assert_eq!(k.r(fp.0 + P_GROUP), 0);
+    for p in [cp, gp, fp] {
+        k.put(p);
+    }
+    k.sys_handle_close(&root, c).unwrap();
+    k.sys_handle_close(&root, read).unwrap();
+    k.sys_handle_close(&root, free).unwrap();
+    settle(&mut k);
+    check(&k, &[&root]);
+    k.put(root);
+}
+
+#[test]
+fn an_exhausted_group_leaves_the_queues_until_its_next_period() {
+    let mut k = kernel(512);
+    let root = k.root();
+    k.thread_tick(0, 1);
+    let (h, p, th) = budgeted(&mut k, &root, 3, 20 * MS);
+    // Période : battements 1 à 10 ; 20 ms.
+    let t = k.thread_pick(0).unwrap();
+    k.thread_charge(0, &t, 7, 10 * MS);
+    assert!(!k.thread_preempt_at_tick(0, &t));
+    assert_eq!(k.thread_after_call(0, &t), AfterCall::Resume);
+    k.thread_charge(0, &t, 7, 10 * MS);
+    assert!(k.thread_preempt_at_tick(0, &t));
+    assert_eq!(k.thread_after_call(0, &t), AfterCall::Yield);
+    let at = t.0;
+    k.thread_ready(0, t);
+    // Mis de côté dès qu'il cède, pas seulement à son élection.
+    assert_eq!(k.r(at + T_STATE), TS_THROTTLED);
+    assert_eq!(k.queues[0].best(), None);
+    assert_eq!(k.thread_pick(0), None, "groupe épuisé : hors des files");
+    let s = k.sys_process_status(&root, h).unwrap();
+    assert_eq!((s.cpu_cycles, s.budget_waits), (14, 1));
+    k.thread_tick(0, 10);
+    assert_eq!(k.thread_pick(0), None, "jamais avant la période suivante");
+    k.thread_tick(0, 11);
+    let t = k.thread_pick(0).expect("rendu à la période suivante");
+    k.thread_ready(0, t);
+    assert!(k.thread_pick(0).is_some_and(|t| {
+        k.thread_finished(t);
+        true
+    }));
+    k.put(p);
+    k.sys_handle_close(&root, th).unwrap();
+    k.sys_handle_close(&root, h).unwrap();
+    settle(&mut k);
+    check(&k, &[&root]);
+    k.put(root);
+}
+
+#[test]
+fn a_group_spans_its_descendants_and_queued_threads_are_set_aside_when_picked() {
+    let mut k = kernel(512);
+    let root = k.root();
+    k.thread_tick(0, 1);
+    let (h, p, th) = budgeted(&mut k, &root, 2, 10 * MS);
+    // Un petit-enfant, créé par l'enfant : même groupe.
+    let g = k.sys_process_create(&p, 32, 3, 0, 0).unwrap();
+    k.sys_process_start(&p, 0, g).unwrap();
+    let (gth, gt) = k
+        .sys_thread_create(&p, g, &spec(VA, VA + 16 * PAGE), 64)
+        .unwrap();
+    k.thread_ready(0, gt);
+    // Un fil hors de tout groupe limité.
+    let (free, fp, fth) = budgeted(&mut k, &root, 3, 0);
+    let t = k.thread_pick(0).unwrap();
+    // Le fil de l'enfant épuise le groupe : celui du petit-enfant, déjà
+    // en file, est mis de côté à son élection ; le fil libre tourne.
+    k.thread_charge(0, &t, 1, 10 * MS);
+    k.thread_ready(0, t);
+    let next = k.thread_pick(0).unwrap();
+    assert_eq!(k.r(next.0 + T_PROCESS), fp.0);
+    assert_eq!(k.sys_process_status(&p, g).unwrap().budget_waits, 1);
+    assert_eq!(k.sys_process_status(&root, h).unwrap().budget_waits, 1);
+    // Période suivante : les deux reviennent, bande 2 d'abord.
+    k.thread_tick(0, 11);
+    let first = k.thread_pick(0).unwrap();
+    let second = k.thread_pick(0).unwrap();
+    assert_eq!(k.r(first.0 + T_PROCESS), p.0);
+    assert_eq!(k.r(second.0 + T_PROCESS), k.lookup(&p, g).unwrap().object);
+    for t in [next, first, second] {
+        k.thread_finished(t);
+    }
+    // Le dernier fil de l'enfant a fini : il meurt, sa table (`gth`) est
+    // fermée par son démontage.
+    let _ = gth;
+    k.put(p);
+    k.put(fp);
+    for h in [th, fth, h, free] {
+        k.sys_handle_close(&root, h).unwrap();
+    }
+    settle(&mut k);
+    check(&k, &[&root]);
+    k.put(root);
+}
+
+#[test]
+fn a_set_aside_thread_dies_with_its_process_and_leaves_no_trace() {
+    let mut k = kernel(512);
+    let root = k.root();
+    let start = (k.account(&root), k.machine.free_frames());
+    k.thread_tick(0, 1);
+    let (h, p, th) = budgeted(&mut k, &root, 3, 10 * MS);
+    let t = k.thread_pick(0).unwrap();
+    k.thread_charge(0, &t, 1, 10 * MS);
+    k.thread_ready(0, t);
+    assert_eq!(k.r(p.0 + P_GROUP_DEADLINE), 11, "groupe dans la roue");
+    k.sys_process_kill(&root, h).unwrap();
+    settle(&mut k);
+    assert_eq!(k.r(p.0 + P_GROUP_DEADLINE), 0, "groupe sorti de la roue");
+    assert_eq!(status(&mut k, &root, h).0, PROCESS_DEAD);
+    k.thread_tick(0, 50);
+    assert_eq!(k.thread_pick(0), None);
+    k.put(p);
+    // Les poignées du fil sont fermées par le démontage.
+    assert_eq!(k.sys_handle_close(&root, th), Err(Error::InvalidHandle));
+    k.sys_handle_close(&root, h).unwrap();
+    settle(&mut k);
+    check(&k, &[&root]);
+    assert_eq!((k.account(&root), k.machine.free_frames()), start);
+    k.put(root);
+}
+
+#[test]
+fn a_refill_moves_a_bounded_number_of_threads_per_tick() {
+    let mut k = kernel(4096);
+    let root = k.root();
+    k.thread_tick(0, 1);
+    let h = k.sys_process_create(&root, 1024, 3, 0, 0).unwrap();
+    k.sys_process_set_budget(&root, 0, h, 10 * MS, 100 * MS)
+        .unwrap();
+    k.sys_process_start(&root, 0, h).unwrap();
+    let p = k.process_of(&root, h).unwrap();
+    let n = REFILL_STEP + 6;
+    let mut handles = Vec::new();
+    for _ in 0..n {
+        let (th, t) = k
+            .sys_thread_create(&root, h, &spec(VA, VA + 16 * PAGE), 64)
+            .unwrap();
+        handles.push(th);
+        k.thread_ready(0, t);
+    }
+    let t = k.thread_pick(0).unwrap();
+    k.thread_charge(0, &t, 1, 10 * MS);
+    k.thread_ready(0, t);
+    assert_eq!(k.thread_pick(0), None);
+    assert_eq!(k.sys_process_status(&root, h).unwrap().budget_waits, n);
+    let count = |k: &mut Kernel<TestMachine>| {
+        let mut picked = Vec::new();
+        while let Some(t) = k.thread_pick(0) {
+            picked.push(t);
+        }
+        let c = picked.len() as u64;
+        for t in picked {
+            k.thread_ready(0, t);
+        }
+        // Rendus à la file : ils y restent pour le battement suivant.
+        c
+    };
+    k.thread_tick(0, 11);
+    assert_eq!(count(&mut k), REFILL_STEP);
+    k.thread_tick(0, 12);
+    assert_eq!(count(&mut k), n);
+    k.sys_process_kill(&root, h).unwrap();
+    settle(&mut k);
+    k.put(p);
+    for th in handles {
+        assert_eq!(k.sys_handle_close(&root, th), Err(Error::InvalidHandle));
+    }
+    k.sys_handle_close(&root, h).unwrap();
+    settle(&mut k);
+    check(&k, &[&root]);
+    k.put(root);
+}
+
+#[test]
+fn a_group_still_in_debt_after_its_period_keeps_its_threads_aside() {
+    let mut k = kernel(512);
+    let root = k.root();
+    k.thread_tick(0, 1);
+    let (h, p, th) = budgeted(&mut k, &root, 3, 20 * MS);
+    let t = k.thread_pick(0).unwrap();
+    // Un battement perdu : 40 ms comptés pour 20 permis.
+    k.thread_charge(0, &t, 1, 40 * MS);
+    k.thread_ready(0, t);
+    k.thread_tick(0, 11);
+    assert_eq!(k.thread_pick(0), None, "dette : encore une période de côté");
+    assert_eq!(k.sys_process_status(&root, h).unwrap().budget_waits, 1);
+    k.thread_tick(0, 21);
+    let t = k.thread_pick(0).expect("dette payée");
+    k.thread_finished(t);
+    k.put(p);
+    let _ = th;
+    k.sys_handle_close(&root, h).unwrap();
     settle(&mut k);
     check(&k, &[&root]);
     k.put(root);

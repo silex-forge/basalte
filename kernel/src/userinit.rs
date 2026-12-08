@@ -11,7 +11,8 @@
 //!   projection physique, relocations `RELATIVE` appliquées ; `RELRO`
 //!   remis en lecture seule ensuite.
 //! - Pile de [`INIT_STACK_PAGES`] pages sous une page de garde ; fil
-//!   initial (objet `Thread`) avec `rdi` = 0.
+//!   initial (objet `Thread`) avec `rdi` = 0 (1 avec `selftest-budget` :
+//!   l'`init` de test n'éprouve alors que les budgets de processeur).
 //!
 //! Les poignées des segments sont fermées une fois projetés : la table
 //! d'`init` ne garde que ses capacités de départ.
@@ -28,6 +29,15 @@ use silex_trap::{TrapFrame, USER_CODE_SELECTOR, USER_DATA_SELECTOR};
 use silex_uspace::{INIT_STACK_PAGES, init_layout};
 
 use crate::dispatch::{self, Exit};
+
+/// Argument d'`init` (`rdi`) : 0, ou 1 dans le scénario `budget` (l'`init`
+/// de test ne fait que l'épreuve des budgets de processeur, seule sur le
+/// banc parce que sa mesure dépend du temps).
+const INIT_ARG: u64 = if cfg!(feature = "selftest-budget") {
+    1
+} else {
+    0
+};
 use crate::objects::{self, KernelMachine};
 use crate::{
     bootimg, context, cpu, entry, features, frames, pcid, println, takeover, usercopy, usertest,
@@ -141,6 +151,7 @@ unsafe fn run_thread(rip: u64, rsp: u64, announce: impl FnOnce()) -> (Exit, bool
             rflags: entry::user_rflags(0),
             rsp,
             ss: u64::from(USER_DATA_SELECTOR | 3),
+            rdi: INIT_ARG,
             ..TrapFrame::default()
         });
     }

@@ -236,6 +236,10 @@ impl<M: Machine> Kernel<M> {
             TS_PARKED => {
                 self.thread_finished(ThreadRef(t));
             }
+            TS_THROTTLED => {
+                self.unthrottle(0, t);
+                self.thread_finished(ThreadRef(t));
+            }
             _ => {}
         }
         (PHASE_THREADS, next)
@@ -420,10 +424,14 @@ impl<M: Machine> Kernel<M> {
         self.state(self.r(t.0 + T_PROCESS)) >= PROCESS_DYING
     }
 
-    /// Ajoute `cycles` (TSC) au temps de processeur du processus de `t`.
-    pub fn thread_charge(&mut self, t: &ThreadRef, cycles: u64) {
+    /// Ajoute `cycles` (TSC) au temps de processeur du processus de `t`,
+    /// et `ns` (les mêmes, en nanosecondes) à son groupe de budget, dont
+    /// les périodes finies au dernier battement servi du cœur `cpu` sont
+    /// passées d'abord.
+    pub fn thread_charge(&mut self, cpu: usize, t: &ThreadRef, cycles: u64, ns: u64) {
         let p = self.r(t.0 + T_PROCESS);
         self.w(p + P_CPU, self.r(p + P_CPU).saturating_add(cycles));
+        self.group_charge(cpu, t.0, ns);
     }
 
     /// `process_start(proc)` (22) : `MANAGE`, état `Created`, ou `Running`
@@ -520,7 +528,7 @@ impl<M: Machine> Kernel<M> {
             used: a.used,
             limit: a.limit,
             cpu_cycles: self.r(p + P_CPU),
-            budget_waits: 0,
+            budget_waits: self.r(p + P_BUDGET_WAITS),
         })
     }
 }

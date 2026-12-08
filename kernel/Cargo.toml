@@ -73,6 +73,9 @@ selftest-exec-alias = []
 # violation, write, supervisor` ; alias inscriptible : `seal-alias: STILL
 # WRITABLE`.
 selftest-seal-alias = []
+# `init` reçoit `rdi` = 1 (scénario `budget`) : l'`init` de test n'éprouve
+# que les budgets de processeur (une sonde à 20 ms par 100 ms pendant 1 s).
+selftest-budget = []
 # Isolation des tables du noyau imposée (`test-kpti-on`) ou retirée
 # (`test-kpti-off`) quel que soit le processeur (scénarios `kpti-*`) ;
 # ligne `cpu: kpti … (forced)`. Refusées par `cargo xtask dist`.
