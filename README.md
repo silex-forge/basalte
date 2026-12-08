@@ -18,7 +18,7 @@ sable). Tout le système est localisable et multi-fil partout où c'est
 possible ; quand deux exigences s'opposent, l'ordre tranche : sécurité,
 performance, légèreté, qualité, stabilité, beauté.
 
-**État : 0.4.0 — jalon 1.4 terminé.** Les jalons 1.1 (démarrage), 1.2
+**État : 0.4.1 — jalon 1.4 terminé.** Les jalons 1.1 (démarrage), 1.2
 (mémoire du noyau), 1.3 (exceptions, interruptions, minuterie) et 1.4
 (objets du noyau et capacités), premiers des huit de l'étape 1, sont
 terminés : 0.1.0 est publiée sur GitHub, 0.2.5 (fin du jalon 1.2), 0.3.0
@@ -75,8 +75,10 @@ de fichiers : le noyau affiche ses contrôles puis arrête la machine.
   (fonctions du noyau, pas encore d'entrée `syscall`) ;
   `interrupt_create`, `interrupt_msi_message` ; arène DMA de 16 Mio
   contigus découpée avant l'allocateur (`dma:`) ; racine des périphériques
-  (tout l'espace physique moins la mémoire vive, le micrologiciel et
-  l'APIC local) ; entrée 4 de la PAT en `WC` ;
+  (tout l'espace physique moins tout ce qui n'est pas de la MMIO déclarée
+  et l'APIC local), qui ne se projette pas elle-même et dont les dérivées
+  et leurs projections sont contrôlées contre ces exclusions ; entrée 4 de
+  la PAT en `WC` ;
   autotest à chaque démarrage (`caps: ok`) ; quota épuisé page par page
   sans que l'allocateur ne manque (scénario `quota-exhaust`).
 - **Mémoire du noyau** : allocateur de trames physiques (buddy binaire,
@@ -142,7 +144,7 @@ cas particuliers) :
 ```text
 BdsDxe: loading Boot0002 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
 BdsDxe: starting Boot0002 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
-silex 0.4.0
+silex 0.4.1
 memory: 249 MiB usable
 paging: lower half unmapped
 paging: physmap aliases checked (27 pages)

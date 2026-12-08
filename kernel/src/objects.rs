@@ -95,9 +95,11 @@ pub fn init(regions: &[MemoryRegion], processors: u32, map_complete: bool) {
         println!("devices: none, memory map incomplete");
     } else {
         let lapic = apic::base_address();
+        // Liste positive : seule la MMIO déclarée (`Reserved`) et les trous
+        // de la carte restent dérivables ; tout autre genre est exclu.
         let excluded = regions
             .iter()
-            .filter(|r| r.kind.is_ram_like() || r.kind == MemoryKind::Firmware)
+            .filter(|r| r.kind != MemoryKind::Reserved)
             .map(|r| {
                 (
                     r.start,
@@ -244,19 +246,40 @@ fn projections(k: &mut Kernel<KernelMachine>, root: u64, test: u64, proc: u64) {
 }
 
 /// Périphériques et interruptions : une page de mémoire vive refusée à la
-/// racine des périphériques ; un vecteur créé, son message MSI vers le
-/// cœur 0, puis détruit.
+/// racine des périphériques, par dérivation comme par projection directe
+/// de la racine (sur une page de l'allocateur et sur la racine des tables
+/// du noyau) ; un vecteur créé, son message MSI vers le cœur 0, puis
+/// détruit.
 fn devices(k: &mut Kernel<KernelMachine>, root: u64) {
-    use silex_abi::{Error, INIT_DEVICE_ROOT, INIT_INTERRUPT_ROOT, Rights};
+    use silex_abi::{
+        ACCESS_READ, ACCESS_WRITE, Error, INIT_DEVICE_ROOT, INIT_INTERRUPT_ROOT, INIT_SELF, Rights,
+    };
+    const VA: u64 = 0x40_0000;
     let device_root = u64::from(INIT_DEVICE_ROOT);
     if k.lookup(root, device_root).is_ok() {
         let page = frames::alloc_zeroed(0).map_or(0, |f| f.as_u64());
-        let read = u64::from(Rights::READ.bits());
+        let read = u64::from((Rights::READ | Rights::MAP).bits());
         expect(
             k.sys_memory_derive(root, device_root, page / 4096, 1, read, 0)
                 == Err(Error::AccessDenied),
             "RAM page derived from the device root",
         );
+        let kernel_tables = takeover::active_root().as_u64();
+        for target in [page, kernel_tables] {
+            expect(
+                k.sys_memory_map(
+                    root,
+                    u64::from(INIT_SELF),
+                    device_root,
+                    VA,
+                    target / 4096,
+                    1,
+                    ACCESS_READ | ACCESS_WRITE,
+                ) == Err(Error::AccessDenied)
+                    && k.translate(root, VA).is_none(),
+                "device root mapped onto RAM",
+            );
+        }
         frames::free(PhysAddr::new(page), 0);
     }
     let irq = k.sys_interrupt_create(root, u64::from(INIT_INTERRUPT_ROOT), 0);

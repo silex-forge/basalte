@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::vec::Vec;
 
 use silex_abi::{INFO_TAG_HIDDEN, MAX_GENERATION};
-use silex_memobj::PTE_ADDRESS;
+use silex_memobj::{Cache, Kind, PTE_ADDRESS};
 use silex_slab::sim::SimMachine;
 
 use super::*;
@@ -1047,16 +1047,49 @@ fn kernel_with_devices(frames: usize) -> Kernel<TestMachine> {
 }
 
 #[test]
-fn the_device_root_covers_the_physical_space_without_execute_or_dma() {
+fn the_device_root_covers_the_physical_space_and_only_derives_and_delegates() {
     let mut k = kernel_with_devices(256);
     let root = k.root();
     let cap = k.lookup(root, DEVICE_ROOT).unwrap();
     assert_eq!(cap.otype, ObjectType::Memory);
-    assert!(!cap.rights.contains(Rights::EXECUTE));
-    assert!(!cap.rights.contains(Rights::DMA));
-    assert!(
-        cap.rights
-            .contains(Rights::MAP | Rights::WRITE | Rights::DUPLICATE)
+    assert_eq!(
+        cap.rights,
+        Rights::DUPLICATE | Rights::TRANSFER | Rights::MANAGE
+    );
+    // Ses dérivées reçoivent ce qu'il faut pour être projetées, jamais
+    // `EXECUTE` ni `DMA`.
+    let d = k
+        .sys_memory_derive(
+            root,
+            DEVICE_ROOT,
+            MMIO / PAGE,
+            1,
+            READ | WRITE | MAP | DUP,
+            0,
+        )
+        .unwrap();
+    assert_eq!(
+        k.lookup(root, d).unwrap().rights,
+        Rights::READ | Rights::WRITE | Rights::MAP | Rights::DUPLICATE
+    );
+    for extra in [Rights::EXECUTE, Rights::DMA] {
+        assert_eq!(
+            k.sys_memory_derive(
+                root,
+                DEVICE_ROOT,
+                MMIO / PAGE,
+                1,
+                READ | u64::from(extra.bits()),
+                0
+            ),
+            Err(Error::AccessDenied),
+            "{extra:?}"
+        );
+    }
+    // Une dérivée de dérivée suit la règle ordinaire : jamais plus.
+    assert_eq!(
+        k.sys_memory_derive(root, d, 0, 1, READ | MANAGE_BITS, 0),
+        Err(Error::AccessDenied)
     );
     assert_eq!(k.sys_handle_info(root, DEVICE_ROOT, 0).unwrap().1, 1 << 40);
     assert_eq!(
@@ -1065,10 +1098,143 @@ fn the_device_root_covers_the_physical_space_without_execute_or_dma() {
     );
     // Le noyau la tient : détruire ses poignées ne la tue pas.
     let dup = k
-        .sys_handle_duplicate(root, DEVICE_ROOT, DUP | READ | MAP, 0, 0)
+        .sys_handle_duplicate(root, DEVICE_ROOT, DUP, 0, 0)
         .unwrap();
     k.sys_object_destroy(root, DEVICE_ROOT).unwrap();
     assert_eq!(k.lookup(root, dup).map(|_| ()), Err(Error::InvalidHandle));
+}
+
+/// L'attaque relevée sur 0.4.0 : la racine des périphériques projetée
+/// telle quelle sur une trame du noyau (ici la racine de ses tables), en
+/// lecture et écriture.
+#[test]
+fn the_device_root_itself_is_never_mapped_onto_a_kernel_frame() {
+    let mut k = kernel_with_devices(256);
+    let root = k.root();
+    let me = u64::from(silex_abi::INIT_SELF);
+    let kernel_frame = k.kernel_root;
+    assert_eq!(
+        k.sys_memory_map(root, me, DEVICE_ROOT, VA, kernel_frame / PAGE, 1, R | W),
+        Err(Error::AccessDenied)
+    );
+    assert_eq!(
+        k.sys_memory_map(root, me, DEVICE_ROOT, VA, MMIO / PAGE, 1, R),
+        Err(Error::AccessDenied),
+        "même hors des exclusions, la racine ne se projette pas"
+    );
+    assert_eq!(k.translate(root, VA), None);
+}
+
+/// Défense en profondeur : une `Memory` de périphérique posée sur une plage
+/// exclue par un chemin qui aurait oublié les exclusions n'atteint pas une
+/// table de pages pour autant.
+#[test]
+fn a_device_memory_over_an_excluded_range_is_never_mapped() {
+    let mut k = kernel_with_devices(256);
+    let root = k.root();
+    let me = u64::from(silex_abi::INIT_SELF);
+    // `[0xFD000, 0x101000)` : trois pages hors de la mémoire vive, puis la
+    // première trame simulée (la racine des tables du noyau).
+    let obj = k
+        .new_object(root, M_SIZE, ObjectType::Memory, Kind::Device as u64)
+        .unwrap();
+    k.w(obj + M_PAGES, 4);
+    k.w(obj + M_BASE, 0xF_D000);
+    k.w(obj + M_CACHE, Cache::Uncached as u64);
+    let h = u64::from(
+        k.insert(
+            root,
+            obj,
+            ObjectType::Memory,
+            Rights::READ | Rights::WRITE | Rights::MAP,
+            0,
+        )
+        .unwrap()
+        .raw(),
+    );
+    assert_eq!(
+        k.sys_memory_map(root, me, h, VA, 0, 4, R | W),
+        Err(Error::AccessDenied)
+    );
+    assert_eq!(k.translate(root, VA), None);
+    // Les pages hors exclusion, elles, se projettent.
+    k.sys_memory_map(root, me, h, VA, 0, 3, R | W).unwrap();
+    assert_eq!(
+        k.translate(root, VA + 2 * PAGE).unwrap() & PTE_ADDRESS,
+        0xF_F000
+    );
+}
+
+/// Suite aléatoire de dérivations, projections, protections et retraits
+/// sur la racine des périphériques et ses dérivées, dans deux espaces :
+/// aucune trame atteinte par une table de pages n'est jamais dans une plage
+/// exclue.
+#[test]
+fn no_sequence_of_device_operations_reaches_an_excluded_frame() {
+    let mut k = kernel_with_devices(512);
+    let root = k.root();
+    let me = u64::from(silex_abi::INIT_SELF);
+    let child = k.sys_process_create(root, 128, 1, 0, 0).unwrap();
+    let cp = k.lookup(root, child).unwrap().object;
+    let exclusions = k.exclusions.clone();
+    // Adresses visées : mémoire vive simulée (trames du noyau et des
+    // tables), bords des exclusions, APIC local, périphériques.
+    let targets = [
+        0x10_0000,
+        0x10_1000,
+        0x7FF_F000,
+        0xF_E000,
+        0x800_0000,
+        0x7F_F000,
+        0xFEE0_0000,
+        0xFEDF_E000,
+        MMIO,
+        0x1_0000_0000,
+    ];
+    let mut handles = Vec::from([DEVICE_ROOT]);
+    let mut rng = Rng(0xC1);
+    let rounds = if cfg!(miri) { 60 } else { 1500 };
+    for _ in 0..rounds {
+        let h = handles[rng.next() as usize % handles.len()];
+        let size = k.sys_handle_info(root, h, 0).unwrap().1 / PAGE;
+        let pages = 1 + rng.next() % 8;
+        let offset = if h == DEVICE_ROOT {
+            (targets[rng.next() as usize % targets.len()] / PAGE + rng.next() % 4).wrapping_sub(2)
+        } else {
+            rng.next() % size
+        };
+        let proc = if rng.next() & 1 == 0 { me } else { child };
+        let va = VA + (rng.next() % 16) * 8 * PAGE;
+        let access = if rng.next() & 1 == 0 { R } else { R | W };
+        match rng.next() % 4 {
+            0 => {
+                let rights = rng.next() & (READ | WRITE | MAP | DUP);
+                if let Ok(d) = k.sys_memory_derive(root, h, offset, pages, rights, rng.next() % 2) {
+                    handles.push(d);
+                }
+            }
+            1 => {
+                let _ = k.sys_memory_map(root, proc, h, va, offset, pages, access);
+            }
+            2 => {
+                let _ = k.sys_memory_protect(root, proc, va, pages, access);
+            }
+            _ => {
+                let _ = k.sys_memory_unmap(root, proc, va, 8 * 16);
+            }
+        }
+        for p in [root, cp] {
+            for i in 0..16 * 8 {
+                if let Some(e) = k.translate(p, VA + i * PAGE) {
+                    let frame = e & PTE_ADDRESS;
+                    assert!(
+                        !exclusions.touches(frame, frame + PAGE),
+                        "{frame:#x} atteinte par {p:#x}"
+                    );
+                }
+            }
+        }
+    }
 }
 
 #[test]

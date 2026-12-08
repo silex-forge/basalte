@@ -110,13 +110,17 @@ impl<M: Machine> Kernel<M> {
         false
     }
 
-    /// Trame (ou adresse physique) de la page `index` de `mem`.
-    fn frame_at(&mut self, mem: u64, index: u64) -> Result<u64, Error> {
+    /// Trame (ou adresse physique) de la page `index` de `mem`, seul
+    /// chemin d'une `Memory` vers une table de pages. Une page de
+    /// périphérique passe le contrôle des exclusions
+    /// ([`Kernel::device_range`]) ; la racine des périphériques ne donne
+    /// aucune trame (`AccessDenied`).
+    pub(crate) fn frame_at(&mut self, mem: u64, index: u64) -> Result<u64, Error> {
         match self.mem_kind(mem) {
             Kind::Anonymous | Kind::Window => self.back_page(mem, index),
-            Kind::Arena | Kind::Device | Kind::ReadOnlyRam => {
-                Ok(self.r(mem + M_BASE) + index * PAGE)
-            }
+            Kind::Device => self.device_range(self.r(mem + M_BASE) + index * PAGE, 1),
+            Kind::DeviceRoot => Err(Error::AccessDenied),
+            Kind::Arena | Kind::ReadOnlyRam => Ok(self.r(mem + M_BASE) + index * PAGE),
         }
     }
 

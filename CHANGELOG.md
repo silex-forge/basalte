@@ -1,5 +1,36 @@
 # Changelog
 
+## 0.4.1 — 2026-12-08 · « La racine des périphériques ne se projette plus »
+
+- **Défaut critique corrigé** : depuis 0.3.13, la poignée de la racine
+  des périphériques portait `READ`, `WRITE` et `MAP`, et `memory_map` ne
+  consultait pas les exclusions : `memory_map(racine, soi, racine des
+  périphériques, va, trame du noyau, 1, RW)` projetait en lecture et
+  écriture n'importe quelle page de mémoire vive (noyau, tables de pages,
+  objets des autres processus), les tables ACPI et l'APIC local.
+- Nouveau genre `DeviceRoot` (`silex-memobj`) : la poignée de la racine ne
+  porte plus que `DUPLICATE`, `TRANSFER` et `MANAGE` (`DEVICE_ROOT_RIGHTS`)
+  et la racine ne donne aucune trame ; ses dérivées (`Device`) reçoivent
+  les droits demandés parmi `DEVICE_RIGHTS` (jamais `EXECUTE` ni `DMA`).
+- Défense en profondeur : le contrôle des exclusions est en un seul lieu,
+  `Kernel::device_range`, par où passent toute dérivation d'un `Device` ou
+  de la racine et toute page de périphérique projetée (`Kernel::frame_at`,
+  seul chemin d'une `Memory` vers une table de pages).
+- `BootInfo` version 8 : `EfiReservedMemoryType` et tout type de mémoire
+  inconnu deviennent `Firmware` (exclus) ; seule la MMIO déclarée (types
+  11 et 12) reste `Reserved`, dérivable. Le noyau exclut par liste
+  positive. Observé sous OVMF : l'ECAM (`0xE0000000`, type 0) est donc
+  exclue ; le jalon 1.7 l'autorisera depuis la table ACPI `MCFG`.
+- Tests : l'attaque exacte refusée (hôte et autotest `caps: ok`, sur une
+  page de l'allocateur et sur la racine des tables du noyau) ; une
+  `Memory` de périphérique posée à la main sur une plage exclue jamais
+  projetée ; propriété : suites aléatoires de dérivations, projections,
+  protections et retraits sur la racine et ses dérivées, aucune trame
+  exclue atteinte. Chaque contrôle montré capable d'échouer.
+- Conception (4.2, 6.3 : corrections après relecture), README, guide du
+  développeur (périphériques, conversion des types UEFI, `BootInfo`
+  version 8) et référence (`caps: ok`, `AccessDenied`, droits) mis à jour.
+
 ## 0.4.0 — 2026-12-08 · « Objets du noyau et capacités »
 
 - **Fin du jalon 1.4** : objets du noyau, tables de poignées, droits

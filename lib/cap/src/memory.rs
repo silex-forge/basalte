@@ -3,8 +3,7 @@
 //! d'ensemble, 4.2 (genres, N1, N2) et 4.4.
 
 use silex_abi::{INIT_DEVICE_ROOT, INIT_DMA_ARENA, ObjectType, Rights};
-use silex_memobj::Exclusions;
-use silex_memobj::{self as memobj, Cache, Kind};
+use silex_memobj::{self as memobj, Cache, DEVICE_RIGHTS, DEVICE_ROOT_RIGHTS, Exclusions, Kind};
 
 use crate::layout::*;
 use crate::{Error, Kernel, Machine, PAGE, checked_rights};
@@ -51,11 +50,29 @@ impl<M: Machine> Kernel<M> {
         self.handle_for(caller, obj, ObjectType::Memory)
     }
 
+    /// Adresse physique de la plage `[start, start + pages)` d'une mémoire
+    /// de périphérique, si elle ne touche aucune exclusion (`AccessDenied`
+    /// sinon). Seul lieu de ce contrôle : toute dérivation d'un `Device` ou
+    /// de la racine, et toute trame d'un `Device` donnée à une table de
+    /// pages ([`Kernel::frame_at`]), passent par lui.
+    pub(crate) fn device_range(&self, start: u64, pages: u64) -> Result<u64, Error> {
+        let end = pages
+            .checked_mul(PAGE)
+            .and_then(|len| start.checked_add(len))
+            .ok_or(Error::InvalidArgument)?;
+        if self.exclusions.touches(start, end) {
+            return Err(Error::AccessDenied);
+        }
+        Ok(start)
+    }
+
     /// `memory_derive(h, décalage, pages, droits, cache)` (11) → poignée.
     /// `DUPLICATE` sur `h` ; sous-plage de la source ; droits inclus dans
-    /// ceux de `h` (`DMA` ne vient donc jamais d'ailleurs que de l'arène) ;
-    /// `WC` sur une mémoire de périphérique seulement ; plage de la racine
-    /// des périphériques qui touche une exclusion : `AccessDenied`.
+    /// ceux de `h` (`DMA` ne vient donc jamais d'ailleurs que de l'arène),
+    /// sauf depuis la racine des périphériques, qui ne se projette pas
+    /// elle-même et donne à ses dérivées les droits demandés parmi
+    /// [`DEVICE_RIGHTS`] ; `WC` sur une mémoire de périphérique seulement ;
+    /// plage de périphérique qui touche une exclusion : `AccessDenied`.
     pub fn sys_memory_derive(
         &mut self,
         caller: u64,
@@ -70,9 +87,13 @@ impl<M: Machine> Kernel<M> {
             return Err(Error::WrongType);
         }
         let src = cap.object;
-        let rights = checked_rights(cap, rights)?;
-        memobj::sub_range(self.r(src + M_PAGES), offset, pages)?;
         let kind = self.mem_kind(src);
+        let rights = if kind == Kind::DeviceRoot {
+            device_root_rights(cap.rights, rights)?
+        } else {
+            checked_rights(cap, rights)?
+        };
+        memobj::sub_range(self.r(src + M_PAGES), offset, pages)?;
         let cache = memobj::cache_for(kind, cache)?;
         let (new_kind, base, held) = match kind {
             Kind::Anonymous => (Kind::Window, src, Some(src)),
@@ -81,11 +102,8 @@ impl<M: Machine> Kernel<M> {
                 let total = self.r(src + M_OFFSET) + offset;
                 return self.new_window(caller, root, total, pages, rights);
             }
-            Kind::Device => {
-                let start = self.r(src + M_BASE) + offset * PAGE;
-                if self.exclusions.touches(start, start + pages * PAGE) {
-                    return Err(Error::AccessDenied);
-                }
+            Kind::Device | Kind::DeviceRoot => {
+                let start = self.device_range(self.r(src + M_BASE) + offset * PAGE, pages)?;
                 (Kind::Device, start, None)
             }
             Kind::Arena | Kind::ReadOnlyRam => (kind, self.r(src + M_BASE) + offset * PAGE, None),
@@ -175,17 +193,17 @@ impl<M: Machine> Kernel<M> {
                 let src = self.r(obj + M_BASE);
                 self.release(src);
             }
-            Kind::Arena | Kind::Device | Kind::ReadOnlyRam => {}
+            Kind::Arena | Kind::Device | Kind::DeviceRoot | Kind::ReadOnlyRam => {}
         }
         self.free_record(obj);
     }
 
-    /// Déclare la racine des périphériques : une `Memory` `Device` qui
+    /// Déclare la racine des périphériques : une `Memory` `DeviceRoot` qui
     /// couvre `[0, 2^width)` (`width` : `MAXPHYADDR`, 13 à 52), privée des
     /// plages `excluded` (mémoire vive, micrologiciel, APIC local, arène),
     /// payée par la racine et tenue par le noyau, poignée à l'indice
-    /// `INIT_DEVICE_ROOT` sans `EXECUTE` ni `DMA`. Trop d'exclusions :
-    /// `Exhausted`, rien n'est posé.
+    /// `INIT_DEVICE_ROOT` avec les seuls [`DEVICE_ROOT_RIGHTS`]. Trop
+    /// d'exclusions : `Exhausted`, rien n'est posé.
     pub fn install_device_root(
         &mut self,
         width: u32,
@@ -199,17 +217,16 @@ impl<M: Machine> Kernel<M> {
             exclusions.add(start, end)?;
         }
         let root = self.root();
-        let obj = self.new_object(root, M_SIZE, ObjectType::Memory, Kind::Device as u64)?;
+        let obj = self.new_object(root, M_SIZE, ObjectType::Memory, Kind::DeviceRoot as u64)?;
         self.w(obj + M_PAGES, 1 << (width - 12));
         self.w(obj + M_CACHE, Cache::Uncached as u64);
         self.hold(obj);
-        let rights = Rights::valid_for(ObjectType::Memory).without(Rights::EXECUTE | Rights::DMA);
         let placed = self.insert_at(
             root,
             u64::from(INIT_DEVICE_ROOT),
             obj,
             ObjectType::Memory,
-            rights,
+            DEVICE_ROOT_RIGHTS,
         );
         self.unless_placed(obj, placed)?;
         self.exclusions = exclusions;
@@ -251,4 +268,19 @@ impl<M: Machine> Kernel<M> {
         }
         Ok(())
     }
+}
+
+/// Droits `bits` demandés pour une dérivée de la racine des périphériques
+/// tenue avec `held` : `DUPLICATE` exigé, droits parmi [`DEVICE_RIGHTS`]
+/// (`AccessDenied` sinon : jamais `EXECUTE` ni `DMA`), `InvalidArgument`
+/// hors des droits d'une `Memory`.
+fn device_root_rights(held: Rights, bits: u64) -> Result<Rights, Error> {
+    let rights = Rights::from_bits(bits).ok_or(Error::InvalidArgument)?;
+    if !rights.is_subset_of(Rights::valid_for(ObjectType::Memory)) {
+        return Err(Error::InvalidArgument);
+    }
+    if !held.contains(Rights::DUPLICATE) || !rights.is_subset_of(DEVICE_RIGHTS) {
+        return Err(Error::AccessDenied);
+    }
+    Ok(rights)
 }

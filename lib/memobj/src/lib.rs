@@ -33,7 +33,28 @@ pub enum Kind {
     Device = 3,
     /// Pages de mémoire vive données en lecture seule.
     ReadOnlyRam = 4,
+    /// La racine des périphériques : tout l'espace physique moins les
+    /// exclusions. Elle ne se projette jamais ; elle ne sert qu'à dériver
+    /// des `Device` (voir [`DEVICE_ROOT_RIGHTS`]).
+    DeviceRoot = 5,
 }
+
+/// Droits de la poignée de la racine des périphériques : dériver et
+/// déléguer. Ni `READ`, ni `WRITE`, ni `MAP` : elle couvre la mémoire vive
+/// (exclue, mais présente dans sa plage) et ne doit atteindre aucune table
+/// de pages telle quelle.
+pub const DEVICE_ROOT_RIGHTS: Rights = Rights::DUPLICATE
+    .union(Rights::TRANSFER)
+    .union(Rights::MANAGE);
+
+/// Droits que peut recevoir une dérivée de la racine des périphériques :
+/// une plage sûre (contrôlée contre les exclusions) se lit, s'écrit et se
+/// projette ; jamais `EXECUTE` (un registre n'est pas du code), jamais
+/// `DMA` (réservé à l'arène).
+pub const DEVICE_RIGHTS: Rights = Rights::READ
+    .union(Rights::WRITE)
+    .union(Rights::MAP)
+    .union(DEVICE_ROOT_RIGHTS);
 
 impl Kind {
     /// Genre de numéro `n`.
@@ -44,6 +65,7 @@ impl Kind {
             2 => Self::Arena,
             3 => Self::Device,
             4 => Self::ReadOnlyRam,
+            5 => Self::DeviceRoot,
             _ => return None,
         })
     }
@@ -74,13 +96,14 @@ impl Cache {
 }
 
 /// Mode de cache d'une dérivée de genre `kind` pour la valeur `requested`
-/// de `memory_derive` : sur `Device`, 0 `UC` ou 1 `WC` ; ailleurs, 0 seul
-/// (la mémoire vive est toujours `WB`). `InvalidArgument` sinon.
+/// de `memory_derive` (`kind` : genre de la source) : sur `Device` ou la
+/// racine des périphériques, 0 `UC` ou 1 `WC` ; ailleurs, 0 seul (la
+/// mémoire vive est toujours `WB`). `InvalidArgument` sinon.
 pub const fn cache_for(kind: Kind, requested: u64) -> Result<Cache, Error> {
     match (kind, requested) {
-        (Kind::Device, CACHE_UNCACHED) => Ok(Cache::Uncached),
-        (Kind::Device, CACHE_WRITE_COMBINING) => Ok(Cache::WriteCombining),
-        (Kind::Device, _) => Err(Error::InvalidArgument),
+        (Kind::Device | Kind::DeviceRoot, CACHE_UNCACHED) => Ok(Cache::Uncached),
+        (Kind::Device | Kind::DeviceRoot, CACHE_WRITE_COMBINING) => Ok(Cache::WriteCombining),
+        (Kind::Device | Kind::DeviceRoot, _) => Err(Error::InvalidArgument),
         (_, CACHE_UNCACHED) => Ok(Cache::WriteBack),
         _ => Err(Error::InvalidArgument),
     }

@@ -333,12 +333,19 @@ en extrait une sous-plage, avec des droits réduits et un mode de cache —
 donner à un pilote. Le noyau réserve au démarrage une **arène DMA** de
 16 Mio à adresses physiques connues, donnée à `init` avec le droit `DMA`
 (N2), et lui donne en lecture seule une copie des tables ACPI (N10).
-La racine des périphériques est une `Memory` `Device` qui couvre
-`[0, 2^MAXPHYADDR)` moins une liste d'exclusions tenue par le noyau :
-toute la mémoire vive de la carte, les régions du micrologiciel (genre
-`Firmware` de `BootInfo` version 7 : services d'exécution UEFI), la page
-de l'APIC local et l'arène DMA. Les régions `Reserved` restent
-dérivables : la carte UEFI y range la MMIO, dont l'ECAM.
+La racine des périphériques est une `Memory` de genre `DeviceRoot` qui
+couvre `[0, 2^MAXPHYADDR)` moins une liste d'exclusions tenue par le
+noyau : toute région de la carte qui n'est pas de la MMIO déclarée
+(mémoire vive, régions du micrologiciel — genre `Firmware` de `BootInfo`
+version 8 —, données du chargeur, noyau), la page de l'APIC local et
+l'arène DMA. Seules restent dérivables les régions `Reserved` (types
+UEFI `EfiMemoryMappedIO` et `EfiMemoryMappedIOPortSpace`) et les
+adresses absentes de la carte. Sa poignée ne porte que `DUPLICATE`,
+`TRANSFER` et `MANAGE` : elle ne se projette jamais elle-même ; ses
+dérivées (`Device`) reçoivent les droits demandés parmi `READ`, `WRITE`,
+`MAP`, `DUPLICATE`, `TRANSFER`, `MANAGE`. Le contrôle des exclusions est
+fait à chaque dérivation et à chaque trame de périphérique donnée à une
+table de pages (correction 0.4.1, 6.3).
 
 **Interruptions.** MSI / MSI-X uniquement — pas d'IOAPIC. `interrupt_create`
 (sur une capacité racine détenue par `init`) réserve un vecteur, dirigé
@@ -367,7 +374,7 @@ donne la décision et son coût si elle est fausse.
 | 16 | Étape 3, 13.8 : quotas « ajustables par l'utilisateur » ; 4.2 : fixés par le créateur avant le démarrage | aucun appel pour changer le quota, le budget, la bande ou le masque d'un processus lancé ; le réglage vaut au lancement suivant | l'utilisateur relance l'application pour qu'un nouveau quota s'applique |
 | 17 | N14 ne dit pas si l'affinité se fixe avant le démarrage | avant le démarrage, comme le budget et la bande | idem |
 | 20 | N10 : « une `Memory` couvrant les pages » des tables ACPI | copie des tables dans une `Memory` neuve, avec un index | quelques dizaines de Kio ; une projection des pages d'origine aurait exposé la mémoire vive voisine |
-| 22 | racine des périphériques « hors RAM » ; la carte de `BootInfo` range sous `Reserved` à la fois la MMIO (ECAM) et le code du micrologiciel | `BootInfo` v7 (la v6 est prise par 0.3.2) : genre `Firmware` (services d'exécution UEFI), exclu ; `Reserved` reste dérivable | un micrologiciel qui range de la MMIO sous un genre « runtime » la rend inaccessible |
+| 22 | racine des périphériques « hors RAM » ; la carte de `BootInfo` range sous `Reserved` à la fois la MMIO (ECAM) et le code du micrologiciel | `BootInfo` v7 (la v6 est prise par 0.3.2) : genre `Firmware` (services d'exécution UEFI), exclu ; `Reserved` reste dérivable. v8 (0.4.1) : `EfiReservedMemoryType` et les types inconnus passent dans `Firmware` ; seule la MMIO déclarée (types 11 et 12) reste `Reserved` | un micrologiciel qui range de la MMIO sous un genre « runtime » la rend inaccessible |
 | 29 | révocation par destruction « invalide toutes les poignées » sans coût dit | liste des poignées de chaque objet ; coût O(poignées) écrit | une destruction d'un objet très partagé ajoute de la latence aux interruptions (≈ 0,2 ms pour 10 000 poignées) |
 | 30 | N8 : `process_kill` tue les descendants ; que deviennent les enfants d'un processus qui sort normalement ? | rattachés à son parent | aucun |
 | 32 | bande « noyau » (N16) alors que le noyau n'a aucun fil | bande 0 réservée à `init` et à ce qu'il y place | aucun |
@@ -1875,8 +1882,9 @@ client avant 1.6.
     memory map incomplete` ou `… too many excluded ranges`) et démarre.
     Coût : aucun pilote sur une telle machine (les scénarios `truncate` et
     `unmapped` le montrent).
-  - *Exclusions* : régions `is_ram_like` et `Firmware`, page
-    d'`IA32_APIC_BASE` (même en x2APIC, où elle ne sert pas), arène
+  - *Exclusions* : toute région dont le genre n'est pas `Reserved`
+    (liste positive depuis 0.4.1 ; avant : `is_ram_like` et `Firmware`),
+    page d'`IA32_APIC_BASE` (même en x2APIC, où elle ne sert pas), arène
     (déjà dans `Usable`, ajoutée pour ne pas dépendre de la carte).
   - *`MAXPHYADDR` sans la réduction de TME* : une page au-delà de la
     largeur réduite ferait fauter son processus au jalon 1.5, pas le
@@ -1914,6 +1922,54 @@ client avant 1.6.
     des poignées ; les écrire seuls aurait livré du code mort. La tâche 2
     livre les deux crates et le compte des processeurs ; la tâche 3 les
     branche dans le noyau.
+- **Corrections du jalon 1.4 après relecture (0.4.1 et suivantes)** —
+  chacune avec sa décision et son coût.
+  - *La racine des périphériques se projetait telle quelle* (0.4.0,
+    critique) : sa poignée portait `READ`, `WRITE` et `MAP`, et
+    `memory_map` ne consultait pas les exclusions ; `memory_map(racine,
+    soi, racine des périphériques, va, trame du noyau, 1, RW)` réussissait
+    — toute la mémoire vive, le noyau, ses tables, l'APIC local étaient à
+    portée. Corrigé deux fois : (1) genre `DeviceRoot`, poignée réduite à
+    `DUPLICATE | TRANSFER | MANAGE`, aucune trame (`AccessDenied`) ; une
+    dérivation de la racine crée un nouvel objet `Device` qui reçoit les
+    droits demandés parmi `DEVICE_RIGHTS` (`READ`, `WRITE`, `MAP`,
+    `DUPLICATE`, `TRANSFER`, `MANAGE` ; jamais `EXECUTE` ni `DMA`) : la
+    racine est une fabrique, l'autorité qu'elle donne est celle qu'elle
+    représentait déjà (toute la MMIO), mais elle ne touche plus aucune
+    table de pages ; (2) le contrôle des exclusions est en un seul lieu,
+    `Kernel::device_range`, par où passent toute dérivation d'un `Device`
+    ou de la racine et toute trame de périphérique donnée à une table de
+    pages (`Kernel::frame_at`, seul chemin d'une `Memory` vers une
+    entrée). Fonctions qui font d'un objet une adresse physique ou une
+    projection, et leur contrôle : `frame_at` (`Anonymous`/`Window` :
+    trames de l'allocateur ; `Device` : `device_range` ; `DeviceRoot` :
+    refus ; `Arena` : l'arène, exclue de la racine ; `ReadOnlyRam` :
+    aucun créateur avant le jalon 1.5), `sys_memory_derive` (`Device`,
+    `DeviceRoot` : `device_range` ; `Arena` : sous-plage de l'arène ;
+    `Anonymous`/`Window` : fenêtre, pas d'adresse), `sys_memory_physical`
+    (`Arena` seule), `back_page` (`Anonymous`/`Window` seules). Preuves :
+    l'attaque exacte refusée (test de l'hôte et autotest `caps: ok`, sur
+    une page de l'allocateur et sur la racine des tables du noyau), une
+    `Memory` de périphérique posée à la main sur une plage exclue jamais
+    projetée, et une propriété : suites aléatoires de dérivations,
+    projections, protections et retraits sur la racine et ses dérivées,
+    aucune trame atteinte par une table dans une plage exclue. Coût : un
+    genre de plus ; une recherche dichotomique par page projetée de
+    périphérique.
+  - *`EfiReservedMemoryType` dérivable* (0.4.0) : de la mémoire vive que
+    le micrologiciel garde (reprise de veille, mémoire volée d'un
+    processeur graphique intégré) restait à portée d'un pilote.
+    `BootInfo` version 8 : le type 0 et tout type inconnu (OEM 0x70000000
+    et plus, système 0x80000000 et plus, à venir) sont `Firmware`, exclus
+    ; seuls `EfiMemoryMappedIO` (11) et `EfiMemoryMappedIOPortSpace` (12)
+    sont `Reserved`, dérivables, avec les adresses absentes de la carte
+    (où se trouvent d'ordinaire les BAR PCI). Le noyau exclut par liste
+    positive (tout genre autre que `Reserved`). Observé sous OVMF (q35,
+    carte relevée en 0.4.1) : l'ECAM à `0xE0000000` (256 Mio) est de type
+    0, donc désormais exclue ; la mémoire flash à `0xFFC00000` (4 Mio)
+    est de type 11. Coût : le jalon 1.7 devra rendre l'ECAM dérivable par
+    une autorisation explicite tirée de la table ACPI `MCFG` (plage retirée
+    des exclusions), au lieu de la trouver dans la carte.
 - **Silences et contradictions tranchés par les plans des jalons 1.4 à
   1.8 (6.3).** Numérotation commune avec les tableaux de 4.2, 4.3, 4.4,
   4.6 et 6.2 (et la décision 9 en 4.7).

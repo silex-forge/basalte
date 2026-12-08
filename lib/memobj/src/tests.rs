@@ -16,11 +16,40 @@ fn kinds_are_numbered() {
         (Kind::Arena, 2),
         (Kind::Device, 3),
         (Kind::ReadOnlyRam, 4),
+        (Kind::DeviceRoot, 5),
     ] {
         assert_eq!(k as u64, n);
         assert_eq!(Kind::from_u64(n), Some(k));
     }
-    assert_eq!(Kind::from_u64(5), None);
+    assert_eq!(Kind::from_u64(6), None);
+}
+
+#[test]
+fn the_device_root_only_derives_and_its_derivations_never_execute_nor_dma() {
+    // La poignée de la racine : dériver et déléguer, rien d'autre.
+    assert_eq!(
+        DEVICE_ROOT_RIGHTS,
+        Rights::DUPLICATE | Rights::TRANSFER | Rights::MANAGE
+    );
+    assert!(!DEVICE_ROOT_RIGHTS.contains(Rights::MAP));
+    assert!(!DEVICE_ROOT_RIGHTS.contains(Rights::READ));
+    assert!(!DEVICE_ROOT_RIGHTS.contains(Rights::WRITE));
+    // Ce qu'une dérivée de la racine peut recevoir.
+    assert_eq!(
+        DEVICE_RIGHTS,
+        Rights::READ
+            | Rights::WRITE
+            | Rights::MAP
+            | Rights::DUPLICATE
+            | Rights::TRANSFER
+            | Rights::MANAGE
+    );
+    assert!(!DEVICE_RIGHTS.contains(Rights::EXECUTE));
+    assert!(!DEVICE_RIGHTS.contains(Rights::DMA));
+    // Modes de cache d'une dérivée de la racine : ceux d'un périphérique.
+    assert_eq!(cache_for(Kind::DeviceRoot, 0), Ok(Cache::Uncached));
+    assert_eq!(cache_for(Kind::DeviceRoot, 1), Ok(Cache::WriteCombining));
+    assert_eq!(cache_for(Kind::DeviceRoot, 2), Err(Error::InvalidArgument));
 }
 
 #[test]
