@@ -15,7 +15,7 @@
     <p class="brand">
       <a href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><path class="logo-stone" d="M5 22 10 9.5 20 6.5 26.5 14.5 23.5 25.5 11.5 27.5Z"/><path class="logo-spark" d="M25 1.5l1.3 3.4 3.4 1.3-3.4 1.3L25 10.9l-1.3-3.4-3.4-1.3 3.4-1.3z"/></svg>Silex</a>
       <span class="sub">Manuel</span>
-      <span class="version">0.2.16</span>
+      <span class="version">0.2.17</span>
     </p>
     <nav class="site-nav" aria-label="Pages du manuel">
       <ul>
@@ -674,7 +674,7 @@
           <dt><code>ovmf.rs</code></dt>
           <dd><code>locate_ovmf</code> : variables d'environnement, puis emplacements connus ; l'erreur liste tous les chemins essayés.</dd>
           <dt><code>parallel.rs</code></dt>
-          <dd>Scénarios en parallèle : nombre de tâches par défaut (<code>default_jobs</code> : la moitié des cœurs, au moins un), lecture stricte de <code>--jobs</code> et de <code>SILEX_TEST_JOBS</code> (<code>parse_jobs</code>), ordre de lancement (<code>schedule</code> : scénarios <code>serial</code> seuls d'abord, puis, en même temps, chaque lent dans sa propre tâche, en plus des <var>j</var> tâches qui se partagent les autres), et <code>run_in_order</code>, qui répartit les scénarios entre les tâches et remet chaque résultat dans l'ordre de la sélection dès que ceux qui le précèdent sont connus. Chaque scénario a ses propres fichiers (partitions, variables UEFI), ce qu'un test vérifie ; QEMU ne partage rien d'autre (sortie série sur son propre tube, fichier temporaire de la partition <code>fat:rw:</code> unique, réseau utilisateur isolé).</dd>
+          <dd>Scénarios en parallèle : nombre de tâches par défaut (<code>default_jobs</code> : deux par cœur, un seul si le nombre de cœurs est inconnu ; mesures dans sa documentation), lecture stricte de <code>--jobs</code> et de <code>SILEX_TEST_JOBS</code> (<code>parse_jobs</code>), ordre de lancement (<code>schedule</code> : scénarios <code>serial</code> seuls d'abord, puis, en même temps, chaque lent dans sa propre tâche, en plus des <var>j</var> tâches qui se partagent les autres), et <code>run_in_order</code>, qui répartit les scénarios entre les tâches et remet chaque résultat dans l'ordre de la sélection dès que ceux qui le précèdent sont connus. Chaque scénario a ses propres fichiers (partitions, variables UEFI), ce qu'un test vérifie ; QEMU ne partage rien d'autre (sortie série sur son propre tube, fichier temporaire de la partition <code>fat:rw:</code> unique, réseau utilisateur isolé).</dd>
           <dt><code>timing.rs</code></dt>
           <dd>Durées : <code>seconds</code> (<samp>12,3 s</samp>) et <code>table</code>, le tableau <samp>==&gt; durées</samp> de <code>check</code>.</dd>
           <dt><code>qemu.rs</code></dt>

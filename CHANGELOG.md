@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.2.17 — 2026-12-08 · « Deux scénarios par cœur »
+
+- **Règle des tâches revue d'après des mesures** : `cargo xtask test`
+  lance par défaut deux scénarios par cœur disponible (un seul si le
+  nombre de cœurs est inconnu), au lieu de la moitié des cœurs. Sur
+  2 cœurs, l'ancienne règle n'en lançait qu'un, quatre fois plus lent.
+- **Mesures** (29 scénarios, machine réduite par `taskset`, durée totale
+  avec KVM / sans KVM) : 2 cœurs, 1 tâche 91,1 s / 75,6 s, 2 tâches
+  49,4 s / 38,9 s, 4 tâches 27,8 s / 26,8 s, 6 tâches 23,6 s / 24,8 s,
+  8 tâches 21,5 s / 25,2 s ; 4 cœurs, 1 tâche 90,7 s / 76,4 s, 4 tâches
+  26,1 s / 21,9 s, 8 tâches 17,5 s / 16,7 s. Sans KVM, le gain s'arrête
+  vers trois tâches par cœur ; deux par cœur en prennent presque tout et
+  laissent de la marge aux scénarios sensibles au temps.
+- **Stabilité** : à la nouvelle règle, 5 suites de suite dans chacune des
+  quatre configurations (2 et 4 cœurs, avec et sans KVM), toutes vertes
+ .
+- Test de la règle écrit avant elle (`default_jobs`), mesures dans sa
+  documentation ; README, guide de l'administrateur, guide du développeur
+  et référence mis à jour.
+
 ## 0.2.16 — 2026-12-08 · « Plan du jalon 1.3 »
 
 - **Plan du jalon 1.3** (exceptions, interruptions, minuterie) versé dans
