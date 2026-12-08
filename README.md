@@ -18,7 +18,7 @@ sable). Tout le système est localisable et multi-fil partout où c'est
 possible ; quand deux exigences s'opposent, l'ordre tranche : sécurité,
 performance, légèreté, qualité, stabilité, beauté.
 
-**État : 0.4.15 — jalon 1.5 en cours.** Les jalons 1.1 (démarrage), 1.2
+**État : 0.4.16 — jalon 1.5 en cours.** Les jalons 1.1 (démarrage), 1.2
 (mémoire du noyau), 1.3 (exceptions, interruptions, minuterie) et 1.4
 (objets du noyau et capacités), premiers des huit de l'étape 1, sont
 terminés : 0.1.0 est publiée sur GitHub, 0.2.5 (fin du jalon 1.2), 0.3.0
@@ -144,7 +144,7 @@ cas particuliers) :
 ```text
 BdsDxe: loading Boot0002 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
 BdsDxe: starting Boot0002 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
-silex 0.4.15
+silex 0.4.16
 memory: 249 MiB usable
 paging: lower half unmapped
 paging: physmap aliases checked (49 pages)
@@ -223,11 +223,12 @@ soit, et affichent toutes les erreurs ensemble, une par ligne.
 | `lib/heap/` | `silex-heap` | Tas par classes de taille sur une région virtuelle bornée, mémoire abstraite par un trait. |
 | `lib/paging/` | `silex-paging` | Adresses typées, tables de pages à 4 niveaux, projection de la mémoire physique. |
 | `lib/trap/` | `silex-trap` | Exceptions et interruptions sans matériel : cadre de trappe, décodage et description des exceptions, descripteurs de la GDT, du TSS et de l'IDT. |
-| `lib/abi/` | `silex-abi` | Interface figée entre le noyau et l'espace utilisateur : numéros d'appel système, erreurs, types d'objets, droits, poignées, messages. |
+| `lib/abi/` | `silex-abi` | Interface figée entre le noyau et l'espace utilisateur : numéros d'appel système, erreurs, types d'objets, droits, poignées, messages ; masquage des indices venus de l'espace utilisateur (`IndexClamp`). |
 | `lib/quota/` | `silex-quota` | Comptes de pages : limite, pages débitées, pages réservées aux comptes enfants ; réserve du noyau et compte racine. |
 | `lib/slab/` | `silex-slab` | Objets du noyau par compte, sur des pages de mémoire physique débitées au compte. |
 | `lib/cap/` | `silex-cap` | Objets du noyau et capacités : tables de poignées, droits, étiquettes, liste des poignées de chaque objet, fonctions d'appel système. |
 | `lib/memobj/` | `silex-memobj` | Objets `Memory` : genres, dérivation, modes de cache, arbre des pages, exclusions de la racine des périphériques. |
+| `lib/uspace/` | `silex-uspace` | Bornes de l'espace utilisateur et validation de toute plage `(adresse, longueur)` venue d'un processus, avant copie. |
 | `lib/cpufeat/` | `silex-cpufeat` | Décodage de `CPUID` : protections exigées (SMEP, SMAP, XSAVE), choix de `XCR0`, classe de la zone XSAVE. |
 | `lib/tsc/` | `silex-tsc` | Fréquence du TSC : mesure du chargeur autour de `Stall`, base de temps ; CPUID (feuille 0x15) retenu seulement d'accord avec elle ; bornes de vraisemblance. |
 | `lib/uart16550/` | `silex-uart16550` | Pilote du port série UART 16550. |

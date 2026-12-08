@@ -292,3 +292,29 @@ fn memory_access_cache_and_flag_values_are_frozen() {
     assert_eq!(USER_START, 0x1_0000);
     assert_eq!(USER_END, 0x0000_7FFF_FFFF_F000);
 }
+
+#[test]
+fn index_clamp_keeps_an_index_below_the_length() {
+    let c = Arithmetic;
+    assert_eq!(c.clamp(0, 1), Some(0));
+    assert_eq!(c.clamp(5, 80), Some(5));
+    assert_eq!(c.clamp(79, 80), Some(79));
+}
+
+#[test]
+fn index_clamp_refuses_an_index_at_or_beyond_the_length() {
+    let c = Arithmetic;
+    assert_eq!(c.clamp(80, 80), None);
+    assert_eq!(c.clamp(0, 0), None);
+    assert_eq!(c.clamp(usize::MAX, 80), None);
+    assert_eq!(c.clamp(usize::MAX, usize::MAX), None);
+    assert_eq!(c.clamp(usize::MAX - 1, usize::MAX), Some(usize::MAX - 1));
+}
+
+#[test]
+fn the_mask_is_all_ones_below_and_zero_at_or_above() {
+    assert_eq!(mask(3, 4), usize::MAX);
+    assert_eq!(mask(4, 4), 0);
+    assert_eq!(mask(usize::MAX, 4), 0);
+    assert_eq!(mask(0, 0), 0);
+}

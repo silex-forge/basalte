@@ -22,7 +22,7 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
-pub use silex_abi::{Error, Handle, ObjectType, Rights};
+pub use silex_abi::{Error, Handle, IndexClamp, ObjectType, Rights};
 pub use silex_quota::Account;
 pub use silex_slab::{FrameSource, PAGE, PhysMem};
 
@@ -37,9 +37,11 @@ mod sys;
 
 pub use aspace::Status;
 
-/// Ce que le noyau fournit : mémoire physique, trames, et l'invalidation
-/// de la TLB.
-pub trait Machine: PhysMem + FrameSource {
+/// Ce que le noyau fournit : mémoire physique, trames, l'invalidation de
+/// la TLB, et le masquage des indices venus de l'espace utilisateur
+/// (Spectre v1 : le noyau le fait en assembleur, l'hôte par
+/// l'arithmétique).
+pub trait Machine: PhysMem + FrameSource + IndexClamp {
     /// Retire de la TLB la traduction de la page `va` de l'espace de racine
     /// `root` : appelé après chaque entrée retirée ou réduite, avant que la
     /// trame ou l'adresse ne resservent.
@@ -579,12 +581,17 @@ impl<M: Machine> Kernel<M> {
 
     // ---- Tables de poignées ----
 
-    /// Case d'indice `index` de la table de `p`, si sa page existe.
+    /// Case d'indice `index` de la table de `p`, si elle a déjà été servie
+    /// (indice sous `P_NEXT_INDEX`, masqué après le contrôle : un indice
+    /// venu d'un processus ne sert jamais, même spéculativement, à lire
+    /// au-delà de la table) et si sa page existe.
     fn slot_of(&self, p: u64, index: u64) -> Option<u64> {
         let dir = self.r(p + P_DIR);
         if dir == 0 {
             return None;
         }
+        let next = self.r(p + P_NEXT_INDEX) as usize;
+        let index = self.machine.clamp(index as usize, next)? as u64;
         let page = self.r(dir + 8 * (index / SLOTS_PER_PAGE));
         (page != 0).then_some(page + SLOT * (index % SLOTS_PER_PAGE))
     }

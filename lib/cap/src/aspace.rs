@@ -9,7 +9,7 @@
 //! pas les projections, et ses trames ne reviennent qu'au dernier retrait
 //! (N9).
 
-use silex_abi::{ACCESS_WRITE, ObjectType, PROCESS_CREATED, Rights};
+use silex_abi::{ACCESS_EXECUTE, ACCESS_WRITE, ObjectType, PROCESS_CREATED, Rights};
 use silex_memobj::{
     self as memobj, Cache, Kind, PTE_TABLE, cache_of, check_access, frame_of, pte,
     rights_of_access, user_range,
@@ -214,6 +214,7 @@ impl<M: Machine> Kernel<M> {
         if access & ACCESS_WRITE != 0 && !self.writable(mem) {
             return Err(Error::AccessDenied);
         }
+        self.executable(mem, access)?;
         let end = user_range(va, pages)?;
         memobj::sub_range(self.r(mem + M_PAGES), offset, pages)?;
         if self.r(p + P_ASPACE) == 0 {
@@ -316,11 +317,13 @@ impl<M: Machine> Kernel<M> {
             let e = s + self.r(rec + MAP_PAGES) * PAGE;
             if s < end && va < e {
                 let allowed = Rights::from_bits(self.r(rec + MAP_ALLOWED)).unwrap_or(Rights::NONE);
+                let mem = self.r(rec + MAP_MEM);
                 if !wanted.is_subset_of(allowed)
-                    || access & ACCESS_WRITE != 0 && !self.writable(self.r(rec + MAP_MEM))
+                    || access & ACCESS_WRITE != 0 && !self.writable(mem)
                 {
                     return Err(Error::AccessDenied);
                 }
+                self.executable(mem, access)?;
                 covered += (e.min(end) - s.max(va)) / PAGE;
             }
             rec = self.r(rec + MAP_NEXT);
@@ -336,6 +339,19 @@ impl<M: Machine> Kernel<M> {
                 self.w(slot, pte(frame_of(e), access, cache_of(e)));
                 self.machine.invalidate(root, page);
             }
+        }
+        Ok(())
+    }
+
+    /// Contrôle d'une projection exécutable de `mem` : une `Memory` qu'on
+    /// ne peut plus projeter en écriture (genre `ReadOnlyRam`, ou source
+    /// scellée) peut l'être ; une `Memory` inscriptible attend le sceau
+    /// (compte des projections inscriptibles, tâche 5 du jalon 1.5) :
+    /// `NotSupported`. Jamais une trame à la fois inscriptible et
+    /// exécutable.
+    fn executable(&self, mem: u64, access: u64) -> Result<(), Error> {
+        if access & ACCESS_EXECUTE != 0 && self.writable(mem) {
+            return Err(Error::NotSupported);
         }
         Ok(())
     }

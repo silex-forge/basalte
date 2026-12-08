@@ -8,13 +8,13 @@ use core::sync::atomic::{AtomicU64, Ordering};
 
 use silex_acpi::{AcpiTables, MAX_ECAMS};
 use silex_boot_info::{MemoryKind, MemoryRegion, PHYS_OFFSET};
-use silex_cap::{FrameSource, Kernel, Machine, PhysMem, ProcessRef};
+use silex_cap::{FrameSource, IndexClamp, Kernel, Machine, PhysMem, ProcessRef};
 use silex_memobj::without;
 use silex_paging::{PhysAddr, VirtAddr};
 use silex_trap::{FIRST_FREE_VECTOR, LAST_MSI_VECTOR};
 
 use crate::sync::SpinLock;
-use crate::{apic, cpu, frames, heap, println, takeover, vmm};
+use crate::{apic, cpu, frames, heap, println, takeover, usercopy, vmm};
 
 /// La machine vue par `silex-cap` : mémoire physique par la projection
 /// physique, trames de l'allocateur.
@@ -56,6 +56,13 @@ impl FrameSource for KernelMachine {
 
     fn free_frame(&mut self, frame: u64) {
         frames::free(PhysAddr::new(frame), 0);
+    }
+}
+
+impl IndexClamp for KernelMachine {
+    #[inline]
+    fn clamp(&self, i: usize, len: usize) -> Option<usize> {
+        usercopy::Clamp.clamp(i, len)
     }
 }
 

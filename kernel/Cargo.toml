@@ -71,6 +71,7 @@ silex-memobj = { path = "../lib/memobj" }
 silex-paging = { path = "../lib/paging" }
 silex-quota = { path = "../lib/quota" }
 silex-trap = { path = "../lib/trap" }
+silex-uspace = { path = "../lib/uspace" }
 silex-tsc = { path = "../lib/tsc" }
 silex-uart16550 = { path = "../lib/uart16550" }
 

@@ -26,6 +26,13 @@ SECTIONS
     .text : ALIGN(4096)
     {
         __text_start = .;
+        /* Points d'entrée et de sortie du noyau (jalon 1.5), seuls dans
+         * leurs pages : ce sont les seules pages de texte projetées dans
+         * la vue utilisateur quand les tables du noyau sont isolées. */
+        __entry_text_start = .;
+        *(.entry.text .entry.text.*)
+        . = ALIGN(4096);
+        __entry_text_end = .;
         *(.text .text.*)
         __text_end = .;
     } :text

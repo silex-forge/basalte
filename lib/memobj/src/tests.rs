@@ -183,15 +183,16 @@ fn too_many_disjoint_exclusions_are_refused() {
 }
 
 #[test]
-fn an_access_needs_read_and_execute_waits_for_the_next_milestone() {
+fn an_access_needs_read_and_may_write_or_execute() {
     use silex_abi::{ACCESS_EXECUTE as X, ACCESS_READ as R, ACCESS_WRITE as W};
     assert_eq!(check_access(R), Ok(()));
     assert_eq!(check_access(R | W), Ok(()));
     assert_eq!(check_access(0), Err(Error::InvalidArgument));
     assert_eq!(check_access(W), Err(Error::InvalidArgument));
     assert_eq!(check_access(R | 8), Err(Error::InvalidArgument));
-    assert_eq!(check_access(R | X), Err(Error::NotSupported));
-    assert_eq!(check_access(R | W | X), Err(Error::NotSupported));
+    assert_eq!(check_access(R | X), Ok(()));
+    assert_eq!(check_access(R | W | X), Ok(()));
+    assert_eq!(check_access(X), Err(Error::InvalidArgument));
     assert_eq!(rights_of_access(R), silex_abi::Rights::READ);
     assert_eq!(
         rights_of_access(R | W),
@@ -200,12 +201,14 @@ fn an_access_needs_read_and_execute_waits_for_the_next_milestone() {
 }
 
 #[test]
-fn a_user_page_entry_is_present_user_never_executable_and_carries_its_cache_mode() {
-    use silex_abi::{ACCESS_READ as R, ACCESS_WRITE as W};
+fn a_user_page_entry_is_present_user_executable_only_when_asked_and_carries_its_cache_mode() {
+    use silex_abi::{ACCESS_EXECUTE as X, ACCESS_READ as R, ACCESS_WRITE as W};
     let f = 0x1234_5000;
-    // P (0), U (2), NX (63) toujours ; W (1) selon l'accès.
+    // P (0), U (2) toujours ; W (1) et NX (63) selon l'accès.
     assert_eq!(pte(f, R, Cache::WriteBack), f | 1 | 4 | 1 << 63);
     assert_eq!(pte(f, R | W, Cache::WriteBack), f | 1 | 2 | 4 | 1 << 63);
+    // Exécutable : sans NX (le sceau de `silex-cap` exclut W et X ensemble).
+    assert_eq!(pte(f, R | X, Cache::WriteBack), f | 1 | 4);
     // UC : PCD (4) et PWT (3), entrée 3 de la PAT.
     assert_eq!(pte(f, R, Cache::Uncached), f | 1 | 4 | 8 | 16 | 1 << 63);
     // WC : bit PAT d'une entrée de 4 Kio (7), entrée 4 de la PAT.

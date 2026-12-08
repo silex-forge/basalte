@@ -455,5 +455,33 @@ pub const EXIT_OUT_OF_MEMORY: u64 = 0xFFFF_FF02;
 pub const EXIT_KILLED: u64 = 0xFFFF_FF03;
 pub const EXIT_FAULT: u64 = 0xFFFF_FF04;
 
+/// Masquage d'un indice venu de l'espace utilisateur après son contrôle de
+/// borne (Spectre v1, « contournement de borne ») : `clamp(i, len)` rend
+/// `Some(i)` si `i < len`, `None` sinon, et l'indice rendu vaut 0 même
+/// pendant une exécution spéculative qui aurait pris la mauvaise branche
+/// du contrôle. Le noyau le met en œuvre par `cmp ; sbb ; and` en
+/// assembleur, que le compilateur ne peut pas supprimer en déduisant
+/// `i < len` ; l'hôte par [`Arithmetic`].
+pub trait IndexClamp {
+    fn clamp(&self, i: usize, len: usize) -> Option<usize>;
+}
+
+/// Masque de `i` contre `len` : tous les bits à 1 si `i < len`, 0 sinon
+/// (ce que calcule `cmp i, len ; sbb m, m`).
+pub const fn mask(i: usize, len: usize) -> usize {
+    if i < len { usize::MAX } else { 0 }
+}
+
+/// Mise en œuvre arithmétique de [`IndexClamp`] (hôte et tests).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Arithmetic;
+
+impl IndexClamp for Arithmetic {
+    fn clamp(&self, i: usize, len: usize) -> Option<usize> {
+        let m = mask(i, len);
+        (m != 0).then_some(i & m)
+    }
+}
+
 #[cfg(test)]
 mod tests;

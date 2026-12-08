@@ -227,14 +227,12 @@ pub fn free_all<M: PhysMem + FrameSource>(m: &mut M, root: u64, height: u32) {
 }
 
 /// Accès `access` d'une projection (`memory_map`, `memory_protect`) :
-/// lecture exigée (une page x86 présente se lit toujours), écriture
-/// permise ; exécution `NotSupported` jusqu'au jalon 1.5 ; tout autre bit
-/// `InvalidArgument`.
+/// lecture exigée (une page x86 présente se lit toujours), écriture et
+/// exécution permises (jamais les deux sur une même trame : règle du
+/// sceau, tenue par `silex-cap`) ; tout autre bit `InvalidArgument`.
 pub const fn check_access(access: u64) -> Result<(), Error> {
     if access & !(ACCESS_READ | ACCESS_WRITE | ACCESS_EXECUTE) != 0 || access & ACCESS_READ == 0 {
         Err(Error::InvalidArgument)
-    } else if access & ACCESS_EXECUTE != 0 {
-        Err(Error::NotSupported)
     } else {
         Ok(())
     }
@@ -290,12 +288,16 @@ const PTE_NO_EXECUTE: u64 = 1 << 63;
 pub const PTE_TABLE: u64 = PTE_PRESENT | PTE_WRITABLE | PTE_USER;
 
 /// Entrée de 4 Kio d'une page utilisateur vers `frame`, accès `access`
-/// (déjà vérifié), jamais exécutable à ce jalon. Mode de cache par l'indice
+/// (déjà vérifié) : inscriptible avec `ACCESS_WRITE`, exécutable (sans
+/// NX) avec `ACCESS_EXECUTE`. Mode de cache par l'indice
 /// PAT = 4·PAT + 2·PCD + PWT (SDM vol. 3A, table 14-11) : `WB` entrée 0,
 /// `UC` entrée 3 (`PCD|PWT`), `WC` entrée 4 (bit PAT, que le noyau
 /// programme à `WC`).
 pub const fn pte(frame: u64, access: u64, cache: Cache) -> u64 {
-    let mut e = (frame & PTE_ADDRESS) | PTE_PRESENT | PTE_USER | PTE_NO_EXECUTE;
+    let mut e = (frame & PTE_ADDRESS) | PTE_PRESENT | PTE_USER;
+    if access & ACCESS_EXECUTE == 0 {
+        e |= PTE_NO_EXECUTE;
+    }
     if access & ACCESS_WRITE != 0 {
         e |= PTE_WRITABLE;
     }

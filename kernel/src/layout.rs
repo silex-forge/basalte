@@ -66,3 +66,32 @@ const _: () = assert!(ACPI_WINDOW.is_multiple_of(PAGE_SIZE));
 pub const IOAPIC_WINDOW: u64 = ACPI_WINDOW + PAGE_SIZE;
 
 const _: () = assert!(IOAPIC_WINDOW.is_multiple_of(PAGE_SIZE));
+
+/// Zone d'entrée des cœurs (jalon 1.5) : 64 Mio au-dessus des piles de
+/// secours, dans la dernière entrée de la racine. Page 0 : paramètres
+/// d'entrée (`ENTRY_PARAMS`), en lecture seule. Cœur `i` à
+/// `cpu_entry(i)` : page 0 GDT et TSS, page 1 page d'entrée (bloc
+/// d'entrée sous `GS`, pile d'entrée jusqu'à la fin de la page), pages 2
+/// et 3 jamais projetées (gardes).
+pub const CPU_ENTRY_BASE: u64 = 0xFFFF_FFFF_E400_0000;
+
+/// Pas entre les zones de deux cœurs.
+pub const CPU_ENTRY_STRIDE: u64 = 4 * PAGE_SIZE;
+
+/// Page des paramètres d'entrée.
+pub const ENTRY_PARAMS: u64 = CPU_ENTRY_BASE;
+
+/// Début de la zone d'entrée du cœur `cpu`.
+pub const fn cpu_entry(cpu: u64) -> u64 {
+    CPU_ENTRY_BASE + (cpu + 1) * CPU_ENTRY_STRIDE
+}
+
+/// Page d'entrée du cœur `cpu` (base de `GS` dans le noyau).
+pub const fn entry_page(cpu: u64) -> u64 {
+    cpu_entry(cpu) + PAGE_SIZE
+}
+
+const _: () =
+    assert!(CPU_ENTRY_BASE >= IST_REGION_BASE + silex_trap::IST_STACKS as u64 * IST_STRIDE);
+// Zones de 256 cœurs au plus, sous la page de l'APIC local.
+const _: () = assert!(cpu_entry(256) <= XAPIC_BASE);

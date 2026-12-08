@@ -8,6 +8,8 @@ extern crate alloc;
 mod apic;
 mod console;
 mod cpu;
+mod dispatch;
+mod entry;
 mod exit;
 mod features;
 mod frames;
@@ -21,6 +23,8 @@ mod sync;
 mod takeover;
 mod timer;
 mod trap;
+mod usercopy;
+mod usertest;
 mod vmm;
 
 use core::fmt::Write;
@@ -126,6 +130,7 @@ pub extern "sysv64" fn _start(boot_info: *const BootInfo) -> ! {
     #[cfg(feature = "selftest-heap-guard")]
     selftest::heap_guard();
     trap::init_ist_stacks();
+    entry::init(&entry::Params::default());
     trap::self_test();
     println!("traps: ok");
     #[cfg(feature = "selftest-page-fault")]
@@ -165,6 +170,8 @@ pub extern "sysv64" fn _start(boot_info: *const BootInfo) -> ! {
     objects::self_test();
     println!("caps: ok");
     features::report();
+    usertest::run();
+    println!("entry: ok");
     #[cfg(feature = "selftest-quota")]
     objects::quota_exhaust(tsc_hz);
     println!("boot: ok");

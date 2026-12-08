@@ -61,6 +61,12 @@ impl FrameSource for TestMachine {
     }
 }
 
+impl IndexClamp for TestMachine {
+    fn clamp(&self, i: usize, len: usize) -> Option<usize> {
+        silex_abi::Arithmetic.clamp(i, len)
+    }
+}
+
 impl Machine for TestMachine {
     fn invalidate(&mut self, root: u64, va: u64) {
         self.flushed.push((root, va));
@@ -2103,4 +2109,98 @@ fn a_sealed_memory_is_never_writable_again_through_any_window() {
     k.sys_memory_map(&root, 1, ww, VA + 16 * PAGE, 0, 1, R)
         .unwrap();
     assert!(k.flags(src) & FLAG_SEALED != 0, "sceau posé sur la source");
+}
+
+// ---- Projections exécutables (jalon 1.5, tâche 2) ----
+
+/// Trame prise à la machine simulée, hors de tout compte, comme une page
+/// que le noyau remplit puis expose en lecture seule.
+fn outside_frame(k: &mut Kernel<TestMachine>) -> u64 {
+    k.machine.alloc_frame().unwrap()
+}
+
+#[test]
+fn a_read_only_memory_maps_executable_without_write_or_nx() {
+    let mut k = kernel(256);
+    let root = k.root();
+    let frame = outside_frame(&mut k);
+    let rights = Rights::READ | Rights::EXECUTE | Rights::MAP;
+    let m = k.read_only_memory(&root, frame, 1, rights).unwrap();
+    let child = k.sys_process_create(&root, 16, 1, 0, 0).unwrap();
+    let cp = k.process_of(&root, child).unwrap();
+    assert_eq!(k.sys_memory_map(&root, child, m, VA, 0, 1, R | X), Ok(()));
+    let e = k.translate(&cp, VA).unwrap();
+    assert_eq!(silex_memobj::frame_of(e), frame);
+    assert_eq!(e & (1 << 63), 0, "exécutable : pas de NX");
+    assert_eq!(e & 2, 0, "jamais inscriptible");
+    assert_eq!(e & 4, 4, "page utilisateur");
+    // L'écriture est refusée par le genre.
+    assert_eq!(
+        k.sys_memory_map(&root, child, m, VA + PAGE, 0, 1, R | W),
+        Err(Error::AccessDenied)
+    );
+    k.put(cp);
+    k.put(root);
+}
+
+#[test]
+fn a_read_only_memory_never_carries_write_or_dma() {
+    let mut k = kernel(256);
+    let root = k.root();
+    let frame = outside_frame(&mut k);
+    for extra in [Rights::WRITE, Rights::DMA] {
+        assert_eq!(
+            k.read_only_memory(&root, frame, 1, Rights::READ | extra),
+            Err(Error::InvalidArgument)
+        );
+    }
+    assert_eq!(
+        k.read_only_memory(&root, frame, 0, Rights::READ),
+        Err(Error::InvalidArgument)
+    );
+    k.put(root);
+}
+
+#[test]
+fn a_read_only_memory_without_execute_is_not_mapped_executable() {
+    let mut k = kernel(256);
+    let root = k.root();
+    let frame = outside_frame(&mut k);
+    let m = k
+        .read_only_memory(&root, frame, 1, Rights::READ | Rights::MAP)
+        .unwrap();
+    let me = u64::from(silex_abi::INIT_SELF);
+    assert_eq!(
+        k.sys_memory_map(&root, me, m, VA, 0, 1, R | X),
+        Err(Error::AccessDenied)
+    );
+    assert_eq!(k.sys_memory_map(&root, me, m, VA, 0, 1, R), Ok(()));
+    let e = k.translate(&root, VA).unwrap();
+    assert_ne!(e & (1 << 63), 0, "non exécutable");
+    k.put(root);
+}
+
+#[test]
+fn a_writable_memory_is_not_mapped_executable_before_the_seal_exists() {
+    let mut k = kernel(256);
+    let root = k.root();
+    let me = u64::from(silex_abi::INIT_SELF);
+    let m = k.sys_memory_create(&root, 1, 0, 0).unwrap();
+    assert_eq!(
+        k.sys_memory_map(&root, me, m, VA, 0, 1, R | X),
+        Err(Error::NotSupported)
+    );
+    k.put(root);
+}
+
+#[test]
+fn an_index_past_the_served_ones_finds_no_slot() {
+    let mut k = kernel(256);
+    let root = k.root();
+    let next = k.r(root.0 + P_NEXT_INDEX);
+    assert!(k.slot_of(root.0, next - 1).is_some());
+    // La page existe encore au-delà : seul le contrôle d'indice refuse.
+    assert_eq!(k.slot_of(root.0, next), None);
+    assert_eq!(k.slot_of(root.0, u64::from(u32::MAX)), None);
+    k.put(root);
 }

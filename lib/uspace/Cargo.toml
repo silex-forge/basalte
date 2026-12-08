@@ -1,0 +1,15 @@
+[package]
+name = "silex-uspace"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "Espace utilisateur sans matériel : bornes et validation des plages venues des processus, table des projections, cache de PCID, pages du noyau permises dans la vue utilisateur, placement aléatoire (no_std)"
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+silex-abi = { path = "../abi" }

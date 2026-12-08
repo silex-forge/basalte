@@ -1,15 +1,16 @@
 //! Exceptions et interruptions : GDT complète et TSS, piles de secours
-//! (IST), IDT de 256 portes, points d'entrée en assembleur et chemin commun,
-//! répartition par vecteur, autotest du point d'arrêt.
+//! (IST), IDT de 256 portes, répartition par vecteur des trappes venues de
+//! l'anneau 0, autotest du point d'arrêt. Les points d'entrée en
+//! assembleur sont dans `entry` (jalon 1.5), avec ceux de l'anneau 3.
 //!
-//! Chemin d'une trappe : le processeur empile `ss`, `rsp`, `rflags`, `cs`,
+//! Chemin d'une trappe venue de l'anneau 0 : le processeur empile `ss`, `rsp`, `rflags`, `cs`,
 //! `rip` (et un code d'erreur pour certaines exceptions) sur la pile
 //! courante, ou sur une pile de secours si la porte en désigne une, masque
 //! les interruptions (porte d'interruption) et saute au point d'entrée du
 //! vecteur. Celui-ci empile un code d'erreur nul si le processeur n'en a pas
 //! empilé, puis le numéro du vecteur, et rejoint le chemin commun, qui
 //! empile les 15 registres généraux : la pile forme alors un [`TrapFrame`],
-//! dont l'adresse est passée à [`trap`]. Au retour, le chemin commun
+//! dont l'adresse est passée à [`kernel_trap`]. Au retour, le chemin commun
 //! restaure les registres, retire vecteur et code d'erreur, et `iretq`
 //! reprend le code interrompu.
 //!
@@ -18,7 +19,7 @@
 //! ne peut donc survenir pendant sa tenue sur ce cœur, mais une exception
 //! le peut : elle finit en panique, qui n'emploie que l'UART en direct.
 
-use core::arch::{asm, global_asm};
+use core::arch::asm;
 use core::cell::UnsafeCell;
 use core::mem::size_of;
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -27,13 +28,13 @@ use silex_arch::PAGE_SIZE;
 use silex_boot_info::KERNEL_STACK_GUARD;
 use silex_paging::VirtAddr;
 use silex_trap::{
-    BREAKPOINT, DOUBLE_FAULT, ERROR_CODE_VECTORS, GDT_ENTRIES, IST_STACKS, KERNEL_CODE_SELECTOR,
-    KERNEL_DATA_SELECTOR, MACHINE_CHECK, NMI, PAGE_FAULT, TSS_SELECTOR, TrapFrame, Tss, VectorKind,
-    classify, describe, exception, gdt, interrupt_gate, is_stack_overflow, ist_index,
+    BREAKPOINT, DOUBLE_FAULT, GDT_ENTRIES, IST_STACKS, KERNEL_CODE_SELECTOR, KERNEL_DATA_SELECTOR,
+    MACHINE_CHECK, NMI, PAGE_FAULT, TSS_SELECTOR, TrapFrame, Tss, VectorKind, classify, describe,
+    exception, gdt, interrupt_gate, is_stack_overflow, ist_index,
 };
 
 use crate::layout::{IST_REGION_BASE, IST_STACK_PAGES, IST_STRIDE};
-use crate::{apic, cpu, frames, physmap, takeover, timer, vmm};
+use crate::{apic, cpu, entry, frames, physmap, takeover, timer, usercopy, vmm};
 
 /// Donnée statique que le noyau écrit pendant le démarrage et que le
 /// processeur lit (GDT, TSS, IDT).
@@ -84,108 +85,6 @@ impl DescriptorTablePointer {
     }
 }
 
-// Points d'entrée : un par vecteur, nommés `silex_trap_entry_<h>_<l>`
-// (vecteur = 16 h + l), alignés sur 16 octets. Les vecteurs de
-// `ERROR_CODE_VECTORS` reçoivent un code d'erreur du processeur ; les autres
-// en empilent un nul, pour que le cadre ait toujours le même format. Une
-// table de leurs adresses (`silex_trap_entries`) sert à remplir l'IDT.
-global_asm!(
-    ".pushsection .text.silex_trap,\"ax\",@progbits",
-    ".macro silex_trap_entry hi, lo",
-    ".p2align 4",
-    "silex_trap_entry_\\hi\\()_\\lo:",
-    ".if ((\\hi*16+\\lo) == {e0}) || ((\\hi*16+\\lo) == {e1}) || ((\\hi*16+\\lo) == {e2}) || ((\\hi*16+\\lo) == {e3}) || ((\\hi*16+\\lo) == {e4}) || ((\\hi*16+\\lo) == {e5}) || ((\\hi*16+\\lo) == {e6}) || ((\\hi*16+\\lo) == {e7}) || ((\\hi*16+\\lo) == {e8}) || ((\\hi*16+\\lo) == {e9})",
-    ".else",
-    "push 0",
-    ".endif",
-    "push (\\hi*16+\\lo)",
-    "jmp silex_trap_common",
-    ".endm",
-    ".irp hi, 0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15",
-    ".irp lo, 0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15",
-    "silex_trap_entry \\hi, \\lo",
-    ".endr",
-    ".endr",
-    // Chemin commun : registres sauvés dans l'ordre inverse des champs de
-    // `TrapFrame`, puis `trap(rsp)`. La pile est alignée sur 16 octets à
-    // l'appel : le processeur l'a alignée avant d'empiler son cadre, et
-    // les 22 mots empilés en tout font 176 octets.
-    ".p2align 4",
-    "silex_trap_common:",
-    "push rax",
-    "push rbx",
-    "push rcx",
-    "push rdx",
-    "push rsi",
-    "push rdi",
-    "push rbp",
-    "push r8",
-    "push r9",
-    "push r10",
-    "push r11",
-    "push r12",
-    "push r13",
-    "push r14",
-    "push r15",
-    "mov rdi, rsp",
-    "cld",
-    "call {trap}",
-    "pop r15",
-    "pop r14",
-    "pop r13",
-    "pop r12",
-    "pop r11",
-    "pop r10",
-    "pop r9",
-    "pop r8",
-    "pop rbp",
-    "pop rdi",
-    "pop rsi",
-    "pop rdx",
-    "pop rcx",
-    "pop rbx",
-    "pop rax",
-    "add rsp, 16",
-    "iretq",
-    ".popsection",
-    ".pushsection .rodata.silex_trap,\"a\",@progbits",
-    ".p2align 3",
-    ".globl silex_trap_entries",
-    ".hidden silex_trap_entries",
-    "silex_trap_entries:",
-    ".irp hi, 0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15",
-    ".irp lo, 0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15",
-    ".quad silex_trap_entry_\\hi\\()_\\lo",
-    ".endr",
-    ".endr",
-    ".popsection",
-    e0 = const ERROR_CODE_VECTORS[0],
-    e1 = const ERROR_CODE_VECTORS[1],
-    e2 = const ERROR_CODE_VECTORS[2],
-    e3 = const ERROR_CODE_VECTORS[3],
-    e4 = const ERROR_CODE_VECTORS[4],
-    e5 = const ERROR_CODE_VECTORS[5],
-    e6 = const ERROR_CODE_VECTORS[6],
-    e7 = const ERROR_CODE_VECTORS[7],
-    e8 = const ERROR_CODE_VECTORS[8],
-    e9 = const ERROR_CODE_VECTORS[9],
-    trap = sym trap,
-);
-const _: () = assert!(ERROR_CODE_VECTORS.len() == 10);
-
-unsafe extern "C" {
-    /// Adresses des points d'entrée, par vecteur (`.rodata`).
-    static silex_trap_entries: [u64; VECTORS];
-}
-
-/// Adresse du point d'entrée du vecteur `vector`.
-fn entry(vector: usize) -> u64 {
-    // SAFETY: `silex_trap_entries` est une table de 256 mots en lecture
-    // seule, écrite par l'assembleur ci-dessus et jamais modifiée ;
-    // l'indexation est bornée (panique au-delà de 255).
-    unsafe { silex_trap_entries[vector] }
-}
-
 /// Charge la GDT complète (code et données du noyau, données et code
 /// utilisateur, TSS), recharge les registres de segment, puis le TSS, et
 /// l'IDT dont chaque porte mène à son point d'entrée, sur la pile courante.
@@ -201,7 +100,7 @@ pub fn load() {
         GDT.as_ptr().write(gdt(TSS.as_ptr() as u64));
         let idt = &mut *IDT.as_ptr();
         for (vector, gate) in idt.iter_mut().enumerate() {
-            *gate = interrupt_gate(entry(vector), KERNEL_CODE_SELECTOR, 0);
+            *gate = interrupt_gate(entry::vector_entry(vector), KERNEL_CODE_SELECTOR, 0);
         }
     }
     load_gdt();
@@ -300,7 +199,11 @@ pub fn init_ist_stacks() {
 
 /// Fait passer la porte `vector` sur la pile de secours `ist`.
 fn set_ist(vector: u8, ist: u8) {
-    let [low, _] = interrupt_gate(entry(usize::from(vector)), KERNEL_CODE_SELECTOR, ist);
+    let [low, _] = interrupt_gate(
+        entry::vector_entry(usize::from(vector)),
+        KERNEL_CODE_SELECTOR,
+        ist,
+    );
     // SAFETY: `IDT` statique, un seul cœur, interruptions masquées ; le mot
     // bas de la porte (qui porte le champ IST) est écrit d'un seul accès
     // aligné de 8 octets : le processeur lit l'ancienne porte ou la
@@ -311,16 +214,29 @@ fn set_ist(vector: u8, ist: u8) {
     }
 }
 
-/// Fonction Rust du chemin commun : `frame` est le cadre de la trappe, sur
-/// la pile où le processeur l'a empilée. Battement de la minuterie :
-/// `timer::tick` ; interruption parasite : comptée, sans fin d'interruption
-/// (SDM vol. 3A, 13.9) ; point d'arrêt attendu par l'autotest : relevé ;
-/// tout le reste : panique décrite.
-extern "sysv64" fn trap(frame: &mut TrapFrame) {
+/// Écrit `TSS.RSP0`, sommet de la pile d'entrée : une interruption ou une
+/// exception venue de l'anneau 3 y empile son cadre.
+pub fn set_rsp0(top: u64) {
+    // SAFETY: un seul cœur, interruptions masquées, aucune entrée depuis
+    // l'anneau 3 n'a encore eu lieu : le processeur ne lit pas `RSP0`
+    // pendant l'écriture. Écriture volatile d'un champ du TSS statique,
+    // aligné sur 4 octets (`packed(4)`) : `write_unaligned`.
+    unsafe {
+        let rsp = &raw mut (*TSS.as_ptr()).rsp;
+        rsp.cast::<u64>().write_unaligned(top);
+    }
+}
+
+/// Fonction Rust d'une trappe venue de l'anneau 0 : `frame` est le cadre
+/// de la trappe, sur la pile où le processeur l'a empilée. Interruptions :
+/// [`interrupt`] ; point d'arrêt attendu par l'autotest : relevé ; faute
+/// de page d'une copie utilisateur : reprise (`usercopy::fixup`) ; tout le
+/// reste : panique décrite.
+pub extern "sysv64" fn kernel_trap(frame: &mut TrapFrame) {
     // Le point d'entrée a empilé un numéro de 0 à 255, à sa place même
     // quand le cadre est décalé.
     let vector = frame.vector as u8;
-    let kind = classify(vector, apic::in_service(vector));
+    let kind = kind_of(vector);
     // Interruption matérielle sur un vecteur d'exception (16 à 31) : elle
     // arrive sans code d'erreur, le cadre peut être décalé ; rien n'en est
     // lu.
@@ -331,11 +247,10 @@ extern "sysv64" fn trap(frame: &mut TrapFrame) {
     if !(&raw const *frame as usize).is_multiple_of(16) {
         panic!("traps: misaligned trap frame (vector {vector})");
     }
+    if interrupt(kind) {
+        return;
+    }
     match kind {
-        VectorKind::Timer => timer::tick(),
-        VectorKind::Spurious => {
-            SPURIOUS.fetch_add(1, Ordering::Relaxed);
-        }
         VectorKind::Exception
             if vector == BREAKPOINT && BREAKPOINT_EXPECTED.swap(false, Ordering::SeqCst) =>
         {
@@ -343,8 +258,42 @@ extern "sysv64" fn trap(frame: &mut TrapFrame) {
             BREAKPOINT_CS.store(frame.cs, Ordering::SeqCst);
             BREAKPOINT_RAX.store(frame.rax, Ordering::SeqCst);
         }
+        // Faute de page d'une copie vers ou depuis l'espace utilisateur :
+        // reprise au point de reprise de la copie (`BadAddress`).
+        VectorKind::Exception if vector == PAGE_FAULT => {
+            match usercopy::fixup(frame.rip, cpu::cr2()) {
+                Some(resume) => frame.rip = resume,
+                None => fatal(frame),
+            }
+        }
         _ => fatal(frame),
     }
+}
+
+/// Sert l'interruption de genre `kind`, d'où qu'elle vienne : battement de
+/// la minuterie, interruption parasite (comptée, sans fin d'interruption,
+/// SDM vol. 3A, 13.9). Faux si ce n'est pas une interruption servie ici.
+pub fn interrupt(kind: VectorKind) -> bool {
+    match kind {
+        VectorKind::Timer => timer::tick(),
+        VectorKind::Spurious => {
+            SPURIOUS.fetch_add(1, Ordering::Relaxed);
+        }
+        _ => return false,
+    }
+    true
+}
+
+/// Genre du vecteur `vector`, d'après l'APIC local.
+pub fn kind_of(vector: u8) -> VectorKind {
+    classify(vector, apic::in_service(vector))
+}
+
+/// Fonction Rust des vecteurs à pile de secours (NMI, double faute,
+/// erreur machine), venus de l'un ou l'autre anneau : jamais `GS`, `CR3`
+/// déjà sur la vue du noyau. Toutes trois sont fatales.
+pub extern "sysv64" fn ist_trap(frame: &mut TrapFrame) {
+    fatal(frame)
 }
 
 /// Panique qui décrit la trappe `frame` ; une faute de page ou une double

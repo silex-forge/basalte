@@ -126,7 +126,18 @@ impl<M: Machine> Kernel<M> {
         obj: u64,
         otype: ObjectType,
     ) -> Result<u64, Error> {
-        match self.insert(caller, obj, otype, Rights::for_creator(otype), 0) {
+        self.handle_with(caller, obj, otype, Rights::for_creator(otype))
+    }
+
+    /// Comme [`Kernel::handle_for`], avec les droits `rights`.
+    pub(crate) fn handle_with(
+        &mut self,
+        caller: u64,
+        obj: u64,
+        otype: ObjectType,
+        rights: Rights,
+    ) -> Result<u64, Error> {
+        match self.insert(caller, obj, otype, rights, 0) {
             Ok(h) => Ok(u64::from(h.raw())),
             Err(e) => {
                 self.w(obj + REFS, 1);

@@ -1,5 +1,62 @@
 # Changelog
 
+## 0.4.16 — 2026-12-08 · « Entrée et sortie de l'anneau 3 »
+
+Jalon 1.5, tâche 2.
+
+- **Points d'entrée et de sortie** (`kernel/src/entry.rs`, section
+  `.entry.text`, bornée par `__entry_text_start` et `__entry_text_end`) :
+  les 256 points d'entrée des vecteurs y passent depuis `trap.rs` ; venue
+  de l'anneau 3, le chemin fait `clac`, `swapgs`, `lfence`, recopie le
+  cadre de la pile d'entrée vers la `TrapFrame` du fil courant et passe sur
+  la pile du cœur ; `syscall` range un cadre synthétique (vecteur 256).
+  Sortie par `sysretq` (cadre de `syscall`, `rip` sous `USER_TOP`) ou par
+  `iretq` (cadre recopié sur la pile d'entrée, `cs` et `ss` forcés à ceux
+  de l'anneau 3) ; `rflags` assaini dans les deux cas ; `verw` en dernière
+  instruction s'il est demandé. Chemin propre aux piles de secours, sans
+  `GS`. `clac` aussi à toute entrée depuis l'anneau 0.
+- **Zone d'entrée** (`CPU_ENTRY_BASE` = `0xFFFF_FFFF_E400_0000`) : page
+  des paramètres d'entrée en lecture seule (choix de protection, tous nuls
+  avant la tâche 3), page d'entrée du cœur 0 (bloc sous `GS`, pile
+  d'entrée), `TSS.RSP0` fixe ; MSR `STAR`, `LSTAR`, `FMASK`, `GS_BASE`,
+  `KERNEL_GS_BASE`, `EFER.SCE`.
+- **`silex-uspace`** (nouvelle crate, sans `unsafe`) : bornes de l'espace
+  utilisateur, `user_range`, `is_user_address`.
+- **Copies** (`kernel/src/usercopy.rs`) : `stac`, `rep movsb`, `clac`,
+  table des exceptions ; une faute de page de l'anneau 0 sur une adresse
+  utilisateur à une instruction de copie rend `BadAddress`, toute autre
+  reste une panique.
+- **Spectre v1** : `IndexClamp` dans `silex-abi` (`mask`, `Arithmetic`) ;
+  le noyau la fait en `cmp`, `sbb`, `and` ; `silex-cap` masque chaque
+  indice de poignée après son contrôle (`Machine: IndexClamp`), et refuse
+  désormais un indice au-delà des cases déjà servies.
+- **Projections exécutables** : `check_access` permet `EXECUTE`, `pte`
+  omet NX pour une page exécutable ; `silex-cap` n'en permet que d'une
+  `Memory` qui ne peut plus être projetée en écriture (`ReadOnlyRam`,
+  nouvelle fonction `read_only_memory`), `NotSupported` sinon en
+  attendant le sceau (tâche 5).
+- **Autotest de l'anneau 3** (`kernel/src/usertest.rs`, ligne
+  `entry: ok`, exigée par `boot` et `big-memory`) : deux `syscall`
+  vérifiés, copies et SMAP (lecture sans `stac` qui faute), faute de page
+  sur une page du noyau et `#GP` de `hlt` reçus depuis l'anneau 3,
+  battement de la minuterie reçu depuis l'anneau 3 ; tout est rendu.
+- **Faits vérifiés** : `SYSRET` et `IRET` lèvent `#GP(0)` sur un `rip`
+  non canonique, avant de quitter l'anneau 0 (SDM vol. 2, transcription
+  felixcloutier) : la sortie refuse tout `rip` hors de l'espace
+  utilisateur.
+- **Venue de l'anneau 3 reconnue au sélecteur exact** (`cs` = 0x23 sur
+  16 bits) : une interruption sur un vecteur d'exception à code d'erreur
+  décale le cadre, et `rsp + 24` est alors `rflags` (bit 5 toujours nul) ;
+  le scénario `interrupt-17` l'a montré avec le seul test des deux bits
+  bas. Le chemin des piles de secours ne bascule `CR3` qu'en mode isolé :
+  le scénario `stack-overflow` a fini en triple faute quand la racine du
+  noyau avait le bit 12 levé.
+- **Preuves** : rouge d'abord (E0425, E0599) ; mutations tuées : `stac`
+  retiré de la copie, `hlt` remplacé par `nop`, `CR4.SMAP` jamais levé,
+  `rbx` non rétabli par `sysretq`, `swapgs` de sortie retiré (double
+  faute), comparaison du masquage inversée, contrôle d'indice retiré
+  dans `slot_of`.
+
 ## 0.4.15 — 2026-12-08 · « Processeur : SMEP, SMAP, XSAVE exigés »
 
 Jalon 1.5, tâche 1.

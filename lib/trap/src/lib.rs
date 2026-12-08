@@ -68,6 +68,9 @@ const _: () = assert!(size_of::<TrapFrame>() == TRAP_FRAME_SIZE);
 
 // --- Exceptions ------------------------------------------------------------
 
+/// Vecteur de la faute de protection générale (`#GP`).
+pub const GENERAL_PROTECTION: u8 = 13;
+
 /// Vecteur de la double faute (`#DF`).
 pub const DOUBLE_FAULT: u8 = 8;
 /// Vecteur de l'interruption non masquable.

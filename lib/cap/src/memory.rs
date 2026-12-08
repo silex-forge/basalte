@@ -302,6 +302,33 @@ impl<M: Machine> Kernel<M> {
         self.unless_placed(obj, placed)
     }
 
+    /// Mémoire vive en lecture seule (`ReadOnlyRam`) de `pages` pages à
+    /// `base`, que le noyau a remplie et ne réécrit plus : objet payé par
+    /// `p`, poignée dans sa table avec `rights` (jamais `WRITE` ni `DMA`,
+    /// `InvalidArgument` sinon ; au moins une page). Ses trames ne sont
+    /// pas rendues à sa mort : elles restent au noyau.
+    pub fn read_only_memory(
+        &mut self,
+        p: &ProcessRef,
+        base: u64,
+        pages: u64,
+        rights: Rights,
+    ) -> Result<u64, Error> {
+        let p = self.live(p)?;
+        if pages == 0
+            || rights.contains(Rights::WRITE)
+            || rights.contains(Rights::DMA)
+            || !rights.is_subset_of(Rights::valid_for(ObjectType::Memory))
+        {
+            return Err(Error::InvalidArgument);
+        }
+        let obj = self.new_object(p, M_SIZE, ObjectType::Memory, Kind::ReadOnlyRam as u64)?;
+        self.w(obj + M_PAGES, pages);
+        self.w(obj + M_BASE, base);
+        self.w(obj + M_CACHE, Cache::WriteBack as u64);
+        self.handle_with(p, obj, ObjectType::Memory, rights)
+    }
+
     /// Un objet de départ tenu par le noyau qui n'a pas trouvé son indice
     /// meurt aussitôt.
     pub(crate) fn unless_placed<T>(
