@@ -114,6 +114,9 @@ pub mod layout {
     pub const FLAG_SEALED: u64 = 1 << 50;
     /// Drapeau : processus mort (table et espace rendus).
     pub const FLAG_DEAD: u64 = 1 << 49;
+    /// Drapeau d'un processus : il meurt (sortie ou faute), plus aucun de
+    /// ses fils n'est élu (état `Dying` du plan ; tâche 7 : démontage).
+    pub const FLAG_DYING: u64 = 1 << 51;
 
     // `Process` : compte, têtes du slab, table de poignées, état.
     pub const P_LIMIT: u64 = 40;
@@ -131,7 +134,10 @@ pub mod layout {
     pub const P_MAP_COUNT: u64 = 144;
     pub const P_BAND: u64 = 152;
     pub const P_MAP_INDEX: u64 = 160;
-    pub const P_SIZE: u64 = P_MAP_INDEX + 8 * MAP_INDEX_PAGES;
+    /// Fils vivants (créés, pas encore finis) : la fin du dernier finit le
+    /// processus.
+    pub const P_THREADS: u64 = P_MAP_INDEX + 8 * MAP_INDEX_PAGES;
+    pub const P_SIZE: u64 = P_THREADS + 8;
     /// Pages de la table triée des projections : `MAX_MAPPINGS` / 512.
     pub const MAP_INDEX_PAGES: u64 = silex_uspace::MAX_MAPPINGS / MAP_INDEX_ENTRIES;
     /// Enregistrements par page de la table triée.
@@ -181,7 +187,16 @@ pub mod layout {
     pub const T_FS_BASE: u64 = 48;
     pub const T_XSAVE: u64 = 56;
     pub const T_FRAME: u64 = 64;
-    pub const T_SIZE: u64 = T_FRAME + crate::THREAD_FRAME_BYTES;
+    /// Suivant dans la file d'exécution, voisins et échéance dans la roue
+    /// (`silex_sched::Links`).
+    pub const T_NEXT: u64 = T_FRAME + crate::THREAD_FRAME_BYTES;
+    pub const T_WHEEL_PREV: u64 = T_NEXT + 8;
+    pub const T_WHEEL_NEXT: u64 = T_NEXT + 16;
+    pub const T_DEADLINE: u64 = T_NEXT + 24;
+    /// `Memory` du tampon de messages (tenue ; 0 : aucun) et sa trame.
+    pub const T_MSG_MEM: u64 = T_NEXT + 32;
+    pub const T_MSG_FRAME: u64 = T_NEXT + 40;
+    pub const T_SIZE: u64 = T_NEXT + 48;
 
     // Case d'une table de poignées (64 octets).
     pub const S_OBJECT: u64 = 0;
@@ -268,7 +283,14 @@ pub struct Kernel<M> {
     pub(crate) arena: u64,
     /// Références de processus et de fils fabriquées et pas encore rendues.
     outstanding: u64,
+    /// Files d'exécution de chaque cœur ; chaque fil en file y est tenu
+    /// par une référence.
+    pub(crate) queues: [silex_sched::RunQueues; CPUS],
 }
+
+/// Cœurs servis (un seul jusqu'au jalon 1.8, qui l'élève sans autre
+/// changement : chaque appel désigne son cœur).
+pub const CPUS: usize = 1;
 
 impl<M: Machine> Kernel<M> {
     /// Noyau neuf : le processus racine (dans une trame à lui, hors compte)
@@ -295,6 +317,7 @@ impl<M: Machine> Kernel<M> {
             apic_id: 0,
             arena: 0,
             outstanding: 0,
+            queues: [const { silex_sched::RunQueues::new() }; CPUS],
         };
         k.w(
             root + META,

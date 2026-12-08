@@ -438,6 +438,60 @@ pub const BUFFER_RIGHTS: u64 = 272;
 pub const BUFFER_DEADLINE: u64 = 280;
 pub const BUFFER_RUNTIME: u64 = 288;
 
+/// Version de [`ThreadSpec`] comprise par ce noyau.
+pub const THREAD_SPEC_VERSION: u64 = 1;
+
+/// Description d'un fil pour `thread_create` (28) : 64 octets copiés puis
+/// validés par le noyau (plan du jalon 1.5, « Processus et fils »).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ThreadSpec {
+    /// [`THREAD_SPEC_VERSION`].
+    pub version: u64,
+    /// Adresse de la première instruction (espace utilisateur).
+    pub entry: u64,
+    /// Sommet de la pile, aligné sur 16 octets.
+    pub stack: u64,
+    /// Base de `FS` (moitié basse canonique, 0 permis).
+    pub fs_base: u64,
+    /// Valeur de `rdi` à l'entrée.
+    pub arg: u64,
+    /// Bits 0–31 : poignée de la `Memory` du tampon de messages (0 :
+    /// aucun ; `READ`, `WRITE`, `MAP`) ; bits 32–63 : poignée de la
+    /// notification de fin (0 : aucune).
+    pub handles: u64,
+    /// Page du tampon de messages dans sa `Memory`.
+    pub message_page: u64,
+    /// Bits signalés à la notification de fin.
+    pub end_bits: u64,
+}
+
+impl ThreadSpec {
+    /// Taille en octets.
+    pub const BYTES: usize = 64;
+
+    /// Lue depuis ses 64 octets (petit-boutiste).
+    pub fn from_bytes(bytes: &[u8; Self::BYTES]) -> Self {
+        let word = |i: usize| {
+            let mut w = [0u8; 8];
+            w.copy_from_slice(&bytes[8 * i..8 * i + 8]);
+            u64::from_le_bytes(w)
+        };
+        Self {
+            version: word(0),
+            entry: word(1),
+            stack: word(2),
+            fs_base: word(3),
+            arg: word(4),
+            handles: word(5),
+            message_page: word(6),
+            end_bits: word(7),
+        }
+    }
+}
+
+const _: () = assert!(size_of::<ThreadSpec>() == ThreadSpec::BYTES);
+
 /// Indices figés des capacités de départ d'`init`.
 pub const INIT_SELF: u32 = 1;
 pub const INIT_DEVICE_ROOT: u32 = 2;

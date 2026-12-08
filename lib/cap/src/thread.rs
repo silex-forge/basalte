@@ -6,8 +6,16 @@
 //! rendue au compte noté dans le fil. Le noyau désigne le fil courant de
 //! chaque cœur par une [`ThreadRef`].
 
-use crate::layout::{OWNER, P_SLAB, T_FRAME, T_FS_BASE, T_PROCESS, T_SIZE, T_XSAVE};
+use silex_abi::{INIT_SELF, Rights, THREAD_SPEC_VERSION, ThreadSpec};
+use silex_memobj::Kind;
+use silex_sched::{Band, Links};
+
+use crate::layout::*;
 use crate::{Error, Kernel, Machine, ObjectType, ProcessRef};
+
+/// Fin de la moitié basse canonique : toute base de `FS` doit être
+/// au-dessous (`wrmsr` d'une base non canonique faute dans le noyau).
+const CANONICAL_USER_END: u64 = 0x0000_8000_0000_0000;
 
 /// Taille de la `TrapFrame` d'un fil (`silex-trap`, 22 mots).
 pub const THREAD_FRAME_BYTES: u64 = 176;
@@ -28,6 +36,15 @@ impl<M: Machine> Kernel<M> {
     /// première sortie). Rend une référence tenue.
     pub fn thread_new(&mut self, p: &ProcessRef, xsave_bytes: u64) -> Result<ThreadRef, Error> {
         let p = self.live(p)?;
+        self.new_thread(p, xsave_bytes).map(ThreadRef)
+    }
+
+    /// Fil neuf du processus vivant `p` (voir [`Kernel::thread_new`]),
+    /// compté parmi ses fils vivants ; rend son adresse, tenue.
+    fn new_thread(&mut self, p: u64, xsave_bytes: u64) -> Result<u64, Error> {
+        if self.flags(p) & FLAG_DYING != 0 {
+            return Err(Error::BadState);
+        }
         if xsave_bytes == 0 || xsave_bytes > 2048 {
             return Err(Error::InvalidArgument);
         }
@@ -44,10 +61,180 @@ impl<M: Machine> Kernel<M> {
         };
         self.w(t + T_XSAVE, area);
         self.w(t + T_PROCESS, p);
+        self.w(p + P_THREADS, self.r(p + P_THREADS) + 1);
         self.hold(p);
         self.hold(t);
         self.outstanding += 1;
-        Ok(ThreadRef(t))
+        Ok(t)
+    }
+
+    /// `thread_create(proc, spec)` (28) : `spec` déjà copiée de l'appelant.
+    /// `MAP` sur `proc` s'il est l'appelant lui-même, `MANAGE` sinon ;
+    /// version 1 ; `entry` dans l'espace utilisateur ; `stack` alignée sur
+    /// 16 octets, ses 16 octets du dessous dans l'espace utilisateur ;
+    /// `fs_base` dans la moitié basse canonique ; tampon de messages : 0,
+    /// ou une `Memory` anonyme (ou fenêtre) avec `READ`, `WRITE`, `MAP`,
+    /// gardée avec la trame de sa page `message_page`, prise aussitôt ;
+    /// notification de fin : 0 seulement (`NotSupported` : les
+    /// notifications arrivent à la tâche 7), `end_bits` nul. Fil et zone
+    /// XSAVE (`xsave_bytes`) au compte de `proc`. Rend la poignée du fil
+    /// chez l'appelant et une référence tenue, que le noyau remplit
+    /// (cadre, zone XSAVE) puis met en file.
+    pub fn sys_thread_create(
+        &mut self,
+        caller: &ProcessRef,
+        proc: u64,
+        spec: &ThreadSpec,
+        xsave_bytes: u64,
+    ) -> Result<(u64, ThreadRef), Error> {
+        let caller = self.live(caller)?;
+        let pc = self.find_as(caller, proc, ObjectType::Process, Rights::NONE)?;
+        let needed = if pc.object == caller && proc == u64::from(INIT_SELF) {
+            Rights::MAP
+        } else {
+            Rights::MANAGE
+        };
+        if !pc.rights.contains(needed) {
+            return Err(Error::AccessDenied);
+        }
+        let p = self.alive(pc.object)?;
+        if spec.version != THREAD_SPEC_VERSION
+            || silex_uspace::user_range(spec.entry, 1).is_none()
+            || !spec.stack.is_multiple_of(16)
+            || spec.stack < 16
+            || silex_uspace::user_range(spec.stack - 16, 16).is_none()
+            || spec.fs_base >= CANONICAL_USER_END
+        {
+            return Err(Error::InvalidArgument);
+        }
+        if spec.handles >> 32 != 0 {
+            return Err(Error::NotSupported);
+        }
+        if spec.end_bits != 0 {
+            return Err(Error::InvalidArgument);
+        }
+        let messages = spec.handles & 0xFFFF_FFFF;
+        let (msg_mem, msg_frame) = if messages == 0 {
+            (0, 0)
+        } else {
+            let wanted = Rights::READ | Rights::WRITE | Rights::MAP;
+            let mem = self
+                .find_as(caller, messages, ObjectType::Memory, wanted)?
+                .object;
+            if !matches!(self.mem_kind(mem), Kind::Anonymous | Kind::Window) || !self.writable(mem)
+            {
+                return Err(Error::InvalidArgument);
+            }
+            (mem, self.back_frame(mem, spec.message_page)?)
+        };
+        let t = self.new_thread(p, xsave_bytes)?;
+        let h = match self.insert(caller, t, ObjectType::Thread, Rights::READ, 0) {
+            Ok(h) => u64::from(h.raw()),
+            Err(e) => {
+                self.thread_finished(ThreadRef(t));
+                return Err(e);
+            }
+        };
+        self.w(t + T_FS_BASE, spec.fs_base);
+        if msg_mem != 0 {
+            self.hold(msg_mem);
+            self.w(t + T_MSG_MEM, msg_mem);
+            self.w(t + T_MSG_FRAME, msg_frame);
+        }
+        Ok((h, ThreadRef(t)))
+    }
+
+    /// `thread_set_tls(base)` (29) pour le fil `t` : base de `FS` dans la
+    /// moitié basse canonique (`InvalidArgument` sinon), posée au prochain
+    /// passage à ce fil.
+    pub fn thread_set_tls(&mut self, t: &ThreadRef, base: u64) -> Result<(), Error> {
+        if base >= CANONICAL_USER_END {
+            return Err(Error::InvalidArgument);
+        }
+        self.w(t.0 + T_FS_BASE, base);
+        Ok(())
+    }
+
+    /// Bande du fil `t` : celle de son processus.
+    fn band_of(&self, t: u64) -> Band {
+        let band = self.r(self.r(t + T_PROCESS) + P_BAND);
+        // `process_create` n'accepte qu'une bande existante.
+        Band::new(band).unwrap_or(Band::LAST)
+    }
+
+    /// Met le fil `t` en file du cœur `cpu` (la référence passe à la file).
+    pub fn thread_ready(&mut self, cpu: usize, t: ThreadRef) {
+        let band = self.band_of(t.0);
+        let mut q = core::mem::take(&mut self.queues[cpu]);
+        q.push(self, t.0, band);
+        self.queues[cpu] = q;
+    }
+
+    /// Prochain fil à élire sur le cœur `cpu`, retiré de sa file ; un fil
+    /// d'un processus qui meurt est fini au passage, jamais élu.
+    pub fn thread_pick(&mut self, cpu: usize) -> Option<ThreadRef> {
+        loop {
+            let mut q = core::mem::take(&mut self.queues[cpu]);
+            let next = q.pop(self);
+            self.queues[cpu] = q;
+            let (t, _) = next?;
+            if self.process_dying(t) {
+                self.thread_finished(ThreadRef(t));
+                continue;
+            }
+            return Some(ThreadRef(t));
+        }
+    }
+
+    /// Au battement, le fil courant `current` du cœur `cpu` cède-t-il ?
+    pub fn thread_preempt_at_tick(&self, cpu: usize, current: &ThreadRef) -> bool {
+        self.queues[cpu].preempt_at_tick(Some(self.band_of(current.0)))
+    }
+
+    /// Le processus du fil `t` meurt-il ?
+    fn process_dying(&self, t: u64) -> bool {
+        self.flags(self.r(t + T_PROCESS)) & FLAG_DYING != 0
+    }
+
+    /// Le processus du fil `t` est-il la racine (`init`) ?
+    pub fn thread_in_root(&self, t: &ThreadRef) -> bool {
+        self.r(t.0 + T_PROCESS) == self.root
+    }
+
+    /// Le processus du fil `t` meurt (sortie ou faute) : plus aucun de ses
+    /// fils n'est élu ; chacun est fini à son prochain passage en tête de
+    /// file. La racine n'est jamais marquée : sa fin arrête le système.
+    pub fn thread_process_dies(&mut self, t: &ThreadRef) {
+        let p = self.r(t.0 + T_PROCESS);
+        if p != self.root {
+            self.set_flag(p, FLAG_DYING, true);
+        }
+    }
+
+    /// Le fil `t` a fini (`thread_exit`, sa mort ou celle de son
+    /// processus) : il quitte le compte des fils vivants de son processus
+    /// et sa référence est rendue. Vrai s'il était le dernier.
+    pub fn thread_finished(&mut self, t: ThreadRef) -> bool {
+        let p = self.r(t.0 + T_PROCESS);
+        let left = self.r(p + P_THREADS).saturating_sub(1);
+        self.w(p + P_THREADS, left);
+        self.put_thread(t);
+        left == 0
+    }
+
+    /// Rend chaque fil en file du cœur `cpu` (arrêt du système).
+    pub fn thread_drain(&mut self, cpu: usize) {
+        loop {
+            let mut q = core::mem::take(&mut self.queues[cpu]);
+            let next = q.pop(self);
+            self.queues[cpu] = q;
+            match next {
+                Some((t, _)) => {
+                    self.thread_finished(ThreadRef(t));
+                }
+                None => return,
+            }
+        }
     }
 
     /// Adresse physique de la `TrapFrame` du fil `t`, dans son
@@ -88,8 +275,40 @@ impl<M: Machine> Kernel<M> {
     pub(crate) fn end_thread(&mut self, t: u64) {
         let p = self.r(t + T_PROCESS);
         debug_assert_eq!(self.r(t + OWNER), p);
+        let messages = self.r(t + T_MSG_MEM);
+        if messages != 0 {
+            self.release(messages);
+        }
         self.free_paid(p, self.r(t + T_XSAVE));
         self.free_record(t);
         self.release(p);
+    }
+}
+
+/// Liens des fils dans leur enregistrement.
+impl<M: Machine> Links for Kernel<M> {
+    fn next(&self, t: u64) -> u64 {
+        self.r(t + T_NEXT)
+    }
+    fn set_next(&mut self, t: u64, next: u64) {
+        self.w(t + T_NEXT, next);
+    }
+    fn wheel_prev(&self, t: u64) -> u64 {
+        self.r(t + T_WHEEL_PREV)
+    }
+    fn set_wheel_prev(&mut self, t: u64, prev: u64) {
+        self.w(t + T_WHEEL_PREV, prev);
+    }
+    fn wheel_next(&self, t: u64) -> u64 {
+        self.r(t + T_WHEEL_NEXT)
+    }
+    fn set_wheel_next(&mut self, t: u64, next: u64) {
+        self.w(t + T_WHEEL_NEXT, next);
+    }
+    fn deadline(&self, t: u64) -> u64 {
+        self.r(t + T_DEADLINE)
+    }
+    fn set_deadline(&mut self, t: u64, tick: u64) {
+        self.w(t + T_DEADLINE, tick);
     }
 }

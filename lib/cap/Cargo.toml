@@ -15,6 +15,7 @@ silex-abi = { path = "../abi" }
 silex-apic = { path = "../apic" }
 silex-memobj = { path = "../memobj" }
 silex-quota = { path = "../quota" }
+silex-sched = { path = "../sched" }
 silex-slab = { path = "../slab" }
 silex-uspace = { path = "../uspace" }
 

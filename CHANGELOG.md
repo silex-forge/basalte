@@ -1,5 +1,32 @@
 # Changelog
 
+## 0.4.34 — 2026-12-08 · « Fils dans silex-cap : thread_create, files d'exécution »
+
+Jalon 1.5, tâche 6 : la logique des fils dans `silex-cap`, sur l'hôte
+(le noyau les branche au commit suivant).
+
+- **`silex-abi::ThreadSpec`** (64 octets, `#[repr(C)]`) et
+  `THREAD_SPEC_VERSION` = 1 ; `ThreadSpec::from_bytes`.
+- **`sys_thread_create`** : `MAP` sur le processus appelant par son
+  indice 1, `MANAGE` sinon ; version, `entry`, pile (alignée sur 16, ses
+  16 octets du dessous dans l'espace utilisateur), `fs_base` (moitié
+  basse canonique), tampon de messages (`Memory` anonyme ou fenêtre,
+  `READ`, `WRITE`, `MAP`, tenue avec la trame de sa page, prise aussitôt),
+  notification de fin `NotSupported` jusqu'à la tâche 7. Fil et zone
+  XSAVE au compte du processus cible ; poignée chez l'appelant ; rien
+  débité par un refus.
+- **`thread_set_tls`** (base dans la moitié basse canonique),
+  **`thread_ready`**, **`thread_pick`** (bande puis arrivée ; un fil d'un
+  processus qui meurt est fini au passage, jamais élu),
+  **`thread_preempt_at_tick`**, **`thread_process_dies`** (jamais la
+  racine), **`thread_finished`** (compte des fils vivants, `P_THREADS`),
+  **`thread_drain`**.
+- Enregistrement d'un fil : liens de file et de roue, tampon de messages
+  (classe de 512 octets) ; `RunQueues` par cœur dans `Kernel`
+  (`CPUS` = 1).
+- Cinq tests (champs refusés un à un, droits, tampon de messages rendu
+  avec le fil, élection par bande et mourant jamais élu, base de `FS`).
+
 ## 0.4.33 — 2026-12-08 · « Résultat d'un appel système dans rdi »
 
 Correctif d'un écart trouvé en route : le noyau rendait le résultat d'un

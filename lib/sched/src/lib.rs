@@ -23,6 +23,9 @@ pub const WHEEL_SLOTS: u64 = 256;
 pub struct Band(u8);
 
 impl Band {
+    /// La bande la moins prioritaire (`applications`).
+    pub const LAST: Self = Self(BANDS as u8 - 1);
+
     /// La bande `n`, si elle existe.
     pub const fn new(n: u64) -> Option<Self> {
         if n < BANDS as u64 {

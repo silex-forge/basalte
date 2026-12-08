@@ -2749,3 +2749,231 @@ fn a_seal_the_kernel_cannot_finish_maps_nothing_and_unseals_what_it_did() {
     assert_eq!(k.machine.sealed.len(), 4);
     k.put(root);
 }
+
+// ---- Fils : thread_create, files d'exécution (jalon 1.5, tâche 6) ----
+
+fn spec(entry: u64, stack: u64) -> silex_abi::ThreadSpec {
+    silex_abi::ThreadSpec {
+        version: silex_abi::THREAD_SPEC_VERSION,
+        entry,
+        stack,
+        ..Default::default()
+    }
+}
+
+#[test]
+fn thread_create_validates_every_field_of_its_spec() {
+    let mut k = kernel(256);
+    let root = k.root();
+    let me = u64::from(silex_abi::INIT_SELF);
+    let good = spec(VA, VA + 16 * PAGE);
+    let top = silex_uspace::USER_TOP;
+    let cases = [
+        (
+            silex_abi::ThreadSpec { version: 2, ..good },
+            Error::InvalidArgument,
+        ),
+        (spec(0, VA), Error::InvalidArgument),
+        (spec(top, VA), Error::InvalidArgument),
+        (spec(0xFFFF_8000_0000_0000, VA), Error::InvalidArgument),
+        (spec(VA, VA + 8), Error::InvalidArgument),
+        (spec(VA, top + 16), Error::InvalidArgument),
+        (spec(VA, 0), Error::InvalidArgument),
+        (
+            silex_abi::ThreadSpec {
+                fs_base: 0x0000_8000_0000_0000,
+                ..good
+            },
+            Error::InvalidArgument,
+        ),
+        (
+            silex_abi::ThreadSpec {
+                fs_base: u64::MAX,
+                ..good
+            },
+            Error::InvalidArgument,
+        ),
+        (
+            silex_abi::ThreadSpec {
+                handles: 7 << 32,
+                ..good
+            },
+            Error::NotSupported,
+        ),
+        (
+            silex_abi::ThreadSpec {
+                end_bits: 1,
+                ..good
+            },
+            Error::InvalidArgument,
+        ),
+        (
+            silex_abi::ThreadSpec {
+                handles: 0x7777,
+                ..good
+            },
+            Error::InvalidHandle,
+        ),
+    ];
+    let before = k.account(&root);
+    for (bad, error) in cases {
+        assert_eq!(
+            k.sys_thread_create(&root, me, &bad, 64).err(),
+            Some(error),
+            "{bad:?}"
+        );
+    }
+    assert_eq!(k.account(&root), before, "rien débité par un refus");
+    // `fs_base` au sommet de la moitié basse : permis.
+    let tls = silex_abi::ThreadSpec {
+        fs_base: 0x0000_7FFF_FFFF_F000,
+        ..good
+    };
+    let (h, t) = k.sys_thread_create(&root, me, &tls, 64).unwrap();
+    assert_eq!(k.thread_fs_base(&t), tls.fs_base);
+    assert_eq!(k.lookup(&root, h).unwrap().object, t.0);
+    assert!(k.thread_finished(t));
+    k.sys_handle_close(&root, h).unwrap();
+    assert_eq!(k.account(&root), before);
+    check(&k, &[&root]);
+    k.put(root);
+}
+
+#[test]
+fn thread_create_needs_map_on_itself_and_manage_on_another_process() {
+    let mut k = kernel(512);
+    let root = k.root();
+    let child = k.sys_process_create(&root, 64, 2, 0, 0).unwrap();
+    let cp = k.process_of(&root, child).unwrap();
+    let good = spec(VA, VA + 16 * PAGE);
+    let map_only = k
+        .sys_handle_duplicate(&root, child, READ | MAP, 0, 0)
+        .unwrap();
+    assert_eq!(
+        k.sys_thread_create(&root, map_only, &good, 64).err(),
+        Some(Error::AccessDenied)
+    );
+    let (h, t) = k.sys_thread_create(&root, child, &good, 64).unwrap();
+    // Payé par l'enfant ; la poignée est chez l'appelant.
+    assert!(k.account(&cp).used > 0);
+    assert!(k.lookup(&root, h).is_ok());
+    // Le fil compte parmi ceux de l'enfant.
+    assert_eq!(k.r(cp.0 + P_THREADS), 1);
+    assert!(k.thread_finished(t));
+    k.sys_handle_close(&root, h).unwrap();
+    check(&k, &[&root, &cp]);
+    k.put(cp);
+    k.put(root);
+}
+
+#[test]
+fn a_message_buffer_is_held_with_its_page_until_the_thread_ends() {
+    let mut k = kernel(256);
+    let root = k.root();
+    let me = u64::from(silex_abi::INIT_SELF);
+    let m = k.sys_memory_create(&root, 2, 0, 0).unwrap();
+    let ro = k.sys_memory_derive(&root, m, 0, 2, READ | MAP, 0).unwrap();
+    let with = |h: u64, page: u64| silex_abi::ThreadSpec {
+        handles: h,
+        message_page: page,
+        ..spec(VA, VA + 16 * PAGE)
+    };
+    assert_eq!(
+        k.sys_thread_create(&root, me, &with(ro, 0), 64).err(),
+        Some(Error::AccessDenied)
+    );
+    assert_eq!(
+        k.sys_thread_create(&root, me, &with(m, 2), 64).err(),
+        Some(Error::InvalidArgument)
+    );
+    let (h, t) = k.sys_thread_create(&root, me, &with(m, 1), 64).unwrap();
+    let mem = k.lookup(&root, m).unwrap().object;
+    // La mémoire vit par le fil, poignées fermées ; sa page est prise.
+    k.sys_handle_close(&root, m).unwrap();
+    k.sys_handle_close(&root, ro).unwrap();
+    assert_eq!(k.r(t.0 + T_MSG_MEM), mem);
+    assert_ne!(k.r(t.0 + T_MSG_FRAME), 0);
+    assert!(k.machine.is_taken(k.r(t.0 + T_MSG_FRAME)));
+    let frame = k.r(t.0 + T_MSG_FRAME);
+    k.thread_finished(t);
+    k.sys_handle_close(&root, h).unwrap();
+    assert!(
+        k.machine.events.contains(&Event::Free(frame)),
+        "page rendue avec le fil"
+    );
+    check(&k, &[&root]);
+    k.put(root);
+}
+
+#[test]
+fn threads_are_elected_by_band_then_arrival_and_a_dying_process_never_runs() {
+    let mut k = kernel(1024);
+    let root = k.root();
+    let make = |k: &mut Kernel<TestMachine>, band: u64| {
+        let h = k.sys_process_create(&root, 64, band, 0, 0).unwrap();
+        let (_, t) = k
+            .sys_thread_create(&root, h, &spec(VA, VA + 16 * PAGE), 64)
+            .unwrap();
+        (k.process_of(&root, h).unwrap(), t)
+    };
+    let (p3, a3) = make(&mut k, 3);
+    let (p1, a1) = make(&mut k, 1);
+    let (p2, a2) = make(&mut k, 2);
+    let ids = [a3.0, a1.0, a2.0];
+    for t in [a3, a1, a2] {
+        k.thread_ready(0, t);
+    }
+    let t = k.thread_pick(0).unwrap();
+    assert_eq!(t.0, ids[1], "bande 1 d'abord");
+    // Le courant (bande 1) ne cède pas à des bandes moins prioritaires.
+    assert!(!k.thread_preempt_at_tick(0, &t));
+    // Le processus de bande 2 meurt : son fil est fini sans être élu.
+    let probe = k.thread_pick(0).unwrap();
+    assert_eq!(probe.0, ids[2]);
+    k.thread_process_dies(&probe);
+    k.thread_ready(0, probe);
+    let next = k.thread_pick(0).unwrap();
+    assert_eq!(next.0, ids[0], "le fil du mourant est passé");
+    assert_eq!(k.r(p2.0 + P_THREADS), 0);
+    assert_eq!(k.thread_pick(0), None);
+    // La racine ne meurt jamais par ce chemin.
+    let me = u64::from(silex_abi::INIT_SELF);
+    let (rh, rt) = k
+        .sys_thread_create(&root, me, &spec(VA, VA + 16 * PAGE), 64)
+        .unwrap();
+    assert!(k.thread_in_root(&rt));
+    k.thread_process_dies(&rt);
+    assert_eq!(k.flags(root.0) & FLAG_DYING, 0);
+    // Au battement, un fil prêt plus prioritaire (racine : bande 0) fait
+    // céder le courant (bande 3).
+    k.thread_ready(0, rt);
+    assert!(k.thread_preempt_at_tick(0, &next));
+    k.thread_drain(0);
+    for t in [t, next] {
+        k.thread_finished(t);
+    }
+    k.sys_handle_close(&root, rh).unwrap();
+    check(&k, &[&root, &p1, &p2, &p3]);
+    for p in [p1, p2, p3] {
+        k.put(p);
+    }
+    k.put(root);
+}
+
+#[test]
+fn thread_set_tls_refuses_a_non_canonical_or_kernel_base() {
+    let mut k = kernel(256);
+    let root = k.root();
+    let me = u64::from(silex_abi::INIT_SELF);
+    let (h, t) = k
+        .sys_thread_create(&root, me, &spec(VA, VA + 16 * PAGE), 64)
+        .unwrap();
+    for bad in [0x0000_8000_0000_0000, 0xFFFF_8000_0000_0000, u64::MAX] {
+        assert_eq!(k.thread_set_tls(&t, bad), Err(Error::InvalidArgument));
+    }
+    k.thread_set_tls(&t, 0x1234_5000).unwrap();
+    assert_eq!(k.thread_fs_base(&t), 0x1234_5000);
+    k.thread_finished(t);
+    k.sys_handle_close(&root, h).unwrap();
+    k.put(root);
+}
