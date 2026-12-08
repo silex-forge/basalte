@@ -26,3 +26,39 @@ pub fn init(boot_info: &BootInfo) {
         println!("time: utc absent");
     }
 }
+
+/// TSC à l'entrée du noyau et fréquence : base de `clock_now(Monotonic)`.
+static START_TSC: AtomicU64 = AtomicU64::new(0);
+static TSC_HZ: AtomicU64 = AtomicU64::new(0);
+
+/// Pose la base du temps monotone : TSC à l'entrée du noyau, fréquence.
+pub fn set_base(start_tsc: u64, tsc_hz: u64) {
+    START_TSC.store(start_tsc, Ordering::Relaxed);
+    TSC_HZ.store(tsc_hz, Ordering::Relaxed);
+}
+
+/// Nanosecondes depuis l'entrée du noyau.
+pub fn monotonic_ns() -> u64 {
+    silex_sched::elapsed_ns(
+        START_TSC.load(Ordering::Relaxed),
+        crate::cpu::rdtsc(),
+        TSC_HZ.load(Ordering::Relaxed),
+    )
+}
+
+/// Heure UTC en nanosecondes depuis 1970 ; `None` sans heure transmise.
+pub fn utc_ns() -> Option<u64> {
+    if !VALID.load(Ordering::Acquire) {
+        return None;
+    }
+    let at = SECONDS
+        .load(Ordering::Relaxed)
+        .saturating_mul(1_000_000_000)
+        .saturating_add(NANOS.load(Ordering::Relaxed));
+    Some(silex_sched::utc_ns(
+        at,
+        TSC.load(Ordering::Relaxed),
+        crate::cpu::rdtsc(),
+        TSC_HZ.load(Ordering::Relaxed),
+    ))
+}

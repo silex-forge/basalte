@@ -98,6 +98,7 @@ silex-heap = { path = "../lib/heap" }
 silex-memobj = { path = "../lib/memobj" }
 silex-paging = { path = "../lib/paging" }
 silex-quota = { path = "../lib/quota" }
+silex-sched = { path = "../lib/sched" }
 silex-trap = { path = "../lib/trap" }
 silex-uspace = { path = "../lib/uspace" }
 silex-tsc = { path = "../lib/tsc" }

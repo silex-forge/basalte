@@ -44,6 +44,7 @@ const _: () = assert!(size_of::<TrapFrame>() as u64 == silex_cap::THREAD_FRAME_B
 /// `start_tsc`, l'entrée du noyau), le lance et rend sa fin. Après
 /// `entry::init` et `objects::init` ; interruptions permises ou non.
 pub fn run(start_tsc: u64, tsc_hz: u64) -> Exit {
+    crate::wallclock::set_base(start_tsc, tsc_hz);
     fsgsbase_probe();
     let image = bootimg::image();
     let file = image
@@ -162,10 +163,13 @@ unsafe fn run_thread(rip: u64, rsp: u64, announce: impl FnOnce()) -> (Exit, bool
     let changed = entry::space_changes() != changes;
     takeover::load_root(kernel);
     context::forget();
+    // Le fil courant est celui qui a fini la racine (peut-être un autre
+    // que le premier) ; les autres fils en file sont rendus.
     let thread = dispatch::set_current(None).expect("init: current thread lost");
     let mut guard = objects::KERNEL.lock();
     let k = guard.as_mut().expect("init: kernel not initialised");
-    k.put_thread(thread);
+    k.thread_finished(thread);
+    k.thread_drain(0);
     drop(guard);
     let exit = dispatch::take_exit().expect("init: no exit recorded");
     (exit, changed)

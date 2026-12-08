@@ -717,7 +717,16 @@ une faute d'`init` : `kernel: init exited (<cause>)`, code d'échec.
    `kpti-nopcid`, `kpti-off`.
 6. `silex-sched` : files, bandes, préemption au battement, roue des
    échéances ; `thread_create`, `thread_exit`, `thread_yield`,
-   `thread_set_tls` ; `clock_now`.
+   `thread_set_tls` ; `clock_now`. Fait en 0.4.32 à 0.4.35, avec ces
+   écarts : la notification de fin d'un fil est refusée
+   (`NotSupported`) jusqu'à la tâche 7, qui crée les notifications ;
+   jusqu'à `process_start` (tâche 7), un fil créé dans un autre
+   processus est prêt aussitôt ; la mort d'un processus autre que la
+   racine (sortie, faute) le marque mourant et ses fils ne sont plus
+   élus (démontage : tâche 7) ; `memory_create` et `memory_map` sont
+   branchés au répartiteur pour l'`init` de test ; la roue des
+   échéances existe dans `silex-sched` mais rien ne s'y inscrit avant la
+   tâche 7 (`wait`).
 7. `Notification` (`notification_create`, `notify`, `wait`) ;
    `process_create` avec notification de fin, `process_grant`,
    `process_start`, `process_exit`, `process_kill`, démontage

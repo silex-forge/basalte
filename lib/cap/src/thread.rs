@@ -196,6 +196,11 @@ impl<M: Machine> Kernel<M> {
         self.flags(self.r(t + T_PROCESS)) & FLAG_DYING != 0
     }
 
+    /// Fils vivants du processus du fil `t` (lui compris).
+    pub fn thread_live_count(&self, t: &ThreadRef) -> u64 {
+        self.r(self.r(t.0 + T_PROCESS) + P_THREADS)
+    }
+
     /// Le processus du fil `t` est-il la racine (`init`) ?
     pub fn thread_in_root(&self, t: &ThreadRef) -> bool {
         self.r(t.0 + T_PROCESS) == self.root

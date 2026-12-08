@@ -1,5 +1,33 @@
 # Changelog
 
+## 0.4.35 — 2026-12-08 · « Fils préemptés : l'ordonnanceur tourne »
+
+Jalon 1.5, tâche 6 : le noyau ordonnance les fils.
+
+- **Répartiteur** (`kernel/src/dispatch.rs`) : changer de fil = élire le
+  suivant (`silex-cap`), charger son espace s'il change, son état étendu
+  et sa base de `FS` (`context::switch_to`, la sauvegarde XSAVE tourne
+  enfin), sortir vers son cadre. Battement venu de l'anneau 3 : tourniquet
+  (`thread_preempt_at_tick`). Une faute, `process_exit` ou la fin du
+  dernier fil terminent le processus : la racine rend la main ; un autre
+  meurt et le cœur passe au fil suivant.
+- **Appels** : `thread_create` (28 ; `ThreadSpec` copiée puis validée,
+  cadre `entry`/pile/`arg`), `thread_set_tls` (29), `thread_exit` (30),
+  `thread_yield` (31), `clock_now` (70 ; monotone depuis l'entrée du
+  noyau, UTC) ; `memory_create` et `memory_map` branchés pour l'`init` de
+  test. `silex-sys` : leurs enveloppes.
+- **`init` de test** : deux fils qui ne cèdent jamais alternent et
+  vérifient chacun `xmm0`, la moitié haute de `ymm0` (AVX), le mot de
+  contrôle x87, `r12`–`r15` et `fs:0` ; `thread_set_tls` puis des
+  `thread_yield` ; `clock_now`. Lignes `sched: alternated 3 times`,
+  `tls: ok`, `fpu: ok`, `clock: utc <s>`, exigées par `boot`,
+  `big-memory` et `kpti-*` (texte `FAILED` interdit).
+- Mutations : sans sauvegarde XSAVE, ou sans `FS_BASE` au changement de
+  fil, `fpu: FAILED` ; sans préemption, délai dépassé ; résultat rendu
+  dans `rdx` (preuve du correctif de 0.4.33), `init: stack map FAILED`.
+- Plan amendé (écarts de la tâche 6), manuel (guide du développeur,
+  référence).
+
 ## 0.4.34 — 2026-12-08 · « Fils dans silex-cap : thread_create, files d'exécution »
 
 Jalon 1.5, tâche 6 : la logique des fils dans `silex-cap`, sur l'hôte

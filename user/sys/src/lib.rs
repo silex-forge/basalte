@@ -13,7 +13,10 @@
 
 use core::arch::{asm, global_asm};
 
-pub use silex_abi::{EXIT_PANIC, Error, Syscall};
+pub use silex_abi::{
+    ACCESS_EXECUTE, ACCESS_READ, ACCESS_WRITE, EXIT_PANIC, Error, INIT_SELF, Syscall,
+    THREAD_SPEC_VERSION, ThreadSpec,
+};
 
 global_asm!(
     ".pushsection .text._start,\"ax\",@progbits",
@@ -91,6 +94,57 @@ pub fn debug_write(bytes: &[u8]) -> Result<(), Error> {
     )
     .result()
     .map(|_| ())
+}
+
+/// `memory_create(pages, 0, 0)` : `Memory` anonyme au compte de
+/// l'appelant.
+pub fn memory_create(pages: u64) -> Result<u64, Error> {
+    syscall(Syscall::MemoryCreate, [pages, 0, 0, 0, 0, 0]).result()
+}
+
+/// `memory_map(proc, mem, adresse, décalage, pages, accès)`.
+pub fn memory_map(
+    proc: u64,
+    mem: u64,
+    va: u64,
+    offset: u64,
+    pages: u64,
+    access: u64,
+) -> Result<(), Error> {
+    syscall(Syscall::MemoryMap, [proc, mem, va, offset, pages, access])
+        .result()
+        .map(|_| ())
+}
+
+/// `thread_create(proc, spec)` : rend la poignée du fil.
+pub fn thread_create(proc: u64, spec: &ThreadSpec) -> Result<u64, Error> {
+    let at = core::ptr::from_ref(spec) as u64;
+    syscall(Syscall::ThreadCreate, [proc, at, 0, 0, 0, 0]).result()
+}
+
+/// `thread_set_tls(base)` : base de `FS` du fil appelant.
+pub fn thread_set_tls(base: u64) -> Result<(), Error> {
+    syscall(Syscall::ThreadSetTls, [base, 0, 0, 0, 0, 0])
+        .result()
+        .map(|_| ())
+}
+
+/// `thread_yield` : cède le cœur.
+pub fn thread_yield() {
+    syscall(Syscall::ThreadYield, [0; 6]);
+}
+
+/// `thread_exit` : termine le fil appelant.
+pub fn thread_exit() -> ! {
+    syscall(Syscall::ThreadExit, [0; 6]);
+    loop {
+        core::hint::spin_loop();
+    }
+}
+
+/// `clock_now(genre)` : 0 `Monotonic`, 1 `Utc` ; nanosecondes.
+pub fn clock_now(kind: u64) -> Result<u64, Error> {
+    syscall(Syscall::ClockNow, [kind, 0, 0, 0, 0, 0]).result()
 }
 
 #[cfg(not(test))]

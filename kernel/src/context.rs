@@ -76,6 +76,14 @@ pub fn switch_to(area: u64, fs_base: u64) {
     }
 }
 
+/// Base de `FS` du fil courant changée (`thread_set_tls`) : prend effet
+/// à sa reprise. `base` est dans la moitié basse canonique (validée).
+pub fn set_fs_base(base: u64) {
+    // SAFETY: MSR d'architecture en mode long ; `base` canonique : `wrmsr`
+    // ne faute pas.
+    unsafe { cpu::wrmsr(MSR_FS_BASE, base) };
+}
+
 /// Le fil dont l'état est chargé est fini : son état n'est rangé nulle
 /// part, et sa zone peut être rendue.
 pub fn forget() {
