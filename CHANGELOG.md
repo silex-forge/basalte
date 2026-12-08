@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.2.11 — 2026-12-07 · « Le plus long test de Miri à part »
+
+- **Mesuré** : sous Miri, un seul test de `silex-paging`,
+  `physmap::tests::the_walk_decides_like_a_walk_over_every_block` (le
+  parcours de tous les blocs de 24 Mio, comparé au parcours par plages),
+  prend 19,2 s ; les 97 autres ensemble 17,5 s. `miri-paging` (36,6 s
+  seul, 41,1 s parmi les autres) bornait `check`.
+- **Une étape pour lui** : `MIRI_ALONE` nomme les tests exécutés seuls sous
+  Miri ; chacun a son étape (`miri-paging-walk`, `-- --exact <test>`) et
+  l'étape de son paquet l'écarte (`-- --exact --skip <test>`) : chaque
+  test tourne une fois (vérifié : 97 tests d'un côté, 1 de l'autre). Un
+  test de `xtask` vérifie que chaque test nommé existe encore dans
+  `src/<module>.rs` (sinon son étape tournerait à vide ; il échoue si le
+  nom change d'une lettre).
+- **Gain** : `check` 41,1 s → 24,8 s (16 cœurs, KVM) ; l'étape la plus
+  longue est maintenant `miri-paging-walk` (24,8 s), suivie de
+  `miri-heap` (22,9 s), `miri-paging` (21,8 s) et `qemu-test` (19,5 s).
+- Guide de l'administrateur, référence, guide du développeur et README.
+
 ## 0.2.10 — 2026-12-07 · « Une étape Miri par bibliothèque »
 
 - **Miri, une bibliothèque par processus** : Miri exécute les tests d'un
