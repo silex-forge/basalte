@@ -555,6 +555,51 @@ global_asm!(
 );
 const _: () = assert!(ERROR_CODE_VECTORS.len() == 10);
 
+// `silex_run_user(frame = rdi, context = rsi) -> rax` : garde les registres
+// préservés, `rsp` et `rflags` du noyau dans `context`, masque les
+// interruptions, fait passer les entrées sous la pile courante, et sort vers
+// l'anneau 3 avec `frame`. `silex_return_to_kernel(context = rdi, value =
+// rsi)` reprend là, `rax` = `value`. Hors de `.entry.text` : n'est jamais
+// exécuté sous la vue utilisateur.
+global_asm!(
+    ".pushsection .text.silex_run_user,\"ax\",@progbits",
+    ".p2align 4",
+    ".globl silex_run_user",
+    ".hidden silex_run_user",
+    "silex_run_user:",
+    "mov qword ptr [rsi], rbx",
+    "mov qword ptr [rsi + 8], rbp",
+    "mov qword ptr [rsi + 16], r12",
+    "mov qword ptr [rsi + 24], r13",
+    "mov qword ptr [rsi + 32], r14",
+    "mov qword ptr [rsi + 40], r15",
+    "mov qword ptr [rsi + 48], rsp",
+    "pushfq",
+    "pop qword ptr [rsi + 56]",
+    "cli",
+    "lea rax, [rsp - 256]",
+    "and rax, -16",
+    "mov qword ptr gs:[{kernel_stack}], rax",
+    "jmp silex_exit_to_user",
+    ".p2align 4",
+    ".globl silex_return_to_kernel",
+    ".hidden silex_return_to_kernel",
+    "silex_return_to_kernel:",
+    "mov rbx, qword ptr [rdi]",
+    "mov rbp, qword ptr [rdi + 8]",
+    "mov r12, qword ptr [rdi + 16]",
+    "mov r13, qword ptr [rdi + 24]",
+    "mov r14, qword ptr [rdi + 32]",
+    "mov r15, qword ptr [rdi + 40]",
+    "mov rsp, qword ptr [rdi + 48]",
+    "push qword ptr [rdi + 56]",
+    "popfq",
+    "mov rax, rsi",
+    "ret",
+    ".popsection",
+    kernel_stack = const B_KERNEL_STACK,
+);
+
 unsafe extern "C" {
     /// Adresses des points d'entrée, par vecteur (`.rodata`).
     static silex_trap_entries: [u64; 256];
@@ -562,6 +607,8 @@ unsafe extern "C" {
     static __entry_text_end: u8;
     fn silex_syscall_entry();
     fn silex_exit_to_user(frame: *mut TrapFrame) -> !;
+    fn silex_run_user(frame: *mut TrapFrame, context: *mut [u64; 8]) -> usize;
+    fn silex_return_to_kernel(context: *mut [u64; 8], value: usize) -> !;
 }
 
 /// Adresse du point d'entrée du vecteur `vector`.
@@ -592,6 +639,20 @@ extern "sysv64" fn user_trap(frame: *mut TrapFrame) -> ! {
 /// utilisateur est écrit dans le bloc d'entrée (tables isolées) ;
 /// interruptions masquées.
 pub unsafe fn exit_to_user(frame: *mut TrapFrame) -> ! {
+    // SAFETY: contrat de la fonction.
+    unsafe { prepare_exit(frame) };
+    // SAFETY: contrat ci-dessus ; le chemin de sortie ne lit que le
+    // cadre, le bloc d'entrée et les paramètres d'entrée.
+    unsafe { silex_exit_to_user(frame) }
+}
+
+/// Contrôle du `rip` de `frame`, cadre désigné pour la prochaine entrée,
+/// `CR3` des deux vues.
+///
+/// # Safety
+///
+/// Comme [`exit_to_user`].
+unsafe fn prepare_exit(frame: *mut TrapFrame) {
     // SAFETY: contrat de la fonction : `frame` désigne une `TrapFrame`
     // vivante.
     let rip = unsafe { (*frame).rip };
@@ -607,9 +668,57 @@ pub unsafe fn exit_to_user(frame: *mut TrapFrame) -> ! {
     }
     set_frame(frame);
     prepare_views();
-    // SAFETY: contrat ci-dessus ; le chemin de sortie ne lit que le
-    // cadre, le bloc d'entrée et les paramètres d'entrée.
-    unsafe { silex_exit_to_user(frame) }
+}
+
+/// Contexte du noyau gardé par [`run_user`] pendant qu'un fil
+/// utilisateur tourne (registres préservés, `rsp`, `rflags`). Un seul : le
+/// cœur 0 (les autres cœurs : jalon 1.8).
+#[repr(C, align(16))]
+struct RunContext(core::cell::UnsafeCell<[u64; 8]>);
+
+// SAFETY: un seul cœur ; le contexte n'est écrit que par `silex_run_user`
+// et lu par `silex_return_to_kernel`, qui s'excluent (interruptions
+// masquées entre les deux, aucun `run_user` imbriqué : voir `RUNNING`).
+unsafe impl Sync for RunContext {}
+
+static RUN_CONTEXT: RunContext = RunContext(core::cell::UnsafeCell::new([0; 8]));
+/// Un fil lancé par [`run_user`] tourne : [`return_to_kernel`] est permis.
+static RUNNING: AtomicBool = AtomicBool::new(false);
+
+/// Lance en mode utilisateur le fil dont la `TrapFrame` est `frame`, et
+/// rend la valeur passée à [`return_to_kernel`] par une de ses entrées.
+/// Les entrées passent sous la pile courante ; la pile d'entrée d'avant
+/// est rétablie au retour.
+///
+/// # Safety
+///
+/// Comme [`exit_to_user`], sauf les interruptions (masquées ici) ; aucun
+/// autre `run_user` en cours.
+pub unsafe fn run_user(frame: *mut TrapFrame) -> usize {
+    if RUNNING.swap(true, Ordering::SeqCst) {
+        panic!("entry: nested run_user");
+    }
+    let old_stack = kernel_stack();
+    // SAFETY: contrat de la fonction.
+    unsafe { prepare_exit(frame) };
+    // SAFETY: contrat ci-dessus ; `RUN_CONTEXT` n'est pas utilisé (pas de
+    // `run_user` en cours) ; le retour passe par `return_to_kernel`, qui
+    // rétablit registres préservés, `rsp` et `rflags`.
+    let value = unsafe { silex_run_user(frame, RUN_CONTEXT.0.get()) };
+    set_kernel_stack(old_stack);
+    value
+}
+
+/// Termine le fil lancé par [`run_user`] : `run_user` rend `value`. Depuis
+/// une entrée de ce fil seulement.
+pub fn return_to_kernel(value: usize) -> ! {
+    if !RUNNING.swap(false, Ordering::SeqCst) {
+        panic!("entry: return_to_kernel without run_user");
+    }
+    // SAFETY: `RUNNING` : le contexte a été rempli par `silex_run_user`,
+    // dont la pile est intacte (les entrées tournent en dessous) ;
+    // interruptions masquées jusqu'au `popfq`.
+    unsafe { silex_return_to_kernel(RUN_CONTEXT.0.get(), value) }
 }
 
 /// Fait de `frame` la `TrapFrame` que remplira la prochaine entrée.

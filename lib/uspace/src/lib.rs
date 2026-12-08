@@ -33,6 +33,45 @@ pub const fn is_user_address(addr: u64) -> bool {
     addr >= USER_MIN && addr < USER_TOP
 }
 
+/// Pages de la pile d'`init` (256 Kio), sous lesquelles une page de garde
+/// reste sans projection.
+pub const INIT_STACK_PAGES: u64 = 64;
+
+/// Plus grande étendue d'`init` acceptée : 1 Gio (borne aussi `base +
+/// étendue`, qui ne peut pas déborder).
+pub const INIT_MAX_SPAN: u64 = 1 << 30;
+
+const GIB: u64 = 1 << 30;
+const PAGE: u64 = 4096;
+const BIG_PAGE: u64 = 2 << 20;
+const IMAGE_RANGE: (u64, u64) = (4 * GIB, 64 * GIB);
+const STACK_RANGE: (u64, u64) = (64 * GIB, 128 * GIB);
+
+/// Placement d'`init` (plan du jalon 1.5, « Placement aléatoire »).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InitLayout {
+    /// Base de l'image, alignée sur 2 Mio, dans `[4 Gio, 64 Gio)`.
+    pub base: u64,
+    /// Sommet de la pile (aligné sur une page), dans `[64 Gio, 128 Gio)` ;
+    /// la pile fait [`INIT_STACK_PAGES`] pages, une page de garde dessous.
+    pub stack_top: u64,
+}
+
+/// Placement d'une image d'`init` de `span` octets d'après deux mots
+/// aléatoires : `image` choisit la base, `stack` le sommet de la pile.
+/// `None` pour une étendue nulle ou au-delà de [`INIT_MAX_SPAN`].
+pub const fn init_layout(image: u64, stack: u64, span: u64) -> Option<InitLayout> {
+    if span == 0 || span > INIT_MAX_SPAN {
+        return None;
+    }
+    let image_slots = (IMAGE_RANGE.1 - IMAGE_RANGE.0 - span) / BIG_PAGE + 1;
+    let base = IMAGE_RANGE.0 + image % image_slots * BIG_PAGE;
+    let lowest_top = STACK_RANGE.0 + PAGE + INIT_STACK_PAGES * PAGE;
+    let stack_slots = (STACK_RANGE.1 - lowest_top) / PAGE + 1;
+    let stack_top = lowest_top + stack % stack_slots * PAGE;
+    Some(InitLayout { base, stack_top })
+}
+
 /// Cases du cache de PCID d'un cœur.
 pub const PCID_SLOTS: usize = 8;
 

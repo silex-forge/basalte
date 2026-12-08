@@ -1,5 +1,40 @@
 # Changelog
 
+## 0.4.22 — 2026-12-08 · « init tourne à l'anneau 3 dans son espace »
+
+Jalon 1.5, tâche 5, premier pas : objet `Thread`, répartiteur des appels
+système, chargement d'`init` depuis l'image de démarrage.
+
+- **`silex-cap`** : objet `Thread` (`thread_new`, `thread_frame`,
+  `thread_process`, `put_thread`), payé par le compte de son processus,
+  qui le tient et porte sa `TrapFrame` ; `ThreadRef`, comme `ProcessRef`,
+  tient son objet et se rend. `install_boot_image` : l'image de démarrage
+  est la capacité d'indice 6 de la racine (`ReadOnlyRam`, `READ` et `MAP`).
+- **`silex-boot-info`** : `boot_image_frames` convertit l'adresse de
+  l'image (projection physique) en adresse physique et nombre de pages.
+- **`silex-uspace`** : `init_layout` place `init` (base alignée sur 2 Mio
+  dans [4 Gio, 64 Gio), pile de 256 Kio sous une page de garde dans
+  [64 Gio, 128 Gio), étendue bornée à 1 Gio).
+- **Noyau** : `userinit` charge `init` dans l'espace de la racine (segment
+  en lecture seule projeté sans copie depuis l'image, segment inscriptible
+  copié, relocations `RELATIVE`, `RELRO` en lecture seule), tire le
+  placement de `rdrand` (sinon TSC et ligne `aslr: no rdrand, weak
+  entropy`), écrit `user: init entered at <n> ms` et le lance ; `boot: ok`
+  reste écrit après `process_exit(0)`, `kernel: init exited (…)` et échec
+  sinon.
+- **Répartiteur** (`dispatch`) : numéro d'appel ramené dans [0, 80) par
+  `Clamp` avant l'aiguillage (Spectre v1) ; `ProcessRef` du fil courant
+  prise à l'entrée et rendue avant la sortie ; `process_exit` et
+  `debug_write` (fonctionnalité `debug-syscalls`, 4096 octets au plus,
+  ASCII imprimable seul) ; une exception venue de l'anneau 3 termine le
+  fil, jamais de panique.
+- **`entry::run_user` / `return_to_kernel`** : lancement d'un fil et
+  retour au noyau, partagés par l'autotest de l'anneau 3 et `init`.
+- **`xtask`** : `debug-syscalls` ajoutée à tout noyau de `run` et `test`,
+  absente de `dist` ; marque `SILEX-TEST-BUILD: ` refusée par `dist` ;
+  `boot`, `big-memory` et les scénarios `kpti-*` attendent `user: init
+  entered at ` puis `init: hello`.
+
 ## 0.4.21 — 2026-12-08 · « L'image de démarrage ne peut plus couvrir la mémoire du noyau »
 
 Correctif de sécurité (relecture des tâches 1 à 4 du jalon 1.5, I9).

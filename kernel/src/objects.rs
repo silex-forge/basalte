@@ -331,6 +331,10 @@ pub fn init(regions: &'static [MemoryRegion], acpi: &AcpiTables, map_complete: b
     kernel
         .install_interrupt_root(FIRST_FREE_VECTOR, LAST_MSI_VECTOR, apic::local_id())
         .unwrap_or_else(|e| panic!("caps: interrupt root not installed ({e:?})"));
+    let (image, pages) = crate::bootimg::frames();
+    kernel
+        .install_boot_image(image, pages)
+        .unwrap_or_else(|e| panic!("caps: boot image not installed ({e:?})"));
     *KERNEL.lock() = Some(kernel);
 }
 

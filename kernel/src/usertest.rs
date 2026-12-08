@@ -39,7 +39,7 @@ use silex_trap::{
     GENERAL_PROTECTION, PAGE_FAULT, TIMER_VECTOR, TrapFrame, USER_CODE_SELECTOR, USER_DATA_SELECTOR,
 };
 
-use crate::entry::{self, B_KERNEL_STACK, SYSCALL_VECTOR};
+use crate::entry::{self, SYSCALL_VECTOR};
 use crate::{frames, objects, takeover, usercopy};
 
 /// Page de code et page de pile du programme de test.
@@ -129,50 +129,9 @@ global_asm!(
     ".hidden silex_user_probe_end",
     "silex_user_probe_end:",
     ".popsection",
-    // `silex_user_test_enter(frame = rdi, context = rsi) -> rax` : garde
-    // les registres préservés, `rsp` et `rflags` dans `context`, masque les
-    // interruptions, fait passer les entrées sous la pile courante, et sort
-    // vers l'anneau 3. `silex_user_test_leave(context = rdi, value = rsi)`
-    // reprend là, `rax` = `value`.
-    ".pushsection .text.silex_user_test,\"ax\",@progbits",
-    ".p2align 4",
-    ".globl silex_user_test_enter",
-    ".hidden silex_user_test_enter",
-    "silex_user_test_enter:",
-    "mov qword ptr [rsi], rbx",
-    "mov qword ptr [rsi + 8], rbp",
-    "mov qword ptr [rsi + 16], r12",
-    "mov qword ptr [rsi + 24], r13",
-    "mov qword ptr [rsi + 32], r14",
-    "mov qword ptr [rsi + 40], r15",
-    "mov qword ptr [rsi + 48], rsp",
-    "pushfq",
-    "pop qword ptr [rsi + 56]",
-    "cli",
-    "lea rax, [rsp - 256]",
-    "and rax, -16",
-    "mov qword ptr gs:[{kernel_stack}], rax",
-    "jmp silex_exit_to_user",
-    ".p2align 4",
-    ".globl silex_user_test_leave",
-    ".hidden silex_user_test_leave",
-    "silex_user_test_leave:",
-    "mov rbx, qword ptr [rdi]",
-    "mov rbp, qword ptr [rdi + 8]",
-    "mov r12, qword ptr [rdi + 16]",
-    "mov r13, qword ptr [rdi + 24]",
-    "mov r14, qword ptr [rdi + 32]",
-    "mov r15, qword ptr [rdi + 40]",
-    "mov rsp, qword ptr [rdi + 48]",
-    "push qword ptr [rdi + 56]",
-    "popfq",
-    "mov rax, rsi",
-    "ret",
-    ".popsection",
     stack_word = const STACK_WORD,
     call_a = const CALL_A,
     call_b = const CALL_B,
-    kernel_stack = const B_KERNEL_STACK,
 );
 
 unsafe extern "C" {
@@ -183,8 +142,6 @@ unsafe extern "C" {
     static silex_user_probe_read_kernel_again: u8;
     static silex_user_probe_spin: u8;
     static silex_user_probe_end: u8;
-    fn silex_user_test_enter(frame: *mut TrapFrame, context: *mut [u64; 8]) -> usize;
-    fn silex_user_test_leave(context: *mut [u64; 8], value: usize) -> !;
 }
 
 /// Adresse dans la page de code du programme de l'octet `label` de sa copie
@@ -197,13 +154,11 @@ fn user_address(label: *const u8) -> u64 {
 #[repr(C, align(16))]
 struct Shared<T>(UnsafeCell<T>);
 
-// SAFETY: un seul cœur ; le contexte et le cadre ne sont touchés que par
-// `run` et par les entrées du fil de l'autotest, qui s'excluent (le fil ne
-// tourne que pendant `silex_user_test_enter`, interruptions du noyau
-// masquées).
+// SAFETY: un seul cœur ; le cadre n'est touché que par `run` et par les
+// entrées du fil de l'autotest, qui s'excluent (le fil ne tourne que
+// pendant `entry::run_user`, interruptions du noyau masquées).
 unsafe impl<T> Sync for Shared<T> {}
 
-static CONTEXT: Shared<[u64; 8]> = Shared(UnsafeCell::new([0; 8]));
 static FRAME: Shared<TrapFrame> = Shared(UnsafeCell::new(TrapFrame {
     r15: 0,
     r14: 0,
@@ -234,7 +189,7 @@ static STAGE: AtomicU8 = AtomicU8::new(0);
 /// Interruptions servies pendant que le programme tournait.
 static INTERRUPTS: AtomicUsize = AtomicUsize::new(0);
 
-/// Écarts possibles, rendus par `silex_user_test_leave` (indice + 1).
+/// Écarts possibles, rendus par `entry::return_to_kernel` (indice + 1).
 const FAILURES: [&str; 14] = [
     "unexpected entry",
     "first syscall frame",
@@ -368,16 +323,11 @@ pub fn run() {
         };
     }
     STAGE.store(0, Ordering::SeqCst);
-    let old_stack = entry::kernel_stack();
-    entry::set_frame(frame);
-    entry::prepare_views();
     // SAFETY: le cadre désigne le début du programme, sélecteurs de
     // l'anneau 3, pile utilisateur projetée ; l'espace du processus de test
     // est chargé (moitié haute du noyau comprise). Les entrées passent
-    // sous la pile courante et finissent par `silex_user_test_leave`, qui
-    // rétablit registres préservés, `rsp` et `rflags`.
-    let outcome = unsafe { silex_user_test_enter(frame, CONTEXT.0.get()) };
-    entry::set_kernel_stack(old_stack);
+    // sous la pile courante et finissent par `entry::return_to_kernel`.
+    let outcome = unsafe { entry::run_user(frame) };
     takeover::load_root(kernel);
     let mut guard = objects::KERNEL.lock();
     let k = guard.as_mut().expect("entry: kernel not initialised");
@@ -404,10 +354,7 @@ pub fn run() {
 
 /// Termine l'autotest : reprend `run` avec `outcome` (0 : réussi).
 fn finish(outcome: usize) -> ! {
-    // SAFETY: le contexte a été rempli par `silex_user_test_enter`, dont
-    // la pile est intacte (les entrées tournent en dessous) ; interruptions
-    // masquées jusqu'au `popfq`.
-    unsafe { silex_user_test_leave(CONTEXT.0.get(), outcome) }
+    entry::return_to_kernel(outcome)
 }
 
 fn failed(index: usize) -> ! {
@@ -566,7 +513,7 @@ fn second_call(f: &mut TrapFrame) -> ! {
         failed(7);
     }
     // Une page du noyau, présente dans la moitié haute de chaque espace.
-    f.rdi = CONTEXT.0.get() as u64;
+    f.rdi = FRAME.0.get() as u64;
     STAGE.store(2, Ordering::SeqCst);
     resume(f)
 }

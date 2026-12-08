@@ -34,8 +34,10 @@ mod aspace;
 mod interrupt;
 mod memory;
 mod sys;
+mod thread;
 
 pub use aspace::Status;
+pub use thread::{THREAD_FRAME_BYTES, ThreadRef};
 
 /// Ce que le noyau fournit : mémoire physique, trames, l'invalidation de
 /// la TLB, et le masquage des indices venus de l'espace utilisateur
@@ -147,6 +149,12 @@ pub mod layout {
     pub const E_RECEIVERS: u64 = 40;
     pub const E_SIZE: u64 = 48;
 
+    // `Thread` : processus tenu, puis la `TrapFrame` (176 octets) que les
+    // entrées depuis l'anneau 3 remplissent.
+    pub const T_PROCESS: u64 = 40;
+    pub const T_FRAME: u64 = 48;
+    pub const T_SIZE: u64 = T_FRAME + crate::THREAD_FRAME_BYTES;
+
     // Case d'une table de poignées (64 octets).
     pub const S_OBJECT: u64 = 0;
     pub const S_TAG: u64 = 8;
@@ -230,7 +238,7 @@ pub struct Kernel<M> {
     /// Objet `Arena` racine (0 : pas d'arène) : une dérivation depuis lui
     /// met sa plage à zéro.
     pub(crate) arena: u64,
-    /// Références de processus fabriquées et pas encore rendues.
+    /// Références de processus et de fils fabriquées et pas encore rendues.
     outstanding: u64,
 }
 
@@ -577,6 +585,7 @@ impl<M: Machine> Kernel<M> {
             }
             Some(ObjectType::Memory) if unreachable => self.end_memory(obj),
             Some(ObjectType::Interrupt) if unreachable => self.end_interrupt(obj),
+            Some(ObjectType::Thread) if unreachable => self.end_thread(obj),
             Some(_) if unreachable => self.free_record(obj),
             _ => {}
         }

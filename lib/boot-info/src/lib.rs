@@ -360,6 +360,19 @@ pub fn boot_image_check(
     BootImageCheck::Invalid
 }
 
+/// Trames de l'image de démarrage : `boot_image` (adresse dans la
+/// projection physique, comme le chargeur la transmet) et sa longueur
+/// donnent l'adresse **physique** de sa première page et son nombre de
+/// pages (la fin de la dernière page est mise à zéro par le chargeur).
+/// `None` pour une adresse hors de la projection physique, non alignée, ou
+/// une longueur nulle.
+pub fn boot_image_frames(addr: u64, len: u64) -> Option<(u64, u64)> {
+    if len == 0 || !addr.is_multiple_of(PAGE_SIZE) || !in_physmap_half(addr, len) {
+        return None;
+    }
+    Some((addr - PHYS_OFFSET, len.div_ceil(PAGE_SIZE)))
+}
+
 /// Drapeaux de `BootInfo` : carte tronquée ou non, régions non projetées
 /// rendues `Reserved` ou non.
 pub const fn boot_flags(truncated: bool, unmapped_reserved: bool) -> u32 {
@@ -1654,6 +1667,30 @@ mod tests {
         assert_eq!(utc((2024, 1, 1), (0, 0, 0), 1_000_000_000, None), None);
         assert_eq!(utc((2024, 1, 1), (0, 0, 0), 0, Some(1441)), None);
         assert_eq!(utc((10000, 1, 1), (0, 0, 0), 0, None), None);
+    }
+
+    #[test]
+    fn the_boot_image_frames_are_its_physical_pages() {
+        let p = PHYS_OFFSET;
+        assert_eq!(boot_image_frames(p + 0x20_0000, 1), Some((0x20_0000, 1)));
+        assert_eq!(
+            boot_image_frames(p + 0x20_0000, 2 * PAGE_SIZE + 1),
+            Some((0x20_0000, 3))
+        );
+        assert_eq!(
+            boot_image_frames(p + 0x20_0000, 2 * PAGE_SIZE),
+            Some((0x20_0000, 2))
+        );
+        // Une adresse physique (pas de la projection), non alignée, vide,
+        // ou qui sort de la projection : refusée.
+        assert_eq!(boot_image_frames(0x20_0000, PAGE_SIZE), None);
+        assert_eq!(boot_image_frames(p + 0x20_0008, PAGE_SIZE), None);
+        assert_eq!(boot_image_frames(p + 0x20_0000, 0), None);
+        assert_eq!(
+            boot_image_frames(KERNEL_BASE - PAGE_SIZE, 2 * PAGE_SIZE),
+            None
+        );
+        assert_eq!(boot_image_frames(p, u64::MAX), None);
     }
 
     #[test]

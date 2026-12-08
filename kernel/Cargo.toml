@@ -61,6 +61,10 @@ selftest-ioapic-unmasked = []
 # ligne `cpu: kpti … (forced)`. Refusées par `cargo xtask dist`.
 test-kpti-on = []
 test-kpti-off = []
+# Appels de développement (`debug_write`) : présents dans chaque noyau de
+# `cargo xtask run` et `test` (l'`init` de test écrit ses lignes par eux),
+# refusés par `cargo xtask dist`.
+debug-syscalls = []
 
 [dependencies]
 silex-abi = { path = "../lib/abi" }

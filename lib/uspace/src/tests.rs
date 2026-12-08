@@ -199,3 +199,41 @@ fn any_other_kernel_page_is_refused() {
         assert!(!entry_view_allowed(&r, &bad), "{bad:?}");
     }
 }
+
+const GIB: u64 = 1 << 30;
+
+#[test]
+fn the_init_image_lies_on_2_mib_in_4_to_64_gib() {
+    for r in [0, 1, 12_345, u64::MAX / 3, u64::MAX] {
+        let l = init_layout(r, r, 10 * 4096).unwrap();
+        assert_eq!(l.base % (2 << 20), 0);
+        assert!(l.base >= 4 * GIB && l.base + 10 * 4096 <= 64 * GIB, "{l:?}");
+    }
+    // La dernière base possible reste sous 64 Gio, image comprise.
+    let span = GIB;
+    let slots = (60 * GIB - span) / (2 << 20) + 1;
+    let last = init_layout(slots - 1, 0, span).unwrap();
+    assert_eq!(last.base + span, 64 * GIB);
+    assert_eq!(init_layout(slots, 0, span).unwrap().base, 4 * GIB);
+}
+
+#[test]
+fn the_init_stack_lies_in_64_to_128_gib_above_a_guard_page() {
+    for r in [0, 7, u64::MAX / 5, u64::MAX] {
+        let l = init_layout(0, r, 4096).unwrap();
+        assert_eq!(l.stack_top % 4096, 0);
+        let bottom = l.stack_top - INIT_STACK_PAGES * 4096;
+        // La page de garde, sous la pile, est encore dans la plage.
+        assert!(bottom - 4096 >= 64 * GIB, "{l:?}");
+        assert!(l.stack_top <= 128 * GIB, "{l:?}");
+    }
+    assert_eq!(INIT_STACK_PAGES * 4096, 256 * 1024);
+}
+
+#[test]
+fn an_init_image_too_large_for_its_range_is_refused() {
+    assert!(init_layout(0, 0, GIB).is_some());
+    assert_eq!(init_layout(0, 0, GIB + 1), None);
+    assert_eq!(init_layout(0, 0, 0), None);
+    assert_eq!(init_layout(0, 0, u64::MAX), None);
+}

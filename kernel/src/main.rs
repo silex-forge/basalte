@@ -25,6 +25,7 @@ mod takeover;
 mod timer;
 mod trap;
 mod usercopy;
+mod userinit;
 mod usertest;
 mod vmm;
 mod wallclock;
@@ -55,6 +56,7 @@ const BYTES_PER_MIB: u64 = 1024 * 1024;
 /// `validated_boot_info`).
 #[unsafe(no_mangle)]
 pub extern "sysv64" fn _start(boot_info: *const BootInfo) -> ! {
+    let start_tsc = cpu::rdtsc();
     takeover::take_over();
     println!("silex {}", env!("CARGO_PKG_VERSION"));
     sync::check_interrupt_masking();
@@ -178,6 +180,23 @@ pub extern "sysv64" fn _start(boot_info: *const BootInfo) -> ! {
     println!("entry: ok");
     #[cfg(feature = "selftest-quota")]
     objects::quota_exhaust(tsc_hz);
+    match userinit::run(start_tsc, tsc_hz) {
+        dispatch::Exit::Code(0) => {}
+        dispatch::Exit::Code(code) => {
+            println!("kernel: init exited (code {code:#x})");
+            exit_qemu(ExitCode::Failure)
+        }
+        dispatch::Exit::Fault {
+            vector,
+            error,
+            address,
+        } => {
+            println!(
+                "kernel: init exited (fault: vector {vector}, error {error:#x}, at {address:#x})"
+            );
+            exit_qemu(ExitCode::Failure)
+        }
+    }
     println!("boot: ok");
     exit_qemu(ExitCode::Success)
 }

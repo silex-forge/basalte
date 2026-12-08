@@ -2294,3 +2294,80 @@ fn a_flat_space_keeps_a_single_root_page() {
     k.put(cp);
     k.put(root);
 }
+
+// ---- Fils (jalon 1.5) ----
+
+#[test]
+fn a_thread_is_paid_by_its_process_and_keeps_it_until_put() {
+    let mut k = kernel(256);
+    let root = k.root();
+    let start = (k.account(&root), k.machine.free_frames());
+    let h = k.sys_process_create(&root, 8, 1, 0, 0).unwrap();
+    let cp = k.process_of(&root, h).unwrap();
+    let used = k.account(&cp).used;
+    let t = k.thread_new(&cp).unwrap();
+    assert!(k.account(&cp).used > used, "fil non débité");
+    let p = k.thread_process(&t);
+    assert_eq!(p, cp);
+    k.put(p);
+    // Le processus tué garde son compte tant que son fil vit.
+    k.sys_object_destroy(&root, h).unwrap();
+    assert_eq!(k.thread_new(&cp).err(), Some(Error::BadState));
+    k.put(cp);
+    assert_eq!(k.outstanding(), 2);
+    assert_ne!((k.account(&root), k.machine.free_frames()), start);
+    k.put_thread(t);
+    assert_eq!(k.outstanding(), 1);
+    assert_eq!((k.account(&root), k.machine.free_frames()), start);
+    k.put(root);
+}
+
+#[test]
+fn a_thread_frame_lies_inside_its_record() {
+    let mut k = kernel(256);
+    let root = k.root();
+    let t = k.thread_new(&root).unwrap();
+    let frame = k.thread_frame(&t);
+    assert_eq!(frame % 8, 0);
+    assert_eq!(frame - t.0, layout::T_FRAME);
+    for i in 0..THREAD_FRAME_BYTES / 8 {
+        assert_eq!(k.r(frame + 8 * i), 0, "cadre non mis à zéro");
+    }
+    k.put_thread(t);
+    k.put(root);
+}
+
+#[test]
+fn the_boot_image_is_read_only_memory_at_index_6() {
+    let mut k = kernel(256);
+    let root = k.root();
+    let base = 0x40_0000;
+    k.install_boot_image(base, 3).unwrap();
+    let cap = k
+        .lookup(&root, u64::from(silex_abi::INIT_BOOT_IMAGE))
+        .unwrap();
+    assert_eq!(cap.otype, ObjectType::Memory);
+    assert_eq!(cap.rights, Rights::READ | Rights::MAP);
+    let me = u64::from(silex_abi::INIT_SELF);
+    let six = u64::from(silex_abi::INIT_BOOT_IMAGE);
+    let va = 0x100_0000;
+    assert_eq!(
+        k.sys_memory_map(
+            &root,
+            me,
+            six,
+            va,
+            0,
+            3,
+            silex_abi::ACCESS_READ | silex_abi::ACCESS_WRITE
+        ),
+        Err(Error::AccessDenied)
+    );
+    k.sys_memory_map(&root, me, six, va, 0, 3, silex_abi::ACCESS_READ)
+        .unwrap();
+    let entry = k.translate(&root, va + 2 * PAGE).unwrap();
+    assert_eq!(entry & PTE_ADDRESS, base + 2 * PAGE);
+    assert_eq!(entry & 2, 0, "image projetée inscriptible");
+    assert_eq!(k.install_boot_image(base, 0), Err(Error::InvalidArgument));
+    k.put(root);
+}

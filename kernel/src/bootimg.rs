@@ -7,7 +7,9 @@
 
 use core::sync::atomic::{AtomicU64, Ordering};
 
-use silex_boot_info::{BootImageCheck, BootInfo, MemoryRegion, PHYS_OFFSET, boot_image_check};
+use silex_boot_info::{
+    BootImageCheck, BootInfo, MemoryRegion, PHYS_OFFSET, boot_image_check, boot_image_frames,
+};
 use silex_bootimg::Image;
 use silex_elf::pie::Pie;
 
@@ -58,6 +60,24 @@ pub fn init(boot_info: &BootInfo, regions: &[MemoryRegion]) {
     let files = image.len();
     let plural = if files > 1 { "s" } else { "" };
     println!("bootimg: {files} file{plural}, init {} bytes", init.len);
+}
+
+/// Adresse **physique** de la première page de l'image vérifiée par
+/// [`init`] et son nombre de pages (`silex_boot_info::boot_image_frames` :
+/// `boot_image` est une adresse de la projection physique).
+pub fn frames() -> (u64, u64) {
+    let (addr, len) = (ADDR.load(Ordering::Relaxed), LEN.load(Ordering::Relaxed));
+    boot_image_frames(addr, len).unwrap_or_else(|| panic!("boot image: not checked"))
+}
+
+/// Adresse physique de l'octet `byte` de l'image vérifiée par [`init`].
+pub fn physical(byte: *const u8) -> u64 {
+    let (addr, len) = (ADDR.load(Ordering::Relaxed), LEN.load(Ordering::Relaxed));
+    let at = byte as u64;
+    if at < addr || at - addr >= len {
+        panic!("boot image: {at:#x} outside the image");
+    }
+    at - PHYS_OFFSET
 }
 
 /// Image vérifiée par [`init`].

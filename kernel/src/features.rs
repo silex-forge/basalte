@@ -91,6 +91,8 @@ pub struct Cpu {
     pub xsave_size: u32,
     /// `CR4.UMIP` levé.
     pub umip: bool,
+    /// `RDRAND` annoncé (`CPUID.01H:ECX` bit 30).
+    pub rdrand: bool,
     /// Mode des tables du noyau.
     pub kpti: Kpti,
     /// Protections spéculatives.
@@ -253,6 +255,7 @@ pub fn init() {
     *CPU.lock() = Some(Cpu {
         xsave_size,
         umip: features.umip,
+        rdrand: features.rdrand,
         kpti,
         spec,
     });

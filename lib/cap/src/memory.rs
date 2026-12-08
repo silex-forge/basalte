@@ -2,7 +2,7 @@
 //! pages prises à la demande, fin. Règles de `silex-memobj` ; conception
 //! d'ensemble, 4.2 (genres, N1, N2) et 4.4.
 
-use silex_abi::{INIT_DEVICE_ROOT, INIT_DMA_ARENA, ObjectType, Rights};
+use silex_abi::{INIT_BOOT_IMAGE, INIT_DEVICE_ROOT, INIT_DMA_ARENA, ObjectType, Rights};
 use silex_memobj::{self as memobj, Cache, DEVICE_RIGHTS, DEVICE_ROOT_RIGHTS, Exclusions, Kind};
 
 use crate::layout::*;
@@ -300,6 +300,33 @@ impl<M: Machine> Kernel<M> {
             rights,
         );
         self.unless_placed(obj, placed)
+    }
+
+    /// Déclare l'image de démarrage (`pages` pages à l'adresse physique
+    /// `base`) : une `ReadOnlyRam` payée par la racine, poignée à l'indice
+    /// `INIT_BOOT_IMAGE` avec `READ` et `MAP` seuls (conception
+    /// d'ensemble, capacités de départ d'`init`).
+    pub fn install_boot_image(&mut self, base: u64, pages: u64) -> Result<(), Error> {
+        if pages == 0 {
+            return Err(Error::InvalidArgument);
+        }
+        let root = self.root;
+        let obj = self.new_object(root, M_SIZE, ObjectType::Memory, Kind::ReadOnlyRam as u64)?;
+        self.w(obj + M_PAGES, pages);
+        self.w(obj + M_BASE, base);
+        self.w(obj + M_CACHE, Cache::WriteBack as u64);
+        self.hold(obj);
+        let placed = self.insert_at(
+            root,
+            u64::from(INIT_BOOT_IMAGE),
+            obj,
+            ObjectType::Memory,
+            Rights::READ | Rights::MAP,
+        );
+        self.unless_placed(obj, placed)?;
+        // L'objet reste vivant par sa poignée : le noyau ne le tient pas.
+        self.release(obj);
+        Ok(())
     }
 
     /// Mémoire vive en lecture seule (`ReadOnlyRam`) de `pages` pages à
