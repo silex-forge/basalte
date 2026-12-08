@@ -18,7 +18,7 @@ sable). Tout le système est localisable et multi-fil partout où c'est
 possible ; quand deux exigences s'opposent, l'ordre tranche : sécurité,
 performance, légèreté, qualité, stabilité, beauté.
 
-**État : 0.4.45 — jalon 1.5 en cours.** Les jalons 1.1 (démarrage), 1.2
+**État : 0.4.46 — jalon 1.5 en cours.** Les jalons 1.1 (démarrage), 1.2
 (mémoire du noyau), 1.3 (exceptions, interruptions, minuterie) et 1.4
 (objets du noyau et capacités), premiers des huit de l'étape 1, sont
 terminés : 0.1.0 est publiée sur GitHub, 0.2.5 (fin du jalon 1.2), 0.3.0
@@ -144,7 +144,7 @@ cas particuliers) :
 ```text
 BdsDxe: loading Boot0002 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
 BdsDxe: starting Boot0002 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
-silex 0.4.45
+silex 0.4.46
 memory: 249 MiB usable
 paging: lower half unmapped
 paging: physmap aliases checked (49 pages)
@@ -176,7 +176,7 @@ retard est refusé au lieu d'être récrit en silence.
 
 | Commande | Effet |
 |---|---|
-| `cargo xtask check` | Toute la suite : `fmt`, `clippy-host`, `test-host`, `docs`, `clippy-kernel`, `clippy-boot`, `clippy-testos`, `qemu-test` dans l'ordre et, à côté, une étape Miri par bibliothèque (`miri-<dossier>`, plus `miri-paging-walk` pour le plus long test de `silex-paging`, toutes en même temps, chacune affichée d'un bloc après les autres étapes) ; la première étape en échec arrête toutes les suivantes, Miri compris (interrompu) ; affiche la durée de chaque étape puis le tableau `==> durées` (étapes de la plus coûteuse à la moins coûteuse, puis le total). Exigée avant chaque commit. |
+| `cargo xtask check` | Toute la suite : `fmt`, `clippy-host`, `test-host`, `docs`, `clippy-kernel`, `clippy-boot`, `clippy-testos`, `qemu-test` dans l'ordre et, à côté, une étape Miri par bibliothèque (`miri-<dossier>`, plus `miri-paging-walk` pour le plus long test de `silex-paging` et `miri-cap-protect`, `-chain`, `-random`, `-sparse` pour les quatre plus longs de `silex-cap`, toutes en même temps, chacune affichée d'un bloc après les autres étapes) ; la première étape en échec arrête toutes les suivantes, Miri compris (interrompu) ; affiche la durée de chaque étape puis le tableau `==> durées` (étapes de la plus coûteuse à la moins coûteuse, puis le total). Exigée avant chaque commit. |
 | `cargo xtask check --changed [<git-ref>]` | Boucle rapide : seulement ce que les fichiers modifiés depuis `<git-ref>` (par défaut `HEAD`) peuvent toucher ; affiche son plan avant de l'exécuter et se termine par ``rappel : --changed est une boucle rapide ; avant chaque commit, `cargo xtask check` complet``. |
 | `cargo xtask build` | Compile le chargeur et le noyau et assemble la partition EFI dans `target/run/esp` ; affiche `ESP assemblée : <chemin>`. |
 | `cargo xtask run` | Comme `build`, puis démarre QEMU avec une fenêtre ; affiche `QEMU terminé (<statut>)`. |

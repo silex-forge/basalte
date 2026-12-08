@@ -404,7 +404,10 @@ impl<M: Machine> Kernel<M> {
             return Err(e);
         }
         let cache = Cache::from_u64(self.r(mem + M_CACHE)).unwrap_or(Cache::Uncached);
-        for i in (0..pages).filter(|_| !lazy) {
+        // Une projection paresseuse n'écrit rien : aucun tour (sa longueur
+        // est libre, jusqu'à toute la moitié basse).
+        let filled_pages = if lazy { 0 } else { pages };
+        for i in 0..filled_pages {
             let page = va + i * PAGE;
             let filled = self.ensure_leaf_slot(p, page).and_then(|slot| {
                 let frame = self.frame_at(mem, offset + i)?;

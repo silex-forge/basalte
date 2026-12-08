@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.4.46 — 2026-12-08 · « Miri de silex-cap ramené sous quatre minutes »
+
+Jalon 1.5, tâche 7 (fin) :
+
+- `memory_map` d'une mémoire anonyme ou d'une fenêtre ne fait plus un tour vide par page (un million de tours pour 4 Gio) : la boucle qui écrit les entrées ne tourne que pour les genres présents dès l'appel. Sous Miri, les tests des projections paresseuses de 4 Gio passent de 200 s à 7 s et de 250 s à 56 s.
+- Test aléatoire des poignées : sous Miri seulement, les invariants sont vérifiés tous les dix pas et au dernier (sur l'hôte, à chaque pas) ; mêmes opérations, mêmes chemins : 387 s ramenées à 73 s.
+- `cargo xtask check` : les quatre tests les plus longs de `silex-cap` sous Miri (`protect_and_unmap…`, `a_deep_chain…`, `random_handle…`, `a_long_sparse_range…`) ont chacun leur étape (`miri-cap-protect`, `-chain`, `-random`, `-sparse`), en parallèle du reste du paquet (Miri exécute les tests d'un paquet sur un seul cœur) ; le contrôle d'existence accepte un module `tests` à la racine du paquet.
+- Miri de `silex-cap` dans `cargo xtask check` : mesures avant et après dans le rapport du jalon.
+- Manuel (référence, `InvalidArgument`) : la projection coupée par `memory_unmap` n'est plus refusée depuis 0.4.45, et la borne de 512 pages ne vaut plus que pour `memory_map` d'un genre sans arbre de trames (depuis 0.4.41).
+
 ## 0.4.45 — 2026-12-08 · « Projections voisines refusionnées »
 
 Jalon 1.5, tâche 7 (suite) :

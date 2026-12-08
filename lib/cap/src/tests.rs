@@ -883,7 +883,7 @@ fn random_handle_operations_keep_every_list_consistent() {
         // Fautes de page, tirées à part (la suite des opérations reste).
         let mut faults = (Rng(seed ^ 0xFA17), 0u32);
         let steps = if cfg!(miri) { 60 } else { 1500 };
-        for _ in 0..steps {
+        for step in 0..steps {
             let i = rng.next() as usize % procs.len();
             let p = &procs[i];
             let mut born = None;
@@ -990,7 +990,12 @@ fn random_handle_operations_keep_every_list_consistent() {
             let want = R | (r.next() & (W | X));
             faults.1 += u32::from(k.user_fault(p, at, want).is_ok());
             procs.extend(born);
-            check(&k, &procs.iter().collect::<Vec<_>>());
+            // Sous Miri, qui y cherche les comportements indéfinis, les
+            // invariants sont vérifiés tous les dix pas et au dernier (le
+            // contrôle domine la durée) ; sur l'hôte, à chaque pas.
+            if !cfg!(miri) || step % 10 == 9 {
+                check(&k, &procs.iter().collect::<Vec<_>>());
+            }
         }
         // Chaque sorte d'opération a réussi au moins une fois (sur l'hôte :
         // sous Miri, trop peu de pas pour cela ; Miri y cherche les

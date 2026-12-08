@@ -806,7 +806,10 @@ une faute d'`init` : `kernel: init exited (<cause>)`, code d'échec.
    refuse plus une projection coupée par une borne de la plage, il la
    coupe (une plage projetée en deux appels peut n'être plus qu'une
    projection) ; rien à fusionner après `memory_unmap` (il ne rend
-   contiguës aucunes projections).
+   contiguës aucunes projections). Fait en 0.4.46 : durée de Miri de
+   `silex-cap` réduite (boucle vide par page de `memory_map` paresseux
+   retirée ; sous Miri seulement, invariants du test aléatoire vérifiés
+   tous les dix pas ; quatre tests longs dans leur propre étape Miri).
 8. Groupes de budget, `process_set_budget` ; scénario `budget`.
 9. Attente par adresse.
 10. `init` de test et `probe` (sonde de lecture du noyau comprise) ;
