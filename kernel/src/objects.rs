@@ -87,7 +87,7 @@ impl Machine for KernelMachine {
             // globales. Sans PCID, tout chargement vide déjà. Avec plusieurs
             // cœurs (jalon 1.8), une demande aux cœurs où il est actif ou
             // en cache.
-            pcid::evict(root);
+            pcid::lost_translation(root);
         }
     }
 

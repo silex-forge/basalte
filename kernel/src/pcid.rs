@@ -46,8 +46,22 @@ static USER_FLUSHES: AtomicU64 = AtomicU64::new(0);
 /// Note la valeur `value` écrite dans `CR3` pour la vue du noyau d'un
 /// espace utilisateur.
 pub fn note_kernel_load(value: u64) {
-    if features::pcid_on() && value & NOFLUSH == 0 {
+    if !features::pcid_on() {
+        return;
+    }
+    if value & NOFLUSH == 0 {
         KERNEL_FLUSHES.fetch_add(1, Ordering::Relaxed);
+    }
+    let root = value & !(NOFLUSH | 0xFFF);
+    let mut stale = STALE.lock();
+    if let Some(i) = stale.iter().position(|&r| r == root) {
+        if value & NOFLUSH != 0 {
+            panic!(
+                "pcid: a space that lost a translation while inactive was reloaded without a flush"
+            );
+        }
+        stale[i] = 0;
+        STALE_RELOADS.fetch_add(1, Ordering::Relaxed);
     }
 }
 
@@ -56,6 +70,36 @@ pub fn note_user_load(value: u64) {
     if features::pcid_on() && value & NOFLUSH == 0 {
         USER_FLUSHES.fetch_add(1, Ordering::Relaxed);
     }
+}
+
+/// Espaces qui ont perdu une traduction pendant qu'ils étaient inactifs
+/// et n'ont pas été rechargés depuis, notés à part du cache (contrôle
+/// indépendant de sa logique) ; 0 : case libre. Pleine, la plus ancienne
+/// note est perdue (le contrôle s'affaiblit, ne se trompe pas).
+static STALE: SpinLock<[u64; 16]> = SpinLock::new([0; 16]);
+/// Rechargements d'un tel espace, tous vérifiés vidés.
+static STALE_RELOADS: AtomicU64 = AtomicU64::new(0);
+
+/// L'espace inactif `root` a perdu une traduction : sa case est évincée,
+/// et son prochain chargement devra vider (contrôlé par
+/// [`note_kernel_load`]).
+pub fn lost_translation(root: u64) {
+    evict(root);
+    if !features::pcid_on() {
+        return;
+    }
+    let mut stale = STALE.lock();
+    if stale.contains(&root) {
+        return;
+    }
+    let free = stale.iter().position(|&r| r == 0).unwrap_or(0);
+    stale[free] = root;
+}
+
+/// Rechargements d'espaces qui avaient perdu une traduction inactifs,
+/// tous vidés.
+pub fn stale_reloads() -> u64 {
+    STALE_RELOADS.load(Ordering::Relaxed)
 }
 
 /// Vidages émis jusqu'ici : (vue du noyau, vue utilisateur).

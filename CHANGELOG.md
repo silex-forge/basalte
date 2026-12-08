@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.4.36 — 2026-12-08 · « Deux processus alternent ; PCID repris prouvé »
+
+Jalon 1.5, tâche 6 et fin du report B : isolation des registres entre
+processus, et une case de PCID reprise ne lit plus une page retirée
+pendant que son espace était inactif.
+
+- **`init` de test** : crée un enfant (`process_create`), écrit son code
+  par une projection RW retirée puis le projette RX chez l'enfant (sceau,
+  alias en lecture seule ; une nouvelle projection RW est refusée),
+  partage une page, lance un fil chez lui. Les deux, qui ne cèdent
+  jamais, alternent en vérifiant `xmm0`, `ymm0`, x87, `r12`–`r15` et
+  `fs:0`. Puis, pendant que l'enfant est inactif, `init` retire une page
+  qu'il lisait : rechargé, il ne la lit plus (il faute et meurt ; une
+  lecture servie serait notée). Ligne `pcid: page removed while inactive
+  unreadable after reload`.
+- **Noyau** : `pcid::lost_translation` note à part (hors du cache) chaque
+  espace qui perd une traduction inactif ; son chargement suivant doit
+  être sans `NOFLUSH`, sinon panique. Ligne `pcid: <n> reloads after an
+  inactive unmap, all flushed` après `init`. `process_create` et
+  `memory_unmap` branchés.
+- Mutations : éviction retirée (contrôles du démarrage neutralisés) →
+  panique au rechargement, 3 fois sur 3 dans `boot`, `kpti-on`,
+  `kpti-off` ; motif de l'enfant faussé → `fpu: FAILED (registers or
+  fs:0 seen across processes)`.
+- Manuel : guide du développeur, référence.
+
 ## 0.4.35 — 2026-12-08 · « Fils préemptés : l'ordonnanceur tourne »
 
 Jalon 1.5, tâche 6 : le noyau ordonnance les fils.

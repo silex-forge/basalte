@@ -244,6 +244,8 @@ fn syscall(f: &mut TrapFrame) -> ! {
         }),
         Some(Syscall::ThreadCreate) => thread_create(k, &caller, f.rdi, f.rsi),
         Some(Syscall::MemoryCreate) => k.sys_memory_create(&caller, f.rdi, f.rsi, f.rdx),
+        Some(Syscall::MemoryUnmap) => k.sys_memory_unmap(&caller, f.rdi, f.rsi, f.rdx).map(|()| 0),
+        Some(Syscall::ProcessCreate) => k.sys_process_create(&caller, f.rdi, f.rsi, f.rdx, f.r10),
         Some(Syscall::MemoryMap) => k
             .sys_memory_map(&caller, f.rdi, f.rsi, f.rdx, f.r10, f.r8, f.r9)
             .map(|()| 0),

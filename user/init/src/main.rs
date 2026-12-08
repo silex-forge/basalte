@@ -15,15 +15,22 @@ use core::arch::{asm, global_asm};
 use core::sync::atomic::{AtomicU64, Ordering};
 
 use silex_sys::{
-    ACCESS_READ, ACCESS_WRITE, EXIT_PANIC, INIT_SELF, THREAD_SPEC_VERSION, ThreadSpec, clock_now,
-    debug_write, memory_create, memory_map, process_exit, thread_create, thread_exit,
-    thread_set_tls, thread_yield,
+    ACCESS_EXECUTE, ACCESS_READ, ACCESS_WRITE, EXIT_PANIC, INIT_SELF, THREAD_SPEC_VERSION,
+    ThreadSpec, clock_now, debug_write, memory_create, memory_map, memory_unmap, process_create,
+    process_exit, thread_create, thread_exit, thread_set_tls, thread_yield,
 };
 
 /// Motifs des deux fils (bit 0 : mode d'arrondi x87 différent).
 const PATTERN_A: u64 = 0x5A5A_0000_1111_0000;
 const PATTERN_B: u64 = 0xA5A5_0000_2222_0001;
 const PATTERN_A2: u64 = 0x3C3C_0000_3333_0000;
+/// Processus enfant : code, pile, page partagée, page sonde (même adresse
+/// dans `init` pour la page partagée).
+const CHILD_CODE_VA: u64 = 300 << 30;
+const CHILD_STACK_VA: u64 = 301 << 30;
+const SHARED_VA: u64 = 302 << 30;
+const PROBE_VA: u64 = 303 << 30;
+const PATTERN_C: u64 = 0xC3C3_0000_4444_0001;
 /// Pile du second fil : 16 pages à 200 Gio (hors des plages d'`init`).
 const STACK_VA: u64 = 200 << 30;
 const STACK_PAGES: u64 = 16;
@@ -45,6 +52,36 @@ static TLS_A2: Tls = Tls([PATTERN_A2, 0]);
 
 global_asm!(
     ".pushsection .text.silex_spin_check,\"ax\",@progbits",
+    // Code copié tel quel dans le processus enfant (indépendant de sa
+    // position) : `silex_child_entry`, puis `silex_spin_check`.
+    ".globl silex_child_start",
+    "silex_child_start:",
+    // rdi : page partagée (mots : 0 compteur d'init, 1 le mien, 2 fin
+    // d'init, 3 ma fin, 4 mon résultat + 1, 5 mon `fs:0`, 6 motif, 7 AVX,
+    // 8 page sonde retirée, 9 lectures de la sonde, 10 lecture périmée).
+    "silex_child_entry:",
+    "mov rbx, rdi",
+    "lea rdi, [rbx + 8]",
+    "lea rsi, [rbx]",
+    "mov rdx, [rbx + 48]",
+    "mov rcx, [rbx + 56]",
+    "lea r8, [rbx + 24]",
+    "lea r9, [rbx + 16]",
+    "call silex_spin_check",
+    "inc rax",
+    "mov [rbx + 32], rax",
+    // Lit la page sonde tant qu'elle est là ; une lecture servie après
+    // l'annonce de son retrait est périmée.
+    "movabs r12, {probe}",
+    "5:",
+    "mov r10, [rbx + 64]",
+    "mov rax, [r12]",
+    "test r10, r10",
+    "jz 6f",
+    "mov qword ptr [rbx + 80], 1",
+    "6:",
+    "inc qword ptr [rbx + 72]",
+    "jmp 5b",
     ".globl silex_spin_check",
     // rdi : mon compteur ; rsi : celui de l'autre ; rdx : motif ; rcx : AVX ;
     // r8 : mon drapeau de fin ; r9 : celui de l'autre (1 : fini, 2 : écart
@@ -148,10 +185,16 @@ global_asm!(
     "pop rbp",
     "pop rbx",
     "ret",
+    ".globl silex_child_end",
+    "silex_child_end:",
     ".popsection",
+    probe = const PROBE_VA,
 );
 
 unsafe extern "C" {
+    static silex_child_start: u8;
+    static silex_child_end: u8;
+    fn silex_child_entry();
     fn silex_spin_check(
         mine: *const AtomicU64,
         other: *const AtomicU64,
@@ -257,6 +300,102 @@ fn say_number(prefix: &[u8], n: u64) {
     say(&buf[..=at]);
 }
 
+/// Mot `i` de la page partagée.
+fn shared(i: usize) -> &'static AtomicU64 {
+    // SAFETY: la page partagée est projetée RW à `SHARED_VA` (alignée sur
+    // une page) avant tout appel ; ses 512 mots ne sont lus et écrits
+    // qu'atomiquement, ici et dans l'enfant.
+    unsafe { &*((SHARED_VA as *const AtomicU64).add(i)) }
+}
+
+/// Deux processus qui ne cèdent jamais alternent en gardant chacun leurs
+/// registres ; puis une page de l'enfant est retirée pendant qu'il est
+/// inactif : rechargé, il ne doit plus la lire.
+fn child_phase() {
+    let me = u64::from(INIT_SELF);
+    let rw = ACCESS_READ | ACCESS_WRITE;
+    let child = process_create(64, 0).unwrap_or_else(|_| fail(b"init: child FAILED\n"));
+    let code = memory_create(1).unwrap_or_else(|_| fail(b"init: child code FAILED\n"));
+    let page = memory_create(1).unwrap_or_else(|_| fail(b"init: shared FAILED\n"));
+    let stack = memory_create(4).unwrap_or_else(|_| fail(b"init: child stack FAILED\n"));
+    let probe = memory_create(1).unwrap_or_else(|_| fail(b"init: probe FAILED\n"));
+    // Code écrit par une projection RW d'init, retirée, puis projeté RX
+    // chez l'enfant : la mémoire est scellée.
+    let start = core::ptr::addr_of!(silex_child_start) as u64;
+    let len = core::ptr::addr_of!(silex_child_end) as u64 - start;
+    if len > 4096
+        || memory_map(me, code, CHILD_CODE_VA, 0, 1, rw).is_err()
+        || memory_map(me, page, SHARED_VA, 0, 1, rw).is_err()
+    {
+        fail(b"init: child setup FAILED\n");
+    }
+    // SAFETY: `len` octets du texte d'init (lisible) vers la page de code
+    // fraîchement projetée RW, sans recouvrement.
+    unsafe {
+        core::ptr::copy_nonoverlapping(start as *const u8, CHILD_CODE_VA as *mut u8, len as usize)
+    };
+    shared(5).store(PATTERN_C, Ordering::SeqCst);
+    shared(6).store(PATTERN_C, Ordering::SeqCst);
+    shared(7).store(avx(), Ordering::SeqCst);
+    if memory_unmap(me, CHILD_CODE_VA, 1).is_err()
+        || memory_map(
+            child,
+            code,
+            CHILD_CODE_VA,
+            0,
+            1,
+            ACCESS_READ | ACCESS_EXECUTE,
+        )
+        .is_err()
+        || memory_map(me, code, CHILD_CODE_VA, 0, 1, rw).is_ok()
+        || memory_map(child, page, SHARED_VA, 0, 1, rw).is_err()
+        || memory_map(child, stack, CHILD_STACK_VA, 0, 4, rw).is_err()
+        || memory_map(child, probe, PROBE_VA, 0, 1, ACCESS_READ).is_err()
+    {
+        fail(b"init: child maps FAILED\n");
+    }
+    let entry = silex_child_entry as *const () as u64 - start + CHILD_CODE_VA;
+    let spec = ThreadSpec {
+        version: THREAD_SPEC_VERSION,
+        entry,
+        stack: CHILD_STACK_VA + 4 * 4096,
+        fs_base: SHARED_VA + 5 * 8,
+        arg: SHARED_VA,
+        ..ThreadSpec::default()
+    };
+    if thread_create(child, &spec).is_err() {
+        fail(b"init: child thread FAILED\n");
+    }
+    // `fs:0` d'init vaut alors `PATTERN_A2` (après `thread_set_tls`).
+    if thread_set_tls(core::ptr::from_ref(&TLS_A2) as u64).is_err() {
+        fail(b"tls: FAILED\n");
+    }
+    let r = spin(shared(0), shared(1), PATTERN_A2, shared(2), shared(3));
+    while shared(4).load(Ordering::SeqCst) == 0 {
+        thread_yield();
+    }
+    if r != 0 || shared(4).load(Ordering::SeqCst) != 1 {
+        fail(b"fpu: FAILED (registers or fs:0 seen across processes)\n");
+    }
+    // L'enfant lit sa page sonde ; init tourne, l'enfant est inactif : le
+    // retrait doit évincer sa case, et son rechargement la vider.
+    while shared(9).load(Ordering::SeqCst) < 1000 {
+        thread_yield();
+    }
+    if memory_unmap(child, PROBE_VA, 1).is_err() {
+        fail(b"pcid: unmap FAILED\n");
+    }
+    shared(8).store(1, Ordering::SeqCst);
+    let reads = shared(9).load(Ordering::SeqCst);
+    for _ in 0..20 {
+        thread_yield();
+    }
+    if shared(10).load(Ordering::SeqCst) != 0 || shared(9).load(Ordering::SeqCst) > reads + 1 {
+        fail(b"pcid: FAILED (a page removed while inactive was read after reload)\n");
+    }
+    say(b"pcid: page removed while inactive unreadable after reload\n");
+}
+
 /// Point d'entrée, appelé par `_start` (`silex-sys`) avec `rdi` = 0.
 #[unsafe(no_mangle)]
 extern "C" fn silex_main(_arg: u64) -> ! {
@@ -295,6 +434,7 @@ extern "C" fn silex_main(_arg: u64) -> ! {
     if r != 0 || RESULT_B.load(Ordering::SeqCst) != 1 {
         fail(b"fpu: FAILED (registers or fs:0 of one thread seen by the other)\n");
     }
+    child_phase();
     say(b"sched: alternated 3 times\n");
     // Nouvelle base, puis des changements de fil : `fs:0` la suit.
     if thread_set_tls(core::ptr::from_ref(&TLS_A2) as u64).is_err() || fs0() != PATTERN_A2 {

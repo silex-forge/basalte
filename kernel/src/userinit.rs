@@ -46,6 +46,7 @@ const _: () = assert!(size_of::<TrapFrame>() as u64 == silex_cap::THREAD_FRAME_B
 pub fn run(start_tsc: u64, tsc_hz: u64) -> Exit {
     crate::wallclock::set_base(start_tsc, tsc_hz);
     fsgsbase_probe();
+    let reloads = pcid::stale_reloads();
     let image = bootimg::image();
     let file = image
         .entry(0)
@@ -102,6 +103,12 @@ pub fn run(start_tsc: u64, tsc_hz: u64) -> Exit {
             println!("user: init entered at {ms} ms");
         })
     };
+    // Espaces rechargés après avoir perdu une traduction inactifs pendant
+    // la vie d'`init` : chacun a été vidé (sinon panique au chargement).
+    println!(
+        "pcid: {} reloads after an inactive unmap, all flushed",
+        pcid::stale_reloads() - reloads
+    );
     exit
 }
 

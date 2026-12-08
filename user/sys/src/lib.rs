@@ -116,6 +116,18 @@ pub fn memory_map(
         .map(|_| ())
 }
 
+/// `memory_unmap(proc, adresse, pages)`.
+pub fn memory_unmap(proc: u64, va: u64, pages: u64) -> Result<(), Error> {
+    syscall(Syscall::MemoryUnmap, [proc, va, pages, 0, 0, 0])
+        .result()
+        .map(|_| ())
+}
+
+/// `process_create(quota, bande, 0, 0)` : rend la poignée de l'enfant.
+pub fn process_create(quota: u64, band: u64) -> Result<u64, Error> {
+    syscall(Syscall::ProcessCreate, [quota, band, 0, 0, 0, 0]).result()
+}
+
 /// `thread_create(proc, spec)` : rend la poignée du fil.
 pub fn thread_create(proc: u64, spec: &ThreadSpec) -> Result<u64, Error> {
     let at = core::ptr::from_ref(spec) as u64;
