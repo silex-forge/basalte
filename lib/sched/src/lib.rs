@@ -193,8 +193,15 @@ impl Wheel {
 
     /// Sert les battements jusqu'à `tick` compris : chaque fil dont
     /// l'échéance est atteinte est retiré et passé à `expired`. Au plus
-    /// `WHEEL_SLOTS` cases parcourues, quel que soit l'écart.
-    pub fn advance(&mut self, l: &mut impl Links, tick: u64, mut expired: impl FnMut(u64)) {
+    /// `WHEEL_SLOTS` cases parcourues, quel que soit l'écart. `expired`
+    /// reçoit aussi les liens : il peut réemployer ceux de la roue du fil
+    /// qu'on lui passe (déjà sorti).
+    pub fn advance<L: Links>(
+        &mut self,
+        l: &mut L,
+        tick: u64,
+        mut expired: impl FnMut(&mut L, u64),
+    ) {
         if tick <= self.now {
             return;
         }
@@ -206,7 +213,7 @@ impl Wheel {
                 let next = l.wheel_next(t);
                 if l.deadline(t) <= tick {
                     self.remove(l, t);
-                    expired(t);
+                    expired(l, t);
                 }
                 t = next;
             }

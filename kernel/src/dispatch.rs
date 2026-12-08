@@ -13,16 +13,20 @@
 //! Numéro d'appel (Spectre v1) : masqué contre la taille de la table
 //! (`SYSCALL_SLOTS`) par `usercopy::Clamp` avant tout aiguillage.
 
+use core::sync::atomic::{AtomicU64, Ordering};
+
 use silex_abi::{Error, IndexClamp, SUCCESS, Syscall, ThreadSpec};
 use silex_boot_info::PHYS_OFFSET;
-use silex_cap::{Kernel, ProcessRef, ThreadRef};
+use silex_cap::{Kernel, ProcessRef, ThreadRef, Waited};
 use silex_paging::PhysAddr;
 use silex_trap::{TIMER_VECTOR, TrapFrame, USER_CODE_SELECTOR, USER_DATA_SELECTOR};
 
 use crate::entry::{self, SYSCALL_VECTOR};
 use crate::objects::KernelMachine;
 use crate::sync::{SpinLock, SpinLockGuard};
-use crate::{context, cpu, features, objects, takeover, trap, usercopy, usertest, wallclock};
+use crate::{
+    context, cpu, features, frames, objects, takeover, trap, usercopy, usertest, wallclock,
+};
 
 /// Taille de la table des appels : tout numéro venu de `rax` est ramené
 /// dans `[0, SYSCALL_SLOTS)` avant l'aiguillage.
@@ -126,6 +130,7 @@ fn finish(exit: Exit) -> ! {
 fn tick(f: &mut TrapFrame) -> ! {
     let mut guard = objects::KERNEL.lock();
     let k = guard.as_mut().expect("entry: kernel not initialised");
+    k.thread_tick(CPU, now_tick());
     let t = CURRENT.lock().take().expect("entry: no current thread");
     if !k.thread_preempt_at_tick(CPU, &t) {
         *CURRENT.lock() = Some(t);
@@ -136,16 +141,57 @@ fn tick(f: &mut TrapFrame) -> ! {
     run_next(guard)
 }
 
+/// Battement courant de la roue des échéances : celui qui contient
+/// l'instant monotone présent (une échéance du battement `n` est servie
+/// quand `n` ≤ ce battement, donc jamais en avance).
+fn now_tick() -> u64 {
+    wallclock::monotonic_ns() / silex_sched::TICK_NS
+}
+
+/// Temps de repos du cœur 0, en cycles du TSC (par cœur au jalon 1.8).
+static IDLE_TSC: AtomicU64 = AtomicU64::new(0);
+
+/// Temps de repos du cœur 0 en nanosecondes (`system_stats`).
+pub fn idle_ns() -> u64 {
+    silex_sched::elapsed_ns(0, IDLE_TSC.load(Ordering::Relaxed), wallclock::tsc_hz())
+}
+
+/// Repos du cœur : l'état étendu chargé est rangé (le fil qui le tient
+/// peut finir pendant le repos), puis `hlt` interruptions permises
+/// jusqu'à la prochaine interruption (battement compris). Aucun verrou
+/// tenu.
+fn idle() {
+    context::park();
+    let start = cpu::rdtsc();
+    cpu::wait_for_interrupt();
+    IDLE_TSC.fetch_add(cpu::rdtsc().wrapping_sub(start), Ordering::Relaxed);
+}
+
 /// Élit le fil suivant du cœur et sort vers lui : son espace chargé (s'il
-/// change), son état étendu et sa base de `FS` posés. Aucun fil prêt est
-/// un défaut du noyau : la racine a un fil vivant tant qu'elle n'a pas
-/// rendu la main, et aucun fil ne bloque à ce jalon.
+/// change), son état étendu et sa base de `FS` posés, le résultat d'une
+/// attente finie rendu dans son cadre. Sans fil prêt, le cœur se repose
+/// et sert les échéances à chaque interruption.
 fn run_next(mut guard: Guard) -> ! {
+    let next = loop {
+        let k = guard.as_mut().expect("entry: kernel not initialised");
+        k.thread_tick(CPU, now_tick());
+        if let Some(next) = k.thread_pick(CPU) {
+            break next;
+        }
+        drop(guard);
+        idle();
+        guard = objects::KERNEL.lock();
+    };
     let k = guard.as_mut().expect("entry: kernel not initialised");
-    let next = k
-        .thread_pick(CPU)
-        .unwrap_or_else(|| panic!("sched: no thread to run"));
     let frame = (PHYS_OFFSET + k.thread_frame(&next)) as *mut TrapFrame;
+    if let Some((rax, rdi)) = k.thread_take_result(&next) {
+        // SAFETY: cadre du fil élu, que sa référence tient vivant ; il ne
+        // tourne pas (il attendait) : personne d'autre ne le lit.
+        unsafe {
+            (*frame).rax = rax;
+            (*frame).rdi = rdi;
+        }
+    }
     let (area, fs_base) = (k.thread_xsave(&next), k.thread_fs_base(&next));
     let p = k.thread_process(&next);
     let space = k
@@ -250,6 +296,24 @@ fn syscall(f: &mut TrapFrame) -> ! {
             .sys_memory_map(&caller, f.rdi, f.rsi, f.rdx, f.r10, f.r8, f.r9)
             .map(|()| 0),
         Some(Syscall::ClockNow) => clock_now(f.rdi),
+        Some(Syscall::SystemStats) => k.sys_system_stats(&caller, f.rdi, f.rsi).map(|()| {
+            let (free, total) = frames::counts();
+            (f.rsi, f.rdx, f.r10) = (total, idle_ns(), silex_cap::CPUS as u64);
+            free
+        }),
+        Some(Syscall::NotificationCreate) => k.sys_notification_create(&caller),
+        Some(Syscall::Notify) => k.sys_notify(&caller, CPU, f.rdi, f.rsi).map(|()| 0),
+        Some(Syscall::Wait) => match k.sys_wait(&caller, f.rdi, f.rsi) {
+            Ok(Waited::Bits(bits)) => Ok(bits),
+            Ok(Waited::Block(b)) => {
+                k.put(caller);
+                drop(current);
+                let t = CURRENT.lock().take().expect("entry: no current thread");
+                k.thread_block(CPU, t, b);
+                run_next(guard)
+            }
+            Err(e) => Err(e),
+        },
         #[cfg(feature = "debug-syscalls")]
         Some(Syscall::DebugWrite) => debug_write(f.rdi, f.rsi),
         #[cfg(not(feature = "debug-syscalls"))]
@@ -258,14 +322,24 @@ fn syscall(f: &mut TrapFrame) -> ! {
         None => Err(Error::UnknownSyscall),
     };
     k.put(caller);
-    drop(current);
-    drop(guard);
     // Résultat dans `rdi` (conception, 4.4 : les résultats dans `rdi`,
     // `rsi`, `rdx`, `r10`, `r8`, `r9`).
     (f.rax, f.rdi) = match result {
         Ok(value) => (SUCCESS, value),
         Err(e) => (e.code(), 0),
     };
+    // Un réveil a rendu prêt un fil plus prioritaire (`need_resched`) :
+    // le fil courant cède, son résultat déjà dans son cadre.
+    let yield_now = current
+        .as_ref()
+        .is_some_and(|t| k.thread_should_yield(CPU, t));
+    drop(current);
+    if yield_now {
+        let t = CURRENT.lock().take().expect("entry: no current thread");
+        k.thread_ready(CPU, t);
+        run_next(guard)
+    }
+    drop(guard);
     resume(f)
 }
 

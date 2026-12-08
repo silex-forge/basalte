@@ -37,6 +37,11 @@ pub fn set_base(start_tsc: u64, tsc_hz: u64) {
     TSC_HZ.store(tsc_hz, Ordering::Relaxed);
 }
 
+/// Fréquence du TSC posée par [`set_base`] (0 avant).
+pub fn tsc_hz() -> u64 {
+    TSC_HZ.load(Ordering::Relaxed)
+}
+
 /// Nanosecondes depuis l'entrée du noyau.
 pub fn monotonic_ns() -> u64 {
     silex_sched::elapsed_ns(

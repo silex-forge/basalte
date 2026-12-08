@@ -14,8 +14,8 @@
 use core::arch::{asm, global_asm};
 
 pub use silex_abi::{
-    ACCESS_EXECUTE, ACCESS_READ, ACCESS_WRITE, EXIT_PANIC, Error, INIT_SELF, Syscall,
-    THREAD_SPEC_VERSION, ThreadSpec,
+    ACCESS_EXECUTE, ACCESS_READ, ACCESS_WRITE, EXIT_PANIC, Error, INIT_INTERRUPT_ROOT, INIT_SELF,
+    Syscall, THREAD_SPEC_VERSION, ThreadSpec,
 };
 
 global_asm!(
@@ -30,11 +30,13 @@ global_asm!(
     ".popsection",
 );
 
-/// Résultat brut d'un appel : `rax`, `rdi`.
+/// Résultat brut d'un appel : `rax`, `rdi`, puis `rsi`, `rdx`, `r10`,
+/// `r8`, `r9`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Raw {
     pub rax: u64,
     pub rdi: u64,
+    pub more: [u64; 5],
 }
 
 impl Raw {
@@ -53,6 +55,7 @@ impl Raw {
 #[inline]
 pub fn syscall(call: Syscall, args: [u64; 6]) -> Raw {
     let (rax, rdi): (u64, u64);
+    let mut more = [0u64; 5];
     // SAFETY: `syscall` entre dans le noyau, qui ne touche que les
     // registres de la convention (`rcx`, `r11` détruits, `rax` et les
     // registres des résultats rendus) et la mémoire que les arguments
@@ -63,17 +66,17 @@ pub fn syscall(call: Syscall, args: [u64; 6]) -> Raw {
             "syscall",
             inlateout("rax") call.number() => rax,
             inlateout("rdi") args[0] => rdi,
-            inlateout("rsi") args[1] => _,
-            inlateout("rdx") args[2] => _,
-            inlateout("r10") args[3] => _,
-            inlateout("r8") args[4] => _,
-            inlateout("r9") args[5] => _,
+            inlateout("rsi") args[1] => more[0],
+            inlateout("rdx") args[2] => more[1],
+            inlateout("r10") args[3] => more[2],
+            inlateout("r8") args[4] => more[3],
+            inlateout("r9") args[5] => more[4],
             lateout("rcx") _,
             lateout("r11") _,
             options(nostack),
         );
     }
-    Raw { rax, rdi }
+    Raw { rax, rdi, more }
 }
 
 /// Termine le processus avec le code `code`.
@@ -157,6 +160,32 @@ pub fn thread_exit() -> ! {
 /// `clock_now(genre)` : 0 `Monotonic`, 1 `Utc` ; nanosecondes.
 pub fn clock_now(kind: u64) -> Result<u64, Error> {
     syscall(Syscall::ClockNow, [kind, 0, 0, 0, 0, 0]).result()
+}
+
+/// `notification_create()` : rend la poignée (tous les droits).
+pub fn notification_create() -> Result<u64, Error> {
+    syscall(Syscall::NotificationCreate, [0; 6]).result()
+}
+
+/// `notify(notif, bits)`.
+pub fn notify(notification: u64, bits: u64) -> Result<(), Error> {
+    syscall(Syscall::Notify, [notification, bits, 0, 0, 0, 0])
+        .result()
+        .map(|_| ())
+}
+
+/// `wait(notif, échéance)` : bits reçus ; échéance absolue en ns
+/// monotones, 0 ne pas attendre, `u64::MAX` aucune.
+pub fn wait(notification: u64, deadline: u64) -> Result<u64, Error> {
+    syscall(Syscall::Wait, [notification, deadline, 0, 0, 0, 0]).result()
+}
+
+/// `system_stats(racine, cœur)` : (trames libres, trames totales, ns de
+/// repos du cœur, cœurs en service).
+pub fn system_stats(root: u64, cpu: u64) -> Result<(u64, u64, u64, u64), Error> {
+    let raw = syscall(Syscall::SystemStats, [root, cpu, 0, 0, 0, 0]);
+    raw.result()
+        .map(|free| (free, raw.more[0], raw.more[1], raw.more[2]))
 }
 
 #[cfg(not(test))]

@@ -90,6 +90,15 @@ pub fn forget() {
     LOADED.store(0, Ordering::Relaxed);
 }
 
+/// Range l'état chargé dans la zone de son fil, qui n'est plus chargé
+/// (repos du cœur : ce fil peut finir avant d'être repris).
+pub fn park() {
+    let loaded = LOADED.swap(0, Ordering::Relaxed);
+    if loaded != 0 {
+        save(loaded);
+    }
+}
+
 /// Range l'état chargé dans la zone `area` (adresse physique).
 fn save(area: u64) {
     let at = PHYS_OFFSET + area;

@@ -731,7 +731,12 @@ une faute d'`init` : `kernel: init exited (<cause>)`, code d'échec.
    `process_create` avec notification de fin, `process_grant`,
    `process_start`, `process_exit`, `process_kill`, démontage
    incrémental ; fautes utilisateur et pages paresseuses ;
-   `process_status` complet, `system_stats`.
+   `process_status` complet, `system_stats`. Fait en 0.4.38 :
+   `Notification`, `notify`, `wait` avec échéance (roue des échéances
+   branchée, servie au battement et au repos), repos du cœur sans fil
+   prêt, `need_resched` au retour d'un appel, `system_stats` ; ligne
+   `wait: deadline never early, waiters woken in order` de l'`init` de
+   test.
 8. Groupes de budget, `process_set_budget` ; scénario `budget`.
 9. Attente par adresse.
 10. `init` de test et `probe` (sonde de lecture du noyau comprise) ;

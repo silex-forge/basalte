@@ -191,6 +191,15 @@ impl<M: Machine> Kernel<M> {
         self.queues[cpu].preempt_at_tick(Some(self.band_of(current.0)))
     }
 
+    /// Un fil prêt du cœur `cpu` est-il d'une bande plus prioritaire que
+    /// celle du fil courant `current` (réveil : `need_resched`, servi au
+    /// retour vers l'anneau 3) ?
+    pub fn thread_should_yield(&self, cpu: usize, current: &ThreadRef) -> bool {
+        self.queues[cpu]
+            .best()
+            .is_some_and(|b| silex_sched::preempt_on_wake(b, Some(self.band_of(current.0))))
+    }
+
     /// Le processus du fil `t` meurt-il ?
     fn process_dying(&self, t: u64) -> bool {
         self.flags(self.r(t + T_PROCESS)) & FLAG_DYING != 0

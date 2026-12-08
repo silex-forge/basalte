@@ -1,5 +1,42 @@
 # Changelog
 
+## 0.4.38 — 2026-12-08 · « Notifications, attente avec échéance, repos du cœur »
+
+Jalon 1.5, tâche 7 (première partie).
+
+- **`silex-cap`** : objet `Notification` (`notification_create`,
+  `notify` avec `SEND`, `wait` avec `RECEIVE`) : bits rendus et effacés,
+  `WouldBlock` pour une échéance 0, sinon attente (`Waited::Block`,
+  `thread_block`) : la référence du fil passe à la liste d'attente (ordre
+  d'arrivée), qui tient la notification ; échéance inscrite dans la roue
+  du cœur (`Kernel.wheels`), servie par `thread_tick` (`TimedOut`) ;
+  chaque `notify` réveille le premier arrivé avec tous les bits présents.
+  Résultat rangé dans le fil (`thread_take_result`). `thread_should_yield`
+  (`need_resched`). `sys_system_stats` (contrôle : `READ` sur la racine
+  des interruptions, cœur servi).
+- **`silex-sched`** : `Wheel::advance` passe les liens à son rappel (le
+  rappel chaîne les fils échus par leur lien de roue).
+- **Noyau** : roue servie au battement venu de l'anneau 3 et au repos
+  (battement = instant monotone ÷ 10 ms : jamais en avance) ; sans fil
+  prêt, le cœur se repose (`dispatch::idle` : état étendu rangé par
+  `context::park`, `sti; hlt; cli`, temps de repos compté) — la panique
+  `sched: no thread to run` disparaît ; résultat d'une attente posé dans
+  le cadre à la reprise ; un réveil plus prioritaire fait céder le fil
+  courant au retour de l'appel ; `system_stats` (trames libres et
+  totales, ns de repos, un cœur).
+- **`silex-sys`** : `notification_create`, `notify`, `wait`,
+  `system_stats` ; `Raw` rend tous les registres de résultat.
+- **`init` de test** : bits, `WouldBlock`, échéance de 30 ms servie
+  pendant le repos et jamais avant, deux fils en attente réveillés dans
+  l'ordre d'arrivée ; `system_stats` et ses refus. Ligne `wait: deadline
+  never early, waiters woken in order` exigée par `boot`, `big-memory`,
+  `kpti-*`.
+- Mutations : réveil du dernier arrivé, arrondi inférieur de l'échéance,
+  fil réveillé laissé dans la roue, bits non effacés, `need_resched`
+  jamais levé (tests de l'hôte) ; repos remplacé par la panique, résultat
+  non posé dans le cadre, réveil du dernier, repos non compté (QEMU).
+- Manuel, plan (tâche 7 : état).
+
 ## 0.4.37 — 2026-12-08 · « Sceau de l'alias : aucun autre PCID ne garde l'ancien droit »
 
 Jalon 1.5 : preuves laissées ouvertes par la tâche 6, aucun défaut trouvé.

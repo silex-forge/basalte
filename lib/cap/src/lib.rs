@@ -34,10 +34,12 @@ mod aspace;
 mod interrupt;
 mod maps;
 mod memory;
+mod notify;
 mod sys;
 mod thread;
 
 pub use aspace::Status;
+pub use notify::{Blocker, NO_DEADLINE, Waited};
 pub use thread::{THREAD_FRAME_BYTES, ThreadRef};
 
 /// Ce que le noyau fournit : mémoire physique, trames, l'invalidation de
@@ -196,7 +198,23 @@ pub mod layout {
     /// `Memory` du tampon de messages (tenue ; 0 : aucun) et sa trame.
     pub const T_MSG_MEM: u64 = T_NEXT + 32;
     pub const T_MSG_FRAME: u64 = T_NEXT + 40;
-    pub const T_SIZE: u64 = T_NEXT + 48;
+    /// `Notification` attendue (tenue ; 0 : le fil n'attend pas) ; le fil
+    /// est alors dans sa liste d'attente par `T_NEXT` et `T_WAIT_PREV`.
+    pub const T_WAIT_ON: u64 = T_NEXT + 48;
+    pub const T_WAIT_PREV: u64 = T_NEXT + 56;
+    /// Résultat d'une attente finie, posé dans le cadre à la reprise :
+    /// `T_RESULT` vaut 1 + le code rendu dans `rax` (0 : aucun), `T_VALUE`
+    /// la valeur rendue dans `rdi`.
+    pub const T_RESULT: u64 = T_NEXT + 64;
+    pub const T_VALUE: u64 = T_NEXT + 72;
+    pub const T_SIZE: u64 = T_NEXT + 80;
+
+    // `Notification` : mot de bits, tête et queue de la liste des fils en
+    // attente (ordre d'arrivée).
+    pub const N_BITS: u64 = 40;
+    pub const N_HEAD: u64 = 48;
+    pub const N_TAIL: u64 = 56;
+    pub const N_SIZE: u64 = 64;
 
     // Case d'une table de poignées (64 octets).
     pub const S_OBJECT: u64 = 0;
@@ -286,6 +304,9 @@ pub struct Kernel<M> {
     /// Files d'exécution de chaque cœur ; chaque fil en file y est tenu
     /// par une référence.
     pub(crate) queues: [silex_sched::RunQueues; CPUS],
+    /// Roue des échéances de chaque cœur (fils en attente avec échéance,
+    /// tenus par la liste d'attente de leur notification).
+    pub(crate) wheels: [silex_sched::Wheel; CPUS],
 }
 
 /// Cœurs servis (un seul jusqu'au jalon 1.8, qui l'élève sans autre
@@ -318,6 +339,7 @@ impl<M: Machine> Kernel<M> {
             arena: 0,
             outstanding: 0,
             queues: [const { silex_sched::RunQueues::new() }; CPUS],
+            wheels: [const { silex_sched::Wheel::new() }; CPUS],
         };
         k.w(
             root + META,

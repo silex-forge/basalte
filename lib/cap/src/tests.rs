@@ -2977,3 +2977,188 @@ fn thread_set_tls_refuses_a_non_canonical_or_kernel_base() {
     k.sys_handle_close(&root, h).unwrap();
     k.put(root);
 }
+
+/// Trois fils du processus racine, pour les attentes.
+fn three_threads(k: &mut Kernel<TestMachine>, root: &ProcessRef) -> Vec<(u64, ThreadRef)> {
+    let me = u64::from(silex_abi::INIT_SELF);
+    (0..3)
+        .map(|_| {
+            k.sys_thread_create(root, me, &spec(VA, VA + 16 * PAGE), 64)
+                .unwrap()
+        })
+        .collect()
+}
+
+#[test]
+fn notify_and_wait_serve_waiters_in_order_of_arrival_with_all_bits_present() {
+    let mut k = kernel(256);
+    let root = k.root();
+    let n = k.sys_notification_create(&root).unwrap();
+    // Bits présents : rendus et effacés tout de suite ; puis rien.
+    k.sys_notify(&root, 0, n, 0b101).unwrap();
+    k.sys_notify(&root, 0, n, 0b010).unwrap();
+    assert_eq!(k.sys_wait(&root, n, 0), Ok(Waited::Bits(0b111)));
+    assert_eq!(k.sys_wait(&root, n, 0), Err(Error::WouldBlock));
+    // Droits : `SEND` pour `notify`, `RECEIVE` pour `wait`.
+    let send = k.sys_handle_duplicate(&root, n, SEND, 0, 0).unwrap();
+    let recv = k.sys_handle_duplicate(&root, n, RECEIVE, 0, 0).unwrap();
+    assert_eq!(k.sys_wait(&root, send, 0), Err(Error::AccessDenied));
+    assert_eq!(k.sys_notify(&root, 0, recv, 1), Err(Error::AccessDenied));
+    assert_eq!(k.sys_notify(&root, 0, 0xDEAD, 1), Err(Error::InvalidHandle));
+    // Trois fils attendent dans l'ordre 0, 1, 2.
+    let mut threads = three_threads(&mut k, &root);
+    let ids: Vec<u64> = threads.iter().map(|(_, t)| t.0).collect();
+    for (_, t) in threads.drain(..) {
+        let Ok(Waited::Block(b)) = k.sys_wait(&root, recv, NO_DEADLINE) else {
+            panic!("attente attendue");
+        };
+        k.thread_block(0, t, b);
+    }
+    assert_eq!(k.thread_pick(0), None, "aucun fil prêt");
+    // Chaque `notify` réveille le premier arrivé, qui reçoit tous les bits.
+    k.sys_notify(&root, 0, send, 0b1).unwrap();
+    k.sys_notify(&root, 0, send, 0b10).unwrap();
+    let first = k.thread_pick(0).unwrap();
+    let second = k.thread_pick(0).unwrap();
+    assert_eq!((first.0, second.0), (ids[0], ids[1]));
+    assert_eq!(k.thread_pick(0), None);
+    assert_eq!(k.thread_take_result(&first), Some((SUCCESS_CODE, 0b1)));
+    assert_eq!(k.thread_take_result(&first), None);
+    assert_eq!(k.thread_take_result(&second), Some((SUCCESS_CODE, 0b10)));
+    // Bits nuls : rien ne se réveille.
+    k.sys_notify(&root, 0, send, 0).unwrap();
+    assert_eq!(k.thread_pick(0), None);
+    // La notification, poignées fermées, vit tant qu'un fil l'attend.
+    for h in [n, send, recv] {
+        k.sys_handle_close(&root, h).unwrap();
+    }
+    let obj = k.r(ids[2] + T_WAIT_ON);
+    assert_ne!(obj, 0);
+    assert_eq!(k.otype(obj), ObjectType::Notification as u64);
+    k.signal(0, obj, 0b100);
+    let third = k.thread_pick(0).unwrap();
+    assert_eq!(third.0, ids[2]);
+    for t in [first, second, third] {
+        k.thread_finished(t);
+    }
+    check(&k, &[&root]);
+    k.put(root);
+}
+
+const SUCCESS_CODE: u64 = silex_abi::SUCCESS;
+
+#[test]
+fn a_deadline_is_never_served_early_and_at_most_one_tick_late() {
+    let mut k = kernel(256);
+    let root = k.root();
+    let n = k.sys_notification_create(&root).unwrap();
+    let tick = silex_sched::TICK_NS;
+    let mut threads = three_threads(&mut k, &root);
+    let ids: Vec<u64> = threads.iter().map(|(_, t)| t.0).collect();
+    // Échéances : 3,5 battements, 7 battements pile, pas d'échéance.
+    for ((_, t), deadline) in threads
+        .drain(..)
+        .zip([3 * tick + tick / 2, 7 * tick, NO_DEADLINE])
+    {
+        let Ok(Waited::Block(b)) = k.sys_wait(&root, n, deadline) else {
+            panic!("attente attendue");
+        };
+        k.thread_block(0, t, b);
+    }
+    // Battement 3 : 3,5 n'est pas atteint.
+    k.thread_tick(0, 3);
+    assert_eq!(k.thread_pick(0), None, "jamais en avance");
+    k.thread_tick(0, 4);
+    let a = k.thread_pick(0).unwrap();
+    assert_eq!(a.0, ids[0]);
+    assert_eq!(k.thread_take_result(&a), Some((Error::TimedOut.code(), 0)));
+    k.thread_tick(0, 6);
+    assert_eq!(k.thread_pick(0), None);
+    k.thread_tick(0, 7);
+    let b = k.thread_pick(0).unwrap();
+    assert_eq!(b.0, ids[1]);
+    // Sortis de la liste d'attente : un `notify` sert le troisième seul.
+    k.sys_notify(&root, 0, n, 1).unwrap();
+    let c = k.thread_pick(0).unwrap();
+    assert_eq!(c.0, ids[2]);
+    assert_eq!(k.thread_take_result(&c), Some((SUCCESS_CODE, 1)));
+    // Réveillé par `notify` avant son échéance : retiré de la roue.
+    let mut more = three_threads(&mut k, &root);
+    let (_, d) = more.remove(0);
+    let did = d.0;
+    let Ok(Waited::Block(bl)) = k.sys_wait(&root, n, 20 * tick) else {
+        panic!("attente attendue");
+    };
+    k.thread_block(0, d, bl);
+    k.sys_notify(&root, 0, n, 2).unwrap();
+    let d = k.thread_pick(0).unwrap();
+    assert_eq!(d.0, did);
+    k.thread_tick(0, 100);
+    assert_eq!(k.thread_pick(0), None, "plus dans la roue");
+    for t in [a, b, c, d] {
+        k.thread_finished(t);
+    }
+    for (_, t) in more {
+        k.thread_finished(t);
+    }
+    k.sys_handle_close(&root, n).unwrap();
+    check(&k, &[&root]);
+    k.put(root);
+}
+
+#[test]
+fn system_stats_needs_read_on_an_interrupt_root_and_a_served_cpu() {
+    let mut k = kernel(256);
+    let root = k.root();
+    k.install_interrupt_root(33, 35, 0).unwrap();
+    let irq_root = u64::from(silex_abi::INIT_INTERRUPT_ROOT);
+    assert_eq!(k.sys_system_stats(&root, irq_root, 0), Ok(()));
+    assert_eq!(
+        k.sys_system_stats(&root, irq_root, 1),
+        Err(Error::InvalidArgument)
+    );
+    let read = k.sys_handle_duplicate(&root, irq_root, READ, 0, 0).unwrap();
+    assert_eq!(k.sys_system_stats(&root, read, 0), Ok(()));
+    let none = k.sys_handle_duplicate(&root, irq_root, 0, 0, 0).unwrap();
+    assert_eq!(k.sys_system_stats(&root, none, 0), Err(Error::AccessDenied));
+    let vector = k.sys_interrupt_create(&root, irq_root, 0).unwrap();
+    assert_eq!(
+        k.sys_system_stats(&root, vector, 0),
+        Err(Error::InvalidArgument)
+    );
+    let n = k.sys_notification_create(&root).unwrap();
+    assert_eq!(k.sys_system_stats(&root, n, 0), Err(Error::WrongType));
+    k.put(root);
+}
+
+#[test]
+fn a_wake_in_a_more_urgent_band_makes_the_current_thread_yield() {
+    let mut k = kernel(256);
+    let root = k.root();
+    let h = k.sys_process_create(&root, 64, 3, 0, 0).unwrap();
+    let (_, current) = k
+        .sys_thread_create(&root, h, &spec(VA, VA + 16 * PAGE), 64)
+        .unwrap();
+    let n = k.sys_notification_create(&root).unwrap();
+    let mut threads = three_threads(&mut k, &root);
+    let (_, w) = threads.remove(0);
+    let Ok(Waited::Block(b)) = k.sys_wait(&root, n, NO_DEADLINE) else {
+        panic!("attente attendue");
+    };
+    k.thread_block(0, w, b);
+    assert!(!k.thread_should_yield(0, &current));
+    k.sys_notify(&root, 0, n, 1).unwrap();
+    // Bande 0 réveillée, bande 3 courante : elle cède.
+    assert!(k.thread_should_yield(0, &current));
+    // À bande égale, un réveil ne fait pas céder.
+    let (_, same) = threads.remove(0);
+    assert!(!k.thread_should_yield(0, &same));
+    let w = k.thread_pick(0).unwrap();
+    for t in [w, same, current] {
+        k.thread_finished(t);
+    }
+    for (_, t) in threads {
+        k.thread_finished(t);
+    }
+    k.put(root);
+}

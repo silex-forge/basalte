@@ -122,7 +122,7 @@ fn deadlines_round_up_to_the_next_tick() {
 fn run(w: &mut Wheel, l: &mut Words, last: u64) -> BTreeMap<u64, u64> {
     let mut woken = BTreeMap::new();
     for tick in w.now() + 1..=last {
-        w.advance(l, tick, |t| {
+        w.advance(l, tick, |_, t| {
             assert!(woken.insert(t, tick).is_none(), "{t} deux fois")
         });
     }
@@ -152,11 +152,11 @@ fn a_jump_of_many_ticks_wakes_every_due_thread_and_only_those() {
         w.insert(&mut l, t, t);
     }
     let mut woken = Vec::new();
-    w.advance(&mut l, 450, |t| woken.push(t));
+    w.advance(&mut l, 450, |_, t| woken.push(t));
     woken.sort_unstable();
     assert_eq!(woken, (1..=450).collect::<Vec<_>>());
     let mut rest = Vec::new();
-    w.advance(&mut l, 10_000, |t| rest.push(t));
+    w.advance(&mut l, 10_000, |_, t| rest.push(t));
     rest.sort_unstable();
     assert_eq!(rest, (451..=600).collect::<Vec<_>>());
 }
@@ -185,10 +185,10 @@ fn a_removed_thread_is_never_woken_and_its_neighbours_are() {
 fn a_deadline_already_served_fires_at_the_next_tick() {
     let mut l = Words::default();
     let mut w = Wheel::new();
-    w.advance(&mut l, 50, |_| panic!("roue vide"));
+    w.advance(&mut l, 50, |_, _| panic!("roue vide"));
     w.insert(&mut l, 1, 10);
     let mut woken = Vec::new();
-    w.advance(&mut l, 51, |t| woken.push(t));
+    w.advance(&mut l, 51, |_, t| woken.push(t));
     assert_eq!(woken, [1]);
 }
 

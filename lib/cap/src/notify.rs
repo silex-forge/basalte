@@ -1,0 +1,189 @@
+//! Notifications (jalon 1.5) : un mot de 64 bits ; `notify` (`SEND`) y
+//! ajoute des bits, `wait` (`RECEIVE`) rend et efface tous les bits, ou
+//! bloque le fil jusqu'à un `notify` ou son échéance. Les fils en attente
+//! sont servis dans l'ordre d'arrivée, chacun recevant tous les bits
+//! présents à son réveil. Un fil en attente tient sa notification (une
+//! référence) et la liste d'attente tient le fil (sa référence de fil
+//! courant y passe) ; inscrit dans la roue des échéances de son cœur s'il a
+//! une échéance. La liaison à une `Endpoint` arrive au jalon 1.6.
+
+use silex_abi::{Error, ObjectType, Rights, SUCCESS};
+
+use crate::layout::*;
+use crate::{Kernel, Machine, ProcessRef, ThreadRef};
+
+/// Échéance « pas d'échéance » de `wait`.
+pub const NO_DEADLINE: u64 = u64::MAX;
+
+/// Ce que `wait` décide sans bloquer, ou la mise en attente à faire.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Waited {
+    /// Bits rendus (et effacés) tout de suite.
+    Bits(u64),
+    /// Rien à rendre : le fil doit attendre ([`Kernel::thread_block`]).
+    Block(Blocker),
+}
+
+/// Attente décidée par [`Kernel::sys_wait`] : notification et battement
+/// d'échéance (0 : aucune).
+#[derive(Debug, PartialEq, Eq)]
+pub struct Blocker {
+    notification: u64,
+    tick: u64,
+}
+
+impl<M: Machine> Kernel<M> {
+    /// `notification_create()` (50) → poignée, tous les droits d'une
+    /// `Notification`, objet payé par l'appelant.
+    pub fn sys_notification_create(&mut self, caller: &ProcessRef) -> Result<u64, Error> {
+        let caller = self.live(caller)?;
+        let obj = self.new_object(caller, N_SIZE, ObjectType::Notification, 0)?;
+        self.handle_for(caller, obj, ObjectType::Notification)
+    }
+
+    /// `notify(notif, bits)` (52), `SEND` : ajoute `bits` ; s'il y a un fil
+    /// en attente, le premier arrivé reçoit tous les bits (effacés) et
+    /// passe dans la file d'exécution du cœur `cpu`.
+    pub fn sys_notify(
+        &mut self,
+        caller: &ProcessRef,
+        cpu: usize,
+        h: u64,
+        bits: u64,
+    ) -> Result<(), Error> {
+        let caller = self.live(caller)?;
+        let n = self
+            .find_as(caller, h, ObjectType::Notification, Rights::SEND)?
+            .object;
+        self.signal(cpu, n, bits);
+        Ok(())
+    }
+
+    /// Ajoute `bits` à la notification `n` et réveille son premier fil en
+    /// attente, s'il y en a un et si des bits sont présents.
+    pub(crate) fn signal(&mut self, cpu: usize, n: u64, bits: u64) {
+        let all = self.r(n + N_BITS) | bits;
+        let t = self.r(n + N_HEAD);
+        if t == 0 || all == 0 {
+            self.w(n + N_BITS, all);
+            return;
+        }
+        self.w(n + N_BITS, 0);
+        self.end_wait(cpu, t, SUCCESS, all);
+    }
+
+    /// `wait(notif, échéance)` (53), `RECEIVE` : bits présents rendus et
+    /// effacés ; sinon `WouldBlock` si l'échéance est 0, ou l'attente à
+    /// faire (échéance absolue en ns monotones, servie au premier battement
+    /// qui ne la précède pas ; [`NO_DEADLINE`] : aucune).
+    pub fn sys_wait(
+        &mut self,
+        caller: &ProcessRef,
+        h: u64,
+        deadline: u64,
+    ) -> Result<Waited, Error> {
+        let caller = self.live(caller)?;
+        let n = self
+            .find_as(caller, h, ObjectType::Notification, Rights::RECEIVE)?
+            .object;
+        let bits = self.r(n + N_BITS);
+        if bits != 0 {
+            self.w(n + N_BITS, 0);
+            return Ok(Waited::Bits(bits));
+        }
+        if deadline == 0 {
+            return Err(Error::WouldBlock);
+        }
+        let tick = if deadline == NO_DEADLINE {
+            0
+        } else {
+            silex_sched::tick_at_or_after(deadline).max(1)
+        };
+        Ok(Waited::Block(Blocker {
+            notification: n,
+            tick,
+        }))
+    }
+
+    /// Met le fil courant `t` du cœur `cpu` en attente selon `b` (sa
+    /// référence passe à la liste d'attente).
+    pub fn thread_block(&mut self, cpu: usize, t: ThreadRef, b: Blocker) {
+        let (t, n) = (t.0, b.notification);
+        self.hold(n);
+        self.w(t + T_WAIT_ON, n);
+        let tail = self.r(n + N_TAIL);
+        self.w(t + T_WAIT_PREV, tail);
+        self.w(t + T_NEXT, 0);
+        if tail == 0 {
+            self.w(n + N_HEAD, t);
+        } else {
+            self.w(tail + T_NEXT, t);
+        }
+        self.w(n + N_TAIL, t);
+        if b.tick != 0 {
+            let mut wheel = core::mem::take(&mut self.wheels[cpu]);
+            wheel.insert(self, t, b.tick);
+            self.wheels[cpu] = wheel;
+        }
+    }
+
+    /// Sert les échéances du cœur `cpu` jusqu'au battement `tick` compris :
+    /// chaque fil échu reprend avec `TimedOut`.
+    pub fn thread_tick(&mut self, cpu: usize, tick: u64) {
+        let mut wheel = core::mem::take(&mut self.wheels[cpu]);
+        // Fils échus chaînés par leur lien de roue, libre une fois sortis.
+        let mut expired = 0u64;
+        wheel.advance(self, tick, |k, t| {
+            k.w(t + T_WHEEL_NEXT, expired);
+            expired = t;
+        });
+        self.wheels[cpu] = wheel;
+        while expired != 0 {
+            let t = expired;
+            expired = self.r(t + T_WHEEL_NEXT);
+            self.w(t + T_WHEEL_NEXT, 0);
+            self.w(t + T_DEADLINE, 0);
+            self.end_wait(cpu, t, Error::TimedOut.code(), 0);
+        }
+    }
+
+    /// Fin de l'attente du fil `t` : sorti de la liste d'attente et de la
+    /// roue, notification relâchée, résultat noté, fil mis en file.
+    fn end_wait(&mut self, cpu: usize, t: u64, code: u64, value: u64) {
+        let n = self.r(t + T_WAIT_ON);
+        let (prev, next) = (self.r(t + T_WAIT_PREV), self.r(t + T_NEXT));
+        if prev == 0 {
+            self.w(n + N_HEAD, next);
+        } else {
+            self.w(prev + T_NEXT, next);
+        }
+        if next == 0 {
+            self.w(n + N_TAIL, prev);
+        } else {
+            self.w(next + T_WAIT_PREV, prev);
+        }
+        self.w(t + T_NEXT, 0);
+        self.w(t + T_WAIT_PREV, 0);
+        self.w(t + T_WAIT_ON, 0);
+        if self.r(t + T_DEADLINE) != 0 {
+            let mut wheel = core::mem::take(&mut self.wheels[cpu]);
+            wheel.remove(self, t);
+            self.wheels[cpu] = wheel;
+            self.w(t + T_DEADLINE, 0);
+        }
+        self.w(t + T_RESULT, code + 1);
+        self.w(t + T_VALUE, value);
+        self.release(n);
+        self.thread_ready(cpu, ThreadRef(t));
+    }
+
+    /// Résultat d'une attente finie du fil `t`, retiré : (`rax`, `rdi`).
+    pub fn thread_take_result(&mut self, t: &ThreadRef) -> Option<(u64, u64)> {
+        let code = self.r(t.0 + T_RESULT);
+        if code == 0 {
+            return None;
+        }
+        self.w(t.0 + T_RESULT, 0);
+        Some((code - 1, self.r(t.0 + T_VALUE)))
+    }
+}

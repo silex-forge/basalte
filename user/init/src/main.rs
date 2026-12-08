@@ -15,9 +15,10 @@ use core::arch::{asm, global_asm};
 use core::sync::atomic::{AtomicU64, Ordering};
 
 use silex_sys::{
-    ACCESS_EXECUTE, ACCESS_READ, ACCESS_WRITE, EXIT_PANIC, INIT_SELF, THREAD_SPEC_VERSION,
-    ThreadSpec, clock_now, debug_write, memory_create, memory_map, memory_unmap, process_create,
-    process_exit, thread_create, thread_exit, thread_set_tls, thread_yield,
+    ACCESS_EXECUTE, ACCESS_READ, ACCESS_WRITE, EXIT_PANIC, Error, INIT_INTERRUPT_ROOT, INIT_SELF,
+    THREAD_SPEC_VERSION, ThreadSpec, clock_now, debug_write, memory_create, memory_map,
+    memory_unmap, notification_create, notify, process_create, process_exit, system_stats,
+    thread_create, thread_exit, thread_set_tls, thread_yield, wait,
 };
 
 /// Motifs des deux fils (bit 0 : mode d'arrondi x87 différent).
@@ -41,6 +42,12 @@ static DONE_A: AtomicU64 = AtomicU64::new(0);
 static DONE_B: AtomicU64 = AtomicU64::new(0);
 /// Résultat du second fil plus un (0 : pas fini).
 static RESULT_B: AtomicU64 = AtomicU64::new(0);
+
+/// Notification des deux fils en attente, et ce que chacun a reçu : bits,
+/// et rang de réveil au-dessus du bit 32 (0 : pas encore réveillé).
+static WAIT_ON: AtomicU64 = AtomicU64::new(0);
+static WOKEN: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(0)];
+static WAKE_RANK: AtomicU64 = AtomicU64::new(0);
 
 /// Bloc lu par `fs:0`.
 #[repr(C, align(16))]
@@ -396,6 +403,73 @@ fn child_phase() {
     say(b"pcid: page removed while inactive unreadable after reload\n");
 }
 
+/// Fil en attente (`arg` : 0 ou 1) : `wait` sans échéance, puis note ses
+/// bits et son rang de réveil.
+extern "C" fn waiter(arg: u64) -> ! {
+    let bits = wait(WAIT_ON.load(Ordering::SeqCst), u64::MAX).unwrap_or(0);
+    let rank = WAKE_RANK.fetch_add(1, Ordering::SeqCst) + 1;
+    WOKEN[arg as usize & 1].store(bits | rank << 32, Ordering::SeqCst);
+    thread_exit()
+}
+
+/// Notifications : bits rendus et effacés ; une échéance jamais servie en
+/// avance (init seul prêt : le cœur se repose jusqu'au battement) ; deux
+/// fils en attente réveillés dans l'ordre d'arrivée, chacun avec ses bits.
+fn wait_phase() {
+    let n = notification_create().unwrap_or_else(|_| fail(b"wait: create FAILED\n"));
+    if notify(n, 0b101).is_err()
+        || notify(n, 0b10).is_err()
+        || wait(n, 0) != Ok(0b111)
+        || wait(n, 0) != Err(Error::WouldBlock)
+    {
+        fail(b"wait: bits FAILED\n");
+    }
+    let start = clock_now(0).unwrap_or(0);
+    let deadline = start + 30_000_000;
+    if wait(n, deadline) != Err(Error::TimedOut) || clock_now(0).unwrap_or(0) < deadline {
+        fail(b"wait: deadline FAILED\n");
+    }
+    WAIT_ON.store(n, Ordering::SeqCst);
+    // La pile du second fil (fini) sert aux deux : 8 pages chacun.
+    for i in 0..2 {
+        let spec = ThreadSpec {
+            version: THREAD_SPEC_VERSION,
+            entry: waiter as *const () as u64,
+            stack: STACK_VA + (i + 1) * STACK_PAGES / 2 * 4096,
+            arg: i,
+            ..ThreadSpec::default()
+        };
+        if thread_create(u64::from(INIT_SELF), &spec).is_err() {
+            fail(b"wait: thread FAILED\n");
+        }
+    }
+    // Chacun attend à son tour (même bande, tourniquet).
+    for _ in 0..4 {
+        thread_yield();
+    }
+    if notify(n, 1).is_err() || notify(n, 2).is_err() {
+        fail(b"wait: notify FAILED\n");
+    }
+    while WAKE_RANK.load(Ordering::SeqCst) < 2 {
+        thread_yield();
+    }
+    if WOKEN[0].load(Ordering::SeqCst) != 1 | 1 << 32
+        || WOKEN[1].load(Ordering::SeqCst) != 2 | 2 << 32
+    {
+        fail(b"wait: FAILED (waiters not woken in order of arrival)\n");
+    }
+    say(b"wait: deadline never early, waiters woken in order\n");
+    // Le cœur s'est reposé pendant l'échéance.
+    let root = u64::from(INIT_INTERRUPT_ROOT);
+    match system_stats(root, 0) {
+        Ok((free, total, idle, 1)) if free > 0 && free <= total && idle > 0 => {}
+        _ => fail(b"stats: FAILED\n"),
+    }
+    if system_stats(root, 1).is_ok() || system_stats(u64::from(INIT_SELF), 0).is_ok() {
+        fail(b"stats: FAILED (refusals)\n");
+    }
+}
+
 /// Point d'entrée, appelé par `_start` (`silex-sys`) avec `rdi` = 0.
 #[unsafe(no_mangle)]
 extern "C" fn silex_main(_arg: u64) -> ! {
@@ -457,5 +531,6 @@ extern "C" fn silex_main(_arg: u64) -> ! {
         Ok(ns) => say_number(b"clock: utc ", ns / 1_000_000_000),
         Err(_) => say(b"clock: utc absent\n"),
     }
+    wait_phase();
     process_exit(0)
 }
