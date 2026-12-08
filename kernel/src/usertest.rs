@@ -41,6 +41,8 @@ use crate::{frames, objects, takeover, usercopy};
 const CODE_VA: u64 = 0x40_0000;
 const STACK_VA: u64 = 0x80_0000;
 const STACK_TOP: u64 = STACK_VA + 4096;
+/// Page projetée puis retirée, seule dans l'entrée 3 de la racine.
+const LONE_VA: u64 = 3 << 39;
 
 /// Numéros d'appel du programme (hors de la table des appels système :
 /// seul l'autotest les voit).
@@ -300,6 +302,18 @@ pub fn run() {
     }
     if !k.user_view_ok(&cp) {
         fail("user view of the test process");
+    }
+    // Une projection seule dans son entrée de racine, puis retirée : ses
+    // tables reviennent à l'allocateur, l'entrée de racine doit quitter les
+    // deux vues avant le passage à l'anneau 3 (défaut de 0.4.18).
+    if k.sys_memory_map(&root, child, stack, LONE_VA, 0, 1, ACCESS_READ)
+        .is_err()
+        || k.sys_memory_unmap(&root, child, LONE_VA, 1).is_err()
+    {
+        fail("lone mapping");
+    }
+    if !k.user_view_ok(&cp) {
+        fail("user view after unmapping a lone mapping");
     }
     let space = k.space_root(&cp).unwrap_or_else(|_| fail("space_root"));
     drop(guard);

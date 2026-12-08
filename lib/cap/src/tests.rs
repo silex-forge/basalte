@@ -142,6 +142,9 @@ fn check(k: &Kernel<TestMachine>, processes: &[&ProcessRef]) {
             continue;
         }
         assert!(k.account_of(p).is_consistent());
+        // Tables isolées : la vue utilisateur suit la vue du noyau dans la
+        // moitié basse, rien d'autre que l'arbre commun en haut.
+        assert!(k.user_view_ok(&ProcessRef(p)), "vue utilisateur de {p:#x}");
         // Chaque page présente de la moitié basse est une trame prise (ou
         // de l'arène), et il y en a autant que de pages projetées.
         let leaves = lower_leaves(k, p);
@@ -713,9 +716,12 @@ fn random_handle_operations_keep_every_list_consistent() {
     // des droits tirés parmi ceux de la source, projections, retraits et
     // protections, copies entre tables, processus morts appelants et
     // destinations.
+    // Chaque graine tourne à plat puis avec les tables isolées (défaut de
+    // 0.4.18 : un retrait laissait dans la vue utilisateur une entrée de
+    // racine vers une table rendue).
     let seeds: u64 = if cfg!(miri) { 1 } else { 8 };
-    for seed in 1..=seeds {
-        let mut k = kernel_with_arena(1024);
+    for (seed, view) in (1..=seeds).flat_map(|s| [(s, None), (s, Some(COMMON_TREE))]) {
+        let mut k = kernel_with_arena_view(1024, view);
         k.install_interrupt_root(33, 60, 0).unwrap();
         let root = k.root();
         let start = (k.account(&root), k.machine.free_frames());
@@ -867,7 +873,11 @@ const ARENA_PAGES: u64 = 4096;
 
 /// Noyau avec une arène DMA déclarée à l'indice 3 de la racine.
 fn kernel_with_arena(frames: usize) -> Kernel<TestMachine> {
-    let mut k = kernel(frames);
+    kernel_with_arena_view(frames, None)
+}
+
+fn kernel_with_arena_view(frames: usize, view: Option<u64>) -> Kernel<TestMachine> {
+    let mut k = kernel_with_view(frames, view);
     k.machine.add_ram(ARENA, ARENA + ARENA_PAGES * PAGE);
     k.install_arena(ARENA, ARENA_PAGES).unwrap();
     k
@@ -2256,6 +2266,12 @@ fn an_isolated_space_has_a_pair_of_roots_with_the_common_tree_in_its_user_view()
     assert_eq!(k.sys_memory_map(&cp, me, m, VA, 0, 1, R | W), Ok(()));
     assert_ne!(k.r(space), 0);
     assert_eq!(k.r(space + PAGE), k.r(space));
+    assert!(k.user_view_ok(&cp));
+    // Le retrait vide l'entrée de la racine dans les deux vues (défaut de
+    // 0.4.18 : la vue utilisateur gardait la table de niveau 3 rendue).
+    assert_eq!(k.sys_memory_unmap(&cp, me, VA, 1), Ok(()));
+    assert_eq!(k.r(space), 0);
+    assert_eq!(k.r(space + PAGE), 0);
     assert!(k.user_view_ok(&cp));
     // La mort rend la paire.
     assert_eq!(k.sys_object_destroy(&root, child), Ok(()));

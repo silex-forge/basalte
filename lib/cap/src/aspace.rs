@@ -75,15 +75,25 @@ impl<M: Machine> Kernel<M> {
                 frame_of(entry)
             } else {
                 let frame = self.take_frame(p)?;
-                if level == 4 {
-                    self.write_root_entry(root, index(va, 4), frame | PTE_TABLE);
-                } else {
-                    self.w(word, frame | PTE_TABLE);
-                }
+                self.write_table_entry(root, level, va, word, frame | PTE_TABLE);
                 frame
             };
         }
         Ok(table + 8 * index(va, 1))
+    }
+
+    /// Écrit `value` dans le mot `word` de la table de niveau `level` qui
+    /// mène à `va` : au niveau 4, par [`Kernel::write_root_entry`] (les
+    /// deux vues si les tables sont isolées). Seul chemin des tables de
+    /// la moitié basse vers une entrée de table : une entrée de racine
+    /// écrite dans une seule vue laisserait à l'anneau 3 une table rendue.
+    fn write_table_entry(&mut self, root: u64, level: u32, va: u64, word: u64, value: u64) {
+        if level == 4 {
+            debug_assert_eq!(word, root + 8 * index(va, 4));
+            self.write_root_entry(root, index(va, 4), value);
+        } else {
+            self.w(word, value);
+        }
     }
 
     /// Racine des tables de `p` (vivant), à charger dans `CR3` pour
@@ -134,7 +144,7 @@ impl<M: Machine> Kernel<M> {
     fn prune_at(&mut self, p: u64, va: u64) {
         let root = self.r(p + P_ASPACE);
         // Entrées des niveaux 4, 3 et 2 qui mènent à `va`.
-        let mut words = [0u64; 3];
+        let mut words = [(0u32, 0u64); 3];
         let mut table = root;
         for (i, level) in [4, 3, 2].into_iter().enumerate() {
             let word = table + 8 * index(va, level);
@@ -142,16 +152,16 @@ impl<M: Machine> Kernel<M> {
             if entry & 1 == 0 {
                 return;
             }
-            words[i] = word;
+            words[i] = (level, word);
             table = frame_of(entry);
         }
         // Du niveau 1 vers le haut, tant que la table est vide.
-        for &word in words.iter().rev() {
+        for &(level, word) in words.iter().rev() {
             let child = frame_of(self.r(word));
             if (0..512).any(|i| self.r(child + 8 * i) != 0) {
                 return;
             }
-            self.w(word, 0);
+            self.write_table_entry(root, level, va, word, 0);
             self.machine.invalidate(root, va);
             self.give_frame(p, child);
         }

@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.4.19 — 2026-12-08 · « Retrait d'une table vide : l'entrée de racine quitte aussi la vue utilisateur »
+
+Correctif de sécurité (relecture des tâches 1 à 4 du jalon 1.5, C1).
+
+- **Défaut corrigé** : tables du noyau isolées, le retrait de la dernière
+  projection d'une entrée de racine (`memory_unmap`, `prune_at`) vidait
+  l'entrée dans la vue du noyau seulement ; la vue utilisateur gardait un
+  pointeur vers la table de niveau 3 rendue à l'allocateur. Une trame
+  reprise ensuite (par exemple une `Memory` anonyme projetée en écriture
+  par le même processus) aurait été lue comme table de pages par l'anneau
+  3 : toute la mémoire physique accessible.
+- **`silex-cap`** : `write_table_entry` est le seul chemin des tables de
+  la moitié basse vers une entrée de table ; au niveau 4 il passe par
+  `write_root_entry` (les deux vues), à la création comme au retrait.
+  Aucun autre écrivain d'entrée de racine sous 256 (la moitié haute est
+  écrite une fois par `init_process`).
+- **Tests** : l'essai d'opérations aléatoires tourne aussi avec les tables
+  isolées et vérifie `user_view_ok` de chaque processus vivant à chaque
+  pas ; projection puis retrait dans l'essai des racines en paire ;
+  l'autotest de l'anneau 3 projette une page seule dans l'entrée 3 de la
+  racine, la retire et contrôle la vue avant d'entrer à l'anneau 3
+  (`entry: ring-3 self-test setup failed: user view after unmapping a lone
+  mapping`). Les trois échouent sur l'ancien code (`kpti-on` et
+  `kpti-nopcid` en panique, `kpti-off` inchangé).
+
 ## 0.4.18 — 2026-12-08 · « Image de démarrage, exécutables indépendants de la position, heure UTC »
 
 Jalon 1.5, tâche 4.
