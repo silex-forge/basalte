@@ -18,7 +18,7 @@ sable). Tout le système est localisable et multi-fil partout où c'est
 possible ; quand deux exigences s'opposent, l'ordre tranche : sécurité,
 performance, légèreté, qualité, stabilité, beauté.
 
-**État : 0.2.17 — jalon 1.2 terminé.** Les jalons 1.1 (démarrage) et 1.2
+**État : 0.2.18 — jalon 1.2 terminé.** Les jalons 1.1 (démarrage) et 1.2
 (mémoire du noyau), premiers des huit de l'étape 1, sont terminés : 0.1.0
 est publiée sur GitHub, 0.2.5 (fin du jalon 1.2) et les versions
 suivantes sont locales — rien d'autre n'est poussé avant que le bureau
@@ -108,7 +108,7 @@ particuliers) :
 ```text
 BdsDxe: loading Boot0002 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
 BdsDxe: starting Boot0002 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
-silex 0.2.17
+silex 0.2.18
 memory: 249 MiB usable
 paging: lower half unmapped
 paging: physmap aliases checked (27 pages)
@@ -140,7 +140,7 @@ retard est refusé au lieu d'être récrit en silence.
 | `cargo xtask test --slow` | Tous les scénarios, lents compris : le lent (`watchdog`, environ 6 minutes, presque toujours à attendre) tourne à côté des autres, sans occuper de tâche ; la commande dure le temps du lent. |
 | `cargo xtask test <nom>…` | Les seuls scénarios nommés, lents compris. |
 | `cargo xtask test --list` | Chaque scénario, `normal` ou `lent`, et ce qu'il prouve. |
-| `cargo xtask dist` | Crée `target/dist/silex-<version>-esp.tar.gz` (partition, licences, `README.md`, `CHANGELOG.md`, `docs/dependencies.md`, manuel, conception et plans), reproductible : deux constructions du même commit donnent la même archive, octet pour octet ; refuse un arbre de travail modifié (fichier suivi modifié ou nouveau fichier non ignoré), pour que l'archive soit toujours celle d'un commit ; affiche `archive : <chemin>`. |
+| `cargo xtask dist` | Crée `target/dist/silex-<version>-esp.tar.gz` (partition, licences et `NOTICE`, `README.md`, `CHANGELOG.md`, `docs/dependencies.md`, fichiers suivis par git du manuel, de la conception et des plans — un fichier ignoré n'y entre jamais), reproductible : deux constructions du même commit donnent la même archive, octet pour octet ; refuse un arbre de travail modifié (fichier suivi modifié ou nouveau fichier non ignoré), pour que l'archive soit toujours celle d'un commit ; affiche `archive : <chemin>`. |
 | `cargo xtask docs` | Vérifie le manuel HTML ; affiche `manuel vérifié : <n> fichiers, version <X.Y.Z>`. |
 | `cargo xtask bump <X.Y.Z>` | Écrit la version partout où elle figure, sauf `CHANGELOG.md` ; affiche `version écrite : <chemin>` par fichier. |
 

@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.2.18 — 2026-12-08 · « Archive des seuls fichiers suivis »
+
+- **`NOTICE` dans l'archive** : `cargo xtask dist` joint le fichier
+  `NOTICE` de la racine (ressources tierces et leurs licences) aux
+  licences, notes et à `docs/dependencies.md`.
+- **Seuls les fichiers suivis par git** de `docs/manual`, `docs/design` et
+  `docs/plans` entrent dans l'archive (`git ls-files -z`) : une page de
+  maquette générée et ignorée (`docs/design/desktop/mockups/*.html`) n'y
+  glisse plus. Un dossier sans fichier suivi ou un dépôt où `git ls-files`
+  échoue arrête `dist` avant l'archivage. Les entrées de dossiers des
+  documents ne figurent plus dans l'archive, seulement leurs fichiers.
+- **Preuve** : tests de l'hôte écrits avant le code, vus en échec (`NOTICE`
+  absent, page ignorée archivée, liste vide), sur un dépôt git factice ;
+  sur une copie du dépôt, deux `cargo xtask dist`, sans puis avec une page
+  ignorée dans `docs/design/desktop/mockups/`, donnent la même archive
+  (même empreinte SHA-256), sans cette page et avec `NOTICE`.
+- README, guides de l'utilisateur, de l'administrateur et du développeur,
+  référence mis à jour.
+
 ## 0.2.17 — 2026-12-08 · « Deux scénarios par cœur »
 
 - **Règle des tâches revue d'après des mesures** : `cargo xtask test`
