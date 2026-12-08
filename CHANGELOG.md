@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.4.55 — 2026-12-08 · « Registres effacés à l'entrée »
+
+Relecture du jalon 1.5, remarque I2 :
+
+- Entrée du noyau : après la sauvegarde du cadre, tous les registres généraux sauf `rdi` (le cadre) et `rsp` sont mis à zéro (`silex_scrub`), sur les chemins de `syscall`, des interruptions et exceptions venues de l'anneau 3, de l'anneau 0 et des piles de secours ; `eax`, `ecx`, `edx` effacés de nouveau après les `wrmsr` d'IBRS et d'IBPB. Aucune valeur de l'utilisateur ne reste vivante pendant le gestionnaire (Linux, `PUSH_AND_CLEAR_REGS`).
+- Noyau de développement (`debug-syscalls`, tous les scénarios) : `silex_scrub_check` vérifie ces registres nuls juste avant l'appel du gestionnaire, sinon panique `entry: register not cleared before the handler`. Mutations : sans l'effacement du chemin des interruptions de l'anneau 3, de `syscall`, de l'anneau 0 ou des piles de secours, `kpti-on`, `boot` ou `stack-overflow` échouent sur cette panique.
+- Manuel (guide du développeur, entrée du noyau) à jour.
+
 ## 0.4.54 — 2026-12-08 · « Cible de performance vérifiée sous KVM »
 
 Passe de corrections de la première relecture du jalon 1.5 :

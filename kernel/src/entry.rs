@@ -134,6 +134,46 @@ const _: () = assert!(USER_TOP < CANONICAL_USER_END);
 global_asm!(
     ".pushsection .entry.text,\"ax\",@progbits",
     ".p2align 12",
+    // Effacement des registres généraux, `rdi` (le cadre) et `rsp` exceptés :
+    // aucune valeur choisie par l'utilisateur ne reste vivante pendant le
+    // gestionnaire, où un gadget spéculatif pourrait s'en servir (Linux,
+    // `PUSH_AND_CLEAR_REGS`).
+    ".macro silex_scrub",
+    "xor eax, eax",
+    "xor ebx, ebx",
+    "xor ecx, ecx",
+    "xor edx, edx",
+    "xor esi, esi",
+    "xor ebp, ebp",
+    "xor r8d, r8d",
+    "xor r9d, r9d",
+    "xor r10d, r10d",
+    "xor r11d, r11d",
+    "xor r12d, r12d",
+    "xor r13d, r13d",
+    "xor r14d, r14d",
+    "xor r15d, r15d",
+    ".endm",
+    // Noyau de développement (`debug-syscalls`) : les mêmes registres sont
+    // nuls à l'appel du gestionnaire, sinon panique.
+    ".macro silex_scrub_check",
+    ".if {entry_checks}",
+    "or rax, rbx",
+    "or rax, rcx",
+    "or rax, rdx",
+    "or rax, rsi",
+    "or rax, rbp",
+    "or rax, r8",
+    "or rax, r9",
+    "or rax, r10",
+    "or rax, r11",
+    "or rax, r12",
+    "or rax, r13",
+    "or rax, r14",
+    "or rax, r15",
+    "jnz silex_entry_dirty",
+    ".endif",
+    ".endm",
     ".macro silex_trap_entry hi, lo",
     ".p2align 4",
     "silex_trap_entry_\\hi\\()_\\lo:",
@@ -189,6 +229,8 @@ global_asm!(
     "push r14",
     "push r15",
     "mov rdi, rsp",
+    "silex_scrub",
+    "silex_scrub_check",
     "cld",
     "call {kernel_trap}",
     "pop r15",
@@ -283,6 +325,7 @@ global_asm!(
     "push r14",
     "push r15",
     "mov rdi, rsp",
+    "silex_scrub",
     "mov rsp, qword ptr gs:[{b_kernel_stack}]",
     // Purge de l'historique des branches (Intel, « Branch History
     // Injection » ; séquence `clear_bhb_loop` de Linux,
@@ -316,6 +359,7 @@ global_asm!(
     ".p2align 4",
     "silex_user_entered:",
     "mov rdi, rsp",
+    "silex_scrub",
     "mov rsp, qword ptr gs:[{b_kernel_stack}]",
     "silex_user_frame_saved:",
     // IBRS classique, puis IBPB à chaque entrée (Retbleed, SRSO d'AMD),
@@ -333,7 +377,12 @@ global_asm!(
     "mov eax, 1",
     "xor edx, edx",
     "wrmsr",
+    // `wrmsr` a laissé des valeurs du noyau dans `eax`, `ecx`, `edx`.
+    "xor eax, eax",
+    "xor ecx, ecx",
+    "xor edx, edx",
     "12:",
+    "silex_scrub_check",
     "cld",
     "call {user_trap}",
     "ud2",
@@ -468,6 +517,8 @@ global_asm!(
     "mov cr3, rax",
     "19:",
     "lea rdi, [rsp + 16]",
+    "silex_scrub",
+    "silex_scrub_check",
     "cld",
     "call {ist_trap}",
     "add rsp, 8",
@@ -502,6 +553,9 @@ global_asm!(
     "verw word ptr [{params} + {p_verw_selector}]",
     "21:",
     "iretq",
+    "silex_entry_dirty:",
+    "call {entry_dirty}",
+    "ud2",
     ".popsection",
     ".pushsection .rodata.silex_trap,\"a\",@progbits",
     ".p2align 3",
@@ -553,7 +607,19 @@ global_asm!(
     view_clear = const !0x1800i64,
     msr_spec_ctrl = const MSR_SPEC_CTRL,
     msr_pred_cmd = const MSR_PRED_CMD,
+    entry_checks = const ENTRY_CHECKS as u8,
+    entry_dirty = sym entry_dirty,
 );
+
+/// Contrôles de l'entrée dans les noyaux de développement
+/// (`debug-syscalls`) : registres effacés, `AC` levé nulle part.
+const ENTRY_CHECKS: bool = cfg!(feature = "debug-syscalls");
+
+/// Un registre général porte encore une valeur d'avant l'entrée à l'appel
+/// du gestionnaire (`silex_scrub` manquant ou incomplet).
+extern "sysv64" fn entry_dirty() -> ! {
+    panic!("entry: register not cleared before the handler")
+}
 const _: () = assert!(ERROR_CODE_VECTORS.len() == 10);
 
 // `silex_run_user(frame = rdi, context = rsi) -> rax` : garde les registres
