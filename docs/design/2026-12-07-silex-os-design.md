@@ -1143,6 +1143,41 @@ de plusieurs Gio par processus, à vérifier au jalon 1.5.
     après `timer: 10 ticks`, non avant `traps: ok` : il lui faut les 8259
     masqués, l'APIC et la minuterie. Le contrôle du chemin masqué reste à
     l'entrée du noyau.
+  *Ce que les jalons 1.5 et 1.8 devront reprendre du jalon 1.3* (rien ne
+  faute aujourd'hui ; écrit en 0.3.6 pour que ces jalons ne le
+  redécouvrent pas) :
+  - *1.5, `RSP0` du TSS* : `Tss::new` le laisse nul et `init_ist_stacks`
+    réécrit le TSS entier par `write_volatile` ; changer `RSP0` à chaque
+    fil exige une écriture du seul champ, sans toucher aux piles de
+    secours.
+  - *1.5, `swapgs`* : les points d'entrée n'en font aucun. Une trappe venue
+    du niveau 3 se reconnaît à `frame.cs & 3` et doit faire `swapgs` à
+    l'entrée et au retour ; les chemins IST (NMI, `#MC`, `#DF`) prennent
+    la forme « paranoïaque » (lire `IA32_GS_BASE` plutôt que de se fier à
+    `cs`), car ils peuvent tomber entre `swapgs` et le changement de pile.
+  - *1.5, fautes en mode utilisateur* : `trap` panique sur toute exception ;
+    une faute venue du niveau 3 est routée vers le processus (sa mort et
+    sa notification de fin), jamais une panique du noyau.
+  - *1.5, portes de niveau 0* : un `int3` ou un `int n` venu du niveau 3
+    donne `#GP` ; c'est voulu (les appels système passent par `SYSCALL`),
+    à garder ainsi.
+  - *1.5, retour de trappe pour la préemption* : `silex_trap_common`
+    restaure depuis le `rsp` qu'il a passé à `trap`. Changer de fil sur un
+    battement exige que `trap` rende la pile à reprendre (`mov rsp, rax`
+    après l'appel) ; le chemin commun change, et le format du `TrapFrame`
+    devient le contexte sauvé du fil.
+  - *1.5, `TICKS`* : compteur global ; les structures par cœur arrivent en
+    1.5 (ordonnanceur), le compte des battements y passe.
+  - *1.8, tables par cœur* : GDT, TSS et piles IST sont uniques. Un cœur
+    d'application qui ferait `ltr` sur le même descripteur prendrait `#GP`
+    (bit « occupé ») ; deux NMI simultanées partageraient IST2. Chaque
+    cœur aura son descripteur de TSS dans la GDT, son TSS et ses trois
+    piles de secours (la région `IST_REGION_BASE` n'en réserve que trois
+    en tout). L'IDT et l'atomique `MODE` de l'APIC restent partagés ; la
+    page xAPIC, même adresse physique sur chaque cœur, n'a qu'une
+    projection. `in_service` lit l'ISR du cœur courant : rien à changer.
+  - *1.7* : les plages des tables ACPI sont gardées (`TABLE_RANGES`,
+    0.3.3) pour être données en lecture seule à `init`.
 - **Ordonnanceur** : préemptif, priorités fixes, tourniquet à priorité égale,
   une file par cœur. Structures par cœur dès le jalon 1.5, même si un seul
   cœur démarre avant 1.8.

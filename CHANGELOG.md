@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.3.6 — 2026-12-08 · « Ce que les jalons suivants reprendront »
+
+- **Conception, 6.3** : liste de ce que les jalons 1.5 et 1.8 devront
+  reprendre du jalon 1.3, sans faute aujourd'hui : écriture du seul champ
+  `RSP0` du TSS, `swapgs` à l'entrée et au retour d'une trappe venue du
+  niveau 3 et forme « paranoïaque » des chemins IST, fautes en mode
+  utilisateur routées vers le processus et non vers une panique, portes
+  de niveau 0 gardées, retour de trappe qui rend la pile à reprendre pour
+  la préemption (`mov rsp, rax`), compte des battements par cœur, GDT,
+  TSS et piles IST par cœur ; plages des tables ACPI gardées pour 1.7.
+
 ## 0.3.5 — 2026-12-08 · « Tâches de test bornées par la mémoire »
 
 - **Nombre de cœurs inconnu : une tâche**, comme promis : `test` passait
