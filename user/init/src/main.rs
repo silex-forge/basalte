@@ -309,11 +309,41 @@ global_asm!(
     "movabs rax, {kernel}",
     "mov rax, [rax]",
     "ud2",
+    // `AC` levé (relu : sinon faute de page à 0), puis `ud2` : l'exception
+    // entre par le chemin commun ; le noyau de développement panique si son
+    // gestionnaire tourne avec `AC` (`clac` manquant).
+    ".globl silex_probe_ac",
+    "silex_probe_ac:",
+    "pushfq",
+    "or dword ptr [rsp], {ac}",
+    "popfq",
+    "pushfq",
+    "pop rax",
+    "test eax, {ac}",
+    "jnz 2f",
+    "xor eax, eax",
+    "mov rax, [rax]",
+    "2:",
+    "ud2",
+    // `AC` levé, puis tourne sans fin : les interruptions de la minuterie
+    // (et la NMI du scénario `nmi-user`) arrivent avec `AC` levé.
+    ".globl silex_probe_ac_spin",
+    "silex_probe_ac_spin:",
+    "pushfq",
+    "or dword ptr [rsp], {ac}",
+    "popfq",
+    "3:",
+    "pause",
+    "jmp 3b",
     ".globl silex_probes_end",
     "silex_probes_end:",
     ".popsection",
     kernel = const KERNEL_BASE,
+    ac = const RFLAGS_AC,
 );
+
+/// `RFLAGS.AC` (bit 18).
+const RFLAGS_AC: u32 = 1 << 18;
 
 unsafe extern "C" {
     static silex_probes_start: u8;
@@ -321,6 +351,8 @@ unsafe extern "C" {
     fn silex_probe_null();
     fn silex_probe_overflow();
     fn silex_probe_kernel();
+    fn silex_probe_ac();
+    fn silex_probe_ac_spin();
     static silex_kids_start: u8;
     static silex_kids_end: u8;
     fn silex_kid_notify();
@@ -1237,6 +1269,29 @@ const fn page_fault(error: u64) -> u64 {
 /// Lance la sonde `entry` (dans la page `code`) dans un processus neuf,
 /// attend sa fin et rend son mot d'état et l'adresse de sa faute.
 fn run_probe(code: u64, entry: u64) -> (u64, u64) {
+    let (child, stack, ended) = start_probe(code, entry);
+    let deadline = clock_now(0).unwrap_or(0) + 2_000_000_000;
+    if wait(ended, deadline) != Ok(PROBE_END) {
+        fail(b"fault: FAILED (probe never ended)\n");
+    }
+    end_probe(child, stack, ended)
+}
+
+/// Mot d'état et adresse de faute du processus `child` de la sonde, ses
+/// poignées fermées.
+fn end_probe(child: u64, stack: u64, ended: u64) -> (u64, u64) {
+    let s = process_status(child).unwrap_or_else(|_| fail(b"fault: FAILED (status)\n"));
+    for h in [child, stack, ended] {
+        if handle_close(h).is_err() {
+            fail(b"fault: FAILED (close)\n");
+        }
+    }
+    (s.state, s.code)
+}
+
+/// Lance la sonde `entry` (dans la page `code`) dans un processus neuf ;
+/// rend le processus, la pile et la notification de sa fin.
+fn start_probe(code: u64, entry: u64) -> (u64, u64, u64) {
     let ended = notification_create().unwrap_or_else(|_| fail(b"fault: FAILED (notification)\n"));
     let child = process_create(KID_QUOTA, 0, ended, PROBE_END)
         .unwrap_or_else(|_| fail(b"fault: FAILED (create)\n"));
@@ -1271,17 +1326,7 @@ fn run_probe(code: u64, entry: u64) -> (u64, u64) {
     {
         fail(b"fault: FAILED (probe setup)\n");
     }
-    let deadline = clock_now(0).unwrap_or(0) + 2_000_000_000;
-    if wait(ended, deadline) != Ok(PROBE_END) {
-        fail(b"fault: FAILED (probe never ended)\n");
-    }
-    let s = process_status(child).unwrap_or_else(|_| fail(b"fault: FAILED (status)\n"));
-    for h in [child, stack, ended] {
-        if handle_close(h).is_err() {
-            fail(b"fault: FAILED (close)\n");
-        }
-    }
-    (s.state, s.code)
+    (child, stack, ended)
 }
 
 /// Trois sondes tuées par leur faute, lue par `process_status` (cause,
@@ -1312,12 +1357,53 @@ fn fault_phase() {
         s if s == page_fault(5) => b"protection",
         _ => fail(b"fault: FAILED (kernel read probe)\n"),
     };
-    if at != KERNEL_BASE || handle_close(code).is_err() {
+    if at != KERNEL_BASE {
         fail(b"fault: FAILED (kernel read probe)\n");
     }
     say(b"fault: probe killed (kernel read at 0xffffffff80000000, ");
     say(how);
     say(b")\n");
+    // Code invalide (6), sans code d'erreur, à l'anneau 3 avec `AC` levé.
+    let (state, at) = run_probe(code, silex_probe_ac as *const () as u64);
+    let ud = PROCESS_DEAD | CAUSE_FAULT << 8 | 6 << 16;
+    if state != ud || !(PROBE_CODE_VA..PROBE_CODE_VA + 4096).contains(&at) {
+        fail(b"fault: FAILED (ac probe)\n");
+    }
+    // Interruptions de la minuterie reçues à l'anneau 3 avec `AC` levé.
+    let (child, stack, ended) = start_probe(code, silex_probe_ac_spin as *const () as u64);
+    let deadline = clock_now(0).unwrap_or(0) + 30_000_000;
+    if wait(ended, deadline) != Err(Error::TimedOut) || process_kill(child).is_err() {
+        fail(b"fault: FAILED (ac spin probe)\n");
+    }
+    let deadline = clock_now(0).unwrap_or(0) + 2_000_000_000;
+    if wait(ended, deadline) != Ok(PROBE_END) {
+        fail(b"fault: FAILED (ac spin probe never ended)\n");
+    }
+    let _ = end_probe(child, stack, ended);
+    if handle_close(code).is_err() {
+        fail(b"fault: FAILED (close)\n");
+    }
+    say(b"fault: probe killed (invalid opcode with ac set), ac spin interrupted\n");
+}
+
+/// Argument d'`init` du scénario `nmi-user` (noyau `selftest-nmi`).
+const ARG_NMI: u64 = 3;
+
+/// Scénario `nmi-user` : une sonde tourne à l'anneau 3 avec `AC` levé ;
+/// l'hôte, sur la ligne `nmi: probe spinning with ac set`, envoie une NMI
+/// par le moniteur de QEMU ; le noyau la décrit (`nmi: taken in ring 3 …`)
+/// et arrête QEMU en succès. Sans NMI pendant 10 s, échec.
+fn nmi_phase() -> ! {
+    let code = code_page(
+        core::ptr::addr_of!(silex_probes_start) as u64,
+        core::ptr::addr_of!(silex_probes_end) as u64,
+        PROBE_CODE_VA,
+    );
+    let (_child, _stack, ended) = start_probe(code, silex_probe_ac_spin as *const () as u64);
+    say(b"nmi: probe spinning with ac set\n");
+    let deadline = clock_now(0).unwrap_or(0) + 10_000_000_000;
+    let _ = wait(ended, deadline);
+    fail(b"nmi: FAILED (no nmi while the probe spun)\n")
 }
 
 /// Projection géante : à `VM_VA`, au plus 4 Gio.
@@ -1523,6 +1609,9 @@ extern "C" fn silex_main(arg: u64, messages: u64) -> ! {
     }
     if arg == ARG_BENCH {
         bench_phase()
+    }
+    if arg == ARG_NMI {
+        nmi_phase()
     }
     let me = u64::from(INIT_SELF);
     let stack = memory_create(STACK_PAGES).unwrap_or_else(|_| fail(b"init: stack FAILED\n"));

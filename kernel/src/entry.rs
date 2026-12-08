@@ -155,7 +155,8 @@ global_asm!(
     "xor r15d, r15d",
     ".endm",
     // Noyau de développement (`debug-syscalls`) : les mêmes registres sont
-    // nuls à l'appel du gestionnaire, sinon panique.
+    // nuls à l'appel du gestionnaire, et `AC` effacé (SMAP en vigueur),
+    // sinon panique.
     ".macro silex_scrub_check",
     ".if {entry_checks}",
     "or rax, rbx",
@@ -172,6 +173,11 @@ global_asm!(
     "or rax, r14",
     "or rax, r15",
     "jnz silex_entry_dirty",
+    "pushfq",
+    "pop rax",
+    "test eax, {rflags_ac}",
+    "jnz silex_entry_ac",
+    "xor eax, eax",
     ".endif",
     ".endm",
     ".macro silex_trap_entry hi, lo",
@@ -486,10 +492,17 @@ global_asm!(
     "18:",
     "iretq",
     // Piles de secours (NMI, double faute, erreur machine) : jamais `GS` ;
-    // `CR3` lu et gardé, bascule vers la vue du noyau si le bit 12 est
-    // levé (vue utilisateur = vue du noyau + 0x1000), rétabli à la sortie.
+    // `clac` d'abord (venue de l'anneau 3 avec `AC` levé, ou d'une copie
+    // vers l'espace utilisateur ; `iretq` le rétablit) ; `CR3` lu et
+    // gardé, bascule vers la vue du noyau si le bit 12 est levé (vue
+    // utilisateur = vue du noyau + 0x1000), rétabli à la sortie ; en IBRS
+    // classique, `SPEC_CTRL` lu et gardé dans le mot libre du cadre, valeur
+    // d'entrée écrite, rétabli à la sortie (une NMI peut tomber dans la
+    // fenêtre de sortie, valeur de sortie déjà écrite) ; IBPB si la trappe
+    // vient de l'anneau 3 et que le verdict le demande à chaque entrée.
     ".p2align 4",
     "silex_trap_ist:",
+    "clac",
     "push rax",
     "push rbx",
     "push rcx",
@@ -517,10 +530,37 @@ global_asm!(
     "mov cr3, rax",
     "19:",
     "lea rdi, [rsp + 16]",
+    "cmp qword ptr [{params} + {p_ibrs}], 0",
+    "je 22f",
+    "mov ecx, {msr_spec_ctrl}",
+    "rdmsr",
+    "mov dword ptr [rsp], eax",
+    "mov dword ptr [rsp + 4], edx",
+    "mov eax, dword ptr [{params} + {p_spec_entry}]",
+    "xor edx, edx",
+    "wrmsr",
+    "22:",
+    "test byte ptr [rdi + {frame_cs}], 3",
+    "jz 23f",
+    "lfence",
+    "cmp qword ptr [{params} + {p_ibpb_entry}], 0",
+    "je 23f",
+    "mov ecx, {msr_pred_cmd}",
+    "mov eax, 1",
+    "xor edx, edx",
+    "wrmsr",
+    "23:",
     "silex_scrub",
     "silex_scrub_check",
     "cld",
     "call {ist_trap}",
+    "cmp qword ptr [{params} + {p_ibrs}], 0",
+    "je 24f",
+    "mov ecx, {msr_spec_ctrl}",
+    "mov eax, dword ptr [rsp]",
+    "mov edx, dword ptr [rsp + 4]",
+    "wrmsr",
+    "24:",
     "add rsp, 8",
     "pop rax",
     "cmp qword ptr [{params} + {p_kpti}], 0",
@@ -555,6 +595,9 @@ global_asm!(
     "iretq",
     "silex_entry_dirty:",
     "call {entry_dirty}",
+    "ud2",
+    "silex_entry_ac:",
+    "call {entry_ac}",
     "ud2",
     ".popsection",
     ".pushsection .rodata.silex_trap,\"a\",@progbits",
@@ -609,11 +652,23 @@ global_asm!(
     msr_pred_cmd = const MSR_PRED_CMD,
     entry_checks = const ENTRY_CHECKS as u8,
     entry_dirty = sym entry_dirty,
+    entry_ac = sym entry_ac,
+    rflags_ac = const RFLAGS_AC,
+    frame_cs = const core::mem::offset_of!(TrapFrame, cs),
 );
 
 /// Contrôles de l'entrée dans les noyaux de développement
 /// (`debug-syscalls`) : registres effacés, `AC` levé nulle part.
 const ENTRY_CHECKS: bool = cfg!(feature = "debug-syscalls");
+
+/// `RFLAGS.AC` (bit 18) : levé, SMAP ne protège plus l'espace utilisateur
+/// de l'anneau 0.
+const RFLAGS_AC: u64 = 1 << 18;
+
+/// `AC` encore levé à l'appel du gestionnaire (`clac` manquant).
+extern "sysv64" fn entry_ac() -> ! {
+    panic!("entry: AC set in the handler (SMAP off)")
+}
 
 /// Un registre général porte encore une valeur d'avant l'entrée à l'appel
 /// du gestionnaire (`silex_scrub` manquant ou incomplet).

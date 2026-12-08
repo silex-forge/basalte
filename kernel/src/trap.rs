@@ -366,9 +366,38 @@ pub fn kind_of(vector: u8) -> VectorKind {
 
 /// Fonction Rust des vecteurs à pile de secours (NMI, double faute,
 /// erreur machine), venus de l'un ou l'autre anneau : jamais `GS`, `CR3`
-/// déjà sur la vue du noyau. Toutes trois sont fatales.
+/// déjà sur la vue du noyau. Toutes trois sont fatales, sauf, avec
+/// `selftest-nmi` (scénario `nmi-user`), une NMI venue de l'anneau 3 :
+/// avec `AC` levé dans l'interrompu (la sonde), décrite et QEMU arrêté en
+/// succès ; sans, décrite et reprise (la sonde n'était pas sur le cœur).
 pub extern "sysv64" fn ist_trap(frame: &mut TrapFrame) {
+    #[cfg(feature = "selftest-nmi")]
+    if frame.vector == 2 && frame.cs & 3 == 3 {
+        // `AC` de l'interrompu, lu dans le cadre ; celui du gestionnaire
+        // est contrôlé par l'entrée (`silex_scrub_check`).
+        if frame.rflags & 1 << 18 != 0 {
+            // Le port série de QEMU est multiplexé avec son moniteur, qui
+            // écrit encore son invite et rend la main au port série : la
+            // ligne attend 200 ms pour ne pas s'y mêler, puis 300 ms avant
+            // l'arrêt pour atteindre l'hôte.
+            spin_ms(200);
+            crate::println!("nmi: taken in ring 3 with ac set, handler ran with ac clear");
+            spin_ms(300);
+            crate::exit::exit_qemu(crate::exit::ExitCode::Success);
+        }
+        crate::println!("nmi: taken in ring 3 without ac");
+        return;
+    }
     fatal(frame)
+}
+
+/// Attente active de `ms` millisecondes (scénario `nmi-user`).
+#[cfg(feature = "selftest-nmi")]
+fn spin_ms(ms: u64) {
+    let end = crate::wallclock::monotonic_ns() + ms * 1_000_000;
+    while crate::wallclock::monotonic_ns() < end {
+        core::hint::spin_loop();
+    }
 }
 
 /// Panique qui décrit la trappe `frame` ; une faute de page ou une double

@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.4.56 — 2026-12-08 · « clac partout, NMI de l'anneau 3 éprouvée »
+
+Relecture du jalon 1.5, remarques I3 et I7 :
+
+- Chemin des piles de secours (NMI, double faute, erreur machine) : `clac` en première instruction ; en IBRS classique, `SPEC_CTRL` lu et gardé dans le mot libre du cadre, valeur d'entrée écrite, valeur lue rétablie au retour (une NMI peut tomber dans la fenêtre de sortie) ; IBPB si la trappe vient de l'anneau 3 et que le verdict le demande à chaque entrée.
+- Noyau de développement (`debug-syscalls`) : à l'appel de chaque gestionnaire, `AC` doit être effacé, sinon panique `entry: AC set in the handler (SMAP off)`.
+- `init` de test : sonde qui lève `AC`, le relit, puis `ud2` (tuée par le vecteur 6), et sonde qui tourne 30 ms avec `AC` sous les interruptions de la minuterie ; ligne `fault: probe killed (invalid opcode with ac set), ac spin interrupted`. Mutation : sans `clac` au chemin commun, `boot` panique.
+- Fonctionnalité `selftest-nmi` et scénarios `nmi-user`, `nmi-user-kpti` : `LINT1` en mode NMI, `init` (`rdi` = 3) fait tourner une sonde avec `AC` levé ; l'hôte envoie `nmi` par le moniteur de QEMU (`-serial mon:stdio`, choisi quand une entrée du scénario contient `Ctrl-A c`) ; le noyau décrit la NMI venue de l'anneau 3 pendant la sonde et arrête QEMU en succès (sans NMI en 10 s, échec). Mutation : sans `clac` au chemin des piles de secours, `nmi-user` panique.
+- Manuel (guide du développeur, référence des lignes, nombres de scénarios et de variantes) et README à jour.
+
 ## 0.4.55 — 2026-12-08 · « Registres effacés à l'entrée »
 
 Relecture du jalon 1.5, remarque I2 :

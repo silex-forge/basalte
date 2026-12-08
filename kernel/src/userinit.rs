@@ -12,7 +12,8 @@
 //!   remis en lecture seule ensuite.
 //! - Pile de [`INIT_STACK_PAGES`] pages sous une page de garde ; fil
 //!   initial (objet `Thread`) avec `rdi` = 0 (1 avec `selftest-budget` :
-//!   l'`init` de test n'éprouve alors que les budgets de processeur).
+//!   l'`init` de test n'éprouve alors que les budgets de processeur ; 2
+//!   avec `bench` ; 3 avec `selftest-nmi`).
 //! - Tampon de messages du fil initial : une page sous la page de garde de
 //!   la pile, tenue par le fil, son adresse dans `rsi`.
 //!
@@ -40,6 +41,8 @@ const INIT_ARG: u64 = if cfg!(feature = "selftest-budget") {
     1
 } else if cfg!(feature = "bench") {
     2
+} else if cfg!(feature = "selftest-nmi") {
+    3
 } else {
     0
 };

@@ -294,6 +294,11 @@ pub fn init(rsdp: u64) -> (ApicMode, AcpiTables) {
             panic!("apic: LVT entry {:#x} not masked", entry.offset());
         }
     }
+    // Scénario `nmi-user` : la NMI du moniteur de QEMU passe par `LINT1`
+    // (`apic_deliver_nmi`) ; mode de délivrance NMI (100b, bits 8 à 10),
+    // démasquée. Ailleurs elle reste masquée.
+    #[cfg(feature = "selftest-nmi")]
+    write(reg::LVT_LINT1, 0b100 << 8);
     write(reg::SVR, spurious_register(SPURIOUS_VECTOR));
     // Relecture : l'accès aux registres marche dans le mode retenu, et
     // l'APIC est activé avec le vecteur parasite.

@@ -76,6 +76,10 @@ selftest-seal-alias = []
 # `init` reçoit `rdi` = 1 (scénario `budget`) : l'`init` de test n'éprouve
 # que les budgets de processeur (une sonde à 20 ms par 100 ms pendant 1 s).
 selftest-budget = []
+# `init` reçoit `rdi` = 3 (scénario `nmi-user`) : une sonde tourne à
+# l'anneau 3 avec `AC` levé, l'hôte envoie une NMI par le moniteur de QEMU ;
+# la NMI venue de l'anneau 3 est décrite puis reprise au lieu de paniquer.
+selftest-nmi = []
 # Mesures (scénarios `bench`, `bench-kpti`, `bench-flat`) : ligne `spec:
 # cost …` (1 000 fois chaque primitive) ; `init` reçoit `rdi` = 2 et ne
 # fait que mesurer l'appel nul et les changements de fil et de processus.
