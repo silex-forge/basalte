@@ -1,0 +1,12 @@
+[package]
+name = "silex-sched"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "Ordonnanceur sans matériel : files par bande, tourniquet et préemption au battement, roue des échéances, temps monotone et UTC (no_std)"
+publish = false
+
+[lints]
+workspace = true

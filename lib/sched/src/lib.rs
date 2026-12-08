@@ -1,0 +1,234 @@
+//! Ordonnanceur de Silex, sans matériel (jalon 1.5, plan « Ordonnanceur
+//! (`silex-sched`) ») : files d'exécution par bande, tourniquet d'un
+//! battement et préemption, roue des échéances, temps.
+//!
+//! Un fil est désigné par un mot non nul (l'adresse de son enregistrement
+//! dans le noyau) ; ses liens sont des mots de cet enregistrement, lus et
+//! écrits par [`Links`] : aucune file n'a de capacité propre, insertion et
+//! retrait sont en O(1). Une structure par cœur (files, roue) : le jalon
+//! 1.8 en fait une par cœur sans rien changer ici.
+#![no_std]
+#![forbid(unsafe_code)]
+
+/// Nombre de bandes de priorité (N16) : 0 `kernel`, 1 `services`,
+/// 2 `session`, 3 `applications` ; un numéro plus petit gagne.
+pub const BANDS: usize = 4;
+/// Durée d'un battement, et d'une tranche du tourniquet : 10 ms.
+pub const TICK_NS: u64 = 10_000_000;
+/// Cases de la roue des échéances : une par battement.
+pub const WHEEL_SLOTS: u64 = 256;
+
+/// Bande d'un fil, `0..BANDS`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Band(u8);
+
+impl Band {
+    /// La bande `n`, si elle existe.
+    pub const fn new(n: u64) -> Option<Self> {
+        if n < BANDS as u64 {
+            Some(Self(n as u8))
+        } else {
+            None
+        }
+    }
+
+    /// Numéro de la bande.
+    pub const fn number(self) -> u64 {
+        self.0 as u64
+    }
+}
+
+/// Mots de liaison d'un fil, rangés par le noyau dans son enregistrement.
+/// File d'exécution et roue ne se recouvrent pas : un fil prêt n'attend
+/// pas d'échéance.
+pub trait Links {
+    /// Suivant dans la file d'exécution (0 : dernier).
+    fn next(&self, t: u64) -> u64;
+    fn set_next(&mut self, t: u64, next: u64);
+    /// Voisins dans la case de la roue (0 : aucun).
+    fn wheel_prev(&self, t: u64) -> u64;
+    fn set_wheel_prev(&mut self, t: u64, prev: u64);
+    fn wheel_next(&self, t: u64) -> u64;
+    fn set_wheel_next(&mut self, t: u64, next: u64);
+    /// Échéance, en battements.
+    fn deadline(&self, t: u64) -> u64;
+    fn set_deadline(&mut self, t: u64, tick: u64);
+}
+
+/// Files d'exécution d'un cœur : une file par bande, premier arrivé
+/// premier servi.
+#[derive(Clone, Debug, Default)]
+pub struct RunQueues {
+    head: [u64; BANDS],
+    tail: [u64; BANDS],
+}
+
+impl RunQueues {
+    pub const fn new() -> Self {
+        Self {
+            head: [0; BANDS],
+            tail: [0; BANDS],
+        }
+    }
+
+    /// Met le fil `t` (non nul, dans aucune file) au bout de la file de sa
+    /// bande.
+    pub fn push(&mut self, l: &mut impl Links, t: u64, band: Band) {
+        let b = band.0 as usize;
+        l.set_next(t, 0);
+        if self.tail[b] == 0 {
+            self.head[b] = t;
+        } else {
+            l.set_next(self.tail[b], t);
+        }
+        self.tail[b] = t;
+    }
+
+    /// Bande la plus prioritaire dont la file n'est pas vide.
+    pub fn best(&self) -> Option<Band> {
+        (0..BANDS)
+            .find(|&b| self.head[b] != 0)
+            .map(|b| Band(b as u8))
+    }
+
+    /// Retire et rend le premier fil de la bande la plus prioritaire.
+    pub fn pop(&mut self, l: &mut impl Links) -> Option<(u64, Band)> {
+        let band = self.best()?;
+        let b = band.0 as usize;
+        let t = self.head[b];
+        self.head[b] = l.next(t);
+        if self.head[b] == 0 {
+            self.tail[b] = 0;
+        }
+        l.set_next(t, 0);
+        Some((t, band))
+    }
+
+    /// Au battement, le fil courant de bande `current` (aucun : le cœur
+    /// est au repos) cède-t-il ? Oui si un fil prêt est d'une bande au
+    /// moins aussi prioritaire : tourniquet d'un battement à bande égale,
+    /// la plus prioritaire gagne.
+    pub fn preempt_at_tick(&self, current: Option<Band>) -> bool {
+        match (self.best(), current) {
+            (Some(ready), Some(current)) => ready <= current,
+            (Some(_), None) => true,
+            (None, _) => false,
+        }
+    }
+}
+
+/// Un réveil d'un fil de bande `woken` lève-t-il `need_resched` contre le
+/// fil courant de bande `current` ? Seulement s'il est strictement plus
+/// prioritaire (à bande égale, le tourniquet attend le battement).
+pub fn preempt_on_wake(woken: Band, current: Option<Band>) -> bool {
+    current.is_none_or(|c| woken < c)
+}
+
+/// Premier battement dont le début n'est pas avant `ns` (arrondi au
+/// supérieur) : une échéance n'est jamais servie en avance.
+pub const fn tick_at_or_after(ns: u64) -> u64 {
+    ns.div_ceil(TICK_NS)
+}
+
+/// Roue des échéances d'un cœur : `WHEEL_SLOTS` cases d'un battement, fils
+/// chaînés (deux sens) dans la case de leur échéance modulo la taille.
+#[derive(Clone, Debug)]
+pub struct Wheel {
+    slots: [u64; WHEEL_SLOTS as usize],
+    /// Dernier battement servi.
+    now: u64,
+}
+
+impl Default for Wheel {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Wheel {
+    pub const fn new() -> Self {
+        Self {
+            slots: [0; WHEEL_SLOTS as usize],
+            now: 0,
+        }
+    }
+
+    /// Dernier battement servi.
+    pub const fn now(&self) -> u64 {
+        self.now
+    }
+
+    /// Inscrit le fil `t` (dans aucune case) pour le battement `tick`. Un
+    /// battement déjà servi le sera au prochain [`Wheel::advance`].
+    pub fn insert(&mut self, l: &mut impl Links, t: u64, tick: u64) {
+        let tick = tick.max(self.now + 1);
+        let slot = (tick % WHEEL_SLOTS) as usize;
+        let head = self.slots[slot];
+        l.set_deadline(t, tick);
+        l.set_wheel_prev(t, 0);
+        l.set_wheel_next(t, head);
+        if head != 0 {
+            l.set_wheel_prev(head, t);
+        }
+        self.slots[slot] = t;
+    }
+
+    /// Retire le fil `t`, inscrit par [`Wheel::insert`].
+    pub fn remove(&mut self, l: &mut impl Links, t: u64) {
+        let (prev, next) = (l.wheel_prev(t), l.wheel_next(t));
+        if prev == 0 {
+            self.slots[(l.deadline(t) % WHEEL_SLOTS) as usize] = next;
+        } else {
+            l.set_wheel_next(prev, next);
+        }
+        if next != 0 {
+            l.set_wheel_prev(next, prev);
+        }
+        l.set_wheel_prev(t, 0);
+        l.set_wheel_next(t, 0);
+    }
+
+    /// Sert les battements jusqu'à `tick` compris : chaque fil dont
+    /// l'échéance est atteinte est retiré et passé à `expired`. Au plus
+    /// `WHEEL_SLOTS` cases parcourues, quel que soit l'écart.
+    pub fn advance(&mut self, l: &mut impl Links, tick: u64, mut expired: impl FnMut(u64)) {
+        if tick <= self.now {
+            return;
+        }
+        let steps = (tick - self.now).min(WHEEL_SLOTS);
+        for i in 0..steps {
+            let slot = ((tick - steps + 1 + i) % WHEEL_SLOTS) as usize;
+            let mut t = self.slots[slot];
+            while t != 0 {
+                let next = l.wheel_next(t);
+                if l.deadline(t) <= tick {
+                    self.remove(l, t);
+                    expired(t);
+                }
+                t = next;
+            }
+        }
+        self.now = tick;
+    }
+}
+
+/// Nanosecondes écoulées de `tsc0` à `tsc` à `tsc_hz` (calcul sur 128 bits,
+/// arrondi à l'inférieur ; saturé à `u64::MAX`, 0 si `tsc < tsc0`).
+pub fn elapsed_ns(tsc0: u64, tsc: u64, tsc_hz: u64) -> u64 {
+    if tsc_hz == 0 {
+        return 0;
+    }
+    let ns = u128::from(tsc.saturating_sub(tsc0)) * 1_000_000_000 / u128::from(tsc_hz);
+    u64::try_from(ns).unwrap_or(u64::MAX)
+}
+
+/// Heure UTC en nanosecondes depuis 1970 : `utc_ns` lue au TSC `utc_tsc`
+/// (chargeur), plus l'écoulé jusqu'à `tsc` ; saturée.
+pub fn utc_ns(utc_ns: u64, utc_tsc: u64, tsc: u64, tsc_hz: u64) -> u64 {
+    utc_ns.saturating_add(elapsed_ns(utc_tsc, tsc, tsc_hz))
+}
+
+#[cfg(test)]
+extern crate std;
+#[cfg(test)]
+mod tests;

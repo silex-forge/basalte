@@ -18,7 +18,7 @@ sable). Tout le système est localisable et multi-fil partout où c'est
 possible ; quand deux exigences s'opposent, l'ordre tranche : sécurité,
 performance, légèreté, qualité, stabilité, beauté.
 
-**État : 0.4.31 — jalon 1.5 en cours.** Les jalons 1.1 (démarrage), 1.2
+**État : 0.4.32 — jalon 1.5 en cours.** Les jalons 1.1 (démarrage), 1.2
 (mémoire du noyau), 1.3 (exceptions, interruptions, minuterie) et 1.4
 (objets du noyau et capacités), premiers des huit de l'étape 1, sont
 terminés : 0.1.0 est publiée sur GitHub, 0.2.5 (fin du jalon 1.2), 0.3.0
@@ -144,7 +144,7 @@ cas particuliers) :
 ```text
 BdsDxe: loading Boot0002 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
 BdsDxe: starting Boot0002 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
-silex 0.4.31
+silex 0.4.32
 memory: 249 MiB usable
 paging: lower half unmapped
 paging: physmap aliases checked (49 pages)
@@ -220,6 +220,7 @@ soit, et affichent toutes les erreurs ensemble, une par ligne.
 | `lib/bootmenu/` | `silex-bootmenu` | Logique du menu de démarrage : entrées `Boot####`, `BootOrder`, machine à états, texte affiché. |
 | `lib/elf/` | `silex-elf` | Lecture validée d'un exécutable ELF64 x86-64 : le noyau (`ET_EXEC`) et les exécutables statiques indépendants de la position que charge le noyau (`pie` : relocations `R_X86_64_RELATIVE` seules, ni W+X, ni pile exécutable, ni TLS). |
 | `lib/bootimg/` | `silex-bootimg` | Format de l'image de démarrage `\silex\boot.img` (programmes, `init` d'abord) : lecture validée par le noyau, écriture par `xtask`. |
+| `lib/sched/` | `silex-sched` | Ordonnanceur sans matériel : files par bande, tourniquet et préemption au battement, roue des échéances, temps monotone et UTC. |
 | `lib/frame-alloc/` | `silex-frame-alloc` | Allocateur de trames physiques par compagnons (buddy), métadonnées fournies par l'appelant. |
 | `lib/heap/` | `silex-heap` | Tas par classes de taille sur une région virtuelle bornée, mémoire abstraite par un trait. |
 | `lib/paging/` | `silex-paging` | Adresses typées, tables de pages à 4 niveaux, projection de la mémoire physique. |

@@ -1,0 +1,210 @@
+use std::collections::BTreeMap;
+use std::vec::Vec;
+
+use super::*;
+
+/// Mots de liaison simulés : (suivant, précédent de roue, suivant de roue,
+/// échéance) par fil.
+#[derive(Default)]
+struct Words(BTreeMap<u64, [u64; 4]>);
+
+impl Words {
+    fn get(&self, t: u64, i: usize) -> u64 {
+        assert_ne!(t, 0, "fil nul suivi");
+        self.0.get(&t).map_or(0, |w| w[i])
+    }
+    fn set(&mut self, t: u64, i: usize, v: u64) {
+        assert_ne!(t, 0, "fil nul écrit");
+        self.0.entry(t).or_default()[i] = v;
+    }
+}
+
+impl Links for Words {
+    fn next(&self, t: u64) -> u64 {
+        self.get(t, 0)
+    }
+    fn set_next(&mut self, t: u64, next: u64) {
+        self.set(t, 0, next);
+    }
+    fn wheel_prev(&self, t: u64) -> u64 {
+        self.get(t, 1)
+    }
+    fn set_wheel_prev(&mut self, t: u64, prev: u64) {
+        self.set(t, 1, prev);
+    }
+    fn wheel_next(&self, t: u64) -> u64 {
+        self.get(t, 2)
+    }
+    fn set_wheel_next(&mut self, t: u64, next: u64) {
+        self.set(t, 2, next);
+    }
+    fn deadline(&self, t: u64) -> u64 {
+        self.get(t, 3)
+    }
+    fn set_deadline(&mut self, t: u64, tick: u64) {
+        self.set(t, 3, tick);
+    }
+}
+
+fn band(n: u64) -> Band {
+    Band::new(n).unwrap()
+}
+
+#[test]
+fn bands_are_numbered_zero_to_three() {
+    assert_eq!(Band::new(3).map(Band::number), Some(3));
+    assert_eq!(Band::new(4), None);
+    assert_eq!(Band::new(u64::MAX), None);
+}
+
+#[test]
+fn the_most_urgent_band_wins_and_each_band_is_first_in_first_out() {
+    let mut l = Words::default();
+    let mut q = RunQueues::new();
+    assert_eq!(q.pop(&mut l), None);
+    q.push(&mut l, 30, band(3));
+    q.push(&mut l, 10, band(1));
+    q.push(&mut l, 31, band(3));
+    q.push(&mut l, 11, band(1));
+    q.push(&mut l, 20, band(2));
+    let order: Vec<u64> = core::iter::from_fn(|| q.pop(&mut l).map(|(t, _)| t)).collect();
+    assert_eq!(order, [10, 11, 20, 30, 31]);
+    assert_eq!(q.best(), None);
+    // La file vidée resservit (queue remise à zéro).
+    q.push(&mut l, 40, band(0));
+    assert_eq!(q.pop(&mut l), Some((40, band(0))));
+}
+
+#[test]
+fn round_robin_preempts_at_equal_band_never_for_a_less_urgent_one() {
+    let mut l = Words::default();
+    let mut q = RunQueues::new();
+    assert!(!q.preempt_at_tick(Some(band(2))), "rien de prêt");
+    assert!(!q.preempt_at_tick(None));
+    q.push(&mut l, 7, band(3));
+    assert!(!q.preempt_at_tick(Some(band(2))), "moins prioritaire");
+    assert!(q.preempt_at_tick(None), "repos");
+    q.push(&mut l, 8, band(2));
+    assert!(q.preempt_at_tick(Some(band(2))), "tourniquet à bande égale");
+    assert!(q.preempt_at_tick(Some(band(3))));
+    // Deux fils qui ne cèdent jamais alternent à chaque battement.
+    let mut current = (5, band(2));
+    let mut ran = Vec::new();
+    for _ in 0..4 {
+        if q.preempt_at_tick(Some(current.1)) {
+            q.push(&mut l, current.0, current.1);
+            current = q.pop(&mut l).unwrap();
+        }
+        ran.push(current.0);
+    }
+    assert_eq!(ran, [8, 5, 8, 5]);
+}
+
+#[test]
+fn a_wake_preempts_only_for_a_strictly_more_urgent_band() {
+    assert!(preempt_on_wake(band(1), Some(band(2))));
+    assert!(!preempt_on_wake(band(2), Some(band(2))));
+    assert!(!preempt_on_wake(band(3), Some(band(2))));
+    assert!(preempt_on_wake(band(3), None));
+}
+
+#[test]
+fn deadlines_round_up_to_the_next_tick() {
+    assert_eq!(tick_at_or_after(0), 0);
+    assert_eq!(tick_at_or_after(1), 1);
+    assert_eq!(tick_at_or_after(TICK_NS), 1);
+    assert_eq!(tick_at_or_after(TICK_NS + 1), 2);
+    assert_eq!(tick_at_or_after(u64::MAX), u64::MAX.div_ceil(TICK_NS));
+}
+
+/// Avance la roue battement par battement jusqu'à `last` ; rend, pour
+/// chaque fil réveillé, le battement de son réveil.
+fn run(w: &mut Wheel, l: &mut Words, last: u64) -> BTreeMap<u64, u64> {
+    let mut woken = BTreeMap::new();
+    for tick in w.now() + 1..=last {
+        w.advance(l, tick, |t| {
+            assert!(woken.insert(t, tick).is_none(), "{t} deux fois")
+        });
+    }
+    woken
+}
+
+#[test]
+fn the_wheel_never_wakes_early_nor_late_even_beyond_one_turn() {
+    let mut l = Words::default();
+    let mut w = Wheel::new();
+    // Échéances dans la même case (modulo 256) à des tours différents.
+    let deadlines = [1, 2, 255, 256, 257, 513, 1000, 1 + 3 * WHEEL_SLOTS];
+    for (i, &d) in deadlines.iter().enumerate() {
+        w.insert(&mut l, 100 + i as u64, d);
+    }
+    let woken = run(&mut w, &mut l, 2000);
+    for (i, &d) in deadlines.iter().enumerate() {
+        assert_eq!(woken.get(&(100 + i as u64)), Some(&d), "échéance {d}");
+    }
+}
+
+#[test]
+fn a_jump_of_many_ticks_wakes_every_due_thread_and_only_those() {
+    let mut l = Words::default();
+    let mut w = Wheel::new();
+    for t in 1..=600 {
+        w.insert(&mut l, t, t);
+    }
+    let mut woken = Vec::new();
+    w.advance(&mut l, 450, |t| woken.push(t));
+    woken.sort_unstable();
+    assert_eq!(woken, (1..=450).collect::<Vec<_>>());
+    let mut rest = Vec::new();
+    w.advance(&mut l, 10_000, |t| rest.push(t));
+    rest.sort_unstable();
+    assert_eq!(rest, (451..=600).collect::<Vec<_>>());
+}
+
+#[test]
+fn a_removed_thread_is_never_woken_and_its_neighbours_are() {
+    let mut l = Words::default();
+    let mut w = Wheel::new();
+    // Trois fils dans la même case : retrait en tête, au milieu, en queue.
+    for (head, middle, tail) in [(1, 2, 3), (4, 5, 6), (7, 8, 9)] {
+        for t in [tail, middle, head] {
+            w.insert(&mut l, t, 40);
+        }
+    }
+    w.remove(&mut l, 9);
+    w.remove(&mut l, 5);
+    w.remove(&mut l, 1);
+    let woken = run(&mut w, &mut l, 60);
+    let mut got: Vec<u64> = woken.keys().copied().collect();
+    got.sort_unstable();
+    assert_eq!(got, [2, 3, 4, 6, 7, 8]);
+    assert!(woken.values().all(|&t| t == 40));
+}
+
+#[test]
+fn a_deadline_already_served_fires_at_the_next_tick() {
+    let mut l = Words::default();
+    let mut w = Wheel::new();
+    w.advance(&mut l, 50, |_| panic!("roue vide"));
+    w.insert(&mut l, 1, 10);
+    let mut woken = Vec::new();
+    w.advance(&mut l, 51, |t| woken.push(t));
+    assert_eq!(woken, [1]);
+}
+
+#[test]
+fn time_is_computed_on_128_bits_and_never_goes_back() {
+    let hz = 3_000_000_000;
+    assert_eq!(elapsed_ns(0, hz, hz), 1_000_000_000);
+    // Dix ans à 3 GHz : le produit dépasse 64 bits.
+    let ten_years = 10 * 365 * 86_400 * hz;
+    assert_eq!(
+        elapsed_ns(0, ten_years, hz),
+        10 * 365 * 86_400 * 1_000_000_000
+    );
+    assert_eq!(elapsed_ns(5, 4, hz), 0);
+    assert_eq!(elapsed_ns(0, u64::MAX, 1), u64::MAX);
+    assert_eq!(elapsed_ns(0, 10, 0), 0);
+    assert_eq!(utc_ns(7, 100, 100 + hz, hz), 7 + 1_000_000_000);
+    assert_eq!(utc_ns(u64::MAX, 0, hz, hz), u64::MAX);
+}

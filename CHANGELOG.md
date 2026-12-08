@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.4.32 — 2026-12-08 · « silex-sched : files, tourniquet, roue des échéances »
+
+Jalon 1.5, tâche 6 (logique pure, sur l'hôte et sous Miri).
+
+- Nouvelle crate **`silex-sched`** (`lib/sched/`, `no_std`, sans
+  `unsafe`) : `Band` (0 à 3), `RunQueues` (une file par bande, premier
+  arrivé premier servi, la bande la plus prioritaire gagne),
+  `preempt_at_tick` (tourniquet d'un battement de 10 ms à bande égale,
+  jamais pour une bande moins prioritaire, toujours depuis le repos),
+  `preempt_on_wake` (bande strictement plus prioritaire), `Wheel` (roue
+  de 256 cases d'un battement, chaînage dans les deux sens, insertion et
+  retrait en O(1), au plus 256 cases parcourues par avance),
+  `tick_at_or_after` (arrondi au supérieur : jamais en avance),
+  `elapsed_ns` et `utc_ns` (128 bits, saturés).
+- Liens des fils dans leur enregistrement (`Links`) : aucune capacité
+  fixe ; une structure par cœur, que le jalon 1.8 multiplie sans
+  réécriture.
+- Dix tests : bandes, ordre d'arrivée, tourniquet de deux fils qui ne
+  cèdent jamais, réveil, échéances au-delà d'un tour, saut de 450
+  battements, retrait en tête, au milieu et en queue, échéance passée,
+  temps sur 128 bits.
+- README et guide du développeur : la crate.
+
 ## 0.4.31 — 2026-12-08 · « Plus aucune page exécutable avec un alias inscriptible »
 
 Correctif d'un défaut trouvé en route : les pages de code que le noyau
