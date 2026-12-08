@@ -15,7 +15,7 @@
     <p class="brand">
       <a href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><path class="logo-stone" d="M5 22 10 9.5 20 6.5 26.5 14.5 23.5 25.5 11.5 27.5Z"/><path class="logo-spark" d="M25 1.5l1.3 3.4 3.4 1.3-3.4 1.3L25 10.9l-1.3-3.4-3.4-1.3 3.4-1.3z"/></svg>Silex</a>
       <span class="sub">Manuel</span>
-      <span class="version">0.3.6</span>
+      <span class="version">0.3.7</span>
     </p>
     <nav class="site-nav" aria-label="Pages du manuel">
       <ul>
@@ -116,6 +116,31 @@
           <li>le verrou du noyau éprouvé interruptions permises ;</li>
           <li>quatre scénarios : <code>page-fault</code>, <code>divide-error</code>, <code>stack-overflow</code>, <code>no-x2apic</code> ; puis, en 0.3.2, <code>tick-wall</code>, qui chronomètre la minuterie à l'horloge de l'hôte, en 0.3.3, <code>acpi-reserved</code>, tables ACPI hors de la projection physique, et en 0.3.4, <code>interrupt-17</code> et <code>early-vector-32</code>, interruptions sur un vecteur d'exception et vecteur de la minuterie hors service.</li>
         </ul>
+        <h3 id="appels-prevus">Appels système prévus</h3>
+        <aside class="callout planned" aria-label="Prévu">
+          <p class="callout-title">Prévu — jalons 1.4 à 1.8</p>
+          <p>Aucun de ces appels n'existe encore : il n'y a ni instruction <code>syscall</code> branchée, ni mode utilisateur. La table ci-dessous est celle que les plans des jalons 1.4 à 1.8 (<code>docs/plans/</code>) ont figée ; la table complète, avec les registres, les droits exigés et les erreurs, est dans la conception d'ensemble, section 4.4.</p>
+        </aside>
+        <p>Convention prévue : numéro dans <code>rax</code>, arguments dans <code>rdi</code>, <code>rsi</code>, <code>rdx</code>, <code>r10</code>, <code>r8</code>, <code>r9</code> ; au retour, <code>rax</code> porte le code d'erreur (0 = succès) et les résultats sont dans les mêmes registres. Les numéros sont groupés par dizaine et ne changeront plus.</p>
+        <div class="table-wrap wide">
+          <table>
+            <caption>Appels système prévus, par jalon</caption>
+            <thead><tr><th scope="col">Famille</th><th scope="col">Appels (numéro)</th><th scope="col">Jalon prévu</th><th scope="col">État</th></tr></thead>
+            <tbody>
+              <tr><th scope="row">Poignées</th><td><code>handle_close</code> (1), <code>handle_duplicate</code> (2), <code>handle_info</code> (3), <code>object_destroy</code> (4)</td><td>1.4</td><td><span class="state todo">prévu</span></td></tr>
+              <tr><th scope="row">Mémoire</th><td><code>memory_create</code> (10), <code>memory_derive</code> (11), <code>memory_map</code> (12), <code>memory_unmap</code> (13), <code>memory_protect</code> (14), <code>memory_physical</code> (15)</td><td>1.4 (projection exécutable : 1.5)</td><td><span class="state todo">prévu</span></td></tr>
+              <tr><th scope="row">Processus</th><td><code>process_create</code> (20), <code>process_status</code> (25)</td><td>1.4 (sans fil ; notification de fin et temps de processeur : 1.5)</td><td><span class="state todo">prévu</span></td></tr>
+              <tr><th scope="row">Processus et fils</th><td><code>process_grant</code> (21), <code>process_start</code> (22), <code>process_exit</code> (23), <code>process_kill</code> (24), <code>process_set_budget</code> (26), <code>thread_create</code> (28), <code>thread_set_tls</code> (29), <code>thread_exit</code> (30), <code>thread_yield</code> (31)</td><td>1.5</td><td><span class="state todo">prévu</span></td></tr>
+              <tr><th scope="row">Affinité</th><td><code>process_set_cpus</code> (27)</td><td>1.8</td><td><span class="state todo">prévu</span></td></tr>
+              <tr><th scope="row">Messages</th><td><code>endpoint_create</code> (40) ; <code>endpoint_revoke</code> (41), <code>call</code> (42), <code>receive</code> (43), <code>reply</code> (44), <code>reply_receive</code> (45)</td><td>1.4 ; 1.6</td><td><span class="state todo">prévu</span></td></tr>
+              <tr><th scope="row">Notifications</th><td><code>notification_create</code> (50), <code>notify</code> (52), <code>wait</code> (53) ; <code>notification_bind</code> (51)</td><td>1.5 ; 1.6</td><td><span class="state todo">prévu</span></td></tr>
+              <tr><th scope="row">Attente par adresse</th><td><code>futex_wait</code> (55), <code>futex_wake</code> (56)</td><td>1.5</td><td><span class="state todo">prévu</span></td></tr>
+              <tr><th scope="row">Interruptions</th><td><code>interrupt_create</code> (60), <code>interrupt_msi_message</code> (63) ; <code>interrupt_bind</code> (61), <code>interrupt_ack</code> (62)</td><td>1.4 ; 1.6</td><td><span class="state todo">prévu</span></td></tr>
+              <tr><th scope="row">Divers</th><td><code>clock_now</code> (70), <code>system_stats</code> (71) ; développement seulement : <code>debug_write</code> (72), <code>interrupt_trigger</code> (73)</td><td>1.5 ; 1.6 pour 73</td><td><span class="state todo">prévu</span></td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p>Les erreurs prévues forment une seule énumération, <code>silex_abi::Error</code> (<code>InvalidHandle</code>, <code>WrongType</code>, <code>AccessDenied</code>, <code>InvalidArgument</code>, <code>BadAddress</code>, <code>QuotaExceeded</code>, <code>OutOfMemory</code>, <code>TimedOut</code>, <code>PeerClosed</code>, <code>WouldBlock</code>, <code>BadState</code>, <code>TableFull</code>, <code>NotSupported</code>, <code>Busy</code>, <code>Exhausted</code>, <code>UnknownSyscall</code>) ; le noyau ne paniquera jamais sur une valeur venue d'un processus.</p>
       </section>
 
       <section aria-labelledby="depot">
@@ -721,7 +746,7 @@
         </ol>
         <aside class="callout planned" aria-label="Prévu">
           <p class="callout-title">Prévu — avec la concurrence</p>
-          <p><code>loom</code> (dépendance de développement seulement, inscrite dans <code>docs/dependencies.md</code> quand la première crate l'emploiera) sur les crates pures qui contiennent de la concurrence, et des scénarios sous <code>-smp 1</code>, <code>-smp 4</code> et <code>-smp 8</code>, les scénarios graphiques donnant les mêmes sommes de contrôle quel que soit le nombre de cœurs. Rien de cela n'existe encore.</p>
+          <p><code>silex-interleave</code> (jalon 1.6), explorateur d'entrelacements maison, exhaustif, en cohérence séquentielle et en x86-TSO — il remplace <code>loom</code>, qui aurait été la première dépendance tierce hors du chargeur ; chaque modèle y est accompagné d'une variante fausse qu'il doit rejeter —, sur les crates pures qui contiennent de la concurrence, et des scénarios sous <code>-smp 1</code>, <code>-smp 4</code> et <code>-smp 8</code>, les scénarios graphiques donnant les mêmes sommes de contrôle quel que soit le nombre de cœurs. Rien de cela n'existe encore.</p>
         </aside>
         <p><strong>Ne lancer que ce qui compte.</strong> En cours de travail, <code>cargo xtask test &lt;nom&gt;…</code> n'exécute que les scénarios nommés (<code>cargo xtask test --list</code> les énumère avec leur objet), et <code>cargo xtask check --changed [&lt;git-ref&gt;]</code> ne lance que les étapes que les fichiers modifiés peuvent toucher : le plan est une fonction pure (<code>xtask/src/changed.rs</code>) de la liste des chemins et des manifestes, qui donnent les crates dépendantes. La règle ne change pas : <code>cargo xtask check</code> complet avant chaque commit.</p>
 
@@ -857,9 +882,9 @@
               <tr><th scope="row">1.1</th><td>Espace de travail, <code>xtask</code>, chargeur UEFI, noyau qui écrit sur le port série, banc de test QEMU</td><td>test QEMU : la bannière apparaît</td><td><span class="state done">fait (version 0.1.0)</span></td></tr>
               <tr><th scope="row">1.2</th><td>Allocateur de pages physiques, tables de pages, tas du noyau</td><td>tests hôte + test QEMU d'allocation</td><td><span class="state done">fait (version 0.2.5)</span></td></tr>
               <tr><th scope="row">1.3</th><td>GDT, IDT, exceptions, APIC local, minuterie</td><td>test QEMU : une faute est attrapée et décrite ; la minuterie bat ; le verrou rétablit les interruptions permises à son rendu</td><td><span class="state done">fait (version 0.3.0)</span></td></tr>
-              <tr><th scope="row">1.4</th><td>Objets du noyau, table de capacités, quotas, étiquettes de 64 bits (N12), destruction ; <code>handle_info</code> (N7), modes de cache (N1), arène DMA (N2), message MSI (N3), projections qui gardent leurs pages (N9), comptes de pages (N11)</td><td>tests hôte : droits décroissants, poignée invalide refusée, quota dépassé refusé</td><td><span class="state todo">à faire</span></td></tr>
-              <tr><th scope="row">1.5</th><td>Mode utilisateur, entrée <code>syscall</code>, chargement ELF, processus, fils, ordonnanceur préemptif ; heure UTC (N5), préparation d'un enfant et mort des descendants (N8), comptes (N11), budget de processeur (N13), priorité par bandes (N16), stockage local aux fils (N17), attente par adresse (N18)</td><td>test QEMU : deux processus alternent</td><td><span class="state todo">à faire</span></td></tr>
-              <tr><th scope="row">1.6</th><td><code>Endpoint</code>, <code>Memory</code> partagé et dérivé, <code>Notification</code> liée, <code>Interrupt</code>, transfert de poignées ; échéances (N4), <code>PeerClosed</code> (N6), révocation par étiquette (N15), plusieurs fils en réception (N19)</td><td>test QEMU : ping/pong ; une interruption logicielle réveille un serveur</td><td><span class="state todo">à faire</span></td></tr>
+              <tr><th scope="row">1.4</th><td>Objets du noyau, table de capacités, quotas, étiquettes de 64 bits (N12), destruction ; <code>handle_info</code> (N7), modes de cache (N1), arène DMA (N2), objet <code>Interrupt</code> et son message MSI (N3), espaces d'adressage sans fil et projections qui gardent leurs pages (N9), comptes de pages (N11)</td><td>tests hôte : droits décroissants, poignée invalide refusée, quota dépassé refusé</td><td><span class="state todo">à faire</span></td></tr>
+              <tr><th scope="row">1.5</th><td>Mode utilisateur, entrée <code>syscall</code>, chargement ELF, processus, fils, ordonnanceur préemptif ; <code>Notification</code> ; isolation des tables du noyau et protections contre l'exécution spéculative ; heure UTC (N5), préparation d'un enfant et mort des descendants (N8), comptes (N11), budget de processeur (N13), priorité par bandes (N16), stockage local aux fils (N17), attente par adresse (N18)</td><td>test QEMU : deux processus alternent</td><td><span class="state todo">à faire</span></td></tr>
+              <tr><th scope="row">1.6</th><td>Messages sur <code>Endpoint</code>, <code>Notification</code> liée, liaison et acquittement des <code>Interrupt</code>, transfert de poignées, <code>silex-interleave</code> ; échéances (N4), <code>PeerClosed</code> (N6), révocation par étiquette (N15), plusieurs fils en réception (N19)</td><td>test QEMU : ping/pong ; une interruption logicielle réveille un serveur</td><td><span class="state todo">à faire</span></td></tr>
               <tr><th scope="row">1.7</th><td><code>init</code>, manifeste, surveillance et relance ; tables ACPI en lecture seule pour <code>init</code> (N10)</td><td>le scénario complet de fin d'étape</td><td><span class="state todo">à faire</span></td></tr>
               <tr><th scope="row">1.8</th><td>Plusieurs cœurs (SMP) ; affinité (N14), interruption dirigée vers un processeur (N3)</td><td>scénario complet sur 4 cœurs, 100 exécutions sans échec</td><td><span class="state todo">à faire</span></td></tr>
             </tbody>

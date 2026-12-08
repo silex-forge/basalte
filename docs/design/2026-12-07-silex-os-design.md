@@ -74,6 +74,10 @@ Mesurées sous QEMU + KVM sur la machine de développement, à l'étape indiqué
 
 Ce sont des cibles, pas des critères de livraison bloquants : chaque étape les
 mesure et les consigne dans le CHANGELOG, avec l'explication d'un écart.
+L'aller-retour de 1 µs est jugé sur un processeur immunisé contre
+Meltdown, toutes les autres protections actives (`ipc-bench`, jalon 1.6,
+décisions 35 et 47 de 6.3 et 4.6) ; le chiffre du mode isolé est consigné
+sans cible. La taille du noyau est projetée jalon par jalon en 6.3.
 Chaque document d'étape ajoute ses propres cibles.
 
 ### Non-objectifs (pour l'instant)
@@ -169,6 +173,78 @@ est dérivé : la `Memory` en donne les adresses physiques, N2).
 `MANAGE` autorise à détruire l'objet (ou tuer le processus) et à le
 configurer (lier une notification, fixer un quota).
 
+**Nombres figés (plans des jalons 1.4 à 1.8).** Les types, les droits, les
+genres et les indices de départ ci-dessous sont définis une fois dans
+`silex-abi` (`lib/abi`) et ne changent plus pendant l'étape 1.
+
+Types (`ObjectType`, `u8`) : 1 `Process`, 2 `Thread`, 3 `Memory`,
+4 `Endpoint`, 5 `Notification`, 6 `Interrupt` — les six du tableau, aucun
+de plus.
+
+| Bit | Droit (`Rights`, `u16`) | `Process` | `Thread` | `Memory` | `Endpoint` | `Notification` | `Interrupt` |
+|---|---|---|---|---|---|---|---|
+| 0 | `READ` | `process_status` | `handle_info` | projeter en lecture | — | — | racine : `system_stats` |
+| 1 | `WRITE` | — | — | projeter en écriture | — | — | — |
+| 2 | `EXECUTE` | — | — | projeter en exécution (scelle) | — | — | — |
+| 3 | `MAP` | projeter dans son espace ; fils en soi | — | être projetée | — | — | — |
+| 4 | `SEND` | — | — | — | `call` | `notify`, cible d'une interruption | — |
+| 5 | `RECEIVE` | — | — | — | `receive`, étiquettes, liaison | `wait`, liaison | `interrupt_bind`, `interrupt_ack` |
+| 6 | `DUPLICATE` | dupliquer | dupliquer | dupliquer, dériver | dupliquer | dupliquer | dupliquer |
+| 7 | `TRANSFER` | donner par message | idem | idem | idem | idem | idem |
+| 8 | `MANAGE` | tout (tuer, accorder, démarrer, budget, cœurs, fils) | tuer | détruire, compte d'un enfant | détruire, révoquer, étiqueter | détruire | message MSI, détruire, déclencher ; racine : créer |
+| 9 | `DMA` | — | — | `memory_physical` (arène et dérivées) | — | — | — |
+
+Un droit sans sens pour le type est refusé (`InvalidArgument`). Le
+créateur reçoit tous les droits du type ; `DMA` n'existe que sur l'arène
+et ce qui en est dérivé ; la poignée d'indice 1 de chaque processus
+(lui-même) n'a que `READ` et `MAP`.
+
+Genres : une `Memory` est `Anonymous` (mémoire vive, trames prises à la
+première utilisation, débitées à la création), `Window` (sous-plage d'une
+`Anonymous`), `Arena` (DMA, contiguë), `Device` (fenêtre physique hors
+mémoire vive, `UC` ou `WC`) ou `ReadOnlyRam` (image de démarrage, copie
+des tables ACPI) ; une `Interrupt` est `Root` (réserve des vecteurs 33 à
+249) ou `Vector`.
+
+Capacités de départ d'`init`, à indices figés : 1 lui-même (`READ`,
+`MAP`) ; 2 racine des périphériques ; 3 arène DMA ; 4 tampon d'affichage
+(`Device`, `WC` permis ; case vide sans GOP) ; 5 racine des
+interruptions ; 6 image de démarrage (`READ`, `MAP`) ; 7 copie des tables
+ACPI (`READ`, `MAP`, jalon 1.7).
+
+**Espace de capacités.**
+
+- *Une table par processus*, sans racine globale ni nom : un répertoire
+  d'une page (512 pointeurs) et des pages de 64 cases de 64 octets, prises
+  à la demande et débitées au processus. 32 767 poignées au plus
+  (`TableFull`).
+- *Poignée = `u32`* : indice (bits 0–14, 0 jamais valide), génération de
+  la case (bits 15–31). La génération augmente à chaque vidage ; une case
+  est retirée pour toujours à la génération maximale : une valeur périmée
+  ne désigne jamais un autre objet.
+- *Case* : pointeur vers l'objet, étiquette `u64`, droits, type,
+  génération, deux liens. **Les liens chaînent toutes les poignées d'un
+  même objet.** Cette liste unique donne le compte de références,
+  `object_destroy` (vider la liste), la fermeture de la dernière poignée et
+  `endpoint_revoke` (filtrer la liste par étiquette). Aucune poignée ne
+  survit à son objet ; un objet peut donc être rendu dès sa mort.
+- *Coûts* : fermer, dupliquer, transférer : O(1). Détruire un objet :
+  O(poignées de l'objet), environ 20 ns chacune (mesuré au jalon 1.4,
+  consigné dans le journal). Révoquer par étiquette : O(poignées de
+  l'`Endpoint`). Le noyau n'étant pas préemptible, ces coûts sont aussi
+  des latences d'interruption ; chaque poignée étant payée par le quota de
+  son détenteur, ils sont bornés par la mémoire. Mort d'un processus :
+  démontage incrémental par pas de 64 unités.
+- *Réduction seulement* : toute duplication, dérivation, transfert ou
+  octroi prend un ensemble de droits inclus dans celui de la source ;
+  demander plus est une erreur, jamais une réduction silencieuse.
+- *Étiquettes* : posées seulement par un détenteur de `RECEIVE` ou
+  `MANAGE` de l'`Endpoint`, sur une poignée qui n'a plus que `SEND`,
+  `DUPLICATE`, `TRANSFER` ; recopiées par toute duplication ou tout
+  transfert ; lisibles par `handle_info` sur preuve.
+- *Objets* : sur des pages de slab propres à chaque compte, prises dans
+  l'allocateur de trames et débitées ; jamais sur le tas du noyau.
+
 **Identifier les clients.** Une poignée `SEND` sur un `Endpoint` peut porter
 une **étiquette** de 64 bits choisie au moment où la poignée est fabriquée,
 par `handle_duplicate`, et seulement par le détenteur de `RECEIVE` ou de
@@ -179,11 +255,16 @@ sait quel client ou quel objet est concerné, sans garder d'état (le
 service de fichiers y code l'objet et les droits). L'étiquette ne peut pas
 être modifiée par le client. `handle_info` rend le type, les droits et la
 taille d'une poignée, et son étiquette à qui détient `RECEIVE` sur le même
-`Endpoint` (N7).
+`Endpoint` (N7) : comme le noyau ne peut pas chercher en O(1) une telle
+poignée dans la table de l'appelant, l'appelant la **prouve** en passant
+en second argument une poignée `RECEIVE` ou `MANAGE` de la même
+`Endpoint` ; sans preuve, l'étiquette rendue vaut 0 et le bit « étiquette
+cachée » est levé.
 
 **Attendre plusieurs sources.** Une `Notification` peut être liée à un
 `Endpoint`. Un `receive` sur cet `Endpoint` se réveille alors soit pour un
-message, soit pour la notification (étiquette réservée). Un pilote attend
+message, soit pour la notification, signalée par le bit `NOTIFICATION` du
+mot `info` (4.3) : toutes les étiquettes restent libres. Un pilote attend
 ainsi ses requêtes et ses interruptions avec un seul fil.
 
 **Plusieurs fils sur un `Endpoint`.** Plusieurs fils d'un même processus
@@ -200,7 +281,9 @@ processus (N18) : les verrous de `rt` et de `std` ne font aucun appel
 système sans contention.
 
 **Durée de vie et révocation.** Les objets sont comptés par référence : un
-objet disparaît quand sa dernière poignée est fermée. Il n'y a pas d'arbre de
+objet disparaît quand sa dernière poignée est fermée et qu'aucune
+référence interne (projection, fil, liaison) ne le tient ; le compte est
+la liste des poignées de l'objet (espace de capacités, ci-dessus). Il n'y a pas d'arbre de
 dérivation. La révocation se fait de trois façons : tuer un processus
 (`process_kill`, droit `MANAGE`), détruire un objet (`object_destroy`,
 droit `MANAGE`), ce qui invalide toutes les poignées qui le désignent, ou
@@ -227,13 +310,35 @@ applications (N16). `process_status` et `system_stats` rendent les comptes
 disque et de débit réseau ne sont pas dans le noyau : ils appartiennent
 aux services qui possèdent ces ressources (4.6).
 
+Précisions des plans des jalons 1.4 à 1.8 : l'unité du quota est la page
+de 4 Kio ; un compte tient sa limite, ses pages débitées et les pages
+réservées à ses enfants, et l'invariant `débitées + réservées ≤ limite`
+vaut pour chaque compte. `memory_create(…, compte)` débite le compte d'un
+autre processus quand l'appelant y a `MANAGE` (un lanceur paie le code de
+l'enfant avec le quota de l'enfant). Les pages d'une `Memory` ordinaire
+sont **débitées à la création** et prises à la première utilisation :
+jamais de surréservation, et l'invariant global « trames libres ≥ pages
+promises non prises » garantit qu'une faute de page n'en manque jamais.
+Le quota, le budget, la bande et le masque d'un processus se fixent avant
+son démarrage et ne changent plus : un nouveau réglage vaut au lancement
+suivant. La bande « noyau » (0) est réservée à `init` et à ce qu'il y
+place, le noyau n'ayant aucun fil. Les enfants d'un processus qui sort
+normalement sont rattachés à son parent (`process_kill`, lui, tue les
+descendants).
+
 **Mémoire des périphériques.** `init` reçoit une capacité `Memory` couvrant
 les plages physiques hors RAM (hors pages de l'APIC local). `memory_derive`
 en extrait une sous-plage, avec des droits réduits et un mode de cache —
 `UC` par défaut, `WC` permis pour un tampon d'affichage (N1) — pour la
 donner à un pilote. Le noyau réserve au démarrage une **arène DMA** de
 16 Mio à adresses physiques connues, donnée à `init` avec le droit `DMA`
-(N2), et lui donne en lecture seule les pages des tables ACPI (N10).
+(N2), et lui donne en lecture seule une copie des tables ACPI (N10).
+La racine des périphériques est une `Memory` `Device` qui couvre
+`[0, 2^MAXPHYADDR)` moins une liste d'exclusions tenue par le noyau :
+toute la mémoire vive de la carte, les régions du micrologiciel (genre
+`Firmware` de `BootInfo` version 7 : services d'exécution UEFI), la page
+de l'APIC local et l'arène DMA. Les régions `Reserved` restent
+dérivables : la carte UEFI y range la MMIO, dont l'ECAM.
 
 **Interruptions.** MSI / MSI-X uniquement — pas d'IOAPIC. `interrupt_create`
 (sur une capacité racine détenue par `init`) réserve un vecteur, dirigé
@@ -242,8 +347,33 @@ renvoie un objet `Interrupt` ; `interrupt_msi_message` en rend l'adresse
 et la donnée MSI au détenteur de `MANAGE` (N3). C'est le gestionnaire de
 périphériques qui programme la table MSI-X : un pilote ne choisit pas ses
 interruptions. À l'étape 1, l'objet est construit et testé avec une
-interruption déclenchée par logiciel ; le premier périphérique réel arrive à
-l'étape 2.
+interruption déclenchée par logiciel (`interrupt_trigger`, appel de
+développement) ; le premier périphérique réel arrive à
+l'étape 2. La « capacité racine » est une `Interrupt` de genre `Root` :
+`MANAGE` y crée des vecteurs (33 à 249), `READ` seul donne `system_stats`.
+Un message MSI vers un cœur d'identifiant APIC supérieur à 255 est refusé
+(`NotSupported`) faute de remappage des interruptions.
+
+**Silences et contradictions tranchés par les plans (4.2).** Chaque ligne
+donne la décision et son coût si elle est fausse.
+
+| # | Silence ou contradiction | Décision | Coût si c'est faux |
+|---|---|---|---|
+| 5 | « capacité racine détenue par `init` » pour `interrupt_create`, « capacité donnée à `init` » pour `system_stats` : de quel type ? | une `Interrupt` de genre `Root` : `MANAGE` crée des vecteurs, `READ` seul donne `system_stats` (partageable sans pouvoir sur le matériel) ; aucun septième objet | une surveillance qui veut les statistiques reçoit une poignée réduite d'un objet matériel : peu lisible, pas dangereux |
+| 6 | N7 : `handle_info` rend l'étiquette « quand l'appelant détient `RECEIVE` sur la même `Endpoint` » — invérifiable en O(1) | second argument `preuve`, une poignée `RECEIVE`/`MANAGE` de la même `Endpoint` | un argument de plus |
+| 10 | 6.3 : tas du noyau de 16 Mio ; 4.2 : objets créés par les processus | objets sur des pages de slab propres à chaque compte, prises dans l'allocateur de trames ; le tas ne sert plus qu'au démarrage | si les objets étaient sur le tas, un processus à 128 Mio de quota l'épuiserait à lui seul (déni de service) |
+| 11 | tout objet est débité « de son créateur » ; un lanceur (`silex-spawn`) crée la mémoire de l'enfant | `memory_create(…, compte)` : `MANAGE` sur un processus permet de débiter son compte | sans cela, le code d'une application serait payé par le shell qui la lance |
+| 12 | Étapes 4 et 5 : « pages prises à la demande », pile de 256 Mio ; rien sur la pagination à la demande ni son effet sur les quotas | trames prises à la première utilisation, **débitées à la création** : jamais de surréservation | une réservation de 256 Mio coûte 256 Mio de quota même inutilisée (cargo -j 8 : 2 Gio de piles) ; accepté (sécurité : pas de mort subite par manque de trame) |
+| 16 | Étape 3, 13.8 : quotas « ajustables par l'utilisateur » ; 4.2 : fixés par le créateur avant le démarrage | aucun appel pour changer le quota, le budget, la bande ou le masque d'un processus lancé ; le réglage vaut au lancement suivant | l'utilisateur relance l'application pour qu'un nouveau quota s'applique |
+| 17 | N14 ne dit pas si l'affinité se fixe avant le démarrage | avant le démarrage, comme le budget et la bande | idem |
+| 20 | N10 : « une `Memory` couvrant les pages » des tables ACPI | copie des tables dans une `Memory` neuve, avec un index | quelques dizaines de Kio ; une projection des pages d'origine aurait exposé la mémoire vive voisine |
+| 22 | racine des périphériques « hors RAM » ; la carte de `BootInfo` range sous `Reserved` à la fois la MMIO (ECAM) et le code du micrologiciel | `BootInfo` v7 (la v6 est prise par 0.3.2) : genre `Firmware` (services d'exécution UEFI), exclu ; `Reserved` reste dérivable | un micrologiciel qui range de la MMIO sous un genre « runtime » la rend inaccessible |
+| 29 | révocation par destruction « invalide toutes les poignées » sans coût dit | liste des poignées de chaque objet ; coût O(poignées) écrit | une destruction d'un objet très partagé ajoute de la latence aux interruptions (≈ 0,2 ms pour 10 000 poignées) |
+| 30 | N8 : `process_kill` tue les descendants ; que deviennent les enfants d'un processus qui sort normalement ? | rattachés à son parent | aucun |
+| 32 | bande « noyau » (N16) alors que le noyau n'a aucun fil | bande 0 réservée à `init` et à ce qu'il y place | aucun |
+| 36 | message MSI vers un cœur d'identifiant APIC > 255 : non dit | refusé (`NotSupported`) sans remappage des interruptions | machines de plus de 255 cœurs (hors périmètre) |
+| 37 | « interruption déclenchée par logiciel » sans appel | `interrupt_trigger` (73), en développement seulement | aucun |
+| 41 | Étape 3, 4.6 et 13.8 : la réserve de fils se dimensionne sur « le masque et la part reçus » ; aucun appel ne rend son propre masque | le masque, la part et le quota reçus sont écrits par le lanceur dans le bloc de démarrage (étape 3) ; aucun appel du noyau pour les relire | un processus lancé hors de `silex-spawn` ne connaît pas son masque |
 
 ### 4.3 Messages
 
@@ -268,11 +398,32 @@ l'étape 2.
   peut encore modifier.
 - **Notifications** pour tout ce qui est asynchrone (interruptions, « des
   données sont prêtes »).
+- **Disposition (figée par les plans, jalon 1.6).** Quatre mots dans les
+  registres. Mot `info` : bits 0–8 longueur (≤ 256), 9–11 nombre de
+  poignées (≤ 4), 12 `DEADLINE`, 13 `NOTIFICATION` (sortie), 16–47
+  étiquette du protocole ; le reste à 0. Le tampon court est une **page
+  de messages par fil**, déclarée à `thread_create` et lue ou écrite par
+  le noyau dans la projection physique : 0–255 données, 256–271 poignées
+  `[u32; 4]`, 272–279 masques de droits `[u16; 4]`, 280–287 échéance de
+  `reply_receive`, 288–4095 à `rt`.
+
+**Silences et contradictions tranchés par les plans (4.3).**
+
+| # | Silence ou contradiction | Décision | Coût si c'est faux |
+|---|---|---|---|
+| 7 | 4.2 : réveil par la notification liée signalé par une « étiquette réservée », alors que les étiquettes sont des `u64` libres (N12) | bit `NOTIFICATION` dans `info` ; toutes les étiquettes restent libres | aucun |
+| 13 | « un tampon court » sans dire où | une page de messages par fil, déclarée à `thread_create`, lue et écrite par le noyau dans la projection physique | une page par fil |
+| 14 | « quelques mots dans les registres » | quatre mots | un protocole qui en voudrait plus passe par le tampon |
+| 15 | Étape 4 : `join` par « une `Notification` de fin de fil » ; aucun appel ne la donne | `ThreadSpec.end_notification`, signalée quand le fil ne touche plus sa pile | aucun |
+| 23 | 6.3 : `PeerClosed` quand plus aucun détenteur de `RECEIVE` ; 6.3 : `init` garde l'`Endpoint` de chaque service ; N6 : appel reçu puis orphelin | les trois tiennent ensemble : pendant une relance, `init` tient `RECEIVE`, les appels attendent ; `PeerClosed` pour un appel déjà reçu ; quand `init` abandonne un service, il ferme sa poignée et la file reçoit `PeerClosed` | aucun |
+| 34 | `interrupt_ack` pour une interruption MSI (sur front) : sens non dit | protocole « armé / en attente » : au plus un signal entre deux acquittements, aucune perte | aucun |
 
 ### 4.4 Appels système
 
-Une trentaine, par l'instruction `syscall`. Liste indicative, à figer par le
-plan ; les numéros N renvoient au [README des spécifications](README.md), section 7 :
+Quarante (quarante-deux avec les deux de développement), par
+l'instruction `syscall` ; la table complète, figée par les plans des
+jalons 1.4 à 1.8, suit la liste par familles. Les numéros N renvoient au
+[README des spécifications](README.md), section 7 :
 
 - poignées : `handle_close`, `handle_duplicate` (avec réduction de droits et
   étiquette de 64 bits, N12), `handle_info` (N7), `object_destroy`
@@ -295,10 +446,103 @@ plan ; les numéros N renvoient au [README des spécifications](README.md), sect
   `interrupt_msi_message` (N3)
 - divers : `clock_now` (`Monotonic` ou `Utc`, N5), `system_stats` (sur une
   capacité donnée à `init`, N11), `debug_write` (sortie série, uniquement
-  en build de développement)
+  en build de développement), `interrupt_trigger` (développement)
 
 Il n'y a pas d'appel « ouvrir un fichier » ni « ouvrir une socket » : ce sont
 des messages envoyés à des services.
+
+**Convention.** Numéro dans `rax` ; arguments dans `rdi`, `rsi`, `rdx`,
+`r10`, `r8`, `r9` (`rcx` et `r11` sont écrasés par l'instruction) ; au
+retour, `rax` = code d'erreur (0 = succès) et les résultats dans `rdi`,
+`rsi`, `rdx`, `r10`, `r8`, `r9`. Un numéro inconnu rend `UnknownSyscall`.
+Les numéros sont groupés par dizaine et ne changent plus : un appel retiré
+laisse son numéro vide.
+
+| N° | Appel | Entrées | Sorties | Droits exigés | Jalon |
+|---|---|---|---|---|---|
+| 1 | `handle_close` | h | — | — (une poignée vide de son objet rend `InvalidHandle`) | 1.4 |
+| 2 | `handle_duplicate` | h, droits, étiquette, drapeaux (bit 0 `SET_TAG`) | `rdi` nouvelle poignée | `DUPLICATE` ; `SET_TAG` : `Endpoint` avec `RECEIVE` ou `MANAGE` | 1.4 |
+| 3 | `handle_info` | h, preuve (0 = aucune) | `rdi` type (bits 0–7), droits (8–23), drapeaux (24–31 : bit 24 « étiquette cachée ») ; `rsi` taille en octets (`Memory`) ; `rdx` étiquette | — ; étiquette si la preuve porte `RECEIVE`/`MANAGE` sur la même `Endpoint` | 1.4 |
+| 4 | `object_destroy` | h | — | `MANAGE` | 1.4 |
+| 10 | `memory_create` | pages, drapeaux (0), compte (`Process`, 0 = soi) | `rdi` h | `MANAGE` sur le compte désigné | 1.4 |
+| 11 | `memory_derive` | h, décalage (pages), pages, droits, cache (0 `UC`/défaut, 1 `WC`) | `rdi` h | `DUPLICATE` ; `WC` sur `Device` seulement | 1.4 |
+| 12 | `memory_map` | proc, mem, adresse, décalage (pages), pages, accès (R 1, W 2, X 4) | — | `MAP` sur les deux ; accès ⊆ `READ`/`WRITE`/`EXECUTE` de mem | 1.4 (X : 1.5) |
+| 13 | `memory_unmap` | proc, adresse, pages | — | `MAP` sur proc | 1.4 |
+| 14 | `memory_protect` | proc, adresse, pages, accès | — | `MAP` sur proc ; ≤ droits de la projection | 1.4 (X : 1.5) |
+| 15 | `memory_physical` | h | `rdi` adresse physique | `DMA` | 1.4 |
+| 20 | `process_create` | quota (pages), bande, notification de fin (0 = aucune), bits | `rdi` h | bande ≥ celle de l'appelant ; `SEND` sur la notification | 1.4 (notification : 1.5) |
+| 21 | `process_grant` | proc, h, droits | `rdi` indice chez l'enfant | `MANAGE` sur proc (`Created`) ; `DUPLICATE` sur h | 1.5 |
+| 22 | `process_start` | proc | — | `MANAGE` | 1.5 |
+| 23 | `process_exit` | code | (ne revient pas) | — | 1.5 |
+| 24 | `process_kill` | proc | — | `MANAGE` | 1.5 |
+| 25 | `process_status` | proc | `rdi` état (0–7), cause (8–15), vecteur (16–23) ; `rsi` code ou adresse de faute ; `rdx` pages débitées ; `r10` limite ; `r8` ns de processeur ; `r9` mises en attente pour budget | `READ` | 1.4 (pages) / 1.5 |
+| 26 | `process_set_budget` | proc, temps (ns), période (ns) | — | `MANAGE` (`Created`) ; appelant dans le groupe racine | 1.5 |
+| 27 | `process_set_cpus` | proc, masque | — | `MANAGE` (`Created`) ; masque ⊆ celui de l'appelant | 1.8 |
+| 28 | `thread_create` | proc, pointeur vers `ThreadSpec` | `rdi` h du fil | `MAP` si proc est l'appelant, `MANAGE` sinon | 1.5 |
+| 29 | `thread_set_tls` | base | — | — | 1.5 |
+| 30 | `thread_exit` | — | (ne revient pas) | — | 1.5 |
+| 31 | `thread_yield` | — | — | — | 1.5 |
+| 40 | `endpoint_create` | — | `rdi` h | — | 1.4 |
+| 41 | `endpoint_revoke` | ep, masque, valeur | `rdi` nombre fermé | `MANAGE` | 1.6 |
+| 42 | `call` | ep, info, mr0, mr1, mr2, mr3 | `rsi` info ; `rdx`, `r10`, `r8`, `r9` mr0–mr3 | `SEND` | 1.6 |
+| 43 | `receive` | ep, échéance (ns) | `rdi` étiquette ; `rsi` info ; `rdx`…`r9` mr0–mr3 | `RECEIVE` | 1.6 |
+| 44 | `reply` | info, mr0, mr1, mr2, mr3 | — | appel en attente de réponse sur ce fil | 1.6 |
+| 45 | `reply_receive` | ep, info, mr0, mr1, mr2, mr3 (échéance dans le tampon si `info.DEADLINE`) | comme `receive` | `RECEIVE` | 1.6 |
+| 50 | `notification_create` | — | `rdi` h | — | 1.5 |
+| 51 | `notification_bind` | notif, ep | — | `RECEIVE` sur les deux | 1.6 |
+| 52 | `notify` | notif, bits | — | `SEND` | 1.5 |
+| 53 | `wait` | notif, échéance (ns) | `rdi` bits | `RECEIVE` | 1.5 |
+| 55 | `futex_wait` | adresse, valeur (`u32`), échéance (ns) | — | — | 1.5 |
+| 56 | `futex_wake` | adresse, n | `rdi` réveillés | — | 1.5 |
+| 60 | `interrupt_create` | racine, cœur | `rdi` h | `MANAGE` sur la racine | 1.4 (cœur ≠ 0 : 1.8) |
+| 61 | `interrupt_bind` | irq, notif, bits | — | `RECEIVE` sur irq, `SEND` sur notif | 1.6 |
+| 62 | `interrupt_ack` | irq | — | `RECEIVE` | 1.6 |
+| 63 | `interrupt_msi_message` | irq | `rdi` adresse ; `rsi` donnée | `MANAGE` | 1.4 |
+| 70 | `clock_now` | genre (0 `Monotonic`, 1 `Utc`) | `rdi` ns | — | 1.5 |
+| 71 | `system_stats` | racine des interruptions, cœur | `rdi` trames libres ; `rsi` trames totales ; `rdx` ns de repos du cœur ; `r10` cœurs en service | `READ` sur la racine | 1.5 |
+| 72 | `debug_write` | pointeur, longueur (≤ 4 096) | — | fonctionnalité `debug-syscalls` | 1.5 |
+| 73 | `interrupt_trigger` | irq | — | `MANAGE` ; fonctionnalité `debug-syscalls` | 1.6 |
+
+**Échéances** : nanosecondes absolues de `clock_now(Monotonic)` ;
+0 = ne pas attendre (`WouldBlock`), `u64::MAX` = pas d'échéance ; servies
+au premier battement qui les atteint (jamais en avance, au plus 10 ms de
+retard).
+
+**Erreurs** (`silex_abi::Error`, `#[repr(u64)]`) :
+
+| Code | Nom | Sens |
+|---|---|---|
+| 0 | `Ok` | succès |
+| 1 | `InvalidHandle` | indice nul ou hors table, génération périmée, case vide (fermée, détruite, révoquée) |
+| 2 | `WrongType` | la poignée ne désigne pas le type attendu |
+| 3 | `AccessDenied` | droit manquant, droit demandé au-delà de ceux de la source, bande ou masque trop larges, plage exclue de la racine des périphériques |
+| 4 | `InvalidArgument` | valeur hors bornes, bit réservé non nul, adresse non alignée ou non canonique |
+| 5 | `BadAddress` | pointeur utilisateur hors de l'espace utilisateur ou non projeté |
+| 6 | `QuotaExceeded` | le compte n'a plus de pages |
+| 7 | `OutOfMemory` | le noyau manque de trames malgré le quota (ne devrait pas arriver : invariant global du jalon 1.4) |
+| 8 | `TimedOut` | échéance atteinte |
+| 9 | `PeerClosed` | l'appel ne recevra jamais de réponse |
+| 10 | `WouldBlock` | échéance 0 et rien à rendre ; `futex_wait` dont le mot a changé |
+| 11 | `BadState` | processus déjà démarré, `reply` sans appel, `wait` sur une notification liée, fil sans tampon de messages |
+| 12 | `TableFull` | 32 767 poignées atteintes |
+| 13 | `NotSupported` | possibilité absente de ce jalon ou de cette machine |
+| 14 | `Busy` | déjà lié, chevauchement de projections, scellement refusé par une projection inscriptible |
+| 15 | `Exhausted` | plus de vecteur d'interruption libre |
+| 16 | `UnknownSyscall` | numéro inconnu |
+
+**`ThreadSpec`** (jalon 1.5, 64 octets, `#[repr(C)]`) : `version: u32`
+(1), `flags: u32` (0), `entry: u64`, `stack: u64`, `fs_base: u64`,
+`arg: u64` (→ `rdi`), `ipc_memory: u32`, `ipc_page: u32`,
+`end_notification: u32`, `reserved: u32`, `end_bits: u64`.
+
+**Codes de sortie réservés** : 0 succès, 1 échec, `PANIC` 0xFFFF_FF01,
+`OUT_OF_MEMORY` 0xFFFF_FF02, `KILLED` 0xFFFF_FF03, `FAULT` 0xFFFF_FF04.
+
+**Silences et contradictions tranchés par les plans (4.4).**
+
+| # | Silence ou contradiction | Décision | Coût si c'est faux |
+|---|---|---|---|
+| 21 | `debug_write` « uniquement en build de développement » ; 6.1 attend des lignes de `ping` et `pong` | les scénarios sont construits avec `debug-syscalls` ; l'archive `dist` ne l'a pas et n'écrit rien après `user: init entered` | jusqu'au service `log` (étapes 2-3), une version livrée de l'étape 1 est muette |
 
 ### 4.5 Espace utilisateur
 
@@ -418,6 +662,51 @@ des messages envoyés à des services.
   tas du noyau qui n'a pas été entièrement initialisé (le tas ne remet pas
   à zéro la mémoire qu'il réutilise) ; le
   placement aléatoire du noyau lui-même n'est pas prévu dans l'étape 1.
+  Le jalon 1.5 ajoute aussi l'**isolation des tables du noyau** (contre
+  Meltdown) et les **protections contre l'exécution spéculative**
+  détaillées ci-dessous ; le jalon 1.8 les étend aux autres cœurs (frères
+  SMT compris).
+- **Isolation des tables du noyau et exécution spéculative (jalon 1.5).**
+  Sauf processeur immunisé contre Meltdown (`RDCL_NO`, ou AMD et Hygon
+  d'après la liste blanche de Linux), chaque processus a une racine en
+  paire de pages alignée sur 8 Kio : vue du noyau et vue utilisateur ;
+  l'arbre commun de la vue utilisateur se limite à `.entry.text`, l'IDT,
+  les paramètres d'entrée, la GDT et le TSS, la page d'entrée par cœur et
+  les piles de secours ; `CR3` bascule par ses bits 11 et 12 ; PCID avec
+  un cache de 8 cases par cœur ; la vue utilisateur est contrôlée au
+  démarrage et à chaque `process_create`. Indices venus de l'espace
+  utilisateur masqués après contrôle (Spectre v1) ; IBRS amélioré ou
+  automatique, sinon IBRS classique à chaque entrée, IBPB à chaque
+  changement d'espace utilisateur et remplissage du RSB (Spectre v2,
+  Retbleed, SRSO, BHI) ; `verw` avant chaque retour en mode utilisateur si
+  le processeur est concerné par MDS ; état x87/SSE/AVX sauvé à chaque
+  changement de fil. Le processeur doit offrir SMEP, SMAP et XSAVE, comme
+  NX : sinon le noyau refuse de démarrer.
+- **Expositions acceptées et nommées** (affichées sur la ligne `spec:` du
+  jalon 1.5) : contournement de stockage (SSB) — `SSBD` par processus
+  seulement avec le premier compilateur à la volée ; familles corrigées
+  par le seul microcode (GDS et suivantes) — non couvertes sans microcode
+  à jour ; canaux entre frères SMT — `STIBP` levé dès que des frères
+  tournent ; canal de temps de `rdtsc`, permis aux processus ; sur un
+  processeur sans `rdrand`, placement aléatoire d'`init` faible (TSC et
+  ligne d'avertissement).
+
+**Silences et contradictions tranchés par les plans (4.6).** La
+numérotation est commune à tous les tableaux de ce type dans ce document.
+
+| # | Silence ou contradiction | Décision | Coût si c'est faux |
+|---|---|---|---|
+| 8 | Étape 3, 5 : « générateur du noyau prévu au jalon 1.5 », absent de 4.4 ; anti-objectif : pas de cryptographie maison, et pas de code tiers dans le noyau | aucun générateur dans le noyau ; `rdrand` en mode utilisateur pour `silex-spawn` ; le noyau ne tire que l'emplacement d'`init` (`rdrand`, à défaut TSC et ligne d'avertissement) | une machine sans `rdrand` n'a qu'un placement aléatoire faible ; un générateur audité en espace utilisateur (`rand_chacha`) pourra s'y ajouter à l'étape 3 |
+| 25 | processeur sans SMEP, SMAP ou XSAVE : non dit (NX : refus, 6.3) | refus de démarrer, comme sans NX | processeurs d'avant 2014 refusés |
+| 26 | Meltdown et isolation des tables du noyau : non dits (une première version des plans ne l'atténuait pas ; décision annulée, la sécurité passe avant la performance) | isolation des tables du noyau dès 1.5 sauf processeur immunisé (`RDCL_NO`, ou AMD/Hygon d'après la liste blanche de Linux) : racine en paire de pages (vue du noyau, vue utilisateur), arbre commun limité à `.entry.text`, IDT, paramètres d'entrée, GDT/TSS et page d'entrée par cœur, piles de secours ; bascule de `CR3` par les bits 11 et 12 ; PCID avec cache de 8 cases par cœur ; contrôle de la vue utilisateur au démarrage et à chaque `process_create` | +4 Kio par processus ; avec PCID, quatre écritures de `CR3` de plus par aller-retour de message (ordre de 0,1 à 0,3 µs) ; sans PCID, vidage du TLB à chaque passage (plusieurs µs) ; tout se fait sur les processeurs Intel anciens et sous QEMU forcé |
+| 27 | sauvegarde de l'état x87/SSE/AVX : non dite | immédiate à chaque changement de fil (pas de `#NM` paresseux : CVE-2018-3665) ; AVX-512 non activé | ~100–200 ns par changement de fil ; un programme AVX-512 meurt de `#UD` |
+| 28 | 6.3 (1.2) : « une projection exécutable seulement sur une trame qu'aucun alias ne rend inscriptible, projection physique comprise » — sans dire comment | scellement d'une `Memory` à sa première projection exécutable : plus de projection inscriptible, alias de la projection physique en lecture seule (page de 2 Mio découpée, jamais refusionnée) | tables de 4 Kio de la projection physique en plus (réserve du noyau, ≤ 0,2 % de la mémoire) ; `rt::dl` doit retirer sa projection RW avant de projeter RX |
+| 42 | `UMIP`, `CR4.TSD` : non dits | `UMIP` levé s'il existe ; `rdtsc` permis | canal de temps |
+| 43 | Spectre v1 : non dit | masquage des indices venus de l'espace utilisateur après contrôle (`IndexClamp`, `cmp ; sbb` en `asm!`) ; `lfence` après `swapgs` conditionnel | quelques cycles par appel ; un indice oublié reste exploitable (contrôle : liste des points dans le plan 1.5) |
+| 44 | Spectre v2, Retbleed, SRSO, BHI : non dits ; retpolines impossibles en Rust stable | IBRS amélioré ou automatique, sinon IBRS classique à chaque entrée ; IBPB à chaque changement d'espace utilisateur, chemin rapide compris, et remplissage du RSB ; AMD familles 0x17/0x19 sans `SRSO_NO` : IBPB à chaque entrée ; BHI : `BHI_DIS_S` ou boucle de purge | **conflit sécurité / performance tranché pour la sécurité** : la cible de 1 µs peut être manquée à cause d'IBPB (consigné, pas corrigé) ; sur ces processeurs AMD, appels système plusieurs fois plus lents |
+| 45 | MDS, TAA, données périmées des E/S, L1TF : non dits | `verw` avant chaque retour en mode utilisateur si `MD_CLEAR` et pas `MDS_NO` ; entrées de tables non présentes toujours nulles ; frères SMT arrêtés en 1.8 sur un processeur concerné | quelques centaines de cycles par retour ; jusqu'à la moitié des processeurs logiques perdus |
+| 46 | contournement de stockage (SSB), familles du seul microcode (GDS…), canaux entre frères SMT : non dits | **expositions acceptées et nommées** sur la ligne `spec:` ; `SSBD` par processus avec le premier compilateur à la volée ; `STIBP` levé dès que des frères tournent | un code étranger dans le même processus qu'un secret pourrait le lire (aucun à l'étape 1) ; sans microcode à jour, fuites du microcode non couvertes |
+| 47 | 1 µs « sur la machine de référence » : laquelle, avec quelles protections ? | cible jugée sur un processeur immunisé contre Meltdown, toutes les autres protections actives ; chiffre du mode isolé consigné sans cible ; non jugée sous IBPB à chaque entrée | la cible peut ne jamais être jugée si la machine de développement est un Intel concerné par Meltdown |
 - **Limite connue** : sans IOMMU, un pilote qui programme un périphérique
   capable d'écrire en mémoire (DMA) peut contourner l'isolation. L'IOMMU est
   prévue avec le support du matériel réel. D'ici là, les pilotes virtio sont
@@ -452,7 +741,8 @@ des messages envoyés à des services.
   besoin ; ailleurs, chaque bloc porte un commentaire `// SAFETY:` et
   `unsafe_op_in_unsafe_fn` est refusé.
 - `cargo fmt --check`, `cargo clippy -D warnings`, Miri sur les crates de
-  logique, `loom` sur celles qui contiennent de la concurrence ; scénarios
+  logique, l'explorateur d'entrelacements `silex-interleave` sur celles qui
+  contiennent de la concurrence (décision 9 ci-dessous) ; scénarios
   QEMU sous `-smp 1`, `-smp 4` et `-smp 8`, les scénarios graphiques
   donnant les mêmes sommes de contrôle quel que soit le nombre de cœurs.
 - **Multi-fil partout où c'est possible.** Chaque brique modulaire est
@@ -462,7 +752,7 @@ des messages envoyés à des services.
   mise à l'échelle, son comportement sur un cœur, ses tests de
   concurrence. Préférence dans l'ordre : pas de partage (état par fil ou
   par cœur, messages) ; puis structures sans verrou avec une preuve écrite
-  vérifiée sous `loom` ; les verrous en dernier, avec leur ordre écrit.
+  vérifiée par `silex-interleave` ; les verrous en dernier, avec leur ordre écrit.
   Séquentiel par choix quand l'ordre est l'argument de sécurité ou de
   correction (décisions d'autorisation et de pare-feu, attribution des
   capacités, validation d'un lot du système de fichiers, routage des
@@ -498,6 +788,14 @@ des messages envoyés à des services.
   ou l'historique, des outils qui ont servi à les rédiger. La **porte de
   qualité est locale** : `cargo xtask check` vert depuis la racine avant
   chaque commit (8, publication).
+- **Explorateur d'entrelacements (décision 9).** `loom` était exigé, mais
+  ce serait la première dépendance tierce hors du chargeur, et ni le noyau
+  ni `xtask` n'en ont. Décision : `silex-interleave` (jalon 1.6),
+  explorateur maison exhaustif, en cohérence séquentielle et en x86-TSO.
+  Coût si c'est faux : le modèle mémoire C11 (aarch64) n'est pas exploré
+  (un portage refait les preuves) ; un modèle mal écrit prouverait à tort
+  — parade : chaque modèle a une variante fausse que l'explorateur doit
+  rejeter.
 - **Outillage** : `cargo xtask` pour assembler la partition de démarrage,
   lancer QEMU et lancer les tests d'intégration. Aucune image disque n'est
   construite : la partition est un dossier, que QEMU présente au
@@ -624,7 +922,12 @@ transmise a été tronquée ou `paging: physmap non-RAM check skipped
 (0xa0000 listed as RAM)` si le firmware décrit `0xA0000` comme de la
 mémoire vive. Les lignes `init:`, `ping:` et `pong:` appartiennent aux
 jalons 1.5 à 1.7 (processus, messages, `init`) ; `boot: ok`, ligne de fin
-du jalon 1.1, disparaît quand le noyau lance `init`.
+du jalon 1.1, disparaît quand le noyau lance `init`. Les jalons 1.4 à 1.8
+ajoutent des lignes du noyau à cette sortie (décision 19, 6.3) : `dma:`
+(arène DMA, 1.4), `caps: ok` (autotest des objets et capacités, 1.4),
+`cpu:` (protections du processeur, 1.5), `user: init entered at <n> ms`
+(1.5) et `smp:` (1.8) ; `boot: ok` disparaît au jalon 1.5. Le compte des
+lignes d'un démarrage ordinaire est refait par chaque jalon qui en ajoute.
 
 Ce scénario prouve : démarrage UEFI, mémoire virtuelle, mode utilisateur,
 appels système, messages avec transfert de capacité, isolation (un processus
@@ -639,9 +942,9 @@ Chacun est une version livrable, testée.
 | 1.1 | Espace de travail, `xtask`, chargeur UEFI, noyau qui écrit sur le port série, banc de test QEMU | test QEMU : la bannière apparaît |
 | 1.2 | Allocateur de pages physiques, tables de pages, tas du noyau | tests hôte + test QEMU d'allocation |
 | 1.3 | GDT, IDT, exceptions, APIC local, minuterie | test QEMU : une faute est attrapée et décrite ; la minuterie bat (fait : 0.3.0, local) |
-| 1.4 | Objets du noyau, table de capacités, quotas, étiquettes de 64 bits et duplication étiquetée par le détenteur de `RECEIVE` ou de `MANAGE` (N12), destruction ; `handle_info` (N7) ; modes de cache `UC`/`WC` de la mémoire des périphériques (N1) ; arène DMA de 16 Mio et droit `DMA` (N2) ; message MSI d'un `Interrupt` (N3) ; projections qui gardent leurs pages (N9) ; comptes de pages (N11, première partie) | tests hôte : droits décroissants, poignée invalide refusée, quota dépassé refusé, étiquette fabriquée par un simple détenteur de `SEND` refusée, `DMA` jamais ajouté par `memory_derive` |
-| 1.5 | Mode utilisateur, entrée `syscall`, chargement ELF, processus, fils, ordonnanceur préemptif ; heure réelle UTC dans `BootInfo` et `clock_now(Monotonic \| Utc)` (N5) ; `process_grant`, `memory_map` dans un enfant pas encore démarré, `process_kill` des descendants (N8) ; comptes de processeur, `process_status`, `system_stats` (N11) ; budget de processeur par groupe (N13) ; priorité fixée par le créateur, par bandes (N16) ; stockage local aux fils (N17) ; attente par adresse privée au processus (N18) | test QEMU : deux processus alternent ; un processus à budget épuisé attend ; deux fils se réveillent par `futex_wake` |
-| 1.6 | `Endpoint`, `Memory` partagé et dérivé, `Notification` liée, `Interrupt`, transfert de poignées ; échéances absolues sur `receive`, `reply_receive` et `wait` (N4) ; appel orphelin → `PeerClosed` (N6) ; révocation par étiquette `endpoint_revoke` (N15) ; plusieurs fils en réception, réponse par le fil receveur (N19) | test QEMU : ping/pong ; une interruption logicielle réveille un serveur ; `TimedOut` ; serveur tué en plein appel → `PeerClosed` ; révocation qui ferme aussi les poignées en file |
+| 1.4 | Objets du noyau (les six types, avec leurs règles), table de capacités, quotas, étiquettes de 64 bits et duplication étiquetée par le détenteur de `RECEIVE` ou de `MANAGE` (N12), destruction ; `handle_info` (N7) ; `Memory` et `memory_derive` pour tous les genres, modes de cache `UC`/`WC` de la mémoire des périphériques (N1) ; arène DMA de 16 Mio et droit `DMA` (N2) ; objet `Interrupt`, sa création et son message MSI (N3) ; `process_create`, espaces d'adressage et `memory_map` sans fil, projections qui gardent leurs pages (N9) ; comptes de pages (N11, première partie) | tests hôte : droits décroissants, poignée invalide refusée, quota dépassé refusé, étiquette fabriquée par un simple détenteur de `SEND` refusée, `DMA` jamais ajouté par `memory_derive` |
+| 1.5 | Mode utilisateur, entrée `syscall`, chargement ELF, exécution des processus, fils, ordonnanceur préemptif ; `Notification` (`notification_create`, `notify`, `wait` avec échéance) et notification de fin d'un processus ; isolation des tables du noyau et protections contre l'exécution spéculative (4.6) ; heure réelle UTC dans `BootInfo` et `clock_now(Monotonic \| Utc)` (N5) ; `process_grant`, `memory_map` dans un enfant pas encore démarré, `process_kill` des descendants (N8) ; comptes de processeur, `process_status`, `system_stats` (N11) ; budget de processeur par groupe (N13) ; priorité fixée par le créateur, par bandes (N16) ; stockage local aux fils (N17) ; attente par adresse privée au processus (N18) | test QEMU : deux processus alternent ; un processus à budget épuisé attend ; deux fils se réveillent par `futex_wake` |
+| 1.6 | Messages sur `Endpoint`, `Notification` liée à une `Endpoint`, liaison, acquittement et livraison des `Interrupt`, transfert de poignées ; échéances absolues sur `receive` et `reply_receive` (N4 ; celles de `wait` dès 1.5) ; appel orphelin → `PeerClosed` (N6) ; révocation par étiquette `endpoint_revoke` (N15) ; plusieurs fils en réception, réponse par le fil receveur (N19) | test QEMU : ping/pong ; une interruption logicielle réveille un serveur ; `TimedOut` ; serveur tué en plein appel → `PeerClosed` ; révocation qui ferme aussi les poignées en file |
 | 1.7 | `init`, manifeste, surveillance et relance ; tables ACPI en lecture seule pour `init` (N10) | scénario complet de 6.1 |
 | 1.8 | Plusieurs cœurs (SMP) ; affinité `process_set_cpus` (N14) ; interruption dirigée vers un processeur choisi (N3, seconde partie) | scénario complet sur 4 cœurs, 100 exécutions sans échec ; un processus au masque d'un cœur n'en quitte pas |
 
@@ -652,6 +955,36 @@ de 10 ms pour les échéances (une minuterie ponctuelle amenderait 1.3 si une
 mesure l'exige). L'étape 5 demande 8 Gio de mémoire physique — tenus
 depuis 0.2.13 (scénario `big-memory`, 6.3) — et des espaces d'adressage
 de plusieurs Gio par processus, à vérifier au jalon 1.5.
+
+Les plans des jalons 1.4 à 1.8 sont dans [`docs/plans/`](../plans/) ;
+chacun suppose le précédent livré :
+
+```
+1.4 objets, poignées, comptes, espaces d'adressage (sans fil)
+ └─ 1.5 entrée syscall, fils, ordonnanceur, notifications, init de test
+     └─ 1.6 messages, transfert, notifications liées, interruptions livrées
+         └─ 1.7 init réel, manifeste, relance (6.1 complet)
+             └─ 1.8 plusieurs cœurs, TLB, affinité, interruptions dirigées
+```
+
+1.5 a besoin de 1.4 (les appels système sont les fonctions écrites en
+1.4, branchées sur `syscall` ; les espaces d'adressage existent déjà) ;
+1.6 de 1.5 (le chemin rapide bascule entre deux fils, les échéances
+emploient la roue des échéances, les tampons de messages sont déclarés à
+`thread_create`) ; 1.7 de 1.6 (`init` relance sans recâblage parce qu'il
+garde `RECEIVE`, `ping` et `pong` sont des appels) ; 1.8 de tout (il
+multiplie les structures par cœur posées en 1.5). Seule
+`silex-interleave` (1.6) pourrait être écrite plus tôt ; elle n'a pas de
+client avant 1.6.
+
+**Silences et contradictions tranchés par les plans (6.2).**
+
+| # | Silence ou contradiction | Décision | Coût si c'est faux |
+|---|---|---|---|
+| 1 | 6.2 place `Interrupt` au jalon 1.6, mais N3 (message MSI d'un `Interrupt`) au jalon 1.4 | l'objet, sa création et son message MSI en 1.4 ; liaison, acquittement, livraison en 1.6 | aucun |
+| 2 | 6.2 place « `Memory` dérivé » en 1.6, mais N1 (`memory_derive` avec mode de cache) et N2 en 1.4 | `memory_derive` entier en 1.4, pour tous les genres | aucun |
+| 3 | N9 (projections qui gardent leurs pages) est en 1.4, les processus en 1.5 | `process_create`, l'espace d'adressage et `memory_map` en 1.4, sans fil ; 1.5 ajoute l'exécution | aucun |
+| 4 | 6.2 place `Notification` en 1.6, mais la fin d'un processus (6.3) et `wait` servent dès 1.5 ; N4 (échéances) en 1.6 | `notification_create`, `notify`, `wait` avec échéance en 1.5 ; liaison à une `Endpoint` et échéances de `receive` en 1.6 | aucun |
 
 ### 6.3 Décisions de l'étape 1
 
@@ -1333,12 +1666,15 @@ de plusieurs Gio par processus, à vérifier au jalon 1.5.
 - **Mort d'un processus** : le créateur lie, à la création, une seule
   `Notification` de fin au `Process`. Quand le processus se termine ou
   commet une faute, le noyau le détruit, signale cette notification, et la
-  cause se lit avec `process_status`. Les appelants bloqués sur un `Endpoint`
+  cause se lit avec `process_status`. La notification est signalée à la
+  fin du démontage, quand le quota est revenu au parent (décision 33). Les appelants bloqués sur un `Endpoint`
   qui n'a plus aucun détenteur `RECEIVE` reçoivent l'erreur `PeerClosed`.
 - **Relance sans recâblage** : c'est `init` qui crée les `Endpoint` des
   services et qui en garde une poignée. À la relance, il redonne le droit
   `RECEIVE` au nouveau processus ; les poignées des clients restent valides.
-- **Verrouillage** : au jalon 1.8, un verrou unique protège le noyau. Un
+- **Verrouillage** : au jalon 1.8, un verrou unique protège l'état des
+  objets et des capacités (`KERNEL`, posé dès le jalon 1.4) ; tout le reste
+  est par cœur, et l'attente du verrou est mesurée (décision 38). Un
   verrouillage plus fin n'est introduit que si les mesures le justifient. La
   cible de 1 µs vaut pour un aller-retour sur un même cœur.
 - **Miri** : seul outil autorisé à utiliser nightly pendant l'étape 1,
@@ -1348,6 +1684,117 @@ de plusieurs Gio par processus, à vérifier au jalon 1.5.
 - **Affichage** : à l'étape 1, uniquement le port série. Le tampon
   d'affichage UEFI est transmis à `init` comme capacité `Memory`, mais rien
   ne dessine dedans avant l'étape 2.
+- **Silences et contradictions tranchés par les plans des jalons 1.4 à
+  1.8 (6.3).** Numérotation commune avec les tableaux de 4.2, 4.3, 4.4,
+  4.6 et 6.2 (et la décision 9 en 4.7).
+
+| # | Silence ou contradiction | Décision | Coût si c'est faux |
+|---|---|---|---|
+| 18 | Jalon 1.3 : vecteurs 33 à 254 libres pour MSI ; 1.8 a besoin d'interruptions entre processeurs | MSI : 33 à 249 ; 251 replanification, 252 TLB, 250/253/254 réservés ; arrêt sur panique par NMI | 5 vecteurs de moins pour les périphériques |
+| 19 | 6.1 donne la sortie exacte de fin d'étape ; les jalons ajoutent des lignes du noyau | 6.1 gagne `dma:`, `caps: ok`, `cpu:`, `user: init entered at <n> ms`, `smp:` ; `boot: ok` disparaît en 1.5 | aucun ; le compte des lignes de 6.1 est à refaire |
+| 24 | pile du noyau par fil ou par cœur : non dit | une pile par cœur, noyau à événements, contexte dans l'objet `Thread` | aucun appel ne peut attendre au milieu de son travail (déjà la règle de 6.3) |
+| 31 | fin d'`init` : non dite | fin du système ; code 0 → QEMU s'arrête en succès (mode vérification de 1.7), sinon `kernel: init exited (<cause>)` et échec | aucun |
+| 33 | moment de la notification de fin d'un processus : non dit | à la fin du démontage, quand le quota est revenu au parent | une relance attend la fin du démontage (borné par pas de 64 unités) |
+| 35 | « cible de 1 µs sur un même cœur » sans méthode | `ipc-bench` en 1.6 (KVM, `-smp 1`, médiane de 100 000 appels, `rdtsc` en mode utilisateur), dans les deux modes d'isolation, avec le prix de chaque primitive (`spec: cost`) ; refait en 1.8 sur 4 cœurs ; jugement : décision 47 | `rdtsc` permis aux processus (canal de temps accepté) |
+| 38 | 6.3 : « un verrou unique » en 1.8 ; 4.7 : « multi-fil partout » | verrou unique pour l'état des objets (séquentiel par choix : attribution des capacités) ; tout le reste par cœur ; attente du verrou mesurée | si l'attente domine sous charge, verrouillage plus fin (amendement sur mesure) |
+| 39 | format de l'image des binaires (6.4, « laissé au plan ») | `\silex\boot.img` : en-tête, 64 entrées de 64 octets, données alignées sur 4 Kio ; l'entrée 0 est `init` | aucun |
+| 40 | horloge monotone sur plusieurs cœurs : non dit | TSC supposé synchrone, écart contrôlé à l'arrivée de chaque cœur (> 100 µs : panique) | une machine au TSC non synchrone ne démarre pas en multi-cœur |
+
+- **Faits du matériel sur lesquels reposent les plans 1.4 à 1.8.**
+  Vérifiés sur des extraits du SDM d'Intel (volume 2, reproduits sur
+  felixcloutier.com) et sur les en-têtes de Linux, qui reflètent le SDM ;
+  le PDF du volume 3 n'a pas été consulté directement :
+  - `SYSCALL` : `rcx` ← `rip` suivant, `r11` ← `rflags`, `rflags` &=
+    ¬`IA32_FMASK` (0xC000_0084), `rip` ← `IA32_LSTAR` (0xC000_0082), `CS`
+    et `SS` tirés de `IA32_STAR[47:32]`, `rsp` non changé.
+  - `SYSRET` 64 bits : `#GP(0)` si `rcx` n'est pas canonique (levée à
+    l'anneau 0) ; `CS` = `STAR[63:48]` + 16, `SS` = `STAR[63:48]` + 8, RPL
+    forcé à 3 ; `rflags` = (`r11` & 0x3C_7FD7) | 2 ; NMI entre le
+    rechargement de `rsp` et `SYSRET` : à servir sur une pile de secours
+    (IST).
+  - `SWAPGS` échange `GS.base` et `IA32_KERNEL_GS_BASE` (0xC000_0102) ;
+    `IA32_FS_BASE` 0xC000_0100, `IA32_GS_BASE` 0xC000_0101,
+    `IA32_TSC_AUX` 0xC000_0103, `IA32_EFER` 0xC000_0080.
+  - `CR4` : PGE 7, OSFXSR 9, OSXMMEXCPT 10, UMIP 11, LA57 12, FSGSBASE
+    16, PCIDE 17, OSXSAVE 18, SMEP 20, SMAP 21. `CPUID.(7,0):EBX` :
+    FSGSBASE bit 0, SMEP bit 7, SMAP bit 20 ; `STAC`/`CLAC` : `#UD` à
+    CPL > 0 ou sans SMAP.
+  - `WRFSBASE` : `#UD` si `CR4.FSGSBASE` = 0 ; `#GP` sur une adresse non
+    canonique (même règle pour `wrmsr` de `FS_BASE`, d'où le contrôle de
+    `thread_set_tls`).
+  - `XSAVE`/`XRSTOR` : zone alignée sur 64 octets (`#GP` sinon), `#UD` si
+    `CR4.OSXSAVE` = 0 ; `XRSTOR` lève `#GP` si `XSTATE_BV` porte un bit
+    absent de `XCR0` ou si les octets 23:8 de l'en-tête ne sont pas nuls ;
+    `XSAVEOPT` peut omettre un état non modifié depuis le dernier `XRSTOR`
+    de la même zone.
+  - `INVLPG` invalide aussi les entrées globales de la page, quel que soit
+    le PCID ; sans effet sur une adresse non canonique.
+  - `ICR` de l'APIC : livraison INIT 0x500, SIPI 0x600, NMI 0x400, niveau
+    0x8000, affirmé 0x4000 ; en x2APIC, MSR = 0x800 + (registre >> 4)
+    (`ICR` = 0x830).
+  - Démarrage des cœurs (pratique de Linux) : INIT affirmé, 10 ms, INIT
+    retiré, deux SIPI (vecteur = adresse >> 12) espacés de 200 µs.
+  - Spéculation, d'après Linux (`msr-index.h`, `cpufeatures.h`,
+    `cpu/common.c`) : `SPEC_CTRL` 0x48 (IBRS 0, STIBP 1, SSBD 2,
+    BHI_DIS_S 10) ; `PRED_CMD` 0x49 (IBPB 0) ; `ARCH_CAPABILITIES` 0x10A
+    (RDCL_NO 0, IBRS_ALL 1, SSB_NO 4, MDS_NO 5, BHI_NO 20) ; `EFER` bit 21
+    (IBRS automatique d'AMD) ; `CPUID 0x8000_0008:EBX` (IBPB 12, IBRS 14,
+    STIBP 15, SSBD 24, SSB_NO 26) ; `CPUID.(7,0):EDX` bit 10 `MD_CLEAR` ;
+    liste blanche : AMD et Hygon de toute famille `NO_MELTDOWN`, et Linux
+    ne teste `RDCL_NO` qu'après cette liste. Le SDM et l'APM d'AMD n'ont
+    pas été consultés pour ces points.
+
+  **À vérifier** par le jalon qui s'en sert : PAT, écriture de l'entrée 4
+  à `WC` sans le protocole complet de changement (1.4) ; format exact de
+  l'adresse et de la donnée d'un message MSI (1.4) ; genres UEFI rangés
+  sous `Firmware` (1.4) ; SMEP, SMAP, UMIP, XSAVE, XSAVEOPT, AVX, `rdrand`
+  offerts par QEMU `-cpu max` sans KVM (1.5) ; `XSAVEOPT` après copie d'un
+  gabarit dans la zone d'un nouveau fil (1.5) ; sortie par défaut de
+  `x86_64-unknown-none` : exécutable statique indépendant de la position
+  (1.5) ; résolution et fuseau de `GetTime` sous OVMF (1.5) ; registre
+  `SELF IPI` (0x83F) et raccourci « soi-même » de l'`ICR` (1.6) ; coût
+  d'IBPB, `verw`, `wrmsr SPEC_CTRL` et `mov cr3` sous KVM (mesuré par
+  `spec: cost`, 1.5), qui décide si la cible de 1 µs tient avec IBPB
+  (1.6) ; emplacement mémoire de la DSDT sous OVMF (1.7) ; section du SDM
+  et délais de la séquence INIT-SIPI-SIPI, retrait d'INIT sur les
+  processeurs récents (1.8) ; écriture de l'`ICR` en xAPIC (haut puis
+  bas) et forme 64 bits en x2APIC (1.8) ; pages basses libres sous OVMF,
+  TSC synchrone entre vCPU, `rdtscp` offert, minuterie de l'APIC à la
+  même fréquence sur tous les cœurs (1.8) ; énumération
+  d'`IA32_ARCH_CAPABILITIES` par `CPUID.(7,0):EDX` bit 29, et bits 26, 27,
+  31 du même registre (IBRS/IBPB, STIBP, SSBD), repris de mémoire (1.5) ;
+  `CPUID.(7,2):EDX` bit 4 (`BHI_CTRL`), feuille `0x8000_0021:EAX` des bits
+  8 (IBRS automatique), 29 et 30 (`SRSO_NO`, `SRSO_USER_KERNEL_NO`), vus
+  comme mots de Linux, feuille à confirmer (1.5) ; séquence de purge de
+  l'historique des branches (BHI) et familles Intel concernées (1.5) ; bits
+  11:5 de `CR3` ignorés sans `PCIDE`, `NOFLUSH` réservé sans `PCIDE`, GDT
+  jamais écrite si les bits « accédé » sont levés (1.5) ; ce que QEMU
+  `max` sans KVM annonce : fabricant, `pcid`, `invpcid`,
+  `arch-capabilities`, `md-clear` (1.5 ; les fonctionnalités
+  `test-kpti-on` et `test-kpti-off` rendent les scénarios indépendants de
+  la réponse) ; retpolines en Rust stable, absentes (`-Zretpoline`
+  instable), à revérifier à chaque nouvelle chaîne épinglée (1.5) ; frères
+  SMT par `CPUID 0xB`/`0x1F`, `STIBP` compris dans l'IBRS amélioré
+  d'Intel, `CR4.PGE` basculé vide tous les PCID (1.8).
+- **Taille du noyau, projection révisée** (compte : Rust du binaire du
+  noyau, hors commentaires, lignes vides et tests) :
+
+| Jalon | Lignes ajoutées (au plus) | Total visé |
+|---|---|---|
+| 1.3 (fait) | — | ≈ 1 550 |
+| 1.4 | 1 100 | ≈ 2 650 |
+| 1.5 | 2 700 (dont ≈ 500 d'isolation et de spéculation) | ≈ 5 350 |
+| 1.6 | 1 000 | ≈ 6 350 |
+| 1.7 | 250 | ≈ 6 600 |
+| 1.8 | 1 250 (dont ≈ 150 d'isolation et SMT) | ≈ 7 850 |
+
+  La cible de moins de 10 000 lignes (2) reste tenue après l'ajout de
+  l'isolation des tables du noyau (+650 lignes en tout, marge restante
+  ≈ 2 150). La logique va dans treize crates nouvelles de `lib/` —
+  `abi`, `quota`, `slab`, `cap`, `memobj` (1.4), `cpufeat`, `uspace`,
+  `sched`, `bootimg` (1.5), `msg`, `interleave` (1.6), `manifest` (1.7),
+  `smp` (1.8) — et dans quatre crates existantes étendues : `elf`, `acpi`,
+  `boot-info`, `frame-alloc`. Relevé à 0.3.6 : 1 650 lignes.
 
 ### 6.4 Laissé au plan et au constructeur
 
@@ -1355,8 +1802,10 @@ de plusieurs Gio par processus, à vérifier au jalon 1.5.
 - Algorithme de l'allocateur de pages (bitmap, buddy…) et du tas —
   tranché au jalon 1.2 (6.3, « Mémoire du noyau »).
 - Disposition binaire exacte de `BootInfo`, des messages et du manifeste.
-- Numéros et signatures exacts des appels système.
-- Format de l'image mémoire des binaires utilisateur.
+- Numéros et signatures exacts des appels système — tranchés par les
+  plans des jalons 1.4 à 1.8 (4.4).
+- Format de l'image mémoire des binaires utilisateur — tranché (6.3,
+  décision 39).
 
 ## 7. Patrons de conception
 
@@ -1367,6 +1816,9 @@ garantie ou supprime un coût — jamais pour la forme (KISS, YAGNI) :
 | Patron | Où | Ce qu'il garantit |
 |---|---|---|
 | Capacité-objet | tout le système | pas d'autorité sans poignée |
+| Liste intrusive des poignées d'un objet | table de capacités (jalon 1.4) | une seule structure pour le compte de références, la destruction et la révocation ; aucune poignée ne survit à son objet |
+| Allocation par compte (slab par quota) | objets du noyau (jalon 1.4) | aucun processus n'épuise une ressource commune du noyau ; chaque octet est payé par un quota |
+| Exploration exhaustive des entrelacements, avec variante fausse | logique concurrente (`silex-interleave`, jalon 1.6) | une preuve de concurrence qui ne peut pas réussir à vide |
 | Types-états (*typestate*) | cycle de vie d'un processus, pages (libre / allouée / projetée), initialisation du matériel | un état invalide ne compile pas |
 | Types enveloppes (*newtype*) | adresses physiques et virtuelles, poignées, numéros de page, droits | impossible de confondre deux entiers |
 | RAII / gardes | verrous, pages, poignées, interruptions masquées | libération automatique, sans oubli |

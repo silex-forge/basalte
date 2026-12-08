@@ -1,0 +1,350 @@
+# Jalon 1.6 — messages, transfert de poignées, notifications liées, interruptions livrées
+
+**Objectif :** deux processus s'appellent par une `Endpoint` (appel
+synchrone, réponse, poignées transférées), un serveur attend messages et
+interruptions avec un seul fil, toute attente a une échéance, un appel
+orphelin revient avec `PeerClosed`, une autorisation se révoque par
+étiquette — et l'aller-retour d'un message est mesuré.
+
+**Conception :** [conception d'ensemble](../design/2026-12-07-silex-os-design.md)
+(4.2 « Identifier les clients », « Attendre plusieurs sources »,
+« Plusieurs fils sur un `Endpoint` », « Durée de vie et révocation »,
+« Interruptions » ; 4.3 ; 6.2 jalon 1.6 ; 6.3 « Pas de tas dans les
+chemins critiques », « Mort d'un processus », « Relance sans
+recâblage ») ; [README des spécifications](../design/README.md),
+sections 4 (règle d'attente vers le bas) et 7 (N4, N6, N15, N19) ;
+[étape 2](../design/2026-12-07-silex-etape-2-pilotes.md), sections 5.3,
+6.3, 8.3 ; [étape 3](../design/2026-12-07-silex-etape-3-fichiers-terminal.md),
+sections 9.1 et 13.6. Table des appels : [conception d'ensemble](../design/2026-12-07-silex-os-design.md), 4.4.
+
+**Version livrée :** 0.6.0 ; tâche k → 0.5.k (k = 1 à 7), tâche 8 →
+0.6.0. Versions locales.
+
+**Taille :** au plus 1 000 lignes de plus dans le noyau.
+
+## Ce que les jalons suivants attendent de ce jalon
+
+- `init` (1.7) garde l'`Endpoint` de chaque service avec `RECEIVE`, la
+  redonne au service relancé par `process_grant`, et attend la fin de ses
+  enfants sur une `Notification`.
+- Les pilotes (étape 2) attendent leur `Endpoint`, à laquelle leurs
+  `Notification` d'interruption sont liées, puis `interrupt_ack`.
+- `permd` (étape 3) révoque par `endpoint_revoke` ; `fs` sert plusieurs
+  fils en réception sur une même `Endpoint` (N19).
+- La mesure de l'aller-retour, refaite au jalon 1.8 sur plusieurs cœurs.
+
+## Contraintes générales
+
+Celles des jalons 1.4 et 1.5. En plus : **aucune allocation dans le
+chemin d'un message** (6.3) : un message ne passe jamais par un tampon
+du noyau ; la seule écriture possible dans le chemin est une page de
+table de poignées pour un transfert, débitée au receveur.
+
+## Décisions
+
+### Crates de logique
+
+| Crate | Dossier | Contenu |
+|---|---|---|
+| `silex-msg` | `lib/msg` | mot `info`, validation d'un message, files d'une `Endpoint` (appelants, receveurs), emplacement de réponse par fil, règles de transfert (tout ou rien), filtre de révocation, protocole « armé / en attente » d'une interruption, liaison notification ↔ `Endpoint` |
+| `silex-interleave` | `lib/interleave` | explorateur exhaustif d'entrelacements, en dépendance de développement des crates qui ont de la concurrence (voir plus bas) |
+
+### Forme d'un message
+
+- **Quatre mots en registres** (`mr0` à `mr3`) + **jusqu'à 256 octets**
+  + **jusqu'à 4 poignées** (4.3). Mot `info` (`silex-abi`) : bits 0 à 8
+  longueur en octets (≤ 256), bits 9 à 11 nombre de poignées (≤ 4),
+  bit 12 `DEADLINE` (`reply_receive` lit son échéance dans le tampon),
+  bit 13 `NOTIFICATION` (en sortie seulement : réveil par la notification
+  liée), bits 16 à 47 étiquette du protocole (libre) ; tout autre bit non
+  nul → `InvalidArgument`.
+- **Tampon de messages : une page par fil**, déclarée à `thread_create`
+  (1.5), que le noyau lit et écrit par la projection physique (page prise
+  à la déclaration, objet `Memory` tenu par le fil). Disposition :
+  octets 0 à 255 données ; 256 à 271 quatre poignées `u32` (à envoyer ;
+  à la réception, les poignées installées) ; 272 à 279 quatre masques de
+  droits `u16` (0 = garder les droits) ; 280 à 287 échéance de
+  `reply_receive` ; le reste appartient à `rt`. Raison : une seule copie,
+  du tampon de l'émetteur vers celui du receveur, sans `stac`/`clac`, sans
+  faute possible dans le chemin, sans tampon du noyau. Coût : une page
+  par fil, et un fil sans tampon déclaré ne peut ni appeler ni recevoir
+  (`BadState`). Les autres fils de l'émetteur peuvent modifier ses données
+  pendant la copie : le receveur valide sa copie, jamais le tampon de
+  l'émetteur (copier puis valider, 4.3).
+- **Registres** : `call(ep, info, mr0, mr1, mr2, mr3)` dans `rdi`, `rsi`,
+  `rdx`, `r10`, `r8`, `r9` ; retour : `rax` erreur, `rsi` `info` de la
+  réponse, `rdx`…`r9` ses mots. `receive(ep, échéance)` rend `rdi`
+  étiquette, `rsi` `info`, `rdx`…`r9` les mots. `reply(info, mr0…mr3)`
+  dans `rdi`…`r8`. `reply_receive(ep, info, mr0…mr3)` rend comme
+  `receive`.
+
+### Appel, réception, réponse
+
+- **Files d'une `Endpoint`** : appelants en attente (dans l'ordre
+  d'arrivée) et receveurs en attente (dans l'ordre d'arrivée, N19).
+  **Invariant : jamais les deux non vides à la fois.** Un appel trouve un
+  receveur → livraison ; sinon il attend, son message restant dans son
+  propre tampon (aucune copie avant la livraison).
+- **Emplacement de réponse par fil (N19)** : la livraison inscrit
+  l'appelant dans l'emplacement du fil receveur ; `reply` ne vaut que pour
+  lui (`BadState` s'il est vide). **Un fil qui reçoit de nouveau sans
+  avoir répondu libère son appelant précédent avec `PeerClosed`** : aucun
+  appelant n'attend jamais une réponse qui ne peut plus venir. Un fil peut
+  appeler un autre service en gardant son emplacement (règle d'attente
+  vers le bas).
+- **Réception** : une notification liée, si elle a des bits, passe avant
+  les messages (latence des interruptions) : `info` avec `NOTIFICATION`,
+  `mr0` = bits (effacés), étiquette 0. L'étiquette d'un message est celle
+  de la poignée `SEND` par laquelle il a été envoyé (N12), que le client ne
+  peut pas changer. Le bit `NOTIFICATION` remplace l'« étiquette réservée »
+  de la conception : les 2⁶⁴ étiquettes restent libres pour les serveurs.
+- **Échéances (N4)** : `receive(ep, échéance)` ; `reply_receive` lit
+  l'échéance à l'octet 280 du tampon si `DEADLINE` est levé ; même roue
+  et même règle que `wait` (1.5) : 0 = sans attendre (`WouldBlock`),
+  `u64::MAX` = sans échéance, sinon au plus un battement de retard,
+  jamais d'avance, `TimedOut`. `call` n'a pas d'échéance (la conception
+  n'en donne pas : le serveur répond toujours, ou meurt → `PeerClosed`).
+- **`PeerClosed` (N6 et 6.3)** : l'appelant est réveillé avec `PeerClosed`
+  quand (a) le fil qui a reçu son appel meurt, son processus meurt, ou
+  reçoit de nouveau sans répondre ; (b) il attend dans la file d'une
+  `Endpoint` dont le nombre de détenteurs de `RECEIVE` tombe à 0 ;
+  (c) l'`Endpoint` est détruite. Les receveurs en attente sur une
+  `Endpoint` détruite reçoivent `InvalidHandle`. Comme `init` garde
+  `RECEIVE` sur l'`Endpoint` de chaque service, un appel fait pendant une
+  relance attend le nouveau serveur (étape 2, 6.3) au lieu d'échouer.
+
+### Transfert de poignées
+
+- **Déplacement**, jamais copie implicite : chaque poignée transférée
+  exige `TRANSFER` ; elle quitte la table de l'émetteur au moment de la
+  livraison et arrive chez le receveur avec ses droits, réduits par le
+  masque de sa case (un masque qui ajoute un droit → `AccessDenied`), et
+  son étiquette. Qui veut garder sa poignée la duplique d'abord.
+- **Tout ou rien** : tout est vérifié (poignées valides, droits, place et
+  quota dans la table du receveur) avant le moindre changement. Un échec
+  laisse les deux tables intactes : l'appelant reçoit l'erreur
+  (`InvalidHandle`, `AccessDenied`, `TableFull`, `QuotaExceeded`) et le
+  receveur continue d'attendre sans rien voir.
+- Tant qu'un appel attend en file, ses poignées sont encore dans la table
+  de l'émetteur : `endpoint_revoke` et `object_destroy` les atteignent par
+  la liste des poignées de l'objet (1.4) — « y compris dans les messages
+  en file » (4.2) sans structure de plus ; la livraison échoue alors avec
+  `InvalidHandle` pour l'appelant.
+- Une réponse peut transférer des poignées aux mêmes conditions.
+
+### Chemin rapide (6.3 et 4.3)
+
+- `call` qui trouve un receveur en attente, **dont la bande est au moins
+  aussi prioritaire que le meilleur fil prêt du cœur** et dont le groupe
+  de budget n'est pas épuisé, et `reply`/`reply_receive` dont l'appelant
+  remplit les mêmes conditions : copie des mots et des octets, transfert
+  éventuel, puis bascule directe d'un fil à l'autre (changement de `CR3`
+  de la vue du noyau, avec `NOFLUSH` si l'espace a une case du cache de
+  PCID ; `FS_BASE` ; état étendu ; IBPB et remplissage du RSB, puisque
+  l'espace change — 1.5) sans passer par les files. `RSP0` est fixe par
+  cœur depuis 1.5 : rien à réécrire. Sinon, le
+  fil réveillé est mis en file et l'ordonnanceur choisit : le chemin
+  rapide ne contourne jamais une priorité.
+- Aucune allocation, aucun verrou autre que `KERNEL`, aucun accès à
+  l'espace utilisateur hors des deux pages de messages (projection
+  physique).
+
+### Notifications liées et interruptions livrées
+
+- **`notification_bind(notif, ep)`** : `RECEIVE` sur les deux ; une
+  notification liée à au plus une `Endpoint` et une `Endpoint` à au plus
+  une notification (`Busy`) ; `wait` sur une notification liée →
+  `BadState`. Déliée à la destruction de l'une ou de l'autre.
+- **`interrupt_bind(irq, notif, bits)`** : `RECEIVE` sur l'interruption,
+  `SEND` sur la notification ; une seule liaison (`Busy`).
+  **`interrupt_ack(irq)`** : `RECEIVE`.
+- **Gestionnaire d'interruption** (règle de 1.3 : ni allocation, ni
+  verrou) : fin d'interruption, puis, pour le vecteur, protocole
+  « armé / en attente » sur deux atomiques de la case du vecteur : si
+  `armé` est vrai, il le met à faux, ajoute les bits à la notification
+  (`fetch_or` sur son mot) et lève le bit du vecteur dans le masque
+  « vecteurs servis » du cœur ; sinon il lève `en attente`.
+  `interrupt_ack` remet `armé` à vrai, puis, si `en attente` était levé,
+  le baisse et signale aussitôt. Garanties (prouvées par modèle, plus
+  bas) : aucune interruption perdue, au plus un signal entre deux
+  acquittements.
+- **Réveils différés** : sur le chemin de sortie d'une interruption (qui
+  n'arrive que depuis le mode utilisateur ou le repos : le noyau tourne
+  interruptions masquées), le noyau prend `KERNEL` et sert le masque
+  « vecteurs servis » : réveil des fils en `wait` sur la notification ou
+  en `receive` sur l'`Endpoint` liée. Ce n'est plus le gestionnaire : il
+  n'y a aucun verrou tenu par le code interrompu sur ce cœur.
+- **`interrupt_trigger(irq)`** (fonctionnalité `debug-syscalls`, `MANAGE`)
+  : auto-IPI du vecteur de l'interruption (registre `SELF IPI`, MSR
+  0x83F, en x2APIC ; `ICR` avec le raccourci « soi-même » en xAPIC).
+  C'est l'« interruption déclenchée par logiciel » de 4.2.
+
+### Révocation par étiquette (N15)
+
+`endpoint_revoke(ep, masque, valeur)` (`MANAGE`) parcourt la liste des
+poignées de l'`Endpoint` (1.4) et vide toute poignée qui porte `SEND`
+sans `RECEIVE` ni `MANAGE` et dont `étiquette & masque == valeur` ; rend
+le nombre vidé. **Coût écrit** : O(poignées de l'`Endpoint`), environ
+20 ns chacune (à mesurer), sans rien parcourir d'autre ; c'est aussi la
+latence ajoutée aux interruptions (noyau non préemptible). L'étape 3
+révoque à la main de l'utilisateur : accepté.
+
+### Concurrence et preuves par modèle
+
+- **Pas de `loom`** : ce serait la première dépendance tierce de
+  l'arbre, et le noyau comme `xtask` n'en ont aucune (README des
+  spécifications, section 8). **`silex-interleave`** (sans `unsafe`,
+  dépendance de développement seulement) explore **tous** les
+  entrelacements d'un modèle écrit en pas atomiques : chaque fil est une
+  machine à états ; l'explorateur parcourt en profondeur avec ensemble des
+  états vus, vérifie un invariant à chaque état, détecte les
+  interblocages (aucun fil ne peut avancer et tous n'ont pas fini) et
+  contrôle une condition de fin (vivacité bornée : aucun fil bloqué alors
+  que sa condition de réveil est vraie). Deux modes de mémoire : cohérence
+  séquentielle, et **x86-TSO** (un tampon d'écritures FIFO par fil, vidé
+  à tout pas, vidé d'office par les opérations verrouillées et `mfence`),
+  le modèle réel du processeur visé. Le modèle mémoire faible de C11
+  (et donc d'aarch64) n'est pas exploré : un portage devra refaire ces
+  preuves.
+- **Modèles de ce jalon** (dans les tests de `silex-msg`) : gestionnaire
+  contre `interrupt_ack` (aucune perte, au plus un signal par
+  armement) ; gestionnaire et réveil différé contre `wait` et `receive`
+  (aucun réveil perdu, y compris quand l'interruption arrive entre le
+  contrôle « rien en attente » et l'endormissement — sur un cœur, ce cas
+  se réduit à l'arrivée dans `sti; hlt`).
+
+## Appels système introduits
+
+`endpoint_revoke` (41), `call` (42), `receive` (43), `reply` (44),
+`reply_receive` (45), `notification_bind` (51), `interrupt_bind` (61),
+`interrupt_ack` (62), `interrupt_trigger` (73, `debug-syscalls`). Table :
+conception d'ensemble.
+
+## Ajouts au noyau livrés
+
+| N° | Interface exacte |
+|---|---|
+| N4 | `receive(ep, échéance_ns)` ; `reply_receive` : échéance à l'octet 280 du tampon si `info.DEADLINE` ; `TimedOut` (`wait` : depuis 1.5) |
+| N6 | `PeerClosed` dans les cas (a), (b), (c) ci-dessus |
+| N15 | `endpoint_revoke(ep, masque, valeur) → nombre` |
+| N19 | receveurs servis dans l'ordre d'arrivée ; un emplacement de réponse par fil ; `reply` vise le dernier appel reçu par le fil ; une nouvelle réception libère l'appelant précédent (`PeerClosed`) |
+
+## Sortie série attendue
+
+Après `init: started` et les lignes du jalon 1.5, avant
+`init: all checks passed` :
+
+```
+ping: sending 1
+pong: received 1, replying 2
+ping: received 2
+transfer: 4 handles moved, rights reduced
+multi: 3 receivers served 30 calls
+notify: interrupt woke server
+timeout: ok
+peer: closed ok
+revoke: 3 handles closed (1 queued)
+```
+
+`ping` et `pong` sont deux binaires de l'image de démarrage, lancés par
+l'`init` de test (sans manifeste avant 1.7). Le scénario `ipc-bench`
+ajoute `ipc: round trip <n> ns (median of 100000, kpti <on|off>, pcid
+<on|off>, ibpb <on|absent>)`. Comme tous les scénarios depuis 1.5,
+ceux de ce jalon tournent dans les deux modes (`@kpti`, `@flat`). Les
+indices de poignées lus dans le tampon de messages et leur nombre
+passent par `IndexClamp` (Spectre v1, 1.5).
+
+## Mesure de l'aller-retour (cible : < 1 µs)
+
+Mesurée à **ce jalon**, puis de nouveau au jalon 1.8. Scénario
+`ipc-bench` (exécuté seul, QEMU avec KVM, `-smp 1`) : deux sondes,
+client et serveur, dans deux processus de même bande ; le serveur tourne
+en `reply_receive` ; le client fait 1 000 appels de chauffe puis 100 000
+`call` de 8 octets sans poignée, chacun encadré par `rdtsc` (lu en mode
+utilisateur) ; la conversion en ns se fait par `clock_now` lu avant et
+après la série. Médiane écrite et consignée dans le CHANGELOG ; sans KVM
+la ligne est écrite mais non interprétée.
+
+**Deux modes, deux chiffres.** `ipc-bench` est exécuté avec
+`test-kpti-off` puis avec `test-kpti-on` ; la ligne porte le mode et les
+protections actives : `ipc: round trip <n> ns (median of 100000, kpti
+<on|off>, pcid <on|off>, ibpb <on|absent>)`, suivie de la ligne
+`spec: cost …` de 1.5 (fonctionnalité `bench`), qui donne le prix de
+chaque primitive pour expliquer l'écart. Coût attendu du mode isolé, avec
+PCID : quatre écritures de `CR3` de plus par aller-retour (entrée et
+sortie de chacun des deux appels), sans vidage du TLB grâce au cache de
+PCID ; ordre de 0,1 à 0,3 µs, à mesurer. Sans PCID : chaque entrée et
+chaque sortie vident le TLB, aller-retour de plusieurs µs attendu.
+IBPB, dans les deux modes : deux par aller-retour (client → serveur →
+client), prix lu sur `spec: cost`.
+
+**Jugement de la cible**, non bloquante (2) : moins de 1 000 ns **sur un
+processeur immunisé contre Meltdown** (mode `kpti off` naturel, toutes
+les autres protections actives, IBPB compris). Le chiffre du mode isolé
+est consigné à côté, sans cible. Conflit sécurité / performance nommé :
+si IBPB seul fait manquer la cible, la cible est déclarée manquée et
+consignée ; aucune protection n'est retirée pour l'atteindre. Sur un
+processeur AMD qui reçoit l'IBPB à chaque entrée (`ret ibpb-entry`,
+1.5), la cible n'est pas jugée.
+
+## Preuves
+
+- **Hôte et Miri** : `silex-msg` — `info` (bits inconnus, longueur 257,
+  5 poignées refusés) ; invariant des files ; ordre d'arrivée des
+  receveurs (N19) ; emplacement de réponse : seconde réception →
+  `PeerClosed` de l'appelant précédent ; transfert tout ou rien (chaque
+  cause d'échec laisse les deux tables identiques) ; masque qui ajoute un
+  droit refusé ; filtre de révocation (poignées de serveur jamais
+  touchées) ; priorité de la notification liée.
+- **Modèles** (`silex-interleave`, tests de l'hôte, hors Miri sauf des
+  versions réduites) : ceux ci-dessus, en cohérence séquentielle et en
+  x86-TSO ; chacun accompagné d'une variante volontairement fausse
+  (ordre des deux atomiques inversé) que l'explorateur **doit** rejeter
+  — preuve que le modèle voit l'erreur.
+- **Scénarios QEMU**, avec et sans KVM :
+
+| Scénario | Ce qu'il prouve | Comment une mise en œuvre fausse échoue |
+|---|---|---|
+| `boot` (modifié) | les lignes ci-dessus | `ping:`/`pong:` manquantes si la livraison ou la réponse se perd ; `transfer:` refuse un nombre ou des droits faux (`FAILED`) ; `multi:` compte les réponses reçues par chaque appelant (une réponse au mauvais appelant → `FAILED`) ; `notify:` délai dépassé si le réveil différé manque ; `timeout:` borne `TimedOut` entre 30 et 60 ms pour une échéance de 30 ms (en avance → `FAILED`) ; `peer:` le serveur est tué entre `receive` et `reply` : sans N6, le client attend jusqu'au délai ; `revoke:` 3 poignées étiquetées dans 2 processus et une poignée en file : compte faux ou poignée encore utilisable → `FAILED` |
+| `ipc-bench` (nouveau, exécuté seul, deux fois : `test-kpti-off` et `test-kpti-on`) | les deux mesures ci-dessus sont produites, chacune avec son mode | ligne absente ; mode écrit différent du mode forcé : `FAILED` |
+| `irq-storm` (nouveau, fonctionnalité de la sonde) | 10 000 `interrupt_trigger` sans attendre l'acquittement : le serveur voit au moins un signal par acquittement et jamais deux signaux sans acquittement entre eux | perte : le serveur attend jusqu'au délai ; double signal : `FAILED` |
+
+## Tâches
+
+1. `silex-msg` : `info`, disposition du tampon, files, emplacements de
+   réponse, transfert, filtre de révocation (tests d'abord).
+2. `call`, `receive`, `reply`, `reply_receive` par les files, transfert
+   de poignées ; `ping` et `pong` ; lignes `ping:`/`pong:`/`transfer:`.
+3. Chemin rapide ; `multi:` (N19).
+4. Échéances de `receive` et `reply_receive` ; `PeerClosed` (a, b, c) ;
+   `timeout:`, `peer:`.
+5. `silex-interleave` (explorateur, modes SC et x86-TSO, ses propres
+   tests sur des modèles classiques : Peterson correct en SC et faux en
+   TSO) ; `notification_bind`, `interrupt_bind`, `interrupt_ack`,
+   `interrupt_trigger`, réveils différés et leurs modèles ; `notify:`,
+   `irq-storm`.
+6. `endpoint_revoke` ; `revoke:`.
+7. Scénario `ipc-bench` dans les deux modes ; mesures consignées avec
+   `spec: cost` ; jugement de la cible sur le chiffre `kpti off`.
+8. Manuel (guide du développeur : messages, schéma d'un appel avec le
+   chemin rapide, transfert ; référence : `info`, tampon, erreurs),
+   README, conception (4.2, 4.3, 6.1, 6.2, 6.3), version 0.6.0.
+
+## Laissé aux jalons suivants
+
+- Manifeste, supervision et relance (1.7).
+- Livraison des interruptions et attente sur plusieurs cœurs (1.8 : la
+  liaison d'un vecteur à une notification doit alors attendre qu'aucun
+  gestionnaire ne la lise encore avant de la défaire).
+- Envoi sans réponse (`send`) : non prévu ; l'asynchrone passe par les
+  notifications et la mémoire partagée (4.3).
+- Échéance sur `call` : non prévue.
+
+## À vérifier
+
+- Registre `SELF IPI` du x2APIC (MSR 0x83F, vecteur en bits 7:0) et
+  raccourci « soi-même » de l'`ICR` en xAPIC (bits 19:18 à 01) : SDM
+  vol. 3A, chapitre de l'APIC ; repris de mémoire.
+- Coût d'IBPB sous KVM sur la machine de développement : décide si la
+  cible de 1 µs tient avec IBPB à chaque changement d'espace (la
+  décision de le garder ne dépend pas de la réponse).

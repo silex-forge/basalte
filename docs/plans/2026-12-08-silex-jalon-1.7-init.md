@@ -1,0 +1,218 @@
+# Jalon 1.7 — `init`, manifeste, surveillance et relance
+
+**Objectif :** `init` devient le premier processus réel : il lit un
+manifeste compilé, crée l'`Endpoint` de chaque service, lance les
+services de l'image de démarrage avec exactement les capacités déclarées,
+les surveille et les relance selon leur politique. Le scénario complet
+de la conception (6.1) passe.
+
+**Conception :** [conception d'ensemble](../design/2026-12-07-silex-os-design.md)
+(4.1, 4.5 « `init` », 6.1, 6.2 jalon 1.7, 6.3 « Mort d'un processus »,
+« Relance sans recâblage », 7 « Supervision ») ;
+[README des spécifications](../design/README.md), sections 5
+(« séquentiel par choix ») et 7 (N10) ;
+[étape 2](../design/2026-12-07-silex-etape-2-pilotes.md), sections 3,
+6.3 et 13 (N10) ; [étape 3](../design/2026-12-07-silex-etape-3-fichiers-terminal.md),
+section 6 (format du manifeste). Table des appels : [conception d'ensemble](../design/2026-12-07-silex-os-design.md), 4.4.
+
+**Version livrée :** 0.7.0 ; tâche k → 0.6.k (k = 1 à 5), tâche 6 →
+0.7.0. Versions locales.
+
+**Taille :** au plus 250 lignes de plus dans le noyau (N10) ; `init`
+lui-même vise moins de 1 200 lignes, sa logique pure étant dans
+`silex-manifest`.
+
+## Ce que les étapes suivantes attendent de ce jalon
+
+- Le format binaire du manifeste et sa compilation par `xtask` : l'étape 2
+  y ajoute `devmgr` et les genres de capacités matérielles, l'étape 3 la
+  forme texte complète (`silex-manifest`), le démarrage en deux temps et
+  le bloc de démarrage.
+- La relance sans recâblage : `init` garde l'`Endpoint` de chaque
+  service.
+- Les tables ACPI de `init` (N10), que `devmgr` reçoit à l'étape 2.
+
+## Contraintes générales
+
+Celles des jalons précédents. `init` est un binaire `no_std` sur
+`user/sys`, sans dépendance tierce (base de confiance la plus petite
+possible), **à un seul fil par choix** : l'ordre de démarrage et
+l'attribution des capacités sont l'argument de correction (README des
+spécifications, 5) ; la sécurité et le déterminisme l'emportent sur la
+performance, et `init` ne fait presque rien une fois le système lancé.
+
+## Décisions
+
+### Manifeste (`silex-manifest`, `lib/manifest`)
+
+- **Source texte** : le format de l'étape 3 (6.1), dont ce jalon lit le
+  sous-ensemble utile : sections `[nom]`, `source = boot:<entrée>`,
+  `after = [...]`, `caps = [...]`, `quota = <n>K|M|G`, `priority =
+  kernel|service|session|app`, `budget = <temps>/<période>`, `restart =
+  <n>/<durée>` ou `never`, `role = check` (voir plus bas). Le lecteur
+  texte vit dans la crate (sans `unsafe`, testé sur l'hôte, y compris par
+  des entrées mutées par un générateur déterministe) et ne tourne que
+  dans `xtask`.
+- **Compilé à la construction** en table binaire validée (étape 3, 6.1) :
+  `init` ne contient aucun lecteur de texte. Erreur de construction pour :
+  clé ou genre de capacité inconnus, source absente de l'image, cycle
+  dans `after`, service sans `restart`, quota inférieur au minimum du
+  noyau (4 pages + binaire), somme des quotas supérieure à une borne
+  déclarée en tête (`[system] reserve`), plus de 63 services. La table
+  est l'entrée `manifest` de l'image de démarrage ; `init` la valide de
+  nouveau en la lisant (version, bornes, indices) et s'arrête avec un
+  code d'échec si elle est fausse — jamais une panique.
+- **Genres de capacités à ce jalon** : `receive` (implicite : l'`Endpoint`
+  du service, créée par `init`), `endpoint:<service>` (`SEND` étiqueté
+  vers un service, étiquette = numéro du client dans le manifeste),
+  `acpi` (N10), `device-root`, `dma`, `irq-root`, `framebuffer` (ces
+  quatre-là pour `devmgr` à l'étape 2 ; refusés pour un service de bande
+  `app`). L'étape 3 ajoute `fs:…`, `manage:…`, `log`, `registry:…`.
+- **Indices** : faute du bloc de démarrage (étape 3), un service reçoit
+  ses capacités aux indices 2, 3, … dans l'ordre suivant : son `receive`
+  d'abord s'il en a un, puis `caps` dans l'ordre écrit (1 reste le
+  processus lui-même). Le fil initial reçoit dans `rdi` le nombre de
+  relances déjà faites. L'étape 3 remplace cette convention par les
+  capacités nommées du bloc de démarrage.
+
+### Lancement d'un service
+
+- `init` charge l'ELF depuis l'image de démarrage (sa capacité 6) en
+  espace utilisateur, avec `silex-elf` : une `Memory` par segment
+  **débitée au compte de l'enfant** (`memory_create(…, charge_to =
+  enfant)`, 1.4), copie, relocations, texte projeté RX (scellé), pile de
+  64 Kio sous une page de garde, tampon de messages ; adresses tirées par
+  `rdrand` (sans `rdrand` : TSC, et `init: weak entropy` une fois).
+  Puis `process_create(quota, bande, notif_fin, 1 << i)`,
+  `process_set_budget` si déclaré, `process_grant` de chaque capacité
+  (droits réduits au strict nécessaire : `RECEIVE` sans `MANAGE` pour le
+  `receive`), `thread_create`, `process_start`. Le code de lancement est
+  écrit pour être extrait tel quel dans `silex-spawn` à l'étape 3.
+- **Ordre** : tri topologique de `after`, calculé à la construction ;
+  `init` lance un service quand ceux qu'il suit ont démarré (processus
+  lancé — pas encore « prêt » : il n'y a pas de protocole de disponibilité
+  à l'étape 1 ; un appel fait trop tôt attend dans la file, l'`Endpoint`
+  existant déjà).
+
+### Surveillance et relance
+
+- **Boucle d'événements** : `init` attend sur une seule `Notification`
+  de fin, liée à rien, un bit par service (d'où 63 services au plus ;
+  le bit 63 sert aux échéances internes). Réveil → `process_status` de
+  chaque service dont le bit est levé.
+- **Relance sans recâblage** (6.3) : `init` garde l'`Endpoint` de chaque
+  service avec tous ses droits ; à la relance, nouveau processus et
+  nouveau `process_grant` du `RECEIVE` ; les poignées `SEND` des clients
+  ne changent pas, et un appel fait pendant la relance attend le nouveau
+  serveur (`init` tenant `RECEIVE`, la file n'est jamais orpheline).
+- **Politique `restart = n/durée`** : au plus `n` relances dans une
+  fenêtre glissante de `durée` (logique pure dans `silex-manifest`,
+  testée sur l'hôte). Relance immédiate. Au-delà : `init: <service>
+  failed, giving up`, et **`init` ferme sa poignée de l'`Endpoint`** :
+  plus aucun détenteur de `RECEIVE`, les appelants en file et à venir
+  reçoivent `PeerClosed` (6.3) au lieu d'attendre toujours.
+- **Lignes** : sur une faute ou une mort tuée, `init: <service> crashed,
+  restarting` ; sur une sortie avec un code non nul, `init: <service>
+  exited (<code>), restarting` ; une sortie à 0 d'un service n'est pas
+  relancée.
+- **Mode vérification** : un service `role = check` est un test. Quand
+  tous les services `check` se sont terminés avec 0, `init` écrit
+  `init: all checks passed` et se termine avec 0 (le noyau arrête alors
+  QEMU, 1.5) ; si l'un se termine autrement, `init: check <service>
+  failed` et code d'échec. Un manifeste sans service `check` (le système
+  réel) ne finit jamais.
+- `init` n'a pas de relance : sa mort est la fin du système (1.5).
+
+### Tables ACPI pour `init` (N10)
+
+- `silex-acpi` apprend à énumérer **toutes** les tables de la XSDT (et la
+  DSDT désignée par la FADT) : en-tête lu, longueur bornée à 1 Mio, somme
+  de contrôle ; une table malformée est sautée et dite
+  (`acpi: table at <adresse> skipped (<raison>)`), jamais une panique ;
+  64 tables au plus.
+- **Le noyau copie** la RSDP, la XSDT et ces tables dans une `Memory`
+  neuve (débitée au compte d'`init`), précédée d'un index (signature,
+  adresse physique d'origine, décalage, longueur), et la donne à `init`
+  avec `READ` et `MAP` seulement (indice 7). Écart à la lettre de N10
+  (« une `Memory` couvrant les pages ») : une projection des pages
+  d'origine exposerait aussi la mémoire vive voisine des tables dans les
+  mêmes pages ; la copie n'expose rien d'autre. La sécurité l'emporte ;
+  coût : quelques dizaines de Kio copiés une fois, et les adresses
+  physiques des tables passent par l'index (`silex-acpi` lit la copie par
+  son trait `PhysicalMemory`, sans changement).
+
+## Sortie série attendue
+
+Le scénario `boot` donne exactement la suite de la conception (6.1),
+précédée des lignes du noyau :
+
+```
+…
+caps: ok
+cpu: smep smap, xsave <n> bytes
+user: init entered at <n> ms
+init: started
+ping: sending 1
+pong: received 1, replying 2
+ping: received 2
+init: pong crashed, restarting
+pong: started (restart 1)
+init: all checks passed
+```
+
+Manifeste du scénario (`user/init/manifests/boot.silex`) : `pong`
+(`receive`, `restart = 5/30s`, plante juste après sa première réponse
+quand `rdi` vaut 0), `ping` (`endpoint:pong`, `role = check` : appelle
+deux fois, vérifie les deux réponses, se termine avec 0). L'ordre est
+déterministe sur un cœur : la réponse bascule directement vers `ping`
+(1.6), qui écrit sa ligne et rappelle avant que `pong` ne reprenne la
+main et ne plante. Les lignes des sondes des jalons 1.5 et 1.6 passent au
+scénario `probes`.
+
+## Preuves
+
+- **Hôte et Miri** : `silex-manifest` (chaque erreur de construction,
+  cycle, entrées mutées : jamais de panique ; aller-retour texte → binaire
+  → lecture ; fenêtre glissante de relance : `n` relances permises, la
+  suivante refusée, permise de nouveau quand la fenêtre a glissé) ;
+  `silex-acpi` (énumération, table sautée, borne de 64, DSDT de la FADT).
+- **Scénarios QEMU**, avec et sans KVM :
+
+| Scénario | Ce qu'il prouve | Comment une mise en œuvre fausse échoue |
+|---|---|---|
+| `boot` (modifié) | la suite de 6.1 : démarrage, mode utilisateur, appels, messages avec transfert de capacité (le `SEND` de `ping`), isolation (la faute de `pong` ne touche ni `ping` ni `init`), relance sans recâblage (le second appel de `ping` aboutit sur la même poignée) | relance qui recrée l'`Endpoint` : le second appel de `ping` rend `PeerClosed` → `ping` sort avec 1 → `init: check ping failed` |
+| `probes` (nouveau) | les lignes des jalons 1.5 et 1.6, lancées par un manifeste de sondes | comme aux jalons 1.5 et 1.6 |
+| `restart-limit` (nouveau) | `pong` plante à chaque démarrage, `restart = 3/30s` : trois relances, `init: pong failed, giving up`, puis `ping` reçoit `PeerClosed` (`ping: peer closed`) et se termine avec 0 | `init` qui garde l'`Endpoint` après l'abandon : `ping` attend jusqu'au délai ; relances sans borne : `init: pong crashed` plus de 3 fois (`max_count`) |
+| `acpi-ro` (dans `probes`) | une sonde qui reçoit `acpi` trouve la MADT dans la copie (même APIC local que le noyau), et sa projection en écriture est refusée (`AccessDenied`) | projection inscriptible permise ou MADT introuvable : `FAILED` |
+| `manifest-errors` (tests de `xtask`, sans QEMU) | chaque erreur de manifeste arrête la construction avec un message nommé | construction réussie : test rouge |
+
+## Tâches
+
+1. `silex-acpi` : énumération des tables ; N10 dans le noyau (copie,
+   index, capacité 7 d'`init`).
+2. `silex-manifest` : lecteur du sous-ensemble texte, validation,
+   format binaire, fenêtre de relance ; compilation par `xtask`, entrée
+   `manifest` de l'image ; tests `manifest-errors`.
+3. `init` réel : lecture de la table, lancement des services (ELF en
+   espace utilisateur, compte de l'enfant, capacités), ordre `after`.
+4. Surveillance, politique de relance, abandon qui ferme l'`Endpoint` ;
+   mode vérification.
+5. Manifestes `boot`, `probes`, `restart-limit` ; une image de démarrage
+   par manifeste dans `xtask` ; scénarios.
+6. Manuel (guide de l'administrateur : manifeste, relance, lignes
+   d'`init` ; guide du développeur : écrire un service de l'étape 1),
+   README, conception (4.5, 6.1, 6.2), version 0.7.0.
+
+## Laissé aux étapes suivantes
+
+- Bloc de démarrage et capacités nommées, démarrage en deux temps, forme
+  texte lue sur disque (étape 3).
+- `devmgr`, et les capacités matérielles réellement données (étape 2).
+- Protocole « service prêt » : non prévu ; l'attente en file suffit.
+- Affinité déclarée dans le manifeste (`cpus = …`) : jalon 1.8.
+
+## À vérifier
+
+- Sous OVMF, la DSDT désignée par la FADT est-elle en mémoire
+  `AcpiReclaimable` ou `AcpiNvs` (lisible par la projection physique) ?
+  Une table hors mémoire vive est sautée et dite, sans échec.

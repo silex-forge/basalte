@@ -18,7 +18,7 @@ sable). Tout le système est localisable et multi-fil partout où c'est
 possible ; quand deux exigences s'opposent, l'ordre tranche : sécurité,
 performance, légèreté, qualité, stabilité, beauté.
 
-**État : 0.3.6 — jalon 1.3 terminé.** Les jalons 1.1 (démarrage), 1.2
+**État : 0.3.7 — jalon 1.3 terminé.** Les jalons 1.1 (démarrage), 1.2
 (mémoire du noyau) et 1.3 (exceptions, interruptions, minuterie), premiers
 des huit de l'étape 1, sont terminés : 0.1.0 est publiée sur GitHub,
 0.2.5 (fin du jalon 1.2), 0.3.0 (fin du jalon 1.3) et les autres
@@ -121,7 +121,7 @@ particuliers) :
 ```text
 BdsDxe: loading Boot0002 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
 BdsDxe: starting Boot0002 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
-silex 0.3.6
+silex 0.3.7
 memory: 249 MiB usable
 paging: lower half unmapped
 paging: physmap aliases checked (27 pages)
@@ -228,11 +228,11 @@ répartis :
 | 1.1 | Espace de travail, `xtask`, chargeur UEFI et menu de démarrage, noyau qui écrit sur le port série, banc de test QEMU | fait (version 0.1.0, publiée) |
 | 1.2 | Allocateur de pages physiques, tables de pages, tas du noyau | fait (version 0.2.5, locale) |
 | 1.3 | GDT, IDT, exceptions, APIC local, minuterie | fait (version 0.3.0, locale) |
-| 1.4 | Objets du noyau, table de capacités, quotas ; étiquettes de 64 bits, `handle_info`, modes de cache, arène DMA, message MSI, comptes de pages (N1–N3, N7, N9, N11, N12) | à faire |
-| 1.5 | Mode utilisateur, appels système, processus, ordonnanceur ; heure UTC, budget de processeur, priorités, stockage local aux fils, attente par adresse (N5, N8, N11, N13, N16–N18) | à faire |
-| 1.6 | Messages, mémoire partagée, notifications, interruptions ; échéances, `PeerClosed`, révocation par étiquette, plusieurs fils en réception (N4, N6, N15, N19) | à faire |
-| 1.7 | `init`, manifeste, surveillance et relance ; tables ACPI pour `init` (N10) | à faire |
-| 1.8 | Plusieurs cœurs (SMP) ; affinité, interruptions dirigées (N3, N14) | à faire |
+| 1.4 | Objets du noyau, table de capacités, quotas ; étiquettes de 64 bits, `handle_info`, modes de cache, arène DMA, message MSI, espaces d'adressage sans fil, comptes de pages (N1–N3, N7, N9, N11, N12) | plan écrit, à faire |
+| 1.5 | Mode utilisateur, appels système, processus, ordonnanceur, notifications ; isolation des tables du noyau et protections contre l'exécution spéculative ; heure UTC, budget de processeur, priorités, stockage local aux fils, attente par adresse (N5, N8, N11, N13, N16–N18) | plan écrit, à faire |
+| 1.6 | Messages, notifications liées, interruptions livrées ; échéances, `PeerClosed`, révocation par étiquette, plusieurs fils en réception (N4, N6, N15, N19) | plan écrit, à faire |
+| 1.7 | `init`, manifeste, surveillance et relance ; tables ACPI pour `init` (N10) | plan écrit, à faire |
+| 1.8 | Plusieurs cœurs (SMP) ; affinité, interruptions dirigées (N3, N14) | plan écrit, à faire |
 
 **Publication.** Seule la version 0.1.0 est publiée sur GitHub. Rien
 d'autre n'y est poussé avant que le bureau fonctionne (fin du jalon 6.8) :
@@ -355,7 +355,17 @@ manuel à jour), vérifiée par la porte de qualité locale.
   [1.1](docs/plans/2026-12-07-silex-jalon-1.1-demarrage.md),
   [1.2](docs/plans/2026-12-07-silex-jalon-1.2-memoire.md) et
   [1.3](docs/plans/2026-12-07-silex-jalon-1.3-interruptions.md)
-  (exceptions, interruptions, minuterie) : faits.
+  (exceptions, interruptions, minuterie) : faits ;
+  [1.4](docs/plans/2026-12-08-silex-jalon-1.4-objets-capacites.md)
+  (objets et capacités),
+  [1.5](docs/plans/2026-12-08-silex-jalon-1.5-processus-ordonnanceur.md)
+  (processus et ordonnanceur),
+  [1.6](docs/plans/2026-12-08-silex-jalon-1.6-messages.md) (messages),
+  [1.7](docs/plans/2026-12-08-silex-jalon-1.7-init.md) (`init`) et
+  [1.8](docs/plans/2026-12-08-silex-jalon-1.8-plusieurs-coeurs.md)
+  (plusieurs cœurs) : écrits, à faire. Les nombres qu'ils figent (appels
+  système, erreurs, droits) et les décisions qu'ils prennent sont portés
+  dans la conception d'ensemble (4.2 à 4.6, 6.2, 6.3).
 - [Journal des versions](CHANGELOG.md).
 
 ## Licence

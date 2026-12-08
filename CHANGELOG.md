@@ -1,5 +1,42 @@
 # Changelog
 
+## 0.3.7 — 2026-12-08 · « Plans des jalons 1.4 à 1.8 »
+
+- **Plans** : les plans des jalons 1.4 (objets et capacités), 1.5
+  (processus et ordonnanceur), 1.6 (messages), 1.7 (`init`) et 1.8
+  (plusieurs cœurs) rejoignent `docs/plans/`. Le plan 1.4 numérote ses
+  versions à partir de 0.3.8.
+- **Conception d'ensemble amendée** pour dire la même chose que les
+  plans : types, droits (tableau par type), genres de `Memory` et
+  d'`Interrupt`, capacités de départ d'`init` et espace de capacités
+  (poignée `u32` à génération, liste des poignées de chaque objet, coûts
+  de la révocation, objets sur des pages de slab par compte) en 4.2 ;
+  disposition des messages (quatre mots, mot `info`, page de messages par
+  fil) en 4.3 ; table des 42 appels système, convention de registres,
+  échéances, erreurs, `ThreadSpec`, codes de sortie réservés en 4.4 ;
+  isolation des tables du noyau (contre Meltdown) et protections contre
+  l'exécution spéculative au jalon 1.5, liste des expositions acceptées
+  en 4.6 ; `silex-interleave` à la place de `loom` en 4.7 ; ordre de
+  dépendance des jalons et nouvelle répartition (`Interrupt`, `Memory`
+  dérivée, processus sans fil en 1.4 ; `Notification` en 1.5) en 6.2 ;
+  lignes ajoutées à 6.1, faits du matériel vérifiés et « à vérifier »,
+  projection révisée de la taille du noyau en 6.3 ; trois patrons en 7.
+  Les 47 silences ou contradictions tranchés par les plans y figurent,
+  chacun dans la section qu'il amende, avec sa décision et son coût.
+- README des spécifications : `loom` remplacé par `silex-interleave`.
+- README (feuille de route, plans) et guide du développeur (appels
+  système prévus, marqués comme tels ; jalons ; tests de concurrence)
+  mis à jour.
+- **Mesures non reprises à 0.3.6**, relevées sur ce commit (code du noyau
+  inchangé depuis 0.3.6) :
+  - noyau (`kernel/src`) : 2 711 lignes de Rust, dont 1 650 hors
+    commentaires et lignes vides (2 536 et 1 552 à la 0.3.0) ;
+  - `kernel.elf` : 111 576 octets (109 Kio) ; chargeur `BOOTX64.EFI` :
+    83 968 octets (82 Kio) ;
+  - scénario `boot` (`cargo xtask test boot`, artefacts déjà construits) :
+    1,5 à 2,5 s avec KVM, 1,1 s sans ;
+  - `frames: 63542 free of 63542`, avec et sans KVM.
+
 ## 0.3.6 — 2026-12-08 · « Ce que les jalons suivants reprendront »
 
 - **Conception, 6.3** : liste de ce que les jalons 1.5 et 1.8 devront
