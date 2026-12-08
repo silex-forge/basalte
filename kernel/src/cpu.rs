@@ -135,6 +135,65 @@ pub fn cpuid(leaf: u32) -> CpuidResult {
     __cpuid_count(leaf, 0)
 }
 
+/// `CPUID` de la feuille `leaf`, sous-feuille `sub`.
+pub fn cpuid_sub(leaf: u32, sub: u32) -> CpuidResult {
+    __cpuid_count(leaf, sub)
+}
+
+/// Valeur de `CR0`.
+pub fn cr0() -> u64 {
+    let value: u64;
+    // SAFETY: lecture de `CR0`, sans effet de bord, en anneau 0.
+    unsafe { asm!("mov {}, cr0", out(reg) value, options(nomem, nostack, preserves_flags)) };
+    value
+}
+
+/// Écrit `CR0`.
+///
+/// # Safety
+///
+/// `value` doit garder la pagination et la protection actives (`PG`, `PE`,
+/// `WP`) et ne lever aucun bit réservé.
+pub unsafe fn write_cr0(value: u64) {
+    // SAFETY: anneau 0 ; valeur garantie par l'appelant. Sans `nomem` :
+    // barrière du compilateur.
+    unsafe { asm!("mov cr0, {}", in(reg) value, options(nostack, preserves_flags)) };
+}
+
+/// Valeur de `CR4`.
+pub fn cr4() -> u64 {
+    let value: u64;
+    // SAFETY: lecture de `CR4`, sans effet de bord, en anneau 0.
+    unsafe { asm!("mov {}, cr4", out(reg) value, options(nomem, nostack, preserves_flags)) };
+    value
+}
+
+/// Écrit `CR4`.
+///
+/// # Safety
+///
+/// Chaque bit levé doit être annoncé par `CPUID` (sinon `#GP`) et son
+/// effet compatible avec l'état du noyau.
+pub unsafe fn write_cr4(value: u64) {
+    // SAFETY: anneau 0 ; valeur garantie par l'appelant. Sans `nomem` :
+    // barrière du compilateur.
+    unsafe { asm!("mov cr4, {}", in(reg) value, options(nostack, preserves_flags)) };
+}
+
+/// Écrit `XCR0` (`xsetbv`, `ECX` = 0).
+///
+/// # Safety
+///
+/// `CR4.OSXSAVE` levé ; `value` a le bit 0 et ne lève que des composants
+/// annoncés par `CPUID.(0DH,0)` (sinon `#GP`).
+pub unsafe fn write_xcr0(value: u64) {
+    let (low, high) = (value as u32, (value >> 32) as u32);
+    // SAFETY: anneau 0, conditions garanties par l'appelant.
+    unsafe {
+        asm!("xsetbv", in("ecx") 0u32, in("eax") low, in("edx") high, options(nomem, nostack, preserves_flags));
+    }
+}
+
 /// Adresse de la dernière faute de page (`CR2`).
 pub fn cr2() -> u64 {
     let value: u64;

@@ -1,5 +1,39 @@
 # Changelog
 
+## 0.4.15 — 2026-12-08 · « Processeur : SMEP, SMAP, XSAVE exigés »
+
+Jalon 1.5, tâche 1.
+
+- **`silex-cpufeat`** (nouvelle crate, `lib/cpufeat`, sans `unsafe`,
+  testée sur l'hôte et sous Miri) : `Cpuid` (feuilles 01H, 07H.0, 07H.2,
+  0DH.1, 8000_0008H, 8000_0021H, MSR `IA32_ARCH_CAPABILITIES`),
+  `Features`, `accept` (SMEP, SMAP, XSAVE exigés, dans cet ordre, refus
+  nommé), `xcr0` (x87 et SSE, AVX s'il est annoncé, jamais AVX-512),
+  `xsave_class` (zone d'un fil en classe de slab 1 024 ou 2 048),
+  `Vendor`, `display_family`. Positions des bits vérifiées dans le SDM
+  vol. 2A (`CPUID`) et dans Linux (`cpufeatures.h`, `scattered.c`).
+- **Noyau** (`kernel/src/features.rs`) : au tout début, avant toute
+  allocation et le premier espace d'adressage, refus `panic: unsupported
+  CPU: no SMEP` (`no SMAP`, `no XSAVE`) ; sinon `CR4.SMEP`, `CR4.SMAP`,
+  `CR4.UMIP` (s'il existe), `CR4.OSFXSR`, `CR4.OSXMMEXCPT`,
+  `CR4.OSXSAVE`, `CR0.MP` = 1, `CR0.EM` = `CR0.TS` = 0, `XCR0` ; gabarit
+  XSAVE d'un nouveau fil (`fninit`, `MXCSR` = 0x1F80, `xsave64`). Ligne
+  `cpu: smep smap umip, xsave 832 bytes` après `caps: ok`.
+- **Scénarios** `no-smap` et `no-xsave` (`-cpu …,smap=off`,
+  `…,xsave=off`) : refus décrit, code 35, ni `heap: ok` ni `caps: ok` ;
+  `boot` et `big-memory` exigent la ligne `cpu:`. 41 scénarios (42 avec
+  le lent).
+- **Fait vérifié** (« à vérifier » du plan) : QEMU 11.1 sans KVM, modèle
+  `max`, offre SMEP, SMAP, UMIP, XSAVE, XSAVEOPT et AVX (même ligne
+  `cpu:` qu'avec KVM).
+- **Preuves** : rouge d'abord (E0422/E0425, crate vide) ; mutations
+  tuées : bit de SMAP décalé, classe XSAVE dès 0 octet, AVX toujours
+  levé, famille étendue mal décalée (tests de l'hôte) ; refus retiré du
+  noyau → `no-smap` et `no-xsave` échouent (« attente non satisfaite »).
+- **Documentation** : manuel (référence : lignes `cpu:` et refus ;
+  administrateur : refus ; utilisateur ; développeur : crate et
+  scénarios), README.
+
 ## 0.4.14 — 2026-12-08 · « Coûts mesurés sur des tours étalés »
 
 - **Défaut constaté** : une suite parallèle sous KVM a échoué sur

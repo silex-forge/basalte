@@ -9,6 +9,7 @@ mod apic;
 mod console;
 mod cpu;
 mod exit;
+mod features;
 mod frames;
 mod heap;
 mod layout;
@@ -54,6 +55,7 @@ pub extern "sysv64" fn _start(boot_info: *const BootInfo) -> ! {
     if cfg!(feature = "selftest-panic") {
         panic!("selftest");
     }
+    features::init();
     let boot_info = validated_boot_info(boot_info);
     let regions = regions(boot_info);
     // `usable_bytes` suppose qu'aucune région `Usable` n'en chevauche une
@@ -162,6 +164,7 @@ pub extern "sysv64" fn _start(boot_info: *const BootInfo) -> ! {
     objects::init(regions, &acpi, map_complete);
     objects::self_test();
     println!("caps: ok");
+    features::report();
     #[cfg(feature = "selftest-quota")]
     objects::quota_exhaust(tsc_hz);
     println!("boot: ok");

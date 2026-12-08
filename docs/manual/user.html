@@ -15,7 +15,7 @@
     <p class="brand">
       <a href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><path class="logo-stone" d="M5 22 10 9.5 20 6.5 26.5 14.5 23.5 25.5 11.5 27.5Z"/><path class="logo-spark" d="M25 1.5l1.3 3.4 3.4 1.3-3.4 1.3L25 10.9l-1.3-3.4-3.4-1.3 3.4-1.3z"/></svg>Silex</a>
       <span class="sub">Manuel</span>
-      <span class="version">0.4.14</span>
+      <span class="version">0.4.15</span>
     </p>
     <nav class="site-nav" aria-label="Pages du manuel">
       <ul>
@@ -274,6 +274,7 @@ Booting 1 in 3 s - press a number</samp></pre>
           <li><strong>Aucun programme.</strong> Le noyau affiche dix-sept lignes (vingt au plus dans des cas particuliers) puis arrête la machine. Il n'y a ni processus, ni fichiers, ni réseau.</li>
           <li><strong>Pagination à 5 niveaux.</strong> Un micrologiciel qui l'a activée est refusé (<samp>boot: error: unsupported paging mode</samp>) : le chargeur ne construit que des tables à 4 niveaux. Ce refus est éprouvé par le scénario <code>la57</code> ; seule la lecture matérielle du registre <code>CR4</code> sur un micrologiciel réellement en 5 niveaux ne l'est pas.</li>
           <li><strong>Processeur sans NX.</strong> Un processeur qui n'offre pas le bit NX (par exemple désactivé dans le micrologiciel) est refusé avant toute allocation (<samp>boot: error: unsupported CPU: no NX</samp>) : le chargeur active ce bit avant de lancer le noyau. Ce refus est éprouvé par le scénario <code>no-nx</code> ; seule la lecture matérielle de <code>CPUID</code> sur un processeur sans NX ne l'est pas.</li>
+          <li><strong>Processeur sans SMEP, SMAP ou XSAVE.</strong> Depuis 0.4.15, le noyau refuse aussi un processeur qui n'offre pas ces protections (<samp>panic: unsupported CPU: no SMAP</samp>, par exemple) : tout processeur Intel depuis 2014 et AMD depuis Zen les a.</li>
           <li><strong>Entrées de démarrage.</strong> Une entrée est prise pour Silex lui-même, et cachée, si elle désigne son fichier (en général <code>\EFI\BOOT\BOOTX64.EFI</code>, le chemin de secours des supports amovibles) sur sa partition ; le même fichier sur un autre volume est proposé. Deux cas restent imparfaits : une entrée <strong>sans partition</strong> (sans nœud « Hard Drive ») qui désigne ce fichier est cachée comme si c'était Silex, même si elle vise un autre support ; et si le micrologiciel ne donne pas la partition du chargeur, une entrée qui désigne ce fichier sur une partition est proposée, si bien que <strong>Silex peut figurer dans son propre menu</strong> (le choisir relance Silex). Sur deux disques clonés portant des partitions identiques, c'est la première partition trouvée qui est utilisée.</li>
           <li><strong>Une entrée cachée ou inactive</strong> pour le micrologiciel n'apparaît pas dans le menu, par construction.</li>
           <li><strong>Menu limité.</strong> Huit autres systèmes au plus (les suivants sont annoncés par <samp>boot: &lt;n&gt; more entries not shown</samp>, sans être proposés) ; une entrée de plus de 4 Kio n'est pas lue (<samp>boot: entry Boot#### skipped (too large)</samp>, affiché juste avant le menu, et seulement s'il y a un menu) ; descriptions limitées à 64 caractères ASCII, tout autre caractère montré <samp>?</samp> ; entrées sans fichier (USB, PXE, disque entier créés par le micrologiciel) non proposées.</li>

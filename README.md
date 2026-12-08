@@ -18,7 +18,7 @@ sable). Tout le système est localisable et multi-fil partout où c'est
 possible ; quand deux exigences s'opposent, l'ordre tranche : sécurité,
 performance, légèreté, qualité, stabilité, beauté.
 
-**État : 0.4.14 — jalon 1.4 terminé.** Les jalons 1.1 (démarrage), 1.2
+**État : 0.4.15 — jalon 1.5 en cours.** Les jalons 1.1 (démarrage), 1.2
 (mémoire du noyau), 1.3 (exceptions, interruptions, minuterie) et 1.4
 (objets du noyau et capacités), premiers des huit de l'étape 1, sont
 terminés : 0.1.0 est publiée sur GitHub, 0.2.5 (fin du jalon 1.2), 0.3.0
@@ -89,7 +89,7 @@ de fichiers : le noyau affiche ses contrôles puis arrête la machine.
   rendu.
 - **Vérification automatique** : une commande, `cargo xtask check`, enchaîne
   formatage, clippy, tests sur l'hôte, vérification du manuel, Miri et
-  39 scénarios QEMU qui démarrent réellement Silex et lisent sa sortie
+  41 scénarios QEMU qui démarrent réellement Silex et lisent sa sortie
   série (dont un avec 8 Gio de mémoire, et un qui chronomètre la minuterie
   à l'horloge de l'hôte, et un dont les tables ACPI sont hors de la mémoire
   vive) ; un 38e scénario, lent, éprouve
@@ -144,7 +144,7 @@ cas particuliers) :
 ```text
 BdsDxe: loading Boot0002 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
 BdsDxe: starting Boot0002 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
-silex 0.4.14
+silex 0.4.15
 memory: 249 MiB usable
 paging: lower half unmapped
 paging: physmap aliases checked (49 pages)
@@ -228,6 +228,7 @@ soit, et affichent toutes les erreurs ensemble, une par ligne.
 | `lib/slab/` | `silex-slab` | Objets du noyau par compte, sur des pages de mémoire physique débitées au compte. |
 | `lib/cap/` | `silex-cap` | Objets du noyau et capacités : tables de poignées, droits, étiquettes, liste des poignées de chaque objet, fonctions d'appel système. |
 | `lib/memobj/` | `silex-memobj` | Objets `Memory` : genres, dérivation, modes de cache, arbre des pages, exclusions de la racine des périphériques. |
+| `lib/cpufeat/` | `silex-cpufeat` | Décodage de `CPUID` : protections exigées (SMEP, SMAP, XSAVE), choix de `XCR0`, classe de la zone XSAVE. |
 | `lib/tsc/` | `silex-tsc` | Fréquence du TSC : mesure du chargeur autour de `Stall`, base de temps ; CPUID (feuille 0x15) retenu seulement d'accord avec elle ; bornes de vraisemblance. |
 | `lib/uart16550/` | `silex-uart16550` | Pilote du port série UART 16550. |
 | `test/testos/` | `silex-testos` | Application UEFI de test qui joue « l'autre système » ; jamais livrée. |

@@ -1,0 +1,12 @@
+[package]
+name = "silex-cpufeat"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "Décodage de CPUID : protections exigées (SMEP, SMAP, XSAVE), choix de XCR0, verdict d'isolation des tables du noyau et des protections spéculatives (no_std)"
+publish = false
+
+[lints]
+workspace = true
