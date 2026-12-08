@@ -16,9 +16,9 @@
 //! Les poignées des segments sont fermées une fois projetés : la table
 //! d'`init` ne garde que ses capacités de départ.
 
-use core::arch::asm;
+use core::arch::{asm, global_asm};
 
-use silex_abi::{ACCESS_EXECUTE, ACCESS_READ, ACCESS_WRITE, INIT_SELF, Rights};
+use silex_abi::{ACCESS_EXECUTE, ACCESS_READ, ACCESS_WRITE, INIT_SELF, Rights, Syscall};
 use silex_boot_info::PHYS_OFFSET;
 use silex_cap::{Kernel, PAGE, ProcessRef};
 use silex_elf::Segment;
@@ -29,7 +29,7 @@ use silex_uspace::{INIT_STACK_PAGES, init_layout};
 
 use crate::dispatch::{self, Exit};
 use crate::objects::{self, KernelMachine};
-use crate::{bootimg, context, cpu, entry, features, println, takeover, usertest};
+use crate::{bootimg, context, cpu, entry, features, frames, println, takeover, usertest};
 
 /// Essais de `rdrand` avant de conclure à un générateur épuisé (Intel,
 /// « Digital Random Number Generator Software Implementation Guide »).
@@ -41,6 +41,7 @@ const _: () = assert!(size_of::<TrapFrame>() as u64 == silex_cap::THREAD_FRAME_B
 /// `start_tsc`, l'entrée du noyau), le lance et rend sa fin. Après
 /// `entry::init` et `objects::init` ; interruptions permises ou non.
 pub fn run(start_tsc: u64, tsc_hz: u64) -> Exit {
+    fsgsbase_probe();
     let image = bootimg::image();
     let file = image
         .entry(0)
@@ -87,6 +88,31 @@ pub fn run(start_tsc: u64, tsc_hz: u64) -> Exit {
     )
     .and_then(|()| k.sys_handle_close(&root, stack))
     .unwrap_or_else(|e| panic!("init: stack ({e:?})"));
+    k.put(root);
+    drop(guard);
+    let ms = (cpu::rdtsc() - start_tsc) * 1000 / tsc_hz.max(1);
+    // SAFETY: `rip` est le point d'entrée d'`init`, dans son texte projeté
+    // exécutable ; `rsp` le haut de sa pile projetée.
+    let (exit, _) = unsafe {
+        run_thread(layout.base + pie.entry(), layout.stack_top, || {
+            println!("user: init entered at {ms} ms");
+        })
+    };
+    exit
+}
+
+/// Lance un fil neuf du processus racine à `rip`, pile `rsp`, dans
+/// l'espace de la racine ; `announce` est appelé juste avant le passage à
+/// l'anneau 3. Rend la fin du fil et si la sortie vers lui a changé
+/// d'espace (IBPB, RSB). Le fil est rendu ensuite.
+///
+/// # Safety
+/// `rip` est dans une projection exécutable de l'espace de la racine ;
+/// aucun autre `run_user` en cours, aucun fil courant.
+unsafe fn run_thread(rip: u64, rsp: u64, announce: impl FnOnce()) -> (Exit, bool) {
+    let mut guard = objects::KERNEL.lock();
+    let k = guard.as_mut().expect("init: kernel not initialised");
+    let root = k.root();
     let thread = k
         .thread_new(&root, u64::from(features::get().xsave_size))
         .unwrap_or_else(|e| panic!("init: thread ({e:?})"));
@@ -99,10 +125,10 @@ pub fn run(start_tsc: u64, tsc_hz: u64) -> Exit {
     // physique ; le fil n'a jamais tourné : personne d'autre ne le lit.
     unsafe {
         frame.write(TrapFrame {
-            rip: layout.base + pie.entry(),
+            rip,
             cs: u64::from(USER_CODE_SELECTOR | 3),
             rflags: entry::user_rflags(0),
-            rsp: layout.stack_top,
+            rsp,
             ss: u64::from(USER_DATA_SELECTOR | 3),
             ..TrapFrame::default()
         });
@@ -117,24 +143,19 @@ pub fn run(start_tsc: u64, tsc_hz: u64) -> Exit {
     }
     let kernel = takeover::active_root();
     takeover::load_root(PhysAddr::new(space));
-    let ms = (cpu::rdtsc() - start_tsc) * 1000 / tsc_hz.max(1);
     context::switch_to(area, fs_base);
-    // L'autotest de l'anneau 3 a laissé sa valeur dans `xmm0` : `init` ne
-    // doit pas la recevoir.
+    // L'autotest de l'anneau 3 a laissé sa valeur dans `xmm0` : aucun fil
+    // ne doit la recevoir.
     if context::xmm0_low() == usertest::XMM_MARKER {
         panic!("context: extended state of the previous thread leaked");
     }
-    println!("user: init entered at {ms} ms");
+    announce();
     let changes = entry::space_changes();
-    // SAFETY: cadre écrit ci-dessus (`rip` dans le texte d'`init`, sous
-    // 64 Gio, sélecteurs de l'anneau 3, pile projetée) ; l'espace d'`init`
-    // est chargé ; aucun autre `run_user` en cours.
+    // SAFETY: cadre écrit ci-dessus (`rip` exécutable par le contrat,
+    // sélecteurs de l'anneau 3) ; l'espace de la racine est chargé ; aucun
+    // autre `run_user` en cours (contrat).
     unsafe { entry::run_user(frame) };
-    // L'autotest de l'anneau 3 tournait dans un autre espace : la première
-    // sortie vers `init` en est un changement (IBPB, RSB).
-    if entry::space_changes() == changes {
-        panic!("entry: no barrier on the switch to init's space");
-    }
+    let changed = entry::space_changes() != changes;
     takeover::load_root(kernel);
     context::forget();
     let thread = dispatch::set_current(None).expect("init: current thread lost");
@@ -142,7 +163,108 @@ pub fn run(start_tsc: u64, tsc_hz: u64) -> Exit {
     let k = guard.as_mut().expect("init: kernel not initialised");
     k.put_thread(thread);
     drop(guard);
-    dispatch::take_exit().expect("init: no exit recorded")
+    let exit = dispatch::take_exit().expect("init: no exit recorded");
+    (exit, changed)
+}
+
+global_asm!(
+    ".pushsection .rodata.silex_gs_probe,\"a\",@progbits",
+    ".globl silex_gs_probe",
+    ".hidden silex_gs_probe",
+    "silex_gs_probe:",
+    "wrgsbase rax",
+    "mov eax, {exit}",
+    "xor edi, edi",
+    "syscall",
+    "ud2",
+    ".globl silex_gs_probe_end",
+    ".hidden silex_gs_probe_end",
+    "silex_gs_probe_end:",
+    ".popsection",
+    exit = const Syscall::ProcessExit as u64,
+);
+
+unsafe extern "C" {
+    static silex_gs_probe: u8;
+    static silex_gs_probe_end: u8;
+}
+
+/// Adresse de la page du fil de [`fsgsbase_probe`], sous l'image d'`init`
+/// (placée à partir de 4 Gio).
+const PROBE_VA: u64 = 0x40_0000;
+/// `#UD`.
+const INVALID_OPCODE: u64 = 6;
+
+/// Un fil de la racine exécute `wrgsbase` en anneau 3 : `CR4.FSGSBASE`
+/// baissé, l'instruction faute (`#UD`) et ce fil seul se termine ; `init`
+/// tourne ensuite dans le même processus. Sinon le fil appelle
+/// `process_exit(0)` : panique `cpu: wrgsbase allowed in ring 3`. Premier
+/// fil après l'autotest de l'anneau 3 : la sortie vers lui doit changer
+/// d'espace (IBPB, RSB). Avant le chargement d'`init`.
+fn fsgsbase_probe() {
+    let code = frames::alloc_zeroed(0).unwrap_or_else(|| panic!("init: no frame"));
+    let probe = (&raw const silex_gs_probe) as usize;
+    let len = (&raw const silex_gs_probe_end) as usize - probe;
+    assert!(len <= PAGE as usize);
+    // SAFETY: trame prise à l'instant, à personne d'autre, inscriptible
+    // dans la projection physique ; `len` ≤ une page, lu dans `.rodata`.
+    unsafe {
+        core::ptr::copy_nonoverlapping(
+            probe as *const u8,
+            (PHYS_OFFSET + code.as_u64()) as *mut u8,
+            len,
+        );
+    }
+    let me = u64::from(INIT_SELF);
+    let mut guard = objects::KERNEL.lock();
+    let k = guard.as_mut().expect("init: kernel not initialised");
+    let root = k.root();
+    let text = k
+        .read_only_memory(
+            &root,
+            code.as_u64(),
+            1,
+            Rights::READ | Rights::EXECUTE | Rights::MAP,
+        )
+        .and_then(|text| {
+            k.sys_memory_map(
+                &root,
+                me,
+                text,
+                PROBE_VA,
+                0,
+                1,
+                ACCESS_READ | ACCESS_EXECUTE,
+            )
+            .map(|()| text)
+        })
+        .unwrap_or_else(|e| panic!("init: gs probe ({e:?})"));
+    k.put(root);
+    drop(guard);
+    // SAFETY: `PROBE_VA` vient d'être projetée exécutable dans l'espace de
+    // la racine ; aucun fil courant, aucun `run_user` en cours.
+    let (exit, changed) = unsafe { run_thread(PROBE_VA, PROBE_VA + PAGE, || {}) };
+    if !changed {
+        panic!("entry: no barrier on the switch to the root's space");
+    }
+    let mut guard = objects::KERNEL.lock();
+    let k = guard.as_mut().expect("init: kernel not initialised");
+    let root = k.root();
+    k.sys_memory_unmap(&root, me, PROBE_VA, 1)
+        .and_then(|_| k.sys_handle_close(&root, text))
+        .unwrap_or_else(|e| panic!("init: gs probe teardown ({e:?})"));
+    k.put(root);
+    drop(guard);
+    frames::free(code, 0);
+    match exit {
+        Exit::Fault {
+            vector: INVALID_OPCODE,
+            address: PROBE_VA,
+            ..
+        } => {}
+        Exit::Code(_) => panic!("cpu: wrgsbase allowed in ring 3"),
+        other => panic!("cpu: wrgsbase probe ended with {other:?}"),
+    }
 }
 
 /// Projette `segment` d'`init` à `base` + son adresse.

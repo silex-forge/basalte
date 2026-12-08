@@ -61,6 +61,8 @@ pub struct Cpuid {
     pub family: u32,
     /// Feuille 01H, `ECX`.
     pub leaf1_ecx: u32,
+    /// Feuille 01H, `EDX`.
+    pub leaf1_edx: u32,
     /// Feuille 07H sous-feuille 0, `EBX`, `ECX`, `EDX`.
     pub leaf7_ebx: u32,
     pub leaf7_ecx: u32,
@@ -93,6 +95,10 @@ pub struct Features {
     pub rdrand: bool,
     pub pcid: bool,
     pub invpcid: bool,
+    /// Erreur machine (`#MC`) annoncée : `CPUID.01H:EDX` bit 7.
+    pub mce: bool,
+    /// Pages globales annoncées : `CPUID.01H:EDX` bit 13.
+    pub pge: bool,
 }
 
 impl Features {
@@ -107,6 +113,8 @@ impl Features {
             rdrand: bit(c.leaf1_ecx, 30),
             pcid: bit(c.leaf1_ecx, 17),
             invpcid: bit(c.leaf7_ebx, 10),
+            mce: bit(c.leaf1_edx, 7),
+            pge: bit(c.leaf1_edx, 13),
         }
     }
 }
@@ -142,6 +150,55 @@ pub fn accept(f: &Features) -> Result<(), Refusal> {
         return Err(Refusal::NoXsave);
     }
     Ok(())
+}
+
+/// Bits de `CR4` (Intel SDM vol. 3A, 2.5 ; vérifiés dans Linux,
+/// `arch/x86/include/uapi/asm/processor-flags.h`).
+pub const CR4_TSD: u64 = 1 << 2;
+pub const CR4_PAE: u64 = 1 << 5;
+pub const CR4_MCE: u64 = 1 << 6;
+pub const CR4_PGE: u64 = 1 << 7;
+pub const CR4_PCE: u64 = 1 << 8;
+pub const CR4_OSFXSR: u64 = 1 << 9;
+pub const CR4_OSXMMEXCPT: u64 = 1 << 10;
+pub const CR4_UMIP: u64 = 1 << 11;
+pub const CR4_LA57: u64 = 1 << 12;
+pub const CR4_FSGSBASE: u64 = 1 << 16;
+pub const CR4_PCIDE: u64 = 1 << 17;
+pub const CR4_OSXSAVE: u64 = 1 << 18;
+pub const CR4_SMEP: u64 = 1 << 20;
+pub const CR4_SMAP: u64 = 1 << 21;
+
+/// `CR4` du noyau, construit de rien : seuls les bits choisis ici, jamais
+/// ce que le micrologiciel a laissé.
+///
+/// - `PAE` toujours : l'effacer en mode 64 bits est un `#GP` (SDM vol. 2B,
+///   `MOV` vers `CR4`) ; pagination à 4 niveaux, donc `LA57` nul (le
+///   chargeur a déjà chargé des tables à 4 niveaux).
+/// - `SMEP`, `SMAP` (exigés par [`accept`]), `UMIP` s'il existe ;
+///   `OSFXSR`, `OSXMMEXCPT`, `OSXSAVE` (état étendu).
+/// - `MCE` s'il est annoncé : une erreur machine arrive sur sa pile de
+///   secours au lieu d'arrêter le processeur.
+/// - `PGE` s'il est annoncé (entrées globales du noyau).
+/// - `PCIDE` s'il est annoncé et `pcid_allowed` (`CR3[11:0]` nul, sinon
+///   `#GP`).
+///
+/// Jamais `FSGSBASE` (un fil changerait sa base de `GS` depuis l'anneau
+/// 3), `PCE` (`rdpmc` en anneau 3), `TSD`, `DE`, `PSE`, `VME`, `PVI`,
+/// `VMXE`, `SMXE`, `PKE`, `CET`.
+pub fn cr4(f: &Features, pcid_allowed: bool) -> u64 {
+    let mut value = CR4_PAE | CR4_SMEP | CR4_SMAP | CR4_OSFXSR | CR4_OSXMMEXCPT | CR4_OSXSAVE;
+    for (wanted, bit) in [
+        (f.umip, CR4_UMIP),
+        (f.mce, CR4_MCE),
+        (f.pge, CR4_PGE),
+        (f.pcid && pcid_allowed, CR4_PCIDE),
+    ] {
+        if wanted {
+            value |= bit;
+        }
+    }
+    value
 }
 
 /// Composants de `XCR0` (SDM vol. 1, 13.3) : x87 (bit 0, toujours levé),

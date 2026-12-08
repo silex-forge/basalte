@@ -4,10 +4,9 @@
 //! étendu (`CR4.OSFXSR`, `CR4.OSXMMEXCPT`, `CR4.OSXSAVE`, `XCR0`) et le
 //! gabarit XSAVE copié dans la zone de chaque nouveau fil.
 //!
-//! Bits de `CR0` et `CR4` : Intel SDM vol. 3A, 2.5 ; vérifiés aussi dans
-//! Linux (`uapi/asm/processor-flags.h` : `CR0.MP` 1, `EM` 2, `TS` 3 ;
-//! `CR4.OSFXSR` 9, `OSXMMEXCPT` 10, `UMIP` 11, `OSXSAVE` 18, `SMEP` 20,
-//! `SMAP` 21, `PCIDE` 17).
+//! Bits de `CR0` : Intel SDM vol. 3A, 2.5 ; vérifiés aussi dans Linux
+//! (`uapi/asm/processor-flags.h` : `CR0.MP` 1, `EM` 2, `TS` 3). `CR4` est
+//! construit de rien par `silex_cpufeat::cr4`, puis relu.
 //!
 //! Mode des tables du noyau (isolées ou non) et protections spéculatives :
 //! verdict de `silex-cpufeat` (`kpti`, `spec`), appliqué ici pour ce qui
@@ -20,7 +19,8 @@ use core::cell::UnsafeCell;
 use core::sync::atomic::{AtomicBool, Ordering};
 
 use silex_cpufeat::{
-    Cpuid, Features, Kpti, Spec, Vendor, accept, display_family, kpti, spec, xcr0, xsave_class,
+    CR4_PCIDE, Cpuid, Features, Kpti, Spec, Vendor, accept, display_family, kpti, spec, xcr0,
+    xsave_class,
 };
 
 use crate::sync::SpinLock;
@@ -29,13 +29,6 @@ use crate::{cpu, println};
 const CR0_MP: u64 = 1 << 1;
 const CR0_EM: u64 = 1 << 2;
 const CR0_TS: u64 = 1 << 3;
-const CR4_OSFXSR: u64 = 1 << 9;
-const CR4_OSXMMEXCPT: u64 = 1 << 10;
-const CR4_UMIP: u64 = 1 << 11;
-const CR4_OSXSAVE: u64 = 1 << 18;
-const CR4_SMEP: u64 = 1 << 20;
-const CR4_SMAP: u64 = 1 << 21;
-const CR4_PCIDE: u64 = 1 << 17;
 /// `EFER.AUTOIBRS` (bit 21, AMD ; Linux, `msr-index.h`).
 const EFER_AUTOIBRS: u64 = 1 << 21;
 const MSR_EFER: u32 = 0xC000_0080;
@@ -166,6 +159,7 @@ fn read_cpuid() -> Cpuid {
         vendor: Vendor::from_leaf0(leaf0.ebx, leaf0.ecx, leaf0.edx),
         family: display_family(leaf1.eax),
         leaf1_ecx: leaf1.ecx,
+        leaf1_edx: leaf1.edx,
         leaf7_ebx: leaf7.ebx,
         leaf7_ecx: leaf7.ecx,
         leaf7_edx: leaf7.edx,
@@ -189,23 +183,23 @@ pub fn init() {
     if let Err(refusal) = accept(&features) {
         panic!("unsupported CPU: {refusal}");
     }
-    let mut cr4 = cpu::cr4() | CR4_SMEP | CR4_SMAP | CR4_OSFXSR | CR4_OSXMMEXCPT | CR4_OSXSAVE;
-    if features.umip {
-        cr4 |= CR4_UMIP;
-    }
+    // `CR4` construit de rien (`silex_cpufeat::cr4`) : rien de ce que le
+    // micrologiciel a laissé ne survit (`FSGSBASE`, `PCE`, `TSD`…).
     // `CR4.PCIDE` ne se lève qu'avec `CR3[11:0]` nul (sinon `#GP`, SDM
-    // vol. 3A, 4.10.1) : la racine du chargeur est alignée, `PWT` et `PCD`
-    // nuls.
-    if features.pcid && cpu::cr3() & 0xFFF == 0 {
-        cr4 |= CR4_PCIDE;
-    }
+    // vol. 2B, `MOV` vers `CR4`).
+    let cr4 = silex_cpufeat::cr4(&features, cpu::cr3() & 0xFFF == 0);
     // SAFETY: chaque bit est annoncé par `CPUID` (SMEP, SMAP, XSAVE exigés
-    // ci-dessus, UMIP testé ; `OSFXSR`, `OSXMMEXCPT` existent sur tout
-    // processeur 64 bits). Le noyau ne projette aucune page utilisateur
-    // dans ses tables (SMEP, SMAP sans effet sur lui) et n'exécute
-    // aucune des instructions que UMIP réserve à l'anneau 0 hors de
-    // l'anneau 0.
+    // ci-dessus, les autres testés par `cr4` ; `PAE`, `OSFXSR`,
+    // `OSXMMEXCPT` existent sur tout processeur 64 bits). `PAE` reste levé
+    // (mode 64 bits). Le noyau ne projette aucune page utilisateur dans ses
+    // tables (SMEP, SMAP sans effet sur lui), n'exécute aucune des
+    // instructions que UMIP réserve à l'anneau 0 hors de l'anneau 0, et
+    // n'emploie ni `rdfsbase` ni `wrgsbase` (`FSGSBASE` baissé s'il était
+    // levé).
     unsafe { cpu::write_cr4(cr4) };
+    if cpu::cr4() != cr4 {
+        panic!("cpu: CR4 is {:#x}, expected {cr4:#x}", cpu::cr4());
+    }
     let kpti = kpti(&cpuid, &features, FORCED);
     let spec = spec(&cpuid);
     KPTI.store(kpti.on, Ordering::Relaxed);

@@ -10,6 +10,7 @@ fn intel() -> Cpuid {
         vendor: Vendor::Intel,
         family: 6,
         leaf1_ecx: 1 << 17 | 1 << 26 | 1 << 28 | 1 << 30,
+        leaf1_edx: 1 << 7 | 1 << 13,
         leaf7_ebx: 1 << 7 | 1 << 10 | 1 << 20,
         leaf7_ecx: 1 << 2,
         leaf7_edx: 0,
@@ -43,6 +44,66 @@ fn each_required_protection_is_refused_by_name() {
     assert_eq!(Refusal::NoSmep.to_string(), "no SMEP");
     assert_eq!(Refusal::NoSmap.to_string(), "no SMAP");
     assert_eq!(Refusal::NoXsave.to_string(), "no XSAVE");
+}
+
+#[test]
+fn cr4_is_built_from_scratch_with_the_wanted_bits_only() {
+    let f = Features::from_cpuid(&intel());
+    assert!(f.mce && f.pge);
+    assert_eq!(
+        cr4(&f, true),
+        CR4_PAE
+            | CR4_MCE
+            | CR4_PGE
+            | CR4_OSFXSR
+            | CR4_OSXMMEXCPT
+            | CR4_UMIP
+            | CR4_PCIDE
+            | CR4_OSXSAVE
+            | CR4_SMEP
+            | CR4_SMAP
+    );
+    // `CR3[11:0]` non nul : `PCIDE` ne peut pas être levé.
+    assert_eq!(cr4(&f, false) & CR4_PCIDE, 0);
+    let mut c = intel();
+    c.leaf7_ecx = 0;
+    c.leaf1_edx = 0;
+    c.leaf1_ecx &= !(1 << 17);
+    let f = Features::from_cpuid(&c);
+    assert_eq!(
+        cr4(&f, true) & (CR4_UMIP | CR4_MCE | CR4_PGE | CR4_PCIDE),
+        0
+    );
+    assert_ne!(cr4(&f, true) & CR4_PAE, 0);
+}
+
+#[test]
+fn cr4_never_holds_a_bit_left_to_the_user_or_to_the_firmware() {
+    // Tout annoncé : `FSGSBASE`, `PCE`, `TSD`, `LA57` et les autres bits
+    // non choisis restent nuls.
+    let all = Cpuid {
+        leaf1_ecx: u32::MAX,
+        leaf1_edx: u32::MAX,
+        leaf7_ebx: u32::MAX,
+        leaf7_ecx: u32::MAX,
+        leaf7_edx: u32::MAX,
+        ..intel()
+    };
+    let value = cr4(&Features::from_cpuid(&all), true);
+    for forbidden in [CR4_TSD, CR4_PCE, CR4_LA57, CR4_FSGSBASE] {
+        assert_eq!(value & forbidden, 0, "{forbidden:#x}");
+    }
+    let wanted = CR4_PAE
+        | CR4_MCE
+        | CR4_PGE
+        | CR4_OSFXSR
+        | CR4_OSXMMEXCPT
+        | CR4_UMIP
+        | CR4_PCIDE
+        | CR4_OSXSAVE
+        | CR4_SMEP
+        | CR4_SMAP;
+    assert_eq!(value & !wanted, 0);
 }
 
 #[test]

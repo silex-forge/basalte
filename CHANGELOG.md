@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.4.24 — 2026-12-08 · « CR4 construit de rien »
+
+Jalon 1.5, tâche 5 : mineur 4 de la relecture des tâches 1 à 4.
+
+- **`silex-cpufeat`** : `cr4(features, pcid_allowed)` construit `CR4` de
+  rien : `PAE` (obligatoire en mode 64 bits), `SMEP`, `SMAP`, `OSFXSR`,
+  `OSXMMEXCPT`, `OSXSAVE`, plus `UMIP`, `MCE`, `PGE` et `PCIDE` s'ils sont
+  annoncés. Jamais `FSGSBASE`, `PCE`, `TSD`, `LA57` ni aucun autre bit.
+  `Cpuid` lit aussi `01H:EDX` (`MCE` bit 7, `PGE` bit 13). Deux tests
+  d'hôte, dont un processeur qui annonce tout.
+- **Noyau** : `features::init` écrit cette valeur, au lieu d'ajouter des
+  bits à celle du micrologiciel, puis la relit (`panic: cpu: CR4 is …`).
+  Un micrologiciel qui laisserait `FSGSBASE` levé ne permet plus à un fil
+  de changer sa base de `GS` depuis l'anneau 3.
+- **Sonde `wrgsbase`** : avant `init`, un fil de la racine exécute
+  `wrgsbase` en anneau 3. Il doit fauter (`#UD`) et ce fil seul se
+  termine ; `init` tourne ensuite dans le même processus. Si
+  l'instruction passe, `panic: cpu: wrgsbase allowed in ring 3`.
+  `userinit::run_thread` lance un fil de la racine (sonde et `init`). Le
+  contrôle du changement d'espace porte désormais sur ce premier fil
+  (`entry: no barrier on the switch to the root's space`).
+
 ## 0.4.23 — 2026-12-08 · « Chaque fil a son état étendu, ses bases et sa barrière »
 
 Jalon 1.5, tâche 5, deuxième pas : contexte d'un fil hors de sa
