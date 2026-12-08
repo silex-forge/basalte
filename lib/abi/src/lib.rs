@@ -256,6 +256,11 @@ impl Rights {
         self.0 & !other.0 == 0
     }
 
+    /// Droits de `self` et de `other`.
+    pub const fn union(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+
     /// `self` privé des droits de `other`.
     pub const fn without(self, other: Self) -> Self {
         Self(self.0 & !other.0)
@@ -375,6 +380,10 @@ pub const fn info_word(ty: ObjectType, rights: Rights, tag_hidden: bool) -> u64 
     let hidden = if tag_hidden { INFO_TAG_HIDDEN } else { 0 };
     ty as u64 | (rights.bits() as u64) << 8 | hidden
 }
+
+/// État d'un processus rendu par `process_status` (bits 0 à 7) : créé,
+/// pas encore démarré (les autres états arrivent au jalon 1.5).
+pub const PROCESS_CREATED: u64 = 0;
 
 /// Accès d'une projection (`memory_map`, `memory_protect`).
 pub const ACCESS_READ: u64 = 1;

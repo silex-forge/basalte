@@ -1,5 +1,41 @@
 # Changelog
 
+## 0.3.12 — 2026-12-08 · « Espaces d'adressage et projections »
+
+- **Jalon 1.4, tâche 5.** Chaque processus, racine compris, a son espace
+  d'adressage : une table de niveau 4 prise sur son compte (le quota
+  minimal de 3 pages la comptait déjà), entrées 256 à 511 copiées de la
+  racine du noyau, moitié basse vide. `Kernel::new` reçoit la racine du
+  noyau.
+- `silex-cap` : `memory_map` (`MAP` sur le processus et la mémoire, accès
+  avec lecture et inclus dans les droits de la mémoire, exécution
+  `NotSupported` jusqu'au jalon 1.5, plage alignée dans l'espace
+  utilisateur, chevauchement `Busy`, pages présentes dès le retour, tables
+  et enregistrement payés par le processus dont c'est l'espace, rien de
+  projeté sans quota), `memory_unmap` (projections entières, trous
+  ignorés), `memory_protect` (plage entièrement projetée, jamais au-delà
+  des droits de la projection), `process_status` (état
+  `PROCESS_CREATED`, pages débitées, limite), `Kernel::translate`. **N9** :
+  une projection tient sa `Memory`, dont les trames reviennent au dernier
+  retrait. Un processus mort rend projections, tables et racine. Trait
+  `Machine` avec `invalidate` (TLB) après chaque entrée retirée ou
+  réduite. 9 tests de plus.
+- `silex-memobj` : `check_access`, `rights_of_access`, `user_range`,
+  encodage des entrées utilisateur (`pte` : présente, utilisateur, jamais
+  exécutable ; `UC` par `PCD|PWT`, `WC` par le bit PAT de l'entrée de
+  4 Kio, indice vérifié dans le SDM vol. 3A, table 14-11). 3 tests de plus.
+  `silex-abi` : `PROCESS_CREATED`, `Rights::union`.
+- Noyau : invalidation de la TLB quand l'espace est actif ; l'autotest
+  `caps: ok` projette une mémoire dans l'espace du processus de test, la
+  détruit, la relit par ses tables, la retire (trames revenues) et lit son
+  compte par `process_status`.
+- Décisions consignées en 6.3 (parcours des tables dans `silex-cap`, pages
+  présentes dès la projection, payeur des tables, tables gardées jusqu'à la
+  mort, retrait par projections entières, accès sans lecture refusé,
+  invalidation, état `PROCESS_CREATED`). README, guide du développeur
+  (appels, objets, figure des dépendances sur deux lignes), référence et
+  `docs/dependencies.md` mis à jour.
+
 ## 0.3.11 — 2026-12-08 · « Mémoire et arène DMA »
 
 - **Jalon 1.4, tâche 4.** Nouvelle crate `silex-memobj` (`lib/memobj`,

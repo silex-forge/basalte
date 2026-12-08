@@ -30,12 +30,20 @@ use silex_memobj::Exclusions;
 
 use silex_abi::{DUPLICATE_SET_TAG, MAX_GENERATION, MAX_HANDLE_INDEX, info_word};
 
+mod aspace;
 mod memory;
 mod sys;
 
-/// Ce que le noyau fournit : mémoire physique et trames.
-pub trait Machine: PhysMem + FrameSource {}
-impl<T: PhysMem + FrameSource> Machine for T {}
+pub use aspace::Status;
+
+/// Ce que le noyau fournit : mémoire physique, trames, et l'invalidation
+/// de la TLB.
+pub trait Machine: PhysMem + FrameSource {
+    /// Retire de la TLB la traduction de la page `va` de l'espace de racine
+    /// `root` : appelé après chaque entrée retirée ou réduite, avant que la
+    /// trame ou l'adresse ne resservent.
+    fn invalidate(&mut self, root: u64, va: u64);
+}
 
 /// Disposition des objets, en octets depuis le début de l'objet. Chaque
 /// objet commence par l'en-tête commun.
@@ -85,6 +93,17 @@ pub mod layout {
     pub const M_OFFSET: u64 = 80;
     pub const M_SIZE: u64 = 88;
 
+    // Projection (enregistrement de slab, pas un objet) : suivante de la
+    // liste du processus, adresse, payeur (même place que `OWNER`), pages,
+    // `Memory` tenue, droits `READ`/`WRITE`/`EXECUTE` de la poignée qui l'a
+    // faite (borne de `memory_protect`).
+    pub const MAP_NEXT: u64 = 0;
+    pub const MAP_START: u64 = 8;
+    pub const MAP_PAGES: u64 = 24;
+    pub const MAP_MEM: u64 = 32;
+    pub const MAP_ALLOWED: u64 = 40;
+    pub const MAP_SIZE: u64 = 48;
+
     // `Endpoint` : nombre de détenteurs de `RECEIVE` (jalon 1.6).
     pub const E_RECEIVERS: u64 = 40;
     pub const E_SIZE: u64 = 48;
@@ -130,6 +149,8 @@ pub struct Cap {
 pub struct Kernel<M> {
     pub machine: M,
     root: u64,
+    /// Racine des tables du noyau, dont chaque espace copie la moitié haute.
+    kernel_root: u64,
     pending: u64,
     pub(crate) exclusions: Exclusions,
 }
@@ -137,10 +158,13 @@ pub struct Kernel<M> {
 impl<M: Machine> Kernel<M> {
     /// Noyau neuf : le processus racine (dans une trame à lui, hors compte)
     /// reçoit toutes les trames libres moins `reserve` ; sa table porte à
-    /// l'indice 1 sa propre poignée.
+    /// l'indice 1 sa propre poignée. `kernel_root` : racine des tables du
+    /// noyau, dont les entrées 256 à 511 (figées à la fin du démarrage)
+    /// sont copiées dans chaque espace d'adressage.
     pub fn new(
         mut machine: M,
         reserve: u64,
+        kernel_root: u64,
         free_frames: impl Fn(&M) -> u64,
     ) -> Result<Self, Error> {
         let root = machine.alloc_frame().ok_or(Error::OutOfMemory)?;
@@ -148,6 +172,7 @@ impl<M: Machine> Kernel<M> {
         let mut k = Self {
             machine,
             root,
+            kernel_root,
             pending: 0,
             exclusions: Exclusions::new(),
         };
@@ -250,6 +275,17 @@ impl<M: Machine> Kernel<M> {
         (self.r(obj + META) >> 32) & 0xFF
     }
 
+    /// Enregistrement neuf de `size` octets, mis à zéro, payé par le compte
+    /// de `p` (noté à la place `OWNER`).
+    pub(crate) fn new_record(&mut self, p: u64, size: u64) -> Result<u64, Error> {
+        let mut a = self.account(p);
+        let obj = silex_slab::alloc(&mut self.machine, p + P_SLAB, &mut a, size);
+        self.set_account(p, a);
+        let obj = obj?;
+        self.w(obj + OWNER, p);
+        Ok(obj)
+    }
+
     /// Objet neuf de `size` octets, de type `otype` et de genre `kind`,
     /// payé par le compte de `p`.
     pub(crate) fn new_object(
@@ -259,12 +295,8 @@ impl<M: Machine> Kernel<M> {
         otype: ObjectType,
         kind: u64,
     ) -> Result<u64, Error> {
-        let mut a = self.account(p);
-        let obj = silex_slab::alloc(&mut self.machine, p + P_SLAB, &mut a, size);
-        self.set_account(p, a);
-        let obj = obj?;
+        let obj = self.new_record(p, size)?;
         self.w(obj + META, (otype as u64) << 32 | kind << 40);
-        self.w(obj + OWNER, p);
         Ok(obj)
     }
 
@@ -348,10 +380,16 @@ impl<M: Machine> Kernel<M> {
 
     // ---- Processus ----
 
-    /// Table et poignée de soi d'un processus dont le compte est posé.
+    /// Table, poignée de soi et racine de l'espace d'adressage d'un
+    /// processus dont le compte est posé.
     fn init_process(&mut self, p: u64, band: u64) -> Result<(), Error> {
         let dir = self.take_frame(p)?;
         self.w(p + P_DIR, dir);
+        let aspace = self.take_frame(p)?;
+        self.w(p + P_ASPACE, aspace);
+        for i in 256..512 {
+            self.w(aspace + 8 * i, self.r(self.kernel_root + 8 * i));
+        }
         self.w(p + P_NEXT_INDEX, 1);
         self.w(p + P_BAND, band);
         self.insert(p, p, ObjectType::Process, Rights::SELF_PROCESS, 0)?;
@@ -382,6 +420,7 @@ impl<M: Machine> Kernel<M> {
         }
         self.w(p + P_DIR, 0);
         self.give_frame(p, dir);
+        self.drop_address_space(p);
         self.maybe_dead(p);
         // Un compte déjà vide doit tout de même finir.
         if self.account(p).used == 0 {

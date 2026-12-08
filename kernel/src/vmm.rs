@@ -117,7 +117,7 @@ pub fn unmap(virt: VirtAddr) -> Result<PhysAddr, UnmapError> {
 
 /// Invalide l'entrée de la TLB de la page qui contient `virt`, globale
 /// comprise.
-fn invalidate(virt: VirtAddr) {
+pub fn invalidate(virt: VirtAddr) {
     // SAFETY: `invlpg` ne lit ni n'écrit la mémoire désignée : il retire
     // seulement de la TLB l'entrée de cette page, si elle y est ; sans
     // effet sur la pile ni sur les drapeaux.

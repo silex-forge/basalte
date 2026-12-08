@@ -1823,6 +1823,38 @@ client avant 1.6.
     poignée à un indice jamais servi de la table, les indices sautés
     devenant des cases libres. L'arène est à l'indice 3 de la racine dès
     0.3.11 ; la racine des périphériques prendra l'indice 2 (tâche 6).
+  - *Parcours des tables des processus dans `silex-cap`*, pas par le
+    `Mapper` de `silex-paging` : celui-ci emprunte séparément l'allocateur
+    et l'accès aux tables, alors qu'ici les deux passent par la même
+    machine et que chaque table est débitée à un compte ; il ignore aussi
+    `WC`. L'encodage des entrées (`pte`, indice PAT = 4·PAT + 2·PCD + PWT,
+    SDM vol. 3A, 14.12.3, table 14-11) est dans `silex-memobj`, testé sur
+    l'hôte. Coût : une quarantaine de lignes de parcours en double.
+  - *Pages présentes dès `memory_map`* jusqu'au jalon 1.5, qui n'a pas
+    encore de faute de page utilisateur : les trames, déjà débitées à la
+    création, sont seulement prises plus tôt. Coût : `memory_map` en
+    O(pages).
+  - *Tables et projections payées par le processus dont c'est l'espace*,
+    pas par l'appelant : ce sont ses structures, rendues à sa mort.
+    L'appelant doit avoir `MAP` sur ce processus. Coût : un gestionnaire
+    peut consommer le quota d'un processus qu'il gère, ce que `MAP` lui
+    permet déjà.
+  - *Tables intermédiaires gardées jusqu'à la mort* : `memory_unmap` ne
+    rend que les entrées. Coût : au plus quelques pages par région déjà
+    projetée, toujours à la charge du processus.
+  - *`memory_unmap` par projections entières* : une plage qui coupe une
+    projection est refusée (`InvalidArgument`), les trous sont ignorés.
+    Pas de découpe d'enregistrement : plus simple et sans allocation au
+    retrait. Coût : un programme retire ce qu'il a projeté, pas un
+    morceau.
+  - *Accès sans lecture refusé* (`InvalidArgument`) : une page x86
+    présente se lit toujours ; promettre « écriture seule » serait faux.
+  - *Invalidation de la TLB par `Machine::invalidate`*, après chaque
+    entrée retirée ou réduite ; le noyau n'invalide que si l'espace est
+    actif sur le cœur courant (un seul cœur). Le jalon 1.8 y ajoutera
+    l'invalidation sur les autres cœurs.
+  - *État `PROCESS_CREATED` = 0* dans `silex-abi`, seul état avant le
+    jalon 1.5 ; le processus racine a aussi son espace (celui d'`init`).
   - *Partie noyau de la tâche 2 reportée à la tâche 3* : le compte racine
     et les objets sur pages de slab n'ont aucun appelant avant la table
     des poignées ; les écrire seuls aurait livré du code mort. La tâche 2

@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::vec::Vec;
 
 use silex_abi::{INFO_TAG_HIDDEN, MAX_GENERATION};
+use silex_memobj::PTE_ADDRESS;
 use silex_slab::sim::SimMachine;
 
 use super::*;
@@ -13,15 +14,70 @@ const RECEIVE: u64 = Rights::RECEIVE.bits() as u64;
 const DUP: u64 = Rights::DUPLICATE.bits() as u64;
 const TRANSFER: u64 = Rights::TRANSFER.bits() as u64;
 
-fn kernel(frames: usize) -> Kernel<SimMachine> {
-    Kernel::new(SimMachine::new(frames), 4, |m| m.free_frames() as u64).unwrap()
+/// Machine simulée qui note les invalidations de la TLB demandées.
+struct TestMachine {
+    sim: SimMachine,
+    flushed: Vec<(u64, u64)>,
+}
+
+impl core::ops::Deref for TestMachine {
+    type Target = SimMachine;
+    fn deref(&self) -> &SimMachine {
+        &self.sim
+    }
+}
+
+impl core::ops::DerefMut for TestMachine {
+    fn deref_mut(&mut self) -> &mut SimMachine {
+        &mut self.sim
+    }
+}
+
+impl PhysMem for TestMachine {
+    fn read(&self, addr: u64) -> u64 {
+        self.sim.read(addr)
+    }
+    fn write(&mut self, addr: u64, value: u64) {
+        self.sim.write(addr, value);
+    }
+}
+
+impl FrameSource for TestMachine {
+    fn alloc_frame(&mut self) -> Option<u64> {
+        self.sim.alloc_frame()
+    }
+    fn free_frame(&mut self, frame: u64) {
+        self.sim.free_frame(frame);
+    }
+}
+
+impl Machine for TestMachine {
+    fn invalidate(&mut self, root: u64, va: u64) {
+        self.flushed.push((root, va));
+    }
+}
+
+/// Entrées de la moitié haute de la racine du noyau simulée.
+const KERNEL_ENTRY_256: u64 = 0xA_A000 | 3;
+const KERNEL_ENTRY_511: u64 = 0xB_B000 | 3;
+
+fn kernel(frames: usize) -> Kernel<TestMachine> {
+    let mut sim = SimMachine::new(frames);
+    let kernel_root = sim.alloc_frame().unwrap();
+    sim.write(kernel_root + 8 * 256, KERNEL_ENTRY_256);
+    sim.write(kernel_root + 8 * 511, KERNEL_ENTRY_511);
+    let m = TestMachine {
+        sim,
+        flushed: Vec::new(),
+    };
+    Kernel::new(m, 4, kernel_root, |m| m.free_frames() as u64).unwrap()
 }
 
 /// Vérifie la cohérence de tout ce qui est visible : chaque case pleine
 /// est dans la liste de son objet, les liens sont symétriques, le nombre
 /// de poignées est la longueur de la liste, chaque compte tient son
 /// invariant.
-fn check(k: &Kernel<SimMachine>, processes: &[u64]) {
+fn check(k: &Kernel<TestMachine>, processes: &[u64]) {
     let mut by_object: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
     for &p in processes {
         if k.flags(p) & FLAG_DEAD != 0 {
@@ -70,10 +126,12 @@ fn the_root_process_holds_itself_at_index_1_with_read_and_map_only() {
     );
     assert_eq!(k.sys_object_destroy(root, 1), Err(Error::AccessDenied));
     // Compte racine : trames libres moins la réserve, déjà débité de sa
-    // table (répertoire et première page de cases).
+    // table (répertoire et première page de cases) et de la racine de son
+    // espace d'adressage ; la racine des tables du noyau simulée et l'objet
+    // racine sont hors compte.
     let a = k.account(root);
-    assert_eq!(a.used, 2);
-    assert_eq!(a.limit, 64 - 1 - 4);
+    assert_eq!(a.used, 3);
+    assert_eq!(a.limit, 64 - 2 - 4);
 }
 
 #[test]
@@ -319,9 +377,10 @@ fn process_creation_rules() {
         k.sys_process_create(cap.object, 3, 1, 0, 0),
         Err(Error::AccessDenied)
     );
-    // Sa propre table : soi à l'indice 1, compte débité de sa table.
+    // Sa propre table : soi à l'indice 1, compte débité de sa table et de
+    // sa racine.
     assert_eq!(k.lookup(cap.object, 1).unwrap().object, cap.object);
-    assert_eq!(k.account(cap.object).used, 2);
+    assert_eq!(k.account(cap.object).used, MIN_PROCESS_QUOTA);
     assert_eq!(k.account(root).reserved, 6);
 }
 
@@ -453,7 +512,7 @@ const ARENA: u64 = 0x100_0000;
 const ARENA_PAGES: u64 = 4096;
 
 /// Noyau avec une arène DMA déclarée à l'indice 3 de la racine.
-fn kernel_with_arena(frames: usize) -> Kernel<SimMachine> {
+fn kernel_with_arena(frames: usize) -> Kernel<TestMachine> {
     let mut k = kernel(frames);
     k.machine.add_ram(ARENA, ARENA + ARENA_PAGES * PAGE);
     k.install_arena(ARENA, ARENA_PAGES).unwrap();
@@ -507,9 +566,9 @@ fn memory_create_refuses_bad_sizes_flags_and_a_foreign_account_without_manage() 
     let cp = k.lookup(root, child).unwrap().object;
     // Payée par l'enfant, sur désignation de la racine (`MANAGE`).
     let m = k.sys_memory_create(root, 4, 0, child).unwrap();
-    assert_eq!(k.account(cp).used, 2 + 4 + 1 + 1);
+    assert_eq!(k.account(cp).used, MIN_PROCESS_QUOTA + 4 + 1 + 1);
     k.sys_handle_close(root, m).unwrap();
-    assert_eq!(k.account(cp).used, 2);
+    assert_eq!(k.account(cp).used, MIN_PROCESS_QUOTA);
     // Sans `MANAGE` sur le compte désigné : refusé.
     let weak = k
         .sys_handle_duplicate(root, child, DUP | READ, 0, 0)
@@ -668,4 +727,306 @@ fn no_sequence_of_derivations_adds_a_right_or_dma() {
             handles.push(new);
         }
     }
+}
+
+// ---- Espaces d'adressage (jalon 1.4, tâche 5) ----
+
+const R: u64 = silex_abi::ACCESS_READ;
+const W: u64 = silex_abi::ACCESS_WRITE;
+const X: u64 = silex_abi::ACCESS_EXECUTE;
+const VA: u64 = 0x40_0000;
+
+#[test]
+fn a_process_gets_its_own_root_with_the_kernel_upper_half_and_an_empty_lower_half() {
+    let mut k = kernel(256);
+    let root = k.root();
+    let child = k.sys_process_create(root, 16, 1, 0, 0).unwrap();
+    let cp = k.lookup(root, child).unwrap().object;
+    let aspace = k.r(cp + P_ASPACE);
+    assert_ne!(aspace, 0);
+    assert_ne!(aspace, k.r(root + P_ASPACE));
+    assert_eq!(k.r(aspace + 8 * 256), KERNEL_ENTRY_256);
+    assert_eq!(k.r(aspace + 8 * 511), KERNEL_ENTRY_511);
+    assert!((0..256).all(|i| k.r(aspace + 8 * i) == 0));
+    // Répertoire, première page de poignées, racine : 3 pages au compte.
+    assert_eq!(k.account(cp).used, MIN_PROCESS_QUOTA);
+    assert_eq!(
+        k.sys_process_create(root, MIN_PROCESS_QUOTA, 1, 0, 0)
+            .map(|_| ()),
+        Ok(())
+    );
+}
+
+#[test]
+fn memory_map_puts_the_frames_of_a_memory_in_the_tables_of_the_process() {
+    let mut k = kernel(256);
+    let root = k.root();
+    let child = k.sys_process_create(root, 64, 1, 0, 0).unwrap();
+    let cp = k.lookup(root, child).unwrap().object;
+    let m = k.sys_memory_create(root, 4, 0, 0).unwrap();
+    let mo = k.lookup(root, m).unwrap().object;
+    let used = k.account(cp).used;
+    k.sys_memory_map(root, child, m, VA, 1, 3, R | W).unwrap();
+    // Tables de niveaux 3, 2 et 1, et une page de slab pour la projection.
+    assert_eq!(k.account(cp).used, used + 3 + 1);
+    for i in 0..3 {
+        let e = k.translate(cp, VA + i * PAGE).unwrap();
+        assert_eq!(e & PTE_ADDRESS, k.back_page(mo, 1 + i).unwrap());
+        assert_eq!(e & 0b111, 0b111, "présente, inscriptible, utilisateur");
+        assert_ne!(e & (1 << 63), 0, "jamais exécutable");
+    }
+    assert_eq!(k.translate(cp, VA + 3 * PAGE), None);
+    assert_eq!(k.translate(cp, VA - PAGE), None);
+    // En lecture seule : pas de bit d'écriture.
+    k.sys_memory_map(root, child, m, VA + 16 * PAGE, 0, 1, R)
+        .unwrap();
+    assert_eq!(k.translate(cp, VA + 16 * PAGE).unwrap() & 2, 0);
+}
+
+#[test]
+fn memory_map_checks_rights_access_range_and_overlap_before_any_change() {
+    let mut k = kernel(256);
+    let root = k.root();
+    let child = k.sys_process_create(root, 64, 1, 0, 0).unwrap();
+    let m = k.sys_memory_create(root, 4, 0, 0).unwrap();
+    let ro = k.sys_memory_derive(root, m, 0, 4, READ | MAP, 0).unwrap();
+    let nomap = k.sys_memory_derive(root, m, 0, 4, READ | WRITE, 0).unwrap();
+    let weak_child = k
+        .sys_handle_duplicate(root, child, DUP | READ, 0, 0)
+        .unwrap();
+    let e = k.sys_endpoint_create(root).unwrap();
+    let map = |k: &mut Kernel<TestMachine>, p, mem, va, off, n, acc| {
+        k.sys_memory_map(root, p, mem, va, off, n, acc)
+    };
+    let cp = k.lookup(root, child).unwrap().object;
+    let before = (k.account(cp), k.machine.free_frames());
+    assert_eq!(
+        map(&mut k, child, ro, VA, 0, 1, R | W),
+        Err(Error::AccessDenied)
+    );
+    assert_eq!(
+        map(&mut k, child, nomap, VA, 0, 1, R),
+        Err(Error::AccessDenied)
+    );
+    assert_eq!(
+        map(&mut k, weak_child, m, VA, 0, 1, R),
+        Err(Error::AccessDenied)
+    );
+    assert_eq!(
+        map(&mut k, child, m, VA, 0, 1, R | X),
+        Err(Error::NotSupported)
+    );
+    assert_eq!(
+        map(&mut k, child, m, VA, 0, 1, W),
+        Err(Error::InvalidArgument)
+    );
+    assert_eq!(
+        map(&mut k, child, m, VA, 0, 1, 0),
+        Err(Error::InvalidArgument)
+    );
+    assert_eq!(
+        map(&mut k, child, m, VA + 1, 0, 1, R),
+        Err(Error::InvalidArgument)
+    );
+    assert_eq!(
+        map(&mut k, child, m, 0, 0, 1, R),
+        Err(Error::InvalidArgument)
+    );
+    assert_eq!(
+        map(&mut k, child, m, silex_abi::USER_END - PAGE, 0, 2, R),
+        Err(Error::InvalidArgument)
+    );
+    assert_eq!(
+        map(&mut k, child, m, VA, 3, 2, R),
+        Err(Error::InvalidArgument)
+    );
+    assert_eq!(
+        map(&mut k, child, m, VA, u64::MAX, 2, R),
+        Err(Error::InvalidArgument)
+    );
+    assert_eq!(map(&mut k, e, m, VA, 0, 1, R), Err(Error::WrongType));
+    assert_eq!(map(&mut k, child, e, VA, 0, 1, R), Err(Error::WrongType));
+    assert_eq!((k.account(cp), k.machine.free_frames()), before);
+    map(&mut k, child, m, VA, 0, 2, R).unwrap();
+    // Chevauchement, même d'une page : `Busy`.
+    assert_eq!(map(&mut k, child, m, VA + PAGE, 0, 2, R), Err(Error::Busy));
+    assert_eq!(map(&mut k, child, m, VA - PAGE, 0, 2, R), Err(Error::Busy));
+    map(&mut k, child, m, VA + 2 * PAGE, 0, 2, R).unwrap();
+}
+
+/// N9 : détruire une `Memory` vide ses poignées, pas les projections ; ses
+/// trames reviennent au dernier retrait.
+#[test]
+fn a_destroyed_memory_stays_mapped_and_its_frames_come_back_at_the_last_unmap() {
+    let mut k = kernel(256);
+    let root = k.root();
+    let start = (k.account(root), k.machine.free_frames());
+    let child = k.sys_process_create(root, 64, 1, 0, 0).unwrap();
+    let cp = k.lookup(root, child).unwrap().object;
+    let m = k.sys_memory_create(root, 2, 0, 0).unwrap();
+    k.sys_memory_map(root, child, m, VA, 0, 2, R | W).unwrap();
+    k.sys_memory_map(root, child, m, VA + 8 * PAGE, 1, 1, R)
+        .unwrap();
+    let frame = k.translate(cp, VA + PAGE).unwrap() & PTE_ADDRESS;
+    k.machine.write(frame, 0x5117);
+    k.sys_object_destroy(root, m).unwrap();
+    assert_eq!(k.lookup(root, m).map(|_| ()), Err(Error::InvalidHandle));
+    // La projection est encore là, la trame aussi.
+    assert_eq!(k.translate(cp, VA + PAGE).unwrap() & PTE_ADDRESS, frame);
+    assert_eq!(k.machine.read(frame), 0x5117);
+    let free = k.machine.free_frames();
+    k.sys_memory_unmap(root, child, VA, 2).unwrap();
+    assert_eq!(k.translate(cp, VA), None);
+    assert_eq!(
+        k.machine.free_frames(),
+        free,
+        "une projection la tient encore"
+    );
+    k.sys_memory_unmap(root, child, VA + 8 * PAGE, 1).unwrap();
+    // Deux pages, leur nœud, la page de slab de l'objet `Memory` (racine) et
+    // celle de la dernière projection (enfant).
+    assert_eq!(k.machine.free_frames(), free + 2 + 1 + 1 + 1);
+    assert!(
+        k.machine
+            .flushed
+            .contains(&(k.r(cp + P_ASPACE), VA + 8 * PAGE))
+    );
+    k.sys_handle_close(root, child).unwrap();
+    assert_eq!((k.account(root), k.machine.free_frames()), start);
+}
+
+#[test]
+fn memory_unmap_takes_whole_projections_only_and_ignores_holes() {
+    let mut k = kernel(256);
+    let root = k.root();
+    let child = k.sys_process_create(root, 64, 1, 0, 0).unwrap();
+    let cp = k.lookup(root, child).unwrap().object;
+    let m = k.sys_memory_create(root, 4, 0, 0).unwrap();
+    k.sys_memory_map(root, child, m, VA, 0, 4, R).unwrap();
+    k.sys_memory_map(root, child, m, VA + 8 * PAGE, 0, 1, R)
+        .unwrap();
+    // Une projection coupée : refusé, rien n'est retiré.
+    assert_eq!(
+        k.sys_memory_unmap(root, child, VA, 2),
+        Err(Error::InvalidArgument)
+    );
+    assert_eq!(
+        k.sys_memory_unmap(root, child, VA + 3 * PAGE, 6),
+        Err(Error::InvalidArgument)
+    );
+    assert!(k.translate(cp, VA).is_some());
+    assert!(k.translate(cp, VA + 8 * PAGE).is_some());
+    // Une plage qui couvre les deux et les trous entre : tout part.
+    k.sys_memory_unmap(root, child, VA - PAGE, 16).unwrap();
+    assert!((0..16).all(|i| k.translate(cp, VA + i * PAGE).is_none()));
+    assert_eq!(
+        k.sys_memory_unmap(root, child, VA, 0),
+        Err(Error::InvalidArgument)
+    );
+    let weak = k
+        .sys_handle_duplicate(root, child, DUP | READ, 0, 0)
+        .unwrap();
+    assert_eq!(
+        k.sys_memory_unmap(root, weak, VA, 1),
+        Err(Error::AccessDenied)
+    );
+}
+
+#[test]
+fn memory_protect_never_goes_beyond_the_rights_of_the_projection() {
+    let mut k = kernel(256);
+    let root = k.root();
+    let child = k.sys_process_create(root, 64, 1, 0, 0).unwrap();
+    let cp = k.lookup(root, child).unwrap().object;
+    let m = k.sys_memory_create(root, 4, 0, 0).unwrap();
+    let ro = k.sys_memory_derive(root, m, 0, 4, READ | MAP, 0).unwrap();
+    k.sys_memory_map(root, child, m, VA, 0, 4, R | W).unwrap();
+    k.sys_memory_map(root, child, ro, VA + 4 * PAGE, 0, 4, R)
+        .unwrap();
+    let aspace = k.r(cp + P_ASPACE);
+    // Retirer l'écriture : bit effacé, TLB invalidée.
+    k.sys_memory_protect(root, child, VA + PAGE, 2, R).unwrap();
+    assert_eq!(k.translate(cp, VA + PAGE).unwrap() & 2, 0);
+    assert_ne!(k.translate(cp, VA).unwrap() & 2, 0);
+    assert!(k.machine.flushed.contains(&(aspace, VA + 2 * PAGE)));
+    // La rendre : permis, la projection la portait.
+    k.sys_memory_protect(root, child, VA + PAGE, 2, R | W)
+        .unwrap();
+    assert_ne!(k.translate(cp, VA + 2 * PAGE).unwrap() & 2, 0);
+    // Au-delà des droits de la projection en lecture seule : refusé, même
+    // à cheval, et rien n'a changé.
+    assert_eq!(
+        k.sys_memory_protect(root, child, VA + 3 * PAGE, 2, R | W),
+        Err(Error::AccessDenied)
+    );
+    assert_ne!(k.translate(cp, VA + 3 * PAGE).unwrap() & 2, 0);
+    // Page non projetée dans la plage : refusé.
+    assert_eq!(
+        k.sys_memory_protect(root, child, VA + 7 * PAGE, 2, R),
+        Err(Error::InvalidArgument)
+    );
+    assert_eq!(
+        k.sys_memory_protect(root, child, VA, 1, R | X),
+        Err(Error::NotSupported)
+    );
+}
+
+#[test]
+fn a_projection_that_runs_out_of_quota_leaves_nothing_behind() {
+    let mut k = kernel(256);
+    let root = k.root();
+    // Base (3), slab de la projection (1), tables de niveaux 3, 2 et une
+    // de niveau 1 : la seconde table de niveau 1 n'a plus de place.
+    let child = k.sys_process_create(root, 3 + 1 + 3, 1, 0, 0).unwrap();
+    let cp = k.lookup(root, child).unwrap().object;
+    let m = k.sys_memory_create(root, 2, 0, 0).unwrap();
+    let mo = k.lookup(root, m).unwrap().object;
+    let across = 0x20_0000 - PAGE;
+    assert_eq!(
+        k.sys_memory_map(root, child, m, across, 0, 2, R),
+        Err(Error::QuotaExceeded)
+    );
+    assert_eq!(k.translate(cp, across), None);
+    assert_eq!(k.r(mo + REFS), 0);
+    // Une page seule tient.
+    k.sys_memory_map(root, child, m, across, 0, 1, R).unwrap();
+}
+
+#[test]
+fn a_dying_process_returns_its_tables_and_projections() {
+    let mut k = kernel(512);
+    let root = k.root();
+    let start = (k.account(root), k.machine.free_frames());
+    let child = k.sys_process_create(root, 64, 1, 0, 0).unwrap();
+    // Mémoire payée par l'enfant, projetée chez lui en deux endroits
+    // éloignés (deux jeux de tables), puis toutes les poignées fermées.
+    let m = k.sys_memory_create(root, 8, 0, child).unwrap();
+    k.sys_memory_map(root, child, m, VA, 0, 8, R | W).unwrap();
+    k.sys_memory_map(root, child, m, 0x7F00_0000_0000, 2, 2, R)
+        .unwrap();
+    k.sys_handle_close(root, m).unwrap();
+    k.sys_handle_close(root, child).unwrap();
+    assert_eq!((k.account(root), k.machine.free_frames()), start);
+}
+
+#[test]
+fn process_status_reports_the_state_and_the_pages_of_the_account() {
+    let mut k = kernel(256);
+    let root = k.root();
+    let child = k.sys_process_create(root, 40, 1, 0, 0).unwrap();
+    let s = k.sys_process_status(root, child).unwrap();
+    assert_eq!(s.state, silex_abi::PROCESS_CREATED);
+    assert_eq!((s.used, s.limit), (MIN_PROCESS_QUOTA, 40));
+    assert_eq!((s.code, s.cpu_ns, s.budget_waits), (0, 0, 0));
+    let _ = k.sys_memory_create(root, 4, 0, child).unwrap();
+    assert_eq!(
+        k.sys_process_status(root, child).unwrap().used,
+        MIN_PROCESS_QUOTA + 4 + 1 + 1
+    );
+    let blind = k
+        .sys_handle_duplicate(root, child, DUP | MAP, 0, 0)
+        .unwrap();
+    assert_eq!(k.sys_process_status(root, blind), Err(Error::AccessDenied));
+    let e = k.sys_endpoint_create(root).unwrap();
+    assert_eq!(k.sys_process_status(root, e), Err(Error::WrongType));
 }

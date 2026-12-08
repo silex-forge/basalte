@@ -5,11 +5,11 @@
 //! fournit que la machine.
 
 use silex_boot_info::{MemoryRegion, PHYS_OFFSET};
-use silex_cap::{FrameSource, Kernel, PhysMem};
-use silex_paging::PhysAddr;
+use silex_cap::{FrameSource, Kernel, Machine, PhysMem};
+use silex_paging::{PhysAddr, VirtAddr};
 
-use crate::frames;
 use crate::sync::SpinLock;
+use crate::{frames, takeover, vmm};
 
 /// La machine vue par `silex-cap` : mémoire physique par la projection
 /// physique, trames de l'allocateur.
@@ -45,6 +45,19 @@ impl FrameSource for KernelMachine {
     }
 }
 
+impl Machine for KernelMachine {
+    fn invalidate(&mut self, root: u64, va: u64) {
+        // Un espace inactif n'a rien dans la TLB : seul l'espace actif est
+        // concerné (un seul cœur jusqu'au jalon 1.8, qui ajoutera
+        // l'invalidation sur les autres cœurs).
+        if takeover::active_root().as_u64() == root
+            && let Ok(va) = VirtAddr::new(va)
+        {
+            vmm::invalidate(va);
+        }
+    }
+}
+
 /// Le noyau des objets ; `None` avant [`init`].
 pub static KERNEL: SpinLock<Option<Kernel<KernelMachine>>> = SpinLock::new(None);
 
@@ -59,7 +72,8 @@ pub fn init(regions: &[MemoryRegion], processors: u32) {
         .map(|r| r.page_count)
         .sum();
     let reserve = silex_quota::kernel_reserve(ram, u64::from(processors));
-    let mut kernel = Kernel::new(KernelMachine, reserve, |_| frames::counts().0)
+    let kernel_root = takeover::active_root().as_u64();
+    let mut kernel = Kernel::new(KernelMachine, reserve, kernel_root, |_| frames::counts().0)
         .unwrap_or_else(|e| panic!("caps: no frame for the root process ({e:?})"));
     if let Some(arena) = arena {
         kernel
@@ -84,6 +98,7 @@ pub fn self_test() {
         .unwrap_or_else(|e| panic!("caps: process_create: {e:?}"));
     let proc = k.lookup(root, test).map(|c| c.object).unwrap_or(0);
     handles(k, root, proc);
+    projections(k, root, test, proc);
     memory(k, root, proc);
     if k.sys_object_destroy(root, test).is_err() || k.lookup(root, test).is_ok() {
         panic!("caps: test process not destroyed");
@@ -130,6 +145,47 @@ fn handles(k: &mut Kernel<KernelMachine>, root: u64, proc: u64) {
         k.lookup(proc, e) == Err(Error::InvalidHandle)
             && k.lookup(root, there) == Err(Error::InvalidHandle),
         "handle survived object_destroy",
+    );
+}
+
+/// Projections (N9) : une `Memory` projetée dans l'espace du processus de
+/// test, détruite, reste lisible par ses tables ; ses trames reviennent au
+/// `memory_unmap`. `process_status` rend le compte du processus.
+fn projections(k: &mut Kernel<KernelMachine>, root: u64, test: u64, proc: u64) {
+    use silex_abi::{ACCESS_READ, ACCESS_WRITE, INIT_SELF};
+    const VA: u64 = 0x40_0000;
+    const PATTERN: u64 = 0x5113_C0DE_0000_0009;
+    let me = u64::from(INIT_SELF);
+    let m = k.sys_memory_create(proc, 2, 0, 0).unwrap_or(0);
+    expect(
+        k.sys_memory_map(proc, me, m, VA, 0, 2, ACCESS_READ | ACCESS_WRITE)
+            .is_ok(),
+        "memory_map",
+    );
+    let frame = k.translate(proc, VA + 4096).map(silex_memobj::frame_of);
+    expect(frame.is_some(), "projection not in the tables");
+    let frame = frame.unwrap_or(0);
+    k.machine.write(frame, PATTERN);
+    expect(
+        k.sys_object_destroy(proc, m).is_ok(),
+        "object_destroy of a memory",
+    );
+    expect(
+        k.translate(proc, VA + 4096).map(silex_memobj::frame_of) == Some(frame)
+            && k.machine.read(frame) == PATTERN,
+        "projection lost with the handles",
+    );
+    let before = frames::counts().0;
+    expect(k.sys_memory_unmap(proc, me, VA, 2).is_ok(), "memory_unmap");
+    expect(
+        k.translate(proc, VA).is_none() && frames::counts().0 >= before + 3,
+        "frames not returned at the last unmap",
+    );
+    let status = k.sys_process_status(root, test);
+    let a = k.account(proc);
+    expect(
+        status.is_ok_and(|s| (s.used, s.limit) == (a.used, a.limit)),
+        "process_status",
     );
 }
 

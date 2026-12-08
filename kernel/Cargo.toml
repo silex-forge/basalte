@@ -57,6 +57,7 @@ silex-boot-info = { path = "../lib/boot-info" }
 silex-cap = { path = "../lib/cap" }
 silex-frame-alloc = { path = "../lib/frame-alloc" }
 silex-heap = { path = "../lib/heap" }
+silex-memobj = { path = "../lib/memobj" }
 silex-paging = { path = "../lib/paging" }
 silex-quota = { path = "../lib/quota" }
 silex-trap = { path = "../lib/trap" }

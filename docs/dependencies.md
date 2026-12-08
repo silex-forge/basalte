@@ -139,7 +139,8 @@ tierce elles-mêmes, testées sur l'hôte et sous Miri par `cargo xtask check`.
 - **`silex-memobj`** (`lib/memobj`) : objets `Memory` (genres, dérivation,
   cache, arbre des pages, exclusions) ; dépend de `silex-abi` et de
   `silex-slab` (traits de la mémoire vue par mots). Employée par
-  `silex-cap`.
+  `silex-cap` et par le noyau (lecture des entrées de table dans son
+  autotest).
 - **`silex-uart16550`** (`lib/uart16550`) et **`silex-bootmenu`**
   (`lib/bootmenu`) : aucune dépendance.
 

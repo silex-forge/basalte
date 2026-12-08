@@ -10,7 +10,10 @@
 #![forbid(unsafe_code)]
 
 pub use silex_abi::Error;
-use silex_abi::{CACHE_UNCACHED, CACHE_WRITE_COMBINING};
+use silex_abi::{
+    ACCESS_EXECUTE, ACCESS_READ, ACCESS_WRITE, CACHE_UNCACHED, CACHE_WRITE_COMBINING, Rights,
+    USER_END, USER_START,
+};
 use silex_slab::{FrameSource, PhysMem};
 
 /// Genre d'un objet `Memory`.
@@ -198,6 +201,97 @@ pub fn free_all<M: PhysMem + FrameSource>(m: &mut M, root: u64, height: u32) {
     }
     m.free_frame(value);
     m.write(root, 0);
+}
+
+/// Accès `access` d'une projection (`memory_map`, `memory_protect`) :
+/// lecture exigée (une page x86 présente se lit toujours), écriture
+/// permise ; exécution `NotSupported` jusqu'au jalon 1.5 ; tout autre bit
+/// `InvalidArgument`.
+pub const fn check_access(access: u64) -> Result<(), Error> {
+    if access & !(ACCESS_READ | ACCESS_WRITE | ACCESS_EXECUTE) != 0 || access & ACCESS_READ == 0 {
+        Err(Error::InvalidArgument)
+    } else if access & ACCESS_EXECUTE != 0 {
+        Err(Error::NotSupported)
+    } else {
+        Ok(())
+    }
+}
+
+/// Droits d'une `Memory` qu'exige l'accès `access` (déjà vérifié).
+pub const fn rights_of_access(access: u64) -> Rights {
+    let mut r = Rights::READ;
+    if access & ACCESS_WRITE != 0 {
+        r = r.union(Rights::WRITE);
+    }
+    if access & ACCESS_EXECUTE != 0 {
+        r = r.union(Rights::EXECUTE);
+    }
+    r
+}
+
+/// Fin (exclue) de la plage `[start, start + pages × 4096)` si elle est
+/// alignée sur la page, non vide et dans `[USER_START, USER_END)`, sans
+/// dépassement ; `InvalidArgument` sinon.
+pub const fn user_range(start: u64, pages: u64) -> Result<u64, Error> {
+    if pages == 0 || !start.is_multiple_of(4096) || start < USER_START {
+        return Err(Error::InvalidArgument);
+    }
+    match pages.checked_mul(4096) {
+        Some(len) => match start.checked_add(len) {
+            Some(end) if end <= USER_END => Ok(end),
+            _ => Err(Error::InvalidArgument),
+        },
+        None => Err(Error::InvalidArgument),
+    }
+}
+
+/// Bits d'adresse d'une entrée de table (12 à 51).
+pub const PTE_ADDRESS: u64 = 0x000F_FFFF_FFFF_F000;
+const PTE_PRESENT: u64 = 1;
+const PTE_WRITABLE: u64 = 1 << 1;
+const PTE_USER: u64 = 1 << 2;
+const PTE_PWT: u64 = 1 << 3;
+const PTE_PCD: u64 = 1 << 4;
+/// Bit PAT d'une entrée qui désigne une page de 4 Kio (SDM vol. 3A,
+/// 14.12.3) ; bit 12 dans les entrées de pages plus grandes, jamais
+/// employées ici.
+const PTE_PAT_4K: u64 = 1 << 7;
+const PTE_NO_EXECUTE: u64 = 1 << 63;
+/// Entrée d'une table intermédiaire d'un espace utilisateur : présente,
+/// inscriptible, utilisateur ; la feuille décide.
+pub const PTE_TABLE: u64 = PTE_PRESENT | PTE_WRITABLE | PTE_USER;
+
+/// Entrée de 4 Kio d'une page utilisateur vers `frame`, accès `access`
+/// (déjà vérifié), jamais exécutable à ce jalon. Mode de cache par l'indice
+/// PAT = 4·PAT + 2·PCD + PWT (SDM vol. 3A, table 14-11) : `WB` entrée 0,
+/// `UC` entrée 3 (`PCD|PWT`), `WC` entrée 4 (bit PAT, que le noyau
+/// programme à `WC`).
+pub const fn pte(frame: u64, access: u64, cache: Cache) -> u64 {
+    let mut e = (frame & PTE_ADDRESS) | PTE_PRESENT | PTE_USER | PTE_NO_EXECUTE;
+    if access & ACCESS_WRITE != 0 {
+        e |= PTE_WRITABLE;
+    }
+    e | match cache {
+        Cache::WriteBack => 0,
+        Cache::Uncached => PTE_PCD | PTE_PWT,
+        Cache::WriteCombining => PTE_PAT_4K,
+    }
+}
+
+/// Trame désignée par l'entrée `e`.
+pub const fn frame_of(e: u64) -> u64 {
+    e & PTE_ADDRESS
+}
+
+/// Mode de cache d'une entrée écrite par [`pte`].
+pub const fn cache_of(e: u64) -> Cache {
+    if e & PTE_PAT_4K != 0 {
+        Cache::WriteCombining
+    } else if e & PTE_PCD != 0 {
+        Cache::Uncached
+    } else {
+        Cache::WriteBack
+    }
 }
 
 /// Plages exclues au plus de la racine des périphériques.

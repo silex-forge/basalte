@@ -152,3 +152,67 @@ fn too_many_disjoint_exclusions_are_refused() {
     // Une plage qui fusionne passe encore.
     assert_eq!(x.add(0x1000, 0x2000), Ok(()));
 }
+
+#[test]
+fn an_access_needs_read_and_execute_waits_for_the_next_milestone() {
+    use silex_abi::{ACCESS_EXECUTE as X, ACCESS_READ as R, ACCESS_WRITE as W};
+    assert_eq!(check_access(R), Ok(()));
+    assert_eq!(check_access(R | W), Ok(()));
+    assert_eq!(check_access(0), Err(Error::InvalidArgument));
+    assert_eq!(check_access(W), Err(Error::InvalidArgument));
+    assert_eq!(check_access(R | 8), Err(Error::InvalidArgument));
+    assert_eq!(check_access(R | X), Err(Error::NotSupported));
+    assert_eq!(check_access(R | W | X), Err(Error::NotSupported));
+    assert_eq!(rights_of_access(R), silex_abi::Rights::READ);
+    assert_eq!(
+        rights_of_access(R | W),
+        silex_abi::Rights::READ | silex_abi::Rights::WRITE
+    );
+}
+
+#[test]
+fn a_user_page_entry_is_present_user_never_executable_and_carries_its_cache_mode() {
+    use silex_abi::{ACCESS_READ as R, ACCESS_WRITE as W};
+    let f = 0x1234_5000;
+    // P (0), U (2), NX (63) toujours ; W (1) selon l'accès.
+    assert_eq!(pte(f, R, Cache::WriteBack), f | 1 | 4 | 1 << 63);
+    assert_eq!(pte(f, R | W, Cache::WriteBack), f | 1 | 2 | 4 | 1 << 63);
+    // UC : PCD (4) et PWT (3), entrée 3 de la PAT.
+    assert_eq!(pte(f, R, Cache::Uncached), f | 1 | 4 | 8 | 16 | 1 << 63);
+    // WC : bit PAT d'une entrée de 4 Kio (7), entrée 4 de la PAT.
+    assert_eq!(pte(f, R, Cache::WriteCombining), f | 1 | 4 | 128 | 1 << 63);
+    // L'adresse est masquée à ce qu'une entrée peut désigner.
+    assert_eq!(
+        pte(u64::MAX, R, Cache::WriteBack) & PTE_ADDRESS,
+        PTE_ADDRESS
+    );
+    assert_eq!(frame_of(pte(f, R | W, Cache::Uncached)), f);
+    assert_eq!(
+        cache_of(pte(f, R, Cache::WriteCombining)),
+        Cache::WriteCombining
+    );
+    assert_eq!(cache_of(pte(f, R, Cache::Uncached)), Cache::Uncached);
+    assert_eq!(cache_of(pte(f, R, Cache::WriteBack)), Cache::WriteBack);
+}
+
+#[test]
+fn a_user_range_is_aligned_inside_the_user_half_without_overflow() {
+    use silex_abi::{USER_END, USER_START};
+    assert_eq!(user_range(USER_START, 1), Ok(USER_START + 4096));
+    assert_eq!(user_range(USER_END - 4096, 1), Ok(USER_END));
+    assert_eq!(user_range(USER_END - 4096, 2), Err(Error::InvalidArgument));
+    assert_eq!(
+        user_range(USER_START - 4096, 1),
+        Err(Error::InvalidArgument)
+    );
+    assert_eq!(user_range(USER_START + 1, 1), Err(Error::InvalidArgument));
+    assert_eq!(user_range(USER_START, 0), Err(Error::InvalidArgument));
+    assert_eq!(
+        user_range(USER_START, u64::MAX / 4096),
+        Err(Error::InvalidArgument)
+    );
+    assert_eq!(
+        user_range(USER_START, u64::MAX),
+        Err(Error::InvalidArgument)
+    );
+}
