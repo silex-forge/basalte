@@ -4208,12 +4208,13 @@ fn a_running_thread_of_a_dying_process_yields_at_the_tick() {
 
 /// Enfant démarré de la racine dont `threads` fils attendent, dans
 /// l'ordre, la notification `n` de la racine (poignée donnée par
-/// `process_grant`) : (poignée de l'enfant, ses fils).
+/// `process_grant`) jusqu'à `deadline` : (poignée de l'enfant, ses fils).
 fn waiting_child(
     k: &mut Kernel<TestMachine>,
     root: &ProcessRef,
     n: u64,
     threads: usize,
+    deadline: u64,
 ) -> (u64, Vec<u64>) {
     let child = k.sys_process_create(root, 512, 1, 0, 0).unwrap();
     let granted = k.sys_process_grant(root, child, n, RECEIVE).unwrap();
@@ -4228,7 +4229,7 @@ fn waiting_child(
         ts.push(t.0);
         k.thread_ready(0, t);
         let t = k.thread_pick(0).unwrap();
-        let Ok(Waited::Block(b)) = k.sys_wait(&cp, granted, NO_DEADLINE) else {
+        let Ok(Waited::Block(b)) = k.sys_wait(&cp, granted, deadline) else {
             panic!("attente attendue");
         };
         k.thread_block(0, t, b);
@@ -4246,8 +4247,8 @@ fn a_notification_skips_the_waiters_of_a_dying_process() {
     let mut k = kernel(4096);
     let root = k.root();
     let n = k.sys_notification_create(&root).unwrap();
-    let (a, _) = waiting_child(&mut k, &root, n, 1);
-    let (b, tb) = waiting_child(&mut k, &root, n, 1);
+    let (a, _) = waiting_child(&mut k, &root, n, 1, NO_DEADLINE);
+    let (b, tb) = waiting_child(&mut k, &root, n, 1, NO_DEADLINE);
     k.sys_process_kill(&root, a).unwrap();
     k.sys_notify(&root, 0, n, 0b101).unwrap();
     let t = k.thread_pick(0).expect("le fil vivant réveillé");
@@ -4270,8 +4271,8 @@ fn bits_left_past_the_skip_bound_reach_the_live_waiter_at_the_teardown() {
     let mut k = kernel(4096);
     let root = k.root();
     let n = k.sys_notification_create(&root).unwrap();
-    let (a, _) = waiting_child(&mut k, &root, n, SIGNAL_SKIP as usize + 1);
-    let (b, tb) = waiting_child(&mut k, &root, n, 1);
+    let (a, _) = waiting_child(&mut k, &root, n, SIGNAL_SKIP as usize + 1, NO_DEADLINE);
+    let (b, tb) = waiting_child(&mut k, &root, n, 1, NO_DEADLINE);
     k.sys_process_kill(&root, a).unwrap();
     k.sys_notify(&root, 0, n, 0b11).unwrap();
     // Borne atteinte : personne de vivant réveillé, rien de perdu.
@@ -4284,6 +4285,43 @@ fn bits_left_past_the_skip_bound_reach_the_live_waiter_at_the_teardown() {
     assert_eq!(k.thread_take_result(&t), Some((silex_abi::SUCCESS, 0b11)));
     k.thread_finished(t);
     for h in [a, b, n] {
+        k.sys_handle_close(&root, h).unwrap();
+    }
+    settle(&mut k);
+    check(&k, &[&root]);
+    k.put(root);
+}
+
+/// Défaut de 0.4.53 (relecture, I3) : un battement réveillait tous les
+/// fils échus d'un coup (pic de travail proportionnel à leur nombre). Au
+/// plus `WAKE_STEP` par battement servi ; le reste au suivant.
+#[test]
+fn a_tick_wakes_at_most_wake_step_threads() {
+    let mut k = kernel(4096);
+    let root = k.root();
+    let n = k.sys_notification_create(&root).unwrap();
+    let count = WAKE_STEP as usize + 36;
+    let (child, ts) = waiting_child(&mut k, &root, n, count, 5 * silex_sched::TICK_NS);
+    let mut woken = Vec::new();
+    for tick in [5, 6] {
+        k.thread_tick(0, tick);
+        let before = woken.len();
+        while let Some(t) = k.thread_pick(0) {
+            assert_eq!(k.thread_take_result(&t), Some((Error::TimedOut.code(), 0)));
+            woken.push(t.0);
+            k.thread_finished(t);
+        }
+        assert!(
+            woken.len() - before <= WAKE_STEP as usize,
+            "battement {tick}"
+        );
+    }
+    assert_eq!(woken.len(), count, "le reste servi au battement suivant");
+    woken.sort_unstable();
+    let mut want = ts;
+    want.sort_unstable();
+    assert_eq!(woken, want);
+    for h in [child, n] {
         k.sys_handle_close(&root, h).unwrap();
     }
     settle(&mut k);

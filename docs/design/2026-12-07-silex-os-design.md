@@ -2114,6 +2114,18 @@ client avant 1.6.
     processus, `P_FUTEX` ; un réveilleur vivant n'a pas de fil mourant
     dans ses clés). Preuves : deux tests de l'hôte (saut ; borne dépassée
     puis bits repassés par le démontage).
+  - *Échéances non bornées par battement* (0.4.64, relecture, I3) :
+    `Wheel::advance` servait tous les fils échus d'un battement d'un coup
+    (N fils d'un processus sur la même échéance : N réveils sous le verrou
+    du noyau). Décision : `advance` prend une borne (`WAKE_STEP` = 64
+    fils, `REFILL_STEP` = 64 groupes) ; atteinte, la roue s'arrête juste
+    avant le battement en cours et l'appel suivant reprend sa case : aucun
+    échu perdu, retard d'au plus `n / 64` battements pour `n` échus
+    simultanés. Écart consigné : une case est lue en entier (un mot par
+    fil non échu, échéances au-delà d'un tour) ; borné par les fils en
+    attente du cœur, sans écriture ; roue à deux niveaux si une mesure le
+    demande. Preuves : tests de l'hôte (roue : 201 échus servis par
+    tranches de 64 ; noyau : 100 fils sur la même échéance, 64 puis 36).
   - *Pages de l'arène jamais remises à zéro* (0.4.0) : une plage dérivée
     pour un pilote, rendue puis dérivée pour un autre, montrait les
     tampons du premier. Décision : toute dérivation depuis la racine de

@@ -45,7 +45,7 @@ mod thread;
 
 pub use aspace::Status;
 pub use futex::FutexWake;
-pub use notify::{Blocker, NO_DEADLINE, SIGNAL_SKIP, Waited};
+pub use notify::{Blocker, NO_DEADLINE, SIGNAL_SKIP, WAKE_STEP, Waited};
 pub use process::{End, REAP_STEP, START_STEP};
 pub use thread::{AfterCall, PICK_STEP, REFILL_STEP, THREAD_FRAME_BYTES, ThreadRef};
 

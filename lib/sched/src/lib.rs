@@ -248,33 +248,47 @@ impl Wheel {
     }
 
     /// Sert les battements jusqu'à `tick` compris : chaque fil dont
-    /// l'échéance est atteinte est retiré et passé à `expired`. Au plus
-    /// `WHEEL_SLOTS` cases parcourues, quel que soit l'écart. `expired`
+    /// l'échéance est atteinte est retiré et passé à `expired`, au plus
+    /// `limit` par appel. Borne atteinte, la roue s'arrête au battement
+    /// en cours (`now` juste avant lui) : l'appel suivant reprend sa case,
+    /// rien n'est perdu ; un échu attend au plus `n / limit` appels de plus
+    /// pour `n` échus devant lui. Vrai si la borne a arrêté le service. Au
+    /// plus `WHEEL_SLOTS` cases parcourues, quel que soit l'écart ; une case
+    /// est lue en entier (un mot par fil non échu qu'elle porte). `expired`
     /// reçoit aussi les liens : il peut réemployer ceux de la roue du fil
     /// qu'on lui passe (déjà sorti).
     pub fn advance<L: WheelLinks>(
         &mut self,
         l: &mut L,
         tick: u64,
+        limit: u64,
         mut expired: impl FnMut(&mut L, u64),
-    ) {
+    ) -> bool {
         if tick <= self.now {
-            return;
+            return false;
         }
         let steps = (tick - self.now).min(WHEEL_SLOTS);
+        let mut served = 0;
         for i in 0..steps {
-            let slot = ((tick - steps + 1 + i) % WHEEL_SLOTS) as usize;
+            let at = tick - steps + 1 + i;
+            let slot = (at % WHEEL_SLOTS) as usize;
             let mut t = self.slots[slot];
             while t != 0 {
                 let next = l.wheel_next(t);
                 if l.deadline(t) <= tick {
+                    if served == limit {
+                        self.now = at - 1;
+                        return true;
+                    }
                     self.remove(l, t);
                     expired(l, t);
+                    served += 1;
                 }
                 t = next;
             }
         }
         self.now = tick;
+        false
     }
 }
 

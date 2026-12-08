@@ -19,6 +19,12 @@ pub const NO_DEADLINE: u64 = u64::MAX;
 /// notification (même borne que les autres pas du noyau).
 pub const SIGNAL_SKIP: u64 = 64;
 
+/// Fils échus réveillés au plus par battement servi ([`Kernel::thread_tick`]) :
+/// borne le travail d'un battement comme [`crate::REFILL_STEP`] ; le reste
+/// au battement suivant (`n` échus en même temps : le dernier attend au plus
+/// `n / 64` battements de plus).
+pub const WAKE_STEP: u64 = 64;
+
 /// Ce que `wait` décide sans bloquer, ou la mise en attente à faire.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Waited {
@@ -204,12 +210,13 @@ impl<M: Machine> Kernel<M> {
     }
 
     /// Sert les échéances du cœur `cpu` jusqu'au battement `tick` compris :
-    /// chaque fil échu reprend avec `TimedOut`.
+    /// chaque fil échu reprend avec `TimedOut`, au plus [`WAKE_STEP`] par
+    /// appel (le reste à l'appel suivant, dans l'ordre de la roue).
     pub fn thread_tick(&mut self, cpu: usize, tick: u64) {
         let mut wheel = core::mem::take(&mut self.wheels[cpu]);
         // Fils échus chaînés par leur lien de roue, libre une fois sortis.
         let mut expired = 0u64;
-        wheel.advance(self, tick, |k, t| {
+        wheel.advance(self, tick, WAKE_STEP, |k, t| {
             k.w(t + T_WHEEL_NEXT, expired);
             expired = t;
         });

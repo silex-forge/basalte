@@ -152,7 +152,7 @@ fn deadlines_round_up_to_the_next_tick() {
 fn run(w: &mut Wheel, l: &mut Words, last: u64) -> BTreeMap<u64, u64> {
     let mut woken = BTreeMap::new();
     for tick in w.now() + 1..=last {
-        w.advance(l, tick, |_, t| {
+        w.advance(l, tick, u64::MAX, |_, t| {
             assert!(woken.insert(t, tick).is_none(), "{t} deux fois")
         });
     }
@@ -182,13 +182,45 @@ fn a_jump_of_many_ticks_wakes_every_due_thread_and_only_those() {
         w.insert(&mut l, t, t);
     }
     let mut woken = Vec::new();
-    w.advance(&mut l, 450, |_, t| woken.push(t));
+    w.advance(&mut l, 450, u64::MAX, |_, t| woken.push(t));
     woken.sort_unstable();
     assert_eq!(woken, (1..=450).collect::<Vec<_>>());
     let mut rest = Vec::new();
-    w.advance(&mut l, 10_000, |_, t| rest.push(t));
+    w.advance(&mut l, 10_000, u64::MAX, |_, t| rest.push(t));
     rest.sort_unstable();
     assert_eq!(rest, (451..=600).collect::<Vec<_>>());
+}
+
+/// Défaut de 0.4.53 (relecture, I3) : tous les échus d'un battement
+/// étaient servis d'un coup. Au plus `limit` par appel ; le reste aux
+/// appels suivants, sans perte, en reprenant la case arrêtée.
+#[test]
+fn expirations_are_bounded_per_call_and_the_rest_follows() {
+    let mut l = Words::default();
+    let mut w = Wheel::new();
+    for t in 1..=200 {
+        w.insert(&mut l, t, 7);
+    }
+    // Un échu plus tard dans la roue, et un non échu dans la même case.
+    w.insert(&mut l, 500, 9);
+    w.insert(&mut l, 501, 7 + WHEEL_SLOTS);
+    let mut woken = Vec::new();
+    let mut calls = 0;
+    let mut tick = 10;
+    while w.advance(&mut l, tick, 64, |_, t| woken.push(t)) {
+        calls += 1;
+        assert!(woken.len() <= 64 * calls);
+        tick += 1;
+    }
+    assert_eq!(calls, 3, "200 + 1 échus servis par tranches de 64");
+    woken.sort_unstable();
+    let mut want: Vec<u64> = (1..=200).collect();
+    want.push(500);
+    assert_eq!(woken, want);
+    // Le non échu attend son tour de roue.
+    let mut later = Vec::new();
+    w.advance(&mut l, 7 + WHEEL_SLOTS, 64, |_, t| later.push(t));
+    assert_eq!(later, [501]);
 }
 
 #[test]
@@ -215,10 +247,10 @@ fn a_removed_thread_is_never_woken_and_its_neighbours_are() {
 fn a_deadline_already_served_fires_at_the_next_tick() {
     let mut l = Words::default();
     let mut w = Wheel::new();
-    w.advance(&mut l, 50, |_, _| panic!("roue vide"));
+    w.advance(&mut l, 50, u64::MAX, |_, _| panic!("roue vide"));
     w.insert(&mut l, 1, 10);
     let mut woken = Vec::new();
-    w.advance(&mut l, 51, |_, t| woken.push(t));
+    w.advance(&mut l, 51, u64::MAX, |_, t| woken.push(t));
     assert_eq!(woken, [1]);
 }
 

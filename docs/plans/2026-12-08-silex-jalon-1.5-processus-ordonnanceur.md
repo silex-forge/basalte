@@ -32,7 +32,11 @@ noyau et les protections spéculatives.
 - **Le tampon de messages de chaque fil**, déclaré à `thread_create` et
   inutilisé avant 1.6.
 - **La roue des échéances** : `receive`, `reply_receive` (1.6) s'y
-  inscrivent comme `wait` et `futex_wait`.
+  inscrivent comme `wait` et `futex_wait`. Au plus 64 fils échus
+  réveillés (et 64 groupes rechargés) par battement servi, le reste au
+  suivant (depuis 0.4.64) ; une case est encore lue en entier, un mot par
+  fil non échu qu'elle porte : borné par les fils en attente du cœur, à
+  reprendre par une roue à deux niveaux si une mesure le montre.
 - **Des structures par cœur** (bloc par cœur sous `GS`, file
   d'exécution, roue des échéances, temps de repos) : 1.8 les multiplie.
 - **`user/sys`**, enveloppes des appels, sur laquelle `init` (1.7) puis

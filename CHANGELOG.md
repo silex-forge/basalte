@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.4.64 — 2026-12-09 · « Échéances bornées par battement »
+
+Relecture du jalon 1.5, partie 2 (processus), constat important I3 :
+
+- `Wheel::advance` servait d'un coup tous les fils échus d'un battement : N fils sur la même échéance faisaient N réveils sous le verrou du noyau.
+- `advance` prend une borne : au plus `WAKE_STEP` = 64 fils réveillés par battement servi (`thread_tick`), au plus `REFILL_STEP` = 64 groupes rechargés (`refill_groups`) ; borne atteinte, la roue s'arrête juste avant le battement en cours et l'appel suivant reprend sa case (aucun échu perdu, retard d'au plus `n / 64` battements).
+- Écart consigné (plan, conception) : une case est lue en entier, un mot par fil non échu.
+- Tests de l'hôte : 201 échus servis par tranches de 64 ; 100 fils sur la même échéance réveillés en 64 puis 36 (mutation : borne ignorée, tests en échec).
+- Plan, conception et manuel développeur à jour.
+
 ## 0.4.63 — 2026-12-09 · « Aucun réveil donné à un fil mourant »
 
 Relecture du jalon 1.5, partie 2 (processus), constat important I2 :

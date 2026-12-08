@@ -189,14 +189,14 @@ impl<M: Machine> Kernel<M> {
 
     /// Sert les périodes des groupes du cœur `cpu` finies au battement
     /// `tick` : un groupe rechargé rend ses fils mis de côté à la file du
-    /// cœur, au plus [`REFILL_STEP`] fils pour tout ce battement (le reste
-    /// au battement suivant) ; un groupe encore épuisé (dette d'un
+    /// cœur, au plus [`REFILL_STEP`] fils et [`REFILL_STEP`] groupes échus
+    /// pour tout ce battement (le reste au battement suivant) ; un groupe encore épuisé (dette d'un
     /// dépassement) attend la fin de sa nouvelle période.
     pub(crate) fn refill_groups(&mut self, cpu: usize, tick: u64) {
         let mut wheel = core::mem::take(&mut self.group_wheels[cpu]);
         // Groupes échus chaînés par leur lien de roue, libre une fois sortis.
         let mut due = 0u64;
-        wheel.advance(&mut GroupLinks(self), tick, |l, g| {
+        wheel.advance(&mut GroupLinks(self), tick, REFILL_STEP, |l, g| {
             l.0.w(g + P_GROUP_WHEEL_NEXT, due);
             due = g;
         });
