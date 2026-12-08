@@ -40,7 +40,7 @@ use silex_trap::{
 };
 
 use crate::entry::{self, SYSCALL_VECTOR};
-use crate::{context, frames, objects, takeover, usercopy};
+use crate::{context, frames, objects, takeover, usercopy, vmm};
 
 /// Page de code et page de pile du programme de test.
 const CODE_VA: u64 = 0x40_0000;
@@ -220,7 +220,7 @@ pub fn run() {
     let mut guard = objects::KERNEL.lock();
     let k = guard.as_mut().expect("entry: kernel not initialised");
     let root = k.root();
-    let start = (k.account(&root), frames::counts().0);
+    let start = (k.account(&root), frames::counts().0 + vmm::split_tables());
     let code = frames::alloc_zeroed(0).unwrap_or_else(|| panic!("entry: no frame"));
     let top = frames::alloc_zeroed(0).unwrap_or_else(|| panic!("entry: no frame"));
     // SAFETY: trame prise à l'instant, à personne d'autre, projetée
@@ -246,6 +246,9 @@ pub fn run() {
             len,
         );
     }
+    // Exécutables par le programme : plus d'alias inscriptible.
+    vmm::seal_kernel_frame(code);
+    vmm::seal_kernel_frame(top);
     let fail = |what: &str| -> ! { panic!("entry: ring-3 self-test setup failed: {what}") };
     let child = k
         .sys_process_create(&root, 16, 1, 0, 0)
@@ -313,6 +316,9 @@ pub fn run() {
     }
     let space = k.space_root(&cp).unwrap_or_else(|_| fail("space_root"));
     drop(guard);
+    if vmm::check_exec_aliases(PhysAddr::new(space)) != 2 {
+        fail("executable pages of the test process");
+    }
     let kernel = takeover::active_root();
     takeover::load_space(PhysAddr::new(space));
     let frame = FRAME.0.get();
@@ -352,9 +358,11 @@ pub fn run() {
         fail("teardown");
     }
     k.put(cp);
+    vmm::unseal_kernel_frame(code);
+    vmm::unseal_kernel_frame(top);
     frames::free(code, 0);
     frames::free(top, 0);
-    if (k.account(&root), frames::counts().0) != start {
+    if (k.account(&root), frames::counts().0 + vmm::split_tables()) != start {
         fail("account or free frames not restored");
     }
     k.put(root);

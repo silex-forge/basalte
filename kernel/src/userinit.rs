@@ -31,6 +31,7 @@ use crate::dispatch::{self, Exit};
 use crate::objects::{self, KernelMachine};
 use crate::{
     bootimg, context, cpu, entry, features, frames, pcid, println, takeover, usercopy, usertest,
+    vmm,
 };
 
 /// Essais de `rdrand` avant de conclure à un générateur épuisé (Intel,
@@ -143,6 +144,7 @@ unsafe fn run_thread(rip: u64, rsp: u64, announce: impl FnOnce()) -> (Exit, bool
     if dispatch::set_current(Some(thread)).is_some() {
         panic!("init: a thread is already current");
     }
+    vmm::check_exec_aliases(PhysAddr::new(space));
     let kernel = takeover::active_root();
     takeover::load_space(PhysAddr::new(space));
     context::switch_to(area, fs_base);
@@ -268,6 +270,8 @@ fn fsgsbase_probe() {
             len,
         );
     }
+    // Exécutable par la sonde : plus d'alias inscriptible.
+    vmm::seal_kernel_frame(code);
     let me = u64::from(INIT_SELF);
     let mut guard = objects::KERNEL.lock();
     let k = guard.as_mut().expect("init: kernel not initialised");
@@ -362,6 +366,7 @@ fn fsgsbase_probe() {
     } else {
         println!("pcid: off");
     }
+    vmm::unseal_kernel_frame(code);
     frames::free(code, 0);
     match exit {
         Exit::Fault {

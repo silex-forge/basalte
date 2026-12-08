@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.4.31 — 2026-12-08 · « Plus aucune page exécutable avec un alias inscriptible »
+
+Correctif d'un défaut trouvé en route : les pages de code que le noyau
+remplit lui-même pour l'anneau 3 (programme de l'autotest de l'anneau 3,
+sonde `wrgsbase`) étaient exécutables par un processus tout en gardant un
+alias inscriptible dans la projection physique, contre la règle W^X à
+travers les alias (conception 6.3).
+
+- `vmm::seal_kernel_frame` / `vmm::unseal_kernel_frame` : alias en
+  lecture seule avant la projection exécutable, rendu inscriptible après
+  le retrait, avant de rendre la trame.
+- `vmm::check_exec_aliases(espace)` : avant le premier passage à l'anneau 3
+  de chaque espace (autotest, sonde, `init`), toute page exécutable par
+  l'utilisateur doit avoir un alias en lecture seule ; panique `exec
+  alias: frame … executable at … has a writable alias` sinon. L'autotest
+  de l'anneau 3 exige ses deux pages exécutables vues.
+- `vmm::split_tables` : tables de découpe comptées, déduites du bilan de
+  trames de l'autotest de l'anneau 3.
+- Manuel : guide du développeur, référence (paniques).
+
 ## 0.4.30 — 2026-12-08 · « Vidage du PCID prouvé sans compter sur la TLB »
 
 Jalon 1.5, report de la tâche 5 : le contrôle « un retrait dans un

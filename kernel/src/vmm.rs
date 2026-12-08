@@ -14,6 +14,7 @@
 //! d'adressage à venir.
 
 use core::arch::asm;
+use core::sync::atomic::{AtomicU64, Ordering};
 
 use silex_boot_info::PHYS_OFFSET;
 use silex_paging::{
@@ -51,6 +52,27 @@ impl FrameAllocator for TableFrames {
     fn allocate_frame(&mut self) -> Option<PhysAddr> {
         frames::alloc_zeroed(0)
     }
+}
+
+/// Tables prises pour découper une page de 2 Mio de la projection
+/// physique (jamais rendues) : les bilans de trames des autotests les
+/// déduisent.
+static SPLIT_TABLES: AtomicU64 = AtomicU64::new(0);
+
+/// Trames des tables de découpe : comme [`TableFrames`], comptées.
+struct SplitFrames;
+
+impl FrameAllocator for SplitFrames {
+    fn allocate_frame(&mut self) -> Option<PhysAddr> {
+        let frame = frames::alloc_zeroed(0)?;
+        SPLIT_TABLES.fetch_add(1, Ordering::Relaxed);
+        Some(frame)
+    }
+}
+
+/// Tables de découpe prises depuis le démarrage.
+pub fn split_tables() -> u64 {
+    SPLIT_TABLES.load(Ordering::Relaxed)
 }
 
 /// Refus d'une projection par `map`.
@@ -151,7 +173,7 @@ pub fn set_alias_writable(frame: u64, writable: bool) -> bool {
     // leurs entrées de niveau 4) sont lues et écrites, entrée par entrée,
     // sous le verrou `TABLES`.
     let mut access = unsafe { PhysmapTables::new() };
-    let mut alloc = TableFrames;
+    let mut alloc = SplitFrames;
     match set_page_writable(
         &mut access,
         &mut alloc,
@@ -169,6 +191,27 @@ pub fn set_alias_writable(frame: u64, writable: bool) -> bool {
     // PCID. Un seul cœur jusqu'au jalon 1.8.
     crate::pcid::kernel_mapping_changed();
     true
+}
+
+/// Trame `frame` que le noyau a remplie et va exposer exécutable à un
+/// processus (programme d'un autotest) : son alias passe en lecture seule,
+/// comme celui d'une mémoire scellée. Panique sans table de découpe (au
+/// démarrage seulement).
+pub fn seal_kernel_frame(frame: PhysAddr) {
+    if !set_alias_writable(frame.as_u64(), false) {
+        panic!(
+            "physmap: no frame to split the alias of {:#x}",
+            frame.as_u64()
+        );
+    }
+}
+
+/// Inverse de [`seal_kernel_frame`], une fois la trame hors de toute
+/// projection, avant de la rendre (la page est déjà de 4 Kio).
+pub fn unseal_kernel_frame(frame: PhysAddr) {
+    if !set_alias_writable(frame.as_u64(), true) {
+        panic!("physmap: alias of {:#x} not restored", frame.as_u64());
+    }
 }
 
 /// Invalide l'entrée de la TLB de la page qui contient `virt`, globale
@@ -284,6 +327,37 @@ pub fn check_view(root: PhysAddr, regions: &[silex_uspace::ViewRegion]) -> u64 {
             panic!("kpti: kernel page {va:#x} visible in user view");
         }
         pages += size / 4096;
+    });
+    pages
+}
+
+/// Contrôle W^X à travers les alias : chaque page exécutable par
+/// l'utilisateur dans la moitié basse de l'espace `root` doit avoir un
+/// alias en lecture seule dans la projection physique ; panique `exec
+/// alias: frame <trame> executable at <adresse> has a writable alias`
+/// sinon. Rend le nombre de pages vues. Avant chaque premier passage à
+/// l'anneau 3 d'un espace (autotests, `init`).
+pub fn check_exec_aliases(root: PhysAddr) -> u64 {
+    let active = takeover::active_root();
+    let _tables = TABLES.lock();
+    // SAFETY: comme `map_into`, en lecture.
+    let mut access = unsafe { PhysmapTables::new() };
+    let mut pages = 0;
+    silex_paging::visit_leaves(&mut access, root, 0..256, &mut |va, size, entry, _| {
+        if entry & (1 << 2) == 0 || entry & (1 << 63) != 0 {
+            return;
+        }
+        let base = entry & silex_arch::ADDR_MASK & !(size - 1);
+        for offset in (0..size).step_by(4096) {
+            let frame = base + offset;
+            if crate::physmap::is_writable(active, PHYS_OFFSET + frame, 4096) {
+                panic!(
+                    "exec alias: frame {frame:#x} executable at {:#x} has a writable alias",
+                    va + offset
+                );
+            }
+            pages += 1;
+        }
     });
     pages
 }
