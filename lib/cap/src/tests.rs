@@ -1498,7 +1498,7 @@ fn a_destroyed_memory_stays_mapped_and_its_frames_come_back_at_the_last_unmap() 
 }
 
 #[test]
-fn memory_unmap_takes_whole_projections_only_and_ignores_holes() {
+fn memory_unmap_cuts_projections_at_its_bounds_and_ignores_holes() {
     let mut k = kernel(256);
     let root = k.root();
     let child = k.sys_process_create(&root, 64, 1, 0, 0).unwrap();
@@ -1509,15 +1509,21 @@ fn memory_unmap_takes_whole_projections_only_and_ignores_holes() {
         .unwrap();
     touch(&mut k, &cp, VA, 4, R);
     touch(&mut k, &cp, VA + 8 * PAGE, 1, R);
-    // Une projection coupée : refusé, rien n'est retiré.
-    assert_eq!(
-        k.sys_memory_unmap(&root, child, VA, 2),
-        Err(Error::InvalidArgument)
-    );
-    assert_eq!(
-        k.sys_memory_unmap(&root, child, VA + 3 * PAGE, 6),
-        Err(Error::InvalidArgument)
-    );
+    // Une projection coupée par une borne (0.4.45) : coupée en deux, seule
+    // la partie dans la plage part ; les autres pages gardent leur trame.
+    let frame = k.translate(&cp, VA + PAGE);
+    assert_eq!(k.sys_memory_unmap(&root, child, VA + 2 * PAGE, 1), Ok(1));
+    assert!(k.translate(&cp, VA + 2 * PAGE).is_none());
+    assert_eq!(k.translate(&cp, VA + PAGE), frame);
+    assert!(k.translate(&cp, VA + 3 * PAGE).is_some());
+    assert_eq!(k.map_count(cp.0), 3);
+    assert_eq!(k.sys_memory_unmap(&root, child, VA + 3 * PAGE, 2), Ok(2));
+    assert_eq!(k.map_count(cp.0), 2);
+    // Rendue, la page se reprojette et prolonge la projection d'avant.
+    k.sys_memory_map(&root, child, m, VA + 2 * PAGE, 2, 2, R)
+        .unwrap();
+    assert_eq!(k.map_count(cp.0), 2);
+    check(&k, &[&root, &cp]);
     assert!(k.translate(&cp, VA).is_some());
     assert!(k.translate(&cp, VA + 8 * PAGE).is_some());
     // Une plage qui couvre les deux et les trous entre : tout part.
@@ -3184,6 +3190,84 @@ fn a_dying_memory_returns_its_frames_by_bounded_steps() {
     assert_eq!(k.reap_steps(0) - steps, calls);
     assert_eq!((k.account(&root), k.machine.free_frames()), start);
     check(&k, &[&root]);
+}
+
+/// Les projections voisines identiques (contiguës, même `Memory`, décalage
+/// continu, mêmes droits et même accès) sont refusionnées après
+/// `memory_protect` et `memory_map` : des coupes répétées n'épuisent pas
+/// la limite des projections.
+#[test]
+fn neighbouring_identical_mappings_are_merged_back() {
+    let mut k = kernel(256);
+    let root = k.root();
+    let start = (k.account(&root), k.machine.free_frames());
+    let me = u64::from(silex_abi::INIT_SELF);
+    let m = k.sys_memory_create(&root, 16, 0, 0).unwrap();
+    let count = |k: &Kernel<TestMachine>| k.map_count(root.0);
+    k.sys_memory_map(&root, me, m, VA, 0, 8, R | W).unwrap();
+    touch(&mut k, &root, VA, 8, R | W);
+    for i in 0..8 {
+        k.sys_memory_protect(&root, me, VA + i * PAGE, 1, R)
+            .unwrap();
+        assert_eq!(count(&k), if i < 7 { 2 } else { 1 }, "page {i}");
+    }
+    for i in (0..8).step_by(2) {
+        k.sys_memory_protect(&root, me, VA + i * PAGE, 1, R | W)
+            .unwrap();
+    }
+    assert_eq!(count(&k), 8);
+    k.sys_memory_protect(&root, me, VA, 8, R).unwrap();
+    assert_eq!(count(&k), 1);
+    // Plus de coupes que la limite des projections.
+    let rounds = if cfg!(miri) {
+        20
+    } else {
+        silex_uspace::MAX_MAPPINGS + 8
+    };
+    for _ in 0..rounds {
+        k.sys_memory_protect(&root, me, VA + 3 * PAGE, 1, R | W)
+            .unwrap();
+        k.sys_memory_protect(&root, me, VA + 3 * PAGE, 1, R)
+            .unwrap();
+    }
+    assert_eq!(count(&k), 1);
+    check(&k, &[&root]);
+    // `memory_map` : la suite d'une projection, à son décalage continu,
+    // la prolonge ; un décalage rompu, un autre accès ou d'autres droits
+    // non.
+    k.sys_memory_map(&root, me, m, VA + 8 * PAGE, 8, 2, R)
+        .unwrap();
+    assert_eq!(count(&k), 1);
+    k.sys_memory_map(&root, me, m, VA + 10 * PAGE, 12, 1, R)
+        .unwrap();
+    assert_eq!(count(&k), 2, "décalage rompu");
+    // Même accès, droits permis différents (l'accès différent est éprouvé
+    // par `memory_protect` ci-dessus).
+    let ro = k.sys_handle_duplicate(&root, m, READ | MAP, 0, 0).unwrap();
+    k.sys_memory_map(&root, me, ro, VA + 11 * PAGE, 13, 1, R)
+        .unwrap();
+    assert_eq!(count(&k), 3, "autres droits");
+    k.sys_memory_map(&root, me, m, VA + 12 * PAGE, 14, 1, R)
+        .unwrap();
+    assert_eq!(count(&k), 4, "autres droits");
+    // Les pages relues par la projection fusionnée : même trame qu'avant.
+    let frame = k.translate(&root, VA + 9 * PAGE);
+    k.sys_memory_protect(&root, me, VA + 9 * PAGE, 1, R)
+        .unwrap();
+    assert_eq!(k.translate(&root, VA + 9 * PAGE), frame);
+    check(&k, &[&root]);
+    let mut done = 0;
+    while done < 13 {
+        done += k
+            .sys_memory_unmap(&root, me, VA + done * PAGE, 13 - done)
+            .unwrap();
+    }
+    assert_eq!(count(&k), 0);
+    for h in [ro, m] {
+        k.sys_handle_close(&root, h).unwrap();
+    }
+    settle(&mut k);
+    assert_eq!((k.account(&root), k.machine.free_frames()), start);
 }
 
 // ---- Fils : thread_create, files d'exécution (jalon 1.5, tâche 6) ----

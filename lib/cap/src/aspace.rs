@@ -431,13 +431,19 @@ impl<M: Machine> Kernel<M> {
         if access & ACCESS_WRITE != 0 {
             self.set_writable_pages(rec, pages);
         }
+        // Avec ses voisines, si elle les prolonge ou qu'elles la prolongent.
+        self.coalesce(p, at, at + 2);
+        self.drain();
         Ok(())
     }
 
     /// `memory_unmap(proc, adresse, pages)` (13) → pages traitées. `MAP`
     /// sur `proc`. Retire chaque projection contenue dans la plage ; les
-    /// trous sont ignorés ; une projection coupée par la plage :
-    /// `InvalidArgument`, rien retiré. Travail borné ([`Kernel::walk`]) :
+    /// trous sont ignorés ; une projection coupée par une borne de la plage
+    /// est d'abord coupée en deux (depuis 0.4.45 : les projections voisines
+    /// identiques étant refusionnées, une plage projetée en deux appels peut
+    /// n'en faire qu'une ; `Exhausted` au-delà de `MAX_MAPPINGS`, rien
+    /// retiré). Travail borné ([`Kernel::walk`]) :
     /// l'appel s'arrête après `n` pages, efface leurs entrées, rend les
     /// tables vidées, retire les projections finies et raccourcit celle qui
     /// déborde ; l'appelant reprend à `adresse + n × 4096`.
@@ -451,15 +457,12 @@ impl<M: Machine> Kernel<M> {
         let caller = self.live(caller)?;
         let p = self.target(caller, proc, Rights::MAP)?;
         let end = user_range(va, pages)?;
-        // Projections qui commencent dans la plage : `[lo, hi)`. Celle qui
-        // précède ne doit pas y entrer, la dernière ne doit pas en sortir.
+        // Les projections coupées par une borne de la plage le sont
+        // d'abord : celles qui commencent dans la plage, `[lo, …)`, n'en
+        // sortent plus.
+        self.split_at(p, va)?;
+        self.split_at(p, end)?;
         let lo = self.map_lower_bound(p, va);
-        let hi = self.map_lower_bound(p, end);
-        if lo > 0 && self.map_end(self.map_at(p, lo - 1)) > va
-            || hi > lo && self.map_end(self.map_at(p, hi - 1)) > end
-        {
-            return Err(Error::InvalidArgument);
-        }
         let root = self.r(p + P_ASPACE);
         let stop = self.walk(
             p,
@@ -572,6 +575,12 @@ impl<M: Machine> Kernel<M> {
             },
             |_, _| {},
         );
+        // Les projections coupées puis rendues identiques à leurs voisines
+        // se refusionnent : avec celle d'avant `va`, entre elles, et avec
+        // celle qui suit l'arrêt.
+        let (lo, hi) = (self.map_lower_bound(p, va), self.map_lower_bound(p, stop));
+        self.coalesce(p, lo, hi + 1);
+        self.drain();
         Ok((stop - va) / PAGE)
     }
 
@@ -593,6 +602,46 @@ impl<M: Machine> Kernel<M> {
             Kind::Anonymous | Kind::Window => Err(Error::Busy),
             _ => Err(Error::NotSupported),
         }
+    }
+
+    /// Vrai si la projection `b` prolonge exactement `a` : contiguës, même
+    /// `Memory`, décalage continu, mêmes droits permis et même accès (leurs
+    /// entrées présentes sont alors identiques à celles d'une seule).
+    fn extends(&self, a: u64, b: u64) -> bool {
+        self.map_end(a) == self.r(b + MAP_START)
+            && self.r(a + MAP_MEM) == self.r(b + MAP_MEM)
+            && self.r(a + MAP_OFFSET) + self.r(a + MAP_PAGES) == self.r(b + MAP_OFFSET)
+            && self.r(a + MAP_ALLOWED) == self.r(b + MAP_ALLOWED)
+            && self.r(a + MAP_ACCESS) == self.r(b + MAP_ACCESS)
+    }
+
+    /// Fusionne chaque projection d'indice `[lo, hi)` (bornés au nombre)
+    /// qui prolonge la précédente gardée (celle d'indice `lo - 1` comprise),
+    /// en une passe : au plus `hi - lo` enregistrements rendus et un seul
+    /// glissement de la table. Les enregistrements absorbés relâchent leur
+    /// `Memory`, que la projection gardée tient encore.
+    fn coalesce(&mut self, p: u64, lo: u64, hi: u64) {
+        let hi = hi.min(self.map_count(p));
+        let lo = lo.max(1);
+        if lo >= hi {
+            return;
+        }
+        let mut kept = lo;
+        for i in lo..hi {
+            let (last, rec) = (self.map_at(p, kept - 1), self.map_at(p, i));
+            if self.extends(last, rec) {
+                let pages = self.r(last + MAP_PAGES) + self.r(rec + MAP_PAGES);
+                self.w(last + MAP_PAGES, pages);
+                if self.r(last + MAP_ACCESS) & ACCESS_WRITE != 0 {
+                    self.set_writable_pages(last, pages);
+                }
+                self.drop_mapping(rec);
+            } else {
+                self.map_set(p, kept, rec);
+                kept += 1;
+            }
+        }
+        self.map_remove(p, kept, hi);
     }
 
     /// Rend l'enregistrement `rec` (sorti de la table) et relâche sa

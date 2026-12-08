@@ -68,6 +68,12 @@ impl<M: Machine> Kernel<M> {
         Ok(())
     }
 
+    /// Remplace l'enregistrement de la case `i` (0 ≤ `i` < nombre) de `p`.
+    pub(crate) fn map_set(&mut self, p: u64, i: u64, rec: u64) {
+        let word = self.index_word(p, i);
+        self.w(word, rec);
+    }
+
     /// Retire de la table de `p` les projections d'indices `[lo, hi)` (les
     /// enregistrements restent à l'appelant) ; les pages devenues vides
     /// reviennent au compte de `p`.

@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.4.45 — 2026-12-08 · « Projections voisines refusionnées »
+
+Jalon 1.5, tâche 7 (suite) :
+
+- Les projections voisines identiques (contiguës, même `Memory`, décalage continu, mêmes droits permis, même accès) sont refusionnées après `memory_protect` (avec la voisine d'avant, entre elles, avec celle d'après l'arrêt) et après `memory_map` (avec ses deux voisines) : une passe, un seul glissement de la table, travail borné par les projections touchées. Des `memory_protect` répétés n'épuisent plus la limite de 4 096 projections.
+- `memory_unmap` coupe en deux une projection coupée par une borne de la plage au lieu de rendre `InvalidArgument` (`Exhausted` au-delà de 4 096 projections, rien retiré) : une plage projetée en deux appels peut ne plus faire qu'une projection.
+- Tests de l'hôte (et Miri) ; manuel (guide du développeur) et plan amendés.
+
 ## 0.4.44 — 2026-12-08 · « Scénarios des processus sous QEMU »
 
 Jalon 1.5, tâche 7 (suite) : l'`init` de test éprouve sous QEMU ce qui ne l'était que sur l'hôte.

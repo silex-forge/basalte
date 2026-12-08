@@ -799,7 +799,14 @@ une faute d'`init` : `kernel: init exited (<cause>)`, code d'échec.
    mise à mort de soi-même pendant un appel, `process_kill` d'un
    sous-arbre. Ajouts : `system_stats` rend aussi les repos finis par un
    battement (`r8`) et les pas de démontage (`r9`) ; `handle_close` branché
-   au répartiteur.
+   au répartiteur. Fait en 0.4.45 : projections voisines identiques
+   (contiguës, même `Memory`, décalage continu, mêmes droits permis, même
+   accès) refusionnées après `memory_protect` et `memory_map`, en une passe
+   bornée par le nombre de projections touchées. Écart : `memory_unmap` ne
+   refuse plus une projection coupée par une borne de la plage, il la
+   coupe (une plage projetée en deux appels peut n'être plus qu'une
+   projection) ; rien à fusionner après `memory_unmap` (il ne rend
+   contiguës aucunes projections).
 8. Groupes de budget, `process_set_budget` ; scénario `budget`.
 9. Attente par adresse.
 10. `init` de test et `probe` (sonde de lecture du noyau comprise) ;
