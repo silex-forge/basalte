@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.4.28 — 2026-12-08 · « SMEP, SMAP et alias éprouvés »
+
+Jalon 1.5, tâche 5 : trois scénarios de protection (51 scénarios).
+
+- **`smep`** (`selftest-smep`) : dans l'espace de la racine, avant
+  `init`, le noyau appelle un `ret` de la page exécutable de la sonde
+  `wrgsbase`. Attendu : `smep: calling 0x…`, puis une faute de page
+  `(protection violation, instruction fetch, supervisor)`. Interdit :
+  `smep: NOT ENFORCED`.
+- **`smap`** (`selftest-smap`) : le noyau lit la même page hors
+  d'`usercopy`. Faute `(protection violation, read, supervisor)` ;
+  interdit : `smap: NOT ENFORCED`.
+- **`exec-alias`** (`selftest-exec-alias`) : au chargement d'`init`, le
+  noyau écrit par la projection physique dans la première trame de son
+  texte (l'octet relu puis réécrit tel quel). Faute `(protection
+  violation, write, supervisor)` ; interdit : `exec-alias: STILL
+  WRITABLE`.
+- **`xtask`** : `supervisor_fault_scenario`, et un test des verdicts. La
+  faute exigée, une échappée refusée, une page absente refusée.
+  Comptes documentés : 51 scénarios, 40 variantes.
+
 ## 0.4.27 — 2026-12-08 · « Le texte d'init reste dans l'image, sans alias inscriptible »
 
 Jalon 1.5, tâche 5 : décision sur les segments en lecture seule

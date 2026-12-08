@@ -56,6 +56,18 @@ selftest-early-vector-32 = []
 # laissée active (scénario `ioapic-unmasked`) : elle doit être trouvée
 # non masquée, puis masquée.
 selftest-ioapic-unmasked = []
+# Le noyau appelle une page exécutable du processus d'`init` (scénario
+# `smep`) : faute de page décrite `protection violation, instruction
+# fetch, supervisor` ; sans SMEP, `smep: NOT ENFORCED`.
+selftest-smep = []
+# Le noyau lit une page du processus d'`init` hors d'`usercopy` (scénario
+# `smap`) : faute décrite `protection violation, read, supervisor` ; sans
+# SMAP, `smap: NOT ENFORCED`.
+selftest-smap = []
+# Le noyau écrit par la projection physique dans une trame du texte
+# d'`init` (scénario `exec-alias`) : faute décrite `protection violation,
+# write, supervisor` ; alias inscriptible : `exec-alias: STILL WRITABLE`.
+selftest-exec-alias = []
 # Isolation des tables du noyau imposée (`test-kpti-on`) ou retirée
 # (`test-kpti-off`) quel que soit le processeur (scénarios `kpti-*`) ;
 # ligne `cpu: kpti … (forced)`. Refusées par `cargo xtask dist`.

@@ -15,7 +15,7 @@
     <p class="brand">
       <a href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><path class="logo-stone" d="M5 22 10 9.5 20 6.5 26.5 14.5 23.5 25.5 11.5 27.5Z"/><path class="logo-spark" d="M25 1.5l1.3 3.4 3.4 1.3-3.4 1.3L25 10.9l-1.3-3.4-3.4-1.3 3.4-1.3z"/></svg>Silex</a>
       <span class="sub">Manuel</span>
-      <span class="version">0.4.27</span>
+      <span class="version">0.4.28</span>
     </p>
     <nav class="site-nav" aria-label="Pages du manuel">
       <ul>
@@ -288,6 +288,7 @@
               <tr><td><samp>interrupt-17: sending</samp></td><td>Noyau compilé avec <code>selftest-interrupt-17</code> : interruption fixe envoyée à soi sur le vecteur 17 ; <samp>panic: unexpected interrupt (vector 17) on an exception vector</samp> suit.</td><td>Attendu dans le scénario <code>interrupt-17</code>.</td></tr>
               <tr><td><samp>early-vector-32: raising</samp></td><td>Noyau compilé avec <code>selftest-early-vector-32</code> : <code>int 32</code> avant la prise en main de l'APIC ; <samp>panic: unexpected interrupt (vector 32) at rip …</samp> suit.</td><td>Attendu dans le scénario <code>early-vector-32</code>.</td></tr>
               <tr><td><samp>tick-wall: start</samp>, <samp>tick-wall: 200 ticks</samp></td><td>Noyau compilé avec <code>selftest-tick-wall</code> : deux lignes à 200 battements d'écart, la première juste après un battement ; le banc chronomètre l'intervalle à l'horloge de l'hôte.</td><td>Attendu dans le scénario <code>tick-wall</code>.</td></tr>
+              <tr><td><samp>smep: NOT ENFORCED</samp>, <samp>smap: NOT ENFORCED</samp>, <samp>exec-alias: STILL WRITABLE</samp></td><td>Depuis 0.4.28, scénarios <code>smep</code>, <code>smap</code>, <code>exec-alias</code> : le noyau a pu exécuter une page utilisateur, lire une page utilisateur hors d'<code>usercopy</code>, ou écrire l'alias d'une trame du texte d'<code>init</code> ; la protection n'est pas en place.</td><td>Bogue du noyau ou du chargeur.</td></tr>
               <tr><td><samp>&lt;scénario&gt;: NOT FAULTED</samp></td><td>L'exception ou l'interruption volontaire d'un de ces cinq scénarios n'a pas eu lieu.</td><td>Bogue du noyau ou de l'autotest.</td></tr>
               <tr><td><samp>boot: freed</samp></td><td>Chargeur compilé avec <code>selftest</code> : après l'échec du chargement, la carte UEFI montre autant de pages tenues qu'avant ; tout ce que le chargement avait alloué a été rendu.</td><td>Attendu dans le scénario <code>lowhalf-segment</code>.</td></tr>
               <tr><td><samp>boot: LEAKED &lt;n&gt; pages</samp></td><td>Chargeur compilé avec <code>selftest</code> : après l'échec, <var>n</var> pages de plus sont tenues qu'avant (<samp>?</samp> si la carte est illisible).</td><td>Bogue de la libération du chargeur.</td></tr>

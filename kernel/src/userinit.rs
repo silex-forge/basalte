@@ -179,6 +179,11 @@ global_asm!(
     "xor edi, edi",
     "syscall",
     "ud2",
+    // Cible du scénario `smep` : le noyau l'appelle.
+    ".globl silex_gs_probe_ret",
+    ".hidden silex_gs_probe_ret",
+    "silex_gs_probe_ret:",
+    "ret",
     ".globl silex_gs_probe_end",
     ".hidden silex_gs_probe_end",
     "silex_gs_probe_end:",
@@ -188,6 +193,8 @@ global_asm!(
 
 unsafe extern "C" {
     static silex_gs_probe: u8;
+    #[cfg(feature = "selftest-smep")]
+    static silex_gs_probe_ret: u8;
     static silex_gs_probe_end: u8;
 }
 
@@ -196,6 +203,50 @@ unsafe extern "C" {
 const PROBE_VA: u64 = 0x40_0000;
 /// `#UD`.
 const INVALID_OPCODE: u64 = 6;
+
+/// Scénarios `smep` et `smap` : dans l'espace de la racine, le noyau
+/// appelle la page de la sonde (un `ret`) ou la lit, hors d'`usercopy`.
+/// SMEP et SMAP levés, l'une et l'autre fautent : panique décrite. Sinon
+/// `smep: NOT ENFORCED` ou `smap: NOT ENFORCED`, puis la suite.
+#[cfg(any(feature = "selftest-smep", feature = "selftest-smap"))]
+fn supervisor_access_selftest() {
+    let mut guard = objects::KERNEL.lock();
+    let k = guard.as_mut().expect("init: kernel not initialised");
+    let root = k.root();
+    let space = k
+        .space_root(&root)
+        .unwrap_or_else(|e| panic!("init: space ({e:?})"));
+    k.put(root);
+    drop(guard);
+    let kernel = takeover::active_root();
+    takeover::load_space(PhysAddr::new(space));
+    #[cfg(feature = "selftest-smep")]
+    {
+        let ret = (&raw const silex_gs_probe_ret) as u64 - (&raw const silex_gs_probe) as u64;
+        let target = PROBE_VA + ret;
+        println!("smep: calling {target:#x}");
+        // SAFETY: scénario de test seulement. `target` est un `ret` dans
+        // une page utilisateur exécutable de l'espace chargé ; sans SMEP
+        // il rend aussitôt la main (pile et registres intacts), avec SMEP
+        // la faute de page finit en panique décrite.
+        unsafe {
+            let call: extern "C" fn() = core::mem::transmute(target as usize);
+            call();
+        }
+        println!("smep: NOT ENFORCED");
+    }
+    #[cfg(feature = "selftest-smap")]
+    {
+        println!("smap: reading {PROBE_VA:#x}");
+        // SAFETY: scénario de test seulement : lecture d'un octet d'une
+        // page utilisateur projetée de l'espace chargé, hors d'`usercopy`
+        // (`AC` baissé) ; sans SMAP elle rend un octet quelconque, avec
+        // SMAP la faute de page finit en panique décrite.
+        let _ = unsafe { (PROBE_VA as *const u8).read_volatile() };
+        println!("smap: NOT ENFORCED");
+    }
+    takeover::load_root(kernel);
+}
 
 /// Un fil de la racine exécute `wrgsbase` en anneau 3 : `CR4.FSGSBASE`
 /// baissé, l'instruction faute (`#UD`) et ce fil seul se termine ; `init`
@@ -249,6 +300,8 @@ fn fsgsbase_probe() {
     if !changed {
         panic!("entry: no barrier on the switch to the root's space");
     }
+    #[cfg(any(feature = "selftest-smep", feature = "selftest-smap"))]
+    supervisor_access_selftest();
     let mut guard = objects::KERNEL.lock();
     let k = guard.as_mut().expect("init: kernel not initialised");
     let root = k.root();
@@ -346,6 +399,8 @@ fn load_segment(
         let mut rights = Rights::READ | Rights::MAP;
         if segment.flags.execute {
             rights = rights | Rights::EXECUTE;
+            #[cfg(feature = "selftest-exec-alias")]
+            exec_alias_selftest(phys);
         }
         k.read_only_memory(root, phys, pages, rights)
             .unwrap_or_else(|e| fail("read-only memory", e))
@@ -354,6 +409,24 @@ fn load_segment(
     k.sys_memory_map(root, me, mem, base + segment.virt_addr, 0, pages, access)
         .and_then(|()| k.sys_handle_close(root, mem))
         .unwrap_or_else(|e| fail("map", e));
+}
+
+/// Scénario `exec-alias` : le noyau écrit par la projection physique dans
+/// la trame `phys` du texte d'`init`. Alias en lecture seule : faute de
+/// page décrite. Sinon `exec-alias: STILL WRITABLE`.
+#[cfg(feature = "selftest-exec-alias")]
+fn exec_alias_selftest(phys: u64) {
+    let alias = PHYS_OFFSET + phys;
+    println!("exec-alias: writing {alias:#x}");
+    // SAFETY: scénario de test seulement. `alias` est dans la projection
+    // physique, sur une trame de l'image de démarrage (réservée, à
+    // personne d'autre) ; l'octet est relu puis réécrit tel quel, si bien
+    // que même un alias inscriptible ne change rien au texte d'`init`.
+    unsafe {
+        let p = alias as *mut u8;
+        p.write_volatile(p.read_volatile());
+    }
+    println!("exec-alias: STILL WRITABLE");
 }
 
 /// Écrit `bytes` à l'octet `offset` de la `Memory` anonyme `mem` (poignée
