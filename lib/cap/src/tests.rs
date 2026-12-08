@@ -33,6 +33,11 @@ struct TestMachine {
     seal_budget: Option<usize>,
     /// Pages lues, si on les compte.
     reads: core::cell::RefCell<Option<BTreeSet<u64>>>,
+    /// Appels de `clamp` (indice, longueur), dans l'ordre.
+    clamps: core::cell::RefCell<Vec<(usize, usize)>>,
+    /// Mot écrit dans la moitié haute de la vue utilisateur de chaque
+    /// paire servie (paire salie : `None` pour une paire propre).
+    dirty_pair: Option<u64>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -87,6 +92,7 @@ impl FrameSource for TestMachine {
 
 impl IndexClamp for TestMachine {
     fn clamp(&self, i: usize, len: usize) -> Option<usize> {
+        self.clamps.borrow_mut().push((i, len));
         silex_abi::Arithmetic.clamp(i, len)
     }
 }
@@ -126,7 +132,11 @@ impl Machine for TestMachine {
         self.view
     }
     fn alloc_pair(&mut self) -> Option<u64> {
-        self.sim.alloc_pair()
+        let first = self.sim.alloc_pair()?;
+        if let Some(junk) = self.dirty_pair {
+            self.sim.write(first + PAGE + 8 * 300, junk);
+        }
+        Some(first)
     }
     fn free_pair(&mut self, first: u64) {
         for frame in [first, first + PAGE] {
@@ -168,6 +178,8 @@ fn kernel_with_view(frames: usize, view: Option<u64>) -> Kernel<TestMachine> {
         sealed: BTreeSet::new(),
         seal_budget: None,
         reads: core::cell::RefCell::new(None),
+        clamps: core::cell::RefCell::new(Vec::new()),
+        dirty_pair: None,
     };
     Kernel::new(m, 4, kernel_root, |m| m.free_frames() as u64).unwrap()
 }
@@ -1202,6 +1214,26 @@ fn the_quota_of_a_process_is_exhausted_by_memory_create() {
     assert!(made >= 5);
     let a = k.account(&cp);
     assert!(a.free() < 8 + 1 + 1);
+}
+
+#[test]
+fn a_page_index_is_clamped_against_the_source_length_before_the_tree_walk() {
+    // Spectre v1 (relecture du jalon 1.5, I6) : l'indice d'une page est
+    // masqué contre la longueur de la source avant de descendre l'arbre
+    // des trames, pour une mémoire comme pour une fenêtre.
+    let mut k = kernel(256);
+    let root = k.root();
+    let m = k.sys_memory_create(&root, 16, 0, 0).unwrap();
+    k.machine.clamps.borrow_mut().clear();
+    k.back_page(&root, m, 3).unwrap();
+    assert!(k.machine.clamps.borrow().contains(&(3, 16)));
+    let w = k
+        .sys_memory_derive(&root, m, 4, 4, READ | MAP | DUP, 0)
+        .unwrap();
+    k.machine.clamps.borrow_mut().clear();
+    k.back_page(&root, w, 1).unwrap();
+    assert!(k.machine.clamps.borrow().contains(&(5, 16)));
+    assert_eq!(k.back_page(&root, m, 16), Err(Error::InvalidArgument));
 }
 
 #[test]

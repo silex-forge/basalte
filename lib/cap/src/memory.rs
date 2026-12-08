@@ -262,9 +262,13 @@ impl<M: Machine> Kernel<M> {
             Kind::Anonymous => (obj, index),
             _ => return Err(Error::InvalidArgument),
         };
-        if index >= self.r(src + M_PAGES) {
-            return Err(Error::InvalidArgument);
-        }
+        // Indice contrôlé puis masqué (Spectre v1) : même en spéculation,
+        // la descente de l'arbre ne part pas d'un indice hors de la source.
+        let pages = self.r(src + M_PAGES) as usize;
+        let index = self
+            .machine
+            .clamp(index as usize, pages)
+            .ok_or(Error::InvalidArgument)? as u64;
         let height = self.r(src + M_HEIGHT) as u32;
         memobj::back(&mut self.machine, src + M_ROOT, height, index)
     }

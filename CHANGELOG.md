@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.4.58 — 2026-12-08 · « Indice de page masqué »
+
+Relecture du jalon 1.5, remarque I6 :
+
+- `back_frame` (descente de l'arbre des trames d'une mémoire anonyme ou d'une fenêtre, appelée par `memory_map` à la faute, `back_page`, le scellement et l'attente sur un mot) masque l'indice de page contre la longueur de la source par `IndexClamp` après son contrôle (Spectre v1), comme les indices de poignées.
+- `frame_at` : pour les autres genres (périphérique, arène, mémoire vive en lecture seule), l'indice ne sert qu'à calculer une adresse physique écrite dans une table, aucun chargement n'en dépend ; écrit en commentaire.
+- Test de l'hôte : la machine de test consigne les appels de `clamp` ; une page de mémoire et une page de fenêtre sont masquées contre la longueur de leur source (mutation : contrôle sans masque, test en échec).
+
 ## 0.4.57 — 2026-12-08 · « Verdict spéculatif aux règles de Linux »
 
 Relecture du jalon 1.5, remarques I4, I5 et mineurs 6, 7, 8 (règles relues dans les sources de Linux, `common.c`, `bugs.c`, `amd.c`, `cpufeatures.h`, `scattered.c`, `msr-index.h`, `intel-family.h`, `entry_64.S`) :

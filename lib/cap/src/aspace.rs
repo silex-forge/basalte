@@ -330,6 +330,13 @@ impl<M: Machine> Kernel<M> {
     /// périphérique passe le contrôle des exclusions
     /// ([`Kernel::device_range`]) ; la racine des périphériques ne donne
     /// aucune trame (`AccessDenied`).
+    ///
+    /// Spectre v1 : seule la descente de l'arbre des trames (mémoire
+    /// anonyme, fenêtre) charge une adresse qui dépend de l'indice ; elle
+    /// le masque ([`Kernel::back_frame`]). Pour les autres genres, l'indice
+    /// ne sert qu'à calculer une adresse physique, comparée aux exclusions
+    /// (`device_range`) puis écrite dans une entrée de table après le
+    /// contrôle de borne de l'appelant : aucun chargement n'en dépend.
     pub(crate) fn frame_at(&mut self, mem: u64, index: u64) -> Result<u64, Error> {
         match self.mem_kind(mem) {
             Kind::Anonymous | Kind::Window => self.back_frame(mem, index),
