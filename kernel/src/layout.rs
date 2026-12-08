@@ -58,3 +58,11 @@ const _: () = assert!(XAPIC_BASE.is_multiple_of(PAGE_SIZE));
 pub const ACPI_WINDOW: u64 = XAPIC_BASE + PAGE_SIZE;
 
 const _: () = assert!(ACPI_WINDOW.is_multiple_of(PAGE_SIZE));
+
+/// Fenêtre d'une page où le noyau projette, le temps de masquer ses
+/// broches, la page des registres d'un IOAPIC : inscriptible, non
+/// exécutable, non cachable, non globale, retirée aussitôt
+/// (`apic::mask_ioapics`).
+pub const IOAPIC_WINDOW: u64 = ACPI_WINDOW + PAGE_SIZE;
+
+const _: () = assert!(IOAPIC_WINDOW.is_multiple_of(PAGE_SIZE));

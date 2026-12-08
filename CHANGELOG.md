@@ -1,5 +1,51 @@
 # Changelog
 
+## 0.4.11 — 2026-12-08 · « Broches des IOAPIC masquées, leurs pages hors de la racine des périphériques »
+
+- **Défaut corrigé** : le jalon 1.3 annonçait que 1.4 masquerait les
+  broches des IOAPIC ; rien ne le faisait, et la page de l'IOAPIC de q35
+  (`0xFEC00000`) restait dérivable de la racine des périphériques : son
+  détenteur pouvait démasquer une broche vers un vecteur du noyau ou en
+  livraison NMI, INIT ou SMI.
+- **`silex-acpi`** : la MADT rend ses IOAPIC (`Madt::ioapics`, structure
+  de type 1 d'après ACPI 6.5 table 5.24 : identifiant, adresse, première
+  interruption globale) ; seize au plus, les suivants signalés
+  (`ioapics_dropped`) ; une structure plus courte que 12 octets ou des
+  registres qui franchiraient une page sont une `BadMadtEntry`. Quatre
+  tests.
+- **`silex-apic::ioapic`** : indices des registres (fiche technique de
+  l'Intel 82093AA, vérifiée : `IOREGSEL` à +0, `IOWIN` à +0x10, version
+  au registre 01h, entrée *n* à 10h + 2*n*, masque au bit 16) et
+  `mask_all` : nombre de broches lu, chaque entrée masquée sans toucher au
+  reste, toutes relues (`StillUnmasked`), plus de 120 broches refusées
+  sans rien écrire (`TooManyPins`). Quatre tests sur un IOAPIC simulé.
+- **Noyau** : `apic::mask_ioapics`, juste après la prise en main de
+  l'APIC local, projette chaque page de registres à `IOAPIC_WINDOW`
+  (`0xFFFF_FFFF_F000_2000` ; inscriptible, non exécutable, non cachable,
+  non globale ; refusée si elle tombe dans la mémoire vive), masque et
+  relit, retire la page. Nouvelle ligne
+  `ioapic: 24 pins masked (1 IOAPIC, 0 found unmasked)`. Les pages des
+  IOAPIC sont exclues de la racine des périphériques ; au-delà de seize
+  IOAPIC, pas de racine (`devices: none, too many IOAPICs`).
+- **Autotest** : `caps:` essaie de dériver la première et la dernière page
+  de chaque plage exclue inscrite (ici les IOAPIC) et panique
+  (`caps: IOAPIC page 0xfec00000 derived from the device root`) si la
+  racine ne la refuse pas.
+- **Scénario `ioapic-unmasked`** (fonctionnalité
+  `selftest-ioapic-unmasked`) : la broche 23 est démasquée (vecteur 0x41)
+  avant le masquage, comme un micrologiciel qui l'aurait laissée active ;
+  la ligne doit dire `1 found unmasked`. Le scénario `boot` exige la
+  ligne ordinaire. 39 scénarios (40 avec le lent), 33 variantes.
+- **Mutations** : longueur minimale de la structure, fin des registres,
+  signalement du débordement, écriture du masque, relecture, borne des
+  broches, bits gardés (hôte) ; masquage retiré (`boot` échoue), compte
+  des broches trouvées actives retiré (`ioapic-unmasked` échoue),
+  exclusion des IOAPIC retirée (`boot` panique) : toutes vues échouer.
+- **Documentation** : conception 4.2, 6.3 (« IOAPIC masqués ») et le
+  passage du jalon 1.3 sur les broches laissées actives ; guides de
+  l'utilisateur (seize lignes, vingt au plus), du développeur (séquence,
+  fenêtre, scénario), référence, administrateur et README.
+
 ## 0.4.10 — 2026-12-08 · « Obligations du jalon 1.5 écrites dans son plan »
 
 - **Plan 1.5** : `memory_map` dans un enfant exige `MAP` et `MANAGE` sur

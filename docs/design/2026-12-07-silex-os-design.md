@@ -347,7 +347,10 @@ dérivées (`Device`) reçoivent les droits demandés parmi `READ`, `WRITE`,
 fait à chaque dérivation et à chaque trame de périphérique donnée à une
 table de pages (correction 0.4.1, 6.3).
 
-**Interruptions.** MSI / MSI-X uniquement — pas d'IOAPIC. `interrupt_create`
+**Interruptions.** MSI / MSI-X uniquement — pas d'IOAPIC : chaque broche
+de chaque IOAPIC de la MADT est masquée au démarrage et relue, et leurs
+pages sont exclues de la racine des périphériques (0.4.11, 6.3).
+`interrupt_create`
 (sur une capacité racine détenue par `init`) réserve un vecteur, dirigé
 vers un processeur choisi à la création (cœur 0 jusqu'au jalon 1.8), et
 renvoie un objet `Interrupt` ; `interrupt_msi_message` en rend l'adresse
@@ -1419,11 +1422,11 @@ client avant 1.6.
     MSR d'une entrée absente est une faute en x2APIC, tableau 13-6) et les
     relit (`apic: LVT entry … not masked`). Coût : NMI de `LINT1` (bouton
     ou chien de garde d'une carte ancienne) perdues jusqu'à ce qu'un jalon
-    les arme ; une NMI levée autrement reste décrite. L'IOAPIC n'est pas
-    touché (Silex n'en use jamais, 4.2) : une broche laissée active par le
-    micrologiciel peut viser tout vecteur de 16 à 254 (0 à 15 sont
-    illégaux pour un APIC, 13.5.2) ; le jalon 1.4 masque toutes les broches
-    des IOAPIC de la MADT. D'ici là, et pour toute source oubliée, `trap`
+    les arme ; une NMI levée autrement reste décrite. Une broche d'IOAPIC
+    laissée active par le micrologiciel peut viser tout vecteur de 16 à
+    254 (0 à 15 sont illégaux pour un APIC, 13.5.2) ; depuis 0.4.11, toutes
+    les broches des IOAPIC de la MADT sont masquées au démarrage (6.3,
+    « IOAPIC masqués »). Pour toute source oubliée, `trap`
     lit le bit du vecteur dans l'ISR de l'APIC (`apic::in_service`) avant
     toute chose : une exception n'en met pas, une interruption acceptée
     si (13.8.4), une interruption parasite non (13.9). Une interruption en
@@ -2269,6 +2272,34 @@ client avant 1.6.
     du processus courant à l'entrée et la rend à la sortie (0.4.9), et
     les plans 1.5 et 1.8 prennent les blocs par cœur (`CpuLocal`) dans
     le tas avant son gel (0.4.7), un par processeur annoncé.
+  - *IOAPIC masqués* (0.4.11) : le jalon 1.3 promettait que 1.4
+    masquerait les broches des IOAPIC ; rien ne le faisait, et leurs pages
+    restaient dérivables de la racine des périphériques (un détenteur
+    pouvait démasquer une broche vers un vecteur du noyau, ou en mode de
+    livraison NMI, INIT ou SMI). `silex-acpi` lit désormais les
+    structures IOAPIC de la MADT (type 1, ACPI 6.5 table 5.24 :
+    identifiant, adresse, première interruption globale ; plus courte que
+    12 octets ou registres franchissant une page : `BadMadtEntry` ; seize
+    au plus, les suivants signalés). Juste après la prise en main de
+    l'APIC local, chaque page de registres est projetée à `IOAPIC_WINDOW`
+    (inscriptible, non exécutable, non cachable, non globale ; refusée
+    dans la mémoire vive), `silex_apic::ioapic::mask_all` lit le nombre
+    de broches (`IOAPICVER`, bits 23:16 + 1), pose le masque (bit 16 du
+    mot bas) de chaque entrée en gardant le reste, puis relit toutes les
+    entrées (fiche technique de l'Intel 82093AA, 3.0, 3.2.2, 3.2.4,
+    vérifiée), et la page est retirée. Les pages des IOAPIC sont exclues
+    de la racine ; au-delà de seize IOAPIC, pas de racine des
+    périphériques (`devices: none, too many IOAPICs`), car un IOAPIC
+    inconnu ne serait ni masqué ni exclu. Ligne `ioapic: 24 pins masked
+    (1 IOAPIC, 0 found unmasked)` sous q35 ; le scénario `ioapic-unmasked`
+    démasque la broche 23 avant le masquage et exige `1 found unmasked`.
+    Masquer la broche 23 d'un 82093AA réel route SMI# vers SMIOUT# (fiche
+    technique) : sans effet sur un chipset moderne dont l'IOAPIC est
+    intégré, et Silex ne compte sur aucune SMI. Coût : une projection et
+    six accès MMIO par broche au démarrage ; aucune interruption
+    d'un périphérique hérité ne peut plus jamais arriver, ce que la
+    conception voulait (4.2). Ce qui n'est pas prouvé : un IOAPIC réel
+    (seul celui de QEMU est éprouvé), un système à plusieurs IOAPIC.
 - **Silences et contradictions tranchés par les plans des jalons 1.4 à
   1.8 (6.3).** Numérotation commune avec les tableaux de 4.2, 4.3, 4.4,
   4.6 et 6.2 (et la décision 9 en 4.7).

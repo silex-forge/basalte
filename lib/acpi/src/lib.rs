@@ -1,7 +1,7 @@
 //! Lecture des tables ACPI nécessaires au noyau, sur un accès à la mémoire
 //! physique fourni par l'appelant ([`PhysicalMemory`]) : RSDP (révision 2
-//! ou plus), XSDT, puis la MADT, d'où viennent l'adresse de l'APIC local et
-//! la présence des 8259 hérités. Chaque table est vérifiée avant usage :
+//! ou plus), XSDT, puis la MADT, d'où viennent l'adresse de l'APIC local,
+//! la présence des 8259 hérités et les IOAPIC. Chaque table est vérifiée avant usage :
 //! signature, longueur (bornée, cohérente avec son contenu), somme de
 //! contrôle ; une table illisible ou malformée est une erreur typée, jamais
 //! une panique. Rien n'est alloué : les tables sont lues par petits
@@ -150,6 +150,34 @@ pub struct Madt {
     /// par les deux structures compte deux fois : la réserve du noyau
     /// qu'on en tire n'est que plus large.
     pub processors: u32,
+    /// IOAPIC déclarés (structures de type 1), dans l'ordre de la table ;
+    /// seuls les `ioapic_count` premiers comptent.
+    pub ioapic_list: [IoApic; MAX_IOAPICS],
+    pub ioapic_count: usize,
+    /// Vrai si la MADT déclarait plus de [`MAX_IOAPICS`] IOAPIC : les
+    /// suivants ne sont ni connus ni masqués.
+    pub ioapics_dropped: bool,
+}
+
+impl Madt {
+    /// IOAPIC déclarés.
+    pub fn ioapics(&self) -> &[IoApic] {
+        &self.ioapic_list[..self.ioapic_count]
+    }
+}
+
+/// Nombre d'IOAPIC retenus de la MADT.
+pub const MAX_IOAPICS: usize = 16;
+
+/// Un IOAPIC de la MADT (ACPI 6.5, 5.2.12.3, table 5.24).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct IoApic {
+    pub id: u8,
+    /// Adresse physique de ses registres (`IOREGSEL` à +0, `IOWIN` à
+    /// +0x10) ; ils tiennent dans une seule page.
+    pub address: u64,
+    /// Première interruption globale de ses broches.
+    pub gsi_base: u32,
 }
 
 /// Résultat du parcours : la MADT et les plages de la RSDP, de la XSDT et
@@ -177,6 +205,14 @@ const LAPIC_ADDRESS_OVERRIDE_LENGTH: u8 = 12;
 /// 4 et 8).
 const LOCAL_APIC: (u8, u64) = (0, 4);
 const LOCAL_X2APIC: (u8, u64) = (9, 8);
+/// Structure « I/O APIC » : type et longueur standard (ACPI 6.5, table
+/// 5.24 : identifiant à l'octet 2, adresse à 4, première interruption
+/// globale à 8).
+const IO_APIC: u8 = 1;
+const IO_APIC_LENGTH: u8 = 12;
+/// Fin des registres d'un IOAPIC depuis son adresse : `IOWIN` (dword) à
+/// +0x10 (fiche technique de l'82093AA, tableau 3.1).
+const IO_APIC_REGISTERS_END: u64 = 0x14;
 /// Drapeaux `Enabled` et `Online Capable`.
 const PROCESSOR_PRESENT: u32 = 0b11;
 
@@ -318,6 +354,9 @@ fn read_madt(mem: &mut impl PhysicalMemory, addr: u64, len: u64) -> Result<Madt,
         local_apic_address: u64::from(u32_at(&fixed, 0)),
         pcat_compat: u32_at(&fixed, 4) & 1 != 0,
         processors: 0,
+        ioapic_list: [IoApic::default(); MAX_IOAPICS],
+        ioapic_count: 0,
+        ioapics_dropped: false,
     };
     let mut overridden = false;
     let mut offset = MADT_FIXED_LENGTH;
@@ -338,6 +377,30 @@ fn read_madt(mem: &mut impl PhysicalMemory, addr: u64, len: u64) -> Result<Madt,
                 read_array(mem, addr + offset)?;
             madt.local_apic_address = u64_at(&entry, 4);
             overridden = true;
+        }
+        if kind == IO_APIC {
+            // Plus courte que ses champs : refusée (un IOAPIC qu'on ne sait
+            // pas lire ne peut pas être masqué). Plus longue : ses champs
+            // standard sont lus. Registres qui franchiraient une page :
+            // refusés (le noyau projette une seule page).
+            if entry_len < IO_APIC_LENGTH {
+                return Err(bad);
+            }
+            let entry: [u8; IO_APIC_LENGTH as usize] = read_array(mem, addr + offset)?;
+            let address = u64::from(u32_at(&entry, 4));
+            if address % PAGE_SIZE + IO_APIC_REGISTERS_END > PAGE_SIZE {
+                return Err(bad);
+            }
+            if madt.ioapic_count < MAX_IOAPICS {
+                madt.ioapic_list[madt.ioapic_count] = IoApic {
+                    id: entry[2],
+                    address,
+                    gsi_base: u32_at(&entry, 8),
+                };
+                madt.ioapic_count += 1;
+            } else {
+                madt.ioapics_dropped = true;
+            }
         }
         for (ty, flags_at) in [LOCAL_APIC, LOCAL_X2APIC] {
             if kind == ty {

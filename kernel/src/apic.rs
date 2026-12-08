@@ -6,18 +6,19 @@
 use core::sync::atomic::{AtomicU8, Ordering};
 
 use silex_acpi::{AcpiTables, Madt, PageByPage, PageWindow, TableRange};
+use silex_apic::ioapic;
 use silex_apic::{
     ApicMode, IA32_APIC_BASE, IA32_PAT, LVT_MASKED, PAT_UC, PAT_WC, Register, UNCACHED_PAT_INDEX,
     WRITE_COMBINING_PAT_INDEX, apic_base_address, apic_enabled, apic_id, choose_mode, irr_bit,
     isr_bit, lvt_entries, pat_entry, pat_with, reg, spurious_register, with_x2apic,
 };
 use silex_arch::PAGE_SIZE;
-use silex_boot_info::{KERNEL_BASE, MemoryRegion, PHYS_OFFSET, overlaps_usable};
+use silex_boot_info::{KERNEL_BASE, MemoryRegion, PHYS_OFFSET, is_ram_like_at, overlaps_usable};
 use silex_paging::{PageFlags, PhysAddr, VirtAddr};
 use silex_trap::SPURIOUS_VECTOR;
 use silex_uart16550::PortIo;
 
-use crate::layout::{ACPI_WINDOW, XAPIC_BASE};
+use crate::layout::{ACPI_WINDOW, IOAPIC_WINDOW, XAPIC_BASE};
 use crate::port::X86Ports;
 use crate::sync::SpinLock;
 use crate::{cpu, physmap, takeover, vmm};
@@ -131,6 +132,93 @@ pub fn check_tables_kept(regions: &[MemoryRegion]) {
             panic!("acpi: table at {:#x} lies in usable memory", range.addr);
         }
     }
+}
+
+/// Projection de la page des registres d'un IOAPIC dans sa fenêtre :
+/// inscriptible, non exécutable, non cachable (registres de périphérique),
+/// non globale.
+const IOAPIC_WINDOW_FLAGS: PageFlags = PageFlags {
+    writable: true,
+    executable: false,
+    user: false,
+    global: false,
+    uncached: true,
+};
+
+/// Registres d'un IOAPIC dont la page est projetée à `IOAPIC_WINDOW` ;
+/// `base` : adresse virtuelle d'`IOREGSEL`.
+struct MappedIoApic {
+    base: u64,
+}
+
+impl ioapic::Registers for MappedIoApic {
+    fn read(&mut self, index: u8) -> u32 {
+        // SAFETY: `base` est dans la page projetée à `IOAPIC_WINDOW`
+        // (inscriptible, non cachable) tant que `mask_ioapics` la garde ;
+        // `IOREGSEL` (+0) et `IOWIN` (+0x10) y tiennent tous deux
+        // (`silex-acpi` refuse un IOAPIC dont les registres franchiraient
+        // la page) ; accès par mots de 32 bits alignés, comme l'exige la
+        // fiche technique (3.1.2) ; aucune référence Rust ne porte sur ces
+        // registres.
+        unsafe {
+            core::ptr::write_volatile((self.base + ioapic::IOREGSEL) as *mut u32, u32::from(index));
+            core::ptr::read_volatile((self.base + ioapic::IOWIN) as *const u32)
+        }
+    }
+
+    fn write(&mut self, index: u8, value: u32) {
+        // SAFETY: comme pour `read`.
+        unsafe {
+            core::ptr::write_volatile((self.base + ioapic::IOREGSEL) as *mut u32, u32::from(index));
+            core::ptr::write_volatile((self.base + ioapic::IOWIN) as *mut u32, value);
+        }
+    }
+}
+
+/// Bilan du masquage des IOAPIC.
+pub struct IoApicSummary {
+    pub ioapics: usize,
+    pub pins: u32,
+    pub were_unmasked: u32,
+}
+
+/// Masque toutes les broches de chaque IOAPIC de la MADT : Silex n'en
+/// reçoit jamais rien (MSI seulement). Chaque page de registres est
+/// projetée dans sa fenêtre le temps du masquage, puis retirée. Panique
+/// décrite si un IOAPIC est annoncé dans la mémoire vive (y écrire la
+/// corromprait), a plus de broches qu'`IOREGSEL` n'en atteint, ou garde
+/// une broche non masquée.
+pub fn mask_ioapics(madt: &Madt, regions: &[MemoryRegion]) -> IoApicSummary {
+    let mut summary = IoApicSummary {
+        ioapics: 0,
+        pins: 0,
+        were_unmasked: 0,
+    };
+    let virt =
+        VirtAddr::new(IOAPIC_WINDOW).unwrap_or_else(|_| panic!("ioapic: non-canonical window"));
+    for io in madt.ioapics() {
+        let page = io.address & !(PAGE_SIZE - 1);
+        if is_ram_like_at(regions, page) {
+            panic!("ioapic: registers at {:#x} lie in RAM", io.address);
+        }
+        vmm::map(virt, PhysAddr::new(page), IOAPIC_WINDOW_FLAGS)
+            .unwrap_or_else(|e| panic!("ioapic: cannot map {:#x}: {e}", io.address));
+        let mut regs = MappedIoApic {
+            base: IOAPIC_WINDOW + io.address % PAGE_SIZE,
+        };
+        #[cfg(feature = "selftest-ioapic-unmasked")]
+        if summary.ioapics == 0 {
+            crate::selftest::ioapic_unmask(&mut regs);
+        }
+        let report = ioapic::mask_all(&mut regs)
+            .unwrap_or_else(|e| panic!("ioapic: {e:?} at {:#x}", io.address));
+        // La page n'appartient pas au noyau : elle n'est pas rendue.
+        vmm::unmap(virt).unwrap_or_else(|e| panic!("ioapic: cannot unmap the window: {e}"));
+        summary.ioapics += 1;
+        summary.pins += report.pins;
+        summary.were_unmasked += report.were_unmasked;
+    }
+    summary
 }
 
 /// Masque les deux 8259 hérités (registre de masque, OCW1 : port impair,

@@ -137,6 +137,14 @@ pub extern "sysv64" fn _start(boot_info: *const BootInfo) -> ! {
     apic::mask_pic();
     let (mode, madt) = apic::init(boot_info.rsdp);
     apic::check_tables_kept(regions);
+    let io = apic::mask_ioapics(&madt, regions);
+    println!(
+        "ioapic: {} pins masked ({} IOAPIC{}, {} found unmasked)",
+        io.pins,
+        io.ioapics,
+        if io.ioapics > 1 { "s" } else { "" },
+        io.were_unmasked
+    );
     #[cfg(feature = "selftest-interrupt-17")]
     selftest::interrupt_17();
     let tsc = timer::tsc_frequency(boot_info);
@@ -151,7 +159,7 @@ pub extern "sysv64" fn _start(boot_info: *const BootInfo) -> ! {
     selftest::tick_wall();
     apic::enable_write_combining();
     let map_complete = !boot_info.is_truncated() && !boot_info.unmapped_regions_reserved();
-    objects::init(regions, madt.processors, map_complete);
+    objects::init(regions, &madt, map_complete);
     objects::self_test();
     println!("caps: ok");
     #[cfg(feature = "selftest-quota")]

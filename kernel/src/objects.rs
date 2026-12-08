@@ -6,6 +6,7 @@
 
 use core::sync::atomic::{AtomicU64, Ordering};
 
+use silex_acpi::Madt;
 use silex_boot_info::{MemoryKind, MemoryRegion, PHYS_OFFSET};
 use silex_cap::{FrameSource, Kernel, Machine, PhysMem, ProcessRef};
 use silex_paging::{PhysAddr, VirtAddr};
@@ -111,6 +112,47 @@ const _: () = {
     assert!(MAP_SIZE <= 64);
 };
 
+/// Une plage que la racine des périphériques doit refuser, nommée par sa
+/// classe : l'autotest essaie d'en dériver la première et la dernière page.
+#[derive(Clone, Copy)]
+struct Probe {
+    class: &'static str,
+    start: u64,
+    end: u64,
+}
+
+/// Plages essayées par l'autotest ([`devices`]).
+const MAX_PROBES: usize = 32;
+
+struct Probes {
+    list: [Probe; MAX_PROBES],
+    count: usize,
+}
+
+impl Probes {
+    /// Panique décrite si la liste est pleine : une classe non essayée
+    /// passerait pour vérifiée.
+    fn add(&mut self, class: &'static str, start: u64, end: u64) {
+        if start >= end {
+            return;
+        }
+        if self.count == MAX_PROBES {
+            panic!("caps: too many probed ranges");
+        }
+        self.list[self.count] = Probe { class, start, end };
+        self.count += 1;
+    }
+}
+
+static PROBES: SpinLock<Probes> = SpinLock::new(Probes {
+    list: [Probe {
+        class: "",
+        start: 0,
+        end: 0,
+    }; MAX_PROBES],
+    count: 0,
+});
+
 /// Le noyau des objets ; `None` avant [`init`].
 pub static KERNEL: SpinLock<Option<Kernel<KernelMachine>>> = SpinLock::new(None);
 
@@ -122,7 +164,8 @@ pub static KERNEL: SpinLock<Option<Kernel<KernelMachine>>> = SpinLock::new(None)
 /// carte incomplète, où une région de mémoire vive pourrait passer pour
 /// un périphérique), arène DMA, racine des interruptions. Panique décrite
 /// sans trame.
-pub fn init(regions: &[MemoryRegion], processors: u32, map_complete: bool) {
+pub fn init(regions: &[MemoryRegion], madt: &Madt, map_complete: bool) {
+    let processors = madt.processors;
     let arena = frames::arena();
     let ram: u64 = regions
         .iter()
@@ -144,10 +187,20 @@ pub fn init(regions: &[MemoryRegion], processors: u32, map_complete: bool) {
         .unwrap_or_else(|e| panic!("caps: no frame for the root process ({e:?})"));
     if !map_complete {
         println!("devices: none, memory map incomplete");
+    } else if madt.ioapics_dropped {
+        // Un IOAPIC inconnu n'est ni masqué ni exclu.
+        println!("devices: none, too many IOAPICs");
     } else {
+        let mut probes = PROBES.lock();
+        for io in madt.ioapics() {
+            let page = io.address & !0xFFF;
+            probes.add("IOAPIC", page, page + 4096);
+        }
+        drop(probes);
         let lapic = apic::base_address();
         // Liste positive : seule la MMIO déclarée (`Reserved`) et les trous
-        // de la carte restent dérivables ; tout autre genre est exclu.
+        // de la carte restent dérivables ; tout autre genre est exclu, ainsi
+        // que les pages de l'APIC local, des IOAPIC et l'arène.
         let excluded = regions
             .iter()
             .filter(|r| r.kind != MemoryKind::Reserved)
@@ -158,6 +211,13 @@ pub fn init(regions: &[MemoryRegion], processors: u32, map_complete: bool) {
                 )
             })
             .chain([(lapic, lapic + 4096)])
+            // Les IOAPIC, masqués au démarrage : un détenteur de la racine
+            // ne doit pas pouvoir démasquer une broche vers un vecteur du
+            // noyau ou un mode de livraison INIT, NMI ou SMI.
+            .chain(madt.ioapics().iter().map(|io| {
+                let page = io.address & !0xFFF;
+                (page, page + 4096)
+            }))
             .chain(arena.map(|a| (a.start, a.start + a.pages * 4096)));
         match kernel.install_device_root(physical_width(), excluded) {
             Ok(()) => {}
@@ -361,8 +421,24 @@ fn devices(k: &mut Kernel<KernelMachine>, root: &ProcessRef) {
     const VA: u64 = 0x40_0000;
     let device_root = u64::from(INIT_DEVICE_ROOT);
     if k.lookup(root, device_root).is_ok() {
-        let page = frames::alloc_zeroed(0).map_or(0, |f| f.as_u64());
+        // Chaque classe exclue : première et dernière page refusées.
         let read = u64::from((Rights::READ | Rights::MAP).bits());
+        let probes = PROBES.lock();
+        for probe in &probes.list[..probes.count] {
+            for page in [probe.start / 4096, (probe.end - 1) / 4096] {
+                if k.sys_memory_derive(root, device_root, page, 1, read, 0)
+                    != Err(Error::AccessDenied)
+                {
+                    panic!(
+                        "caps: {} page {:#x} derived from the device root",
+                        probe.class,
+                        page * 4096
+                    );
+                }
+            }
+        }
+        drop(probes);
+        let page = frames::alloc_zeroed(0).map_or(0, |f| f.as_u64());
         expect(
             k.sys_memory_derive(root, device_root, page / 4096, 1, read, 0)
                 == Err(Error::AccessDenied),

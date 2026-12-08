@@ -18,7 +18,7 @@ sable). Tout le système est localisable et multi-fil partout où c'est
 possible ; quand deux exigences s'opposent, l'ordre tranche : sécurité,
 performance, légèreté, qualité, stabilité, beauté.
 
-**État : 0.4.10 — jalon 1.4 terminé.** Les jalons 1.1 (démarrage), 1.2
+**État : 0.4.11 — jalon 1.4 terminé.** Les jalons 1.1 (démarrage), 1.2
 (mémoire du noyau), 1.3 (exceptions, interruptions, minuterie) et 1.4
 (objets du noyau et capacités), premiers des huit de l'étape 1, sont
 terminés : 0.1.0 est publiée sur GitHub, 0.2.5 (fin du jalon 1.2), 0.3.0
@@ -89,7 +89,7 @@ de fichiers : le noyau affiche ses contrôles puis arrête la machine.
   rendu.
 - **Vérification automatique** : une commande, `cargo xtask check`, enchaîne
   formatage, clippy, tests sur l'hôte, vérification du manuel, Miri et
-  38 scénarios QEMU qui démarrent réellement Silex et lisent sa sortie
+  39 scénarios QEMU qui démarrent réellement Silex et lisent sa sortie
   série (dont un avec 8 Gio de mémoire, et un qui chronomètre la minuterie
   à l'horloge de l'hôte, et un dont les tables ACPI sont hors de la mémoire
   vive) ; un 38e scénario, lent, éprouve
@@ -138,13 +138,13 @@ cargo xtask test   # les scénarios QEMU, sans fenêtre
 `cargo xtask run` affiche la sortie série dans le terminal. Voici la sortie
 réelle du scénario `boot` (machine virtuelle neuve, sans autre système, donc
 sans menu ; le nombre de Mio dépend de la version d'OVMF) : deux lignes du
-micrologiciel, puis les quinze lignes du noyau (dix-neuf au plus dans des
+micrologiciel, puis les seize lignes du noyau (vingt au plus dans des
 cas particuliers) :
 
 ```text
 BdsDxe: loading Boot0002 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
 BdsDxe: starting Boot0002 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
-silex 0.4.10
+silex 0.4.11
 memory: 249 MiB usable
 paging: lower half unmapped
 paging: physmap aliases checked (27 pages)
@@ -154,6 +154,7 @@ frames: 63552 free of 63552
 dma: 16 MiB at 0x1000000
 heap: ok
 traps: ok
+ioapic: 24 pins masked (1 IOAPIC, 0 found unmasked)
 tsc: 3687 MHz, measured
 apic: x2apic, timer 100 Hz
 timer: 10 ticks

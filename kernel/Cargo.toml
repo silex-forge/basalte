@@ -51,6 +51,11 @@ selftest-interrupt-17 = []
 # `int 32` avant la prise en main de l'APIC (scénario `early-vector-32`) :
 # le vecteur de la minuterie hors service est une interruption inattendue.
 selftest-early-vector-32 = []
+# Broche 23 de l'IOAPIC démasquée (vecteur 0x41, sans source) juste avant
+# le masquage de toutes les broches, comme un micrologiciel qui l'aurait
+# laissée active (scénario `ioapic-unmasked`) : elle doit être trouvée
+# non masquée, puis masquée.
+selftest-ioapic-unmasked = []
 
 [dependencies]
 silex-abi = { path = "../lib/abi" }

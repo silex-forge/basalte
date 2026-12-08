@@ -15,6 +15,8 @@
 
 use core::fmt;
 
+pub mod ioapic;
+
 /// Registre de l'APIC local. Ne se construit que dans ce module (les
 /// constantes de [`reg`], [`irr_bit`], [`isr_bit`]) : chacun est un
 /// décalage de la page de 4 Kio aligné sur 16 (mode xAPIC), et son MSR

@@ -417,3 +417,107 @@ fn the_apic_id_is_the_high_byte_in_xapic_mode_and_the_whole_register_in_x2apic_m
     assert_eq!(apic_id(ApicMode::X2Apic, 0x0000_0123), 0x123);
     assert_eq!(apic_id(ApicMode::X2Apic, u32::MAX), u32::MAX);
 }
+
+// ---- IOAPIC ----
+
+/// IOAPIC simulé : registres indexés par `IOREGSEL` ; `stuck` : broche dont
+/// le bit de masque ne prend pas.
+struct FakeIoApic {
+    regs: [u32; 256],
+    stuck: Option<u8>,
+    writes: usize,
+}
+
+impl FakeIoApic {
+    fn new(pins: u8) -> Self {
+        let mut regs = [0u32; 256];
+        regs[1] = u32::from(pins - 1) << 16 | 0x20;
+        Self {
+            regs,
+            stuck: None,
+            writes: 0,
+        }
+    }
+}
+
+impl ioapic::Registers for FakeIoApic {
+    fn read(&mut self, index: u8) -> u32 {
+        self.regs[usize::from(index)]
+    }
+    fn write(&mut self, index: u8, value: u32) {
+        self.writes += 1;
+        let pin = index.checked_sub(0x10).map(|r| r / 2);
+        if index >= 0x10 && index.is_multiple_of(2) && pin == self.stuck {
+            self.regs[usize::from(index)] = value & !ioapic::MASKED;
+        } else {
+            self.regs[usize::from(index)] = value;
+        }
+    }
+}
+
+#[test]
+fn every_pin_of_an_ioapic_is_masked_and_its_other_bits_kept() {
+    let mut io = FakeIoApic::new(24);
+    // Broche 3 laissée active par le micrologiciel, vecteur 0x41.
+    io.regs[0x10 + 6] = 0x41;
+    io.regs[0x10 + 8] = ioapic::MASKED | 0x30;
+    let report = ioapic::mask_all(&mut io).unwrap();
+    assert_eq!(
+        report,
+        ioapic::MaskReport {
+            pins: 24,
+            were_unmasked: 23
+        }
+    );
+    for pin in 0..24u8 {
+        assert_ne!(
+            io.regs[usize::from(0x10 + 2 * pin)] & ioapic::MASKED,
+            0,
+            "broche {pin}"
+        );
+    }
+    assert_eq!(io.regs[0x10 + 6], ioapic::MASKED | 0x41);
+    assert_eq!(io.regs[0x10 + 8], ioapic::MASKED | 0x30);
+    // Rien au-delà de la dernière broche.
+    assert_eq!(io.regs[0x10 + 48], 0);
+}
+
+#[test]
+fn a_pin_that_stays_unmasked_is_reported() {
+    let mut io = FakeIoApic::new(24);
+    io.stuck = Some(17);
+    assert_eq!(
+        ioapic::mask_all(&mut io),
+        Err(ioapic::MaskError::StillUnmasked(17))
+    );
+}
+
+#[test]
+fn an_ioapic_with_more_pins_than_ioregsel_can_reach_is_refused_untouched() {
+    // `IOREGSEL` choisit un registre sur 8 bits : la broche 119 est la
+    // dernière atteignable (0x10 + 2 × 119 + 1 = 0xFF).
+    assert_eq!(
+        ioapic::mask_all(&mut FakeIoApic::new(120)).unwrap().pins,
+        120
+    );
+    let mut io = FakeIoApic::new(121);
+    assert_eq!(
+        ioapic::mask_all(&mut io),
+        Err(ioapic::MaskError::TooManyPins(121))
+    );
+    assert_eq!(io.writes, 0);
+}
+
+#[test]
+fn ioapic_register_indices_follow_the_82093aa_datasheet() {
+    // Fiche technique 82093AA, 3.2.2 et 3.2.4 : version à 01h (entrée
+    // maximale aux bits 23:16), entrée n à 10h + 2n (bits bas) et
+    // 11h + 2n, masque au bit 16.
+    assert_eq!(ioapic::VERSION, 0x01);
+    assert_eq!(ioapic::redirection_low(0), 0x10);
+    assert_eq!(ioapic::redirection_low(23), 0x3E);
+    assert_eq!(ioapic::pins(0x0017_0011), 24);
+    assert_eq!(ioapic::MASKED, 1 << 16);
+    assert_eq!(ioapic::IOREGSEL, 0x00);
+    assert_eq!(ioapic::IOWIN, 0x10);
+}

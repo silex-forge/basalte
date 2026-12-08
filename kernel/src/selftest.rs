@@ -23,7 +23,8 @@ use crate::frames;
     feature = "selftest-stack-overflow",
     feature = "selftest-tick-wall",
     feature = "selftest-interrupt-17",
-    feature = "selftest-early-vector-32"
+    feature = "selftest-early-vector-32",
+    feature = "selftest-ioapic-unmasked"
 ))]
 use crate::println;
 
@@ -262,4 +263,15 @@ pub fn early_vector_32() {
     // dont le gestionnaire panique ; aucune mémoire n'est touchée.
     unsafe { core::arch::asm!("int 32", options(nomem, nostack)) };
     println!("early-vector-32: NOT FAULTED");
+}
+
+/// Scénario `ioapic-unmasked` : la broche 23 du premier IOAPIC est
+/// démasquée (vecteur 0x41, front, sans source sur q35) juste avant le
+/// masquage de toutes les broches, comme un micrologiciel qui l'aurait
+/// laissée active ; le masquage doit la trouver et la masquer.
+#[cfg(feature = "selftest-ioapic-unmasked")]
+pub fn ioapic_unmask(regs: &mut impl silex_apic::ioapic::Registers) {
+    use silex_apic::ioapic;
+    regs.write(ioapic::redirection_low(23), 0x41);
+    println!("ioapic-unmasked: pin 23 unmasked");
 }

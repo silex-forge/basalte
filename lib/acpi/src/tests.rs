@@ -619,3 +619,89 @@ fn a_processor_structure_of_a_non_standard_length_is_skipped_by_its_length() {
     );
     assert_eq!(walk(&mut mem, RSDP_ADDR).unwrap().madt.processors, 3);
 }
+
+/// Structure « I/O APIC » (type 1, 12 octets ; ACPI 6.5, table 5.24).
+fn io_apic(id: u8, address: u32, gsi_base: u32) -> Vec<u8> {
+    let mut b = vec![1, 12, id, 0];
+    b.extend_from_slice(&address.to_le_bytes());
+    b.extend_from_slice(&gsi_base.to_le_bytes());
+    b
+}
+
+fn with_madt_entries(entries: &[&[u8]]) -> FakeMemory {
+    let mut mem = machine();
+    replace(
+        &mut mem,
+        MADT_ADDR,
+        table(b"APIC", &madt_body(0xfee0_0000, 1, entries)),
+    );
+    mem
+}
+
+#[test]
+fn every_io_apic_of_the_madt_is_listed_with_its_address_and_first_interrupt() {
+    let a = io_apic(0, 0xfec0_0000, 0);
+    let b = io_apic(1, 0xfec0_1000, 24);
+    let mut mem = with_madt_entries(&[&LOCAL_APIC, &a, &b]);
+    let madt = walk(&mut mem, RSDP_ADDR).unwrap().madt;
+    assert_eq!(
+        madt.ioapics(),
+        &[
+            IoApic {
+                id: 0,
+                address: 0xfec0_0000,
+                gsi_base: 0
+            },
+            IoApic {
+                id: 1,
+                address: 0xfec0_1000,
+                gsi_base: 24
+            }
+        ]
+    );
+    assert!(!madt.ioapics_dropped);
+    assert_eq!(madt.processors, 1);
+}
+
+#[test]
+fn an_io_apic_structure_too_short_for_its_fields_is_refused_a_longer_one_read() {
+    let short = [1u8, 8, 0, 0, 0, 0, 0xc0, 0xfe];
+    let mut mem = with_madt_entries(&[&short]);
+    assert_eq!(
+        walk(&mut mem, RSDP_ADDR),
+        Err(AcpiError::BadMadtEntry { offset: 44 })
+    );
+    let mut long = io_apic(2, 0xfec0_0000, 0);
+    long[1] = 16;
+    long.extend_from_slice(&[0; 4]);
+    let mut mem = with_madt_entries(&[&long]);
+    let madt = walk(&mut mem, RSDP_ADDR).unwrap().madt;
+    assert_eq!(madt.ioapics().len(), 1);
+    assert_eq!(madt.ioapics()[0].address, 0xfec0_0000);
+}
+
+#[test]
+fn io_apic_registers_that_cross_a_page_are_refused() {
+    // IOREGSEL à +0, IOWIN à +0x10, quatre octets : tout dans la page.
+    let fits = io_apic(0, 0xfec0_0fec, 0);
+    let mut mem = with_madt_entries(&[&fits]);
+    assert!(walk(&mut mem, RSDP_ADDR).is_ok());
+    let crosses = io_apic(0, 0xfec0_0fed, 0);
+    let mut mem = with_madt_entries(&[&crosses]);
+    assert_eq!(
+        walk(&mut mem, RSDP_ADDR),
+        Err(AcpiError::BadMadtEntry { offset: 44 })
+    );
+}
+
+#[test]
+fn io_apics_beyond_the_capacity_are_reported_dropped() {
+    let many: Vec<Vec<u8>> = (0..=MAX_IOAPICS as u32)
+        .map(|i| io_apic(i as u8, 0xfec0_0000 + i * 0x1000, i * 24))
+        .collect();
+    let refs: Vec<&[u8]> = many.iter().map(Vec::as_slice).collect();
+    let mut mem = with_madt_entries(&refs);
+    let madt = walk(&mut mem, RSDP_ADDR).unwrap().madt;
+    assert_eq!(madt.ioapics().len(), MAX_IOAPICS);
+    assert!(madt.ioapics_dropped);
+}
