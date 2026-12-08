@@ -10,7 +10,7 @@ isolés qui ne peuvent agir que sur ce qu'on leur a explicitement confié.
 Le but à long terme : démarrer sur un bureau graphique avec gestionnaire de
 fichiers, terminal, réseau, SSH et compilateur Rust.
 
-**État : 0.2.11 — jalon 1.2 terminé.** Les jalons 1.1 (démarrage) et 1.2
+**État : 0.2.12 — jalon 1.2 terminé.** Les jalons 1.1 (démarrage) et 1.2
 (mémoire du noyau), premiers des huit de l'étape 1, sont terminés ; les
 versions 0.1.0 et 0.2.5 les publient. Silex démarre sous QEMU, gère
 lui-même sa mémoire, se vérifie, écrit sur le port série et sait passer la
@@ -95,7 +95,7 @@ particuliers) :
 ```text
 BdsDxe: loading Boot0002 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
 BdsDxe: starting Boot0002 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
-silex 0.2.11
+silex 0.2.12
 memory: 249 MiB usable
 paging: lower half unmapped
 paging: physmap aliases checked (27 pages)
@@ -124,7 +124,7 @@ retard est refusé au lieu d'être récrit en silence.
 | `cargo xtask build` | Compile le chargeur et le noyau et assemble la partition EFI dans `target/run/esp` ; affiche `ESP assemblée : <chemin>`. |
 | `cargo xtask run` | Comme `build`, puis démarre QEMU avec une fenêtre ; affiche `QEMU terminé (<statut>)`. |
 | `cargo xtask test [--jobs <n>]` | Tous les scénarios QEMU sauf les lents, sans fenêtre, `<n>` à la fois au plus (par défaut `SILEX_TEST_JOBS`, sinon la moitié des cœurs) ; les lignes de résultat restent dans l'ordre des scénarios ; affiche `scénario <nom> ... ok (<durée>)` ou `scénario <nom> ... FAILED (<durée>) : <raison>`. |
-| `cargo xtask test --slow` | Les seuls scénarios lents (`watchdog`, environ 6 minutes). |
+| `cargo xtask test --slow` | Tous les scénarios, lents compris : le lent (`watchdog`, environ 6 minutes, presque toujours à attendre) tourne à côté des autres, sans occuper de tâche ; la commande dure le temps du lent. |
 | `cargo xtask test <nom>…` | Les seuls scénarios nommés, lents compris. |
 | `cargo xtask test --list` | Chaque scénario, `normal` ou `lent`, et ce qu'il prouve. |
 | `cargo xtask dist` | Crée `target/dist/silex-<version>-esp.tar.gz` (partition, licences, `README.md`, `CHANGELOG.md`, `docs/dependencies.md`, manuel, conception et plans), reproductible : deux constructions du même commit donnent la même archive, octet pour octet ; refuse un arbre de travail modifié (fichier suivi modifié ou nouveau fichier non ignoré), pour que l'archive soit toujours celle d'un commit ; affiche `archive : <chemin>`. |

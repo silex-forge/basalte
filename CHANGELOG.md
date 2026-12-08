@@ -1,5 +1,33 @@
 # Changelog
 
+## 0.2.12 — 2026-12-07 · « Le scénario lent à côté des autres »
+
+- **`test --slow` exécute tous les scénarios**, lents compris, et non plus
+  les seuls lents. Mesuré : pendant son attente de 330 s, le QEMU du
+  scénario lent `watchdog` consomme 0 % d'un cœur avec KVM et 1,6 % sans
+  KVM ; un lent ne prend donc pas l'une des tâches de `--jobs` : chacun
+  est lancé dès le début, dans sa propre tâche, à côté d'elles
+  (`Schedule::beside`, testé : avec une seule tâche, les rapides passent
+  un par un pendant que le lent tourne). Un scénario `serial` reste seul,
+  même lent. Première ligne : `29 scénarios, 8 à la fois au plus, et 1
+  lent à côté`.
+- **Gain** : toute la suite en 332,9 s avec KVM (29 réussis), le temps du
+  seul `watchdog` (333,4 s à la 0.2.5), au lieu de `test` puis
+  `test --slow` (16,5 s + 333,4 s ; 101,2 s + 333,4 s à la 0.2.5). Sur
+  4 cœurs sans KVM, comme l'intégration continue : 332,0 s, 29 réussis
+  (`2 à la fois au plus, et 1 lent à côté`) ; l'intégration continue y
+  repasse les 28 scénarios rapides de `check`, sans allonger l'étape.
+- **`-icount` écarté** : le scénario envoie sa touche 330 s d'horloge de
+  l'hôte après l'arrêt du compte à rebours, et rien de ce que le
+  micrologiciel affiche pendant l'attente ne dit combien de temps a passé
+  pour lui. Avec `-icount shift=auto,sleep=off`, le temps de la machine
+  virtuelle n'est plus lié à celui de l'hôte : on ne pourrait plus
+  démontrer que la touche arrive après les 5 minutes du chien de garde,
+  ni raccourcir l'attente sans perdre ce que le scénario prouve (et
+  `-icount` est incompatible avec KVM). L'attente reste de 330 s.
+- Guide de l'administrateur, référence, guide du développeur, accueil du
+  manuel et README : `test --slow`.
+
 ## 0.2.11 — 2026-12-07 · « Le plus long test de Miri à part »
 
 - **Mesuré** : sous Miri, un seul test de `silex-paging`,
