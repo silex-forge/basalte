@@ -1,5 +1,33 @@
 # Changelog
 
+## 0.2.13 — 2026-12-07 · « Silex avec 8 Gio de mémoire »
+
+- **Scénario `big-memory`** (rapide) : le noyau et le chargeur ordinaires,
+  QEMU lancé avec 8 Gio (`-m 8192M`, 32 fois les 256 Mio des autres
+  scénarios). Il exige `memory: <n> MiB usable` avec 7936 ≤ n ≤ 8192,
+  les contrôles de pagination (moitié basse retirée, alias, non-RAM,
+  régions utilisables projetées), `frames: <n> free of <m>` avec
+  n ≥ 2 011 299 (`BIG_MEMORY_MIN_FRAMES` : les trames de 7936 Mio, moins
+  1 % pour les métadonnées) et m ≤ 2 097 152 (les trames de 8 Gio),
+  `heap: ok` et `boot: ok`. Il prouve que les métadonnées de
+  l'allocateur de trames (12 octets par trame, 25 Mio ici) et la
+  projection physique tiennent bien au-delà de 256 Mio.
+- **Résultat** : aucun défaut révélé. Relevé avec et sans KVM :
+  `memory: 8185 MiB usable`, `frames: 2087673 free of 2087673`, `heap:
+  ok`, `boot: ok`, en 0,6 à 2,4 s avec KVM et 1,0 s sans (aussi sur
+  4 cœurs sans KVM, délai de 180 s). QEMU n'occupe qu'environ 124 Mio
+  (KVM) à 145 Mio (sans KVM) de mémoire de l'hôte : celle de l'invité
+  n'est allouée qu'à la première écriture.
+- **Mémoire par scénario** : `Scenario::memory_mib` (`MEMORY_MIB`,
+  256 Mio, pour tous sauf `big-memory`), `QemuCommand::memory_mib`, testés.
+  L'attente `Expect::Frames` borne aussi le total `m` (au plus les trames
+  de la mémoire de la machine), pour tous les scénarios qui l'emploient.
+- **Comptes** : 29 scénarios rapides et un lent, 30 en tout
+  (`test` : `29 scénarios, 8 à la fois au plus`, 16,4 s ; aucune
+  variante de plus, 24). README, guide de l'administrateur (listing
+  mesuré), guide du développeur (tableau des scénarios), référence,
+  guide de l'utilisateur et conception mis à jour.
+
 ## 0.2.12 — 2026-12-07 · « Le scénario lent à côté des autres »
 
 - **`test --slow` exécute tous les scénarios**, lents compris, et non plus

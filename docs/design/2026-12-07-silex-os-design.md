@@ -735,6 +735,14 @@ Chacun est une version livrable, testée.
     ordre (`free_blocks`) doit être celui d'avant l'épuisement. `heap-guard` (`selftest-heap-guard`) alloue des blocs de
     1 Mio jusqu'au refus du tas, trames libres à l'appui, et vérifie que
     rien n'est projeté au-delà de la région.
+  - *Grande mémoire éprouvée* : le scénario `big-memory` démarre le noyau
+    ordinaire avec 8 Gio (32 fois les 256 Mio des autres scénarios) et
+    exige des comptes de mémoire utilisable et de trames cohérents avec
+    cette taille (`frames: <n> free of <m>`, `m` au plus les trames de
+    8 Gio), `heap: ok` et `boot: ok` : les métadonnées de l'allocateur
+    (12 octets par trame, 25 Mio ici) et la projection physique tiennent
+    à cette échelle, avec et sans KVM (relevé en 0.2.13 :
+    `frames: 2087673 free of 2087673`).
   - *Verrous* : un verrou tournant simple (`kernel/src/sync.rs`, type
     `SpinLock`), un par structure : console, allocateur de trames, tables
     du noyau, tas — un seul cœur jusqu'au jalon 1.8, interruptions
