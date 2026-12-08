@@ -15,7 +15,7 @@
     <p class="brand">
       <a href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><path class="logo-stone" d="M5 22 10 9.5 20 6.5 26.5 14.5 23.5 25.5 11.5 27.5Z"/><path class="logo-spark" d="M25 1.5l1.3 3.4 3.4 1.3-3.4 1.3L25 10.9l-1.3-3.4-3.4-1.3 3.4-1.3z"/></svg>Silex</a>
       <span class="sub">Manuel</span>
-      <span class="version">0.4.7</span>
+      <span class="version">0.4.8</span>
     </p>
     <nav class="site-nav" aria-label="Pages du manuel">
       <ul>
@@ -236,7 +236,7 @@ archive : /chemin/du/dépôt/target/dist/silex-&lt;version&gt;-esp.tar.gz</code>
           <li>le <strong>désarme</strong> à nouveau si cet autre système rend la main.</li>
         </ul>
         <p>Un échec de ces appels est ignoré : il n'est jamais fatal. Sans menu, le chargeur ne touche pas au chien de garde ; il quitte les services de démarrage en quelques instants.</p>
-        <p>Le scénario lent <code>watchdog</code>, lancé par <code>cargo xtask test --slow</code> (ni par <code>test</code>, ni par <code>check</code>), qui exécute aussi tous les autres scénarios, à côté de lui, arrête le compte à rebours, attend plus de 5 minutes, puis choisit Silex : il vérifie que le micrologiciel n'a pas redémarré entre-temps (une seule bannière de démarrage du micrologiciel) et que Silex démarre. Il dure environ 6 minutes, presque toutes à attendre : QEMU n'y consomme rien d'un cœur avec KVM, 1,6 % sans KVM (mesuré). Il ne prend donc pas l'une des tâches de <code>--jobs</code> : il est lancé dès le début, à côté d'elles (<samp>38 scénarios, 32 à la fois au plus, et 1 lent à côté</samp>), et les 37 autres scénarios passent pendant qu'il attend ; <code>test --slow</code> dure le temps du lent (mesuré à la 0.2.12 : 332,9 s pour les 29 scénarios d'alors avec KVM, contre 333,4 s pour le seul lent avant la 0.2.12, sans plus avoir à lancer <code>test</code> en plus).</p>
+        <p>Le scénario lent <code>watchdog</code>, lancé par <code>cargo xtask test --slow</code> (ni par <code>test</code>, ni par <code>check</code>), qui exécute aussi tous les autres scénarios, à côté de lui, arrête le compte à rebours, attend plus de 5 minutes, puis choisit Silex : il vérifie que le micrologiciel n'a pas redémarré entre-temps (une seule bannière de démarrage du micrologiciel) et que Silex démarre. Il dure environ 6 minutes, presque toutes à attendre : QEMU n'y consomme rien d'un cœur avec KVM, 1,6 % sans KVM (mesuré). Il ne prend donc pas l'une des tâches de <code>--jobs</code> : il est lancé dès le début, à côté d'elles (<samp>39 scénarios, 32 à la fois au plus, et 1 lent à côté</samp>), et les 38 autres scénarios passent pendant qu'il attend ; <code>test --slow</code> dure le temps du lent (mesuré à la 0.2.12 : 332,9 s pour les 29 scénarios d'alors avec KVM, contre 333,4 s pour le seul lent avant la 0.2.12, sans plus avoir à lancer <code>test</code> en plus).</p>
       </section>
 
       <section aria-labelledby="environnement">

@@ -1,5 +1,41 @@
 # Changelog
 
+## 0.4.8 — 2026-12-08 · « Propriété sur tous les objets, nombres de scénarios tenus »
+
+- **Propriété aléatoire étendue** (`silex-cap`) : douze opérations (tous
+  les genres d'objets, `Memory` anonymes, fenêtres et plages de l'arène,
+  `Interrupt`, projections chez soi et chez un autre, retraits,
+  protections, copies entre tables, destructions), droits tirés parmi
+  ceux de la source, processus morts appelants et destinations ; huit
+  graines de 1 500 pas, chaque sorte d'opération réussie au moins une
+  fois. Contrôles ajoutés à chaque pas : détenteurs de `RECEIVE` égaux à
+  `E_RECEIVERS`, pages présentes sur des trames prises et en nombre égal
+  aux pages projetées. L'état de 0.4.0 (aucun contrôle de vie), un
+  décrément d'`E_RECEIVERS` oublié et un retrait sans effacement des
+  entrées la font échouer.
+- **Nombres de scénarios** : 39 scénarios avec le lent, 38 sans, 32
+  variantes ; le guide de l'administrateur annonçait 38 avec le lent.
+  Un test de `xtask` compare désormais les nombres du README et du guide
+  à la suite elle-même.
+- Conception (6.3) et guide du développeur mis à jour.
+- **Mesures** (0.4.8, mêmes méthodes qu'en 0.4.0) :
+  - noyau (`kernel/src`) : 3 456 lignes de Rust, dont 2 193 hors
+    commentaires et lignes vides (3 247 et 2 060 à la 0.4.0) ;
+    `lib/cap` 1 372 lignes hors tests et hors commentaires (1 190),
+    `lib/memobj` 269 (256) ;
+  - `kernel.elf` : 150 552 octets (147 Kio, 140 920 à la 0.4.0) ;
+    chargeur `BOOTX64.EFI` : 83 968 octets (82 Kio, inchangé) ;
+  - scénario `boot` (`cargo xtask test boot`, artefacts déjà construits) :
+    0,9 à 1,5 s avec KVM, 1,2 s sans ;
+  - `frames: 59438 free of 59438` (`boot`), 59 436 dans `quota-exhaust`,
+    avec et sans KVM (59 439 à la 0.4.0 ; non vérifié trame à trame) ;
+  - `quota-exhaust` : `quota: exhausted at 59223 pages`, réserve du noyau
+    160 trames gardées ;
+  - coûts (minimum de cinq tours, TSC) : création d'une `Endpoint` 6 à
+    7 ns avec KVM, 71 à 108 ns sans ; recherche d'une poignée 1 à 2 ns,
+    12 à 15 ns sans ; destruction 3 ns par poignée (objet tenu par 1 001
+    poignées), 20 à 30 ns sans.
+
 ## 0.4.7 — 2026-12-08 · « Réserve vérifiée, coûts bornés, MADT tolérante »
 
 - **Tas figé** au début d'`objects::init` (`heap::freeze`, vérifié par un

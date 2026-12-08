@@ -2186,6 +2186,34 @@ client avant 1.6.
     structure de remplacement de l'adresse de l'APIC mal formée (elle
     change l'adresse de l'APIC : pas de devinette). Coût : un processeur
     fantôme possible dans le compte, 18 pages de réserve en plus.
+  - *Propriété aléatoire limitée aux `Endpoint`* (M7) : la suite aléatoire
+    de 0.4.0 ne créait que des `Endpoint` et des processus. Décision :
+    elle tire désormais douze opérations (création d'`Endpoint`, de
+    processus, de `Memory`, dérivation, projection et retrait chez soi ou
+    chez un autre, protection, `Interrupt`, copie, fermeture,
+    destruction), des droits tirés parmi ceux de la source, des appelants
+    et destinations morts ; huit graines de 1 500 pas, chaque sorte
+    d'opération devant réussir au moins une fois (sous Miri, une graine
+    de 60 pas, sans cette exigence : Miri y cherche les comportements
+    indéfinis). À
+    chaque pas, en plus des listes de poignées : compte cohérent, nombre
+    de détenteurs de `RECEIVE` égal à `E_RECEIVERS`, chaque page présente
+    de la moitié basse sur une trame prise (ou de l'arène), autant de
+    pages présentes que de pages projetées, morts sans table ni espace. À
+    la fin, tout rendu. Remettre l'état de 0.4.0 (aucun contrôle de vie),
+    retirer le décrément d'`E_RECEIVERS` ou le retrait des entrées au
+    `memory_unmap` la fait échouer ; `copy_handle` sans son propre
+    contrôle de vie n'y échoue pas (`insert` et `find` refusent ensuite
+    un mort : défense en profondeur), un test dédié l'attrape. Coût : 1,8
+    s de tests sur l'hôte.
+  - *Nombres de scénarios faux dans les documents* : le guide de
+    l'administrateur annonçait 38 scénarios avec le lent, il y en a 39
+    (27 écrits tels quels, 5 par `fault_scenario`, 4 par
+    `testos_started`, 3 par `reconnect`), 38 sans lui. Décision : un test
+    de `xtask` (`documented_counts_come_from_the_suite`) compare les
+    nombres du README et du guide (scénarios, variantes compilées, lent à
+    côté) à `scenarios()` et `variants()` ; un scénario ajouté sans
+    document à jour fait échouer `check`. Coût : aucun.
 - **Silences et contradictions tranchés par les plans des jalons 1.4 à
   1.8 (6.3).** Numérotation commune avec les tableaux de 4.2, 4.3, 4.4,
   4.6 et 6.2 (et la décision 9 en 4.7).

@@ -114,6 +114,22 @@ fn check(k: &Kernel<TestMachine>, processes: &[ProcessRef]) {
             continue;
         }
         assert!(k.account_of(p).is_consistent());
+        // Chaque page présente de la moitié basse est une trame prise (ou
+        // de l'arène), et il y en a autant que de pages projetées.
+        let leaves = lower_leaves(k, p);
+        for &f in &leaves {
+            assert!(
+                k.machine.is_taken(f) || (ARENA..ARENA + ARENA_PAGES * PAGE).contains(&f),
+                "trame {f:#x} projetée sans être prise"
+            );
+        }
+        let mut pages = 0;
+        let mut rec = k.r(p + P_MAPS);
+        while rec != 0 {
+            pages += k.r(rec + MAP_PAGES);
+            rec = k.r(rec + MAP_NEXT);
+        }
+        assert_eq!(leaves.len() as u64, pages, "pages présentes et projetées");
         for index in 1..k.r(p + P_NEXT_INDEX) {
             let slot = k.slot_of(p, index).unwrap();
             let obj = k.r(slot + S_OBJECT);
@@ -134,11 +150,54 @@ fn check(k: &Kernel<TestMachine>, processes: &[ProcessRef]) {
             s = k.r(s + S_NEXT);
         }
         assert_eq!(k.count(obj), walked.len() as u64);
+        let receive = u64::from(Rights::RECEIVE.bits());
+        if k.r(obj + META) >> 32 & 0xFF == ObjectType::Endpoint as u64 {
+            let holders = walked
+                .iter()
+                .filter(|&&s| k.r(s + S_RIGHTS) & receive != 0)
+                .count() as u64;
+            assert_eq!(k.r(obj + E_RECEIVERS), holders, "détenteurs de RECEIVE");
+        }
         walked.sort();
         let mut slots = slots;
         slots.sort();
         assert_eq!(walked, slots);
     }
+}
+
+/// Trames des pages présentes de la moitié basse de l'espace de `p`.
+fn lower_leaves(k: &Kernel<TestMachine>, p: u64) -> Vec<u64> {
+    let mut out = Vec::new();
+    let root = k.r(p + P_ASPACE);
+    if root == 0 {
+        return out;
+    }
+    let present = |e: u64| e & 1 != 0;
+    for i4 in 0..256 {
+        let e4 = k.r(root + 8 * i4);
+        if !present(e4) {
+            continue;
+        }
+        for i3 in 0..512 {
+            let e3 = k.r((e4 & PTE_ADDRESS) + 8 * i3);
+            if !present(e3) {
+                continue;
+            }
+            for i2 in 0..512 {
+                let e2 = k.r((e3 & PTE_ADDRESS) + 8 * i2);
+                if !present(e2) {
+                    continue;
+                }
+                for i1 in 0..512 {
+                    let e1 = k.r((e2 & PTE_ADDRESS) + 8 * i1);
+                    if present(e1) {
+                        out.push(e1 & PTE_ADDRESS);
+                    }
+                }
+            }
+        }
+    }
+    out
 }
 
 #[test]
@@ -579,9 +638,15 @@ fn the_table_is_full_at_32767_handles() {
 
 #[test]
 fn random_handle_operations_keep_every_list_consistent() {
-    let seeds: u64 = if cfg!(miri) { 1 } else { 12 };
+    // Relecture de 0.4.0 (M7) : tous les genres d'objets (`Endpoint`,
+    // `Process`, `Memory` anonyme, fenêtre, tirée de l'arène, `Interrupt`),
+    // des droits tirés parmi ceux de la source, projections, retraits et
+    // protections, copies entre tables, processus morts appelants et
+    // destinations.
+    let seeds: u64 = if cfg!(miri) { 1 } else { 8 };
     for seed in 1..=seeds {
-        let mut k = kernel(512);
+        let mut k = kernel_with_arena(1024);
+        k.install_interrupt_root(33, 60, 0).unwrap();
         let root = k.root();
         let start = (k.account(root), k.machine.free_frames());
         let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15));
@@ -589,56 +654,113 @@ fn random_handle_operations_keep_every_list_consistent() {
         // au jalon 1.5) : vivant ou mort, il reste appelant et destination.
         let mut procs = Vec::from([root]);
         let mut owned: Vec<u64> = Vec::new();
-        let steps = if cfg!(miri) { 120 } else { 800 };
+        let mut seen = [0u32; 12];
+        let steps = if cfg!(miri) { 60 } else { 1500 };
         for _ in 0..steps {
             let p = procs[rng.next() as usize % procs.len()];
-            let top = k.r(p + P_NEXT_INDEX).max(1);
-            let any = 1 + rng.next() % top;
-            let any = match k.slot_of(p.0, any) {
-                Some(s) => (k.r(s + S_GEN) & 0xFFFF_FFFF) << 15 | any,
-                None => any,
+            let handle = |k: &Kernel<TestMachine>, rng: &mut Rng| {
+                let top = k.r(p + P_NEXT_INDEX).max(1);
+                let any = 1 + rng.next() % top;
+                match k.slot_of(p.0, any) {
+                    Some(s) => (k.r(s + S_GEN) & 0xFFFF_FFFF) << 15 | any,
+                    None => any,
+                }
             };
+            let any = handle(&k, &mut rng);
             // Droits tirés parmi ceux de la source : la plupart des copies
             // sont permises, et chaque refus est une vraie règle.
             let rights = match k.lookup(p, any) {
                 Ok(c) => u64::from(c.rights.bits()) & rng.next(),
                 Err(_) => rng.next() & 0x3FF,
             };
-            match rng.next() % 6 {
-                0 => {
-                    let _ = k.sys_endpoint_create(p);
-                }
-                1 => {
-                    let _ = k.sys_handle_duplicate(p, any, rights, 0, 0);
-                }
-                2 => {
-                    let _ = k.sys_handle_close(p, any);
-                }
-                3 => {
-                    let _ = k.sys_object_destroy(p, any);
-                }
+            let va = VA + (rng.next() % 48) * PAGE + (rng.next() % 3) * (1 << 30);
+            let pages = 1 + rng.next() % 4;
+            let access = R | (rng.next() & W);
+            let mut op = (rng.next() % 12) as usize;
+            // Les capacités de départ de la racine restent (sinon plus
+            // aucun vecteur ni plage de l'arène après quelques pas).
+            if p == root && any & 0x7FFF <= 7 && (op == 2 || op == 3) {
+                op = 0;
+            }
+            let ok = match op {
+                0 => k.sys_endpoint_create(p).is_ok(),
+                1 => k.sys_handle_duplicate(p, any, rights, 0, 0).is_ok(),
+                2 => k.sys_handle_close(p, any).is_ok(),
+                3 => k.sys_object_destroy(p, any).is_ok(),
                 4 => {
                     let to = procs[rng.next() as usize % procs.len()];
-                    let _ = k.copy_handle(p, any, to, rights);
+                    k.copy_handle(p, any, to, rights).is_ok()
                 }
-                _ => {
-                    if let Ok(h) = k.sys_process_create(p, 8, 1, 0, 0) {
+                5 => match k.sys_process_create(p, 24, 1, 0, 0) {
+                    Ok(h) => {
                         let q = k.process_of(p, h).unwrap();
                         k.hold(q.0);
                         procs.push(q);
                         if p == root {
                             owned.push(h);
                         }
+                        true
                     }
+                    Err(_) => false,
+                },
+                6 => k.sys_memory_create(p, 1 + rng.next() % 6, 0, 0).is_ok(),
+                7 => {
+                    let off = rng.next() % 4;
+                    k.sys_memory_derive(p, any, off, pages, rights, rng.next() % 2)
+                        .is_ok()
                 }
-            }
+                8 => {
+                    let target = if rng.next().is_multiple_of(2) {
+                        1
+                    } else {
+                        handle(&k, &mut rng)
+                    };
+                    k.sys_memory_map(p, target, any, va, 0, pages, access)
+                        .is_ok()
+                }
+                9 => {
+                    let target = if rng.next().is_multiple_of(2) {
+                        1
+                    } else {
+                        handle(&k, &mut rng)
+                    };
+                    k.sys_memory_unmap(p, target, va, 1 + rng.next() % 16)
+                        .is_ok()
+                }
+                10 => {
+                    // Le plus souvent sur une projection existante.
+                    let rec = k.r(p + P_MAPS);
+                    let (va, pages) = if rec != 0 && !rng.next().is_multiple_of(4) {
+                        (k.r(rec + MAP_START), k.r(rec + MAP_PAGES))
+                    } else {
+                        (va, pages)
+                    };
+                    k.sys_memory_protect(p, 1, va, pages, access).is_ok()
+                }
+                _ => {
+                    let (c, irq) = if rng.next().is_multiple_of(2) {
+                        (root, IRQ_ROOT)
+                    } else {
+                        (p, any)
+                    };
+                    k.sys_interrupt_create(c, irq, 0).is_ok()
+                }
+            };
+            seen[op] += u32::from(ok);
             check(&k, &procs);
         }
+        // Chaque sorte d'opération a réussi au moins une fois (sur l'hôte :
+        // sous Miri, trop peu de pas pour cela ; Miri y cherche les
+        // comportements indéfinis).
+        assert!(
+            cfg!(miri) || seen.iter().all(|&n| n > 0),
+            "graine {seed} : {seen:?}"
+        );
         // Tout fermer : la racine retrouve son compte et les trames.
         for h in owned {
             let _ = k.sys_object_destroy(root, h);
         }
-        for index in 2..k.r(root + P_NEXT_INDEX) {
+        for index in 8..k.r(root + P_NEXT_INDEX) {
             let slot = k.slot_of(root.0, index).unwrap();
             if k.r(slot + S_OBJECT) != 0 {
                 k.remove_slot(slot);
@@ -647,6 +769,12 @@ fn random_handle_operations_keep_every_list_consistent() {
         k.drain();
         for &q in &procs[1..] {
             k.release(q.0);
+        }
+        k.drain();
+        // Les projections de la racine dans son propre espace.
+        let _ = k.sys_memory_unmap(root, 1, VA, 512);
+        for g in 1..3 {
+            let _ = k.sys_memory_unmap(root, 1, VA + g * (1 << 30), 512);
         }
         k.drain();
         let a = k.account(root);
