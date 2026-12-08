@@ -52,6 +52,7 @@ pub fn note_kernel_load(value: u64) {
     if value & NOFLUSH == 0 {
         KERNEL_FLUSHES.fetch_add(1, Ordering::Relaxed);
     }
+    note_kernel_pcid(value);
     let root = value & !(NOFLUSH | 0xFFF);
     let mut stale = STALE.lock();
     if let Some(i) = stale.iter().position(|&r| r == root) {
@@ -63,6 +64,44 @@ pub fn note_kernel_load(value: u64) {
         stale[i] = 0;
         STALE_RELOADS.fetch_add(1, Ordering::Relaxed);
     }
+}
+
+/// PCID (vue du noyau, bit `p` pour le PCID `p`) sous lesquels une
+/// traduction de la moitié haute peut être périmée : une projection du
+/// noyau (alias de la projection physique scellé ou rendu inscriptible,
+/// page retirée) a changé pendant qu'ils n'étaient pas chargés. Tenu sur
+/// les valeurs réellement écrites dans `CR3`, sans rien demander au cache
+/// (contrôle indépendant de sa logique) : levé pour tout PCID sauf celui de
+/// `CR3` par [`kernel_mapping_changed`] (le PCID chargé a reçu `invlpg`),
+/// baissé par une écriture de `CR3` sans `NOFLUSH` de ce PCID (qui vide
+/// toutes ses entrées non globales). Une écriture avec `NOFLUSH` d'un PCID
+/// levé panique. Cœur 0 (par cœur au jalon 1.8).
+static STALE_KERNEL_PCIDS: AtomicU64 = AtomicU64::new(0);
+
+/// Contrôle et tient [`STALE_KERNEL_PCIDS`] pour la valeur `value` écrite
+/// dans `CR3` (vue du noyau d'un espace, ou racine du noyau, PCID 0).
+pub fn note_kernel_pcid(value: u64) {
+    if !features::pcid_on() {
+        return;
+    }
+    let bit = pcid_bit(value & 0xFFF);
+    let stale = STALE_KERNEL_PCIDS.load(Ordering::Relaxed);
+    if value & NOFLUSH == 0 {
+        STALE_KERNEL_PCIDS.store(stale & !bit, Ordering::Relaxed);
+    } else if stale & bit != 0 {
+        panic!(
+            "pcid: a kernel mapping changed and a PCID that held it was reloaded without a flush"
+        );
+    }
+}
+
+/// Bit du PCID `pcid` dans [`STALE_KERNEL_PCIDS`] ; le noyau n'emploie
+/// que 0 à 8.
+fn pcid_bit(pcid: u64) -> u64 {
+    if pcid >= 64 {
+        panic!("pcid: {pcid} out of the kernel's range");
+    }
+    1 << pcid
 }
 
 /// Note la valeur `value` rangée pour la sortie vers la vue utilisateur.
@@ -163,4 +202,10 @@ pub fn evict(root: u64) {
 pub fn kernel_mapping_changed() {
     let active = takeover::active_root().as_u64();
     CACHE.lock().invalidate_all_but(active);
+    if features::pcid_on() {
+        // PCID lu dans `CR3` même, pas dans le cache : seul lui a reçu
+        // l'`invlpg` de l'appelant.
+        let loaded = pcid_bit(crate::cpu::cr3() & 0xFFF);
+        STALE_KERNEL_PCIDS.store(!loaded, Ordering::Relaxed);
+    }
 }

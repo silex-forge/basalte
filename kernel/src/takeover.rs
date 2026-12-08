@@ -70,6 +70,7 @@ pub fn load_space(root: PhysAddr) {
 /// avec ou sans `CR4.PCIDE`). Un espace utilisateur passe par
 /// [`load_space`].
 pub fn load_root(root: PhysAddr) {
+    crate::pcid::note_kernel_pcid(root.as_u64());
     // SAFETY: `root` est une racine complète dont la moitié haute est celle
     // du noyau (racine du noyau, ou espace d'un processus qui la copie) :
     // le code, la pile et les données du noyau restent projetés à la même

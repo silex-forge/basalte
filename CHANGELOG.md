@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.4.37 — 2026-12-08 · « Sceau de l'alias : aucun autre PCID ne garde l'ancien droit »
+
+Jalon 1.5 : preuves laissées ouvertes par la tâche 6, aucun défaut trouvé.
+
+- **Contrôle du démarrage** (`userinit::alias_change_proof`) : l'espace
+  de la racine, en case, écrit l'alias d'une trame dans la projection
+  physique ; inactif, il voit cet alias scellé puis rendu inscriptible.
+  À chaque fois sa case de PCID doit avoir disparu, son rechargement doit
+  émettre exactement une écriture de `CR3` sans `NOFLUSH` (compteur tenu
+  sur la valeur écrite) et ses tables doivent montrer le nouveau droit.
+  La ligne `pcid: reused slot kept, …` le dit (`alias seal and unseal
+  flushed the other spaces`).
+- **Contrôle permanent, indépendant du cache** (`pcid::note_kernel_pcid`) :
+  à tout changement de la moitié haute, tout PCID autre que celui de
+  `CR3` est noté ; le recharger avec `NOFLUSH` avant de l'avoir vidé
+  panique (`pcid: a kernel mapping changed and a PCID that held it was
+  reloaded without a flush`). Tenu dans `takeover::load_space` et
+  `takeover::load_root`.
+- Mutations : `set_alias_writable` sans éviction → `boot`, `kpti-on`,
+  `kpti-off` paniquent (`an alias change kept another space's slot`) ;
+  éviction du cache retirée et contrôles du démarrage neutralisés → le
+  contrôle indépendant panique dans les trois.
+- Manuel : guide du développeur, référence.
+
 ## 0.4.36 — 2026-12-08 · « Deux processus alternent ; PCID repris prouvé »
 
 Jalon 1.5, tâche 6 et fin du report B : isolation des registres entre

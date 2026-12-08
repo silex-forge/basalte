@@ -369,10 +369,11 @@ fn fsgsbase_probe() {
     if after.is_ok() {
         panic!("pcid: a stale translation survived the unmap");
     }
+    alias_change_proof(PhysAddr::new(space), kernel);
     if pcid {
         let (k, u) = pcid::flushes();
         println!(
-            "pcid: reused slot kept, reload after an inactive unmap flushed ({k} kernel, {u} user flushes)"
+            "pcid: reused slot kept, reload after an inactive unmap flushed, alias seal and unseal flushed the other spaces ({k} kernel, {u} user flushes)"
         );
     } else {
         println!("pcid: off");
@@ -388,6 +389,59 @@ fn fsgsbase_probe() {
         Exit::Code(_) => panic!("cpu: wrgsbase allowed in ring 3"),
         other => panic!("cpu: wrgsbase probe ended with {other:?}"),
     }
+}
+
+/// Preuve déterministe qu'un changement de l'alias d'une trame dans la
+/// projection physique (sceau : droit d'écriture retiré ; désceau : rendu)
+/// ne survit sous le PCID d'aucun autre espace. L'espace `space`, en case,
+/// écrit l'alias d'une trame (l'entrée inscriptible entre dans le TLB sous
+/// son PCID), puis, inactif, voit l'alias scellé depuis la racine du noyau
+/// `kernel` : sa case doit avoir disparu et son rechargement doit émettre
+/// exactement une écriture de `CR3` sans `NOFLUSH` (compteur tenu sur la
+/// valeur écrite) ; les tables qu'il charge doivent montrer l'alias en
+/// lecture seule. Même chose au désceau, alias inscriptible. Le contrôle
+/// indépendant de `pcid::note_kernel_pcid` panique, lui, à tout
+/// rechargement avec `NOFLUSH` d'un PCID inactif pendant le changement,
+/// pendant toute la vie du système. Sans PCID, seule la relecture des
+/// tables reste.
+fn alias_change_proof(space: PhysAddr, kernel: PhysAddr) {
+    let frame = frames::alloc_zeroed(0).unwrap_or_else(|| panic!("init: no frame"));
+    let alias = (PHYS_OFFSET + frame.as_u64()) as *mut u64;
+    let pcid = features::pcid_on();
+    for writable in [false, true] {
+        takeover::load_space(space);
+        if !writable {
+            // SAFETY: trame prise ci-dessus, à personne d'autre ; son alias
+            // est inscriptible (pas encore scellé).
+            unsafe { alias.write_volatile(1) };
+        }
+        takeover::load_root(kernel);
+        if writable {
+            vmm::unseal_kernel_frame(frame);
+        } else {
+            vmm::seal_kernel_frame(frame);
+        }
+        if pcid && pcid::cached(space.as_u64()) {
+            panic!("pcid: an alias change kept another space's slot");
+        }
+        let start = pcid::flushes();
+        takeover::load_space(space);
+        let seen = crate::physmap::is_writable(space, PHYS_OFFSET + frame.as_u64(), 8);
+        if seen && writable {
+            // SAFETY: alias rendu inscriptible par le désceau (tables
+            // relues ci-dessus) ; une entrée en lecture seule restée sous ce
+            // PCID ferait fauter ici.
+            unsafe { alias.write_volatile(0) };
+        }
+        takeover::load_root(kernel);
+        if pcid && pcid::flushes().0 != start.0 + 1 {
+            panic!("pcid: the reload after an alias change did not flush");
+        }
+        if seen != writable {
+            panic!("pcid: alias writable={seen} in another space after the change");
+        }
+    }
+    frames::free(frame, 0);
 }
 
 /// Projette `segment` d'`init` à `base` + son adresse.
