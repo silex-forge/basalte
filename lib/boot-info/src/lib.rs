@@ -7,7 +7,7 @@ use silex_arch::PAGE_SIZE;
 /// Signature de `BootInfo` : « SILEX_BI ».
 pub const BOOT_INFO_MAGIC: u64 = 0x5349_4C45_585F_4249;
 /// Version du format de `BootInfo`.
-pub const BOOT_INFO_VERSION: u32 = 6;
+pub const BOOT_INFO_VERSION: u32 = 7;
 /// Bit 0 de `BootInfo::flags` : la carte du firmware avait plus d'entrées
 /// que la place réservée, ou le rognage des régions `Usable` a perdu une
 /// moitié faute de place (`clip_usable`) ; les régions transmises ne
@@ -66,6 +66,12 @@ pub enum MemoryKind {
     Loader = 4,
     /// Segments et pile du noyau.
     Kernel = 5,
+    /// Mémoire du micrologiciel, jamais à Silex ni à un pilote : services
+    /// d'exécution UEFI (code et données), mémoire défectueuse, code PAL,
+    /// mémoire persistante et mémoire non acceptée (version 7). Hors de la
+    /// projection physique comme `Reserved`, mais exclue de la racine des
+    /// périphériques, où `Reserved` (MMIO, ECAM) reste dérivable.
+    Firmware = 6,
 }
 
 /// Plage de pages physiques contiguës de même nature.
@@ -361,12 +367,22 @@ const EFI_BOOT_SERVICES_DATA: u32 = 4;
 const EFI_CONVENTIONAL_MEMORY: u32 = 7;
 const EFI_ACPI_RECLAIM_MEMORY: u32 = 9;
 const EFI_ACPI_MEMORY_NVS: u32 = 10;
+const EFI_RUNTIME_SERVICES_CODE: u32 = 5;
+const EFI_RUNTIME_SERVICES_DATA: u32 = 6;
+const EFI_UNUSABLE_MEMORY: u32 = 8;
+const EFI_PAL_CODE: u32 = 13;
+const EFI_PERSISTENT_MEMORY: u32 = 14;
+const EFI_UNACCEPTED_MEMORY: u32 = 15;
 
 /// Nature, pour le noyau, d'un type de mémoire UEFI brut `uefi_type` ;
 /// `kernel_type` est le type propre au noyau que le chargeur a donné à ses
 /// segments et à sa pile. Les services de démarrage et le code du chargeur
 /// sont libres après le passage de relais ; ses données (tables de pages,
-/// `BootInfo`, régions) restent réservées. Tout type inconnu est `Reserved`.
+/// `BootInfo`, régions) restent réservées. Services d'exécution, mémoire
+/// défectueuse, code PAL, mémoire persistante et mémoire non acceptée sont
+/// `Firmware` ; la MMIO et `EfiReservedMemoryType` restent `Reserved`, comme
+/// tout type inconnu. Numéros : énumération `EFI_MEMORY_TYPE` (UEFI 2.10,
+/// 7.2, reprise par `MdePkg/Include/Uefi/UefiMultiPhase.h` d'EDK2).
 pub fn memory_kind_from_uefi(uefi_type: u32, kernel_type: u32) -> MemoryKind {
     if uefi_type == kernel_type {
         return MemoryKind::Kernel;
@@ -379,6 +395,12 @@ pub fn memory_kind_from_uefi(uefi_type: u32, kernel_type: u32) -> MemoryKind {
         EFI_LOADER_DATA => MemoryKind::Loader,
         EFI_ACPI_RECLAIM_MEMORY => MemoryKind::AcpiReclaimable,
         EFI_ACPI_MEMORY_NVS => MemoryKind::AcpiNvs,
+        EFI_RUNTIME_SERVICES_CODE
+        | EFI_RUNTIME_SERVICES_DATA
+        | EFI_UNUSABLE_MEMORY
+        | EFI_PAL_CODE
+        | EFI_PERSISTENT_MEMORY
+        | EFI_UNACCEPTED_MEMORY => MemoryKind::Firmware,
         _ => MemoryKind::Reserved,
     }
 }
@@ -862,7 +884,7 @@ mod tests {
         assert_eq!(core::mem::size_of::<FramebufferInfo>(), 24);
         assert_eq!(core::mem::size_of::<BootInfo>(), 88);
         assert_eq!(core::mem::align_of::<BootInfo>(), 8);
-        assert_eq!(BOOT_INFO_VERSION, 6);
+        assert_eq!(BOOT_INFO_VERSION, 7);
         // `flags` occupe le bourrage qui suivait `version`.
         assert_eq!(core::mem::offset_of!(BootInfo, magic), 0);
         assert_eq!(core::mem::offset_of!(BootInfo, version), 8);
@@ -876,6 +898,7 @@ mod tests {
         assert_eq!(core::mem::offset_of!(BootInfo, tsc_hz), 72);
         assert_eq!(core::mem::offset_of!(BootInfo, cpuid_tsc_hz), 80);
         assert_eq!(MemoryKind::Kernel as u32, 5);
+        assert_eq!(MemoryKind::Firmware as u32, 6);
         assert_eq!(PixelFormat::Bgr as u32, 1);
         assert_eq!(BOOT_INFO_MAGIC.to_be_bytes(), *b"SILEX_BI");
     }
@@ -895,17 +918,17 @@ mod tests {
             (2, Loader),           // EfiLoaderData
             (3, Usable),           // EfiBootServicesCode
             (4, Usable),           // EfiBootServicesData
-            (5, Reserved),         // EfiRuntimeServicesCode
-            (6, Reserved),         // EfiRuntimeServicesData
+            (5, Firmware),         // EfiRuntimeServicesCode
+            (6, Firmware),         // EfiRuntimeServicesData
             (7, Usable),           // EfiConventionalMemory
-            (8, Reserved),         // EfiUnusableMemory
+            (8, Firmware),         // EfiUnusableMemory
             (9, AcpiReclaimable),  // EfiACPIReclaimMemory
             (10, AcpiNvs),         // EfiACPIMemoryNVS
             (11, Reserved),        // EfiMemoryMappedIO
             (12, Reserved),        // EfiMemoryMappedIOPortSpace
-            (13, Reserved),        // EfiPalCode
-            (14, Reserved),        // EfiPersistentMemory
-            (15, Reserved),        // EfiUnacceptedMemoryType
+            (13, Firmware),        // EfiPalCode
+            (14, Firmware),        // EfiPersistentMemory
+            (15, Firmware),        // EfiUnacceptedMemoryType
             (KERNEL_TYPE, Kernel), // type propre au noyau
         ];
         for (ty, kind) in expected {
@@ -922,6 +945,15 @@ mod tests {
                 "type {ty:#x}"
             );
         }
+    }
+
+    #[test]
+    fn firmware_memory_is_neither_ram_nor_reserved() {
+        // Hors de la projection physique, comme `Reserved`, mais distinct :
+        // la racine des périphériques l'exclut, alors que `Reserved` (MMIO,
+        // ECAM) y reste dérivable.
+        assert!(!Firmware.is_ram_like());
+        assert_ne!(Firmware, Reserved);
     }
 
     #[test]

@@ -1684,6 +1684,29 @@ client avant 1.6.
 - **Affichage** : à l'étape 1, uniquement le port série. Le tampon
   d'affichage UEFI est transmis à `init` comme capacité `Memory`, mais rien
   ne dessine dedans avant l'étape 2.
+- **Objets et capacités (jalon 1.4) : décisions prises en le réalisant**,
+  là où le plan laissait un choix ou se révélait faux ; chacune avec son
+  coût si elle est fausse.
+  - *`Error` sans `Ok`* : le plan range « 0 `Ok` » dans `silex_abi::Error`.
+    Le succès est la constante `SUCCESS` (0) et `Error` ne compte que les
+    codes 1 à 16 : un appel rend `Result<_, Error>`, et aucune « erreur
+    succès » n'est représentable (qualité). Coût : aucun sur le registre
+    `rax`, qui porte les mêmes nombres.
+  - *Genre `Firmware` élargi* : le plan y range les services d'exécution
+    (code et données), la mémoire défectueuse et le code PAL (types UEFI
+    5, 6, 8 et 13, vérifiés sur l'énumération `EFI_MEMORY_TYPE` d'EDK2,
+    `MdePkg/Include/Uefi/UefiMultiPhase.h` ; le site de la spécification
+    UEFI a refusé la lecture). La mémoire persistante (14) et la mémoire
+    non acceptée (15) y vont aussi (sécurité : la première porte des
+    données durables, la seconde ne doit pas être touchée avant
+    acceptation). Coût : un futur pilote de mémoire persistante demandera
+    un amendement. `EfiReservedMemoryType` (0) et la MMIO (11, 12) restent
+    `Reserved`, donc dérivables : OVMF y range l'ECAM.
+  - *Bornes de l'espace utilisateur* (`silex-abi`) : projections permises
+    de `USER_START` = 64 Kio à `USER_END` = `0x7FFF_FFFF_F000` (exclu) ;
+    les 64 premiers Kio (pointeur nul ou presque) et la dernière page sous
+    le trou canonique (retour `sysret` vers une adresse non canonique)
+    ne sont jamais projetés. Coût : 64 Kio et une page d'adresses perdus.
 - **Silences et contradictions tranchés par les plans des jalons 1.4 à
   1.8 (6.3).** Numérotation commune avec les tableaux de 4.2, 4.3, 4.4,
   4.6 et 6.2 (et la décision 9 en 4.7).

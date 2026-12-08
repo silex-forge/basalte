@@ -124,6 +124,9 @@ tierce elles-mêmes, testées sur l'hôte et sous Miri par `cargo xtask check`.
   aucune dépendance. Employée par le noyau à partir du jalon 1.3.
 - **`silex-tsc`** (`lib/tsc`) : fréquence du TSC (CPUID, mesure du
   chargeur) ; aucune dépendance. Utilisée par le chargeur.
+- **`silex-abi`** (`lib/abi`) : interface figée entre le noyau et l'espace
+  utilisateur (appels, erreurs, droits, poignées) ; aucune dépendance.
+  Employée par le noyau à partir du jalon 1.4.
 - **`silex-uart16550`** (`lib/uart16550`) et **`silex-bootmenu`**
   (`lib/bootmenu`) : aucune dépendance.
 

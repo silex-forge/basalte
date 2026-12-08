@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.3.8 — 2026-12-08 · « Interface figée et genre `Firmware` »
+
+- **Jalon 1.4, tâche 1.** Nouvelle crate `silex-abi` (`lib/abi`, sans
+  `unsafe`, testée sur l'hôte et sous Miri) : les nombres figés pour toute
+  l'étape 1 — `Syscall` (42 appels, numéros groupés par dizaine, deux de
+  développement), `Error` (codes 1 à 16, `SUCCESS` = 0), `ObjectType` (1 à
+  6), `Rights` (dix bits, droits valides par type, droits du créateur sans
+  `DMA`, `SELF_PROCESS` = `READ` + `MAP`, `TAGGED`), `Handle` (indice de
+  15 bits jamais nul, génération de 17 bits ; une valeur de registre dont
+  le haut n'est pas nul est refusée), mot de `handle_info`, mot `info` et
+  tampon des messages, indices de départ d'`init`, codes de sortie
+  réservés, bandes, accès et modes de cache, bornes de l'espace
+  utilisateur. 11 tests.
+- **`BootInfo` version 7** : nouveau genre `MemoryKind::Firmware` (6) pour
+  les services d'exécution UEFI, la mémoire défectueuse, le code PAL, la
+  mémoire persistante et la mémoire non acceptée (types UEFI 5, 6, 8, 13,
+  14, 15, vérifiés sur l'énumération d'EDK2) ; hors de la projection
+  physique comme `Reserved`, il sera exclu de la racine des périphériques.
+  `Reserved` garde la MMIO et `EfiReservedMemoryType`. Chargeur et noyau
+  reconstruits sur la version 7.
+- Conception (6.3 : décisions prises en réalisant le jalon 1.4), README,
+  guide du développeur (crates, conversion des types UEFI, historique des
+  versions de `BootInfo`) et `docs/dependencies.md` mis à jour.
+
 ## 0.3.7 — 2026-12-08 · « Plans des jalons 1.4 à 1.8 »
 
 - **Plans** : les plans des jalons 1.4 (objets et capacités), 1.5

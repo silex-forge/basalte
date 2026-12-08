@@ -16,12 +16,13 @@ members = [
     "lib/acpi",
     "lib/tsc",
     "lib/apic",
+    "lib/abi",
     "test/testos",
 ]
-default-members = ["xtask", "lib/arch", "lib/elf", "lib/boot-info", "lib/paging", "lib/uart16550", "lib/bootmenu", "lib/frame-alloc", "lib/heap", "lib/trap", "lib/acpi", "lib/tsc", "lib/apic"]
+default-members = ["xtask", "lib/arch", "lib/elf", "lib/boot-info", "lib/paging", "lib/uart16550", "lib/bootmenu", "lib/frame-alloc", "lib/heap", "lib/trap", "lib/acpi", "lib/tsc", "lib/apic", "lib/abi"]
 
 [workspace.package]
-version = "0.3.7"
+version = "0.3.8"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/yrbane/silex"

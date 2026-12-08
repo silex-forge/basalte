@@ -1,0 +1,442 @@
+//! Interface binaire entre le noyau Silex et l'espace utilisateur : les
+//! nombres figés pour toute l'étape 1 — numéros d'appel système, codes
+//! d'erreur, types d'objets, droits, encodage des poignées, mot `info` et
+//! tampon des messages, indices des capacités de départ d'`init`, codes de
+//! sortie réservés, bornes de l'espace utilisateur. Table de référence :
+//! conception d'ensemble, 4.2 et 4.4.
+//!
+//! Partagée par le noyau et par l'espace utilisateur (`rt`) : un seul
+//! endroit pour chaque nombre. Un appel retiré laisse son numéro vide.
+#![no_std]
+#![forbid(unsafe_code)]
+
+use core::ops::{BitAnd, BitOr};
+
+/// Code de retour d'un appel réussi (`rax` = 0).
+pub const SUCCESS: u64 = 0;
+
+/// Erreur d'un appel système, rendue dans `rax`. Le noyau ne panique
+/// jamais sur une valeur venue d'un processus : toute erreur est l'une de
+/// celles-ci. Le succès (code 0, [`SUCCESS`]) n'en est pas une : un appel
+/// rend `Result<_, Error>`.
+#[repr(u64)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Error {
+    /// Indice nul ou hors table, génération périmée, case vide (fermée,
+    /// détruite, révoquée).
+    InvalidHandle = 1,
+    /// La poignée ne désigne pas le type attendu.
+    WrongType = 2,
+    /// Droit manquant, droit demandé au-delà de ceux de la source, bande
+    /// ou masque trop larges, plage exclue de la racine des périphériques.
+    AccessDenied = 3,
+    /// Valeur hors bornes, bit réservé non nul, adresse non alignée ou non
+    /// canonique.
+    InvalidArgument = 4,
+    /// Pointeur utilisateur hors de l'espace utilisateur ou non projeté.
+    BadAddress = 5,
+    /// Le compte n'a plus de pages.
+    QuotaExceeded = 6,
+    /// Le noyau manque de trames malgré le quota (invariant global violé :
+    /// ne devrait jamais arriver).
+    OutOfMemory = 7,
+    /// Échéance atteinte.
+    TimedOut = 8,
+    /// L'appel ne recevra jamais de réponse.
+    PeerClosed = 9,
+    /// Échéance nulle et rien à rendre ; `futex_wait` dont le mot a changé.
+    WouldBlock = 10,
+    /// État qui ne permet pas l'opération (processus déjà démarré…).
+    BadState = 11,
+    /// 32 767 poignées atteintes.
+    TableFull = 12,
+    /// Possibilité absente de ce jalon ou de cette machine.
+    NotSupported = 13,
+    /// Déjà lié, chevauchement de projections.
+    Busy = 14,
+    /// Plus de vecteur d'interruption libre.
+    Exhausted = 15,
+    /// Numéro d'appel inconnu.
+    UnknownSyscall = 16,
+}
+
+impl Error {
+    /// Code rendu dans `rax`.
+    pub const fn code(self) -> u64 {
+        self as u64
+    }
+
+    /// Erreur de code `code` ; `None` pour 0 (succès) et tout code inconnu.
+    pub const fn from_code(code: u64) -> Option<Self> {
+        Some(match code {
+            1 => Self::InvalidHandle,
+            2 => Self::WrongType,
+            3 => Self::AccessDenied,
+            4 => Self::InvalidArgument,
+            5 => Self::BadAddress,
+            6 => Self::QuotaExceeded,
+            7 => Self::OutOfMemory,
+            8 => Self::TimedOut,
+            9 => Self::PeerClosed,
+            10 => Self::WouldBlock,
+            11 => Self::BadState,
+            12 => Self::TableFull,
+            13 => Self::NotSupported,
+            14 => Self::Busy,
+            15 => Self::Exhausted,
+            16 => Self::UnknownSyscall,
+            _ => return None,
+        })
+    }
+}
+
+/// Déclare l'énumération des appels système, leurs numéros et leurs noms.
+macro_rules! syscalls {
+    ($($variant:ident = $number:literal, $name:literal, $dev:literal;)*) => {
+        /// Appel système, par son numéro (`rax`). Table complète, avec les
+        /// registres et les droits exigés : conception d'ensemble, 4.4.
+        #[repr(u64)]
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        pub enum Syscall {
+            $(
+                #[doc = $name]
+                $variant = $number,
+            )*
+        }
+
+        impl Syscall {
+            /// Tous les appels, par numéro croissant.
+            pub const ALL: &'static [Syscall] = &[$(Syscall::$variant),*];
+
+            /// Appel de numéro `number` ; `None` pour un numéro vide.
+            pub const fn from_number(number: u64) -> Option<Self> {
+                match number {
+                    $($number => Some(Self::$variant),)*
+                    _ => None,
+                }
+            }
+
+            /// Numéro de l'appel (`rax`).
+            pub const fn number(self) -> u64 {
+                self as u64
+            }
+
+            /// Nom de l'appel, tel que la documentation le donne.
+            pub const fn name(self) -> &'static str {
+                match self {
+                    $(Self::$variant => $name,)*
+                }
+            }
+
+            /// Vrai pour un appel de développement (fonctionnalité
+            /// `debug-syscalls`), absent d'une version livrée.
+            pub const fn development_only(self) -> bool {
+                match self {
+                    $(Self::$variant => $dev,)*
+                }
+            }
+        }
+    };
+}
+
+syscalls! {
+    HandleClose = 1, "handle_close", false;
+    HandleDuplicate = 2, "handle_duplicate", false;
+    HandleInfo = 3, "handle_info", false;
+    ObjectDestroy = 4, "object_destroy", false;
+    MemoryCreate = 10, "memory_create", false;
+    MemoryDerive = 11, "memory_derive", false;
+    MemoryMap = 12, "memory_map", false;
+    MemoryUnmap = 13, "memory_unmap", false;
+    MemoryProtect = 14, "memory_protect", false;
+    MemoryPhysical = 15, "memory_physical", false;
+    ProcessCreate = 20, "process_create", false;
+    ProcessGrant = 21, "process_grant", false;
+    ProcessStart = 22, "process_start", false;
+    ProcessExit = 23, "process_exit", false;
+    ProcessKill = 24, "process_kill", false;
+    ProcessStatus = 25, "process_status", false;
+    ProcessSetBudget = 26, "process_set_budget", false;
+    ProcessSetCpus = 27, "process_set_cpus", false;
+    ThreadCreate = 28, "thread_create", false;
+    ThreadSetTls = 29, "thread_set_tls", false;
+    ThreadExit = 30, "thread_exit", false;
+    ThreadYield = 31, "thread_yield", false;
+    EndpointCreate = 40, "endpoint_create", false;
+    EndpointRevoke = 41, "endpoint_revoke", false;
+    Call = 42, "call", false;
+    Receive = 43, "receive", false;
+    Reply = 44, "reply", false;
+    ReplyReceive = 45, "reply_receive", false;
+    NotificationCreate = 50, "notification_create", false;
+    NotificationBind = 51, "notification_bind", false;
+    Notify = 52, "notify", false;
+    Wait = 53, "wait", false;
+    FutexWait = 55, "futex_wait", false;
+    FutexWake = 56, "futex_wake", false;
+    InterruptCreate = 60, "interrupt_create", false;
+    InterruptBind = 61, "interrupt_bind", false;
+    InterruptAck = 62, "interrupt_ack", false;
+    InterruptMsiMessage = 63, "interrupt_msi_message", false;
+    ClockNow = 70, "clock_now", false;
+    SystemStats = 71, "system_stats", false;
+    DebugWrite = 72, "debug_write", true;
+    InterruptTrigger = 73, "interrupt_trigger", true;
+}
+
+/// Type d'un objet du noyau (les six de la conception, 4.2).
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ObjectType {
+    Process = 1,
+    Thread = 2,
+    Memory = 3,
+    Endpoint = 4,
+    Notification = 5,
+    Interrupt = 6,
+}
+
+impl ObjectType {
+    /// Type de numéro `value` ; `None` hors de 1 à 6.
+    pub const fn from_u8(value: u8) -> Option<Self> {
+        Some(match value {
+            1 => Self::Process,
+            2 => Self::Thread,
+            3 => Self::Memory,
+            4 => Self::Endpoint,
+            5 => Self::Notification,
+            6 => Self::Interrupt,
+            _ => return None,
+        })
+    }
+}
+
+/// Ensemble de droits portés par une poignée (`u16`, bits 0 à 9).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub struct Rights(u16);
+
+impl Rights {
+    pub const NONE: Self = Self(0);
+    pub const READ: Self = Self(1 << 0);
+    pub const WRITE: Self = Self(1 << 1);
+    pub const EXECUTE: Self = Self(1 << 2);
+    pub const MAP: Self = Self(1 << 3);
+    pub const SEND: Self = Self(1 << 4);
+    pub const RECEIVE: Self = Self(1 << 5);
+    pub const DUPLICATE: Self = Self(1 << 6);
+    pub const TRANSFER: Self = Self(1 << 7);
+    pub const MANAGE: Self = Self(1 << 8);
+    pub const DMA: Self = Self(1 << 9);
+    /// Les dix droits.
+    pub const ALL: Self = Self(0x3FF);
+    /// Droits de la poignée d'indice 1 de chaque processus (lui-même) :
+    /// son état et ses propres projections, rien qui se donne.
+    pub const SELF_PROCESS: Self = Self(Self::READ.0 | Self::MAP.0);
+    /// Droits que garde une poignée étiquetée (`DUPLICATE_SET_TAG`) : une
+    /// poignée étiquetée n'est jamais une poignée de serveur.
+    pub const TAGGED: Self = Self(Self::SEND.0 | Self::DUPLICATE.0 | Self::TRANSFER.0);
+
+    /// Valeur brute.
+    pub const fn bits(self) -> u16 {
+        self.0
+    }
+
+    /// Droits de valeur brute `bits` ; `None` si un bit au-delà du
+    /// dixième est levé.
+    pub const fn from_bits(bits: u64) -> Option<Self> {
+        if bits & !(Self::ALL.0 as u64) != 0 {
+            None
+        } else {
+            Some(Self(bits as u16))
+        }
+    }
+
+    /// Vrai si chaque droit de `self` est dans `other`.
+    pub const fn is_subset_of(self, other: Self) -> bool {
+        self.0 & !other.0 == 0
+    }
+
+    /// Vrai si `self` porte tous les droits de `other`.
+    pub const fn contains(self, other: Self) -> bool {
+        other.is_subset_of(self)
+    }
+
+    /// Droits qui ont un sens pour le type `ty` (tableau de la conception,
+    /// 4.2) ; tout autre droit demandé est `InvalidArgument`.
+    pub const fn valid_for(ty: ObjectType) -> Self {
+        let common = Self::DUPLICATE.0 | Self::TRANSFER.0 | Self::MANAGE.0;
+        Self(
+            common
+                | match ty {
+                    ObjectType::Process => Self::READ.0 | Self::MAP.0,
+                    ObjectType::Thread => Self::READ.0,
+                    ObjectType::Memory => {
+                        Self::READ.0 | Self::WRITE.0 | Self::EXECUTE.0 | Self::MAP.0 | Self::DMA.0
+                    }
+                    ObjectType::Endpoint | ObjectType::Notification => {
+                        Self::SEND.0 | Self::RECEIVE.0
+                    }
+                    ObjectType::Interrupt => Self::READ.0 | Self::RECEIVE.0,
+                },
+        )
+    }
+
+    /// Droits que reçoit le créateur d'un objet de type `ty` : tous ceux
+    /// du type, sauf `DMA`, qui n'existe que sur l'arène et ses dérivées.
+    pub const fn for_creator(ty: ObjectType) -> Self {
+        Self(Self::valid_for(ty).0 & !Self::DMA.0)
+    }
+}
+
+impl BitOr for Rights {
+    type Output = Self;
+    fn bitor(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+}
+
+impl BitAnd for Rights {
+    type Output = Self;
+    fn bitand(self, other: Self) -> Self {
+        Self(self.0 & other.0)
+    }
+}
+
+/// Plus grand indice de case d'une table de poignées (15 bits).
+pub const MAX_HANDLE_INDEX: u32 = (1 << 15) - 1;
+/// Plus grande génération d'une case (17 bits) : une case qui l'atteint
+/// n'est plus jamais réutilisée.
+pub const MAX_GENERATION: u32 = (1 << 17) - 1;
+
+/// Poignée : indice de case (bits 0 à 14, jamais 0) et génération de la
+/// case (bits 15 à 31). Une valeur périmée ne désigne jamais un autre
+/// objet : la génération change à chaque vidage de la case.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Handle(u32);
+
+impl Handle {
+    /// Poignée d'indice `index` (1 à [`MAX_HANDLE_INDEX`]) et de
+    /// génération `generation` (au plus [`MAX_GENERATION`]).
+    pub const fn new(index: u32, generation: u32) -> Option<Self> {
+        if index == 0 || index > MAX_HANDLE_INDEX || generation > MAX_GENERATION {
+            None
+        } else {
+            Some(Self(index | (generation << 15)))
+        }
+    }
+
+    /// Poignée de valeur `raw` ; `None` si son indice est nul.
+    pub const fn from_raw(raw: u32) -> Option<Self> {
+        Self::new(raw & MAX_HANDLE_INDEX, raw >> 15)
+    }
+
+    /// Poignée passée dans un registre de 64 bits : les 32 bits du haut
+    /// doivent être nuls.
+    pub const fn from_register(value: u64) -> Option<Self> {
+        if value > u32::MAX as u64 {
+            None
+        } else {
+            Self::from_raw(value as u32)
+        }
+    }
+
+    /// Valeur brute.
+    pub const fn raw(self) -> u32 {
+        self.0
+    }
+
+    /// Indice de la case.
+    pub const fn index(self) -> u32 {
+        self.0 & MAX_HANDLE_INDEX
+    }
+
+    /// Génération de la case.
+    pub const fn generation(self) -> u32 {
+        self.0 >> 15
+    }
+}
+
+/// Drapeau de `handle_duplicate` : poser l'étiquette donnée (permis au
+/// seul détenteur de `RECEIVE` ou de `MANAGE` d'une `Endpoint`).
+pub const DUPLICATE_SET_TAG: u64 = 1;
+
+/// Bit du mot rendu par `handle_info` : l'étiquette existe mais n'a pas
+/// été prouvée, la valeur rendue est 0.
+pub const INFO_TAG_HIDDEN: u64 = 1 << 24;
+
+/// Mot rendu par `handle_info` dans `rdi` : type (bits 0 à 7), droits (8
+/// à 23), drapeaux (24 à 31).
+pub const fn info_word(ty: ObjectType, rights: Rights, tag_hidden: bool) -> u64 {
+    let hidden = if tag_hidden { INFO_TAG_HIDDEN } else { 0 };
+    ty as u64 | (rights.bits() as u64) << 8 | hidden
+}
+
+/// Accès d'une projection (`memory_map`, `memory_protect`).
+pub const ACCESS_READ: u64 = 1;
+pub const ACCESS_WRITE: u64 = 2;
+pub const ACCESS_EXECUTE: u64 = 4;
+
+/// Mode de cache de `memory_derive` : `UC` (défaut), ou `WC` sur une
+/// mémoire de périphérique.
+pub const CACHE_UNCACHED: u64 = 0;
+pub const CACHE_WRITE_COMBINING: u64 = 1;
+
+/// Bandes de priorité (N16) : 0 réservée à `init` et à ce qu'il y place.
+pub const BAND_KERNEL: u64 = 0;
+pub const BAND_SERVICES: u64 = 1;
+pub const BAND_SESSION: u64 = 2;
+pub const BAND_APPLICATIONS: u64 = 3;
+
+/// Première adresse projetable dans un espace utilisateur : les 64
+/// premiers Kio ne le sont jamais (un pointeur nul ou presque faute).
+pub const USER_START: u64 = 0x1_0000;
+/// Fin (exclue) de ce qui est projetable : la dernière page sous le trou
+/// canonique n'est jamais projetée (un `sysret` vers l'adresse suivante
+/// prendrait `#GP` au niveau 0).
+pub const USER_END: u64 = 0x0000_7FFF_FFFF_F000;
+
+/// Mot `info` d'un message : longueur (bits 0 à 8), nombre de poignées (9
+/// à 11), `DEADLINE` (12), `NOTIFICATION` (13, en sortie), étiquette du
+/// protocole (16 à 47) ; le reste à 0.
+pub const fn message_info(len: u64, handles: u64, label: u32, deadline: bool) -> u64 {
+    let deadline = if deadline { INFO_DEADLINE } else { 0 };
+    (len & 0x1FF) | (handles & 7) << 9 | deadline | (label as u64) << 16
+}
+
+/// Octets de données d'un message, au plus.
+pub const MESSAGE_MAX_BYTES: u64 = 256;
+/// Poignées transférées par un message, au plus.
+pub const MESSAGE_MAX_HANDLES: u64 = 4;
+/// Bit `DEADLINE` du mot `info` : échéance de `reply_receive` dans le
+/// tampon.
+pub const INFO_DEADLINE: u64 = 1 << 12;
+/// Bit `NOTIFICATION` du mot `info` rendu : réveil par la notification
+/// liée, pas par un message.
+pub const INFO_NOTIFICATION: u64 = 1 << 13;
+
+/// Tampon de messages d'un fil (une page) : décalages des zones.
+pub const BUFFER_DATA: u64 = 0;
+pub const BUFFER_HANDLES: u64 = 256;
+pub const BUFFER_RIGHTS: u64 = 272;
+pub const BUFFER_DEADLINE: u64 = 280;
+pub const BUFFER_RUNTIME: u64 = 288;
+
+/// Indices figés des capacités de départ d'`init`.
+pub const INIT_SELF: u32 = 1;
+pub const INIT_DEVICE_ROOT: u32 = 2;
+pub const INIT_DMA_ARENA: u32 = 3;
+pub const INIT_FRAMEBUFFER: u32 = 4;
+pub const INIT_INTERRUPT_ROOT: u32 = 5;
+pub const INIT_BOOT_IMAGE: u32 = 6;
+pub const INIT_ACPI_TABLES: u32 = 7;
+
+/// Codes de sortie réservés d'un processus.
+pub const EXIT_SUCCESS: u64 = 0;
+pub const EXIT_FAILURE: u64 = 1;
+pub const EXIT_PANIC: u64 = 0xFFFF_FF01;
+pub const EXIT_OUT_OF_MEMORY: u64 = 0xFFFF_FF02;
+pub const EXIT_KILLED: u64 = 0xFFFF_FF03;
+pub const EXIT_FAULT: u64 = 0xFFFF_FF04;
+
+#[cfg(test)]
+mod tests;
