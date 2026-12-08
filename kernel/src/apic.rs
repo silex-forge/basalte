@@ -5,7 +5,7 @@
 
 use core::sync::atomic::{AtomicU8, Ordering};
 
-use silex_acpi::{AcpiTables, PageByPage, PageWindow, TableRange};
+use silex_acpi::{AcpiTables, Madt, PageByPage, PageWindow, TableRange};
 use silex_apic::{
     ApicMode, IA32_APIC_BASE, IA32_PAT, LVT_MASKED, PAT_UC, Register, UNCACHED_PAT_INDEX,
     apic_base_address, apic_enabled, choose_mode, irr_bit, isr_bit, lvt_entries, pat_entry, reg,
@@ -146,8 +146,8 @@ pub fn mask_pic() {
 /// (panique `acpi: <erreur>` sinon), mode choisi par CPUID, adresse de la
 /// MADT comparée à `IA32_APIC_BASE`, x2APIC activé ou page xAPIC
 /// projetée ; puis priorité 0, LINT0 masquée, APIC activé avec le vecteur
-/// parasite. Rend le mode retenu.
-pub fn init(rsdp: u64) -> ApicMode {
+/// parasite. Rend le mode retenu et la MADT lue.
+pub fn init(rsdp: u64) -> (ApicMode, Madt) {
     let tables: AcpiTables = silex_acpi::walk(&mut PageByPage(TableWindow), rsdp)
         .unwrap_or_else(|e| panic!("acpi: {e}"));
     *TABLE_RANGES.lock() = Some(tables.ranges);
@@ -207,7 +207,7 @@ pub fn init(rsdp: u64) -> ApicMode {
     if svr != spurious_register(SPURIOUS_VECTOR) {
         panic!("apic: spurious vector register reads {svr:#x}");
     }
-    mode
+    (mode, tables.madt)
 }
 
 /// Projette la page des registres xAPIC, à l'adresse physique `phys`, à

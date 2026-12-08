@@ -1,5 +1,42 @@
 # Changelog
 
+## 0.3.10 — 2026-12-08 · « Poignées, droits et étiquettes »
+
+- **Jalon 1.4, tâche 3.** Nouvelle crate `silex-cap` (`lib/cap`, sans
+  `unsafe`, hôte et Miri) : `Kernel` générique sur la machine, processus
+  racine (son compte reçoit les trames libres moins la réserve du noyau),
+  objets payés par le compte de leur créateur sur ses pages de slab, tables
+  de poignées (répertoire d'une page, pages de 64 cases de 64 octets prises
+  à la demande, 32 767 poignées au plus, génération avancée à chaque vidage
+  et case retirée à la génération maximale), liste doublement chaînée des
+  poignées de chaque objet, morts en boucle par une liste d'attente (aucun
+  appel récursif). Fonctions d'appel système : `handle_close`,
+  `handle_duplicate` (droits décroissants, `SET_TAG` réservé au détenteur
+  de `RECEIVE` ou de `MANAGE` d'une `Endpoint`, poignée étiquetée limitée à
+  `SEND`, `DUPLICATE`, `TRANSFER`), `handle_info` (étiquette rendue sur
+  preuve seulement), `object_destroy`, `endpoint_create`, `process_create`
+  (sans espace d'adressage ; quota minimal 3 pages). 13 tests, dont des
+  suites aléatoires (droits jamais agrandis ; listes cohérentes, liens
+  symétriques, nombre égal à la longueur, comptes rendus) et une chaîne de
+  300 processus détruite sans récursion.
+- Noyau : `kernel/src/objects.rs` (machine `KernelMachine` sur la
+  projection physique et l'allocateur de trames, verrou `KERNEL`) ; la MADT
+  donne le nombre de processeurs à la réserve ; nouvelle ligne
+  **`caps: ok`** avant `boot: ok`, écrite par un autotest au nom d'un
+  processus de test sans fil (duplication réduite, élargissement refusé,
+  poignée fermée refusée, `Endpoint` détenue dans deux tables détruite) ;
+  compte racine et trames libres revenus à leur valeur de départ. Le
+  scénario `boot` l'exige.
+- Écarts au plan consignés en 6.3 : `Kernel` dans `silex-cap`, objet
+  `Process` payé par le créateur (quota minimal 3), poignée de soi hors de
+  la liste, morts en boucle, étiquette toujours cachée sans preuve,
+  `process_create` et l'autotest dès cette tâche.
+- README (lignes du noyau, sortie attendue complète), guide de
+  l'utilisateur (quatorze lignes, dix-sept au plus), référence (ligne
+  `caps: ok`), guide du développeur (section « Objets du noyau et
+  capacités », séquence de démarrage, crates, appels « fonction du
+  noyau ») et `docs/dependencies.md` mis à jour.
+
 ## 0.3.9 — 2026-12-08 · « Comptes de pages et objets par compte »
 
 - **Jalon 1.4, tâche 2.** Nouvelle crate `silex-quota` (`lib/quota`, sans

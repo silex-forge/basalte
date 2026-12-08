@@ -15,7 +15,7 @@
     <p class="brand">
       <a href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><path class="logo-stone" d="M5 22 10 9.5 20 6.5 26.5 14.5 23.5 25.5 11.5 27.5Z"/><path class="logo-spark" d="M25 1.5l1.3 3.4 3.4 1.3-3.4 1.3L25 10.9l-1.3-3.4-3.4-1.3 3.4-1.3z"/></svg>Silex</a>
       <span class="sub">Manuel</span>
-      <span class="version">0.3.9</span>
+      <span class="version">0.3.10</span>
     </p>
     <nav class="site-nav" aria-label="Pages du manuel">
       <ul>
@@ -74,7 +74,7 @@
           <li>son <strong>chargeur</strong>, une application UEFI, est lancé par le micrologiciel de la machine ;</li>
           <li>si le micrologiciel connaît d'autres systèmes, le chargeur affiche un <strong>menu de démarrage</strong> et peut passer la main à l'un d'eux ;</li>
           <li>sinon, ou si l'on choisit Silex, il charge le <strong>noyau</strong> en mémoire et lui passe la main ;</li>
-          <li>le noyau écrit neuf lignes sur le <strong>port série</strong> (sa bannière, la mémoire, le résultat de ses contrôles, la mémoire qu'il peut distribuer, puis son tas ; onze au plus dans des cas particuliers), puis arrête la machine virtuelle.</li>
+          <li>le noyau écrit quatorze lignes sur le <strong>port série</strong> (sa bannière, la mémoire, le résultat de ses contrôles, la mémoire qu'il peut distribuer, son tas, ses exceptions, sa minuterie, ses objets et capacités ; dix-sept au plus dans des cas particuliers), puis arrête la machine virtuelle.</li>
         </ol>
         <figure class="diagram">
           <svg viewBox="0 0 640 150" role="img" aria-labelledby="flux-t flux-d">
@@ -164,10 +164,11 @@ traps: ok
 tsc: &lt;n&gt; MHz, measured
 apic: x2apic, timer 100 Hz
 timer: 10 ticks
+caps: ok
 boot: ok</samp></pre>
         <div class="table-wrap">
           <table>
-            <caption>Les treize lignes du noyau</caption>
+            <caption>Les quatorze lignes du noyau</caption>
             <thead><tr><th scope="col">Ligne</th><th scope="col">Ce qu'elle signifie</th></tr></thead>
             <tbody>
               <tr><td><samp>silex &lt;version&gt;</samp></td><td>La bannière : le noyau s'exécute et a pris le contrôle du processeur. La version est celle affichée en tête de ce manuel.</td></tr>
@@ -182,11 +183,12 @@ boot: ok</samp></pre>
               <tr><td><samp>tsc: &lt;n&gt; MHz, measured</samp></td><td>La fréquence de l'horloge du processeur (le compteur TSC), en mégahertz, que le noyau prend pour mesurer le temps. Le chargeur l'a mesurée contre une attente du micrologiciel ; si le processeur annonce aussi la sienne et qu'elle concorde, la ligne dit <samp>cpuid</samp>, et si elle ne concorde pas, la mesure l'emporte et la ligne le signale (<samp>ignored</samp>). Sous QEMU, <samp>measured</samp>.</td></tr>
               <tr><td><samp>apic: x2apic, timer 100 Hz</samp></td><td>Le noyau a pris en main le contrôleur d'interruptions de son processeur (l'APIC local), trouvé grâce aux tables ACPI du micrologiciel, qu'il a vérifiées, et réglé sa minuterie pour battre 100 fois par seconde. <samp>x2apic</samp> est le mode moderne, que QEMU offre ; sur un processeur qui ne l'a pas, la ligne dit <samp>xapic</samp>.</td></tr>
               <tr><td><samp>timer: 10 ticks</samp></td><td>La minuterie bat : le noyau a compté dix battements et vérifié à l'horloge du processeur qu'ils ont pris environ un dixième de seconde (entre 80 et 150 ms).</td></tr>
+              <tr><td><samp>caps: ok</samp></td><td>Les objets du noyau et les capacités marchent : un processus de test (sans programme) a créé, dupliqué, fermé et détruit des poignées ; tout a été rendu.</td></tr>
               <tr><td><samp>boot: ok</samp></td><td>Le démarrage est complet. Le noyau arrête aussitôt QEMU avec le code de succès.</td></tr>
             </tbody>
           </table>
         </div>
-        <p>D'autres lignes n'apparaissent que dans des cas particuliers (seize lignes au plus en tout) : <samp>memory: map truncated</samp>, juste après la ligne de la mémoire, si la carte mémoire transmise par le chargeur a dû être tronquée (la mémoire annoncée est alors sous-estimée ; le démarrage continue) ; <samp>memory: unmapped regions reserved</samp>, juste après, si le chargeur a trouvé dans la carte finale de la mémoire vive qu'il n'avait pas projetée et l'a mise de côté (la mémoire annoncée est alors sous-estimée ; le démarrage continue ; OVMF ne le provoque pas) ; <samp>frames: &lt;k&gt; usable frames (&lt;n&gt; MiB) left unmanaged, no room for their metadata</samp>, juste après la ligne des trames, si la mémoire libre la plus haute a dû être laissée de côté faute de place pour la décrire ; et, à la place de la cinquième ligne, <samp>paging: physmap non-RAM check skipped (map truncated)</samp> si la carte a été tronquée (elle ne suffit alors pas à dire ce qui est de la mémoire vive), ou <samp>paging: physmap non-RAM check skipped (0xa0000 listed as RAM)</samp> si le micrologiciel décrit l'adresse <code>0xA0000</code> comme de la mémoire vive (le contrôle n'a alors pas de sens ; OVMF ne le fait pas).</p>
+        <p>D'autres lignes n'apparaissent que dans des cas particuliers (dix-sept lignes au plus en tout) : <samp>memory: map truncated</samp>, juste après la ligne de la mémoire, si la carte mémoire transmise par le chargeur a dû être tronquée (la mémoire annoncée est alors sous-estimée ; le démarrage continue) ; <samp>memory: unmapped regions reserved</samp>, juste après, si le chargeur a trouvé dans la carte finale de la mémoire vive qu'il n'avait pas projetée et l'a mise de côté (la mémoire annoncée est alors sous-estimée ; le démarrage continue ; OVMF ne le provoque pas) ; <samp>frames: &lt;k&gt; usable frames (&lt;n&gt; MiB) left unmanaged, no room for their metadata</samp>, juste après la ligne des trames, si la mémoire libre la plus haute a dû être laissée de côté faute de place pour la décrire ; et, à la place de la cinquième ligne, <samp>paging: physmap non-RAM check skipped (map truncated)</samp> si la carte a été tronquée (elle ne suffit alors pas à dire ce qui est de la mémoire vive), ou <samp>paging: physmap non-RAM check skipped (0xa0000 listed as RAM)</samp> si le micrologiciel décrit l'adresse <code>0xA0000</code> comme de la mémoire vive (le contrôle n'a alors pas de sens ; OVMF ne le fait pas).</p>
         <p>Avant ces lignes, le terminal peut montrer des messages ou des séquences de contrôle du micrologiciel OVMF lui-même : ils ne viennent pas de Silex et leur contenu dépend de la version d'OVMF installée.</p>
         <p>Si une ligne commence par <samp>boot: error:</samp> ou <samp>panic:</samp>, quelque chose s'est mal passé : la <a href="reference.html#messages">liste des messages</a> donne la cause et le remède de chacun.</p>
 
@@ -263,7 +265,7 @@ Booting 1 in 3 s - press a number</samp></pre>
           <li><strong>QEMU uniquement.</strong> Silex n'a jamais été démarré sur un ordinateur réel. Le menu de démarrage et le lancement des autres systèmes ne sont validés que sous QEMU avec OVMF.</li>
           <li><strong>Pas de Secure Boot.</strong> Le chargeur n'est pas signé : il ne démarre pas sur une machine où Secure Boot est actif.</li>
           <li><strong>Port série seulement.</strong> Après le passage au noyau, rien n'est dessiné à l'écran ; aucune touche n'est lue.</li>
-          <li><strong>Aucun programme.</strong> Le noyau affiche neuf lignes (onze au plus dans des cas particuliers) puis arrête la machine. Il n'y a ni processus, ni fichiers, ni réseau.</li>
+          <li><strong>Aucun programme.</strong> Le noyau affiche quatorze lignes (dix-sept au plus dans des cas particuliers) puis arrête la machine. Il n'y a ni processus, ni fichiers, ni réseau.</li>
           <li><strong>Pagination à 5 niveaux.</strong> Un micrologiciel qui l'a activée est refusé (<samp>boot: error: unsupported paging mode</samp>) : le chargeur ne construit que des tables à 4 niveaux. Ce refus est éprouvé par le scénario <code>la57</code> ; seule la lecture matérielle du registre <code>CR4</code> sur un micrologiciel réellement en 5 niveaux ne l'est pas.</li>
           <li><strong>Processeur sans NX.</strong> Un processeur qui n'offre pas le bit NX (par exemple désactivé dans le micrologiciel) est refusé avant toute allocation (<samp>boot: error: unsupported CPU: no NX</samp>) : le chargeur active ce bit avant de lancer le noyau. Ce refus est éprouvé par le scénario <code>no-nx</code> ; seule la lecture matérielle de <code>CPUID</code> sur un processeur sans NX ne l'est pas.</li>
           <li><strong>Entrées de démarrage.</strong> Une entrée est prise pour Silex lui-même, et cachée, si elle désigne son fichier (en général <code>\EFI\BOOT\BOOTX64.EFI</code>, le chemin de secours des supports amovibles) sur sa partition ; le même fichier sur un autre volume est proposé. Deux cas restent imparfaits : une entrée <strong>sans partition</strong> (sans nœud « Hard Drive ») qui désigne ce fichier est cachée comme si c'était Silex, même si elle vise un autre support ; et si le micrologiciel ne donne pas la partition du chargeur, une entrée qui désigne ce fichier sur une partition est proposée, si bien que <strong>Silex peut figurer dans son propre menu</strong> (le choisir relance Silex). Sur deux disques clonés portant des partitions identiques, c'est la première partition trouvée qui est utilisée.</li>

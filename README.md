@@ -18,7 +18,7 @@ sable). Tout le système est localisable et multi-fil partout où c'est
 possible ; quand deux exigences s'opposent, l'ordre tranche : sécurité,
 performance, légèreté, qualité, stabilité, beauté.
 
-**État : 0.3.9 — jalon 1.3 terminé.** Les jalons 1.1 (démarrage), 1.2
+**État : 0.3.10 — jalon 1.3 terminé.** Les jalons 1.1 (démarrage), 1.2
 (mémoire du noyau) et 1.3 (exceptions, interruptions, minuterie), premiers
 des huit de l'étape 1, sont terminés : 0.1.0 est publiée sur GitHub,
 0.2.5 (fin du jalon 1.2), 0.3.0 (fin du jalon 1.3) et les autres
@@ -58,6 +58,15 @@ de fichiers : le noyau affiche ses contrôles puis arrête la machine.
   hérités masqués ; minuterie de l'APIC étalonnée par le TSC, 100 Hz,
   dix battements contrôlés à chaque démarrage (`timer: 10 ticks`) ;
   verrou du noyau éprouvé interruptions permises.
+- **Objets et capacités** (jalon 1.4, en cours) : processus racine dont le
+  compte reçoit les trames libres moins la réserve du noyau ; tables de
+  poignées (indice de 15 bits, génération de 17 bits), droits décroissants,
+  étiquettes réservées au détenteur de `RECEIVE` ou de `MANAGE`, liste des
+  poignées de chaque objet, objets payés par le compte de leur créateur sur
+  ses propres pages ; `handle_close`, `handle_duplicate`, `handle_info`,
+  `object_destroy`, `endpoint_create`, `process_create` (fonctions du
+  noyau, pas encore d'entrée `syscall`) ; autotest à chaque démarrage
+  (`caps: ok`).
 - **Mémoire du noyau** : allocateur de trames physiques (buddy binaire,
   `silex-frame-alloc`), projection et retrait de pages dans ses propres
   tables (avec invalidation de la TLB), tas de 16 Mio agrandi à la demande
@@ -115,13 +124,13 @@ cargo xtask test   # les scénarios QEMU, sans fenêtre
 `cargo xtask run` affiche la sortie série dans le terminal. Voici la sortie
 réelle du scénario `boot` (machine virtuelle neuve, sans autre système, donc
 sans menu ; le nombre de Mio dépend de la version d'OVMF) : deux lignes du
-micrologiciel, puis les neuf lignes du noyau (onze au plus dans des cas
-particuliers) :
+micrologiciel, puis les quatorze lignes du noyau (dix-sept au plus dans des
+cas particuliers) :
 
 ```text
 BdsDxe: loading Boot0002 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
 BdsDxe: starting Boot0002 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
-silex 0.3.9
+silex 0.3.10
 memory: 249 MiB usable
 paging: lower half unmapped
 paging: physmap aliases checked (27 pages)
@@ -129,6 +138,11 @@ paging: physmap excludes non-RAM (0xa0000 unmapped)
 paging: usable regions mapped
 frames: 63552 free of 63552
 heap: ok
+traps: ok
+tsc: 3687 MHz, measured
+apic: x2apic, timer 100 Hz
+timer: 10 ticks
+caps: ok
 boot: ok
 ```
 
@@ -195,6 +209,7 @@ soit, et affichent toutes les erreurs ensemble, une par ligne.
 | `lib/abi/` | `silex-abi` | Interface figée entre le noyau et l'espace utilisateur : numéros d'appel système, erreurs, types d'objets, droits, poignées, messages. |
 | `lib/quota/` | `silex-quota` | Comptes de pages : limite, pages débitées, pages réservées aux comptes enfants ; réserve du noyau et compte racine. |
 | `lib/slab/` | `silex-slab` | Objets du noyau par compte, sur des pages de mémoire physique débitées au compte. |
+| `lib/cap/` | `silex-cap` | Objets du noyau et capacités : tables de poignées, droits, étiquettes, liste des poignées de chaque objet, fonctions d'appel système. |
 | `lib/tsc/` | `silex-tsc` | Fréquence du TSC : mesure du chargeur autour de `Stall`, base de temps ; CPUID (feuille 0x15) retenu seulement d'accord avec elle ; bornes de vraisemblance. |
 | `lib/uart16550/` | `silex-uart16550` | Pilote du port série UART 16550. |
 | `test/testos/` | `silex-testos` | Application UEFI de test qui joue « l'autre système » ; jamais livrée. |

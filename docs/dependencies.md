@@ -132,6 +132,10 @@ tierce elles-mêmes, testées sur l'hôte et sous Miri par `cargo xtask check`.
 - **`silex-slab`** (`lib/slab`) : objets du noyau par compte ; dépend de
   `silex-abi` et `silex-quota`. Sa fonctionnalité `sim` (machine simulée,
   avec `alloc`) ne sert qu'aux tests de l'hôte.
+- **`silex-cap`** (`lib/cap`) : objets du noyau et capacités ; dépend de
+  `silex-abi`, `silex-quota` et `silex-slab` (ce dernier avec `sim` pour
+  ses seuls tests). Employée par le noyau à partir du jalon 1.4, avec
+  `silex-abi` et `silex-quota`.
 - **`silex-uart16550`** (`lib/uart16550`) et **`silex-bootmenu`**
   (`lib/bootmenu`) : aucune dépendance.
 

@@ -49,13 +49,16 @@ selftest-interrupt-17 = []
 selftest-early-vector-32 = []
 
 [dependencies]
+silex-abi = { path = "../lib/abi" }
 silex-acpi = { path = "../lib/acpi" }
 silex-apic = { path = "../lib/apic" }
 silex-arch = { path = "../lib/arch" }
 silex-boot-info = { path = "../lib/boot-info" }
+silex-cap = { path = "../lib/cap" }
 silex-frame-alloc = { path = "../lib/frame-alloc" }
 silex-heap = { path = "../lib/heap" }
 silex-paging = { path = "../lib/paging" }
+silex-quota = { path = "../lib/quota" }
 silex-trap = { path = "../lib/trap" }
 silex-tsc = { path = "../lib/tsc" }
 silex-uart16550 = { path = "../lib/uart16550" }

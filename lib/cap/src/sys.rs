@@ -1,0 +1,186 @@
+//! Fonctions d'appel système. Chacune prend l'appelant (son objet
+//! `Process`, fourni par le noyau, jamais par le processus) et les valeurs
+//! des registres telles quelles ; chacune vide la liste d'attente avant de
+//! rendre. Registres et droits exigés : conception d'ensemble, 4.4.
+
+use silex_abi::{BAND_APPLICATIONS, ObjectType, Rights};
+
+use crate::layout::*;
+use crate::{Error, Kernel, MIN_PROCESS_QUOTA, Machine, SET_TAG, checked_rights, info_of};
+
+impl<M: Machine> Kernel<M> {
+    /// `handle_close(h)` (1).
+    pub fn sys_handle_close(&mut self, caller: u64, h: u64) -> Result<(), Error> {
+        let cap = self.lookup(caller, h)?;
+        self.remove_slot(cap.slot);
+        self.drain();
+        Ok(())
+    }
+
+    /// `handle_duplicate(h, droits, étiquette, drapeaux)` (2) → poignée.
+    /// `SET_TAG` : `Endpoint` seulement (`WrongType`), source portant
+    /// `RECEIVE` ou `MANAGE`, droits produits parmi `SEND`, `DUPLICATE`,
+    /// `TRANSFER` (`AccessDenied` sinon). Sans `SET_TAG`, l'étiquette doit
+    /// valoir 0 et la copie garde celle de la source.
+    pub fn sys_handle_duplicate(
+        &mut self,
+        caller: u64,
+        h: u64,
+        rights: u64,
+        tag: u64,
+        flags: u64,
+    ) -> Result<u64, Error> {
+        let cap = self.lookup(caller, h)?;
+        if flags & !SET_TAG != 0 || (flags & SET_TAG == 0 && tag != 0) {
+            return Err(Error::InvalidArgument);
+        }
+        let rights = checked_rights(cap, rights)?;
+        let tag = if flags & SET_TAG != 0 {
+            if cap.otype != ObjectType::Endpoint {
+                return Err(Error::WrongType);
+            }
+            if !cap.rights.contains(Rights::RECEIVE) && !cap.rights.contains(Rights::MANAGE) {
+                return Err(Error::AccessDenied);
+            }
+            if !rights.is_subset_of(Rights::TAGGED) {
+                return Err(Error::AccessDenied);
+            }
+            tag
+        } else {
+            cap.tag
+        };
+        let handle = self.insert(caller, cap.object, cap.otype, rights, tag)?;
+        Ok(u64::from(handle.raw()))
+    }
+
+    /// `handle_info(h, preuve)` (3) → (mot, taille en octets, étiquette).
+    /// L'étiquette d'une poignée d'`Endpoint` n'est rendue que si `preuve`
+    /// (non nulle) est une poignée de la même `Endpoint` portant `RECEIVE`
+    /// ou `MANAGE` ; sinon 0 et le bit « étiquette cachée », que
+    /// l'étiquette soit nulle ou non (rien n'en fuit).
+    pub fn sys_handle_info(
+        &mut self,
+        caller: u64,
+        h: u64,
+        proof: u64,
+    ) -> Result<(u64, u64, u64), Error> {
+        let cap = self.lookup(caller, h)?;
+        let proven = if proof == 0 {
+            false
+        } else {
+            let p = self.lookup(caller, proof)?;
+            p.object == cap.object
+                && (p.rights.contains(Rights::RECEIVE) || p.rights.contains(Rights::MANAGE))
+        };
+        let hidden = cap.otype == ObjectType::Endpoint && !proven;
+        let tag = if hidden { 0 } else { cap.tag };
+        Ok((
+            info_of(cap, hidden),
+            self.size_of(cap.object, cap.otype),
+            tag,
+        ))
+    }
+
+    /// Taille rendue par `handle_info` : celle d'une `Memory`, 0 ailleurs.
+    pub(crate) fn size_of(&self, _obj: u64, _otype: ObjectType) -> u64 {
+        0
+    }
+
+    /// `object_destroy(h)` (4), `MANAGE` : vide toutes les poignées de
+    /// l'objet, dans toutes les tables ; un processus est tué. Ce que le
+    /// noyau tient encore (projections, dérivées) garde l'objet en vie.
+    pub fn sys_object_destroy(&mut self, caller: u64, h: u64) -> Result<(), Error> {
+        let cap = self.lookup(caller, h)?;
+        if !cap.rights.contains(Rights::MANAGE) {
+            return Err(Error::AccessDenied);
+        }
+        self.close_all(cap.object);
+        if cap.otype == ObjectType::Process {
+            self.kill(cap.object);
+        }
+        self.drain();
+        Ok(())
+    }
+
+    /// `endpoint_create()` (40) → poignée, tous les droits de l'`Endpoint`.
+    pub fn sys_endpoint_create(&mut self, caller: u64) -> Result<u64, Error> {
+        let obj = self.new_object(caller, E_SIZE, ObjectType::Endpoint, 0)?;
+        self.handle_for(caller, obj, ObjectType::Endpoint)
+    }
+
+    /// Poignée du créateur vers l'objet neuf `obj` ; sans place dans la
+    /// table, l'objet meurt aussitôt.
+    pub(crate) fn handle_for(
+        &mut self,
+        caller: u64,
+        obj: u64,
+        otype: ObjectType,
+    ) -> Result<u64, Error> {
+        match self.insert(caller, obj, otype, Rights::for_creator(otype), 0) {
+            Ok(h) => Ok(u64::from(h.raw())),
+            Err(e) => {
+                self.w(obj + REFS, 1);
+                self.release(obj);
+                self.drain();
+                Err(e)
+            }
+        }
+    }
+
+    /// `process_create(quota, bande, notification, bits)` (20) → poignée.
+    /// L'objet est payé par l'appelant ; `quota` pages sont réservées sur
+    /// son compte pour l'enfant (au moins [`MIN_PROCESS_QUOTA`]) ; bande
+    /// au moins celle de l'appelant. Notification de fin : jalon 1.5.
+    pub fn sys_process_create(
+        &mut self,
+        caller: u64,
+        quota: u64,
+        band: u64,
+        notification: u64,
+        bits: u64,
+    ) -> Result<u64, Error> {
+        if bits != 0 || band > BAND_APPLICATIONS {
+            return Err(Error::InvalidArgument);
+        }
+        if notification != 0 {
+            return Err(Error::NotSupported);
+        }
+        if band < self.r(caller + P_BAND) {
+            return Err(Error::AccessDenied);
+        }
+        if quota < MIN_PROCESS_QUOTA {
+            return Err(Error::QuotaExceeded);
+        }
+        let mut a = self.account(caller);
+        a.reserve_child(quota)?;
+        self.set_account(caller, a);
+        let child = match self.new_object(caller, P_SIZE, ObjectType::Process, 0) {
+            Ok(c) => c,
+            Err(e) => {
+                let mut a = self.account(caller);
+                a.release_child(quota);
+                self.set_account(caller, a);
+                return Err(e);
+            }
+        };
+        self.w(child + P_LIMIT, quota);
+        // Une référence le temps de la construction : un échec fait mourir
+        // l'enfant par le chemin ordinaire (table rendue, réserve rendue).
+        self.hold(child);
+        let result = self.init_process(child, band).and_then(|()| {
+            self.insert(
+                caller,
+                child,
+                ObjectType::Process,
+                Rights::for_creator(ObjectType::Process),
+                0,
+            )
+        });
+        self.release(child);
+        if result.is_err() {
+            self.kill(child);
+        }
+        self.drain();
+        Ok(u64::from(result?.raw()))
+    }
+}

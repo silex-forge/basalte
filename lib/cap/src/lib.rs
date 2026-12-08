@@ -1,0 +1,570 @@
+//! Objets du noyau Silex et capacités : tables de poignées, droits
+//! décroissants, étiquettes, liste des poignées de chaque objet, comptes
+//! de pages des processus, et les fonctions d'appel système qui les
+//! manipulent. Conception d'ensemble, 4.2 et 4.4 ; décisions du jalon 1.4
+//! en 6.3.
+//!
+//! Le noyau tient un seul [`Kernel`] derrière son verrou ; chaque appel
+//! système est une méthode `sys_*` qui rend `Result<_, Error>` et ne
+//! panique jamais sur une valeur venue d'un processus. La mémoire physique
+//! n'est vue que par mots ([`PhysMem`]) : la crate reste sans `unsafe`, et
+//! les tests de l'hôte comme Miri l'exécutent sur la machine simulée de
+//! `silex-slab`.
+//!
+//! **Durée de vie.** Chaque objet tient la liste doublement chaînée de ses
+//! poignées (toutes tables confondues) et leur nombre, plus un compte de
+//! références internes (projections, dérivées, objets tenus par le noyau).
+//! Un objet meurt quand les deux sont nuls ; aucune poignée ne lui survit.
+//! La mort passe par une liste d'objets en attente vidée en boucle
+//! ([`Kernel::drain`]) : détruire un processus qui tient le dernier accès
+//! à un autre ne s'appelle jamais récursivement, quelle que soit la
+//! profondeur de l'arbre.
+#![no_std]
+#![forbid(unsafe_code)]
+
+pub use silex_abi::{Error, Handle, ObjectType, Rights};
+pub use silex_quota::Account;
+pub use silex_slab::{FrameSource, PAGE, PhysMem};
+
+use silex_abi::{DUPLICATE_SET_TAG, MAX_GENERATION, MAX_HANDLE_INDEX, info_word};
+
+mod sys;
+
+/// Ce que le noyau fournit : mémoire physique et trames.
+pub trait Machine: PhysMem + FrameSource {}
+impl<T: PhysMem + FrameSource> Machine for T {}
+
+/// Disposition des objets, en octets depuis le début de l'objet. Chaque
+/// objet commence par l'en-tête commun.
+pub mod layout {
+    /// Première case de la liste des poignées de l'objet (0 : aucune).
+    pub const HANDLES: u64 = 0;
+    /// Nombre de poignées (bits 0 à 31), type (32 à 39), genre (40 à 47),
+    /// drapeaux (48 à 63).
+    pub const META: u64 = 8;
+    /// Processus dont le compte a payé l'objet (sa case de slab).
+    pub const OWNER: u64 = 16;
+    /// Références internes : projections, dérivées, noyau.
+    pub const REFS: u64 = 24;
+    /// Lien de la liste des objets en attente de mort.
+    pub const PENDING: u64 = 32;
+    /// Taille de l'en-tête commun.
+    pub const HEADER: u64 = 40;
+
+    /// Drapeau : l'objet est dans la liste d'attente.
+    pub const FLAG_PENDING: u64 = 1 << 48;
+    /// Drapeau : processus mort (table et espace rendus).
+    pub const FLAG_DEAD: u64 = 1 << 49;
+
+    // `Process` : compte, têtes du slab, table de poignées, état.
+    pub const P_LIMIT: u64 = 40;
+    pub const P_USED: u64 = 48;
+    pub const P_RESERVED: u64 = 56;
+    pub const P_SLAB: u64 = 64;
+    pub const P_DIR: u64 = 112;
+    pub const P_FREE_SLOT: u64 = 120;
+    pub const P_NEXT_INDEX: u64 = 128;
+    pub const P_ASPACE: u64 = 136;
+    pub const P_MAPS: u64 = 144;
+    pub const P_BAND: u64 = 152;
+    pub const P_SIZE: u64 = 160;
+    /// Genre du processus racine, jamais détruit.
+    pub const KIND_ROOT: u64 = 1;
+
+    // `Endpoint` : nombre de détenteurs de `RECEIVE` (jalon 1.6).
+    pub const E_RECEIVERS: u64 = 40;
+    pub const E_SIZE: u64 = 48;
+
+    // Case d'une table de poignées (64 octets).
+    pub const S_OBJECT: u64 = 0;
+    pub const S_TAG: u64 = 8;
+    pub const S_PREV: u64 = 16;
+    pub const S_NEXT: u64 = 24;
+    pub const S_TABLE: u64 = 32;
+    /// Génération (bits 0 à 31) et indice (32 à 63).
+    pub const S_GEN: u64 = 40;
+    /// Droits (bits 0 à 15) et type (16 à 23).
+    pub const S_RIGHTS: u64 = 48;
+    /// Case libre suivante de la table.
+    pub const S_FREE: u64 = 56;
+    pub const SLOT: u64 = 64;
+    /// Cases par page de la table.
+    pub const SLOTS_PER_PAGE: u64 = 64;
+}
+
+use layout::*;
+
+/// Quota minimal d'un processus : répertoire de sa table, première page de
+/// poignées, racine de son espace d'adressage (l'objet lui-même est payé
+/// par son créateur).
+pub const MIN_PROCESS_QUOTA: u64 = 3;
+
+/// Une poignée trouvée dans une table.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Cap {
+    /// Adresse de la case.
+    pub slot: u64,
+    /// Adresse de l'objet.
+    pub object: u64,
+    pub otype: ObjectType,
+    pub rights: Rights,
+    pub tag: u64,
+}
+
+/// Le noyau : la machine, le processus racine, les objets en attente.
+pub struct Kernel<M> {
+    pub machine: M,
+    root: u64,
+    pending: u64,
+}
+
+impl<M: Machine> Kernel<M> {
+    /// Noyau neuf : le processus racine (dans une trame à lui, hors compte)
+    /// reçoit toutes les trames libres moins `reserve` ; sa table porte à
+    /// l'indice 1 sa propre poignée.
+    pub fn new(
+        mut machine: M,
+        reserve: u64,
+        free_frames: impl Fn(&M) -> u64,
+    ) -> Result<Self, Error> {
+        let root = machine.alloc_frame().ok_or(Error::OutOfMemory)?;
+        let limit = silex_quota::root_limit(free_frames(&machine), reserve);
+        let mut k = Self {
+            machine,
+            root,
+            pending: 0,
+        };
+        k.w(
+            root + META,
+            (ObjectType::Process as u64) << 32 | KIND_ROOT << 40,
+        );
+        k.set_account(root, Account::new(limit));
+        k.init_process(root, 0)?;
+        Ok(k)
+    }
+
+    /// Processus racine.
+    pub fn root(&self) -> u64 {
+        self.root
+    }
+
+    pub(crate) fn r(&self, addr: u64) -> u64 {
+        self.machine.read(addr)
+    }
+
+    pub(crate) fn w(&mut self, addr: u64, value: u64) {
+        self.machine.write(addr, value);
+    }
+
+    // ---- Comptes ----
+
+    /// Compte du processus `p`.
+    pub fn account(&self, p: u64) -> Account {
+        Account {
+            limit: self.r(p + P_LIMIT),
+            used: self.r(p + P_USED),
+            reserved: self.r(p + P_RESERVED),
+        }
+    }
+
+    fn set_account(&mut self, p: u64, a: Account) {
+        self.w(p + P_LIMIT, a.limit);
+        self.w(p + P_USED, a.used);
+        self.w(p + P_RESERVED, a.reserved);
+    }
+
+    /// Débite `pages` au compte de `p`.
+    pub(crate) fn charge(&mut self, p: u64, pages: u64) -> Result<(), Error> {
+        let mut a = self.account(p);
+        a.charge(pages)?;
+        self.set_account(p, a);
+        Ok(())
+    }
+
+    /// Rembourse `pages` au compte de `p` ; un processus mort dont le
+    /// compte se vide est mis en attente de sa fin.
+    pub(crate) fn refund(&mut self, p: u64, pages: u64) {
+        let mut a = self.account(p);
+        a.refund(pages);
+        self.set_account(p, a);
+        if a.used == 0 && self.flags(p) & FLAG_DEAD != 0 {
+            self.schedule(p);
+        }
+    }
+
+    /// Une trame mise à zéro, débitée à `p`.
+    pub(crate) fn take_frame(&mut self, p: u64) -> Result<u64, Error> {
+        self.charge(p, 1)?;
+        match self.machine.alloc_frame() {
+            Some(f) => Ok(f),
+            None => {
+                self.refund(p, 1);
+                Err(Error::OutOfMemory)
+            }
+        }
+    }
+
+    /// Rend une trame prise par [`Kernel::take_frame`] pour `p`.
+    pub(crate) fn give_frame(&mut self, p: u64, frame: u64) {
+        self.machine.free_frame(frame);
+        self.refund(p, 1);
+    }
+
+    // ---- En-tête des objets ----
+
+    pub(crate) fn count(&self, obj: u64) -> u64 {
+        self.r(obj + META) & 0xFFFF_FFFF
+    }
+
+    fn flags(&self, obj: u64) -> u64 {
+        self.r(obj + META) & !((1 << 48) - 1)
+    }
+
+    pub(crate) fn set_flag(&mut self, obj: u64, flag: u64, on: bool) {
+        let m = self.r(obj + META);
+        self.w(obj + META, if on { m | flag } else { m & !flag });
+    }
+
+    pub(crate) fn kind(&self, obj: u64) -> u64 {
+        (self.r(obj + META) >> 40) & 0xFF
+    }
+
+    pub(crate) fn otype(&self, obj: u64) -> u64 {
+        (self.r(obj + META) >> 32) & 0xFF
+    }
+
+    /// Objet neuf de `size` octets, de type `otype` et de genre `kind`,
+    /// payé par le compte de `p`.
+    pub(crate) fn new_object(
+        &mut self,
+        p: u64,
+        size: u64,
+        otype: ObjectType,
+        kind: u64,
+    ) -> Result<u64, Error> {
+        let mut a = self.account(p);
+        let obj = silex_slab::alloc(&mut self.machine, p + P_SLAB, &mut a, size);
+        self.set_account(p, a);
+        let obj = obj?;
+        self.w(obj + META, (otype as u64) << 32 | kind << 40);
+        self.w(obj + OWNER, p);
+        Ok(obj)
+    }
+
+    /// Rend la case de slab de `obj` au compte qui l'a payée.
+    pub(crate) fn free_record(&mut self, obj: u64) {
+        let owner = self.r(obj + OWNER);
+        let mut a = self.account(owner);
+        silex_slab::free_object(&mut self.machine, owner + P_SLAB, &mut a, obj);
+        self.set_account(owner, a);
+        if a.used == 0 && self.flags(owner) & FLAG_DEAD != 0 {
+            self.schedule(owner);
+        }
+    }
+
+    /// Ajoute une référence interne à `obj`.
+    pub(crate) fn hold(&mut self, obj: u64) {
+        self.w(obj + REFS, self.r(obj + REFS) + 1);
+    }
+
+    /// Retire une référence interne à `obj`.
+    pub(crate) fn release(&mut self, obj: u64) {
+        self.w(obj + REFS, self.r(obj + REFS) - 1);
+        self.maybe_dead(obj);
+    }
+
+    fn maybe_dead(&mut self, obj: u64) {
+        if self.count(obj) == 0 && self.r(obj + REFS) == 0 {
+            self.schedule(obj);
+        }
+    }
+
+    /// Met `obj` dans la liste d'attente (une seule fois).
+    fn schedule(&mut self, obj: u64) {
+        if self.flags(obj) & FLAG_PENDING == 0 {
+            self.set_flag(obj, FLAG_PENDING, true);
+            self.w(obj + PENDING, self.pending);
+            self.pending = obj;
+        }
+    }
+
+    /// Fait mourir les objets en attente, en boucle : un objet qui meurt
+    /// peut en mettre d'autres en attente, jamais par un appel récursif.
+    pub fn drain(&mut self) {
+        while self.pending != 0 {
+            let obj = self.pending;
+            self.pending = self.r(obj + PENDING);
+            self.w(obj + PENDING, 0);
+            self.set_flag(obj, FLAG_PENDING, false);
+            self.end(obj);
+        }
+    }
+
+    /// Fin de `obj` selon son type, si elle est encore due.
+    fn end(&mut self, obj: u64) {
+        let unreachable = self.count(obj) == 0 && self.r(obj + REFS) == 0;
+        match ObjectType::from_u8(self.otype(obj) as u8) {
+            Some(ObjectType::Process) => {
+                if self.kind(obj) == KIND_ROOT {
+                    return;
+                }
+                let flags = self.flags(obj);
+                if unreachable && flags & FLAG_DEAD == 0 {
+                    // Sa fin viendra quand son compte sera vide (`refund`).
+                    self.kill(obj);
+                    return;
+                }
+                let a = self.account(obj);
+                if unreachable && flags & FLAG_DEAD != 0 && a.used == 0 {
+                    let owner = self.r(obj + OWNER);
+                    let mut parent = self.account(owner);
+                    parent.release_child(a.limit);
+                    self.set_account(owner, parent);
+                    self.free_record(obj);
+                }
+            }
+            Some(_) if unreachable => self.free_record(obj),
+            _ => {}
+        }
+    }
+
+    // ---- Processus ----
+
+    /// Table et poignée de soi d'un processus dont le compte est posé.
+    fn init_process(&mut self, p: u64, band: u64) -> Result<(), Error> {
+        let dir = self.take_frame(p)?;
+        self.w(p + P_DIR, dir);
+        self.w(p + P_NEXT_INDEX, 1);
+        self.w(p + P_BAND, band);
+        self.insert(p, p, ObjectType::Process, Rights::SELF_PROCESS, 0)?;
+        Ok(())
+    }
+
+    /// Tue `p` : ferme toutes les poignées de sa table, rend sa table.
+    /// Son compte reste tant qu'un objet qu'il a payé vit encore.
+    pub(crate) fn kill(&mut self, p: u64) {
+        if self.flags(p) & FLAG_DEAD != 0 || self.kind(p) == KIND_ROOT {
+            return;
+        }
+        self.set_flag(p, FLAG_DEAD, true);
+        let next = self.r(p + P_NEXT_INDEX);
+        let dir = self.r(p + P_DIR);
+        for index in 1..next {
+            let page = self.r(dir + 8 * (index / SLOTS_PER_PAGE));
+            let slot = page + SLOT * (index % SLOTS_PER_PAGE);
+            if self.r(slot + S_OBJECT) != 0 {
+                self.remove_slot(slot);
+            }
+        }
+        for i in 0..512 {
+            let page = self.r(dir + 8 * i);
+            if page != 0 {
+                self.give_frame(p, page);
+            }
+        }
+        self.w(p + P_DIR, 0);
+        self.give_frame(p, dir);
+        self.maybe_dead(p);
+        // Un compte déjà vide doit tout de même finir.
+        if self.account(p).used == 0 {
+            self.schedule(p);
+        }
+    }
+
+    // ---- Tables de poignées ----
+
+    /// Case d'indice `index` de la table de `p`, si sa page existe.
+    fn slot_of(&self, p: u64, index: u64) -> Option<u64> {
+        let dir = self.r(p + P_DIR);
+        if dir == 0 {
+            return None;
+        }
+        let page = self.r(dir + 8 * (index / SLOTS_PER_PAGE));
+        (page != 0).then_some(page + SLOT * (index % SLOTS_PER_PAGE))
+    }
+
+    /// Poignée `raw` de la table de `p` : `InvalidHandle` pour un indice
+    /// nul, hors table, une génération périmée, une case vide, ou une
+    /// valeur dont les 32 bits du haut ne sont pas nuls.
+    pub fn lookup(&self, p: u64, raw: u64) -> Result<Cap, Error> {
+        let h = Handle::from_register(raw).ok_or(Error::InvalidHandle)?;
+        let slot = self
+            .slot_of(p, u64::from(h.index()))
+            .ok_or(Error::InvalidHandle)?;
+        let object = self.r(slot + S_OBJECT);
+        if object == 0 || self.r(slot + S_GEN) & 0xFFFF_FFFF != u64::from(h.generation()) {
+            return Err(Error::InvalidHandle);
+        }
+        let rights = self.r(slot + S_RIGHTS);
+        Ok(Cap {
+            slot,
+            object,
+            otype: ObjectType::from_u8((rights >> 16) as u8).ok_or(Error::InvalidHandle)?,
+            rights: Rights::from_bits(rights & 0xFFFF).ok_or(Error::InvalidHandle)?,
+            tag: self.r(slot + S_TAG),
+        })
+    }
+
+    /// Poignée `raw` de type `otype` portant `needed` : `WrongType`, puis
+    /// `AccessDenied`.
+    pub fn lookup_as(
+        &self,
+        p: u64,
+        raw: u64,
+        otype: ObjectType,
+        needed: Rights,
+    ) -> Result<Cap, Error> {
+        let cap = self.lookup(p, raw)?;
+        if cap.otype != otype {
+            return Err(Error::WrongType);
+        }
+        if !cap.rights.contains(needed) {
+            return Err(Error::AccessDenied);
+        }
+        Ok(cap)
+    }
+
+    /// Pose dans la table de `p` une poignée vers `obj` ; `TableFull` à
+    /// 32 767 poignées, `QuotaExceeded` si une page de cases manque.
+    pub(crate) fn insert(
+        &mut self,
+        p: u64,
+        obj: u64,
+        otype: ObjectType,
+        rights: Rights,
+        tag: u64,
+    ) -> Result<Handle, Error> {
+        let free = self.r(p + P_FREE_SLOT);
+        let slot = if free != 0 {
+            self.w(p + P_FREE_SLOT, self.r(free + S_FREE));
+            self.w(free + S_FREE, 0);
+            free
+        } else {
+            let index = self.r(p + P_NEXT_INDEX);
+            if index > u64::from(MAX_HANDLE_INDEX) {
+                return Err(Error::TableFull);
+            }
+            let dir = self.r(p + P_DIR);
+            let entry = dir + 8 * (index / SLOTS_PER_PAGE);
+            if self.r(entry) == 0 {
+                let page = self.take_frame(p)?;
+                self.w(entry, page);
+            }
+            self.w(p + P_NEXT_INDEX, index + 1);
+            let slot = self.r(entry) + SLOT * (index % SLOTS_PER_PAGE);
+            self.w(slot + S_GEN, index << 32);
+            slot
+        };
+        self.w(slot + S_OBJECT, obj);
+        self.w(slot + S_TAG, tag);
+        self.w(slot + S_TABLE, p);
+        self.w(
+            slot + S_RIGHTS,
+            u64::from(rights.bits()) | (otype as u64) << 16,
+        );
+        if obj == p {
+            // Poignée de soi : hors de la liste et du compte des poignées,
+            // elle ne garde pas le processus en vie ; sa table la vide.
+            let gen_index = self.r(slot + S_GEN);
+            let handle = Handle::new((gen_index >> 32) as u32, (gen_index & 0xFFFF_FFFF) as u32);
+            return Ok(handle.expect("cap: slot index and generation in range"));
+        }
+        // En tête de la liste des poignées de l'objet.
+        let head = self.r(obj + HANDLES);
+        self.w(slot + S_PREV, 0);
+        self.w(slot + S_NEXT, head);
+        if head != 0 {
+            self.w(head + S_PREV, slot);
+        }
+        self.w(obj + HANDLES, slot);
+        self.w(obj + META, self.r(obj + META) + 1);
+        let gen_index = self.r(slot + S_GEN);
+        let handle = Handle::new((gen_index >> 32) as u32, (gen_index & 0xFFFF_FFFF) as u32);
+        Ok(handle.expect("cap: slot index and generation in range"))
+    }
+
+    /// Vide la case `slot` : la retire de la liste de son objet, avance sa
+    /// génération (une case à la génération maximale n'est plus jamais
+    /// réutilisée), et met l'objet en attente s'il n'est plus tenu.
+    pub(crate) fn remove_slot(&mut self, slot: u64) {
+        let obj = self.r(slot + S_OBJECT);
+        let p = self.r(slot + S_TABLE);
+        if obj != p {
+            let prev = self.r(slot + S_PREV);
+            let next = self.r(slot + S_NEXT);
+            if prev == 0 {
+                self.w(obj + HANDLES, next);
+            } else {
+                self.w(prev + S_NEXT, next);
+            }
+            if next != 0 {
+                self.w(next + S_PREV, prev);
+            }
+            self.w(obj + META, self.r(obj + META) - 1);
+        }
+        for field in [S_OBJECT, S_TAG, S_PREV, S_NEXT, S_TABLE, S_RIGHTS] {
+            self.w(slot + field, 0);
+        }
+        let gen_index = self.r(slot + S_GEN);
+        let generation = (gen_index & 0xFFFF_FFFF) + 1;
+        self.w(slot + S_GEN, (gen_index & !0xFFFF_FFFF) | generation);
+        if generation <= u64::from(MAX_GENERATION) && self.flags(p) & FLAG_DEAD == 0 {
+            self.w(slot + S_FREE, self.r(p + P_FREE_SLOT));
+            self.w(p + P_FREE_SLOT, slot);
+        }
+        if obj != p {
+            self.maybe_dead(obj);
+        }
+    }
+
+    /// Vide toutes les poignées de `obj`, dans toutes les tables.
+    pub(crate) fn close_all(&mut self, obj: u64) {
+        loop {
+            let slot = self.r(obj + HANDLES);
+            if slot == 0 {
+                break;
+            }
+            self.remove_slot(slot);
+        }
+    }
+
+    /// Copie dans la table de `to` la poignée `raw` de `from`, réduite à
+    /// `rights` : `DUPLICATE` exigé, droits inclus dans ceux de la source.
+    /// Base de `process_grant` (jalon 1.5) ; employée à ce jalon par le
+    /// noyau (autotest) et les tests.
+    pub fn copy_handle(
+        &mut self,
+        from: u64,
+        raw: u64,
+        to: u64,
+        rights: u64,
+    ) -> Result<Handle, Error> {
+        let cap = self.lookup(from, raw)?;
+        let rights = checked_rights(cap, rights)?;
+        self.insert(to, cap.object, cap.otype, rights, cap.tag)
+    }
+}
+
+/// Droits `bits` demandés sur la poignée `cap` : `InvalidArgument` hors des
+/// droits du type, `AccessDenied` sans `DUPLICATE` ou au-delà des droits de
+/// `cap` (jamais une réduction silencieuse).
+pub(crate) fn checked_rights(cap: Cap, bits: u64) -> Result<Rights, Error> {
+    let rights = Rights::from_bits(bits).ok_or(Error::InvalidArgument)?;
+    if !rights.is_subset_of(Rights::valid_for(cap.otype)) {
+        return Err(Error::InvalidArgument);
+    }
+    if !cap.rights.contains(Rights::DUPLICATE) || !rights.is_subset_of(cap.rights) {
+        return Err(Error::AccessDenied);
+    }
+    Ok(rights)
+}
+
+/// Mot `handle_info` d'une poignée.
+pub(crate) fn info_of(cap: Cap, tag_hidden: bool) -> u64 {
+    info_word(cap.otype, cap.rights, tag_hidden)
+}
+
+pub(crate) const SET_TAG: u64 = DUPLICATE_SET_TAG;
+
+#[cfg(test)]
+mod tests;

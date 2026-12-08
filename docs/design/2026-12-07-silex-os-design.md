@@ -1736,6 +1736,52 @@ client avant 1.6.
     refusé la lecture). Une structure de processeur d'une autre longueur
     rend la MADT invalide. Coût si un micrologiciel décrit un processeur
     par les deux structures : 18 pages de réserve en trop.
+  - *`Kernel` et appels système dans `silex-cap`* : le plan place le type
+    `Kernel` dans le noyau. Il est générique sur la machine
+    (`PhysMem` + `FrameSource`) et vit dans `silex-cap`, avec toutes les
+    fonctions `sys_*` ; le noyau ne garde que `KERNEL:
+    SpinLock<Option<Kernel<KernelMachine>>>` et l'implémentation des deux
+    traits. Raison : chaque règle d'autorité est exécutée par les tests de
+    l'hôte et Miri, pas seulement par l'autotest (qualité, sécurité) ; le
+    noyau grandit moins. Coût : `silex-cap` dépend de `silex-slab` et de
+    `silex-quota`, et sera la plus grosse crate de logique.
+  - *Objet `Process` payé par son créateur ; quota minimal 3* : le plan
+    compte l'objet dans le quota de l'enfant (minimum 4). L'objet porte
+    le compte de l'enfant et doit lui survivre tant que ce compte n'est pas
+    vide : payé par l'enfant, il serait sa propre dette. Il est donc pris
+    dans les pages de slab de l'appelant, et le minimum devient 3 pages
+    (répertoire, première page de cases, racine de l'espace d'adressage ;
+    4 au jalon 1.5 avec la paire de racines de l'isolation des tables).
+    Coût : 160 octets de slab de plus à la charge du créateur.
+  - *Poignée de soi hors de la liste* : la poignée d'indice 1 (et toute
+    poignée d'un processus dans sa propre table) n'entre ni dans la liste
+    des poignées de l'objet ni dans leur nombre ; sinon un processus sans
+    autre poignée ne mourrait jamais. Sa table la vide à sa mort. Coût :
+    une comparaison à l'insertion et au vidage.
+  - *Morts en boucle* : un objet qui doit mourir entre dans une liste
+    d'attente (un mot de l'en-tête commun, qui fait 40 octets) vidée en
+    boucle à la fin de chaque appel ; détruire le haut d'une chaîne de
+    processus ne fait jamais d'appel récursif (sécurité : la pile du noyau
+    est bornée, la profondeur de l'arbre ne l'est que par les quotas).
+    Coût : 8 octets par objet.
+  - *Étiquette cachée sans preuve* : `handle_info` lève le bit « étiquette
+    cachée » pour toute poignée d'`Endpoint` dont l'étiquette n'est pas
+    prouvée, qu'elle soit nulle ou non : son existence même ne fuit pas.
+    Une preuve qui n'est pas une poignée valide rend `InvalidHandle` ; une
+    preuve valide d'un autre objet ou sans `RECEIVE`/`MANAGE` cache
+    l'étiquette. Coût : aucun.
+  - *Erreurs de `handle_duplicate`* : `SET_TAG` sur un autre type qu'une
+    `Endpoint` rend `WrongType` ; une étiquette non nulle sans `SET_TAG`,
+    `InvalidArgument` (jamais ignorée en silence) ; des droits hors de ceux
+    du type, `InvalidArgument` ; au-delà de ceux de la source ou sans
+    `DUPLICATE`, `AccessDenied`. Coût : aucun.
+  - *`process_create` dès la tâche 3, autotest dès la tâche 3* : la liste
+    des poignées n'a de sens qu'entre deux tables ; `process_create` (sans
+    espace d'adressage, ajouté à la tâche 5) arrive donc avec la table des
+    poignées, et l'autotest `caps: ok` dès cette tâche, chaque tâche
+    suivante y ajoutant ses vérifications. Une copie de poignée entre deux
+    tables faite par le noyau (`copy_handle`, base du `process_grant` du
+    jalon 1.5) sert à l'autotest. Coût : aucun.
   - *Partie noyau de la tâche 2 reportée à la tâche 3* : le compte racine
     et les objets sur pages de slab n'ont aucun appelant avant la table
     des poignées ; les écrire seuls aurait livré du code mort. La tâche 2

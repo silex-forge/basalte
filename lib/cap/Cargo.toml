@@ -1,0 +1,21 @@
+[package]
+name = "silex-cap"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "Objets du noyau Silex, tables de poignées, droits, étiquettes et appels système qui les manipulent (no_std)"
+publish = false
+
+[dependencies]
+# Bibliothèques de l'espace de travail : nombres figés, comptes, slab.
+silex-abi = { path = "../abi" }
+silex-quota = { path = "../quota" }
+silex-slab = { path = "../slab" }
+
+[dev-dependencies]
+silex-slab = { path = "../slab", features = ["sim"] }
+
+[lints]
+workspace = true

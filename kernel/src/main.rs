@@ -12,6 +12,7 @@ mod exit;
 mod frames;
 mod heap;
 mod layout;
+mod objects;
 mod physmap;
 mod port;
 mod selftest;
@@ -126,7 +127,7 @@ pub extern "sysv64" fn _start(boot_info: *const BootInfo) -> ! {
     #[cfg(feature = "selftest-early-vector-32")]
     selftest::early_vector_32();
     apic::mask_pic();
-    let mode = apic::init(boot_info.rsdp);
+    let (mode, madt) = apic::init(boot_info.rsdp);
     apic::check_tables_kept(regions);
     #[cfg(feature = "selftest-interrupt-17")]
     selftest::interrupt_17();
@@ -140,6 +141,9 @@ pub extern "sysv64" fn _start(boot_info: *const BootInfo) -> ! {
     sync::check_interrupts_with_timer(tsc_hz);
     #[cfg(feature = "selftest-tick-wall")]
     selftest::tick_wall();
+    objects::init(regions, madt.processors);
+    objects::self_test();
+    println!("caps: ok");
     println!("boot: ok");
     exit_qemu(ExitCode::Success)
 }
