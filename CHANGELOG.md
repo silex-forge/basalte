@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.4.54 — 2026-12-08 · « Cible de performance vérifiée sous KVM »
+
+Passe de corrections de la première relecture du jalon 1.5 :
+
+- `bench` : chaque mesure de l'`init` de test est le minimum de dix tranches de 1 000 tours étalées sur 250 ms par une attente active (une tranche ralentie par l'hôte ne compte plus ; avant, une moyenne de 10 000 tours d'un seul tenant pouvait doubler).
+- `xtask` : sous KVM seulement, `bench`, `bench-kpti` et `bench-flat` exigent la cible de la conception, appel nul < 1 000 ns, changement de fil < 2 000 ns, de processus < 3 000 ns (`BENCH_BOUNDS_KVM`, `check_bench`) ; sans KVM, bornes larges inchangées. Contrôle des bornes partagé avec les coûts de `quota-exhaust` (`check_bounds`).
+- Relevé sous KVM, cinq lancements par mode : appel nul 93 à 94 ns, fil 351 à 366 ns, processus 604 à 633 ns sans isolation ; 218 à 222, 489 à 500, 757 à 784 ns isolé.
+- Manuel (guide du développeur, référence des lignes) à jour.
+
 ## 0.4.53 — 2026-12-08 · « Mesures »
 
 Jalon 1.5, tâche 10 (troisième morceau) :

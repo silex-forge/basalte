@@ -1410,8 +1410,36 @@ fn abi_phase() {
 const ARG_BUDGET: u64 = 1;
 /// Argument d'`init` des scénarios `bench*` (noyau `bench`).
 const ARG_BENCH: u64 = 2;
-/// Répétitions de chaque mesure de `bench_phase`.
-const BENCH_ROUNDS: u64 = 10_000;
+/// Tours d'une tranche de `bench_phase`.
+const BENCH_ROUNDS: u64 = 1_000;
+/// Tranches de chaque mesure de `bench_phase` : le minimum de leurs
+/// moyennes est rapporté (une préemption de l'hôte ne touche qu'une
+/// tranche).
+const BENCH_BATCHES: u64 = 10;
+/// Écart (ns) entre les débuts de deux tranches, comblé par une attente
+/// active : les tranches s'étalent sur 250 ms, au-delà d'un ralentissement
+/// passager de l'hôte (fréquence qui monte, autre charge).
+const BENCH_GAP_NS: u64 = 25_000_000;
+
+/// Minimum, sur `BENCH_BATCHES` tranches de `BENCH_ROUNDS` tours étalées
+/// de `BENCH_GAP_NS`, du temps moyen d'un tour de `round` divisé par
+/// `per_round`.
+fn bench_min(per_round: u64, mut round: impl FnMut()) -> u64 {
+    let first = now();
+    (0..BENCH_BATCHES)
+        .map(|i| {
+            while now() < first + i * BENCH_GAP_NS {
+                core::hint::spin_loop();
+            }
+            let start = now();
+            for _ in 0..BENCH_ROUNDS {
+                round();
+            }
+            (now() - start) / (per_round * BENCH_ROUNDS)
+        })
+        .min()
+        .unwrap_or(0)
+}
 /// Fin demandée au fil de `bench_phase`.
 static BENCH_STOP: AtomicU64 = AtomicU64::new(0);
 
@@ -1437,11 +1465,9 @@ fn now() -> u64 {
 /// changement compte un `thread_yield` entier (entrée, élection, sortie).
 fn bench_phase() -> ! {
     let me = u64::from(INIT_SELF);
-    let start = now();
-    for _ in 0..BENCH_ROUNDS {
+    let call = bench_min(1, || {
         let _ = syscall(Syscall::ProcessSetCpus, [0; 6]);
-    }
-    let call = (now() - start) / BENCH_ROUNDS;
+    });
     let stack = memory_create(STACK_PAGES).unwrap_or_else(|_| fail(b"bench: FAILED (stack)\n"));
     let spec = ThreadSpec {
         version: THREAD_SPEC_VERSION,
@@ -1463,11 +1489,7 @@ fn bench_phase() -> ! {
         fail(b"bench: FAILED (thread)\n");
     }
     thread_yield();
-    let start = now();
-    for _ in 0..BENCH_ROUNDS {
-        thread_yield();
-    }
-    let thread = (now() - start) / (2 * BENCH_ROUNDS);
+    let thread = bench_min(2, thread_yield);
     // Le fil voit la fin au tour suivant et se termine.
     BENCH_STOP.store(1, Ordering::SeqCst);
     thread_yield();
@@ -1475,11 +1497,7 @@ fn bench_phase() -> ! {
     let child = spawn(0, 0, 0, code, page, silex_kid_yield as *const () as u64);
     start_kid(child);
     thread_yield();
-    let start = now();
-    for _ in 0..BENCH_ROUNDS {
-        thread_yield();
-    }
-    let process = (now() - start) / (2 * BENCH_ROUNDS);
+    let process = bench_min(2, thread_yield);
     if process_kill(child).is_err() {
         fail(b"bench: FAILED (kill)\n");
     }
