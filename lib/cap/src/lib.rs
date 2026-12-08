@@ -165,10 +165,16 @@ pub const MIN_PROCESS_QUOTA: u64 = 3;
 /// d'un appel système (le processus du fil courant au jalon 1.5) ou un
 /// processus nommé par une poignée ([`Kernel::process_of`]). Seule
 /// `silex-cap` en fabrique : une adresse brute d'objet ne peut pas entrer
-/// par l'interface publique. Valide tant que l'objet est tenu (poignée,
-/// fil, référence du noyau) ; un processus mort reste désignable mais tout
-/// appel en son nom est refusé (`BadState`, [`Kernel::live`]).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// par l'interface publique. Une référence **tient** son objet (une
+/// référence interne, prise à sa fabrication) : l'enregistrement ne peut
+/// pas être rendu, donc jamais réutilisé, tant qu'elle existe ; elle n'est
+/// ni copiable ni clonable et se rend par [`Kernel::put`], qui seul retire
+/// la référence. Un processus mort reste désignable mais tout appel en son
+/// nom est refusé (`BadState`, [`Kernel::live`]). Une référence oubliée
+/// garde l'enregistrement (fuite, jamais un accès périmé) ;
+/// [`Kernel::outstanding`] les compte, et les autotests exigent zéro.
+#[derive(Debug, PartialEq, Eq)]
+#[must_use = "une référence de processus se rend par Kernel::put"]
 pub struct ProcessRef(pub(crate) u64);
 
 /// Une poignée trouvée dans une table.
@@ -201,6 +207,8 @@ pub struct Kernel<M> {
     /// Objet `Arena` racine (0 : pas d'arène) : une dérivation depuis lui
     /// met sa plage à zéro.
     pub(crate) arena: u64,
+    /// Références de processus fabriquées et pas encore rendues.
+    outstanding: u64,
 }
 
 impl<M: Machine> Kernel<M> {
@@ -227,6 +235,7 @@ impl<M: Machine> Kernel<M> {
             next_vector: 0,
             apic_id: 0,
             arena: 0,
+            outstanding: 0,
         };
         k.w(
             root + META,
@@ -242,22 +251,44 @@ impl<M: Machine> Kernel<M> {
         Ok(k)
     }
 
-    /// Processus racine.
-    pub fn root(&self) -> ProcessRef {
-        ProcessRef(self.root)
+    /// Processus racine (une référence tenue, à rendre par [`Kernel::put`]).
+    pub fn root(&mut self) -> ProcessRef {
+        self.reference(self.root)
     }
 
-    /// Le processus désigné par la poignée `raw` de `caller`.
-    pub fn process_of(&self, caller: ProcessRef, raw: u64) -> Result<ProcessRef, Error> {
+    /// Le processus désigné par la poignée `raw` de `caller` (une référence
+    /// tenue, à rendre par [`Kernel::put`]).
+    pub fn process_of(&mut self, caller: &ProcessRef, raw: u64) -> Result<ProcessRef, Error> {
         let cap = self.find_as(self.live(caller)?, raw, ObjectType::Process, Rights::NONE)?;
-        Ok(ProcessRef(cap.object))
+        Ok(self.reference(cap.object))
+    }
+
+    /// Référence tenue vers le processus `p`.
+    fn reference(&mut self, p: u64) -> ProcessRef {
+        self.hold(p);
+        self.outstanding += 1;
+        ProcessRef(p)
+    }
+
+    /// Rend la référence `p` : la référence interne qu'elle tenait est
+    /// retirée ; un processus qui n'est plus tenu par rien finit ici.
+    pub fn put(&mut self, p: ProcessRef) {
+        self.outstanding -= 1;
+        self.release(p.0);
+        self.drain();
+    }
+
+    /// Références de processus fabriquées et pas encore rendues.
+    pub fn outstanding(&self) -> u64 {
+        self.outstanding
     }
 
     /// Adresse de `p` s'il est vivant ; `BadState` s'il est mort. Toute
     /// entrée publique résout son appelant (et ses processus cibles) par
     /// cette fonction : un processus mort n'a plus de table, plus d'espace,
     /// et son compte ne doit plus rien payer.
-    pub(crate) fn live(&self, p: ProcessRef) -> Result<u64, Error> {
+    pub(crate) fn live(&self, p: &ProcessRef) -> Result<u64, Error> {
+        debug_assert_eq!(self.otype(p.0), ObjectType::Process as u64);
         self.alive(p.0)
     }
 
@@ -289,7 +320,7 @@ impl<M: Machine> Kernel<M> {
     // ---- Comptes ----
 
     /// Compte du processus `p`.
-    pub fn account(&self, p: ProcessRef) -> Account {
+    pub fn account(&self, p: &ProcessRef) -> Account {
         self.account_of(p.0)
     }
 
@@ -550,7 +581,7 @@ impl<M: Machine> Kernel<M> {
     }
 
     /// Poignée `raw` de la table de `p` (`BadState` si `p` est mort).
-    pub fn lookup(&self, p: ProcessRef, raw: u64) -> Result<Cap, Error> {
+    pub fn lookup(&self, p: &ProcessRef, raw: u64) -> Result<Cap, Error> {
         self.find(self.live(p)?, raw)
     }
 
@@ -771,9 +802,9 @@ impl<M: Machine> Kernel<M> {
     /// noyau (autotest) et les tests.
     pub fn copy_handle(
         &mut self,
-        from: ProcessRef,
+        from: &ProcessRef,
         raw: u64,
-        to: ProcessRef,
+        to: &ProcessRef,
         rights: u64,
     ) -> Result<Handle, Error> {
         let (from, to) = (self.live(from)?, self.live(to)?);

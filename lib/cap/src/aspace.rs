@@ -83,12 +83,12 @@ impl<M: Machine> Kernel<M> {
 
     /// Racine des tables de `p` (vivant), à charger dans `CR3` pour
     /// l'exécuter (ordonnanceur du jalon 1.5, autotest du noyau).
-    pub fn space_root(&self, p: ProcessRef) -> Result<u64, Error> {
+    pub fn space_root(&self, p: &ProcessRef) -> Result<u64, Error> {
         Ok(self.r(self.live(p)? + P_ASPACE))
     }
 
     /// Entrée de la page `va` dans l'espace de `p`, si elle est présente.
-    pub fn translate(&self, p: ProcessRef, va: u64) -> Option<u64> {
+    pub fn translate(&self, p: &ProcessRef, va: u64) -> Option<u64> {
         self.entry(p.0, va)
     }
 
@@ -188,7 +188,7 @@ impl<M: Machine> Kernel<M> {
     #[allow(clippy::too_many_arguments)]
     pub fn sys_memory_map(
         &mut self,
-        caller: ProcessRef,
+        caller: &ProcessRef,
         proc: u64,
         mem: u64,
         va: u64,
@@ -255,7 +255,7 @@ impl<M: Machine> Kernel<M> {
     /// une projection coupée par la plage : `InvalidArgument`, rien retiré.
     pub fn sys_memory_unmap(
         &mut self,
-        caller: ProcessRef,
+        caller: &ProcessRef,
         proc: u64,
         va: u64,
         pages: u64,
@@ -298,7 +298,7 @@ impl<M: Machine> Kernel<M> {
     /// (`AccessDenied` sinon) ; rien n'est changé en cas de refus.
     pub fn sys_memory_protect(
         &mut self,
-        caller: ProcessRef,
+        caller: &ProcessRef,
         proc: u64,
         va: u64,
         pages: u64,
@@ -387,7 +387,7 @@ impl<M: Machine> Kernel<M> {
 
     /// `process_status(proc)` (25). `READ` sur `proc`. Le temps de
     /// processeur et les mises en attente valent 0 jusqu'au jalon 1.5.
-    pub fn sys_process_status(&mut self, caller: ProcessRef, proc: u64) -> Result<Status, Error> {
+    pub fn sys_process_status(&mut self, caller: &ProcessRef, proc: u64) -> Result<Status, Error> {
         let caller = self.live(caller)?;
         let p = self
             .find_as(caller, proc, ObjectType::Process, Rights::READ)?

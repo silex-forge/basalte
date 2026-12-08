@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.4.9 — 2026-12-08 · « Une référence de processus tient son processus »
+
+- **`ProcessRef` tenue** (`silex-cap`) : `Kernel::root` et
+  `Kernel::process_of` prennent une référence interne sur le processus ;
+  la référence n'est ni copiable ni clonable, se passe par `&ProcessRef`
+  et se rend par `Kernel::put`. Gardée au-delà de la destruction de son
+  processus, elle ne désigne plus jamais celui qui reprendrait son
+  enregistrement : l'enregistrement ne peut pas être rendu tant qu'elle
+  existe ; un appel en son nom est refusé (`BadState`).
+- `Kernel::outstanding` compte les références non rendues ; l'autotest
+  du noyau exige zéro (panique `caps: process reference not returned`).
+- Test : processus détruit sous une référence gardée, un autre créé
+  (autre case, appel périmé refusé), puis référence rendue (case
+  reprise). Prise de la référence retirée, retrait oublié, compteur non
+  tenu : le test échoue ; `put` oublié dans l'autotest : `boot` échoue.
+- Conception (6.3), guide du développeur et référence mis à jour.
+
 ## 0.4.8 — 2026-12-08 · « Propriété sur tous les objets, nombres de scénarios tenus »
 
 - **Propriété aléatoire étendue** (`silex-cap`) : douze opérations (tous

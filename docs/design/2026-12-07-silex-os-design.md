@@ -1979,7 +1979,8 @@ client avant 1.6.
     répertoire ; la construction d'un processus qui échouait à sa
     première trame faisait de même. Décision : un processus mort est
     inutilisable par construction. `ProcessRef` (type opaque, fabriqué
-    par `silex-cap` seule : `Kernel::root`, `Kernel::process_of`) désigne
+    par `silex-cap` seule : `Kernel::root`, `Kernel::process_of` ; depuis
+    0.4.9, elle tient son processus, voir plus bas) désigne
     l'appelant de toute entrée publique, qui le résout par `Kernel::live`
     (`BadState` s'il est mort) ; un processus cible l'est par
     `Kernel::target`, sauf pour `process_status`, qui lit un mort. Défense
@@ -2214,6 +2215,34 @@ client avant 1.6.
     nombres du README et du guide (scénarios, variantes compilées, lent à
     côté) à `scenarios()` et `variants()` ; un scénario ajouté sans
     document à jour fait échouer `check`. Coût : aucun.
+  - *`ProcessRef` non épinglée* (0.4.8) : une référence n'était qu'une
+    adresse ; gardée au-delà de la destruction de son processus, elle
+    désignait celui qui reprenait la même case de slab (vivant : chaque
+    appel agissait en son nom), ou une page rendue à l'allocateur puis
+    donnée à un processus (des mots qu'il écrit pris pour un en-tête de
+    processus). Deux remèdes possibles : une génération portée par la
+    référence et relue à l'usage, ou une référence qui tient l'objet.
+    Décision : la référence **tient** son processus. `Kernel::root` et
+    `Kernel::process_of` prennent une référence interne (`REFS`) ;
+    `ProcessRef` n'est ni copiable ni clonable ; seul `Kernel::put` la
+    rend. Tant qu'elle existe, l'enregistrement ne peut pas être rendu,
+    donc jamais réutilisé : un accès périmé est impossible par
+    construction, sans rien relire. Une génération, elle, se relit dans
+    la mémoire même qui a pu être rendue et réutilisée, et une valeur
+    devinable y aurait été écrite par un processus : elle ne protège pas
+    du second cas. Un `put` oublié garde l'enregistrement (fuite, jamais
+    un accès périmé) ; `Kernel::outstanding` compte les références non
+    rendues, l'autotest du noyau exige zéro à la fin (panique
+    `caps: process reference not returned`). Toutes les entrées publiques
+    prennent `&ProcessRef`. Au jalon 1.5, le répartiteur prend la
+    référence du processus du fil courant à l'entrée et la rend à la
+    sortie. Preuve : un processus détruit sous une référence gardée, un
+    autre créé : il prend une autre case, l'appel par la référence
+    périmée est refusé (`BadState`) ; rendue, la case est reprise.
+    Retirer la prise de la référence ou son retrait fait échouer le test ;
+    oublier un `put` dans l'autotest fait paniquer `boot`. Coût : un
+    incrément et un décrément par référence ; un processus dont toutes les
+    poignées sont fermées vit jusqu'au `put` de la dernière référence.
 - **Silences et contradictions tranchés par les plans des jalons 1.4 à
   1.8 (6.3).** Numérotation commune avec les tableaux de 4.2, 4.3, 4.4,
   4.6 et 6.2 (et la décision 9 en 4.7).

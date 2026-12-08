@@ -54,7 +54,7 @@ impl<M: Machine> Kernel<M> {
     /// autres libres. L'objet est payé par l'appelant.
     pub fn sys_interrupt_create(
         &mut self,
-        caller: ProcessRef,
+        caller: &ProcessRef,
         root: u64,
         cpu: u64,
     ) -> Result<u64, Error> {
@@ -80,7 +80,7 @@ impl<M: Machine> Kernel<M> {
     /// APIC au-delà de 255 : `NotSupported`.
     pub fn sys_interrupt_msi_message(
         &mut self,
-        caller: ProcessRef,
+        caller: &ProcessRef,
         irq: u64,
     ) -> Result<(u64, u64), Error> {
         let caller = self.live(caller)?;

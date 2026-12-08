@@ -12,7 +12,7 @@ use crate::{
 
 impl<M: Machine> Kernel<M> {
     /// `handle_close(h)` (1).
-    pub fn sys_handle_close(&mut self, caller: ProcessRef, h: u64) -> Result<(), Error> {
+    pub fn sys_handle_close(&mut self, caller: &ProcessRef, h: u64) -> Result<(), Error> {
         let caller = self.live(caller)?;
         let cap = self.find(caller, h)?;
         self.remove_slot(cap.slot);
@@ -27,7 +27,7 @@ impl<M: Machine> Kernel<M> {
     /// valoir 0 et la copie garde celle de la source.
     pub fn sys_handle_duplicate(
         &mut self,
-        caller: ProcessRef,
+        caller: &ProcessRef,
         h: u64,
         rights: u64,
         tag: u64,
@@ -64,7 +64,7 @@ impl<M: Machine> Kernel<M> {
     /// l'étiquette soit nulle ou non (rien n'en fuit).
     pub fn sys_handle_info(
         &mut self,
-        caller: ProcessRef,
+        caller: &ProcessRef,
         h: u64,
         proof: u64,
     ) -> Result<(u64, u64, u64), Error> {
@@ -97,7 +97,7 @@ impl<M: Machine> Kernel<M> {
     /// `object_destroy(h)` (4), `MANAGE` : vide toutes les poignées de
     /// l'objet, dans toutes les tables ; un processus est tué. Ce que le
     /// noyau tient encore (projections, dérivées) garde l'objet en vie.
-    pub fn sys_object_destroy(&mut self, caller: ProcessRef, h: u64) -> Result<(), Error> {
+    pub fn sys_object_destroy(&mut self, caller: &ProcessRef, h: u64) -> Result<(), Error> {
         let caller = self.live(caller)?;
         let cap = self.find(caller, h)?;
         if !cap.rights.contains(Rights::MANAGE) {
@@ -112,7 +112,7 @@ impl<M: Machine> Kernel<M> {
     }
 
     /// `endpoint_create()` (40) → poignée, tous les droits de l'`Endpoint`.
-    pub fn sys_endpoint_create(&mut self, caller: ProcessRef) -> Result<u64, Error> {
+    pub fn sys_endpoint_create(&mut self, caller: &ProcessRef) -> Result<u64, Error> {
         let caller = self.live(caller)?;
         let obj = self.new_object(caller, E_SIZE, ObjectType::Endpoint, 0)?;
         self.handle_for(caller, obj, ObjectType::Endpoint)
@@ -143,7 +143,7 @@ impl<M: Machine> Kernel<M> {
     /// au moins celle de l'appelant. Notification de fin : jalon 1.5.
     pub fn sys_process_create(
         &mut self,
-        caller: ProcessRef,
+        caller: &ProcessRef,
         quota: u64,
         band: u64,
         notification: u64,

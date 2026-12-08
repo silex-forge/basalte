@@ -198,12 +198,12 @@ pub fn self_test() {
     let mut guard = KERNEL.lock();
     let k = guard.as_mut().expect("caps: kernel not initialised");
     let root = k.root();
-    let start = (k.account(root), frames::counts().0);
+    let start = (k.account(&root), frames::counts().0);
     let test = k
-        .sys_process_create(root, 64, 1, 0, 0)
+        .sys_process_create(&root, 64, 1, 0, 0)
         .unwrap_or_else(|e| panic!("caps: process_create: {e:?}"));
     let proc = k
-        .process_of(root, test)
+        .process_of(&root, test)
         .unwrap_or_else(|e| panic!("caps: process_of: {e:?}"));
     // Indices figés réservés : un objet créé ne s'y pose jamais, et l'arène
     // absente (carte réduite) laisse son indice vide.
@@ -212,20 +212,26 @@ pub fn self_test() {
         "object created at a boot index",
     );
     expect(
-        k.lookup(root, u64::from(silex_abi::INIT_DMA_ARENA)).is_ok() == frames::arena().is_some(),
+        k.lookup(&root, u64::from(silex_abi::INIT_DMA_ARENA))
+            .is_ok()
+            == frames::arena().is_some(),
         "arena index not as installed",
     );
-    handles(k, root, proc);
-    projections(k, root, test, proc);
-    devices(k, root);
-    memory(k, root, proc);
-    active_space(k, root);
-    if k.sys_object_destroy(root, test).is_err() || k.lookup(root, test).is_ok() {
+    handles(k, &root, &proc);
+    projections(k, &root, test, &proc);
+    devices(k, &root);
+    memory(k, &root, &proc);
+    active_space(k, &root);
+    if k.sys_object_destroy(&root, test).is_err() || k.lookup(&root, test).is_ok() {
         panic!("caps: test process not destroyed");
     }
-    if (k.account(root), frames::counts().0) != start {
+    // Rendue, la référence laisse finir le processus mort.
+    k.put(proc);
+    if (k.account(&root), frames::counts().0) != start {
         panic!("caps: root account or free frames not restored");
     }
+    k.put(root);
+    expect(k.outstanding() == 0, "process reference not returned");
 }
 
 /// Exige `cond`, sinon panique en nommant la vérification.
@@ -237,7 +243,7 @@ fn expect(cond: bool, what: &str) {
 
 /// Poignées : duplication réduite puis élargissement refusé, poignée
 /// fermée refusée, `Endpoint` détenue dans deux tables détruite.
-fn handles(k: &mut Kernel<KernelMachine>, root: ProcessRef, proc: ProcessRef) {
+fn handles(k: &mut Kernel<KernelMachine>, root: &ProcessRef, proc: &ProcessRef) {
     use silex_abi::{Error, Rights};
     let send = u64::from(Rights::SEND.bits());
     let dup = u64::from(Rights::DUPLICATE.bits());
@@ -271,7 +277,7 @@ fn handles(k: &mut Kernel<KernelMachine>, root: ProcessRef, proc: ProcessRef) {
 /// Projections (N9) : une `Memory` projetée dans l'espace du processus de
 /// test, détruite, reste lisible par ses tables ; ses trames reviennent au
 /// `memory_unmap`. `process_status` rend le compte du processus.
-fn projections(k: &mut Kernel<KernelMachine>, root: ProcessRef, test: u64, proc: ProcessRef) {
+fn projections(k: &mut Kernel<KernelMachine>, root: &ProcessRef, test: u64, proc: &ProcessRef) {
     use silex_abi::{ACCESS_READ, ACCESS_WRITE, INIT_SELF};
     const VA: u64 = 0x40_0000;
     const PATTERN: u64 = 0x5113_C0DE_0000_0009;
@@ -313,7 +319,7 @@ fn projections(k: &mut Kernel<KernelMachine>, root: ProcessRef, test: u64, proc:
 /// est détruit ; le cœur doit être revenu à la racine du noyau avant que
 /// les tables ne soient rendues (sinon il s'exécuterait sur des trames
 /// libres).
-fn active_space(k: &mut Kernel<KernelMachine>, root: ProcessRef) {
+fn active_space(k: &mut Kernel<KernelMachine>, root: &ProcessRef) {
     use silex_abi::{ACCESS_READ, ACCESS_WRITE, INIT_SELF};
     let kernel = takeover::active_root();
     let h = k.sys_process_create(root, 16, 1, 0, 0);
@@ -323,13 +329,13 @@ fn active_space(k: &mut Kernel<KernelMachine>, root: ProcessRef) {
     expect(p.is_ok(), "process_of for the active space");
     let Ok(p) = p else { return };
     let me = u64::from(INIT_SELF);
-    let m = k.sys_memory_create(p, 1, 0, 0).unwrap_or(0);
+    let m = k.sys_memory_create(&p, 1, 0, 0).unwrap_or(0);
     expect(
-        k.sys_memory_map(p, me, m, 0x40_0000, 0, 1, ACCESS_READ | ACCESS_WRITE)
+        k.sys_memory_map(&p, me, m, 0x40_0000, 0, 1, ACCESS_READ | ACCESS_WRITE)
             .is_ok(),
         "memory_map in the active space",
     );
-    let space = k.space_root(p).unwrap_or(0);
+    let space = k.space_root(&p).unwrap_or(0);
     takeover::load_root(PhysAddr::new(space));
     expect(
         takeover::active_root().as_u64() == space,
@@ -340,6 +346,7 @@ fn active_space(k: &mut Kernel<KernelMachine>, root: ProcessRef) {
         "destroy of the active space",
     );
     expect(takeover::active_root() == kernel, "dead space still active");
+    k.put(p);
 }
 
 /// Périphériques et interruptions : une page de mémoire vive refusée à la
@@ -347,7 +354,7 @@ fn active_space(k: &mut Kernel<KernelMachine>, root: ProcessRef) {
 /// de la racine (sur une page de l'allocateur et sur la racine des tables
 /// du noyau) ; un vecteur créé, son message MSI vers le cœur 0, puis
 /// détruit.
-fn devices(k: &mut Kernel<KernelMachine>, root: ProcessRef) {
+fn devices(k: &mut Kernel<KernelMachine>, root: &ProcessRef) {
     use silex_abi::{
         ACCESS_READ, ACCESS_WRITE, Error, INIT_DEVICE_ROOT, INIT_INTERRUPT_ROOT, INIT_SELF, Rights,
     };
@@ -397,7 +404,7 @@ fn devices(k: &mut Kernel<KernelMachine>, root: ProcessRef) {
 /// Mémoire : pages prises puis rendues, quota épuisé par `memory_create`,
 /// arène dérivée sans `DMA` refusée à `memory_physical`, avec `DMA` rendue
 /// dans l'arène.
-fn memory(k: &mut Kernel<KernelMachine>, root: ProcessRef, proc: ProcessRef) {
+fn memory(k: &mut Kernel<KernelMachine>, root: &ProcessRef, proc: &ProcessRef) {
     use silex_abi::{Error, INIT_DMA_ARENA, Rights};
     let m = k.sys_memory_create(proc, 8, 0, 0);
     expect(m.is_ok(), "memory_create");
@@ -492,27 +499,27 @@ pub fn quota_exhaust(tsc_hz: u64) {
     let root = k.root();
     // Mesures d'abord : la table racine y grandit, ses pages restent.
     let (create, lookup, destroy) = costs(k, tsc_hz);
-    let start = (k.account(root), frames::counts().0);
+    let start = (k.account(&root), frames::counts().0);
     // Réserve du noyau : les trames libres que nul compte ne peut prendre.
     let reserve = start.1.saturating_sub(start.0.free());
     // L'objet `Process` prend peut-être une page de slab à la racine.
-    let mut quota = k.account(root).free();
+    let mut quota = k.account(&root).free();
     let test = loop {
-        match k.sys_process_create(root, quota, 1, 0, 0) {
+        match k.sys_process_create(&root, quota, 1, 0, 0) {
             Ok(h) => break h,
             Err(Error::QuotaExceeded) if quota > silex_cap::MIN_PROCESS_QUOTA => quota -= 1,
             Err(e) => panic!("quota: process_create: {e:?}"),
         }
     };
     let proc = k
-        .process_of(root, test)
+        .process_of(&root, test)
         .unwrap_or_else(|e| panic!("quota: process_of: {e:?}"));
     let mut chunk = 512;
     while chunk > 0 {
-        match k.sys_memory_create(proc, chunk, 0, 0) {
+        match k.sys_memory_create(&proc, chunk, 0, 0) {
             Ok(h) => {
                 for i in 0..chunk {
-                    if let Err(e) = k.back_page(proc, h, i) {
+                    if let Err(e) = k.back_page(&proc, h, i) {
                         panic!("quota: frame allocator empty before the quota ({e:?})");
                     }
                 }
@@ -521,18 +528,20 @@ pub fn quota_exhaust(tsc_hz: u64) {
             Err(e) => panic!("quota: memory_create: {e:?}"),
         }
     }
-    let used = k.account(proc).used;
+    let used = k.account(&proc).used;
     // Tout ce qui était promis est pris, sauf ce que la racine et le
     // processus n'ont pas pu dépenser : la réserve doit être intacte.
-    let unspent = k.account(root).free() + k.account(proc).free();
+    let unspent = k.account(&root).free() + k.account(&proc).free();
     let left = frames::counts().0;
     if left < reserve + unspent {
         panic!("quota: kernel reserve eaten ({left} frames left, {reserve} reserved)");
     }
-    if k.sys_object_destroy(root, test).is_err() {
+    if k.sys_object_destroy(&root, test).is_err() {
         panic!("quota: test process not destroyed");
     }
-    let end = (k.account(root), frames::counts().0);
+    k.put(proc);
+    let end = (k.account(&root), frames::counts().0);
+    k.put(root);
     drop(guard);
     if end != start {
         panic!("quota: root account or free frames not restored");
@@ -571,28 +580,32 @@ fn cost_round(k: &mut Kernel<KernelMachine>, tsc_hz: u64) -> (u64, u64, u64) {
     let mut made = [0u64; OBJECTS as usize];
     let t0 = cpu::rdtsc();
     for h in made.iter_mut() {
-        *h = k.sys_endpoint_create(root).unwrap_or(0);
+        *h = k.sys_endpoint_create(&root).unwrap_or(0);
     }
     let create = ns(cpu::rdtsc() - t0, OBJECTS);
     let t0 = cpu::rdtsc();
     let mut found = 0;
     for i in 0..LOOKUPS {
-        found += u64::from(k.lookup(root, made[(i % OBJECTS) as usize]).is_ok());
+        found += u64::from(k.lookup(&root, made[(i % OBJECTS) as usize]).is_ok());
     }
     let lookup = ns(cpu::rdtsc() - t0, LOOKUPS);
     expect(found == LOOKUPS, "cost: lookup failed");
     for &h in &made[1..] {
-        let _ = k.sys_handle_close(root, h);
+        let _ = k.sys_handle_close(&root, h);
     }
     let all = u64::from(silex_abi::Rights::for_creator(silex_abi::ObjectType::Endpoint).bits());
     for _ in 0..COPIES {
         expect(
-            k.sys_handle_duplicate(root, made[0], all, 0, 0).is_ok(),
+            k.sys_handle_duplicate(&root, made[0], all, 0, 0).is_ok(),
             "cost: duplicate",
         );
     }
     let t0 = cpu::rdtsc();
-    expect(k.sys_object_destroy(root, made[0]).is_ok(), "cost: destroy");
+    expect(
+        k.sys_object_destroy(&root, made[0]).is_ok(),
+        "cost: destroy",
+    );
     let destroy = ns(cpu::rdtsc() - t0, COPIES + 1);
+    k.put(root);
     (create, lookup, destroy)
 }

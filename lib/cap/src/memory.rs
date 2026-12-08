@@ -20,7 +20,7 @@ impl<M: Machine> Kernel<M> {
     /// l'objet ; les trames ne sont prises qu'à la première utilisation.
     pub fn sys_memory_create(
         &mut self,
-        caller: ProcessRef,
+        caller: &ProcessRef,
         pages: u64,
         flags: u64,
         account: u64,
@@ -75,7 +75,7 @@ impl<M: Machine> Kernel<M> {
     /// plage de périphérique qui touche une exclusion : `AccessDenied`.
     pub fn sys_memory_derive(
         &mut self,
-        caller: ProcessRef,
+        caller: &ProcessRef,
         h: u64,
         offset: u64,
         pages: u64,
@@ -162,7 +162,7 @@ impl<M: Machine> Kernel<M> {
 
     /// `memory_physical(h)` (15) → adresse physique de base. `DMA` exigé :
     /// seule l'arène et ses dérivées le portent.
-    pub fn sys_memory_physical(&mut self, caller: ProcessRef, h: u64) -> Result<u64, Error> {
+    pub fn sys_memory_physical(&mut self, caller: &ProcessRef, h: u64) -> Result<u64, Error> {
         let caller = self.live(caller)?;
         let cap = self.find_as(caller, h, ObjectType::Memory, Rights::DMA)?;
         match self.mem_kind(cap.object) {
@@ -202,7 +202,7 @@ impl<M: Machine> Kernel<M> {
     /// Trame de la page `index` de la `Memory` désignée par la poignée `h`
     /// de `p` (`READ` exigé), prise si elle manque : le chemin de la faute
     /// de page du jalon 1.5, offert au noyau pour ses autotests.
-    pub fn back_page(&mut self, p: ProcessRef, h: u64, index: u64) -> Result<u64, Error> {
+    pub fn back_page(&mut self, p: &ProcessRef, h: u64, index: u64) -> Result<u64, Error> {
         let p = self.live(p)?;
         let obj = self.find_as(p, h, ObjectType::Memory, Rights::READ)?.object;
         self.back_frame(obj, index)
