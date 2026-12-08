@@ -736,7 +736,8 @@ une faute d'`init` : `kernel: init exited (<cause>)`, code d'échec.
    branchée, servie au battement et au repos), repos du cœur sans fil
    prêt, `need_resched` au retour d'un appel, `system_stats` ; ligne
    `wait: deadline never early, waiters woken in order` de l'`init` de
-   test.
+   test. Fait en 0.4.39 : notification de fin d'un fil dans la
+   `ThreadSpec` (`SEND`, bits non nuls), signalée quand le fil a fini.
 8. Groupes de budget, `process_set_budget` ; scénario `budget`.
 9. Attente par adresse.
 10. `init` de test et `probe` (sonde de lecture du noyau comprise) ;

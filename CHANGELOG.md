@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.4.39 — 2026-12-08 · « Notification de fin d'un fil »
+
+Jalon 1.5, tâche 7 (suite) : l'écart « notification de fin refusée »
+de la tâche 6 est levé.
+
+- **`silex-cap`** : la `ThreadSpec` désigne une notification de fin
+  (bits 32 à 63 de `handles`, `SEND` exigé, `end_bits` non nuls ; 0 et 0
+  sinon, `InvalidArgument` pour l'un sans l'autre) ; le fil la tient
+  (`T_END_NOTIF`, `T_END_BITS`) et `thread_finished` la signale, puis la
+  relâche.
+- **`init` de test** : la fin des deux fils en attente est attendue par
+  leur notification de fin (au lieu d'une boucle de `thread_yield`) ;
+  ligne `wait: … , thread ends notified`.
+- Mutation : signal retiré de `thread_finished` → le test de l'hôte
+  échoue, `boot` dépasse son délai.
+- Manuel, plan.
+
 ## 0.4.38 — 2026-12-08 · « Notifications, attente avec échéance, repos du cœur »
 
 Jalon 1.5, tâche 7 (première partie).

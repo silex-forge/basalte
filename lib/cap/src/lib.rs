@@ -207,7 +207,11 @@ pub mod layout {
     /// la valeur rendue dans `rdi`.
     pub const T_RESULT: u64 = T_NEXT + 64;
     pub const T_VALUE: u64 = T_NEXT + 72;
-    pub const T_SIZE: u64 = T_NEXT + 80;
+    /// Notification de fin du fil (tenue ; 0 : aucune) et ses bits,
+    /// signalés quand le fil a fini (il ne touche plus sa pile).
+    pub const T_END_NOTIF: u64 = T_NEXT + 80;
+    pub const T_END_BITS: u64 = T_NEXT + 88;
+    pub const T_SIZE: u64 = T_NEXT + 96;
 
     // `Notification` : mot de bits, tête et queue de la liste des fils en
     // attente (ordre d'arrivée).

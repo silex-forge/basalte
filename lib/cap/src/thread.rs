@@ -75,8 +75,9 @@ impl<M: Machine> Kernel<M> {
     /// `fs_base` dans la moitié basse canonique ; tampon de messages : 0,
     /// ou une `Memory` anonyme (ou fenêtre) avec `READ`, `WRITE`, `MAP`,
     /// gardée avec la trame de sa page `message_page`, prise aussitôt ;
-    /// notification de fin : 0 seulement (`NotSupported` : les
-    /// notifications arrivent à la tâche 7), `end_bits` nul. Fil et zone
+    /// notification de fin : 0 (et `end_bits` nul), ou une `Notification`
+    /// avec `SEND` et des bits non nuls, tenue par le fil et signalée à sa
+    /// fin ([`Kernel::thread_finished`]). Fil et zone
     /// XSAVE (`xsave_bytes`) au compte de `proc`. Rend la poignée du fil
     /// chez l'appelant et une référence tenue, que le noyau remplit
     /// (cadre, zone XSAVE) puis met en file.
@@ -107,12 +108,16 @@ impl<M: Machine> Kernel<M> {
         {
             return Err(Error::InvalidArgument);
         }
-        if spec.handles >> 32 != 0 {
-            return Err(Error::NotSupported);
-        }
-        if spec.end_bits != 0 {
+        let end = spec.handles >> 32;
+        if (end == 0) != (spec.end_bits == 0) {
             return Err(Error::InvalidArgument);
         }
+        let end = if end == 0 {
+            0
+        } else {
+            self.find_as(caller, end, ObjectType::Notification, Rights::SEND)?
+                .object
+        };
         let messages = spec.handles & 0xFFFF_FFFF;
         let (msg_mem, msg_frame) = if messages == 0 {
             (0, 0)
@@ -136,6 +141,11 @@ impl<M: Machine> Kernel<M> {
             }
         };
         self.w(t + T_FS_BASE, spec.fs_base);
+        if end != 0 {
+            self.hold(end);
+            self.w(t + T_END_NOTIF, end);
+            self.w(t + T_END_BITS, spec.end_bits);
+        }
         if msg_mem != 0 {
             self.hold(msg_mem);
             self.w(t + T_MSG_MEM, msg_mem);
@@ -226,9 +236,18 @@ impl<M: Machine> Kernel<M> {
     }
 
     /// Le fil `t` a fini (`thread_exit`, sa mort ou celle de son
-    /// processus) : il quitte le compte des fils vivants de son processus
-    /// et sa référence est rendue. Vrai s'il était le dernier.
+    /// processus) : il quitte le compte des fils vivants de son processus,
+    /// sa notification de fin est signalée (il ne touche plus sa pile) et
+    /// sa référence est rendue. Vrai s'il était le dernier.
     pub fn thread_finished(&mut self, t: ThreadRef) -> bool {
+        let end = self.r(t.0 + T_END_NOTIF);
+        if end != 0 {
+            self.w(t.0 + T_END_NOTIF, 0);
+            // Le fil réveillé entre dans la file du cœur 0 (un seul cœur ;
+            // au jalon 1.8, celle de son propre cœur).
+            self.signal(0, end, self.r(t.0 + T_END_BITS));
+            self.release(end);
+        }
         let p = self.r(t.0 + T_PROCESS);
         let left = self.r(p + P_THREADS).saturating_sub(1);
         self.w(p + P_THREADS, left);

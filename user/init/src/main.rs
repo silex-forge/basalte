@@ -430,6 +430,8 @@ fn wait_phase() {
         fail(b"wait: deadline FAILED\n");
     }
     WAIT_ON.store(n, Ordering::SeqCst);
+    // Fin de chaque fil signalée par sa notification de fin (bit 0 ou 1).
+    let done = notification_create().unwrap_or_else(|_| fail(b"wait: create FAILED\n"));
     // La pile du second fil (fini) sert aux deux : 8 pages chacun.
     for i in 0..2 {
         let spec = ThreadSpec {
@@ -437,6 +439,8 @@ fn wait_phase() {
             entry: waiter as *const () as u64,
             stack: STACK_VA + (i + 1) * STACK_PAGES / 2 * 4096,
             arg: i,
+            handles: done << 32,
+            end_bits: 1 << i,
             ..ThreadSpec::default()
         };
         if thread_create(u64::from(INIT_SELF), &spec).is_err() {
@@ -450,15 +454,16 @@ fn wait_phase() {
     if notify(n, 1).is_err() || notify(n, 2).is_err() {
         fail(b"wait: notify FAILED\n");
     }
-    while WAKE_RANK.load(Ordering::SeqCst) < 2 {
-        thread_yield();
+    let mut ended = 0;
+    while ended != 0b11 {
+        ended |= wait(done, u64::MAX).unwrap_or_else(|_| fail(b"wait: end FAILED\n"));
     }
     if WOKEN[0].load(Ordering::SeqCst) != 1 | 1 << 32
         || WOKEN[1].load(Ordering::SeqCst) != 2 | 2 << 32
     {
         fail(b"wait: FAILED (waiters not woken in order of arrival)\n");
     }
-    say(b"wait: deadline never early, waiters woken in order\n");
+    say(b"wait: deadline never early, waiters woken in order, thread ends notified\n");
     // Le cœur s'est reposé pendant l'échéance.
     let root = u64::from(INIT_INTERRUPT_ROOT);
     match system_stats(root, 0) {

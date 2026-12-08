@@ -2798,7 +2798,15 @@ fn thread_create_validates_every_field_of_its_spec() {
                 handles: 7 << 32,
                 ..good
             },
-            Error::NotSupported,
+            Error::InvalidArgument,
+        ),
+        (
+            silex_abi::ThreadSpec {
+                handles: 7 << 32,
+                end_bits: 1,
+                ..good
+            },
+            Error::InvalidHandle,
         ),
         (
             silex_abi::ThreadSpec {
@@ -3160,5 +3168,40 @@ fn a_wake_in_a_more_urgent_band_makes_the_current_thread_yield() {
     for (_, t) in threads {
         k.thread_finished(t);
     }
+    k.put(root);
+}
+
+#[test]
+fn a_thread_signals_its_end_notification_when_it_finishes() {
+    let mut k = kernel(256);
+    let root = k.root();
+    let me = u64::from(silex_abi::INIT_SELF);
+    let n = k.sys_notification_create(&root).unwrap();
+    let recv = k.sys_handle_duplicate(&root, n, RECEIVE, 0, 0).unwrap();
+    let with_end = |h: u64, bits: u64| silex_abi::ThreadSpec {
+        handles: h << 32,
+        end_bits: bits,
+        ..spec(VA, VA + 16 * PAGE)
+    };
+    // `SEND` exigé ; bits nuls refusés.
+    assert_eq!(
+        k.sys_thread_create(&root, me, &with_end(recv, 1), 64).err(),
+        Some(Error::AccessDenied)
+    );
+    assert_eq!(
+        k.sys_thread_create(&root, me, &with_end(n, 0), 64).err(),
+        Some(Error::InvalidArgument)
+    );
+    let (h, t) = k
+        .sys_thread_create(&root, me, &with_end(n, 0b100), 64)
+        .unwrap();
+    // La notification vit tant que le fil la tient, poignées fermées.
+    k.sys_handle_close(&root, n).unwrap();
+    assert_eq!(k.sys_wait(&root, recv, 0), Err(Error::WouldBlock));
+    k.thread_finished(t);
+    assert_eq!(k.sys_wait(&root, recv, 0), Ok(Waited::Bits(0b100)));
+    k.sys_handle_close(&root, recv).unwrap();
+    k.sys_handle_close(&root, h).unwrap();
+    check(&k, &[&root]);
     k.put(root);
 }
