@@ -2260,6 +2260,8 @@ fn messages_phase() {
     }
     departure_check(image, ended);
     multi_check(image, ended);
+    timeout_check();
+    peer_check(image, ended);
     for s in image.iter().filter(|s| s.mem != 0) {
         let _ = handle_close(s.mem);
     }
@@ -2486,6 +2488,135 @@ fn departure_check(image: &[Segment], ended: u64) {
         }
     }
     say(b"destroy: 2 queued callers closed, 2 queued receivers refused\n");
+}
+
+/// `timeout:` : une réception sans appelant, d'échéance 30 ms, rend
+/// `TimedOut` jamais avant l'échéance et au plus 30 ms après (un battement
+/// de retard, plus la marge de l'émulation).
+fn timeout_check() {
+    const DELAY: u64 = 30_000_000;
+    let bad = |what: &[u8]| -> ! {
+        say(b"timeout: FAILED ");
+        fail(what)
+    };
+    let ep = endpoint_create().unwrap_or_else(|_| bad(b"(setup)\n"));
+    let start = clock_now(0).unwrap_or_else(|_| bad(b"(clock)\n"));
+    let got = receive(ep, start + DELAY);
+    let end = clock_now(0).unwrap_or_else(|_| bad(b"(clock)\n"));
+    if got != Err(Error::TimedOut) {
+        bad(b"(result)\n");
+    }
+    if end < start + DELAY {
+        bad(b"(early)\n");
+    }
+    if end > start + 2 * DELAY {
+        bad(b"(late)\n");
+    }
+    let _ = handle_close(ep);
+    say(b"timeout: ok\n");
+}
+
+/// Bit de fin du serveur de `peer:`.
+const END_PEER: u64 = 1 << 5;
+/// Poignée `SEND` (avec `TRANSFER`) de l'`Endpoint` de synchronisation de
+/// `peer:`, que le premier appelant déplace vers le serveur.
+static PEER_SYNC: AtomicU64 = AtomicU64::new(0);
+
+/// Premier appelant de `peer:` (`arg` comme [`calling_worker`]) : déplace
+/// la poignée [`PEER_SYNC`] vers le serveur avec son appel.
+extern "C" fn peer_caller(arg: u64) -> ! {
+    let (ep, slot) = (arg & 0xFFFF_FFFF, (arg >> 32) as usize);
+    let at = worker_va(slot);
+    // SAFETY: tampon de messages de ce fil, projeté RW à `worker_va(slot)`
+    // par `worker` avant sa création.
+    unsafe {
+        ((at + 256) as *mut u32).write_volatile(PEER_SYNC.load(Ordering::SeqCst) as u32);
+        ((at + 272) as *mut u16).write_volatile(0);
+    }
+    worker_done(slot, call(ep, msg_info(0, 1), [slot as u64, 0, 0, 0]))
+}
+
+/// Serveur de `peer:` : reçoit un appel (qui lui apporte une poignée
+/// `SEND` de l'`Endpoint` de synchronisation), puis, sans répondre, appelle
+/// `init` par elle : il est tué là, entre `receive` et `reply`.
+extern "C" fn peer_server(ep: u64) -> ! {
+    if receive(ep, u64::MAX).is_err() {
+        process_exit(1)
+    }
+    let b = buffer_bytes(256, 4);
+    let sync = u64::from(u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+    let _ = call(sync, msg_info(0, 0), [0; 4]);
+    process_exit(2)
+}
+
+/// `peer:` (`PeerClosed`, N6) : le serveur (bande 1), seul détenteur de
+/// `RECEIVE`, tient un appel et un second attend en file quand `init` le
+/// tue par `process_kill`. L'appelant servi reçoit `PeerClosed` (cas (a) :
+/// le fil qui tenait l'appel meurt), l'appelant en file aussi (cas (b) :
+/// la dernière poignée `RECEIVE` fermée par le démontage) ; un appel
+/// suivant échoue aussitôt, et la réponse d'`init` à l'appel du serveur
+/// mort rend `BadState`. Ordre par les bandes : les deux appels d'`init`
+/// (bande 0) sont en file avant que le serveur ne soit élu.
+fn peer_check(image: &[Segment], ended: u64) {
+    let peer = b"peer: FAILED\n";
+    let ep = endpoint_create().unwrap_or_else(|_| fail(peer));
+    let sync = endpoint_create().unwrap_or_else(|_| fail(peer));
+    let send = handle_duplicate(ep, u64::from(Rights::SEND.bits()), 0, 0);
+    let sync_send = handle_duplicate(
+        sync,
+        u64::from((Rights::SEND | Rights::TRANSFER).bits()),
+        0,
+        0,
+    );
+    let (Ok(send), Ok(sync_send)) = (send, sync_send) else {
+        fail(peer)
+    };
+    PEER_SYNC.store(sync_send, Ordering::SeqCst);
+    let (server, server_owned) = message_child(
+        image,
+        ended,
+        END_PEER,
+        ChildRun {
+            entry: peer_server,
+            band: 1,
+            ep,
+            rights: Rights::RECEIVE,
+            threads: 1,
+        },
+    );
+    // Le serveur est désormais le seul détenteur de `RECEIVE`.
+    if handle_close(ep).is_err() {
+        fail(peer);
+    }
+    let callers = [
+        worker(0, peer_caller, send),
+        worker(1, calling_worker, send),
+    ];
+    // Le serveur tient le premier appel et attend sa réponse d'`init`.
+    let deadline = clock_now(0).unwrap_or(0) + 2_000_000_000;
+    if receive(sync, deadline).is_err() || process_kill(server).is_err() {
+        fail(peer);
+    }
+    while wait(ended, deadline).unwrap_or_else(|_| fail(peer)) & END_PEER == 0 {}
+    match process_status(server) {
+        Ok(s) if s.state == PROCESS_DEAD | CAUSE_KILLED << 8 => {}
+        _ => fail(peer),
+    }
+    close_owned(&server_owned);
+    worker_end(0..2, &callers, peer);
+    let closed = Error::PeerClosed.code() + 1;
+    if WORKER_RESULT[..2]
+        .iter()
+        .any(|r| r.load(Ordering::SeqCst) != closed)
+        || call(send, msg_info(0, 0), [0; 4]) != Err(Error::PeerClosed)
+        || reply(msg_info(0, 0), [0; 4]) != Err(Error::BadState)
+    {
+        fail(peer);
+    }
+    for h in [send, sync] {
+        let _ = handle_close(h);
+    }
+    say(b"peer: closed ok\n");
 }
 
 /// Mot `mr0` d'un appel qui arrête un receveur de `multi` : il répond son

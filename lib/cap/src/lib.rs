@@ -280,7 +280,11 @@ pub mod layout {
     /// l'`Endpoint` (une référence).
     pub const E_CALLERS: u64 = 48;
     pub const E_RECEIVING: u64 = 64;
-    pub const E_SIZE: u64 = 80;
+    /// Lien de la liste de congé du cœur (`Kernel::closing`) : `Endpoint`
+    /// dont la dernière poignée `RECEIVE` est fermée, appelants en file à
+    /// congédier (`PeerClosed`, cas (b)).
+    pub const E_CLOSE_NEXT: u64 = 80;
+    pub const E_SIZE: u64 = 88;
 
     // `Thread` : processus tenu, base de `FS`, zone XSAVE (adresse
     // physique, payée par le processus), puis la `TrapFrame` (176 octets)
@@ -479,9 +483,14 @@ pub struct Kernel<M> {
     /// queue.
     pub(crate) revoking: [u64; CPUS],
     pub(crate) revoking_tail: [u64; CPUS],
+    /// `Endpoint` sans détenteur de `RECEIVE` dont des appelants attendent
+    /// en file, chaînées par `E_CLOSE_NEXT` (chacune tenue par la liste),
+    /// congédiés par pas avec le démontage ; et leur queue.
+    pub(crate) closing: [u64; CPUS],
+    pub(crate) closing_tail: [u64; CPUS],
     /// Genre servi par le prochain pas du démontage du cœur : 0 mémoire
-    /// morte, 1 processus mourant, 2 révocation ; tour à tour, un genre
-    /// vide passé.
+    /// morte, 1 processus mourant, 2 révocation, 3 congé ; tour à tour, un
+    /// genre vide passé.
     pub(crate) reap_turn: [u8; CPUS],
     /// Pas de la liste de travail servis par chaque cœur (appels de
     /// [`Kernel::reap`] qui ont servi au moins une unité), lus par
@@ -540,6 +549,8 @@ impl<M: Machine> Kernel<M> {
             dying_tail: [0; CPUS],
             revoking: [0; CPUS],
             revoking_tail: [0; CPUS],
+            closing: [0; CPUS],
+            closing_tail: [0; CPUS],
             reap_turn: [0; CPUS],
             reap_steps: [0; CPUS],
             late_set_asides: [0; CPUS],
@@ -1095,7 +1106,11 @@ impl<M: Machine> Kernel<M> {
         if held >> 16 & 0xFF == ObjectType::Endpoint as u64
             && held & u64::from(Rights::RECEIVE.bits()) != 0
         {
-            self.w(obj + E_RECEIVERS, self.r(obj + E_RECEIVERS) - 1);
+            let receivers = self.r(obj + E_RECEIVERS) - 1;
+            self.w(obj + E_RECEIVERS, receivers);
+            if receivers == 0 {
+                self.close_endpoint(obj);
+            }
         }
         if obj != p {
             let prev = self.r(slot + S_PREV);

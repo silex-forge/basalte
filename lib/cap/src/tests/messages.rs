@@ -932,6 +932,124 @@ fn destroying_an_endpoint_dismisses_its_waiters_by_bounded_steps() {
     k.put(root);
 }
 
+/// `PeerClosed` (b) : la dernière poignée `RECEIVE` fermée, les appelants
+/// en file sont congédiés par pas de la liste de travail (aucun dans
+/// l'appel qui ferme), et un appel qui ne trouve aucun receveur échoue
+/// aussitôt (personne ne pourra plus jamais recevoir).
+#[test]
+fn closing_the_last_receive_handle_dismisses_queued_callers_by_bounded_steps() {
+    let mut k = kernel(4096);
+    let root = k.root();
+    let (ep, obj) = endpoint(&mut k, &root);
+    let send = k.sys_handle_duplicate(&root, ep, SEND, 0, 0).unwrap();
+    let spare = k.sys_handle_duplicate(&root, ep, RECEIVE, 0, 0).unwrap();
+    let n = DESTROY_STEP + 10;
+    for _ in 0..n {
+        let (t, _) = buffered(&mut k, &root, ME);
+        call_blocks(&mut k, &root, t, send, msg(info(0, 0), 0));
+    }
+    // Un détenteur de `RECEIVE` reste : les appelants attendent toujours.
+    k.sys_handle_close(&root, ep).unwrap();
+    settle(&mut k);
+    assert!(k.thread_pick(0).is_none(), "un détenteur de RECEIVE reste");
+    assert_eq!(k.r(obj + E_RECEIVERS), 1);
+    k.sys_handle_close(&root, spare).unwrap();
+    assert_eq!(k.r(obj + E_RECEIVERS), 0);
+    assert!(k.thread_pick(0).is_none(), "aucun congé dans l'appel");
+    // Une unité de travail par appelant congédié.
+    assert!(k.reap(0, DESTROY_STEP), "il en reste");
+    let mut woken = 0;
+    while let Some(t) = k.thread_pick(0) {
+        assert_eq!(
+            k.thread_take_result(&t),
+            Some((Error::PeerClosed.code(), 0))
+        );
+        k.thread_finished(t);
+        woken += 1;
+    }
+    assert_eq!(woken, DESTROY_STEP, "travail borné par pas");
+    settle(&mut k);
+    while let Some(t) = k.thread_pick(0) {
+        assert_eq!(
+            k.thread_take_result(&t),
+            Some((Error::PeerClosed.code(), 0))
+        );
+        k.thread_finished(t);
+        woken += 1;
+    }
+    assert_eq!(woken, n);
+    assert!(!k.endpoint_waiters(obj));
+    // Plus personne ne recevra : un appel échoue aussitôt, sans effet.
+    let (t, _) = buffered(&mut k, &root, ME);
+    assert_eq!(
+        k.sys_call(&root, 0, &t, send, msg(info(0, 0), 0)),
+        Err(Error::PeerClosed)
+    );
+    assert!(!k.endpoint_waiters(obj));
+    k.thread_finished(t);
+    k.sys_handle_close(&root, send).unwrap();
+    settle(&mut k);
+    check(&k, &[&root]);
+    k.put(root);
+}
+
+/// Un receveur en file dont la poignée `RECEIVE` est fermée entre-temps
+/// attend toujours : un appel lui est livré. La destruction de l'`Endpoint`
+/// pendant le congé des appelants ne congédie personne deux fois.
+#[test]
+fn a_queued_receiver_outlives_its_handle_and_destruction_during_the_dismissal_is_safe() {
+    let mut k = kernel(4096);
+    let root = k.root();
+    let (ep, obj) = endpoint(&mut k, &root);
+    let send = k.sys_handle_duplicate(&root, ep, SEND, 0, 0).unwrap();
+    let (server, _) = buffered(&mut k, &root, ME);
+    let s = server.0;
+    receive_blocks(&mut k, &root, server, ep, NO_DEADLINE);
+    k.sys_handle_close(&root, ep).unwrap();
+    assert_eq!(k.r(obj + E_RECEIVERS), 0);
+    let (client, _) = buffered(&mut k, &root, ME);
+    let c = client.0;
+    call_blocks(&mut k, &root, client, send, msg(info(0, 0), 7));
+    let (server, result) = pick_one(&mut k);
+    assert_eq!(server.0, s);
+    assert_eq!(result, Some((SUCCESS_CODE, 0)), "livré au receveur en file");
+    assert_eq!(k.r(s + T_REPLY), c);
+    k.sys_reply(&root, 0, &server, msg(info(0, 0), 0)).unwrap();
+    let (client, result) = pick_one(&mut k);
+    assert_eq!(result, Some((SUCCESS_CODE, 0)));
+    for t in [server, client] {
+        k.thread_finished(t);
+    }
+    // Congé en cours, puis destruction : chaque appelant sort une fois.
+    let (ep2, _) = endpoint(&mut k, &root);
+    let send2 = k
+        .sys_handle_duplicate(&root, ep2, SEND | MANAGE, 0, 0)
+        .unwrap();
+    let n = 2 * DESTROY_STEP;
+    for _ in 0..n {
+        let (t, _) = buffered(&mut k, &root, ME);
+        call_blocks(&mut k, &root, t, send2, msg(info(0, 0), 0));
+    }
+    k.sys_handle_close(&root, ep2).unwrap();
+    k.reap(0, 3);
+    k.sys_object_destroy(&root, send2).unwrap();
+    settle(&mut k);
+    let mut woken = 0;
+    while let Some(t) = k.thread_pick(0) {
+        assert_eq!(
+            k.thread_take_result(&t),
+            Some((Error::PeerClosed.code(), 0))
+        );
+        k.thread_finished(t);
+        woken += 1;
+    }
+    assert_eq!(woken, n);
+    k.sys_handle_close(&root, send).unwrap();
+    settle(&mut k);
+    check(&k, &[&root]);
+    k.put(root);
+}
+
 #[test]
 fn a_reply_to_a_caller_of_an_exhausted_group_sets_it_aside_with_its_reply() {
     let mut k = kernel(2048);
@@ -1038,6 +1156,10 @@ struct Seen {
     deaths_in_exchange: u64,
     reaped_from_wheel: u64,
     direct_switches: u64,
+    /// `Endpoint` entrées dans la liste de congé (dernier `RECEIVE` fermé,
+    /// appelants en file) et appels refusés faute de receveur possible.
+    closed_queues: u64,
+    refused_calls: u64,
 }
 
 impl Seen {
@@ -1055,6 +1177,8 @@ impl Seen {
         self.deaths_in_exchange += o.deaths_in_exchange;
         self.reaped_from_wheel += o.reaped_from_wheel;
         self.direct_switches += o.direct_switches;
+        self.closed_queues += o.closed_queues;
+        self.refused_calls += o.refused_calls;
     }
 }
 
@@ -1095,8 +1219,18 @@ fn exchange_invariants(k: &Kernel<TestMachine>, eps: &[u64], parties: &[Party]) 
             }
             assert_eq!(queue.tail, prev, "queue de la file");
         }
-        // Une référence par fil en file, plus celle du test.
-        assert_eq!(k.r(ep + REFS), held + 1, "références de l'Endpoint");
+        // Une référence par fil en file, plus celle du test, plus celle de
+        // la liste de congé si elle y est (`PeerClosed` (b)) ; des appelants
+        // en file sans détenteur de `RECEIVE` y sont toujours.
+        let closing = closing_list(k).contains(&ep);
+        assert_eq!(
+            k.r(ep + REFS),
+            held + 1 + u64::from(closing),
+            "références de l'Endpoint"
+        );
+        if !q.callers.is_empty() && k.r(ep + E_RECEIVERS) == 0 {
+            assert!(closing, "appelants sans receveur hors du congé");
+        }
     }
     let mut timed = Vec::new();
     for party in parties {
@@ -1133,6 +1267,17 @@ fn exchange_invariants(k: &Kernel<TestMachine>, eps: &[u64], parties: &[Party]) 
     wheel.sort_unstable();
     timed.sort_unstable();
     assert_eq!(wheel, timed, "roue et attentes à échéance");
+}
+
+/// `Endpoint` de la liste de congé du cœur 0, dans l'ordre.
+fn closing_list(k: &Kernel<TestMachine>) -> Vec<u64> {
+    let (mut ep, mut list) = (k.closing[0], Vec::new());
+    while ep != 0 {
+        list.push(ep);
+        ep = k.r(ep + E_CLOSE_NEXT);
+    }
+    assert_eq!(list.last().copied().unwrap_or(0), k.closing_tail[0]);
+    list
 }
 
 /// Un fil du processus de `t` (ou de `t` lui-même, processus) est-il dans
@@ -1176,7 +1321,8 @@ fn reaped_from_wheel(
 }
 
 /// Enfant du test : processus démarré (quota 48) qui tient `SEND` et
-/// `RECEIVE` (avec `TRANSFER`) sur les deux `Endpoint` de la racine.
+/// `RECEIVE` (avec `TRANSFER`) sur les deux `Endpoint` de la racine ;
+/// `SEND` seul sur celle dont la racine a cédé `RECEIVE`.
 fn exchange_child(
     k: &mut Kernel<TestMachine>,
     root: &ProcessRef,
@@ -1188,6 +1334,7 @@ fn exchange_child(
     for (g, &ep) in granted.iter_mut().zip(&eps) {
         *g = k
             .sys_process_grant(root, h, ep, SEND | RECEIVE | TRANSFER)
+            .or_else(|_| k.sys_process_grant(root, h, ep, SEND | TRANSFER))
             .unwrap_or(0);
     }
     k.sys_process_start(root, 0, h).unwrap();
@@ -1307,7 +1454,7 @@ fn state_digest(k: &Kernel<TestMachine>, current: Option<&ThreadRef>) -> u64 {
         k.ticks,
         (k.reaping, k.reaping_tail, k.dying, k.dying_tail),
         (k.revoking, k.revoking_tail, k.reap_turn, k.reap_steps),
-        k.late_set_asides,
+        (k.closing, k.closing_tail, k.late_set_asides),
         k.outstanding(),
         current.map(|t| t.0),
         k.machine.events.len(),
@@ -1326,7 +1473,9 @@ fn state_digest(k: &Kernel<TestMachine>, current: Option<&ThreadRef>) -> u64 {
 /// `reply`, `reply_receive`, battements, cession, fin de fil ou de
 /// processus, `process_kill` (démontage parfois servi aussitôt, sans
 /// battement), poignées fermées, destruction d'une
-/// `Endpoint` remplacée par une neuve, nouveaux fils, enfants remplacés.
+/// `Endpoint` remplacée par une neuve, `RECEIVE` cédé par la racine (les
+/// enfants, seuls détenteurs, congédient en fermant ou en mourant),
+/// nouveaux fils, enfants remplacés.
 /// Chaque appelant envoie son identité (adresse de son fil) en `mr0` et
 /// dans ses octets ; chaque serveur la renvoie en `mr0` de sa réponse :
 /// une réponse reçue par un autre fil que son appelant est vue. Invariants
@@ -1374,6 +1523,7 @@ fn exchange(seed: u64, steps: usize, mode: Mode) -> (Seen, Vec<u64>) {
     for _ in 0..steps {
         let r = rng.next();
         let pick = (r >> 8) as usize;
+        let closing_before = k.closing_tail[0];
         match r % 32 {
             0..=5 => {
                 if current.is_none() {
@@ -1416,7 +1566,12 @@ fn exchange(seed: u64, steps: usize, mode: Mode) -> (Seen, Vec<u64>) {
                                 k.sys_handle_close(&a.p, sent).unwrap();
                             }
                         }
-                        Err(_) => current = Some(t),
+                        Err(e) => {
+                            if e == Error::PeerClosed {
+                                seen.refused_calls += 1;
+                            }
+                            current = Some(t);
+                        }
                     }
                 }
             }
@@ -1533,6 +1688,17 @@ fn exchange(seed: u64, steps: usize, mode: Mode) -> (Seen, Vec<u64>) {
                     objs.push(obj);
                     eps[slot] = h;
                     parties[0].eps = eps;
+                } else if pick % 16 == 4 {
+                    // La racine cède `RECEIVE` (elle garde de quoi détruire
+                    // et transmettre) : les enfants en restent les seuls
+                    // détenteurs, leur fermeture ou leur mort congédie les
+                    // appelants en file (`PeerClosed` (b)).
+                    let all = SEND | MANAGE | DUP | TRANSFER;
+                    if let Ok(h) = k.sys_handle_duplicate(&root, eps[slot], all, 0, 0) {
+                        k.sys_handle_close(&root, eps[slot]).unwrap();
+                        eps[slot] = h;
+                        parties[0].eps = eps;
+                    }
                 }
             }
             27..=29 => {
@@ -1566,6 +1732,9 @@ fn exchange(seed: u64, steps: usize, mode: Mode) -> (Seen, Vec<u64>) {
             let t = current.take().unwrap();
             holds.remove(&t.0);
             k.thread_finished(t);
+        }
+        if k.closing_tail[0] != 0 && k.closing_tail[0] != closing_before {
+            seen.closed_queues += 1;
         }
         exchange_invariants(&k, &objs, &parties);
         assert_eq!(k.finish_refusals(), 0, "fil fini deux fois");
@@ -1615,8 +1784,8 @@ fn exchange(seed: u64, steps: usize, mode: Mode) -> (Seen, Vec<u64>) {
 
 /// Entrelacements aléatoires des messages : sur l'hôte, 48 graines de
 /// 2 000 pas ; sous Miri, une séquence de 1 200 pas choisie sur l'hôte.
-/// Chaque issue d'un échange au moins six fois (sous Miri, la sortie de la
-/// roue par la mort au moins une fois : la plus rare).
+/// Chaque issue d'un échange au moins six fois (sous Miri, les trois plus
+/// rares au moins une fois).
 #[test]
 fn random_exchanges_keep_queues_reply_slots_and_the_wheel_consistent() {
     let (seeds, steps): (Vec<u64>, usize) = if cfg!(miri) {
@@ -1645,8 +1814,15 @@ fn random_exchanges_keep_queues_reply_slots_and_the_wheel_consistent() {
             "receveurs à échéance sortis de la roue par leur mort",
             all.reaped_from_wheel,
         ),
+        (
+            "files congédiées (dernier RECEIVE fermé)",
+            all.closed_queues,
+        ),
+        ("appels refusés sans receveur", all.refused_calls),
     ] {
-        let least = if cfg!(miri) && what.starts_with("receveurs") {
+        // Sous Miri, les trois issues les plus rares au moins une fois.
+        let rare = ["receveurs", "files congédiées", "réceptions refaites"];
+        let least = if cfg!(miri) && rare.iter().any(|r| what.starts_with(r)) {
             1
         } else {
             6
@@ -1655,10 +1831,11 @@ fn random_exchanges_keep_queues_reply_slots_and_the_wheel_consistent() {
     }
 }
 
-/// Graine de la séquence exécutée sous Miri (choisie sur l'hôte : chaque
-/// issue au moins six fois en 1 200 pas, la sortie de la roue par la mort
-/// une fois ; la seule des graines 1 à 80).
-const EXCHANGE_MIRI_SEED: u64 = 54;
+/// Graine de la séquence exécutée sous Miri (choisie sur l'hôte parmi les
+/// graines 1 à 2 400 : chaque issue au moins six fois en 1 200 pas, sauf
+/// la sortie de la roue par la mort (1), les files congédiées (2) et les
+/// réceptions refaites (4) ; aucune graine ne les porte toutes à six).
+const EXCHANGE_MIRI_SEED: u64 = 1566;
 
 /// Chemin rapide équivalent au chemin lent (tâche 3) : les mêmes séquences
 /// aléatoires, le fil qui attend remplacé aussitôt (comme par le

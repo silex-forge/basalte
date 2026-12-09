@@ -89,7 +89,9 @@ impl<M: Machine> Kernel<M> {
     /// du transfert est rendu à l'appelant, le receveur continue
     /// d'attendre sans rien voir), il est mis en file du cœur `cpu`, et
     /// l'appelant attend sa réponse ; sinon l'appelant attend en file, son
-    /// message dans ses registres et son tampon. Rend l'attente à faire.
+    /// message dans ses registres et son tampon, ou, si plus personne ne
+    /// tient `RECEIVE`, l'appel échoue aussitôt (`PeerClosed`, cas (b)).
+    /// Rend l'attente à faire.
     pub fn sys_call(
         &mut self,
         caller: &ProcessRef,
@@ -108,6 +110,11 @@ impl<M: Machine> Kernel<M> {
         let ep = cap.object;
         let r = self.queues_of(ep).receivers.head;
         if r == 0 {
+            if self.r(ep + E_RECEIVERS) == 0 {
+                // Plus aucun détenteur de `RECEIVE`, ni receveur en file :
+                // personne ne recevra jamais (cas (b) de `PeerClosed`).
+                return Err(Error::PeerClosed);
+            }
             // Le message attend avec l'appelant : ses registres, rangés dans
             // son cadre (déjà là depuis l'entrée de l'appel ; écrits ici
             // pour ne dépendre que de ce qui a été validé).
@@ -405,6 +412,49 @@ impl<M: Machine> Kernel<M> {
     pub(crate) fn endpoint_waiters(&self, ep: u64) -> bool {
         let q = self.queues_of(ep);
         !q.callers.is_empty() || !q.receivers.is_empty()
+    }
+
+    /// `ep` n'a plus de détenteur de `RECEIVE` (le compte ne remonte jamais :
+    /// un droit ne s'obtient que d'une poignée qui le porte) : ses appelants
+    /// en file, s'il y en a, seront congédiés avec `PeerClosed` par pas de
+    /// la liste de travail du cœur 0 (un seul cœur jusqu'au jalon 1.8), qui
+    /// tient `ep` jusqu'au dernier. Aucun appelant n'y entre plus
+    /// ([`Kernel::sys_call`]). Les receveurs en file attendent toujours.
+    pub(crate) fn close_endpoint(&mut self, ep: u64) {
+        if self.queues_of(ep).callers.is_empty() {
+            return;
+        }
+        self.hold(ep);
+        self.w(ep + E_CLOSE_NEXT, 0);
+        let tail = self.closing_tail[0];
+        if tail == 0 {
+            self.closing[0] = ep;
+        } else {
+            self.w(tail + E_CLOSE_NEXT, ep);
+        }
+        self.closing_tail[0] = ep;
+    }
+
+    /// Un pas du congé du cœur `cpu` : l'appelant le plus ancien de la
+    /// première `Endpoint` de la liste reçoit `PeerClosed` ; sans appelant
+    /// de plus (ou déjà tous sortis, par la destruction), elle quitte la
+    /// liste, relâchée.
+    pub(crate) fn close_step(&mut self, cpu: usize) {
+        let ep = self.closing[cpu];
+        let c = self.queues_of(ep).callers.head;
+        if c != 0 {
+            self.leave_endpoint(cpu, c);
+            self.wake_with(cpu, c, Error::PeerClosed.code(), 0);
+        }
+        if self.queues_of(ep).callers.is_empty() {
+            let next = self.r(ep + E_CLOSE_NEXT);
+            self.closing[cpu] = next;
+            if next == 0 {
+                self.closing_tail[cpu] = 0;
+            }
+            self.w(ep + E_CLOSE_NEXT, 0);
+            self.release(ep);
+        }
     }
 
     /// Un fil de plus sorti de la file de `ep`, détruite : un appelant avec

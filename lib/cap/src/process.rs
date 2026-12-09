@@ -169,20 +169,25 @@ impl<M: Machine> Kernel<M> {
 
     /// Sert au plus `budget` unités de la liste de travail du cœur `cpu`,
     /// une unité à la fois, tour à tour entre mémoires mortes (un pas de
-    /// leur libération), processus mourants (un pas de leur démontage) et
-    /// objets détruits (une poignée révoquée), chacune servie dans l'ordre
+    /// leur libération), processus mourants (un pas de leur démontage),
+    /// objets détruits (une poignée révoquée) et `Endpoint` sans détenteur
+    /// de `RECEIVE` (un appelant congédié), chacune servie dans l'ordre
     /// d'arrivée ; vrai s'il en reste.
     pub fn reap(&mut self, cpu: usize, budget: u64) -> bool {
         let mut left = budget;
         while left > 0 {
             let (mem, p, obj) = (self.dying[cpu], self.reaping[cpu], self.revoking[cpu]);
-            let present = [mem != 0, p != 0, obj != 0];
+            let present = [mem != 0, p != 0, obj != 0, self.closing[cpu] != 0];
             let turn = usize::from(self.reap_turn[cpu]);
-            let Some(kind) = (0..3).map(|i| (turn + i) % 3).find(|&k| present[k]) else {
+            let Some(kind) = (0..4).map(|i| (turn + i) % 4).find(|&k| present[k]) else {
                 break;
             };
-            self.reap_turn[cpu] = ((kind + 1) % 3) as u8;
+            self.reap_turn[cpu] = ((kind + 1) % 4) as u8;
             left -= 1;
+            if kind == 3 {
+                self.close_step(cpu);
+                continue;
+            }
             if kind == 2 {
                 // Suivant lu avant le pas : la fin de la révocation remet le
                 // lien à zéro (et peut le reprendre pour la liste d'attente).
@@ -224,7 +229,10 @@ impl<M: Machine> Kernel<M> {
             self.reap_steps[cpu] += 1;
         }
         self.drain();
-        self.reaping[cpu] != 0 || self.dying[cpu] != 0 || self.revoking[cpu] != 0
+        self.reaping[cpu] != 0
+            || self.dying[cpu] != 0
+            || self.revoking[cpu] != 0
+            || self.closing[cpu] != 0
     }
 
     /// Pas de la liste de travail servis par le cœur `cpu` (au moins une

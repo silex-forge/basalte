@@ -206,6 +206,40 @@ table de poignées pour un transfert, débitée au receveur.
     la révocation et l'appelant libéré par la fin d'un fil entrent dans la
     file du cœur 0.
 
+- **Précisions de la tâche 4 (0.5.11)** :
+  - Cas (b) : le compte `E_RECEIVERS` tombe à 0 dans `remove_slot`
+    (fermeture, déplacement qui retire `RECEIVE`, livraison à un
+    mourant, démontage, révocation) ; il ne remonte jamais (un droit ne
+    s'obtient que d'une poignée qui le porte, et un déplacement insère
+    avant de retirer). Si des appelants attendent, l'`Endpoint` entre
+    dans une **liste de congé** du cœur 0 (lien `E_CLOSE_NEXT`, la liste
+    tient une référence), quatrième genre de la liste de travail du
+    démontage (`reap`, tour à tour) : un appelant congédié (`PeerClosed`)
+    par unité, l'`Endpoint` relâchée après le dernier. Rien n'est congédié
+    dans l'appel qui ferme (travail borné, O(1)) ; au plus un battement de
+    retard, comme le démontage.
+  - Sort d'un `call` sur une `Endpoint` sans détenteur de `RECEIVE` :
+    s'il ne trouve aucun receveur en file, `PeerClosed` aussitôt (après
+    tous les contrôles de droits, `info` et tampon) ; un receveur déjà en
+    file dont la poignée a été fermée depuis attend toujours et reçoit
+    l'appel.
+  - Une destruction pendant le congé ne congédie personne deux fois :
+    chaque pas reprend la tête de la file réelle.
+  - `peer:` couvre (a) par `process_kill` (le fil serveur, tué en
+    attendant la réponse d'`init` à son propre appel, finit : son appelant
+    reçoit `PeerClosed`) et (b) (le serveur était le seul détenteur de
+    `RECEIVE` : l'appelant en file reçoit `PeerClosed` par la liste de
+    congé, un appel suivant échoue aussitôt) ; la réponse d'`init` au
+    serveur mort rend `BadState`. `timeout:` : `receive` d'échéance
+    30 ms, `TimedOut` entre 30 et 60 ms.
+  - Entrelacement aléatoire : la racine cède parfois `RECEIVE` (elle garde
+    `SEND`, `MANAGE`, `DUPLICATE`, `TRANSFER`) ; invariant ajouté : des
+    appelants en file sans détenteur de `RECEIVE` sont dans la liste de
+    congé. Graine de Miri refaite (1566) : les trois issues les plus rares
+    (sortie de la roue par la mort, files congédiées, réceptions refaites)
+    au moins une fois sous Miri, aucune graine de 1 à 2 400 ne les portant
+    toutes à six en 1 200 pas.
+
 ### Chemin rapide (6.3 et 4.3)
 
 - `call` qui trouve un receveur en attente, **dont la bande est au moins
@@ -438,7 +472,7 @@ processeur AMD qui reçoit l'IBPB à chaque entrée (`ret ibpb-entry`,
    `PeerClosed` (a) et (c), qu'exigent les sorties d'attente.
 3. Chemin rapide ; `multi:` (N19).
 4. `PeerClosed` (b) ; `timeout:`, `peer:` (échéances et cas (a), (c) :
-   tâche 2).
+   tâche 2). Fait (0.5.11).
 5. `silex-interleave` (explorateur, modes SC et x86-TSO, ses propres
    tests sur des modèles classiques : Peterson correct en SC et faux en
    TSO) ; `notification_bind`, `interrupt_bind`, `interrupt_ack`,
