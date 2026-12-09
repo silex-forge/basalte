@@ -2258,6 +2258,65 @@ fn mapping_into_another_process_needs_manage() {
     // Le processus lui-même, par sa poignée de soi (`READ | MAP`).
     let own = k.sys_memory_create(&cp, 1, 0, 0).unwrap();
     k.sys_memory_map(&cp, 1, own, VA + PAGE, 0, 1, R).unwrap();
+    // Relecture du jalon 1.5 (mémoire, M1) : retirer ou changer une partie
+    // d'une projection d'un autre processus la coupe, enregistrement payé
+    // par lui : `MANAGE` exigé ; sans coupe, `MAP` suffit.
+    let four = k.sys_memory_create(&root, 4, 0, 0).unwrap();
+    k.sys_memory_map(&root, child, four, VA + 16 * PAGE, 0, 4, R)
+        .unwrap();
+    let account = k.account(&cp);
+    assert_eq!(
+        k.sys_memory_unmap(&root, map_only, VA + 17 * PAGE, 1),
+        Err(Error::AccessDenied)
+    );
+    assert_eq!(
+        k.sys_memory_protect(&root, map_only, VA + 17 * PAGE, 1, R),
+        Err(Error::AccessDenied)
+    );
+    assert_eq!(k.account(&cp), account, "rien débité");
+    assert_eq!(
+        k.sys_memory_unmap(&root, map_only, VA + 16 * PAGE, 4),
+        Ok(4)
+    );
+    // Le processus lui-même coupe ses projections avec `MAP`.
+    k.sys_memory_map(&cp, 1, own, VA + 32 * PAGE, 0, 1, R)
+        .unwrap();
+    k.put(cp);
+}
+
+/// Relecture du jalon 1.5 (mémoire, M2) : `memory_unmap` ne coupe qu'à
+/// l'arrêt de son parcours borné ; table pleine, une coupe inutile à `end`
+/// ne fait plus échouer l'appel.
+#[test]
+fn unmap_cuts_at_its_stop_not_at_the_end_of_the_range() {
+    let mut k = kernel(4096);
+    let root = k.root();
+    let me = u64::from(silex_abi::INIT_SELF);
+    let pages = 600;
+    let big = k.sys_memory_create(&root, pages, 0, 0).unwrap();
+    k.sys_memory_map(&root, me, big, VA, 0, pages, R | W)
+        .unwrap();
+    touch(&mut k, &root, VA, pages, R | W);
+    let two = k.sys_memory_create(&root, 2, 0, 0).unwrap();
+    k.sys_memory_map(&root, me, two, VA + pages * PAGE, 0, 2, R)
+        .unwrap();
+    let one = k.sys_memory_create(&root, 1, 0, 0).unwrap();
+    let max = silex_uspace::MAX_MAPPINGS;
+    for i in 0..max - 2 {
+        k.sys_memory_map(&root, me, one, VA + (pages + 8 + 2 * i) * PAGE, 0, 1, R)
+            .unwrap();
+    }
+    assert_eq!(k.map_count(root.0), max);
+    // Fin au milieu de la projection de deux pages ; le parcours s'arrête
+    // bien avant (pages présentes au-delà du budget).
+    let n = k.sys_memory_unmap(&root, me, VA, pages + 1).unwrap();
+    assert!(n < pages, "{n} pages");
+    assert_eq!(
+        k.map_count(root.0),
+        max,
+        "aucune coupe à la fin de la plage"
+    );
+    check(&k, &[&root]);
 }
 
 /// M2 : une projection retirée rend les tables devenues vides ; répétée à
@@ -3248,6 +3307,38 @@ fn a_seal_takes_at_most_512_pages_per_call_and_maps_nothing_until_done() {
 /// scellait chaque mémoire de la plage avec sa propre borne, soit jusqu'à
 /// 512 pages par mémoire en un appel. Le budget est commun à l'appel :
 /// au plus 512 scellements, `WouldBlock` à épuisement, puis reprise.
+/// Relecture du jalon 1.5 (mémoire, M7) : une mémoire scellée en partie
+/// (`M_SEALED_UPTO` au milieu, taille non multiple de 512) meurt en ne
+/// descellant que les trames scellées (descellement d'une autre trame :
+/// panique de la machine de test), et toutes le sont.
+#[test]
+fn a_partly_sealed_memory_unseals_exactly_its_sealed_frames_at_death() {
+    let pages = 700;
+    let mut k = kernel(pages as usize + 128);
+    let root = k.root();
+    let me = u64::from(silex_abi::INIT_SELF);
+    let m = k.sys_memory_create(&root, pages, 0, 0).unwrap();
+    k.sys_memory_map(&root, me, m, VA, 0, pages, R).unwrap();
+    // Toutes les pages ont leur trame ; seules les 512 premières sont
+    // scellées.
+    touch(&mut k, &root, VA, pages, R);
+    assert_eq!(
+        k.sys_memory_protect(&root, me, VA, pages, R | X),
+        Err(Error::WouldBlock)
+    );
+    assert_eq!(k.machine.sealed.len(), 512);
+    let mut done = 0;
+    while done < pages {
+        done += k
+            .sys_memory_unmap(&root, me, VA + done * PAGE, pages - done)
+            .unwrap();
+    }
+    k.sys_handle_close(&root, m).unwrap();
+    settle(&mut k);
+    assert!(k.machine.sealed.is_empty(), "trames restées scellées");
+    check(&k, &[&root]);
+}
+
 /// Fins de pas de sceau vues par la machine.
 fn seal_ends(k: &Kernel<TestMachine>) -> usize {
     k.machine

@@ -359,7 +359,10 @@ sans KVM ; chiffres sous KVM consignés dans le guide du développeur.)
   une projection paresseuse n'écrit aucune entrée de page, sa longueur
   n'est bornée que par l'espace utilisateur ; ce qui est borné par appel,
   c'est le travail : au plus 512 entrées de page écrites ou effacées et
-  au plus 512 pages de tables parcourues ; `memory_protect` et
+  au plus 512 pages de tables parcourues (coût réel, constant : jusqu'à
+  environ 1 M lectures de mots avec la relecture des tables vidées, et
+  un passage sur au plus 4 096 projections ; doc de `walk`, 0.4.71) ;
+  `memory_protect` et
   `memory_unmap` d'une plage plus longue s'arrêtent à cette borne et
   rendent le nombre de pages traitées, l'appelant reprend à la suite ; les projections d'un
   processus sont rangées dans une table triée par adresse (fait en

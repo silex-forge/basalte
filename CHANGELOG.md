@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.4.71 — 2026-12-09 · « Coupes payées par qui les autorise »
+
+Relecture du jalon 1.5, partie 2 (mémoire), mineurs M1, M2, M3, M6 et M7 :
+
+- M1 : `memory_unmap` et `memory_protect` sur un autre processus exigent `MANAGE` dès qu'une projection doit être coupée (enregistrement débité à la cible), comme `memory_map` ; `MAP` suffit sans coupe.
+- M2 : `memory_unmap` ne coupe plus à `end` : seule la coupe à `va` prend un enregistrement, la dernière projection touchée garde ses pages d'après l'arrêt par `trim_front`. Sur table pleine, un appel dont le parcours s'arrête avant `end` n'échoue plus en `Exhausted`.
+- M3 : coût réel d'un appel (lectures de tables, passages sur les projections) documenté dans `walk` et le plan.
+- M6 : la règle « aucune invalidation après une faute » cite le SDM (vol. 3A, 4.10.2.3 et 4.10.3.1).
+- M7 : tests de l'hôte (coupe sans `MANAGE` refusée sans rien débiter ; table pleine ; mémoire de 700 pages scellée sur 512 qui meurt en ne descellant que ses trames scellées, mutation vue en échec).
+- Plan, conception et manuel de référence à jour.
+
 ## 0.4.70 — 2026-12-09 · « Démontage dans l'ordre des morts, recharges tournantes »
 
 Relecture du jalon 1.5, partie 2 (processus), mineurs M1, M2, M5 et M8 :

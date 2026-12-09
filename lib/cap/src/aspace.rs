@@ -128,6 +128,15 @@ impl<M: Machine> Kernel<M> {
     /// parcourue, ou une entrée absente d'un niveau supérieur sautée avec
     /// tout ce qu'elle couvrirait). Rend l'adresse où le parcours s'arrête
     /// (`end` s'il est fini) ; il avance toujours d'au moins une page.
+    ///
+    /// Coût réel (relecture du jalon 1.5, mémoire, M3), constant mais
+    /// au-delà de « 512 » : une table de niveau 1 se lit en entier même
+    /// vide (512 mots), soit au plus 512 × 512 lectures ; `prune_at` à
+    /// chaque fin de table relit jusqu'à 3 × 512 mots, soit au plus
+    /// 512 × 2 048 ≈ 1 M lectures pour `memory_unmap` ; s'y ajoutent, sur
+    /// au plus `MAX_MAPPINGS` (4 096) projections, `drop_mapping` (unmap),
+    /// `executable` et `coalesce` (protect). Aucun de ces termes ne dépend
+    /// d'une valeur de l'appelant au-delà de ces bornes.
     fn walk(
         &mut self,
         p: u64,
@@ -163,6 +172,27 @@ impl<M: Machine> Kernel<M> {
             table_done(self, va - PAGE);
         }
         va.min(end)
+    }
+
+    /// Une projection de `p` contient-elle `at` strictement (une coupe à
+    /// `at` prendrait un enregistrement payé par `p`) ?
+    fn cuts(&self, p: u64, at: u64) -> bool {
+        let i = self.map_lower_bound(p, at);
+        i > 0 && {
+            let rec = self.map_at(p, i - 1);
+            self.r(rec + MAP_START) < at && self.map_end(rec) > at
+        }
+    }
+
+    /// Les coupes à `va` et à `stop` d'un appel de `caller` sur les
+    /// projections de `p` : `MANAGE` exigé sur `proc` quand `p` n'est pas
+    /// l'appelant (elles débitent son compte, comme `memory_map` ;
+    /// relecture du jalon 1.5, mémoire, M1).
+    fn may_cut(&self, caller: u64, proc: u64, p: u64, va: u64, stop: u64) -> Result<(), Error> {
+        if p != caller && (self.cuts(p, va) || self.cuts(p, stop)) {
+            self.target(caller, proc, Rights::MANAGE)?;
+        }
+        Ok(())
     }
 
     /// Coupe en deux la projection de `p` qui contient `at` strictement
@@ -212,9 +242,12 @@ impl<M: Machine> Kernel<M> {
     /// `AccessDenied` ; sans quota pour une table : `QuotaExceeded`. Le
     /// répartiteur fait mourir le processus sur toute erreur.
     ///
-    /// Aucune invalidation : une entrée absente n'est jamais gardée en
-    /// TLB, et la faute a retiré toute traduction de cette adresse (SDM
-    /// vol. 3A, chapitre 4.10 ; écrit de mémoire, section à vérifier).
+    /// Aucune invalidation : le processeur ne garde en TLB aucune
+    /// traduction dont une entrée n'est pas présente (SDM vol. 3A,
+    /// 4.10.2.3), ni en cache des structures de pagination une entrée
+    /// absente (4.10.3.1) ; la page était absente, rien ne la traduit. Avec
+    /// les tables isolées, la même règle vaut pour la vue utilisateur, sous
+    /// l'autre PCID.
     pub fn user_fault(&mut self, p: &ProcessRef, va: u64, access: u64) -> Result<(), Error> {
         let p = self.live(p)?;
         if self.r(p + P_ASPACE) == 0 || !(USER_START..USER_END).contains(&va) {
@@ -467,11 +500,15 @@ impl<M: Machine> Kernel<M> {
         let caller = self.live(caller)?;
         let p = self.target(caller, proc, Rights::MAP)?;
         let end = user_range(va, pages)?;
-        // Les projections coupées par une borne de la plage le sont
-        // d'abord : celles qui commencent dans la plage, `[lo, …)`, n'en
-        // sortent plus.
+        // La projection coupée par `va` l'est d'abord (seule coupe, payée
+        // par `p` : `MANAGE` exigé pour un autre processus) ; celles qui
+        // commencent dans la plage, `[lo, …)`, n'en sortent plus. Aucune
+        // coupe à `end` (relecture du jalon 1.5, mémoire, M2) : la dernière
+        // projection touchée garde ses pages d'après l'arrêt du parcours
+        // par `trim_front`, sans enregistrement neuf, que ce parcours
+        // atteigne `end` ou s'arrête avant.
+        self.may_cut(caller, proc, p, va, va)?;
         self.split_at(p, va)?;
-        self.split_at(p, end)?;
         let lo = self.map_lower_bound(p, va);
         let root = self.r(p + P_ASPACE);
         let stop = self.walk(
@@ -557,6 +594,10 @@ impl<M: Machine> Kernel<M> {
         if covered != pages {
             return Err(Error::InvalidArgument);
         }
+        // Jusqu'où va le travail de cet appel (parcours à vide), et le droit
+        // de couper, avant tout effet.
+        let stop = self.walk(p, va, end, |_, _, _| {}, |_, _| {});
+        self.may_cut(caller, proc, p, va, stop)?;
         // Un seul budget de sceau pour tout l'appel, quel que soit le nombre
         // de mémoires de la plage : épuisé, `WouldBlock` avant toute
         // écriture d'entrée ; l'appel suivant reprend où le sceau en est.
@@ -566,9 +607,8 @@ impl<M: Machine> Kernel<M> {
                 self.seal(self.r(self.map_at(p, i) + MAP_MEM), &mut budget)?;
             }
         }
-        // Jusqu'où va le travail de cet appel, puis les projections coupées
-        // à ses bornes : chacune garde un seul accès.
-        let stop = self.walk(p, va, end, |_, _, _| {}, |_, _| {});
+        // Les projections coupées à ses bornes : chacune garde un seul
+        // accès.
         self.split_at(p, va)?;
         self.split_at(p, stop)?;
         let write = access & ACCESS_WRITE != 0;

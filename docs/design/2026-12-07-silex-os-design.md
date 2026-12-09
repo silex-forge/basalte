@@ -481,8 +481,8 @@ laisse son numéro vide.
 | 10 | `memory_create` | pages, drapeaux (0), compte (`Process`, 0 = soi) | `rdi` h | `MANAGE` sur le compte désigné | 1.4 |
 | 11 | `memory_derive` | h, décalage (pages), pages, droits, cache (0 `UC`/défaut, 1 `WC`) | `rdi` h | `DUPLICATE` ; `WC` sur `Device` seulement | 1.4 |
 | 12 | `memory_map` | proc, mem, adresse, décalage (pages), pages (≤ `MAX_MAP_PAGES` = 512 en 1.4 ; en 1.5, longueur libre pour une mémoire anonyme ou une fenêtre, dont aucune entrée n'est écrite : pages prises à la faute ; ≤ 512 pour les autres genres, présents dès le retour), accès (R 1, W 2, X 4) | — | `MAP` sur les deux, et `MANAGE` sur proc s'il n'est pas l'appelant ; accès ⊆ `READ`/`WRITE`/`EXECUTE` de mem | 1.4 (X : 1.5) |
-| 13 | `memory_unmap` | proc, adresse, pages (≤ 512 en 1.4 ; en 1.5, longueur libre, travail borné à 512 entrées, pages traitées rendues) | — | `MAP` sur proc | 1.4 |
-| 14 | `memory_protect` | proc, adresse, pages (≤ 512 en 1.4 ; en 1.5, comme `memory_unmap`), accès | — | `MAP` sur proc ; ≤ droits de la projection | 1.4 (X : 1.5) |
+| 13 | `memory_unmap` | proc, adresse, pages (≤ 512 en 1.4 ; en 1.5, longueur libre, travail borné à 512 entrées, pages traitées rendues) | — | `MAP` sur proc ; `MANAGE` si proc n'est pas l'appelant et qu'une projection est coupée (0.4.71) | 1.4 |
+| 14 | `memory_protect` | proc, adresse, pages (≤ 512 en 1.4 ; en 1.5, comme `memory_unmap`), accès | — | `MAP` sur proc ; `MANAGE` si proc n'est pas l'appelant et qu'une projection est coupée (0.4.71) ; ≤ droits de la projection | 1.4 (X : 1.5) |
 | 15 | `memory_physical` | h | `rdi` adresse physique | `DMA` | 1.4 |
 | 20 | `process_create` | quota (pages), bande, notification de fin (0 = aucune), bits | `rdi` h | bande ≥ celle de l'appelant ; `SEND` sur la notification | 1.4 (notification : 1.5) |
 | 21 | `process_grant` | proc, h, droits | `rdi` indice chez l'enfant | `MANAGE` sur proc (`Created`) ; `DUPLICATE` sur h ; h ne désigne pas un autre processus `Created` (`BadState`, 0.4.69) | 1.5 |
@@ -2226,6 +2226,18 @@ client avant 1.6.
     rechargés au même battement sans rien recevoir sont réinscrits avant
     ceux qui ont reçu : ils passent en tête au battement suivant. M8,
     `RunQueues::append`, sans appelant, retiré.
+  - *Projections d'un autre processus* (0.4.71, relecture mémoire) : M1,
+    `memory_unmap` et `memory_protect` avec `MAP` seul coupaient des
+    projections d'un autre processus, enregistrements payés par lui ;
+    `MANAGE` est exigé dès qu'une coupe est nécessaire (comme
+    `memory_map`), `MAP` suffit sans coupe. M2, `memory_unmap` coupait à
+    `end` même quand son parcours borné s'arrêtait avant (coupe inutile,
+    `Exhausted` sur table pleine) ; il ne coupe plus qu'à `va`, la
+    dernière projection touchée gardant ses pages d'après l'arrêt par
+    `trim_front`, sans enregistrement neuf. M3, coût réel d'un appel
+    documenté (`walk`, plan). M6, la règle « aucune invalidation après une
+    faute » cite le SDM (4.10.2.3, 4.10.3.1). M7, tests ajoutés (coupe
+    sans `MANAGE`, table pleine, mémoire scellée en partie qui meurt).
   - *Pages de l'arène jamais remises à zéro* (0.4.0) : une plage dérivée
     pour un pilote, rendue puis dérivée pour un autre, montrait les
     tampons du premier. Décision : toute dérivation depuis la racine de
