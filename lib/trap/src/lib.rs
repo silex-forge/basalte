@@ -376,9 +376,20 @@ pub const KERNEL_CODE_SELECTOR: u16 = 0x08;
 /// Sélecteur des données du noyau (entrée 2) : `SYSCALL` charge
 /// `SS = STAR[47:32] + 8`, juste après le code du noyau.
 pub const KERNEL_DATA_SELECTOR: u16 = 0x10;
-/// Base des sélecteurs de `SYSRET` (`STAR[63:48]`) : `SYSRET` vers le mode
-/// 64 bits charge `SS = base + 8` et `CS = base + 16`, niveau 3 forcé.
+/// Base des sélecteurs de `SYSRET` (`STAR[63:48]`), sans RPL : `SYSRET`
+/// vers le mode 64 bits charge `SS = base + 8` et `CS = base + 16` ; voir
+/// [`star`] pour le RPL.
 pub const SYSRET_BASE_SELECTOR: u16 = 0x10;
+
+/// Valeur du MSR `STAR` : `STAR[47:32]` = code du noyau (`SYSCALL`),
+/// `STAR[63:48]` = [`SYSRET_BASE_SELECTOR`] avec le RPL 3. Intel force le
+/// RPL 3 de CS et de SS au `SYSRET` ; AMD seulement celui de CS, et charge
+/// `SS = STAR[63:48] + 8` tel quel : sans le RPL dans la base, le SS de
+/// l'anneau 3 vaudrait `0x18` (RPL 0) sur AMD.
+#[must_use]
+pub const fn star() -> u64 {
+    (KERNEL_CODE_SELECTOR as u64) << 32 | ((SYSRET_BASE_SELECTOR | 3) as u64) << 48
+}
 /// Sélecteur des données utilisateur (entrée 3), sans son RPL.
 pub const USER_DATA_SELECTOR: u16 = 0x18;
 /// Sélecteur du code utilisateur 64 bits (entrée 4), sans son RPL.

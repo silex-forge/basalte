@@ -35,10 +35,7 @@
 use core::arch::global_asm;
 
 use basalte_boot_info::KERNEL_STACK_TOP;
-use basalte_trap::{
-    ERROR_CODE_VECTORS, KERNEL_CODE_SELECTOR, SYSRET_BASE_SELECTOR, TrapFrame, USER_CODE_SELECTOR,
-    USER_DATA_SELECTOR,
-};
+use basalte_trap::{ERROR_CODE_VECTORS, TrapFrame, USER_CODE_SELECTOR, USER_DATA_SELECTOR};
 use basalte_uspace::USER_TOP;
 
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -1107,7 +1104,7 @@ pub fn init() {
     map(cpu_entry(0), gdt, false);
     map(ENTRY_IDT, idt, false);
     trap::relocate(cpu_entry(0), alias(gdt), ENTRY_IDT, alias(idt));
-    let star = u64::from(KERNEL_CODE_SELECTOR) << 32 | u64::from(SYSRET_BASE_SELECTOR) << 48;
+    let star = basalte_trap::star();
     // SAFETY: MSR architecturaux de tout processeur 64 bits (SDM vol. 4,
     // tableau 2-2) ; `LSTAR` désigne le point d'entrée de `syscall`, dans
     // le texte du noyau ; `STAR` les sélecteurs de la GDT chargée (code

@@ -15,7 +15,7 @@
     <p class="brand">
       <a href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><path class="logo-stone" d="M5 22 10 9.5 20 6.5 26.5 14.5 23.5 25.5 11.5 27.5Z"/><path class="logo-spark" d="M25 1.5l1.3 3.4 3.4 1.3-3.4 1.3L25 10.9l-1.3-3.4-3.4-1.3 3.4-1.3z"/></svg>Basalte</a>
       <span class="sub">Manuel</span>
-      <span class="version">0.5.14</span>
+      <span class="version">0.5.15</span>
     </p>
     <nav class="site-nav" aria-label="Pages du manuel">
       <ul>
@@ -627,7 +627,7 @@
               <tr><td><code>0x00</code></td><td>nul</td><td>—</td></tr>
               <tr><td><code>0x08</code></td><td>code 64 bits, niveau 0</td><td><code>KERNEL_CODE_SELECTOR</code> ; <code>SYSCALL</code> charge <code>CS = STAR[47:32]</code></td></tr>
               <tr><td><code>0x10</code></td><td>données, niveau 0</td><td><code>KERNEL_DATA_SELECTOR</code> ; <code>SYSCALL</code> charge <code>SS = STAR[47:32] + 8</code></td></tr>
-              <tr><td><code>0x18</code></td><td>données, niveau 3</td><td><code>USER_DATA_SELECTOR</code> ; <code>SYSRET</code> charge <code>SS = STAR[63:48] + 8</code> (base <code>0x10</code>)</td></tr>
+              <tr><td><code>0x18</code></td><td>données, niveau 3</td><td><code>USER_DATA_SELECTOR</code> ; <code>SYSRET</code> charge <code>SS = STAR[63:48] + 8</code> (base <code>0x13</code> : <code>0x10</code> avec le RPL 3, qu'Intel forcerait de toute façon mais qu'AMD recopie tel quel dans SS ; <code>basalte_trap::star</code>, depuis 0.5.15)</td></tr>
               <tr><td><code>0x20</code></td><td>code 64 bits, niveau 3</td><td><code>USER_CODE_SELECTOR</code> ; <code>SYSRET</code> charge <code>CS = STAR[63:48] + 16</code> ; inutilisé avant le jalon 1.5</td></tr>
               <tr><td><code>0x28</code></td><td>TSS 64 bits (16 octets)</td><td><code>TSS_SELECTOR</code>, chargé par <code>ltr</code></td></tr>
             </tbody>

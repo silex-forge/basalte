@@ -6,6 +6,12 @@
 > variables `SILEX_*` et l'archive `silex-<version>-esp.tar.gz`, devenues
 > `basalte-*`, `BASALTE_*` et `basalte-<version>-esp.tar.gz`.
 
+## 0.5.15 — 2026-12-09 · « SYSRET sur AMD : SS au niveau 3 »
+
+- Bogue du noyau révélé par le diagnostic de 0.5.14 sur la machine AMD de l'intégration continue : l'autotest de l'anneau 3 voyait bien la faute attendue (vecteur 14, code 0x5), mais avec `ss 0x18` au lieu de `0x1b`. `STAR[63:48]` valait `0x10`, sans RPL : Intel force le RPL 3 de CS et de SS au `SYSRET`, AMD seulement celui de CS et charge `SS = STAR[63:48] + 8` tel quel. Le programme tournait donc à l'anneau 3 avec un SS de RPL 0, ce que l'autotest refusait à juste titre.
+- `basalte_trap::star()` donne désormais la valeur du MSR `STAR`, base de `SYSRET` à `0x13` (RPL 3) ; le noyau l'écrit au démarrage. Test de `basalte-trap` écrit d'abord : SS et CS rendus par `SYSRET` déjà au niveau 3 d'après la seule valeur de `STAR`.
+- Guide du développeur (tableau de la GDT).
+
 ## 0.5.14 — 2026-12-09 · « cargo xtask kernel, intégration continue en conteneur Arch, diagnostic de l'autotest de l'anneau 3 »
 
 - Nouvelle commande `cargo xtask kernel <dossier>` : compile le noyau des scénarios (sans fonctionnalité d'autotest, `debug-syscalls` compris) et l'image de démarrage de l'`init` de test, et les écrit dans `<dossier>/kernel.elf` et `<dossier>/boot.img`. C'est l'interface par laquelle le banc de Galet, le chargeur de démarrage qui quitte ce dépôt, démarre le vrai noyau à une révision épinglée de Basalte sans rien savoir de sa construction.

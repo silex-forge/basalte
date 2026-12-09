@@ -274,6 +274,19 @@ fn selectors_follow_the_order_syscall_and_sysret_require() {
 }
 
 #[test]
+fn star_gives_sysret_selectors_already_at_level_3() {
+    // Intel force le RPL 3 de CS et de SS au `SYSRET` ; AMD ne le force que
+    // pour CS et charge SS = STAR[63:48] + 8 tel quel : la base doit déjà
+    // porter le RPL 3, sinon le SS de l'anneau 3 vaut 0x18 sur AMD.
+    let value = star();
+    assert_eq!(value & 0xFFFF_FFFF, 0);
+    assert_eq!((value >> 32) as u16, KERNEL_CODE_SELECTOR);
+    let base = (value >> 48) as u16;
+    assert_eq!(base + 8, USER_DATA_SELECTOR | 3);
+    assert_eq!((base + 16) | 3, USER_CODE_SELECTOR | 3);
+}
+
+#[test]
 fn segment_descriptors_are_flat_64_bit_code_and_data() {
     // Code : type 0xB (exécution/lecture, accédé), S, P, L = 1, D = 0, G.
     assert_eq!(code_descriptor(0), 0x00AF_9B00_0000_FFFF);
