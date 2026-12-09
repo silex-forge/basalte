@@ -962,7 +962,8 @@ libre au-dessus de 1 Mio, moins ses métadonnées —, `n` libres) et
 `tsc: <n> MHz, measured` (fréquence du TSC retenue et son origine, depuis
 0.3.2), `apic: x2apic, timer 100 Hz` (APIC local pris en main, `xapic` sans
 x2APIC, minuterie étalonnée) et `timer: 10 ticks` (dix battements en 80 à
-150 ms du TSC) ; le jalon 1.4 ajoute `dma: 16 MiB at 0x<adresse>` (arène
+150 ms du TSC ; depuis 0.5.2, `timer: 10 ticks at 1000 Hz in <n> us`, dix
+battements à 1 kHz en 8 à 15 ms, puis battement réarmé à 100 Hz) ; le jalon 1.4 ajoute `dma: 16 MiB at 0x<adresse>` (arène
 DMA ; `dma: none, no 16 MiB contiguous region` à sa place s'il n'y a pas
 16 Mio contigus) et `caps: ok` (autotest des objets et capacités). Le
 noyau les fait suivre de `boot: ok` et arrête alors QEMU (quinze lignes
@@ -2323,8 +2324,10 @@ client avant 1.6.
     détenteurs, pas par une constante) → 1.6, avec la révocation par
     étiquette qui doit, elle aussi, parcourir des poignées par pas.
     Démarrage jusqu'au premier processus : 144 ms sous KVM, au-dessus de
-    la cible de 100 ms (100 ms d'autotest de la minuterie) → 1.7, quand
-    `init` devient le vrai système. Archive `dist` : son `init` de test
+    la cible de 100 ms (100 ms d'autotest de la minuterie) ; corrigé en
+    0.5.2 : contrôle de dix battements à 1 kHz (10 ms, mêmes tolérances
+    relatives, 20 fenêtres au plus), étalonnage inchangé ; 55 à 56 ms sous
+    KVM, borne de 100 ms vérifiée par les bancs. Archive `dist` : son `init` de test
     s'arrêtait dès sa première ligne (code 35) ; corrigé en 0.5.1 (`init`
     de distribution, scénario `dist-boot`). Hypothèses mono-cœur :
     regroupées dans le plan du jalon 1.8.

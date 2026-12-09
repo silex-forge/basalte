@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.5.2 — 2026-12-09 · « Démarrage sous 100 ms »
+
+- Contrôle de démarrage de la minuterie à 1 kHz (`silex_apic::CHECK_HZ`) : dix battements au compte tiré du même étalonnage que celui du battement (dix fois plus petit), 10 ms attendues, jugés en µs entre 8 000 et 15 000 (mêmes tolérances relatives que les 80 à 150 ms d'avant), jusqu'à 20 fenêtres (5 avant) ; puis `timer::arm` réarme la minuterie à 100 Hz. Ligne `timer: 10 ticks at 1000 Hz in <n> us`. Étalonnage inchangé.
+- Mesures (5 lancements sous KVM, 3 sans) : `user: init entered at` 144–145 ms → 55–56 ms sous KVM, 173–174 ms → 83–84 ms sans KVM. Précision de l'étalonnage inchangée : 62,514–62,523 MHz avant, 62,515–62,522 MHz après, pour 62,5 MHz attendus (KVM) ; fenêtre de contrôle 10 003–10 272 µs.
+- Bancs (`bench`, `bench-kpti`, `bench-flat`, exécutés seuls) : sous KVM, `user: init entered at <n> ms` doit être sous 100 ms (`BOOT_BOUND_KVM_MS`). Mutation : contrôle remis à 100 Hz, `bench` échoue (`démarrage : 145 ms jusqu'au premier processus, au-delà de la cible de 100 ms sous KVM`).
+- Tests de l'hôte : bornes en µs, compte du contrôle dixième de celui du battement, fenêtres courtes gâchées par un hôte chargé.
+- Documentation : README, guides de l'utilisateur et du développeur, référence (ligne, panique, constantes), conception et plan du jalon 1.5 (le démarrage n'est plus renvoyé au jalon 1.7).
+
 ## 0.5.1 — 2026-12-09 · « L'archive dist démarre sans échec »
 
 - `init` de distribution (`user/dist-init`, paquet `silex-dist-init`) : sans appel de développement, il vérifie sans rien écrire l'horloge monotone et les notifications (bits rendus puis effacés, `WouldBlock`, échéance de 20 ms jamais en avance), sort avec un code `0xD157_000n` à la première vérification qui échoue, puis attend sans fin une notification que personne ne signale. `cargo xtask dist` l'embarque sous le nom `init` (`build::build_dist_boot_image`) à la place de l'`init` de test, qui s'arrêtait à sa première ligne (`kernel: init exited (code 0xffffff01)`).

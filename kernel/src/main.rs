@@ -37,7 +37,7 @@ mod wallclock;
 use core::fmt::Write;
 use core::panic::PanicInfo;
 
-use silex_apic::{CHECKED_TICKS, TICK_HZ};
+use silex_apic::{CHECK_HZ, CHECKED_TICKS, TICK_HZ};
 use silex_boot_info::{
     BootInfo, MemoryRegion, NonRamCheck, are_valid_regions, has_overlapping_usable,
     is_boot_info_address, is_valid_header, is_valid_phys_offset, usable_bytes,
@@ -167,10 +167,12 @@ pub extern "sysv64" fn _start(boot_info: *const BootInfo) -> ! {
     let tsc = timer::tsc_frequency(boot_info);
     println!("tsc: {tsc}");
     let tsc_hz = tsc.hz();
-    let tick_count = timer::tick_count(timer::calibrate(tsc_hz));
+    let timer_hz = timer::calibrate(tsc_hz);
+    let tick_count = timer::tick_count(timer_hz, TICK_HZ);
     println!("apic: {mode}, timer {TICK_HZ} Hz");
-    timer::check(tick_count, tsc_hz);
-    println!("timer: {CHECKED_TICKS} ticks");
+    let us = timer::check(timer::tick_count(timer_hz, CHECK_HZ), tsc_hz);
+    println!("timer: {CHECKED_TICKS} ticks at {CHECK_HZ} Hz in {us} us");
+    timer::arm(tick_count);
     trap::check_device_interrupt();
     sync::check_interrupts_with_timer(tsc_hz);
     #[cfg(feature = "selftest-tick-wall")]

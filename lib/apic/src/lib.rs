@@ -374,38 +374,47 @@ pub fn initial_count(timer_hz: u64, ticks_per_second: u64) -> Option<u32> {
 /// Battements par seconde : un toutes les 10 ms (résolution des
 /// échéances).
 pub const TICK_HZ: u64 = 100;
-/// Battements comptés par le contrôle de démarrage.
+/// Battements par seconde du contrôle de démarrage : la minuterie bat
+/// pendant le contrôle toutes les 1 ms, au compte tiré du même étalonnage
+/// que celui du battement (dix fois plus petit), puis est réarmée à
+/// [`TICK_HZ`]. Le contrôle dure ainsi 10 ms au lieu de 100 (constat de
+/// la clôture du jalon 1.5 : démarrage au-dessus de la cible de 100 ms).
+pub const CHECK_HZ: u64 = 1000;
+/// Battements comptés par le contrôle de démarrage, à [`CHECK_HZ`].
 pub const CHECKED_TICKS: u64 = 10;
-/// Durée minimale de [`CHECKED_TICKS`] battements, en ms : 20 % sous les
-/// 100 ms attendues.
-pub const MIN_CHECKED_MS: u64 = 80;
-/// Durée maximale de [`CHECKED_TICKS`] battements, en ms : 50 % au-dessus.
-pub const MAX_CHECKED_MS: u64 = 150;
+/// Durée minimale de [`CHECKED_TICKS`] battements, en µs : 20 % sous les
+/// 10 ms attendues.
+pub const MIN_CHECKED_US: u64 = 8_000;
+/// Durée maximale de [`CHECKED_TICKS`] battements, en µs : 50 % au-dessus.
+pub const MAX_CHECKED_US: u64 = 15_000;
 /// Battements entre les deux lignes que le scénario `tick-wall` chronomètre
 /// à l'horloge de l'hôte : 200, soit 2 s à [`TICK_HZ`].
 pub const WALL_CHECK_TICKS: u64 = 200;
 /// Fenêtres de [`CHECKED_TICKS`] battements mesurées au plus avant de
-/// conclure que la minuterie est fausse.
-pub const TICK_CHECK_ATTEMPTS: u32 = 5;
+/// conclure que la minuterie est fausse : 20, pour qu'un hôte chargé qui
+/// gâche une fenêtre courte de temps en temps ne fasse jamais échouer le
+/// démarrage. Au pire 20 fenêtres de 15 ms et plus, 300 ms ; d'ordinaire
+/// la première conclut.
+pub const TICK_CHECK_ATTEMPTS: u32 = 20;
 
 /// Verdict sur une fenêtre de [`CHECKED_TICKS`] battements, avec sa durée
-/// en ms (arrondie à l'inférieur, saturée).
+/// en µs (arrondie à l'inférieur, saturée).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TickVerdict {
-    /// Entre [`MIN_CHECKED_MS`] et [`MAX_CHECKED_MS`].
+    /// Entre [`MIN_CHECKED_US`] et [`MAX_CHECKED_US`].
     Ok(u64),
-    /// Moins de [`MIN_CHECKED_MS`] : la minuterie bat trop vite.
+    /// Moins de [`MIN_CHECKED_US`] : la minuterie bat trop vite.
     TooFast(u64),
-    /// Plus de [`MAX_CHECKED_MS`] : minuterie trop lente, ou battements
+    /// Plus de [`MAX_CHECKED_US`] : minuterie trop lente, ou battements
     /// perdus pendant que la machine virtuelle n'avait pas le processeur.
     TooSlow(u64),
 }
 
 impl TickVerdict {
-    /// Durée de la fenêtre, en ms.
-    pub fn ms(self) -> u64 {
+    /// Durée de la fenêtre, en µs.
+    pub fn us(self) -> u64 {
         match self {
-            Self::Ok(ms) | Self::TooFast(ms) | Self::TooSlow(ms) => ms,
+            Self::Ok(us) | Self::TooFast(us) | Self::TooSlow(us) => us,
         }
     }
 }
@@ -415,17 +424,17 @@ impl TickVerdict {
 /// la minuterie au TSC qui l'a étalonnée : il ne dit rien d'une erreur sur
 /// `tsc_hz` elle-même, que l'étalonnage reporte sur la période.
 pub fn judge_ticks(elapsed: u64, tsc_hz: u64) -> TickVerdict {
-    let ms = if tsc_hz == 0 {
+    let us = if tsc_hz == 0 {
         u64::MAX
     } else {
-        u64::try_from(u128::from(elapsed) * 1000 / u128::from(tsc_hz)).unwrap_or(u64::MAX)
+        u64::try_from(u128::from(elapsed) * 1_000_000 / u128::from(tsc_hz)).unwrap_or(u64::MAX)
     };
-    if ms < MIN_CHECKED_MS {
-        TickVerdict::TooFast(ms)
-    } else if ms > MAX_CHECKED_MS {
-        TickVerdict::TooSlow(ms)
+    if us < MIN_CHECKED_US {
+        TickVerdict::TooFast(us)
+    } else if us > MAX_CHECKED_US {
+        TickVerdict::TooSlow(us)
     } else {
-        TickVerdict::Ok(ms)
+        TickVerdict::Ok(us)
     }
 }
 
@@ -468,7 +477,7 @@ pub fn check_ticks(timer: &mut impl TickTimer, count: u32, tsc_hz: u64) -> TickV
         if let TickVerdict::Ok(_) = verdict {
             return verdict;
         }
-        if shortest.is_none_or(|s| verdict.ms() < s.ms()) {
+        if shortest.is_none_or(|s| verdict.us() < s.us()) {
             shortest = Some(verdict);
         }
     }

@@ -18,7 +18,7 @@ sable). Tout le système est localisable et multi-fil partout où c'est
 possible ; quand deux exigences s'opposent, l'ordre tranche : sécurité,
 performance, légèreté, qualité, stabilité, beauté.
 
-**État : 0.5.1 — jalon 1.5 terminé.** Les jalons 1.1 (démarrage), 1.2
+**État : 0.5.2 — jalon 1.5 terminé.** Les jalons 1.1 (démarrage), 1.2
 (mémoire du noyau), 1.3 (exceptions, interruptions, minuterie), 1.4
 (objets du noyau et capacités) et 1.5 (processus et ordonnanceur),
 premiers des huit de l'étape 1, sont terminés : 0.1.0 est publiée sur
@@ -61,7 +61,8 @@ de bureau, ni de fichiers : le seul programme est un `init` de test, qui
   Tables ACPI lues et vérifiées (`silex-acpi`), APIC local en mode x2APIC
   ou, à défaut, xAPIC (page des registres projetée non cachable), 8259
   hérités masqués ; minuterie de l'APIC étalonnée par le TSC, 100 Hz,
-  dix battements contrôlés à chaque démarrage (`timer: 10 ticks`) ;
+  dix battements à 1 kHz contrôlés à chaque démarrage (`timer: 10 ticks
+  at 1000 Hz in <n> us`), puis battement réarmé à 100 Hz ;
   verrou du noyau éprouvé interruptions permises.
 - **Objets et capacités** (jalon 1.4) : processus racine dont le
   compte reçoit les trames libres moins la réserve du noyau ; tables de
@@ -164,7 +165,7 @@ bilans du noyau :
 BdsDxe: loading Boot0002 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
 BdsDxe: starting Boot0002 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
 boot: test kernel
-silex 0.5.1
+silex 0.5.2
 memory: 249 MiB usable
 paging: lower half unmapped
 paging: physmap aliases checked (85 pages)
@@ -179,7 +180,7 @@ traps: ok
 ioapic: 24 pins masked (1 IOAPIC, 0 found unmasked)
 tsc: 3687 MHz, measured
 apic: x2apic, timer 100 Hz
-timer: 10 ticks
+timer: 10 ticks at 1000 Hz in 10014 us
 devices: ECAM 0xe0000000-0xf0000000 derivable (1 range), 2 reserved firmware ranges refused
 caps: ok
 cpu: smep smap umip, xsave 832 bytes
@@ -187,7 +188,7 @@ cpu: kpti off (rdcl_no)
 spec: v2 eibrs, ibpb on, stale immune, ret ok, bhi hw, ssb exposed, its immune
 entry: ok
 pcid: reused slot kept, reload after an inactive unmap flushed, alias seal and unseal flushed the other spaces (6 kernel, 0 user flushes)
-user: init entered at 144 ms
+user: init entered at 55 ms
 init: started
 pcid: page removed while inactive unreadable after reload
 fault: faulty child killed alone, dead with vector 14 at its address
@@ -339,9 +340,9 @@ manuel à jour), vérifiée par la porte de qualité locale.
   l'écran et aucune touche n'est lue.
 - Un seul cœur est utilisé (plusieurs : jalon 1.8) et les processus ne
   s'échangent pas encore de messages (jalon 1.6) ; le seul programme est
-  l'`init` de test. Démarrage jusqu'au premier processus : 144 ms sous
-  KVM, au-dessus de la cible de 100 ms (dont 100 ms d'autotest de la
-  minuterie).
+  l'`init` de test. Démarrage jusqu'au premier processus : 55 ms sous
+  KVM depuis 0.5.2 (cible de 100 ms, vérifiée par les bancs), 84 ms sans
+  KVM.
 - Pagination à 5 niveaux : un micrologiciel qui l'a activée (`CR4.LA57`)
   est refusé (`boot: error: unsupported paging mode`), le chargeur ne
   construisant que des tables à 4 niveaux. Ce refus est prouvé par le

@@ -960,7 +960,7 @@ naturel ; 0.4.73) :
 
 | Mesure | Valeur |
 |---|---|
-| `user: init entered at` | 144–145 ms (scénarios `boot`, `bench*`) : cible de moins de 100 ms non tenue ; horodatage de la sortie série : 24 ms jusqu'à `apic:`, 100 ms d'autotest de la minuterie (`timer: 10 ticks`), 20 ms de périphériques, capacités et entrée |
+| `user: init entered at` | 144–145 ms (scénarios `boot`, `bench*`) : cible de moins de 100 ms non tenue ; horodatage de la sortie série : 24 ms jusqu'à `apic:`, 100 ms d'autotest de la minuterie (`timer: 10 ticks`), 20 ms de périphériques, capacités et entrée ; corrigé en 0.5.2 (contrôle à 1 kHz, 10 ms) : 55 à 56 ms |
 | appel nul / changement de fil / changement de processus, mode naturel (`bench`) | 90 / 348 / 600 ns |
 | idem, immunisé forcé (`bench-flat`) | 90 / 351 / 601 ns |
 | idem, isolé forcé avec PCID (`bench-kpti`) | 210 / 477 / 743 ns |
@@ -993,7 +993,10 @@ et entrée 0.5.0 de `CHANGELOG.md`.
   l'objet en un appel (1.6, avec la révocation par étiquette) ;
   démarrage jusqu'au premier processus en 144 ms au lieu de 100 et
   archive `dist` dont l'`init` de test s'arrête à sa première ligne
-  (1.7). Hypothèses mono-cœur : regroupées dans le plan du jalon 1.8.
+  (renvoyés au jalon 1.7, corrigés avant la fusion : `init` de
+  distribution et scénario `dist-boot` en 0.5.1, contrôle de la minuterie
+  à 1 kHz et borne vérifiée par les bancs en 0.5.2). Hypothèses
+  mono-cœur : regroupées dans le plan du jalon 1.8.
 
 ## À vérifier
 

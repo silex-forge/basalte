@@ -10,8 +10,8 @@
 use core::sync::atomic::{AtomicU64, Ordering};
 
 use silex_apic::{
-    CALIBRATION_SAMPLES, CALIBRATION_US, CHECKED_TICKS, CalibrationSample, DIVIDE_BY_16,
-    MAX_CHECKED_MS, MIN_CHECKED_MS, Reading, TICK_CHECK_ATTEMPTS, TICK_HZ, TickTimer, TickVerdict,
+    CALIBRATION_SAMPLES, CALIBRATION_US, CHECK_HZ, CHECKED_TICKS, CalibrationSample, DIVIDE_BY_16,
+    MAX_CHECKED_US, MIN_CHECKED_US, Reading, TICK_CHECK_ATTEMPTS, TickTimer, TickVerdict,
     check_ticks, initial_count, lvt_timer_one_shot_masked, lvt_timer_periodic, reg, timer_hz,
 };
 use silex_boot_info::BootInfo;
@@ -91,12 +91,12 @@ pub fn calibrate(tsc_hz: u64) -> u64 {
     timer_hz(&samples, tsc_hz).unwrap_or_else(|| panic!("timer: calibration failed"))
 }
 
-/// Compte initial du battement à `TICK_HZ` pour une minuterie de
-/// `timer_hz` décomptes par seconde ; panique s'il ne tient pas sur
-/// 32 bits ou est nul.
-pub fn tick_count(timer_hz: u64) -> u32 {
-    initial_count(timer_hz, TICK_HZ)
-        .unwrap_or_else(|| panic!("timer: no tick count for {timer_hz} Hz"))
+/// Compte initial d'un battement à `hz` (`TICK_HZ`, ou `CHECK_HZ` pour le
+/// contrôle) pour une minuterie de `timer_hz` décomptes par seconde ;
+/// panique s'il ne tient pas sur 32 bits ou est nul.
+pub fn tick_count(timer_hz: u64, hz: u64) -> u32 {
+    initial_count(timer_hz, hz)
+        .unwrap_or_else(|| panic!("timer: no tick count for {timer_hz} Hz at {hz} Hz"))
 }
 
 /// La minuterie de l'APIC local vue par le contrôle des battements.
@@ -128,16 +128,28 @@ impl TickTimer for ApicTimer {
     }
 }
 
-/// Contrôle de démarrage : la minuterie, armée au compte `count`, bat
-/// `CHECKED_TICKS` fois en `MIN_CHECKED_MS` à `MAX_CHECKED_MS` ms du TSC
-/// (règle des fenêtres : `silex_apic::check_ticks`). Les battements sont
-/// attendus interruptions permises dans `hlt` seulement. La minuterie
-/// reste armée.
-pub fn check(count: u32, tsc_hz: u64) {
+/// Contrôle de démarrage : la minuterie, armée au compte `count` (celui
+/// de `CHECK_HZ`), bat `CHECKED_TICKS` fois en `MIN_CHECKED_US` à
+/// `MAX_CHECKED_US` µs du TSC (règle des fenêtres :
+/// `silex_apic::check_ticks`) ; rend la durée de la fenêtre retenue, en µs.
+/// Les battements sont attendus interruptions permises dans `hlt`
+/// seulement. La minuterie reste armée, à réarmer au compte du battement
+/// ([`arm`]).
+pub fn check(count: u32, tsc_hz: u64) -> u64 {
     match check_ticks(&mut ApicTimer, count, tsc_hz) {
-        TickVerdict::Ok(_) => {}
-        TickVerdict::TooFast(ms) | TickVerdict::TooSlow(ms) => panic!(
-            "timer: {CHECKED_TICKS} ticks took {ms} ms at best in {TICK_CHECK_ATTEMPTS} windows (expected {MIN_CHECKED_MS} to {MAX_CHECKED_MS})"
+        TickVerdict::Ok(us) => us,
+        TickVerdict::TooFast(us) | TickVerdict::TooSlow(us) => panic!(
+            "timer: {CHECKED_TICKS} ticks at {CHECK_HZ} Hz took {us} us at best in {TICK_CHECK_ATTEMPTS} windows (expected {MIN_CHECKED_US} to {MAX_CHECKED_US})"
         ),
     }
+}
+
+/// Réarme la minuterie périodique au compte `count` (celui de `TICK_HZ`),
+/// après le contrôle : arrêtée, battement en attente servi, plus aucun
+/// battement guetté, puis repartie.
+pub fn arm(count: u32) {
+    apic::write(reg::INITIAL_COUNT, 0);
+    cpu::serve_pending_interrupts();
+    WATCHED_TICK.store(0, Ordering::SeqCst);
+    apic::write(reg::INITIAL_COUNT, count);
 }
