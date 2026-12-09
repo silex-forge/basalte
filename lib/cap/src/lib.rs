@@ -38,6 +38,7 @@ pub mod futex;
 mod interrupt;
 mod maps;
 mod memory;
+mod message;
 mod notify;
 mod process;
 mod sys;
@@ -45,6 +46,7 @@ mod thread;
 
 pub use aspace::Status;
 pub use futex::FutexWake;
+pub use message::{Message, Received};
 pub use notify::{Blocker, NO_DEADLINE, SIGNAL_SKIP, WAKE_STEP, Waited};
 pub use process::{DESTROY_STEP, End, REAP_STEP, START_STEP};
 pub use thread::{AfterCall, PICK_STEP, REFILL_STEP, THREAD_FRAME_BYTES, ThreadRef};
@@ -244,7 +246,11 @@ pub mod layout {
     /// cœur, et page où reprend sa libération.
     pub const M_DYING_NEXT: u64 = 104;
     pub const M_DYING_CURSOR: u64 = 112;
-    pub const M_SIZE: u64 = 120;
+    /// Source : fils qui l'ont pour tampon de messages. Le noyau écrit ces
+    /// trames par la projection physique : le sceau, qui la rend en lecture
+    /// seule, exige 0 (`Busy` sinon), comme pour `M_WRITERS`.
+    pub const M_BUFFERS: u64 = 120;
+    pub const M_SIZE: u64 = 128;
 
     // Projection (enregistrement de slab, pas un objet) : pages
     // inscriptibles, adresse, payeur (même place que `OWNER`), pages,
@@ -269,7 +275,12 @@ pub mod layout {
 
     // `Endpoint` : nombre de détenteurs de `RECEIVE` (jalon 1.6).
     pub const E_RECEIVERS: u64 = 40;
-    pub const E_SIZE: u64 = 48;
+    /// Files d'attente (tête, queue) : appelants, puis receveurs ; jamais
+    /// les deux non vides (`silex_msg::Queues`). Chaque fil en file tient
+    /// l'`Endpoint` (une référence).
+    pub const E_CALLERS: u64 = 48;
+    pub const E_RECEIVING: u64 = 64;
+    pub const E_SIZE: u64 = 80;
 
     // `Thread` : processus tenu, base de `FS`, zone XSAVE (adresse
     // physique, payée par le processus), puis la `TrapFrame` (176 octets)
@@ -313,7 +324,25 @@ pub mod layout {
     pub const T_FUTEX: u64 = T_NEXT + 120;
     pub const T_KEY_PREV: u64 = T_NEXT + 128;
     pub const T_KEY_NEXT: u64 = T_NEXT + 136;
-    pub const T_SIZE: u64 = T_NEXT + 144;
+    /// `Endpoint` dans une file de laquelle le fil attend (tenue ; 0 :
+    /// aucune), par `T_NEXT` et `T_WAIT_PREV` ; 1 s'il y est appelant ;
+    /// étiquette de la poignée `SEND` de son appel (rendue au receveur).
+    pub const T_EP_WAIT: u64 = T_NEXT + 144;
+    pub const T_EP_CALLING: u64 = T_NEXT + 152;
+    pub const T_LABEL: u64 = T_NEXT + 160;
+    /// Emplacement de réponse : appelant livré que le fil tient (sa
+    /// référence y est ; 0 : aucun, N19). `T_SERVER` : fil dont l'appelant
+    /// attend la réponse (0 : il n'en attend pas).
+    pub const T_REPLY: u64 = T_NEXT + 168;
+    pub const T_SERVER: u64 = T_NEXT + 176;
+    pub const T_SIZE: u64 = T_NEXT + 184;
+    /// Décalages dans la `TrapFrame` (ordre de `silex_trap::TrapFrame`,
+    /// vérifié par un test) des registres d'un message.
+    pub const FRAME_R10: u64 = 40;
+    pub const FRAME_R9: u64 = 48;
+    pub const FRAME_R8: u64 = 56;
+    pub const FRAME_RSI: u64 = 80;
+    pub const FRAME_RDX: u64 = 88;
     /// Fil courant d'un cœur, ou neuf (tenu par qui l'a fabriqué).
     pub const TS_RUNNING: u64 = 0;
     /// En file d'exécution (la file tient sa référence).
@@ -1129,20 +1158,25 @@ impl<M: Machine> Kernel<M> {
         }
     }
 
-    /// Vide au plus `budget` poignées de `obj`, en révocation ; vrai s'il
-    /// n'en reste plus : la révocation est finie (lien et drapeau retirés)
+    /// Vide au plus `budget` poignées de `obj`, en révocation (puis, pour
+    /// une `Endpoint`, sort de ses files autant de fils en attente) ; vrai
+    /// s'il n'en reste plus : la révocation est finie (lien et drapeau retirés)
     /// et la fin de l'objet entre dans la liste d'attente (`end` ne fait
     /// que ce qui est encore dû : elle tient lieu de `maybe_dead` et de
     /// `maybe_done`, sautés pendant la révocation).
     pub(crate) fn revoke_step(&mut self, obj: u64, budget: u64) -> bool {
+        let endpoint = self.otype(obj) == ObjectType::Endpoint as u64;
         for _ in 0..budget {
             let slot = self.r(obj + HANDLES);
-            if slot == 0 {
+            if slot != 0 {
+                self.remove_slot(slot);
+            } else if !(endpoint && self.dismiss_one(obj)) {
                 break;
             }
-            self.remove_slot(slot);
         }
-        if self.r(obj + HANDLES) != 0 {
+        // Une `Endpoint` détruite congédie aussi ses fils en file, un par
+        // unité de travail : la révocation finit quand il n'en reste aucun.
+        if self.r(obj + HANDLES) != 0 || endpoint && self.endpoint_waiters(obj) {
             return false;
         }
         self.w(obj + PENDING, 0);

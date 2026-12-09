@@ -194,6 +194,10 @@ impl<M: Machine> Kernel<M> {
     /// Le fil `t` tient `mem` et la trame `frame` de son tampon.
     fn attach_messages(&mut self, t: u64, mem: u64, frame: u64) {
         self.hold(mem);
+        // Le noyau écrira cette trame : sa source ne sera pas scellée tant
+        // que le fil la tient (`M_BUFFERS`).
+        let source = self.source_of(mem);
+        self.w(source + M_BUFFERS, self.r(source + M_BUFFERS) + 1);
         self.w(t + T_MSG_MEM, mem);
         self.w(t + T_MSG_FRAME, frame);
     }
@@ -376,6 +380,9 @@ impl<M: Machine> Kernel<M> {
             return false;
         }
         self.w(t.0 + T_STATE, TS_DONE);
+        // L'appel qu'il tenait n'aura jamais de réponse : son appelant
+        // reprend avec `PeerClosed`, dans la file du cœur 0 (un seul cœur).
+        self.release_call(0, t.0);
         let end = self.r(t.0 + T_END_NOTIF);
         if end != 0 {
             self.w(t.0 + T_END_NOTIF, 0);
@@ -478,6 +485,8 @@ impl<M: Machine> Kernel<M> {
         }
         let messages = self.r(t + T_MSG_MEM);
         if messages != 0 {
+            let source = self.source_of(messages);
+            self.w(source + M_BUFFERS, self.r(source + M_BUFFERS) - 1);
             self.release(messages);
         }
         // L'état chargé d'un cœur peut encore désigner cette zone (fil sorti

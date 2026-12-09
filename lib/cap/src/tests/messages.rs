@@ -1,0 +1,1519 @@
+//! Messages (jalon 1.6, tâche 2) : `call`, `receive`, `reply`,
+//! `reply_receive` par les files d'une `Endpoint`, transfert de poignées,
+//! sorties d'attente (mort, destruction, échéance), budgets.
+
+use super::*;
+use crate::message::{Message, Received};
+use silex_abi::{BUFFER_DEADLINE, BUFFER_HANDLES, BUFFER_RIGHTS, INFO_DEADLINE, message_info};
+
+const ME: u64 = silex_abi::INIT_SELF as u64;
+const MANAGE: u64 = Rights::MANAGE.bits() as u64;
+const SUCCESS_CODE: u64 = silex_abi::SUCCESS;
+
+/// Mot `info` d'un message de `len` octets et `handles` poignées.
+fn info(len: u64, handles: u64) -> u64 {
+    message_info(len, handles, 0x51, false)
+}
+
+/// Message de mots `w`, `w + 1`, `w + 2`, `w + 3`.
+fn msg(info: u64, w: u64) -> Message {
+    Message {
+        info,
+        words: [w, w + 1, w + 2, w + 3],
+    }
+}
+
+/// Fil neuf du processus `proc` (poignée de `owner`) avec un tampon de
+/// messages d'une page (payée par `owner`, poignée fermée) ; rend le fil
+/// et la trame de son tampon.
+fn buffered(k: &mut Kernel<TestMachine>, owner: &ProcessRef, proc: u64) -> (ThreadRef, u64) {
+    let m = k.sys_memory_create(owner, 1, 0, 0).unwrap();
+    let s = silex_abi::ThreadSpec {
+        handles: m,
+        ..spec(VA, VA + 16 * PAGE)
+    };
+    let (h, t) = k.sys_thread_create(owner, proc, &s, 64).unwrap();
+    k.sys_handle_close(owner, h).unwrap();
+    k.sys_handle_close(owner, m).unwrap();
+    let frame = k.r(t.0 + T_MSG_FRAME);
+    (t, frame)
+}
+
+/// Registres `rsi`, `rdx`, `r10`, `r8`, `r9` du cadre du fil `t`.
+fn frame_words(k: &Kernel<TestMachine>, t: u64) -> [u64; 5] {
+    let f = t + T_FRAME;
+    [FRAME_RSI, FRAME_RDX, FRAME_R10, FRAME_R8, FRAME_R9].map(|o| k.r(f + o))
+}
+
+/// Écrit `bytes` à l'octet `at` du tampon de trame `frame`.
+fn put_bytes(k: &mut Kernel<TestMachine>, frame: u64, at: u64, bytes: &[u8]) {
+    for (i, &b) in bytes.iter().enumerate() {
+        let a = at + i as u64;
+        let word = frame + (a & !7);
+        let mut w = k.r(word).to_le_bytes();
+        w[(a % 8) as usize] = b;
+        k.w(word, u64::from_le_bytes(w));
+    }
+}
+
+/// Octets `[at, at + len)` du tampon de trame `frame`.
+fn get_bytes(k: &Kernel<TestMachine>, frame: u64, at: u64, len: usize) -> Vec<u8> {
+    (0..len as u64)
+        .map(|i| k.r(frame + ((at + i) & !7)).to_le_bytes()[((at + i) % 8) as usize])
+        .collect()
+}
+
+/// Poignées à envoyer et leurs masques, dans le tampon `frame`.
+fn put_handles(k: &mut Kernel<TestMachine>, frame: u64, handles: &[u64], masks: &[u16]) {
+    let mut h = [0u8; 16];
+    for (i, &x) in handles.iter().enumerate() {
+        h[4 * i..4 * i + 4].copy_from_slice(&(x as u32).to_le_bytes());
+    }
+    let mut m = [0u8; 8];
+    for (i, &x) in masks.iter().enumerate() {
+        m[2 * i..2 * i + 2].copy_from_slice(&x.to_le_bytes());
+    }
+    put_bytes(k, frame, BUFFER_HANDLES, &h);
+    put_bytes(k, frame, BUFFER_RIGHTS, &m);
+}
+
+/// Poignées installées (zone 256 à 271) du tampon `frame`.
+fn installed(k: &Kernel<TestMachine>, frame: u64) -> [u64; 4] {
+    let a = k.r(frame + BUFFER_HANDLES);
+    let b = k.r(frame + BUFFER_HANDLES + 8);
+    [a & 0xFFFF_FFFF, a >> 32, b & 0xFFFF_FFFF, b >> 32]
+}
+
+/// `receive` qui doit attendre : le fil y est mis.
+fn receive_blocks(
+    k: &mut Kernel<TestMachine>,
+    p: &ProcessRef,
+    t: ThreadRef,
+    ep: u64,
+    deadline: u64,
+) {
+    match k.sys_receive(p, 0, &t, ep, deadline) {
+        Ok(Received::Block(b)) => k.thread_block(0, t, b),
+        other => panic!("receive : {other:?}"),
+    }
+}
+
+/// `call` : le fil attend toujours (en file, ou sa réponse).
+fn call_blocks(k: &mut Kernel<TestMachine>, p: &ProcessRef, t: ThreadRef, ep: u64, m: Message) {
+    let b = k.sys_call(p, 0, &t, ep, m).unwrap();
+    k.thread_block(0, t, b);
+}
+
+/// Le seul fil en file du cœur 0, élu, et son résultat (`rax`, `rdi`).
+fn pick_one(k: &mut Kernel<TestMachine>) -> (ThreadRef, Option<(u64, u64)>) {
+    let t = k.thread_pick(0).expect("un fil prêt");
+    assert!(k.thread_pick(0).is_none(), "un seul fil prêt");
+    let result = k.thread_take_result(&t);
+    (t, result)
+}
+
+/// Une `Endpoint` de la racine et la table telle qu'elle est.
+fn endpoint(k: &mut Kernel<TestMachine>, root: &ProcessRef) -> (u64, u64) {
+    let ep = k.sys_endpoint_create(root).unwrap();
+    let obj = k.lookup(root, ep).unwrap().object;
+    (ep, obj)
+}
+
+#[test]
+fn trap_frame_offsets_match_silex_trap() {
+    use core::mem::offset_of;
+    use silex_trap::TrapFrame;
+    for (ours, theirs) in [
+        (FRAME_RSI, offset_of!(TrapFrame, rsi)),
+        (FRAME_RDX, offset_of!(TrapFrame, rdx)),
+        (FRAME_R10, offset_of!(TrapFrame, r10)),
+        (FRAME_R8, offset_of!(TrapFrame, r8)),
+        (FRAME_R9, offset_of!(TrapFrame, r9)),
+    ] {
+        assert_eq!(ours, theirs as u64);
+    }
+}
+
+#[test]
+fn a_call_meets_a_waiting_receiver_and_the_reply_returns_to_the_caller() {
+    let mut k = kernel(512);
+    let root = k.root();
+    let (ep, obj) = endpoint(&mut k, &root);
+    let tagged = k
+        .sys_handle_duplicate(&root, ep, SEND, 0xC0FFEE, SET_TAG)
+        .unwrap();
+    let (server, sbuf) = buffered(&mut k, &root, ME);
+    let (client, cbuf) = buffered(&mut k, &root, ME);
+    let (s, c) = (server.0, client.0);
+    receive_blocks(&mut k, &root, server, ep, NO_DEADLINE);
+    assert_eq!(k.r(obj + E_RECEIVING), s);
+    // 13 octets : le dernier mot partiel garde les octets du receveur.
+    k.w(sbuf + 8, u64::MAX);
+    put_bytes(&mut k, cbuf, 0, b"ping, round 1");
+    put_bytes(&mut k, cbuf, 13, &[0xEE; 3]);
+    call_blocks(&mut k, &root, client, tagged, msg(info(13, 0), 10));
+    // Le receveur sort de la file, l'appelant attend sa réponse.
+    assert_eq!(k.r(obj + E_RECEIVING), 0);
+    assert_eq!(k.r(obj + E_CALLERS), 0);
+    assert_eq!(k.r(s + T_REPLY), c);
+    assert_eq!((k.r(c + T_SERVER), k.r(c + T_STATE)), (s, TS_WAITING));
+    let (server, result) = pick_one(&mut k);
+    assert_eq!(
+        result,
+        Some((SUCCESS_CODE, 0xC0FFEE)),
+        "étiquette de la poignée SEND"
+    );
+    assert_eq!(
+        frame_words(&k, s),
+        [message_info(13, 0, 0x51, false), 10, 11, 12, 13]
+    );
+    assert_eq!(
+        get_bytes(&k, sbuf, 0, 16),
+        b"ping, round 1\xFF\xFF\xFF".to_vec()
+    );
+    // Réponse : 3 octets, mots 20…23, appelant prêt.
+    put_bytes(&mut k, sbuf, 0, b"pon");
+    k.sys_reply(&root, 0, &server, msg(info(3, 0), 20)).unwrap();
+    assert_eq!(k.r(s + T_REPLY), 0);
+    assert_eq!(
+        k.sys_reply(&root, 0, &server, msg(info(0, 0), 0)),
+        Err(Error::BadState),
+        "reply sans appel tenu"
+    );
+    let (client, result) = pick_one(&mut k);
+    assert_eq!(result, Some((SUCCESS_CODE, 0)));
+    assert_eq!(
+        frame_words(&k, c),
+        [message_info(3, 0, 0x51, false), 20, 21, 22, 23]
+    );
+    assert_eq!(
+        get_bytes(&k, cbuf, 0, 4),
+        b"pong".to_vec(),
+        "octets au-delà gardés"
+    );
+    assert_eq!(k.r(c + T_SERVER), 0);
+    for t in [server, client] {
+        k.thread_finished(t);
+    }
+    check(&k, &[&root]);
+    k.put(root);
+}
+
+#[test]
+fn a_receive_takes_the_oldest_queued_call_in_its_return_values() {
+    let mut k = kernel(512);
+    let root = k.root();
+    let (ep, obj) = endpoint(&mut k, &root);
+    let (server, sbuf) = buffered(&mut k, &root, ME);
+    let (a, abuf) = buffered(&mut k, &root, ME);
+    let (b, _) = buffered(&mut k, &root, ME);
+    let (ta, tb) = (a.0, b.0);
+    put_bytes(&mut k, abuf, 0, b"first");
+    call_blocks(&mut k, &root, a, ep, msg(info(5, 0), 1));
+    call_blocks(&mut k, &root, b, ep, msg(info(0, 0), 5));
+    assert_eq!((k.r(obj + E_CALLERS), k.r(obj + E_CALLERS + 8)), (ta, tb));
+    assert_eq!(
+        k.r(obj + REFS),
+        2,
+        "chaque appelant en file tient l'Endpoint"
+    );
+    match k.sys_receive(&root, 0, &server, ep, 0).unwrap() {
+        Received::Message { label, message } => {
+            assert_eq!(label, 0);
+            assert_eq!(message, msg(message_info(5, 0, 0x51, false), 1));
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(get_bytes(&k, sbuf, 0, 5), b"first".to_vec());
+    assert_eq!(k.r(obj + E_CALLERS), tb, "le suivant reste en file");
+    assert_eq!(
+        (k.r(ta + T_SERVER), k.r(ta + T_STATE)),
+        (server.0, TS_WAITING)
+    );
+    // Seconde réception sans réponse : le premier appelant est libéré
+    // avec `PeerClosed`, le second livré.
+    assert!(matches!(
+        k.sys_receive(&root, 0, &server, ep, 0),
+        Ok(Received::Message { .. })
+    ));
+    let (a, result) = pick_one(&mut k);
+    assert_eq!(a.0, ta);
+    assert_eq!(result, Some((Error::PeerClosed.code(), 0)));
+    assert_eq!(k.r(server.0 + T_REPLY), tb);
+    assert_eq!(k.r(obj + REFS), 0);
+    // Plus rien : `WouldBlock` sans échéance ; l'appel tenu reste tenu.
+    assert_eq!(
+        k.sys_receive(&root, 0, &server, ep, 0),
+        Err(Error::WouldBlock)
+    );
+    assert_eq!(k.r(server.0 + T_REPLY), tb);
+    k.sys_reply(&root, 0, &server, msg(info(0, 0), 0)).unwrap();
+    let (b, _) = pick_one(&mut k);
+    for t in [server, a, b] {
+        k.thread_finished(t);
+    }
+    check(&k, &[&root]);
+    k.put(root);
+}
+
+#[test]
+fn receivers_are_served_in_arrival_order() {
+    let mut k = kernel(512);
+    let root = k.root();
+    let (ep, _) = endpoint(&mut k, &root);
+    let (r1, _) = buffered(&mut k, &root, ME);
+    let (r2, _) = buffered(&mut k, &root, ME);
+    let (c, _) = buffered(&mut k, &root, ME);
+    let first = r1.0;
+    receive_blocks(&mut k, &root, r1, ep, NO_DEADLINE);
+    receive_blocks(&mut k, &root, r2, ep, NO_DEADLINE);
+    call_blocks(&mut k, &root, c, ep, msg(info(0, 0), 0));
+    let (r1, _) = pick_one(&mut k);
+    assert_eq!(r1.0, first, "le premier arrivé est servi");
+    k.thread_finished(r1);
+    // L'appelant est réveillé par la fin du fil qui le tenait.
+    let (c, result) = pick_one(&mut k);
+    assert_eq!(result, Some((Error::PeerClosed.code(), 0)));
+    k.thread_finished(c);
+    // Le second receveur attend toujours : la destruction le réveille.
+    k.sys_object_destroy(&root, ep).unwrap();
+    let (r2, result) = pick_one(&mut k);
+    assert_eq!(result, Some((Error::InvalidHandle.code(), 0)));
+    k.thread_finished(r2);
+    settle(&mut k);
+    check(&k, &[&root]);
+    k.put(root);
+}
+
+#[test]
+fn every_refusal_is_checked_before_any_effect() {
+    let mut k = kernel(512);
+    let root = k.root();
+    let (ep, obj) = endpoint(&mut k, &root);
+    let send = k.sys_handle_duplicate(&root, ep, SEND, 0, 0).unwrap();
+    let recv = k.sys_handle_duplicate(&root, ep, RECEIVE, 0, 0).unwrap();
+    let notif = k.sys_notification_create(&root).unwrap();
+    let (t, _) = buffered(&mut k, &root, ME);
+    let bare = k.thread_new(&root, XSAVE).unwrap();
+    let good = msg(info(0, 0), 0);
+    let before = k.account(&root);
+    for (m, h, e) in [
+        (good, recv, Error::AccessDenied),
+        (good, notif, Error::WrongType),
+        (good, 0x7777, Error::InvalidHandle),
+        (msg(1 << 14, 0), send, Error::InvalidArgument),
+        (msg(info(257, 0), 0), send, Error::InvalidArgument),
+        (msg(info(0, 5), 0), send, Error::InvalidArgument),
+        (
+            msg(info(0, 0) | INFO_DEADLINE, 0),
+            send,
+            Error::InvalidArgument,
+        ),
+    ] {
+        assert_eq!(k.sys_call(&root, 0, &t, h, m).err(), Some(e), "{m:?}");
+    }
+    assert_eq!(
+        k.sys_call(&root, 0, &bare, send, good).err(),
+        Some(Error::BadState)
+    );
+    for (h, e) in [(send, Error::AccessDenied), (notif, Error::WrongType)] {
+        assert_eq!(k.sys_receive(&root, 0, &t, h, 0).err(), Some(e));
+        assert_eq!(k.sys_reply_receive(&root, 0, &t, h, good).err(), Some(e));
+    }
+    assert_eq!(
+        k.sys_receive(&root, 0, &bare, recv, 0).err(),
+        Some(Error::BadState)
+    );
+    assert_eq!(
+        k.sys_reply(&root, 0, &t, msg(info(0, 0) | INFO_DEADLINE, 0))
+            .err(),
+        Some(Error::InvalidArgument)
+    );
+    assert_eq!(
+        k.sys_reply(&root, 0, &bare, good).err(),
+        Some(Error::BadState)
+    );
+    assert_eq!(k.account(&root), before, "rien débité");
+    assert_eq!(
+        (
+            k.r(obj + E_CALLERS),
+            k.r(obj + E_RECEIVING),
+            k.r(obj + REFS)
+        ),
+        (0, 0, 0)
+    );
+    for x in [t, bare] {
+        k.thread_finished(x);
+    }
+    check(&k, &[&root]);
+    k.put(root);
+}
+
+#[test]
+fn length_and_handle_count_pass_through_the_index_clamp() {
+    let mut k = kernel(512);
+    let root = k.root();
+    let (ep, _) = endpoint(&mut k, &root);
+    let (r, _) = buffered(&mut k, &root, ME);
+    let (c, cbuf) = buffered(&mut k, &root, ME);
+    let mem = k.sys_memory_create(&root, 1, 0, 0).unwrap();
+    put_handles(&mut k, cbuf, &[mem], &[0]);
+    receive_blocks(&mut k, &root, r, ep, NO_DEADLINE);
+    k.machine.clamps.borrow_mut().clear();
+    call_blocks(&mut k, &root, c, ep, msg(info(200, 1), 0));
+    let clamps = k.machine.clamps.borrow().clone();
+    assert!(clamps.contains(&(1, 5)), "nombre de poignées : {clamps:?}");
+    assert!(clamps.contains(&(200, 257)), "longueur : {clamps:?}");
+    let (r, _) = pick_one(&mut k);
+    k.thread_finished(r);
+    let (c, _) = pick_one(&mut k);
+    k.thread_finished(c);
+    check(&k, &[&root]);
+    k.put(root);
+}
+
+/// Racine et enfant démarré qui tient `SEND` sur une `Endpoint` de la
+/// racine ; un fil serveur de la racine en réception, un fil client de
+/// l'enfant.
+struct Pair {
+    root: ProcessRef,
+    child: ProcessRef,
+    child_h: u64,
+    ep: u64,
+    obj: u64,
+    child_ep: u64,
+}
+
+fn pair(k: &mut Kernel<TestMachine>, quota: u64) -> Pair {
+    let root = k.root();
+    let (ep, obj) = endpoint(k, &root);
+    let child_h = k.sys_process_create(&root, quota, 2, 0, 0).unwrap();
+    let child_ep = k
+        .sys_process_grant(&root, child_h, ep, SEND | TRANSFER | DUP)
+        .unwrap();
+    k.sys_process_start(&root, 0, child_h).unwrap();
+    let child = k.process_of(&root, child_h).unwrap();
+    Pair {
+        root,
+        child,
+        child_h,
+        ep,
+        obj,
+        child_ep,
+    }
+}
+
+impl Pair {
+    fn end(self, k: &mut Kernel<TestMachine>) {
+        let _ = k.sys_process_kill(&self.root, self.child_h);
+        settle(k);
+        k.sys_handle_close(&self.root, self.child_h).unwrap();
+        settle(k);
+        check(k, &[&self.root]);
+        k.put(self.child);
+        k.put(self.root);
+    }
+}
+
+#[test]
+fn four_handles_move_with_reduced_rights_and_their_tags() {
+    let mut k = kernel(1024);
+    let p = pair(&mut k, 64);
+    let (server, sbuf) = buffered(&mut k, &p.root, ME);
+    let (client, cbuf) = buffered(&mut k, &p.root, p.child_h);
+    let s = server.0;
+    // Quatre poignées de l'enfant : mémoire, notification, sa propre
+    // `Endpoint` (étiquetée) et une copie de son SEND.
+    let mem = k.sys_memory_create(&p.child, 1, 0, 0).unwrap();
+    let n = k.sys_notification_create(&p.child).unwrap();
+    let mine = k.sys_endpoint_create(&p.child).unwrap();
+    let tagged = k
+        .sys_handle_duplicate(&p.child, mine, SEND | TRANSFER, 0xAB, SET_TAG)
+        .unwrap();
+    let mem_obj = k.lookup(&p.child, mem).unwrap().object;
+    put_handles(
+        &mut k,
+        cbuf,
+        &[mem, n, tagged, p.child_ep],
+        &[READ as u16 | TRANSFER as u16, SEND as u16, 0, SEND as u16],
+    );
+    let child_used = k.account(&p.child).used;
+    receive_blocks(&mut k, &p.root, server, p.ep, NO_DEADLINE);
+    call_blocks(&mut k, &p.child, client, p.child_ep, msg(info(0, 4), 0));
+    let (server, _) = pick_one(&mut k);
+    // Partis de l'enfant…
+    for h in [mem, n, tagged, p.child_ep] {
+        assert_eq!(k.lookup(&p.child, h).err(), Some(Error::InvalidHandle));
+    }
+    assert_eq!(
+        k.account(&p.child).used,
+        child_used,
+        "rien débité à l'émetteur"
+    );
+    // … arrivés chez la racine, droits réduits, étiquette gardée.
+    let got = installed(&k, sbuf);
+    let caps: Vec<Cap> = got.iter().map(|&h| k.lookup(&p.root, h).unwrap()).collect();
+    assert_eq!(caps[0].object, mem_obj);
+    assert_eq!(caps[0].rights, Rights::READ | Rights::TRANSFER);
+    assert_eq!(caps[1].rights, Rights::SEND);
+    assert_eq!(
+        (caps[2].rights, caps[2].tag),
+        (Rights::SEND | Rights::TRANSFER, 0xAB)
+    );
+    assert_eq!((caps[3].object, caps[3].rights), (p.obj, Rights::SEND));
+    assert_eq!(
+        k.r(s + T_FRAME + FRAME_RSI),
+        message_info(0, 4, 0x51, false)
+    );
+    // La réponse en rend une : installée chez l'enfant.
+    let cbuf_before = installed(&k, cbuf);
+    assert_eq!(cbuf_before[0], mem, "zone d'envoi intacte chez l'émetteur");
+    put_handles(&mut k, sbuf, &[got[0]], &[READ as u16]);
+    k.sys_reply(&p.root, 0, &server, msg(info(0, 1), 0))
+        .unwrap();
+    let (client, _) = pick_one(&mut k);
+    let back = installed(&k, cbuf);
+    assert_eq!(back[1..], [0, 0, 0], "cases restantes à 0");
+    let cap = k.lookup(&p.child, back[0]).unwrap();
+    assert_eq!((cap.object, cap.rights), (mem_obj, Rights::READ));
+    for t in [server, client] {
+        k.thread_finished(t);
+    }
+    p.end(&mut k);
+}
+
+/// Tables de la racine et de l'enfant : (indice, objet, droits, étiquette)
+/// de chaque case pleine, et comptes.
+fn tables(k: &Kernel<TestMachine>, ps: &[&ProcessRef]) -> Vec<(u64, u64, u64, u64, Account)> {
+    let mut all = Vec::new();
+    for &p in ps {
+        for i in 1..k.r(p.0 + P_NEXT_INDEX) {
+            if let Some(slot) = k.slot_of(p.0, i) {
+                all.push((
+                    i,
+                    k.r(slot + S_OBJECT),
+                    k.r(slot + S_RIGHTS),
+                    k.r(slot + S_TAG),
+                    k.account(p),
+                ));
+            }
+        }
+    }
+    all
+}
+
+#[test]
+fn a_failed_transfer_leaves_both_tables_and_the_receiver_as_they_were() {
+    let mut k = kernel(1024);
+    let p = pair(&mut k, 64);
+    let (server, _) = buffered(&mut k, &p.root, ME);
+    let (client, cbuf) = buffered(&mut k, &p.root, p.child_h);
+    let s = server.0;
+    let mem = k.sys_memory_create(&p.child, 1, 0, 0).unwrap();
+    let plain = k.sys_handle_duplicate(&p.child, mem, READ, 0, 0).unwrap();
+    // Un processus encore `Created`, dont l'enfant tient une poignée.
+    let created = k.sys_process_create(&p.child, 8, 2, 0, 0).unwrap();
+    receive_blocks(&mut k, &p.root, server, p.ep, NO_DEADLINE);
+    let cases: [(&[u64], &[u16], u64, Error); 6] = [
+        (&[0x7777], &[0], 1, Error::InvalidHandle),
+        (&[mem, mem], &[0, 0], 2, Error::InvalidArgument),
+        (&[mem, plain], &[0, 0], 2, Error::AccessDenied),
+        (
+            &[mem],
+            &[(READ | MANAGE) as u16 | 1 << 15],
+            1,
+            Error::InvalidArgument,
+        ),
+        (&[mem], &[DUP as u16 | 1 << 9], 1, Error::AccessDenied),
+        (&[mem, created], &[0, 0], 2, Error::BadState),
+    ];
+    for (handles, masks, count, error) in cases {
+        put_handles(&mut k, cbuf, handles, masks);
+        let before = tables(&k, &[&p.root, &p.child]);
+        assert_eq!(
+            k.sys_call(&p.child, 0, &client, p.child_ep, msg(info(8, count), 0))
+                .err(),
+            Some(error),
+            "{handles:?} {masks:?}"
+        );
+        assert_eq!(tables(&k, &[&p.root, &p.child]), before);
+        assert_eq!(k.r(p.obj + E_RECEIVING), s, "le receveur attend toujours");
+        assert_eq!(k.r(s + T_STATE), TS_WAITING);
+    }
+    k.thread_finished(client);
+    k.sys_object_destroy(&p.root, p.ep).unwrap();
+    let (server, _) = pick_one(&mut k);
+    k.thread_finished(server);
+    p.end(&mut k);
+}
+
+#[test]
+fn a_full_or_poor_receiver_table_refuses_the_transfer_whole() {
+    let mut k = kernel(2048);
+    let p = pair(&mut k, 64);
+    // Serveur dans un second enfant au quota juste : sa table n'a plus de
+    // case libre, une page de cases lui manque.
+    let srv_h = k.sys_process_create(&p.root, 8, 2, 0, 0).unwrap();
+    let srv_ep = k.sys_process_grant(&p.root, srv_h, p.ep, RECEIVE).unwrap();
+    k.sys_process_start(&p.root, 0, srv_h).unwrap();
+    let srv = k.process_of(&p.root, srv_h).unwrap();
+    let (server, _) = buffered(&mut k, &p.root, srv_h);
+    let (client, cbuf) = buffered(&mut k, &p.root, p.child_h);
+    let s = server.0;
+    // La table du serveur remplie jusqu'au bout de sa première page.
+    while k.r(srv.0 + P_NEXT_INDEX) < SLOTS_PER_PAGE {
+        k.sys_notification_create(&srv).unwrap();
+    }
+    // Quota épuisé : pas de quoi payer la page suivante (limite ramenée à
+    // ce qui est débité, rendue après).
+    let limit = k.r(srv.0 + P_LIMIT);
+    k.w(
+        srv.0 + P_LIMIT,
+        k.r(srv.0 + P_USED) + k.r(srv.0 + P_RESERVED),
+    );
+    let mems: Vec<u64> = (0..2)
+        .map(|_| k.sys_memory_create(&p.child, 1, 0, 0).unwrap())
+        .collect();
+    put_handles(&mut k, cbuf, &mems, &[0, 0]);
+    receive_blocks(&mut k, &srv, server, srv_ep, NO_DEADLINE);
+    let before = tables(&k, &[&p.child, &srv]);
+    assert_eq!(
+        k.sys_call(&p.child, 0, &client, p.child_ep, msg(info(0, 2), 0))
+            .err(),
+        Some(Error::QuotaExceeded)
+    );
+    assert_eq!(tables(&k, &[&p.child, &srv]), before);
+    assert_eq!(k.r(p.obj + E_RECEIVING), s);
+    k.w(srv.0 + P_LIMIT, limit);
+    k.thread_finished(client);
+    k.sys_process_kill(&p.root, srv_h).unwrap();
+    settle(&mut k);
+    k.sys_handle_close(&p.root, srv_h).unwrap();
+    k.put(srv);
+    p.end(&mut k);
+}
+
+#[test]
+fn a_transfer_takes_the_slot_page_it_needs_from_the_receiver_account() {
+    let mut k = kernel(1024);
+    let p = pair(&mut k, 64);
+    let (server, sbuf) = buffered(&mut k, &p.root, ME);
+    let (client, cbuf) = buffered(&mut k, &p.root, p.child_h);
+    // Table de la racine pleine jusqu'au bout de sa page courante.
+    while k.r(p.root.0 + P_NEXT_INDEX) % SLOTS_PER_PAGE != SLOTS_PER_PAGE - 1 {
+        k.sys_notification_create(&p.root).unwrap();
+    }
+    let used = k.account(&p.root).used;
+    let mems: Vec<u64> = (0..3)
+        .map(|_| k.sys_memory_create(&p.child, 1, 0, 0).unwrap())
+        .collect();
+    put_handles(&mut k, cbuf, &mems, &[0, 0, 0]);
+    receive_blocks(&mut k, &p.root, server, p.ep, NO_DEADLINE);
+    call_blocks(&mut k, &p.child, client, p.child_ep, msg(info(0, 3), 0));
+    let (server, _) = pick_one(&mut k);
+    assert_eq!(
+        k.account(&p.root).used,
+        used + 1,
+        "une page de cases débitée"
+    );
+    for h in &installed(&k, sbuf)[..3] {
+        assert!(k.lookup(&p.root, *h).is_ok());
+    }
+    k.sys_reply(&p.root, 0, &server, msg(info(0, 0), 0))
+        .unwrap();
+    let (client, _) = pick_one(&mut k);
+    for t in [server, client] {
+        k.thread_finished(t);
+    }
+    p.end(&mut k);
+}
+
+#[test]
+fn a_queued_call_whose_handle_is_gone_fails_alone_and_the_receive_retries() {
+    let mut k = kernel(1024);
+    let p = pair(&mut k, 64);
+    let (server, sbuf) = buffered(&mut k, &p.root, ME);
+    let (a, abuf) = buffered(&mut k, &p.root, p.child_h);
+    let (b, bbuf) = buffered(&mut k, &p.root, p.child_h);
+    let (ta, tb) = (a.0, b.0);
+    let mem = k.sys_memory_create(&p.child, 1, 0, 0).unwrap();
+    put_handles(&mut k, abuf, &[mem], &[0]);
+    call_blocks(&mut k, &p.child, a, p.child_ep, msg(info(0, 1), 0));
+    put_bytes(&mut k, bbuf, 0, b"b");
+    call_blocks(&mut k, &p.child, b, p.child_ep, msg(info(1, 0), 7));
+    // La poignée du premier appel disparaît pendant qu'il attend en file.
+    k.sys_handle_close(&p.child, mem).unwrap();
+    let before = tables(&k, &[&p.root]);
+    assert_eq!(
+        k.sys_receive(&p.root, 0, &server, p.ep, 0),
+        Ok(Received::Again)
+    );
+    assert_eq!(tables(&k, &[&p.root]), before, "rien reçu");
+    assert_eq!(k.r(p.obj + E_CALLERS), tb);
+    assert_eq!(k.r(server.0 + T_REPLY), 0);
+    let (a, result) = pick_one(&mut k);
+    assert_eq!((a.0, result), (ta, Some((Error::InvalidHandle.code(), 0))));
+    // Refait, l'appel suivant est livré.
+    match k.sys_receive(&p.root, 0, &server, p.ep, 0) {
+        Ok(Received::Message { message, .. }) => assert_eq!(message.words[0], 7),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(get_bytes(&k, sbuf, 0, 1), b"b".to_vec());
+    k.thread_finished(server);
+    let (b, result) = pick_one(&mut k);
+    assert_eq!((b.0, result), (tb, Some((Error::PeerClosed.code(), 0))));
+    for t in [a, b] {
+        k.thread_finished(t);
+    }
+    p.end(&mut k);
+}
+
+#[test]
+fn reply_receive_answers_then_receives_and_reads_its_deadline_in_the_buffer() {
+    let mut k = kernel(512);
+    let root = k.root();
+    let (ep, obj) = endpoint(&mut k, &root);
+    let (server, sbuf) = buffered(&mut k, &root, ME);
+    let (client, _) = buffered(&mut k, &root, ME);
+    let (s, c) = (server.0, client.0);
+    // Premier tour : rien à qui répondre, réception sans attente à
+    // l'échéance 0 lue dans le tampon.
+    k.w(sbuf + BUFFER_DEADLINE, 0);
+    let with_deadline = msg(info(0, 0) | INFO_DEADLINE, 0);
+    assert_eq!(
+        k.sys_reply_receive(&root, 0, &server, ep, with_deadline),
+        Err(Error::WouldBlock)
+    );
+    // Échéance au battement 5 : le serveur attend en file, à échéance.
+    k.w(sbuf + BUFFER_DEADLINE, 5 * silex_sched::TICK_NS);
+    match k.sys_reply_receive(&root, 0, &server, ep, with_deadline) {
+        Ok(Received::Block(b)) => k.thread_block(0, server, b),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(k.r(s + T_DEADLINE), 5);
+    call_blocks(&mut k, &root, client, ep, msg(info(0, 0), 3));
+    assert_eq!(k.r(s + T_DEADLINE), 0, "sorti de la roue à la livraison");
+    let (server, _) = pick_one(&mut k);
+    // Réponse et nouvelle réception sans échéance : l'appelant est
+    // réveillé, le serveur attend en file.
+    match k.sys_reply_receive(&root, 0, &server, ep, msg(info(0, 0), 9)) {
+        Ok(Received::Block(b)) => k.thread_block(0, server, b),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(k.r(obj + E_RECEIVING), s);
+    let (client, result) = pick_one(&mut k);
+    assert_eq!((client.0, result), (c, Some((SUCCESS_CODE, 0))));
+    assert_eq!(frame_words(&k, c)[1], 9);
+    k.thread_finished(client);
+    k.sys_object_destroy(&root, ep).unwrap();
+    let (server, _) = pick_one(&mut k);
+    k.thread_finished(server);
+    settle(&mut k);
+    check(&k, &[&root]);
+    k.put(root);
+}
+
+#[test]
+fn a_receive_deadline_times_out_and_leaves_the_queue() {
+    let mut k = kernel(512);
+    let root = k.root();
+    let (ep, obj) = endpoint(&mut k, &root);
+    let (server, _) = buffered(&mut k, &root, ME);
+    let s = server.0;
+    receive_blocks(&mut k, &root, server, ep, 3 * silex_sched::TICK_NS);
+    assert_eq!(k.r(obj + REFS), 1);
+    k.serve_tick(0, 2);
+    assert_eq!(k.r(obj + E_RECEIVING), s, "jamais en avance");
+    k.serve_tick(0, 3);
+    assert_eq!((k.r(obj + E_RECEIVING), k.r(obj + REFS)), (0, 0));
+    let (server, result) = pick_one(&mut k);
+    assert_eq!(result, Some((Error::TimedOut.code(), 0)));
+    k.thread_finished(server);
+    k.sys_handle_close(&root, ep).unwrap();
+    check(&k, &[&root]);
+    k.put(root);
+}
+
+#[test]
+fn a_dying_queued_caller_or_receiver_leaves_the_queue_cleanly() {
+    let mut k = kernel(1024);
+    let p = pair(&mut k, 64);
+    let recv = k
+        .sys_handle_duplicate(&p.root, p.ep, RECEIVE | TRANSFER, 0, 0)
+        .unwrap();
+    let (a, _) = buffered(&mut k, &p.root, p.child_h);
+    let (b, _) = buffered(&mut k, &p.root, p.child_h);
+    let (other, _) = buffered(&mut k, &p.root, ME);
+    let o = other.0;
+    call_blocks(&mut k, &p.child, a, p.child_ep, msg(info(0, 0), 0));
+    call_blocks(&mut k, &p.root, other, p.ep, msg(info(0, 0), 0));
+    call_blocks(&mut k, &p.child, b, p.child_ep, msg(info(0, 0), 0));
+    assert_eq!(k.r(p.obj + REFS), 3);
+    k.sys_process_kill(&p.root, p.child_h).unwrap();
+    settle(&mut k);
+    // Seul l'appelant de la racine reste en file, la file recousue.
+    assert_eq!((k.r(p.obj + E_CALLERS), k.r(p.obj + E_CALLERS + 8)), (o, o));
+    assert_eq!((k.r(o + T_NEXT), k.r(o + T_WAIT_PREV)), (0, 0));
+    assert_eq!(k.r(p.obj + REFS), 1);
+    k.sys_handle_close(&p.root, recv).unwrap();
+    k.sys_object_destroy(&p.root, p.ep).unwrap();
+    let (other, result) = pick_one(&mut k);
+    assert_eq!(result, Some((Error::PeerClosed.code(), 0)));
+    k.thread_finished(other);
+    p.end(&mut k);
+}
+
+#[test]
+fn a_receiver_killed_before_its_deadline_leaves_the_wheel() {
+    let mut k = kernel(1024);
+    let root = k.root();
+    let (ep, obj) = endpoint(&mut k, &root);
+    let h = k.sys_process_create(&root, 64, 2, 0, 0).unwrap();
+    let recv = k.sys_process_grant(&root, h, ep, RECEIVE).unwrap();
+    k.sys_process_start(&root, 0, h).unwrap();
+    let child = k.process_of(&root, h).unwrap();
+    let (t, _) = buffered(&mut k, &root, h);
+    receive_blocks(&mut k, &child, t, recv, 5 * silex_sched::TICK_NS);
+    assert_eq!(wheel_threads(&k).len(), 1);
+    k.sys_process_kill(&root, h).unwrap();
+    settle(&mut k);
+    assert!(wheel_threads(&k).is_empty(), "sorti de la roue à sa mort");
+    assert_eq!(k.r(obj + E_RECEIVING), 0);
+    k.serve_tick(0, 10);
+    assert!(k.thread_pick(0).is_none());
+    k.sys_handle_close(&root, h).unwrap();
+    k.put(child);
+    settle(&mut k);
+    check(&k, &[&root]);
+    k.put(root);
+}
+
+#[test]
+fn the_caller_of_a_server_that_dies_gets_peer_closed_and_its_own_death_empties_the_slot() {
+    let mut k = kernel(2048);
+    let root = k.root();
+    let (ep, _) = endpoint(&mut k, &root);
+    // Serveur dans un enfant, tué entre la réception et la réponse.
+    let srv_h = k.sys_process_create(&root, 64, 2, 0, 0).unwrap();
+    let srv_ep = k.sys_process_grant(&root, srv_h, ep, RECEIVE).unwrap();
+    k.sys_process_start(&root, 0, srv_h).unwrap();
+    let srv = k.process_of(&root, srv_h).unwrap();
+    let (server, _) = buffered(&mut k, &root, srv_h);
+    let (client, _) = buffered(&mut k, &root, ME);
+    receive_blocks(&mut k, &srv, server, srv_ep, NO_DEADLINE);
+    call_blocks(&mut k, &root, client, ep, msg(info(0, 0), 0));
+    let (server, _) = pick_one(&mut k);
+    k.sys_process_kill(&root, srv_h).unwrap();
+    // Le fil serveur, courant, finit au retour de son appel.
+    assert!(k.thread_must_end(&server));
+    k.thread_finished(server);
+    let (client, result) = pick_one(&mut k);
+    assert_eq!(result, Some((Error::PeerClosed.code(), 0)));
+    assert_eq!(k.r(client.0 + T_SERVER), 0);
+    // L'appelant meurt en attendant sa réponse : l'emplacement du serveur
+    // est vidé, la réponse rend `BadState`.
+    let cli_h = k.sys_process_create(&root, 64, 2, 0, 0).unwrap();
+    let cli_ep = k.sys_process_grant(&root, cli_h, ep, SEND).unwrap();
+    k.sys_process_start(&root, 0, cli_h).unwrap();
+    let cli = k.process_of(&root, cli_h).unwrap();
+    let (server2, _) = buffered(&mut k, &root, ME);
+    let (caller2, _) = buffered(&mut k, &root, cli_h);
+    let s2 = server2.0;
+    receive_blocks(&mut k, &root, server2, ep, NO_DEADLINE);
+    call_blocks(&mut k, &cli, caller2, cli_ep, msg(info(0, 0), 0));
+    let (server2, _) = pick_one(&mut k);
+    k.sys_process_kill(&root, cli_h).unwrap();
+    settle(&mut k);
+    assert_eq!(k.r(s2 + T_REPLY), 0, "appelant mort oublié");
+    assert_eq!(
+        k.sys_reply(&root, 0, &server2, msg(info(0, 0), 0)),
+        Err(Error::BadState)
+    );
+    for t in [server2, client] {
+        k.thread_finished(t);
+    }
+    for (h, r) in [(srv_h, srv), (cli_h, cli)] {
+        k.sys_handle_close(&root, h).unwrap();
+        k.put(r);
+    }
+    settle(&mut k);
+    check(&k, &[&root]);
+    k.put(root);
+}
+
+#[test]
+fn a_call_to_a_dying_receiver_consumes_its_handles_and_ends_in_peer_closed() {
+    let mut k = kernel(2048);
+    let root = k.root();
+    let (ep, obj) = endpoint(&mut k, &root);
+    let srv_h = k.sys_process_create(&root, 64, 2, 0, 0).unwrap();
+    let srv_ep = k.sys_process_grant(&root, srv_h, ep, RECEIVE).unwrap();
+    k.sys_process_start(&root, 0, srv_h).unwrap();
+    let srv = k.process_of(&root, srv_h).unwrap();
+    let (server, sbuf) = buffered(&mut k, &root, srv_h);
+    let (client, cbuf) = buffered(&mut k, &root, ME);
+    let (s, c) = (server.0, client.0);
+    receive_blocks(&mut k, &srv, server, srv_ep, NO_DEADLINE);
+    // Le processus du serveur meurt par la sortie d'un autre de ses fils ;
+    // son démontage ne l'a pas encore atteint.
+    let (other, _) = buffered(&mut k, &root, srv_h);
+    k.thread_process_ends(&other, End::Exited(0));
+    k.thread_finished(other);
+    assert_eq!(k.r(obj + E_RECEIVING), s);
+    let mem = k.sys_memory_create(&root, 1, 0, 0).unwrap();
+    put_handles(&mut k, cbuf, &[mem], &[0]);
+    put_bytes(&mut k, cbuf, 0, b"lost");
+    let srv_used = k.account(&srv).used;
+    call_blocks(&mut k, &root, client, ep, msg(info(4, 1), 0));
+    assert_eq!(k.lookup(&root, mem).err(), Some(Error::InvalidHandle));
+    assert_eq!(
+        k.account(&srv).used,
+        srv_used,
+        "rien installé chez le mourant"
+    );
+    assert_eq!(get_bytes(&k, sbuf, 0, 4), [0; 4].to_vec(), "rien copié");
+    assert_eq!(k.r(obj + E_RECEIVING), 0);
+    // Le receveur, réveillé, est fini par l'élection (son processus
+    // meurt) ; l'appelant, libéré, reçoit `PeerClosed`.
+    let (client, result) = pick_one(&mut k);
+    assert_eq!(client.0, c);
+    assert_eq!(result, Some((Error::PeerClosed.code(), 0)));
+    k.thread_finished(client);
+    k.sys_handle_close(&root, srv_h).unwrap();
+    k.put(srv);
+    settle(&mut k);
+    check(&k, &[&root]);
+    k.put(root);
+}
+
+#[test]
+fn destroying_an_endpoint_dismisses_its_waiters_by_bounded_steps() {
+    let mut k = kernel(4096);
+    let root = k.root();
+    let (ep, obj) = endpoint(&mut k, &root);
+    let n = DESTROY_STEP + 10;
+    let mut threads = Vec::new();
+    for _ in 0..n {
+        let (t, _) = buffered(&mut k, &root, ME);
+        threads.push(t.0);
+        call_blocks(&mut k, &root, t, ep, msg(info(0, 0), 0));
+    }
+    k.sys_object_destroy(&root, ep).unwrap();
+    // Une poignée vidée et 63 appelants réveillés ; le reste par pas.
+    let mut woken = 0;
+    while k.thread_pick(0).map(|t| k.thread_finished(t)).is_some() {
+        woken += 1;
+    }
+    assert_eq!(woken, DESTROY_STEP - 1, "travail borné par appel");
+    assert!(k.endpoint_waiters(obj));
+    settle(&mut k);
+    let mut rest = 0;
+    while let Some(t) = k.thread_pick(0) {
+        assert_eq!(
+            k.thread_take_result(&t),
+            Some((Error::PeerClosed.code(), 0))
+        );
+        k.thread_finished(t);
+        rest += 1;
+    }
+    assert_eq!(woken + rest, n);
+    settle(&mut k);
+    check(&k, &[&root]);
+    k.put(root);
+}
+
+#[test]
+fn a_reply_to_a_caller_of_an_exhausted_group_sets_it_aside_with_its_reply() {
+    let mut k = kernel(2048);
+    let root = k.root();
+    k.thread_tick(0, 1);
+    let (ep, _) = endpoint(&mut k, &root);
+    // Client dans un groupe de 10 ms par 100 ms (battements 1 à 10).
+    let h = k.sys_process_create(&root, 64, 2, 0, 0).unwrap();
+    k.sys_process_set_budget(&root, 0, h, 10 * MS, 100 * MS)
+        .unwrap();
+    let cep = k.sys_process_grant(&root, h, ep, SEND).unwrap();
+    k.sys_process_start(&root, 0, h).unwrap();
+    let child = k.process_of(&root, h).unwrap();
+    let (server, _) = buffered(&mut k, &root, ME);
+    let (client, _) = buffered(&mut k, &root, h);
+    let c = client.0;
+    receive_blocks(&mut k, &root, server, ep, NO_DEADLINE);
+    // Le client épuise son budget, puis appelle.
+    k.thread_charge(0, &client, 1, 10 * MS);
+    call_blocks(&mut k, &child, client, cep, msg(info(0, 0), 0));
+    let (server, _) = pick_one(&mut k);
+    k.sys_reply(&root, 0, &server, msg(info(0, 0), 42)).unwrap();
+    assert_eq!(
+        k.r(c + T_STATE),
+        TS_THROTTLED,
+        "mis de côté avec sa réponse"
+    );
+    assert!(k.thread_pick(0).is_none());
+    k.thread_tick(0, 11);
+    let (client, result) = pick_one(&mut k);
+    assert_eq!(result, Some((SUCCESS_CODE, 0)));
+    assert_eq!(frame_words(&k, c)[1], 42);
+    for t in [server, client] {
+        k.thread_finished(t);
+    }
+    k.sys_process_kill(&root, h).unwrap();
+    settle(&mut k);
+    k.sys_handle_close(&root, h).unwrap();
+    k.put(child);
+    settle(&mut k);
+    check(&k, &[&root]);
+    k.put(root);
+}
+
+#[test]
+fn a_message_buffer_cannot_be_sealed_while_a_thread_holds_it() {
+    let mut k = kernel(512);
+    let root = k.root();
+    let m = k.sys_memory_create(&root, 1, 0, 0).unwrap();
+    let s = silex_abi::ThreadSpec {
+        handles: m,
+        ..spec(VA, VA + 16 * PAGE)
+    };
+    let (h, t) = k.sys_thread_create(&root, ME, &s, 64).unwrap();
+    let rx = silex_abi::ACCESS_READ | silex_abi::ACCESS_EXECUTE;
+    assert_eq!(
+        k.sys_memory_map(&root, ME, m, VA, 0, 1, rx).err(),
+        Some(Error::Busy),
+        "le noyau écrit ce tampon par la projection physique"
+    );
+    k.thread_finished(t);
+    k.sys_handle_close(&root, h).unwrap();
+    settle(&mut k);
+    k.sys_memory_map(&root, ME, m, VA, 0, 1, rx).unwrap();
+    k.sys_memory_unmap(&root, ME, VA, 1).unwrap();
+    k.sys_handle_close(&root, m).unwrap();
+    settle(&mut k);
+    check(&k, &[&root]);
+    k.put(root);
+}
+
+// ---- Entrelacements aléatoires des messages ----
+
+/// Rôle d'un fil dans un échange, vu par le test.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Role {
+    /// A appelé : en file ou en attente de sa réponse.
+    Calling,
+    /// Attend en réception.
+    Receiving,
+}
+
+/// Processus du test : référence, poignée dans la table de la racine (0 :
+/// la racine) et ses poignées des deux `Endpoint`.
+struct Party {
+    p: ProcessRef,
+    h: u64,
+    eps: [u64; 2],
+}
+
+/// Ce qu'une séquence a exercé.
+#[derive(Default, Debug)]
+struct Seen {
+    delivered_at_call: u64,
+    queued_calls: u64,
+    received_at_once: u64,
+    blocked_receives: u64,
+    replies: u64,
+    moved_handles: u64,
+    peer_closed: u64,
+    timed_out: u64,
+    dismissed: u64,
+    retried: u64,
+    deaths_in_exchange: u64,
+}
+
+impl Seen {
+    fn add(&mut self, o: &Self) {
+        self.delivered_at_call += o.delivered_at_call;
+        self.queued_calls += o.queued_calls;
+        self.received_at_once += o.received_at_once;
+        self.blocked_receives += o.blocked_receives;
+        self.replies += o.replies;
+        self.moved_handles += o.moved_handles;
+        self.peer_closed += o.peer_closed;
+        self.timed_out += o.timed_out;
+        self.dismissed += o.dismissed;
+        self.retried += o.retried;
+        self.deaths_in_exchange += o.deaths_in_exchange;
+    }
+}
+
+/// Invariants des échanges après chaque pas : files de chaque `Endpoint`
+/// (jamais les deux non vides, liens, fils en attente qui la désignent,
+/// une référence par fil en file), emplacements de réponse symétriques,
+/// chaque fil en attente dans exactement une attente, la roue portant
+/// exactement les attentes à échéance, aucun fil dans deux listes.
+fn exchange_invariants(k: &Kernel<TestMachine>, eps: &[u64], parties: &[Party]) {
+    let mut listed: BTreeMap<u64, &str> = BTreeMap::new();
+    let (heads, _) = k.queues[0].parts();
+    for head in heads {
+        let mut t = head;
+        while t != 0 {
+            assert!(listed.insert(t, "file").is_none(), "fil {t:#x} deux fois");
+            assert_eq!(k.r(t + T_STATE), TS_QUEUED);
+            t = k.r(t + T_NEXT);
+        }
+    }
+    for &ep in eps {
+        let q = k.queues_of(ep);
+        assert!(q.consistent(), "appelants et receveurs en file à la fois");
+        let mut held = 0;
+        for (queue, calling) in [(q.callers, 1), (q.receivers, 0)] {
+            let (mut t, mut prev) = (queue.head, 0);
+            while t != 0 {
+                assert!(
+                    listed.insert(t, "endpoint").is_none(),
+                    "fil {t:#x} deux fois"
+                );
+                assert_eq!(k.r(t + T_STATE), TS_WAITING);
+                assert_eq!((k.r(t + T_EP_WAIT), k.r(t + T_EP_CALLING)), (ep, calling));
+                assert_eq!(k.r(t + T_WAIT_PREV), prev, "lien précédent");
+                assert_eq!(k.r(t + T_SERVER), 0);
+                held += 1;
+                prev = t;
+                t = k.r(t + T_NEXT);
+            }
+            assert_eq!(queue.tail, prev, "queue de la file");
+        }
+        // Une référence par fil en file, plus celle du test.
+        assert_eq!(k.r(ep + REFS), held + 1, "références de l'Endpoint");
+    }
+    let mut timed = Vec::new();
+    for party in parties {
+        let mut t = k.r(party.p.0 + P_THREAD_HEAD);
+        while t != 0 {
+            let state = k.r(t + T_STATE);
+            let (ep, server, reply) = (k.r(t + T_EP_WAIT), k.r(t + T_SERVER), k.r(t + T_REPLY));
+            if state == TS_WAITING {
+                assert!(
+                    (ep != 0) ^ (server != 0),
+                    "fil {t:#x} en attente : file {ep:#x}, serveur {server:#x}"
+                );
+            } else {
+                assert_eq!((ep, server), (0, 0), "fil {t:#x} hors attente");
+                assert!(listed.get(&t).is_none_or(|&w| w != "endpoint"));
+            }
+            if ep != 0 {
+                assert_eq!(listed.get(&t), Some(&"endpoint"));
+            }
+            if server != 0 {
+                assert_eq!(k.r(server + T_REPLY), t, "emplacement du serveur");
+            }
+            if reply != 0 {
+                assert_eq!(k.r(reply + T_SERVER), t, "appelant tenu");
+                assert_eq!(k.r(reply + T_STATE), TS_WAITING);
+            }
+            if state == TS_WAITING && k.r(t + T_DEADLINE) != 0 {
+                timed.push(t);
+            }
+            t = k.r(t + T_PROC_NEXT);
+        }
+    }
+    let mut wheel = wheel_threads(k);
+    wheel.sort_unstable();
+    timed.sort_unstable();
+    assert_eq!(wheel, timed, "roue et attentes à échéance");
+}
+
+/// Un fil du processus de `t` (ou de `t` lui-même, processus) est-il dans
+/// un échange : en file d'une `Endpoint`, en attente d'une réponse, ou
+/// tenant un appel ?
+fn engaged(k: &Kernel<TestMachine>, t_or_p: u64) -> bool {
+    let p = if k.otype(t_or_p) == ObjectType::Thread as u64 {
+        k.r(t_or_p + T_PROCESS)
+    } else {
+        t_or_p
+    };
+    let mut t = k.r(p + P_THREAD_HEAD);
+    while t != 0 {
+        if k.r(t + T_EP_WAIT) | k.r(t + T_SERVER) | k.r(t + T_REPLY) != 0 {
+            return true;
+        }
+        t = k.r(t + T_PROC_NEXT);
+    }
+    false
+}
+
+/// Enfant du test : processus démarré (quota 48) qui tient `SEND` et
+/// `RECEIVE` (avec `TRANSFER`) sur les deux `Endpoint` de la racine.
+fn exchange_child(
+    k: &mut Kernel<TestMachine>,
+    root: &ProcessRef,
+    eps: [u64; 2],
+    band: u64,
+) -> Option<Party> {
+    let h = k.sys_process_create(root, 48, band, 0, 0).ok()?;
+    let mut granted = [0; 2];
+    for (g, &ep) in granted.iter_mut().zip(&eps) {
+        *g = k
+            .sys_process_grant(root, h, ep, SEND | RECEIVE | TRANSFER)
+            .unwrap_or(0);
+    }
+    k.sys_process_start(root, 0, h).unwrap();
+    let p = k.process_of(root, h).unwrap();
+    Some(Party { p, h, eps: granted })
+}
+
+/// Un fil de plus (avec tampon) pour `party`, prêt ; rien s'il meurt, en a
+/// déjà quatre, ou si la racine ne peut plus payer.
+fn exchange_thread(k: &mut Kernel<TestMachine>, root: &ProcessRef, party: &Party) {
+    if k.state(party.p.0) >= PROCESS_DYING || k.r(party.p.0 + P_THREADS) >= 4 {
+        return;
+    }
+    let target = if party.h == 0 { ME } else { party.h };
+    let Ok(m) = k.sys_memory_create(root, 1, 0, 0) else {
+        return;
+    };
+    let s = silex_abi::ThreadSpec {
+        handles: m,
+        ..spec(VA, VA + 16 * PAGE)
+    };
+    if let Ok((th, t)) = k.sys_thread_create(root, target, &s, 64) {
+        k.sys_handle_close(root, th).unwrap();
+        k.thread_ready(0, t);
+    }
+    k.sys_handle_close(root, m).unwrap();
+}
+
+/// Une séquence aléatoire d'échanges (graine `seed`, `steps` pas) entre la
+/// racine et trois enfants autour de deux `Endpoint` : élections, `call`
+/// (avec ou sans poignée), `receive` sans attendre, sans ou avec échéance,
+/// `reply`, `reply_receive`, battements, cession, fin de fil ou de
+/// processus, `process_kill`, poignées fermées, destruction d'une
+/// `Endpoint` remplacée par une neuve, nouveaux fils, enfants remplacés.
+/// Chaque appelant envoie son identité (adresse de son fil) en `mr0` et
+/// dans ses octets ; chaque serveur la renvoie en `mr0` de sa réponse :
+/// une réponse reçue par un autre fil que son appelant est vue. Invariants
+/// après chaque pas, puis tout est défait.
+fn exchange(seed: u64, steps: usize) -> Seen {
+    let mut k = kernel(4096);
+    let root = k.root();
+    let mut rng = Rng(seed);
+    let mut seen = Seen::default();
+    let mut eps = [0u64; 2];
+    let mut objs = Vec::new();
+    for e in &mut eps {
+        let (h, obj) = endpoint(&mut k, &root);
+        k.hold(obj);
+        objs.push(obj);
+        *e = h;
+    }
+    let mut parties = Vec::from([Party {
+        p: k.root(),
+        h: 0,
+        eps,
+    }]);
+    let mut children = [1, 2, 3];
+    for band in 1..=3 {
+        let c = exchange_child(&mut k, &root, eps, band).unwrap();
+        parties.push(c);
+    }
+    for party in &parties {
+        for _ in 0..2 {
+            exchange_thread(&mut k, &root, party);
+        }
+    }
+    let party_of = |k: &Kernel<TestMachine>, parties: &[Party], t: u64| {
+        let p = k.r(t + T_PROCESS);
+        parties.iter().position(|a| a.p.0 == p).unwrap()
+    };
+    // Rôle de chaque fil engagé, et identité de l'appel que tient chaque
+    // serveur (lue dans ce qu'il a reçu).
+    let mut roles: BTreeMap<u64, Role> = BTreeMap::new();
+    let mut holds: BTreeMap<u64, u64> = BTreeMap::new();
+    let mut current: Option<ThreadRef> = None;
+    let mut tick = 0;
+    // Prend ce qu'a reçu le fil `t` (cadre ou valeurs rendues) : l'identité
+    // de l'appelant en `mr0` et dans ses octets.
+    let took = |k: &Kernel<TestMachine>, t: u64, id: u64, holds: &mut BTreeMap<u64, u64>| {
+        assert_eq!(k.r(k.r(t + T_MSG_FRAME)), id, "octets de l'appelant");
+        let held = k.r(t + T_REPLY);
+        // L'appelant a pu mourir depuis la livraison.
+        assert!(held == id || held == 0, "appel tenu {held:#x} ≠ {id:#x}");
+        holds.insert(t, id);
+    };
+    for _ in 0..steps {
+        let r = rng.next();
+        let pick = (r >> 8) as usize;
+        match r % 32 {
+            0..=5 => {
+                if current.is_none() {
+                    current = k.thread_pick(0);
+                    if let Some(t) = &current {
+                        let result = k.thread_take_result(t);
+                        match (roles.remove(&t.0), result) {
+                            (Some(Role::Calling), Some((0, _))) => {
+                                assert_eq!(k.r(t.0 + T_FRAME + FRAME_RDX), t.0, "réponse égarée");
+                                seen.replies += 1;
+                            }
+                            (Some(Role::Receiving), Some((0, _))) => {
+                                let id = k.r(t.0 + T_FRAME + FRAME_RDX);
+                                took(&k, t.0, id, &mut holds);
+                            }
+                            (_, Some((code, _))) if code == Error::PeerClosed.code() => {
+                                seen.peer_closed += 1
+                            }
+                            (_, Some((code, _))) if code == Error::TimedOut.code() => {
+                                seen.timed_out += 1
+                            }
+                            (_, Some((code, _))) if code == Error::InvalidHandle.code() => {
+                                seen.dismissed += 1
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+            6..=9 => {
+                if let Some(t) = current.take() {
+                    let a = &parties[party_of(&k, &parties, t.0)];
+                    let frame = k.r(t.0 + T_MSG_FRAME);
+                    k.w(frame, t.0);
+                    let (mut n, mut sent) = (0, 0);
+                    if pick & 3 == 0
+                        && let Ok(h) = k.sys_notification_create(&a.p)
+                    {
+                        put_handles(&mut k, frame, &[h], &[0]);
+                        (n, sent) = (1, h);
+                    }
+                    let ep = a.eps[(pick >> 2) & 1];
+                    let queued = k
+                        .lookup(&a.p, ep)
+                        .is_ok_and(|cap| k.r(cap.object + E_RECEIVING) == 0);
+                    match k.sys_call(&a.p, 0, &t, ep, msg(info(8, n), t.0)) {
+                        Ok(b) => {
+                            if queued {
+                                seen.queued_calls += 1;
+                            } else {
+                                seen.delivered_at_call += 1;
+                                seen.moved_handles += n;
+                            }
+                            roles.insert(t.0, Role::Calling);
+                            k.thread_block(0, t, b);
+                            // Un autre fil ferme la poignée à envoyer : la
+                            // réception de cet appel échouera.
+                            if queued && n == 1 && pick & 16 != 0 {
+                                k.sys_handle_close(&a.p, sent).unwrap();
+                            }
+                        }
+                        Err(_) => current = Some(t),
+                    }
+                }
+            }
+            10..=15 => {
+                if let Some(t) = current.take() {
+                    let a = &parties[party_of(&k, &parties, t.0)];
+                    let ep = a.eps[(pick >> 2) & 1];
+                    let deadline = match pick % 3 {
+                        0 => 0,
+                        1 => NO_DEADLINE,
+                        _ => (tick + 1 + (pick >> 4) as u64 % 4) * silex_sched::TICK_NS,
+                    };
+                    let reply = r % 32 >= 14 && holds.contains_key(&t.0);
+                    let got = if reply {
+                        let id = holds.remove(&t.0).unwrap();
+                        let frame = k.r(t.0 + T_MSG_FRAME);
+                        k.w(frame + BUFFER_DEADLINE, deadline);
+                        let held = k.r(t.0 + T_REPLY) != 0;
+                        let res = k.sys_reply_receive(
+                            &a.p,
+                            0,
+                            &t,
+                            ep,
+                            msg(info(0, 0) | INFO_DEADLINE, id),
+                        );
+                        if held && !matches!(res, Err(Error::InvalidHandle)) {
+                            seen.replies += 0;
+                        }
+                        res
+                    } else {
+                        k.sys_receive(&a.p, 0, &t, ep, deadline)
+                    };
+                    match got {
+                        Ok(Received::Message { message, .. }) => {
+                            seen.received_at_once += 1;
+                            took(&k, t.0, message.words[0], &mut holds);
+                            current = Some(t);
+                        }
+                        Ok(Received::Block(b)) => {
+                            seen.blocked_receives += 1;
+                            holds.remove(&t.0);
+                            roles.insert(t.0, Role::Receiving);
+                            k.thread_block(0, t, b);
+                        }
+                        Ok(Received::Again) => {
+                            seen.retried += 1;
+                            current = Some(t);
+                        }
+                        Err(_) => current = Some(t),
+                    }
+                }
+            }
+            16 | 17 => {
+                if let Some(t) = &current
+                    && let Some(&id) = holds.get(&t.0)
+                {
+                    let a = &parties[party_of(&k, &parties, t.0)];
+                    if k.sys_reply(&a.p, 0, t, msg(info(0, 0), id)).is_ok() {
+                        holds.remove(&t.0);
+                    }
+                }
+            }
+            18..=20 => {
+                tick += 1 + (pick % 3) as u64;
+                k.serve_tick(0, tick);
+            }
+            21 => {
+                if let Some(t) = current.take() {
+                    k.thread_ready(0, t);
+                }
+            }
+            22 => {
+                if let Some(t) = current.take() {
+                    holds.remove(&t.0);
+                    if pick.is_multiple_of(2) || party_of(&k, &parties, t.0) == 0 {
+                        k.thread_finished(t);
+                    } else {
+                        seen.deaths_in_exchange += u64::from(engaged(&k, t.0));
+                        k.thread_process_ends(&t, End::Exited(0));
+                        k.thread_finished(t);
+                    }
+                }
+            }
+            23 | 24 => {
+                let i = children[pick % 3];
+                let p = parties[i].p.0;
+                let alive = k.state(p) < PROCESS_DYING;
+                if alive && k.sys_process_kill(&root, parties[i].h).is_ok() {
+                    seen.deaths_in_exchange += u64::from(engaged(&k, p));
+                }
+            }
+            25 => {
+                let a = &parties[children[pick % 3]];
+                let _ = k.sys_handle_close(&a.p, a.eps[(pick >> 2) & 1]);
+            }
+            26 => {
+                // Une `Endpoint` détruite, remplacée par une neuve chez la
+                // racine (les enfants gardent des poignées mortes).
+                let slot = (pick >> 2) & 1;
+                if pick.is_multiple_of(8) {
+                    k.sys_object_destroy(&root, eps[slot]).unwrap();
+                    let (h, obj) = endpoint(&mut k, &root);
+                    k.hold(obj);
+                    objs.push(obj);
+                    eps[slot] = h;
+                    parties[0].eps = eps;
+                }
+            }
+            27..=29 => {
+                let i = if pick.is_multiple_of(4) {
+                    0
+                } else {
+                    children[pick % 3]
+                };
+                exchange_thread(&mut k, &root, &parties[i]);
+            }
+            _ => {
+                let slot = pick % 3;
+                let old = children[slot];
+                if k.state(parties[old].p.0) >= PROCESS_DYING && parties[old].h != 0 {
+                    k.sys_handle_close(&root, parties[old].h).unwrap();
+                    parties[old].h = 0;
+                }
+                if parties[old].h == 0
+                    && let Some(c) = exchange_child(&mut k, &root, eps, 1 + slot as u64)
+                {
+                    parties.push(c);
+                    children[slot] = parties.len() - 1;
+                    let i = children[slot];
+                    for _ in 0..2 {
+                        exchange_thread(&mut k, &root, &parties[i]);
+                    }
+                }
+            }
+        }
+        if current.as_ref().is_some_and(|t| k.thread_must_end(t)) {
+            let t = current.take().unwrap();
+            holds.remove(&t.0);
+            k.thread_finished(t);
+        }
+        exchange_invariants(&k, &objs, &parties);
+        assert_eq!(k.finish_refusals(), 0, "fil fini deux fois");
+    }
+    // Défait : enfants tués, `Endpoint` détruites (attentes congédiées),
+    // fils finis.
+    if let Some(t) = current.take() {
+        k.thread_finished(t);
+    }
+    for &i in &children {
+        let _ = k.sys_process_kill(&root, parties[i].h);
+    }
+    for e in eps {
+        k.sys_object_destroy(&root, e).unwrap();
+    }
+    for _ in 0..64 {
+        tick += 1;
+        k.serve_tick(0, tick);
+        while let Some(t) = k.thread_pick(0) {
+            k.thread_finished(t);
+        }
+    }
+    exchange_invariants(&k, &objs, &parties);
+    for a in parties.drain(1..) {
+        if a.h != 0 {
+            k.sys_handle_close(&root, a.h).unwrap();
+        }
+        k.put(a.p);
+    }
+    let first = parties.pop().unwrap();
+    k.put(first.p);
+    for obj in objs {
+        k.release(obj);
+    }
+    settle(&mut k);
+    check(&k, &[&root]);
+    k.put(root);
+    seen
+}
+
+/// Entrelacements aléatoires des messages : sur l'hôte, 48 graines de
+/// 2 000 pas ; sous Miri, une séquence de 1 200 pas choisie sur l'hôte.
+/// Chaque issue d'un échange au moins six fois.
+#[test]
+fn random_exchanges_keep_queues_reply_slots_and_the_wheel_consistent() {
+    let (seeds, steps): (Vec<u64>, usize) = if cfg!(miri) {
+        (Vec::from([EXCHANGE_MIRI_SEED]), 1200)
+    } else {
+        ((1..=48).collect(), 2000)
+    };
+    let mut all = Seen::default();
+    for &seed in &seeds {
+        all.add(&exchange(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15), steps));
+    }
+    std::eprintln!("échanges : {all:?}");
+    for (what, count) in [
+        ("livraisons à l'appel", all.delivered_at_call),
+        ("appels en file", all.queued_calls),
+        ("réceptions immédiates", all.received_at_once),
+        ("réceptions en attente", all.blocked_receives),
+        ("réponses reçues", all.replies),
+        ("poignées déplacées", all.moved_handles),
+        ("PeerClosed", all.peer_closed),
+        ("échéances", all.timed_out),
+        ("congés par destruction", all.dismissed),
+        ("réceptions refaites", all.retried),
+        ("morts pendant un échange", all.deaths_in_exchange),
+    ] {
+        assert!(count >= 6, "{what} : {count}");
+    }
+}
+
+/// Graine de la séquence exécutée sous Miri (choisie sur l'hôte : chaque
+/// issue au moins six fois en 1 200 pas ; la seule des graines 1 à 100).
+const EXCHANGE_MIRI_SEED: u64 = 54;

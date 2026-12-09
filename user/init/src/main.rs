@@ -15,15 +15,16 @@ use core::arch::{asm, global_asm};
 use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 use silex_sys::{
-    ACCESS_EXECUTE, ACCESS_READ, ACCESS_WRITE, CACHE_UNCACHED, CACHE_WRITE_COMBINING, CAUSE_FAULT,
-    CAUSE_KILLED, DUPLICATE_SET_TAG, EXIT_KILLED, EXIT_PANIC, Error, INIT_DMA_ARENA,
-    INIT_INTERRUPT_ROOT, INIT_SELF, ObjectType, PROCESS_CREATED, PROCESS_DEAD, Rights, Syscall,
-    THREAD_SPEC_VERSION, ThreadSpec, USER_END, clock_now, debug_write, endpoint_create, futex_wait,
-    futex_wake, handle_close, handle_duplicate, handle_info, info_word, interrupt_create,
-    interrupt_msi_message, memory_create, memory_derive, memory_map, memory_physical,
-    memory_protect, memory_unmap, notification_create, notify, object_destroy, process_create,
-    process_exit, process_grant, process_kill, process_set_budget, process_start, process_status,
-    syscall, system_stats, thread_create, thread_exit, thread_set_tls, thread_yield, wait,
+    ACCESS_EXECUTE, ACCESS_READ, ACCESS_WRITE, CACHE_UNCACHED, CACHE_WRITE_COMBINING, CAUSE_EXITED,
+    CAUSE_FAULT, CAUSE_KILLED, DUPLICATE_SET_TAG, EXIT_KILLED, EXIT_PANIC, Error, INIT_DMA_ARENA,
+    INIT_INTERRUPT_ROOT, INIT_SELF, Message, ObjectType, PROCESS_CREATED, PROCESS_DEAD, Rights,
+    Syscall, THREAD_SPEC_VERSION, ThreadSpec, USER_END, call, clock_now, debug_write,
+    endpoint_create, futex_wait, futex_wake, handle_close, handle_duplicate, handle_info,
+    info_word, interrupt_create, interrupt_msi_message, memory_create, memory_derive, memory_map,
+    memory_physical, memory_protect, memory_unmap, message_info, notification_create, notify,
+    object_destroy, process_create, process_exit, process_grant, process_kill, process_set_budget,
+    process_start, process_status, receive, reply, reply_receive, syscall, system_stats,
+    thread_create, thread_exit, thread_set_tls, thread_yield, wait,
 };
 
 /// Marque d'un programme de test (`xtask`, `TEST_BUILD_MARKER`) :
@@ -1908,6 +1909,426 @@ fn cpu_time_check() {
     }
 }
 
+// ---- Messages (jalon 1.6) ----
+//
+// `ping` et `pong` sont des points d'entrée de l'image d'`init`, lancés
+// chacun dans un processus enfant distinct où les segments de l'image sont
+// projetés aux mêmes adresses (texte et données en lecture seule partagés,
+// scellés ; données inscriptibles copiées pour chacun). Les programmes
+// séparés, chargés depuis l'image de démarrage, viennent au jalon 1.7.
+
+unsafe extern "C" {
+    /// En-tête ELF d'`init`, au début de son premier segment (défini par
+    /// l'éditeur de liens).
+    static __ehdr_start: u8;
+}
+
+/// Fenêtre d'`init` où une copie est écrite avant d'être retirée.
+const COPY_VA: u64 = 330 << 30;
+/// Tampon de messages et pile d'un enfant de messages.
+const MSG_BUFFER_VA: u64 = 331 << 30;
+const MSG_STACK_VA: u64 = 332 << 30;
+const MSG_STACK_PAGES: u64 = 4;
+/// Bits de fin de `ping` et de `pong`.
+const END_PING: u64 = 1 << 0;
+const END_PONG: u64 = 1 << 1;
+/// Mot `info` d'un message de `len` octets et `handles` poignées.
+const fn msg_info(len: u64, handles: u64) -> u64 {
+    message_info(len, handles, 0, false)
+}
+
+/// Segment chargeable de l'image d'`init` : `Memory`, adresse, pages,
+/// accès (`ACCESS_*`).
+#[derive(Clone, Copy, Default)]
+struct Segment {
+    mem: u64,
+    va: u64,
+    pages: u64,
+    access: u64,
+}
+
+/// Copie de `pages` pages lues à `va` dans une `Memory` neuve, écrite par
+/// une projection RW à `COPY_VA` retirée ensuite.
+fn copy_pages(va: u64, pages: u64) -> u64 {
+    let mem = memory_create(pages).unwrap_or_else(|_| fail(b"ping: FAILED (copy)\n"));
+    if memory_map(
+        u64::from(INIT_SELF),
+        mem,
+        COPY_VA,
+        0,
+        pages,
+        ACCESS_READ | ACCESS_WRITE,
+    )
+    .is_err()
+    {
+        fail(b"ping: FAILED (copy map)\n");
+    }
+    // SAFETY: `pages` pages de l'image d'`init` (projetées, lisibles) vers
+    // la `Memory` neuve projetée RW à `COPY_VA`, sans recouvrement.
+    unsafe {
+        core::ptr::copy_nonoverlapping(
+            va as *const u8,
+            COPY_VA as *mut u8,
+            (pages * 4096) as usize,
+        );
+    }
+    unmap_all(COPY_VA, pages, b"ping: FAILED (copy unmap)\n");
+    mem
+}
+
+/// Segments `PT_LOAD` de l'image d'`init`, lus dans ses en-têtes de
+/// programme (projetés avec le premier segment) : ceux sans écriture
+/// copiés une fois (partagés par les enfants, scellés à leur projection
+/// exécutable), les autres notés sans copie (`mem` 0 : copiés pour chaque
+/// enfant par [`message_child`]).
+fn image_segments() -> ([Segment; 6], usize) {
+    let base = core::ptr::addr_of!(__ehdr_start) as u64;
+    // L'en-tête ELF et ses en-têtes de programme sont dans le premier
+    // segment d'`init`, projeté en lecture ; lus en octets.
+    let read = |at: u64, n: usize| -> u64 {
+        let mut b = [0u8; 8];
+        // SAFETY: `n` ≤ 8 octets de l'en-tête ou des en-têtes de programme
+        // (premier segment, projeté en lecture) vers un tableau local.
+        unsafe { core::ptr::copy_nonoverlapping((base + at) as *const u8, b.as_mut_ptr(), n) };
+        u64::from_le_bytes(b)
+    };
+    let (phoff, phnum) = (read(0x20, 8), read(0x38, 2));
+    let mut segments = [Segment::default(); 6];
+    let mut n = 0;
+    for i in 0..phnum {
+        let ph = phoff + 56 * i;
+        if read(ph, 4) != 1 {
+            continue;
+        }
+        let flags = read(ph + 4, 4);
+        let (start, size) = (base + read(ph + 16, 8), read(ph + 40, 8));
+        let va = start & !4095;
+        let pages = (start + size).div_ceil(4096) - va / 4096;
+        let access = match flags & 7 {
+            4 => ACCESS_READ,
+            5 => ACCESS_READ | ACCESS_EXECUTE,
+            6 => ACCESS_READ | ACCESS_WRITE,
+            _ => fail(b"ping: FAILED (segment flags)\n"),
+        };
+        if n == segments.len() {
+            fail(b"ping: FAILED (segments)\n");
+        }
+        let mem = if access & ACCESS_WRITE == 0 {
+            copy_pages(va, pages)
+        } else {
+            0
+        };
+        segments[n] = Segment {
+            mem,
+            va,
+            pages,
+            access,
+        };
+        n += 1;
+    }
+    (segments, n)
+}
+
+/// Processus enfant qui exécute `entry(h)`, où `h` est sa poignée de `ep`
+/// réduite à `rights` : segments de l'image projetés, pile, tampon de
+/// messages à `MSG_BUFFER_VA` ; démarré. Rend le processus et les
+/// poignées à fermer à sa fin (lui compris ; 0 : aucune).
+fn message_child(
+    image: &[Segment],
+    ended: u64,
+    bit: u64,
+    entry: extern "C" fn(u64) -> !,
+    ep: u64,
+    rights: Rights,
+) -> (u64, [u64; 9]) {
+    let bad = || -> ! { fail(b"ping: FAILED (child setup)\n") };
+    let child = process_create(KID_QUOTA, 0, ended, bit).unwrap_or_else(|_| bad());
+    // Lui, sa pile, son tampon, puis ses segments inscriptibles copiés.
+    let mut owned = [0u64; 9];
+    owned[0] = child;
+    for (i, s) in image.iter().enumerate() {
+        let mem = if s.mem == 0 {
+            owned[3 + i] = copy_pages(s.va, s.pages);
+            owned[3 + i]
+        } else {
+            s.mem
+        };
+        if memory_map(child, mem, s.va, 0, s.pages, s.access).is_err() {
+            bad();
+        }
+    }
+    let stack = memory_create(MSG_STACK_PAGES).unwrap_or_else(|_| bad());
+    let buffer = memory_create(1).unwrap_or_else(|_| bad());
+    let rw = ACCESS_READ | ACCESS_WRITE;
+    let h = process_grant(child, ep, u64::from(rights.bits())).unwrap_or_else(|_| bad());
+    let spec = ThreadSpec {
+        version: THREAD_SPEC_VERSION,
+        entry: entry as *const () as u64,
+        stack: MSG_STACK_VA + MSG_STACK_PAGES * 4096,
+        arg: h,
+        handles: buffer,
+        ..ThreadSpec::default()
+    };
+    if memory_map(child, stack, MSG_STACK_VA, 0, MSG_STACK_PAGES, rw).is_err()
+        || memory_map(child, buffer, MSG_BUFFER_VA, 0, 1, rw).is_err()
+        || thread_create(child, &spec).is_err()
+        || process_start(child).is_err()
+    {
+        bad();
+    }
+    (owned[1], owned[2]) = (stack, buffer);
+    (child, owned)
+}
+
+/// Octets `[at, at + n)` du tampon de messages d'un enfant.
+fn buffer_bytes(at: u64, n: usize) -> &'static [u8] {
+    // SAFETY: le tampon de messages du fil est projeté RW à
+    // `MSG_BUFFER_VA` (une page) ; `at + n` ≤ 4096 aux appels ; le noyau
+    // n'y écrit que pendant un appel de ce fil.
+    unsafe { core::slice::from_raw_parts((MSG_BUFFER_VA + at) as *const u8, n) }
+}
+
+/// Écrit `bytes` à l'octet `at` du tampon de messages.
+fn buffer_write(at: u64, bytes: &[u8]) {
+    // SAFETY: comme `buffer_bytes`, en écriture.
+    unsafe {
+        core::ptr::copy_nonoverlapping(
+            bytes.as_ptr(),
+            (MSG_BUFFER_VA + at) as *mut u8,
+            bytes.len(),
+        );
+    }
+}
+
+/// `ping` : un appel (« ping », 1) dont la réponse doit porter 2, puis un
+/// appel qui déplace quatre poignées, droits réduits par leurs masques ;
+/// elles ont quitté sa table au retour.
+extern "C" fn ping_main(ep: u64) -> ! {
+    say(b"ping: sending 1\n");
+    buffer_write(0, b"ping");
+    match call(ep, msg_info(4, 0), [1, 0, 0, 0]) {
+        Ok(m)
+            if m.words[0] == 2
+                && m.label == 0
+                && m.info == msg_info(4, 0)
+                && buffer_bytes(0, 4) == b"pong" => {}
+        _ => fail(b"ping: FAILED (reply)\n"),
+    }
+    say(b"ping: received 2\n");
+    let bad = || -> ! { fail(b"transfer: FAILED (sender)\n") };
+    let handles = [
+        memory_create(1).unwrap_or_else(|_| bad()),
+        notification_create().unwrap_or_else(|_| bad()),
+        endpoint_create().unwrap_or_else(|_| bad()),
+        memory_create(1).unwrap_or_else(|_| bad()),
+    ];
+    let bits = |r: Rights| r.bits();
+    let masks = [
+        bits(Rights::READ | Rights::TRANSFER),
+        bits(Rights::SEND),
+        bits(Rights::SEND | Rights::TRANSFER),
+        0,
+    ];
+    for i in 0..4 {
+        buffer_write(256 + 4 * i as u64, &(handles[i] as u32).to_le_bytes());
+        buffer_write(272 + 2 * i as u64, &masks[i].to_le_bytes());
+    }
+    // `mr0` = 3, `mr1` le mot de la quatrième (masque 0 : droits
+    // gardés) : `pong` vérifie les droits installés et répond 1.
+    let kept = handle_info(handles[3], 0).unwrap_or_else(|_| bad()).word;
+    match call(ep, msg_info(0, 4), [3, kept, 0, 0]) {
+        Ok(m) if m.words[0] == 1 => {}
+        _ => fail(b"transfer: FAILED (receiver)\n"),
+    }
+    if handles
+        .iter()
+        .any(|&h| handle_info(h, 0) != Err(Error::InvalidHandle))
+    {
+        fail(b"transfer: FAILED (a handle stayed with the sender)\n");
+    }
+    say(b"transfer: 4 handles moved, rights reduced\n");
+    process_exit(0)
+}
+
+/// `pong` : reçoit l'appel de `ping`, répond 2 (« pong »), puis reçoit
+/// les quatre poignées et vérifie leurs types et droits réduits.
+extern "C" fn pong_main(ep: u64) -> ! {
+    match receive(ep, u64::MAX) {
+        Ok(m) if m.words[0] == 1 && m.info == msg_info(4, 0) && buffer_bytes(0, 4) == b"ping" => {}
+        _ => fail(b"pong: FAILED (receive)\n"),
+    }
+    say(b"pong: received 1, replying 2\n");
+    buffer_write(0, b"pong");
+    let m = reply_receive(ep, msg_info(4, 0), [2, 0, 0, 0])
+        .unwrap_or_else(|_| fail(b"transfer: FAILED (receive)\n"));
+    let mut got = [0u64; 4];
+    for (i, h) in got.iter_mut().enumerate() {
+        let b = buffer_bytes(256 + 4 * i as u64, 4);
+        *h = u64::from(u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+    }
+    let word = |h: u64| handle_info(h, 0).map(|i| i.word);
+    let ok = m.words[0] == 3
+        && m.info == msg_info(0, 4)
+        && word(got[0])
+            == Ok(info_word(
+                ObjectType::Memory,
+                Rights::READ | Rights::TRANSFER,
+                false,
+            ))
+        && word(got[1]) == Ok(info_word(ObjectType::Notification, Rights::SEND, false))
+        // Étiquette d'une `Endpoint` cachée sans preuve `RECEIVE`.
+        && word(got[2])
+            == Ok(info_word(
+                ObjectType::Endpoint,
+                Rights::SEND | Rights::TRANSFER,
+                true,
+            ))
+        && word(got[3]) == Ok(m.words[1]);
+    if !ok {
+        fail(b"transfer: FAILED (rights)\n");
+    }
+    if reply(msg_info(0, 0), [1, 0, 0, 0]).is_err() {
+        fail(b"transfer: FAILED (reply)\n");
+    }
+    process_exit(0)
+}
+
+/// `ping` et `pong` dans deux enfants autour d'une `Endpoint` d'`init` ;
+/// tous deux doivent sortir avec le code 0.
+fn messages_phase() {
+    let ep = endpoint_create().unwrap_or_else(|_| fail(b"ping: FAILED (endpoint)\n"));
+    let ended = notification_create().unwrap_or_else(|_| fail(b"ping: FAILED (notification)\n"));
+    let (image, n) = image_segments();
+    let image = &image[..n];
+    let (pong, pong_owned) = message_child(image, ended, END_PONG, pong_main, ep, Rights::RECEIVE);
+    let (ping, ping_owned) = message_child(image, ended, END_PING, ping_main, ep, Rights::SEND);
+    let deadline = clock_now(0).unwrap_or(0) + 2_000_000_000;
+    let mut got = 0;
+    while got != END_PING | END_PONG {
+        got |= wait(ended, deadline).unwrap_or_else(|_| fail(b"ping: FAILED (never ended)\n"));
+    }
+    for child in [ping, pong] {
+        match process_status(child) {
+            Ok(s) if s.state == PROCESS_DEAD | CAUSE_EXITED << 8 && s.code == 0 => {}
+            _ => fail(b"ping: FAILED (status)\n"),
+        }
+    }
+    for h in ping_owned.into_iter().chain(pong_owned).filter(|&h| h != 0) {
+        if handle_close(h).is_err() {
+            fail(b"ping: FAILED (close)\n");
+        }
+    }
+    for s in image.iter().filter(|s| s.mem != 0) {
+        let _ = handle_close(s.mem);
+    }
+    retry_check(ep);
+    for h in [ep, ended] {
+        let _ = handle_close(h);
+    }
+}
+
+/// Fil d'`init` dont l'appel attend en file pendant que sa poignée est
+/// fermée (`retry_check`) : signale qu'il appelle, puis note le code rendu
+/// (+ 1).
+static RETRY_CALLING: AtomicU64 = AtomicU64::new(0);
+static RETRY_RESULT: AtomicU64 = AtomicU64::new(0);
+const RETRY_BUFFER_VA: u64 = 333 << 30;
+const RETRY_STACK_VA: u64 = 334 << 30;
+
+/// `arg` : `Endpoint` (bits 0–31) et poignée à envoyer (bits 32–63).
+extern "C" fn retry_caller(arg: u64) -> ! {
+    let (ep, h) = (arg & 0xFFFF_FFFF, arg >> 32);
+    // SAFETY: tampon de messages de ce fil, projeté RW à
+    // `RETRY_BUFFER_VA` par `retry_check` avant sa création.
+    unsafe {
+        ((RETRY_BUFFER_VA + 256) as *mut u32).write_volatile(h as u32);
+        ((RETRY_BUFFER_VA + 272) as *mut u16).write_volatile(0);
+    }
+    // Premier appel, mis en file avant la réception : rendu par `receive`
+    // lui-même (le receveur est le fil courant).
+    RETRY_CALLING.store(1, Ordering::SeqCst);
+    match call(ep, msg_info(0, 0), [7, 8, 9, 10]) {
+        Ok(m) if m.words[0] == 11 => {}
+        _ => {
+            RETRY_RESULT.store(u64::MAX, Ordering::SeqCst);
+            thread_exit()
+        }
+    }
+    RETRY_CALLING.store(2, Ordering::SeqCst);
+    let code = match call(ep, msg_info(0, 1), [0; 4]) {
+        Ok(_) => 0,
+        Err(e) => e.code(),
+    };
+    RETRY_RESULT.store(code + 1, Ordering::SeqCst);
+    thread_exit()
+}
+
+/// Appels en file : un fil d'`init` appelle `ep`, attend en file, et
+/// `receive(ep, 0)` rend son message (étiquette, `info`, mots) ; la
+/// réponse lui revient. Réception refaite : il appelle de nouveau avec une
+/// poignée, attend en file ; la poignée est fermée ; `receive(ep, 0)` ne peut pas le
+/// livrer, le réveille avec `InvalidHandle` et reprend (le noyau refait
+/// l'appel sur son instruction `syscall`) : plus personne, `WouldBlock`.
+fn retry_check(ep: u64) {
+    let bad = |what: &[u8]| -> ! {
+        say(b"ping: retried receive ");
+        say(what);
+        fail(b" FAILED\n")
+    };
+    let me = u64::from(INIT_SELF);
+    let rw = ACCESS_READ | ACCESS_WRITE;
+    let h = notification_create().unwrap_or_else(|_| bad(b"(setup)"));
+    let buffer = memory_create(1).unwrap_or_else(|_| bad(b"(setup)"));
+    let stack = memory_create(MSG_STACK_PAGES).unwrap_or_else(|_| bad(b"(setup)"));
+    let spec = ThreadSpec {
+        version: THREAD_SPEC_VERSION,
+        entry: retry_caller as *const () as u64,
+        stack: RETRY_STACK_VA + MSG_STACK_PAGES * 4096,
+        arg: ep | h << 32,
+        handles: buffer,
+        ..ThreadSpec::default()
+    };
+    if memory_map(me, buffer, RETRY_BUFFER_VA, 0, 1, rw).is_err()
+        || memory_map(me, stack, RETRY_STACK_VA, 0, MSG_STACK_PAGES, rw).is_err()
+        || thread_create(me, &spec).is_err()
+    {
+        bad(b"(setup)");
+    }
+    // Le fil appelle aussitôt après son signal (un seul cœur) : une
+    // cession de plus et il attend en file.
+    let queued = |n: u64| {
+        while RETRY_CALLING.load(Ordering::SeqCst) != n {
+            thread_yield();
+        }
+        thread_yield();
+    };
+    queued(1);
+    let first = receive(ep, 0);
+    let expected = Message {
+        label: 0,
+        info: msg_info(0, 0),
+        words: [7, 8, 9, 10],
+    };
+    if first != Ok(expected) || reply(msg_info(0, 0), [11, 0, 0, 0]).is_err() {
+        bad(b"(queued call)");
+    }
+    queued(2);
+    if handle_close(h).is_err() || receive(ep, 0) != Err(Error::WouldBlock) {
+        bad(b"(receive)");
+    }
+    while RETRY_RESULT.load(Ordering::SeqCst) == 0 {
+        thread_yield();
+    }
+    if RETRY_RESULT.load(Ordering::SeqCst) != Error::InvalidHandle.code() + 1 {
+        bad(b"(caller)");
+    }
+    unmap_all(RETRY_BUFFER_VA, 1, b"ping: FAILED (unmap)\n");
+    unmap_all(RETRY_STACK_VA, MSG_STACK_PAGES, b"ping: FAILED (unmap)\n");
+    for m in [buffer, stack] {
+        let _ = handle_close(m);
+    }
+}
+
 /// Point d'entrée, appelé par `_start` (`silex-sys`) avec `rdi` = 0, ou 1
 /// dans le scénario `budget`, et `rsi` l'adresse du tampon de messages.
 #[unsafe(no_mangle)]
@@ -1990,6 +2411,7 @@ extern "C" fn silex_main(arg: u64, messages: u64) -> ! {
     orphan_phase(code, page);
     reap_phase(code, page);
     calls_phase();
+    messages_phase();
     fault_phase();
     vm_phase();
     abi_phase();

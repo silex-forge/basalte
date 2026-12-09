@@ -19,7 +19,9 @@ use silex_abi::{
     ACCESS_EXECUTE, ACCESS_READ, ACCESS_WRITE, Error, IndexClamp, SUCCESS, Syscall, ThreadSpec,
 };
 use silex_boot_info::PHYS_OFFSET;
-use silex_cap::{AfterCall, End, Kernel, ProcessRef, ThreadRef, Waited};
+use silex_cap::{
+    AfterCall, Blocker, End, Kernel, Message, ProcessRef, Received, ThreadRef, Waited,
+};
 use silex_paging::PhysAddr;
 use silex_trap::{TIMER_VECTOR, TrapFrame, USER_CODE_SELECTOR, USER_DATA_SELECTOR};
 
@@ -383,6 +385,23 @@ fn thread_yield(f: &mut TrapFrame, mut guard: Guard) -> ! {
     run_next(guard)
 }
 
+/// Message porté par les registres d'un appel `call` ou `reply_receive`.
+fn message_in(f: &TrapFrame) -> Message {
+    Message {
+        info: f.rsi,
+        words: [f.rdx, f.r10, f.r8, f.r9],
+    }
+}
+
+/// Le fil courant attend selon `b` (sa référence passe à l'attente) ; le
+/// suivant est élu.
+fn block(mut guard: Guard, b: Blocker) -> ! {
+    let k = guard.as_mut().expect("entry: kernel not initialised");
+    let t = CURRENT.lock().take().expect("entry: no current thread");
+    k.thread_block(CPU, t, b);
+    run_next(guard)
+}
+
 /// Sert l'appel système de `f` au nom du processus du fil courant.
 fn syscall(f: &mut TrapFrame) -> ! {
     let number = usercopy::Clamp.clamp(f.rax as usize, SYSCALL_SLOTS);
@@ -393,6 +412,7 @@ fn syscall(f: &mut TrapFrame) -> ! {
     let t = current.as_ref().expect("entry: no current thread");
     charge(k, t);
     let caller = k.thread_process(t);
+    let mut again = false;
     let result = match call {
         Some(Syscall::ProcessExit) => {
             k.put(caller);
@@ -462,12 +482,51 @@ fn syscall(f: &mut TrapFrame) -> ! {
             Ok(Waited::Block(b)) => {
                 k.put(caller);
                 drop(current);
-                let t = CURRENT.lock().take().expect("entry: no current thread");
-                k.thread_block(CPU, t, b);
-                run_next(guard)
+                block(guard, b)
             }
             Err(e) => Err(e),
         },
+        // Messages : le message de l'appelant est dans ses registres
+        // (`rsi` le mot `info`, `rdx`, `r10`, `r8`, `r9` ses mots), rangés
+        // dans son cadre tant qu'il attend.
+        Some(Syscall::Call) => match k.sys_call(&caller, CPU, t, f.rdi, message_in(f)) {
+            Ok(b) => {
+                k.put(caller);
+                drop(current);
+                block(guard, b)
+            }
+            Err(e) => Err(e),
+        },
+        Some(call @ (Syscall::Receive | Syscall::ReplyReceive)) => {
+            match if call == Syscall::Receive {
+                k.sys_receive(&caller, CPU, t, f.rdi, f.rsi)
+            } else {
+                k.sys_reply_receive(&caller, CPU, t, f.rdi, message_in(f))
+            } {
+                Ok(Received::Message { label, message }) => {
+                    let [w0, w1, w2, w3] = message.words;
+                    (f.rsi, f.rdx, f.r10, f.r8, f.r9) = (message.info, w0, w1, w2, w3);
+                    Ok(label)
+                }
+                Ok(Received::Block(b)) => {
+                    k.put(caller);
+                    drop(current);
+                    block(guard, b)
+                }
+                Ok(Received::Again) => {
+                    again = true;
+                    Ok(0)
+                }
+                Err(e) => Err(e),
+            }
+        }
+        Some(Syscall::Reply) => {
+            let m = Message {
+                info: f.rdi,
+                words: [f.rsi, f.rdx, f.r10, f.r8],
+            };
+            k.sys_reply(&caller, CPU, t, m).map(|()| 0)
+        }
         #[cfg(feature = "debug-syscalls")]
         Some(Syscall::DebugWrite) => debug_write(k, &caller, f.rdi, f.rsi),
         #[cfg(not(feature = "debug-syscalls"))]
@@ -493,16 +552,12 @@ fn syscall(f: &mut TrapFrame) -> ! {
                     address
                 })
         }
-        // Appels des jalons suivants (conception, 4.4) : messages et
-        // liaisons (1.6), affinité (1.8). Liste fermée : un appel ajouté à
+        // Appels des jalons suivants (conception, 4.4) : révocation et
+        // liaisons (1.6, tâches suivantes), affinité (1.8). Liste fermée : un appel ajouté à
         // `silex-abi` ne compile pas tant qu'il n'est pas rangé ici ou servi.
         Some(
             Syscall::ProcessSetCpus
             | Syscall::EndpointRevoke
-            | Syscall::Call
-            | Syscall::Receive
-            | Syscall::Reply
-            | Syscall::ReplyReceive
             | Syscall::NotificationBind
             | Syscall::InterruptBind
             | Syscall::InterruptAck,
@@ -514,12 +569,21 @@ fn syscall(f: &mut TrapFrame) -> ! {
         None => Err(Error::UnknownSyscall),
     };
     k.put(caller);
-    // Résultat dans `rdi` (conception, 4.4 : les résultats dans `rdi`,
-    // `rsi`, `rdx`, `r10`, `r8`, `r9`).
-    (f.rax, f.rdi) = match result {
-        Ok(value) => (SUCCESS, value),
-        Err(e) => (e.code(), 0),
-    };
+    if again {
+        // Réception à refaire (l'appel le plus ancien n'a pas pu être
+        // livré) : le fil reprend sur son instruction `syscall`, de deux
+        // octets (`0F 05`), registres d'entrée intacts. Une tentative par
+        // entrée : le travail reste borné, et le battement peut élire un
+        // autre fil entre deux.
+        f.rip -= 2;
+    } else {
+        // Résultat dans `rdi` (conception, 4.4 : les résultats dans `rdi`,
+        // `rsi`, `rdx`, `r10`, `r8`, `r9`).
+        (f.rax, f.rdi) = match result {
+            Ok(value) => (SUCCESS, value),
+            Err(e) => (e.code(), 0),
+        };
+    }
     let after = k.thread_after_call(CPU, current.as_ref().expect("entry: no current thread"));
     drop(current);
     match after {

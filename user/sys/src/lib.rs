@@ -21,7 +21,7 @@ pub use silex_abi::{
     CAUSE_FAULT, CAUSE_KILLED, DUPLICATE_SET_TAG, EXIT_KILLED, EXIT_PANIC, Error, FUTEX_AGAIN,
     FUTEX_STEP, INIT_DMA_ARENA, INIT_INTERRUPT_ROOT, INIT_SELF, ObjectType, PROCESS_CREATED,
     PROCESS_DEAD, PROCESS_DYING, PROCESS_RUNNING, Rights, Syscall, THREAD_SPEC_VERSION, ThreadSpec,
-    USER_END, info_word,
+    USER_END, info_word, message_info,
 };
 
 global_asm!(
@@ -391,6 +391,56 @@ pub fn interrupt_create(root: u64, cpu: u64) -> Result<u64, Error> {
 pub fn interrupt_msi_message(irq: u64) -> Result<(u64, u64), Error> {
     let raw = syscall(Syscall::InterruptMsiMessage, [irq, 0, 0, 0, 0, 0]);
     raw.result().map(|address| (address, raw.more[0]))
+}
+
+/// Message reçu : étiquette de la poignée `SEND` de l'appelant (`rdi` ; 0
+/// pour une réponse), mot `info` livré (`rsi`) et quatre mots (`rdx`,
+/// `r10`, `r8`, `r9`). Octets et poignées installées : dans le tampon de
+/// messages du fil.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Message {
+    pub label: u64,
+    pub info: u64,
+    pub words: [u64; 4],
+}
+
+impl Message {
+    fn from_raw(raw: Raw) -> Result<Self, Error> {
+        let [info, w0, w1, w2, w3] = raw.more;
+        raw.result().map(|label| Self {
+            label,
+            info,
+            words: [w0, w1, w2, w3],
+        })
+    }
+}
+
+/// `call(ep, info, mr0…mr3)` : envoie le message (octets et poignées dans
+/// le tampon de messages du fil) et attend la réponse.
+pub fn call(ep: u64, info: u64, words: [u64; 4]) -> Result<Message, Error> {
+    let [w0, w1, w2, w3] = words;
+    Message::from_raw(syscall(Syscall::Call, [ep, info, w0, w1, w2, w3]))
+}
+
+/// `receive(ep, échéance)` : appel le plus ancien en file, ou attente
+/// (échéance absolue en ns monotones, `u64::MAX` aucune, 0 : `WouldBlock`).
+pub fn receive(ep: u64, deadline: u64) -> Result<Message, Error> {
+    Message::from_raw(syscall(Syscall::Receive, [ep, deadline, 0, 0, 0, 0]))
+}
+
+/// `reply(info, mr0…mr3)` : répond au dernier appel reçu par le fil.
+pub fn reply(info: u64, words: [u64; 4]) -> Result<(), Error> {
+    let [w0, w1, w2, w3] = words;
+    syscall(Syscall::Reply, [info, w0, w1, w2, w3, 0])
+        .result()
+        .map(|_| ())
+}
+
+/// `reply_receive(ep, info, mr0…mr3)` : répond (s'il tient un appel), puis
+/// reçoit ; échéance à l'octet 280 du tampon si `info` porte `DEADLINE`.
+pub fn reply_receive(ep: u64, info: u64, words: [u64; 4]) -> Result<Message, Error> {
+    let [w0, w1, w2, w3] = words;
+    Message::from_raw(syscall(Syscall::ReplyReceive, [ep, info, w0, w1, w2, w3]))
 }
 
 #[cfg(not(test))]

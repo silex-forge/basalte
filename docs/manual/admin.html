@@ -15,7 +15,7 @@
     <p class="brand">
       <a href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><path class="logo-stone" d="M5 22 10 9.5 20 6.5 26.5 14.5 23.5 25.5 11.5 27.5Z"/><path class="logo-spark" d="M25 1.5l1.3 3.4 3.4 1.3-3.4 1.3L25 10.9l-1.3-3.4-3.4-1.3 3.4-1.3z"/></svg>Silex</a>
       <span class="sub">Manuel</span>
-      <span class="version">0.5.7</span>
+      <span class="version">0.5.8</span>
     </p>
     <nav class="site-nav" aria-label="Pages du manuel">
       <ul>
@@ -457,7 +457,7 @@ version écrite : /chemin/du/dépôt/docs/manual/admin.html
           <li>Quotas par application (mémoire, nombre de processeurs, part de processeur, espace disque, débit réseau) : noyau aux jalons 1.4 à 1.8, application à l'étape 3, réglages graphiques à l'étape 6.</li>
           <li>Bac à sable (dossiers <code>config</code>, <code>cache</code>, <code>data</code> par application, sélecteur de fichiers du système) : étape 3.</li>
           <li>Pare-feu intégré et droits réseau jusqu'au port : interface fixée à l'étape 3, réglages à l'étape 6, appliqués par la pile réseau à l'étape 7.</li>
-          <li>Messages entre processus et transfert de poignées : jalon 1.6 ; plusieurs cœurs (et l'isolation entre frères SMT) : jalon 1.8. Le noyau ne sert aujourd'hui qu'un cœur.</li>
+          <li>Messages entre processus : appel, réception, réponse et transfert de poignées depuis 0.5.8 ; chemin rapide, notifications liées, interruptions livrées et révocation par étiquette : suite du jalon 1.6 ; plusieurs cœurs (et l'isolation entre frères SMT) : jalon 1.8. Le noyau ne sert aujourd'hui qu'un cœur.</li>
           <li>Placement aléatoire du noyau lui-même : non prévu dans l'étape 1.</li>
           <li>IOMMU : prévue avec le matériel réel. Sans elle, un pilote qui programme un périphérique capable d'accès direct à la mémoire pourra contourner l'isolation ; les pilotes virtio seront considérés de confiance pour ce point précis.</li>
           <li>Signature du chargeur pour Secure Boot : hors périmètre.</li>

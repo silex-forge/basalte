@@ -171,6 +171,41 @@ table de poignées pour un transfert, débitée au receveur.
   fournit (`plan_transfer(…, find, room)`) : il sera fait par `silex-cap`
   à la tâche 2.
 
+- **Précisions de la tâche 2 (0.5.8, `silex-cap`)** :
+  - Un appelant en file garde son message dans les registres de son cadre
+    (mémoire du noyau, `rsi` le mot `info`, `rdx`…`r9` ses mots), écrits
+    par `call` lui-même ; ses octets et ses poignées restent dans son
+    tampon. Le mot `info` est revalidé à la livraison.
+  - Un appel en file qui ne peut plus être livré (une de ses poignées
+    fermée ou détruite entre-temps, place ou quota du receveur) est
+    réveillé seul avec l'erreur ; la réception est refaite : le
+    répartiteur fait reprendre le receveur sur son instruction `syscall`
+    (deux octets, `0F 05` — fait écrit de mémoire, non sourcé ici). Une
+    tentative de livraison par entrée dans le noyau : travail borné.
+  - Un receveur dont le processus meurt (pas encore atteint par son
+    démontage) ne reçoit rien : les poignées quittent l'émetteur et sont
+    fermées (comme reçues puis perdues à la mort), aucun octet copié ; le
+    receveur, fini à l'élection, libère l'appelant avec `PeerClosed`.
+  - `object_destroy` d'une `Endpoint` : après ses poignées, chaque fil en
+    file est congédié (appelant : `PeerClosed`, receveur : `InvalidHandle`)
+    par la même révocation bornée, une unité de `DESTROY_STEP` par fil.
+  - Une `Memory` dont une page sert de tampon de messages à un fil ne peut
+    pas être scellée (`Busy`, comme une projection inscriptible) : le
+    noyau écrit ce tampon par la projection physique, que le sceau rend
+    en lecture seule. Compteur `M_BUFFERS` de la source, rendu à la fin
+    du fil.
+  - `reply_receive` saute la réponse quand le fil ne tient aucun appel
+    (premier tour d'un serveur, appelant mort) ; `RECEIVE` sur `ep` est
+    vérifié avant la réponse ; une réponse qui déplace la poignée `ep`
+    elle-même laisse la réception sans poignée (`InvalidHandle`, réponse
+    partie).
+  - Les échéances de `receive` et de `reply_receive` sont faites ici
+    (même roue que `wait`), et les cas (a) et (c) de `PeerClosed` ; la
+    tâche 4 garde le cas (b) et les lignes `timeout:` et `peer:`.
+  - Hypothèses mono-cœur nouvelles (jalon 1.8) : les fils congédiés par
+    la révocation et l'appelant libéré par la fin d'un fil entrent dans la
+    file du cœur 0.
+
 ### Chemin rapide (6.3 et 4.3)
 
 - `call` qui trouve un receveur en attente, **dont la bande est au moins
@@ -365,9 +400,11 @@ processeur AMD qui reçoit l'IBPB à chaque entrée (`ret ibpb-entry`,
    réponse, transfert, filtre de révocation (tests d'abord).
 2. `call`, `receive`, `reply`, `reply_receive` par les files, transfert
    de poignées ; `ping` et `pong` ; lignes `ping:`/`pong:`/`transfer:`.
+   Fait (0.5.8) avec les échéances de `receive` et `reply_receive` et
+   `PeerClosed` (a) et (c), qu'exigent les sorties d'attente.
 3. Chemin rapide ; `multi:` (N19).
-4. Échéances de `receive` et `reply_receive` ; `PeerClosed` (a, b, c) ;
-   `timeout:`, `peer:`.
+4. `PeerClosed` (b) ; `timeout:`, `peer:` (échéances et cas (a), (c) :
+   tâche 2).
 5. `silex-interleave` (explorateur, modes SC et x86-TSO, ses propres
    tests sur des modèles classiques : Peterson correct en SC et faux en
    TSO) ; `notification_bind`, `interrupt_bind`, `interrupt_ack`,

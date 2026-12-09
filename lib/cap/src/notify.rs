@@ -37,6 +37,9 @@ pub enum Waited {
 /// Attente décidée par [`Kernel::sys_wait`] (notification) ou
 /// [`Kernel::sys_futex_wait`] (adresse, son seau et la clé de tête qui
 /// l'attend déjà, 0 : clé neuve insérée après `after`), et battement d'échéance (0 : aucune).
+/// Messages (jalon 1.6) : attente dans une file de l'`Endpoint`
+/// `endpoint` (appelant d'étiquette `label` si `calling`), ou de la
+/// réponse du fil `server`.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Blocker {
     notification: u64,
@@ -44,21 +47,67 @@ pub struct Blocker {
     bucket: u64,
     key: u64,
     after: u64,
+    endpoint: u64,
+    calling: bool,
+    label: u64,
+    server: u64,
     tick: u64,
 }
 
 impl Blocker {
+    const NONE: Self = Self {
+        notification: 0,
+        futex: 0,
+        bucket: 0,
+        key: 0,
+        after: 0,
+        endpoint: 0,
+        calling: false,
+        label: 0,
+        server: 0,
+        tick: 0,
+    };
+
+    /// Appelant en file de l'`Endpoint` `ep`, d'étiquette `label` (un
+    /// `call` n'a pas d'échéance).
+    pub(crate) const fn call(ep: u64, label: u64) -> Self {
+        Self {
+            endpoint: ep,
+            calling: true,
+            label,
+            ..Self::NONE
+        }
+    }
+
+    /// Receveur en file de l'`Endpoint` `ep` jusqu'à l'échéance `deadline`
+    /// (non nulle).
+    pub(crate) fn receive(ep: u64, deadline: u64) -> Self {
+        Self {
+            endpoint: ep,
+            tick: deadline_tick(deadline),
+            ..Self::NONE
+        }
+    }
+
+    /// Appelant livré, qui attend la réponse du fil `server`.
+    pub(crate) const fn reply(server: u64) -> Self {
+        Self {
+            server,
+            ..Self::NONE
+        }
+    }
+
     /// Attente de l'adresse `addr` dans le seau `bucket`, derrière la clé
     /// de tête `key` (0 : neuve, insérée après la clé `after`), jusqu'à
     /// l'échéance `deadline` (non nulle).
     pub(crate) fn futex(addr: u64, bucket: u64, key: u64, after: u64, deadline: u64) -> Self {
         Self {
-            notification: 0,
             futex: addr,
             bucket,
             key,
             after,
             tick: deadline_tick(deadline),
+            ..Self::NONE
         }
     }
 }
@@ -160,11 +209,8 @@ impl<M: Machine> Kernel<M> {
         }
         Ok(Waited::Block(Blocker {
             notification: n,
-            futex: 0,
-            bucket: 0,
-            key: 0,
-            after: 0,
             tick: deadline_tick(deadline),
+            ..Blocker::NONE
         }))
     }
 
@@ -175,6 +221,11 @@ impl<M: Machine> Kernel<M> {
         self.w(t + T_STATE, TS_WAITING);
         if b.futex != 0 {
             self.futex_enqueue(t, b.futex, b.bucket, b.key, b.after);
+        } else if b.endpoint != 0 {
+            self.enqueue(t, b.endpoint, b.calling, b.label);
+        } else if b.server != 0 {
+            // Sa référence passe à l'emplacement de réponse du serveur.
+            self.w(t + T_SERVER, b.server);
         } else {
             self.hold(n);
             self.w(t + T_WAIT_ON, n);
@@ -259,6 +310,14 @@ impl<M: Machine> Kernel<M> {
     /// sont repassés (un signal borné, sans récursion : `signal` tient les
     /// bits hors de la notification pendant ses sauts).
     pub(crate) fn unwait(&mut self, cpu: usize, t: u64) {
+        if self.r(t + T_EP_WAIT) != 0 {
+            self.leave_endpoint(cpu, t);
+            return;
+        }
+        if self.r(t + T_SERVER) != 0 {
+            self.leave_reply_wait(t);
+            return;
+        }
         if self.r(t + T_FUTEX) != 0 {
             self.futex_unlink(t);
             self.leave_wheel(cpu, t);
@@ -289,7 +348,7 @@ impl<M: Machine> Kernel<M> {
 
     /// Le fil `t`, sorti de son attente, quitte la roue du cœur `cpu` et
     /// redevient courant.
-    fn leave_wheel(&mut self, cpu: usize, t: u64) {
+    pub(crate) fn leave_wheel(&mut self, cpu: usize, t: u64) {
         if self.r(t + T_DEADLINE) != 0 {
             let mut wheel = core::mem::take(&mut self.wheels[cpu]);
             wheel.remove(self, t);

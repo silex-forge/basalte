@@ -642,7 +642,8 @@ impl<M: Machine> Kernel<M> {
     /// jamais une trame à la fois inscriptible et exécutable, dans aucun
     /// processus) : une `ReadOnlyRam` ou une source déjà scellée peut
     /// l'être ; une mémoire anonyme (ou une fenêtre) le peut si aucune
-    /// projection inscriptible de sa source n'existe (`Busy` sinon), et
+    /// projection inscriptible de sa source n'existe et si aucun fil n'en
+    /// a une page pour tampon de messages (`Busy` sinon), et
     /// l'appelant la scelle une fois la projection faite ; arène et
     /// périphériques jamais (`NotSupported`).
     fn executable(&self, mem: u64, access: u64) -> Result<(), Error> {
@@ -650,7 +651,10 @@ impl<M: Machine> Kernel<M> {
             return Ok(());
         }
         match self.mem_kind(mem) {
-            Kind::Anonymous | Kind::Window if self.r(self.source_of(mem) + M_WRITERS) == 0 => {
+            Kind::Anonymous | Kind::Window
+                if self.r(self.source_of(mem) + M_WRITERS) == 0
+                    && self.r(self.source_of(mem) + M_BUFFERS) == 0 =>
+            {
                 Ok(())
             }
             Kind::Anonymous | Kind::Window => Err(Error::Busy),

@@ -10,10 +10,11 @@ publish = false
 
 [dependencies]
 # Bibliothèques de l'espace de travail : nombres figés, messages MSI,
-# mémoire, comptes, slab.
+# mémoire, comptes, slab, messages.
 silex-abi = { path = "../abi" }
 silex-apic = { path = "../apic" }
 silex-memobj = { path = "../memobj" }
+silex-msg = { path = "../msg" }
 silex-quota = { path = "../quota" }
 silex-sched = { path = "../sched" }
 silex-slab = { path = "../slab" }
@@ -21,6 +22,8 @@ silex-uspace = { path = "../uspace" }
 
 [dev-dependencies]
 silex-slab = { path = "../slab", features = ["sim"] }
+# Ordre de la `TrapFrame`, vérifié contre les décalages des messages.
+silex-trap = { path = "../trap" }
 
 [lints]
 workspace = true

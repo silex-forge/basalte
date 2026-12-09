@@ -18,7 +18,7 @@ sable). Tout le système est localisable et multi-fil partout où c'est
 possible ; quand deux exigences s'opposent, l'ordre tranche : sécurité,
 performance, légèreté, qualité, stabilité, beauté.
 
-**État : 0.5.7 — jalon 1.6 en cours.** Les jalons 1.1 (démarrage), 1.2
+**État : 0.5.8 — jalon 1.6 en cours.** Les jalons 1.1 (démarrage), 1.2
 (mémoire du noyau), 1.3 (exceptions, interruptions, minuterie), 1.4
 (objets du noyau et capacités) et 1.5 (processus et ordonnanceur),
 premiers des huit de l'étape 1, sont terminés : 0.1.0 est publiée sur
@@ -30,8 +30,9 @@ exécute des processus et des fils en mode utilisateur sur un cœur, avec un
 ordonnanceur préemptif à bandes, des budgets de processeur, des échéances
 et l'attente par adresse, se protège des failles du processeur, se
 vérifie, écrit sur le port série et sait passer la main à un autre
-système. Les messages entre processus (jalon 1.6) n'existent encore que
-comme logique testée sur l'hôte, pas dans le noyau ; il n'y a ni
+système. Les processus s'échangent des messages synchrones (`call`,
+`receive`, `reply`, transfert de poignées ; le reste du jalon 1.6 est en
+cours) ; il n'y a ni
 de bureau, ni de fichiers : le seul programme est un `init` de test, qui
 éprouve le noyau puis arrête la machine.
 
@@ -166,7 +167,7 @@ bilans du noyau :
 BdsDxe: loading Boot0002 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
 BdsDxe: starting Boot0002 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
 boot: test kernel
-silex 0.5.7
+silex 0.5.8
 memory: 249 MiB usable
 paging: lower half unmapped
 paging: physmap aliases checked (85 pages)
@@ -317,7 +318,7 @@ répartis :
 | 1.3 | GDT, IDT, exceptions, APIC local, minuterie | fait (version 0.3.0, locale) |
 | 1.4 | Objets du noyau, table de capacités, quotas ; étiquettes de 64 bits, `handle_info`, modes de cache, arène DMA, message MSI, espaces d'adressage sans fil, comptes de pages (N1–N3, N7, N9, N11, N12) | fait (version 0.4.0, locale) |
 | 1.5 | Mode utilisateur, appels système, processus, ordonnanceur, notifications ; isolation des tables du noyau et protections contre l'exécution spéculative ; heure UTC, budget de processeur, priorités, stockage local aux fils, attente par adresse (N5, N8, N11, N13, N16–N18) | fait (version 0.5.0, locale) |
-| 1.6 | Messages, notifications liées, interruptions livrées ; échéances, `PeerClosed`, révocation par étiquette, plusieurs fils en réception (N4, N6, N15, N19) | plan écrit, à faire |
+| 1.6 | Messages, notifications liées, interruptions livrées ; échéances, `PeerClosed`, révocation par étiquette, plusieurs fils en réception (N4, N6, N15, N19) | en cours (tâches 1 et 2 faites) |
 | 1.7 | `init`, manifeste, surveillance et relance ; tables ACPI pour `init` (N10) | plan écrit, à faire |
 | 1.8 | Plusieurs cœurs (SMP) ; affinité, interruptions dirigées (N3, N14) | plan écrit, à faire |
 
@@ -340,9 +341,10 @@ manuel à jour), vérifiée par la porte de qualité locale.
   où Secure Boot est activé.
 - Port série seulement : après le passage au noyau, rien n'est dessiné à
   l'écran et aucune touche n'est lue.
-- Un seul cœur est utilisé (plusieurs : jalon 1.8) et les processus ne
-  s'échangent pas encore de messages (jalon 1.6) ; le seul programme est
-  l'`init` de test. Démarrage jusqu'au premier processus : 55 ms sous
+- Un seul cœur est utilisé (plusieurs : jalon 1.8) ; les messages n'ont
+  pas encore de chemin rapide, de notification liée ni de révocation par
+  étiquette (jalon 1.6, en cours) ; le seul programme est l'`init` de test
+  (ses enfants `ping` et `pong` sont des points d'entrée de son image). Démarrage jusqu'au premier processus : 55 ms sous
   KVM depuis 0.5.2 (cible de 100 ms, vérifiée par les bancs), 84 ms sans
   KVM.
 - Pagination à 5 niveaux : un micrologiciel qui l'a activée (`CR4.LA57`)

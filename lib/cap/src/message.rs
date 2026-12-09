@@ -1,0 +1,614 @@
+//! Messages (jalon 1.6) : `call`, `receive`, `reply`, `reply_receive` sur
+//! une `Endpoint`, et le transfert de poignées qu'ils portent. La logique
+//! sans état (mot `info`, files, emplacement de réponse, plan du transfert)
+//! est celle de `silex-msg` ; ce module la range dans les objets du noyau.
+//!
+//! **Où vit un message.** Nulle part dans le noyau : les quatre mots sont
+//! dans les registres de l'émetteur (le cadre de son fil tant qu'il attend
+//! en file), les octets et les poignées à envoyer dans son tampon de
+//! messages. La livraison copie les octets du tampon de l'émetteur vers
+//! celui du receveur par la projection physique (trames prises à la
+//! déclaration du tampon), déplace les poignées d'une table à l'autre et
+//! écrit les registres du receveur : dans son cadre s'il attendait, en
+//! valeurs rendues au répartiteur s'il est le fil courant.
+//!
+//! **Qui tient quoi.** Un fil en file d'une `Endpoint` (appelant ou
+//! receveur) la tient (une référence) et la file tient le fil (sa
+//! référence de fil courant y passe). Un appelant livré attend sa réponse :
+//! l'emplacement de réponse du fil receveur (`T_REPLY`) tient alors sa
+//! référence, et l'appelant désigne ce fil (`T_SERVER`). Chaque fil n'est
+//! que dans une liste à la fois (files d'exécution, d'une notification,
+//! d'une adresse, d'une `Endpoint`) : liens `T_NEXT` et `T_WAIT_PREV`.
+//!
+//! **Sorties.** Toute attente d'un échange finit par un seul chemin par
+//! cas : livraison ou réponse ([`Kernel::wake_with`]), échéance, mort du
+//! fil ou de son processus ([`Kernel::unwait`] puis la fin du fil),
+//! destruction de l'`Endpoint` (révocation par pas), fin du fil qui tenait
+//! l'appel (`PeerClosed`, [`Kernel::thread_finished`]).
+
+use silex_abi::{
+    BUFFER_DEADLINE, BUFFER_HANDLES, BUFFER_RUNTIME, Error, MAX_HANDLE_INDEX, MESSAGE_MAX_BYTES,
+    MESSAGE_MAX_HANDLES, ObjectType, PROCESS_CREATED, PROCESS_DYING, Rights, SUCCESS,
+};
+use silex_msg::{Info, Outgoing, Queue, QueueLinks, Queues, ReplySlot, Source};
+
+use crate::layout::*;
+use crate::{Blocker, Kernel, Machine, ProcessRef, ThreadRef};
+
+/// Un message tel que les registres le portent : `info`, puis `mr0` à
+/// `mr3`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Message {
+    pub info: u64,
+    pub words: [u64; 4],
+}
+
+/// Issue de `receive` et de `reply_receive`.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Received {
+    /// Un appel livré au fil courant : étiquette de la poignée `SEND` de
+    /// l'appelant (`rdi`), mot `info` livré (`rsi`) et ses quatre mots
+    /// (`rdx`, `r10`, `r8`, `r9`).
+    Message { label: u64, message: Message },
+    /// Rien à recevoir : le fil doit attendre ([`Kernel::thread_block`]).
+    Block(Blocker),
+    /// L'appelant le plus ancien n'a pas pu être livré (son transfert a
+    /// échoué, il est réveillé avec l'erreur) : l'appel est à refaire
+    /// tel quel, pour l'appelant suivant ou l'attente. Une seule tentative
+    /// de livraison par appel (travail borné) ; le répartiteur fait
+    /// reprendre le fil sur son instruction `syscall`.
+    Again,
+}
+
+/// Destinataire d'une livraison : le fil courant (registres rendus par
+/// l'appel) ou un fil qui attend (registres écrits dans son cadre).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Recipient {
+    Current,
+    Waiting,
+}
+
+/// Un message qui part : mot `info` validé et ses quatre mots.
+#[derive(Clone, Copy)]
+struct Outbound {
+    info: Info,
+    words: [u64; 4],
+}
+
+impl<M: Machine> Kernel<M> {
+    /// `call(ep, info, mr0…mr3)` (42) par le fil courant `t` : `SEND` sur
+    /// `ep`, mot `info` valide (`DEADLINE` refusé : `call` n'a pas
+    /// d'échéance), tampon de messages déclaré (`BadState` sinon). Un
+    /// receveur attend : le message lui est livré (tout ou rien : un échec
+    /// du transfert est rendu à l'appelant, le receveur continue
+    /// d'attendre sans rien voir), il est mis en file du cœur `cpu`, et
+    /// l'appelant attend sa réponse ; sinon l'appelant attend en file, son
+    /// message dans ses registres et son tampon. Rend l'attente à faire.
+    pub fn sys_call(
+        &mut self,
+        caller: &ProcessRef,
+        cpu: usize,
+        t: &ThreadRef,
+        ep: u64,
+        m: Message,
+    ) -> Result<Blocker, Error> {
+        let caller = self.live(caller)?;
+        let cap = self.find_as(caller, ep, ObjectType::Endpoint, Rights::SEND)?;
+        let info = Info::parse(m.info)?;
+        if info.deadline {
+            return Err(Error::InvalidArgument);
+        }
+        self.message_frame(t.0)?;
+        let ep = cap.object;
+        let r = self.queues_of(ep).receivers.head;
+        if r == 0 {
+            // Le message attend avec l'appelant : ses registres, rangés dans
+            // son cadre (déjà là depuis l'entrée de l'appel ; écrits ici
+            // pour ne dépendre que de ce qui a été validé).
+            let f = t.0 + T_FRAME;
+            self.w(f + FRAME_RSI, m.info);
+            self.w(f + FRAME_RDX, m.words[0]);
+            self.w(f + FRAME_R10, m.words[1]);
+            self.w(f + FRAME_R8, m.words[2]);
+            self.w(f + FRAME_R9, m.words[3]);
+            return Ok(Blocker::call(ep, cap.tag));
+        }
+        let out = Outbound {
+            info,
+            words: m.words,
+        };
+        self.deliver(t.0, r, out, Recipient::Waiting)?;
+        self.leave_endpoint(cpu, r);
+        self.hold_call(cpu, r, t.0);
+        self.wake_with(cpu, r, SUCCESS, cap.tag);
+        Ok(Blocker::reply(r))
+    }
+
+    /// `receive(ep, échéance)` (43) par le fil courant `t` : `RECEIVE` sur
+    /// `ep`, tampon déclaré. L'appel le plus ancien en file est livré ;
+    /// sinon `WouldBlock` si l'échéance est 0, ou l'attente à faire
+    /// (échéance absolue en ns monotones, [`crate::NO_DEADLINE`] : aucune).
+    /// Livrer ou attendre libère l'appelant précédent du fil, qui ne recevra
+    /// jamais de réponse (`PeerClosed`, N19).
+    pub fn sys_receive(
+        &mut self,
+        caller: &ProcessRef,
+        cpu: usize,
+        t: &ThreadRef,
+        ep: u64,
+        deadline: u64,
+    ) -> Result<Received, Error> {
+        let caller = self.live(caller)?;
+        let ep = self
+            .find_as(caller, ep, ObjectType::Endpoint, Rights::RECEIVE)?
+            .object;
+        self.message_frame(t.0)?;
+        self.receive_on(cpu, t.0, ep, deadline)
+    }
+
+    /// `reply(info, mr0…mr3)` (44) par le fil courant `t` : au dernier appel
+    /// qu'il a reçu (`BadState` s'il n'en tient aucun) ; mot `info` valide
+    /// (`DEADLINE` refusé), tampon déclaré. Tout ou rien : un échec du
+    /// transfert laisse l'appel tenu, l'appelant attend toujours. Sinon
+    /// l'appelant reçoit la réponse et entre en file du cœur `cpu`.
+    pub fn sys_reply(
+        &mut self,
+        caller: &ProcessRef,
+        cpu: usize,
+        t: &ThreadRef,
+        m: Message,
+    ) -> Result<(), Error> {
+        self.live(caller)?;
+        let info = Info::parse(m.info)?;
+        if info.deadline {
+            return Err(Error::InvalidArgument);
+        }
+        self.message_frame(t.0)?;
+        let c = self.r(t.0 + T_REPLY);
+        if c == 0 {
+            return Err(Error::BadState);
+        }
+        self.reply_to(cpu, t.0, c, info, m.words)
+    }
+
+    /// `reply_receive(ep, info, mr0…mr3)` (45) par le fil courant `t` :
+    /// `RECEIVE` sur `ep` vérifié avant tout effet ; la réponse part comme
+    /// `reply` si le fil tient un appel (sinon elle est sautée : rien à qui
+    /// répondre, premier tour d'un serveur ou appelant mort), puis la
+    /// réception comme `receive`, d'échéance lue à l'octet 280 du tampon si
+    /// `info.DEADLINE`, sans échéance sinon. Une réponse qui déplace la
+    /// poignée `ep` elle-même laisse la réception sans poignée
+    /// (`InvalidHandle`, réponse partie).
+    pub fn sys_reply_receive(
+        &mut self,
+        caller: &ProcessRef,
+        cpu: usize,
+        t: &ThreadRef,
+        ep: u64,
+        m: Message,
+    ) -> Result<Received, Error> {
+        let p = self.live(caller)?;
+        self.find_as(p, ep, ObjectType::Endpoint, Rights::RECEIVE)?;
+        let info = Info::parse(m.info)?;
+        let frame = self.message_frame(t.0)?;
+        let deadline = if info.deadline {
+            self.r(frame + BUFFER_DEADLINE)
+        } else {
+            crate::NO_DEADLINE
+        };
+        let c = self.r(t.0 + T_REPLY);
+        if c != 0 {
+            self.reply_to(cpu, t.0, c, info, m.words)?;
+        }
+        let ep = self
+            .find_as(p, ep, ObjectType::Endpoint, Rights::RECEIVE)?
+            .object;
+        self.receive_on(cpu, t.0, ep, deadline)
+    }
+
+    /// Trame du tampon de messages du fil `t` ; `BadState` s'il n'en a pas.
+    fn message_frame(&self, t: u64) -> Result<u64, Error> {
+        match self.r(t + T_MSG_FRAME) {
+            0 => Err(Error::BadState),
+            frame => Ok(frame),
+        }
+    }
+
+    /// Réception par le fil `t` sur `ep` (droits et tampon vérifiés).
+    fn receive_on(
+        &mut self,
+        cpu: usize,
+        t: u64,
+        ep: u64,
+        deadline: u64,
+    ) -> Result<Received, Error> {
+        let c = self.queues_of(ep).callers.head;
+        if c == 0 {
+            if deadline == 0 {
+                return Err(Error::WouldBlock);
+            }
+            self.release_call(cpu, t);
+            return Ok(Received::Block(Blocker::receive(ep, deadline)));
+        }
+        // L'appel que `t` tenait encore est libéré (`PeerClosed`) par
+        // `hold_call` à la livraison ; un échec le laisse tenu jusqu'à la
+        // réception refaite.
+        // Message de l'appelant en file : ses registres, rangés dans son
+        // cadre (mémoire du noyau) à son appel, validés alors.
+        let f = c + T_FRAME;
+        let words = [
+            self.r(f + FRAME_RDX),
+            self.r(f + FRAME_R10),
+            self.r(f + FRAME_R8),
+            self.r(f + FRAME_R9),
+        ];
+        let label = self.r(c + T_LABEL);
+        let delivered = Info::parse(self.r(f + FRAME_RSI)).and_then(|info| {
+            let out = Outbound { info, words };
+            self.deliver(c, t, out, Recipient::Current).map(|()| info)
+        });
+        self.leave_endpoint(cpu, c);
+        match delivered {
+            Ok(info) => {
+                // L'appelant attend désormais la réponse de `t`.
+                self.w(c + T_STATE, TS_WAITING);
+                self.hold_call(cpu, t, c);
+                self.w(c + T_SERVER, t);
+                Ok(Received::Message {
+                    label,
+                    message: Message {
+                        info: info.delivered(),
+                        words,
+                    },
+                })
+            }
+            Err(e) => {
+                self.wake_with(cpu, c, e.code(), 0);
+                Ok(Received::Again)
+            }
+        }
+    }
+
+    /// Réponse du fil `t` à l'appelant `c` qu'il tient : livrée (tout ou
+    /// rien), `c` réveillé et l'emplacement vidé.
+    fn reply_to(
+        &mut self,
+        cpu: usize,
+        t: u64,
+        c: u64,
+        info: Info,
+        words: [u64; 4],
+    ) -> Result<(), Error> {
+        let out = Outbound { info, words };
+        self.deliver(t, c, out, Recipient::Waiting)?;
+        self.w(t + T_REPLY, 0);
+        self.w(c + T_SERVER, 0);
+        self.wake_with(cpu, c, SUCCESS, 0);
+        Ok(())
+    }
+
+    /// Le fil `t` tient désormais l'appel de `c` (N19). L'appel qu'il
+    /// tenait encore (seconde réception sans réponse) est libéré avec
+    /// `PeerClosed`.
+    fn hold_call(&mut self, cpu: usize, t: u64, c: u64) {
+        let mut slot = ReplySlot(self.r(t + T_REPLY));
+        let previous = slot.deliver(c);
+        self.w(t + T_REPLY, slot.0);
+        if let Some(previous) = previous {
+            self.w(previous + T_SERVER, 0);
+            self.wake_with(cpu, previous, Error::PeerClosed.code(), 0);
+        }
+    }
+
+    /// Le fil `t` ne répondra pas à l'appel qu'il tient : son appelant est
+    /// réveillé avec `PeerClosed` dans la file du cœur `cpu`.
+    pub(crate) fn release_call(&mut self, cpu: usize, t: u64) {
+        let c = self.r(t + T_REPLY);
+        if c != 0 {
+            self.w(t + T_REPLY, 0);
+            self.w(c + T_SERVER, 0);
+            self.wake_with(cpu, c, Error::PeerClosed.code(), 0);
+        }
+    }
+
+    /// Le fil `t`, sorti de son attente, reprend avec `rax` = `code` et
+    /// `rdi` = `value` (posés à son élection) : hors de la roue, en file du
+    /// cœur `cpu` (ou mis de côté, ou garé, selon [`Kernel::thread_ready`]).
+    pub(crate) fn wake_with(&mut self, cpu: usize, t: u64, code: u64, value: u64) {
+        self.leave_wheel(cpu, t);
+        self.w(t + T_RESULT, code + 1);
+        self.w(t + T_VALUE, value);
+        self.thread_ready(cpu, ThreadRef(t));
+    }
+
+    /// Files de l'`Endpoint` `ep`.
+    pub(crate) fn queues_of(&self, ep: u64) -> Queues {
+        Queues {
+            callers: Queue {
+                head: self.r(ep + E_CALLERS),
+                tail: self.r(ep + E_CALLERS + 8),
+            },
+            receivers: Queue {
+                head: self.r(ep + E_RECEIVING),
+                tail: self.r(ep + E_RECEIVING + 8),
+            },
+        }
+    }
+
+    fn set_queues(&mut self, ep: u64, q: Queues) {
+        debug_assert!(q.consistent(), "msg: callers and receivers both queued");
+        self.w(ep + E_CALLERS, q.callers.head);
+        self.w(ep + E_CALLERS + 8, q.callers.tail);
+        self.w(ep + E_RECEIVING, q.receivers.head);
+        self.w(ep + E_RECEIVING + 8, q.receivers.tail);
+    }
+
+    /// Le fil `t` attend dans une file de `ep` (appelant d'étiquette
+    /// `label` si `calling`) : `ep` tenue, fil en queue.
+    pub(crate) fn enqueue(&mut self, t: u64, ep: u64, calling: bool, label: u64) {
+        self.hold(ep);
+        self.w(t + T_EP_WAIT, ep);
+        self.w(t + T_EP_CALLING, u64::from(calling));
+        self.w(t + T_LABEL, label);
+        let mut q = self.queues_of(ep);
+        if calling {
+            q.callers.push(self, t);
+        } else {
+            q.receivers.push(self, t);
+        }
+        self.set_queues(ep, q);
+    }
+
+    /// Le fil `t` sort de la file de l'`Endpoint` où il attend (relâchée),
+    /// et de la roue du cœur `cpu` ; sa référence revient à l'appelant.
+    pub(crate) fn leave_endpoint(&mut self, cpu: usize, t: u64) {
+        let ep = self.r(t + T_EP_WAIT);
+        let mut q = self.queues_of(ep);
+        if self.r(t + T_EP_CALLING) != 0 {
+            q.callers.remove(self, t);
+        } else {
+            q.receivers.remove(self, t);
+        }
+        self.set_queues(ep, q);
+        self.w(t + T_EP_WAIT, 0);
+        self.w(t + T_EP_CALLING, 0);
+        self.leave_wheel(cpu, t);
+        self.release(ep);
+    }
+
+    /// Le fil `t`, qui attendait la réponse de `T_SERVER`, n'y est plus :
+    /// l'emplacement du fil serveur est vidé (sa réponse rendra `BadState`).
+    pub(crate) fn leave_reply_wait(&mut self, t: u64) {
+        let server = self.r(t + T_SERVER);
+        let mut slot = ReplySlot(self.r(server + T_REPLY));
+        slot.forget(t);
+        self.w(server + T_REPLY, slot.0);
+        self.w(t + T_SERVER, 0);
+        self.w(t + T_STATE, TS_RUNNING);
+    }
+
+    /// `ep`, détruite, a-t-elle encore des fils en file ?
+    pub(crate) fn endpoint_waiters(&self, ep: u64) -> bool {
+        let q = self.queues_of(ep);
+        !q.callers.is_empty() || !q.receivers.is_empty()
+    }
+
+    /// Un fil de plus sorti de la file de `ep`, détruite : un appelant avec
+    /// `PeerClosed`, un receveur avec `InvalidHandle` ; faux si aucun.
+    pub(crate) fn dismiss_one(&mut self, ep: u64) -> bool {
+        let q = self.queues_of(ep);
+        let (t, code) = if q.callers.head != 0 {
+            (q.callers.head, Error::PeerClosed.code())
+        } else if q.receivers.head != 0 {
+            (q.receivers.head, Error::InvalidHandle.code())
+        } else {
+            return false;
+        };
+        // Révocation servie par le cœur 0 (un seul cœur jusqu'au jalon 1.8).
+        self.leave_endpoint(0, t);
+        self.wake_with(0, t, code, 0);
+        true
+    }
+
+    // ---- Livraison ----
+
+    /// Livre `out` du fil `from` au fil `to` : plan du transfert vérifié
+    /// entier (poignées de l'émetteur, puis place et quota du receveur),
+    /// page de table prise si une manque, puis seulement les poignées
+    /// déplacées, les octets copiés, les poignées installées inscrites dans
+    /// le tampon de `to` et ses registres écrits (`Waiting`). Un échec ne
+    /// change rien. Un destinataire dont le processus meurt (pas encore
+    /// atteint par son démontage) ne reçoit rien : les poignées quittent
+    /// l'émetteur et sont fermées, comme s'il avait reçu puis était mort.
+    fn deliver(
+        &mut self,
+        from: u64,
+        to: u64,
+        out: Outbound,
+        recipient: Recipient,
+    ) -> Result<(), Error> {
+        let (src, dst) = (self.r(from + T_PROCESS), self.r(to + T_PROCESS));
+        let (src_buf, dst_buf) = (self.r(from + T_MSG_FRAME), self.r(to + T_MSG_FRAME));
+        // Nombre de poignées et longueur masqués après leur contrôle par
+        // `Info::parse` (Spectre v1), comme tout indice venu d'un processus.
+        let count = self
+            .machine
+            .clamp(out.info.handles, MESSAGE_MAX_HANDLES as usize + 1)
+            .unwrap_or(0);
+        let len = self
+            .machine
+            .clamp(out.info.len, MESSAGE_MAX_BYTES as usize + 1)
+            .unwrap_or(0);
+        let outgoing = Outgoing::read(&self.buffer_tail(src_buf));
+        let dying = self.state(dst) >= PROCESS_DYING;
+        let plan = silex_msg::plan_transfer(
+            &outgoing,
+            count,
+            |h| self.message_source(src, dst, h),
+            |n| {
+                if dying {
+                    Ok(())
+                } else {
+                    self.slot_room(dst, n).map(|_| ())
+                }
+            },
+        )?;
+        if !dying && plan.count > 0 {
+            self.take_slot_pages(dst, plan.count)?;
+        }
+        let mut installed = [0u32; 4];
+        for (i, mv) in plan.moves().iter().enumerate() {
+            // Trouvée par le plan, sous le même verrou : toujours là.
+            let Ok(cap) = self.find(src, u64::from(mv.handle)) else {
+                continue;
+            };
+            if !dying {
+                // Place prise par `take_slot_pages`, objet hors de sa borne
+                // de poignées (`message_source`) : l'insertion réussit.
+                if let Ok(h) = self.insert(dst, cap.object, cap.otype, mv.rights, cap.tag) {
+                    installed[i] = h.raw();
+                }
+            }
+            self.remove_slot(cap.slot);
+        }
+        if dying {
+            return Ok(());
+        }
+        self.copy_message(src_buf, dst_buf, len);
+        let mut tail = [0u8; BUFFER_RUNTIME as usize];
+        silex_msg::write_installed(&mut tail, &installed[..plan.count]);
+        for i in 0..2 {
+            let at = (BUFFER_HANDLES + 8 * i) as usize;
+            let mut word = [0u8; 8];
+            word.copy_from_slice(&tail[at..at + 8]);
+            self.w(dst_buf + BUFFER_HANDLES + 8 * i, u64::from_le_bytes(word));
+        }
+        if recipient == Recipient::Waiting {
+            let f = to + T_FRAME;
+            self.w(f + FRAME_RSI, out.info.delivered());
+            self.w(f + FRAME_RDX, out.words[0]);
+            self.w(f + FRAME_R10, out.words[1]);
+            self.w(f + FRAME_R8, out.words[2]);
+            self.w(f + FRAME_R9, out.words[3]);
+        }
+        Ok(())
+    }
+
+    /// Octets 0 à 287 du tampon de trame `frame` (zones des poignées, des
+    /// masques et de l'échéance remplies ; données laissées à 0), copiés
+    /// une fois : le plan se fait sur la copie, jamais sur le tampon que
+    /// d'autres fils de l'émetteur peuvent modifier.
+    fn buffer_tail(&self, frame: u64) -> [u8; BUFFER_RUNTIME as usize] {
+        let mut tail = [0u8; BUFFER_RUNTIME as usize];
+        let mut at = BUFFER_HANDLES;
+        while at < BUFFER_RUNTIME {
+            let word = self.r(frame + at).to_le_bytes();
+            tail[at as usize..at as usize + 8].copy_from_slice(&word);
+            at += 8;
+        }
+        tail
+    }
+
+    /// Copie les `len` premiers octets du tampon `src` vers le tampon `dst`
+    /// (trames), par mots ; le dernier mot partiel garde les octets de
+    /// `dst` au-delà de `len`.
+    fn copy_message(&mut self, src: u64, dst: u64, len: usize) {
+        let (words, rest) = ((len / 8) as u64, len % 8);
+        for i in 0..words {
+            self.w(dst + 8 * i, self.r(src + 8 * i));
+        }
+        if rest != 0 {
+            let mask = (1u64 << (8 * rest)) - 1;
+            let at = 8 * words;
+            let kept = self.r(dst + at) & !mask;
+            self.w(dst + at, kept | (self.r(src + at) & mask));
+        }
+    }
+
+    /// Poignée `h` de l'émetteur `src` à envoyer au processus `dst` : comme
+    /// `find` ; `BadState` si elle désigne un autre processus encore
+    /// `Created` (même règle que `process_grant`, relecture du jalon 1.5,
+    /// processus, M6) ; `TableFull` si son objet a déjà le plus grand
+    /// nombre de poignées (le déplacement l'insère chez `dst` avant de la
+    /// retirer chez `src`).
+    fn message_source(&self, src: u64, dst: u64, h: u32) -> Result<Source, Error> {
+        let cap = self.find(src, u64::from(h))?;
+        if cap.otype == ObjectType::Process
+            && cap.object != dst
+            && self.state(cap.object) == PROCESS_CREATED
+        {
+            return Err(Error::BadState);
+        }
+        if cap.object != dst && self.count(cap.object) == u64::from(u32::MAX) {
+            return Err(Error::TableFull);
+        }
+        Ok(Source { rights: cap.rights })
+    }
+
+    /// Place pour `n` poignées de plus dans la table de `p` : cases libres
+    /// d'abord, puis cases neuves (`TableFull` au-delà du dernier indice) ;
+    /// rend les pages de cases à prendre pour elles (`QuotaExceeded` si le
+    /// compte de `p` ne peut pas les payer). Ne change rien. Travail
+    /// borné : au plus `n` (≤ 4) cases libres parcourues.
+    fn slot_room(&self, p: u64, n: usize) -> Result<u64, Error> {
+        let mut free = 0;
+        let mut s = self.r(p + P_FREE_SLOT);
+        while s != 0 && free < n {
+            free += 1;
+            s = self.r(s + S_FREE);
+        }
+        let fresh = (n - free) as u64;
+        if fresh == 0 {
+            return Ok(0);
+        }
+        let next = self.r(p + P_NEXT_INDEX);
+        if next + fresh - 1 > u64::from(MAX_HANDLE_INDEX) {
+            return Err(Error::TableFull);
+        }
+        let dir = self.r(p + P_DIR);
+        let (first, last) = (next / SLOTS_PER_PAGE, (next + fresh - 1) / SLOTS_PER_PAGE);
+        let pages = (first..=last).filter(|i| self.r(dir + 8 * i) == 0).count() as u64;
+        let mut a = self.account_of(p);
+        a.charge(pages)?;
+        Ok(pages)
+    }
+
+    /// Prend les pages de cases que `n` poignées de plus demandent à la
+    /// table de `p` (plan vérifié par [`Kernel::slot_room`]) : après, `n`
+    /// insertions ne manquent jamais de place. `OutOfMemory` seulement si
+    /// l'allocateur manque d'une trame déjà débitable (invariant global) ;
+    /// rien n'a encore changé pour le message.
+    fn take_slot_pages(&mut self, p: u64, n: usize) -> Result<(), Error> {
+        if self.slot_room(p, n)? == 0 {
+            return Ok(());
+        }
+        let next = self.r(p + P_NEXT_INDEX);
+        let dir = self.r(p + P_DIR);
+        // `slot_room` a compté les cases libres : les cases neuves sont au
+        // plus `n` à partir de `next`.
+        for i in next / SLOTS_PER_PAGE..=(next + n as u64 - 1) / SLOTS_PER_PAGE {
+            if self.r(dir + 8 * i) == 0 {
+                let page = self.take_frame(p)?;
+                self.w(dir + 8 * i, page);
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Liens des fils dans les files d'une `Endpoint` : les mêmes mots que la
+/// file d'exécution et les listes d'attente (un fil n'est que dans une).
+impl<M: Machine> QueueLinks for Kernel<M> {
+    fn next(&self, t: u64) -> u64 {
+        self.r(t + T_NEXT)
+    }
+    fn set_next(&mut self, t: u64, next: u64) {
+        self.w(t + T_NEXT, next);
+    }
+    fn prev(&self, t: u64) -> u64 {
+        self.r(t + T_WAIT_PREV)
+    }
+    fn set_prev(&mut self, t: u64, prev: u64) {
+        self.w(t + T_WAIT_PREV, prev);
+    }
+}
