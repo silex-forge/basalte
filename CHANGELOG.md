@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.4.72 — 2026-12-09 · « Aucune sortie d'attente ne perd les bits »
+
+Re-relecture du jalon 1.5, `lib/`, constat N1 (important) :
+
+- Les bits gardés dans une notification au-delà de `SIGNAL_SKIP` n'étaient repassés au fil suivant que si le fil mourant en tête sortait par le démontage ; sorti par son échéance (`thread_tick`), il laissait le fil vivant derrière lui bloqué jusqu'au signal suivant.
+- Correction à la racine : `unwait`, seul chemin de sortie d'une attente de notification (signal, échéance, démontage, fin), repasse les bits gardés au premier fil restant. `signal` tient les bits hors de la notification pendant ses sauts (pas de récursion, un signal borné par sortie) ; `unwait_dying` disparaît.
+- `thread_tick` efface l'échéance d'un échu dès sa sortie de la roue et ne réveille plus un échu déjà réveillé par les bits qu'un échu précédent a repassés.
+- Tests de l'hôte : fil mourant en tête qui expire avant le démontage (le fil vivant reçoit les bits ; échec sans la correction) ; deux mourants qui expirent au même battement (échec sous mutation du contrôle d'état).
+- Conception et manuel du développeur à jour.
+
 ## 0.4.71 — 2026-12-09 · « Coupes payées par qui les autorise »
 
 Relecture du jalon 1.5, partie 2 (mémoire), mineurs M1, M2, M3, M6 et M7 :

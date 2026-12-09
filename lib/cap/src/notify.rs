@@ -105,11 +105,15 @@ impl<M: Machine> Kernel<M> {
     /// présents. Un fil en tête d'un processus qui meurt (pas encore atteint
     /// par son démontage) ne reçoit rien : il sort de l'attente sans bits et
     /// sera fini à l'élection. Au plus [`SIGNAL_SKIP`] sautés par appel ;
-    /// au-delà, les bits restent dans la notification, et chaque fil sorti
-    /// ensuite par le démontage les repasse au suivant (`unwait_dying`) :
-    /// aucun bit ni réveil perdu.
+    /// au-delà, les bits restent dans la notification, et chaque fil qui
+    /// sort ensuite de l'attente, par quelque chemin que ce soit (démontage,
+    /// échéance, fin), les repasse au suivant ([`Kernel::unwait`]) : aucun
+    /// bit ni réveil perdu.
     pub(crate) fn signal(&mut self, cpu: usize, n: u64, bits: u64) {
         let all = self.r(n + N_BITS) | bits;
+        // Bits tenus ici pendant les sauts : `unwait` ne les repasse pas
+        // (pas de récursion), ils sont rendus à la notification au retour.
+        self.w(n + N_BITS, 0);
         let mut skipped = 0;
         loop {
             let t = self.r(n + N_HEAD);
@@ -118,7 +122,6 @@ impl<M: Machine> Kernel<M> {
                 return;
             }
             if self.state(self.r(t + T_PROCESS)) < silex_abi::PROCESS_DYING {
-                self.w(n + N_BITS, 0);
                 self.end_wait(cpu, t, SUCCESS, all);
                 return;
             }
@@ -130,23 +133,6 @@ impl<M: Machine> Kernel<M> {
             // Sa notification est tenue par l'appelant de `signal` (poignée,
             // ou processus qui signale sa fin) : la sortie ne la rend pas.
             self.end_wait(cpu, t, SUCCESS, 0);
-        }
-    }
-
-    /// Le fil `t`, en attente d'une notification, en sort parce que son
-    /// processus meurt (démontage) : si des bits attendent et qu'un autre
-    /// fil attend encore, le premier d'entre eux les reçoit.
-    pub(crate) fn unwait_dying(&mut self, cpu: usize, t: u64) {
-        let n = if self.r(t + T_FUTEX) == 0 {
-            self.r(t + T_WAIT_ON)
-        } else {
-            0
-        };
-        let others = n != 0 && (self.r(t + T_NEXT) != 0 || self.r(t + T_WAIT_PREV) != 0);
-        self.unwait(cpu, t);
-        // Un autre fil attend encore : il tient `n`, vivante.
-        if others && self.r(n + N_BITS) != 0 {
-            self.signal(cpu, n, 0);
         }
     }
 
@@ -214,10 +200,12 @@ impl<M: Machine> Kernel<M> {
     /// appel (le reste à l'appel suivant, dans l'ordre de la roue).
     pub fn thread_tick(&mut self, cpu: usize, tick: u64) {
         let mut wheel = core::mem::take(&mut self.wheels[cpu]);
-        // Fils échus chaînés par leur lien de roue, libre une fois sortis.
+        // Fils échus chaînés par leur lien de roue, libre une fois sortis
+        // (échéance effacée : `leave_wheel` ne les retire plus).
         let mut expired = 0u64;
         wheel.advance(self, tick, WAKE_STEP, |k, t| {
             k.w(t + T_WHEEL_NEXT, expired);
+            k.w(t + T_DEADLINE, 0);
             expired = t;
         });
         self.wheels[cpu] = wheel;
@@ -225,8 +213,11 @@ impl<M: Machine> Kernel<M> {
             let t = expired;
             expired = self.r(t + T_WHEEL_NEXT);
             self.w(t + T_WHEEL_NEXT, 0);
-            self.w(t + T_DEADLINE, 0);
-            self.end_wait(cpu, t, Error::TimedOut.code(), 0);
+            // Un échu peut avoir été réveillé par les bits qu'un échu
+            // précédent a repassés en sortant ([`Kernel::unwait`]).
+            if self.r(t + T_STATE) == TS_WAITING {
+                self.end_wait(cpu, t, Error::TimedOut.code(), 0);
+            }
         }
         self.refill_groups(cpu, tick);
     }
@@ -254,7 +245,11 @@ impl<M: Machine> Kernel<M> {
 
     /// Le fil `t` sort de la liste d'attente de sa notification (relâchée)
     /// ou de sa clé, et de la roue du cœur `cpu` ; sa référence revient à
-    /// l'appelant.
+    /// l'appelant. Seul chemin de sortie d'une attente (signal, échéance,
+    /// démontage, fin) : si des bits gardés attendent (borne
+    /// [`SIGNAL_SKIP`] atteinte) et qu'un autre fil attend encore, ils lui
+    /// sont repassés (un signal borné, sans récursion : `signal` tient les
+    /// bits hors de la notification pendant ses sauts).
     pub(crate) fn unwait(&mut self, cpu: usize, t: u64) {
         if self.r(t + T_FUTEX) != 0 {
             self.futex_unlink(t);
@@ -277,6 +272,10 @@ impl<M: Machine> Kernel<M> {
         self.w(t + T_WAIT_PREV, 0);
         self.w(t + T_WAIT_ON, 0);
         self.leave_wheel(cpu, t);
+        // Un autre fil attend encore : il tient `n`, vivante après `release`.
+        if self.r(n + N_BITS) != 0 && self.r(n + N_HEAD) != 0 {
+            self.signal(cpu, n, 0);
+        }
         self.release(n);
     }
 

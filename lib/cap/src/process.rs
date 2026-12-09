@@ -257,7 +257,7 @@ impl<M: Machine> Kernel<M> {
                 self.thread_finished(ThreadRef(t));
             }
             TS_WAITING => {
-                self.unwait_dying(0, t);
+                self.unwait(0, t);
                 self.thread_finished(ThreadRef(t));
             }
             TS_PARKED => {

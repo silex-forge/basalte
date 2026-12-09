@@ -2107,13 +2107,16 @@ client avant 1.6.
     bits, il était fini sans avoir tourné, et le fil vivant suivant
     n'était jamais réveillé. Décision : `signal` sort sans bits les fils
     de tête d'un mourant (`SIGNAL_SKIP` = 64 au plus par signal) ; borne
-    atteinte, les bits restent dans la notification, et `reap_thread`, en
-    sortant un fil en attente d'un mourant (`unwait_dying`), les repasse
-    au premier fil restant : aucun bit ni réveil perdu, travail borné.
+    atteinte, les bits restent dans la notification, et toute sortie
+    d'attente qui suit (démontage, échéance, fin : `unwait`, seul chemin)
+    les repasse au premier fil restant (0.4.72, re-relecture, N1 : la
+    sortie par échéance d'un fil mourant en tête les perdait) : aucun bit
+    ni réveil perdu, travail borné (un signal par sortie, sans récursion).
     Futex : pas concerné (les fils d'une clé et le réveilleur sont du même
     processus, `P_FUTEX` ; un réveilleur vivant n'a pas de fil mourant
-    dans ses clés). Preuves : deux tests de l'hôte (saut ; borne dépassée
-    puis bits repassés par le démontage).
+    dans ses clés). Preuves : quatre tests de l'hôte (saut ; borne dépassée
+    puis bits repassés par le démontage, puis par l'échéance d'un ou de
+    deux fils mourants en tête).
   - *Échéances non bornées par battement* (0.4.64, relecture, I3) :
     `Wheel::advance` servait tous les fils échus d'un battement d'un coup
     (N fils d'un processus sur la même échéance : N réveils sous le verrou

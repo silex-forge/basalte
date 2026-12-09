@@ -4583,6 +4583,68 @@ fn bits_left_past_the_skip_bound_reach_the_live_waiter_at_the_teardown() {
     k.put(root);
 }
 
+/// Défaut de 0.4.71 (re-relecture, N1) : au-delà de la borne d'un signal,
+/// le fil mourant en tête sortait par son échéance (`thread_tick`) avant
+/// que le démontage ne l'atteigne ; personne ne repassait les bits, et le
+/// fil vivant derrière lui restait bloqué. Toute sortie d'attente les
+/// repasse désormais au suivant.
+#[test]
+fn bits_left_past_the_skip_bound_reach_the_live_waiter_when_the_dying_head_times_out() {
+    let mut k = kernel(4096);
+    let root = k.root();
+    let n = k.sys_notification_create(&root).unwrap();
+    let deadline = 5 * silex_sched::TICK_NS;
+    let (a, _) = waiting_child(&mut k, &root, n, SIGNAL_SKIP as usize + 1, deadline);
+    let (b, tb) = waiting_child(&mut k, &root, n, 1, NO_DEADLINE);
+    k.sys_process_kill(&root, a).unwrap();
+    k.sys_notify(&root, 0, n, 0b110).unwrap();
+    assert_eq!(k.thread_pick(0), None);
+    // Le démontage n'a pas encore touché A : son fil en tête expire.
+    k.thread_tick(0, 5);
+    let t = k
+        .thread_pick(0)
+        .expect("le fil vivant réveillé à la sortie du fil échu");
+    assert_eq!(t.0, tb[0]);
+    assert_eq!(k.thread_take_result(&t), Some((silex_abi::SUCCESS, 0b110)));
+    k.thread_finished(t);
+    for h in [a, b, n] {
+        k.sys_handle_close(&root, h).unwrap();
+    }
+    settle(&mut k);
+    check(&k, &[&root]);
+    k.put(root);
+}
+
+/// Même défaut, sortie par l'échéance d'un fil vivant en tête qui n'a pas
+/// encore été servi : les bits gardés passent au fil vivant suivant.
+#[test]
+fn a_waiter_leaving_by_its_deadline_hands_the_kept_bits_to_the_next_one() {
+    let mut k = kernel(4096);
+    let root = k.root();
+    let n = k.sys_notification_create(&root).unwrap();
+    let deadline = 5 * silex_sched::TICK_NS;
+    let (a, _) = waiting_child(&mut k, &root, n, SIGNAL_SKIP as usize + 2, deadline);
+    let (b, tb) = waiting_child(&mut k, &root, n, 1, NO_DEADLINE);
+    k.sys_process_kill(&root, a).unwrap();
+    k.sys_notify(&root, 0, n, 0b1).unwrap();
+    assert_eq!(k.thread_pick(0), None);
+    k.thread_tick(0, 5);
+    let mut seen = None;
+    while let Some(t) = k.thread_pick(0) {
+        if t.0 == tb[0] {
+            seen = k.thread_take_result(&t);
+        }
+        k.thread_finished(t);
+    }
+    assert_eq!(seen, Some((silex_abi::SUCCESS, 0b1)));
+    for h in [a, b, n] {
+        k.sys_handle_close(&root, h).unwrap();
+    }
+    settle(&mut k);
+    check(&k, &[&root]);
+    k.put(root);
+}
+
 /// Défaut de 0.4.53 (relecture, I3) : un battement réveillait tous les
 /// fils échus d'un coup (pic de travail proportionnel à leur nombre). Au
 /// plus `WAKE_STEP` par battement servi ; le reste au suivant.
