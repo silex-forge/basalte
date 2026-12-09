@@ -493,6 +493,12 @@ pub struct Kernel<M> {
     /// Fins de fil refusées parce que le fil avait déjà fini
     /// ([`Kernel::thread_finished`]) : nul sans défaut du noyau.
     pub(crate) finish_refusals: u64,
+    /// Chemin rapide permis ([`Kernel::set_fast_path`]).
+    pub(crate) fast_path: bool,
+    /// Fil désigné, par cœur, pour le passage direct qui suit l'appel en
+    /// cours (0 : aucun) ; sa référence est tenue ici jusqu'à
+    /// [`Kernel::thread_direct`].
+    pub(crate) direct: [u64; CPUS],
 }
 
 /// Cœurs servis (un seul jusqu'au jalon 1.8, qui l'élève sans autre
@@ -538,6 +544,8 @@ impl<M: Machine> Kernel<M> {
             reap_steps: [0; CPUS],
             late_set_asides: [0; CPUS],
             finish_refusals: 0,
+            fast_path: false,
+            direct: [0; CPUS],
         };
         k.w(
             root + META,

@@ -264,12 +264,10 @@ fn report_rest() {
     }
 }
 
-/// Élit le fil suivant du cœur et sort vers lui : son espace chargé (s'il
-/// change), son état étendu et sa base de `FS` posés, le résultat d'une
-/// attente finie rendu dans son cadre. Chaque décision sert un pas du
-/// démontage des processus mourants ; sans fil prêt, le cœur finit ce
-/// démontage par pas, puis se repose et sert les échéances à chaque
-/// interruption.
+/// Élit le fil suivant du cœur et sort vers lui ([`switch_thread`]). Chaque
+/// décision sert un pas du démontage des processus mourants ; sans fil
+/// prêt, le cœur finit ce démontage par pas, puis se repose et sert les
+/// échéances à chaque interruption.
 fn run_next(mut guard: Guard) -> ! {
     let next = loop {
         let k = guard.as_mut().expect("entry: kernel not initialised");
@@ -296,6 +294,19 @@ fn run_next(mut guard: Guard) -> ! {
         idle();
         guard = objects::KERNEL.lock();
     };
+    switch_thread(guard, next)
+}
+
+/// Sort vers `next` (élu, ou désigné pour le passage direct : sa référence
+/// est passée, il n'est dans aucune file) : le résultat d'une attente finie
+/// rendu dans son cadre, son espace chargé s'il change (PCID et `NOFLUSH`
+/// selon le cache, `load_space`), son état étendu et sa base de `FS` posés
+/// (`context::switch_to`, sélecteurs de données remis à zéro), son temps
+/// compté à partir d'ici ; la sortie (`exit_to_user`) fait IBPB et le
+/// remplissage du RSB si l'espace change, `verw` et la vue utilisateur de
+/// `CR3` selon le mode. Seul chemin vers un autre fil : le chemin rapide
+/// ne saute aucune de ces étapes.
+fn switch_thread(mut guard: Guard, next: ThreadRef) -> ! {
     let k = guard.as_mut().expect("entry: kernel not initialised");
     let frame = (PHYS_OFFSET + k.thread_frame(&next)) as *mut TrapFrame;
     if let Some((rax, rdi)) = k.thread_take_result(&next) {
@@ -394,12 +405,17 @@ fn message_in(f: &TrapFrame) -> Message {
 }
 
 /// Le fil courant attend selon `b` (sa référence passe à l'attente) ; le
-/// suivant est élu.
+/// suivant est celui que l'appel a désigné pour le passage direct (chemin
+/// rapide de `call` et de `reply_receive` : l'élection l'aurait élu), sinon
+/// l'élu.
 fn block(mut guard: Guard, b: Blocker) -> ! {
     let k = guard.as_mut().expect("entry: kernel not initialised");
     let t = CURRENT.lock().take().expect("entry: no current thread");
     k.thread_block(CPU, t, b);
-    run_next(guard)
+    match k.thread_direct(CPU) {
+        Some(next) => switch_thread(guard, next),
+        None => run_next(guard),
+    }
 }
 
 /// Sert l'appel système de `f` au nom du processus du fil courant.

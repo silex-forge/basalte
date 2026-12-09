@@ -264,6 +264,9 @@ pub fn init(regions: &'static [MemoryRegion], acpi: &AcpiTables, map_complete: b
     KERNEL_ROOT.store(kernel_root, Ordering::Relaxed);
     let mut kernel = Kernel::new(KernelMachine, reserve, kernel_root, |_| frames::counts().0)
         .unwrap_or_else(|e| panic!("caps: no frame for the root process ({e:?})"));
+    // Chemin rapide des messages (4.3, 6.3) : équivalent au chemin lent
+    // (test différentiel de `silex-cap`).
+    kernel.set_fast_path(true);
     if !map_complete {
         println!("devices: none, memory map incomplete");
     } else if madt.ioapics_dropped {

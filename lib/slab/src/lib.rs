@@ -267,6 +267,31 @@ pub mod sim {
             Some(first)
         }
 
+        /// Empreinte (FNV-1a) de l'état visible : contenu de chaque trame
+        /// prise, ordre des trames libres, mots des plages déclarées. Deux
+        /// machines menées par les mêmes opérations ont la même ; une
+        /// écriture de plus ou de moins la change (sauf collision).
+        pub fn digest(&self) -> u64 {
+            let mut h = 0xCBF2_9CE4_8422_2325u64;
+            let mut eat = |x: u64| {
+                h ^= x;
+                h = h.wrapping_mul(0x0100_0000_01B3);
+            };
+            let words = PAGE as usize / 8;
+            for (i, _) in self.taken.iter().enumerate().filter(|(_, t)| **t) {
+                eat(i as u64);
+                self.frames[i * words..(i + 1) * words]
+                    .iter()
+                    .for_each(|&w| eat(w));
+            }
+            self.free.iter().for_each(|&f| eat(f));
+            self.extra.iter().for_each(|(&a, &w)| {
+                eat(a);
+                eat(w);
+            });
+            h
+        }
+
         fn frame_index(&self, addr: u64) -> Option<usize> {
             let i = usize::try_from(addr.checked_sub(FIRST_FRAME)? / PAGE).ok()?;
             (i < self.taken.len()).then_some(i)

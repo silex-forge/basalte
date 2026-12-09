@@ -222,6 +222,23 @@ table de poignées pour un transfert, débitée au receveur.
 - Aucune allocation, aucun verrou autre que `KERNEL`, aucun accès à
   l'espace utilisateur hors des deux pages de messages (projection
   physique).
+- **Amendé (0.5.10, tâche 3)** : (1) condition de bande **stricte** :
+  le fil réveillé doit être d'une bande strictement plus prioritaire que
+  tout fil prêt (ou aucun fil prêt). À bande égale, l'élection prendrait
+  le plus ancien de la file ; « au moins aussi prioritaire » laisserait
+  une paire client/serveur doubler indéfiniment les autres fils de sa
+  bande, et le chemin rapide ne serait plus équivalent au chemin lent.
+  (2) `reply` seul ne bascule pas : le serveur continue (rien à
+  économiser, et basculer changerait l'ordre) ; `call` et
+  `reply_receive` qui va attendre basculent. (3) Le passage direct ne sert
+  ni la roue des échéances ni un pas du démontage (l'élection le fait) :
+  le battement suivant les sert, dans la règle « au plus un battement de
+  retard ». (4) Temps : l'appelant est compté jusqu'à son entrée dans le
+  noyau, le fil désigné à partir de la bascule, à son processus et à son
+  groupe, jamais à l'appelant ; le travail du noyau entre les deux n'est
+  compté à personne, comme avant une élection. Équivalence prouvée par un
+  test différentiel de l'hôte (mêmes séquences aléatoires sans et avec
+  passage direct : même état après chaque pas).
 
 ### Notifications liées et interruptions livrées
 
@@ -321,6 +338,10 @@ timeout: ok
 peer: closed ok
 revoke: 3 handles closed (1 queued)
 ```
+
+**`multi:` (0.5.10)** : six appels d'`init` seul d'abord (les rangs des
+receveurs tournent, période trois : ordre d'arrivée), puis trois fils
+d'`init`, huit appels chacun ; trente en tout.
 
 **Ajout (0.5.9, relecture de la tâche 2)** : `death:` et `destroy:`
 prouvent sous QEMU deux sorties d'attente que seuls les tests de l'hôte

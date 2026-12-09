@@ -2030,36 +2030,55 @@ fn image_segments() -> ([Segment; 6], usize) {
 }
 
 /// Ce qu'exécute un enfant de [`message_child`] : point d'entrée, bande,
-/// et sa poignée de l'`Endpoint` (réduite à ses droits) en argument.
+/// sa poignée de l'`Endpoint` (réduite à ses droits) en argument, et
+/// nombre de fils (au plus [`CHILD_THREADS`]).
 #[derive(Clone, Copy)]
 struct ChildRun {
     entry: extern "C" fn(u64) -> !,
     band: u64,
     ep: u64,
     rights: Rights,
+    threads: u64,
 }
 
-/// Processus enfant qui exécute `run.entry(h)` dans la bande `run.band`,
-/// où `h` est sa poignée de `run.ep` réduite à `run.rights` : segments de
-/// l'image projetés, pile, tampon de messages à `MSG_BUFFER_VA` ; démarré.
-/// Rend le processus et les poignées à fermer à sa fin (lui compris ; 0 :
-/// aucune).
-fn message_child(image: &[Segment], ended: u64, bit: u64, run: ChildRun) -> (u64, [u64; 9]) {
+/// Fils d'un enfant de [`message_child`], au plus ; poignées qu'il rend.
+const CHILD_THREADS: u64 = 4;
+const CHILD_OWNED: usize = 16;
+/// Écart entre les piles des fils d'un enfant.
+const CHILD_STACK_STRIDE: u64 = 16 * 4096;
+
+/// Processus enfant dont chaque fil `i` (`run.threads` fils) exécute
+/// `run.entry(h | i << 32)` dans la bande `run.band`, où `h` est sa poignée
+/// de `run.ep` réduite à `run.rights` : segments de l'image projetés, pile
+/// à `MSG_STACK_VA + i * CHILD_STACK_STRIDE`, tampon de messages à
+/// `MSG_BUFFER_VA + i * 4096` ; démarré. Rend le processus et les poignées
+/// à fermer à sa fin (lui compris ; 0 : aucune).
+fn message_child(
+    image: &[Segment],
+    ended: u64,
+    bit: u64,
+    run: ChildRun,
+) -> (u64, [u64; CHILD_OWNED]) {
     let ChildRun {
         entry,
         band,
         ep,
         rights,
+        threads,
     } = run;
     let bad = || -> ! { fail(b"ping: FAILED (child setup)\n") };
+    if threads == 0 || threads > CHILD_THREADS || image.len() > 6 {
+        bad();
+    }
     let child = process_create(KID_QUOTA, band, ended, bit).unwrap_or_else(|_| bad());
-    // Lui, sa pile, son tampon, puis ses segments inscriptibles copiés.
-    let mut owned = [0u64; 9];
+    // Lui, ses segments inscriptibles copiés, puis la pile et le tampon de
+    // chaque fil.
+    let mut owned = [0u64; CHILD_OWNED];
     owned[0] = child;
     for (i, s) in image.iter().enumerate() {
         let mem = if s.mem == 0 {
-            owned[3 + i] = copy_pages(s.va, s.pages);
-            owned[3 + i]
+            owned[1 + i] = copy_pages(s.va, s.pages);
+            owned[1 + i]
         } else {
             s.mem
         };
@@ -2067,26 +2086,32 @@ fn message_child(image: &[Segment], ended: u64, bit: u64, run: ChildRun) -> (u64
             bad();
         }
     }
-    let stack = memory_create(MSG_STACK_PAGES).unwrap_or_else(|_| bad());
-    let buffer = memory_create(1).unwrap_or_else(|_| bad());
     let rw = ACCESS_READ | ACCESS_WRITE;
     let h = process_grant(child, ep, u64::from(rights.bits())).unwrap_or_else(|_| bad());
-    let spec = ThreadSpec {
-        version: THREAD_SPEC_VERSION,
-        entry: entry as *const () as u64,
-        stack: MSG_STACK_VA + MSG_STACK_PAGES * 4096,
-        arg: h,
-        handles: buffer,
-        ..ThreadSpec::default()
-    };
-    if memory_map(child, stack, MSG_STACK_VA, 0, MSG_STACK_PAGES, rw).is_err()
-        || memory_map(child, buffer, MSG_BUFFER_VA, 0, 1, rw).is_err()
-        || thread_create(child, &spec).is_err()
-        || process_start(child).is_err()
-    {
+    for i in 0..threads {
+        let stack = memory_create(MSG_STACK_PAGES).unwrap_or_else(|_| bad());
+        let buffer = memory_create(1).unwrap_or_else(|_| bad());
+        let stack_va = MSG_STACK_VA + i * CHILD_STACK_STRIDE;
+        let spec = ThreadSpec {
+            version: THREAD_SPEC_VERSION,
+            entry: entry as *const () as u64,
+            stack: stack_va + MSG_STACK_PAGES * 4096,
+            arg: h | i << 32,
+            handles: buffer,
+            ..ThreadSpec::default()
+        };
+        if memory_map(child, stack, stack_va, 0, MSG_STACK_PAGES, rw).is_err()
+            || memory_map(child, buffer, MSG_BUFFER_VA + i * 4096, 0, 1, rw).is_err()
+            || thread_create(child, &spec).is_err()
+        {
+            bad();
+        }
+        let at = 7 + 2 * i as usize;
+        (owned[at], owned[at + 1]) = (stack, buffer);
+    }
+    if process_start(child).is_err() {
         bad();
     }
-    (owned[1], owned[2]) = (stack, buffer);
     (child, owned)
 }
 
@@ -2215,6 +2240,7 @@ fn messages_phase() {
         band: 0,
         ep,
         rights,
+        threads: 1,
     };
     let (pong, pong_owned) = message_child(image, ended, END_PONG, run(pong_main, Rights::RECEIVE));
     let (ping, ping_owned) = message_child(image, ended, END_PING, run(ping_main, Rights::SEND));
@@ -2233,6 +2259,7 @@ fn messages_phase() {
         close_owned(&owned);
     }
     departure_check(image, ended);
+    multi_check(image, ended);
     for s in image.iter().filter(|s| s.mem != 0) {
         let _ = handle_close(s.mem);
     }
@@ -2387,6 +2414,7 @@ fn departure_check(image: &[Segment], ended: u64) {
             band: 1,
             ep,
             rights: Rights::RECEIVE,
+            threads: 1,
         },
     );
     let callers: [[u64; 2]; 3] = core::array::from_fn(|slot| worker(slot, calling_worker, ep));
@@ -2443,6 +2471,7 @@ fn departure_check(image: &[Segment], ended: u64) {
             band: 1,
             ep: e1,
             rights: Rights::SEND,
+            threads: 1,
         },
     );
     child_end(ended, END_SENTINEL, sentinel, &sentinel_owned, destroy);
@@ -2457,6 +2486,138 @@ fn departure_check(image: &[Segment], ended: u64) {
         }
     }
     say(b"destroy: 2 queued callers closed, 2 queued receivers refused\n");
+}
+
+/// Mot `mr0` d'un appel qui arrête un receveur de `multi` : il répond son
+/// nombre d'appels servis et son rang, puis finit.
+const MULTI_STOP: u64 = u64::MAX;
+const MULTI_RECEIVERS: u64 = 3;
+const MULTI_CALLERS: usize = 3;
+/// Appels de chaque fil appelant, et appels seuls d'`init` d'abord.
+const MULTI_CALLS: u64 = 8;
+const MULTI_ALONE: u64 = 6;
+const END_MULTI: u64 = 1 << 4;
+
+/// Receveur de `multi` (`arg` : poignée de l'`Endpoint`, rang du fil en
+/// bits 32 à 63) : renvoie à chaque appel son `mr0` et son rang, en
+/// `reply_receive` ; à `MULTI_STOP`, répond son compte et son rang, puis
+/// finit. Une réception en échec termine l'enfant (code 1).
+extern "C" fn multi_receiver(arg: u64) -> ! {
+    let (ep, rank) = (arg & 0xFFFF_FFFF, arg >> 32);
+    let mut served = 0;
+    let mut got = receive(ep, u64::MAX);
+    loop {
+        let word = got.map_or_else(|_| process_exit(1), |m| m.words[0]);
+        if word == MULTI_STOP {
+            if reply(msg_info(0, 0), [served, rank, 0, 0]).is_err() {
+                process_exit(2);
+            }
+            thread_exit()
+        }
+        served += 1;
+        got = reply_receive(ep, msg_info(0, 0), [word, rank, 0, 0]);
+    }
+}
+
+/// Appelant de `multi` (`arg` : `Endpoint`, place) : huit appels, chacun
+/// d'un mot qui le désigne (place et rang de l'appel) ; chaque réponse doit
+/// le renvoyer (sinon elle est allée à un autre appelant) avec le rang d'un
+/// receveur.
+extern "C" fn multi_caller(arg: u64) -> ! {
+    let (ep, slot) = (arg & 0xFFFF_FFFF, arg >> 32);
+    for seq in 0..MULTI_CALLS {
+        let token = slot << 32 | seq;
+        match call(ep, msg_info(0, 0), [token, 0, 0, 0]) {
+            Ok(m) if m.words[0] == token && m.words[1] < MULTI_RECEIVERS => {}
+            r => worker_done(slot as usize, r.and(Err(Error::BadState))),
+        }
+    }
+    let done = Message {
+        label: 0,
+        info: 0,
+        words: [0; 4],
+    };
+    worker_done(slot as usize, Ok(done))
+}
+
+/// N19 sous QEMU : trois fils receveurs d'un enfant (bande 0), tous en
+/// attente avant le premier appel (une sentinelle de la bande 1 le
+/// prouve), servent trente appels. D'abord six appels d'`init` seul, l'un
+/// après l'autre : receveurs servis dans l'ordre d'arrivée, chacun revient
+/// en queue de file après sa réponse (avant l'appel suivant : il attend
+/// avant que l'appelant ne reprenne), donc les rangs tournent avec une
+/// période de trois, tous distincts sur trois appels (un ordre inversé
+/// servirait toujours le même). Puis trois fils d'`init`, huit appels
+/// chacun, mêlés : chaque appelant reçoit ses propres réponses. Trois
+/// appels d'arrêt rendent le compte de chaque receveur (somme 30, chacun
+/// au moins un, rangs distincts).
+fn multi_check(image: &[Segment], ended: u64) {
+    let bad = b"multi: FAILED\n";
+    let ep = endpoint_create().unwrap_or_else(|_| fail(bad));
+    let child_run = |entry, band, rights, threads| ChildRun {
+        entry,
+        band,
+        ep,
+        rights,
+        threads,
+    };
+    let (server, server_owned) = message_child(
+        image,
+        ended,
+        END_MULTI,
+        child_run(multi_receiver, 0, Rights::RECEIVE, MULTI_RECEIVERS),
+    );
+    let (sentinel, sentinel_owned) = message_child(
+        image,
+        ended,
+        END_SENTINEL,
+        child_run(sentinel_main, 1, Rights::SEND, 1),
+    );
+    child_end(ended, END_SENTINEL, sentinel, &sentinel_owned, bad);
+    let mut order = [0u64; MULTI_ALONE as usize];
+    for (i, rank) in order.iter_mut().enumerate() {
+        match call(ep, msg_info(0, 0), [i as u64, 0, 0, 0]) {
+            Ok(m) if m.words[0] == i as u64 && m.words[1] < MULTI_RECEIVERS => *rank = m.words[1],
+            _ => fail(bad),
+        }
+    }
+    let turns = order[0] != order[1] && order[1] != order[2] && order[0] != order[2];
+    if !turns || order[..3] != order[3..] {
+        fail(b"multi: FAILED (receivers not served in arrival order)\n");
+    }
+    let callers: [[u64; 2]; MULTI_CALLERS] =
+        core::array::from_fn(|slot| worker(slot, multi_caller, ep));
+    worker_end(0..MULTI_CALLERS, &callers, bad);
+    if WORKER_RESULT[..MULTI_CALLERS]
+        .iter()
+        .any(|r| r.load(Ordering::SeqCst) != 1)
+    {
+        fail(bad);
+    }
+    let (mut total, mut ranks) = (0, 0u64);
+    for _ in 0..MULTI_RECEIVERS {
+        match call(ep, msg_info(0, 0), [MULTI_STOP, 0, 0, 0]) {
+            Ok(m) if m.words[0] >= 1 && m.words[1] < MULTI_RECEIVERS => {
+                total += m.words[0];
+                ranks |= 1 << m.words[1];
+            }
+            _ => fail(bad),
+        }
+    }
+    if total != MULTI_ALONE + MULTI_CALLERS as u64 * MULTI_CALLS
+        || ranks != (1 << MULTI_RECEIVERS) - 1
+    {
+        fail(bad);
+    }
+    child_end(ended, END_MULTI, server, &server_owned, bad);
+    let _ = handle_close(ep);
+    say_numbers(
+        &[
+            (b"multi: ", MULTI_RECEIVERS),
+            (b" receivers served ", total),
+        ],
+        b" calls",
+    );
 }
 
 /// Fil d'`init` dont l'appel attend en file pendant que sa poignée est

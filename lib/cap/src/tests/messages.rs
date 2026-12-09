@@ -11,12 +11,12 @@ const MANAGE: u64 = Rights::MANAGE.bits() as u64;
 const SUCCESS_CODE: u64 = silex_abi::SUCCESS;
 
 /// Mot `info` d'un message de `len` octets et `handles` poignées.
-fn info(len: u64, handles: u64) -> u64 {
+pub(super) fn info(len: u64, handles: u64) -> u64 {
     message_info(len, handles, 0x51, false)
 }
 
 /// Message de mots `w`, `w + 1`, `w + 2`, `w + 3`.
-fn msg(info: u64, w: u64) -> Message {
+pub(super) fn msg(info: u64, w: u64) -> Message {
     Message {
         info,
         words: [w, w + 1, w + 2, w + 3],
@@ -26,7 +26,11 @@ fn msg(info: u64, w: u64) -> Message {
 /// Fil neuf du processus `proc` (poignée de `owner`) avec un tampon de
 /// messages d'une page (payée par `owner`, poignée fermée) ; rend le fil
 /// et la trame de son tampon.
-fn buffered(k: &mut Kernel<TestMachine>, owner: &ProcessRef, proc: u64) -> (ThreadRef, u64) {
+pub(super) fn buffered(
+    k: &mut Kernel<TestMachine>,
+    owner: &ProcessRef,
+    proc: u64,
+) -> (ThreadRef, u64) {
     let m = k.sys_memory_create(owner, 1, 0, 0).unwrap();
     let s = silex_abi::ThreadSpec {
         handles: m,
@@ -40,7 +44,7 @@ fn buffered(k: &mut Kernel<TestMachine>, owner: &ProcessRef, proc: u64) -> (Thre
 }
 
 /// Registres `rsi`, `rdx`, `r10`, `r8`, `r9` du cadre du fil `t`.
-fn frame_words(k: &Kernel<TestMachine>, t: u64) -> [u64; 5] {
+pub(super) fn frame_words(k: &Kernel<TestMachine>, t: u64) -> [u64; 5] {
     let f = t + T_FRAME;
     [FRAME_RSI, FRAME_RDX, FRAME_R10, FRAME_R8, FRAME_R9].map(|o| k.r(f + o))
 }
@@ -85,7 +89,7 @@ fn installed(k: &Kernel<TestMachine>, frame: u64) -> [u64; 4] {
 }
 
 /// `receive` qui doit attendre : le fil y est mis.
-fn receive_blocks(
+pub(super) fn receive_blocks(
     k: &mut Kernel<TestMachine>,
     p: &ProcessRef,
     t: ThreadRef,
@@ -99,13 +103,19 @@ fn receive_blocks(
 }
 
 /// `call` : le fil attend toujours (en file, ou sa réponse).
-fn call_blocks(k: &mut Kernel<TestMachine>, p: &ProcessRef, t: ThreadRef, ep: u64, m: Message) {
+pub(super) fn call_blocks(
+    k: &mut Kernel<TestMachine>,
+    p: &ProcessRef,
+    t: ThreadRef,
+    ep: u64,
+    m: Message,
+) {
     let b = k.sys_call(p, 0, &t, ep, m).unwrap();
     k.thread_block(0, t, b);
 }
 
 /// Le seul fil en file du cœur 0, élu, et son résultat (`rax`, `rdi`).
-fn pick_one(k: &mut Kernel<TestMachine>) -> (ThreadRef, Option<(u64, u64)>) {
+pub(super) fn pick_one(k: &mut Kernel<TestMachine>) -> (ThreadRef, Option<(u64, u64)>) {
     let t = k.thread_pick(0).expect("un fil prêt");
     assert!(k.thread_pick(0).is_none(), "un seul fil prêt");
     let result = k.thread_take_result(&t);
@@ -113,7 +123,7 @@ fn pick_one(k: &mut Kernel<TestMachine>) -> (ThreadRef, Option<(u64, u64)>) {
 }
 
 /// Une `Endpoint` de la racine et la table telle qu'elle est.
-fn endpoint(k: &mut Kernel<TestMachine>, root: &ProcessRef) -> (u64, u64) {
+pub(super) fn endpoint(k: &mut Kernel<TestMachine>, root: &ProcessRef) -> (u64, u64) {
     let ep = k.sys_endpoint_create(root).unwrap();
     let obj = k.lookup(root, ep).unwrap().object;
     (ep, obj)
@@ -1027,6 +1037,7 @@ struct Seen {
     retried: u64,
     deaths_in_exchange: u64,
     reaped_from_wheel: u64,
+    direct_switches: u64,
 }
 
 impl Seen {
@@ -1043,6 +1054,7 @@ impl Seen {
         self.retried += o.retried;
         self.deaths_in_exchange += o.deaths_in_exchange;
         self.reaped_from_wheel += o.reaped_from_wheel;
+        self.direct_switches += o.direct_switches;
     }
 }
 
@@ -1204,6 +1216,110 @@ fn exchange_thread(k: &mut Kernel<TestMachine>, root: &ProcessRef, party: &Party
     k.sys_handle_close(root, m).unwrap();
 }
 
+/// Conduite d'une séquence d'échanges : `eager`, le fil qui se met en
+/// attente est aussitôt remplacé, comme par le répartiteur (passage direct
+/// si `fast` le permet, sinon élection) ; sinon l'élection est un pas tiré
+/// au hasard. `trace` : empreinte de l'état après chaque pas.
+#[derive(Clone, Copy)]
+pub(super) struct Mode {
+    pub(super) eager: bool,
+    pub(super) fast: bool,
+    pub(super) trace: bool,
+}
+
+impl Mode {
+    const LAZY: Self = Self {
+        eager: false,
+        fast: false,
+        trace: false,
+    };
+}
+
+/// Prend ce qu'a reçu le fil `t` (cadre ou valeurs rendues) : l'identité
+/// de l'appelant en `mr0` et dans ses octets.
+fn took(k: &Kernel<TestMachine>, t: u64, id: u64, holds: &mut BTreeMap<u64, u64>) {
+    assert_eq!(k.r(k.r(t + T_MSG_FRAME)), id, "octets de l'appelant");
+    let held = k.r(t + T_REPLY);
+    // L'appelant a pu mourir depuis la livraison.
+    assert!(held == id || held == 0, "appel tenu {held:#x} ≠ {id:#x}");
+    holds.insert(t, id);
+}
+
+/// Le fil `t` vient d'être élu (ou désigné) : son résultat d'attente lu et
+/// vérifié selon son rôle.
+fn elected(
+    k: &mut Kernel<TestMachine>,
+    t: &ThreadRef,
+    roles: &mut BTreeMap<u64, Role>,
+    holds: &mut BTreeMap<u64, u64>,
+    seen: &mut Seen,
+) {
+    let result = k.thread_take_result(t);
+    match (roles.remove(&t.0), result) {
+        (Some(Role::Calling), Some((0, _))) => {
+            assert_eq!(k.r(t.0 + T_FRAME + FRAME_RDX), t.0, "réponse égarée");
+            seen.replies += 1;
+        }
+        (Some(Role::Receiving), Some((0, _))) => {
+            let id = k.r(t.0 + T_FRAME + FRAME_RDX);
+            took(k, t.0, id, holds);
+        }
+        (_, Some((code, _))) if code == Error::PeerClosed.code() => seen.peer_closed += 1,
+        (_, Some((code, _))) if code == Error::TimedOut.code() => seen.timed_out += 1,
+        (_, Some((code, _))) if code == Error::InvalidHandle.code() => seen.dismissed += 1,
+        _ => {}
+    }
+}
+
+/// Le fil courant vient de se mettre en attente : en mode `eager`, le
+/// suivant tout de suite, comme le répartiteur (désigné, sinon élu).
+fn elect_now(
+    k: &mut Kernel<TestMachine>,
+    mode: Mode,
+    roles: &mut BTreeMap<u64, Role>,
+    holds: &mut BTreeMap<u64, u64>,
+    seen: &mut Seen,
+) -> Option<ThreadRef> {
+    if !mode.eager {
+        return None;
+    }
+    let next = match k.thread_direct(0) {
+        Some(t) => {
+            seen.direct_switches += 1;
+            Some(t)
+        }
+        None => k.thread_pick(0),
+    };
+    if let Some(t) = &next {
+        elected(k, t, roles, holds, seen);
+    }
+    next
+}
+
+/// Empreinte de l'état du noyau : mémoire simulée, files d'exécution,
+/// roues, horloges, listes du démontage, fil courant.
+fn state_digest(k: &Kernel<TestMachine>, current: Option<&ThreadRef>) -> u64 {
+    let parts = std::format!(
+        "{:?} {:?} {:?} {:?} {:?} {:?} {:?} {:?} {:?} {:?}",
+        k.queues[0].parts(),
+        k.wheels[0],
+        k.group_wheels[0],
+        k.ticks,
+        (k.reaping, k.reaping_tail, k.dying, k.dying_tail),
+        (k.revoking, k.revoking_tail, k.reap_turn, k.reap_steps),
+        k.late_set_asides,
+        k.outstanding(),
+        current.map(|t| t.0),
+        k.machine.events.len(),
+    );
+    let mut h = k.machine.sim.digest();
+    for b in parts.bytes() {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x0100_0000_01B3);
+    }
+    h
+}
+
 /// Une séquence aléatoire d'échanges (graine `seed`, `steps` pas) entre la
 /// racine et trois enfants autour de deux `Endpoint` : élections, `call`
 /// (avec ou sans poignée), `receive` sans attendre, sans ou avec échéance,
@@ -1215,8 +1331,10 @@ fn exchange_thread(k: &mut Kernel<TestMachine>, root: &ProcessRef, party: &Party
 /// dans ses octets ; chaque serveur la renvoie en `mr0` de sa réponse :
 /// une réponse reçue par un autre fil que son appelant est vue. Invariants
 /// après chaque pas, puis tout est défait.
-fn exchange(seed: u64, steps: usize) -> Seen {
+fn exchange(seed: u64, steps: usize, mode: Mode) -> (Seen, Vec<u64>) {
     let mut k = kernel(4096);
+    k.set_fast_path(mode.fast);
+    let mut trace = Vec::new();
     let root = k.root();
     let mut rng = Rng(seed);
     let mut seen = Seen::default();
@@ -1253,15 +1371,6 @@ fn exchange(seed: u64, steps: usize) -> Seen {
     let mut holds: BTreeMap<u64, u64> = BTreeMap::new();
     let mut current: Option<ThreadRef> = None;
     let mut tick = 0;
-    // Prend ce qu'a reçu le fil `t` (cadre ou valeurs rendues) : l'identité
-    // de l'appelant en `mr0` et dans ses octets.
-    let took = |k: &Kernel<TestMachine>, t: u64, id: u64, holds: &mut BTreeMap<u64, u64>| {
-        assert_eq!(k.r(k.r(t + T_MSG_FRAME)), id, "octets de l'appelant");
-        let held = k.r(t + T_REPLY);
-        // L'appelant a pu mourir depuis la livraison.
-        assert!(held == id || held == 0, "appel tenu {held:#x} ≠ {id:#x}");
-        holds.insert(t, id);
-    };
     for _ in 0..steps {
         let r = rng.next();
         let pick = (r >> 8) as usize;
@@ -1270,27 +1379,7 @@ fn exchange(seed: u64, steps: usize) -> Seen {
                 if current.is_none() {
                     current = k.thread_pick(0);
                     if let Some(t) = &current {
-                        let result = k.thread_take_result(t);
-                        match (roles.remove(&t.0), result) {
-                            (Some(Role::Calling), Some((0, _))) => {
-                                assert_eq!(k.r(t.0 + T_FRAME + FRAME_RDX), t.0, "réponse égarée");
-                                seen.replies += 1;
-                            }
-                            (Some(Role::Receiving), Some((0, _))) => {
-                                let id = k.r(t.0 + T_FRAME + FRAME_RDX);
-                                took(&k, t.0, id, &mut holds);
-                            }
-                            (_, Some((code, _))) if code == Error::PeerClosed.code() => {
-                                seen.peer_closed += 1
-                            }
-                            (_, Some((code, _))) if code == Error::TimedOut.code() => {
-                                seen.timed_out += 1
-                            }
-                            (_, Some((code, _))) if code == Error::InvalidHandle.code() => {
-                                seen.dismissed += 1
-                            }
-                            _ => {}
-                        }
+                        elected(&mut k, t, &mut roles, &mut holds, &mut seen);
                     }
                 }
             }
@@ -1320,6 +1409,7 @@ fn exchange(seed: u64, steps: usize) -> Seen {
                             }
                             roles.insert(t.0, Role::Calling);
                             k.thread_block(0, t, b);
+                            current = elect_now(&mut k, mode, &mut roles, &mut holds, &mut seen);
                             // Un autre fil ferme la poignée à envoyer : la
                             // réception de cet appel échouera.
                             if queued && n == 1 && pick & 16 != 0 {
@@ -1370,6 +1460,7 @@ fn exchange(seed: u64, steps: usize) -> Seen {
                             holds.remove(&t.0);
                             roles.insert(t.0, Role::Receiving);
                             k.thread_block(0, t, b);
+                            current = elect_now(&mut k, mode, &mut roles, &mut holds, &mut seen);
                         }
                         Ok(Received::Again) => {
                             seen.retried += 1;
@@ -1478,6 +1569,10 @@ fn exchange(seed: u64, steps: usize) -> Seen {
         }
         exchange_invariants(&k, &objs, &parties);
         assert_eq!(k.finish_refusals(), 0, "fil fini deux fois");
+        assert_eq!(k.direct[0], 0, "passage direct non suivi");
+        if mode.trace {
+            trace.push(state_digest(&k, current.as_ref()));
+        }
     }
     // Défait : enfants tués, `Endpoint` détruites (attentes congédiées),
     // fils finis.
@@ -1511,8 +1606,11 @@ fn exchange(seed: u64, steps: usize) -> Seen {
     }
     settle(&mut k);
     check(&k, &[&root]);
+    if mode.trace {
+        trace.push(state_digest(&k, None));
+    }
     k.put(root);
-    seen
+    (seen, trace)
 }
 
 /// Entrelacements aléatoires des messages : sur l'hôte, 48 graines de
@@ -1528,7 +1626,7 @@ fn random_exchanges_keep_queues_reply_slots_and_the_wheel_consistent() {
     };
     let mut all = Seen::default();
     for &seed in &seeds {
-        all.add(&exchange(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15), steps));
+        all.add(&exchange(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15), steps, Mode::LAZY).0);
     }
     std::eprintln!("échanges : {all:?}");
     for (what, count) in [
@@ -1561,3 +1659,57 @@ fn random_exchanges_keep_queues_reply_slots_and_the_wheel_consistent() {
 /// issue au moins six fois en 1 200 pas, la sortie de la roue par la mort
 /// une fois ; la seule des graines 1 à 80).
 const EXCHANGE_MIRI_SEED: u64 = 54;
+
+/// Chemin rapide équivalent au chemin lent (tâche 3) : les mêmes séquences
+/// aléatoires, le fil qui attend remplacé aussitôt (comme par le
+/// répartiteur), jouées sans puis avec passage direct, donnent après
+/// chaque pas le même état (mémoire, files, roues, fil courant) et les
+/// mêmes issues ; le passage direct a bien servi. Sur l'hôte, 16 graines
+/// de 1 500 pas ; sous Miri, une séquence de 100 pas.
+#[test]
+fn the_fast_path_leaves_every_state_as_the_slow_path_does() {
+    // Graine de Miri choisie sur l'hôte : 5 passages directs en 100 pas.
+    let (seeds, steps): (Vec<u64>, usize) = if cfg!(miri) {
+        (Vec::from([15]), 100)
+    } else {
+        ((1..=16).collect(), 1500)
+    };
+    let mut direct = 0;
+    for &seed in &seeds {
+        let seed = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        let run = |fast| {
+            exchange(
+                seed,
+                steps,
+                Mode {
+                    eager: true,
+                    fast,
+                    trace: true,
+                },
+            )
+        };
+        let (slow, slow_trace) = run(false);
+        let (fast, fast_trace) = run(true);
+        assert_eq!(slow.direct_switches, 0);
+        if let Some(step) = (0..slow_trace.len()).find(|&i| slow_trace[i] != fast_trace[i]) {
+            panic!("graine {seed:#x} : états différents au pas {step}");
+        }
+        assert_eq!(slow_trace.len(), fast_trace.len());
+        assert_eq!(
+            std::format!("{slow:?}"),
+            std::format!(
+                "{:?}",
+                Seen {
+                    direct_switches: 0,
+                    ..fast
+                }
+            )
+        );
+        direct += fast.direct_switches;
+    }
+    std::eprintln!("passages directs : {direct}");
+    assert!(
+        direct >= if cfg!(miri) { 3 } else { 100 },
+        "passages directs : {direct}"
+    );
+}

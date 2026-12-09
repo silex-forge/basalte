@@ -261,6 +261,53 @@ impl<M: Machine> Kernel<M> {
         self.queues[cpu] = q;
     }
 
+    /// Permet ou interdit le chemin rapide (4.3, 6.3) : passage direct d'un
+    /// fil à celui qu'il réveille quand il va attendre ([`Kernel::thread_direct`]).
+    /// Interdit à la création ; le noyau le permet, les tests de l'hôte
+    /// jouent les deux.
+    pub fn set_fast_path(&mut self, on: bool) {
+        self.fast_path = on;
+    }
+
+    /// Le fil `t`, sorti de son attente par un échange du fil courant du
+    /// cœur `cpu` qui va attendre à son tour, reprend avec `rax` = `code` et
+    /// `rdi` = `value` : désigné pour le passage direct si l'élection qui
+    /// suivrait l'élirait de toute façon, sans contrôle sauté, sinon en file
+    /// comme par [`Kernel::wake_with`]. Désigné : son processus tourne (ni
+    /// pas encore démarré, ni mourant : l'élection le finirait), son groupe
+    /// de budget n'est pas épuisé (l'élection le mettrait de côté), et sa
+    /// bande est strictement plus prioritaire que celle de tout fil prêt du
+    /// cœur (à bande égale, l'élection prendrait le plus ancien de la file :
+    /// le chemin rapide ne double personne). Doit être le dernier réveil de
+    /// l'appel : la file ne change plus avant l'attente du fil courant.
+    pub(crate) fn wake_direct(&mut self, cpu: usize, t: u64, code: u64, value: u64) {
+        let eligible = self.fast_path
+            && self.state(self.r(t + T_PROCESS)) == PROCESS_RUNNING
+            && !self.thread_exhausted(cpu, t)
+            && silex_sched::preempt_on_wake(self.band_of(t), self.queues[cpu].best());
+        if !eligible {
+            self.wake_with(cpu, t, code, value);
+            return;
+        }
+        debug_assert_eq!(self.direct[cpu], 0, "sched: two direct switches");
+        self.leave_wheel(cpu, t);
+        self.w(t + T_RESULT, code + 1);
+        self.w(t + T_VALUE, value);
+        self.direct[cpu] = t;
+    }
+
+    /// Fil désigné pour le passage direct par l'appel qui vient d'être
+    /// servi sur le cœur `cpu`, retiré (sa référence passe à l'appelant) :
+    /// le répartiteur, après avoir mis le fil courant en attente, bascule
+    /// vers lui sans élection, comme vers un fil élu (résultat d'attente,
+    /// espace, état étendu, base de `FS`, protections à la sortie).
+    pub fn thread_direct(&mut self, cpu: usize) -> Option<ThreadRef> {
+        match core::mem::take(&mut self.direct[cpu]) {
+            0 => None,
+            t => Some(ThreadRef(t)),
+        }
+    }
+
     /// Prochain fil à élire sur le cœur `cpu`, retiré de sa file ; un fil
     /// d'un processus qui meurt est fini au passage, jamais élu ; un fil
     /// d'un groupe de budget épuisé est mis de côté au passage.

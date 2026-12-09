@@ -25,6 +25,12 @@
 //! fil ou de son processus ([`Kernel::unwait`] puis la fin du fil),
 //! destruction de l'`Endpoint` (révocation par pas), fin du fil qui tenait
 //! l'appel (`PeerClosed`, [`Kernel::thread_finished`]).
+//!
+//! **Chemin rapide.** Le dernier réveil d'un `call` livré, et celui d'un
+//! `reply_receive` qui va attendre, passe par `Kernel::wake_direct` : le
+//! fil réveillé est désigné pour le passage direct quand l'élection qui
+//! suivrait l'élirait de toute façon ; sinon il entre en file. Tous les
+//! contrôles sont faits avant, par le même code.
 
 use silex_abi::{
     BUFFER_DEADLINE, BUFFER_HANDLES, BUFFER_RUNTIME, Error, MAX_HANDLE_INDEX, MESSAGE_MAX_BYTES,
@@ -120,7 +126,8 @@ impl<M: Machine> Kernel<M> {
         self.deliver(t.0, r, out, Recipient::Waiting)?;
         self.leave_endpoint(cpu, r);
         self.hold_call(cpu, r, t.0);
-        self.wake_with(cpu, r, SUCCESS, cap.tag);
+        // Dernier réveil de l'appel : l'appelant attend aussitôt après.
+        self.wake_direct(cpu, r, SUCCESS, cap.tag);
         Ok(Blocker::reply(r))
     }
 
@@ -168,7 +175,9 @@ impl<M: Machine> Kernel<M> {
         if c == 0 {
             return Err(Error::BadState);
         }
-        self.reply_to(cpu, t.0, c, info, m.words)
+        self.answer(t.0, c, info, m.words)?;
+        self.wake_with(cpu, c, SUCCESS, 0);
+        Ok(())
     }
 
     /// `reply_receive(ep, info, mr0…mr3)` (45) par le fil courant `t` :
@@ -198,12 +207,25 @@ impl<M: Machine> Kernel<M> {
         };
         let c = self.r(t.0 + T_REPLY);
         if c != 0 {
-            self.reply_to(cpu, t.0, c, info, m.words)?;
+            self.answer(t.0, c, info, m.words)?;
         }
-        let ep = self
-            .find_as(p, ep, ObjectType::Endpoint, Rights::RECEIVE)?
-            .object;
-        self.receive_on(cpu, t.0, ep, deadline)
+        let found = self.find_as(p, ep, ObjectType::Endpoint, Rights::RECEIVE);
+        if c != 0 {
+            // La réception attendra (aucun appel en file, échéance non
+            // nulle) : l'appelant servi est le dernier réveil de l'appel,
+            // passage direct possible. Sinon il entre en file avant tout
+            // autre réveil de la réception, comme par `reply`.
+            let blocks = deadline != 0
+                && found
+                    .as_ref()
+                    .is_ok_and(|cap| self.queues_of(cap.object).callers.head == 0);
+            if blocks {
+                self.wake_direct(cpu, c, SUCCESS, 0);
+            } else {
+                self.wake_with(cpu, c, SUCCESS, 0);
+            }
+        }
+        self.receive_on(cpu, t.0, found?.object, deadline)
     }
 
     /// Trame du tampon de messages du fil `t` ; `BadState` s'il n'en a pas.
@@ -270,20 +292,12 @@ impl<M: Machine> Kernel<M> {
     }
 
     /// Réponse du fil `t` à l'appelant `c` qu'il tient : livrée (tout ou
-    /// rien), `c` réveillé et l'emplacement vidé.
-    fn reply_to(
-        &mut self,
-        cpu: usize,
-        t: u64,
-        c: u64,
-        info: Info,
-        words: [u64; 4],
-    ) -> Result<(), Error> {
+    /// rien) et l'emplacement vidé ; `c` reste à réveiller.
+    fn answer(&mut self, t: u64, c: u64, info: Info, words: [u64; 4]) -> Result<(), Error> {
         let out = Outbound { info, words };
         self.deliver(t, c, out, Recipient::Waiting)?;
         self.w(t + T_REPLY, 0);
         self.w(c + T_SERVER, 0);
-        self.wake_with(cpu, c, SUCCESS, 0);
         Ok(())
     }
 

@@ -1,0 +1,257 @@
+//! Chemin rapide (jalon 1.6, tâche 3) : passage direct d'un fil à l'autre
+//! quand l'élection qui suivrait l'élirait de toute façon, sans la file
+//! d'exécution ; équivalence avec le chemin lent.
+
+use super::messages::{
+    buffered, call_blocks, endpoint, frame_words, info, msg, pick_one, receive_blocks,
+};
+use super::*;
+use crate::message::Received;
+
+const ME: u64 = silex_abi::INIT_SELF as u64;
+const SUCCESS_CODE: u64 = silex_abi::SUCCESS;
+const MS: u64 = 1_000_000;
+
+/// Le fil `t`, qui attend en réception sur `ep` de la racine, en est
+/// congédié par la destruction de `ep` puis fini.
+fn dismiss(k: &mut Kernel<TestMachine>, root: &ProcessRef, ep: u64) {
+    k.sys_object_destroy(root, ep).unwrap();
+    settle(k);
+    while let Some(t) = k.thread_pick(0) {
+        k.thread_finished(t);
+    }
+}
+
+/// `reply_receive` du fil courant `t` qui doit attendre : il y est mis.
+fn reply_receive_blocks(
+    k: &mut Kernel<TestMachine>,
+    p: &ProcessRef,
+    t: ThreadRef,
+    ep: u64,
+    w: u64,
+) {
+    match k.sys_reply_receive(p, 0, &t, ep, msg(info(0, 0), w)) {
+        Ok(Received::Block(b)) => k.thread_block(0, t, b),
+        other => panic!("reply_receive : {other:?}"),
+    }
+}
+
+#[test]
+fn without_the_fast_path_nothing_is_switched_to_directly() {
+    let mut k = kernel(512);
+    let root = k.root();
+    let (ep, _) = endpoint(&mut k, &root);
+    let (server, _) = buffered(&mut k, &root, ME);
+    let (client, _) = buffered(&mut k, &root, ME);
+    let s = server.0;
+    receive_blocks(&mut k, &root, server, ep, NO_DEADLINE);
+    call_blocks(&mut k, &root, client, ep, msg(info(0, 0), 10));
+    assert!(k.thread_direct(0).is_none());
+    let (server, result) = pick_one(&mut k);
+    assert_eq!((server.0, result), (s, Some((SUCCESS_CODE, 0))));
+    k.thread_finished(server);
+    dismiss(&mut k, &root, ep);
+    check(&k, &[&root]);
+    k.put(root);
+}
+
+#[test]
+fn a_call_and_the_reply_receive_that_answers_it_switch_directly() {
+    let mut k = kernel(512);
+    k.set_fast_path(true);
+    let root = k.root();
+    let (ep, _) = endpoint(&mut k, &root);
+    let (server, _) = buffered(&mut k, &root, ME);
+    let (client, _) = buffered(&mut k, &root, ME);
+    let (s, c) = (server.0, client.0);
+    let tagged = k
+        .sys_handle_duplicate(&root, ep, SEND, 0xC0FFEE, SET_TAG)
+        .unwrap();
+    receive_blocks(&mut k, &root, server, ep, NO_DEADLINE);
+    call_blocks(&mut k, &root, client, tagged, msg(info(0, 0), 10));
+    assert!(!k.thread_queued(0), "jamais dans la file d'exécution");
+    let server = k.thread_direct(0).expect("passage direct au receveur");
+    assert_eq!((server.0, k.r(s + T_STATE)), (s, TS_RUNNING));
+    assert!(k.thread_direct(0).is_none(), "désigné une seule fois");
+    assert_eq!(
+        k.thread_take_result(&server),
+        Some((SUCCESS_CODE, 0xC0FFEE)),
+        "étiquette de la poignée SEND"
+    );
+    assert_eq!(frame_words(&k, s)[1], 10);
+    // La réponse, puis une réception qui attend : retour direct.
+    reply_receive_blocks(&mut k, &root, server, ep, 20);
+    assert!(!k.thread_queued(0));
+    let client = k.thread_direct(0).expect("passage direct à l'appelant");
+    assert_eq!(client.0, c);
+    assert_eq!(k.thread_take_result(&client), Some((SUCCESS_CODE, 0)));
+    assert_eq!(frame_words(&k, c)[1], 20);
+    k.thread_finished(client);
+    dismiss(&mut k, &root, ep);
+    check(&k, &[&root]);
+    k.put(root);
+}
+
+#[test]
+fn the_fast_path_never_overtakes_a_ready_thread_of_the_same_band() {
+    let mut k = kernel(512);
+    k.set_fast_path(true);
+    let root = k.root();
+    let (ep, _) = endpoint(&mut k, &root);
+    let (server, _) = buffered(&mut k, &root, ME);
+    let (client, _) = buffered(&mut k, &root, ME);
+    let (other, _) = buffered(&mut k, &root, ME);
+    let (s, o) = (server.0, other.0);
+    receive_blocks(&mut k, &root, server, ep, NO_DEADLINE);
+    k.thread_ready(0, other);
+    call_blocks(&mut k, &root, client, ep, msg(info(0, 0), 10));
+    assert!(k.thread_direct(0).is_none(), "le receveur passerait devant");
+    let other = k.thread_pick(0).unwrap();
+    assert_eq!(other.0, o, "le plus ancien de la bande d'abord");
+    let (server, result) = pick_one(&mut k);
+    assert_eq!((server.0, result), (s, Some((SUCCESS_CODE, 0))));
+    // `reply` seul : le serveur continue, l'appelant passe par la file.
+    k.sys_reply(&root, 0, &server, msg(info(0, 0), 1)).unwrap();
+    assert!(k.thread_direct(0).is_none());
+    let (client, _) = pick_one(&mut k);
+    for t in [other, server, client] {
+        k.thread_finished(t);
+    }
+    dismiss(&mut k, &root, ep);
+    check(&k, &[&root]);
+    k.put(root);
+}
+
+#[test]
+fn a_ready_thread_of_a_lower_band_does_not_stop_the_fast_path() {
+    let mut k = kernel(1024);
+    k.set_fast_path(true);
+    let root = k.root();
+    let (ep, _) = endpoint(&mut k, &root);
+    let h = k.sys_process_create(&root, 64, 2, 0, 0).unwrap();
+    k.sys_process_start(&root, 0, h).unwrap();
+    let (low, _) = buffered(&mut k, &root, h);
+    let (server, _) = buffered(&mut k, &root, ME);
+    let (client, _) = buffered(&mut k, &root, ME);
+    let s = server.0;
+    receive_blocks(&mut k, &root, server, ep, NO_DEADLINE);
+    k.thread_ready(0, low);
+    call_blocks(&mut k, &root, client, ep, msg(info(0, 0), 10));
+    let server = k.thread_direct(0).expect("bande 0 devant la bande 2");
+    assert_eq!(server.0, s);
+    k.thread_take_result(&server);
+    // Le serveur répond par `reply_receive` : l'appelant (bande 0) passe
+    // encore devant le fil de la bande 2, resté en file.
+    reply_receive_blocks(&mut k, &root, server, ep, 20);
+    let client = k.thread_direct(0).expect("retour direct devant la bande 2");
+    let (low, _) = pick_one(&mut k);
+    for t in [low, client] {
+        k.thread_finished(t);
+    }
+    k.sys_process_kill(&root, h).unwrap();
+    settle(&mut k);
+    k.sys_handle_close(&root, h).unwrap();
+    dismiss(&mut k, &root, ep);
+    check(&k, &[&root]);
+    k.put(root);
+}
+
+#[test]
+fn a_receiver_of_an_exhausted_group_or_a_dying_process_is_not_switched_to() {
+    let mut k = kernel(2048);
+    k.set_fast_path(true);
+    let root = k.root();
+    k.thread_tick(0, 1);
+    let (ep, _) = endpoint(&mut k, &root);
+    // Receveur d'un groupe de 10 ms par 100 ms, épuisé.
+    let h = k.sys_process_create(&root, 64, 0, 0, 0).unwrap();
+    k.sys_process_set_budget(&root, 0, h, 10 * MS, 100 * MS)
+        .unwrap();
+    let sep = k.sys_process_grant(&root, h, ep, RECEIVE).unwrap();
+    k.sys_process_start(&root, 0, h).unwrap();
+    let child = k.process_of(&root, h).unwrap();
+    let (server, _) = buffered(&mut k, &root, h);
+    let (client, _) = buffered(&mut k, &root, ME);
+    let s = server.0;
+    receive_blocks(&mut k, &child, server, sep, NO_DEADLINE);
+    k.thread_charge(0, &ThreadRef(s), 1, 10 * MS);
+    call_blocks(&mut k, &root, client, ep, msg(info(0, 0), 10));
+    assert!(k.thread_direct(0).is_none(), "groupe épuisé");
+    assert_eq!(
+        k.r(s + T_STATE),
+        TS_THROTTLED,
+        "mis de côté avec son message"
+    );
+    k.sys_process_kill(&root, h).unwrap();
+    settle(&mut k);
+    // Receveur d'un processus qui meurt (sortie d'un autre de ses fils),
+    // pas encore atteint par son démontage.
+    let h2 = k.sys_process_create(&root, 64, 0, 0, 0).unwrap();
+    let sep2 = k.sys_process_grant(&root, h2, ep, RECEIVE).unwrap();
+    k.sys_process_start(&root, 0, h2).unwrap();
+    let child2 = k.process_of(&root, h2).unwrap();
+    let (server2, _) = buffered(&mut k, &root, h2);
+    let (client2, _) = buffered(&mut k, &root, ME);
+    receive_blocks(&mut k, &child2, server2, sep2, NO_DEADLINE);
+    let (other, _) = buffered(&mut k, &root, h2);
+    k.thread_process_ends(&other, End::Exited(0));
+    k.thread_finished(other);
+    call_blocks(&mut k, &root, client2, ep, msg(info(0, 0), 10));
+    assert!(k.thread_direct(0).is_none(), "processus mourant");
+    // L'élection finit le receveur ; les deux appelants reçoivent
+    // `PeerClosed`.
+    let mut closed = 0;
+    while let Some(t) = k.thread_pick(0) {
+        if k.thread_take_result(&t) == Some((Error::PeerClosed.code(), 0)) {
+            closed += 1;
+        }
+        k.thread_finished(t);
+    }
+    assert_eq!(closed, 2);
+    for (hh, p) in [(h, child), (h2, child2)] {
+        k.sys_handle_close(&root, hh).unwrap();
+        k.put(p);
+    }
+    settle(&mut k);
+    k.sys_object_destroy(&root, ep).unwrap();
+    settle(&mut k);
+    check(&k, &[&root]);
+    k.put(root);
+}
+
+#[test]
+fn a_reply_receive_that_finds_a_queued_call_wakes_its_caller_through_the_run_queue() {
+    let mut k = kernel(512);
+    k.set_fast_path(true);
+    let root = k.root();
+    let (ep, _) = endpoint(&mut k, &root);
+    let (server, _) = buffered(&mut k, &root, ME);
+    let (c1, _) = buffered(&mut k, &root, ME);
+    let (c2, _) = buffered(&mut k, &root, ME);
+    let (a, b) = (c1.0, c2.0);
+    receive_blocks(&mut k, &root, server, ep, NO_DEADLINE);
+    call_blocks(&mut k, &root, c1, ep, msg(info(0, 0), 10));
+    let server = k.thread_direct(0).unwrap();
+    k.thread_take_result(&server);
+    call_blocks(&mut k, &root, c2, ep, msg(info(0, 0), 30));
+    assert!(
+        k.thread_direct(0).is_none(),
+        "en file : personne à qui passer"
+    );
+    match k.sys_reply_receive(&root, 0, &server, ep, msg(info(0, 0), 20)) {
+        Ok(Received::Message { message, .. }) => assert_eq!(message.words[0], 30),
+        other => panic!("{other:?}"),
+    }
+    assert!(k.thread_direct(0).is_none(), "le serveur continue");
+    let (c1, result) = pick_one(&mut k);
+    assert_eq!((c1.0, result), (a, Some((SUCCESS_CODE, 0))));
+    k.sys_reply(&root, 0, &server, msg(info(0, 0), 40)).unwrap();
+    let (c2, _) = pick_one(&mut k);
+    assert_eq!(c2.0, b);
+    for t in [server, c1, c2] {
+        k.thread_finished(t);
+    }
+    dismiss(&mut k, &root, ep);
+    check(&k, &[&root]);
+    k.put(root);
+}
