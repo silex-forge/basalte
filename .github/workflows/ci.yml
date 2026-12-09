@@ -1,8 +1,13 @@
-# Intégration continue de Basalte, sur chaque poussée et chaque demande de
-# fusion : les étapes de `cargo xtask check` réparties entre trois sortes
-# de travaux parallèles — lints et tests de l'hôte ; Miri, une étape par
-# travail ; scénarios QEMU seuls sur leur machine, puis le scénario lent et
-# l'archive de la partition EFI.
+# Intégration continue de Basalte : les étapes de `cargo xtask check`
+# réparties entre trois sortes de travaux parallèles — lints et tests de
+# l'hôte ; Miri, une étape par travail ; scénarios QEMU seuls sur leur
+# machine, puis le scénario lent et l'archive de la partition EFI.
+#
+# Le dépôt est privé : les minutes sont comptées. Lints et QEMU tournent à
+# chaque poussée sur `main`, à chaque demande de fusion, aux tags `v*` et à
+# la demande (`workflow_dispatch`). La matrice Miri (une trentaine de
+# travaux, des centaines de minutes) ne tourne qu'aux tags `v*` et à la
+# demande ; en local, `cargo xtask check` la lance avant chaque commit.
 #
 # Pourquoi pas `cargo xtask check` d'un bloc : sur une machine de 4 cœurs,
 # Miri occupe tous les cœurs pendant les scénarios, et les scénarios qui
@@ -15,15 +20,19 @@ name: CI
 
 on:
   push:
+    branches: [main]
+    tags: ['v*']
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
 
-# Une nouvelle poussée sur la même référence annule l'exécution en cours.
+# Une nouvelle poussée sur la même branche annule l'exécution en cours,
+# devenue sans objet ; l'exécution d'un tag va toujours à son terme.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
 
 env:
   CARGO_TERM_COLOR: always
@@ -73,6 +82,8 @@ jobs:
 
   miri:
     name: ${{ matrix.name }}
+    # Aux tags `v*` et à la demande seulement : voir l'en-tête.
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     # Sur 16 cœurs, l'étape la plus longue (miri-cap) dure environ 18 min.
     timeout-minutes: 90

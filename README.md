@@ -20,7 +20,7 @@ bureau, réseau) sont décrites dans le dépôt Silex, `docs/design/`. Le
 système démarré reste nommé Silex : menu de démarrage, dossier `\silex\`
 de la partition EFI, bannière du noyau sur le port série.
 
-**État : 0.5.12 — jalon 1.6 en cours.** Les jalons 1.1 (démarrage), 1.2
+**État : 0.5.13 — jalon 1.6 en cours.** Les jalons 1.1 (démarrage), 1.2
 (mémoire du noyau), 1.3 (exceptions, interruptions, minuterie), 1.4
 (objets du noyau et capacités) et 1.5 (processus et ordonnanceur) sont
 clos et ont été relus à la version 0.5.4. Le jalon 1.6 (messages) est en
@@ -130,7 +130,7 @@ lignes du noyau, dont la bannière du système, puis celles d'`init`
 BdsDxe: loading Boot0002 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
 BdsDxe: starting Boot0002 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
 boot: test kernel
-silex 0.5.12
+silex 0.5.13
 memory: 249 MiB usable
 paging: lower half unmapped
 paging: physmap aliases checked (85 pages)
@@ -278,8 +278,12 @@ donne la version 0.N.0. Les ajouts au noyau demandés par les étapes 2 à 4
   [guide de l'utilisateur](docs/manual/user.html).
 - Hôtes exercés : la machine de développement, sous Arch Linux ; Ubuntu
   24.04 seulement par l'intégration continue de la version 0.1.0, en
-  émulation (sans KVM). Le workflow `.github/workflows/ci.yml` a été remis
-  à jour pour l'état actuel mais n'a pas encore tourné.
+  émulation (sans KVM), puis par celle de Basalte.
+- Intégration continue (`.github/workflows/ci.yml`, dépôt privé, minutes
+  comptées) : lints, tests de l'hôte et scénarios QEMU à chaque poussée
+  sur `main`, à chaque demande de fusion, aux tags `v*` et à la demande
+  (`workflow_dispatch`) ; la matrice Miri seulement aux tags `v*` et à la
+  demande. Miri tourne en local à chaque commit, dans `cargo xtask check`.
 
 ## Documentation
 

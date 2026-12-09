@@ -6,6 +6,13 @@
 > variables `SILEX_*` et l'archive `silex-<version>-esp.tar.gz`, devenues
 > `basalte-*`, `BASALTE_*` et `basalte-<version>-esp.tar.gz`.
 
+## 0.5.13 — 2026-12-09 · « Intégration continue économe pour un dépôt privé »
+
+- `.github/workflows/ci.yml` : le dépôt `yrbane/basalte` est privé, ses minutes d'intégration continue sont comptées. Les travaux `lints` et `qemu` tournent à chaque poussée sur `main`, à chaque demande de fusion, aux tags `v*` et à la demande (`workflow_dispatch`) ; la matrice `miri` (une trentaine de travaux, des centaines de minutes) ne tourne plus qu'aux tags `v*` et à la demande. Miri reste exigé en local à chaque commit par `cargo xtask check`.
+- `concurrency` : une poussée plus récente sur la même branche annule l'exécution en cours ; l'exécution d'un tag va toujours à son terme.
+- Nouveau test de `xtask`, `the_ci_workflow_runs_miri_only_on_tags_and_on_demand` : déclencheurs, annulation, et condition posée sur le seul travail `miri` (aucune commande Miri hors de ce travail). `the_ci_workflow_runs_every_step_of_check` garantit toujours que chaque étape de `check` figure mot pour mot dans le workflow.
+- README et manuel (administrateur : intégration continue et publication ; développeur : `check.rs`) : `main` est poussé sur le dépôt privé, rien n'est étiqueté ni publié ; Miri en local à chaque commit, en CI aux tags.
+
 ## 0.5.12 — 2026-12-09 · « Basalte : le noyau devient un projet à part »
 
 - Le noyau de Silex devient Basalte, dépôt séparé du système, avec tout son historique. Règle de nommage : ce qui nomme le projet noyau devient `basalte`, ce qui nomme le système vu par l'utilisateur reste Silex.

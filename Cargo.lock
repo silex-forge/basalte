@@ -4,26 +4,26 @@ version = 4
 
 [[package]]
 name = "basalte-abi"
-version = "0.5.12"
+version = "0.5.13"
 
 [[package]]
 name = "basalte-acpi"
-version = "0.5.12"
+version = "0.5.13"
 dependencies = [
  "basalte-arch",
 ]
 
 [[package]]
 name = "basalte-apic"
-version = "0.5.12"
+version = "0.5.13"
 
 [[package]]
 name = "basalte-arch"
-version = "0.5.12"
+version = "0.5.13"
 
 [[package]]
 name = "basalte-boot"
-version = "0.5.12"
+version = "0.5.13"
 dependencies = [
  "basalte-arch",
  "basalte-boot-info",
@@ -36,22 +36,22 @@ dependencies = [
 
 [[package]]
 name = "basalte-boot-info"
-version = "0.5.12"
+version = "0.5.13"
 dependencies = [
  "basalte-arch",
 ]
 
 [[package]]
 name = "basalte-bootimg"
-version = "0.5.12"
+version = "0.5.13"
 
 [[package]]
 name = "basalte-bootmenu"
-version = "0.5.12"
+version = "0.5.13"
 
 [[package]]
 name = "basalte-cap"
-version = "0.5.12"
+version = "0.5.13"
 dependencies = [
  "basalte-abi",
  "basalte-apic",
@@ -66,25 +66,25 @@ dependencies = [
 
 [[package]]
 name = "basalte-cpufeat"
-version = "0.5.12"
+version = "0.5.13"
 
 [[package]]
 name = "basalte-dist-init"
-version = "0.5.12"
+version = "0.5.13"
 dependencies = [
  "basalte-sys",
 ]
 
 [[package]]
 name = "basalte-elf"
-version = "0.5.12"
+version = "0.5.13"
 dependencies = [
  "basalte-arch",
 ]
 
 [[package]]
 name = "basalte-frame-alloc"
-version = "0.5.12"
+version = "0.5.13"
 dependencies = [
  "basalte-arch",
  "basalte-paging",
@@ -92,21 +92,21 @@ dependencies = [
 
 [[package]]
 name = "basalte-heap"
-version = "0.5.12"
+version = "0.5.13"
 dependencies = [
  "basalte-arch",
 ]
 
 [[package]]
 name = "basalte-init"
-version = "0.5.12"
+version = "0.5.13"
 dependencies = [
  "basalte-sys",
 ]
 
 [[package]]
 name = "basalte-kernel"
-version = "0.5.12"
+version = "0.5.13"
 dependencies = [
  "basalte-abi",
  "basalte-acpi",
@@ -131,7 +131,7 @@ dependencies = [
 
 [[package]]
 name = "basalte-memobj"
-version = "0.5.12"
+version = "0.5.13"
 dependencies = [
  "basalte-abi",
  "basalte-slab",
@@ -139,14 +139,14 @@ dependencies = [
 
 [[package]]
 name = "basalte-msg"
-version = "0.5.12"
+version = "0.5.13"
 dependencies = [
  "basalte-abi",
 ]
 
 [[package]]
 name = "basalte-paging"
-version = "0.5.12"
+version = "0.5.13"
 dependencies = [
  "basalte-arch",
  "basalte-boot-info",
@@ -154,18 +154,18 @@ dependencies = [
 
 [[package]]
 name = "basalte-quota"
-version = "0.5.12"
+version = "0.5.13"
 dependencies = [
  "basalte-abi",
 ]
 
 [[package]]
 name = "basalte-sched"
-version = "0.5.12"
+version = "0.5.13"
 
 [[package]]
 name = "basalte-slab"
-version = "0.5.12"
+version = "0.5.13"
 dependencies = [
  "basalte-abi",
  "basalte-quota",
@@ -173,14 +173,14 @@ dependencies = [
 
 [[package]]
 name = "basalte-sys"
-version = "0.5.12"
+version = "0.5.13"
 dependencies = [
  "basalte-abi",
 ]
 
 [[package]]
 name = "basalte-testos"
-version = "0.5.12"
+version = "0.5.13"
 dependencies = [
  "basalte-arch",
  "basalte-bootmenu",
@@ -189,19 +189,19 @@ dependencies = [
 
 [[package]]
 name = "basalte-trap"
-version = "0.5.12"
+version = "0.5.13"
 
 [[package]]
 name = "basalte-tsc"
-version = "0.5.12"
+version = "0.5.13"
 
 [[package]]
 name = "basalte-uart16550"
-version = "0.5.12"
+version = "0.5.13"
 
 [[package]]
 name = "basalte-uspace"
-version = "0.5.12"
+version = "0.5.13"
 dependencies = [
  "basalte-abi",
 ]
@@ -332,7 +332,7 @@ checksum = "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563"
 
 [[package]]
 name = "xtask"
-version = "0.5.12"
+version = "0.5.13"
 dependencies = [
  "basalte-apic",
  "basalte-arch",

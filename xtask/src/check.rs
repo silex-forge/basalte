@@ -1298,6 +1298,37 @@ mod tests {
     }
 
     #[test]
+    fn the_ci_workflow_runs_miri_only_on_tags_and_on_demand() {
+        // Dépôt privé, minutes comptées : la matrice Miri ne part qu'aux tags
+        // `v*` et à la demande ; lints et QEMU à chaque poussée sur `main`.
+        let workflow = fs::read_to_string(workspace_root().join(CI_WORKFLOW)).unwrap();
+        for line in [
+            "    branches: [main]\n",
+            "    tags: ['v*']\n",
+            "  pull_request:\n",
+            "  workflow_dispatch:\n",
+            "  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}\n",
+        ] {
+            assert!(workflow.contains(line), "{CI_WORKFLOW} : {line}");
+        }
+        let gate = "    if: startsWith(github.ref, 'refs/tags/v') \
+                    || github.event_name == 'workflow_dispatch'\n";
+        assert_eq!(workflow.matches(gate).count(), 1, "{CI_WORKFLOW}");
+        // La condition garde le travail Miri, et lui seul.
+        let miri = workflow.find("\n  miri:\n").expect("travail miri");
+        let qemu = workflow.find("\n  qemu:\n").expect("travail qemu");
+        let at = workflow.find(gate).unwrap();
+        assert!(
+            miri < at && at < qemu,
+            "{CI_WORKFLOW} : condition hors du travail miri"
+        );
+        let in_miri = &workflow[miri..qemu];
+        assert!(in_miri.contains("miri test"), "{CI_WORKFLOW}");
+        assert!(!workflow[..miri].contains("miri test"), "{CI_WORKFLOW}");
+        assert!(!workflow[qemu..].contains("miri test"), "{CI_WORKFLOW}");
+    }
+
+    #[test]
     fn miri_is_the_only_step_using_nightly() {
         for s in steps(&["elf".to_string()], ALL, Path::new("/w/target")) {
             let nightly = s.args.iter().any(|a| a.starts_with("+nightly"));
