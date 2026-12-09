@@ -1,4 +1,4 @@
-//! Objets du noyau Silex et capacités : tables de poignées, droits
+//! Objets du noyau Basalte et capacités : tables de poignées, droits
 //! décroissants, étiquettes, liste des poignées de chaque objet, comptes
 //! de pages des processus, et les fonctions d'appel système qui les
 //! manipulent. Conception d'ensemble, 4.2 et 4.4 ; décisions du jalon 1.4
@@ -9,7 +9,7 @@
 //! panique jamais sur une valeur venue d'un processus. La mémoire physique
 //! n'est vue que par mots ([`PhysMem`]) : la crate reste sans `unsafe`, et
 //! les tests de l'hôte comme Miri l'exécutent sur la machine simulée de
-//! `silex-slab`.
+//! `basalte-slab`.
 //!
 //! **Durée de vie.** Chaque objet tient la liste doublement chaînée de ses
 //! poignées (toutes tables confondues) et leur nombre, plus un compte de
@@ -22,13 +22,13 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
-pub use silex_abi::{Error, Handle, IndexClamp, ObjectType, Rights};
-pub use silex_quota::Account;
-pub use silex_slab::{FrameSource, PAGE, PhysMem};
+pub use basalte_abi::{Error, Handle, IndexClamp, ObjectType, Rights};
+pub use basalte_quota::Account;
+pub use basalte_slab::{FrameSource, PAGE, PhysMem};
 
-use silex_memobj::Exclusions;
+use basalte_memobj::Exclusions;
 
-use silex_abi::{
+use basalte_abi::{
     DUPLICATE_SET_TAG, MAX_GENERATION, MAX_HANDLE_INDEX, PROCESS_DYING, PROCESS_RUNNING, info_word,
 };
 
@@ -163,7 +163,7 @@ pub mod layout {
     /// Fils vivants (créés, pas encore finis) : la fin du dernier finit le
     /// processus.
     pub const P_THREADS: u64 = P_MAP_INDEX + 8 * MAP_INDEX_PAGES;
-    /// État (`PROCESS_CREATED` à `PROCESS_DEAD` de `silex-abi`).
+    /// État (`PROCESS_CREATED` à `PROCESS_DEAD` de `basalte-abi`).
     pub const P_STATE: u64 = P_THREADS + 8;
     /// Cause de la fin (bits 0 à 7) et vecteur d'une faute (8 à 15).
     pub const P_CAUSE: u64 = P_THREADS + 16;
@@ -201,7 +201,7 @@ pub mod layout {
     pub const P_GROUP: u64 = P_THREADS + 128;
     /// Mises en attente de ses fils pour budget épuisé (N11).
     pub const P_BUDGET_WAITS: u64 = P_THREADS + 136;
-    /// Budget du groupe qu'il porte (`silex_sched::Budget`) : temps par
+    /// Budget du groupe qu'il porte (`basalte_sched::Budget`) : temps par
     /// période (ns), période (battements), temps consommé (ns), fin de la
     /// période (battement).
     pub const P_BUDGET_TIME: u64 = P_THREADS + 144;
@@ -214,15 +214,15 @@ pub mod layout {
     pub const P_GROUP_WHEEL_NEXT: u64 = P_THREADS + 184;
     pub const P_GROUP_DEADLINE: u64 = P_THREADS + 192;
     /// Fils mis de côté (groupe épuisé) : une liste par bande, têtes puis
-    /// queues (`silex_sched::RunQueues::parts`), chaînées comme une file.
+    /// queues (`basalte_sched::RunQueues::parts`), chaînées comme une file.
     pub const P_THROTTLED_HEAD: u64 = P_THREADS + 200;
-    pub const P_THROTTLED_TAIL: u64 = P_THROTTLED_HEAD + 8 * silex_sched::BANDS as u64;
+    pub const P_THROTTLED_TAIL: u64 = P_THROTTLED_HEAD + 8 * basalte_sched::BANDS as u64;
     /// Page des 512 seaux de l'attente par adresse (trame débitée au
     /// processus, prise au premier `futex_wait` ; 0 : aucune).
-    pub const P_FUTEX: u64 = P_THROTTLED_TAIL + 8 * silex_sched::BANDS as u64;
+    pub const P_FUTEX: u64 = P_THROTTLED_TAIL + 8 * basalte_sched::BANDS as u64;
     pub const P_SIZE: u64 = P_FUTEX + 8;
     /// Pages de la table triée des projections : `MAX_MAPPINGS` / 512.
-    pub const MAP_INDEX_PAGES: u64 = silex_uspace::MAX_MAPPINGS / MAP_INDEX_ENTRIES;
+    pub const MAP_INDEX_PAGES: u64 = basalte_uspace::MAX_MAPPINGS / MAP_INDEX_ENTRIES;
     /// Enregistrements par page de la table triée.
     pub const MAP_INDEX_ENTRIES: u64 = 512;
     /// Genre du processus racine, jamais détruit.
@@ -276,7 +276,7 @@ pub mod layout {
     // `Endpoint` : nombre de détenteurs de `RECEIVE` (jalon 1.6).
     pub const E_RECEIVERS: u64 = 40;
     /// Files d'attente (tête, queue) : appelants, puis receveurs ; jamais
-    /// les deux non vides (`silex_msg::Queues`). Chaque fil en file tient
+    /// les deux non vides (`basalte_msg::Queues`). Chaque fil en file tient
     /// l'`Endpoint` (une référence).
     pub const E_CALLERS: u64 = 48;
     pub const E_RECEIVING: u64 = 64;
@@ -294,7 +294,7 @@ pub mod layout {
     pub const T_XSAVE: u64 = 56;
     pub const T_FRAME: u64 = 64;
     /// Suivant dans la file d'exécution, voisins et échéance dans la roue
-    /// (`silex_sched::Links`).
+    /// (`basalte_sched::Links`).
     pub const T_NEXT: u64 = T_FRAME + crate::THREAD_FRAME_BYTES;
     pub const T_WHEEL_PREV: u64 = T_NEXT + 8;
     pub const T_WHEEL_NEXT: u64 = T_NEXT + 16;
@@ -340,7 +340,7 @@ pub mod layout {
     pub const T_REPLY: u64 = T_NEXT + 168;
     pub const T_SERVER: u64 = T_NEXT + 176;
     pub const T_SIZE: u64 = T_NEXT + 184;
-    /// Décalages dans la `TrapFrame` (ordre de `silex_trap::TrapFrame`,
+    /// Décalages dans la `TrapFrame` (ordre de `basalte_trap::TrapFrame`,
     /// vérifié par un test) des registres d'un message.
     pub const FRAME_R10: u64 = 40;
     pub const FRAME_R9: u64 = 48;
@@ -391,7 +391,7 @@ use layout::*;
 
 /// Dernier indice figé de la table racine (`INIT_SELF` à
 /// `INIT_ACPI_TABLES`) : ces cases ne servent qu'à leur capacité.
-const LAST_BOOT_INDEX: u64 = silex_abi::INIT_ACPI_TABLES as u64;
+const LAST_BOOT_INDEX: u64 = basalte_abi::INIT_ACPI_TABLES as u64;
 
 /// Quota minimal d'un processus : répertoire de sa table, première page de
 /// poignées, racine de son espace d'adressage (l'objet lui-même est payé
@@ -401,7 +401,7 @@ pub const MIN_PROCESS_QUOTA: u64 = 3;
 /// Un processus vivant ou mort, tel que le noyau le désigne : l'appelant
 /// d'un appel système (le processus du fil courant au jalon 1.5) ou un
 /// processus nommé par une poignée ([`Kernel::process_of`]). Seule
-/// `silex-cap` en fabrique : une adresse brute d'objet ne peut pas entrer
+/// `basalte-cap` en fabrique : une adresse brute d'objet ne peut pas entrer
 /// par l'interface publique. Une référence **tient** son objet (une
 /// référence interne, prise à sa fabrication) : l'enregistrement ne peut
 /// pas être rendu, donc jamais réutilisé, tant qu'elle existe ; elle n'est
@@ -457,17 +457,17 @@ pub struct Kernel<M> {
     outstanding: u64,
     /// Files d'exécution de chaque cœur ; chaque fil en file y est tenu
     /// par une référence.
-    pub(crate) queues: [silex_sched::RunQueues; CPUS],
+    pub(crate) queues: [basalte_sched::RunQueues; CPUS],
     /// Roue des échéances de chaque cœur (fils en attente avec échéance,
     /// tenus par la liste d'attente de leur notification ou de leur clé).
-    pub(crate) wheels: [silex_sched::Wheel; CPUS],
+    pub(crate) wheels: [basalte_sched::Wheel; CPUS],
     /// Dernier battement servi de chaque cœur ([`Kernel::thread_tick`]) :
     /// l'horloge des budgets. Celle de la roue peut rester en retard quand
     /// elle s'arrête à sa borne (re-relecture du jalon 1.5, N2).
     pub(crate) ticks: [u64; CPUS],
     /// Roue des groupes de budget de chaque cœur : un groupe qui a des fils
     /// mis de côté y attend la fin de sa période (`P_GROUP_*`).
-    pub(crate) group_wheels: [silex_sched::Wheel; CPUS],
+    pub(crate) group_wheels: [basalte_sched::Wheel; CPUS],
     /// Liste de travail du démontage de chaque cœur : processus mourants
     /// chaînés par `P_REAP_NEXT`, servis par pas ([`Kernel::reap`]).
     pub(crate) reaping: [u64; CPUS],
@@ -527,7 +527,7 @@ impl<M: Machine> Kernel<M> {
         free_frames: impl Fn(&M) -> u64,
     ) -> Result<Self, Error> {
         let root = machine.alloc_frame().ok_or(Error::OutOfMemory)?;
-        let limit = silex_quota::root_limit(free_frames(&machine), reserve);
+        let limit = basalte_quota::root_limit(free_frames(&machine), reserve);
         let mut k = Self {
             machine,
             root,
@@ -539,10 +539,10 @@ impl<M: Machine> Kernel<M> {
             apic_id: 0,
             arena: 0,
             outstanding: 0,
-            queues: [const { silex_sched::RunQueues::new() }; CPUS],
-            wheels: [const { silex_sched::Wheel::new() }; CPUS],
+            queues: [const { basalte_sched::RunQueues::new() }; CPUS],
+            wheels: [const { basalte_sched::Wheel::new() }; CPUS],
             ticks: [0; CPUS],
-            group_wheels: [const { silex_sched::Wheel::new() }; CPUS],
+            group_wheels: [const { basalte_sched::Wheel::new() }; CPUS],
             reaping: [0; CPUS],
             dying: [0; CPUS],
             reaping_tail: [0; CPUS],
@@ -779,7 +779,7 @@ impl<M: Machine> Kernel<M> {
     pub(crate) fn new_record(&mut self, p: u64, size: u64) -> Result<u64, Error> {
         self.alive(p)?;
         let mut a = self.account_of(p);
-        let obj = silex_slab::alloc(&mut self.machine, p + P_SLAB, &mut a, size);
+        let obj = basalte_slab::alloc(&mut self.machine, p + P_SLAB, &mut a, size);
         self.set_account(p, a);
         let obj = obj?;
         self.w(obj + OWNER, p);
@@ -809,7 +809,7 @@ impl<M: Machine> Kernel<M> {
     /// Rend la case de slab `rec` au compte de `owner`, qui l'a payée.
     pub(crate) fn free_paid(&mut self, owner: u64, rec: u64) {
         let mut a = self.account_of(owner);
-        silex_slab::free_object(&mut self.machine, owner + P_SLAB, &mut a, rec);
+        basalte_slab::free_object(&mut self.machine, owner + P_SLAB, &mut a, rec);
         self.set_account(owner, a);
         self.maybe_done(owner);
     }
@@ -838,7 +838,7 @@ impl<M: Machine> Kernel<M> {
     pub(crate) fn orphan_created(&self, obj: u64) -> bool {
         self.count(obj) == 0
             && self.otype(obj) == ObjectType::Process as u64
-            && self.state(obj) == silex_abi::PROCESS_CREATED
+            && self.state(obj) == basalte_abi::PROCESS_CREATED
             && self.kind(obj) != KIND_ROOT
     }
 

@@ -1,8 +1,8 @@
 //! Disposition de la moitié haute propre au noyau, au-delà de ce que le
-//! chargeur y pose (`silex_boot_info` : projection physique, noyau, pile).
+//! chargeur y pose (`basalte_boot_info` : projection physique, noyau, pile).
 
-use silex_arch::{LARGE_PAGE_SIZE, PAGE_SIZE};
-use silex_boot_info::KERNEL_STACK_TOP;
+use basalte_arch::{LARGE_PAGE_SIZE, PAGE_SIZE};
+use basalte_boot_info::KERNEL_STACK_TOP;
 
 /// Début de la région virtuelle du tas du noyau : 256 Mio au-dessus du
 /// sommet de la pile, dans la dernière entrée de la racine, hors de la
@@ -39,7 +39,7 @@ const _: () = assert!(IST_REGION_BASE >= KERNEL_HEAP_BASE + KERNEL_HEAP_MAX);
 // Les trois piles tiennent dans l'espace d'adressage.
 const _: () = assert!(
     IST_REGION_BASE
-        .checked_add(silex_trap::IST_STACKS as u64 * IST_STRIDE)
+        .checked_add(basalte_trap::IST_STACKS as u64 * IST_STRIDE)
         .is_some()
 );
 
@@ -49,7 +49,7 @@ const _: () = assert!(
 /// cachable et non exécutable par `apic::init`, seulement si x2APIC manque.
 pub const XAPIC_BASE: u64 = 0xFFFF_FFFF_F000_0000;
 
-const _: () = assert!(XAPIC_BASE >= IST_REGION_BASE + silex_trap::IST_STACKS as u64 * IST_STRIDE);
+const _: () = assert!(XAPIC_BASE >= IST_REGION_BASE + basalte_trap::IST_STACKS as u64 * IST_STRIDE);
 const _: () = assert!(XAPIC_BASE.is_multiple_of(PAGE_SIZE));
 
 /// Fenêtre d'une page où le noyau projette, le temps d'une lecture, une
@@ -96,6 +96,6 @@ pub const fn entry_page(cpu: u64) -> u64 {
 }
 
 const _: () =
-    assert!(CPU_ENTRY_BASE >= IST_REGION_BASE + silex_trap::IST_STACKS as u64 * IST_STRIDE);
+    assert!(CPU_ENTRY_BASE >= IST_REGION_BASE + basalte_trap::IST_STACKS as u64 * IST_STRIDE);
 // Zones de 256 cœurs au plus, sous la page de l'APIC local.
 const _: () = assert!(cpu_entry(256) <= XAPIC_BASE);

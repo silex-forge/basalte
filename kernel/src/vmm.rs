@@ -1,11 +1,11 @@
 //! Projections du noyau dans son propre espace d'adressage : projeter et
-//! retirer des pages de 4 Kio dans les tables actives, avec `silex-paging`,
+//! retirer des pages de 4 Kio dans les tables actives, avec `basalte-paging`,
 //! en prenant les tables manquantes dans l'allocateur de trames.
 //!
 //! Toute projection respecte W^X (refusée par `Mapper::map` sinon) ; retirer
 //! une projection invalide son entrée de la TLB (`invlpg`) avant de rendre
 //! la main. Deux règles de l'étape 1 s'y ajoutent
-//! (`silex_paging::kernel_map_refusal`) : aucune projection exécutable
+//! (`basalte_paging::kernel_map_refusal`) : aucune projection exécutable
 //! (elles viendront au jalon 1.5 avec leur propre règle : trame non
 //! inscriptible par aucun autre alias), et aucune nouvelle entrée de
 //! niveau 4 dans la moitié haute — celles qui existent à la fin du
@@ -16,8 +16,8 @@
 use core::arch::asm;
 use core::sync::atomic::{AtomicU64, Ordering};
 
-use silex_boot_info::PHYS_OFFSET;
-use silex_paging::{
+use basalte_boot_info::PHYS_OFFSET;
+use basalte_paging::{
     FrameAllocator, KernelMapRefusal, MapError, Mapper, PageFlags, PageSize, PhysAddr,
     ProtectError, UnmapError, VirtAddr, kernel_map_refusal, set_page_writable, split_large_page,
     top_level_entry_present, translate, unmap as unmap_entry,
@@ -258,7 +258,7 @@ pub fn clear_globals(keep: core::ops::Range<u64>) -> u64 {
         // SAFETY: comme dans `map` ; seules des feuilles de la moitié
         // haute sont réécrites, bit 8 baissé, adresse et droits inchangés.
         let mut access = unsafe { PhysmapTables::new() };
-        silex_paging::visit_leaves(
+        basalte_paging::visit_leaves(
             &mut access,
             takeover::active_root(),
             256..512,
@@ -287,7 +287,7 @@ pub fn global_outside(keep: core::ops::Range<u64>) -> Option<u64> {
     // SAFETY: comme dans `map`, en lecture.
     let mut access = unsafe { PhysmapTables::new() };
     let mut found = None;
-    silex_paging::visit_leaves(
+    basalte_paging::visit_leaves(
         &mut access,
         takeover::active_root(),
         256..512,
@@ -321,20 +321,20 @@ pub fn map_into(
 pub fn root_entry(root: PhysAddr, index: usize) -> u64 {
     // SAFETY: comme `map_into`, en lecture.
     let mut access = unsafe { PhysmapTables::new() };
-    silex_paging::TableAccess::read(&mut access, root, index)
+    basalte_paging::TableAccess::read(&mut access, root, index)
 }
 
 /// Contrôle de la vue utilisateur : chaque feuille de l'entrée 511 de
 /// `root` doit être permise par `regions` (`entry_view_allowed`) ; panique
 /// `kpti: kernel page <adresse> visible in user view` sinon. Rend le
 /// nombre de pages de 4 Kio.
-pub fn check_view(root: PhysAddr, regions: &[silex_uspace::ViewRegion]) -> u64 {
+pub fn check_view(root: PhysAddr, regions: &[basalte_uspace::ViewRegion]) -> u64 {
     let _tables = TABLES.lock();
     // SAFETY: comme `map_into`, en lecture.
     let mut access = unsafe { PhysmapTables::new() };
     let mut pages = 0;
-    silex_paging::visit_leaves(&mut access, root, 256..512, &mut |va, size, entry, _| {
-        let leaf = silex_uspace::Leaf {
+    basalte_paging::visit_leaves(&mut access, root, 256..512, &mut |va, size, entry, _| {
+        let leaf = basalte_uspace::Leaf {
             va,
             size,
             user: entry & (1 << 2) != 0,
@@ -342,7 +342,7 @@ pub fn check_view(root: PhysAddr, regions: &[silex_uspace::ViewRegion]) -> u64 {
             executable: entry & (1 << 63) == 0,
             global: entry & GLOBAL != 0,
         };
-        if !silex_uspace::entry_view_allowed(regions, &leaf) {
+        if !basalte_uspace::entry_view_allowed(regions, &leaf) {
             panic!("kpti: kernel page {va:#x} visible in user view");
         }
         pages += size / 4096;
@@ -362,11 +362,11 @@ pub fn check_exec_aliases(root: PhysAddr) -> u64 {
     // SAFETY: comme `map_into`, en lecture.
     let mut access = unsafe { PhysmapTables::new() };
     let mut pages = 0;
-    silex_paging::visit_leaves(&mut access, root, 0..256, &mut |va, size, entry, _| {
+    basalte_paging::visit_leaves(&mut access, root, 0..256, &mut |va, size, entry, _| {
         if entry & (1 << 2) == 0 || entry & (1 << 63) != 0 {
             return;
         }
-        let base = entry & silex_arch::ADDR_MASK & !(size - 1);
+        let base = entry & basalte_arch::ADDR_MASK & !(size - 1);
         for offset in (0..size).step_by(4096) {
             let frame = base + offset;
             if crate::physmap::is_writable(active, PHYS_OFFSET + frame, 4096) {

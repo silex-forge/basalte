@@ -2,7 +2,7 @@
 
 use core::arch::asm;
 
-use silex_arch::qemu;
+use basalte_arch::qemu;
 
 /// Code d'arrêt écrit sur `qemu::EXIT_PORT`.
 #[repr(u32)]

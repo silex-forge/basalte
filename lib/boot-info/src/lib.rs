@@ -2,7 +2,7 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
-use silex_arch::PAGE_SIZE;
+use basalte_arch::PAGE_SIZE;
 
 /// Signature de `BootInfo` : « SILEX_BI ».
 pub const BOOT_INFO_MAGIC: u64 = 0x5349_4C45_585F_4249;
@@ -52,7 +52,7 @@ pub const KERNEL_STACK_GUARD: u64 = KERNEL_STACK_TOP - (KERNEL_STACK_PAGES + 1) 
 /// Chemin du noyau sur l'ESP, à la manière UEFI (depuis la racine du
 /// volume, séparateur `\`) : lu par le chargeur, écrit par `xtask`.
 pub const KERNEL_PATH: &str = "\\silex\\kernel.elf";
-/// Chemin de l'image de démarrage (`silex-bootimg`) sur le volume du
+/// Chemin de l'image de démarrage (`basalte-bootimg`) sur le volume du
 /// chargeur.
 pub const BOOT_IMAGE_PATH: &str = "\\silex\\boot.img";
 /// Bit 2 de `BootInfo::flags` : `utc_seconds`, `utc_nanos` et `utc_tsc`
@@ -163,7 +163,7 @@ pub struct BootInfo {
     pub rsdp: u64,
     /// Fréquence du TSC en Hz mesurée par le chargeur autour du service
     /// `Stall`, toujours, que `CPUID` la donne ou non ; 0 = la mesure a
-    /// échoué. Base de temps du noyau (`silex_tsc::choose_tsc_hz`).
+    /// échoué. Base de temps du noyau (`basalte_tsc::choose_tsc_hz`).
     pub tsc_hz: u64,
     /// Fréquence du TSC en Hz donnée par `CPUID` (feuille 0x15) ; 0 = non
     /// donnée. Le noyau ne la retient que d'accord avec `tsc_hz`.
@@ -786,10 +786,10 @@ pub fn non_ram_check(regions: &[MemoryRegion], truncated: bool, addr: u64) -> No
     }
 }
 
-/// Marque d'un binaire de test (`SILEX-TEST-BUILD: `) gardée à l'envers :
+/// Marque d'un binaire de test (`BASALTE-TEST-BUILD: `) gardée à l'envers :
 /// le chargeur qui la cherche ne la porte pas lui-même (`cargo xtask dist`
 /// la refuse dans le chargeur comme dans le noyau).
-const TEST_BUILD_MARK_REVERSED: &[u8] = b" :DLIUB-TSET-XELIS";
+const TEST_BUILD_MARK_REVERSED: &[u8] = b" :DLIUB-TSET-ETLASAB";
 
 /// Le binaire `image` porte-t-il la marque d'une construction de test
 /// (noyau ou chargeur compilé avec une fonctionnalité de test) ? Le
@@ -814,14 +814,14 @@ mod tests {
     #[test]
     fn a_test_build_is_recognised_by_its_mark_anywhere() {
         assert!(is_test_build(
-            b"\x7fELF..SILEX-TEST-BUILD: debug syscalls.."
+            b"\x7fELF..BASALTE-TEST-BUILD: debug syscalls.."
         ));
-        assert!(is_test_build(b"SILEX-TEST-BUILD: "));
-        assert!(!is_test_build(b"\x7fELF..SILEX-TEST-BUILD .."));
-        assert!(!is_test_build(b"SILEX-TEST-BUILD:"));
+        assert!(is_test_build(b"BASALTE-TEST-BUILD: "));
+        assert!(!is_test_build(b"\x7fELF..BASALTE-TEST-BUILD .."));
+        assert!(!is_test_build(b"BASALTE-TEST-BUILD:"));
         assert!(!is_test_build(b""));
         // La marque n'est pas écrite à l'endroit dans le code qui la cherche.
-        assert!(!TEST_BUILD_MARK_REVERSED.starts_with(b"SILEX"));
+        assert!(!TEST_BUILD_MARK_REVERSED.starts_with(b"BASALTE"));
     }
 
     fn region(start: u64, page_count: u64, kind: MemoryKind) -> MemoryRegion {

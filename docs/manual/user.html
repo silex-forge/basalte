@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Guide de l'utilisateur — Manuel de Silex</title>
+<title>Guide de l'utilisateur — Manuel de Basalte</title>
 <meta name="description" content="Voir Silex démarrer dans QEMU, comprendre sa sortie et son menu de démarrage, connaître ses limites et sa feuille de route.">
 <link rel="stylesheet" href="style.css">
 </head>
@@ -13,9 +13,9 @@
 <header class="site-header">
   <div class="inner">
     <p class="brand">
-      <a href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><path class="logo-stone" d="M5 22 10 9.5 20 6.5 26.5 14.5 23.5 25.5 11.5 27.5Z"/><path class="logo-spark" d="M25 1.5l1.3 3.4 3.4 1.3-3.4 1.3L25 10.9l-1.3-3.4-3.4-1.3 3.4-1.3z"/></svg>Silex</a>
+      <a href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><path class="logo-stone" d="M5 22 10 9.5 20 6.5 26.5 14.5 23.5 25.5 11.5 27.5Z"/><path class="logo-spark" d="M25 1.5l1.3 3.4 3.4 1.3-3.4 1.3L25 10.9l-1.3-3.4-3.4-1.3 3.4-1.3z"/></svg>Basalte</a>
       <span class="sub">Manuel</span>
-      <span class="version">0.5.11</span>
+      <span class="version">0.5.12</span>
     </p>
     <nav class="site-nav" aria-label="Pages du manuel">
       <ul>
@@ -36,7 +36,7 @@
       <ol>
         <li><a href="user.html#presentation">Ce qu'est Silex aujourd'hui</a></li>
         <li><a href="user.html#prerequis">Ce qu'il faut</a></li>
-        <li><a href="user.html#obtenir">Obtenir Silex</a></li>
+        <li><a href="user.html#obtenir">Obtenir Basalte</a></li>
         <li><a href="user.html#demarrer">Démarrer Silex dans QEMU</a>
           <ol>
             <li><a href="user.html#etapes">Pas à pas</a></li>
@@ -69,7 +69,7 @@
 
       <section aria-labelledby="presentation">
         <h2 id="presentation">Ce qu'est Silex aujourd'hui</h2>
-        <p>Silex est un système d'exploitation écrit de zéro en Rust. Son ambition est un système complet et léger, construit autour d'un micro-noyau à capacités, qui démarre sur un bureau graphique. <strong>Il n'en est pas là.</strong> À ce stade (jalon 1.2 de la première étape), voici exactement ce qu'il fait :</p>
+        <p>Silex est un système d'exploitation écrit de zéro en Rust. Son ambition est un système complet et léger, construit autour d'un micro-noyau à capacités, qui démarre sur un bureau graphique. <strong>Il n'en est pas là.</strong> Ce manuel décrit son noyau, Basalte, avec son chargeur UEFI et son banc de test : c'est tout ce qui existe aujourd'hui. À ce stade (jalon 1.2 de la première étape), voici exactement ce qu'il fait :</p>
         <ol>
           <li>son <strong>chargeur</strong>, une application UEFI, est lancé par le micrologiciel de la machine ;</li>
           <li>si le micrologiciel connaît d'autres systèmes, le chargeur affiche un <strong>menu de démarrage</strong> et peut passer la main à l'un d'eux ;</li>
@@ -90,7 +90,7 @@
             <text x="245" y="46" text-anchor="middle" class="title">Chargeur Silex</text>
             <text x="245" y="64" text-anchor="middle" class="small">menu éventuel</text>
             <rect class="box-accent" x="350" y="20" width="130" height="60" rx="6"/>
-            <text x="415" y="46" text-anchor="middle" class="title">Noyau Silex</text>
+            <text x="415" y="46" text-anchor="middle" class="title">Noyau Basalte</text>
             <text x="415" y="64" text-anchor="middle" class="small">port série</text>
             <rect class="box" x="515" y="20" width="115" height="60" rx="6"/>
             <text x="572" y="46" text-anchor="middle" class="title">Arrêt</text>
@@ -112,25 +112,23 @@
         <ul>
           <li>Un ordinateur sous <strong>Linux x86_64</strong>. C'est le seul hôte pour lequel l'outillage est écrit.</li>
           <li><strong>QEMU</strong> (la commande <code>qemu-system-x86_64</code>) et <strong>OVMF</strong>, le micrologiciel UEFI pour QEMU.</li>
-          <li>Pour construire Silex soi-même : <strong>Rust</strong> installé avec <code>rustup</code>, <code>git</code> et un éditeur de liens C pour l'hôte (paquet <code>build-essential</code> ou <code>base-devel</code>).</li>
+          <li>Pour construire Basalte soi-même : <strong>Rust</strong> installé avec <code>rustup</code>, <code>git</code> et un éditeur de liens C pour l'hôte (paquet <code>build-essential</code> ou <code>base-devel</code>).</li>
           <li>Facultatif mais recommandé : l'accélération <strong>KVM</strong> (<code>/dev/kvm</code> accessible en écriture). Sans elle, tout fonctionne mais plus lentement.</li>
         </ul>
         <p>Les noms de paquets par distribution et l'installation pas à pas sont dans le <a href="admin.html#prerequis">guide de l'administrateur</a>.</p>
       </section>
 
       <section aria-labelledby="obtenir">
-        <h2 id="obtenir">Obtenir Silex</h2>
+        <h2 id="obtenir">Obtenir Basalte</h2>
         <h3 id="obtenir-source">Depuis les sources</h3>
-        <p>Le dépôt contient tout : code, outils de construction et ce manuel.</p>
-<pre><code><span class="prompt">$ </span>git clone https://github.com/yrbane/silex.git
-<span class="prompt">$ </span>cd silex</code></pre>
+        <p>Le noyau, son chargeur, ses outils de construction et ce manuel forment le dépôt Basalte, qui contient tout. Il n'a pas encore de dépôt public : les commandes de ce manuel se lancent depuis la racine d'une copie de travail.</p>
         <aside class="callout note" aria-label="Note">
           <p class="callout-title">Note</p>
-          <p>Une version publiée porte l'étiquette <code>v&lt;version&gt;</code> : <code>git checkout v0.1.0</code> donne exactement cette version. Seule la 0.1.0 est publiée ; jusqu'à ce que le bureau fonctionne, les versions suivantes restent locales, sans étiquette ni page de publication.</p>
+          <p>Une version publiée porte l'étiquette <code>v&lt;version&gt;</code> : <code>git checkout v0.1.0</code> donne exactement cette version. Seule la 0.1.0 est publiée, dans le dépôt Silex, avant que le noyau en soit séparé ; les versions suivantes restent locales, sans étiquette ni page de publication.</p>
         </aside>
         <h3 id="obtenir-archive">Archive de la partition de démarrage</h3>
-        <p>La commande <code>cargo xtask dist</code> produit <code>target/dist/silex-&lt;version&gt;-esp.tar.gz</code> : le contenu de la partition système EFI, prêt à être donné à QEMU (voir <a href="user.html#depuis-archive">plus bas</a>). À sa racine, <code>EFI/BOOT/BOOTX64.EFI</code> (le chargeur) et <code>silex/kernel.elf</code> (le noyau) ; à côté, les licences (<code>LICENSE-MIT</code>, <code>LICENSE-APACHE</code>) et le fichier <code>NOTICE</code> des ressources tierces, <code>README.md</code>, <code>CHANGELOG.md</code>, <code>docs/dependencies.md</code>, ce manuel (<code>docs/manual/</code>), la conception (<code>docs/design/</code>) et les plans (<code>docs/plans/</code>), que le micrologiciel ignore. Construite deux fois à partir du même commit, l'archive est identique octet pour octet.</p>
-        <p>L'archive de la version 0.1.0, seule publiée à ce jour, est jointe à sa page de publication sur GitHub, <a href="https://github.com/yrbane/silex/releases">github.com/yrbane/silex/releases</a> (procédure dans le <a href="admin.html#procedure">guide de l'administrateur</a>) ; on peut toujours la produire soi-même, depuis un dépôt sans modification en cours : <code>dist</code> refuse un arbre de travail modifié, pour que l'archive soit toujours celle d'un commit.</p>
+        <p>La commande <code>cargo xtask dist</code> produit <code>target/dist/basalte-&lt;version&gt;-esp.tar.gz</code> : le contenu de la partition système EFI, prêt à être donné à QEMU (voir <a href="user.html#depuis-archive">plus bas</a>). À sa racine, <code>EFI/BOOT/BOOTX64.EFI</code> (le chargeur) et <code>silex/kernel.elf</code> (le noyau) ; à côté, les licences (<code>LICENSE-MIT</code>, <code>LICENSE-APACHE</code>) et le fichier <code>NOTICE</code> des ressources tierces, <code>README.md</code>, <code>CHANGELOG.md</code>, <code>docs/dependencies.md</code>, ce manuel (<code>docs/manual/</code>), la conception (<code>docs/design/</code>) et les plans (<code>docs/plans/</code>), que le micrologiciel ignore. Construite deux fois à partir du même commit, l'archive est identique octet pour octet.</p>
+        <p>L'archive de la version 0.1.0 (alors nommée <code>silex-0.1.0-esp.tar.gz</code>), seule publiée à ce jour, est jointe à sa page de publication sur GitHub, <a href="https://github.com/yrbane/silex/releases">github.com/yrbane/silex/releases</a> (procédure dans le <a href="admin.html#procedure">guide de l'administrateur</a>) ; on peut toujours la produire soi-même, depuis un dépôt sans modification en cours : <code>dist</code> refuse un arbre de travail modifié, pour que l'archive soit toujours celle d'un commit.</p>
       </section>
 
       <section aria-labelledby="demarrer">
@@ -147,7 +145,7 @@
         </ol>
         <aside class="callout note" aria-label="Note">
           <p class="callout-title">Code 33 = succès</p>
-          <p>QEMU n'a pas de bouton « éteindre » commandé par logiciel ; Silex utilise le périphérique de test <code>isa-debug-exit</code>. Écrire la valeur <code>0x10</code> sur ce périphérique termine QEMU avec le code 33, que l'outillage de Silex interprète comme un succès. Le code 35 signale une panique du noyau. Tous les codes sont dans la <a href="reference.html#codes-sortie">référence</a>.</p>
+          <p>QEMU n'a pas de bouton « éteindre » commandé par logiciel ; Silex utilise le périphérique de test <code>isa-debug-exit</code>. Écrire la valeur <code>0x10</code> sur ce périphérique termine QEMU avec le code 33, que l'outillage de Basalte interprète comme un succès. Le code 35 signale une panique du noyau. Tous les codes sont dans la <a href="reference.html#codes-sortie">référence</a>.</p>
         </aside>
 
         <h3 id="sortie-attendue">La sortie, ligne à ligne</h3>
@@ -220,14 +218,14 @@ physmap: &lt;n&gt; large pages split by seals, &lt;n&gt; kernel frames</samp></p
         <p>Si une ligne commence par <samp>boot: error:</samp> ou <samp>panic:</samp>, quelque chose s'est mal passé : la <a href="reference.html#messages">liste des messages</a> donne la cause et le remède de chacun.</p>
 
         <h3 id="depuis-archive">Depuis l'archive</h3>
-        <p>Sans construire Silex, on peut démarrer la partition contenue dans l'archive en appelant QEMU soi-même, avec les arguments qu'utilise l'outillage. Exemple avec les chemins d'OVMF d'Arch Linux (sous Debian ou Ubuntu : <code>/usr/share/OVMF/OVMF_CODE_4M.fd</code> et <code>/usr/share/OVMF/OVMF_VARS_4M.fd</code>) :</p>
-<pre><code><span class="prompt">$ </span>mkdir silex-esp
-<span class="prompt">$ </span>tar -xzf silex-&lt;version&gt;-esp.tar.gz -C silex-esp
+        <p>Sans construire Basalte, on peut démarrer la partition contenue dans l'archive en appelant QEMU soi-même, avec les arguments qu'utilise l'outillage. Exemple avec les chemins d'OVMF d'Arch Linux (sous Debian ou Ubuntu : <code>/usr/share/OVMF/OVMF_CODE_4M.fd</code> et <code>/usr/share/OVMF/OVMF_VARS_4M.fd</code>) :</p>
+<pre><code><span class="prompt">$ </span>mkdir basalte-esp
+<span class="prompt">$ </span>tar -xzf basalte-&lt;version&gt;-esp.tar.gz -C basalte-esp
 <span class="prompt">$ </span>cp /usr/share/edk2/x64/OVMF_VARS.4m.fd ovmf-vars.fd &amp;&amp; chmod u+w ovmf-vars.fd
 <span class="prompt">$ </span>qemu-system-x86_64 -machine q35 -cpu max,la57=off -m 256M \
     -drive if=pflash,format=raw,readonly=on,file=/usr/share/edk2/x64/OVMF_CODE.4m.fd \
     -drive if=pflash,format=raw,file=ovmf-vars.fd \
-    -drive format=raw,file=fat:rw:silex-esp \
+    -drive format=raw,file=fat:rw:basalte-esp \
     -serial stdio -device isa-debug-exit,iobase=0xf4,iosize=0x04 -no-reboot \
     -netdev user,id=net0,restrict=on -device e1000e,netdev=net0,romfile=</code></pre>
         <p>Le noyau de l'archive n'est pas un noyau de test : il n'a pas l'appel de développement par lequel l'<code>init</code> de test écrit ses lignes, et l'archive ne contient pas cet <code>init</code> mais le sien (<code>user/dist-init</code>, depuis 0.5.1). Celui-ci vérifie sans rien écrire l'horloge monotone et les notifications (bits rendus puis effacés, échéance jamais en avance), puis attend sans fin, sans échéance. La sortie s'arrête donc à <samp>user: init entered at &lt;n&gt; ms</samp>, puis <samp>kernel: idle, every thread waiting without deadline</samp> : tous les fils attendent, le cœur se repose. QEMU ne s'arrête pas de lui-même ; fermez-le (<kbd>Ctrl</kbd>+<kbd>C</kbd> dans le terminal, ou la fenêtre). Une vérification qui échoue termine <code>init</code> avec un code <samp>0xd157000&lt;n&gt;</samp>, écrit par le noyau (<samp>kernel: init exited (code …)</samp>), et QEMU sort avec le code 35. La sortie complète des tests est celle de <code>cargo xtask run</code>.</p>
@@ -367,7 +365,7 @@ Booting 1 in 3 s - press a number</samp></pre>
 
 <footer class="site-footer">
   <div class="inner">
-    <p>Silex — manuel du projet. Licence : MIT OR Apache-2.0.</p>
+    <p>Basalte — manuel du projet. Licence : MIT OR Apache-2.0.</p>
     <p><a href="user.html#contenu">Haut de page</a></p>
   </div>
 </footer>

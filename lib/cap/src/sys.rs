@@ -3,7 +3,7 @@
 //! des registres telles quelles ; chacune vide la liste d'attente avant de
 //! rendre. Registres et droits exigés : conception d'ensemble, 4.4.
 
-use silex_abi::{BAND_APPLICATIONS, CAUSE_KILLED, EXIT_KILLED, ObjectType, Rights};
+use basalte_abi::{BAND_APPLICATIONS, CAUSE_KILLED, EXIT_KILLED, ObjectType, Rights};
 
 use crate::layout::*;
 use crate::{Error, Kernel, Machine, ProcessRef, SET_TAG, checked_rights, info_of};

@@ -1,9 +1,9 @@
 //! Objets `Memory` : création, dérivation, adresse physique de l'arène,
-//! pages prises à la demande, fin. Règles de `silex-memobj` ; conception
+//! pages prises à la demande, fin. Règles de `basalte-memobj` ; conception
 //! d'ensemble, 4.2 (genres, N1, N2) et 4.4.
 
-use silex_abi::{INIT_BOOT_IMAGE, INIT_DEVICE_ROOT, INIT_DMA_ARENA, ObjectType, Rights};
-use silex_memobj::{self as memobj, Cache, DEVICE_RIGHTS, DEVICE_ROOT_RIGHTS, Exclusions, Kind};
+use basalte_abi::{INIT_BOOT_IMAGE, INIT_DEVICE_ROOT, INIT_DMA_ARENA, ObjectType, Rights};
+use basalte_memobj::{self as memobj, Cache, DEVICE_RIGHTS, DEVICE_ROOT_RIGHTS, Exclusions, Kind};
 
 use crate::layout::*;
 use crate::{Error, Kernel, Machine, PAGE, ProcessRef, checked_rights};

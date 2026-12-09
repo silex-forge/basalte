@@ -11,7 +11,7 @@ use core::alloc::Layout;
 use core::hint::black_box;
 
 #[cfg(any(feature = "selftest-oom", feature = "selftest-heap-guard"))]
-use silex_heap::PAGE;
+use basalte_heap::PAGE;
 
 #[cfg(any(feature = "selftest-oom", feature = "selftest-heap-guard"))]
 use crate::frames;
@@ -39,8 +39,8 @@ use crate::println;
 /// des blocs plus petits en trop).
 #[cfg(feature = "selftest-oom")]
 pub fn oom() {
-    use silex_boot_info::PHYS_OFFSET;
-    use silex_paging::PhysAddr;
+    use basalte_boot_info::PHYS_OFFSET;
+    use basalte_paging::PhysAddr;
 
     /// Fin de la chaîne (jamais une adresse de trame alignée).
     const END: u64 = u64::MAX;
@@ -220,7 +220,7 @@ fn recurse(depth: u64) -> u64 {
 /// minuterie. Attente interruptions permises dans `hlt` seulement.
 #[cfg(feature = "selftest-tick-wall")]
 pub fn tick_wall() {
-    use silex_apic::WALL_CHECK_TICKS;
+    use basalte_apic::WALL_CHECK_TICKS;
 
     use crate::{cpu, timer};
 
@@ -242,7 +242,7 @@ pub fn tick_wall() {
 /// inattendue sans lire le cadre.
 #[cfg(feature = "selftest-interrupt-17")]
 pub fn interrupt_17() {
-    use silex_apic::{reg, self_interrupt};
+    use basalte_apic::{reg, self_interrupt};
 
     use crate::{apic, cpu};
 
@@ -270,8 +270,8 @@ pub fn early_vector_32() {
 /// masquage de toutes les broches, comme un micrologiciel qui l'aurait
 /// laissée active ; le masquage doit la trouver et la masquer.
 #[cfg(feature = "selftest-ioapic-unmasked")]
-pub fn ioapic_unmask(regs: &mut impl silex_apic::ioapic::Registers) {
-    use silex_apic::ioapic;
+pub fn ioapic_unmask(regs: &mut impl basalte_apic::ioapic::Registers) {
+    use basalte_apic::ioapic;
     regs.write(ioapic::redirection_low(23), 0x41);
     println!("ioapic-unmasked: pin 23 unmasked");
 }

@@ -9,14 +9,14 @@
 
 use core::sync::atomic::{AtomicU64, Ordering};
 
-use silex_apic::{
+use basalte_apic::{
     CALIBRATION_SAMPLES, CALIBRATION_US, CHECK_HZ, CHECKED_TICKS, CalibrationSample, DIVIDE_BY_16,
     MAX_CHECKED_US, MIN_CHECKED_US, Reading, TICK_CHECK_ATTEMPTS, TickTimer, TickVerdict,
     check_ticks, initial_count, lvt_timer_one_shot_masked, lvt_timer_periodic, reg, timer_hz,
 };
-use silex_boot_info::BootInfo;
-use silex_trap::TIMER_VECTOR;
-use silex_tsc::{TscFrequency, choose_tsc_hz, tsc_cycles};
+use basalte_boot_info::BootInfo;
+use basalte_trap::TIMER_VECTOR;
+use basalte_tsc::{TscFrequency, choose_tsc_hz, tsc_cycles};
 
 use crate::{apic, cpu};
 
@@ -45,7 +45,7 @@ pub fn ticks() -> u64 {
 /// Fréquence du TSC, d'après la mesure du chargeur (`BootInfo::tsc_hz`)
 /// et `CPUID` (`BootInfo::cpuid_tsc_hz`) : la mesure est la base de temps,
 /// `CPUID` n'est retenu que d'accord avec elle
-/// (`silex_tsc::choose_tsc_hz`) ; panique si la mesure est absente ou
+/// (`basalte_tsc::choose_tsc_hz`) ; panique si la mesure est absente ou
 /// invraisemblable.
 pub fn tsc_frequency(boot_info: &BootInfo) -> TscFrequency {
     choose_tsc_hz(boot_info.tsc_hz, boot_info.cpuid_tsc_hz).unwrap_or_else(|e| panic!("timer: {e}"))
@@ -131,7 +131,7 @@ impl TickTimer for ApicTimer {
 /// Contrôle de démarrage : la minuterie, armée au compte `count` (celui
 /// de `CHECK_HZ`), bat `CHECKED_TICKS` fois en `MIN_CHECKED_US` à
 /// `MAX_CHECKED_US` µs du TSC (règle des fenêtres :
-/// `silex_apic::check_ticks`) ; rend la durée de la fenêtre retenue, en µs.
+/// `basalte_apic::check_ticks`) ; rend la durée de la fenêtre retenue, en µs.
 /// Les battements sont attendus interruptions permises dans `hlt`
 /// seulement. La minuterie reste armée, à réarmer au compte du battement
 /// ([`arm`]).

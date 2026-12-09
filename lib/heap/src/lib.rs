@@ -17,7 +17,7 @@
 #![forbid(unsafe_code)]
 
 /// Taille d'une page.
-pub const PAGE: usize = silex_arch::PAGE_SIZE as usize;
+pub const PAGE: usize = basalte_arch::PAGE_SIZE as usize;
 /// Plus petit bloc d'une classe : de quoi tenir un lien de 8 octets, et
 /// l'alignement de tout type de base.
 pub const MIN_BLOCK: usize = 16;

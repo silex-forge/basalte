@@ -8,7 +8,7 @@ local, et dispose d'une minuterie périodique.
 (sections 4.6, 6.2 jalon 1.3, 6.3 « Interruptions » et « Mémoire du
 noyau », verrous) ; ce que les étapes suivantes attendent de ce jalon :
 [README des spécifications](../design/README.md), section 7, et
-[étape 2](../design/2026-12-07-silex-etape-2-pilotes.md), sections 5 et 13.
+étape 2 (dépôt Silex, `docs/design/2026-12-07-silex-etape-2-pilotes.md`), sections 5 et 13.
 
 **Version livrée :** 0.3.0. Chaque commit intermédiaire prend la version de
 correctif suivante, à partir de la version courante (0.2.17 si le jalon
@@ -22,7 +22,7 @@ commence après 0.2.16) ; versions locales, rien n'est poussé.
   jalon que si une mesure l'exige.
 - **TSC étalonné** : sa fréquence sert ensuite à `clock_now(Monotonic)`
   et à l'heure UTC transmise dans `BootInfo` (N5, jalon 1.5).
-- **`silex-acpi` réutilisable** : l'étape 2 y ajoute la table `MCFG` et
+- **`basalte-acpi` réutilisable** : l'étape 2 y ajoute la table `MCFG` et
   l'emploie en espace utilisateur ; le noyau garde la liste des pages des
   tables parcourues, que `init` recevra en lecture seule (N10, jalon 1.7).
 - **Pages de l'APIC local réservées au noyau** : en mode xAPIC, la page
@@ -54,7 +54,7 @@ dans le même commit que ce qu'ils décrivent.
   rend la main par `iretq`. Le format de `TrapFrame` et le décodage des
   exceptions (nom, présence d'un code d'erreur, bits du code d'erreur d'une
   faute de page) vivent dans une crate de logique `lib/trap`
-  (`silex-trap`), testée sur l'hôte.
+  (`basalte-trap`), testée sur l'hôte.
 - **Exception dans le noyau = panique décrite**, jamais une triple faute :
   le noyau écrit le nom de l'exception, `rip`, le code d'erreur, `cr2` pour
   une faute de page, puis s'arrête avec le code d'échec de QEMU. Une double
@@ -66,7 +66,7 @@ dans le même commit que ce qu'ils décrivent.
   trouvée par le pointeur RSDP que le chargeur transmet dans `BootInfo`
   (nouveau champ, version de `BootInfo` augmentée). La lecture des tables
   ACPI (RSDP, XSDT, MADT : sommes de contrôle, longueurs, bornes) vit dans
-  une crate de logique `lib/acpi` (`silex-acpi`), testée sur l'hôte avec des
+  une crate de logique `lib/acpi` (`basalte-acpi`), testée sur l'hôte avec des
   tables fabriquées, y compris malformées. Le PIC 8259 historique est
   masqué ; le vecteur des interruptions parasites est géré.
 - **Minuterie** : minuterie de l'APIC local, périodique, 100 battements par
@@ -111,8 +111,8 @@ qu'ils ont pris entre 80 et 150 ms, et panique sinon.
 
 ## Preuves
 
-- Tests de l'hôte et Miri : `silex-trap` (décodage de chaque exception, bits
-  de faute de page, format de `TrapFrame`), `silex-acpi` (tables valides,
+- Tests de l'hôte et Miri : `basalte-trap` (décodage de chaque exception, bits
+  de faute de page, format de `TrapFrame`), `basalte-acpi` (tables valides,
   somme de contrôle fausse, longueur qui déborde, MADT absente, RSDP en
   révision 0 refusé), étalonnage de la minuterie.
 - Scénarios QEMU, avec et sans KVM : `boot` attend les trois nouvelles
@@ -125,15 +125,15 @@ qu'ils ont pris entre 80 et 150 ms, et panique sinon.
 - Le contrôle du verrou ci-dessus passe à chaque démarrage (silencieux,
   avant `traps: ok`).
 - Les scénarios existants passent sans modification de leur sens, avec
-  et sans KVM (`SILEX_NO_KVM=1`), et `cargo xtask dist` produit
+  et sans KVM (`BASALTE_NO_KVM=1`), et `cargo xtask dist` produit
   l'archive.
 
 ## Tâches
 
-1. `silex-trap` ; GDT complète, TSS et piles de secours ; IDT et chemin
+1. `basalte-trap` ; GDT complète, TSS et piles de secours ; IDT et chemin
    commun ; autotest `int3` ; scénarios `page-fault`, `divide-error`,
    `stack-overflow`.
-2. `silex-acpi` ; RSDP et, à défaut de CPUID, fréquence du TSC mesurée
+2. `basalte-acpi` ; RSDP et, à défaut de CPUID, fréquence du TSC mesurée
    par le chargeur, transmis dans `BootInfo`.
 3. APIC local (x2APIC et xAPIC), PIC masqué, vecteur parasite ; scénario
    `no-x2apic`.

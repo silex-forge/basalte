@@ -1,16 +1,16 @@
 [package]
-name = "silex-quota"
+name = "basalte-quota"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
-description = "Comptes de pages du noyau Silex : limite, pages débitées, pages réservées aux comptes enfants (no_std)"
+description = "Comptes de pages du noyau Basalte : limite, pages débitées, pages réservées aux comptes enfants (no_std)"
 publish = false
 
 [dependencies]
 # Codes d'erreur figés : bibliothèque de l'espace de travail.
-silex-abi = { path = "../abi" }
+basalte-abi = { path = "../abi" }
 
 [lints]
 workspace = true

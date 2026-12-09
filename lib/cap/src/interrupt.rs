@@ -2,8 +2,8 @@
 //! vecteurs MSI, et les vecteurs qu'elle crée ; message MSI d'un vecteur.
 //! Liaison et acquittement : jalon 1.6. Conception d'ensemble, 4.2 et 4.4.
 
-use silex_abi::{INIT_INTERRUPT_ROOT, ObjectType, Rights};
-use silex_apic::{msi_address, msi_data};
+use basalte_abi::{INIT_INTERRUPT_ROOT, ObjectType, Rights};
+use basalte_apic::{msi_address, msi_data};
 
 use crate::layout::*;
 use crate::{Error, Kernel, Machine, ProcessRef};

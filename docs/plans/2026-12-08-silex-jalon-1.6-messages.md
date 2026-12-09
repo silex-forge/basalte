@@ -13,8 +13,8 @@ orphelin revient avec `PeerClosed`, une autorisation se révoque par
 chemins critiques », « Mort d'un processus », « Relance sans
 recâblage ») ; [README des spécifications](../design/README.md),
 sections 4 (règle d'attente vers le bas) et 7 (N4, N6, N15, N19) ;
-[étape 2](../design/2026-12-07-silex-etape-2-pilotes.md), sections 5.3,
-6.3, 8.3 ; [étape 3](../design/2026-12-07-silex-etape-3-fichiers-terminal.md),
+étape 2 (dépôt Silex, `docs/design/2026-12-07-silex-etape-2-pilotes.md`), sections 5.3,
+6.3, 8.3 ; étape 3 (dépôt Silex, `docs/design/2026-12-07-silex-etape-3-fichiers-terminal.md`),
 sections 9.1 et 13.6. Table des appels : [conception d'ensemble](../design/2026-12-07-silex-os-design.md), 4.4.
 
 **Version livrée :** 0.6.0 ; un patch par commit à partir de 0.5.5
@@ -75,13 +75,13 @@ table de poignées pour un transfert, débitée au receveur.
 
 | Crate | Dossier | Contenu |
 |---|---|---|
-| `silex-msg` | `lib/msg` | mot `info`, validation d'un message, files d'une `Endpoint` (appelants, receveurs), emplacement de réponse par fil, règles de transfert (tout ou rien), filtre de révocation, protocole « armé / en attente » d'une interruption, liaison notification ↔ `Endpoint` |
-| `silex-interleave` | `lib/interleave` | explorateur exhaustif d'entrelacements, en dépendance de développement des crates qui ont de la concurrence (voir plus bas) |
+| `basalte-msg` | `lib/msg` | mot `info`, validation d'un message, files d'une `Endpoint` (appelants, receveurs), emplacement de réponse par fil, règles de transfert (tout ou rien), filtre de révocation, protocole « armé / en attente » d'une interruption, liaison notification ↔ `Endpoint` |
+| `basalte-interleave` | `lib/interleave` | explorateur exhaustif d'entrelacements, en dépendance de développement des crates qui ont de la concurrence (voir plus bas) |
 
 ### Forme d'un message
 
 - **Quatre mots en registres** (`mr0` à `mr3`) + **jusqu'à 256 octets**
-  + **jusqu'à 4 poignées** (4.3). Mot `info` (`silex-abi`) : bits 0 à 8
+  + **jusqu'à 4 poignées** (4.3). Mot `info` (`basalte-abi`) : bits 0 à 8
   longueur en octets (≤ 256), bits 9 à 11 nombre de poignées (≤ 4),
   bit 12 `DEADLINE` (`reply_receive` lit son échéance dans le tampon),
   bit 13 `NOTIFICATION` (en sortie seulement : réveil par la notification
@@ -160,7 +160,7 @@ table de poignées pour un transfert, débitée au receveur.
   en file » (4.2) sans structure de plus ; la livraison échoue alors avec
   `InvalidHandle` pour l'appelant.
 - Une réponse peut transférer des poignées aux mêmes conditions.
-- **Précisions de la tâche 1 (0.5.6, `silex-msg`)** : une même poignée
+- **Précisions de la tâche 1 (0.5.6, `basalte-msg`)** : une même poignée
   deux fois dans un message → `InvalidArgument` (elle ne peut pas partir
   deux fois) ; un masque qui lève un bit qui n'est pas un droit →
   `InvalidArgument`, un masque qui ajoute un droit → `AccessDenied` ;
@@ -168,10 +168,10 @@ table de poignées pour un transfert, débitée au receveur.
   pas deux fois, `TRANSFER`, masque), puis seulement la place et le quota
   du receveur. Le contrôle « processus jamais démarré » (`BadState`, comme
   `process_grant`) est rendu par la recherche de la poignée, que le noyau
-  fournit (`plan_transfer(…, find, room)`) : il sera fait par `silex-cap`
+  fournit (`plan_transfer(…, find, room)`) : il sera fait par `basalte-cap`
   à la tâche 2.
 
-- **Précisions de la tâche 2 (0.5.8, `silex-cap`)** :
+- **Précisions de la tâche 2 (0.5.8, `basalte-cap`)** :
   - Un appelant en file garde son message dans les registres de son cadre
     (mémoire du noyau, `rsi` le mot `info`, `rdx`…`r9` ses mots), écrits
     par `call` lui-même ; ses octets et ses poignées restent dans son
@@ -318,7 +318,7 @@ révoque à la main de l'utilisateur : accepté.
 
 - **Pas de `loom`** : ce serait la première dépendance tierce de
   l'arbre, et le noyau comme `xtask` n'en ont aucune (README des
-  spécifications, section 8). **`silex-interleave`** (sans `unsafe`,
+  spécifications, section 8). **`basalte-interleave`** (sans `unsafe`,
   dépendance de développement seulement) explore **tous** les
   entrelacements d'un modèle écrit en pas atomiques : chaque fil est une
   machine à états ; l'explorateur parcourt en profondeur avec ensemble des
@@ -331,7 +331,7 @@ révoque à la main de l'utilisateur : accepté.
   le modèle réel du processeur visé. Le modèle mémoire faible de C11
   (et donc d'aarch64) n'est pas exploré : un portage devra refaire ces
   preuves.
-- **Modèles de ce jalon** (dans les tests de `silex-msg`) : gestionnaire
+- **Modèles de ce jalon** (dans les tests de `basalte-msg`) : gestionnaire
   contre `interrupt_ack` (aucune perte, au plus un signal par
   armement) ; gestionnaire et réveil différé contre `wait` et `receive`
   (aucun réveil perdu, y compris quand l'interruption arrive entre le
@@ -442,14 +442,14 @@ processeur AMD qui reçoit l'IBPB à chaque entrée (`ret ibpb-entry`,
 
 ## Preuves
 
-- **Hôte et Miri** : `silex-msg` — `info` (bits inconnus, longueur 257,
+- **Hôte et Miri** : `basalte-msg` — `info` (bits inconnus, longueur 257,
   5 poignées refusés) ; invariant des files ; ordre d'arrivée des
   receveurs (N19) ; emplacement de réponse : seconde réception →
   `PeerClosed` de l'appelant précédent ; transfert tout ou rien (chaque
   cause d'échec laisse les deux tables identiques) ; masque qui ajoute un
   droit refusé ; filtre de révocation (poignées de serveur jamais
   touchées) ; priorité de la notification liée.
-- **Modèles** (`silex-interleave`, tests de l'hôte, hors Miri sauf des
+- **Modèles** (`basalte-interleave`, tests de l'hôte, hors Miri sauf des
   versions réduites) : ceux ci-dessus, en cohérence séquentielle et en
   x86-TSO ; chacun accompagné d'une variante volontairement fausse
   (ordre des deux atomiques inversé) que l'explorateur **doit** rejeter
@@ -464,7 +464,7 @@ processeur AMD qui reçoit l'IBPB à chaque entrée (`ret ibpb-entry`,
 
 ## Tâches
 
-1. `silex-msg` : `info`, disposition du tampon, files, emplacements de
+1. `basalte-msg` : `info`, disposition du tampon, files, emplacements de
    réponse, transfert, filtre de révocation (tests d'abord).
 2. `call`, `receive`, `reply`, `reply_receive` par les files, transfert
    de poignées ; `ping` et `pong` ; lignes `ping:`/`pong:`/`transfer:`.
@@ -473,7 +473,7 @@ processeur AMD qui reçoit l'IBPB à chaque entrée (`ret ibpb-entry`,
 3. Chemin rapide ; `multi:` (N19).
 4. `PeerClosed` (b) ; `timeout:`, `peer:` (échéances et cas (a), (c) :
    tâche 2). Fait (0.5.11).
-5. `silex-interleave` (explorateur, modes SC et x86-TSO, ses propres
+5. `basalte-interleave` (explorateur, modes SC et x86-TSO, ses propres
    tests sur des modèles classiques : Peterson correct en SC et faux en
    TSO) ; `notification_bind`, `interrupt_bind`, `interrupt_ack`,
    `interrupt_trigger`, réveils différés et leurs modèles ; `notify:`,

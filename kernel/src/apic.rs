@@ -5,18 +5,18 @@
 
 use core::sync::atomic::{AtomicU8, Ordering};
 
-use silex_acpi::{AcpiTables, Madt, PageByPage, PageWindow, TableRange};
-use silex_apic::ioapic;
-use silex_apic::{
+use basalte_acpi::{AcpiTables, Madt, PageByPage, PageWindow, TableRange};
+use basalte_apic::ioapic;
+use basalte_apic::{
     ApicMode, IA32_APIC_BASE, IA32_PAT, LVT_MASKED, PAT_UC, PAT_WC, Register, UNCACHED_PAT_INDEX,
     WRITE_COMBINING_PAT_INDEX, apic_base_address, apic_enabled, apic_id, choose_mode, irr_bit,
     isr_bit, lvt_entries, pat_entry, pat_with, reg, spurious_register, with_x2apic,
 };
-use silex_arch::PAGE_SIZE;
-use silex_boot_info::{KERNEL_BASE, MemoryRegion, PHYS_OFFSET, is_ram_like_at, overlaps_usable};
-use silex_paging::{PageFlags, PhysAddr, VirtAddr};
-use silex_trap::SPURIOUS_VECTOR;
-use silex_uart16550::PortIo;
+use basalte_arch::PAGE_SIZE;
+use basalte_boot_info::{KERNEL_BASE, MemoryRegion, PHYS_OFFSET, is_ram_like_at, overlaps_usable};
+use basalte_paging::{PageFlags, PhysAddr, VirtAddr};
+use basalte_trap::SPURIOUS_VECTOR;
+use basalte_uart16550::PortIo;
 
 use crate::layout::{ACPI_WINDOW, IOAPIC_WINDOW, XAPIC_BASE};
 use crate::port::X86Ports;
@@ -162,7 +162,7 @@ impl ioapic::Registers for MappedIoApic {
         // SAFETY: `base` est dans la page projetée à `IOAPIC_WINDOW`
         // (inscriptible, non cachable) tant que `mask_ioapics` la garde ;
         // `IOREGSEL` (+0) et `IOWIN` (+0x10) y tiennent tous deux
-        // (`silex-acpi` refuse un IOAPIC dont les registres franchiraient
+        // (`basalte-acpi` refuse un IOAPIC dont les registres franchiraient
         // la page) ; accès par mots de 32 bits alignés, comme l'exige la
         // fiche technique (3.1.2) ; aucune référence Rust ne porte sur ces
         // registres.
@@ -188,7 +188,7 @@ pub struct IoApicSummary {
     pub were_unmasked: u32,
 }
 
-/// Masque toutes les broches de chaque IOAPIC de la MADT : Silex n'en
+/// Masque toutes les broches de chaque IOAPIC de la MADT : Basalte n'en
 /// reçoit jamais rien (MSI seulement). Chaque page de registres est
 /// projetée dans sa fenêtre le temps du masquage, puis retirée. Panique
 /// décrite si un IOAPIC est annoncé dans la mémoire vive (y écrire la
@@ -242,7 +242,7 @@ pub fn mask_pic() {
 /// projetée ; puis priorité 0, LINT0 masquée, APIC activé avec le vecteur
 /// parasite. Rend le mode retenu et les tables lues (MADT, MCFG).
 pub fn init(rsdp: u64) -> (ApicMode, AcpiTables) {
-    let tables: AcpiTables = silex_acpi::walk(&mut PageByPage(TableWindow), rsdp)
+    let tables: AcpiTables = basalte_acpi::walk(&mut PageByPage(TableWindow), rsdp)
         .unwrap_or_else(|e| panic!("acpi: {e}"));
     *TABLE_RANGES.lock() = Some(tables.ranges);
     if physmap::is_mapped(takeover::active_root(), ACPI_WINDOW, PAGE_SIZE) {
@@ -367,7 +367,7 @@ pub fn base_address() -> u64 {
 }
 
 /// Lit le registre `register`. Un registre ne désigne jamais que la page
-/// des registres ou un MSR de l'APIC (`silex_apic::Register`).
+/// des registres ou un MSR de l'APIC (`basalte_apic::Register`).
 pub fn read(register: Register) -> u32 {
     match MODE.load(Ordering::Relaxed) {
         // SAFETY: mode x2APIC activé par `init` ; `register.msr()` est dans

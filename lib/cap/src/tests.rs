@@ -3,12 +3,12 @@ extern crate std;
 use std::collections::{BTreeMap, BTreeSet};
 use std::vec::Vec;
 
-use silex_abi::{
+use basalte_abi::{
     CAUSE_EXITED, CAUSE_FAULT, CAUSE_KILLED, EXIT_KILLED, INFO_TAG_HIDDEN, MAX_GENERATION,
     PROCESS_CREATED, PROCESS_DEAD,
 };
-use silex_memobj::{Cache, Kind, PTE_ADDRESS};
-use silex_slab::sim::SimMachine;
+use basalte_memobj::{Cache, Kind, PTE_ADDRESS};
+use basalte_slab::sim::SimMachine;
 
 use super::*;
 use futex::{FUTEX_AGAIN, FUTEX_STEP, FutexWake};
@@ -97,7 +97,7 @@ impl FrameSource for TestMachine {
 impl IndexClamp for TestMachine {
     fn clamp(&self, i: usize, len: usize) -> Option<usize> {
         self.clamps.borrow_mut().push((i, len));
-        silex_abi::Arithmetic.clamp(i, len)
+        basalte_abi::Arithmetic.clamp(i, len)
     }
 }
 
@@ -258,7 +258,7 @@ fn check(k: &Kernel<TestMachine>, processes: &[&ProcessRef]) {
         let mut present = 0;
         let mut previous_end = 0;
         let n = k.map_count(p);
-        assert!(n <= silex_uspace::MAX_MAPPINGS);
+        assert!(n <= basalte_uspace::MAX_MAPPINGS);
         for page in 0..MAP_INDEX_PAGES {
             let used = page < n.div_ceil(MAP_INDEX_ENTRIES);
             assert_eq!(
@@ -357,7 +357,7 @@ fn page_frame(k: &Kernel<TestMachine>, mem: u64, j: u64) -> Option<u64> {
                 k.r(mem + M_OFFSET) + j
             };
             let height = k.r(src + M_HEIGHT) as u32;
-            silex_memobj::lookup(&k.machine, src + M_ROOT, height, j)
+            basalte_memobj::lookup(&k.machine, src + M_ROOT, height, j)
         }
         _ => Some(k.r(mem + M_BASE) + j * PAGE),
     }
@@ -1271,7 +1271,7 @@ fn a_dying_space_is_retired_before_any_of_its_frames_returns() {
 fn an_arena_range_is_zeroed_before_it_is_given_again() {
     let mut k = kernel_with_arena(64);
     let root = k.root();
-    let arena = u64::from(silex_abi::INIT_DMA_ARENA);
+    let arena = u64::from(basalte_abi::INIT_DMA_ARENA);
     let rw = READ | WRITE | MAP | DMA;
     let a = k.sys_memory_derive(&root, arena, 10, 2, rw, 0).unwrap();
     for i in 0..2 * PAGE / 8 {
@@ -1480,7 +1480,7 @@ fn memory_derive_checks_range_rights_and_cache() {
 fn the_arena_keeps_dma_only_when_asked_and_present_and_memory_physical_requires_it() {
     let mut k = kernel_with_arena(256);
     let root = k.root();
-    let arena = u64::from(silex_abi::INIT_DMA_ARENA);
+    let arena = u64::from(basalte_abi::INIT_DMA_ARENA);
     let cap = k.lookup(&root, arena).unwrap();
     assert!(cap.rights.contains(Rights::DMA));
     assert!(!cap.rights.contains(Rights::EXECUTE));
@@ -1517,7 +1517,7 @@ fn no_sequence_of_derivations_adds_a_right_or_dma() {
     let root = k.root();
     let mut rng = Rng(0xD1A);
     let m = k.sys_memory_create(&root, 64, 0, 0).unwrap();
-    let mut handles = Vec::from([m, u64::from(silex_abi::INIT_DMA_ARENA)]);
+    let mut handles = Vec::from([m, u64::from(basalte_abi::INIT_DMA_ARENA)]);
     let rounds = if cfg!(miri) { 40 } else { 400 };
     for _ in 0..rounds {
         let h = handles[rng.next() as usize % handles.len()];
@@ -1535,9 +1535,9 @@ fn no_sequence_of_derivations_adds_a_right_or_dma() {
 
 // ---- Espaces d'adressage (jalon 1.4, tâche 5) ----
 
-const R: u64 = silex_abi::ACCESS_READ;
-const W: u64 = silex_abi::ACCESS_WRITE;
-const X: u64 = silex_abi::ACCESS_EXECUTE;
+const R: u64 = basalte_abi::ACCESS_READ;
+const W: u64 = basalte_abi::ACCESS_WRITE;
+const X: u64 = basalte_abi::ACCESS_EXECUTE;
 const VA: u64 = 0x40_0000;
 
 #[test]
@@ -1641,7 +1641,7 @@ fn memory_map_checks_rights_access_range_and_overlap_before_any_change() {
         Err(Error::InvalidArgument)
     );
     assert_eq!(
-        map(&mut k, child, m, silex_abi::USER_END - PAGE, 0, 2, R),
+        map(&mut k, child, m, basalte_abi::USER_END - PAGE, 0, 2, R),
         Err(Error::InvalidArgument)
     );
     assert_eq!(
@@ -1857,7 +1857,7 @@ fn process_status_reports_the_state_and_the_pages_of_the_account() {
     let root = k.root();
     let child = k.sys_process_create(&root, 40, 1, 0, 0).unwrap();
     let s = k.sys_process_status(&root, child).unwrap();
-    assert_eq!(s.state, silex_abi::PROCESS_CREATED);
+    assert_eq!(s.state, basalte_abi::PROCESS_CREATED);
     assert_eq!((s.used, s.limit), (MIN_PROCESS_QUOTA, 40));
     assert_eq!((s.code, s.cpu_cycles, s.budget_waits), (0, 0, 0));
     let _ = k.sys_memory_create(&root, 4, 0, child).unwrap();
@@ -1875,8 +1875,8 @@ fn process_status_reports_the_state_and_the_pages_of_the_account() {
 
 // ---- Racine des périphériques et interruptions (jalon 1.4, tâche 6) ----
 
-const DEVICE_ROOT: u64 = silex_abi::INIT_DEVICE_ROOT as u64;
-const IRQ_ROOT: u64 = silex_abi::INIT_INTERRUPT_ROOT as u64;
+const DEVICE_ROOT: u64 = basalte_abi::INIT_DEVICE_ROOT as u64;
+const IRQ_ROOT: u64 = basalte_abi::INIT_INTERRUPT_ROOT as u64;
 const MMIO: u64 = 0xFEBC_0000;
 
 /// Noyau avec une racine des périphériques de 40 bits : mémoire vive à
@@ -1953,7 +1953,7 @@ fn the_device_root_covers_the_physical_space_and_only_derives_and_delegates() {
 fn the_device_root_itself_is_never_mapped_onto_a_kernel_frame() {
     let mut k = kernel_with_devices(256);
     let root = k.root();
-    let me = u64::from(silex_abi::INIT_SELF);
+    let me = u64::from(basalte_abi::INIT_SELF);
     let kernel_frame = k.kernel_root;
     assert_eq!(
         k.sys_memory_map(&root, me, DEVICE_ROOT, VA, kernel_frame / PAGE, 1, R | W),
@@ -1974,7 +1974,7 @@ fn the_device_root_itself_is_never_mapped_onto_a_kernel_frame() {
 fn a_device_memory_over_an_excluded_range_is_never_mapped() {
     let mut k = kernel_with_devices(256);
     let root = k.root();
-    let me = u64::from(silex_abi::INIT_SELF);
+    let me = u64::from(basalte_abi::INIT_SELF);
     // `[0xFD000, 0x101000)` : trois pages hors de la mémoire vive, puis la
     // première trame simulée (la racine des tables du noyau).
     let obj = k
@@ -2015,7 +2015,7 @@ fn a_device_memory_over_an_excluded_range_is_never_mapped() {
 fn no_sequence_of_device_operations_reaches_an_excluded_frame() {
     let mut k = kernel_with_devices(512);
     let root = k.root();
-    let me = u64::from(silex_abi::INIT_SELF);
+    let me = u64::from(basalte_abi::INIT_SELF);
     let child = k.sys_process_create(&root, 128, 1, 0, 0).unwrap();
     let cp = k.process_of(&root, child).unwrap();
     let exclusions = k.exclusions.clone();
@@ -2170,7 +2170,8 @@ fn too_many_exclusions_install_no_device_root() {
     let mut k = kernel(256);
     let root = k.root();
     let start = k.account(&root);
-    let many = (0..silex_memobj::EXCLUSIONS as u64 + 1).map(|i| (i * 0x2000, i * 0x2000 + 0x1000));
+    let many =
+        (0..basalte_memobj::EXCLUSIONS as u64 + 1).map(|i| (i * 0x2000, i * 0x2000 + 0x1000));
     assert_eq!(k.install_device_root(40, many), Err(Error::Exhausted));
     assert_eq!(
         k.lookup(&root, DEVICE_ROOT).map(|_| ()),
@@ -2406,7 +2407,7 @@ fn mapping_into_another_process_needs_manage() {
 fn unmap_cuts_at_its_stop_not_at_the_end_of_the_range() {
     let mut k = kernel(4096);
     let root = k.root();
-    let me = u64::from(silex_abi::INIT_SELF);
+    let me = u64::from(basalte_abi::INIT_SELF);
     let pages = 600;
     let big = k.sys_memory_create(&root, pages, 0, 0).unwrap();
     k.sys_memory_map(&root, me, big, VA, 0, pages, R | W)
@@ -2416,7 +2417,7 @@ fn unmap_cuts_at_its_stop_not_at_the_end_of_the_range() {
     k.sys_memory_map(&root, me, two, VA + pages * PAGE, 0, 2, R)
         .unwrap();
     let one = k.sys_memory_create(&root, 1, 0, 0).unwrap();
-    let max = silex_uspace::MAX_MAPPINGS;
+    let max = basalte_uspace::MAX_MAPPINGS;
     for i in 0..max - 2 {
         k.sys_memory_map(&root, me, one, VA + (pages + 8 + 2 * i) * PAGE, 0, 1, R)
             .unwrap();
@@ -2512,7 +2513,7 @@ fn the_handle_count_of_an_object_never_carries_into_its_type() {
 fn an_eager_mapping_covers_at_most_max_map_pages_per_call() {
     let mut k = kernel(1024);
     let root = k.root();
-    let max = silex_abi::MAX_MAP_PAGES;
+    let max = basalte_abi::MAX_MAP_PAGES;
     // Une mémoire sans arbre (ici une arène) est projetée tout de suite :
     // au plus `MAX_MAP_PAGES` entrées par appel.
     let m = hand_memory(&mut k, Kind::Arena, 0x100_0000, max + 1);
@@ -2838,7 +2839,7 @@ fn a_read_only_memory_maps_executable_without_write_or_nx() {
     let cp = k.process_of(&root, child).unwrap();
     assert_eq!(k.sys_memory_map(&root, child, m, VA, 0, 1, R | X), Ok(()));
     let e = k.translate(&cp, VA).unwrap();
-    assert_eq!(silex_memobj::frame_of(e), frame);
+    assert_eq!(basalte_memobj::frame_of(e), frame);
     assert_eq!(e & (1 << 63), 0, "exécutable : pas de NX");
     assert_eq!(e & 2, 0, "jamais inscriptible");
     assert_eq!(e & 4, 4, "page utilisateur");
@@ -2877,7 +2878,7 @@ fn a_read_only_memory_without_execute_is_not_mapped_executable() {
     let m = k
         .read_only_memory(&root, frame, 1, Rights::READ | Rights::MAP)
         .unwrap();
-    let me = u64::from(silex_abi::INIT_SELF);
+    let me = u64::from(basalte_abi::INIT_SELF);
     assert_eq!(
         k.sys_memory_map(&root, me, m, VA, 0, 1, R | X),
         Err(Error::AccessDenied)
@@ -2968,7 +2969,7 @@ fn unmapping_and_dying_give_the_writable_count_back() {
     assert_eq!(writers(&k, &root, s), 0);
     k.put(p);
     // Rien ne la projette plus en écriture : le sceau est permis.
-    let me = u64::from(silex_abi::INIT_SELF);
+    let me = u64::from(basalte_abi::INIT_SELF);
     k.sys_memory_map(&root, me, s, VA, 0, 2, R | X).unwrap();
     k.put(root);
 }
@@ -2977,8 +2978,8 @@ fn unmapping_and_dying_give_the_writable_count_back() {
 fn arena_and_device_memory_are_never_executable() {
     let mut k = kernel_with_arena(256);
     let root = k.root();
-    let me = u64::from(silex_abi::INIT_SELF);
-    let arena = u64::from(silex_abi::INIT_DMA_ARENA);
+    let me = u64::from(basalte_abi::INIT_SELF);
+    let arena = u64::from(basalte_abi::INIT_DMA_ARENA);
     assert!(matches!(
         k.sys_memory_map(&root, me, arena, VA, 0, 1, R | X),
         Err(Error::NotSupported | Error::AccessDenied)
@@ -2997,7 +2998,7 @@ fn mappings_stay_sorted_and_the_one_past_max_mappings_is_exhausted() {
     let pp = k.sys_process_create(&root, 512, 1, 0, 0).unwrap();
     let p = k.process_of(&root, pp).unwrap();
     let m = k.sys_memory_create(&root, 1, 0, 0).unwrap();
-    let max = silex_uspace::MAX_MAPPINGS;
+    let max = basalte_uspace::MAX_MAPPINGS;
     // Dans l'ordre, sauf le début, le milieu et la fin, insérés ensuite :
     // insertions aux trois sortes de places (peu de glissements : Miri).
     let late = [0, max / 2, max - 1];
@@ -3072,7 +3073,7 @@ fn an_isolated_space_has_a_pair_of_roots_with_the_common_tree_in_its_user_view()
     assert_eq!(k.account(&cp).used, MIN_PROCESS_QUOTA + 1);
     assert!(k.user_view_ok(&cp));
     // Une projection écrit l'entrée de la racine dans les deux vues.
-    let me = u64::from(silex_abi::INIT_SELF);
+    let me = u64::from(basalte_abi::INIT_SELF);
     let m = k.sys_memory_create(&cp, 1, 0, 0).unwrap();
     assert_eq!(k.sys_memory_map(&cp, me, m, VA, 0, 1, R | W), Ok(()));
     touch(&mut k, &cp, VA, 1, R | W);
@@ -3158,12 +3159,12 @@ fn the_boot_image_is_read_only_memory_at_index_6() {
     let base = 0x40_0000;
     k.install_boot_image(base, 3).unwrap();
     let cap = k
-        .lookup(&root, u64::from(silex_abi::INIT_BOOT_IMAGE))
+        .lookup(&root, u64::from(basalte_abi::INIT_BOOT_IMAGE))
         .unwrap();
     assert_eq!(cap.otype, ObjectType::Memory);
     assert_eq!(cap.rights, Rights::READ | Rights::MAP);
-    let me = u64::from(silex_abi::INIT_SELF);
-    let six = u64::from(silex_abi::INIT_BOOT_IMAGE);
+    let me = u64::from(basalte_abi::INIT_SELF);
+    let six = u64::from(basalte_abi::INIT_BOOT_IMAGE);
     let va = 0x100_0000;
     assert_eq!(
         k.sys_memory_map(
@@ -3173,11 +3174,11 @@ fn the_boot_image_is_read_only_memory_at_index_6() {
             va,
             0,
             3,
-            silex_abi::ACCESS_READ | silex_abi::ACCESS_WRITE
+            basalte_abi::ACCESS_READ | basalte_abi::ACCESS_WRITE
         ),
         Err(Error::AccessDenied)
     );
-    k.sys_memory_map(&root, me, six, va, 0, 3, silex_abi::ACCESS_READ)
+    k.sys_memory_map(&root, me, six, va, 0, 3, basalte_abi::ACCESS_READ)
         .unwrap();
     let entry = k.translate(&root, va + 2 * PAGE).unwrap();
     assert_eq!(entry & PTE_ADDRESS, base + 2 * PAGE);
@@ -3195,7 +3196,7 @@ fn read_only_ram_is_sealed_from_birth_and_never_counts_a_writer() {
     let root = k.root();
     let base = 0x40_0000;
     k.install_boot_image(base, 4).unwrap();
-    let six = u64::from(silex_abi::INIT_BOOT_IMAGE);
+    let six = u64::from(basalte_abi::INIT_BOOT_IMAGE);
     let text = k
         .read_only_memory(
             &root,
@@ -3294,7 +3295,7 @@ fn frames_of(k: &Kernel<TestMachine>, root: &ProcessRef, h: u64) -> Vec<u64> {
     let src = k.source_of(k.lookup(root, h).unwrap().object);
     let height = k.r(src + M_HEIGHT) as u32;
     (0..k.r(src + M_PAGES))
-        .filter_map(|i| silex_memobj::lookup(&k.machine, src + M_ROOT, height, i))
+        .filter_map(|i| basalte_memobj::lookup(&k.machine, src + M_ROOT, height, i))
         .collect()
 }
 
@@ -3302,7 +3303,7 @@ fn frames_of(k: &Kernel<TestMachine>, root: &ProcessRef, h: u64) -> Vec<u64> {
 fn sealing_takes_every_page_and_seals_each_kernel_alias_until_the_frames_are_freed() {
     let mut k = kernel(256);
     let root = k.root();
-    let me = u64::from(silex_abi::INIT_SELF);
+    let me = u64::from(basalte_abi::INIT_SELF);
     let s = k.sys_memory_create(&root, 6, 0, 0).unwrap();
     // Une seule page projetée : le sceau prend les six.
     k.sys_memory_map(&root, me, s, VA, 2, 1, R | X).unwrap();
@@ -3339,7 +3340,7 @@ fn sealing_takes_every_page_and_seals_each_kernel_alias_until_the_frames_are_fre
 fn a_seal_the_kernel_cannot_finish_maps_nothing_and_resumes_later() {
     let mut k = kernel(256);
     let root = k.root();
-    let me = u64::from(silex_abi::INIT_SELF);
+    let me = u64::from(basalte_abi::INIT_SELF);
     let s = k.sys_memory_create(&root, 4, 0, 0).unwrap();
     k.machine.seal_budget = Some(2);
     assert_eq!(
@@ -3394,7 +3395,7 @@ fn a_seal_takes_at_most_512_pages_per_call_and_maps_nothing_until_done() {
     let pages = if cfg!(miri) { 600 } else { 1300 };
     let mut k = kernel(pages as usize + 64);
     let root = k.root();
-    let me = u64::from(silex_abi::INIT_SELF);
+    let me = u64::from(basalte_abi::INIT_SELF);
     let s = k.sys_memory_create(&root, pages, 0, 0).unwrap();
     let mut calls = 0;
     loop {
@@ -3431,7 +3432,7 @@ fn a_partly_sealed_memory_unseals_exactly_its_sealed_frames_at_death() {
     let pages = 700;
     let mut k = kernel(pages as usize + 128);
     let root = k.root();
-    let me = u64::from(silex_abi::INIT_SELF);
+    let me = u64::from(basalte_abi::INIT_SELF);
     let m = k.sys_memory_create(&root, pages, 0, 0).unwrap();
     k.sys_memory_map(&root, me, m, VA, 0, pages, R).unwrap();
     // Toutes les pages ont leur trame ; seules les 512 premières sont
@@ -3468,7 +3469,7 @@ fn protect_to_execute_seals_at_most_512_pages_per_call_across_memories() {
     let pages = 300;
     let mut k = kernel(2 * pages as usize + 128);
     let root = k.root();
-    let me = u64::from(silex_abi::INIT_SELF);
+    let me = u64::from(basalte_abi::INIT_SELF);
     for i in 0..2 {
         let m = k.sys_memory_create(&root, pages, 0, 0).unwrap();
         k.sys_memory_map(&root, me, m, VA + i * pages * PAGE, 0, pages, R)
@@ -3513,7 +3514,7 @@ fn protect_to_execute_seals_at_most_512_pages_per_call_across_memories() {
 fn the_teardown_serves_in_arrival_order_and_alternates_memories_and_processes() {
     let mut k = kernel(4096);
     let root = k.root();
-    let me = u64::from(silex_abi::INIT_SELF);
+    let me = u64::from(basalte_abi::INIT_SELF);
     let mut kids = Vec::new();
     for _ in 0..3 {
         let h = k.sys_process_create(&root, 256, 1, 0, 0).unwrap();
@@ -3578,7 +3579,7 @@ fn a_dying_memory_returns_its_frames_by_bounded_steps() {
     let mut k = kernel(pages as usize + 64);
     let root = k.root();
     let start = (k.account(&root), k.machine.free_frames());
-    let me = u64::from(silex_abi::INIT_SELF);
+    let me = u64::from(basalte_abi::INIT_SELF);
     let s = k.sys_memory_create(&root, pages, 0, 0).unwrap();
     k.sys_memory_map(&root, me, s, VA, 0, pages, R | W).unwrap();
     touch(&mut k, &root, VA, pages, R | W);
@@ -3622,7 +3623,7 @@ fn neighbouring_identical_mappings_are_merged_back() {
     let mut k = kernel(256);
     let root = k.root();
     let start = (k.account(&root), k.machine.free_frames());
-    let me = u64::from(silex_abi::INIT_SELF);
+    let me = u64::from(basalte_abi::INIT_SELF);
     let m = k.sys_memory_create(&root, 16, 0, 0).unwrap();
     let count = |k: &Kernel<TestMachine>| k.map_count(root.0);
     k.sys_memory_map(&root, me, m, VA, 0, 8, R | W).unwrap();
@@ -3643,7 +3644,7 @@ fn neighbouring_identical_mappings_are_merged_back() {
     let rounds = if cfg!(miri) {
         20
     } else {
-        silex_uspace::MAX_MAPPINGS + 8
+        basalte_uspace::MAX_MAPPINGS + 8
     };
     for _ in 0..rounds {
         k.sys_memory_protect(&root, me, VA + 3 * PAGE, 1, R | W)
@@ -3693,9 +3694,9 @@ fn neighbouring_identical_mappings_are_merged_back() {
 
 // ---- Fils : thread_create, files d'exécution (jalon 1.5, tâche 6) ----
 
-fn spec(entry: u64, stack: u64) -> silex_abi::ThreadSpec {
-    silex_abi::ThreadSpec {
-        version: silex_abi::THREAD_SPEC_VERSION,
+fn spec(entry: u64, stack: u64) -> basalte_abi::ThreadSpec {
+    basalte_abi::ThreadSpec {
+        version: basalte_abi::THREAD_SPEC_VERSION,
         entry,
         stack,
         ..Default::default()
@@ -3706,12 +3707,12 @@ fn spec(entry: u64, stack: u64) -> silex_abi::ThreadSpec {
 fn thread_create_validates_every_field_of_its_spec() {
     let mut k = kernel(256);
     let root = k.root();
-    let me = u64::from(silex_abi::INIT_SELF);
+    let me = u64::from(basalte_abi::INIT_SELF);
     let good = spec(VA, VA + 16 * PAGE);
-    let top = silex_uspace::USER_TOP;
+    let top = basalte_uspace::USER_TOP;
     let cases = [
         (
-            silex_abi::ThreadSpec { version: 2, ..good },
+            basalte_abi::ThreadSpec { version: 2, ..good },
             Error::InvalidArgument,
         ),
         (spec(0, VA), Error::InvalidArgument),
@@ -3721,28 +3722,28 @@ fn thread_create_validates_every_field_of_its_spec() {
         (spec(VA, top + 16), Error::InvalidArgument),
         (spec(VA, 0), Error::InvalidArgument),
         (
-            silex_abi::ThreadSpec {
+            basalte_abi::ThreadSpec {
                 fs_base: 0x0000_8000_0000_0000,
                 ..good
             },
             Error::InvalidArgument,
         ),
         (
-            silex_abi::ThreadSpec {
+            basalte_abi::ThreadSpec {
                 fs_base: u64::MAX,
                 ..good
             },
             Error::InvalidArgument,
         ),
         (
-            silex_abi::ThreadSpec {
+            basalte_abi::ThreadSpec {
                 handles: 7 << 32,
                 ..good
             },
             Error::InvalidArgument,
         ),
         (
-            silex_abi::ThreadSpec {
+            basalte_abi::ThreadSpec {
                 handles: 7 << 32,
                 end_bits: 1,
                 ..good
@@ -3750,14 +3751,14 @@ fn thread_create_validates_every_field_of_its_spec() {
             Error::InvalidHandle,
         ),
         (
-            silex_abi::ThreadSpec {
+            basalte_abi::ThreadSpec {
                 end_bits: 1,
                 ..good
             },
             Error::InvalidArgument,
         ),
         (
-            silex_abi::ThreadSpec {
+            basalte_abi::ThreadSpec {
                 handles: 0x7777,
                 ..good
             },
@@ -3774,7 +3775,7 @@ fn thread_create_validates_every_field_of_its_spec() {
     }
     assert_eq!(k.account(&root), before, "rien débité par un refus");
     // `fs_base` au sommet de la moitié basse : permis.
-    let tls = silex_abi::ThreadSpec {
+    let tls = basalte_abi::ThreadSpec {
         fs_base: 0x0000_7FFF_FFFF_F000,
         ..good
     };
@@ -3819,10 +3820,10 @@ fn thread_create_needs_map_on_itself_and_manage_on_another_process() {
 fn a_message_buffer_is_held_with_its_page_until_the_thread_ends() {
     let mut k = kernel(256);
     let root = k.root();
-    let me = u64::from(silex_abi::INIT_SELF);
+    let me = u64::from(basalte_abi::INIT_SELF);
     let m = k.sys_memory_create(&root, 2, 0, 0).unwrap();
     let ro = k.sys_memory_derive(&root, m, 0, 2, READ | MAP, 0).unwrap();
-    let with = |h: u64, page: u64| silex_abi::ThreadSpec {
+    let with = |h: u64, page: u64| basalte_abi::ThreadSpec {
         handles: h,
         message_page: page,
         ..spec(VA, VA + 16 * PAGE)
@@ -3954,7 +3955,7 @@ fn threads_are_elected_by_band_then_arrival_and_a_dying_process_never_runs() {
     assert_eq!(k.r(p2.0 + P_THREADS), 0);
     assert_eq!(k.thread_pick(0), None);
     // La racine ne meurt jamais par ce chemin.
-    let me = u64::from(silex_abi::INIT_SELF);
+    let me = u64::from(basalte_abi::INIT_SELF);
     let (rh, rt) = k
         .sys_thread_create(&root, me, &spec(VA, VA + 16 * PAGE), 64)
         .unwrap();
@@ -3981,7 +3982,7 @@ fn threads_are_elected_by_band_then_arrival_and_a_dying_process_never_runs() {
 fn thread_set_tls_refuses_a_non_canonical_or_kernel_base() {
     let mut k = kernel(256);
     let root = k.root();
-    let me = u64::from(silex_abi::INIT_SELF);
+    let me = u64::from(basalte_abi::INIT_SELF);
     let (h, t) = k
         .sys_thread_create(&root, me, &spec(VA, VA + 16 * PAGE), 64)
         .unwrap();
@@ -3997,7 +3998,7 @@ fn thread_set_tls_refuses_a_non_canonical_or_kernel_base() {
 
 /// Trois fils du processus racine, pour les attentes.
 fn three_threads(k: &mut Kernel<TestMachine>, root: &ProcessRef) -> Vec<(u64, ThreadRef)> {
-    let me = u64::from(silex_abi::INIT_SELF);
+    let me = u64::from(basalte_abi::INIT_SELF);
     (0..3)
         .map(|_| {
             k.sys_thread_create(root, me, &spec(VA, VA + 16 * PAGE), 64)
@@ -4062,14 +4063,14 @@ fn notify_and_wait_serve_waiters_in_order_of_arrival_with_all_bits_present() {
     k.put(root);
 }
 
-const SUCCESS_CODE: u64 = silex_abi::SUCCESS;
+const SUCCESS_CODE: u64 = basalte_abi::SUCCESS;
 
 #[test]
 fn a_deadline_is_never_served_early_and_at_most_one_tick_late() {
     let mut k = kernel(256);
     let root = k.root();
     let n = k.sys_notification_create(&root).unwrap();
-    let tick = silex_sched::TICK_NS;
+    let tick = basalte_sched::TICK_NS;
     let mut threads = three_threads(&mut k, &root);
     let ids: Vec<u64> = threads.iter().map(|(_, t)| t.0).collect();
     // Échéances : 3,5 battements, 7 battements pile, pas d'échéance.
@@ -4140,7 +4141,7 @@ fn deadlines_armed_tells_whether_a_wheel_of_the_core_holds_a_deadline() {
     k.thread_block(0, forever, b);
     assert!(!k.deadlines_armed(0), "aucune échéance inscrite");
     let (_, timed) = threads.remove(0);
-    let Ok(Waited::Block(b)) = k.sys_wait(&root, n, 2 * silex_sched::TICK_NS) else {
+    let Ok(Waited::Block(b)) = k.sys_wait(&root, n, 2 * basalte_sched::TICK_NS) else {
         panic!("attente attendue");
     };
     k.thread_block(0, timed, b);
@@ -4165,7 +4166,7 @@ fn system_stats_needs_read_on_an_interrupt_root_and_a_served_cpu() {
     let mut k = kernel(256);
     let root = k.root();
     k.install_interrupt_root(33, 35, 0).unwrap();
-    let irq_root = u64::from(silex_abi::INIT_INTERRUPT_ROOT);
+    let irq_root = u64::from(basalte_abi::INIT_INTERRUPT_ROOT);
     assert_eq!(k.sys_system_stats(&root, irq_root, 0), Ok(()));
     assert_eq!(
         k.sys_system_stats(&root, irq_root, 1),
@@ -4233,7 +4234,7 @@ fn after_a_call_a_thread_resumes_yields_or_ends_and_ending_comes_first() {
     let (_, urgent) = k
         .sys_thread_create(
             &root,
-            u64::from(silex_abi::INIT_SELF),
+            u64::from(basalte_abi::INIT_SELF),
             &spec(VA, VA + 16 * PAGE),
             64,
         )
@@ -4256,10 +4257,10 @@ fn after_a_call_a_thread_resumes_yields_or_ends_and_ending_comes_first() {
 fn a_thread_signals_its_end_notification_when_it_finishes() {
     let mut k = kernel(256);
     let root = k.root();
-    let me = u64::from(silex_abi::INIT_SELF);
+    let me = u64::from(basalte_abi::INIT_SELF);
     let n = k.sys_notification_create(&root).unwrap();
     let recv = k.sys_handle_duplicate(&root, n, RECEIVE, 0, 0).unwrap();
-    let with_end = |h: u64, bits: u64| silex_abi::ThreadSpec {
+    let with_end = |h: u64, bits: u64| basalte_abi::ThreadSpec {
         handles: h << 32,
         end_bits: bits,
         ..spec(VA, VA + 16 * PAGE)
@@ -4415,7 +4416,7 @@ fn a_dead_process_signals_its_end_notification_once_its_quota_is_back() {
     }
     k.put(cp);
     // Un fil de la racine attend la fin.
-    let me = u64::from(silex_abi::INIT_SELF);
+    let me = u64::from(basalte_abi::INIT_SELF);
     let (wh, w) = k
         .sys_thread_create(&root, me, &spec(VA, VA + 16 * PAGE), 64)
         .unwrap();
@@ -4482,7 +4483,7 @@ fn the_threads_of_a_dying_process_leave_their_queue_and_their_wait() {
     }
     // Le premier attend avec échéance, le second sans, le troisième est en
     // file.
-    for deadline in [5 * silex_sched::TICK_NS, NO_DEADLINE] {
+    for deadline in [5 * basalte_sched::TICK_NS, NO_DEADLINE] {
         let t = k.thread_pick(0).unwrap();
         let Ok(Waited::Block(b)) = k.sys_wait(&cp, n, deadline) else {
             panic!("attente attendue");
@@ -4678,7 +4679,10 @@ fn a_notification_skips_the_waiters_of_a_dying_process() {
     k.sys_notify(&root, 0, n, 0b101).unwrap();
     let t = k.thread_pick(0).expect("le fil vivant réveillé");
     assert_eq!(t.0, tb[0]);
-    assert_eq!(k.thread_take_result(&t), Some((silex_abi::SUCCESS, 0b101)));
+    assert_eq!(
+        k.thread_take_result(&t),
+        Some((basalte_abi::SUCCESS, 0b101))
+    );
     k.thread_finished(t);
     for h in [a, b, n] {
         k.sys_handle_close(&root, h).unwrap();
@@ -4707,7 +4711,7 @@ fn bits_left_past_the_skip_bound_reach_the_live_waiter_at_the_teardown() {
         .thread_pick(0)
         .expect("le fil vivant réveillé par le démontage");
     assert_eq!(t.0, tb[0]);
-    assert_eq!(k.thread_take_result(&t), Some((silex_abi::SUCCESS, 0b11)));
+    assert_eq!(k.thread_take_result(&t), Some((basalte_abi::SUCCESS, 0b11)));
     k.thread_finished(t);
     for h in [a, b, n] {
         k.sys_handle_close(&root, h).unwrap();
@@ -4727,7 +4731,7 @@ fn bits_left_past_the_skip_bound_reach_the_live_waiter_when_the_dying_head_times
     let mut k = kernel(4096);
     let root = k.root();
     let n = k.sys_notification_create(&root).unwrap();
-    let deadline = 5 * silex_sched::TICK_NS;
+    let deadline = 5 * basalte_sched::TICK_NS;
     let (a, _) = waiting_child(&mut k, &root, n, SIGNAL_SKIP as usize + 1, deadline);
     let (b, tb) = waiting_child(&mut k, &root, n, 1, NO_DEADLINE);
     k.sys_process_kill(&root, a).unwrap();
@@ -4739,7 +4743,10 @@ fn bits_left_past_the_skip_bound_reach_the_live_waiter_when_the_dying_head_times
         .thread_pick(0)
         .expect("le fil vivant réveillé à la sortie du fil échu");
     assert_eq!(t.0, tb[0]);
-    assert_eq!(k.thread_take_result(&t), Some((silex_abi::SUCCESS, 0b110)));
+    assert_eq!(
+        k.thread_take_result(&t),
+        Some((basalte_abi::SUCCESS, 0b110))
+    );
     k.thread_finished(t);
     for h in [a, b, n] {
         k.sys_handle_close(&root, h).unwrap();
@@ -4756,7 +4763,7 @@ fn a_waiter_leaving_by_its_deadline_hands_the_kept_bits_to_the_next_one() {
     let mut k = kernel(4096);
     let root = k.root();
     let n = k.sys_notification_create(&root).unwrap();
-    let deadline = 5 * silex_sched::TICK_NS;
+    let deadline = 5 * basalte_sched::TICK_NS;
     let (a, _) = waiting_child(&mut k, &root, n, SIGNAL_SKIP as usize + 2, deadline);
     let (b, tb) = waiting_child(&mut k, &root, n, 1, NO_DEADLINE);
     k.sys_process_kill(&root, a).unwrap();
@@ -4770,7 +4777,7 @@ fn a_waiter_leaving_by_its_deadline_hands_the_kept_bits_to_the_next_one() {
         }
         k.thread_finished(t);
     }
-    assert_eq!(seen, Some((silex_abi::SUCCESS, 0b1)));
+    assert_eq!(seen, Some((basalte_abi::SUCCESS, 0b1)));
     for h in [a, b, n] {
         k.sys_handle_close(&root, h).unwrap();
     }
@@ -4788,7 +4795,7 @@ fn a_tick_wakes_at_most_wake_step_threads() {
     let root = k.root();
     let n = k.sys_notification_create(&root).unwrap();
     let count = WAKE_STEP as usize + 36;
-    let (child, ts) = waiting_child(&mut k, &root, n, count, 5 * silex_sched::TICK_NS);
+    let (child, ts) = waiting_child(&mut k, &root, n, count, 5 * basalte_sched::TICK_NS);
     let mut woken = Vec::new();
     for tick in [5, 6] {
         k.thread_tick(0, tick);
@@ -5045,7 +5052,7 @@ fn budgeted(
 fn process_set_budget_needs_manage_a_created_process_bounds_and_an_unlimited_caller() {
     let mut k = kernel(512);
     let root = k.root();
-    let me = u64::from(silex_abi::INIT_SELF);
+    let me = u64::from(basalte_abi::INIT_SELF);
     let c = k.sys_process_create(&root, 128, 1, 0, 0).unwrap();
     let set = |k: &mut Kernel<TestMachine>, caller: &ProcessRef, h: u64, time: u64, period: u64| {
         k.sys_process_set_budget(caller, 0, h, time, period)
@@ -5339,7 +5346,7 @@ fn serve_tick_reports_the_expired_threads_left_by_the_wake_bound() {
     let root = k.root();
     let n = k.sys_notification_create(&root).unwrap();
     let count = WAKE_STEP as usize + 1;
-    let (child, _) = waiting_child(&mut k, &root, n, count, 5 * silex_sched::TICK_NS);
+    let (child, _) = waiting_child(&mut k, &root, n, count, 5 * basalte_sched::TICK_NS);
     assert!(k.serve_tick(0, 5), "un échu reste : pas de repos");
     assert!(!k.serve_tick(0, 5), "tout servi");
     while let Some(t) = k.thread_pick(0) {
@@ -5380,7 +5387,7 @@ fn budgets_read_the_served_tick_even_when_the_wheel_stops_early() {
         &root,
         n,
         WAKE_STEP as usize + 1,
-        11 * silex_sched::TICK_NS,
+        11 * basalte_sched::TICK_NS,
     );
     k.thread_tick(0, 11);
     assert!(!k.thread_exhausted(0, t.0), "période suivante");
@@ -5880,7 +5887,7 @@ fn futex_wait_checks_address_and_value_before_any_wait() {
         wait(&mut k, VA + 2, 0, NO_DEADLINE, 0),
         (Err(Error::InvalidArgument), false)
     );
-    let (min, top) = (silex_uspace::USER_MIN, silex_uspace::USER_TOP);
+    let (min, top) = (basalte_uspace::USER_MIN, basalte_uspace::USER_TOP);
     for addr in [0, min - 4, top - 2, top, 1 << 63, u64::MAX - 3] {
         let (r, read) = wait(&mut k, addr, 0, NO_DEADLINE, 0);
         assert!(!read, "{addr:#x} lu");
@@ -5941,7 +5948,7 @@ fn futex_wait_checks_address_and_value_before_any_wait() {
 fn futex_wake_serves_one_exact_key_in_order_of_arrival() {
     let mut k = kernel(512);
     let root = k.root();
-    let me = u64::from(silex_abi::INIT_SELF);
+    let me = u64::from(basalte_abi::INIT_SELF);
     let other = colliding(2)[1];
     let mut ts = threads_of(&mut k, &root, me, 4);
     let ids: Vec<u64> = ts.iter().map(|t| t.0).collect();
@@ -5980,7 +5987,7 @@ fn futex_wake_serves_one_exact_key_in_order_of_arrival() {
 fn futex_wake_takes_at_most_64_threads_per_call() {
     let mut k = kernel(2048);
     let root = k.root();
-    let me = u64::from(silex_abi::INIT_SELF);
+    let me = u64::from(basalte_abi::INIT_SELF);
     let n = FUTEX_STEP + 6;
     for t in threads_of(&mut k, &root, me, n as usize) {
         futex_block(&mut k, &root, t, VA, NO_DEADLINE);
@@ -5999,7 +6006,7 @@ fn futex_wake_takes_at_most_64_threads_per_call() {
 fn a_bucket_is_walked_at_most_64_keys_per_call_and_resumes() {
     let mut k = kernel(2048);
     let root = k.root();
-    let me = u64::from(silex_abi::INIT_SELF);
+    let me = u64::from(basalte_abi::INIT_SELF);
     let n = FUTEX_STEP as usize + 6;
     let addrs = colliding(n + 1);
     for (t, &addr) in threads_of(&mut k, &root, me, n).into_iter().zip(&addrs) {
@@ -6080,8 +6087,8 @@ fn a_bucket_is_walked_at_most_64_keys_per_call_and_resumes() {
 fn a_futex_deadline_takes_the_thread_out_of_its_key() {
     let mut k = kernel(512);
     let root = k.root();
-    let me = u64::from(silex_abi::INIT_SELF);
-    let tick = silex_sched::TICK_NS;
+    let me = u64::from(basalte_abi::INIT_SELF);
+    let tick = basalte_sched::TICK_NS;
     let mut ts = threads_of(&mut k, &root, me, 3);
     let ids: Vec<u64> = ts.iter().map(|t| t.0).collect();
     // Le fil de tête échoit, puis celui du milieu d'une autre clé.
@@ -6118,7 +6125,7 @@ fn futex_keys_belong_to_one_process_and_die_with_it() {
     let mut k = kernel(1024);
     let root = k.root();
     let start = (k.account(&root), k.machine.free_frames());
-    let me = u64::from(silex_abi::INIT_SELF);
+    let me = u64::from(basalte_abi::INIT_SELF);
     let h = k.sys_process_create(&root, 64, 1, 0, 0).unwrap();
     k.sys_process_start(&root, 0, h).unwrap();
     let p = k.process_of(&root, h).unwrap();
@@ -6190,8 +6197,8 @@ fn interleaved_bucket_walks_keep_one_sorted_key_per_address_and_arrival_order() 
     };
     let mut k = kernel(frames);
     let root = k.root();
-    let me = u64::from(silex_abi::INIT_SELF);
-    let tick = silex_sched::TICK_NS;
+    let me = u64::from(basalte_abi::INIT_SELF);
+    let tick = basalte_sched::TICK_NS;
     let addrs = colliding(keys);
     let mut rng = Rng(0xF07E);
     let mut idle: Vec<ThreadRef> = threads_of(&mut k, &root, me, threads);
@@ -6315,13 +6322,13 @@ struct Actor {
 fn wheel_threads(k: &Kernel<TestMachine>) -> Vec<u64> {
     let wheel = &k.wheels[0];
     let mut found = Vec::new();
-    for slot in 0..silex_sched::WHEEL_SLOTS {
+    for slot in 0..basalte_sched::WHEEL_SLOTS {
         let (mut t, mut prev) = (wheel.head(slot), 0);
         while t != 0 {
             assert_eq!(k.r(t + T_STATE), TS_WAITING, "fil de la roue en attente");
             let deadline = k.r(t + T_DEADLINE);
             assert_eq!(
-                deadline % silex_sched::WHEEL_SLOTS,
+                deadline % basalte_sched::WHEEL_SLOTS,
                 slot,
                 "case de l'échéance"
             );
@@ -6476,7 +6483,7 @@ fn interleave_thread(k: &mut Kernel<TestMachine>, root: &ProcessRef, p: u64, tar
 
 /// Échéance des fils de la foule ajoutés au battement `tick`.
 fn crowd_deadline(tick: u64, pick: usize) -> u64 {
-    (tick + 3 + (pick >> 40) as u64 % 4) * silex_sched::TICK_NS
+    (tick + 3 + (pick >> 40) as u64 % 4) * basalte_sched::TICK_NS
 }
 
 /// La foule `a` est tuée si elle vit et a plus de [`SIGNAL_SKIP`] fils,
@@ -6502,7 +6509,7 @@ fn kill_crowd(
     }
     // Un fil vivant de la racine attend derrière la foule, à l'échéance
     // des derniers fils de la foule (même battement) ou sans échéance.
-    let me = u64::from(silex_abi::INIT_SELF);
+    let me = u64::from(basalte_abi::INIT_SELF);
     if let Ok((th, t)) = k.sys_thread_create(root, me, &spec(VA, VA + 16 * PAGE), 64) {
         k.sys_handle_close(root, th).unwrap();
         let deadline = if (pick >> 5) & 1 == 0 {
@@ -6558,7 +6565,7 @@ fn interleave(seed: u64, steps: usize, crowd: bool) -> Exercised {
     ];
     let objs = notifs.map(|h| k.lookup(&root, h).unwrap().object);
     let crowd_notif = (notifs[0], objs[0]);
-    let me = u64::from(silex_abi::INIT_SELF);
+    let me = u64::from(basalte_abi::INIT_SELF);
     // Les acteurs remplacés restent (leurs fils peuvent encore être élus
     // ou attendre) ; `children` désigne les trois enfants du moment.
     let mut actors = Vec::from([Actor {
@@ -6614,7 +6621,7 @@ fn interleave(seed: u64, steps: usize, crowd: bool) -> Exercised {
                     let deadline = match pick % 3 {
                         0 => 0,
                         1 => NO_DEADLINE,
-                        _ => (tick + 1 + (pick >> 2) as u64 % 4) * silex_sched::TICK_NS,
+                        _ => (tick + 1 + (pick >> 2) as u64 % 4) * basalte_sched::TICK_NS,
                     };
                     match k.sys_wait(&a.p, a.notifs[(pick >> 4) & 1], deadline) {
                         Ok(Waited::Block(b)) => {

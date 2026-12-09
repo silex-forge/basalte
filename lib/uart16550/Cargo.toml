@@ -1,5 +1,5 @@
 [package]
-name = "silex-uart16550"
+name = "basalte-uart16550"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

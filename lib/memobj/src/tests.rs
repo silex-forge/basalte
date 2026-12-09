@@ -3,8 +3,8 @@ extern crate std;
 use std::collections::BTreeSet;
 use std::vec::Vec;
 
-use silex_slab::sim::SimMachine;
-use silex_slab::{FrameSource, PhysMem};
+use basalte_slab::sim::SimMachine;
+use basalte_slab::{FrameSource, PhysMem};
 
 use super::*;
 
@@ -235,7 +235,7 @@ fn too_many_disjoint_exclusions_are_refused() {
 
 #[test]
 fn an_access_needs_read_and_may_write_or_execute() {
-    use silex_abi::{ACCESS_EXECUTE as X, ACCESS_READ as R, ACCESS_WRITE as W};
+    use basalte_abi::{ACCESS_EXECUTE as X, ACCESS_READ as R, ACCESS_WRITE as W};
     assert_eq!(check_access(R), Ok(()));
     assert_eq!(check_access(R | W), Ok(()));
     assert_eq!(check_access(0), Err(Error::InvalidArgument));
@@ -244,21 +244,21 @@ fn an_access_needs_read_and_may_write_or_execute() {
     assert_eq!(check_access(R | X), Ok(()));
     assert_eq!(check_access(R | W | X), Ok(()));
     assert_eq!(check_access(X), Err(Error::InvalidArgument));
-    assert_eq!(rights_of_access(R), silex_abi::Rights::READ);
+    assert_eq!(rights_of_access(R), basalte_abi::Rights::READ);
     assert_eq!(
         rights_of_access(R | W),
-        silex_abi::Rights::READ | silex_abi::Rights::WRITE
+        basalte_abi::Rights::READ | basalte_abi::Rights::WRITE
     );
 }
 
 #[test]
 fn a_user_page_entry_is_present_user_executable_only_when_asked_and_carries_its_cache_mode() {
-    use silex_abi::{ACCESS_EXECUTE as X, ACCESS_READ as R, ACCESS_WRITE as W};
+    use basalte_abi::{ACCESS_EXECUTE as X, ACCESS_READ as R, ACCESS_WRITE as W};
     let f = 0x1234_5000;
     // P (0), U (2) toujours ; W (1) et NX (63) selon l'accès.
     assert_eq!(pte(f, R, Cache::WriteBack), f | 1 | 4 | 1 << 63);
     assert_eq!(pte(f, R | W, Cache::WriteBack), f | 1 | 2 | 4 | 1 << 63);
-    // Exécutable : sans NX (le sceau de `silex-cap` exclut W et X ensemble).
+    // Exécutable : sans NX (le sceau de `basalte-cap` exclut W et X ensemble).
     assert_eq!(pte(f, R | X, Cache::WriteBack), f | 1 | 4);
     // UC : PCD (4) et PWT (3), entrée 3 de la PAT.
     assert_eq!(pte(f, R, Cache::Uncached), f | 1 | 4 | 8 | 16 | 1 << 63);
@@ -280,7 +280,7 @@ fn a_user_page_entry_is_present_user_executable_only_when_asked_and_carries_its_
 
 #[test]
 fn a_user_range_is_aligned_inside_the_user_half_without_overflow() {
-    use silex_abi::{USER_END, USER_START};
+    use basalte_abi::{USER_END, USER_START};
     assert_eq!(user_range(USER_START, 1), Ok(USER_START + 4096));
     assert_eq!(user_range(USER_END - 4096, 1), Ok(USER_END));
     assert_eq!(user_range(USER_END - 4096, 2), Err(Error::InvalidArgument));
@@ -290,7 +290,7 @@ fn a_user_range_is_aligned_inside_the_user_half_without_overflow() {
     );
     assert_eq!(user_range(USER_START + 1, 1), Err(Error::InvalidArgument));
     assert_eq!(user_range(USER_START, 0), Err(Error::InvalidArgument));
-    let max = silex_abi::MAX_MAP_PAGES;
+    let max = basalte_abi::MAX_MAP_PAGES;
     assert_eq!(user_range(USER_START, max), Ok(USER_START + max * 4096));
     // Sans borne de longueur (jalon 1.5) : le travail est borné par appel,
     // pas la plage.

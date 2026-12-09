@@ -1,5 +1,5 @@
 [package]
-name = "silex-frame-alloc"
+name = "basalte-frame-alloc"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -10,8 +10,8 @@ publish = false
 
 [dependencies]
 # Constantes de la machine (`PAGE_SIZE`) et adresses typées.
-silex-arch = { path = "../arch" }
-silex-paging = { path = "../paging" }
+basalte-arch = { path = "../arch" }
+basalte-paging = { path = "../paging" }
 
 [lints]
 workspace = true

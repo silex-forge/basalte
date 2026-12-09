@@ -1,4 +1,4 @@
-//! Bibliothèque minimale des programmes de Silex (jalon 1.5) : point
+//! Bibliothèque minimale des programmes lancés par Basalte (jalon 1.5) : point
 //! d'entrée `_start`, enveloppes des appels système en `asm!`, panique
 //! terminée par `process_exit(EXIT_PANIC)`.
 //!
@@ -7,7 +7,7 @@
 //! et `r11` ; retour dans `rax` (0 ou code d'erreur), résultats dans
 //! `rdi`, `rsi`, `rdx`, `r10`, `r8`, `r9`.
 //!
-//! Un programme définit `silex_main(arg: u64, messages: u64) -> !` (le
+//! Un programme définit `basalte_main(arg: u64, messages: u64) -> !` (le
 //! second mot : `rsi`, adresse du tampon de messages du fil initial
 //! d'`init`, 0 ailleurs), appelé par `_start` avec les mots reçus du
 //! noyau.
@@ -16,7 +16,7 @@
 use core::arch::{asm, global_asm};
 use core::sync::atomic::AtomicU32;
 
-pub use silex_abi::{
+pub use basalte_abi::{
     ACCESS_EXECUTE, ACCESS_READ, ACCESS_WRITE, CACHE_UNCACHED, CACHE_WRITE_COMBINING, CAUSE_EXITED,
     CAUSE_FAULT, CAUSE_KILLED, DUPLICATE_SET_TAG, EXIT_KILLED, EXIT_PANIC, Error, FUTEX_AGAIN,
     FUTEX_STEP, INIT_DMA_ARENA, INIT_INTERRUPT_ROOT, INIT_SELF, ObjectType, PROCESS_CREATED,
@@ -31,7 +31,7 @@ global_asm!(
     // Pile alignée sur 16 octets par le noyau ; `call` en pousse 8, comme
     // l'attend l'ABI System V à l'entrée d'une fonction.
     "xor ebp, ebp",
-    "call silex_main",
+    "call basalte_main",
     "ud2",
     ".popsection",
 );
@@ -49,7 +49,7 @@ impl Raw {
     /// `Ok(rdi)` si `rax` vaut 0, l'erreur sinon (code inconnu :
     /// `InvalidArgument`).
     pub fn result(self) -> Result<u64, Error> {
-        if self.rax == silex_abi::SUCCESS {
+        if self.rax == basalte_abi::SUCCESS {
             Ok(self.rdi)
         } else {
             Err(Error::from_code(self.rax).unwrap_or(Error::InvalidArgument))

@@ -15,15 +15,15 @@
 
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-use silex_abi::{
+use basalte_abi::{
     ACCESS_EXECUTE, ACCESS_READ, ACCESS_WRITE, Error, IndexClamp, SUCCESS, Syscall, ThreadSpec,
 };
-use silex_boot_info::PHYS_OFFSET;
-use silex_cap::{
+use basalte_boot_info::PHYS_OFFSET;
+use basalte_cap::{
     AfterCall, Blocker, End, Kernel, Message, ProcessRef, Received, ThreadRef, Waited,
 };
-use silex_paging::PhysAddr;
-use silex_trap::{TIMER_VECTOR, TrapFrame, USER_CODE_SELECTOR, USER_DATA_SELECTOR};
+use basalte_paging::PhysAddr;
+use basalte_trap::{TIMER_VECTOR, TrapFrame, USER_CODE_SELECTOR, USER_DATA_SELECTOR};
 
 use crate::entry::{self, SYSCALL_VECTOR};
 use crate::objects::KernelMachine;
@@ -42,7 +42,7 @@ const _: () = assert!((Syscall::ALL[Syscall::ALL.len() - 1] as usize) < SYSCALL_
 const PAGE_FAULT: u64 = 14;
 
 /// Cœur de ce répartiteur : ses files sont celles de l'indice `CPU` de
-/// `silex-cap`. Un seul jusqu'au jalon 1.8, qui le lira dans le bloc par
+/// `basalte-cap`. Un seul jusqu'au jalon 1.8, qui le lira dans le bloc par
 /// cœur (sans `GS` dans l'anneau 0).
 const CPU: usize = 0;
 
@@ -60,7 +60,7 @@ static RUN_TSC: AtomicU64 = AtomicU64::new(0);
 fn charge(k: &mut Kernel<KernelMachine>, t: &ThreadRef) {
     let now = cpu::rdtsc();
     let cycles = now.wrapping_sub(RUN_TSC.swap(now, Ordering::Relaxed));
-    let ns = silex_sched::elapsed_ns(0, cycles, wallclock::tsc_hz());
+    let ns = basalte_sched::elapsed_ns(0, cycles, wallclock::tsc_hz());
     k.thread_charge(CPU, t, cycles, ns);
 }
 
@@ -220,7 +220,7 @@ fn tick(f: &mut TrapFrame) -> ! {
 /// l'instant monotone présent (une échéance du battement `n` est servie
 /// quand `n` ≤ ce battement, donc jamais en avance).
 fn now_tick() -> u64 {
-    wallclock::monotonic_ns() / silex_sched::TICK_NS
+    wallclock::monotonic_ns() / basalte_sched::TICK_NS
 }
 
 /// Temps de repos du cœur 0, en cycles du TSC (par cœur au jalon 1.8).
@@ -228,7 +228,7 @@ static IDLE_TSC: AtomicU64 = AtomicU64::new(0);
 
 /// Temps de repos du cœur 0 en nanosecondes (`system_stats`).
 pub fn idle_ns() -> u64 {
-    silex_sched::elapsed_ns(0, IDLE_TSC.load(Ordering::Relaxed), wallclock::tsc_hz())
+    basalte_sched::elapsed_ns(0, IDLE_TSC.load(Ordering::Relaxed), wallclock::tsc_hz())
 }
 
 /// Repos du cœur 0 finis par un battement de la minuterie reçu dans
@@ -464,7 +464,7 @@ fn syscall(f: &mut TrapFrame) -> ! {
             .map(|()| 0),
         Some(Syscall::ProcessKill) => k.sys_process_kill(&caller, f.rdi).map(|()| 0),
         Some(Syscall::ProcessStatus) => k.sys_process_status(&caller, f.rdi).map(|s| {
-            let ns = silex_sched::elapsed_ns(0, s.cpu_cycles, wallclock::tsc_hz());
+            let ns = basalte_sched::elapsed_ns(0, s.cpu_cycles, wallclock::tsc_hz());
             (f.rsi, f.rdx, f.r10, f.r8, f.r9) = (s.code, s.used, s.limit, ns, s.budget_waits);
             s.state
         }),
@@ -474,7 +474,7 @@ fn syscall(f: &mut TrapFrame) -> ! {
         Some(Syscall::ClockNow) => clock_now(f.rdi),
         Some(Syscall::SystemStats) => k.sys_system_stats(&caller, f.rdi, f.rsi).map(|()| {
             let (free, total) = frames::counts();
-            (f.rsi, f.rdx, f.r10) = (total, idle_ns(), silex_cap::CPUS as u64);
+            (f.rsi, f.rdx, f.r10) = (total, idle_ns(), basalte_cap::CPUS as u64);
             (f.r8, f.r9) = (IDLE_TIMER_WAKES.load(Ordering::Relaxed), k.reap_steps(CPU));
             free
         }),
@@ -570,7 +570,7 @@ fn syscall(f: &mut TrapFrame) -> ! {
         }
         // Appels des jalons suivants (conception, 4.4) : révocation et
         // liaisons (1.6, tâches suivantes), affinité (1.8). Liste fermée : un appel ajouté à
-        // `silex-abi` ne compile pas tant qu'il n'est pas rangé ici ou servi.
+        // `basalte-abi` ne compile pas tant qu'il n'est pas rangé ici ou servi.
         Some(
             Syscall::ProcessSetCpus
             | Syscall::EndpointRevoke
@@ -643,7 +643,7 @@ fn ensure_alive() {
 }
 
 /// `thread_create(proc, spec)` (28) : la `ThreadSpec` est copiée de
-/// l'appelant, validée par `silex-cap` ; le cadre du fil reçoit `entry`,
+/// l'appelant, validée par `basalte-cap` ; le cadre du fil reçoit `entry`,
 /// `stack`, `arg` dans `rdi` et les sélecteurs de l'anneau 3, sa zone
 /// XSAVE l'état initial ; il entre en file. Rend sa poignée.
 fn thread_create(
@@ -706,7 +706,7 @@ fn debug_write(
     if len > DEBUG_WRITE_MAX {
         return Err(Error::InvalidArgument);
     }
-    silex_uspace::user_range(src, len).ok_or(Error::BadAddress)?;
+    basalte_uspace::user_range(src, len).ok_or(Error::BadAddress)?;
     let mut chunk = [0u8; 128];
     let mut done = 0;
     while done < len {
@@ -729,4 +729,4 @@ fn debug_write(
 /// `TEST_BUILD_MARKER`) : `dist` refuse tout binaire qui la porte.
 #[cfg(feature = "debug-syscalls")]
 #[used]
-static DEBUG_BUILD: [u8; 32] = *b"SILEX-TEST-BUILD: debug syscalls";
+static DEBUG_BUILD: [u8; 34] = *b"BASALTE-TEST-BUILD: debug syscalls";

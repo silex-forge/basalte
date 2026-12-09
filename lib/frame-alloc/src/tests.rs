@@ -1,8 +1,8 @@
 use std::vec;
 use std::vec::Vec;
 
-use silex_arch::PAGE_SIZE;
-use silex_paging::PhysAddr;
+use basalte_arch::PAGE_SIZE;
+use basalte_paging::PhysAddr;
 
 use crate::{
     Bootstrap, FrameAllocator, FrameError, FrameMeta, FrameRange, MAX_ORDER, ORDERS, plan_bootstrap,

@@ -1,20 +1,20 @@
 [package]
-name = "silex-memobj"
+name = "basalte-memobj"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
-description = "Objets Memory du noyau Silex : genres, dérivation, modes de cache, liste de pages en arbre, exclusions de la racine des périphériques (no_std)"
+description = "Objets Memory du noyau Basalte : genres, dérivation, modes de cache, liste de pages en arbre, exclusions de la racine des périphériques (no_std)"
 publish = false
 
 [dependencies]
 # Codes d'erreur ; mémoire vue par mots et trames.
-silex-abi = { path = "../abi" }
-silex-slab = { path = "../slab" }
+basalte-abi = { path = "../abi" }
+basalte-slab = { path = "../slab" }
 
 [dev-dependencies]
-silex-slab = { path = "../slab", features = ["sim"] }
+basalte-slab = { path = "../slab", features = ["sim"] }
 
 [lints]
 workspace = true

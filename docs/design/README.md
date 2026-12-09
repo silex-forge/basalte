@@ -3,7 +3,7 @@
 Date : 2026-12-07 · Statut : approuvé le 2026-12-08 · Conception
 d'ensemble (qui fait foi) :
 [`2026-12-07-silex-os-design.md`](2026-12-07-silex-os-design.md) ·
-Charte visuelle : [`desktop/charte.md`](desktop/charte.md)
+Charte visuelle : dépôt Silex, `docs/design/desktop/charte.md`
 
 Ces documents précisent les étapes qui suivent le noyau, assez pour
 qu'on en tire les plans des jalons sans revenir demander une décision.
@@ -11,16 +11,21 @@ Ils sont écrits selon les **priorités du propriétaire, dans l'ordre :
 sécurité, performance, légèreté, qualité, stabilité, beauté** ; quand
 deux s'opposent, la première l'emporte et la décision le dit.
 
+Dans le dépôt Basalte (le noyau), cet index est gardé pour ses décisions
+transversales et pour les ajouts au noyau (N1 à N19) que les étapes 2 à 7
+demandent ; les documents d'étape eux-mêmes et la charte du bureau sont
+dans le dépôt Silex (https://github.com/yrbane/silex), `docs/design/`.
+
 ## 1. Documents
 
 | Étape | Document | Ce qu'on voit à la fin | Versions |
 |---|---|---|---|
-| 2 | [`2026-12-07-silex-etape-2-pilotes.md`](2026-12-07-silex-etape-2-pilotes.md) — bus PCI, modèle de pilote, virtio (`blk`, `gpu`, `input`), gestionnaire de périphériques, protocoles | une image à l'écran, clavier et tablette lus, disque lu et écrit | 0.9.0 – 0.14.0 |
-| 3 | [`2026-12-07-silex-etape-3-fichiers-terminal.md`](2026-12-07-silex-etape-3-fichiers-terminal.md) — `rt`, chargeur, GPT, silexfs, service de fichiers, bac à sable, console, terminal, shell, autorisations et quotas (forme texte), localisation | un shell qui lit et écrit des fichiers, en français ou en anglais | 0.15.0 – 0.21.0 |
-| 4 | [`2026-12-07-silex-etape-4-bibliotheque-standard.md`](2026-12-07-silex-etape-4-bibliotheque-standard.md) — `std` pour `x86_64-unknown-silex` | un programme Rust ordinaire tourne sur Silex | 0.22.0 – 0.26.0 |
-| 5 | [`2026-12-07-silex-etape-5-compilateur.md`](2026-12-07-silex-etape-5-compilateur.md) — `rustc` + Cranelift + `wild`, `cargo`, outils, « Silex construit Silex » | Silex se construit lui-même | 0.27.0 – 0.33.0 |
-| 6 | [`2026-12-07-silex-etape-6-bureau.md`](2026-12-07-silex-etape-6-bureau.md) — compositeur, protocole des fenêtres, boîte à outils, session, bureau, autorisations graphiques, pare-feu (interface), fichiers, terminal | on démarre sur le bureau | 0.34.0 – 0.41.0 |
-| 7 | [`2026-12-07-silex-etape-7-reseau-parefeu.md`](2026-12-07-silex-etape-7-reseau-parefeu.md) — `virtio-net`, pile `smoltcp`, prises par capacités, pare-feu, DNS, SSH | on se connecte en SSH depuis l'hôte | 0.42.0 – 0.49.0 |
+| 2 | dépôt Silex, `docs/design/2026-12-07-silex-etape-2-pilotes.md` — bus PCI, modèle de pilote, virtio (`blk`, `gpu`, `input`), gestionnaire de périphériques, protocoles | une image à l'écran, clavier et tablette lus, disque lu et écrit | 0.9.0 – 0.14.0 |
+| 3 | dépôt Silex, `docs/design/2026-12-07-silex-etape-3-fichiers-terminal.md` — `rt`, chargeur, GPT, silexfs, service de fichiers, bac à sable, console, terminal, shell, autorisations et quotas (forme texte), localisation | un shell qui lit et écrit des fichiers, en français ou en anglais | 0.15.0 – 0.21.0 |
+| 4 | dépôt Silex, `docs/design/2026-12-07-silex-etape-4-bibliotheque-standard.md` — `std` pour `x86_64-unknown-silex` | un programme Rust ordinaire tourne sur Silex | 0.22.0 – 0.26.0 |
+| 5 | dépôt Silex, `docs/design/2026-12-07-silex-etape-5-compilateur.md` — `rustc` + Cranelift + `wild`, `cargo`, outils, « Silex construit Silex » | Silex se construit lui-même | 0.27.0 – 0.33.0 |
+| 6 | dépôt Silex, `docs/design/2026-12-07-silex-etape-6-bureau.md` — compositeur, protocole des fenêtres, boîte à outils, session, bureau, autorisations graphiques, pare-feu (interface), fichiers, terminal | on démarre sur le bureau | 0.34.0 – 0.41.0 |
+| 7 | dépôt Silex, `docs/design/2026-12-07-silex-etape-7-reseau-parefeu.md` — `virtio-net`, pile `smoltcp`, prises par capacités, pare-feu, DNS, SSH | on se connecte en SSH depuis l'hôte | 0.42.0 – 0.49.0 |
 
 Le jalon N.M donne une version mineure qui suit la précédente sans trou
 (l'étape 1 finit à 0.8.0).
@@ -158,7 +163,7 @@ de concurrence.
 - **Préférence dans l'ordre** : pas de partage (état par fil ou par cœur,
   passage de messages) ; puis structures sans verrou **avec une
   obligation de preuve écrite** (ordre des opérations atomiques, vérifiée
-  par l'explorateur d'entrelacements maison `silex-interleave`, qui
+  par l'explorateur d'entrelacements maison `basalte-interleave`, qui
   remplace `loom` — toute mention de `loom` dans les documents d'étape se
   lit ainsi : conception d'ensemble, 4.7, décision 9) ; les verrous
   en dernier, **avec leur ordre** écrit.
@@ -190,7 +195,7 @@ de concurrence.
   un autre processus est **copié avant d'être validé** (pas de
   vérification puis usage sur un tampon que le pair peut modifier) ; les
   fils d'un même processus sont un seul domaine de confiance.
-- **Tests** : `silex-interleave` (exhaustif, cohérence séquentielle et
+- **Tests** : `basalte-interleave` (exhaustif, cohérence séquentielle et
   x86-TSO, chaque modèle accompagné d'une variante fausse qu'il doit
   rejeter) sur les crates pures qui contiennent de la
   concurrence (anneaux, réserve, primitives, caches à éclats, instantanés,

@@ -4,12 +4,12 @@
 //! adresse qui n'est pas de la mémoire vive n'y est pas projetée ; chaque
 //! région `Usable` y est projetée.
 
-use silex_arch::{PAGE_SIZE, TABLE_ENTRIES};
-use silex_boot_info::{
+use basalte_arch::{PAGE_SIZE, TABLE_ENTRIES};
+use basalte_boot_info::{
     KERNEL_STACK_PAGES, KERNEL_STACK_TOP, MemoryRegion, NonRamCheck, PHYS_OFFSET,
     first_unmapped_usable, non_ram_check,
 };
-use silex_paging::{
+use basalte_paging::{
     PhysAddr, TableAccess, VirtAddr, check_physmap_aliases, range_is_mapped, range_is_writable,
     translate,
 };
@@ -73,7 +73,7 @@ impl TableAccess for PhysmapTables {
 /// Vrai si chaque page que touchent les `len` octets à partir de `start` est
 /// projetée dans les tables actives de racine `root`. Les tables sont
 /// parcourues sans lire la plage : une plage absente se constate sans
-/// faute (voir `silex_paging::range_is_mapped`).
+/// faute (voir `basalte_paging::range_is_mapped`).
 pub fn is_mapped(root: PhysAddr, start: u64, len: u64) -> bool {
     // SAFETY: seules la racine active et les tables qu'elle désigne sont
     // parcourues (par `range_is_mapped`), en lecture ; rien d'autre ne les
@@ -192,7 +192,7 @@ pub fn kernel_frame_in(root: PhysAddr, start: u64, end: u64) -> Option<&'static 
         return Some("page tables");
     }
     let mut hit = false;
-    silex_paging::visit_tables(&mut tables, root, 0..TABLE_ENTRIES, &mut |t| {
+    basalte_paging::visit_tables(&mut tables, root, 0..TABLE_ENTRIES, &mut |t| {
         hit |= inside(t.as_u64());
     });
     hit.then_some("page tables")
@@ -207,7 +207,7 @@ pub const NON_RAM_SAMPLE: u64 = 0xA_0000;
 /// `NON_RAM_SAMPLE` n'est pas projeté : la projection physique ne couvre
 /// que la mémoire vive. Contrôle sauté si la carte transmise par le
 /// chargeur (`regions`, `truncated`) ne permet pas de conclure (voir
-/// `silex_boot_info::non_ram_check`) ; la décision est renvoyée. Panique si
+/// `basalte_boot_info::non_ram_check`) ; la décision est renvoyée. Panique si
 /// l'alias est projeté.
 pub fn check_non_ram_unmapped(
     root: PhysAddr,

@@ -1,4 +1,4 @@
-//! Interface binaire entre le noyau Silex et l'espace utilisateur : les
+//! Interface binaire entre le noyau Basalte et l'espace utilisateur : les
 //! nombres figés pour toute l'étape 1 — numéros d'appel système, codes
 //! d'erreur, types d'objets, droits, encodage des poignées, mot `info` et
 //! tampon des messages, indices des capacités de départ d'`init`, codes de

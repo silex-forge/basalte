@@ -24,7 +24,7 @@
 //! avancer. Après 64 pas sans décision, la tête du seau passe à la première
 //! clé non examinée et l'appel rend un résultat partiel ([`FUTEX_AGAIN`]
 //! pour `futex_wait`, drapeau `partial` pour `futex_wake`) que l'enveloppe
-//! de `silex-sys` recommence ; aucun état n'est gardé entre deux appels, si
+//! de `basalte-sys` recommence ; aucun état n'est gardé entre deux appels, si
 //! bien qu'une rotation faite entre-temps par un autre fil (la tête ne fait
 //! qu'avancer) ne peut rien fausser : seul compte l'endroit de l'anneau où
 //! la décision est prise. Sans autre parcours concurrent, une décision est
@@ -36,7 +36,7 @@
 //! prend aussi : aucun `futex_wake` ne peut passer entre les deux. Un seul
 //! cœur jusqu'au jalon 1.8, où `futex_wake` prendra le même verrou.
 
-pub use silex_abi::{FUTEX_AGAIN, FUTEX_STEP};
+pub use basalte_abi::{FUTEX_AGAIN, FUTEX_STEP};
 
 use crate::layout::*;
 use crate::notify::{Blocker, Waited};
@@ -79,7 +79,7 @@ impl<M: Machine> Kernel<M> {
         if !addr.is_multiple_of(4) {
             return Err(Error::InvalidArgument);
         }
-        silex_uspace::user_range(addr, 4).ok_or(Error::BadAddress)?;
+        basalte_uspace::user_range(addr, 4).ok_or(Error::BadAddress)?;
         Ok(())
     }
 
@@ -154,7 +154,7 @@ impl<M: Machine> Kernel<M> {
         while done.woken < n.min(FUTEX_STEP) {
             let next = self.r(t + T_NEXT);
             // Sa sortie met `next` en tête de la clé.
-            self.end_wait(cpu, t, silex_abi::SUCCESS, 0);
+            self.end_wait(cpu, t, basalte_abi::SUCCESS, 0);
             done.woken += 1;
             if next == t {
                 break;

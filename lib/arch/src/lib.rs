@@ -19,7 +19,7 @@ pub const ADDR_MASK: u64 = 0x000F_FFFF_FFFF_F000;
 /// l'écriture arrête la machine virtuelle.
 pub mod qemu {
     /// Port d'E/S du périphérique, déclaré par `xtask` (`iobase`) et écrit
-    /// par le noyau et `silex-testos` pour arrêter la machine.
+    /// par le noyau et `basalte-testos` pour arrêter la machine.
     pub const EXIT_PORT: u16 = 0xf4;
     /// Valeur écrite sur `EXIT_PORT` pour un arrêt réussi.
     pub const EXIT_SUCCESS: u32 = 0x10;

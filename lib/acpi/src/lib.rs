@@ -19,7 +19,7 @@
 
 use core::fmt;
 
-use silex_arch::PAGE_SIZE;
+use basalte_arch::PAGE_SIZE;
 
 /// Accès en lecture à la mémoire physique (inversion de dépendance : le
 /// noyau lit par sa projection physique, les tests par une mémoire simulée).

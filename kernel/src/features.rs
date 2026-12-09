@@ -1,15 +1,15 @@
 //! Fonctionnalités du processeur (jalon 1.5) : lecture de `CPUID`,
-//! verdict de `silex-cpufeat`, refus d'un processeur sans SMEP, SMAP ou
+//! verdict de `basalte-cpufeat`, refus d'un processeur sans SMEP, SMAP ou
 //! XSAVE, puis `CR4.SMEP`, `CR4.SMAP`, `CR4.UMIP` (s'il existe), l'état
 //! étendu (`CR4.OSFXSR`, `CR4.OSXMMEXCPT`, `CR4.OSXSAVE`, `XCR0`) et le
 //! gabarit XSAVE copié dans la zone de chaque nouveau fil.
 //!
 //! Bits de `CR0` : Intel SDM vol. 3A, 2.5 ; vérifiés aussi dans Linux
 //! (`uapi/asm/processor-flags.h` : `CR0.MP` 1, `EM` 2, `TS` 3). `CR4` est
-//! construit de rien par `silex_cpufeat::cr4`, puis relu.
+//! construit de rien par `basalte_cpufeat::cr4`, puis relu.
 //!
 //! Mode des tables du noyau (isolées ou non) et protections spéculatives :
-//! verdict de `silex-cpufeat` (`kpti`, `spec`), appliqué ici pour ce qui
+//! verdict de `basalte-cpufeat` (`kpti`, `spec`), appliqué ici pour ce qui
 //! se règle une fois (`CR4.PCIDE`, `SPEC_CTRL` permanent, IBRS automatique
 //! d'AMD), par `entry` pour ce qui se fait à chaque passage.
 
@@ -18,7 +18,7 @@ use core::arch::x86_64::CpuidResult;
 use core::cell::UnsafeCell;
 use core::sync::atomic::{AtomicBool, Ordering};
 
-use silex_cpufeat::{
+use basalte_cpufeat::{
     CR4_PCIDE, Cpuid, Features, Kpti, Spec, Vendor, accept, display_family, display_model, kpti,
     spec, xcr0, xsave_class,
 };
@@ -49,7 +49,7 @@ const FORCED: Option<bool> = if cfg!(feature = "test-kpti-on") {
 /// `bench`, `test-kpti-*`, `debug-syscalls`) implique `test-build`.
 #[cfg(feature = "test-build")]
 #[used]
-static TEST_BUILD: [u8; 28] = *b"SILEX-TEST-BUILD: test build";
+static TEST_BUILD: [u8; 30] = *b"BASALTE-TEST-BUILD: test build";
 
 #[cfg(all(feature = "test-kpti-on", feature = "test-kpti-off"))]
 compile_error!("test-kpti-on et test-kpti-off s'excluent");
@@ -186,11 +186,11 @@ pub fn init() {
     if let Err(refusal) = accept(&features) {
         panic!("unsupported CPU: {refusal}");
     }
-    // `CR4` construit de rien (`silex_cpufeat::cr4`) : rien de ce que le
+    // `CR4` construit de rien (`basalte_cpufeat::cr4`) : rien de ce que le
     // micrologiciel a laissé ne survit (`FSGSBASE`, `PCE`, `TSD`…).
     // `CR4.PCIDE` ne se lève qu'avec `CR3[11:0]` nul (sinon `#GP`, SDM
     // vol. 2B, `MOV` vers `CR4`).
-    let cr4 = silex_cpufeat::cr4(&features, cpu::cr3() & 0xFFF == 0);
+    let cr4 = basalte_cpufeat::cr4(&features, cpu::cr3() & 0xFFF == 0);
     // SAFETY: chaque bit est annoncé par `CPUID` (SMEP, SMAP, XSAVE exigés
     // ci-dessus, les autres testés par `cr4` ; `PAE`, `OSFXSR`,
     // `OSXMMEXCPT` existent sur tout processeur 64 bits). `PAE` reste levé
@@ -210,7 +210,7 @@ pub fn init() {
     INVPCID.store(features.invpcid, Ordering::Relaxed);
     if spec.spec_ctrl_always() != 0 {
         // SAFETY: `SPEC_CTRL` existe (IBRS amélioré ou `BHI_CTRL` annoncés,
-        // `silex-cpufeat`) ; ses bits ne changent que la spéculation.
+        // `basalte-cpufeat`) ; ses bits ne changent que la spéculation.
         unsafe { cpu::wrmsr(MSR_SPEC_CTRL, spec.spec_ctrl_always()) };
     }
     if spec.auto_ibrs() {

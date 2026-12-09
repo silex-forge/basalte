@@ -1,11 +1,11 @@
 [package]
-name = "silex-dist-init"
+name = "basalte-dist-init"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
-description = "init de l'archive dist de Silex : vérifie l'horloge et les notifications sans rien écrire, puis attend sans fin, le cœur au repos"
+description = "init de l'archive dist de Basalte : vérifie l'horloge et les notifications sans rien écrire, puis attend sans fin, le cœur au repos"
 publish = false
 
 [lints]
@@ -18,7 +18,7 @@ test = false
 bench = false
 
 [dependencies]
-silex-sys = { path = "../sys" }
+basalte-sys = { path = "../sys" }
 
 [features]
 # Fin en code 0 après les vérifications (scénario `dist-checks`) ; porte la

@@ -3,6 +3,210 @@
 version = 4
 
 [[package]]
+name = "basalte-abi"
+version = "0.5.12"
+
+[[package]]
+name = "basalte-acpi"
+version = "0.5.12"
+dependencies = [
+ "basalte-arch",
+]
+
+[[package]]
+name = "basalte-apic"
+version = "0.5.12"
+
+[[package]]
+name = "basalte-arch"
+version = "0.5.12"
+
+[[package]]
+name = "basalte-boot"
+version = "0.5.12"
+dependencies = [
+ "basalte-arch",
+ "basalte-boot-info",
+ "basalte-bootmenu",
+ "basalte-elf",
+ "basalte-paging",
+ "basalte-tsc",
+ "uefi",
+]
+
+[[package]]
+name = "basalte-boot-info"
+version = "0.5.12"
+dependencies = [
+ "basalte-arch",
+]
+
+[[package]]
+name = "basalte-bootimg"
+version = "0.5.12"
+
+[[package]]
+name = "basalte-bootmenu"
+version = "0.5.12"
+
+[[package]]
+name = "basalte-cap"
+version = "0.5.12"
+dependencies = [
+ "basalte-abi",
+ "basalte-apic",
+ "basalte-memobj",
+ "basalte-msg",
+ "basalte-quota",
+ "basalte-sched",
+ "basalte-slab",
+ "basalte-trap",
+ "basalte-uspace",
+]
+
+[[package]]
+name = "basalte-cpufeat"
+version = "0.5.12"
+
+[[package]]
+name = "basalte-dist-init"
+version = "0.5.12"
+dependencies = [
+ "basalte-sys",
+]
+
+[[package]]
+name = "basalte-elf"
+version = "0.5.12"
+dependencies = [
+ "basalte-arch",
+]
+
+[[package]]
+name = "basalte-frame-alloc"
+version = "0.5.12"
+dependencies = [
+ "basalte-arch",
+ "basalte-paging",
+]
+
+[[package]]
+name = "basalte-heap"
+version = "0.5.12"
+dependencies = [
+ "basalte-arch",
+]
+
+[[package]]
+name = "basalte-init"
+version = "0.5.12"
+dependencies = [
+ "basalte-sys",
+]
+
+[[package]]
+name = "basalte-kernel"
+version = "0.5.12"
+dependencies = [
+ "basalte-abi",
+ "basalte-acpi",
+ "basalte-apic",
+ "basalte-arch",
+ "basalte-boot-info",
+ "basalte-bootimg",
+ "basalte-cap",
+ "basalte-cpufeat",
+ "basalte-elf",
+ "basalte-frame-alloc",
+ "basalte-heap",
+ "basalte-memobj",
+ "basalte-paging",
+ "basalte-quota",
+ "basalte-sched",
+ "basalte-trap",
+ "basalte-tsc",
+ "basalte-uart16550",
+ "basalte-uspace",
+]
+
+[[package]]
+name = "basalte-memobj"
+version = "0.5.12"
+dependencies = [
+ "basalte-abi",
+ "basalte-slab",
+]
+
+[[package]]
+name = "basalte-msg"
+version = "0.5.12"
+dependencies = [
+ "basalte-abi",
+]
+
+[[package]]
+name = "basalte-paging"
+version = "0.5.12"
+dependencies = [
+ "basalte-arch",
+ "basalte-boot-info",
+]
+
+[[package]]
+name = "basalte-quota"
+version = "0.5.12"
+dependencies = [
+ "basalte-abi",
+]
+
+[[package]]
+name = "basalte-sched"
+version = "0.5.12"
+
+[[package]]
+name = "basalte-slab"
+version = "0.5.12"
+dependencies = [
+ "basalte-abi",
+ "basalte-quota",
+]
+
+[[package]]
+name = "basalte-sys"
+version = "0.5.12"
+dependencies = [
+ "basalte-abi",
+]
+
+[[package]]
+name = "basalte-testos"
+version = "0.5.12"
+dependencies = [
+ "basalte-arch",
+ "basalte-bootmenu",
+ "uefi",
+]
+
+[[package]]
+name = "basalte-trap"
+version = "0.5.12"
+
+[[package]]
+name = "basalte-tsc"
+version = "0.5.12"
+
+[[package]]
+name = "basalte-uart16550"
+version = "0.5.12"
+
+[[package]]
+name = "basalte-uspace"
+version = "0.5.12"
+dependencies = [
+ "basalte-abi",
+]
+
+[[package]]
 name = "bit_field"
 version = "0.10.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -56,210 +260,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1fbf4db142a473a8d80c26bbf18454ed458bf8d26c8219c331daecfdbd079001"
 dependencies = [
  "proc-macro2",
-]
-
-[[package]]
-name = "silex-abi"
-version = "0.5.11"
-
-[[package]]
-name = "silex-acpi"
-version = "0.5.11"
-dependencies = [
- "silex-arch",
-]
-
-[[package]]
-name = "silex-apic"
-version = "0.5.11"
-
-[[package]]
-name = "silex-arch"
-version = "0.5.11"
-
-[[package]]
-name = "silex-boot"
-version = "0.5.11"
-dependencies = [
- "silex-arch",
- "silex-boot-info",
- "silex-bootmenu",
- "silex-elf",
- "silex-paging",
- "silex-tsc",
- "uefi",
-]
-
-[[package]]
-name = "silex-boot-info"
-version = "0.5.11"
-dependencies = [
- "silex-arch",
-]
-
-[[package]]
-name = "silex-bootimg"
-version = "0.5.11"
-
-[[package]]
-name = "silex-bootmenu"
-version = "0.5.11"
-
-[[package]]
-name = "silex-cap"
-version = "0.5.11"
-dependencies = [
- "silex-abi",
- "silex-apic",
- "silex-memobj",
- "silex-msg",
- "silex-quota",
- "silex-sched",
- "silex-slab",
- "silex-trap",
- "silex-uspace",
-]
-
-[[package]]
-name = "silex-cpufeat"
-version = "0.5.11"
-
-[[package]]
-name = "silex-dist-init"
-version = "0.5.11"
-dependencies = [
- "silex-sys",
-]
-
-[[package]]
-name = "silex-elf"
-version = "0.5.11"
-dependencies = [
- "silex-arch",
-]
-
-[[package]]
-name = "silex-frame-alloc"
-version = "0.5.11"
-dependencies = [
- "silex-arch",
- "silex-paging",
-]
-
-[[package]]
-name = "silex-heap"
-version = "0.5.11"
-dependencies = [
- "silex-arch",
-]
-
-[[package]]
-name = "silex-init"
-version = "0.5.11"
-dependencies = [
- "silex-sys",
-]
-
-[[package]]
-name = "silex-kernel"
-version = "0.5.11"
-dependencies = [
- "silex-abi",
- "silex-acpi",
- "silex-apic",
- "silex-arch",
- "silex-boot-info",
- "silex-bootimg",
- "silex-cap",
- "silex-cpufeat",
- "silex-elf",
- "silex-frame-alloc",
- "silex-heap",
- "silex-memobj",
- "silex-paging",
- "silex-quota",
- "silex-sched",
- "silex-trap",
- "silex-tsc",
- "silex-uart16550",
- "silex-uspace",
-]
-
-[[package]]
-name = "silex-memobj"
-version = "0.5.11"
-dependencies = [
- "silex-abi",
- "silex-slab",
-]
-
-[[package]]
-name = "silex-msg"
-version = "0.5.11"
-dependencies = [
- "silex-abi",
-]
-
-[[package]]
-name = "silex-paging"
-version = "0.5.11"
-dependencies = [
- "silex-arch",
- "silex-boot-info",
-]
-
-[[package]]
-name = "silex-quota"
-version = "0.5.11"
-dependencies = [
- "silex-abi",
-]
-
-[[package]]
-name = "silex-sched"
-version = "0.5.11"
-
-[[package]]
-name = "silex-slab"
-version = "0.5.11"
-dependencies = [
- "silex-abi",
- "silex-quota",
-]
-
-[[package]]
-name = "silex-sys"
-version = "0.5.11"
-dependencies = [
- "silex-abi",
-]
-
-[[package]]
-name = "silex-testos"
-version = "0.5.11"
-dependencies = [
- "silex-arch",
- "silex-bootmenu",
- "uefi",
-]
-
-[[package]]
-name = "silex-trap"
-version = "0.5.11"
-
-[[package]]
-name = "silex-tsc"
-version = "0.5.11"
-
-[[package]]
-name = "silex-uart16550"
-version = "0.5.11"
-
-[[package]]
-name = "silex-uspace"
-version = "0.5.11"
-dependencies = [
- "silex-abi",
 ]
 
 [[package]]
@@ -332,13 +332,13 @@ checksum = "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563"
 
 [[package]]
 name = "xtask"
-version = "0.5.11"
+version = "0.5.12"
 dependencies = [
- "silex-apic",
- "silex-arch",
- "silex-boot-info",
- "silex-bootimg",
- "silex-bootmenu",
- "silex-elf",
- "silex-tsc",
+ "basalte-apic",
+ "basalte-arch",
+ "basalte-boot-info",
+ "basalte-bootimg",
+ "basalte-bootmenu",
+ "basalte-elf",
+ "basalte-tsc",
 ]

@@ -7,14 +7,14 @@
 
 /// Première adresse utilisateur : les 64 premiers Kio ne sont jamais
 /// projetés (un pointeur nul, même décalé, est une faute).
-pub const USER_MIN: u64 = silex_abi::USER_START;
+pub const USER_MIN: u64 = basalte_abi::USER_START;
 
 /// Fin (exclue) de l'espace utilisateur : la dernière page sous 2⁴⁷ n'est
 /// jamais projetable, si bien qu'un `syscall` placé tout en haut ne peut
 /// pas rendre un `rcx` hors de la moitié basse (`SYSRET` lève `#GP` à
 /// l'anneau 0 si `rcx` n'est pas canonique, SDM vol. 2B, « 64-Bit Mode
 /// Exceptions »).
-pub const USER_TOP: u64 = silex_abi::USER_END;
+pub const USER_TOP: u64 = basalte_abi::USER_END;
 
 /// Fin (exclue) de la plage `[addr, addr + len)` si elle ne déborde pas et
 /// reste dans `[USER_MIN, USER_TOP]` ; une longueur nulle est permise.

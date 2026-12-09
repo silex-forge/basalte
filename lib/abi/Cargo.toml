@@ -1,11 +1,11 @@
 [package]
-name = "silex-abi"
+name = "basalte-abi"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
-description = "Interface binaire figée entre le noyau Silex et l'espace utilisateur : numéros d'appel, erreurs, types d'objets, droits, poignées, messages (no_std)"
+description = "Interface binaire figée entre le noyau Basalte et l'espace utilisateur : numéros d'appel, erreurs, types d'objets, droits, poignées, messages (no_std)"
 publish = false
 
 [lints]

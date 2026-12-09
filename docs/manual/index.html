@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Manuel de Silex — accueil</title>
-<meta name="description" content="Manuel de Silex, système d'exploitation écrit de zéro en Rust : guides de l'utilisateur, de l'administrateur et du développeur, et référence.">
+<title>Manuel de Basalte — accueil</title>
+<meta name="description" content="Manuel de Basalte, noyau du système Silex écrit de zéro en Rust : guides de l'utilisateur, de l'administrateur et du développeur, et référence.">
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -13,9 +13,9 @@
 <header class="site-header">
   <div class="inner">
     <p class="brand">
-      <a href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><path class="logo-stone" d="M5 22 10 9.5 20 6.5 26.5 14.5 23.5 25.5 11.5 27.5Z"/><path class="logo-spark" d="M25 1.5l1.3 3.4 3.4 1.3-3.4 1.3L25 10.9l-1.3-3.4-3.4-1.3 3.4-1.3z"/></svg>Silex</a>
+      <a href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><path class="logo-stone" d="M5 22 10 9.5 20 6.5 26.5 14.5 23.5 25.5 11.5 27.5Z"/><path class="logo-spark" d="M25 1.5l1.3 3.4 3.4 1.3-3.4 1.3L25 10.9l-1.3-3.4-3.4-1.3 3.4-1.3z"/></svg>Basalte</a>
       <span class="sub">Manuel</span>
-      <span class="version">0.5.11</span>
+      <span class="version">0.5.12</span>
     </p>
     <nav class="site-nav" aria-label="Pages du manuel">
       <ul>
@@ -34,7 +34,7 @@
     <details open>
       <summary id="toc-titre">Sur cette page</summary>
       <ol>
-        <li><a href="index.html#silex">Silex en bref</a></li>
+        <li><a href="index.html#basalte">Basalte en bref</a></li>
         <li><a href="index.html#etat">Où en est le projet</a></li>
         <li><a href="index.html#guides">Les guides</a></li>
         <li><a href="index.html#demarrage-rapide">Démarrage rapide</a></li>
@@ -48,20 +48,21 @@
   <main id="contenu">
     <article class="home">
       <header class="hero">
-        <p class="eyebrow">Manuel de Silex</p>
-        <h1>Silex, un système d'exploitation taillé de zéro</h1>
-        <p class="lede">Ce manuel accompagne le dépôt : il dit ce que Silex fait aujourd'hui, comment le faire tourner, comment l'exploiter et comment le modifier — et il distingue toujours ce qui fonctionne de ce qui est prévu.</p>
+        <p class="eyebrow">Manuel de Basalte</p>
+        <h1>Basalte, le noyau de Silex</h1>
+        <p class="lede">Ce manuel accompagne le dépôt : il dit ce que Basalte fait aujourd'hui, comment le faire tourner, comment l'exploiter et comment le modifier — et il distingue toujours ce qui fonctionne de ce qui est prévu.</p>
       </header>
 
-      <section aria-labelledby="silex">
-        <h2 id="silex">Silex en bref</h2>
+      <section aria-labelledby="basalte">
+        <h2 id="basalte">Basalte en bref</h2>
+        <p>Basalte est le noyau du système Silex (<a href="https://github.com/yrbane/silex">dépôt Silex</a>), avec son chargeur UEFI et son banc de test QEMU. Silex est découpé en projets à noms de pierres : Silex, le système qui assemble le tout ; Basalte, le noyau ; Jaspe, la boîte à outils graphique ; Pyrite, le compilateur Rust et la bibliothèque standard. Ce manuel garde le nom Silex pour le système (menu de démarrage, dossier <code>\silex\</code> de la partition EFI, bannière du noyau) et Basalte pour le noyau et ses crates.</p>
         <p>Silex est un système d'exploitation écrit de zéro en Rust, pour processeurs x86_64 démarrant en UEFI. Son architecture cible est un <strong>micro-noyau à capacités</strong> : le noyau ne gère que la mémoire, les fils d'exécution, les messages et les capacités, et tout le reste (pilotes, fichiers, réseau, affichage) vit dans des processus isolés qui ne peuvent agir que sur ce qu'on leur a explicitement confié. Le but final est de démarrer sur un bureau graphique avec gestionnaire de fichiers, terminal, réseau, SSH et compilateur Rust, sans couche de rétrocompatibilité.</p>
         <p>Ses principes, fixés par la conception : une application démarre <strong>sans autorité</strong> et reçoit le micro, la caméra, le réseau ou un fichier hors de ses dossiers seulement avec l'<strong>accord explicite</strong> de l'utilisateur, donné dans une invite que l'application ne peut ni dessiner ni imiter ; chaque application est bornée par des <strong>quotas</strong> (mémoire, processeurs, part de processeur, disque, débit réseau) ; ses droits réseau vont jusqu'au port, sous un <strong>pare-feu</strong> intégré ; elle vit dans un <strong>bac à sable</strong> (ses seuls dossiers <code>config</code>, <code>cache</code> et <code>data</code>, le reste par le sélecteur de fichiers du système) ; tout le système est <strong>localisable</strong> et <strong>multi-fil</strong> partout où c'est possible. Quand deux exigences s'opposent, l'ordre des priorités tranche : sécurité, performance, légèreté, qualité, stabilité, beauté. Rien de cela n'existe encore : ce sont les règles des étapes à venir.</p>
       </section>
 
       <section aria-labelledby="etat">
         <h2 id="etat">Où en est le projet</h2>
-        <p>Les <strong>jalons 1.1 à 1.5</strong>, premiers de la première étape (le noyau), sont terminés : la version 0.1.0 est publiée, les versions 0.2.5 (fin du jalon 1.2), 0.3.0 (fin du jalon 1.3), 0.4.0 (fin du jalon 1.4), 0.5.0 (fin du jalon 1.5) et les autres sont locales. Concrètement, Silex sait aujourd'hui ceci :</p>
+        <p>Les <strong>jalons 1.1 à 1.5</strong>, premiers de la première étape (le noyau), sont terminés : la version 0.1.0 est publiée, les versions 0.2.5 (fin du jalon 1.2), 0.3.0 (fin du jalon 1.3), 0.4.0 (fin du jalon 1.4), 0.5.0 (fin du jalon 1.5) et les autres sont locales. Concrètement, Basalte sait aujourd'hui ceci :</p>
         <ul>
           <li>Le chargeur UEFI de Silex démarre sous QEMU avec le micrologiciel OVMF. S'il trouve d'autres systèmes déclarés au micrologiciel, il affiche un menu texte et sait les lancer.</li>
           <li>Il charge le noyau, construit ses tables de pages et lui passe la main.</li>
@@ -74,7 +75,7 @@
         </ul>
         <aside class="callout warning" aria-label="Attention">
           <p class="callout-title">Pas encore un système utilisable</p>
-          <p>Il n'y a ni bureau, ni terminal, ni pilote de disque ; les seuls processus sont ceux du programme de test, dont deux s'échangent des messages et des poignées depuis 0.5.8 (jalon 1.6, en cours). Silex n'a été exécuté que dans QEMU ; le matériel réel n'est pas pris en charge à ce stade.</p>
+          <p>Il n'y a ni bureau, ni terminal, ni pilote de disque ; les seuls processus sont ceux du programme de test, dont deux s'échangent des messages et des poignées depuis 0.5.8 (jalon 1.6, en cours). Basalte n'a été exécuté que dans QEMU ; le matériel réel n'est pas pris en charge à ce stade.</p>
         </aside>
         <p>La feuille de route compte <strong>sept étapes</strong> : 1 le noyau (en cours), 2 les pilotes, 3 les fichiers et le terminal, 4 la bibliothèque standard de Rust, 5 le compilateur Rust sur Silex, 6 le bureau, 7 le réseau, le pare-feu et SSH. La fin de l'étape 5 (version 0.33.0) est le <strong>système minimal viable</strong> : Silex se construit lui-même, et le bureau est ensuite développé sur Silex. Détail dans le <a href="user.html#feuille-de-route">guide de l'utilisateur</a> et le <a href="dev.html#jalons">guide du développeur</a>.</p>
       </section>
@@ -108,7 +109,7 @@
 <span class="prompt">$ </span>cargo xtask test     <span class="comment"># les scénarios QEMU, sans fenêtre (tous, lents compris : test --slow)</span>
 <span class="prompt">$ </span>cargo xtask check    <span class="comment"># toute la suite : fmt, clippy, tests, manuel, Miri, QEMU</span>
 <span class="prompt">$ </span>cargo xtask build    <span class="comment"># assemble la partition EFI dans target/run/esp</span>
-<span class="prompt">$ </span>cargo xtask dist     <span class="comment"># archive target/dist/silex-&lt;version&gt;-esp.tar.gz (partition, licences, notes, documents)</span></code></pre>
+<span class="prompt">$ </span>cargo xtask dist     <span class="comment"># archive target/dist/basalte-&lt;version&gt;-esp.tar.gz (partition, licences, notes, documents)</span></code></pre>
         <p>Si tout va bien, la sortie série affichée dans le terminal se termine par la ligne <samp>init: all checks passed</samp> et QEMU s'arrête de lui-même. Le <a href="user.html#demarrer">guide de l'utilisateur</a> explique chaque ligne.</p>
       </section>
 
@@ -148,9 +149,9 @@
 
       <section aria-labelledby="version">
         <h2 id="version">Version et licence</h2>
-        <p>Ce manuel décrit la version indiquée dans l'en-tête de chaque page, qui est celle de l'espace de travail Cargo (<code>[workspace.package] version</code> du <code>Cargo.toml</code> racine). Chaque modification du dépôt porte sa propre version SemVer et une entrée dans <code>CHANGELOG.md</code>. Le jalon 1.<var>N</var> de l'étape 1 correspond à la version 0.<var>N</var>.0. Seule la version 0.1.0 est publiée sur GitHub : jusqu'à ce que le bureau fonctionne (étape 6), toutes les versions suivantes restent locales au dépôt, chacune avec son entrée du journal et ce manuel à jour.</p>
-        <p>Silex est distribué sous double licence, au choix de l'utilisateur : MIT ou Apache-2.0 (fichiers <code>LICENSE-MIT</code> et <code>LICENSE-APACHE</code> à la racine du dépôt).</p>
-        <p>Le dépôt contient aussi des ressources tierces, sous leur propre licence, qui servent pour l'instant la charte et les maquettes du bureau (<code>docs/design/desktop/</code>) : les icônes IconPark (Apache-2.0, © Bytedance Inc. ; fichiers intacts, images dérivées à la construction par des retouches déclarées) et les polices Atkinson Hyperlegible Next et JetBrains Mono (SIL Open Font License 1.1). Leurs mentions sont réunies dans le fichier <code>NOTICE</code> à la racine ; leur origine, leur version et leurs modifications dans <code>docs/dependencies.md</code>. Aucune n'est encore livrée dans le système.</p>
+        <p>Ce manuel décrit la version indiquée dans l'en-tête de chaque page, qui est celle de l'espace de travail Cargo (<code>[workspace.package] version</code> du <code>Cargo.toml</code> racine). Chaque modification du dépôt porte sa propre version SemVer et une entrée dans <code>CHANGELOG.md</code>. Le jalon 1.<var>N</var> de l'étape 1 correspond à la version 0.<var>N</var>.0. Seule la version 0.1.0 est publiée sur GitHub, dans le dépôt Silex, avant que le noyau en soit séparé ; Basalte n'a pas encore de dépôt public, et toutes les versions suivantes restent locales, chacune avec son entrée du journal et ce manuel à jour.</p>
+        <p>Basalte est distribué sous double licence, au choix de l'utilisateur : MIT ou Apache-2.0 (fichiers <code>LICENSE-MIT</code> et <code>LICENSE-APACHE</code> à la racine du dépôt).</p>
+        <p>Ce dépôt ne contient aucune ressource tierce : les icônes et les polices de la charte du bureau sont restées dans le dépôt Silex, avec leurs mentions. Le fichier <code>NOTICE</code> le rappelle ; les dépendances Rust sont décrites dans <code>docs/dependencies.md</code>.</p>
       </section>
 
       <section aria-labelledby="ce-manuel">
@@ -159,7 +160,7 @@
         <p>Conventions typographiques :</p>
         <ul>
           <li><code>cargo xtask test</code> — commande, identifiant ou chemin, tels qu'ils figurent dans le code ;</li>
-          <li><samp>init: all checks passed</samp> — texte affiché par Silex ou ses outils, cité à l'identique ;</li>
+          <li><samp>init: all checks passed</samp> — texte affiché par Basalte ou ses outils, cité à l'identique ;</li>
           <li><kbd>Entrée</kbd> — touche du clavier ;</li>
           <li><code>&lt;version&gt;</code> — partie variable d'un message ou d'un chemin.</li>
         </ul>
@@ -178,7 +179,7 @@
 
 <footer class="site-footer">
   <div class="inner">
-    <p>Silex — manuel du projet. Licence : MIT OR Apache-2.0.</p>
+    <p>Basalte — manuel du projet. Licence : MIT OR Apache-2.0.</p>
     <p><a href="index.html#contenu">Haut de page</a></p>
   </div>
 </footer>

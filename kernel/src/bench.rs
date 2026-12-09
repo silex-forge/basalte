@@ -9,8 +9,8 @@
 use core::arch::asm;
 use core::fmt;
 
-use silex_cpufeat::V2;
-use silex_trap::KERNEL_DATA_SELECTOR;
+use basalte_cpufeat::V2;
+use basalte_trap::KERNEL_DATA_SELECTOR;
 
 use crate::{cpu, features, println};
 
@@ -39,7 +39,7 @@ fn measure(tsc_hz: u64, mut step: impl FnMut()) -> Cost {
         step();
     }
     let cycles = cpu::rdtsc().wrapping_sub(start);
-    Cost(Some(silex_sched::elapsed_ns(0, cycles, tsc_hz) / ROUNDS))
+    Cost(Some(basalte_sched::elapsed_ns(0, cycles, tsc_hz) / ROUNDS))
 }
 
 /// Écrit `spec: cost …`. Interruptions indifférentes ; un seul cœur.

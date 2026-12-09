@@ -6,12 +6,12 @@
 //! rendue au compte noté dans le fil. Le noyau désigne le fil courant de
 //! chaque cœur par une [`ThreadRef`].
 
-use silex_abi::{
+use basalte_abi::{
     CAUSE_EXITED, INIT_SELF, PROCESS_CREATED, PROCESS_DYING, PROCESS_RUNNING, Rights,
     THREAD_SPEC_VERSION, ThreadSpec,
 };
-use silex_memobj::Kind;
-use silex_sched::{Band, Links, WheelLinks};
+use basalte_memobj::Kind;
+use basalte_sched::{Band, Links, WheelLinks};
 
 use crate::layout::*;
 use crate::{Error, Kernel, Machine, ObjectType, ProcessRef};
@@ -35,11 +35,11 @@ pub const REFILL_STEP: u64 = 64;
 /// interruption reste bornée par un appel, pas par la décision.
 pub const PICK_STEP: u64 = 64;
 
-/// Taille de la `TrapFrame` d'un fil (`silex-trap`, 22 mots).
+/// Taille de la `TrapFrame` d'un fil (`basalte-trap`, 22 mots).
 pub const THREAD_FRAME_BYTES: u64 = 176;
 
 /// Un fil tel que le noyau le tient (le fil courant d'un cœur). Comme
-/// [`ProcessRef`] : seule `silex-cap` en fabrique, elle tient son objet
+/// [`ProcessRef`] : seule `basalte-cap` en fabrique, elle tient son objet
 /// (une référence interne), n'est ni copiable ni clonable et se rend par
 /// [`Kernel::put_thread`].
 #[derive(Debug, PartialEq, Eq)]
@@ -78,7 +78,7 @@ impl<M: Machine> Kernel<M> {
             return Err(Error::InvalidArgument);
         }
         let mut a = self.account_of(p);
-        let area = silex_slab::alloc(&mut self.machine, p + P_SLAB, &mut a, xsave_bytes);
+        let area = basalte_slab::alloc(&mut self.machine, p + P_SLAB, &mut a, xsave_bytes);
         self.set_account(p, a);
         let area = area?;
         let t = match self.new_object(p, T_SIZE, ObjectType::Thread, 0) {
@@ -135,10 +135,10 @@ impl<M: Machine> Kernel<M> {
         }
         let p = self.alive(pc.object)?;
         if spec.version != THREAD_SPEC_VERSION
-            || silex_uspace::user_range(spec.entry, 1).is_none()
+            || basalte_uspace::user_range(spec.entry, 1).is_none()
             || !spec.stack.is_multiple_of(16)
             || spec.stack < 16
-            || silex_uspace::user_range(spec.stack - 16, 16).is_none()
+            || basalte_uspace::user_range(spec.stack - 16, 16).is_none()
             || spec.fs_base >= CANONICAL_USER_END
         {
             return Err(Error::InvalidArgument);
@@ -284,7 +284,7 @@ impl<M: Machine> Kernel<M> {
         let eligible = self.fast_path
             && self.state(self.r(t + T_PROCESS)) == PROCESS_RUNNING
             && !self.thread_exhausted(cpu, t)
-            && silex_sched::preempt_on_wake(self.band_of(t), self.queues[cpu].best());
+            && basalte_sched::preempt_on_wake(self.band_of(t), self.queues[cpu].best());
         if !eligible {
             self.wake_with(cpu, t, code, value);
             return;
@@ -380,7 +380,7 @@ impl<M: Machine> Kernel<M> {
     pub fn thread_should_yield(&self, cpu: usize, current: &ThreadRef) -> bool {
         self.queues[cpu]
             .best()
-            .is_some_and(|b| silex_sched::preempt_on_wake(b, Some(self.band_of(current.0))))
+            .is_some_and(|b| basalte_sched::preempt_on_wake(b, Some(self.band_of(current.0))))
     }
 
     /// Ce que devient le fil courant `current` du cœur `cpu` au retour d'un

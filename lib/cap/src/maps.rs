@@ -2,7 +2,7 @@
 //! enregistrements de projection, rangés par adresse de début croissante
 //! dans au plus `MAP_INDEX_PAGES` pages de 512 mots, prises au compte du
 //! processus quand la table grandit et rendues quand elle rétrécit.
-//! Recherche par dichotomie (`silex_uspace::lower_bound`, au plus 13
+//! Recherche par dichotomie (`basalte_uspace::lower_bound`, au plus 13
 //! comparaisons pour 4 096 projections) ; insertion et retrait déplacent
 //! la suite de la table (au plus `MAX_MAPPINGS` mots). Au plus
 //! `MAX_MAPPINGS` projections : `Exhausted` au-delà.
@@ -10,7 +10,7 @@
 //! Les indices viennent d'une dichotomie bornée par le nombre de
 //! projections, jamais d'une valeur de l'espace utilisateur.
 
-use silex_uspace::{MAX_MAPPINGS, lower_bound};
+use basalte_uspace::{MAX_MAPPINGS, lower_bound};
 
 use crate::layout::*;
 use crate::{Error, Kernel, Machine, PAGE};

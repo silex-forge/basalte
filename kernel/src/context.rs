@@ -12,7 +12,7 @@
 //!   rendra à l'utilisateur) 0.
 //! - [`forget`] : le fil chargé est fini ; son état n'est rangé nulle part.
 //! - [`forget_area`] : la zone d'un fil fini va être rendue ; si c'est celle
-//!   de l'état chargé, il est oublié. `silex-cap` l'appelle à la fin de
+//!   de l'état chargé, il est oublié. `basalte-cap` l'appelle à la fin de
 //!   chaque fil, quel que soit le chemin (le fil courant, le démontage d'un
 //!   ancêtre, l'élection d'un fil de processus mourant) : l'état chargé ne
 //!   désigne jamais une zone rendue.
@@ -24,7 +24,7 @@
 use core::arch::asm;
 use core::sync::atomic::{AtomicU64, Ordering};
 
-use silex_boot_info::PHYS_OFFSET;
+use basalte_boot_info::PHYS_OFFSET;
 
 use crate::{cpu, features};
 

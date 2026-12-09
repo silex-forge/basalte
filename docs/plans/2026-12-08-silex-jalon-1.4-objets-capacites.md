@@ -10,8 +10,8 @@ sur l'instruction `syscall` sans les changer.
 **Conception :** [conception d'ensemble](../design/2026-12-07-silex-os-design.md)
 (4.2, 4.4, 4.6, 6.2 jalon 1.4, 6.3 « Mémoire du noyau », 7) ;
 [README des spécifications](../design/README.md), section 7 (N1, N2, N3,
-N7, N9, N11, N12) ; [étape 2](../design/2026-12-07-silex-etape-2-pilotes.md),
-sections 5.3 et 13 ; [étape 3](../design/2026-12-07-silex-etape-3-fichiers-terminal.md),
+N7, N9, N11, N12) ; étape 2 (dépôt Silex, `docs/design/2026-12-07-silex-etape-2-pilotes.md`),
+sections 5.3 et 13 ; étape 3 (dépôt Silex, `docs/design/2026-12-07-silex-etape-3-fichiers-terminal.md`),
 sections 9.1, 13.6 et 15. Table des appels système, des droits et des
 erreurs, communes aux jalons 1.4 à 1.8 : [conception d'ensemble](../design/2026-12-07-silex-os-design.md), 4.2 et 4.4.
 
@@ -36,7 +36,7 @@ logique va dans les crates de `lib/`.
   jalon 1.5 les active (`CR3`) et y ajoute les fils.
 - **La liste des poignées de chaque objet** : `endpoint_revoke` (1.6)
   la parcourt.
-- **Les numéros d'appel, d'erreur, de droits et de types** de `silex-abi`
+- **Les numéros d'appel, d'erreur, de droits et de types** de `basalte-abi`
   : figés ici pour toute l'étape 1 (voir la conception d'ensemble).
 
 ## Contraintes générales
@@ -47,7 +47,7 @@ dépendance tierce, `#![forbid(unsafe_code)]` dans les crates de logique,
 sur chaque crate de logique, `cargo xtask check` vert avant chaque
 commit, manuel et README mis à jour dans le commit qui change ce qu'ils
 décrivent. Le noyau ne panique jamais sur une valeur venue d'un
-processus : toute erreur est une valeur de `silex_abi::Error`.
+processus : toute erreur est une valeur de `basalte_abi::Error`.
 
 ## Décisions
 
@@ -55,17 +55,17 @@ processus : toute erreur est une valeur de `silex_abi::Error`.
 
 | Crate | Dossier | Contenu | Raison |
 |---|---|---|---|
-| `silex-abi` | `lib/abi` | numéros d'appel, `Error` (`#[repr(u64)]`), `Rights`, `ObjectType`, encodage des poignées, mot `info` des messages, disposition du tampon de messages, indices des capacités de départ d'`init`, codes de sortie réservés | partagée noyau ↔ espace utilisateur (4.8 de la conception) ; un seul endroit pour les nombres figés |
-| `silex-quota` | `lib/quota` | arbre des comptes de pages | invariant de quota testable seul |
-| `silex-slab` | `lib/slab` | allocateur d'objets par compte, sur un trait `PageSource` | objets payés par leur créateur, rendus à la mort du dernier objet d'une page |
-| `silex-cap` | `lib/cap` | table de poignées, droits, règles de duplication et d'étiquette, liste des poignées d'un objet | cœur de la sécurité, testé sans matériel |
-| `silex-memobj` | `lib/memobj` | genres de `Memory`, règles de dérivation, modes de cache, liste de pages en arbre, compte des projections, racine des périphériques et ses exclusions | règles N1, N2, N9 testées sur l'hôte |
+| `basalte-abi` | `lib/abi` | numéros d'appel, `Error` (`#[repr(u64)]`), `Rights`, `ObjectType`, encodage des poignées, mot `info` des messages, disposition du tampon de messages, indices des capacités de départ d'`init`, codes de sortie réservés | partagée noyau ↔ espace utilisateur (4.8 de la conception) ; un seul endroit pour les nombres figés |
+| `basalte-quota` | `lib/quota` | arbre des comptes de pages | invariant de quota testable seul |
+| `basalte-slab` | `lib/slab` | allocateur d'objets par compte, sur un trait `PageSource` | objets payés par leur créateur, rendus à la mort du dernier objet d'une page |
+| `basalte-cap` | `lib/cap` | table de poignées, droits, règles de duplication et d'étiquette, liste des poignées d'un objet | cœur de la sécurité, testé sans matériel |
+| `basalte-memobj` | `lib/memobj` | genres de `Memory`, règles de dérivation, modes de cache, liste de pages en arbre, compte des projections, racine des périphériques et ses exclusions | règles N1, N2, N9 testées sur l'hôte |
 
 Aucune ne contient de concurrence : le noyau est sur un seul cœur et ses
 objets sont tous sous `KERNEL` (pas de modèle d'entrelacements à ce
 jalon).
 
-### Comptes et quotas (`silex-quota`)
+### Comptes et quotas (`basalte-quota`)
 
 - **Unité : la page de 4 Kio**, partout. Un compte a une limite `limit`,
   des pages débitées `used` (pages réellement prises **et** pages
@@ -93,7 +93,7 @@ jalon).
   slab de ses objets, les pages de sa table de poignées, les tables de
   pages de son espace d'adressage, les pages et nœuds de ses `Memory`.
 
-### Objets en mémoire (`silex-slab`)
+### Objets en mémoire (`basalte-slab`)
 
 - **Pas sur le tas du noyau.** Le tas de 16 Mio (1.2) ne sert plus qu'au
   démarrage : un processus au quota de 128 Mio pourrait sinon l'épuiser
@@ -107,7 +107,7 @@ jalon).
   `Process` ≤ 512, `Thread` ≤ 512 (zone XSAVE à part, 1.5), `Memory` ≤
   128, `Endpoint` ≤ 128, `Notification` ≤ 64, `Interrupt` ≤ 64.
 
-### Poignées et table de capacités (`silex-cap`)
+### Poignées et table de capacités (`basalte-cap`)
 
 - **Valeur d'une poignée : `u32`.** Bits 0 à 14 : indice de case
   (1 à 32 767 ; 0 n'est jamais valide) ; bits 15 à 31 : génération de la
@@ -182,7 +182,7 @@ règles) ; ce qui les fait vivre arrive ensuite (fils 1.5, messages 1.6).
   noyau est active, la racine devient une paire de pages alignée sur
   8 Kio (vue du noyau, vue utilisateur) : minimum 5 pages dans ce mode ;
   la fonction qui alloue la racine prend déjà l'ordre en argument.
-- **`Memory`**, cinq genres (`silex-memobj`) :
+- **`Memory`**, cinq genres (`basalte-memobj`) :
   - `Anonymous` : mémoire vive, **trames prises à la première
     utilisation** mais **débitées à la création** (pages + nœuds de la
     liste) : pas de surréservation, et un `memory_create` de 256 Mio
@@ -203,7 +203,7 @@ règles) ; ce qui les fait vivre arrive ensuite (fils 1.5, messages 1.6).
 - **`Interrupt`**, deux genres : `Root` (la réserve des vecteurs 33 à
   249, voir plus bas ; donnée à `init`) et `Vector` (un vecteur, un cœur
   cible). Liaison et acquittement : jalon 1.6.
-- **`Thread`** et **`Notification`** : types figés dans `silex-abi`,
+- **`Thread`** et **`Notification`** : types figés dans `basalte-abi`,
   créés aux jalons 1.5.
 
 ### Mémoire des périphériques et arène DMA
@@ -240,7 +240,7 @@ règles) ; ce qui les fait vivre arrive ensuite (fils 1.5, messages 1.6).
 - **Arène DMA (N2)** : 16 Mio contigus, alignés sur 2 Mio, en mémoire
   vive au-dessus de 1 Mio, **retirés avant l'amorçage de l'allocateur**
   (le buddy de 1.2 s'arrête à l'ordre 10, 4 Mio : il ne peut pas les
-  fournir). `plan_bootstrap` (`silex-frame-alloc`) reçoit une demande de
+  fournir). `plan_bootstrap` (`basalte-frame-alloc`) reçoit une demande de
   découpe `(taille, alignement)` et la prend dans la première région
   assez grande ; mise à zéro ; ligne `dma: 16 MiB at <adresse>`. Pas de
   place : panique décrite `dma: no 16 MiB contiguous region` (machines
@@ -320,10 +320,10 @@ et les trames libres reviennent exactement à leur valeur de départ.
 ## Preuves
 
 - **Tests de l'hôte et Miri** (tous écrits avant le code) :
-  - `silex-quota` : invariant après chaque opération d'une suite
+  - `basalte-quota` : invariant après chaque opération d'une suite
     aléatoire (générateur déterministe maison, comme 1.2) ; limite d'un
     enfant rendue à la mort ; refus au-delà (`QuotaExceeded`).
-  - `silex-cap` : **droits décroissants** (aucune suite de duplications
+  - `basalte-cap` : **droits décroissants** (aucune suite de duplications
     n'agrandit un ensemble de droits) ; poignée d'indice 0, hors table,
     de génération périmée ou de case vide → `InvalidHandle` ; case
     retirée à la génération maximale ; **étiquette fabriquée par un simple
@@ -331,16 +331,16 @@ et les trames libres reviennent exactement à leur valeur de départ.
     `MANAGE` ; liste des poignées d'un objet cohérente (liens symétriques,
     compte égal à la longueur) après des suites aléatoires d'ajouts,
     fermetures et destructions.
-  - `silex-slab` : pages rendues vides, aucune case donnée deux fois,
+  - `basalte-slab` : pages rendues vides, aucune case donnée deux fois,
     débit égal aux pages tenues.
-  - `silex-memobj` : **`DMA` jamais ajouté par `memory_derive`** ; plage
+  - `basalte-memobj` : **`DMA` jamais ajouté par `memory_derive`** ; plage
     hors de la source refusée ; dépassement arithmétique refusé ; racine
     des périphériques : chaque exclusion refusée, bords compris ; `WC`
     refusé hors `Device` ; liste de pages (nœuds pris à la demande, compte
     des nœuds égal au débit promis) ; compte des projections (N9).
-  - `silex-frame-alloc` : découpe de l'arène (alignement, première région
+  - `basalte-frame-alloc` : découpe de l'arène (alignement, première région
     assez grande, refus propre sans place).
-  - `silex-boot-info` : version 7, genre `Firmware`.
+  - `basalte-boot-info` : version 7, genre `Firmware`.
 - **Autotest du noyau** (`caps: ok`, à chaque démarrage) : duplication
   réduite puis tentative d'élargissement refusée ; poignée fermée
   refusée ; quota du processus de test épuisé par `memory_create` puis
@@ -361,14 +361,14 @@ et les trames libres reviennent exactement à leur valeur de départ.
 
 ## Tâches
 
-1. `silex-abi` (nombres figés : conception, 4.2 et 4.4) ; `BootInfo` version 7 avec
+1. `basalte-abi` (nombres figés : conception, 4.2 et 4.4) ; `BootInfo` version 7 avec
    le genre `Firmware` (chargeur et noyau).
-2. `silex-quota` ; `silex-slab` ; compte racine et objets sur pages de
+2. `basalte-quota` ; `basalte-slab` ; compte racine et objets sur pages de
    slab dans le noyau.
-3. `silex-cap` ; table de poignées dans le noyau ; `handle_close`,
+3. `basalte-cap` ; table de poignées dans le noyau ; `handle_close`,
    `handle_duplicate`, `handle_info`, `object_destroy`, `endpoint_create`.
-4. `silex-memobj` ; `memory_create`, `memory_derive`, `memory_physical` ;
-   découpe de l'arène DMA (`silex-frame-alloc`), ligne `dma:`.
+4. `basalte-memobj` ; `memory_create`, `memory_derive`, `memory_physical` ;
+   découpe de l'arène DMA (`basalte-frame-alloc`), ligne `dma:`.
 5. `process_create` (sans fil), espaces d'adressage, `memory_map`,
    `memory_unmap`, `memory_protect` (sans `EXECUTE`) ; N9 ;
    `process_status`.

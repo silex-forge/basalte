@@ -1,20 +1,20 @@
-//! Objets `Memory` du noyau Silex : genres, règles de dérivation, modes
+//! Objets `Memory` du noyau Basalte : genres, règles de dérivation, modes
 //! de cache (N1), liste des pages d'une mémoire anonyme en arbre, et
 //! exclusions de la racine des périphériques. Conception d'ensemble, 4.2 ;
 //! décisions du jalon 1.4 en 6.3.
 //!
-//! Comme `silex-slab`, la crate ne voit la mémoire physique que par mots
+//! Comme `basalte-slab`, la crate ne voit la mémoire physique que par mots
 //! ([`PhysMem`]) et ne prend ses trames que par [`FrameSource`] : sans
 //! `unsafe`, testée sur l'hôte et sous Miri par la machine simulée.
 #![no_std]
 #![forbid(unsafe_code)]
 
-pub use silex_abi::Error;
-use silex_abi::{
+pub use basalte_abi::Error;
+use basalte_abi::{
     ACCESS_EXECUTE, ACCESS_READ, ACCESS_WRITE, CACHE_UNCACHED, CACHE_WRITE_COMBINING, Rights,
     USER_END, USER_START,
 };
-use silex_slab::{FrameSource, PhysMem};
+use basalte_slab::{FrameSource, PhysMem};
 
 /// Genre d'un objet `Memory`.
 #[repr(u64)]
@@ -278,7 +278,7 @@ pub fn free_step<M: PhysMem + FrameSource>(
 /// Accès `access` d'une projection (`memory_map`, `memory_protect`) :
 /// lecture exigée (une page x86 présente se lit toujours), écriture et
 /// exécution permises (jamais les deux sur une même trame : règle du
-/// sceau, tenue par `silex-cap`) ; tout autre bit `InvalidArgument`.
+/// sceau, tenue par `basalte-cap`) ; tout autre bit `InvalidArgument`.
 pub const fn check_access(access: u64) -> Result<(), Error> {
     if access & !(ACCESS_READ | ACCESS_WRITE | ACCESS_EXECUTE) != 0 || access & ACCESS_READ == 0 {
         Err(Error::InvalidArgument)
@@ -302,7 +302,7 @@ pub const fn rights_of_access(access: u64) -> Rights {
 /// Fin (exclue) de la plage `[start, start + pages × 4096)` si elle est
 /// alignée sur la page, non vide et dans `[USER_START, USER_END)`, sans
 /// dépassement ; `InvalidArgument` sinon. Sa longueur n'est pas bornée :
-/// le travail l'est, par appel (`silex-cap`, jalon 1.5).
+/// le travail l'est, par appel (`basalte-cap`, jalon 1.5).
 pub const fn user_range(start: u64, pages: u64) -> Result<u64, Error> {
     if pages == 0 || !start.is_multiple_of(4096) || start < USER_START {
         return Err(Error::InvalidArgument);
@@ -439,7 +439,7 @@ impl Exclusions {
 /// `[début, fin)`, dans n'importe quel ordre, vides ou chevauchantes
 /// permises), rendus dans l'ordre : triés, disjoints, non vides, non
 /// contigus. Sans allocation ; quadratique en nombre de trous (le noyau en
-/// passe au plus `silex_acpi::MAX_ECAMS`).
+/// passe au plus `basalte_acpi::MAX_ECAMS`).
 pub fn without(start: u64, end: u64, holes: &[(u64, u64)]) -> Without<'_> {
     Without {
         cursor: start,

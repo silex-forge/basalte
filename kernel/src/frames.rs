@@ -1,6 +1,6 @@
 //! Allocateur de trames physiques du noyau : amorçage d'après la carte
 //! mémoire, puis accès derrière un verrou. La logique (buddy, plan
-//! d'amorçage) est dans `silex-frame-alloc` ; ici, seulement le tampon des
+//! d'amorçage) est dans `basalte-frame-alloc` ; ici, seulement le tampon des
 //! métadonnées, pris dans la mémoire libre et atteint par la projection
 //! physique. La mémoire libre sous 1 Mio (`LOW_MEMORY_END`) n'est jamais
 //! donnée à l'allocateur : elle reste en réserve pour le démarrage des
@@ -10,10 +10,10 @@
 
 use core::sync::atomic::{AtomicBool, Ordering};
 
-use silex_arch::PAGE_SIZE;
-use silex_boot_info::{MemoryKind, MemoryRegion, PHYS_OFFSET};
-use silex_frame_alloc::{FrameAllocator, FrameMeta, FrameRange, plan_bootstrap};
-use silex_paging::PhysAddr;
+use basalte_arch::PAGE_SIZE;
+use basalte_boot_info::{MemoryKind, MemoryRegion, PHYS_OFFSET};
+use basalte_frame_alloc::{FrameAllocator, FrameMeta, FrameRange, plan_bootstrap};
+use basalte_paging::PhysAddr;
 
 use crate::physmap;
 use crate::sync::SpinLock;
@@ -162,7 +162,7 @@ pub fn alloc_zeroed(order: usize) -> Option<PhysAddr> {
     // de la dernière page de chaque région) : le chargeur ne transmet
     // `Usable` qu'une région que sa projection physique couvre entièrement
     // (les autres sont déclassées `Reserved`), et
-    // `silex_paging::physmap_page` y pose toute trame de mémoire vive
+    // `basalte_paging::physmap_page` y pose toute trame de mémoire vive
     // inscriptible, sauf une trame qui chevauche une plage du noyau en
     // lecture seule — jamais `Usable` (régions `Kernel` du chargeur).
     unsafe { core::ptr::write_bytes((PHYS_OFFSET + frame.as_u64()) as *mut u8, 0, bytes) };
@@ -185,11 +185,11 @@ pub fn free(frame: PhysAddr, order: usize) {
 /// Nombre de blocs libres de chaque ordre (`FrameAllocator::free_blocks`) ;
 /// tout à zéro avant `init`.
 #[cfg(feature = "selftest-oom")]
-pub fn free_blocks() -> [u64; silex_frame_alloc::ORDERS] {
-    FRAMES
-        .lock()
-        .as_ref()
-        .map_or([0; silex_frame_alloc::ORDERS], FrameAllocator::free_blocks)
+pub fn free_blocks() -> [u64; basalte_frame_alloc::ORDERS] {
+    FRAMES.lock().as_ref().map_or(
+        [0; basalte_frame_alloc::ORDERS],
+        FrameAllocator::free_blocks,
+    )
 }
 
 /// `(trames libres, trames totales)` ; `(0, 0)` avant `init`.

@@ -1,5 +1,5 @@
 [package]
-name = "silex-sched"
+name = "basalte-sched"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

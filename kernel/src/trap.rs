@@ -24,10 +24,10 @@ use core::cell::UnsafeCell;
 use core::mem::size_of;
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-use silex_arch::PAGE_SIZE;
-use silex_boot_info::KERNEL_STACK_GUARD;
-use silex_paging::VirtAddr;
-use silex_trap::{
+use basalte_arch::PAGE_SIZE;
+use basalte_boot_info::KERNEL_STACK_GUARD;
+use basalte_paging::VirtAddr;
+use basalte_trap::{
     BREAKPOINT, DOUBLE_FAULT, FIRST_FREE_VECTOR, GDT_ENTRIES, IST_STACKS, KERNEL_CODE_SELECTOR,
     KERNEL_DATA_SELECTOR, MACHINE_CHECK, NMI, PAGE_FAULT, TSS_SELECTOR, TrapFrame, Tss, VectorKind,
     classify, describe, exception, gdt, interrupt_gate, is_stack_overflow, ist_index,
@@ -359,7 +359,7 @@ pub fn device_interrupts() -> u64 {
 /// premier vecteur des périphériques est comptée et acquittée (plus en
 /// service), sans panique ; sinon, panique.
 pub fn check_device_interrupt() {
-    use silex_apic::{reg, self_interrupt};
+    use basalte_apic::{reg, self_interrupt};
 
     let before = device_interrupts();
     apic::write(reg::ICR, self_interrupt(FIRST_FREE_VECTOR));
@@ -413,7 +413,7 @@ pub extern "sysv64" fn ist_trap(frame: &mut TrapFrame) {
     #[cfg(feature = "selftest-nmi")]
     if frame.vector == 2 && frame.cs & 3 == 3 {
         // `AC` de l'interrompu, lu dans le cadre ; celui du gestionnaire
-        // est contrôlé par l'entrée (`silex_scrub_check`).
+        // est contrôlé par l'entrée (`basalte_scrub_check`).
         if frame.rflags & 1 << 18 != 0 {
             // Le port série de QEMU est multiplexé avec son moniteur, qui
             // écrit encore son invite et rend la main au port série : la

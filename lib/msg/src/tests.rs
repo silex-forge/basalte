@@ -1,4 +1,4 @@
-//! Tests de l'hôte (et de Miri) de `silex-msg`.
+//! Tests de l'hôte (et de Miri) de `basalte-msg`.
 
 extern crate std;
 
@@ -27,7 +27,7 @@ fn info_refuses_unknown_bits_long_data_and_five_handles() {
 
 #[test]
 fn info_reads_every_field_at_its_bound() {
-    let word = silex_abi::message_info(256, 4, u32::MAX, true);
+    let word = basalte_abi::message_info(256, 4, u32::MAX, true);
     let info = Info::parse(word).unwrap();
     assert_eq!(
         info,

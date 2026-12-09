@@ -1,4 +1,4 @@
-//! Tas du noyau : enveloppe `GlobalAlloc` autour de `silex_heap::Heap`,
+//! Tas du noyau : enveloppe `GlobalAlloc` autour de `basalte_heap::Heap`,
 //! sur la région `[KERNEL_HEAP_BASE, KERNEL_HEAP_BASE + KERNEL_HEAP_MAX)`,
 //! agrandie à la demande par pages de 4 Kio prises dans l'allocateur de
 //! trames et projetées par `vmm`.
@@ -15,8 +15,8 @@ use core::sync::atomic::{AtomicBool, Ordering};
 use core::hint::black_box;
 use core::ptr;
 
-use silex_heap::{Heap, HeapMemory, PAGE};
-use silex_paging::{MapError, VirtAddr};
+use basalte_heap::{Heap, HeapMemory, PAGE};
+use basalte_paging::{MapError, VirtAddr};
 
 use crate::frames;
 use crate::layout::{KERNEL_HEAP_BASE, KERNEL_HEAP_MAX};
@@ -69,7 +69,7 @@ impl HeapMemory for KernelHeapMemory {
     }
 
     fn read_link(&mut self, addr: u64) -> u64 {
-        // SAFETY: `silex_heap::Heap` ne passe ici que l'adresse d'un bloc
+        // SAFETY: `basalte_heap::Heap` ne passe ici que l'adresse d'un bloc
         // libre d'une classe (au moins 16 octets, aligné sur sa taille, donc
         // sur 8), dans une page du tas qu'il a projetée en lecture et
         // écriture (`map_page`) et pas encore retirée ; ce bloc n'est à
@@ -88,7 +88,7 @@ impl HeapMemory for KernelHeapMemory {
 struct KernelAllocator;
 
 // SAFETY: `alloc` rend nul ou un bloc d'au moins `layout.size()` octets
-// aligné sur `layout.align()` (décision de `silex_heap::size_class`,
+// aligné sur `layout.align()` (décision de `basalte_heap::size_class`,
 // testée sur l'hôte), projeté en lecture et écriture, qu'aucun autre bloc
 // vivant ne chevauche (listes libres et table des pages de `Heap`, testées
 // sur l'hôte) ; `dealloc` reçoit, par contrat de `GlobalAlloc`, un bloc
@@ -153,7 +153,7 @@ pub fn init() {
             Ok(f) if f == frame => frames::free(frame, 0),
             other => panic!("heap: prepare {chunk:#x}: unmap gave {other:?}"),
         }
-        chunk += silex_arch::LARGE_PAGE_SIZE;
+        chunk += basalte_arch::LARGE_PAGE_SIZE;
     }
 }
 
@@ -192,13 +192,13 @@ const SELF_TEST_PAGES: usize = 5;
 /// libres sont revenues à leur valeur de départ moins les pages que le tas
 /// garde (pages des classes). Panique en nommant l'écart.
 pub fn self_test() {
-    const CLASS_BLOCKS: usize = 3 * silex_heap::CLASSES;
+    const CLASS_BLOCKS: usize = 3 * basalte_heap::CLASSES;
     let (free_before, _) = frames::counts();
     let mapped_before = mapped_pages();
     let mut blocks = [(ptr::null_mut::<u8>(), Layout::new::<u8>()); CLASS_BLOCKS + 1];
     for (i, block) in blocks.iter_mut().enumerate() {
         let layout = if i < CLASS_BLOCKS {
-            Layout::from_size_align(silex_heap::MIN_BLOCK << (i / 3), 8)
+            Layout::from_size_align(basalte_heap::MIN_BLOCK << (i / 3), 8)
         } else {
             Layout::from_size_align(SELF_TEST_PAGES * PAGE, PAGE)
         }

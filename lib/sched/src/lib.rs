@@ -1,5 +1,5 @@
-//! Ordonnanceur de Silex, sans matériel (jalon 1.5, plan « Ordonnanceur
-//! (`silex-sched`) ») : files d'exécution par bande, tourniquet d'un
+//! Ordonnanceur de Basalte, sans matériel (jalon 1.5, plan « Ordonnanceur
+//! (`basalte-sched`) ») : files d'exécution par bande, tourniquet d'un
 //! battement et préemption, roue des échéances, temps.
 //!
 //! Un fil est désigné par un mot non nul (l'adresse de son enregistrement

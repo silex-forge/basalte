@@ -24,8 +24,8 @@ use core::cell::UnsafeCell;
 use core::ops::{Deref, DerefMut};
 use core::sync::atomic::{AtomicBool, Ordering};
 
-use silex_trap::TIMER_VECTOR;
-use silex_tsc::tsc_cycles;
+use basalte_trap::TIMER_VECTOR;
+use basalte_tsc::tsc_cycles;
 
 use crate::cpu::{self, disable_interrupts, enable_interrupts, interrupts_enabled};
 use crate::{apic, timer};

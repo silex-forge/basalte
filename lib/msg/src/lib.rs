@@ -1,16 +1,16 @@
-//! Logique des messages de Silex, sans matériel (jalon 1.6) : mot `info`,
+//! Logique des messages de Basalte, sans matériel (jalon 1.6) : mot `info`,
 //! lecture du tampon de messages d'un fil, files d'une `Endpoint`
 //! (appelants, receveurs), emplacement de réponse d'un fil, règles du
 //! transfert de poignées (tout ou rien), filtre de la révocation par
 //! étiquette, ordre de réception (notification liée d'abord).
 //!
-//! Le noyau (`silex-cap`) range ses fils dans sa propre mémoire : les
+//! Le noyau (`basalte-cap`) range ses fils dans sa propre mémoire : les
 //! files ne tiennent que des identifiants (`u64` non nuls) et passent par
 //! [`QueueLinks`] pour lire et écrire les liens de chaque fil.
 #![no_std]
 #![forbid(unsafe_code)]
 
-use silex_abi::{
+use basalte_abi::{
     BUFFER_DEADLINE, BUFFER_HANDLES, BUFFER_RIGHTS, Error, INFO_DEADLINE, INFO_NOTIFICATION,
     MESSAGE_MAX_BYTES, MESSAGE_MAX_HANDLES, Rights,
 };
@@ -59,7 +59,7 @@ impl Info {
     /// Mot `info` rendu au receveur d'un message : longueur, poignées,
     /// étiquette ; jamais `DEADLINE` (propre à l'envoi).
     pub const fn delivered(self) -> u64 {
-        silex_abi::message_info(self.len as u64, self.handles as u64, self.label, false)
+        basalte_abi::message_info(self.len as u64, self.handles as u64, self.label, false)
     }
 }
 

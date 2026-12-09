@@ -1,4 +1,4 @@
-//! Tests de `silex-elf` : un ELF64 minimal est fabriqué à la main.
+//! Tests de `basalte-elf` : un ELF64 minimal est fabriqué à la main.
 
 extern crate std;
 
@@ -9,7 +9,7 @@ const R: u32 = PF_R;
 const W: u32 = PF_W;
 const X: u32 = PF_X;
 
-/// Type de segment que `silex-elf` ignore (seul `PT_LOAD` compte).
+/// Type de segment que `basalte-elf` ignore (seul `PT_LOAD` compte).
 const PT_NOTE: u32 = 4;
 
 struct TestSegment {

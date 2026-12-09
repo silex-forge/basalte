@@ -10,7 +10,7 @@
 
 use core::fmt;
 
-use silex_arch::PAGE_SIZE;
+use basalte_arch::PAGE_SIZE;
 
 pub mod pie;
 

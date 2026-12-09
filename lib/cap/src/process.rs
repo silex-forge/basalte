@@ -18,11 +18,11 @@
 //! dans le sous-arbre se fait ainsi au rythme du démontage, sans attendre
 //! la fin de celui du parent.
 
-use silex_abi::{
+use basalte_abi::{
     CAUSE_EXITED, CAUSE_FAULT, CAUSE_KILLED, EXIT_KILLED, PROCESS_CREATED, PROCESS_DEAD,
     PROCESS_DYING, PROCESS_RUNNING,
 };
-use silex_memobj::frame_of;
+use basalte_memobj::frame_of;
 
 use crate::layout::*;
 use crate::{Cap, Error, Kernel, Machine, ObjectType, ProcessRef, Rights, ThreadRef};

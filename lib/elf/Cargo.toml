@@ -1,5 +1,5 @@
 [package]
-name = "silex-elf"
+name = "basalte-elf"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -10,7 +10,7 @@ publish = false
 
 [dependencies]
 # Constantes de la machine (`PAGE_SIZE`…) : bibliothèque de l'espace de travail.
-silex-arch = { path = "../arch" }
+basalte-arch = { path = "../arch" }
 
 [lints]
 workspace = true

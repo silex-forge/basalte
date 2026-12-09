@@ -1,5 +1,5 @@
 //! PCID par espace (jalon 1.5) : le cache du cœur 0
-//! (`silex_uspace::PcidCache`, 8 cases) donne à chaque espace utilisateur
+//! (`basalte_uspace::PcidCache`, 8 cases) donne à chaque espace utilisateur
 //! chargé un PCID de 1 à 8 (vue du noyau ; vue utilisateur des tables
 //! isolées : `pcid | 0x800`). La racine du noyau garde le PCID 0, chargée
 //! sans `NOFLUSH` (`takeover::load_root`).
@@ -22,7 +22,7 @@
 
 use core::sync::atomic::{AtomicU64, Ordering};
 
-use silex_uspace::PcidCache;
+use basalte_uspace::PcidCache;
 
 use crate::sync::SpinLock;
 use crate::{features, takeover};

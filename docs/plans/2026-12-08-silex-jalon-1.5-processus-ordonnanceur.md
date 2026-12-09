@@ -10,10 +10,10 @@ quota de pages, leur bande de priorité et leur budget de processeur.
 protections », 6.2 jalon 1.5, 6.3 « Ordonnanceur », « Mémoire du noyau »,
 « Mort d'un processus ») ; [README des spécifications](../design/README.md),
 section 7 (N5, N8, N11, N13, N16, N17, N18) ;
-[étape 3](../design/2026-12-07-silex-etape-3-fichiers-terminal.md),
+étape 3 (dépôt Silex, `docs/design/2026-12-07-silex-etape-3-fichiers-terminal.md`),
 sections 4.4, 5, 13.8 et 15 ;
-[étape 4](../design/2026-12-07-silex-etape-4-bibliotheque-standard.md),
-sections 4 et 6 ; [étape 5](../design/2026-12-07-silex-etape-5-compilateur.md),
+étape 4 (dépôt Silex, `docs/design/2026-12-07-silex-etape-4-bibliotheque-standard.md`),
+sections 4 et 6 ; étape 5 (dépôt Silex, `docs/design/2026-12-07-silex-etape-5-compilateur.md`),
 section 8. Table des appels : [conception d'ensemble](../design/2026-12-07-silex-os-design.md), 4.2 et 4.4.
 
 **Version livrée :** 0.5.0 ; tâche k → 0.4.k (k = 1 à 10), tâche 11 →
@@ -47,7 +47,7 @@ noyau et les protections spéculatives.
 Celles du jalon 1.4. En plus : **un seul module touche la mémoire
 utilisateur** (`kernel/src/usercopy.rs`), le seul où figurent `stac` et
 `clac` ; tout pointeur et toute longueur venus de l'espace utilisateur y
-sont validés (`silex-uspace`) puis copiés avant usage (4.6).
+sont validés (`basalte-uspace`) puis copiés avant usage (4.6).
 
 ## Décisions
 
@@ -55,16 +55,16 @@ sont validés (`silex-uspace`) puis copiés avant usage (4.6).
 
 | Crate | Dossier | Contenu |
 |---|---|---|
-| `silex-cpufeat` | `lib/cpufeat` | décodage de `CPUID` : SMEP, SMAP, UMIP, XSAVE, XSAVEOPT, AVX, RDRAND, PCID, INVPCID, `ARCH_CAPABILITIES` et bits de spéculation ; choix de `XCR0` ; verdict « processeur accepté » ; verdict d'isolation des tables du noyau et des protections spéculatives (`Mitigations`) |
-| `silex-uspace` | `lib/uspace` | bornes de l'espace utilisateur, validation d'une plage `(adresse, longueur)`, table des projections d'un espace (tableau trié sur pages), tirage des adresses aléatoires à partir de mots fournis ; cache de PCID par cœur (`PcidCache`) ; liste des pages du noyau permises dans la vue utilisateur (`entry_view_allowed`) |
-| `silex-abi` (étendue) | `lib/abi` | trait `IndexClamp` (masquage des indices, Spectre v1), mise en œuvre arithmétique pour l'hôte |
-| `silex-sched` | `lib/sched` | machine à états d'un fil, files par bande, groupes de budget, roue des échéances, seaux de l'attente par adresse ; listes intrusives par identifiant sur un trait `LinkStore` |
-| `silex-bootimg` | `lib/bootimg` | format de l'image de démarrage (lu par le noyau, écrit par `xtask`) |
-| `silex-elf` (étendue) | `lib/elf` | exécutables statiques à position indépendante : `PT_DYNAMIC`, relocations `R_X86_64_RELATIVE` seules, `PT_GNU_RELRO`, `PT_GNU_STACK` non exécutable exigé, segment W+X refusé |
-| `silex-boot-info` (étendue) | `lib/boot-info` | version 8 : image de démarrage, heure UTC et TSC du même instant ; conversion `EFI_TIME` → secondes Unix |
+| `basalte-cpufeat` | `lib/cpufeat` | décodage de `CPUID` : SMEP, SMAP, UMIP, XSAVE, XSAVEOPT, AVX, RDRAND, PCID, INVPCID, `ARCH_CAPABILITIES` et bits de spéculation ; choix de `XCR0` ; verdict « processeur accepté » ; verdict d'isolation des tables du noyau et des protections spéculatives (`Mitigations`) |
+| `basalte-uspace` | `lib/uspace` | bornes de l'espace utilisateur, validation d'une plage `(adresse, longueur)`, table des projections d'un espace (tableau trié sur pages), tirage des adresses aléatoires à partir de mots fournis ; cache de PCID par cœur (`PcidCache`) ; liste des pages du noyau permises dans la vue utilisateur (`entry_view_allowed`) |
+| `basalte-abi` (étendue) | `lib/abi` | trait `IndexClamp` (masquage des indices, Spectre v1), mise en œuvre arithmétique pour l'hôte |
+| `basalte-sched` | `lib/sched` | machine à états d'un fil, files par bande, groupes de budget, roue des échéances, seaux de l'attente par adresse ; listes intrusives par identifiant sur un trait `LinkStore` |
+| `basalte-bootimg` | `lib/bootimg` | format de l'image de démarrage (lu par le noyau, écrit par `xtask`) |
+| `basalte-elf` (étendue) | `lib/elf` | exécutables statiques à position indépendante : `PT_DYNAMIC`, relocations `R_X86_64_RELATIVE` seules, `PT_GNU_RELRO`, `PT_GNU_STACK` non exécutable exigé, segment W+X refusé |
+| `basalte-boot-info` (étendue) | `lib/boot-info` | version 8 : image de démarrage, heure UTC et TSC du même instant ; conversion `EFI_TIME` → secondes Unix |
 
 Espace utilisateur (cible `x86_64-unknown-none`, exécutables statiques
-indépendants de la position) : `user/sys` (`silex-sys` : `_start`,
+indépendants de la position) : `user/sys` (`basalte-sys` : `_start`,
 enveloppes en `asm!`, panique → `process_exit(PANIC)`), `user/init`
 (`init` de test, remplacé au jalon 1.7) et `user/probe` (programme de
 test dont le rôle est choisi par l'argument `rdi` reçu au démarrage).
@@ -177,7 +177,7 @@ test dont le rôle est choisi par l'argument `rdi` reçu au démarrage).
 ### Isolation des tables du noyau (contre Meltdown)
 
 - **Quand** : décidée une fois, au tout début de `kernel_main`, avant la
-  construction des tables du noyau (`silex-cpufeat`, verdict pur à
+  construction des tables du noyau (`basalte-cpufeat`, verdict pur à
   partir des valeurs de `CPUID` et des MSR lus). **Mode isolé** sauf si
   le processeur est déclaré immunisé : `IA32_ARCH_CAPABILITIES` (MSR
   0x10A, présent si `CPUID.(7,0):EDX` bit 29) bit 0 `RDCL_NO` levé, ou
@@ -246,7 +246,7 @@ test dont le rôle est choisi par l'argument `rdi` reçu au démarrage).
   même calcul vaut, sans `NOFLUSH`.
 - **PCID** (`CPUID.1:ECX` bit 17 ; `INVPCID` : `CPUID.(7,0):EBX` bit 10),
   employé dans les deux modes dès qu'il existe (`CR4.PCIDE`, bit 17) :
-  **cache de 8 PCID par cœur** (`silex-uspace`, `PcidCache`, pur) ; un
+  **cache de 8 PCID par cœur** (`basalte-uspace`, `PcidCache`, pur) ; un
   espace chargé sur le cœur y prend une case (PCID du noyau 1 à 8,
   utilisateur | 0x800), la plus ancienne étant reprise. Espace déjà en
   case : `CR3` écrit avec `NOFLUSH`, aucun vidage ; nouvelle case : écrit
@@ -296,7 +296,7 @@ test dont le rôle est choisi par l'argument `rdi` reçu au démarrage).
   événements ne change pas.
 - **Contrôle de la vue utilisateur** (toujours actif en mode isolé) : au
   démarrage, parcours complet de l'arbre commun — toute feuille présente
-  doit tomber dans la liste permise ci-dessus (`silex-uspace`,
+  doit tomber dans la liste permise ci-dessus (`basalte-uspace`,
   `entry_view_allowed`, pur), être superviseur, et seules les pages de
   `.entry.text` peuvent être exécutables ou globales ; à chaque
   `process_create`, entrées 256 à 510 de la vue utilisateur vides et
@@ -306,14 +306,14 @@ test dont le rôle est choisi par l'argument `rdi` reçu au démarrage).
 
 ### Exécution spéculative
 
-Verdict de `silex-cpufeat` (pur, testé sur l'hôte avec des jeux de
+Verdict de `basalte-cpufeat` (pur, testé sur l'hôte avec des jeux de
 valeurs de `CPUID` et des MSR de processeurs réels relevés dans Linux).
 Règle : **la sécurité l'emporte quand le coût est borné** ; chaque
 exposition acceptée est nommée et écrite sur la ligne `spec:`.
 
 | Famille | Décision | Coût | Mode |
 |---|---|---|---|
-| Spectre v1 (contournement de borne) | tout indice venu de l'espace utilisateur est **masqué après le contrôle de borne** : trait `IndexClamp` de `silex-abi` (`fn clamp(i, len) -> Option<usize>`), mis en œuvre dans le noyau par `cmp ; sbb ; and` en `asm!` (le compilateur ne peut pas supprimer le masque en déduisant `i < len`), sur l'hôte par l'arithmétique. Points : numéro d'appel (ramené dans `[0, 80)` avant l'aiguillage), indice de poignée, nombre de poignées d'un message, numéro de cœur de `system_stats`. `lfence` après le `swapgs` conditionnel des entrées par interruption (variante « swapgs » : sans fabricant exempté, coût d'environ 10 cycles) | quelques cycles par appel | toujours |
+| Spectre v1 (contournement de borne) | tout indice venu de l'espace utilisateur est **masqué après le contrôle de borne** : trait `IndexClamp` de `basalte-abi` (`fn clamp(i, len) -> Option<usize>`), mis en œuvre dans le noyau par `cmp ; sbb ; and` en `asm!` (le compilateur ne peut pas supprimer le masque en déduisant `i < len`), sur l'hôte par l'arithmétique. Points : numéro d'appel (ramené dans `[0, 80)` avant l'aiguillage), indice de poignée, nombre de poignées d'un message, numéro de cœur de `system_stats`. `lfence` après le `swapgs` conditionnel des entrées par interruption (variante « swapgs » : sans fabricant exempté, coût d'environ 10 cycles) | quelques cycles par appel | toujours |
 | Spectre v2 (injection de cible de branchement), noyau | **IBRS amélioré** (`ARCH_CAPABILITIES` bit 1) ou **IBRS automatique** d'AMD (`CPUID 0x8000_0021:EAX` bit 8, `EFER` bit 21) levé une fois ; à défaut, **IBRS classique** : `SPEC_CTRL.IBRS` (MSR 0x48, bit 0) levé à chaque entrée depuis l'anneau 3, avant le premier branchement indirect, et baissé à la sortie ; à défaut d'IBRS : exposition nommée (`v2 exposed`). Les **retpolines sont exclues** : `-Zretpoline` n'existe qu'en Rust instable (livre « Unstable Book », drapeau sans suivi de stabilisation) | IBRS classique : deux `wrmsr` par passage, ordre de 100 à 300 ns par appel, à mesurer | toujours |
 | Spectre v2, entre processus | **IBPB** (`IA32_PRED_CMD`, MSR 0x49, bit 0) quand un cœur repasse en mode utilisateur dans un espace différent du dernier espace utilisateur qu'il a exécuté (le repos ne compte pas), chemin rapide des messages compris ; **remplissage du RSB** (32 appels) à chaque changement d'espace, IBPB ne garantissant pas le vidage du RSB (Linux, `X86_FEATURE_IBPB`) | IBPB : de quelques centaines à quelques milliers de cycles selon le processeur, deux par aller-retour de message ; RSB : environ 30 ns | toujours |
 | Injection d'historique (BHI) | si Intel avec IBRS amélioré et sans `BHI_NO` (`ARCH_CAPABILITIES` bit 20) : `SPEC_CTRL.BHI_DIS_S` (bit 10) si annoncé, sinon boucle de purge de l'historique à l'entrée de `syscall` | boucle : environ 100 cycles par appel | toujours |
@@ -338,7 +338,7 @@ sans KVM ; chiffres sous KVM consignés dans le guide du développeur.)
 
 ### Mémoire utilisateur
 
-- **Disposition** (`silex-uspace`) : `[USER_MIN, USER_TOP)` avec
+- **Disposition** (`basalte-uspace`) : `[USER_MIN, USER_TOP)` avec
   `USER_MIN` = 0x1_0000 (les 64 premiers Kio jamais projetés : un
   pointeur nul déréférencé, même décalé, est une faute) et `USER_TOP`
   ci-dessus. Une plage est valide si `adresse + longueur` ne déborde pas
@@ -368,7 +368,7 @@ sans KVM ; chiffres sous KVM consignés dans le guide du développeur.)
   processus sont rangées dans une table triée par adresse (fait en
   0.4.26 : tableau des enregistrements dans au plus 8 pages de 512 mots
   débitées au processus, recherche par dichotomie
-  `silex_uspace::lower_bound` ; l'insertion et le retrait déplacent la
+  `basalte_uspace::lower_bound` ; l'insertion et le retrait déplacent la
   suite de la table, au plus 4 096 mots : plus léger qu'un arbre B, et
   borné) ; un processus a au plus
   `MAX_MAPPINGS` = 4 096 projections (au-delà `Exhausted`), chacune
@@ -440,7 +440,7 @@ sans KVM ; chiffres sous KVM consignés dans le guide du développeur.)
   est pris pour UTC. Échec de `GetTime` : champ marqué absent,
   `clock_now(Utc)` rend `NotSupported`.
 - **Chargement d'`init` par le noyau** : seul binaire que le noyau
-  charge jamais. `silex-elf` valide. Segments en lecture seule (texte,
+  charge jamais. `basalte-elf` valide. Segments en lecture seule (texte,
   données constantes) : projetés **directement depuis les pages de
   l'image de démarrage**, sans copie (décidé en 0.4.27 : plus léger, et
   les trames sont partagées), par une `ReadOnlyRam` ; trois conditions,
@@ -492,7 +492,7 @@ sans KVM ; chiffres sous KVM consignés dans le guide du développeur.)
   au plus une `Notification` (droit `SEND`) et le masque de bits à
   signaler. Cause et code dans `process_status` : `Exited(code)`,
   `Killed` (code `KILLED`), `Fault` (code `FAULT`, vecteur et adresse).
-  Codes réservés dans `silex-abi` : 0 succès, 1 échec, `PANIC` =
+  Codes réservés dans `basalte-abi` : 0 succès, 1 échec, `PANIC` =
   0xFFFF_FF01, `OUT_OF_MEMORY` = 0xFFFF_FF02, `KILLED` = 0xFFFF_FF03,
   `FAULT` = 0xFFFF_FF04 (étape 3, 4.4). La fin du dernier fil est
   `Exited(0)`.
@@ -531,7 +531,7 @@ sans KVM ; chiffres sous KVM consignés dans le guide du développeur.)
   recevant tous les bits présents à son réveil. La liaison à une
   `Endpoint` arrive en 1.6.
 
-### Ordonnanceur (`silex-sched`)
+### Ordonnanceur (`basalte-sched`)
 
 - **Bandes (N16)** : 0 `kernel` (réservée à `init` et à ce qu'il lance
   dans cette bande), 1 `services`, 2 `session`, 3 `applications`.
@@ -569,7 +569,7 @@ sans KVM ; chiffres sous KVM consignés dans le guide du développeur.)
   au premier `futex_wait` qui attend et débitée au processus, rendue à
   son démontage. Chaque clé porte sa propre file de fils (la clé est son
   premier fil). Parcours des clés d'un seau borné à 64 par appel, avec
-  reprise (résultat partiel, l'enveloppe de `silex-sys` boucle). La
+  reprise (résultat partiel, l'enveloppe de `basalte-sys` boucle). La
   lecture et la mise en attente sont atomiques parce que tout appel passe
   sous `KERNEL` (sur plusieurs cœurs en 1.8, `futex_wake` prend le même
   verrou).
@@ -671,24 +671,24 @@ les autres lignes à code utilisateur l'étant déjà par `kpti-on`,
 
 ## Preuves
 
-- **Hôte et Miri** : `silex-cpufeat` (chaque refus, `XCR0` sans AVX,
+- **Hôte et Miri** : `basalte-cpufeat` (chaque refus, `XCR0` sans AVX,
   sans XSAVEOPT ; verdicts d'isolation et de spéculation sur des jeux de
   valeurs : Intel sans `ARCH_CAPABILITIES`, Intel avec `RDCL_NO`, AMD
   familles 0x17, 0x19 et 0x1A, Hygon, fabricant inconnu, IBRS amélioré
-  sans `BHI_NO`, `MD_CLEAR` absent) ; `silex-abi` (`IndexClamp` : bornes,
-  `len` 0, `i` = `usize::MAX`) ; `silex-uspace` (`PcidCache` : reprise de
+  sans `BHI_NO`, `MD_CLEAR` absent) ; `basalte-abi` (`IndexClamp` : bornes,
+  `len` 0, `i` = `usize::MAX`) ; `basalte-uspace` (`PcidCache` : reprise de
   la plus ancienne, case invalidée, drapeau de vidage ;
   `entry_view_allowed` : chaque région permise, une page de part et
-  d'autre refusée) ; `silex-uspace` (plages au bord de
+  d'autre refusée) ; `basalte-uspace` (plages au bord de
   `USER_MIN`, de `USER_TOP`, débordement, longueur 0 ; table des
   projections : chevauchement refusé, découpe d'un retrait partiel,
-  recherche) ; `silex-sched` (bandes, tourniquet, préemption, budget :
+  recherche) ; `basalte-sched` (bandes, tourniquet, préemption, budget :
   épuisement, période suivante, imbrication refusée, roue : jamais en
   avance, au plus un tour de retard, retrait ; seaux : ordre d'arrivée,
-  `n` borné) ; `silex-elf` (PIE valide, relocation inconnue refusée,
+  `n` borné) ; `basalte-elf` (PIE valide, relocation inconnue refusée,
   `RELATIVE` hors segment refusée, W+X refusé, pile exécutable refusée) ;
-  `silex-bootimg` (image tronquée, entrée qui déborde, chevauchement,
-  nom non ASCII) ; `silex-boot-info` (conversion `EFI_TIME`, années
+  `basalte-bootimg` (image tronquée, entrée qui déborde, chevauchement,
+  nom non ASCII) ; `basalte-boot-info` (conversion `EFI_TIME`, années
   bissextiles, fuseau non spécifié).
 - **Ce que prouvent les sondes** (scénario `boot`) : `sched:` deux
   processus qui ne cèdent jamais la main partagent une page et voient
@@ -735,14 +735,14 @@ les autres lignes à code utilisateur l'étant déjà par `kpti-on`,
 
 ## Tâches
 
-1. `silex-cpufeat` ; SMEP, SMAP, UMIP, XSAVE (gabarit, `XCR0`), refus ;
+1. `basalte-cpufeat` ; SMEP, SMAP, UMIP, XSAVE (gabarit, `XCR0`), refus ;
    ligne `cpu:` ; scénarios `no-smap`, `no-xsave`.
 2. Bloc par cœur sous `GS` ; MSR de `syscall` ; points d'entrée et de
    sortie (`syscall`, interruptions et exceptions depuis l'anneau 3,
    `clac`, `swapgs`, contrôle de `rcx`) dans `.entry.text`, pile
-   d'entrée et `RSP0` fixe ; `silex-uspace` (plages) ; `usercopy` avec sa
+   d'entrée et `RSP0` fixe ; `basalte-uspace` (plages) ; `usercopy` avec sa
    table d'exceptions ; `IndexClamp` et `lfence` après `swapgs`.
-3. Isolation des tables du noyau : verdict de `silex-cpufeat`, paires de
+3. Isolation des tables du noyau : verdict de `basalte-cpufeat`, paires de
    racines, arbre commun et page des paramètres d'entrée, GDT en lecture
    seule, bascules de `CR3` (entrées, sorties, piles de secours), entrées
    non globales, `PcidCache`, contrôle de la vue utilisateur ; protections
@@ -750,7 +750,7 @@ les autres lignes à code utilisateur l'étant déjà par `kpti-on`,
    `cpu: kpti`, `spec:`, `kpti:` ; fonctionnalités `test-kpti-on` et
    `test-kpti-off`, refus dans `dist` ; `xtask` exécute les scénarios
    dans les deux modes.
-4. `silex-bootimg`, `silex-elf` (PIE), `BootInfo` version 10 (image,
+4. `basalte-bootimg`, `basalte-elf` (PIE), `BootInfo` version 10 (image,
    UTC ; la 8 et la 9 sont prises par 1.4 : genre `Firmware` en 0.4.1,
    genre de la mémoire réservée par le micrologiciel en 0.4.12) dans le
    chargeur et le noyau ; `xtask` construit `user/*` et l'image ;
@@ -769,7 +769,7 @@ les autres lignes à code utilisateur l'étant déjà par `kpti-on`,
    chargement d'`init`, placement aléatoire, `user: init entered` ;
    `debug_write` ; scénarios `smep`, `smap`, `exec-alias`, `kpti-forced`,
    `kpti-nopcid`, `kpti-off`.
-6. `silex-sched` : files, bandes, préemption au battement, roue des
+6. `basalte-sched` : files, bandes, préemption au battement, roue des
    échéances ; `thread_create`, `thread_exit`, `thread_yield`,
    `thread_set_tls` ; `clock_now`. Fait en 0.4.32 à 0.4.35, avec ces
    écarts : la notification de fin d'un fil est refusée
@@ -779,7 +779,7 @@ les autres lignes à code utilisateur l'étant déjà par `kpti-on`,
    racine (sortie, faute) le marque mourant et ses fils ne sont plus
    élus (démontage : tâche 7) ; `memory_create` et `memory_map` sont
    branchés au répartiteur pour l'`init` de test ; la roue des
-   échéances existe dans `silex-sched` mais rien ne s'y inscrit avant la
+   échéances existe dans `basalte-sched` mais rien ne s'y inscrit avant la
    tâche 7 (`wait`).
 7. `Notification` (`notification_create`, `notify`, `wait`) ;
    `process_create` avec notification de fin, `process_grant`,
@@ -827,7 +827,7 @@ les autres lignes à code utilisateur l'étant déjà par `kpti-on`,
    sceau borné (au plus 512 pages par appel, `WouldBlock` sans rien
    projeter tant qu'il n'est pas fini, source non inscriptible dès le
    premier pas : `FLAG_SEALING`) et mort d'une `Memory` anonyme par pas
-   dans la liste de travail du cœur (`silex_memobj::free_step`, une page
+   dans la liste de travail du cœur (`basalte_memobj::free_step`, une page
    ou un sous-arbre vide par unité). Écart : un sceau que le noyau ne peut
    pas finir (`OutOfMemory`) ne rend plus les alias déjà scellés (travail
    proportionnel à la taille) ; la source reste en cours de scellement,
@@ -859,11 +859,11 @@ les autres lignes à code utilisateur l'étant déjà par `kpti-on`,
    coupe (une plage projetée en deux appels peut n'être plus qu'une
    projection) ; rien à fusionner après `memory_unmap` (il ne rend
    contiguës aucunes projections). Fait en 0.4.46 : durée de Miri de
-   `silex-cap` réduite (boucle vide par page de `memory_map` paresseux
+   `basalte-cap` réduite (boucle vide par page de `memory_map` paresseux
    retirée ; sous Miri seulement, invariants du test aléatoire vérifiés
    tous les dix pas ; quatre tests longs dans leur propre étape Miri).
 8. Groupes de budget, `process_set_budget` ; scénario `budget`. Fait en
-   0.4.48 (`silex_cap::budget`, `silex_sched::Budget`). Précisions : les
+   0.4.48 (`basalte_cap::budget`, `basalte_sched::Budget`). Précisions : les
    champs d'un groupe sont dans l'enregistrement de son porteur, sans
    compte de références (chaque membre est payé par le compte de son
    créateur, membre aussi : le porteur ne peut être `Dead`, donc rendu,
@@ -888,7 +888,7 @@ les autres lignes à code utilisateur l'étant déjà par `kpti-on`,
    pas vide ; les mises de côté à l'élection, borne haute des préemptions
    sans effet, sont comptées par cœur (`thread_late_set_asides`, pas de
    registre libre pour les rendre à l'espace utilisateur).
-9. Attente par adresse. Fait en 0.4.50 (`silex_cap::futex`). Décision
+9. Attente par adresse. Fait en 0.4.50 (`basalte_cap::futex`). Décision
    imposée à l'implémenteur, qui amende la conception d'ensemble de ce
    plan (travail borné par appel) : attente rangée par clé exacte, file
    par clé, `futex_wake` borné à `min(n, 64)` réveils, parcours d'un seau
@@ -901,7 +901,7 @@ les autres lignes à code utilisateur l'étant déjà par `kpti-on`,
    seau entre deux appels (un anneau non trié tournait sans fin sur une clé
    absente, et une reprise à curseur aurait été faussée par les rotations
    des autres) ; résultat partiel : `futex_wait` rend `FUTEX_AGAIN` (1,
-   `silex-abi`) sans attendre, `futex_wake` rend 0 avec `rsi` = 1 ;
+   `basalte-abi`) sans attendre, `futex_wake` rend 0 avec `rsi` = 1 ;
    échéance 0 ou mot différent : `WouldBlock` ; adresse non alignée ou
    valeur sur plus de 32 bits : `InvalidArgument` ; mot hors de l'espace
    utilisateur ou lecture qui faute : `BadAddress`. Ligne de l'`init` de

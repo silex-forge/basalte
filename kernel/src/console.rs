@@ -2,7 +2,7 @@
 
 use core::fmt::{self, Write};
 
-use silex_uart16550::{COM1, Uart};
+use basalte_uart16550::{COM1, Uart};
 
 use crate::port::X86Ports;
 use crate::sync::SpinLock;

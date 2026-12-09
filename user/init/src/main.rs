@@ -1,4 +1,4 @@
-//! `init` de test de Silex (jalon 1.5) : premier processus, chargé par le
+//! `init` de test de Basalte (jalon 1.5) : premier processus, chargé par le
 //! noyau depuis l'image de démarrage (`\silex\boot.img`). Remplacé au
 //! jalon 1.7.
 //!
@@ -14,7 +14,7 @@
 use core::arch::{asm, global_asm};
 use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
-use silex_sys::{
+use basalte_sys::{
     ACCESS_EXECUTE, ACCESS_READ, ACCESS_WRITE, CACHE_UNCACHED, CACHE_WRITE_COMBINING, CAUSE_EXITED,
     CAUSE_FAULT, CAUSE_KILLED, DUPLICATE_SET_TAG, EXIT_KILLED, EXIT_PANIC, Error, INIT_DMA_ARENA,
     INIT_INTERRUPT_ROOT, INIT_SELF, Message, ObjectType, PROCESS_CREATED, PROCESS_DEAD, Rights,
@@ -31,7 +31,7 @@ use silex_sys::{
 /// `cargo xtask dist` refuse une image de démarrage qui la porte (cet
 /// `init` n'entre jamais dans l'archive, qui a le sien : `user/dist-init`).
 #[used]
-static TEST_BUILD: [u8; 27] = *b"SILEX-TEST-BUILD: test init";
+static TEST_BUILD: [u8; 29] = *b"BASALTE-TEST-BUILD: test init";
 
 /// Motifs des deux fils (bit 0 : mode d'arrondi x87 différent).
 const PATTERN_A: u64 = 0x5A5A_0000_1111_0000;
@@ -39,7 +39,7 @@ const PATTERN_B: u64 = 0xA5A5_0000_2222_0001;
 const PATTERN_A2: u64 = 0x3C3C_0000_3333_0000;
 /// Processus enfant : code, pile, page partagée, page sonde (même adresse
 /// dans `init` pour la page partagée).
-/// Base du noyau (`silex_boot_info::KERNEL_BASE`), lue par une sonde.
+/// Base du noyau (`basalte_boot_info::KERNEL_BASE`), lue par une sonde.
 const KERNEL_BASE: u64 = 0xFFFF_FFFF_8000_0000;
 const CHILD_CODE_VA: u64 = 300 << 30;
 const CHILD_STACK_VA: u64 = 301 << 30;
@@ -72,15 +72,15 @@ static TLS_B: Tls = Tls([PATTERN_B, 0]);
 static TLS_A2: Tls = Tls([PATTERN_A2, 0]);
 
 global_asm!(
-    ".pushsection .text.silex_spin_check,\"ax\",@progbits",
+    ".pushsection .text.basalte_spin_check,\"ax\",@progbits",
     // Code copié tel quel dans le processus enfant (indépendant de sa
-    // position) : `silex_child_entry`, puis `silex_spin_check`.
-    ".globl silex_child_start",
-    "silex_child_start:",
+    // position) : `basalte_child_entry`, puis `basalte_spin_check`.
+    ".globl basalte_child_start",
+    "basalte_child_start:",
     // rdi : page partagée (mots : 0 compteur d'init, 1 le mien, 2 fin
     // d'init, 3 ma fin, 4 mon résultat + 1, 5 mon `fs:0`, 6 motif, 7 AVX,
     // 8 page sonde retirée, 9 lectures de la sonde, 10 lecture périmée).
-    "silex_child_entry:",
+    "basalte_child_entry:",
     "mov rbx, rdi",
     "lea rdi, [rbx + 8]",
     "lea rsi, [rbx]",
@@ -88,7 +88,7 @@ global_asm!(
     "mov rcx, [rbx + 56]",
     "lea r8, [rbx + 24]",
     "lea r9, [rbx + 16]",
-    "call silex_spin_check",
+    "call basalte_spin_check",
     "inc rax",
     "mov [rbx + 32], rax",
     // Lit la page sonde tant qu'elle est là ; une lecture servie après
@@ -103,12 +103,12 @@ global_asm!(
     "6:",
     "inc qword ptr [rbx + 72]",
     "jmp 5b",
-    ".globl silex_spin_check",
+    ".globl basalte_spin_check",
     // rdi : mon compteur ; rsi : celui de l'autre ; rdx : motif ; rcx : AVX ;
     // r8 : mon drapeau de fin ; r9 : celui de l'autre (1 : fini, 2 : écart
     // vu). Rend 0, ou 1 si un registre ou `fs:0` a changé, ici ou chez
     // l'autre.
-    "silex_spin_check:",
+    "basalte_spin_check:",
     "push rbx",
     "push rbp",
     "push r12",
@@ -206,14 +206,14 @@ global_asm!(
     "pop rbp",
     "pop rbx",
     "ret",
-    ".globl silex_child_end",
-    "silex_child_end:",
+    ".globl basalte_child_end",
+    "basalte_child_end:",
     ".popsection",
     probe = const PROBE_VA,
 );
 
 global_asm!(
-    ".pushsection .text.silex_kids,\"ax\",@progbits",
+    ".pushsection .text.basalte_kids,\"ax\",@progbits",
     // Code copié tel quel dans les enfants de `tree_phase` (indépendant de
     // sa position) ; `rdi` : page partagée (mots : 0 notification à
     // signaler, 1 « a continué après `notify` », 2 poignée de soi-même, 3
@@ -221,12 +221,12 @@ global_asm!(
     // petit-enfant, 5 résultat de `thread_create` chez lui plus un, 6
     // résultat de `process_create` plus un, 7 poignée du petit-enfant ;
     // octet 512 : `ThreadSpec` de son fil).
-    ".globl silex_kids_start",
-    "silex_kids_start:",
+    ".globl basalte_kids_start",
+    "basalte_kids_start:",
     // Bande moins prioritaire : réveille `init` par `notify`, puis note
     // qu'il a continué.
-    ".globl silex_kid_notify",
-    "silex_kid_notify:",
+    ".globl basalte_kid_notify",
+    "basalte_kid_notify:",
     "mov rbx, rdi",
     "mov rdi, [rbx]",
     "mov esi, 1",
@@ -237,8 +237,8 @@ global_asm!(
     "pause",
     "jmp 2b",
     // Se tue pendant un appel : ne doit jamais reprendre.
-    ".globl silex_kid_self_kill",
-    "silex_kid_self_kill:",
+    ".globl basalte_kid_self_kill",
+    "basalte_kid_self_kill:",
     "mov rbx, rdi",
     "mov rdi, [rbx + 16]",
     "mov eax, {kill}",
@@ -250,8 +250,8 @@ global_asm!(
     // Crée un petit-enfant (notification de fin reçue par
     // `process_grant`) et un fil chez lui, jamais démarré : sa référence
     // le garde en vie si personne ne le tue. Puis tourne.
-    ".globl silex_kid_tree",
-    "silex_kid_tree:",
+    ".globl basalte_kid_tree",
+    "basalte_kid_tree:",
     "mov rbx, rdi",
     "mov edi, {quota}",
     "mov esi, 1",
@@ -271,24 +271,24 @@ global_asm!(
     "pause",
     "jmp 4b",
     // Sonde de `budget_phase` : tourne sans fin.
-    ".globl silex_kid_spin",
-    "silex_kid_spin:",
+    ".globl basalte_kid_spin",
+    "basalte_kid_spin:",
     "pause",
-    "jmp silex_kid_spin",
+    "jmp basalte_kid_spin",
     // Mesure de `bench_phase` : cède sans fin.
-    ".globl silex_kid_yield",
-    "silex_kid_yield:",
+    ".globl basalte_kid_yield",
+    "basalte_kid_yield:",
     "mov eax, {yield_}",
     "syscall",
-    "jmp silex_kid_yield",
+    "jmp basalte_kid_yield",
     // Parent de `orphan_phase` (mots 8 à 14 de la page partagée : 8
     // mémoire du code, 9 page partagée, 10 poignée `MANAGE` de soi-même,
     // 11 « prêt » (1) ou « échec » (2), 12 poignée de soi chez l'enfant ;
     // octet 1024 : `ThreadSpec` du fil de l'enfant) : crée un enfant, y
     // projette code et page, lui donne sa propre poignée, y crée un fil,
     // le démarre, puis tourne.
-    ".globl silex_kid_orphan_parent",
-    "silex_kid_orphan_parent:",
+    ".globl basalte_kid_orphan_parent",
+    "basalte_kid_orphan_parent:",
     "mov rbx, rdi",
     "mov edi, {quota}",
     "xor esi, esi",
@@ -352,8 +352,8 @@ global_asm!(
     // `xmm7`), le note (mot 13), tue son propre parent (mot 14 : résultat
     // plus un ; il reprend, son processus ne mourra qu'au démontage), puis
     // calcule seul, l'état toujours chargé, jusqu'à sa fin.
-    ".globl silex_kid_orphan_child",
-    "silex_kid_orphan_child:",
+    ".globl basalte_kid_orphan_child",
+    "basalte_kid_orphan_child:",
     "mov rbx, rdi",
     "mov rax, {pattern}",
     "movq xmm0, rax",
@@ -375,8 +375,8 @@ global_asm!(
     "paddq xmm0, xmm1",
     "pause",
     "jmp 7b",
-    ".globl silex_kids_end",
-    "silex_kids_end:",
+    ".globl basalte_kids_end",
+    "basalte_kids_end:",
     ".popsection",
     notify = const Syscall::Notify.number(),
     kill = const Syscall::ProcessKill.number(),
@@ -398,33 +398,33 @@ global_asm!(
 );
 
 global_asm!(
-    ".pushsection .text.silex_probes,\"ax\",@progbits",
+    ".pushsection .text.basalte_probes,\"ax\",@progbits",
     // Sondes fautives, copiées telles quelles dans un processus enfant
     // (indépendantes de leur position) ; chacune meurt d'une faute de page.
-    ".globl silex_probes_start",
-    "silex_probes_start:",
+    ".globl basalte_probes_start",
+    "basalte_probes_start:",
     // Déréférence de l'adresse 0.
-    ".globl silex_probe_null",
-    "silex_probe_null:",
+    ".globl basalte_probe_null",
+    "basalte_probe_null:",
     "xor eax, eax",
     "mov rax, [rax]",
     "ud2",
     // Pile qui déborde : empile sans fin jusqu'à la page sous la pile.
-    ".globl silex_probe_overflow",
-    "silex_probe_overflow:",
+    ".globl basalte_probe_overflow",
+    "basalte_probe_overflow:",
     "push rax",
-    "jmp silex_probe_overflow",
+    "jmp basalte_probe_overflow",
     // Lecture de la première page du noyau (`KERNEL_BASE`).
-    ".globl silex_probe_kernel",
-    "silex_probe_kernel:",
+    ".globl basalte_probe_kernel",
+    "basalte_probe_kernel:",
     "movabs rax, {kernel}",
     "mov rax, [rax]",
     "ud2",
     // `AC` levé (relu : sinon faute de page à 0), puis `ud2` : l'exception
     // entre par le chemin commun ; le noyau de développement panique si son
     // gestionnaire tourne avec `AC` (`clac` manquant).
-    ".globl silex_probe_ac",
-    "silex_probe_ac:",
+    ".globl basalte_probe_ac",
+    "basalte_probe_ac:",
     "pushfq",
     "or dword ptr [rsp], {ac}",
     "popfq",
@@ -438,8 +438,8 @@ global_asm!(
     "ud2",
     // `AC` levé, puis tourne sans fin : les interruptions de la minuterie
     // (et la NMI du scénario `nmi-user`) arrivent avec `AC` levé.
-    ".globl silex_probe_ac_spin",
-    "silex_probe_ac_spin:",
+    ".globl basalte_probe_ac_spin",
+    "basalte_probe_ac_spin:",
     "pushfq",
     "or dword ptr [rsp], {ac}",
     "popfq",
@@ -449,50 +449,50 @@ global_asm!(
     // `rsp` non canonique, puis des appels (numéro invalide) en boucle :
     // chaque retour par `sysretq` (appel) ou `iretq` (minuterie) rend ce
     // `rsp` sans que le noyau faute (relecture du jalon 1.5, mineur 1).
-    ".globl silex_probe_rsp_spin",
-    "silex_probe_rsp_spin:",
+    ".globl basalte_probe_rsp_spin",
+    "basalte_probe_rsp_spin:",
     "mov rax, {noncanonical}",
     "mov rsp, rax",
     "4:",
     "mov eax, 0xFFFF",
     "syscall",
     "jmp 4b",
-    ".globl silex_probes_end",
-    "silex_probes_end:",
+    ".globl basalte_probes_end",
+    "basalte_probes_end:",
     ".popsection",
     kernel = const KERNEL_BASE,
     ac = const RFLAGS_AC,
     noncanonical = const NONCANONICAL_RSP,
 );
 
-/// `rsp` non canonique de la sonde `silex_probe_rsp_spin`.
+/// `rsp` non canonique de la sonde `basalte_probe_rsp_spin`.
 const NONCANONICAL_RSP: u64 = 0x8000_0000_0000_0000;
 
 /// `RFLAGS.AC` (bit 18).
 const RFLAGS_AC: u32 = 1 << 18;
 
 unsafe extern "C" {
-    static silex_probes_start: u8;
-    static silex_probes_end: u8;
-    fn silex_probe_null();
-    fn silex_probe_overflow();
-    fn silex_probe_kernel();
-    fn silex_probe_ac();
-    fn silex_probe_ac_spin();
-    fn silex_probe_rsp_spin();
-    static silex_kids_start: u8;
-    static silex_kids_end: u8;
-    fn silex_kid_notify();
-    fn silex_kid_self_kill();
-    fn silex_kid_tree();
-    fn silex_kid_spin();
-    fn silex_kid_yield();
-    fn silex_kid_orphan_parent();
-    fn silex_kid_orphan_child();
-    static silex_child_start: u8;
-    static silex_child_end: u8;
-    fn silex_child_entry();
-    fn silex_spin_check(
+    static basalte_probes_start: u8;
+    static basalte_probes_end: u8;
+    fn basalte_probe_null();
+    fn basalte_probe_overflow();
+    fn basalte_probe_kernel();
+    fn basalte_probe_ac();
+    fn basalte_probe_ac_spin();
+    fn basalte_probe_rsp_spin();
+    static basalte_kids_start: u8;
+    static basalte_kids_end: u8;
+    fn basalte_kid_notify();
+    fn basalte_kid_self_kill();
+    fn basalte_kid_tree();
+    fn basalte_kid_spin();
+    fn basalte_kid_yield();
+    fn basalte_kid_orphan_parent();
+    fn basalte_kid_orphan_child();
+    static basalte_child_start: u8;
+    static basalte_child_end: u8;
+    fn basalte_child_entry();
+    fn basalte_spin_check(
         mine: *const AtomicU64,
         other: *const AtomicU64,
         pattern: u64,
@@ -552,7 +552,7 @@ fn spin(
     // SAFETY: la fonction en assembleur ne lit et n'écrit que les quatre
     // mots désignés (atomiques, vivants : statiques) et sa pile ; elle
     // rend les registres préservés de l'ABI.
-    unsafe { silex_spin_check(mine, other, pattern, avx(), done, other_done) }
+    unsafe { basalte_spin_check(mine, other, pattern, avx(), done, other_done) }
 }
 
 /// Second fil : `rdi` = 0.
@@ -638,8 +638,8 @@ fn child_phase() {
     let probe = memory_create(1).unwrap_or_else(|_| fail(b"init: probe FAILED\n"));
     // Code écrit par une projection RW d'init, retirée, puis projeté RX
     // chez l'enfant : la mémoire est scellée.
-    let start = core::ptr::addr_of!(silex_child_start) as u64;
-    let len = core::ptr::addr_of!(silex_child_end) as u64 - start;
+    let start = core::ptr::addr_of!(basalte_child_start) as u64;
+    let len = core::ptr::addr_of!(basalte_child_end) as u64 - start;
     if len > 4096
         || memory_map(me, code, CHILD_CODE_VA, 0, 1, rw).is_err()
         || memory_map(me, page, SHARED_VA, 0, 1, rw).is_err()
@@ -671,7 +671,7 @@ fn child_phase() {
     {
         fail(b"init: child maps FAILED\n");
     }
-    let entry = silex_child_entry as *const () as u64 - start + CHILD_CODE_VA;
+    let entry = basalte_child_entry as *const () as u64 - start + CHILD_CODE_VA;
     let spec = ThreadSpec {
         version: THREAD_SPEC_VERSION,
         entry,
@@ -1101,7 +1101,7 @@ fn kid(i: usize) -> &'static AtomicU64 {
 fn spawn(band: u64, ends: u64, bit: u64, code: u64, page: u64, entry: u64) -> u64 {
     let child = process_create(KID_QUOTA, band, ends, bit)
         .unwrap_or_else(|_| fail(b"tree: FAILED (create)\n"));
-    let start = core::ptr::addr_of!(silex_kids_start) as u64;
+    let start = core::ptr::addr_of!(basalte_kids_start) as u64;
     let spec = ThreadSpec {
         version: THREAD_SPEC_VERSION,
         entry: entry - start + KID_CODE_VA,
@@ -1127,13 +1127,13 @@ fn start_kid(child: u64) {
     }
 }
 
-/// Page de code des enfants (copie de `silex_kids_start` à
-/// `silex_kids_end`, projetée RW le temps de l'écrire) et page partagée
+/// Page de code des enfants (copie de `basalte_kids_start` à
+/// `basalte_kids_end`, projetée RW le temps de l'écrire) et page partagée
 /// avec eux, projetée RW à `KID_SHARED_VA`.
 fn kids_code() -> (u64, u64) {
     let code = code_page(
-        core::ptr::addr_of!(silex_kids_start) as u64,
-        core::ptr::addr_of!(silex_kids_end) as u64,
+        core::ptr::addr_of!(basalte_kids_start) as u64,
+        core::ptr::addr_of!(basalte_kids_end) as u64,
         KID_CODE_VA,
     );
     let page = memory_create(1).unwrap_or_else(|_| fail(b"kids: FAILED (create)\n"));
@@ -1165,7 +1165,7 @@ const BUDGET_RUN_NS: u64 = 1_000_000_000;
 /// démarrage. Puis `init` sort (code 0).
 fn budget_phase() -> ! {
     let (code, page) = kids_code();
-    let probe = spawn(1, 0, 0, code, page, silex_kid_spin as *const () as u64);
+    let probe = spawn(1, 0, 0, code, page, basalte_kid_spin as *const () as u64);
     let me = u64::from(INIT_SELF);
     if process_set_budget(probe, PROBE_TIME_NS, 10_000_000) != Err(Error::InvalidArgument)
         || process_set_budget(probe, 5_000_000, PROBE_PERIOD_NS) != Err(Error::InvalidArgument)
@@ -1215,7 +1215,7 @@ fn tree_phase() -> (u64, u64) {
         END_NOTIFY,
         code,
         page,
-        silex_kid_notify as *const () as u64,
+        basalte_kid_notify as *const () as u64,
     );
     let send = u64::from(Rights::SEND.bits());
     let granted =
@@ -1237,7 +1237,7 @@ fn tree_phase() -> (u64, u64) {
         END_SELF,
         code,
         page,
-        silex_kid_self_kill as *const () as u64,
+        basalte_kid_self_kill as *const () as u64,
     );
     let manage = u64::from(Rights::MANAGE.bits());
     let granted =
@@ -1261,7 +1261,7 @@ fn tree_phase() -> (u64, u64) {
         END_TREE,
         code,
         page,
-        silex_kid_tree as *const () as u64,
+        basalte_kid_tree as *const () as u64,
     );
     let granted =
         process_grant(tree, ends, send).unwrap_or_else(|_| fail(b"tree: FAILED (grant)\n"));
@@ -1310,8 +1310,8 @@ fn orphan_phase(code: u64, page: u64) {
     for i in 8..15 {
         kid(i).store(0, Ordering::SeqCst);
     }
-    let start = core::ptr::addr_of!(silex_kids_start) as u64;
-    let entry = silex_kid_orphan_child as *const () as u64;
+    let start = core::ptr::addr_of!(basalte_kids_start) as u64;
+    let entry = basalte_kid_orphan_child as *const () as u64;
     let spec = ThreadSpec {
         version: THREAD_SPEC_VERSION,
         entry: entry - start + KID_CODE_VA,
@@ -1329,7 +1329,7 @@ fn orphan_phase(code: u64, page: u64) {
         END_ORPHAN,
         code,
         page,
-        silex_kid_orphan_parent as *const () as u64,
+        basalte_kid_orphan_parent as *const () as u64,
     );
     let map = Rights::MAP.bits() | Rights::READ.bits();
     let grants = [
@@ -1373,7 +1373,7 @@ const END_SPINNER: u64 = 1 << 1;
 /// à chaque battement, sans élection.
 fn reap_phase(code: u64, page: u64) {
     let ends = notification_create().unwrap_or_else(|_| fail(b"reap: FAILED (create)\n"));
-    let spin = silex_kid_spin as *const () as u64;
+    let spin = basalte_kid_spin as *const () as u64;
     let idle = spawn(0, ends, END_IDLE, code, page, spin);
     let spinner = spawn(0, ends, END_SPINNER, code, page, spin);
     start_kid(spinner);
@@ -1585,7 +1585,7 @@ fn start_probe(code: u64, entry: u64) -> (u64, u64, u64) {
     let child = process_create(KID_QUOTA, 0, ended, PROBE_END)
         .unwrap_or_else(|_| fail(b"fault: FAILED (create)\n"));
     let stack = memory_create(1).unwrap_or_else(|_| fail(b"fault: FAILED (stack)\n"));
-    let start = core::ptr::addr_of!(silex_probes_start) as u64;
+    let start = core::ptr::addr_of!(basalte_probes_start) as u64;
     let spec = ThreadSpec {
         version: THREAD_SPEC_VERSION,
         entry: entry - start + PROBE_CODE_VA,
@@ -1625,22 +1625,22 @@ fn start_probe(code: u64, entry: u64) -> (u64, u64, u64) {
 /// sinon ; `xtask` exige le mot du mode de la ligne `cpu: kpti`).
 fn fault_phase() {
     let code = code_page(
-        core::ptr::addr_of!(silex_probes_start) as u64,
-        core::ptr::addr_of!(silex_probes_end) as u64,
+        core::ptr::addr_of!(basalte_probes_start) as u64,
+        core::ptr::addr_of!(basalte_probes_end) as u64,
         PROBE_CODE_VA,
     );
     // Lecture absente en mode utilisateur : 4 ; écriture : 6 ; lecture
     // d'une page présente du superviseur : 5.
-    if run_probe(code, silex_probe_null as *const () as u64) != (page_fault(4), 0) {
+    if run_probe(code, basalte_probe_null as *const () as u64) != (page_fault(4), 0) {
         fail(b"fault: FAILED (null probe)\n");
     }
     say(b"fault: probe killed (page fault at 0x0)\n");
-    let (state, at) = run_probe(code, silex_probe_overflow as *const () as u64);
+    let (state, at) = run_probe(code, basalte_probe_overflow as *const () as u64);
     if state != page_fault(6) || at != PROBE_STACK_VA - 8 {
         fail(b"fault: FAILED (stack overflow probe)\n");
     }
     say_hex(b"fault: probe killed (stack overflow at 0x", at, b")");
-    let (state, at) = run_probe(code, silex_probe_kernel as *const () as u64);
+    let (state, at) = run_probe(code, basalte_probe_kernel as *const () as u64);
     let how: &[u8] = match state {
         s if s == page_fault(4) => b"not present",
         s if s == page_fault(5) => b"protection",
@@ -1653,13 +1653,13 @@ fn fault_phase() {
     say(how);
     say(b")\n");
     // Code invalide (6), sans code d'erreur, à l'anneau 3 avec `AC` levé.
-    let (state, at) = run_probe(code, silex_probe_ac as *const () as u64);
+    let (state, at) = run_probe(code, basalte_probe_ac as *const () as u64);
     let ud = PROCESS_DEAD | CAUSE_FAULT << 8 | 6 << 16;
     if state != ud || !(PROBE_CODE_VA..PROBE_CODE_VA + 4096).contains(&at) {
         fail(b"fault: FAILED (ac probe)\n");
     }
     // Interruptions de la minuterie reçues à l'anneau 3 avec `AC` levé.
-    let (child, stack, ended) = start_probe(code, silex_probe_ac_spin as *const () as u64);
+    let (child, stack, ended) = start_probe(code, basalte_probe_ac_spin as *const () as u64);
     let deadline = clock_now(0).unwrap_or(0) + 30_000_000;
     if wait(ended, deadline) != Err(Error::TimedOut) || process_kill(child).is_err() {
         fail(b"fault: FAILED (ac spin probe)\n");
@@ -1670,7 +1670,7 @@ fn fault_phase() {
     }
     let _ = end_probe(child, stack, ended);
     // `rsp` non canonique rendu par `sysretq` et `iretq`.
-    let (child, stack, ended) = start_probe(code, silex_probe_rsp_spin as *const () as u64);
+    let (child, stack, ended) = start_probe(code, basalte_probe_rsp_spin as *const () as u64);
     let deadline = clock_now(0).unwrap_or(0) + 30_000_000;
     if wait(ended, deadline) != Err(Error::TimedOut) || process_kill(child).is_err() {
         fail(b"fault: FAILED (rsp spin probe)\n");
@@ -1695,11 +1695,11 @@ const ARG_NMI: u64 = 3;
 /// et arrête QEMU en succès. Sans NMI pendant 10 s, échec.
 fn nmi_phase() -> ! {
     let code = code_page(
-        core::ptr::addr_of!(silex_probes_start) as u64,
-        core::ptr::addr_of!(silex_probes_end) as u64,
+        core::ptr::addr_of!(basalte_probes_start) as u64,
+        core::ptr::addr_of!(basalte_probes_end) as u64,
         PROBE_CODE_VA,
     );
-    let (_child, _stack, ended) = start_probe(code, silex_probe_ac_spin as *const () as u64);
+    let (_child, _stack, ended) = start_probe(code, basalte_probe_ac_spin as *const () as u64);
     say(b"nmi: probe spinning with ac set\n");
     let deadline = clock_now(0).unwrap_or(0) + 10_000_000_000;
     let _ = wait(ended, deadline);
@@ -1880,7 +1880,7 @@ fn bench_phase() -> ! {
     BENCH_STOP.store(1, Ordering::SeqCst);
     thread_yield();
     let (code, page) = kids_code();
-    let child = spawn(0, 0, 0, code, page, silex_kid_yield as *const () as u64);
+    let child = spawn(0, 0, 0, code, page, basalte_kid_yield as *const () as u64);
     start_kid(child);
     thread_yield();
     let process = bench_min(2, thread_yield);
@@ -2859,10 +2859,10 @@ fn retry_check(ep: u64) {
     }
 }
 
-/// Point d'entrée, appelé par `_start` (`silex-sys`) avec `rdi` = 0, ou 1
+/// Point d'entrée, appelé par `_start` (`basalte-sys`) avec `rdi` = 0, ou 1
 /// dans le scénario `budget`, et `rsi` l'adresse du tampon de messages.
 #[unsafe(no_mangle)]
-extern "C" fn silex_main(arg: u64, messages: u64) -> ! {
+extern "C" fn basalte_main(arg: u64, messages: u64) -> ! {
     say(b"init: started\n");
     messages_check(messages);
     cpu_time_check();

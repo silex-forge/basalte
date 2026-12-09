@@ -1,6 +1,6 @@
 //! Chargement et lancement d'`init` (jalon 1.5), seul programme que le
 //! noyau charge jamais : l'entrée 0 de l'image de démarrage, validée par
-//! `silex_elf::pie`, placée au hasard (`silex_uspace::init_layout`) dans
+//! `basalte_elf::pie`, placée au hasard (`basalte_uspace::init_layout`) dans
 //! l'espace du processus racine, qui la paie.
 //!
 //! - Segment en lecture seule (texte, données constantes) : projeté
@@ -22,14 +22,14 @@
 
 use core::arch::{asm, global_asm};
 
-use silex_abi::{ACCESS_EXECUTE, ACCESS_READ, ACCESS_WRITE, INIT_SELF, Rights, Syscall};
-use silex_boot_info::PHYS_OFFSET;
-use silex_cap::{Kernel, PAGE, ProcessRef};
-use silex_elf::Segment;
-use silex_elf::pie::Pie;
-use silex_paging::PhysAddr;
-use silex_trap::{TrapFrame, USER_CODE_SELECTOR, USER_DATA_SELECTOR};
-use silex_uspace::{INIT_STACK_PAGES, init_layout};
+use basalte_abi::{ACCESS_EXECUTE, ACCESS_READ, ACCESS_WRITE, INIT_SELF, Rights, Syscall};
+use basalte_boot_info::PHYS_OFFSET;
+use basalte_cap::{Kernel, PAGE, ProcessRef};
+use basalte_elf::Segment;
+use basalte_elf::pie::Pie;
+use basalte_paging::PhysAddr;
+use basalte_trap::{TrapFrame, USER_CODE_SELECTOR, USER_DATA_SELECTOR};
+use basalte_uspace::{INIT_STACK_PAGES, init_layout};
 
 use crate::dispatch::{self, Exit};
 
@@ -56,7 +56,7 @@ use crate::{
 /// « Digital Random Number Generator Software Implementation Guide »).
 const RDRAND_TRIES: usize = 10;
 
-const _: () = assert!(size_of::<TrapFrame>() as u64 == silex_cap::THREAD_FRAME_BYTES);
+const _: () = assert!(size_of::<TrapFrame>() as u64 == basalte_cap::THREAD_FRAME_BYTES);
 
 /// Charge `init`, écrit `user: init entered at <n> ms` (TSC depuis
 /// `start_tsc`, l'entrée du noyau), le lance et rend sa fin. Après
@@ -244,32 +244,32 @@ unsafe fn run_thread(
 }
 
 global_asm!(
-    ".pushsection .rodata.silex_gs_probe,\"a\",@progbits",
-    ".globl silex_gs_probe",
-    ".hidden silex_gs_probe",
-    "silex_gs_probe:",
+    ".pushsection .rodata.basalte_gs_probe,\"a\",@progbits",
+    ".globl basalte_gs_probe",
+    ".hidden basalte_gs_probe",
+    "basalte_gs_probe:",
     "wrgsbase rax",
     "mov eax, {exit}",
     "xor edi, edi",
     "syscall",
     "ud2",
     // Cible du scénario `smep` : le noyau l'appelle.
-    ".globl silex_gs_probe_ret",
-    ".hidden silex_gs_probe_ret",
-    "silex_gs_probe_ret:",
+    ".globl basalte_gs_probe_ret",
+    ".hidden basalte_gs_probe_ret",
+    "basalte_gs_probe_ret:",
     "ret",
-    ".globl silex_gs_probe_end",
-    ".hidden silex_gs_probe_end",
-    "silex_gs_probe_end:",
+    ".globl basalte_gs_probe_end",
+    ".hidden basalte_gs_probe_end",
+    "basalte_gs_probe_end:",
     ".popsection",
     exit = const Syscall::ProcessExit as u64,
 );
 
 unsafe extern "C" {
-    static silex_gs_probe: u8;
+    static basalte_gs_probe: u8;
     #[cfg(feature = "selftest-smep")]
-    static silex_gs_probe_ret: u8;
-    static silex_gs_probe_end: u8;
+    static basalte_gs_probe_ret: u8;
+    static basalte_gs_probe_end: u8;
 }
 
 /// Adresse de la page du fil de [`fsgsbase_probe`], sous l'image d'`init`
@@ -296,7 +296,7 @@ fn supervisor_access_selftest() {
     takeover::load_space(PhysAddr::new(space));
     #[cfg(feature = "selftest-smep")]
     {
-        let ret = (&raw const silex_gs_probe_ret) as u64 - (&raw const silex_gs_probe) as u64;
+        let ret = (&raw const basalte_gs_probe_ret) as u64 - (&raw const basalte_gs_probe) as u64;
         let target = PROBE_VA + ret;
         println!("smep: calling {target:#x}");
         // SAFETY: scénario de test seulement. `target` est un `ret` dans
@@ -330,8 +330,8 @@ fn supervisor_access_selftest() {
 /// d'espace (IBPB, RSB). Avant le chargement d'`init`.
 fn fsgsbase_probe() {
     let code = frames::alloc_zeroed(0).unwrap_or_else(|| panic!("init: no frame"));
-    let probe = (&raw const silex_gs_probe) as usize;
-    let len = (&raw const silex_gs_probe_end) as usize - probe;
+    let probe = (&raw const basalte_gs_probe) as usize;
+    let len = (&raw const basalte_gs_probe_end) as usize - probe;
     assert!(len <= PAGE as usize);
     // SAFETY: trame prise à l'instant, à personne d'autre, inscriptible
     // dans la projection physique ; `len` ≤ une page, lu dans `.rodata`.
@@ -513,7 +513,7 @@ fn load_segment(
     segment: &Segment<'_>,
     base: u64,
 ) {
-    let fail = |what: &str, e: silex_abi::Error| -> ! { panic!("init: segment {what} ({e:?})") };
+    let fail = |what: &str, e: basalte_abi::Error| -> ! { panic!("init: segment {what} ({e:?})") };
     let pages = segment.mem_size.div_ceil(PAGE);
     let mut access = ACCESS_READ;
     if segment.flags.write {

@@ -8,8 +8,8 @@ use super::messages::{
 use super::*;
 use crate::message::Received;
 
-const ME: u64 = silex_abi::INIT_SELF as u64;
-const SUCCESS_CODE: u64 = silex_abi::SUCCESS;
+const ME: u64 = basalte_abi::INIT_SELF as u64;
+const SUCCESS_CODE: u64 = basalte_abi::SUCCESS;
 const MS: u64 = 1_000_000;
 
 /// Le fil `t`, qui attend en réception sur `ep` de la racine, en est

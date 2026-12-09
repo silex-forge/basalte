@@ -2,16 +2,16 @@
 //! dans `\silex\boot.img` et laissés en mémoire `Loader`, réservée au
 //! noyau. Vérifiée avant toute lecture (adresse, pages projetées, aucune
 //! page `Loader` du noyau couverte, format
-//! `silex-bootimg`), puis `init` vérifié comme exécutable indépendant de la
-//! position (`silex_elf::pie`).
+//! `basalte-bootimg`), puis `init` vérifié comme exécutable indépendant de la
+//! position (`basalte_elf::pie`).
 
 use core::sync::atomic::{AtomicU64, Ordering};
 
-use silex_boot_info::{
+use basalte_boot_info::{
     BootImageCheck, BootInfo, MemoryRegion, PHYS_OFFSET, boot_image_check, boot_image_frames,
 };
-use silex_bootimg::Image;
-use silex_elf::pie::Pie;
+use basalte_bootimg::Image;
+use basalte_elf::pie::Pie;
 
 use crate::{physmap, println, takeover};
 
@@ -67,7 +67,7 @@ pub fn init(boot_info: &BootInfo, regions: &[MemoryRegion]) {
     // ci-dessus) jusqu'à la fin de la dernière, lues seulement ; personne
     // ne les écrit (aucun alias inscriptible).
     let pages = unsafe { core::slice::from_raw_parts(addr as *const u8, rounded as usize) };
-    if !silex_bootimg::padding_is_zero(pages, len as usize) {
+    if !basalte_bootimg::padding_is_zero(pages, len as usize) {
         panic!("boot image: padding after the image not zero");
     }
     ADDR.store(addr, Ordering::Relaxed);
@@ -83,7 +83,7 @@ pub fn init(boot_info: &BootInfo, regions: &[MemoryRegion]) {
 }
 
 /// Adresse **physique** de la première page de l'image vérifiée par
-/// [`init`] et son nombre de pages (`silex_boot_info::boot_image_frames` :
+/// [`init`] et son nombre de pages (`basalte_boot_info::boot_image_frames` :
 /// `boot_image` est une adresse de la projection physique).
 pub fn frames() -> (u64, u64) {
     let (addr, len) = (ADDR.load(Ordering::Relaxed), LEN.load(Ordering::Relaxed));

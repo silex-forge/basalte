@@ -31,10 +31,10 @@ use core::arch::global_asm;
 use core::cell::UnsafeCell;
 use core::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
 
-use silex_abi::{ACCESS_EXECUTE, ACCESS_READ, ACCESS_WRITE, Error, Rights};
-use silex_boot_info::PHYS_OFFSET;
-use silex_paging::PhysAddr;
-use silex_trap::{
+use basalte_abi::{ACCESS_EXECUTE, ACCESS_READ, ACCESS_WRITE, Error, Rights};
+use basalte_boot_info::PHYS_OFFSET;
+use basalte_paging::PhysAddr;
+use basalte_trap::{
     GENERAL_PROTECTION, PAGE_FAULT, TIMER_VECTOR, TrapFrame, USER_CODE_SELECTOR, USER_DATA_SELECTOR,
 };
 
@@ -46,8 +46,8 @@ const CODE_VA: u64 = 0x40_0000;
 const STACK_VA: u64 = 0x80_0000;
 const STACK_TOP: u64 = STACK_VA + 4096;
 /// Dernière page projetable : un `syscall` dans ses deux derniers octets.
-const TOP_VA: u64 = silex_uspace::USER_TOP - 4096;
-const TOP_SYSCALL: u64 = silex_uspace::USER_TOP - 2;
+const TOP_VA: u64 = basalte_uspace::USER_TOP - 4096;
+const TOP_SYSCALL: u64 = basalte_uspace::USER_TOP - 2;
 /// Étape de la boucle finale.
 const SPIN_STAGE: u8 = 7;
 /// Page projetée puis retirée, seule dans l'entrée 3 de la racine.
@@ -81,11 +81,11 @@ fn kernel_read_code() -> u64 {
 }
 
 global_asm!(
-    ".pushsection .rodata.silex_user_probe,\"a\",@progbits",
+    ".pushsection .rodata.basalte_user_probe,\"a\",@progbits",
     ".p2align 4",
-    ".globl silex_user_probe",
-    ".hidden silex_user_probe",
-    "silex_user_probe:",
+    ".globl basalte_user_probe",
+    ".hidden basalte_user_probe",
+    "basalte_user_probe:",
     "mov rax, {xmm_marker}",
     "movq xmm0, rax",
     "push {stack_word}",
@@ -103,34 +103,34 @@ global_asm!(
     "mov r14d, 0xBBBB",
     "mov r15d, 0xCCCC",
     "syscall",
-    ".globl silex_user_probe_after_a",
-    ".hidden silex_user_probe_after_a",
-    "silex_user_probe_after_a:",
+    ".globl basalte_user_probe_after_a",
+    ".hidden basalte_user_probe_after_a",
+    "basalte_user_probe_after_a:",
     "mov r8, rax",
     "mov r9, rdi",
     "pop r10",
     "mov eax, {call_b}",
     "syscall",
-    ".globl silex_user_probe_read_kernel",
-    ".hidden silex_user_probe_read_kernel",
-    "silex_user_probe_read_kernel:",
+    ".globl basalte_user_probe_read_kernel",
+    ".hidden basalte_user_probe_read_kernel",
+    "basalte_user_probe_read_kernel:",
     "mov rax, qword ptr [rdi]",
-    ".globl silex_user_probe_privileged",
-    ".hidden silex_user_probe_privileged",
-    "silex_user_probe_privileged:",
+    ".globl basalte_user_probe_privileged",
+    ".hidden basalte_user_probe_privileged",
+    "basalte_user_probe_privileged:",
     "hlt",
-    ".globl silex_user_probe_read_kernel_again",
-    ".hidden silex_user_probe_read_kernel_again",
-    "silex_user_probe_read_kernel_again:",
+    ".globl basalte_user_probe_read_kernel_again",
+    ".hidden basalte_user_probe_read_kernel_again",
+    "basalte_user_probe_read_kernel_again:",
     "mov rax, qword ptr [rdi]",
-    ".globl silex_user_probe_spin",
-    ".hidden silex_user_probe_spin",
-    "silex_user_probe_spin:",
+    ".globl basalte_user_probe_spin",
+    ".hidden basalte_user_probe_spin",
+    "basalte_user_probe_spin:",
     "pause",
-    "jmp silex_user_probe_spin",
-    ".globl silex_user_probe_end",
-    ".hidden silex_user_probe_end",
-    "silex_user_probe_end:",
+    "jmp basalte_user_probe_spin",
+    ".globl basalte_user_probe_end",
+    ".hidden basalte_user_probe_end",
+    "basalte_user_probe_end:",
     ".popsection",
     xmm_marker = const XMM_MARKER,
     stack_word = const STACK_WORD,
@@ -139,19 +139,19 @@ global_asm!(
 );
 
 unsafe extern "C" {
-    static silex_user_probe: u8;
-    static silex_user_probe_after_a: u8;
-    static silex_user_probe_read_kernel: u8;
-    static silex_user_probe_privileged: u8;
-    static silex_user_probe_read_kernel_again: u8;
-    static silex_user_probe_spin: u8;
-    static silex_user_probe_end: u8;
+    static basalte_user_probe: u8;
+    static basalte_user_probe_after_a: u8;
+    static basalte_user_probe_read_kernel: u8;
+    static basalte_user_probe_privileged: u8;
+    static basalte_user_probe_read_kernel_again: u8;
+    static basalte_user_probe_spin: u8;
+    static basalte_user_probe_end: u8;
 }
 
 /// Adresse dans la page de code du programme de l'octet `label` de sa copie
 /// dans le noyau.
 fn user_address(label: *const u8) -> u64 {
-    CODE_VA + (label as u64 - (&raw const silex_user_probe) as u64)
+    CODE_VA + (label as u64 - (&raw const basalte_user_probe) as u64)
 }
 
 /// Donnée du seul fil de l'autotest, partagée avec l'assembleur.
@@ -228,8 +228,8 @@ pub fn run() {
             2,
         );
     }
-    let probe = (&raw const silex_user_probe) as usize;
-    let len = (&raw const silex_user_probe_end) as usize - probe;
+    let probe = (&raw const basalte_user_probe) as usize;
+    let len = (&raw const basalte_user_probe_end) as usize - probe;
     // SAFETY: la trame vient d'être prise, à personne d'autre, projetée
     // inscriptible dans la projection physique ; le programme fait moins
     // d'une page (vérifié par `copy_nonoverlapping` sur `len`, borné
@@ -399,8 +399,8 @@ pub fn entered(f: &mut TrapFrame, interrupted: bool) -> ! {
     if interrupted {
         INTERRUPTS.fetch_add(1, Ordering::Relaxed);
         if stage == SPIN_STAGE && f.vector == u64::from(TIMER_VECTOR) {
-            let spin = user_address(&raw const silex_user_probe_spin);
-            let end = user_address(&raw const silex_user_probe_end);
+            let spin = user_address(&raw const basalte_user_probe_spin);
+            let end = user_address(&raw const basalte_user_probe_end);
             if !hardware || !(spin..end).contains(&f.rip) || f.rsp != STACK_TOP {
                 failed(8);
             }
@@ -408,9 +408,9 @@ pub fn entered(f: &mut TrapFrame, interrupted: bool) -> ! {
         }
         // Le programme est arrivé à la boucle sans l'entrée attendue : la
         // lecture du noyau ou l'instruction privilégiée n'a pas fauté.
-        let spin = user_address(&raw const silex_user_probe_spin);
+        let spin = user_address(&raw const basalte_user_probe_spin);
         if stage < SPIN_STAGE
-            && (spin..user_address(&raw const silex_user_probe_end)).contains(&f.rip)
+            && (spin..user_address(&raw const basalte_user_probe_end)).contains(&f.rip)
         {
             failed(if stage == 3 { 9 } else { 8 });
         }
@@ -422,18 +422,18 @@ pub fn entered(f: &mut TrapFrame, interrupted: bool) -> ! {
         2 if f.vector == u64::from(PAGE_FAULT)
             && hardware
             && f.error_code & (PF_PRESENT | PF_USER) == kernel_read_code()
-            && f.rip == user_address(&raw const silex_user_probe_read_kernel) =>
+            && f.rip == user_address(&raw const basalte_user_probe_read_kernel) =>
         {
-            f.rip = user_address(&raw const silex_user_probe_privileged);
+            f.rip = user_address(&raw const basalte_user_probe_privileged);
             STAGE.store(3, Ordering::SeqCst);
             resume(f)
         }
         2 => failed(6),
         3 if f.vector == u64::from(GENERAL_PROTECTION)
             && hardware
-            && f.rip == user_address(&raw const silex_user_probe_privileged) =>
+            && f.rip == user_address(&raw const basalte_user_probe_privileged) =>
         {
-            f.rip = user_address(&raw const silex_user_probe_read_kernel_again);
+            f.rip = user_address(&raw const basalte_user_probe_read_kernel_again);
             STAGE.store(4, Ordering::SeqCst);
             resume(f)
         }
@@ -443,7 +443,7 @@ pub fn entered(f: &mut TrapFrame, interrupted: bool) -> ! {
         4 if f.vector == u64::from(PAGE_FAULT)
             && hardware
             && f.error_code & (PF_PRESENT | PF_USER) == kernel_read_code()
-            && f.rip == user_address(&raw const silex_user_probe_read_kernel_again) =>
+            && f.rip == user_address(&raw const basalte_user_probe_read_kernel_again) =>
         {
             f.rip = TOP_SYSCALL;
             STAGE.store(5, Ordering::SeqCst);
@@ -452,7 +452,7 @@ pub fn entered(f: &mut TrapFrame, interrupted: bool) -> ! {
         4 => failed(6),
         // `syscall` à `USER_TOP - 2` : `rip` rendu = `USER_TOP`, hors de la
         // sortie par `sysretq` ; reprise par `iretq`, sans panique.
-        5 if f.vector == SYSCALL_VECTOR && f.rip == silex_uspace::USER_TOP && f.rcx == f.rip => {
+        5 if f.vector == SYSCALL_VECTOR && f.rip == basalte_uspace::USER_TOP && f.rcx == f.rip => {
             STAGE.store(6, Ordering::SeqCst);
             resume(f)
         }
@@ -462,9 +462,9 @@ pub fn entered(f: &mut TrapFrame, interrupted: bool) -> ! {
         6 if f.vector == u64::from(PAGE_FAULT)
             && hardware
             && f.error_code & PF_USER != 0
-            && f.rip == silex_uspace::USER_TOP =>
+            && f.rip == basalte_uspace::USER_TOP =>
         {
-            f.rip = user_address(&raw const silex_user_probe_spin);
+            f.rip = user_address(&raw const basalte_user_probe_spin);
             STAGE.store(SPIN_STAGE, Ordering::SeqCst);
             resume(f)
         }
@@ -475,7 +475,7 @@ pub fn entered(f: &mut TrapFrame, interrupted: bool) -> ! {
 
 /// Premier `syscall` : cadre, copies, SMAP.
 fn first_call(f: &mut TrapFrame) -> ! {
-    let after = user_address(&raw const silex_user_probe_after_a);
+    let after = user_address(&raw const basalte_user_probe_after_a);
     let frame_ok = f.vector == SYSCALL_VECTOR
         && f.rax == CALL_A
         && [f.rdi, f.rsi, f.rdx, f.r10, f.r8, f.r9]
@@ -500,7 +500,7 @@ fn first_call(f: &mut TrapFrame) -> ! {
         failed(4);
     }
     if usercopy::read_user_u64(PHYS_OFFSET, &mut usercopy::no_pager) != Err(Error::BadAddress)
-        || usercopy::read_user_u64(silex_uspace::USER_TOP - 4, &mut usercopy::no_pager)
+        || usercopy::read_user_u64(basalte_uspace::USER_TOP - 4, &mut usercopy::no_pager)
             != Err(Error::BadAddress)
     {
         failed(9);

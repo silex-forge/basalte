@@ -20,7 +20,7 @@
 //! jalon 1.3. Les vecteurs à pile de secours (NMI, double faute, erreur
 //! machine) ont leur propre chemin, qui n'emploie jamais `GS`.
 //!
-//! **Sortie** (`silex_exit_to_user`, `rdi` = cadre du fil élu) : par
+//! **Sortie** (`basalte_exit_to_user`, `rdi` = cadre du fil élu) : par
 //! `sysretq` si le cadre vient de `syscall` et que son `rip` est sous
 //! `USER_TOP` (donc canonique : `SYSRET` lèverait `#GP` à l'anneau 0, pile
 //! utilisateur déjà chargée, SDM vol. 2B), `rflags` assaini ; sinon par
@@ -34,19 +34,19 @@
 
 use core::arch::global_asm;
 
-use silex_boot_info::KERNEL_STACK_TOP;
-use silex_trap::{
+use basalte_boot_info::KERNEL_STACK_TOP;
+use basalte_trap::{
     ERROR_CODE_VECTORS, KERNEL_CODE_SELECTOR, SYSRET_BASE_SELECTOR, TrapFrame, USER_CODE_SELECTOR,
     USER_DATA_SELECTOR,
 };
-use silex_uspace::USER_TOP;
+use basalte_uspace::USER_TOP;
 
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-use silex_arch::PAGE_SIZE;
-use silex_boot_info::PHYS_OFFSET;
-use silex_paging::{PageFlags, PhysAddr, VirtAddr};
-use silex_uspace::ViewRegion;
+use basalte_arch::PAGE_SIZE;
+use basalte_boot_info::PHYS_OFFSET;
+use basalte_paging::{PageFlags, PhysAddr, VirtAddr};
+use basalte_uspace::ViewRegion;
 
 use crate::layout::{
     ENTRY_IDT, ENTRY_PARAMS, IST_REGION_BASE, IST_STACK_PAGES, IST_STRIDE, cpu_entry, entry_page,
@@ -154,7 +154,7 @@ global_asm!(
     // aucune valeur choisie par l'utilisateur ne reste vivante pendant le
     // gestionnaire, où un gadget spéculatif pourrait s'en servir (Linux,
     // `PUSH_AND_CLEAR_REGS`).
-    ".macro silex_scrub",
+    ".macro basalte_scrub",
     "xor eax, eax",
     "xor ebx, ebx",
     "xor ecx, ecx",
@@ -173,7 +173,7 @@ global_asm!(
     // Noyau de développement (`debug-syscalls`) : les mêmes registres sont
     // nuls à l'appel du gestionnaire, et `AC` effacé (SMAP en vigueur),
     // sinon panique.
-    ".macro silex_scrub_check",
+    ".macro basalte_scrub_check",
     ".if {entry_checks}",
     "or rax, rbx",
     "or rax, rcx",
@@ -188,11 +188,11 @@ global_asm!(
     "or rax, r13",
     "or rax, r14",
     "or rax, r15",
-    "jnz silex_entry_dirty",
+    "jnz basalte_entry_dirty",
     "pushfq",
     "pop rax",
     "test eax, {rflags_ac}",
-    "jnz silex_entry_ac",
+    "jnz basalte_entry_ac",
     "xor eax, eax",
     ".endif",
     ".endm",
@@ -201,7 +201,7 @@ global_asm!(
     // `arch/x86/entry/entry_64.S`, 5 × 5 dans sa version actuelle) ;
     // laisse `eax` et `ecx` nuls. Toute entrée depuis l'anneau 3 : chemin
     // commun et piles de secours (re-relecture du jalon 1.5, N2).
-    ".macro silex_clear_bhb",
+    ".macro basalte_clear_bhb",
     "mov ecx, 5",
     "call 7f",
     "jmp 9f",
@@ -224,29 +224,29 @@ global_asm!(
     "9:",
     "lfence",
     ".endm",
-    ".macro silex_trap_entry hi, lo",
+    ".macro basalte_trap_entry hi, lo",
     ".p2align 4",
-    "silex_trap_entry_\\hi\\()_\\lo:",
+    "basalte_trap_entry_\\hi\\()_\\lo:",
     ".if ((\\hi*16+\\lo) == {e0}) || ((\\hi*16+\\lo) == {e1}) || ((\\hi*16+\\lo) == {e2}) || ((\\hi*16+\\lo) == {e3}) || ((\\hi*16+\\lo) == {e4}) || ((\\hi*16+\\lo) == {e5}) || ((\\hi*16+\\lo) == {e6}) || ((\\hi*16+\\lo) == {e7}) || ((\\hi*16+\\lo) == {e8}) || ((\\hi*16+\\lo) == {e9})",
     ".else",
     "push 0",
     ".endif",
     "push (\\hi*16+\\lo)",
     ".if ((\\hi*16+\\lo) == 2) || ((\\hi*16+\\lo) == 8) || ((\\hi*16+\\lo) == 18)",
-    "jmp silex_trap_ist",
+    "jmp basalte_trap_ist",
     ".else",
-    "jmp silex_trap_common",
+    "jmp basalte_trap_common",
     ".endif",
     ".endm",
     ".irp hi, 0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15",
     ".irp lo, 0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15",
-    "silex_trap_entry \\hi, \\lo",
+    "basalte_trap_entry \\hi, \\lo",
     ".endr",
     ".endr",
     // Chemin commun. Pile : vecteur, code d'erreur, puis le cadre du
     // processeur (`rip`, `cs`, `rflags`, `rsp`, `ss`) ; `cs` à `rsp + 24`.
     ".p2align 4",
-    "silex_trap_common:",
+    "basalte_trap_common:",
     // `AC` effacé dans les deux cas : venue de l'anneau 3, l'utilisateur a
     // pu le lever (SMAP serait coupé dans le noyau) ; venue de l'anneau 0,
     // une copie vers l'espace utilisateur a pu être interrompue (`iretq`
@@ -279,8 +279,8 @@ global_asm!(
     "push r14",
     "push r15",
     "mov rdi, rsp",
-    "silex_scrub",
-    "silex_scrub_check",
+    "basalte_scrub",
+    "basalte_scrub_check",
     "cld",
     "call {kernel_trap}",
     "pop r15",
@@ -336,14 +336,14 @@ global_asm!(
     "push r13",
     "push r14",
     "push r15",
-    "jmp silex_user_entered",
+    "jmp basalte_user_entered",
     // Entrée de `syscall` : `rcx` = `rip` de retour, `r11` = `rflags`,
     // interruptions masquées et `AC` effacé par `IA32_FMASK`. Entre
     // `syscall` et la bascule, seules des pages de la zone d'entrée sont
     // touchées : aucune faute possible.
     ".p2align 4",
-    ".globl silex_syscall_entry",
-    "silex_syscall_entry:",
+    ".globl basalte_syscall_entry",
+    "basalte_syscall_entry:",
     "swapgs",
     "mov qword ptr gs:[{b_user_rsp}], rsp",
     "cmp qword ptr [{params} + {p_kpti}], 0",
@@ -375,16 +375,16 @@ global_asm!(
     "push r14",
     "push r15",
     "mov rdi, rsp",
-    "silex_scrub",
+    "basalte_scrub",
     "mov rsp, qword ptr gs:[{b_kernel_stack}]",
-    "jmp silex_user_frame_saved",
+    "jmp basalte_user_frame_saved",
     // Suite commune : cadre complet, `rsp` à son début.
     ".p2align 4",
-    "silex_user_entered:",
+    "basalte_user_entered:",
     "mov rdi, rsp",
-    "silex_scrub",
+    "basalte_scrub",
     "mov rsp, qword ptr gs:[{b_kernel_stack}]",
-    "silex_user_frame_saved:",
+    "basalte_user_frame_saved:",
     // IBRS classique, puis IBPB à chaque entrée (Retbleed, SRSO d'AMD),
     // puis purge de l'historique des branches, avant le premier
     // branchement indirect du noyau (ordre de Linux : `IBRS_ENTER`,
@@ -413,16 +413,16 @@ global_asm!(
     // l'anneau 3.
     "cmp qword ptr [{params} + {p_bhb}], 0",
     "je 5f",
-    "silex_clear_bhb",
+    "basalte_clear_bhb",
     "5:",
-    "silex_scrub_check",
+    "basalte_scrub_check",
     "cld",
     "call {user_trap}",
     "ud2",
     // Sortie vers l'anneau 3 : `rdi` = début de la `TrapFrame` du fil.
     ".p2align 4",
-    ".globl silex_exit_to_user",
-    "silex_exit_to_user:",
+    ".globl basalte_exit_to_user",
+    "basalte_exit_to_user:",
     "cmp qword ptr [{params} + {p_ibrs}], 0",
     "je 13f",
     "mov ecx, {msr_spec_ctrl}",
@@ -529,7 +529,7 @@ global_asm!(
     // de l'anneau 3, IBPB puis purge de l'historique des branches, selon le
     // verdict, comme le chemin commun.
     ".p2align 4",
-    "silex_trap_ist:",
+    "basalte_trap_ist:",
     "clac",
     "push rax",
     "push rbx",
@@ -580,10 +580,10 @@ global_asm!(
     "25:",
     "cmp qword ptr [{params} + {p_bhb}], 0",
     "je 23f",
-    "silex_clear_bhb",
+    "basalte_clear_bhb",
     "23:",
-    "silex_scrub",
-    "silex_scrub_check",
+    "basalte_scrub",
+    "basalte_scrub_check",
     "cld",
     "call {ist_trap}",
     "cmp qword ptr [{params} + {p_ibrs}], 0",
@@ -625,21 +625,21 @@ global_asm!(
     "verw word ptr [{params} + {p_verw_selector}]",
     "21:",
     "iretq",
-    "silex_entry_dirty:",
+    "basalte_entry_dirty:",
     "call {entry_dirty}",
     "ud2",
-    "silex_entry_ac:",
+    "basalte_entry_ac:",
     "call {entry_ac}",
     "ud2",
     ".popsection",
-    ".pushsection .rodata.silex_trap,\"a\",@progbits",
+    ".pushsection .rodata.basalte_trap,\"a\",@progbits",
     ".p2align 3",
-    ".globl silex_trap_entries",
-    ".hidden silex_trap_entries",
-    "silex_trap_entries:",
+    ".globl basalte_trap_entries",
+    ".hidden basalte_trap_entries",
+    "basalte_trap_entries:",
     ".irp hi, 0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15",
     ".irp lo, 0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15",
-    ".quad silex_trap_entry_\\hi\\()_\\lo",
+    ".quad basalte_trap_entry_\\hi\\()_\\lo",
     ".endr",
     ".endr",
     ".popsection",
@@ -703,24 +703,24 @@ extern "sysv64" fn entry_ac() -> ! {
 }
 
 /// Un registre général porte encore une valeur d'avant l'entrée à l'appel
-/// du gestionnaire (`silex_scrub` manquant ou incomplet).
+/// du gestionnaire (`basalte_scrub` manquant ou incomplet).
 extern "sysv64" fn entry_dirty() -> ! {
     panic!("entry: register not cleared before the handler")
 }
 const _: () = assert!(ERROR_CODE_VECTORS.len() == 10);
 
-// `silex_run_user(frame = rdi, context = rsi) -> rax` : garde les registres
+// `basalte_run_user(frame = rdi, context = rsi) -> rax` : garde les registres
 // préservés, `rsp` et `rflags` du noyau dans `context`, masque les
 // interruptions, fait passer les entrées sous la pile courante, et sort vers
-// l'anneau 3 avec `frame`. `silex_return_to_kernel(context = rdi, value =
+// l'anneau 3 avec `frame`. `basalte_return_to_kernel(context = rdi, value =
 // rsi)` reprend là, `rax` = `value`. Hors de `.entry.text` : n'est jamais
 // exécuté sous la vue utilisateur.
 global_asm!(
-    ".pushsection .text.silex_run_user,\"ax\",@progbits",
+    ".pushsection .text.basalte_run_user,\"ax\",@progbits",
     ".p2align 4",
-    ".globl silex_run_user",
-    ".hidden silex_run_user",
-    "silex_run_user:",
+    ".globl basalte_run_user",
+    ".hidden basalte_run_user",
+    "basalte_run_user:",
     "mov qword ptr [rsi], rbx",
     "mov qword ptr [rsi + 8], rbp",
     "mov qword ptr [rsi + 16], r12",
@@ -734,11 +734,11 @@ global_asm!(
     "lea rax, [rsp - 256]",
     "and rax, -16",
     "mov qword ptr gs:[{kernel_stack}], rax",
-    "jmp silex_exit_to_user",
+    "jmp basalte_exit_to_user",
     ".p2align 4",
-    ".globl silex_return_to_kernel",
-    ".hidden silex_return_to_kernel",
-    "silex_return_to_kernel:",
+    ".globl basalte_return_to_kernel",
+    ".hidden basalte_return_to_kernel",
+    "basalte_return_to_kernel:",
     "mov rbx, qword ptr [rdi]",
     "mov rbp, qword ptr [rdi + 8]",
     "mov r12, qword ptr [rdi + 16]",
@@ -756,21 +756,21 @@ global_asm!(
 
 unsafe extern "C" {
     /// Adresses des points d'entrée, par vecteur (`.rodata`).
-    static silex_trap_entries: [u64; 256];
+    static basalte_trap_entries: [u64; 256];
     static __entry_text_start: u8;
     static __entry_text_end: u8;
-    fn silex_syscall_entry();
-    fn silex_exit_to_user(frame: *mut TrapFrame) -> !;
-    fn silex_run_user(frame: *mut TrapFrame, context: *mut [u64; 8]) -> usize;
-    fn silex_return_to_kernel(context: *mut [u64; 8], value: usize) -> !;
+    fn basalte_syscall_entry();
+    fn basalte_exit_to_user(frame: *mut TrapFrame) -> !;
+    fn basalte_run_user(frame: *mut TrapFrame, context: *mut [u64; 8]) -> usize;
+    fn basalte_return_to_kernel(context: *mut [u64; 8], value: usize) -> !;
 }
 
 /// Adresse du point d'entrée du vecteur `vector`.
 pub fn vector_entry(vector: usize) -> u64 {
-    // SAFETY: `silex_trap_entries` est une table de 256 mots en lecture
+    // SAFETY: `basalte_trap_entries` est une table de 256 mots en lecture
     // seule, écrite par l'assembleur ci-dessus et jamais modifiée ;
     // l'indexation est bornée (panique au-delà de 255).
-    unsafe { silex_trap_entries[vector] }
+    unsafe { basalte_trap_entries[vector] }
 }
 
 /// Fonction Rust d'une entrée depuis l'anneau 3 : `frame` est la
@@ -797,7 +797,7 @@ pub unsafe fn exit_to_user(frame: *mut TrapFrame) -> ! {
     unsafe { prepare_exit(frame) };
     // SAFETY: contrat ci-dessus ; le chemin de sortie ne lit que le
     // cadre, le bloc d'entrée et les paramètres d'entrée.
-    unsafe { silex_exit_to_user(frame) }
+    unsafe { basalte_exit_to_user(frame) }
 }
 
 /// Contrôle du `rip` de `frame`, cadre désigné pour la prochaine entrée,
@@ -894,8 +894,8 @@ pub fn space_changes() -> u64 {
 #[repr(C, align(16))]
 struct RunContext(core::cell::UnsafeCell<[u64; 8]>);
 
-// SAFETY: un seul cœur ; le contexte n'est écrit que par `silex_run_user`
-// et lu par `silex_return_to_kernel`, qui s'excluent (interruptions
+// SAFETY: un seul cœur ; le contexte n'est écrit que par `basalte_run_user`
+// et lu par `basalte_return_to_kernel`, qui s'excluent (interruptions
 // masquées entre les deux, aucun `run_user` imbriqué : voir `RUNNING`).
 unsafe impl Sync for RunContext {}
 
@@ -922,7 +922,7 @@ pub unsafe fn run_user(frame: *mut TrapFrame) -> usize {
     // SAFETY: contrat ci-dessus ; `RUN_CONTEXT` n'est pas utilisé (pas de
     // `run_user` en cours) ; le retour passe par `return_to_kernel`, qui
     // rétablit registres préservés, `rsp` et `rflags`.
-    let value = unsafe { silex_run_user(frame, RUN_CONTEXT.0.get()) };
+    let value = unsafe { basalte_run_user(frame, RUN_CONTEXT.0.get()) };
     set_kernel_stack(old_stack);
     value
 }
@@ -933,10 +933,10 @@ pub fn return_to_kernel(value: usize) -> ! {
     if !RUNNING.swap(false, Ordering::SeqCst) {
         panic!("entry: return_to_kernel without run_user");
     }
-    // SAFETY: `RUNNING` : le contexte a été rempli par `silex_run_user`,
+    // SAFETY: `RUNNING` : le contexte a été rempli par `basalte_run_user`,
     // dont la pile est intacte (les entrées tournent en dessous) ;
     // interruptions masquées jusqu'au `popfq`.
-    unsafe { silex_return_to_kernel(RUN_CONTEXT.0.get(), value) }
+    unsafe { basalte_return_to_kernel(RUN_CONTEXT.0.get(), value) }
 }
 
 /// Fait de `frame` la `TrapFrame` que remplira la prochaine entrée.
@@ -1082,7 +1082,10 @@ pub fn init() {
         (P_SPEC_ENTRY, spec.spec_ctrl_entry()),
         (P_SPEC_EXIT, spec.spec_ctrl_exit()),
         (P_NOFLUSH, noflush),
-        (P_VERW_SELECTOR, u64::from(silex_trap::KERNEL_DATA_SELECTOR)),
+        (
+            P_VERW_SELECTOR,
+            u64::from(basalte_trap::KERNEL_DATA_SELECTOR),
+        ),
     ];
     let params_frame = page();
     for (offset, value) in params {
@@ -1113,7 +1116,7 @@ pub fn init() {
     // `KERNEL_GS_BASE` 0, le `GS` utilisateur. Interruptions masquées.
     unsafe {
         cpu::wrmsr(MSR_STAR, star);
-        cpu::wrmsr(MSR_LSTAR, silex_syscall_entry as *const () as u64);
+        cpu::wrmsr(MSR_LSTAR, basalte_syscall_entry as *const () as u64);
         cpu::wrmsr(MSR_FMASK, FMASK);
         cpu::wrmsr(MSR_GS_BASE, base);
         cpu::wrmsr(MSR_KERNEL_GS_BASE, 0);
@@ -1197,7 +1200,7 @@ fn isolate(gdt: u64, idt: u64, params: u64, entry: u64) {
     for (va, frame, writable) in pages {
         put(va, frame, writable, false);
     }
-    for i in 0..silex_trap::IST_STACKS as u64 {
+    for i in 0..basalte_trap::IST_STACKS as u64 {
         let guard = IST_REGION_BASE + i * IST_STRIDE;
         for p in 1..=IST_STACK_PAGES {
             let va = guard + p * PAGE_SIZE;
@@ -1232,7 +1235,7 @@ fn isolate(gdt: u64, idt: u64, params: u64, entry: u64) {
         },
         ViewRegion {
             start: IST_REGION_BASE,
-            end: IST_REGION_BASE + silex_trap::IST_STACKS as u64 * IST_STRIDE,
+            end: IST_REGION_BASE + basalte_trap::IST_STACKS as u64 * IST_STRIDE,
             writable: true,
             executable: false,
         },

@@ -1,4 +1,4 @@
-/* Disposition du noyau Silex : moitié haute, trois segments séparés par
+/* Disposition du noyau Basalte : moitié haute, trois segments séparés par
  * permission (texte RX, données constantes R, données + bss RW), chacun
  * aligné sur une page de 4 Kio.
  *

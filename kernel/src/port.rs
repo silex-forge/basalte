@@ -2,7 +2,7 @@
 
 use core::arch::asm;
 
-use silex_uart16550::PortIo;
+use basalte_uart16550::PortIo;
 
 /// Ports d'E/S du processeur, par les instructions `in` et `out`.
 pub struct X86Ports;

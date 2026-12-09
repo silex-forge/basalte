@@ -1,5 +1,5 @@
 [package]
-name = "silex-uspace"
+name = "basalte-uspace"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -12,4 +12,4 @@ publish = false
 workspace = true
 
 [dependencies]
-silex-abi = { path = "../abi" }
+basalte-abi = { path = "../abi" }

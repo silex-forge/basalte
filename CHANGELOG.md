@@ -1,5 +1,22 @@
 # Changelog
 
+> **Renommage (0.5.12).** Ce dépôt s'appelait Silex ; le noyau en est
+> devenu un projet à part, **Basalte**. Les entrées jusqu'à 0.5.11 sont
+> gardées telles quelles : elles nomment les crates `silex-*`, les
+> variables `SILEX_*` et l'archive `silex-<version>-esp.tar.gz`, devenues
+> `basalte-*`, `BASALTE_*` et `basalte-<version>-esp.tar.gz`.
+
+## 0.5.12 — 2026-12-09 · « Basalte : le noyau devient un projet à part »
+
+- Le noyau de Silex devient Basalte, dépôt séparé du système, avec tout son historique. Règle de nommage : ce qui nomme le projet noyau devient `basalte`, ce qui nomme le système vu par l'utilisateur reste Silex.
+- Crates renommées `silex-*` → `basalte-*` (noyau, chargeur, `testos`, `init`, `dist-init`, `sys` et toutes les bibliothèques de `lib/`), chemins `use basalte_…`, binaires `basalte-kernel`, `basalte-boot.efi`, `basalte-testos.efi` ; étapes Miri de `check` déduites du préfixe `basalte-` ; symboles d'assembleur du noyau `silex_*` → `basalte_*`, point d'entrée des programmes `basalte_main`.
+- Variables d'environnement `SILEX_*` → `BASALTE_*` (`BASALTE_NO_KVM`, `BASALTE_TEST_TIMEOUT`, `BASALTE_TEST_JOBS`, `BASALTE_OVMF_CODE`, `BASALTE_OVMF_VARS`) ; archive de `cargo xtask dist` : `basalte-X.Y.Z-esp.tar.gz` ; préfixe de chemin des binaires (`--remap-path-prefix`) : `/basalte` ; marque des constructions de test : `BASALTE-TEST-BUILD: ` ; dépôt déclaré dans `Cargo.toml` : `https://github.com/yrbane/basalte`.
+- Inchangés, parce qu'ils nomment le système ou un format : dossier `\silex\` de la partition EFI (`\silex\kernel.elf`, `\silex\boot.img`), titre et première ligne du menu de démarrage (`Silex boot menu`, `1. Silex <version>`), bannière du noyau `silex X.Y.Z` et toutes les lignes du port série, signatures `SILEX_BI` du `BootInfo` et `SILEXIMG` de l'image de démarrage.
+- Retirés du dépôt (ils restent dans le dépôt Silex) : les conceptions des étapes 2 à 7 et la charte du bureau (`docs/design/desktop/`, avec ses icônes et polices tierces) ; les liens qui y menaient nomment désormais « dépôt Silex, `docs/design/…` ». Gardés : la conception d'ensemble (avec une note sur la séparation), l'index `docs/design/README.md` et les plans des jalons 1.x.
+- README réécrit pour Basalte (place dans Silex, état réel : jalons 1.1 à 1.5 clos et relus à 0.5.4, jalon 1.6 en cours avec les tâches 1 à 4 faites et non relues ; construction et tests ; licences) ; manuel : Basalte pour le noyau et ses crates, Silex pour le système ; `NOTICE` et `docs/dependencies.md` sans ressources tierces.
+- Intégration continue refaite pour l'état actuel du dépôt (elle n'avait pas tourné depuis 0.1.0 ; jamais exécutée sur GitHub sous cette forme) : les étapes de `check`, mot pour mot, réparties entre des travaux parallèles — `lints` (fmt, clippy, tests de l'hôte, manuel), une matrice d'un travail par étape Miri, `qemu` (scénarios seuls sur leur machine, scénario lent `watchdog`, `dist`, artefact `basalte-esp`) ; KVM cherché (`/dev/kvm` ouvert par une règle udev), `BASALTE_NO_KVM=1` posé sinon. Raison, mesurée sur 4 cœurs : `check` d'un bloc y fait échouer les scénarios qui mesurent le temps (Miri occupe les cœurs) — sans KVM l'autotest de la minuterie du noyau, même un scénario à la fois ; avec KVM `tick-wall` et la cible de démarrage des bancs.
+- Nouveau test de `xtask`, `the_ci_workflow_runs_every_step_of_check` : chaque étape de `check` (commande exacte, dossier cible `target`) doit figurer dans le workflow.
+
 ## 0.5.11 — 2026-12-09 · « Plus personne pour répondre »
 
 - Jalon 1.6, tâche 4 : `PeerClosed` cas (b). Quand la dernière poignée `RECEIVE` d'une `Endpoint` est fermée (fermeture, déplacement qui retire le droit, livraison à un mourant, démontage, révocation), ses appelants en file reçoivent `PeerClosed`, un par unité de la liste de travail du démontage : nouvelle liste de congé du cœur (`closing`, lien `E_CLOSE_NEXT`, `E_SIZE` passe à 88), quatrième genre servi tour à tour par `reap`, qui tient l'`Endpoint` jusqu'au dernier appelant. L'appel qui ferme ne congédie personne (travail borné).

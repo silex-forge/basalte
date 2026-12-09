@@ -8,10 +8,10 @@
 //! pas les projections, et ses trames ne reviennent qu'au dernier retrait
 //! (N9).
 
-use silex_abi::{
+use basalte_abi::{
     ACCESS_EXECUTE, ACCESS_WRITE, MAX_MAP_PAGES, ObjectType, Rights, USER_END, USER_START,
 };
-use silex_memobj::{
+use basalte_memobj::{
     self as memobj, Cache, Kind, PTE_TABLE, cache_of, check_access, frame_of, pte,
     rights_of_access, user_range,
 };

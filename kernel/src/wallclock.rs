@@ -4,7 +4,7 @@
 
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-use silex_boot_info::BootInfo;
+use basalte_boot_info::BootInfo;
 
 use crate::println;
 
@@ -44,7 +44,7 @@ pub fn tsc_hz() -> u64 {
 
 /// Nanosecondes depuis l'entrée du noyau.
 pub fn monotonic_ns() -> u64 {
-    silex_sched::elapsed_ns(
+    basalte_sched::elapsed_ns(
         START_TSC.load(Ordering::Relaxed),
         crate::cpu::rdtsc(),
         TSC_HZ.load(Ordering::Relaxed),
@@ -60,7 +60,7 @@ pub fn utc_ns() -> Option<u64> {
         .load(Ordering::Relaxed)
         .saturating_mul(1_000_000_000)
         .saturating_add(NANOS.load(Ordering::Relaxed));
-    Some(silex_sched::utc_ns(
+    Some(basalte_sched::utc_ns(
         at,
         TSC.load(Ordering::Relaxed),
         crate::cpu::rdtsc(),

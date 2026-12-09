@@ -1,4 +1,4 @@
-//! Comptes de pages du noyau Silex. Unité : la page de 4 Kio. Un compte a
+//! Comptes de pages du noyau Basalte. Unité : la page de 4 Kio. Un compte a
 //! une limite, des pages débitées (`used` : pages prises **et** pages
 //! promises à une `Memory` pas encore touchée) et des pages réservées à ses
 //! comptes enfants (`reserved`). Invariant de chaque compte :
@@ -10,7 +10,7 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
-pub use silex_abi::Error;
+pub use basalte_abi::Error;
 
 /// Compte de pages d'un processus (ou le compte racine).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

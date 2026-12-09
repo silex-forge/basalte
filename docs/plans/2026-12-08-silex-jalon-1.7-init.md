@@ -11,8 +11,8 @@ de la conception (6.1) passe.
 « Relance sans recâblage », 7 « Supervision ») ;
 [README des spécifications](../design/README.md), sections 5
 (« séquentiel par choix ») et 7 (N10) ;
-[étape 2](../design/2026-12-07-silex-etape-2-pilotes.md), sections 3,
-6.3 et 13 (N10) ; [étape 3](../design/2026-12-07-silex-etape-3-fichiers-terminal.md),
+étape 2 (dépôt Silex, `docs/design/2026-12-07-silex-etape-2-pilotes.md`), sections 3,
+6.3 et 13 (N10) ; étape 3 (dépôt Silex, `docs/design/2026-12-07-silex-etape-3-fichiers-terminal.md`),
 section 6 (format du manifeste). Table des appels : [conception d'ensemble](../design/2026-12-07-silex-os-design.md), 4.4.
 
 **Version livrée :** 0.7.0 ; tâche k → 0.6.k (k = 1 à 5), tâche 6 →
@@ -20,13 +20,13 @@ section 6 (format du manifeste). Table des appels : [conception d'ensemble](../d
 
 **Taille :** au plus 250 lignes de plus dans le noyau (N10) ; `init`
 lui-même vise moins de 1 200 lignes, sa logique pure étant dans
-`silex-manifest`.
+`basalte-manifest`.
 
 ## Ce que les étapes suivantes attendent de ce jalon
 
 - Le format binaire du manifeste et sa compilation par `xtask` : l'étape 2
   y ajoute `devmgr` et les genres de capacités matérielles, l'étape 3 la
-  forme texte complète (`silex-manifest`), le démarrage en deux temps et
+  forme texte complète (`basalte-manifest`), le démarrage en deux temps et
   le bloc de démarrage.
 - La relance sans recâblage : `init` garde l'`Endpoint` de chaque
   service.
@@ -43,7 +43,7 @@ performance, et `init` ne fait presque rien une fois le système lancé.
 
 ## Décisions
 
-### Manifeste (`silex-manifest`, `lib/manifest`)
+### Manifeste (`basalte-manifest`, `lib/manifest`)
 
 - **Source texte** : le format de l'étape 3 (6.1), dont ce jalon lit le
   sous-ensemble utile : sections `[nom]`, `source = boot:<entrée>`,
@@ -78,7 +78,7 @@ performance, et `init` ne fait presque rien une fois le système lancé.
 ### Lancement d'un service
 
 - `init` charge l'ELF depuis l'image de démarrage (sa capacité 6) en
-  espace utilisateur, avec `silex-elf` : une `Memory` par segment
+  espace utilisateur, avec `basalte-elf` : une `Memory` par segment
   **débitée au compte de l'enfant** (`memory_create(…, charge_to =
   enfant)`, 1.4), copie, relocations, texte projeté RX (scellé), pile de
   64 Kio sous une page de garde, tampon de messages ; adresses tirées par
@@ -106,7 +106,7 @@ performance, et `init` ne fait presque rien une fois le système lancé.
   ne changent pas, et un appel fait pendant la relance attend le nouveau
   serveur (`init` tenant `RECEIVE`, la file n'est jamais orpheline).
 - **Politique `restart = n/durée`** : au plus `n` relances dans une
-  fenêtre glissante de `durée` (logique pure dans `silex-manifest`,
+  fenêtre glissante de `durée` (logique pure dans `basalte-manifest`,
   testée sur l'hôte). Relance immédiate. Au-delà : `init: <service>
   failed, giving up`, et **`init` ferme sa poignée de l'`Endpoint`** :
   plus aucun détenteur de `RECEIVE`, les appelants en file et à venir
@@ -125,7 +125,7 @@ performance, et `init` ne fait presque rien une fois le système lancé.
 
 ### Tables ACPI pour `init` (N10)
 
-- `silex-acpi` apprend à énumérer **toutes** les tables de la XSDT (et la
+- `basalte-acpi` apprend à énumérer **toutes** les tables de la XSDT (et la
   DSDT désignée par la FADT) : en-tête lu, longueur bornée à 1 Mio, somme
   de contrôle ; une table malformée est sautée et dite
   (`acpi: table at <adresse> skipped (<raison>)`), jamais une panique ;
@@ -138,7 +138,7 @@ performance, et `init` ne fait presque rien une fois le système lancé.
   d'origine exposerait aussi la mémoire vive voisine des tables dans les
   mêmes pages ; la copie n'expose rien d'autre. La sécurité l'emporte ;
   coût : quelques dizaines de Kio copiés une fois, et les adresses
-  physiques des tables passent par l'index (`silex-acpi` lit la copie par
+  physiques des tables passent par l'index (`basalte-acpi` lit la copie par
   son trait `PhysicalMemory`, sans changement).
 
 ## Sortie série attendue
@@ -171,11 +171,11 @@ scénario `probes`.
 
 ## Preuves
 
-- **Hôte et Miri** : `silex-manifest` (chaque erreur de construction,
+- **Hôte et Miri** : `basalte-manifest` (chaque erreur de construction,
   cycle, entrées mutées : jamais de panique ; aller-retour texte → binaire
   → lecture ; fenêtre glissante de relance : `n` relances permises, la
   suivante refusée, permise de nouveau quand la fenêtre a glissé) ;
-  `silex-acpi` (énumération, table sautée, borne de 64, DSDT de la FADT).
+  `basalte-acpi` (énumération, table sautée, borne de 64, DSDT de la FADT).
 - **Scénarios QEMU**, avec et sans KVM :
 
 | Scénario | Ce qu'il prouve | Comment une mise en œuvre fausse échoue |
@@ -188,9 +188,9 @@ scénario `probes`.
 
 ## Tâches
 
-1. `silex-acpi` : énumération des tables ; N10 dans le noyau (copie,
+1. `basalte-acpi` : énumération des tables ; N10 dans le noyau (copie,
    index, capacité 7 d'`init`).
-2. `silex-manifest` : lecteur du sous-ensemble texte, validation,
+2. `basalte-manifest` : lecteur du sous-ensemble texte, validation,
    format binaire, fenêtre de relance ; compilation par `xtask`, entrée
    `manifest` de l'image ; tests `manifest-errors`.
 3. `init` réel : lecture de la table, lancement des services (ELF en

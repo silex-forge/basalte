@@ -1,11 +1,11 @@
 [package]
-name = "silex-slab"
+name = "basalte-slab"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
-description = "Allocateur d'objets du noyau Silex par compte, sur des pages de mémoire physique (no_std)"
+description = "Allocateur d'objets du noyau Basalte par compte, sur des pages de mémoire physique (no_std)"
 publish = false
 
 [features]
@@ -16,8 +16,8 @@ sim = []
 
 [dependencies]
 # Codes d'erreur et comptes de pages : bibliothèques de l'espace de travail.
-silex-abi = { path = "../abi" }
-silex-quota = { path = "../quota" }
+basalte-abi = { path = "../abi" }
+basalte-quota = { path = "../quota" }
 
 [lints]
 workspace = true

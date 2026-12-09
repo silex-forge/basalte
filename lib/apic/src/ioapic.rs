@@ -1,4 +1,4 @@
-//! IOAPIC : registres et masquage de toutes les broches. Silex ne reçoit
+//! IOAPIC : registres et masquage de toutes les broches. Basalte ne reçoit
 //! jamais d'interruption par un IOAPIC (MSI seulement, conception 4.2) :
 //! chaque broche est masquée au démarrage, qu'elle serve ou non.
 //!

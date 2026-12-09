@@ -1,5 +1,5 @@
 [package]
-name = "silex-paging"
+name = "basalte-paging"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -10,11 +10,11 @@ publish = false
 
 [dependencies]
 # Constantes de la machine (`PAGE_SIZE`…) : bibliothèque de l'espace de travail.
-silex-arch = { path = "../arch" }
+basalte-arch = { path = "../arch" }
 
 [dev-dependencies]
 # Base du noyau, pour les tests de `plan_segment`.
-silex-boot-info = { path = "../boot-info" }
+basalte-boot-info = { path = "../boot-info" }
 
 [lints]
 workspace = true

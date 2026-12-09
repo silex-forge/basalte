@@ -4,7 +4,7 @@
 
 use core::arch::asm;
 
-use silex_paging::{PhysAddr, clear_lower_half, lower_half_is_clear, root_from_cr3};
+use basalte_paging::{PhysAddr, clear_lower_half, lower_half_is_clear, root_from_cr3};
 
 use crate::physmap::PhysmapTables;
 use crate::trap;

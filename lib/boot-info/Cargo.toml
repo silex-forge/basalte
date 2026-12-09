@@ -1,5 +1,5 @@
 [package]
-name = "silex-boot-info"
+name = "basalte-boot-info"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -10,7 +10,7 @@ publish = false
 
 [dependencies]
 # Taille des pages : bibliothèque de l'espace de travail.
-silex-arch = { path = "../arch" }
+basalte-arch = { path = "../arch" }
 
 [lints]
 workspace = true

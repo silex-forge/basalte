@@ -1,6 +1,6 @@
 use std::vec::Vec;
 
-use silex_arch::{ADDR_MASK, PAGE_SIZE};
+use basalte_arch::{ADDR_MASK, PAGE_SIZE};
 
 use crate::{
     AliasError, CPUID_EXTENDED_FEATURES, CPUID_NX, CR4_LA57, FrameAllocator, KernelMapRefusal,

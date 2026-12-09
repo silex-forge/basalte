@@ -4,11 +4,11 @@
 
 use super::*;
 use crate::message::{Message, Received};
-use silex_abi::{BUFFER_DEADLINE, BUFFER_HANDLES, BUFFER_RIGHTS, INFO_DEADLINE, message_info};
+use basalte_abi::{BUFFER_DEADLINE, BUFFER_HANDLES, BUFFER_RIGHTS, INFO_DEADLINE, message_info};
 
-const ME: u64 = silex_abi::INIT_SELF as u64;
+const ME: u64 = basalte_abi::INIT_SELF as u64;
 const MANAGE: u64 = Rights::MANAGE.bits() as u64;
-const SUCCESS_CODE: u64 = silex_abi::SUCCESS;
+const SUCCESS_CODE: u64 = basalte_abi::SUCCESS;
 
 /// Mot `info` d'un message de `len` octets et `handles` poignées.
 pub(super) fn info(len: u64, handles: u64) -> u64 {
@@ -32,7 +32,7 @@ pub(super) fn buffered(
     proc: u64,
 ) -> (ThreadRef, u64) {
     let m = k.sys_memory_create(owner, 1, 0, 0).unwrap();
-    let s = silex_abi::ThreadSpec {
+    let s = basalte_abi::ThreadSpec {
         handles: m,
         ..spec(VA, VA + 16 * PAGE)
     };
@@ -130,9 +130,9 @@ pub(super) fn endpoint(k: &mut Kernel<TestMachine>, root: &ProcessRef) -> (u64, 
 }
 
 #[test]
-fn trap_frame_offsets_match_silex_trap() {
+fn trap_frame_offsets_match_basalte_trap() {
+    use basalte_trap::TrapFrame;
     use core::mem::offset_of;
-    use silex_trap::TrapFrame;
     for (ours, theirs) in [
         (FRAME_RSI, offset_of!(TrapFrame, rsi)),
         (FRAME_RDX, offset_of!(TrapFrame, rdx)),
@@ -695,7 +695,7 @@ fn reply_receive_answers_then_receives_and_reads_its_deadline_in_the_buffer() {
         Err(Error::WouldBlock)
     );
     // Échéance au battement 5 : le serveur attend en file, à échéance.
-    k.w(sbuf + BUFFER_DEADLINE, 5 * silex_sched::TICK_NS);
+    k.w(sbuf + BUFFER_DEADLINE, 5 * basalte_sched::TICK_NS);
     match k.sys_reply_receive(&root, 0, &server, ep, with_deadline) {
         Ok(Received::Block(b)) => k.thread_block(0, server, b),
         other => panic!("{other:?}"),
@@ -730,7 +730,7 @@ fn a_receive_deadline_times_out_and_leaves_the_queue() {
     let (ep, obj) = endpoint(&mut k, &root);
     let (server, _) = buffered(&mut k, &root, ME);
     let s = server.0;
-    receive_blocks(&mut k, &root, server, ep, 3 * silex_sched::TICK_NS);
+    receive_blocks(&mut k, &root, server, ep, 3 * basalte_sched::TICK_NS);
     assert_eq!(k.r(obj + REFS), 1);
     k.serve_tick(0, 2);
     assert_eq!(k.r(obj + E_RECEIVING), s, "jamais en avance");
@@ -783,7 +783,7 @@ fn a_receiver_killed_before_its_deadline_leaves_the_wheel() {
     k.sys_process_start(&root, 0, h).unwrap();
     let child = k.process_of(&root, h).unwrap();
     let (t, _) = buffered(&mut k, &root, h);
-    receive_blocks(&mut k, &child, t, recv, 5 * silex_sched::TICK_NS);
+    receive_blocks(&mut k, &child, t, recv, 5 * basalte_sched::TICK_NS);
     assert_eq!(wheel_threads(&k).len(), 1);
     k.sys_process_kill(&root, h).unwrap();
     settle(&mut k);
@@ -1099,12 +1099,12 @@ fn a_message_buffer_cannot_be_sealed_while_a_thread_holds_it() {
     let mut k = kernel(512);
     let root = k.root();
     let m = k.sys_memory_create(&root, 1, 0, 0).unwrap();
-    let s = silex_abi::ThreadSpec {
+    let s = basalte_abi::ThreadSpec {
         handles: m,
         ..spec(VA, VA + 16 * PAGE)
     };
     let (h, t) = k.sys_thread_create(&root, ME, &s, 64).unwrap();
-    let rx = silex_abi::ACCESS_READ | silex_abi::ACCESS_EXECUTE;
+    let rx = basalte_abi::ACCESS_READ | basalte_abi::ACCESS_EXECUTE;
     assert_eq!(
         k.sys_memory_map(&root, ME, m, VA, 0, 1, rx).err(),
         Some(Error::Busy),
@@ -1352,7 +1352,7 @@ fn exchange_thread(k: &mut Kernel<TestMachine>, root: &ProcessRef, party: &Party
     let Ok(m) = k.sys_memory_create(root, 1, 0, 0) else {
         return;
     };
-    let s = silex_abi::ThreadSpec {
+    let s = basalte_abi::ThreadSpec {
         handles: m,
         ..spec(VA, VA + 16 * PAGE)
     };
@@ -1582,7 +1582,7 @@ fn exchange(seed: u64, steps: usize, mode: Mode) -> (Seen, Vec<u64>) {
                     let deadline = match pick % 3 {
                         0 => 0,
                         1 => NO_DEADLINE,
-                        _ => (tick + 1 + (pick >> 4) as u64 % 4) * silex_sched::TICK_NS,
+                        _ => (tick + 1 + (pick >> 4) as u64 % 4) * basalte_sched::TICK_NS,
                     };
                     let reply = r % 32 >= 14 && holds.contains_key(&t.0);
                     let got = if reply {

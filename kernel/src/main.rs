@@ -1,4 +1,4 @@
-//! Noyau Silex : reçoit le `BootInfo` du chargeur, affiche sa bannière et la
+//! Noyau Basalte : reçoit le `BootInfo` du chargeur, affiche sa bannière et la
 //! mémoire utilisable sur le port série, puis arrête QEMU.
 #![no_std]
 #![no_main]
@@ -37,12 +37,12 @@ mod wallclock;
 use core::fmt::Write;
 use core::panic::PanicInfo;
 
-use silex_apic::{CHECK_HZ, CHECKED_TICKS, TICK_HZ};
-use silex_boot_info::{
+use basalte_apic::{CHECK_HZ, CHECKED_TICKS, TICK_HZ};
+use basalte_boot_info::{
     BootInfo, MemoryRegion, NonRamCheck, are_valid_regions, has_overlapping_usable,
     is_boot_info_address, is_valid_header, is_valid_phys_offset, usable_bytes,
 };
-use silex_uart16550::{COM1, Uart};
+use basalte_uart16550::{COM1, Uart};
 
 use exit::{ExitCode, exit_qemu};
 use port::X86Ports;
@@ -127,7 +127,7 @@ pub extern "sysv64" fn _start(boot_info: *const BootInfo) -> ! {
     if unmanaged > 0 {
         println!(
             "frames: {unmanaged} usable frames ({} MiB) left unmanaged, no room for their metadata",
-            unmanaged * silex_arch::PAGE_SIZE / BYTES_PER_MIB
+            unmanaged * basalte_arch::PAGE_SIZE / BYTES_PER_MIB
         );
     }
     heap::check_top_level();

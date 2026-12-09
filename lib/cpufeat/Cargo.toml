@@ -1,5 +1,5 @@
 [package]
-name = "silex-cpufeat"
+name = "basalte-cpufeat"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

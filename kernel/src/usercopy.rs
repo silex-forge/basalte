@@ -1,6 +1,6 @@
 //! Copies depuis l'espace utilisateur (jalon 1.5) : seul module qui lit la
 //! mémoire d'un processus par ses adresses virtuelles. Chaque copie valide
-//! sa plage (`silex_uspace::user_range`), lève `AC` le temps d'un
+//! sa plage (`basalte_uspace::user_range`), lève `AC` le temps d'un
 //! `rep movsb` (`stac`, `clac` : SMAP, SDM vol. 3A, 4.6.1), et une faute
 //! de page sur l'adresse utilisateur reprend au point de reprise de la
 //! table des exceptions au lieu de paniquer : la copie rend ce qui reste à
@@ -20,20 +20,20 @@
 
 use core::arch::{asm, global_asm};
 
-use silex_abi::{ACCESS_READ, Error, IndexClamp};
-use silex_uspace::{is_user_address, user_range};
+use basalte_abi::{ACCESS_READ, Error, IndexClamp};
+use basalte_uspace::{is_user_address, user_range};
 
 global_asm!(
-    ".pushsection .text.silex_usercopy,\"ax\",@progbits",
-    // `silex_copy_user(dst = rdi, src = rsi, len = rdx) -> rax` : 0 copié,
+    ".pushsection .text.basalte_usercopy,\"ax\",@progbits",
+    // `basalte_copy_user(dst = rdi, src = rsi, len = rdx) -> rax` : 0 copié,
     // sinon les octets qui restaient (`rcx`, au moins 1) quand l'octet
     // `len - rax` a fauté. `rep movsb` faute avec `rcx`, `rsi` et `rdi`
     // à jour de ce qui est copié, pour être reprise (SDM vol. 2B, `REP`,
     // écrit de mémoire). La source est la plage utilisateur.
     ".p2align 4",
-    ".globl silex_copy_user",
-    ".hidden silex_copy_user",
-    "silex_copy_user:",
+    ".globl basalte_copy_user",
+    ".hidden basalte_copy_user",
+    "basalte_copy_user:",
     "mov rcx, rdx",
     "stac",
     // Barrière spéculative (relecture du jalon 1.5, noyau, M2) : le
@@ -43,38 +43,38 @@ global_asm!(
     // branchement résolu compris (Linux : `barrier_nospec` de
     // `copy_from_user`).
     "lfence",
-    "silex_copy_user_fault:",
+    "basalte_copy_user_fault:",
     "rep movsb",
     "clac",
     "xor eax, eax",
     "ret",
-    "silex_copy_user_fixup:",
+    "basalte_copy_user_fixup:",
     "clac",
     "mov rax, rcx",
     "ret",
-    // `silex_read_user_without_stac(src = rdi) -> (rax = valeur, rdx = 0)`
+    // `basalte_read_user_without_stac(src = rdi) -> (rax = valeur, rdx = 0)`
     // ou `rdx = 1` si la lecture faute. Sert seulement à l'autotest de
     // SMAP : sans `stac`, la lecture d'une page utilisateur doit fauter.
     ".p2align 4",
-    ".globl silex_read_user_without_stac",
-    ".hidden silex_read_user_without_stac",
-    "silex_read_user_without_stac:",
+    ".globl basalte_read_user_without_stac",
+    ".hidden basalte_read_user_without_stac",
+    "basalte_read_user_without_stac:",
     "xor edx, edx",
-    "silex_read_user_without_stac_fault:",
+    "basalte_read_user_without_stac_fault:",
     "mov rax, qword ptr [rdi]",
     "ret",
-    "silex_read_user_without_stac_fixup:",
+    "basalte_read_user_without_stac_fixup:",
     "xor eax, eax",
     "mov edx, 1",
     "ret",
     ".popsection",
-    ".pushsection .rodata.silex_usercopy,\"a\",@progbits",
+    ".pushsection .rodata.basalte_usercopy,\"a\",@progbits",
     ".p2align 3",
-    ".globl silex_extable",
-    ".hidden silex_extable",
-    "silex_extable:",
-    ".quad silex_copy_user_fault, silex_copy_user_fixup",
-    ".quad silex_read_user_without_stac_fault, silex_read_user_without_stac_fixup",
+    ".globl basalte_extable",
+    ".hidden basalte_extable",
+    "basalte_extable:",
+    ".quad basalte_copy_user_fault, basalte_copy_user_fixup",
+    ".quad basalte_read_user_without_stac_fault, basalte_read_user_without_stac_fixup",
     ".popsection",
 );
 
@@ -82,9 +82,9 @@ global_asm!(
 const EXTABLE_ENTRIES: usize = 2;
 
 unsafe extern "C" {
-    static silex_extable: [[u64; 2]; EXTABLE_ENTRIES];
-    fn silex_copy_user(dst: *mut u8, src: *const u8, len: usize) -> u64;
-    fn silex_read_user_without_stac(src: u64) -> UnguardedRead;
+    static basalte_extable: [[u64; 2]; EXTABLE_ENTRIES];
+    fn basalte_copy_user(dst: *mut u8, src: *const u8, len: usize) -> u64;
+    fn basalte_read_user_without_stac(src: u64) -> UnguardedRead;
 }
 
 #[repr(C)]
@@ -102,7 +102,7 @@ pub fn fixup(rip: u64, cr2: u64) -> Option<u64> {
     }
     // SAFETY: table en lecture seule écrite par l'assembleur ci-dessus,
     // jamais modifiée.
-    let table = unsafe { &silex_extable };
+    let table = unsafe { &basalte_extable };
     table.iter().find(|e| e[0] == rip).map(|e| e[1])
 }
 
@@ -132,7 +132,7 @@ pub fn copy_from_user(dst: &mut [u8], src: u64, pager: &mut Pager) -> Result<(),
         // sans rien écrire au-delà de `dst`. `AC` n'est levé que pendant
         // `rep movsb`.
         let left = unsafe {
-            silex_copy_user(
+            basalte_copy_user(
                 dst.as_mut_ptr().add(done),
                 (src + done as u64) as *const u8,
                 len - done,
@@ -173,7 +173,7 @@ pub fn read_without_stac(src: u64) -> Option<u64> {
     // SAFETY: `src` est une adresse utilisateur : la lecture faute (SMAP,
     // ou page absente) et reprend au point de reprise, ou rend le mot ;
     // elle n'écrit rien.
-    let r = unsafe { silex_read_user_without_stac(src) };
+    let r = unsafe { basalte_read_user_without_stac(src) };
     (r.faulted == 0).then_some(r.value)
 }
 

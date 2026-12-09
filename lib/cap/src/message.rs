@@ -1,7 +1,7 @@
 //! Messages (jalon 1.6) : `call`, `receive`, `reply`, `reply_receive` sur
 //! une `Endpoint`, et le transfert de poignées qu'ils portent. La logique
 //! sans état (mot `info`, files, emplacement de réponse, plan du transfert)
-//! est celle de `silex-msg` ; ce module la range dans les objets du noyau.
+//! est celle de `basalte-msg` ; ce module la range dans les objets du noyau.
 //!
 //! **Où vit un message.** Nulle part dans le noyau : les quatre mots sont
 //! dans les registres de l'émetteur (le cadre de son fil tant qu'il attend
@@ -32,11 +32,11 @@
 //! suivrait l'élirait de toute façon ; sinon il entre en file. Tous les
 //! contrôles sont faits avant, par le même code.
 
-use silex_abi::{
+use basalte_abi::{
     BUFFER_DEADLINE, BUFFER_HANDLES, BUFFER_RUNTIME, Error, MAX_HANDLE_INDEX, MESSAGE_MAX_BYTES,
     MESSAGE_MAX_HANDLES, ObjectType, PROCESS_CREATED, PROCESS_DYING, Rights, SUCCESS,
 };
-use silex_msg::{Info, Outgoing, Queue, QueueLinks, Queues, ReplySlot, Source};
+use basalte_msg::{Info, Outgoing, Queue, QueueLinks, Queues, ReplySlot, Source};
 
 use crate::layout::*;
 use crate::{Blocker, Kernel, Machine, ProcessRef, ThreadRef};
@@ -505,7 +505,7 @@ impl<M: Machine> Kernel<M> {
             .unwrap_or(0);
         let outgoing = Outgoing::read(&self.buffer_tail(src_buf));
         let dying = self.state(dst) >= PROCESS_DYING;
-        let plan = silex_msg::plan_transfer(
+        let plan = basalte_msg::plan_transfer(
             &outgoing,
             count,
             |h| self.message_source(src, dst, h),
@@ -540,7 +540,7 @@ impl<M: Machine> Kernel<M> {
         }
         self.copy_message(src_buf, dst_buf, len);
         let mut tail = [0u8; BUFFER_RUNTIME as usize];
-        silex_msg::write_installed(&mut tail, &installed[..plan.count]);
+        basalte_msg::write_installed(&mut tail, &installed[..plan.count]);
         for i in 0..2 {
             let at = (BUFFER_HANDLES + 8 * i) as usize;
             let mut word = [0u8; 8];

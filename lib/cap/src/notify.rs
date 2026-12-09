@@ -7,7 +7,7 @@
 //! courant y passe) ; inscrit dans la roue des échéances de son cœur s'il a
 //! une échéance. La liaison à une `Endpoint` arrive au jalon 1.6.
 
-use silex_abi::{Error, ObjectType, Rights, SUCCESS};
+use basalte_abi::{Error, ObjectType, Rights, SUCCESS};
 
 use crate::layout::*;
 use crate::{Kernel, Machine, ProcessRef, ThreadRef};
@@ -118,7 +118,7 @@ fn deadline_tick(deadline: u64) -> u64 {
     if deadline == NO_DEADLINE {
         0
     } else {
-        silex_sched::tick_at_or_after(deadline).max(1)
+        basalte_sched::tick_at_or_after(deadline).max(1)
     }
 }
 
@@ -170,7 +170,7 @@ impl<M: Machine> Kernel<M> {
                 self.w(n + N_BITS, all);
                 return;
             }
-            if self.state(self.r(t + T_PROCESS)) < silex_abi::PROCESS_DYING {
+            if self.state(self.r(t + T_PROCESS)) < basalte_abi::PROCESS_DYING {
                 self.end_wait(cpu, t, SUCCESS, all);
                 return;
             }

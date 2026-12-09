@@ -1,28 +1,28 @@
-//! Objets du noyau et capacités (jalon 1.4) : le [`Kernel`] de `silex-cap`
+//! Objets du noyau et capacités (jalon 1.4) : le [`Kernel`] de `basalte-cap`
 //! derrière un seul verrou, sur la projection physique et l'allocateur de
 //! trames. Toute la logique (tables de poignées, comptes, appels système)
-//! est dans `silex-cap`, testée sur l'hôte et sous Miri ; ce module ne
+//! est dans `basalte-cap`, testée sur l'hôte et sous Miri ; ce module ne
 //! fournit que la machine.
 
 use core::sync::atomic::{AtomicU64, Ordering};
 
-use silex_acpi::{AcpiTables, MAX_ECAMS};
-use silex_boot_info::{MemoryKind, MemoryRegion, PHYS_OFFSET};
-use silex_cap::{FrameSource, IndexClamp, Kernel, Machine, PhysMem, ProcessRef};
-use silex_memobj::without;
-use silex_paging::{PhysAddr, VirtAddr};
-use silex_trap::{FIRST_FREE_VECTOR, LAST_MSI_VECTOR};
+use basalte_acpi::{AcpiTables, MAX_ECAMS};
+use basalte_boot_info::{MemoryKind, MemoryRegion, PHYS_OFFSET};
+use basalte_cap::{FrameSource, IndexClamp, Kernel, Machine, PhysMem, ProcessRef};
+use basalte_memobj::without;
+use basalte_paging::{PhysAddr, VirtAddr};
+use basalte_trap::{FIRST_FREE_VECTOR, LAST_MSI_VECTOR};
 
 use crate::sync::SpinLock;
 use crate::{apic, context, cpu, entry, frames, heap, pcid, println, takeover, usercopy, vmm};
 
-/// La machine vue par `silex-cap` : mémoire physique par la projection
+/// La machine vue par `basalte-cap` : mémoire physique par la projection
 /// physique, trames de l'allocateur.
 pub struct KernelMachine;
 
 impl PhysMem for KernelMachine {
     fn read(&self, addr: u64) -> u64 {
-        // SAFETY: `silex-cap` ne lit que trois sortes de trames : celles
+        // SAFETY: `basalte-cap` ne lit que trois sortes de trames : celles
         // qu'il a prises par `alloc_frame` (pages de slab, tables de
         // poignées, objets, tables de pages des processus), toutes de la
         // mémoire vive `Usable` ; la racine des tables du noyau
@@ -40,7 +40,7 @@ impl PhysMem for KernelMachine {
 
     fn write(&mut self, addr: u64, value: u64) {
         // SAFETY: les trames prises par `alloc_frame` seulement (la racine
-        // du noyau n'est jamais écrite : `silex-cap` en copie les entrées
+        // du noyau n'est jamais écrite : `basalte-cap` en copie les entrées
         // dans une trame à lui), projetées inscriptibles comme pour `read` ;
         // `&mut self` vient du verrou `KERNEL`, seul chemin vers ces
         // objets : aucune autre référence vers ce mot n'existe pendant
@@ -125,7 +125,7 @@ impl Machine for KernelMachine {
     }
 
     fn zero_frame(&mut self, frame: u64) {
-        // SAFETY: `silex-cap` ne met à zéro que des pages de l'arène
+        // SAFETY: `basalte-cap` ne met à zéro que des pages de l'arène
         // (mémoire vive `Usable` retirée de l'allocateur, projetée
         // inscriptible à `PHYS_OFFSET + frame`) et les trames d'une mémoire
         // scellée qui meurt, une fois leur alias rendu inscriptible
@@ -155,7 +155,7 @@ impl Machine for KernelMachine {
 // Tailles visées des objets (plan du jalon 1.4) : chacun tient dans sa
 // classe de slab ; une projection tient dans la plus petite.
 const _: () = {
-    use silex_cap::layout::{E_SIZE, I_SIZE, M_SIZE, MAP_SIZE, P_SIZE};
+    use basalte_cap::layout::{E_SIZE, I_SIZE, M_SIZE, MAP_SIZE, P_SIZE};
     assert!(P_SIZE <= 512);
     assert!(M_SIZE <= 128);
     assert!(E_SIZE <= 128);
@@ -256,7 +256,7 @@ pub fn init(regions: &'static [MemoryRegion], acpi: &AcpiTables, map_complete: b
         .filter(|r| r.kind.is_ram_like())
         .map(|r| r.page_count)
         .sum();
-    let reserve = silex_quota::kernel_reserve(ram, u64::from(processors));
+    let reserve = basalte_quota::kernel_reserve(ram, u64::from(processors));
     // Le tas ne grandit plus : rien de non débité ne prend de trame hors
     // de la réserve.
     heap::freeze();
@@ -265,7 +265,7 @@ pub fn init(regions: &'static [MemoryRegion], acpi: &AcpiTables, map_complete: b
     let mut kernel = Kernel::new(KernelMachine, reserve, kernel_root, |_| frames::counts().0)
         .unwrap_or_else(|e| panic!("caps: no frame for the root process ({e:?})"));
     // Chemin rapide des messages (4.3, 6.3) : équivalent au chemin lent
-    // (test différentiel de `silex-cap`).
+    // (test différentiel de `basalte-cap`).
     kernel.set_fast_path(true);
     if !map_complete {
         println!("devices: none, memory map incomplete");
@@ -348,7 +348,9 @@ pub fn init(regions: &'static [MemoryRegion], acpi: &AcpiTables, map_complete: b
             }));
         match kernel.install_device_root(physical_width(), excluded) {
             Ok(()) => {}
-            Err(silex_abi::Error::Exhausted) => println!("devices: none, too many excluded ranges"),
+            Err(basalte_abi::Error::Exhausted) => {
+                println!("devices: none, too many excluded ranges")
+            }
             Err(e) => panic!("caps: device root not installed ({e:?})"),
         }
     }
@@ -388,7 +390,7 @@ fn physical_width() -> u32 {
 /// Sert toute la liste de travail du démontage des processus : autotests
 /// du démarrage, avant que l'ordonnanceur ne la serve par pas.
 pub fn settle(k: &mut Kernel<KernelMachine>) {
-    while k.reap(0, silex_cap::REAP_STEP) {}
+    while k.reap(0, basalte_cap::REAP_STEP) {}
 }
 
 pub fn self_test() {
@@ -405,11 +407,11 @@ pub fn self_test() {
     // Indices figés réservés : un objet créé ne s'y pose jamais, et l'arène
     // absente (carte réduite) laisse son indice vide.
     expect(
-        test & 0x7FFF > u64::from(silex_abi::INIT_ACPI_TABLES),
+        test & 0x7FFF > u64::from(basalte_abi::INIT_ACPI_TABLES),
         "object created at a boot index",
     );
     expect(
-        k.lookup(&root, u64::from(silex_abi::INIT_DMA_ARENA))
+        k.lookup(&root, u64::from(basalte_abi::INIT_DMA_ARENA))
             .is_ok()
             == frames::arena().is_some(),
         "arena index not as installed",
@@ -440,7 +442,7 @@ pub fn self_test() {
 /// `selftest-seal-alias` (scénario `seal-alias`), le noyau écrit par cet
 /// alias : faute de page décrite, sinon `seal-alias: STILL WRITABLE`.
 pub fn seal_self_test() {
-    use silex_abi::{ACCESS_EXECUTE, ACCESS_READ, INIT_SELF};
+    use basalte_abi::{ACCESS_EXECUTE, ACCESS_READ, INIT_SELF};
     const VA: u64 = 0x40_0000;
     const PAGES: u64 = 2;
     let mut guard = KERNEL.lock();
@@ -460,7 +462,7 @@ pub fn seal_self_test() {
             .unwrap_or_else(|e| panic!("seal: page {i} not taken: {e:?}"));
         let frame = k
             .translate(&root, va)
-            .map(silex_memobj::frame_of)
+            .map(basalte_memobj::frame_of)
             .unwrap_or_else(|| panic!("seal: page {i} not mapped"));
         *alias = PHYS_OFFSET + frame;
         if crate::physmap::is_writable(takeover::active_root(), *alias, 4096) {
@@ -502,7 +504,7 @@ fn expect(cond: bool, what: &str) {
 /// Poignées : duplication réduite puis élargissement refusé, poignée
 /// fermée refusée, `Endpoint` détenue dans deux tables détruite.
 fn handles(k: &mut Kernel<KernelMachine>, root: &ProcessRef, proc: &ProcessRef) {
-    use silex_abi::{Error, Rights};
+    use basalte_abi::{Error, Rights};
     let send = u64::from(Rights::SEND.bits());
     let dup = u64::from(Rights::DUPLICATE.bits());
     let e = k.sys_endpoint_create(proc);
@@ -536,7 +538,7 @@ fn handles(k: &mut Kernel<KernelMachine>, root: &ProcessRef, proc: &ProcessRef) 
 /// test, détruite, reste lisible par ses tables ; ses trames reviennent au
 /// `memory_unmap`. `process_status` rend le compte du processus.
 fn projections(k: &mut Kernel<KernelMachine>, root: &ProcessRef, test: u64, proc: &ProcessRef) {
-    use silex_abi::{ACCESS_READ, ACCESS_WRITE, INIT_SELF};
+    use basalte_abi::{ACCESS_READ, ACCESS_WRITE, INIT_SELF};
     const VA: u64 = 0x40_0000;
     const PATTERN: u64 = 0x5113_C0DE_0000_0009;
     let me = u64::from(INIT_SELF);
@@ -554,7 +556,7 @@ fn projections(k: &mut Kernel<KernelMachine>, root: &ProcessRef, test: u64, proc
             "page fault in a projection",
         );
     }
-    let frame = k.translate(proc, VA + 4096).map(silex_memobj::frame_of);
+    let frame = k.translate(proc, VA + 4096).map(basalte_memobj::frame_of);
     expect(frame.is_some(), "projection not in the tables");
     let frame = frame.unwrap_or(0);
     KernelMachine.write(frame, PATTERN);
@@ -563,7 +565,7 @@ fn projections(k: &mut Kernel<KernelMachine>, root: &ProcessRef, test: u64, proc
         "object_destroy of a memory",
     );
     expect(
-        k.translate(proc, VA + 4096).map(silex_memobj::frame_of) == Some(frame)
+        k.translate(proc, VA + 4096).map(basalte_memobj::frame_of) == Some(frame)
             && KernelMachine.read(frame) == PATTERN,
         "projection lost with the handles",
     );
@@ -588,7 +590,7 @@ fn projections(k: &mut Kernel<KernelMachine>, root: &ProcessRef, test: u64, proc
 /// les tables ne soient rendues (sinon il s'exécuterait sur des trames
 /// libres).
 fn active_space(k: &mut Kernel<KernelMachine>, root: &ProcessRef) {
-    use silex_abi::{ACCESS_READ, ACCESS_WRITE, INIT_SELF};
+    use basalte_abi::{ACCESS_READ, ACCESS_WRITE, INIT_SELF};
     let kernel = takeover::active_root();
     let h = k.sys_process_create(root, 16, 1, 0, 0);
     expect(h.is_ok(), "process_create for the active space");
@@ -625,7 +627,7 @@ fn active_space(k: &mut Kernel<KernelMachine>, root: &ProcessRef) {
 /// du noyau) ; un vecteur créé, son message MSI vers le cœur 0, puis
 /// détruit.
 fn devices(k: &mut Kernel<KernelMachine>, root: &ProcessRef) {
-    use silex_abi::{
+    use basalte_abi::{
         ACCESS_READ, ACCESS_WRITE, Error, INIT_DEVICE_ROOT, INIT_INTERRUPT_ROOT, INIT_SELF, Rights,
     };
     const VA: u64 = 0x40_0000;
@@ -772,7 +774,7 @@ fn devices(k: &mut Kernel<KernelMachine>, root: &ProcessRef) {
 /// arène dérivée sans `DMA` refusée à `memory_physical`, avec `DMA` rendue
 /// dans l'arène.
 fn memory(k: &mut Kernel<KernelMachine>, root: &ProcessRef, proc: &ProcessRef) {
-    use silex_abi::{Error, INIT_DMA_ARENA, Rights};
+    use basalte_abi::{Error, INIT_DMA_ARENA, Rights};
     let m = k.sys_memory_create(proc, 8, 0, 0);
     expect(m.is_ok(), "memory_create");
     let m = m.unwrap_or(0);
@@ -860,7 +862,7 @@ fn memory(k: &mut Kernel<KernelMachine>, root: &ProcessRef, proc: &ProcessRef) {
 /// garde) ; tout détruit, le compte racine et les trames libres reviennent.
 #[cfg(feature = "selftest-quota")]
 pub fn quota_exhaust(tsc_hz: u64) {
-    use silex_abi::Error;
+    use basalte_abi::Error;
     // Mesures d'abord : la table racine y grandit, ses pages restent.
     let (create, lookup, destroy) = costs(tsc_hz);
     let mut guard = KERNEL.lock();
@@ -974,7 +976,7 @@ fn cost_round(k: &mut Kernel<KernelMachine>, tsc_hz: u64) -> (u64, u64, u64) {
     for &h in &made[1..] {
         let _ = k.sys_handle_close(&root, h);
     }
-    let all = u64::from(silex_abi::Rights::for_creator(silex_abi::ObjectType::Endpoint).bits());
+    let all = u64::from(basalte_abi::Rights::for_creator(basalte_abi::ObjectType::Endpoint).bits());
     for _ in 0..COPIES {
         expect(
             k.sys_handle_duplicate(&root, made[0], all, 0, 0).is_ok(),
@@ -989,7 +991,7 @@ fn cost_round(k: &mut Kernel<KernelMachine>, tsc_hz: u64) -> (u64, u64, u64) {
         k.sys_object_destroy(&root, made[0]).is_ok(),
         "cost: destroy",
     );
-    while k.reap(0, silex_cap::REAP_STEP) {}
+    while k.reap(0, basalte_cap::REAP_STEP) {}
     let destroy = ns(cpu::rdtsc() - t0, COPIES + 1);
     k.put(root);
     (create, lookup, destroy)

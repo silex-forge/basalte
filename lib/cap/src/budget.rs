@@ -15,8 +15,8 @@
 //! groupes de son cœur ; servie au battement, elle rend ses fils aux files,
 //! au plus [`REFILL_STEP`] par battement. Précision : un battement (10 ms).
 
-use silex_abi::PROCESS_CREATED;
-use silex_sched::{BANDS, Budget, RunQueues, WheelLinks};
+use basalte_abi::PROCESS_CREATED;
+use basalte_sched::{BANDS, Budget, RunQueues, WheelLinks};
 
 use crate::layout::*;
 use crate::thread::REFILL_STEP;

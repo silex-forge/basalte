@@ -20,7 +20,7 @@ jour dans le même commit que ce qu'ils décrivent.
 ## Décisions
 
 - **Allocateur de trames : buddy binaire**, ordres 0 à 10 (4 Kio à 4 Mio),
-  dans une nouvelle crate de logique `lib/frame-alloc` (`silex-frame-alloc`),
+  dans une nouvelle crate de logique `lib/frame-alloc` (`basalte-frame-alloc`),
   sans `unsafe`, testée sur l'hôte et sous Miri. Ses métadonnées (un octet
   d'état par trame et les listes libres, chaînées par indice de trame) vivent
   dans un tampon fourni par l'appelant : la crate n'alloue rien et ne lit
@@ -37,7 +37,7 @@ jour dans le même commit que ce qu'ils décrivent.
 - **Trames mises à zéro à l'allocation** (`alloc_zeroed`), jamais à la
   libération : une trame qui sort de l'allocateur ne laisse rien fuir.
 - **Tables de pages du noyau :** le noyau projette et retire des pages dans
-  son espace d'adressage avec `silex-paging`, en prenant ses tables dans
+  son espace d'adressage avec `basalte-paging`, en prenant ses tables dans
   l'allocateur de trames. Toute projection respecte W^X ; retirer une
   projection invalide le TLB (`invlpg`).
 - **Tas du noyau :** région virtuelle fixe `KERNEL_HEAP_BASE` (dans la moitié
@@ -45,7 +45,7 @@ jour dans le même commit que ce qu'ils décrivent.
   à la demande par pages de 4 Kio jusqu'à `KERNEL_HEAP_MAX` (16 Mio pour ce
   jalon). Allocateur par classes de taille (puissances de deux de 16 octets
   à 2 Kio, listes libres par classe) et, au-delà, pages entières. La logique
-  de classement vit dans une crate de logique `lib/heap` (`silex-heap`)
+  de classement vit dans une crate de logique `lib/heap` (`basalte-heap`)
   testée sur l'hôte ; le noyau fournit l'enveloppe `GlobalAlloc`. Une
   allocation impossible renvoie nul : le noyau n'active pas `alloc` avec un
   gestionnaire qui panique en silence — `alloc_error_handler` par défaut,
@@ -73,10 +73,10 @@ le tas.
 
 ## Preuves
 
-- Tests de l'hôte et Miri : `silex-frame-alloc` (allocation, libération,
+- Tests de l'hôte et Miri : `basalte-frame-alloc` (allocation, libération,
   fusion des compagnons, épuisement, double libération refusée, région non
   alignée, ordre trop grand, tests par propriétés avec un générateur
-  déterministe maison) ; `silex-heap` (classes, réutilisation, alignements
+  déterministe maison) ; `basalte-heap` (classes, réutilisation, alignements
   jusqu'à 4 Kio, épuisement).
 - Scénarios QEMU : `boot` attend les deux nouvelles lignes ; nouveau
   scénario `oom` (fonctionnalité de test du noyau qui alloue jusqu'à
@@ -88,12 +88,12 @@ le tas.
 
 ## Tâches
 
-1. `silex-frame-alloc` : crate, tests, implémentation.
+1. `basalte-frame-alloc` : crate, tests, implémentation.
 2. Amorçage dans le noyau, ligne `frames:`, scénario `boot` mis à jour.
 3. Projection et retrait de pages par le noyau (tables prises dans
-   l'allocateur), avec tests de l'hôte dans `silex-paging` pour ce qui
+   l'allocateur), avec tests de l'hôte dans `basalte-paging` pour ce qui
    manque.
-4. `silex-heap`, enveloppe `GlobalAlloc`, autotest, ligne `heap: ok`,
+4. `basalte-heap`, enveloppe `GlobalAlloc`, autotest, ligne `heap: ok`,
    scénarios `oom` et `heap-guard`.
 5. Manuel (guide du développeur : mémoire du noyau ; référence : nouvelles
    lignes et constantes), README, conception (6.1 : nouvelles lignes ;

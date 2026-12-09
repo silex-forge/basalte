@@ -3,7 +3,7 @@
 //! droits que le segment qui la contient.
 
 use crate::addr::{PhysAddr, VirtAddr};
-use silex_arch::TABLE_ENTRIES;
+use basalte_arch::TABLE_ENTRIES;
 
 use crate::mapper::{LOWER_HALF_ENTRIES, PageSize, TableAccess, translate, visit_tables};
 use crate::segment::MapFailure;
@@ -935,7 +935,7 @@ mod tests {
 
     #[test]
     fn a_range_above_the_window_costs_nothing_and_is_not_covered() {
-        use silex_boot_info::{MemoryKind, MemoryRegion, PHYSMAP_LIMIT, reserve_unmapped};
+        use basalte_boot_info::{MemoryKind, MemoryRegion, PHYSMAP_LIMIT, reserve_unmapped};
         // Une seule région de mémoire vive (descripteur fantaisiste), à
         // 2^51 : au-dessus de la fenêtre de la projection physique.
         let high = 1 << 51;
@@ -968,7 +968,7 @@ mod tests {
 
     #[test]
     fn a_range_crossing_the_window_is_mapped_up_to_its_end_only() {
-        use silex_boot_info::PHYSMAP_LIMIT;
+        use basalte_boot_info::PHYSMAP_LIMIT;
         let start = PHYSMAP_LIMIT - 2 * MIB - 0x1000;
         let m = memory(PHYSMAP_LIMIT, &[ram(start, 8 * MIB)]);
         let pages = walk(&m, &[]);

@@ -15,8 +15,8 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
-use silex_arch::PAGE_SIZE;
-use silex_paging::PhysAddr;
+use basalte_arch::PAGE_SIZE;
+use basalte_paging::PhysAddr;
 
 /// Plus grand ordre : un bloc de `2^10` trames, 4 Mio.
 pub const MAX_ORDER: usize = 10;

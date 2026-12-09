@@ -12,7 +12,7 @@ c'est possible » ; 6.2 jalon 1.8 ; 6.3 « Ordonnanceur », « Verrouillage »,
 « Mémoire du noyau » — mémoire basse réservée au code d'entrée des
 autres cœurs) ; [README des spécifications](../design/README.md),
 sections 5 et 7 (N3, seconde partie ; N14) ;
-[étape 3](../design/2026-12-07-silex-etape-3-fichiers-terminal.md),
+étape 3 (dépôt Silex, `docs/design/2026-12-07-silex-etape-3-fichiers-terminal.md`),
 section 13.8 (nombre de processeurs) et 4.6 (réserve de fils). Table des
 appels : [conception d'ensemble](../design/2026-12-07-silex-os-design.md), 4.4.
 
@@ -44,7 +44,7 @@ ci-dessous (entre crochets : la tâche).
   `LAST_USER_ROOT`, `FLUSH_USER` ; `context::LOADED` et `context::park`
   (état étendu du cœur 0) ; compteurs `dispatch::IDLE_TSC`,
   `IDLE_TIMER_WAKES`, `RUN_TSC`, `Kernel::reap_steps[cpu]`.
-- **`silex_cap::CPUS = 1`** [4] : files, roues des échéances et des
+- **`basalte_cap::CPUS = 1`** [4] : files, roues des échéances et des
   groupes, listes de travail `reaping[cpu]` et `dying[cpu]`, horloge des
   budgets `ticks[cpu]` sont déjà par cœur et chaque appel désigne son
   cœur ; restent en dur sur le cœur 0 : le démontage (`reap_thread` : file
@@ -106,7 +106,7 @@ ci-dessous (entre crochets : la tâche).
 
 - **Liste** : la MADT, entrées « Local APIC » (type 0) et « Local x2APIC »
   (type 9) dont le drapeau « activé » ou « activable » est levé
-  (`silex-acpi`, étendue, sans allocation : tableau de 64 au plus ; au-delà,
+  (`basalte-acpi`, étendue, sans allocation : tableau de 64 au plus ; au-delà,
   ligne `smp: <n> cpus beyond 64 ignored`). Masque des cœurs : `u64`.
 - **Code d'entrée sous 1 Mio** : la mémoire basse que l'allocateur de 1.2
   n'a jamais donnée. Le noyau y prend 5 pages de mémoire vive (`Usable`)
@@ -121,7 +121,7 @@ ci-dessous (entre crochets : la tâche).
   porte aussi les entrées 256 à 511 de la racine du noyau. Une fois tous
   les cœurs partis, l'identité est retirée, les 5 pages remises à zéro et
   l'alias rendu inscriptible.
-- **Séquence** (`silex-smp`, testée sur l'hôte pour l'encodage) : INIT à
+- **Séquence** (`basalte-smp`, testée sur l'hôte pour l'encodage) : INIT à
   chaque cœur (affirmé, niveau), une seule attente de 10 ms pour tous,
   INIT retiré, puis SIPI (vecteur = numéro de la page de code) à chaque
   cœur, 200 µs, second SIPI à ceux qui ne se sont pas annoncés, puis
@@ -268,7 +268,7 @@ ci-dessous (entre crochets : la tâche).
   gestionnaire de NMI (pile de secours, sans `GS`) voit l'atomique et
   s'arrête (`cli; hlt` en boucle), sinon décrit la NMI comme avant.
 
-### Preuves par modèle (`silex-interleave`, x86-TSO et SC)
+### Preuves par modèle (`basalte-interleave`, x86-TSO et SC)
 
 Modèles ajoutés, chacun avec sa variante fausse que l'explorateur doit
 rejeter : verrou à tickets (exclusion, ordre d'arrivée) ; invalidation de
@@ -312,10 +312,10 @@ du noyau, toujours dans l'ordre.
 
 ## Preuves
 
-- **Hôte et Miri** : `silex-smp` (encodage de l'`ICR` en xAPIC et
+- **Hôte et Miri** : `basalte-smp` (encodage de l'`ICR` en xAPIC et
   x2APIC, table des paramètres du code d'entrée, choix des pages basses,
-  décodage des demandes d'invalidation) ; `silex-acpi` (entrées de types 0
-  et 9, drapeaux, plus de 64) ; `silex-sched` (placement, vol sous masque,
+  décodage des demandes d'invalidation) ; `basalte-acpi` (entrées de types 0
+  et 9, drapeaux, plus de 64) ; `basalte-sched` (placement, vol sous masque,
   budget sommé) ; les modèles ci-dessus.
 - **Scénarios QEMU**, avec et sans KVM :
 
@@ -337,7 +337,7 @@ du noyau, toujours dans l'ordre.
 
 ## Tâches
 
-1. `silex-smp`, `silex-acpi` (processeurs) ; `KERNEL` en verrou à
+1. `basalte-smp`, `basalte-acpi` (processeurs) ; `KERNEL` en verrou à
    tickets ; modèles du verrou.
 2. Code d'entrée en mémoire basse, séquence INIT-SIPI-SIPI parallèle,
    initialisation d'un cœur, contrôle du TSC ; ligne `smp:` ; `xtask` :

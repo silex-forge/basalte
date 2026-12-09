@@ -1,6 +1,6 @@
 //! Construction des tables de pages x86_64 à 4 niveaux.
 
-use silex_arch::{ADDR_MASK, LARGE_PAGE_SIZE, PAGE_SIZE, TABLE_ENTRIES};
+use basalte_arch::{ADDR_MASK, LARGE_PAGE_SIZE, PAGE_SIZE, TABLE_ENTRIES};
 
 use crate::addr::{PhysAddr, VirtAddr};
 
@@ -51,7 +51,7 @@ pub type Table = [u64; TABLE_ENTRIES];
 pub const LOWER_HALF_ENTRIES: usize = 256;
 
 /// Table racine désignée par une valeur de `CR3` (bits de contrôle ignorés,
-/// adresse prise par `silex_arch::ADDR_MASK`) : le chargeur et le noyau
+/// adresse prise par `basalte_arch::ADDR_MASK`) : le chargeur et le noyau
 /// lisent `CR3` par cette seule fonction.
 pub const fn root_from_cr3(cr3: u64) -> PhysAddr {
     frame_of(cr3)

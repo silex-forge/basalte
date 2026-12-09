@@ -1,15 +1,15 @@
 [package]
-name = "silex-kernel"
+name = "basalte-kernel"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
-description = "Noyau Silex (x86_64, no_std)"
+description = "Noyau Basalte (x86_64, no_std)"
 publish = false
 
 [[bin]]
-name = "silex-kernel"
+name = "basalte-kernel"
 path = "src/main.rs"
 # Binaire autonome sans bibliothèque standard : pas de banc de test de l'hôte.
 test = false
@@ -17,7 +17,7 @@ bench = false
 
 [features]
 # Noyau de test : impliquée par chaque fonctionnalité ci-dessous ; pose la
-# marque `SILEX-TEST-BUILD` que `cargo xtask dist` refuse.
+# marque `BASALTE-TEST-BUILD` que `cargo xtask dist` refuse.
 test-build = []
 # Panique volontaire juste après la bannière (scénario de test `panic`).
 selftest-panic = ["test-build"]
@@ -98,25 +98,25 @@ test-kpti-off = ["test-build"]
 debug-syscalls = ["test-build"]
 
 [dependencies]
-silex-abi = { path = "../lib/abi" }
-silex-acpi = { path = "../lib/acpi" }
-silex-apic = { path = "../lib/apic" }
-silex-arch = { path = "../lib/arch" }
-silex-boot-info = { path = "../lib/boot-info" }
-silex-bootimg = { path = "../lib/bootimg" }
-silex-cap = { path = "../lib/cap" }
-silex-cpufeat = { path = "../lib/cpufeat" }
-silex-elf = { path = "../lib/elf" }
-silex-frame-alloc = { path = "../lib/frame-alloc" }
-silex-heap = { path = "../lib/heap" }
-silex-memobj = { path = "../lib/memobj" }
-silex-paging = { path = "../lib/paging" }
-silex-quota = { path = "../lib/quota" }
-silex-sched = { path = "../lib/sched" }
-silex-trap = { path = "../lib/trap" }
-silex-uspace = { path = "../lib/uspace" }
-silex-tsc = { path = "../lib/tsc" }
-silex-uart16550 = { path = "../lib/uart16550" }
+basalte-abi = { path = "../lib/abi" }
+basalte-acpi = { path = "../lib/acpi" }
+basalte-apic = { path = "../lib/apic" }
+basalte-arch = { path = "../lib/arch" }
+basalte-boot-info = { path = "../lib/boot-info" }
+basalte-bootimg = { path = "../lib/bootimg" }
+basalte-cap = { path = "../lib/cap" }
+basalte-cpufeat = { path = "../lib/cpufeat" }
+basalte-elf = { path = "../lib/elf" }
+basalte-frame-alloc = { path = "../lib/frame-alloc" }
+basalte-heap = { path = "../lib/heap" }
+basalte-memobj = { path = "../lib/memobj" }
+basalte-paging = { path = "../lib/paging" }
+basalte-quota = { path = "../lib/quota" }
+basalte-sched = { path = "../lib/sched" }
+basalte-trap = { path = "../lib/trap" }
+basalte-uspace = { path = "../lib/uspace" }
+basalte-tsc = { path = "../lib/tsc" }
+basalte-uart16550 = { path = "../lib/uart16550" }
 
 [lints]
 workspace = true

@@ -2,7 +2,16 @@
 
 Date : 2026-12-07 · Statut : approuvé le 2026-12-07, amendé le 2026-12-08
 (ordre des étapes, autorisations, quotas, pare-feu, localisation,
-multi-fil, publication)
+multi-fil, publication), puis au fil du travail du noyau
+
+> **Dans le dépôt Basalte (2026-12-09, version 0.5.12).** Le noyau de
+> Silex est devenu un projet à part, **Basalte**, qui porte l'étape 1 de
+> ce document : ses crates s'appellent `basalte-*` (anciennement
+> `silex-*`), ses variables d'environnement `BASALTE_*`. Le système vu
+> par l'utilisateur garde le nom Silex (menu de démarrage, dossier
+> `\silex\` de la partition EFI, bannière du noyau). Les documents des
+> étapes 2 à 7 et la charte du bureau sont dans le dépôt Silex
+> (https://github.com/yrbane/silex), `docs/design/`.
 
 ## 1. Intention
 
@@ -175,7 +184,7 @@ configurer (lier une notification, fixer un quota).
 
 **Nombres figés (plans des jalons 1.4 à 1.8).** Les types, les droits, les
 genres et les indices de départ ci-dessous sont définis une fois dans
-`silex-abi` (`lib/abi`) et ne changent plus pendant l'étape 1.
+`basalte-abi` (`lib/abi`) et ne changent plus pendant l'étape 1.
 
 Types (`ObjectType`, `u8`) : 1 `Process`, 2 `Thread`, 3 `Memory`,
 4 `Endpoint`, 5 `Notification`, 6 `Interrupt` — les six du tableau, aucun
@@ -529,7 +538,7 @@ la table marqués 1.4 et 1.5 sont servis par `syscall` ; ceux des jalons
 sans `debug-syscalls`). Table servie, erreurs et bornes de travail par
 appel : manuel, référence, « Appels système ».
 
-**Erreurs** (`silex_abi::Error`, `#[repr(u64)]`) :
+**Erreurs** (`basalte_abi::Error`, `#[repr(u64)]`) :
 
 | Code | Nom | Sens |
 |---|---|---|
@@ -715,7 +724,7 @@ réservé ; la version 1 désigne cette disposition.
   changement d'espace utilisateur et remplissage du RSB (Spectre v2,
   Retbleed, SRSO, BHI) ; `verw` avant chaque retour en mode utilisateur si
   le processeur est concerné par MDS, TAA, les données périmées des E/S,
-  RFDS ou TSA (verdict de `silex-cpufeat`, depuis 0.4.57) ; état x87/SSE/AVX sauvé à chaque
+  RFDS ou TSA (verdict de `basalte-cpufeat`, depuis 0.4.57) ; état x87/SSE/AVX sauvé à chaque
   changement de fil. Le processeur doit offrir SMEP, SMAP et XSAVE, comme
   NX : sinon le noyau refuse de démarrer.
 - **Expositions acceptées et nommées** (affichées sur la ligne `spec:` du
@@ -797,7 +806,7 @@ numérotation est commune à tous les tableaux de ce type dans ce document.
   besoin ; ailleurs, chaque bloc porte un commentaire `// SAFETY:` et
   `unsafe_op_in_unsafe_fn` est refusé.
 - `cargo fmt --check`, `cargo clippy -D warnings`, Miri sur les crates de
-  logique, l'explorateur d'entrelacements `silex-interleave` sur celles qui
+  logique, l'explorateur d'entrelacements `basalte-interleave` sur celles qui
   contiennent de la concurrence (décision 9 ci-dessous) ; scénarios
   QEMU sous `-smp 1`, `-smp 4` et `-smp 8`, les scénarios graphiques
   donnant les mêmes sommes de contrôle quel que soit le nombre de cœurs.
@@ -808,7 +817,7 @@ numérotation est commune à tous les tableaux de ce type dans ce document.
   mise à l'échelle, son comportement sur un cœur, ses tests de
   concurrence. Préférence dans l'ordre : pas de partage (état par fil ou
   par cœur, messages) ; puis structures sans verrou avec une preuve écrite
-  vérifiée par `silex-interleave` ; les verrous en dernier, avec leur ordre écrit.
+  vérifiée par `basalte-interleave` ; les verrous en dernier, avec leur ordre écrit.
   Séquentiel par choix quand l'ordre est l'argument de sécurité ou de
   correction (décisions d'autorisation et de pare-feu, attribution des
   capacités, validation d'un lot du système de fichiers, routage des
@@ -846,7 +855,7 @@ numérotation est commune à tous les tableaux de ce type dans ce document.
   chaque commit (8, publication).
 - **Explorateur d'entrelacements (décision 9).** `loom` était exigé, mais
   ce serait la première dépendance tierce hors du chargeur, et ni le noyau
-  ni `xtask` n'en ont. Décision : `silex-interleave` (jalon 1.6),
+  ni `xtask` n'en ont. Décision : `basalte-interleave` (jalon 1.6),
   explorateur maison exhaustif, en cohérence séquentielle et en x86-TSO.
   Coût si c'est faux : le modèle mémoire C11 (aarch64) n'est pas exploré
   (un portage refait les preuves) ; un modèle mal écrit prouverait à tort
@@ -900,8 +909,8 @@ noyau). Un plan par jalon les précise au moment où on les aborde.
 | 7 | Pile réseau, pare-feu, DNS, SSH (client et serveur) | on se connecte en SSH depuis l'hôte | 0.42.0 – 0.49.0 |
 
 Le jalon N.M donne une version mineure qui suit la précédente sans trou.
-Chaque étape a son document : `docs/design/2026-12-07-silex-etape-<N>-<sujet>.md` ;
-la charte graphique du bureau est dans [`desktop/charte.md`](desktop/charte.md).
+Chaque étape a son document, dans le dépôt Silex : `docs/design/2026-12-07-silex-etape-<N>-<sujet>.md` ;
+la charte graphique du bureau y est dans `docs/design/desktop/charte.md`.
 
 **Ordre.** La bibliothèque standard et le compilateur passent avant le
 bureau : le système se prouve en se servant de lui-même, et le bureau
@@ -1053,7 +1062,7 @@ emploient la roue des échéances, les tampons de messages sont déclarés à
 `thread_create`) ; 1.7 de 1.6 (`init` relance sans recâblage parce qu'il
 garde `RECEIVE`, `ping` et `pong` sont des appels) ; 1.8 de tout (il
 multiplie les structures par cœur posées en 1.5). Seule
-`silex-interleave` (1.6) pourrait être écrite plus tôt ; elle n'a pas de
+`basalte-interleave` (1.6) pourrait être écrite plus tôt ; elle n'a pas de
 client avant 1.6.
 
 **Silences et contradictions tranchés par les plans (6.2).**
@@ -1105,7 +1114,7 @@ client avant 1.6.
     sa variable. Une entrée sans nœud « fichier » (entrées que le
     micrologiciel crée pour un support USB, le réseau PXE, un disque
     entier) n'est pas proposée. Ces décisions sont prises dans
-    `silex-bootmenu` (`keep_entries`, `entry_label`, `is_bootable_entry`),
+    `basalte-bootmenu` (`keep_entries`, `entry_label`, `is_bootable_entry`),
     testées sur l'hôte ; le scénario `many-entries` les éprouve sous
     QEMU.
   - Si le lancement échoue avant `StartImage` (chemin introuvable,
@@ -1166,7 +1175,7 @@ client avant 1.6.
     vise un autre support, et si le firmware ne donne pas la partition du
     chargeur, Silex peut figurer dans son propre menu. Sur des disques
     clonés, la règle « la première partition qui correspond gagne » est
-    décidée par `expand_with_first` (`silex-bootmenu`), sur la suite des
+    décidée par `expand_with_first` (`basalte-bootmenu`), sur la suite des
     volumes que donne le micrologiciel. Une entrée réduite au fichier
     (premier nœud « File Path », sans support ni partition) est lancée
     depuis le premier volume où `LoadImage` n'échoue pas
@@ -1307,13 +1316,13 @@ client avant 1.6.
 - **Interruptions** : APIC local + minuterie APIC calibrée par le compteur
   TSC, périodique, battement de 10 ms (résolution des échéances, N4). Dans
   le noyau, les tables ACPI ne sont lues que pour trouver les APIC (table
-  MADT, crate `silex-acpi`) ; l'étape 2 réutilise cette crate en espace
+  MADT, crate `basalte-acpi`) ; l'étape 2 réutilise cette crate en espace
   utilisateur pour la table `MCFG`, et `init` reçoit les pages des tables
   en lecture seule (N10, jalon 1.7).
   Les points d'entrée d'interruption sont écrits en assembleur (`global_asm!`
   ou fonctions `naked`), puisque l'ABI `x86-interrupt` exige nightly.
   *Décisions du jalon 1.3, exceptions (0.2.19)* :
-  - *GDT* (`silex_trap::gdt`) : nul, code et données du noyau (`0x08`,
+  - *GDT* (`basalte_trap::gdt`) : nul, code et données du noyau (`0x08`,
     `0x10`), données puis code utilisateur (`0x18`, `0x20`), TSS (`0x28`,
     16 octets) — l'ordre de `SYSCALL` (`SS = CS + 8`) et de `SYSRET`
     (base `0x10` : `SS = base + 8`, `CS = base + 16`). Dans `.data` et non
@@ -1339,10 +1348,10 @@ client avant 1.6.
     par des opérandes `const`, et un écart décale le cadre de 8 octets, ce
     que `trap` détecte (cadre non aligné sur 16 : panique). Chemin commun :
     15 registres empilés, `TrapFrame` de 176 octets (format testé dans
-    `silex-trap`), `cld`, appel de `trap(&mut TrapFrame)` pile alignée,
+    `basalte-trap`), `cld`, appel de `trap(&mut TrapFrame)` pile alignée,
     restauration, `iretq`. Cible sans zone rouge ni SSE (vérifié dans sa
     spécification) : rien d'autre à sauver.
-  - *Exception = panique décrite* (`silex_trap::describe`) : `<nom> at rip
+  - *Exception = panique décrite* (`basalte_trap::describe`) : `<nom> at rip
     <adresse>`, code d'erreur s'il y en a un, et pour une faute de page le
     sens du code (`not present`/`protection violation`, `read`/`write`/
     `instruction fetch`, `supervisor`/`user`, bits rares) et `cr2`. Une
@@ -1359,7 +1368,7 @@ client avant 1.6.
     strict : un gestionnaire qui devrait allouer passera par un travail
     différé (notification), ce que le jalon 1.6 prévoit de toute façon.
   *Décisions du jalon 1.3, tables ACPI et fréquence du TSC (0.2.20)* :
-  - *`silex-acpi`* lit RSDP (révision 2 ou plus ; révision 0 refusée : pas
+  - *`basalte-acpi`* lit RSDP (révision 2 ou plus ; révision 0 refusée : pas
     de XSDT), XSDT et MADT sur un trait `PhysicalMemory` ; chaque table est
     vérifiée (signature, longueur bornée à 1 Mio *avant* toute lecture de
     son corps, longueur cohérente avec le contenu, pas de débordement de
@@ -1377,7 +1386,7 @@ client avant 1.6.
     MADT arrêtaient le démarrage. Désormais : une entrée dont la signature
     est illisible est passée (seules RSDP, XSDT et MADT illisibles sont
     des erreurs) ; les lectures sont découpées par page
-    (`silex_acpi::PageByPage`) et une page hors de la projection est
+    (`basalte_acpi::PageByPage`) et une page hors de la projection est
     projetée le temps de la copie dans une fenêtre d'une page
     (`ACPI_WINDOW`, juste après `XAPIC_BASE`) : lecture seule, non
     exécutable, non cachable (la page peut ne pas être de la mémoire
@@ -1399,7 +1408,7 @@ client avant 1.6.
     table at … lies in usable memory`) : l'allocateur ne peut pas les
     distribuer avant que `init` les lise ; ce refus n'est éprouvé que sur
     l'hôte.
-  - *Fréquence du TSC* : une crate à part, `silex-tsc`, employée par le
+  - *Fréquence du TSC* : une crate à part, `basalte-tsc`, employée par le
     chargeur et (tâche 4) par le noyau, pour que le chargeur ne dépende pas
     de la logique de l'APIC. `CPUID` d'abord (feuille 0x15 si rapport et
     cristal sont donnés, sinon fréquence de base de la feuille 0x16 ;
@@ -1425,7 +1434,7 @@ client avant 1.6.
     chaque champ nul « non énuméré ») ; (2) le chargeur mesure toujours
     (30 ms de démarrage en plus quand `CPUID` répond) et transmet les deux
     (`BootInfo` version 6, `tsc_hz` et `cpuid_tsc_hz`) ; (3) la mesure est
-    la base de temps (`silex_tsc::choose_tsc_hz`) : invraisemblable (hors
+    la base de temps (`basalte_tsc::choose_tsc_hz`) : invraisemblable (hors
     de 100 MHz à 20 GHz, ou absente), panique `timer: implausible TSC
     frequency <n> Hz` au lieu d'un étalonnage sans fin ; `CPUID` n'est
     retenu que s'il s'en écarte de 1 % au plus (plus précis qu'une mesure
@@ -1479,7 +1488,7 @@ client avant 1.6.
     et un micrologiciel peut laisser active toute autre entrée (CMCI,
     capteur thermique, compteurs de performance, erreur) vers un vecteur de
     son choix. `init` masque désormais toutes les entrées qui existent
-    (`silex_apic::lvt_entries`, d'après le champ « Max LVT Entry » du
+    (`basalte_apic::lvt_entries`, d'après le champ « Max LVT Entry » du
     registre de version, SDM vol. 3A, 13.4.8 et figure 13-8 : quatre
     entrées architecturales, puis performance, thermique, CMCI ; écrire le
     MSR d'une entrée absente est une faute en x2APIC, tableau 13-6) et les
@@ -1503,7 +1512,7 @@ client avant 1.6.
     en x2APIC, quelques dizaines de cycles), sans verrou. Scénarios
     `interrupt-17` (interruption envoyée à soi par l'ICR sur 17) et
     `early-vector-32`. Les accès aux registres prennent un
-    `silex_apic::Register`, qui ne se construit que dans la bibliothèque
+    `basalte_apic::Register`, qui ne se construit que dans la bibliothèque
     (décalage aligné dans la page, MSR de 0x800 à 0x83F) : l'argument de
     sûreté d'un accès vaut par construction, plus par la discipline de
     l'appelant.
@@ -1530,7 +1539,7 @@ client avant 1.6.
     lors, une pause, des battements perdus ou un gestionnaire servi en
     retard ne font qu'allonger une fenêtre ; un seul écart la raccourcit,
     d'une période au plus : un battement de la fenêtre précédente servi
-    après la remise à zéro. Règle (`silex_apic::check_ticks`) : aucune
+    après la remise à zéro. Règle (`basalte_apic::check_ticks`) : aucune
     fenêtre hors bornes n'est un verdict à elle seule, d'un côté ou de
     l'autre ; la première fenêtre dans les bornes conclut, cinq fenêtres
     au plus ; si aucune ne l'est, le verdict est celui de la plus courte
@@ -1573,7 +1582,7 @@ client avant 1.6.
   - *1.5, portes de niveau 0* : un `int3` ou un `int n` venu du niveau 3
     donne `#GP` ; c'est voulu (les appels système passent par `SYSCALL`),
     à garder ainsi.
-  - *1.5, retour de trappe pour la préemption* : `silex_trap_common`
+  - *1.5, retour de trappe pour la préemption* : `basalte_trap_common`
     restaure depuis le `rsp` qu'il a passé à `trap`. Changer de fil sur un
     battement exige que `trap` rende la pile à reprendre (`mov rsp, rax`
     après l'appel) ; le chemin commun change, et le format du `TrapFrame`
@@ -1595,7 +1604,7 @@ client avant 1.6.
   cœur démarre avant 1.8.
 - **Mémoire du noyau (jalon 1.2)** :
   - *Allocateur de trames : buddy binaire*, ordres 0 à 10 (4 Kio à
-    4 Mio), dans la crate de logique `silex-frame-alloc`, sans `unsafe`,
+    4 Mio), dans la crate de logique `basalte-frame-alloc`, sans `unsafe`,
     testée sur l'hôte et sous Miri (dont des suites aléatoires tirées d'un
     générateur déterministe maison, sur des allocateurs de 512 à 5 111
     trames et pour tous les ordres, avec à chaque pas un contrôle
@@ -1614,7 +1623,7 @@ client avant 1.6.
     par une erreur typée, sans rien changer. Raison : fusion et découpage
     en temps logarithmique, blocs de 2 Mio disponibles pour des pages de
     2 Mio plus tard.
-  - *Amorçage* : décidé par `plan_bootstrap` (`silex-frame-alloc`, testé
+  - *Amorçage* : décidé par `plan_bootstrap` (`basalte-frame-alloc`, testé
     sur l'hôte). Chaque région `Usable` est arrondie vers l'intérieur aux
     pages entières (début vers le haut, fin vers le bas ; une région qui
     ne contient aucune page entière est ignorée, jamais une panique). La
@@ -1639,12 +1648,12 @@ client avant 1.6.
   - *Projections du noyau* : `kernel/src/vmm.rs` projette et retire des
     pages de 4 Kio dans les tables actives (`Mapper` sur la racine en
     service, tables manquantes prises dans l'allocateur ; `unmap` de
-    `silex-paging`, qui laisse les tables intermédiaires en place et
+    `basalte-paging`, qui laisse les tables intermédiaires en place et
     refuse une adresse dans une grande page). W^X imposé par `Mapper::map`
     ; tout retrait est suivi d'`invlpg`. Un contrôle de démarrage silencieux
     (`check_remap`) projette, écrit, retire, reprojette sur une autre trame
     et relit : sans `invlpg`, il échoue sous QEMU (KVM et TCG). Deux règles
-    de l'étape 1, décidées par `kernel_map_refusal` (`silex-paging`, testé
+    de l'étape 1, décidées par `kernel_map_refusal` (`basalte-paging`, testé
     sur l'hôte) avant `Mapper::map`, refusent avec une erreur nommée
     (`VmmError::Refused`) :
     - *aucune nouvelle entrée de niveau 4 dans la moitié haute*
@@ -1670,7 +1679,7 @@ client avant 1.6.
     (`0xFFFF_FFFF_D000_0000`, dans la dernière entrée de la racine,
     256 Mio au-dessus du sommet de la pile, hors de la projection physique
     qui s'arrête à `KERNEL_BASE`), de `KERNEL_HEAP_MAX` = 16 Mio. Logique
-    dans la crate `silex-heap` (sans `unsafe`, testée sur l'hôte et sous
+    dans la crate `basalte-heap` (sans `unsafe`, testée sur l'hôte et sous
     Miri) sur un trait `HeapMemory` (projeter, retirer une page, lire et
     écrire un lien) : classes puissances de deux de 16 octets à 2 Kio
     (taille et alignement compris), blocs libres chaînés par un lien écrit
@@ -1768,7 +1777,7 @@ client avant 1.6.
 - **Objets et capacités (jalon 1.4) : décisions prises en le réalisant**,
   là où le plan laissait un choix ou se révélait faux ; chacune avec son
   coût si elle est fausse.
-  - *`Error` sans `Ok`* : le plan range « 0 `Ok` » dans `silex_abi::Error`.
+  - *`Error` sans `Ok`* : le plan range « 0 `Ok` » dans `basalte_abi::Error`.
     Le succès est la constante `SUCCESS` (0) et `Error` ne compte que les
     codes 1 à 16 : un appel rend `Result<_, Error>`, et aucune « erreur
     succès » n'est représentable (qualité). Coût : aucun sur le registre
@@ -1785,7 +1794,7 @@ client avant 1.6.
     `Reserved`, donc dérivables : OVMF y range l'ECAM. (Révisé en 0.4.1 :
     le type 0 passe dans `Firmware` ; puis en 0.4.12 : genre
     `FirmwareReserved`, dérivable seulement là où la MCFG désigne l'ECAM.)
-  - *Bornes de l'espace utilisateur* (`silex-abi`) : projections permises
+  - *Bornes de l'espace utilisateur* (`basalte-abi`) : projections permises
     de `USER_START` = 64 Kio à `USER_END` = `0x7FFF_FFFF_F000` (exclu) ;
     les 64 premiers Kio (pointeur nul ou presque) et la dernière page sous
     le trou canonique (retour `sysret` vers une adresse non canonique)
@@ -1804,7 +1813,7 @@ client avant 1.6.
     de cases prises, classe ; les cases suivent, alignées sur 64 octets
     (63 objets de 64 octets par page, 15 de 256, 1 de 2 048). Retrouver la
     page d'un objet est un masque d'adresse. Coût : 64 octets par page.
-  - *Mémoire vue par mots* : `silex-slab` (et les crates qui en dépendent)
+  - *Mémoire vue par mots* : `basalte-slab` (et les crates qui en dépendent)
     ne lit et n'écrit la mémoire physique que par mots de 64 bits
     (`PhysMem`) et ne prend ses trames que par `FrameSource` : la logique
     reste sans `unsafe`, et les tests de l'hôte comme Miri l'exécutent sur
@@ -1812,22 +1821,22 @@ client avant 1.6.
     Coût : des objets décrits par décalages de mots plutôt que par des
     structures Rust ; le noyau n'implémente que les deux traits.
   - *Processeurs annoncés* : la réserve du noyau compte 18 pages par
-    processeur de la MADT ; `silex-acpi` compte les structures « Processor
+    processeur de la MADT ; `basalte-acpi` compte les structures « Processor
     Local APIC » (type 0, 8 octets) et « Processor Local x2APIC » (type 9,
     16 octets) dont le drapeau `Enabled` ou `Online Capable` est levé
     (disposition vérifiée sur `Acpi65.h` d'EDK2 ; le site de l'ACPI a
     refusé la lecture). Une structure de processeur d'une autre longueur
     rend la MADT invalide. Coût si un micrologiciel décrit un processeur
     par les deux structures : 18 pages de réserve en trop.
-  - *`Kernel` et appels système dans `silex-cap`* : le plan place le type
+  - *`Kernel` et appels système dans `basalte-cap`* : le plan place le type
     `Kernel` dans le noyau. Il est générique sur la machine
-    (`PhysMem` + `FrameSource`) et vit dans `silex-cap`, avec toutes les
+    (`PhysMem` + `FrameSource`) et vit dans `basalte-cap`, avec toutes les
     fonctions `sys_*` ; le noyau ne garde que `KERNEL:
     SpinLock<Option<Kernel<KernelMachine>>>` et l'implémentation des deux
     traits. Raison : chaque règle d'autorité est exécutée par les tests de
     l'hôte et Miri, pas seulement par l'autotest (qualité, sécurité) ; le
-    noyau grandit moins. Coût : `silex-cap` dépend de `silex-slab` et de
-    `silex-quota`, et sera la plus grosse crate de logique.
+    noyau grandit moins. Coût : `basalte-cap` dépend de `basalte-slab` et de
+    `basalte-quota`, et sera la plus grosse crate de logique.
   - *Objet `Process` payé par son créateur ; quota minimal 3* : le plan
     compte l'objet dans le quota de l'enfant (minimum 4). L'objet porte
     le compte de l'enfant et doit lui survivre tant que ce compte n'est pas
@@ -1906,12 +1915,12 @@ client avant 1.6.
     poignée à un indice figé de la racine. Depuis 0.4.4, les indices 1 à 7
     sont réservés à la création de la racine (voir les corrections de
     0.4.1 et suivantes).
-  - *Parcours des tables des processus dans `silex-cap`*, pas par le
-    `Mapper` de `silex-paging` : celui-ci emprunte séparément l'allocateur
+  - *Parcours des tables des processus dans `basalte-cap`*, pas par le
+    `Mapper` de `basalte-paging` : celui-ci emprunte séparément l'allocateur
     et l'accès aux tables, alors qu'ici les deux passent par la même
     machine et que chaque table est débitée à un compte ; il ignore aussi
     `WC`. L'encodage des entrées (`pte`, indice PAT = 4·PAT + 2·PCD + PWT,
-    SDM vol. 3A, 14.12.3, table 14-11) est dans `silex-memobj`, testé sur
+    SDM vol. 3A, 14.12.3, table 14-11) est dans `basalte-memobj`, testé sur
     l'hôte. Coût : une quarantaine de lignes de parcours en double.
   - *Pages présentes dès `memory_map`* jusqu'au jalon 1.5, qui n'a pas
     encore de faute de page utilisateur : les trames, déjà débitées à la
@@ -1938,7 +1947,7 @@ client avant 1.6.
     l'invalidation sur les autres cœurs. Depuis 0.4.3, la branche de
     l'espace inactif est écrite et justifiée (voir les corrections
     de 0.4.1 et suivantes).
-  - *État `PROCESS_CREATED` = 0* dans `silex-abi`, seul état avant le
+  - *État `PROCESS_CREATED` = 0* dans `basalte-abi`, seul état avant le
     jalon 1.5 ; le processus racine a aussi son espace (celui d'`init`).
   - *PAT* : l'entrée 4 passe à `WC` par `wrmsr`, `wbinvd`, vidage de la
     TLB par bascule de `CR4.PGE` (entrées globales et caches des
@@ -1964,7 +1973,7 @@ client avant 1.6.
   - *Racine des interruptions sans `RECEIVE`* (une racine ne se lie
     pas) ; vecteur pris seulement après le débit de l'objet (un refus de
     quota ne consomme pas de vecteur) ; identifiant APIC du cœur 0 lu dans
-    son registre au démarrage. `silex-cap` dépend de `silex-apic` pour
+    son registre au démarrage. `basalte-cap` dépend de `basalte-apic` pour
     l'encodage MSI (une seule définition, testée).
   - *Capacités de départ à leurs indices figés* (2, 3, 5) : `insert_at`
     refuse une case occupée (`Busy`), et un objet tenu par le noyau qui
@@ -2050,7 +2059,7 @@ client avant 1.6.
     répertoire ; la construction d'un processus qui échouait à sa
     première trame faisait de même. Décision : un processus mort est
     inutilisable par construction. `ProcessRef` (type opaque, fabriqué
-    par `silex-cap` seule : `Kernel::root`, `Kernel::process_of` ; depuis
+    par `basalte-cap` seule : `Kernel::root`, `Kernel::process_of` ; depuis
     0.4.9, elle tient son processus, voir plus bas) désigne
     l'appelant de toute entrée publique, qui le résout par `Kernel::live`
     (`BadState` s'il est mort) ; un processus cible l'est par
@@ -2067,13 +2076,13 @@ client avant 1.6.
     (le noyau tient chaque processus créé, comme ses fils le feront).
     Coût : un test de drapeau par entrée et par destination.
   - *Frontière de confiance en type* : l'interface publique de
-    `silex-cap` ne prend plus d'adresse brute d'objet : `machine`,
+    `basalte-cap` ne prend plus d'adresse brute d'objet : `machine`,
     `Cap::object`, `Cap::slot`, `drain`, `lookup_as` deviennent internes ;
     `lookup`, `account`, `translate`, `copy_handle` prennent des
     `ProcessRef` ; `back_page` prend une poignée `Memory` (`READ` exigé).
     Le noyau lit et écrit ses pages d'essai par sa propre machine. Coût :
     aucun à l'exécution.
-  - *`SAFETY` de `KernelMachine`* : le commentaire disait que `silex-cap`
+  - *`SAFETY` de `KernelMachine`* : le commentaire disait que `basalte-cap`
     ne lisait que ses trames ; il lit aussi la racine des tables du noyau
     (trame `Loader`, moitié haute copiée). Commentaire exact : trames
     prises (`Usable`), racine du noyau (`Loader`, lue seulement), jamais un
@@ -2222,25 +2231,25 @@ client avant 1.6.
     à la remise à zéro.
   - *Durcissements de l'entrée et des copies* (0.4.68, relecture noyau) :
     M1 (registres utilisateur laissés dans le noyau) était déjà corrigé
-    par 0.4.55 (`silex_scrub` sur les trois chemins d'entrée, contrôlé par
-    `silex_scrub_check`). M2 : `lfence` après `stac` dans
-    `silex_copy_user` (barrière spéculative après `user_range`), vérifiée
+    par 0.4.55 (`basalte_scrub` sur les trois chemins d'entrée, contrôlé par
+    `basalte_scrub_check`). M2 : `lfence` après `stac` dans
+    `basalte_copy_user` (barrière spéculative après `user_range`), vérifiée
     sur le binaire construit (chaque `stac` suivi de `lfence`). M4 :
     `DS`, `ES`, `FS`, `GS` remis au sélecteur nul par `switch_to` quand un
     fil en a chargé un (canal caché entre processus), base de `GS` relue
     et réécrite ; preuve dans `init` (un fil charge 0x1b, le suivant lit
     des sélecteurs nuls). M7 : toute fonctionnalité du noyau implique
-    `test-build`, qui pose la marque `SILEX-TEST-BUILD` refusée par `dist`
+    `test-build`, qui pose la marque `BASALTE-TEST-BUILD` refusée par `dist`
     (`bench` et `selftest-*` n'en avaient pas) ; décision sur l'`init`
     livré : en 0.5.0, `dist` embarquait l'`init` de test, qui sans
     `debug-syscalls` s'arrêtait à sa première ligne (`kernel: init exited
     (code 0xffffff01)`, code 35) ; un artefact livré ne doit jamais
-    démarrer en échec : depuis 0.5.1, `dist` embarque `silex-dist-init`
+    démarrer en échec : depuis 0.5.1, `dist` embarque `basalte-dist-init`
     (`user/dist-init`), qui vérifie l'horloge et les notifications sans
     rien écrire puis attend sans échéance ; le noyau écrit alors `kernel:
     idle, every thread waiting without deadline`, une fois, au premier
     repos sans fil prêt ni échéance inscrite. L'`init` de test porte la
-    marque `SILEX-TEST-BUILD`, que `dist` refuse aussi dans l'image de
+    marque `BASALTE-TEST-BUILD`, que `dist` refuse aussi dans l'image de
     démarrage ; le scénario `dist-boot` démarre l'ESP de `dist` (manuel
     de l'utilisateur, « Depuis l'archive »). M8 : chemin IST (`clac`, `SPEC_CTRL`) et relocations hors
     `mem_size` ou en lecture seule (`RelocationOutOfBounds`) déjà traités
@@ -2305,7 +2314,7 @@ client avant 1.6.
     macro, appelée sur les deux chemins. Durcissements : l'alias de la page
     des paramètres d'entrée dans la projection physique passe en lecture
     seule une fois écrite (fin d'`entry::init`, contrôlé) ; le chargeur
-    porte la marque `SILEX-TEST-BUILD` quand il est compilé avec une
+    porte la marque `BASALTE-TEST-BUILD` quand il est compilé avec une
     fonctionnalité de test, `dist` la refuse dans les deux binaires, et
     il annonce un noyau de test (`boot: test kernel`). Scénarios `nmi-*`
     sans KVM : la NMI de l'hôte tombait toujours dans l'anneau 0 (la
@@ -2405,7 +2414,7 @@ client avant 1.6.
     taille d'un quota parcourait des dizaines de millions de pages avant
     d'échouer. Décision : `MAX_MAP_PAGES` = 512 pages (2 Mio) au plus par
     `memory_map`, `memory_unmap` et `memory_protect` (`InvalidArgument`
-    au-delà, dans `silex_memobj::user_range`). Borne du travail d'un
+    au-delà, dans `basalte_memobj::user_range`). Borne du travail d'un
     appel : 512 entrées écrites et invalidées, au plus trois tables prises
     ou six parcourues, et un passage sur la liste des projections du
     processus (longueur bornée par son quota). Une projection plus grande
@@ -2568,7 +2577,7 @@ client avant 1.6.
     1.5 borne le travail par appel (512 entrées écrites ou effacées, 512
     pages de tables parcourues ; `memory_unmap` et `memory_protect` d'une
     plage plus longue rendent les pages traitées et se reprennent), range
-    les projections dans une table triée (`silex-uspace`, recherche
+    les projections dans une table triée (`basalte-uspace`, recherche
     logarithmique) et borne leur nombre par processus (`MAX_MAPPINGS` =
     4 096, chacune débitée), avec leurs preuves. Le sceau de 1.5 exige
     qu'aucune projection inscriptible de la source n'existe : le plan
@@ -2591,14 +2600,14 @@ client avant 1.6.
     masquerait les broches des IOAPIC ; rien ne le faisait, et leurs pages
     restaient dérivables de la racine des périphériques (un détenteur
     pouvait démasquer une broche vers un vecteur du noyau, ou en mode de
-    livraison NMI, INIT ou SMI). `silex-acpi` lit désormais les
+    livraison NMI, INIT ou SMI). `basalte-acpi` lit désormais les
     structures IOAPIC de la MADT (type 1, ACPI 6.5 table 5.24 :
     identifiant, adresse, première interruption globale ; plus courte que
     12 octets ou registres franchissant une page : `BadMadtEntry` ; seize
     au plus, les suivants signalés). Juste après la prise en main de
     l'APIC local, chaque page de registres est projetée à `IOAPIC_WINDOW`
     (inscriptible, non exécutable, non cachable, non globale ; refusée
-    dans la mémoire vive), `silex_apic::ioapic::mask_all` lit le nombre
+    dans la mémoire vive), `basalte_apic::ioapic::mask_all` lit le nombre
     de broches (`IOAPICVER`, bits 23:16 + 1), pose le masque (bit 16 du
     mot bas) de chaque entrée en gardant le reste, puis relit toutes les
     entrées (fiche technique de l'Intel 82093AA, 3.0, 3.2.2, 3.2.4,
@@ -2639,13 +2648,13 @@ client avant 1.6.
     positivement identifiée comme un espace de périphérique que le noyau
     connaît par ACPI — l'ECAM de la MCFG —, jamais par défaut. Mise en
     œuvre : `BootInfo` version 9, genre `FirmwareReserved` (7) pour le
-    type 0 ; `silex-acpi` lit la MCFG (facultative ; huit structures au
+    type 0 ; `basalte-acpi` lit la MCFG (facultative ; huit structures au
     plus, les suivantes ignorées, donc non dérivables ; malformée :
     `BadMcfgEntry` ou `BadLength`, le démarrage s'arrête) ;
     `Ecam::window` ne rend une plage que si le premier bus est 0 : la
     base désigne alors le bus 0 quelle que soit la lecture de la
     spécification PCI Firmware, que nous n'avons pas pu lire (disposition
-    prise de l'en-tête EDK2) ; `silex_memobj::without` retire ces plages
+    prise de l'en-tête EDK2) ; `basalte_memobj::without` retire ces plages
     de chaque région `FirmwareReserved` avant l'exclusion, rien d'autre.
     Une ECAM annoncée par-dessus de la mémoire vive ou un autre genre
     reste exclue, l'exclusion étant une union. Preuve : l'autotest dérive
@@ -2838,7 +2847,7 @@ garantie ou supprime un coût — jamais pour la forme (KISS, YAGNI) :
 | Capacité-objet | tout le système | pas d'autorité sans poignée |
 | Liste intrusive des poignées d'un objet | table de capacités (jalon 1.4) | une seule structure pour le compte de références, la destruction et la révocation ; aucune poignée ne survit à son objet |
 | Allocation par compte (slab par quota) | objets du noyau (jalon 1.4) | aucun processus n'épuise une ressource commune du noyau ; chaque octet est payé par un quota |
-| Exploration exhaustive des entrelacements, avec variante fausse | logique concurrente (`silex-interleave`, jalon 1.6) | une preuve de concurrence qui ne peut pas réussir à vide |
+| Exploration exhaustive des entrelacements, avec variante fausse | logique concurrente (`basalte-interleave`, jalon 1.6) | une preuve de concurrence qui ne peut pas réussir à vide |
 | Types-états (*typestate*) | cycle de vie d'un processus, pages (libre / allouée / projetée), initialisation du matériel | un état invalide ne compile pas |
 | Types enveloppes (*newtype*) | adresses physiques et virtuelles, poignées, numéros de page, droits | impossible de confondre deux entiers |
 | RAII / gardes | verrous, pages, poignées, interruptions masquées | libération automatique, sans oubli |
@@ -2874,7 +2883,7 @@ garantie ou supprime un coût — jamais pour la forme (KISS, YAGNI) :
   chaque jalon donnent une **version locale** (SemVer dans tous les
   manifestes, CHANGELOG, manuel à jour), et la porte de qualité est
   locale : `cargo xtask check` vert depuis la racine, la suite de
-  scénarios aussi sans KVM (`SILEX_NO_KVM=1`), et `cargo xtask dist`
+  scénarios aussi sans KVM (`BASALTE_NO_KVM=1`), et `cargo xtask dist`
   qui produit l'archive. Ni poussée, ni
   étiquette publiée, ni version GitHub, ni mise à jour des sites vitrines
   ne sont des obligations d'un jalon avant ce point. Une fois le bureau

@@ -1,4 +1,4 @@
-//! Allocateur d'objets du noyau Silex, par compte. Les objets ne vont pas
+//! Allocateur d'objets du noyau Basalte, par compte. Les objets ne vont pas
 //! sur le tas du noyau (un processus pourrait l'épuiser seul) : chaque
 //! compte a ses pages de slab, prises dans l'allocateur de trames, débitées
 //! à ce compte et lues par la projection physique. Conception d'ensemble,
@@ -19,8 +19,8 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
-pub use silex_abi::Error;
-pub use silex_quota::Account;
+pub use basalte_abi::Error;
+pub use basalte_quota::Account;
 
 /// Mémoire physique, par mots de 64 bits alignés. Le noyau l'implémente par
 /// sa projection physique.

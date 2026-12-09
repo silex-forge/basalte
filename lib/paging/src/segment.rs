@@ -192,9 +192,9 @@ mod tests {
 
     use super::*;
 
-    const BASE: u64 = silex_boot_info::KERNEL_BASE;
-    const GUARD: u64 = silex_boot_info::KERNEL_STACK_GUARD;
-    const TOP: u64 = silex_boot_info::KERNEL_STACK_TOP;
+    const BASE: u64 = basalte_boot_info::KERNEL_BASE;
+    const GUARD: u64 = basalte_boot_info::KERNEL_STACK_GUARD;
+    const TOP: u64 = basalte_boot_info::KERNEL_STACK_TOP;
     const STACK: core::ops::Range<u64> = GUARD..TOP;
 
     fn plan(virt: u64, mem_size: u64, write: bool, execute: bool) -> PlanResult {

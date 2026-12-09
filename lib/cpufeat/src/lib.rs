@@ -1,5 +1,5 @@
-//! Décodage de `CPUID` pour le noyau Silex, sans accès au matériel : ce que
-//! le processeur offre, ce que Silex exige (SMEP, SMAP, XSAVE), l'état
+//! Décodage de `CPUID` pour le noyau Basalte, sans accès au matériel : ce que
+//! le processeur offre, ce que Basalte exige (SMEP, SMAP, XSAVE), l'état
 //! étendu activé (`XCR0`). Le noyau lit les feuilles et les MSR ; tout
 //! verdict est ici, testé sur l'hôte avec des jeux de valeurs.
 //!
@@ -98,7 +98,7 @@ const fn bit(word: u32, n: u32) -> bool {
     word & (1 << n) != 0
 }
 
-/// Fonctionnalités du processeur que Silex emploie ou dont il décide.
+/// Fonctionnalités du processeur que Basalte emploie ou dont il décide.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Features {
     pub smep: bool,
@@ -539,14 +539,14 @@ const MMIO_MODELS: [u32; 18] = [
 /// Modèles touchés par RFDS (même table, drapeau `RFDS`) : Alder Lake et
 /// L, Raptor Lake, P et S, Gracemont, Tremont, D et L, Goldmont, D et
 /// Plus. Alder et Raptor Lake ne le sont que s'ils ont des cœurs Atom ;
-/// Silex, sans topologie, les compte touchés.
+/// Basalte, sans topologie, les compte touchés.
 const RFDS_MODELS: [u32; 12] = [
     0x97, 0x9A, 0xB7, 0xBA, 0xBF, 0xBE, 0x96, 0x86, 0x9C, 0x5C, 0x5F, 0x7A,
 ];
 /// Modèles touchés par ITS (même table, drapeau `ITS`) : Skylake X, Kaby
 /// Lake L et S, Ice Lake L, D et X, Comet Lake et L, Tiger Lake L et S,
 /// Rocket Lake. Linux exclut les premiers paliers (stepping) de Skylake X
-/// et de Kaby Lake ; Silex, sans palier, les compte touchés.
+/// et de Kaby Lake ; Basalte, sans palier, les compte touchés.
 const ITS_MODELS: [u32; 11] = [
     0x55, 0x8E, 0x9E, 0x7E, 0x6C, 0x6A, 0xA5, 0xA6, 0x8C, 0x8D, 0xA7,
 ];

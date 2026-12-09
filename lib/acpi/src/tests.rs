@@ -2,7 +2,7 @@ use std::vec;
 use std::vec::Vec;
 
 use super::*;
-use silex_arch::PAGE_SIZE;
+use basalte_arch::PAGE_SIZE;
 
 /// Mémoire physique simulée : des plages lisibles, chacune à son adresse ;
 /// toute lecture qui ne tient pas dans une seule plage est refusée.
@@ -55,7 +55,7 @@ fn fix_checksum(bytes: &mut [u8], at: usize) {
 fn rsdp(revision: u8, xsdt: u64) -> Vec<u8> {
     let mut b = vec![0u8; 36];
     b[..8].copy_from_slice(b"RSD PTR ");
-    b[9..15].copy_from_slice(b"SILEX ");
+    b[9..15].copy_from_slice(b"BASALT");
     b[15] = revision;
     b[16..20].copy_from_slice(&0x7fb7_d000_u32.to_le_bytes());
     b[20..24].copy_from_slice(&36u32.to_le_bytes());
@@ -72,7 +72,7 @@ fn table(signature: &[u8; 4], body: &[u8]) -> Vec<u8> {
     let len = u32::try_from(36 + body.len()).unwrap();
     b[4..8].copy_from_slice(&len.to_le_bytes());
     b[8] = 1;
-    b[10..16].copy_from_slice(b"SILEX ");
+    b[10..16].copy_from_slice(b"BASALT");
     b.extend_from_slice(body);
     fix_checksum(&mut b, 9);
     b

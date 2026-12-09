@@ -1,4 +1,4 @@
-//! `init` de l'archive `dist` de Silex : premier processus du noyau livré,
+//! `init` de l'archive `dist` de Basalte : premier processus du noyau livré,
 //! qui n'a pas les appels de développement (`debug_write`). Il vérifie
 //! sans rien écrire ce qu'il peut vérifier à ce jalon (horloge monotone,
 //! notification : bits rendus puis effacés, échéance jamais en avance),
@@ -21,9 +21,9 @@
 /// variante n'entre jamais dans l'archive.
 #[cfg(feature = "exit-after-checks")]
 #[used]
-static TEST_BUILD: [u8; 35] = *b"SILEX-TEST-BUILD: dist init (exits)";
+static TEST_BUILD: [u8; 37] = *b"BASALTE-TEST-BUILD: dist init (exits)";
 
-use silex_sys::{Error, clock_now, notification_create, notify, process_exit, wait};
+use basalte_sys::{Error, clock_now, notification_create, notify, process_exit, wait};
 
 /// Codes de sortie d'un échec, un par vérification (jamais 0 : un `init`
 /// fini en code 0 arrête la machine comme un succès).
@@ -68,9 +68,9 @@ fn checks() -> Result<u64, u64> {
     Ok(n)
 }
 
-/// Point d'entrée, appelé par `_start` (`silex-sys`).
+/// Point d'entrée, appelé par `_start` (`basalte-sys`).
 #[unsafe(no_mangle)]
-extern "C" fn silex_main(_arg: u64, _messages: u64) -> ! {
+extern "C" fn basalte_main(_arg: u64, _messages: u64) -> ! {
     let n = checks().unwrap_or_else(|code| process_exit(code));
     if cfg!(feature = "exit-after-checks") {
         process_exit(0);
