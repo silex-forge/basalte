@@ -261,8 +261,14 @@ fn run_next(mut guard: Guard) -> ! {
             break next;
         }
         // Démontage pas fini, ou élection bornée qui a laissé des fils en
-        // file : pas de repos.
+        // file : pas de repos, mais le verrou rendu et une fenêtre
+        // d'interruption entre deux tours (chaque tour est borné, la
+        // décision ne l'est qu'en moyenne : relecture du jalon 1.5,
+        // processus, M1).
         if more || k.thread_queued(CPU) {
+            drop(guard);
+            cpu::serve_pending_interrupts();
+            guard = objects::KERNEL.lock();
             continue;
         }
         drop(guard);

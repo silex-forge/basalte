@@ -142,27 +142,6 @@ impl RunQueues {
         Self { head, tail }
     }
 
-    /// Met au bout de chaque file de `self` la file de même bande de
-    /// `other`, dans son ordre ; `other` est vidé. Temps constant (une
-    /// jonction par bande), quel que soit le nombre de fils.
-    pub fn append(&mut self, l: &mut impl Links, other: &mut Self) {
-        for b in 0..BANDS {
-            let (head, tail) = (other.head[b], other.tail[b]);
-            if head == 0 {
-                continue;
-            }
-            l.set_prev(head, self.tail[b]);
-            if self.tail[b] == 0 {
-                self.head[b] = head;
-            } else {
-                l.set_next(self.tail[b], head);
-            }
-            self.tail[b] = tail;
-            other.head[b] = 0;
-            other.tail[b] = 0;
-        }
-    }
-
     /// Au battement, le fil courant de bande `current` (aucun : le cœur
     /// est au repos) cède-t-il ? Oui si un fil prêt est d'une bande au
     /// moins aussi prioritaire : tourniquet d'un battement à bande égale,

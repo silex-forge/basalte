@@ -294,8 +294,14 @@ impl<M: Machine> Kernel<M> {
         match self.mem_kind(obj) {
             Kind::Anonymous => {
                 self.w(obj + M_DYING_CURSOR, 0);
-                self.w(obj + M_DYING_NEXT, self.dying[0]);
-                self.dying[0] = obj;
+                self.w(obj + M_DYING_NEXT, 0);
+                let tail = self.dying_tail[0];
+                if tail == 0 {
+                    self.dying[0] = obj;
+                } else {
+                    self.w(tail + M_DYING_NEXT, obj);
+                }
+                self.dying_tail[0] = obj;
                 return;
             }
             Kind::Window => {

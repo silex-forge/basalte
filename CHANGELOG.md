@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.4.70 — 2026-12-09 · « Démontage dans l'ordre des morts, recharges tournantes »
+
+Relecture du jalon 1.5, partie 2 (processus), mineurs M1, M2, M5 et M8 :
+
+- M2 : les listes de travail du démontage (processus mourants, mémoires mortes) sont servies dans l'ordre d'arrivée (ajout en queue), une unité à la fois, en alternant mémoires et processus ; une construction d'enfant ratée est démontée hors de la liste (`mark_dying` puis `reap_now`). Test de l'hôte (ordre 0, 2, 1 avant ; processus retenu par la mémoire sous mutation).
+- M5 : les groupes rechargés au même battement qui n'ont rien reçu passent en tête au battement suivant. Test de l'hôte (58 fils au lieu de 64 avant).
+- M1 : `PICK_STEP` borne un appel de `thread_pick`, pas une décision ; commentaire corrigé, et `run_next` rend le verrou avec une fenêtre d'interruption entre deux tours.
+- M8 : `RunQueues::append`, sans appelant, retiré ; son test garde la relecture d'une file rangée en mots.
+- Plan, conception et manuel du développeur à jour.
+
 ## 0.4.69 — 2026-12-09 · « Échecs qui ne tuent pas, groupes étanches, pas de cycle de Created »
 
 Relecture du jalon 1.5, partie 2 (processus), mineurs M3, M4, M6, M7 et M9 :

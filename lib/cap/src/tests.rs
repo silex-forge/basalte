@@ -3299,6 +3299,73 @@ fn protect_to_execute_seals_at_most_512_pages_per_call_across_memories() {
 /// sous-arbre vide sauté) à chaque service ; ses trames ne reviennent
 /// qu'après la dernière projection, et son compte n'est remboursé qu'à la
 /// fin.
+/// Relecture du jalon 1.5 (processus, M2) : les listes de travail du
+/// démontage sont servies dans l'ordre d'arrivée (une mort récente ne
+/// passe pas devant les anciennes), et une mémoire morte ne retient pas
+/// les processus mourants (service alterné).
+#[test]
+fn the_teardown_serves_in_arrival_order_and_alternates_memories_and_processes() {
+    let mut k = kernel(4096);
+    let root = k.root();
+    let me = u64::from(silex_abi::INIT_SELF);
+    let mut kids = Vec::new();
+    for _ in 0..3 {
+        let h = k.sys_process_create(&root, 256, 1, 0, 0).unwrap();
+        let m = k.sys_memory_create(&root, 16, 0, 0).unwrap();
+        k.sys_memory_map(&root, h, m, VA, 0, 16, R).unwrap();
+        k.sys_handle_close(&root, m).unwrap();
+        let p = k.process_of(&root, h).unwrap();
+        touch(&mut k, &p, VA, 16, R);
+        kids.push((h, p));
+    }
+    for (h, _) in &kids {
+        k.sys_process_kill(&root, *h).unwrap();
+    }
+    let mut order = Vec::new();
+    for _ in 0..1000 {
+        k.reap(0, 16);
+        for (i, (_, p)) in kids.iter().enumerate() {
+            if k.r(p.0 + P_REAP_PHASE) == process::PHASE_DONE && !order.contains(&i) {
+                order.push(i);
+            }
+        }
+    }
+    assert_eq!(order, [0, 1, 2], "démontages dans l'ordre des morts");
+    for (h, p) in kids {
+        k.put(p);
+        k.sys_handle_close(&root, h).unwrap();
+    }
+    settle(&mut k);
+    // Une grande mémoire morte, puis un processus tué : le premier service
+    // fait aussi avancer le processus.
+    let pages = 600;
+    let s = k.sys_memory_create(&root, pages, 0, 0).unwrap();
+    k.sys_memory_map(&root, me, s, VA, 0, pages, R | W).unwrap();
+    touch(&mut k, &root, VA, pages, R | W);
+    k.sys_handle_close(&root, s).unwrap();
+    let mut done = 0;
+    while done < pages {
+        done += k
+            .sys_memory_unmap(&root, me, VA + done * PAGE, pages - done)
+            .unwrap();
+    }
+    let h = k.sys_process_create(&root, 64, 1, 0, 0).unwrap();
+    let p = k.process_of(&root, h).unwrap();
+    k.sys_process_kill(&root, h).unwrap();
+    assert!(k.reap(0, REAP_STEP), "la mémoire n'est pas finie");
+    // Le démontage du processus a passé ses premières étapes (enfants,
+    // fils) pendant que la mémoire avançait.
+    assert!(
+        k.r(p.0 + P_REAP_PHASE) > process::PHASE_THREADS,
+        "processus retenu"
+    );
+    k.put(p);
+    k.sys_handle_close(&root, h).unwrap();
+    settle(&mut k);
+    check(&k, &[&root]);
+    k.put(root);
+}
+
 #[test]
 fn a_dying_memory_returns_its_frames_by_bounded_steps() {
     let pages = if cfg!(miri) { 300 } else { 1300 };
@@ -4930,6 +4997,76 @@ fn a_refill_moves_a_bounded_number_of_threads_per_tick() {
         assert_eq!(k.sys_handle_close(&root, th), Err(Error::InvalidHandle));
     }
     k.sys_handle_close(&root, h).unwrap();
+    settle(&mut k);
+    check(&k, &[&root]);
+    k.put(root);
+}
+
+/// Relecture du jalon 1.5 (processus, M5) : deux groupes rechargés au même
+/// battement, chacun avec plus de `REFILL_STEP` fils mis de côté ; celui
+/// qui n'a rien reçu passe en tête au battement suivant (pas d'ordre fixe).
+#[test]
+fn refills_rotate_between_groups_due_at_the_same_tick() {
+    let mut k = kernel(8192);
+    let root = k.root();
+    k.thread_tick(0, 1);
+    let n = REFILL_STEP + 6;
+    let mut groups = Vec::new();
+    for _ in 0..2 {
+        let h = k.sys_process_create(&root, 1024, 3, 0, 0).unwrap();
+        k.sys_process_set_budget(&root, 0, h, 10 * MS, 100 * MS)
+            .unwrap();
+        k.sys_process_start(&root, 0, h).unwrap();
+        for _ in 0..n {
+            let (_, t) = k
+                .sys_thread_create(&root, h, &spec(VA, VA + 16 * PAGE), 64)
+                .unwrap();
+            k.thread_ready(0, t);
+        }
+        groups.push((h, k.process_of(&root, h).unwrap()));
+    }
+    // Chaque groupe épuise sa période au battement 1.
+    // (L'élection met de côté au passage les fils du groupe déjà épuisé.)
+    for _ in 0..2 {
+        let t = loop {
+            if let Some(t) = k.thread_pick(0) {
+                break t;
+            }
+        };
+        k.thread_charge(0, &t, 1, 10 * MS);
+        k.thread_ready(0, t);
+    }
+    while k.thread_pick(0).is_none() && k.thread_queued(0) {}
+    assert!(!k.thread_queued(0));
+    // Fils rendus à la file par battement, par groupe.
+    let count = |k: &mut Kernel<TestMachine>, g: u64| {
+        let mut picked = Vec::new();
+        while let Some(t) = k.thread_pick(0) {
+            picked.push(t);
+        }
+        let c = picked.iter().filter(|t| k.r(t.0 + T_PROCESS) == g).count() as u64;
+        for t in picked {
+            k.thread_ready(0, t);
+        }
+        c
+    };
+    k.thread_tick(0, 11);
+    let first = [count(&mut k, groups[0].1.0), count(&mut k, groups[1].1.0)];
+    assert_eq!(first.iter().sum::<u64>(), REFILL_STEP);
+    let starved = usize::from(first[0] == REFILL_STEP);
+    assert_eq!(first[starved], 0);
+    k.thread_tick(0, 12);
+    assert_eq!(
+        count(&mut k, groups[starved].1.0),
+        REFILL_STEP,
+        "le groupe privé au battement 11 passe en tête au 12"
+    );
+    for (h, p) in groups {
+        k.sys_process_kill(&root, h).unwrap();
+        settle(&mut k);
+        k.put(p);
+        k.sys_handle_close(&root, h).unwrap();
+    }
     settle(&mut k);
     check(&k, &[&root]);
     k.put(root);

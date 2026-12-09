@@ -272,33 +272,21 @@ fn time_is_computed_on_128_bits_and_never_goes_back() {
 }
 
 #[test]
-fn lists_are_appended_band_by_band_in_order_and_the_source_is_emptied() {
+fn queues_stored_as_words_and_read_back_are_the_same_lists() {
     let mut l = Words::default();
-    let mut q = RunQueues::new();
-    q.push(&mut l, 1, band(2));
     let mut aside = RunQueues::new();
     aside.push(&mut l, 2, band(2));
     aside.push(&mut l, 3, band(2));
     aside.push(&mut l, 4, band(0));
-    // Mots rangés ailleurs, puis relus : même liste.
+    // Mots rangés ailleurs (liste de fils mis de côté d'un groupe), puis
+    // relus : même liste, liens arrière justes (un fil sort du milieu).
     let (head, tail) = aside.parts();
-    let mut aside = RunQueues::from_parts(head, tail);
-    q.append(&mut l, &mut aside);
-    assert_eq!(aside.best(), None);
-    assert_eq!(aside.parts(), ([0; BANDS], [0; BANDS]));
-    // Les liens arrière sont justes : un fil ajouté sort du milieu.
-    q.remove(&mut l, 2, band(2));
+    let mut q = RunQueues::from_parts(head, tail);
+    q.remove(&mut l, 3, band(2));
     q.push(&mut l, 5, band(2));
     let order: Vec<u64> = core::iter::from_fn(|| q.pop(&mut l).map(|(t, _)| t)).collect();
-    assert_eq!(order, [4, 1, 3, 5]);
-    // Vers une file vide, depuis une file vide.
-    let mut empty = RunQueues::new();
-    let mut one = RunQueues::new();
-    one.push(&mut l, 6, band(3));
-    empty.append(&mut l, &mut one);
-    empty.append(&mut l, &mut RunQueues::new());
-    assert_eq!(empty.pop(&mut l), Some((6, band(3))));
-    assert_eq!(empty.pop(&mut l), None);
+    assert_eq!(order, [4, 2, 5]);
+    assert_eq!(q.parts(), ([0; BANDS], [0; BANDS]));
 }
 
 const MS: u64 = 1_000_000;

@@ -215,8 +215,9 @@ impl<M: Machine> Kernel<M> {
                 }
             }
             Err(_) => {
-                self.start_dying(child, CAUSE_KILLED, EXIT_KILLED);
-                self.reap_now(child);
+                if self.mark_dying(child, CAUSE_KILLED, EXIT_KILLED) {
+                    self.reap_now(child);
+                }
             }
         }
         self.drain();

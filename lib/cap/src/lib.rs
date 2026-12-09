@@ -433,6 +433,13 @@ pub struct Kernel<M> {
     /// Mémoires anonymes mortes de chaque cœur, chaînées par
     /// `M_DYING_NEXT`, libérées par pas avec le démontage.
     pub(crate) dying: [u64; CPUS],
+    /// Queues de ces deux listes (ajout en queue : servies dans l'ordre
+    /// d'arrivée, relecture du jalon 1.5, processus, M2).
+    pub(crate) reaping_tail: [u64; CPUS],
+    pub(crate) dying_tail: [u64; CPUS],
+    /// Vrai : le prochain pas du démontage du cœur va à une mémoire morte
+    /// (s'il y en a) ; alterné avec les processus mourants.
+    pub(crate) reap_memory_turn: [bool; CPUS],
     /// Pas de la liste de travail servis par chaque cœur (appels de
     /// [`Kernel::reap`] qui ont servi au moins une unité), lus par
     /// `system_stats`.
@@ -476,6 +483,9 @@ impl<M: Machine> Kernel<M> {
             group_wheels: [const { silex_sched::Wheel::new() }; CPUS],
             reaping: [0; CPUS],
             dying: [0; CPUS],
+            reaping_tail: [0; CPUS],
+            dying_tail: [0; CPUS],
+            reap_memory_turn: [true; CPUS],
             reap_steps: [0; CPUS],
             late_set_asides: [0; CPUS],
         };

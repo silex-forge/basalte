@@ -2215,6 +2215,17 @@ client avant 1.6.
     (la poignée de soi, hors du compte, reste permise). M7,
     `thread_finished` vérifie en mise au point qu'un fil ne finit qu'une
     fois.
+  - *Ordonnancement et démontage* (0.4.70, relecture processus) : M1,
+    `PICK_STEP` borne un appel de `thread_pick`, pas une décision ;
+    commentaire corrigé, et `run_next` rend le verrou et ouvre une fenêtre
+    d'interruption entre deux tours. M2, listes de travail en ordre
+    d'arrivée (ajout en queue) et service alterné, une unité à la fois,
+    entre mémoires mortes et processus mourants (une mémoire morte ne
+    retient plus les processus) ; une construction ratée est démontée
+    hors de la liste (`mark_dying`, puis `reap_now`). M5, les groupes
+    rechargés au même battement sans rien recevoir sont réinscrits avant
+    ceux qui ont reçu : ils passent en tête au battement suivant. M8,
+    `RunQueues::append`, sans appelant, retiré.
   - *Pages de l'arène jamais remises à zéro* (0.4.0) : une plage dérivée
     pour un pilote, rendue puis dérivée pour un autre, montrait les
     tampons du premier. Décision : toute dérivation depuis la racine de

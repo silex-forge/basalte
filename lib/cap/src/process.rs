@@ -101,12 +101,21 @@ impl<M: Machine> Kernel<M> {
     /// nom n'est servi, son espace est retiré de tout cache de traduction
     /// avant qu'une de ses trames ne revienne, et son démontage entre dans
     /// la liste de travail du cœur 0 (un seul cœur jusqu'au jalon 1.8),
-    /// juste derrière sa tête : le démontage en cours (qui peut tuer) reste
-    /// en tête et rien n'est perdu quand il finit. La racine ne meurt
-    /// jamais : sa fin arrête le système.
+    /// en queue : servi après les morts plus anciennes, le démontage en
+    /// cours (qui peut tuer) reste en tête. La racine ne meurt jamais : sa
+    /// fin arrête le système.
     pub(crate) fn start_dying(&mut self, p: u64, cause: u64, code: u64) {
+        if self.mark_dying(p, cause, code) {
+            self.enlist(p);
+        }
+    }
+
+    /// `p` passe à `Dying` (cause, code), son démontage prêt à commencer,
+    /// hors de toute liste ; faux s'il était déjà mourant ou si c'est la
+    /// racine.
+    pub(crate) fn mark_dying(&mut self, p: u64, cause: u64, code: u64) -> bool {
         if self.kind(p) == KIND_ROOT || self.state(p) >= PROCESS_DYING {
-            return;
+            return false;
         }
         self.w(p + P_STATE, PROCESS_DYING);
         self.w(p + P_CAUSE, cause);
@@ -117,14 +126,21 @@ impl<M: Machine> Kernel<M> {
         }
         self.w(p + P_REAP_PHASE, PHASE_CHILDREN);
         self.w(p + P_REAP_CURSOR, 0);
-        let head = self.reaping[0];
-        if head == 0 {
-            self.w(p + P_REAP_NEXT, 0);
+        true
+    }
+
+    /// `p`, mourant, entre dans la liste de travail du cœur 0.
+    fn enlist(&mut self, p: u64) {
+        // En queue de la liste : servi après les morts plus anciennes ; la
+        // tête, peut-être à mi-démontage, reste en tête.
+        self.w(p + P_REAP_NEXT, 0);
+        let tail = self.reaping_tail[0];
+        if tail == 0 {
             self.reaping[0] = p;
         } else {
-            self.w(p + P_REAP_NEXT, self.r(head + P_REAP_NEXT));
-            self.w(head + P_REAP_NEXT, p);
+            self.w(tail + P_REAP_NEXT, p);
         }
+        self.reaping_tail[0] = p;
     }
 
     /// `p` et, par son démontage, tout son sous-arbre meurent tués (déjà
@@ -137,46 +153,49 @@ impl<M: Machine> Kernel<M> {
         self.start_dying(p, CAUSE_KILLED, EXIT_KILLED);
     }
 
-    /// Démontage complet et immédiat de `p`, qui vient d'entrer dans la
-    /// liste de travail (en tête ou juste derrière) : construction ratée
-    /// d'un enfant, qui n'a ni enfant, ni fil, ni projection, ni plus de
-    /// quatre pages.
+    /// Démontage complet et immédiat de `p`, mourant mais hors de la liste
+    /// de travail ([`Kernel::mark_dying`]) : construction ratée d'un
+    /// enfant, qui n'a ni enfant, ni fil, ni projection, ni plus de quatre
+    /// pages.
     pub(crate) fn reap_now(&mut self, p: u64) {
         self.teardown(p, u64::MAX);
-        let head = self.reaping[0];
-        let next = self.r(p + P_REAP_NEXT);
-        if head == p {
-            self.reaping[0] = next;
-        } else {
-            debug_assert_eq!(self.r(head + P_REAP_NEXT), p);
-            self.w(head + P_REAP_NEXT, next);
-        }
-        self.w(p + P_REAP_NEXT, 0);
         self.maybe_done(p);
     }
 
-    /// Sert au plus `budget` unités de la liste de travail du cœur `cpu`
-    /// (mémoires mortes d'abord, une unité par pas de leur libération, puis
-    /// processus mourants) ; vrai s'il en reste.
+    /// Sert au plus `budget` unités de la liste de travail du cœur `cpu`,
+    /// une unité à la fois, alternées entre mémoires mortes (un pas de leur
+    /// libération) et processus mourants (un pas de leur démontage),
+    /// chacune servie dans l'ordre d'arrivée ; vrai s'il en reste.
     pub fn reap(&mut self, cpu: usize, budget: u64) -> bool {
         let mut left = budget;
         while left > 0 {
-            let mem = self.dying[cpu];
-            if mem != 0 {
-                left -= 1;
+            let (mem, p) = (self.dying[cpu], self.reaping[cpu]);
+            if mem == 0 && p == 0 {
+                break;
+            }
+            let memory = mem != 0 && (p == 0 || self.reap_memory_turn[cpu]);
+            self.reap_memory_turn[cpu] = !memory;
+            left -= 1;
+            if memory {
+                // Suivant lu avant le pas, qui rend l'enregistrement à la
+                // fin ; un pas ne fait mourir aucune autre mémoire.
                 let next = self.r(mem + M_DYING_NEXT);
                 if self.memory_death_step(mem) {
                     self.dying[cpu] = next;
+                    if next == 0 {
+                        debug_assert_eq!(self.dying_tail[cpu], mem);
+                        self.dying_tail[cpu] = 0;
+                    }
                 }
                 continue;
             }
-            let p = self.reaping[cpu];
-            if p == 0 {
-                break;
-            }
-            left -= self.teardown(p, left);
+            self.teardown(p, 1);
             if self.r(p + P_REAP_PHASE) == PHASE_DONE {
-                self.reaping[cpu] = self.r(p + P_REAP_NEXT);
+                let next = self.r(p + P_REAP_NEXT);
+                self.reaping[cpu] = next;
+                if next == 0 {
+                    self.reaping_tail[cpu] = 0;
+                }
                 self.w(p + P_REAP_NEXT, 0);
                 self.maybe_done(p);
             }

@@ -24,11 +24,15 @@ const CANONICAL_USER_END: u64 = 0x0000_8000_0000_0000;
 /// reste au battement suivant) : borne le travail d'un battement.
 pub const REFILL_STEP: u64 = 64;
 
-/// Fils sautés par une élection, au plus (fils d'un processus mourant
-/// finis, fils d'un groupe épuisé mis de côté) : chaque saut est en temps
-/// constant, et 64 borne une élection au travail d'une recharge
-/// ([`REFILL_STEP`]), la plus grosse unité déjà servie par battement ; le
-/// reste à l'élection suivante.
+/// Fils sautés par un appel de [`Kernel::thread_pick`], au plus (fils d'un
+/// processus mourant finis, fils d'un groupe épuisé mis de côté) : chaque
+/// saut est en temps constant, et 64 borne un appel au travail d'une
+/// recharge ([`REFILL_STEP`]), la plus grosse unité déjà servie par
+/// battement. Une décision du répartiteur peut enchaîner plusieurs appels
+/// (N fils sautés : N / 64 appels, chaque fil n'est mis de côté qu'une
+/// fois par période) ; entre deux appels, le noyau rend son verrou et
+/// ouvre une fenêtre d'interruption (`run_next`) : la latence d'une
+/// interruption reste bornée par un appel, pas par la décision.
 pub const PICK_STEP: u64 = 64;
 
 /// Taille de la `TrapFrame` d'un fil (`silex-trap`, 22 mots).

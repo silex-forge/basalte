@@ -834,7 +834,9 @@ les autres lignes à code utilisateur l'étant déjà par `kpti-on`,
    démontage (et non plus la dernière) ; un mourant entre dans la liste
    de travail juste derrière sa tête (un démontage qui tue ou relâche un
    processus le garde en tête : en tête, l'entrée ajoutée pendant un
-   démontage fini dans le même pas était perdue) ; `process_start` rend
+   démontage fini dans le même pas était perdue ; depuis 0.4.70, en
+   queue, servi dans l'ordre des morts, alterné pas à pas avec les
+   mémoires mortes) ; `process_start` rend
    prêts au plus 64 fils garés par appel, `WouldBlock` tant qu'il en
    reste (le processus est `Running` dès le premier appel). Écart : un
    descendant d'un processus tué vit jusqu'à ce que le démontage

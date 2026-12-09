@@ -210,6 +210,12 @@ impl<M: Machine> Kernel<M> {
         });
         self.group_wheels[cpu] = wheel;
         let mut left = REFILL_STEP;
+        // Groupes servis à réinscrire au battement suivant, chaînés dans
+        // l'ordre, réinscrits après ceux qui n'ont rien reçu : ces derniers
+        // passent en tête au battement suivant (l'ordre de service suit
+        // l'ordre d'inscription), sans ordre fixe entre groupes (relecture
+        // du jalon 1.5, processus, M5).
+        let (mut served, mut served_tail) = (0u64, 0u64);
         while due != 0 {
             let g = due;
             due = self.r(g + P_GROUP_WHEEL_NEXT);
@@ -219,6 +225,7 @@ impl<M: Machine> Kernel<M> {
             b.roll(tick);
             self.set_budget(g, b);
             let mut q = self.throttled(g);
+            let starved = left == 0;
             if !b.exhausted() {
                 while left > 0 {
                     let Some((t, band)) = q.pop(self) else { break };
@@ -230,10 +237,27 @@ impl<M: Machine> Kernel<M> {
                 }
                 self.set_throttled(g, &q);
             }
-            if q.best().is_some() {
-                let at = if b.exhausted() { b.end_tick } else { tick + 1 };
-                self.group_wheel_insert(cpu, g, at);
+            if q.best().is_none() {
+                continue;
             }
+            if b.exhausted() {
+                self.group_wheel_insert(cpu, g, b.end_tick);
+            } else if starved {
+                self.group_wheel_insert(cpu, g, tick + 1);
+            } else {
+                if served_tail == 0 {
+                    served = g;
+                } else {
+                    self.w(served_tail + P_GROUP_WHEEL_NEXT, g);
+                }
+                served_tail = g;
+            }
+        }
+        while served != 0 {
+            let g = served;
+            served = self.r(g + P_GROUP_WHEEL_NEXT);
+            self.w(g + P_GROUP_WHEEL_NEXT, 0);
+            self.group_wheel_insert(cpu, g, tick + 1);
         }
     }
 }
