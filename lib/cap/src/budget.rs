@@ -50,7 +50,8 @@ impl<M: Machine> WheelLinks for GroupLinks<'_, M> {
 impl<M: Machine> Kernel<M> {
     /// `process_set_budget(proc, temps_ns, période_ns)` (26) : l'appelant
     /// doit être dans le groupe racine (`AccessDenied` sinon : un groupe
-    /// limité n'en crée pas d'autre), `MANAGE` sur `proc` à l'état
+    /// limité n'en crée pas d'autre), `proc` hors de tout groupe limité
+    /// qu'il ne porte pas lui-même (`AccessDenied`), `MANAGE` sur `proc` à l'état
     /// `Created` (`BadState` sinon), période de 100 ms à 10 s et temps de
     /// 10 ms à 64 périodes (`InvalidArgument`). `proc` porte désormais un
     /// groupe neuf, dont la première période commence au dernier battement
@@ -69,6 +70,13 @@ impl<M: Machine> Kernel<M> {
             return Err(Error::AccessDenied);
         }
         let p = self.target(caller, proc, Rights::MANAGE)?;
+        // Membre d'un groupe limité (le sien, qu'il porte, se remplace) :
+        // il n'en sort jamais, même par une poignée passée au groupe
+        // racine (relecture du jalon 1.5, processus, M4).
+        let group = self.r(p + P_GROUP);
+        if group != 0 && group != p {
+            return Err(Error::AccessDenied);
+        }
         let b = Budget::new(time_ns, period_ns, self.wheels[cpu].now())
             .ok_or(Error::InvalidArgument)?;
         if self.state(p) != PROCESS_CREATED {

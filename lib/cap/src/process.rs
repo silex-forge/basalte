@@ -377,8 +377,9 @@ impl<M: Machine> Kernel<M> {
     }
 
     /// Fin due d'un processus (liste d'attente) : vivant et sans poignée ni
-    /// référence, ou pas encore démarré et sans poignée, il meurt tué ; démonté et compte vide, il passe à
-    /// `Dead` ; mort et plus tenu, son enregistrement est rendu.
+    /// référence, ou pas encore démarré et sans poignée, il meurt tué ;
+    /// démonté et compte vide, il passe à `Dead` ; mort et plus tenu, son
+    /// enregistrement est rendu.
     pub(crate) fn end_process(&mut self, p: u64, unreachable: bool) {
         if self.kind(p) == KIND_ROOT {
             return;
@@ -487,7 +488,8 @@ impl<M: Machine> Kernel<M> {
 
     /// `process_grant(proc, h, droits)` (21) : `MANAGE` sur `proc` à l'état
     /// `Created` (`BadState` sinon), `DUPLICATE` sur `h`, droits inclus
-    /// dans ceux de `h` ; l'étiquette est gardée. Rend l'indice chez
+    /// dans ceux de `h` ; l'étiquette est gardée. `h` ne désigne pas un
+    /// autre processus encore `Created` (`BadState`). Rend l'indice chez
     /// l'enfant.
     pub fn sys_process_grant(
         &mut self,
@@ -503,6 +505,18 @@ impl<M: Machine> Kernel<M> {
         }
         let cap: Cap = self.find(caller, h)?;
         let rights = crate::checked_rights(cap, rights)?;
+        // Un `Created` ne tient jamais un autre `Created` : deux tels
+        // processus qui se tiendraient l'un l'autre ne seraient jamais
+        // orphelins ni démarrés, réserve du créateur perdue (relecture du
+        // jalon 1.5, processus, M6). Seuls les appels de `grant` remplissent
+        // la table d'un `Created`, et un processus ne revient jamais à
+        // `Created` : aucun cycle ne se forme.
+        if cap.otype == ObjectType::Process
+            && cap.object != p
+            && self.state(cap.object) == PROCESS_CREATED
+        {
+            return Err(Error::BadState);
+        }
         let handle = self.insert(p, cap.object, cap.otype, rights, cap.tag)?;
         Ok(u64::from(handle.raw()))
     }

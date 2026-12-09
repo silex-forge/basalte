@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.4.69 — 2026-12-09 · « Échecs qui ne tuent pas, groupes étanches, pas de cycle de Created »
+
+Relecture du jalon 1.5, partie 2 (processus), mineurs M3, M4, M6, M7 et M9 :
+
+- M3 : un `thread_create` refusé faute de place dans la table de l'appelant tuait la cible démarrée sans fil (`thread_finished` et sa règle de fin) ; `thread_unmade` défait le fil sans cette règle.
+- M4 : `process_set_budget` refuse (`AccessDenied`) un membre d'un groupe limité qu'il ne porte pas, même par une poignée passée au groupe racine.
+- M6 : `process_grant` refuse (`BadState`) une poignée vers un autre processus encore `Created` : deux processus non démarrés ne peuvent plus se tenir l'un l'autre et perdre la réserve de leur créateur.
+- M7 : `thread_finished` vérifie (assertion de mise au point) qu'un fil ne finit qu'une fois.
+- M9 : doc-commentaire d'`end_process` reformaté ; les tests manquants (I1, I2, I3, M3) existent.
+- Tests de l'hôte, chacun vu en échec sans sa correction.
+- Conception et manuel de référence à jour.
+
 ## 0.4.68 — 2026-12-09 · « Sélecteurs remis à zéro, barrière des copies, marque de test partout »
 
 Relecture du jalon 1.5, partie 2 (noyau), mineurs M1, M2, M4, M7 et M8 :

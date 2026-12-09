@@ -159,7 +159,7 @@ impl<M: Machine> Kernel<M> {
         let h = match self.insert(caller, t, ObjectType::Thread, Rights::READ, 0) {
             Ok(h) => u64::from(h.raw()),
             Err(e) => {
-                self.thread_finished(ThreadRef(t));
+                self.thread_unmade(ThreadRef(t));
                 return Err(e);
             }
         };
@@ -346,6 +346,10 @@ impl<M: Machine> Kernel<M> {
     /// sa référence est rendue. Vrai s'il était le dernier : un processus
     /// démarré finit alors (`Exited(0)`).
     pub fn thread_finished(&mut self, t: ThreadRef) -> bool {
+        // Un fil ne finit qu'une fois (relecture du jalon 1.5, processus,
+        // M7) : un double appel est vu par les tests aléatoires.
+        debug_assert_ne!(self.r(t.0 + T_STATE), TS_DONE, "fil fini deux fois");
+        debug_assert_ne!(self.r(self.r(t.0 + T_PROCESS) + P_THREADS), 0);
         self.w(t.0 + T_STATE, TS_DONE);
         let end = self.r(t.0 + T_END_NOTIF);
         if end != 0 {
@@ -363,6 +367,18 @@ impl<M: Machine> Kernel<M> {
         }
         self.put_thread(t);
         left == 0
+    }
+
+    /// Fil `t` tout juste créé, défait parce que l'appelant n'a pas pu en
+    /// recevoir la poignée : il n'a jamais tourné, il n'a ni notification de
+    /// fin ni tampon. Il sort du compte de fils de son processus **sans**
+    /// la règle de fin : un échec de l'appelant ne tue jamais la cible
+    /// (relecture du jalon 1.5, processus, M3).
+    fn thread_unmade(&mut self, t: ThreadRef) {
+        self.w(t.0 + T_STATE, TS_DONE);
+        let p = self.r(t.0 + T_PROCESS);
+        self.w(p + P_THREADS, self.r(p + P_THREADS) - 1);
+        self.put_thread(t);
     }
 
     /// Rend chaque fil en file du cœur `cpu` (arrêt du système).

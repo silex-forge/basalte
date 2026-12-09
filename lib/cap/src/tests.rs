@@ -802,6 +802,36 @@ fn a_process_whose_construction_fails_at_any_frame_leaves_nothing() {
     }
 }
 
+/// Relecture du jalon 1.5 (processus, M6) : deux processus `Created` ne se
+/// tiennent jamais l'un l'autre (cycle sans démarreur possible, réserve du
+/// créateur perdue) ; une fois leurs poignées fermées, les deux meurent et
+/// tout revient.
+#[test]
+fn created_processes_never_hold_each_other() {
+    let mut k = kernel(1024);
+    let root = k.root();
+    let start = k.account(&root);
+    let a = k.sys_process_create(&root, 64, 1, 0, 0).unwrap();
+    let b = k.sys_process_create(&root, 64, 1, 0, 0).unwrap();
+    let manage = u64::from(Rights::MANAGE.bits() | Rights::DUPLICATE.bits());
+    assert_eq!(
+        k.sys_process_grant(&root, a, b, manage),
+        Err(Error::BadState)
+    );
+    assert_eq!(
+        k.sys_process_grant(&root, b, a, manage),
+        Err(Error::BadState)
+    );
+    // Sa propre poignée reste permise (hors du compte des poignées).
+    k.sys_process_grant(&root, a, a, manage).unwrap();
+    k.sys_handle_close(&root, a).unwrap();
+    k.sys_handle_close(&root, b).unwrap();
+    settle(&mut k);
+    assert_eq!(k.account(&root), start, "réserve du créateur rendue");
+    check(&k, &[&root]);
+    k.put(root);
+}
+
 #[test]
 fn process_creation_rules() {
     let mut k = kernel(64);
@@ -3589,6 +3619,53 @@ fn the_first_thread_of_init_takes_a_message_buffer_once_under_the_same_rules() {
     k.put(root);
 }
 
+/// Relecture du jalon 1.5 (processus, M3) : un `thread_create` refusé
+/// faute de place dans la table de l'appelant ne tue pas la cible démarrée
+/// sans fil, et rend tout ce qu'il a pris.
+#[test]
+fn a_thread_create_refused_by_the_caller_table_leaves_the_target_alive() {
+    let mut k = kernel(1024);
+    let root = k.root();
+    let h = k.sys_process_create(&root, 64, 1, 0, 0).unwrap();
+    k.sys_process_start(&root, 0, h).unwrap();
+    let p = k.process_of(&root, h).unwrap();
+    let account = k.account(&p);
+    // Table de l'appelant pleine : plus aucune case neuve, aucune libre.
+    let next = k.r(root.0 + P_NEXT_INDEX);
+    k.w(root.0 + P_NEXT_INDEX, u64::from(MAX_HANDLE_INDEX) + 1);
+    assert_eq!(k.r(root.0 + P_FREE_SLOT), 0);
+    assert_eq!(
+        k.sys_thread_create(&root, h, &spec(VA, VA + 16 * PAGE), 64)
+            .map(|_| ()),
+        Err(Error::TableFull)
+    );
+    k.w(root.0 + P_NEXT_INDEX, next);
+    settle(&mut k);
+    assert_eq!(k.state(p.0), PROCESS_RUNNING, "cible tuée par l'échec");
+    assert_eq!(k.r(p.0 + P_THREADS), 0);
+    assert_eq!(k.account(&p), account, "fil rendu");
+    check(&k, &[&root, &p]);
+    k.put(p);
+}
+
+/// Relecture du jalon 1.5 (processus, M7) : finir deux fois un fil est vu
+/// (assertion de mise au point), au lieu d'être masqué par une soustraction
+/// saturée.
+#[test]
+#[cfg(debug_assertions)]
+#[should_panic(expected = "fil fini deux fois")]
+fn finishing_a_thread_twice_is_caught() {
+    let mut k = kernel(1024);
+    let root = k.root();
+    let h = k.sys_process_create(&root, 64, 1, 0, 0).unwrap();
+    let (_, t) = k
+        .sys_thread_create(&root, h, &spec(VA, VA + 16 * PAGE), 64)
+        .unwrap();
+    k.hold(t.0);
+    k.thread_finished(ThreadRef(t.0));
+    k.thread_finished(ThreadRef(t.0));
+}
+
 #[test]
 fn threads_are_elected_by_band_then_arrival_and_a_dying_process_never_runs() {
     let mut k = kernel(1024);
@@ -4657,6 +4734,20 @@ fn process_set_budget_needs_manage_a_created_process_bounds_and_an_unlimited_cal
         set(&mut k, &cp, g, 10 * MS, 100 * MS),
         Err(Error::AccessDenied)
     );
+    // Une poignée `MANAGE` sur ce membre, tenue par le groupe racine (au
+    // jalon 1.6, par message) : le membre ne sort pas de son groupe
+    // limité (relecture du jalon 1.5, processus, M4).
+    let held = u64::from(
+        k.insert(root.0, gp.0, ObjectType::Process, Rights::MANAGE, 0)
+            .unwrap()
+            .raw(),
+    );
+    assert_eq!(
+        set(&mut k, &root, held, 10 * MS, 100 * MS),
+        Err(Error::AccessDenied)
+    );
+    assert_eq!(k.r(gp.0 + P_GROUP), cp.0);
+    k.sys_handle_close(&root, held).unwrap();
     k.sys_process_start(&root, 0, c).unwrap();
     assert_eq!(
         set(&mut k, &root, c, 20 * MS, 100 * MS),

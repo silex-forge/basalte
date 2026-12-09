@@ -485,7 +485,7 @@ laisse son numéro vide.
 | 14 | `memory_protect` | proc, adresse, pages (≤ 512 en 1.4 ; en 1.5, comme `memory_unmap`), accès | — | `MAP` sur proc ; ≤ droits de la projection | 1.4 (X : 1.5) |
 | 15 | `memory_physical` | h | `rdi` adresse physique | `DMA` | 1.4 |
 | 20 | `process_create` | quota (pages), bande, notification de fin (0 = aucune), bits | `rdi` h | bande ≥ celle de l'appelant ; `SEND` sur la notification | 1.4 (notification : 1.5) |
-| 21 | `process_grant` | proc, h, droits | `rdi` indice chez l'enfant | `MANAGE` sur proc (`Created`) ; `DUPLICATE` sur h | 1.5 |
+| 21 | `process_grant` | proc, h, droits | `rdi` indice chez l'enfant | `MANAGE` sur proc (`Created`) ; `DUPLICATE` sur h ; h ne désigne pas un autre processus `Created` (`BadState`, 0.4.69) | 1.5 |
 | 22 | `process_start` | proc | — | `MANAGE` | 1.5 |
 | 23 | `process_exit` | code | (ne revient pas) | — | 1.5 |
 | 24 | `process_kill` | proc | — | `MANAGE` | 1.5 |
@@ -2202,6 +2202,19 @@ client avant 1.6.
     branchement indirect qui suit). Page d'entrée lisible dans la vue
     utilisateur (`B_KERNEL_CR3`, sommet de pile, cadre) : à revoir avant
     toute randomisation de l'emplacement du noyau.
+  - *Processus et fils* (0.4.69, relecture processus) : M3, un
+    `thread_create` refusé faute de place chez l'appelant passait par
+    `thread_finished` et tuait la cible démarrée sans fil ; défait par
+    `thread_unmade` (sans règle de fin). M4, `process_set_budget` par le
+    groupe racine sur un membre d'un groupe limité l'en faisait sortir ;
+    refusé (`AccessDenied`). M6, deux `Created` qui se tiennent l'un
+    l'autre (par `process_grant`) ne sont jamais orphelins : la réserve du
+    créateur était perdue ; `process_grant` refuse une poignée vers un
+    autre `Created` (`BadState`) ; un `Created` ne reçoit de poignées que
+    par `grant` et ne le redevient jamais, donc aucun cycle ne se forme
+    (la poignée de soi, hors du compte, reste permise). M7,
+    `thread_finished` vérifie en mise au point qu'un fil ne finit qu'une
+    fois.
   - *Pages de l'arène jamais remises à zéro* (0.4.0) : une plage dérivée
     pour un pilote, rendue puis dérivée pour un autre, montrait les
     tampons du premier. Décision : toute dérivation depuis la racine de
