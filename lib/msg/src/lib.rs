@@ -1,0 +1,390 @@
+//! Logique des messages de Silex, sans matériel (jalon 1.6) : mot `info`,
+//! lecture du tampon de messages d'un fil, files d'une `Endpoint`
+//! (appelants, receveurs), emplacement de réponse d'un fil, règles du
+//! transfert de poignées (tout ou rien), filtre de la révocation par
+//! étiquette, ordre de réception (notification liée d'abord).
+//!
+//! Le noyau (`silex-cap`) range ses fils dans sa propre mémoire : les
+//! files ne tiennent que des identifiants (`u64` non nuls) et passent par
+//! [`QueueLinks`] pour lire et écrire les liens de chaque fil.
+#![no_std]
+#![forbid(unsafe_code)]
+
+use silex_abi::{
+    BUFFER_DEADLINE, BUFFER_HANDLES, BUFFER_RIGHTS, Error, INFO_DEADLINE, INFO_NOTIFICATION,
+    MESSAGE_MAX_BYTES, MESSAGE_MAX_HANDLES, Rights,
+};
+
+// ---- Mot `info` ----
+
+/// Bits du mot `info` qu'un appelant peut lever : longueur (0 à 8), nombre
+/// de poignées (9 à 11), `DEADLINE` (12), étiquette du protocole (16 à 47).
+/// `NOTIFICATION` (13) n'existe qu'en sortie.
+pub const INFO_INPUT_BITS: u64 = 0x1FF | 7 << 9 | INFO_DEADLINE | 0xFFFF_FFFF << 16;
+
+/// Mot `info` d'un message, validé.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Info {
+    /// Octets de données (au plus [`MESSAGE_MAX_BYTES`]).
+    pub len: usize,
+    /// Poignées transférées (au plus [`MESSAGE_MAX_HANDLES`]).
+    pub handles: usize,
+    /// `reply_receive` lit son échéance dans le tampon.
+    pub deadline: bool,
+    /// Étiquette du protocole, libre.
+    pub label: u32,
+}
+
+impl Info {
+    /// Mot `info` venu de l'espace utilisateur : tout bit hors de
+    /// [`INFO_INPUT_BITS`], une longueur au-delà de 256 octets ou plus de
+    /// 4 poignées → `InvalidArgument`.
+    pub const fn parse(word: u64) -> Result<Self, Error> {
+        if word & !INFO_INPUT_BITS != 0 {
+            return Err(Error::InvalidArgument);
+        }
+        let len = word & 0x1FF;
+        let handles = word >> 9 & 7;
+        if len > MESSAGE_MAX_BYTES || handles > MESSAGE_MAX_HANDLES {
+            return Err(Error::InvalidArgument);
+        }
+        Ok(Self {
+            len: len as usize,
+            handles: handles as usize,
+            deadline: word & INFO_DEADLINE != 0,
+            label: (word >> 16) as u32,
+        })
+    }
+
+    /// Mot `info` rendu au receveur d'un message : longueur, poignées,
+    /// étiquette ; jamais `DEADLINE` (propre à l'envoi).
+    pub const fn delivered(self) -> u64 {
+        silex_abi::message_info(self.len as u64, self.handles as u64, self.label, false)
+    }
+}
+
+/// Mot `info` rendu au receveur réveillé par sa notification liée :
+/// `NOTIFICATION` seul (aucune donnée, aucune poignée, étiquette 0).
+pub const NOTIFICATION_INFO: u64 = INFO_NOTIFICATION;
+
+// ---- Tampon de messages ----
+
+/// Lecture d'un `u64` petit-boutiste à `at` dans `page` (le tampon est une
+/// page entière : `at + 8 <= page.len()` pour toutes les zones figées).
+fn read_u64(page: &[u8], at: u64) -> u64 {
+    let at = at as usize;
+    let mut b = [0u8; 8];
+    b.copy_from_slice(&page[at..at + 8]);
+    u64::from_le_bytes(b)
+}
+
+/// Poignées à envoyer (zone 256 à 271, `[u32; 4]`) et masques de droits
+/// (zone 272 à 279, `[u16; 4]`) lus dans le tampon `page` de l'émetteur.
+/// À lire une seule fois puis valider la copie (copier puis valider, 4.3).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Outgoing {
+    pub handles: [u32; 4],
+    pub masks: [u16; 4],
+}
+
+impl Outgoing {
+    /// Copie des deux zones de `page` (au moins 288 octets).
+    pub fn read(page: &[u8]) -> Self {
+        let mut out = Self::default();
+        for i in 0..4 {
+            let h = BUFFER_HANDLES as usize + 4 * i;
+            let m = BUFFER_RIGHTS as usize + 2 * i;
+            out.handles[i] = u32::from_le_bytes([page[h], page[h + 1], page[h + 2], page[h + 3]]);
+            out.masks[i] = u16::from_le_bytes([page[m], page[m + 1]]);
+        }
+        out
+    }
+}
+
+/// Échéance de `reply_receive` (octets 280 à 287 du tampon `page`).
+pub fn buffer_deadline(page: &[u8]) -> u64 {
+    read_u64(page, BUFFER_DEADLINE)
+}
+
+/// Inscrit les poignées installées chez le receveur (zone 256 à 271) ;
+/// les cases au-delà de `installed.len()` sont mises à 0.
+pub fn write_installed(page: &mut [u8], installed: &[u32]) {
+    for i in 0..4 {
+        let h = BUFFER_HANDLES as usize + 4 * i;
+        let v = installed.get(i).copied().unwrap_or(0);
+        page[h..h + 4].copy_from_slice(&v.to_le_bytes());
+    }
+}
+
+// ---- Files d'une `Endpoint` ----
+
+/// Liens d'un fil dans une file (doublement chaînée : un fil qui meurt ou
+/// dont l'attente finit en sort en O(1)). 0 : aucun.
+pub trait QueueLinks {
+    fn next(&self, t: u64) -> u64;
+    fn set_next(&mut self, t: u64, next: u64);
+    fn prev(&self, t: u64) -> u64;
+    fn set_prev(&mut self, t: u64, prev: u64);
+}
+
+/// File d'attente dans l'ordre d'arrivée.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Queue {
+    pub head: u64,
+    pub tail: u64,
+}
+
+impl Queue {
+    pub const fn is_empty(&self) -> bool {
+        self.head == 0
+    }
+
+    /// `t` (non nul, hors de toute file) en queue.
+    pub fn push(&mut self, l: &mut impl QueueLinks, t: u64) {
+        l.set_next(t, 0);
+        l.set_prev(t, self.tail);
+        if self.tail == 0 {
+            self.head = t;
+        } else {
+            l.set_next(self.tail, t);
+        }
+        self.tail = t;
+    }
+
+    /// Le premier arrivé, sorti de la file.
+    pub fn pop(&mut self, l: &mut impl QueueLinks) -> Option<u64> {
+        let t = self.head;
+        if t == 0 {
+            return None;
+        }
+        self.remove(l, t);
+        Some(t)
+    }
+
+    /// `t`, qui est dans cette file, en sort ; ses liens remis à 0.
+    pub fn remove(&mut self, l: &mut impl QueueLinks, t: u64) {
+        let (prev, next) = (l.prev(t), l.next(t));
+        if prev == 0 {
+            self.head = next;
+        } else {
+            l.set_next(prev, next);
+        }
+        if next == 0 {
+            self.tail = prev;
+        } else {
+            l.set_prev(next, prev);
+        }
+        l.set_next(t, 0);
+        l.set_prev(t, 0);
+    }
+}
+
+/// Files d'une `Endpoint` : appelants en attente et receveurs en attente,
+/// chacune dans l'ordre d'arrivée (N19). Invariant : jamais les deux non
+/// vides à la fois.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Queues {
+    pub callers: Queue,
+    pub receivers: Queue,
+}
+
+/// Issue d'un appel ou d'une réception sur une `Endpoint`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Meet {
+    /// Le pair qui attendait le plus longtemps, sorti de sa file : la
+    /// livraison a lieu maintenant.
+    Peer(u64),
+    /// Personne en face : le fil est mis en file.
+    Queued,
+}
+
+impl Queues {
+    /// Invariant des files.
+    pub const fn consistent(&self) -> bool {
+        self.callers.is_empty() || self.receivers.is_empty()
+    }
+
+    /// Appel du fil `caller` : le premier receveur en attente, s'il y en a
+    /// un ; sinon l'appelant attend (son message reste dans son tampon).
+    pub fn call(&mut self, l: &mut impl QueueLinks, caller: u64) -> Meet {
+        match self.receivers.pop(l) {
+            Some(r) => Meet::Peer(r),
+            None => {
+                self.callers.push(l, caller);
+                Meet::Queued
+            }
+        }
+    }
+
+    /// Réception par `receiver` : le premier appelant en attente, s'il y en
+    /// a un ; sinon, si `block`, le receveur attend.
+    pub fn receive(&mut self, l: &mut impl QueueLinks, receiver: u64, block: bool) -> Meet {
+        match self.callers.pop(l) {
+            Some(c) => Meet::Peer(c),
+            None => {
+                if block {
+                    self.receivers.push(l, receiver);
+                }
+                Meet::Queued
+            }
+        }
+    }
+}
+
+// ---- Emplacement de réponse ----
+
+/// Emplacement de réponse d'un fil (N19) : l'appelant du dernier appel
+/// reçu, 0 si aucun.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ReplySlot(pub u64);
+
+impl ReplySlot {
+    /// Un appel de `caller` est livré au fil : rend l'appelant précédent,
+    /// qui n'aura jamais de réponse et doit être réveillé avec `PeerClosed`.
+    pub fn deliver(&mut self, caller: u64) -> Option<u64> {
+        let previous = core::mem::replace(&mut self.0, caller);
+        (previous != 0).then_some(previous)
+    }
+
+    /// `reply` : l'appelant à qui répondre, l'emplacement vidé ; `BadState`
+    /// s'il est vide.
+    pub fn take(&mut self) -> Result<u64, Error> {
+        match core::mem::take(&mut self.0) {
+            0 => Err(Error::BadState),
+            c => Ok(c),
+        }
+    }
+
+    /// L'appelant `caller` disparaît (mort de son processus) : l'emplacement
+    /// qui le tenait est vidé ; vrai s'il le tenait.
+    pub fn forget(&mut self, caller: u64) -> bool {
+        let held = self.0 == caller && caller != 0;
+        if held {
+            self.0 = 0;
+        }
+        held
+    }
+}
+
+// ---- Transfert de poignées ----
+
+/// Une poignée de l'émetteur, telle que trouvée par le noyau.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Source {
+    /// Droits portés.
+    pub rights: Rights,
+}
+
+/// Une poignée à installer chez le receveur : indice dans le message,
+/// poignée de l'émetteur, droits à installer.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Move {
+    pub handle: u32,
+    pub rights: Rights,
+}
+
+/// Plan d'un transfert : les poignées à déplacer, dans l'ordre du message.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Plan {
+    pub moves: [Move; 4],
+    pub count: usize,
+}
+
+impl Plan {
+    pub fn moves(&self) -> &[Move] {
+        &self.moves[..self.count]
+    }
+}
+
+/// Droits installés pour une poignée de droits `rights` et le masque
+/// `mask` (0 : garder les droits) : `AccessDenied` si le masque ajoute un
+/// droit, `InvalidArgument` s'il lève un bit qui n'est pas un droit.
+pub fn reduced(rights: Rights, mask: u16) -> Result<Rights, Error> {
+    if mask == 0 {
+        return Ok(rights);
+    }
+    let mask = Rights::from_bits(u64::from(mask)).ok_or(Error::InvalidArgument)?;
+    if mask.is_subset_of(rights) {
+        Ok(mask)
+    } else {
+        Err(Error::AccessDenied)
+    }
+}
+
+/// Plan du transfert des `count` premières poignées de `out` (tout ou
+/// rien) : chaque poignée trouvée par `find` (erreur rendue telle quelle :
+/// `InvalidHandle`, ou `BadState` pour un processus jamais démarré), aucune
+/// deux fois (`InvalidArgument`), chacune portant `TRANSFER`
+/// (`AccessDenied`), son masque ne lui ajoutant aucun droit ; puis `room`
+/// vérifie la place et le quota chez le receveur pour `count` poignées
+/// (`TableFull`, `QuotaExceeded`). Rien n'est changé ici : le noyau
+/// n'applique le plan qu'une fois tout vérifié.
+pub fn plan_transfer(
+    out: &Outgoing,
+    count: usize,
+    mut find: impl FnMut(u32) -> Result<Source, Error>,
+    room: impl FnOnce(usize) -> Result<(), Error>,
+) -> Result<Plan, Error> {
+    let mut plan = Plan::default();
+    for i in 0..count.min(4) {
+        let handle = out.handles[i];
+        if out.handles[..i].contains(&handle) {
+            return Err(Error::InvalidArgument);
+        }
+        let source = find(handle)?;
+        if !source.rights.contains(Rights::TRANSFER) {
+            return Err(Error::AccessDenied);
+        }
+        plan.moves[i] = Move {
+            handle,
+            rights: reduced(source.rights, out.masks[i])?,
+        };
+        plan.count = i + 1;
+    }
+    if plan.count > 0 {
+        room(plan.count)?;
+    }
+    Ok(plan)
+}
+
+// ---- Révocation par étiquette ----
+
+/// `endpoint_revoke(ep, masque, valeur)` vide-t-il une poignée de droits
+/// `rights` et d'étiquette `tag` ? Seulement une poignée de client :
+/// `SEND` sans `RECEIVE` ni `MANAGE` ; les poignées de serveur ne sont
+/// jamais touchées.
+pub const fn revoked(rights: Rights, tag: u64, mask: u64, value: u64) -> bool {
+    rights.contains(Rights::SEND)
+        && !rights.contains(Rights::RECEIVE)
+        && !rights.contains(Rights::MANAGE)
+        && tag & mask == value
+}
+
+// ---- Ordre de réception ----
+
+/// Ce que `receive` sert d'abord.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pending {
+    /// Bits de la notification liée (rendus et effacés) : avant tout
+    /// message (latence des interruptions).
+    Notification(u64),
+    /// L'appelant le plus ancien.
+    Call,
+    /// Rien : attendre, ou `WouldBlock`.
+    Nothing,
+}
+
+/// Ordre de réception : la notification liée si elle a des bits, puis un
+/// appel en file.
+pub const fn pending(bound_bits: u64, caller_queued: bool) -> Pending {
+    if bound_bits != 0 {
+        Pending::Notification(bound_bits)
+    } else if caller_queued {
+        Pending::Call
+    } else {
+        Pending::Nothing
+    }
+}
+
+#[cfg(test)]
+mod tests;

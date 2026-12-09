@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.5.6 — 2026-12-09 · « Logique des messages »
+
+- Jalon 1.6, tâche 1 : nouvelle crate `silex-msg` (`lib/msg`, `no_std`, sans `unsafe`), logique des messages sans matériel, pas encore employée par le noyau.
+- `Info::parse` : mot `info` validé (longueur ≤ 256, poignées ≤ 4, `DEADLINE`, étiquette en bits 16 à 47) ; tout autre bit, `NOTIFICATION` compris (sortie seulement) → `InvalidArgument` ; `Info::delivered`, `NOTIFICATION_INFO`.
+- Tampon de messages : `Outgoing::read` (poignées et masques, copiés une fois), `buffer_deadline`, `write_installed` (poignées installées, cases restantes à 0).
+- `Queue`, `Queues` : appelants et receveurs d'une `Endpoint`, dans l'ordre d'arrivée (N19), doublement chaînés par `QueueLinks` (un fil sort en O(1) à sa mort ou à son échéance) ; jamais les deux files non vides.
+- `ReplySlot` : un emplacement de réponse par fil ; une seconde réception rend l'appelant précédent (à réveiller avec `PeerClosed`) ; `reply` sur un emplacement vide → `BadState`.
+- `plan_transfer` : transfert tout ou rien, vérifié avant tout changement ; poignée introuvable (ou processus jamais démarré, rendu par la recherche du noyau), poignée deux fois (`InvalidArgument`), sans `TRANSFER` ou masque qui ajoute un droit (`AccessDenied`), puis place et quota du receveur (`TableFull`, `QuotaExceeded`) ; `reduced`.
+- `revoked` (filtre de `endpoint_revoke` : `SEND` sans `RECEIVE` ni `MANAGE`, étiquette filtrée) ; `pending` (notification liée avant les appels).
+- Tests de l'hôte et de Miri (11, dont un test aléatoire des files contre deux files de référence ; chaque cause d'échec d'un transfert laisse les deux tables identiques). 20 mutations, toutes tuées.
+- Plan du jalon 1.6 : précisions de la tâche 1 (poignée deux fois, masque invalide, ordre des contrôles, contrôle « jamais démarré » fourni par le noyau). README, guide du développeur (crate).
+
 ## 0.5.5 — 2026-12-09 · « Deux tests renforcés »
 
 - Nouveau scénario `dist-checks` : noyau de `dist`, `init` de `dist` compilé avec la fonctionnalité `exit-after-checks` (fin en code 0 juste après ses vérifications ; il porte alors la marque de test et n'entre jamais dans l'archive). Il interdit `kernel: idle, every thread waiting without deadline` : la ligne écrite pendant l'attente de 20 ms des vérifications (une échéance inscrite) le fait échouer, ce que `dist-boot` ne voyait pas (la ligne ne vient qu'une fois). `xtask` : `KernelImage::DistChecks`, `build_dist_checks_image`, `build_image` avec des fonctionnalités.

@@ -158,6 +158,16 @@ table de poignées pour un transfert, débitée au receveur.
   en file » (4.2) sans structure de plus ; la livraison échoue alors avec
   `InvalidHandle` pour l'appelant.
 - Une réponse peut transférer des poignées aux mêmes conditions.
+- **Précisions de la tâche 1 (0.5.6, `silex-msg`)** : une même poignée
+  deux fois dans un message → `InvalidArgument` (elle ne peut pas partir
+  deux fois) ; un masque qui lève un bit qui n'est pas un droit →
+  `InvalidArgument`, un masque qui ajoute un droit → `AccessDenied` ;
+  l'ordre des contrôles est fixé : chaque poignée de l'émetteur (trouvée,
+  pas deux fois, `TRANSFER`, masque), puis seulement la place et le quota
+  du receveur. Le contrôle « processus jamais démarré » (`BadState`, comme
+  `process_grant`) est rendu par la recherche de la poignée, que le noyau
+  fournit (`plan_transfer(…, find, room)`) : il sera fait par `silex-cap`
+  à la tâche 2.
 
 ### Chemin rapide (6.3 et 4.3)
 

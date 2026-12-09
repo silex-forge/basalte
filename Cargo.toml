@@ -25,15 +25,16 @@ members = [
     "lib/uspace",
     "lib/bootimg",
     "lib/sched",
+    "lib/msg",
     "test/testos",
     "user/sys",
     "user/init",
     "user/dist-init",
 ]
-default-members = ["xtask", "lib/arch", "lib/elf", "lib/boot-info", "lib/paging", "lib/uart16550", "lib/bootmenu", "lib/frame-alloc", "lib/heap", "lib/trap", "lib/acpi", "lib/tsc", "lib/apic", "lib/abi", "lib/quota", "lib/slab", "lib/cap", "lib/memobj", "lib/cpufeat", "lib/uspace", "lib/bootimg", "lib/sched"]
+default-members = ["xtask", "lib/arch", "lib/elf", "lib/boot-info", "lib/paging", "lib/uart16550", "lib/bootmenu", "lib/frame-alloc", "lib/heap", "lib/trap", "lib/acpi", "lib/tsc", "lib/apic", "lib/abi", "lib/quota", "lib/slab", "lib/cap", "lib/memobj", "lib/cpufeat", "lib/uspace", "lib/bootimg", "lib/sched", "lib/msg"]
 
 [workspace.package]
-version = "0.5.5"
+version = "0.5.6"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/yrbane/silex"

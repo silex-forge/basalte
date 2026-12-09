@@ -18,7 +18,7 @@ sable). Tout le système est localisable et multi-fil partout où c'est
 possible ; quand deux exigences s'opposent, l'ordre tranche : sécurité,
 performance, légèreté, qualité, stabilité, beauté.
 
-**État : 0.5.5 — jalon 1.5 terminé.** Les jalons 1.1 (démarrage), 1.2
+**État : 0.5.6 — jalon 1.6 en cours.** Les jalons 1.1 (démarrage), 1.2
 (mémoire du noyau), 1.3 (exceptions, interruptions, minuterie), 1.4
 (objets du noyau et capacités) et 1.5 (processus et ordonnanceur),
 premiers des huit de l'étape 1, sont terminés : 0.1.0 est publiée sur
@@ -30,7 +30,8 @@ exécute des processus et des fils en mode utilisateur sur un cœur, avec un
 ordonnanceur préemptif à bandes, des budgets de processeur, des échéances
 et l'attente par adresse, se protège des failles du processeur, se
 vérifie, écrit sur le port série et sait passer la main à un autre
-système. Il n'y a pas encore de messages entre processus (jalon 1.6), ni
+système. Les messages entre processus (jalon 1.6) n'existent encore que
+comme logique testée sur l'hôte, pas dans le noyau ; il n'y a ni
 de bureau, ni de fichiers : le seul programme est un `init` de test, qui
 éprouve le noyau puis arrête la machine.
 
@@ -165,7 +166,7 @@ bilans du noyau :
 BdsDxe: loading Boot0002 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
 BdsDxe: starting Boot0002 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
 boot: test kernel
-silex 0.5.5
+silex 0.5.6
 memory: 249 MiB usable
 paging: lower half unmapped
 paging: physmap aliases checked (85 pages)
@@ -263,6 +264,7 @@ soit, et affichent toutes les erreurs ensemble, une par ligne.
 | `lib/elf/` | `silex-elf` | Lecture validée d'un exécutable ELF64 x86-64 : le noyau (`ET_EXEC`) et les exécutables statiques indépendants de la position que charge le noyau (`pie` : relocations `R_X86_64_RELATIVE` seules, ni W+X, ni pile exécutable, ni TLS). |
 | `lib/bootimg/` | `silex-bootimg` | Format de l'image de démarrage `\silex\boot.img` (programmes, `init` d'abord) : lecture validée par le noyau, écriture par `xtask`. |
 | `lib/sched/` | `silex-sched` | Ordonnanceur sans matériel : files par bande, tourniquet et préemption au battement, roue des échéances, temps monotone et UTC. |
+| `lib/msg/` | `silex-msg` | Messages sans matériel : mot `info`, tampon de messages, files d'une `Endpoint`, emplacement de réponse, transfert de poignées tout ou rien, filtre de révocation. |
 | `lib/frame-alloc/` | `silex-frame-alloc` | Allocateur de trames physiques par compagnons (buddy), métadonnées fournies par l'appelant. |
 | `lib/heap/` | `silex-heap` | Tas par classes de taille sur une région virtuelle bornée, mémoire abstraite par un trait. |
 | `lib/paging/` | `silex-paging` | Adresses typées, tables de pages à 4 niveaux, projection de la mémoire physique. |
