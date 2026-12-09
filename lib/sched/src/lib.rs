@@ -196,6 +196,11 @@ impl Wheel {
         self.now
     }
 
+    /// Vrai si aucun fil n'est inscrit : `WHEEL_SLOTS` mots lus.
+    pub fn is_empty(&self) -> bool {
+        self.slots.iter().all(|&head| head == 0)
+    }
+
     /// Inscrit le fil `t` (dans aucune case) pour le battement `tick`. Un
     /// battement déjà servi le sera au prochain [`Wheel::advance`].
     pub fn insert(&mut self, l: &mut impl WheelLinks, t: u64, tick: u64) {

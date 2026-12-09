@@ -13,7 +13,7 @@
 //! Numéro d'appel (Spectre v1) : masqué contre la taille de la table
 //! (`SYSCALL_SLOTS`) par `usercopy::Clamp` avant tout aiguillage.
 
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use silex_abi::{
     ACCESS_EXECUTE, ACCESS_READ, ACCESS_WRITE, Error, IndexClamp, SUCCESS, Syscall, ThreadSpec,
@@ -27,7 +27,8 @@ use crate::entry::{self, SYSCALL_VECTOR};
 use crate::objects::KernelMachine;
 use crate::sync::{SpinLock, SpinLockGuard};
 use crate::{
-    context, cpu, features, frames, objects, takeover, timer, trap, usercopy, usertest, wallclock,
+    context, cpu, features, frames, objects, println, takeover, timer, trap, usercopy, usertest,
+    wallclock,
 };
 
 /// Taille de la table des appels : tout numéro venu de `rax` est ramené
@@ -247,6 +248,20 @@ fn idle() {
     }
 }
 
+/// Le cœur s'est déjà reposé sans fil prêt ni échéance.
+static RESTED: AtomicBool = AtomicBool::new(false);
+
+/// Ligne du premier repos sans fil prêt ni échéance inscrite : tous les
+/// fils attendent sans échéance, seule une interruption de périphérique
+/// peut encore en réveiller un. C'est l'état final sain de l'archive
+/// `dist`, dont l'`init` attend ainsi après ses vérifications (scénario
+/// `dist-boot`). Une fois par démarrage.
+fn report_rest() {
+    if !RESTED.swap(true, Ordering::Relaxed) {
+        println!("kernel: idle, every thread waiting without deadline");
+    }
+}
+
 /// Élit le fil suivant du cœur et sort vers lui : son espace chargé (s'il
 /// change), son état étendu et sa base de `FS` posés, le résultat d'une
 /// attente finie rendu dans son cadre. Chaque décision sert un pas du
@@ -271,7 +286,11 @@ fn run_next(mut guard: Guard) -> ! {
             guard = objects::KERNEL.lock();
             continue;
         }
+        let resting = !k.deadlines_armed(CPU);
         drop(guard);
+        if resting {
+            report_rest();
+        }
         idle();
         guard = objects::KERNEL.lock();
     };

@@ -18,7 +18,7 @@ sable). Tout le système est localisable et multi-fil partout où c'est
 possible ; quand deux exigences s'opposent, l'ordre tranche : sécurité,
 performance, légèreté, qualité, stabilité, beauté.
 
-**État : 0.5.0 — jalon 1.5 terminé.** Les jalons 1.1 (démarrage), 1.2
+**État : 0.5.1 — jalon 1.5 terminé.** Les jalons 1.1 (démarrage), 1.2
 (mémoire du noyau), 1.3 (exceptions, interruptions, minuterie), 1.4
 (objets du noyau et capacités) et 1.5 (processus et ordonnanceur),
 premiers des huit de l'étape 1, sont terminés : 0.1.0 est publiée sur
@@ -105,10 +105,11 @@ de bureau, ni de fichiers : le seul programme est un `init` de test, qui
   rendu.
 - **Vérification automatique** : une commande, `cargo xtask check`, enchaîne
   formatage, clippy, tests sur l'hôte, vérification du manuel, Miri et
-  63 scénarios QEMU qui démarrent réellement Silex et lisent sa sortie
+  64 scénarios QEMU qui démarrent réellement Silex et lisent sa sortie
   série (dont un avec 8 Gio de mémoire, un qui chronomètre la minuterie à
   l'horloge de l'hôte, des modèles de processeur qui forcent chaque
-  défense, et trois bancs de mesure) ; un 64e scénario, lent, éprouve le
+  défense, un qui démarre l'ESP de l'archive, et trois bancs de mesure) ;
+  un 65e scénario, lent, éprouve le
   chien de garde du micrologiciel.
 - **Archive de la partition de démarrage** (`cargo xtask dist`). La porte
   de qualité est locale : `cargo xtask check`, la suite aussi sans KVM
@@ -163,7 +164,7 @@ bilans du noyau :
 BdsDxe: loading Boot0002 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
 BdsDxe: starting Boot0002 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
 boot: test kernel
-silex 0.5.0
+silex 0.5.1
 memory: 249 MiB usable
 paging: lower half unmapped
 paging: physmap aliases checked (85 pages)
@@ -202,9 +203,11 @@ Après le bilan `physmap:`, QEMU s'arrête de lui-même et `run` affiche
 `QEMU terminé (exit status: 33)` : le code 33 signifie le succès. Chaque
 ligne est expliquée dans le
 [guide de l'utilisateur](docs/manual/user.html#sortie-attendue). Le noyau
-de l'archive (`cargo xtask dist`) n'est pas un noyau de test : son `init`
-s'arrête dès sa première ligne (`kernel: init exited (code 0xffffff01)`,
-code 35), attendu tant qu'il n'y a pas d'`init` de production (jalon 1.7).
+de l'archive (`cargo xtask dist`) n'est pas un noyau de test et son `init`
+n'est pas celui des tests (`user/dist-init`) : il vérifie sans rien écrire
+l'horloge et les notifications, puis attend sans fin ; le noyau finit sur
+`kernel: idle, every thread waiting without deadline`, le cœur au repos,
+et QEMU tourne jusqu'à ce qu'on l'arrête (scénario `dist-boot`).
 
 ## Commandes
 
@@ -274,7 +277,8 @@ soit, et affichent toutes les erreurs ensemble, une par ligne.
 | `lib/uart16550/` | `silex-uart16550` | Pilote du port série UART 16550. |
 | `test/testos/` | `silex-testos` | Application UEFI de test qui joue « l'autre système » ; jamais livrée. |
 | `user/sys/` | `silex-sys` | Bibliothèque des programmes : `_start`, enveloppes des appels système, panique vers `process_exit`. |
-| `user/init/` | `silex-init` | `init` de test, premier programme de l'image de démarrage. |
+| `user/init/` | `silex-init` | `init` de test, premier programme de l'image de démarrage des tests ; jamais livré. |
+| `user/dist-init/` | `silex-dist-init` | `init` de l'archive `dist` : vérifie sans écrire l'horloge et les notifications, puis attend sans fin. |
 | `xtask/` | `xtask` | Construction, partition EFI, QEMU, scénarios, `check`, `dist`, `docs`, `bump`. |
 
 Les crates `lib/*` sont `no_std` et interdisent `unsafe`

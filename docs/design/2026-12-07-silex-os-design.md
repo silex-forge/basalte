@@ -565,7 +565,7 @@ réservé ; la version 1 désigne cette disposition.
 
 | # | Silence ou contradiction | Décision | Coût si c'est faux |
 |---|---|---|---|
-| 21 | `debug_write` « uniquement en build de développement » ; 6.1 attend des lignes de `ping` et `pong` | les scénarios sont construits avec `debug-syscalls` ; l'archive `dist` ne l'a pas : son `init` de test s'arrête à sa première ligne (`kernel: init exited (code 0xffffff01)`, code 35, constaté en 0.5.0) | jusqu'au service `log` (étapes 2-3), une version livrée de l'étape 1 est muette |
+| 21 | `debug_write` « uniquement en build de développement » ; 6.1 attend des lignes de `ping` et `pong` | les scénarios sont construits avec `debug-syscalls` ; l'archive `dist` ne l'a pas : elle a son propre `init` (`user/dist-init`, 0.5.1), qui vérifie sans écrire puis attend : le noyau finit sur `kernel: idle, every thread waiting without deadline` (scénario `dist-boot`) | jusqu'au service `log` (étapes 2-3), une version livrée de l'étape 1 est muette |
 
 ### 4.5 Espace utilisateur
 
@@ -2229,12 +2229,17 @@ client avant 1.6.
     des sélecteurs nuls). M7 : toute fonctionnalité du noyau implique
     `test-build`, qui pose la marque `SILEX-TEST-BUILD` refusée par `dist`
     (`bench` et `selftest-*` n'en avaient pas) ; décision sur l'`init`
-    livré : `dist` embarque l'`init` de test tant qu'aucun `init` de
-    production n'existe ; sans `debug-syscalls`, sa première ligne tombe
-    en `UnknownSyscall` et il s'arrête (`process_exit(EXIT_PANIC)`) : le
-    noyau livré écrit `kernel: init exited (code 0xffffff01)` et QEMU sort
-    avec le code 35 (vérifié à la clôture, 0.5.0 ; manuel de
-    l'utilisateur, « Depuis l'archive »). M8 : chemin IST (`clac`, `SPEC_CTRL`) et relocations hors
+    livré : en 0.5.0, `dist` embarquait l'`init` de test, qui sans
+    `debug-syscalls` s'arrêtait à sa première ligne (`kernel: init exited
+    (code 0xffffff01)`, code 35) ; un artefact livré ne doit jamais
+    démarrer en échec : depuis 0.5.1, `dist` embarque `silex-dist-init`
+    (`user/dist-init`), qui vérifie l'horloge et les notifications sans
+    rien écrire puis attend sans échéance ; le noyau écrit alors `kernel:
+    idle, every thread waiting without deadline`, une fois, au premier
+    repos sans fil prêt ni échéance inscrite. L'`init` de test porte la
+    marque `SILEX-TEST-BUILD`, que `dist` refuse aussi dans l'image de
+    démarrage ; le scénario `dist-boot` démarre l'ESP de `dist` (manuel
+    de l'utilisateur, « Depuis l'archive »). M8 : chemin IST (`clac`, `SPEC_CTRL`) et relocations hors
     `mem_size` ou en lecture seule (`RelocationOutOfBounds`) déjà traités
     par 0.4.56 et 0.4.60. Entrée par interruption ou exception sans purge
     de l'historique des branches : conforme à Linux (seul `syscall` la
@@ -2320,7 +2325,8 @@ client avant 1.6.
     Démarrage jusqu'au premier processus : 144 ms sous KVM, au-dessus de
     la cible de 100 ms (100 ms d'autotest de la minuterie) → 1.7, quand
     `init` devient le vrai système. Archive `dist` : son `init` de test
-    s'arrête dès sa première ligne (code 35) → 1.7. Hypothèses mono-cœur :
+    s'arrêtait dès sa première ligne (code 35) ; corrigé en 0.5.1 (`init`
+    de distribution, scénario `dist-boot`). Hypothèses mono-cœur :
     regroupées dans le plan du jalon 1.8.
   - *Pages de l'arène jamais remises à zéro* (0.4.0) : une plage dérivée
     pour un pilote, rendue puis dérivée pour un autre, montrait les

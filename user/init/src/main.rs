@@ -26,6 +26,12 @@ use silex_sys::{
     syscall, system_stats, thread_create, thread_exit, thread_set_tls, thread_yield, wait,
 };
 
+/// Marque d'un programme de test (`xtask`, `TEST_BUILD_MARKER`) :
+/// `cargo xtask dist` refuse une image de démarrage qui la porte (cet
+/// `init` n'entre jamais dans l'archive, qui a le sien : `user/dist-init`).
+#[used]
+static TEST_BUILD: [u8; 27] = *b"SILEX-TEST-BUILD: test init";
+
 /// Motifs des deux fils (bit 0 : mode d'arrondi x87 différent).
 const PATTERN_A: u64 = 0x5A5A_0000_1111_0000;
 const PATTERN_B: u64 = 0xA5A5_0000_2222_0001;

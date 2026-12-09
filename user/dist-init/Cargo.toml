@@ -1,0 +1,21 @@
+[package]
+name = "silex-dist-init"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "init de l'archive dist de Silex : vérifie l'horloge et les notifications sans rien écrire, puis attend sans fin, le cœur au repos"
+publish = false
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "dist-init"
+path = "src/main.rs"
+test = false
+bench = false
+
+[dependencies]
+silex-sys = { path = "../sys" }

@@ -290,6 +290,14 @@ impl<M: Machine> Kernel<M> {
         self.queues[cpu].best().is_some()
     }
 
+    /// Une échéance est-elle inscrite sur le cœur `cpu` (attente bornée ou
+    /// recharge d'un groupe épuisé) ? Sans fil prêt ni échéance, seule une
+    /// interruption de périphérique peut encore réveiller un fil : le cœur
+    /// se repose pour de bon (ligne `kernel: idle` de l'archive `dist`).
+    pub fn deadlines_armed(&self, cpu: usize) -> bool {
+        !self.wheels[cpu].is_empty() || !self.group_wheels[cpu].is_empty()
+    }
+
     /// Fils mis de côté à leur élection sur le cœur `cpu` (groupe épuisé
     /// alors qu'ils étaient déjà en file) : borne haute des préemptions sans
     /// effet, chacune ayant élu au moins un de ces fils avant de rendre le

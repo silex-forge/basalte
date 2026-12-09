@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.5.1 — 2026-12-09 · « L'archive dist démarre sans échec »
+
+- `init` de distribution (`user/dist-init`, paquet `silex-dist-init`) : sans appel de développement, il vérifie sans rien écrire l'horloge monotone et les notifications (bits rendus puis effacés, `WouldBlock`, échéance de 20 ms jamais en avance), sort avec un code `0xD157_000n` à la première vérification qui échoue, puis attend sans fin une notification que personne ne signale. `cargo xtask dist` l'embarque sous le nom `init` (`build::build_dist_boot_image`) à la place de l'`init` de test, qui s'arrêtait à sa première ligne (`kernel: init exited (code 0xffffff01)`).
+- Noyau : ligne `kernel: idle, every thread waiting without deadline`, une fois par démarrage, au premier repos du cœur sans fil prêt ni échéance inscrite (`Kernel::deadlines_armed`, `Wheel::is_empty`) : état final sain et explicite de l'archive.
+- L'`init` de test porte la marque `SILEX-TEST-BUILD` ; `dist` refuse désormais aussi une image de démarrage qui la porte.
+- Scénario `dist-boot` : l'ESP de `dist` (noyau sans fonctionnalité, `KernelImage::Dist`, variante `Package::DistKernel`, image de `dist`) démarre ; attend la ligne de repos, interdit `boot: test kernel`, `kernel: init exited`, `panic:`, `FAILED` et toute ligne `init:`. Mutation : avec l'`init` de test dans l'image, il échoue (`texte interdit présent : « kernel: init exited »`) ; sans la ligne de repos, délai dépassé.
+- Tests de l'hôte : `deadlines_armed` (attente sans échéance, avec échéance, servie ; recharge d'un groupe épuisé), `Wheel::is_empty` ; verdicts de `dist-boot`. 64 scénarios (65 avec le lent), 50 variantes.
+- Documentation : README, guides de l'utilisateur (« Depuis l'archive »), de l'administrateur et du développeur, référence (ligne du noyau, `dist`), conception (l'archive n'est plus renvoyée au jalon 1.7).
+
 ## 0.5.0 — 2026-12-09 · « Jalon 1.5 : processus et ordonnanceur »
 
 Fin du jalon 1.5 (versions 0.4.15 à 0.4.73) : le noyau exécute des processus en mode utilisateur.

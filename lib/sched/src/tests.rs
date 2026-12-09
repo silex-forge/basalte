@@ -244,6 +244,21 @@ fn a_removed_thread_is_never_woken_and_its_neighbours_are() {
 }
 
 #[test]
+fn a_wheel_is_empty_only_without_any_inscribed_thread() {
+    let mut l = Words::default();
+    let mut w = Wheel::new();
+    assert!(w.is_empty());
+    // Dernière case : toute la roue est lue.
+    w.insert(&mut l, 1, WHEEL_SLOTS - 1);
+    assert!(!w.is_empty());
+    w.remove(&mut l, 1);
+    assert!(w.is_empty());
+    w.insert(&mut l, 2, 3);
+    run(&mut w, &mut l, 3);
+    assert!(w.is_empty(), "échu, donc sorti");
+}
+
+#[test]
 fn a_deadline_already_served_fires_at_the_next_tick() {
     let mut l = Words::default();
     let mut w = Wheel::new();

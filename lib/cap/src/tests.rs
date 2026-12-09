@@ -4009,6 +4009,43 @@ fn a_deadline_is_never_served_early_and_at_most_one_tick_late() {
     k.put(root);
 }
 
+/// Repos sans fin (archive `dist`) : seule une échéance inscrite dans une
+/// roue du cœur peut encore réveiller un fil sans interruption de
+/// périphérique ; une attente sans échéance n'en inscrit aucune.
+#[test]
+fn deadlines_armed_tells_whether_a_wheel_of_the_core_holds_a_deadline() {
+    let mut k = kernel(256);
+    let root = k.root();
+    let n = k.sys_notification_create(&root).unwrap();
+    assert!(!k.deadlines_armed(0));
+    let mut threads = three_threads(&mut k, &root);
+    let (_, forever) = threads.remove(0);
+    let Ok(Waited::Block(b)) = k.sys_wait(&root, n, NO_DEADLINE) else {
+        panic!("attente attendue");
+    };
+    k.thread_block(0, forever, b);
+    assert!(!k.deadlines_armed(0), "aucune échéance inscrite");
+    let (_, timed) = threads.remove(0);
+    let Ok(Waited::Block(b)) = k.sys_wait(&root, n, 2 * silex_sched::TICK_NS) else {
+        panic!("attente attendue");
+    };
+    k.thread_block(0, timed, b);
+    assert!(k.deadlines_armed(0));
+    k.thread_tick(0, 2);
+    let timed = k.thread_pick(0).unwrap();
+    assert!(!k.deadlines_armed(0), "échéance servie");
+    k.sys_notify(&root, 0, n, 1).unwrap();
+    let forever = k.thread_pick(0).unwrap();
+    for t in [timed, forever] {
+        k.thread_finished(t);
+    }
+    for (_, t) in threads {
+        k.thread_finished(t);
+    }
+    k.sys_handle_close(&root, n).unwrap();
+    k.put(root);
+}
+
 #[test]
 fn system_stats_needs_read_on_an_interrupt_root_and_a_served_cpu() {
     let mut k = kernel(256);
@@ -5034,6 +5071,8 @@ fn a_group_spans_its_descendants_and_queued_threads_are_set_aside_when_picked() 
     assert_eq!(k.r(next.0 + T_PROCESS), fp.0);
     assert_eq!(k.sys_process_status(&p, g).unwrap().budget_waits, 1);
     assert_eq!(k.sys_process_status(&root, h).unwrap().budget_waits, 1);
+    // La recharge du groupe est une échéance du cœur.
+    assert!(k.deadlines_armed(0));
     // Période suivante : les deux reviennent, bande 2 d'abord.
     k.thread_tick(0, 11);
     let first = k.thread_pick(0).unwrap();
