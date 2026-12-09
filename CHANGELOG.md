@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.4.73 — 2026-12-09 · « Plus de repos avec du travail échu, registres nuls après SPEC_CTRL »
+
+Re-relecture du jalon 1.5, mineurs et durcissements :
+
+- `lib/` N2 : `thread_tick` et `refill_groups` rendent l'arrêt de leur roue à sa borne, `serve_tick` le joint à l'état du démontage : le répartiteur ne se repose plus avec des échus en attente. Les budgets lisent le dernier battement servi (`Kernel::ticks`), plus l'horloge de la roue, en retard quand elle s'arrête. Tests de l'hôte (`serve_tick` vrai avec un échu restant ; période finie vue malgré l'arrêt de la roue), échec sans la correction.
+- Processus M7 : une double fin de fil est refusée dans tous les profils (rien décompté, rien rendu, refus compté par `finish_refusals`, contrôlé nul par chaque test) au lieu d'un `debug_assert`. Test de l'hôte, échec sous mutation.
+- Noyau N1 : `eax`, `ecx`, `edx` remis à zéro après le label commun qui suit IBRS et IBPB : un noyau de développement ne panique plus en IBRS classique sans IBPB d'entrée ni boucle de purge. Scénario `spec-ibrs-hw` (`arch-capabilities=off,bhi-ctrl=on`), qui paniquait sans la correction sous KVM (`entry: register not cleared before the handler`).
+- Noyau N2 : boucle de purge de l'historique des branches factorisée (`silex_clear_bhb`) et appelée aussi sur le chemin des piles de secours venu de l'anneau 3, après IBPB. Test de `xtask` sur le noyau construit (deux boucles), échec sans la correction.
+- Durcissements : alias de la page des paramètres d'entrée en lecture seule dans la projection physique une fois écrite (`panic: entry: parameters alias still writable` sinon, vu sous mutation) ; chargeur marqué `SILEX-TEST-BUILD` par chacune de ses fonctionnalités de test, marque refusée par `dist` dans le chargeur comme dans le noyau ; le chargeur annonce un noyau de test (`boot: test kernel`, attendu par `boot`).
+- Scénarios `nmi-user*` sans KVM : ils échouaient toujours (NMI tombée dans l'anneau 0, la ligne atteignant l'hôte pendant l'appel qui l'écrit). Le noyau `selftest-nmi` ignore une NMI de l'anneau 0, l'hôte en envoie six (300 ms après la ligne, puis toutes les 500 ms) ; un envoi qui trouve QEMU arrêté est abandonné (test du lanceur, échec sous mutation).
+- Manuel (développeur, référence, administrateur), README et conception à jour.
+
 ## 0.4.72 — 2026-12-09 · « Aucune sortie d'attente ne perd les bits »
 
 Re-relecture du jalon 1.5, `lib/`, constat N1 (important) :

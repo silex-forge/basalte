@@ -204,6 +204,7 @@ fn settle(k: &mut Kernel<TestMachine>) {
 }
 
 fn check(k: &Kernel<TestMachine>, processes: &[&ProcessRef]) {
+    assert_eq!(k.finish_refusals(), 0, "fil fini deux fois");
     let mut by_object: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
     let mut writers: BTreeMap<u64, u64> = BTreeMap::new();
     for &&ProcessRef(p) in processes {
@@ -3806,24 +3807,6 @@ fn a_thread_create_refused_by_the_caller_table_leaves_the_target_alive() {
     k.put(p);
 }
 
-/// Relecture du jalon 1.5 (processus, M7) : finir deux fois un fil est vu
-/// (assertion de mise au point), au lieu d'être masqué par une soustraction
-/// saturée.
-#[test]
-#[cfg(debug_assertions)]
-#[should_panic(expected = "fil fini deux fois")]
-fn finishing_a_thread_twice_is_caught() {
-    let mut k = kernel(1024);
-    let root = k.root();
-    let h = k.sys_process_create(&root, 64, 1, 0, 0).unwrap();
-    let (_, t) = k
-        .sys_thread_create(&root, h, &spec(VA, VA + 16 * PAGE), 64)
-        .unwrap();
-    k.hold(t.0);
-    k.thread_finished(ThreadRef(t.0));
-    k.thread_finished(ThreadRef(t.0));
-}
-
 #[test]
 fn threads_are_elected_by_band_then_arrival_and_a_dying_process_never_runs() {
     let mut k = kernel(1024);
@@ -5150,6 +5133,112 @@ fn a_refill_moves_a_bounded_number_of_threads_per_tick() {
         assert_eq!(k.sys_handle_close(&root, th), Err(Error::InvalidHandle));
     }
     k.sys_handle_close(&root, h).unwrap();
+    settle(&mut k);
+    check(&k, &[&root]);
+    k.put(root);
+}
+
+/// Relecture du jalon 1.5 (processus, M7) : une double fin de fil n'était
+/// vue que par `debug_assert` (décompte saturé sinon). Refusée dans tous
+/// les profils : ni fil décompté, ni référence rendue, refus compté.
+#[test]
+fn a_second_finish_of_the_same_thread_is_refused_and_counted() {
+    let mut k = kernel(4096);
+    let root = k.root();
+    let h = k.sys_process_create(&root, 512, 1, 0, 0).unwrap();
+    k.sys_process_start(&root, 0, h).unwrap();
+    let p = k.process_of(&root, h).unwrap();
+    let mut handles = Vec::new();
+    for _ in 0..2 {
+        let (th, t) = k
+            .sys_thread_create(&root, h, &spec(VA, VA + 16 * PAGE), 64)
+            .unwrap();
+        handles.push(th);
+        k.thread_ready(0, t);
+    }
+    let t = k.thread_pick(0).unwrap();
+    let raw = t.0;
+    assert!(!k.thread_finished(t));
+    assert_eq!(k.r(p.0 + P_THREADS), 1);
+    // Fil tenu par sa poignée : son enregistrement vit encore.
+    assert!(!k.thread_finished(ThreadRef(raw)));
+    assert_eq!(k.finish_refusals(), 1);
+    assert_eq!(k.r(p.0 + P_THREADS), 1, "rien décompté");
+    let last = k.thread_pick(0).unwrap();
+    assert!(k.thread_finished(last), "le dernier fil finit le processus");
+    for th in handles {
+        k.sys_handle_close(&root, th).unwrap();
+    }
+    k.put(p);
+    k.sys_handle_close(&root, h).unwrap();
+    settle(&mut k);
+    k.finish_refusals = 0;
+    check(&k, &[&root]);
+    k.put(root);
+}
+
+/// Défaut de 0.4.71 (re-relecture, N2) : la roue arrêtée à sa borne
+/// n'était pas vue du répartiteur (`serve_tick` ne rendait que l'état du
+/// démontage) : le cœur se reposait avec des échus en attente.
+#[test]
+fn serve_tick_reports_the_expired_threads_left_by_the_wake_bound() {
+    let mut k = kernel(4096);
+    let root = k.root();
+    let n = k.sys_notification_create(&root).unwrap();
+    let count = WAKE_STEP as usize + 1;
+    let (child, _) = waiting_child(&mut k, &root, n, count, 5 * silex_sched::TICK_NS);
+    assert!(k.serve_tick(0, 5), "un échu reste : pas de repos");
+    assert!(!k.serve_tick(0, 5), "tout servi");
+    while let Some(t) = k.thread_pick(0) {
+        k.thread_finished(t);
+    }
+    for h in [child, n] {
+        k.sys_handle_close(&root, h).unwrap();
+    }
+    settle(&mut k);
+    check(&k, &[&root]);
+    k.put(root);
+}
+
+/// Même défaut : les budgets lisaient l'horloge de la roue des échéances,
+/// en retard quand elle s'arrête à sa borne ; une période finie au
+/// battement servi n'était pas vue (fil tenu pour épuisé).
+#[test]
+fn budgets_read_the_served_tick_even_when_the_wheel_stops_early() {
+    let mut k = kernel(8192);
+    let root = k.root();
+    k.thread_tick(0, 1);
+    let h = k.sys_process_create(&root, 1024, 3, 0, 0).unwrap();
+    k.sys_process_set_budget(&root, 0, h, 10 * MS, 100 * MS)
+        .unwrap();
+    k.sys_process_start(&root, 0, h).unwrap();
+    let (th, t) = k
+        .sys_thread_create(&root, h, &spec(VA, VA + 16 * PAGE), 64)
+        .unwrap();
+    k.thread_ready(0, t);
+    let t = k.thread_pick(0).unwrap();
+    k.thread_charge(0, &t, 1, 10 * MS);
+    assert!(k.thread_exhausted(0, t.0));
+    // Période de 10 battements, de 1 à 11 : finie au battement 11, où la
+    // roue s'arrête avant sa case (plus de `WAKE_STEP` échus).
+    let n = k.sys_notification_create(&root).unwrap();
+    let (child, _) = waiting_child(
+        &mut k,
+        &root,
+        n,
+        WAKE_STEP as usize + 1,
+        11 * silex_sched::TICK_NS,
+    );
+    k.thread_tick(0, 11);
+    assert!(!k.thread_exhausted(0, t.0), "période suivante");
+    k.thread_ready(0, t);
+    while let Some(t) = k.thread_pick(0) {
+        k.thread_finished(t);
+    }
+    k.sys_process_kill(&root, h).unwrap();
+    for h in [th, h, child, n] {
+        let _ = k.sys_handle_close(&root, h);
+    }
     settle(&mut k);
     check(&k, &[&root]);
     k.put(root);

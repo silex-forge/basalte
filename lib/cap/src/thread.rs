@@ -298,6 +298,12 @@ impl<M: Machine> Kernel<M> {
         self.late_set_asides[cpu]
     }
 
+    /// Fins de fil refusées ([`Kernel::thread_finished`] sur un fil déjà
+    /// fini) : nul sans défaut du noyau.
+    pub fn finish_refusals(&self) -> u64 {
+        self.finish_refusals
+    }
+
     /// Au battement, le fil courant `current` du cœur `cpu` cède-t-il ?
     /// Oui si son processus meurt (le démontage d'un ancêtre l'a atteint :
     /// il sera fini à l'élection, même seul prêt), si son groupe de budget
@@ -349,11 +355,18 @@ impl<M: Machine> Kernel<M> {
     /// sa notification de fin est signalée (il ne touche plus sa pile) et
     /// sa référence est rendue. Vrai s'il était le dernier : un processus
     /// démarré finit alors (`Exited(0)`).
+    ///
+    /// Un fil ne finit qu'une fois (relecture du jalon 1.5, processus, M7) :
+    /// un second appel (fil déjà `TS_DONE`, ou processus sans fil vivant)
+    /// est refusé dans tous les profils, sans rien décompter ni rendre, et
+    /// compté ([`Kernel::finish_refusals`], nul dans tout test) : jamais de
+    /// panique, jamais de compte de fils ou de référence faussé.
     pub fn thread_finished(&mut self, t: ThreadRef) -> bool {
-        // Un fil ne finit qu'une fois (relecture du jalon 1.5, processus,
-        // M7) : un double appel est vu par les tests aléatoires.
-        debug_assert_ne!(self.r(t.0 + T_STATE), TS_DONE, "fil fini deux fois");
-        debug_assert_ne!(self.r(self.r(t.0 + T_PROCESS) + P_THREADS), 0);
+        let p = self.r(t.0 + T_PROCESS);
+        if self.r(t.0 + T_STATE) == TS_DONE || self.r(p + P_THREADS) == 0 {
+            self.finish_refusals += 1;
+            return false;
+        }
         self.w(t.0 + T_STATE, TS_DONE);
         let end = self.r(t.0 + T_END_NOTIF);
         if end != 0 {
@@ -363,8 +376,7 @@ impl<M: Machine> Kernel<M> {
             self.signal(0, end, self.r(t.0 + T_END_BITS));
             self.release(end);
         }
-        let p = self.r(t.0 + T_PROCESS);
-        let left = self.r(p + P_THREADS).saturating_sub(1);
+        let left = self.r(p + P_THREADS) - 1;
         self.w(p + P_THREADS, left);
         if left == 0 && self.state(p) == PROCESS_RUNNING {
             self.start_dying(p, CAUSE_EXITED, 0);

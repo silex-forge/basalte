@@ -77,8 +77,7 @@ impl<M: Machine> Kernel<M> {
         if group != 0 && group != p {
             return Err(Error::AccessDenied);
         }
-        let b = Budget::new(time_ns, period_ns, self.wheels[cpu].now())
-            .ok_or(Error::InvalidArgument)?;
+        let b = Budget::new(time_ns, period_ns, self.ticks[cpu]).ok_or(Error::InvalidArgument)?;
         if self.state(p) != PROCESS_CREATED {
             return Err(Error::BadState);
         }
@@ -115,7 +114,7 @@ impl<M: Machine> Kernel<M> {
         let g = self.group_of(t);
         g != 0 && {
             let mut b = self.budget(g);
-            b.roll(self.wheels[cpu].now());
+            b.roll(self.ticks[cpu]);
             b.exhausted()
         }
     }
@@ -126,7 +125,7 @@ impl<M: Machine> Kernel<M> {
         let g = self.group_of(t);
         if g != 0 {
             let mut b = self.budget(g);
-            b.roll(self.wheels[cpu].now());
+            b.roll(self.ticks[cpu]);
             b.charge(ns);
             self.set_budget(g, b);
         }
@@ -166,7 +165,7 @@ impl<M: Machine> Kernel<M> {
         self.set_throttled(g, &q);
         if self.r(g + P_GROUP_DEADLINE) == 0 {
             let mut b = self.budget(g);
-            b.roll(self.wheels[cpu].now());
+            b.roll(self.ticks[cpu]);
             self.group_wheel_insert(cpu, g, b.end_tick);
         }
     }
@@ -199,12 +198,13 @@ impl<M: Machine> Kernel<M> {
     /// `tick` : un groupe rechargé rend ses fils mis de côté à la file du
     /// cœur, au plus [`REFILL_STEP`] fils et [`REFILL_STEP`] groupes échus
     /// pour tout ce battement (le reste au battement suivant) ; un groupe encore épuisé (dette d'un
-    /// dépassement) attend la fin de sa nouvelle période.
-    pub(crate) fn refill_groups(&mut self, cpu: usize, tick: u64) {
+    /// dépassement) attend la fin de sa nouvelle période. Vrai si la roue
+    /// s'est arrêtée à sa borne : des groupes échus attendent encore.
+    pub(crate) fn refill_groups(&mut self, cpu: usize, tick: u64) -> bool {
         let mut wheel = core::mem::take(&mut self.group_wheels[cpu]);
         // Groupes échus chaînés par leur lien de roue, libre une fois sortis.
         let mut due = 0u64;
-        wheel.advance(&mut GroupLinks(self), tick, REFILL_STEP, |l, g| {
+        let stopped = wheel.advance(&mut GroupLinks(self), tick, REFILL_STEP, |l, g| {
             l.0.w(g + P_GROUP_WHEEL_NEXT, due);
             due = g;
         });
@@ -259,5 +259,6 @@ impl<M: Machine> Kernel<M> {
             self.w(g + P_GROUP_WHEEL_NEXT, 0);
             self.group_wheel_insert(cpu, g, tick + 1);
         }
+        stopped
     }
 }

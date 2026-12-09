@@ -2216,8 +2216,10 @@ client avant 1.6.
     autre `Created` (`BadState`) ; un `Created` ne reçoit de poignées que
     par `grant` et ne le redevient jamais, donc aucun cycle ne se forme
     (la poignée de soi, hors du compte, reste permise). M7,
-    `thread_finished` vérifie en mise au point qu'un fil ne finit qu'une
-    fois.
+    `thread_finished` vérifie qu'un fil ne finit qu'une fois : en mise au
+    point d'abord, puis (0.4.73, re-relecture) dans tous les profils, un
+    second appel refusé sans rien décompter ni rendre et compté
+    (`finish_refusals`, nul dans tout test).
   - *Ordonnancement et démontage* (0.4.70, relecture processus) : M1,
     `PICK_STEP` borne un appel de `thread_pick`, pas une décision ;
     commentaire corrigé, et `run_next` rend le verrou et ouvre une fenêtre
@@ -2241,6 +2243,29 @@ client avant 1.6.
     documenté (`walk`, plan). M6, la règle « aucune invalidation après une
     faute » cite le SDM (4.10.2.3, 4.10.3.1). M7, tests ajoutés (coupe
     sans `MANAGE`, table pleine, mémoire scellée en partie qui meurt).
+  - *Re-relecture des corrections* (0.4.73) : `lib/` N2, la roue des
+    échéances (ou celle des groupes) arrêtée à sa borne n'était pas vue
+    du répartiteur, qui se reposait avec des échus en attente :
+    `thread_tick` et `refill_groups` rendent leur arrêt, `serve_tick` le
+    joint à l'état du démontage ; les budgets lisent le dernier battement
+    servi (`Kernel::ticks`) et non l'horloge de la roue, en retard quand
+    elle s'arrête. Noyau N1, après l'écriture de `SPEC_CTRL`, `eax`,
+    `ecx` et `edx` n'étaient remis à zéro que par le bloc IBPB ou la
+    boucle de purge : un noyau de développement paniquait en IBRS
+    classique sans l'un ni l'autre (AMD sans `IBPB_BRTYPE`, Intel avec
+    `BHI_CTRL` sans `ARCH_CAPABILITIES`) ; remise à zéro après le label
+    commun, scénario `spec-ibrs-hw`. Noyau N2, la boucle de purge de
+    l'historique des branches manquait au chemin des piles de secours
+    venu de l'anneau 3 (latent tant qu'une NMI y est fatale) : une seule
+    macro, appelée sur les deux chemins. Durcissements : l'alias de la page
+    des paramètres d'entrée dans la projection physique passe en lecture
+    seule une fois écrite (fin d'`entry::init`, contrôlé) ; le chargeur
+    porte la marque `SILEX-TEST-BUILD` quand il est compilé avec une
+    fonctionnalité de test, `dist` la refuse dans les deux binaires, et
+    il annonce un noyau de test (`boot: test kernel`). Scénarios `nmi-*`
+    sans KVM : la NMI de l'hôte tombait toujours dans l'anneau 0 (la
+    ligne atteint l'hôte pendant l'appel qui l'écrit) ; le noyau de test
+    ignore une NMI de l'anneau 0 et l'hôte en envoie jusqu'à six.
   - *Pages de l'arène jamais remises à zéro* (0.4.0) : une plage dérivée
     pour un pilote, rendue puis dérivée pour un autre, montrait les
     tampons du premier. Décision : toute dérivation depuis la racine de

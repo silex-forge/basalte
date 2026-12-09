@@ -424,6 +424,10 @@ pub struct Kernel<M> {
     /// Roue des échéances de chaque cœur (fils en attente avec échéance,
     /// tenus par la liste d'attente de leur notification ou de leur clé).
     pub(crate) wheels: [silex_sched::Wheel; CPUS],
+    /// Dernier battement servi de chaque cœur ([`Kernel::thread_tick`]) :
+    /// l'horloge des budgets. Celle de la roue peut rester en retard quand
+    /// elle s'arrête à sa borne (re-relecture du jalon 1.5, N2).
+    pub(crate) ticks: [u64; CPUS],
     /// Roue des groupes de budget de chaque cœur : un groupe qui a des fils
     /// mis de côté y attend la fin de sa période (`P_GROUP_*`).
     pub(crate) group_wheels: [silex_sched::Wheel; CPUS],
@@ -447,6 +451,9 @@ pub struct Kernel<M> {
     /// Fils mis de côté à leur élection, par cœur
     /// ([`Kernel::thread_late_set_asides`]).
     pub(crate) late_set_asides: [u64; CPUS],
+    /// Fins de fil refusées parce que le fil avait déjà fini
+    /// ([`Kernel::thread_finished`]) : nul sans défaut du noyau.
+    pub(crate) finish_refusals: u64,
 }
 
 /// Cœurs servis (un seul jusqu'au jalon 1.8, qui l'élève sans autre
@@ -480,6 +487,7 @@ impl<M: Machine> Kernel<M> {
             outstanding: 0,
             queues: [const { silex_sched::RunQueues::new() }; CPUS],
             wheels: [const { silex_sched::Wheel::new() }; CPUS],
+            ticks: [0; CPUS],
             group_wheels: [const { silex_sched::Wheel::new() }; CPUS],
             reaping: [0; CPUS],
             dying: [0; CPUS],
@@ -488,6 +496,7 @@ impl<M: Machine> Kernel<M> {
             reap_memory_turn: [true; CPUS],
             reap_steps: [0; CPUS],
             late_set_asides: [0; CPUS],
+            finish_refusals: 0,
         };
         k.w(
             root + META,

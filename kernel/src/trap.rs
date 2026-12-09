@@ -407,7 +407,8 @@ pub fn kind_of(vector: u8) -> VectorKind {
 /// déjà sur la vue du noyau. Toutes trois sont fatales, sauf, avec
 /// `selftest-nmi` (scénario `nmi-user`), une NMI venue de l'anneau 3 :
 /// avec `AC` levé dans l'interrompu (la sonde), décrite et QEMU arrêté en
-/// succès ; sans, décrite et reprise (la sonde n'était pas sur le cœur).
+/// succès ; sans, décrite et reprise (la sonde n'était pas sur le cœur) ;
+/// venue de l'anneau 0, ignorée.
 pub extern "sysv64" fn ist_trap(frame: &mut TrapFrame) {
     #[cfg(feature = "selftest-nmi")]
     if frame.vector == 2 && frame.cs & 3 == 3 {
@@ -424,6 +425,13 @@ pub extern "sysv64" fn ist_trap(frame: &mut TrapFrame) {
             crate::exit::exit_qemu(crate::exit::ExitCode::Success);
         }
         crate::println!("nmi: taken in ring 3 without ac");
+        return;
+    }
+    // Même autotest : une NMI de l'hôte tombée dans l'anneau 0 (appel en
+    // cours, battement) est ignorée sans rien toucher (pas même le port
+    // série, dont le verrou peut être tenu) ; l'hôte en envoie d'autres.
+    #[cfg(feature = "selftest-nmi")]
+    if frame.vector == 2 {
         return;
     }
     fatal(frame)

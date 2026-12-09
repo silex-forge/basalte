@@ -786,6 +786,23 @@ pub fn non_ram_check(regions: &[MemoryRegion], truncated: bool, addr: u64) -> No
     }
 }
 
+/// Marque d'un binaire de test (`SILEX-TEST-BUILD: `) gardée à l'envers :
+/// le chargeur qui la cherche ne la porte pas lui-même (`cargo xtask dist`
+/// la refuse dans le chargeur comme dans le noyau).
+const TEST_BUILD_MARK_REVERSED: &[u8] = b" :DLIUB-TSET-XELIS";
+
+/// Le binaire `image` porte-t-il la marque d'une construction de test
+/// (noyau ou chargeur compilé avec une fonctionnalité de test) ? Le
+/// chargeur l'annonce (`boot: test kernel`) avant de lancer le noyau.
+pub fn is_test_build(image: &[u8]) -> bool {
+    let n = TEST_BUILD_MARK_REVERSED.len();
+    image.windows(n).any(|w| {
+        w.iter()
+            .zip(TEST_BUILD_MARK_REVERSED.iter().rev())
+            .all(|(a, b)| a == b)
+    })
+}
+
 #[cfg(test)]
 extern crate std;
 
@@ -793,6 +810,19 @@ extern crate std;
 mod tests {
     use super::MemoryKind::*;
     use super::*;
+
+    #[test]
+    fn a_test_build_is_recognised_by_its_mark_anywhere() {
+        assert!(is_test_build(
+            b"\x7fELF..SILEX-TEST-BUILD: debug syscalls.."
+        ));
+        assert!(is_test_build(b"SILEX-TEST-BUILD: "));
+        assert!(!is_test_build(b"\x7fELF..SILEX-TEST-BUILD .."));
+        assert!(!is_test_build(b"SILEX-TEST-BUILD:"));
+        assert!(!is_test_build(b""));
+        // La marque n'est pas écrite à l'endroit dans le code qui la cherche.
+        assert!(!TEST_BUILD_MARK_REVERSED.starts_with(b"SILEX"));
+    }
 
     fn region(start: u64, page_count: u64, kind: MemoryKind) -> MemoryRegion {
         MemoryRegion {

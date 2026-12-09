@@ -196,6 +196,34 @@ global_asm!(
     "xor eax, eax",
     ".endif",
     ".endm",
+    // Purge de l'historique des branches (Intel, « Branch History
+    // Injection » ; séquence `clear_bhb_loop` de Linux,
+    // `arch/x86/entry/entry_64.S`, 5 × 5 dans sa version actuelle) ;
+    // laisse `eax` et `ecx` nuls. Toute entrée depuis l'anneau 3 : chemin
+    // commun et piles de secours (re-relecture du jalon 1.5, N2).
+    ".macro silex_clear_bhb",
+    "mov ecx, 5",
+    "call 7f",
+    "jmp 9f",
+    ".p2align 6",
+    "7:",
+    "call 8f",
+    "ret",
+    ".p2align 6",
+    "8:",
+    "mov eax, 5",
+    "6:",
+    "jmp 10f",
+    "nop",
+    "10:",
+    "sub eax, 1",
+    "jnz 6b",
+    "sub ecx, 1",
+    "jnz 7b",
+    "ret",
+    "9:",
+    "lfence",
+    ".endm",
     ".macro silex_trap_entry hi, lo",
     ".p2align 4",
     "silex_trap_entry_\\hi\\()_\\lo:",
@@ -374,38 +402,18 @@ global_asm!(
     "mov eax, 1",
     "xor edx, edx",
     "wrmsr",
-    // `wrmsr` a laissé des valeurs du noyau dans `eax`, `ecx`, `edx`.
+    "12:",
+    // `wrmsr` (IBRS ou IBPB) a pu laisser des valeurs du noyau dans `eax`,
+    // `ecx`, `edx` : remises à zéro quel que soit le verdict (re-relecture
+    // du jalon 1.5, N1 : IBRS seul les laissait).
     "xor eax, eax",
     "xor ecx, ecx",
     "xor edx, edx",
-    "12:",
-    // Purge de l'historique des branches (Intel, « Branch History
-    // Injection » ; séquence `clear_bhb_loop` de Linux,
-    // `arch/x86/entry/entry_64.S`, 5 × 5 dans sa version actuelle), à
-    // chaque entrée depuis l'anneau 3 ; laisse `eax` et `ecx` nuls.
+    // Purge de l'historique des branches, à chaque entrée depuis
+    // l'anneau 3.
     "cmp qword ptr [{params} + {p_bhb}], 0",
     "je 5f",
-    "mov ecx, 5",
-    "call 7f",
-    "jmp 9f",
-    ".p2align 6",
-    "7:",
-    "call 8f",
-    "ret",
-    ".p2align 6",
-    "8:",
-    "mov eax, 5",
-    "6:",
-    "jmp 10f",
-    "nop",
-    "10:",
-    "sub eax, 1",
-    "jnz 6b",
-    "sub ecx, 1",
-    "jnz 7b",
-    "ret",
-    "9:",
-    "lfence",
+    "silex_clear_bhb",
     "5:",
     "silex_scrub_check",
     "cld",
@@ -517,8 +525,9 @@ global_asm!(
     // utilisateur = vue du noyau + 0x1000), rétabli à la sortie ; en IBRS
     // classique, `SPEC_CTRL` lu et gardé dans le mot libre du cadre, valeur
     // d'entrée écrite, rétabli à la sortie (une NMI peut tomber dans la
-    // fenêtre de sortie, valeur de sortie déjà écrite) ; IBPB si la trappe
-    // vient de l'anneau 3 et que le verdict le demande à chaque entrée.
+    // fenêtre de sortie, valeur de sortie déjà écrite) ; si la trappe vient
+    // de l'anneau 3, IBPB puis purge de l'historique des branches, selon le
+    // verdict, comme le chemin commun.
     ".p2align 4",
     "silex_trap_ist:",
     "clac",
@@ -563,11 +572,15 @@ global_asm!(
     "jz 23f",
     "lfence",
     "cmp qword ptr [{params} + {p_ibpb_entry}], 0",
-    "je 23f",
+    "je 25f",
     "mov ecx, {msr_pred_cmd}",
     "mov eax, 1",
     "xor edx, edx",
     "wrmsr",
+    "25:",
+    "cmp qword ptr [{params} + {p_bhb}], 0",
+    "je 23f",
+    "silex_clear_bhb",
     "23:",
     "silex_scrub",
     "silex_scrub_check",
@@ -1039,7 +1052,8 @@ pub fn prepare_views() {
 }
 
 /// Prépare la zone d'entrée du cœur 0 et `syscall` d'après le verdict de
-/// `features` : page des paramètres d'entrée (en lecture seule), page
+/// `features` : page des paramètres d'entrée (en lecture seule, alias de la
+/// projection physique compris une fois écrite), page
 /// d'entrée (bloc sous `GS`, pile d'entrée), `TSS.RSP0`, GDT et TSS dans
 /// une page en lecture seule, IDT dans la sienne, MSR de `syscall` ; tables
 /// isolées : racine du noyau en paire alignée, pages du noyau non globales
@@ -1107,6 +1121,14 @@ pub fn init() {
     }
     if kpti {
         isolate(gdt, idt, params_frame, entry);
+    }
+    // Plus aucune écriture : l'alias de la page des paramètres passe en
+    // lecture seule, comme une page scellée ; un défaut d'écriture du
+    // noyau ne peut plus couper les protections (re-relecture du jalon
+    // 1.5, remarque). Contrôlé sur les tables actives.
+    vmm::seal_kernel_frame(PhysAddr::new(params_frame));
+    if crate::physmap::is_writable(takeover::active_root(), alias(params_frame), 8) {
+        panic!("entry: parameters alias still writable");
     }
 }
 

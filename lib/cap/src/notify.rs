@@ -197,13 +197,17 @@ impl<M: Machine> Kernel<M> {
 
     /// Sert les échéances du cœur `cpu` jusqu'au battement `tick` compris :
     /// chaque fil échu reprend avec `TimedOut`, au plus [`WAKE_STEP`] par
-    /// appel (le reste à l'appel suivant, dans l'ordre de la roue).
-    pub fn thread_tick(&mut self, cpu: usize, tick: u64) {
+    /// appel (le reste à l'appel suivant, dans l'ordre de la roue) ; puis
+    /// les recharges des budgets. `tick` devient l'horloge des budgets du
+    /// cœur. Vrai si une roue s'est arrêtée à sa borne : du travail échu
+    /// attend encore.
+    pub fn thread_tick(&mut self, cpu: usize, tick: u64) -> bool {
+        self.ticks[cpu] = self.ticks[cpu].max(tick);
         let mut wheel = core::mem::take(&mut self.wheels[cpu]);
         // Fils échus chaînés par leur lien de roue, libre une fois sortis
         // (échéance effacée : `leave_wheel` ne les retire plus).
         let mut expired = 0u64;
-        wheel.advance(self, tick, WAKE_STEP, |k, t| {
+        let stopped = wheel.advance(self, tick, WAKE_STEP, |k, t| {
             k.w(t + T_WHEEL_NEXT, expired);
             k.w(t + T_DEADLINE, 0);
             expired = t;
@@ -219,19 +223,23 @@ impl<M: Machine> Kernel<M> {
                 self.end_wait(cpu, t, Error::TimedOut.code(), 0);
             }
         }
-        self.refill_groups(cpu, tick);
+        let refills_left = self.refill_groups(cpu, tick);
+        stopped || refills_left
     }
 
     /// Battement du cœur `cpu` (minuterie ou décision de l'ordonnanceur) :
     /// échéances et recharges jusqu'à `tick` ([`Kernel::thread_tick`]),
     /// puis un pas borné du démontage ([`REAP_STEP`] unités). Servi à chaque
     /// battement, même quand le fil courant reprend sans élection : un fil
-    /// qui calcule sans appel n'arrête pas le démontage. Vrai s'il en reste.
+    /// qui calcule sans appel n'arrête pas le démontage. Vrai s'il reste du
+    /// travail échu (démontage, échéances ou recharges arrêtées à leur
+    /// borne) : le cœur ne doit pas se reposer.
     ///
     /// [`REAP_STEP`]: crate::REAP_STEP
     pub fn serve_tick(&mut self, cpu: usize, tick: u64) -> bool {
-        self.thread_tick(cpu, tick);
-        self.reap(cpu, crate::REAP_STEP)
+        let ticks_left = self.thread_tick(cpu, tick);
+        let reap_left = self.reap(cpu, crate::REAP_STEP);
+        ticks_left || reap_left
     }
 
     /// Fin de l'attente du fil `t` : sorti de la liste d'attente et de la
