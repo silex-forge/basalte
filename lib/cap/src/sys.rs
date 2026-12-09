@@ -92,16 +92,20 @@ impl<M: Machine> Kernel<M> {
         }
     }
 
-    /// `object_destroy(h)` (4), `MANAGE` : vide toutes les poignées de
-    /// l'objet, dans toutes les tables ; un processus est tué. Ce que le
+    /// `object_destroy(h)` (4), `MANAGE` : révoque toutes les poignées de
+    /// l'objet, dans toutes les tables (aucune n'est plus trouvée au
+    /// retour ; au plus [`DESTROY_STEP`] vidées par l'appel, le reste par
+    /// la liste de travail du démontage) ; un processus est tué. Ce que le
     /// noyau tient encore (projections, dérivées) garde l'objet en vie.
+    ///
+    /// [`DESTROY_STEP`]: crate::DESTROY_STEP
     pub fn sys_object_destroy(&mut self, caller: &ProcessRef, h: u64) -> Result<(), Error> {
         let caller = self.live(caller)?;
         let cap = self.find(caller, h)?;
         if !cap.rights.contains(Rights::MANAGE) {
             return Err(Error::AccessDenied);
         }
-        self.close_all(cap.object);
+        self.revoke(cap.object);
         if cap.otype == ObjectType::Process {
             self.start_dying(cap.object, CAUSE_KILLED, EXIT_KILLED);
         }

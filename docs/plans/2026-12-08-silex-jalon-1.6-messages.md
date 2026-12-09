@@ -59,12 +59,12 @@ table de poignées pour un transfert, débitée au receveur.
   doit refaire ce contrôle (ou prouver qu'il est inutile), et
   `copy_handle`, public et sans ce contrôle, ne doit servir qu'à
   l'autotest et aux tests.
-- **`object_destroy` à travail non borné** : il vide toutes les poignées
-  de l'objet en un appel (`close_all`), travail proportionnel à leur
-  nombre (borné par les quotas de leurs détenteurs, pas par une
-  constante). La révocation par étiquette (`endpoint_revoke`, N15)
-  parcourt elle aussi des poignées : les deux se font par pas, avec
-  reprise (`WouldBlock`) ou travail confié au démontage.
+- **Révocation par pas** : `object_destroy` est borné depuis 0.5.3 (au
+  plus `DESTROY_STEP` poignées par appel, objet marqué `FLAG_REVOKING`,
+  le reste par la liste `revoking` du démontage). La révocation par
+  étiquette (`endpoint_revoke`, N15) parcourt elle aussi des poignées :
+  elle reprend ce chemin (marque des cases visées, travail confié au
+  démontage) au lieu d'un parcours en un appel.
 
 ## Décisions
 

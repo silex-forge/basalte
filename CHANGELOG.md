@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.5.3 — 2026-12-09 · « object_destroy borné »
+
+- `object_destroy` ne vide plus toutes les poignées de l'objet en un appel : au plus `DESTROY_STEP` (64). L'objet est marqué `FLAG_REVOKING` : aucune de ses poignées n'est plus trouvée (`InvalidHandle` dans toutes les tables) dès le retour de l'appel, et il n'entre pas dans la liste d'attente. Le reste passe par une nouvelle liste de la liste de travail du démontage (`revoking`, chaînée par `PENDING`), une poignée par unité, servie tour à tour avec les mémoires mortes et les processus mourants (`reap_turn` remplace `reap_memory_turn`). La dernière poignée vidée, la fin de l'objet entre dans la liste d'attente (elle tient lieu des fins sautées pendant la révocation). Un processus détruit est tué aussitôt, comme avant.
+- Mesure des coûts (`quota-exhaust`) : la destruction compte l'appel et la liste de travail qui vide le reste (sans elle, les 937 cases encore prises manquaient au tour suivant : `panic: caps: cost: lookup failed`) ; toujours 3 ns par poignée sous KVM.
+- Le démontage d'un fil garde `close_all` : une poignée de fil ne porte que `READ` et n'est jamais copiée, une seule au plus.
+- Tests de l'hôte et Miri (étapes dédiées `miri-cap-destroy` et `miri-cap-revoke`) : objet tenu par 2 × 64 + 11 poignées dans deux tables, détenteur tué à mi-révocation ; processus détruit parmi 1024 poignées dont le démontage finit avant la révocation, tenu par une référence du noyau. Mutations : appel non borné, poignées en révocation encore trouvées, fin non remise en attente après la révocation (`maybe_dead` au lieu de `schedule`) : tuées ; liste d'attente ouverte aux objets en révocation : tuée par deux tests existants.
+- Documentation : référence (`object_destroy`), guide du développeur (figure 7), conception (coûts, écart corrigé), plans des jalons 1.5 et 1.6 (le point n'est plus renvoyé).
+
 ## 0.5.2 — 2026-12-09 · « Démarrage sous 100 ms »
 
 - Contrôle de démarrage de la minuterie à 1 kHz (`silex_apic::CHECK_HZ`) : dix battements au compte tiré du même étalonnage que celui du battement (dix fois plus petit), 10 ms attendues, jugés en µs entre 8 000 et 15 000 (mêmes tolérances relatives que les 80 à 150 ms d'avant), jusqu'à 20 fenêtres (5 avant) ; puis `timer::arm` réarme la minuterie à 100 Hz. Ligne `timer: 10 ticks at 1000 Hz in <n> us`. Étalonnage inchangé.

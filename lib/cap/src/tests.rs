@@ -621,6 +621,120 @@ fn destroying_an_endpoint_held_in_two_tables_empties_both_and_refunds_everything
     assert_eq!((k.account(&root), k.machine.free_frames()), start);
 }
 
+/// `object_destroy` borné (constat de la clôture du jalon 1.5) : un objet
+/// tenu par plus de poignées que [`DESTROY_STEP`] n'en voit vider qu'au plus
+/// autant par l'appel ; toutes sont pourtant refusées aussitôt, et le reste
+/// est vidé par pas par la liste de travail du démontage, dans toutes les
+/// tables, jusqu'à la mort de l'objet et au remboursement des comptes. Un
+/// détenteur qui meurt pendant la révocation vide ses cases lui-même.
+#[test]
+fn object_destroy_empties_at_most_a_step_of_handles_and_the_work_list_the_rest() {
+    for kill_holder in [false, true] {
+        let mut k = kernel(256);
+        let root = k.root();
+        let start = (k.account(&root), k.machine.free_frames());
+        let child = k.sys_process_create(&root, 64, 1, 0, 0).unwrap();
+        let child_p = k.process_of(&root, child).unwrap();
+        let e = k.sys_endpoint_create(&root).unwrap();
+        let obj = k.lookup(&root, e).unwrap().object;
+        let extra = 2 * DESTROY_STEP + 10;
+        let mut here = Vec::from([e]);
+        let mut there = Vec::new();
+        for i in 0..extra {
+            // Quelques copies dans la table de la racine (une page de plus
+            // y resterait prise), les autres dans celle de l'enfant.
+            if i < 6 {
+                here.push(k.sys_handle_duplicate(&root, e, SEND, 0, 0).unwrap());
+            } else {
+                let h = k.copy_handle(&root, e, &child_p, SEND).unwrap();
+                there.push(u64::from(h.raw()));
+            }
+        }
+        let total = extra + 1;
+        assert_eq!(k.count(obj), total);
+        let steps_before = k.reap_steps(0);
+        k.sys_object_destroy(&root, e).unwrap();
+        // Travail borné : au plus `DESTROY_STEP` poignées vidées par l'appel.
+        assert_eq!(k.count(obj), total - DESTROY_STEP);
+        // Mais aucune n'est plus utilisable, dans aucune table.
+        for &h in &here {
+            assert_eq!(k.lookup(&root, h), Err(Error::InvalidHandle));
+            assert_eq!(k.sys_handle_close(&root, h), Err(Error::InvalidHandle));
+            assert_eq!(
+                k.sys_handle_duplicate(&root, h, SEND, 0, 0),
+                Err(Error::InvalidHandle)
+            );
+            assert_eq!(k.sys_object_destroy(&root, h), Err(Error::InvalidHandle));
+        }
+        for &h in &there {
+            assert_eq!(k.lookup(&child_p, h), Err(Error::InvalidHandle));
+        }
+        check(&k, &[&root, &child_p]);
+        if kill_holder {
+            // Le détenteur meurt à mi-révocation : son démontage retire ses
+            // cases de la liste de l'objet, qui reste dans la liste de travail.
+            k.sys_object_destroy(&root, child).unwrap();
+        }
+        // Le reste par pas de la liste de travail.
+        let mut steps = 0;
+        while k.reap(0, REAP_STEP) {
+            steps += 1;
+            check(&k, &[&root, &child_p]);
+        }
+        assert!(steps >= 1, "vidé en plusieurs pas");
+        assert!(k.reap_steps(0) > steps_before);
+        if !kill_holder {
+            k.sys_handle_close(&root, child).unwrap();
+        }
+        k.put(child_p);
+        settle(&mut k);
+        assert_eq!(
+            (k.account(&root), k.machine.free_frames()),
+            start,
+            "{kill_holder}"
+        );
+    }
+}
+
+/// Un processus détruit par une poignée parmi plus de [`DESTROY_STEP`] :
+/// tué aussitôt, ses poignées révoquées par pas, puis mort et rendu. Son
+/// démontage (quelque 700 unités, surtout le parcours du répertoire et des
+/// tables) finit avant la révocation (1024 poignées) : sa fin, sautée
+/// pendant la révocation, est due à la dernière poignée, même tenu par une
+/// référence du noyau.
+#[test]
+fn destroying_a_process_with_many_handles_kills_it_at_once_and_revokes_by_steps() {
+    let mut k = kernel(512);
+    let root = k.root();
+    let start = (k.account(&root), k.machine.free_frames());
+    let holder = k.sys_process_create(&root, 128, 1, 0, 0).unwrap();
+    let holder_p = k.process_of(&root, holder).unwrap();
+    let child = k.sys_process_create(&root, 8, 1, 0, 0).unwrap();
+    let child_p = k.process_of(&root, child).unwrap();
+    let c = child_p.0;
+    let copies: Vec<u64> = (0..16 * DESTROY_STEP)
+        .map(|_| u64::from(k.copy_handle(&root, child, &holder_p, 0).unwrap().raw()))
+        .collect();
+    k.sys_object_destroy(&root, child).unwrap();
+    assert!(k.state(c) >= PROCESS_DYING, "tué par l'appel");
+    assert_eq!(k.count(c), 15 * DESTROY_STEP + 1);
+    for &h in &copies {
+        assert_eq!(k.lookup(&holder_p, h), Err(Error::InvalidHandle));
+    }
+    check(&k, &[&root, &holder_p]);
+    while k.reap(0, REAP_STEP) {
+        if k.r(c + P_REAP_PHASE) == process::PHASE_DONE {
+            assert!(k.count(c) > 0, "démontage fini avant la révocation");
+        }
+    }
+    assert_eq!(k.state(c), PROCESS_DEAD, "fin due à la dernière poignée");
+    k.put(child_p);
+    k.sys_handle_close(&root, holder).unwrap();
+    k.put(holder_p);
+    settle(&mut k);
+    assert_eq!((k.account(&root), k.machine.free_frames()), start);
+}
+
 #[test]
 fn an_object_held_elsewhere_keeps_its_dead_creator_account_alive() {
     let mut k = kernel(64);

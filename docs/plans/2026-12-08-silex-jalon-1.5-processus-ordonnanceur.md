@@ -990,7 +990,8 @@ et entrée 0.5.0 de `CHANGELOG.md`.
   mémoire utilisateur, 1.6) ; contrôle de `process_grant` (pas de poignée
   vers un autre `Created`) à refaire pour le transfert de poignées par
   message (1.6) ; `object_destroy`, qui vide toutes les poignées de
-  l'objet en un appel (1.6, avec la révocation par étiquette) ;
+  l'objet en un appel (renvoyé au jalon 1.6, corrigé avant la fusion en
+  0.5.3 : au plus 64 par appel, le reste par le démontage) ;
   démarrage jusqu'au premier processus en 144 ms au lieu de 100 et
   archive `dist` dont l'`init` de test s'arrête à sa première ligne
   (renvoyés au jalon 1.7, corrigés avant la fusion : `init` de

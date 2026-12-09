@@ -46,7 +46,7 @@ mod thread;
 pub use aspace::Status;
 pub use futex::FutexWake;
 pub use notify::{Blocker, NO_DEADLINE, SIGNAL_SKIP, WAKE_STEP, Waited};
-pub use process::{End, REAP_STEP, START_STEP};
+pub use process::{DESTROY_STEP, End, REAP_STEP, START_STEP};
 pub use thread::{AfterCall, PICK_STEP, REFILL_STEP, THREAD_FRAME_BYTES, ThreadRef};
 
 /// Ce que le noyau fournit : mémoire physique, trames, l'invalidation de
@@ -131,6 +131,10 @@ pub mod layout {
 
     /// Drapeau : l'objet est dans la liste d'attente.
     pub const FLAG_PENDING: u64 = 1 << 48;
+    /// Drapeau : `object_destroy` révoque les poignées de l'objet, par pas ;
+    /// aucune n'est plus trouvée, l'objet est dans la liste de révocation
+    /// (chaînée par `PENDING`) et n'entre pas dans la liste d'attente.
+    pub const FLAG_REVOKING: u64 = 1 << 49;
     /// Drapeau d'une `Memory` source (anonyme, ou elle-même) : scellée,
     /// plus jamais projetée en écriture.
     pub const FLAG_SEALED: u64 = 1 << 50;
@@ -441,9 +445,15 @@ pub struct Kernel<M> {
     /// d'arrivée, relecture du jalon 1.5, processus, M2).
     pub(crate) reaping_tail: [u64; CPUS],
     pub(crate) dying_tail: [u64; CPUS],
-    /// Vrai : le prochain pas du démontage du cœur va à une mémoire morte
-    /// (s'il y en a) ; alterné avec les processus mourants.
-    pub(crate) reap_memory_turn: [bool; CPUS],
+    /// Objets détruits dont des poignées restent à vider (`FLAG_REVOKING`),
+    /// chaînés par `PENDING`, révoqués par pas avec le démontage ; et leur
+    /// queue.
+    pub(crate) revoking: [u64; CPUS],
+    pub(crate) revoking_tail: [u64; CPUS],
+    /// Genre servi par le prochain pas du démontage du cœur : 0 mémoire
+    /// morte, 1 processus mourant, 2 révocation ; tour à tour, un genre
+    /// vide passé.
+    pub(crate) reap_turn: [u8; CPUS],
     /// Pas de la liste de travail servis par chaque cœur (appels de
     /// [`Kernel::reap`] qui ont servi au moins une unité), lus par
     /// `system_stats`.
@@ -493,7 +503,9 @@ impl<M: Machine> Kernel<M> {
             dying: [0; CPUS],
             reaping_tail: [0; CPUS],
             dying_tail: [0; CPUS],
-            reap_memory_turn: [true; CPUS],
+            revoking: [0; CPUS],
+            revoking_tail: [0; CPUS],
+            reap_turn: [0; CPUS],
             reap_steps: [0; CPUS],
             late_set_asides: [0; CPUS],
             finish_refusals: 0,
@@ -783,8 +795,10 @@ impl<M: Machine> Kernel<M> {
     }
 
     /// Met `obj` dans la liste d'attente (une seule fois).
+    /// Un objet en révocation n'y entre pas : sa fin attend la dernière de
+    /// ses poignées ([`Kernel::revoke_step`]), qui l'y met.
     pub(crate) fn schedule(&mut self, obj: u64) {
-        if self.flags(obj) & FLAG_PENDING == 0 {
+        if self.flags(obj) & (FLAG_PENDING | FLAG_REVOKING) == 0 {
             self.set_flag(obj, FLAG_PENDING, true);
             self.w(obj + PENDING, self.pending);
             self.pending = obj;
@@ -880,6 +894,11 @@ impl<M: Machine> Kernel<M> {
             .ok_or(Error::InvalidHandle)?;
         let object = self.r(slot + S_OBJECT);
         if object == 0 || self.r(slot + S_GEN) & 0xFFFF_FFFF != u64::from(h.generation()) {
+            return Err(Error::InvalidHandle);
+        }
+        // Objet détruit dont la révocation n'est pas finie : poignée déjà
+        // morte, dans toutes les tables.
+        if self.flags(object) & FLAG_REVOKING != 0 {
             return Err(Error::InvalidHandle);
         }
         let rights = self.r(slot + S_RIGHTS);
@@ -1070,7 +1089,8 @@ impl<M: Machine> Kernel<M> {
         }
     }
 
-    /// Vide toutes les poignées de `obj`, dans toutes les tables.
+    /// Vide toutes les poignées de `obj`, dans toutes les tables : pour un
+    /// fil seulement, qui n'en a qu'une au plus (`READ`, jamais copiée).
     pub(crate) fn close_all(&mut self, obj: u64) {
         loop {
             let slot = self.r(obj + HANDLES);
@@ -1079,6 +1099,56 @@ impl<M: Machine> Kernel<M> {
             }
             self.remove_slot(slot);
         }
+    }
+
+    /// Révoque toutes les poignées de `obj`, dans toutes les tables, à
+    /// travail borné : aucune n'est plus trouvée dès l'appel
+    /// (`FLAG_REVOKING`), au plus [`DESTROY_STEP`] sont vidées ici, le reste
+    /// par pas de la liste de travail du démontage du cœur 0 (un seul cœur
+    /// jusqu'au jalon 1.8).
+    ///
+    /// [`DESTROY_STEP`]: crate::DESTROY_STEP
+    /// Sans poignée ou déjà en révocation : rien à faire.
+    pub(crate) fn revoke(&mut self, obj: u64) {
+        if self.r(obj + HANDLES) == 0 || self.flags(obj) & FLAG_REVOKING != 0 {
+            return;
+        }
+        // Le lien `PENDING` sert à la liste de révocation : jamais en même
+        // temps que la liste d'attente (un objet tenu n'y est pas).
+        debug_assert_eq!(self.flags(obj) & FLAG_PENDING, 0);
+        self.set_flag(obj, FLAG_REVOKING, true);
+        if !self.revoke_step(obj, crate::DESTROY_STEP) {
+            self.w(obj + PENDING, 0);
+            let tail = self.revoking_tail[0];
+            if tail == 0 {
+                self.revoking[0] = obj;
+            } else {
+                self.w(tail + PENDING, obj);
+            }
+            self.revoking_tail[0] = obj;
+        }
+    }
+
+    /// Vide au plus `budget` poignées de `obj`, en révocation ; vrai s'il
+    /// n'en reste plus : la révocation est finie (lien et drapeau retirés)
+    /// et la fin de l'objet entre dans la liste d'attente (`end` ne fait
+    /// que ce qui est encore dû : elle tient lieu de `maybe_dead` et de
+    /// `maybe_done`, sautés pendant la révocation).
+    pub(crate) fn revoke_step(&mut self, obj: u64, budget: u64) -> bool {
+        for _ in 0..budget {
+            let slot = self.r(obj + HANDLES);
+            if slot == 0 {
+                break;
+            }
+            self.remove_slot(slot);
+        }
+        if self.r(obj + HANDLES) != 0 {
+            return false;
+        }
+        self.w(obj + PENDING, 0);
+        self.set_flag(obj, FLAG_REVOKING, false);
+        self.schedule(obj);
+        true
     }
 
     /// Copie dans la table de `to` la poignée `raw` de `from`, réduite à

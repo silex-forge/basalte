@@ -30,6 +30,11 @@ use crate::{Cap, Error, Kernel, Machine, ObjectType, ProcessRef, Rights, ThreadR
 /// Unités de démontage servies par pas (plan du jalon 1.5).
 pub const REAP_STEP: u64 = 64;
 
+/// Poignées vidées par appel d'`object_destroy` ; le reste est révoqué par
+/// la liste de travail du démontage (constat de la clôture du jalon 1.5 :
+/// travail proportionnel au nombre de poignées de l'objet).
+pub const DESTROY_STEP: u64 = 64;
+
 /// Fils garés rendus prêts par appel de `process_start`.
 pub const START_STEP: u64 = 64;
 
@@ -163,20 +168,35 @@ impl<M: Machine> Kernel<M> {
     }
 
     /// Sert au plus `budget` unités de la liste de travail du cœur `cpu`,
-    /// une unité à la fois, alternées entre mémoires mortes (un pas de leur
-    /// libération) et processus mourants (un pas de leur démontage),
-    /// chacune servie dans l'ordre d'arrivée ; vrai s'il en reste.
+    /// une unité à la fois, tour à tour entre mémoires mortes (un pas de
+    /// leur libération), processus mourants (un pas de leur démontage) et
+    /// objets détruits (une poignée révoquée), chacune servie dans l'ordre
+    /// d'arrivée ; vrai s'il en reste.
     pub fn reap(&mut self, cpu: usize, budget: u64) -> bool {
         let mut left = budget;
         while left > 0 {
-            let (mem, p) = (self.dying[cpu], self.reaping[cpu]);
-            if mem == 0 && p == 0 {
+            let (mem, p, obj) = (self.dying[cpu], self.reaping[cpu], self.revoking[cpu]);
+            let present = [mem != 0, p != 0, obj != 0];
+            let turn = usize::from(self.reap_turn[cpu]);
+            let Some(kind) = (0..3).map(|i| (turn + i) % 3).find(|&k| present[k]) else {
                 break;
-            }
-            let memory = mem != 0 && (p == 0 || self.reap_memory_turn[cpu]);
-            self.reap_memory_turn[cpu] = !memory;
+            };
+            self.reap_turn[cpu] = ((kind + 1) % 3) as u8;
             left -= 1;
-            if memory {
+            if kind == 2 {
+                // Suivant lu avant le pas : la fin de la révocation remet le
+                // lien à zéro (et peut le reprendre pour la liste d'attente).
+                let next = self.r(obj + PENDING);
+                if self.revoke_step(obj, 1) {
+                    self.revoking[cpu] = next;
+                    if next == 0 {
+                        debug_assert_eq!(self.revoking_tail[cpu], obj);
+                        self.revoking_tail[cpu] = 0;
+                    }
+                }
+                continue;
+            }
+            if kind == 0 {
                 // Suivant lu avant le pas, qui rend l'enregistrement à la
                 // fin ; un pas ne fait mourir aucune autre mémoire.
                 let next = self.r(mem + M_DYING_NEXT);
@@ -204,7 +224,7 @@ impl<M: Machine> Kernel<M> {
             self.reap_steps[cpu] += 1;
         }
         self.drain();
-        self.reaping[cpu] != 0 || self.dying[cpu] != 0
+        self.reaping[cpu] != 0 || self.dying[cpu] != 0 || self.revoking[cpu] != 0
     }
 
     /// Pas de la liste de travail servis par le cœur `cpu` (au moins une
@@ -246,7 +266,9 @@ impl<M: Machine> Kernel<M> {
         }
         let next = self.r(t + T_PROC_NEXT);
         // Les poignées d'abord : le fil reste tenu par sa file, son attente
-        // ou son processus jusqu'à sa fin ci-dessous.
+        // ou son processus jusqu'à sa fin ci-dessous. Une seule au plus (la
+        // poignée d'un fil ne porte que `READ`, jamais copiée) : travail
+        // borné.
         self.close_all(t);
         match self.r(t + T_STATE) {
             TS_QUEUED => {

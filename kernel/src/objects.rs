@@ -978,11 +978,15 @@ fn cost_round(k: &mut Kernel<KernelMachine>, tsc_hz: u64) -> (u64, u64, u64) {
             "cost: duplicate",
         );
     }
+    // Révocation entière : l'appel (au plus `DESTROY_STEP` poignées) puis
+    // la liste de travail du démontage, qui vide le reste (0.5.3) ; les
+    // cases reviennent à la table avant le tour suivant.
     let t0 = cpu::rdtsc();
     expect(
         k.sys_object_destroy(&root, made[0]).is_ok(),
         "cost: destroy",
     );
+    while k.reap(0, silex_cap::REAP_STEP) {}
     let destroy = ns(cpu::rdtsc() - t0, COPIES + 1);
     k.put(root);
     (create, lookup, destroy)

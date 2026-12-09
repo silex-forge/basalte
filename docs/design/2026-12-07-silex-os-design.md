@@ -229,7 +229,9 @@ ACPI (`READ`, `MAP`, jalon 1.7).
   `endpoint_revoke` (filtrer la liste par étiquette). Aucune poignée ne
   survit à son objet ; un objet peut donc être rendu dès sa mort.
 - *Coûts* : fermer, dupliquer, transférer : O(1). Détruire un objet :
-  O(poignées de l'objet), environ 20 ns chacune (mesuré au jalon 1.4,
+  O(1) par appel depuis 0.5.3 (au plus 64 poignées vidées, les autres
+  aussitôt refusées puis vidées par la liste de travail du démontage) ;
+  au total O(poignées de l'objet), environ 20 ns chacune (mesuré au jalon 1.4,
   consigné dans le journal). Révoquer par étiquette : O(poignées de
   l'`Endpoint`). Le noyau n'étant pas préemptible, ces coûts sont aussi
   des latences d'interruption ; chaque poignée étant payée par le quota de
@@ -2319,10 +2321,12 @@ client avant 1.6.
     premier appel qui écrit en mémoire utilisateur (`receive`). Contrôle
     de `process_grant` (aucune poignée vers un autre processus `Created`,
     0.4.69) → 1.6, à refaire pour le transfert de poignées par message.
-    `object_destroy` vide toutes les poignées de l'objet en un appel
+    `object_destroy` vidait toutes les poignées de l'objet en un appel
     (travail proportionnel à leur nombre, borné par les quotas des
-    détenteurs, pas par une constante) → 1.6, avec la révocation par
-    étiquette qui doit, elle aussi, parcourir des poignées par pas.
+    détenteurs, pas par une constante) ; corrigé en 0.5.3 : au plus
+    `DESTROY_STEP` (64) par appel, toutes refusées dès le retour
+    (`FLAG_REVOKING`), le reste par la liste de travail du démontage. La
+    révocation par étiquette (1.6) reprendra ce chemin.
     Démarrage jusqu'au premier processus : 144 ms sous KVM, au-dessus de
     la cible de 100 ms (100 ms d'autotest de la minuterie) ; corrigé en
     0.5.2 : contrôle de dix battements à 1 kHz (10 ms, mêmes tolérances
