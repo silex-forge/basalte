@@ -15,7 +15,7 @@
     <p class="brand">
       <a href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><path class="logo-stone" d="M5 22 10 9.5 20 6.5 26.5 14.5 23.5 25.5 11.5 27.5Z"/><path class="logo-spark" d="M25 1.5l1.3 3.4 3.4 1.3-3.4 1.3L25 10.9l-1.3-3.4-3.4-1.3 3.4-1.3z"/></svg>Silex</a>
       <span class="sub">Manuel</span>
-      <span class="version">0.4.73</span>
+      <span class="version">0.5.0</span>
     </p>
     <nav class="site-nav" aria-label="Pages du manuel">
       <ul>
@@ -61,19 +61,20 @@
 
       <section aria-labelledby="etat">
         <h2 id="etat">Où en est le projet</h2>
-        <p>Les <strong>jalons 1.1 à 1.4</strong>, premiers de la première étape (le noyau), sont terminés : la version 0.1.0 est publiée, les versions 0.2.5 (fin du jalon 1.2), 0.3.0 (fin du jalon 1.3), 0.4.0 (fin du jalon 1.4) et les autres sont locales. Concrètement, Silex sait aujourd'hui ceci :</p>
+        <p>Les <strong>jalons 1.1 à 1.5</strong>, premiers de la première étape (le noyau), sont terminés : la version 0.1.0 est publiée, les versions 0.2.5 (fin du jalon 1.2), 0.3.0 (fin du jalon 1.3), 0.4.0 (fin du jalon 1.4), 0.5.0 (fin du jalon 1.5) et les autres sont locales. Concrètement, Silex sait aujourd'hui ceci :</p>
         <ul>
           <li>Le chargeur UEFI de Silex démarre sous QEMU avec le micrologiciel OVMF. S'il trouve d'autres systèmes déclarés au micrologiciel, il affiche un menu texte et sait les lancer.</li>
           <li>Il charge le noyau, construit ses tables de pages et lui passe la main.</li>
           <li>Le noyau prend le contrôle du processeur, affiche sur le port série sa bannière, la mémoire utilisable, la confirmation que la moitié basse de l'espace d'adressage est retirée et le résultat de ses contrôles de la projection de la mémoire physique, puis arrête la machine virtuelle.</li>
           <li>Le noyau gère lui-même sa mémoire : il distribue les pages de mémoire physique libres, projette et retire des pages dans ses tables, et dispose d'un tas pour ses propres structures ; il éprouve tout cela à chaque démarrage (<samp>frames: … free of …</samp>, <samp>heap: ok</samp>).</li>
           <li>Le noyau attrape les exceptions du processeur et les décrit sur le port série (nom, adresse de l'instruction, code d'erreur, adresse fautive) au lieu de laisser la machine redémarrer ; il l'éprouve à chaque démarrage (<samp>traps: ok</samp>). Il lit et vérifie les tables ACPI du micrologiciel et prend en main le contrôleur d'interruptions de son processeur, dont la minuterie bat 100 fois par seconde (<samp>apic: x2apic, timer 100 Hz</samp>, <samp>timer: 10 ticks</samp>).</li>
-          <li>Le noyau a ses objets et ses capacités : un processus racine, des tables de poignées aux droits qui ne font que décroître, des mémoires, des espaces d'adressage, des vecteurs d'interruption, et un compte de pages pour chaque processus, qui paie tout ce qu'il crée. Ce sont encore des fonctions du noyau, éprouvées à chaque démarrage (<samp>caps: ok</samp>) : aucun processus ne s'exécute avant le jalon 1.5.</li>
+          <li>Le noyau a ses objets et ses capacités : un processus racine, des tables de poignées aux droits qui ne font que décroître, des mémoires, des espaces d'adressage, des vecteurs d'interruption, et un compte de pages pour chaque processus, qui paie tout ce qu'il crée. Elles sont éprouvées à chaque démarrage (<samp>caps: ok</samp>).</li>
+          <li>Depuis le jalon 1.5, le noyau exécute des processus en mode utilisateur : il charge un premier programme de test, <code>init</code>, depuis une image de démarrage, à une adresse tirée au hasard (<samp>user: init entered at … ms</samp>) ; <code>init</code> crée des processus et des fils, que le noyau fait alterner sur le processeur selon leur priorité et leur budget, qui s'attendent et se réveillent, et dont il démonte proprement ceux qui meurent ou fautent. Le noyau se protège des failles du processeur (Meltdown, Spectre et leurs suites) et l'annonce (<samp>cpu: kpti …</samp>, <samp>spec: …</samp>).</li>
           <li>Une suite de vérifications automatiques (formatage, lints, tests sur l'hôte, vérification de ce manuel, Miri, scénarios QEMU) se lance d'une seule commande.</li>
         </ul>
         <aside class="callout warning" aria-label="Attention">
           <p class="callout-title">Pas encore un système utilisable</p>
-          <p>Il n'y a ni bureau, ni terminal, ni processus utilisateur, ni pilote de disque. Silex n'a été exécuté que dans QEMU ; le matériel réel n'est pas pris en charge à ce stade.</p>
+          <p>Il n'y a ni bureau, ni terminal, ni pilote de disque ; les seuls processus sont ceux du programme de test, qui ne communiquent pas encore par messages (jalon 1.6). Silex n'a été exécuté que dans QEMU ; le matériel réel n'est pas pris en charge à ce stade.</p>
         </aside>
         <p>La feuille de route compte <strong>sept étapes</strong> : 1 le noyau (en cours), 2 les pilotes, 3 les fichiers et le terminal, 4 la bibliothèque standard de Rust, 5 le compilateur Rust sur Silex, 6 le bureau, 7 le réseau, le pare-feu et SSH. La fin de l'étape 5 (version 0.33.0) est le <strong>système minimal viable</strong> : Silex se construit lui-même, et le bureau est ensuite développé sur Silex. Détail dans le <a href="user.html#feuille-de-route">guide de l'utilisateur</a> et le <a href="dev.html#jalons">guide du développeur</a>.</p>
       </section>
@@ -128,13 +129,13 @@
             <rect class="box-dim" x="20" y="134" width="600" height="50" rx="6"/>
             <text x="36" y="156" class="title dim">init</text>
             <text x="36" y="174" class="small">premier processus, distribue les capacités</text>
-            <text x="604" y="164" class="small" text-anchor="end">prévu (jalon 1.7)</text>
+            <text x="604" y="164" class="small" text-anchor="end">de test (jalon 1.5) ; vrai : jalon 1.7</text>
             <line class="line-accent" x1="20" y1="196" x2="620" y2="196"/>
             <text x="620" y="191" class="small" text-anchor="end">frontière noyau / espace utilisateur</text>
             <rect class="box-accent" x="20" y="206" width="600" height="50" rx="6"/>
             <text x="36" y="228" class="title">Noyau</text>
-            <text x="36" y="246" class="small">aujourd'hui : processeur, mémoire du noyau, port série, arrêt</text>
-            <text x="604" y="236" class="accent" text-anchor="end">minimal</text>
+            <text x="36" y="246" class="small">aujourd'hui : mémoire, capacités, processus, fils, ordonnanceur</text>
+            <text x="604" y="236" class="accent" text-anchor="end">sans messages</text>
             <rect class="box-accent" x="20" y="266" width="600" height="50" rx="6"/>
             <text x="36" y="288" class="title">Chargeur UEFI</text>
             <text x="36" y="306" class="small">menu de démarrage, chargement du noyau, tables de pages</text>

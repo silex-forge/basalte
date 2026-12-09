@@ -15,7 +15,7 @@
     <p class="brand">
       <a href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><path class="logo-stone" d="M5 22 10 9.5 20 6.5 26.5 14.5 23.5 25.5 11.5 27.5Z"/><path class="logo-spark" d="M25 1.5l1.3 3.4 3.4 1.3-3.4 1.3L25 10.9l-1.3-3.4-3.4-1.3 3.4-1.3z"/></svg>Silex</a>
       <span class="sub">Manuel</span>
-      <span class="version">0.4.73</span>
+      <span class="version">0.5.0</span>
     </p>
     <nav class="site-nav" aria-label="Pages du manuel">
       <ul>
@@ -46,6 +46,15 @@
           </ol>
         </li>
         <li><a href="reference.html#erreurs-droits">Erreurs et droits du noyau</a></li>
+        <li><a href="reference.html#appels">Appels système</a>
+          <ol>
+            <li><a href="reference.html#cycle-processus">Cycle de vie d'un processus</a></li>
+            <li><a href="reference.html#budgets">Budgets de processeur</a></li>
+            <li><a href="reference.html#futex">Attente par adresse</a></li>
+            <li><a href="reference.html#pages-demande">Pages à la demande</a></li>
+            <li><a href="reference.html#sceau">Sceau</a></li>
+          </ol>
+        </li>
         <li><a href="reference.html#codes-sortie">Codes de sortie</a></li>
         <li><a href="reference.html#volume">Volume de démarrage</a></li>
         <li><a href="reference.html#constantes">Valeurs fixes</a></li>
@@ -403,7 +412,7 @@
 
       <section aria-labelledby="erreurs-droits">
         <h2 id="erreurs-droits">Erreurs et droits du noyau</h2>
-        <p>Depuis le jalon 1.4, les fonctions <code>sys_*</code> de <code>silex-cap</code> rendent une <code>silex_abi::Error</code> ; le jalon 1.5 la mettra dans <code>rax</code> (0 = succès). Le noyau ne panique jamais sur une valeur venue d'un processus.</p>
+        <p>Depuis le jalon 1.4, les fonctions <code>sys_*</code> de <code>silex-cap</code> rendent une <code>silex_abi::Error</code> ; depuis le jalon 1.5, elle revient dans <code>rax</code> (0 = succès ; <a href="reference.html#appels">appels système</a>). Le noyau ne panique jamais sur une valeur venue d'un processus.</p>
         <div class="table-wrap">
           <table>
             <caption>Codes d'erreur (<code>silex_abi::Error</code>)</caption>
@@ -416,7 +425,7 @@
               <tr><td>5</td><td><code>BadAddress</code></td><td>Pointeur utilisateur hors de l'espace utilisateur, ou page absente (ou interdite) que le noyau ne peut prendre : copies du noyau (<code>ThreadSpec</code> de <code>thread_create</code>, depuis 0.4.35) ; <code>futex_wait</code> et <code>futex_wake</code> (depuis 0.4.50, mot de 4 octets hors de l'espace utilisateur ; lecture qui faute pour <code>futex_wait</code>).</td></tr>
               <tr><td>6</td><td><code>QuotaExceeded</code></td><td>Le compte qui paierait n'a plus de pages (objet, pages et nœuds d'une <code>Memory</code>, case de table, table de pages, projection, quota d'un enfant).</td></tr>
               <tr><td>7</td><td><code>OutOfMemory</code></td><td>Le noyau manque de trames malgré le quota : invariant violé, jamais observé (le scénario <code>quota-exhaust</code> le vérifie).</td></tr>
-              <tr><td>8</td><td><code>TimedOut</code></td><td>Prévu (jalons 1.5 et 1.6).</td></tr>
+              <tr><td>8</td><td><code>TimedOut</code></td><td>Échéance atteinte de <code>wait</code> ou <code>futex_wait</code> (depuis 0.4.38 et 0.4.50) ; messages : jalon 1.6.</td></tr>
               <tr><td>9</td><td><code>PeerClosed</code></td><td>Prévu (jalon 1.6).</td></tr>
               <tr><td>10</td><td><code>WouldBlock</code></td><td><code>wait</code> d'échéance 0 sans bit présent (depuis 0.4.38) ; travail borné pas encore fini, que l'appelant reprend par un nouvel appel : sceau d'une source (depuis 0.4.42), <code>process_start</code> avec plus de 64 fils garés (depuis 0.4.43). Depuis 0.4.50, <code>futex_wait</code> dont le mot diffère de la valeur donnée, ou d'échéance 0.</td></tr>
               <tr><td>11</td><td><code>BadState</code></td><td>État qui ne permet pas l'opération : appelant mort (toute fonction, depuis 0.4.2), processus visé mourant ou mort (<code>memory_map</code>, <code>memory_unmap</code>, <code>memory_protect</code>, <code>memory_create</code> pour un compte désigné, <code>process_start</code>, <code>process_grant</code> ; <code>process_status</code> lit un mort), <code>process_start</code> d'un processus déjà démarré dont tous les fils garés sont prêts, ou <code>process_grant</code> d'un processus déjà démarré (depuis 0.4.40), ou <code>process_set_budget</code> d'un processus déjà démarré (depuis 0.4.48), ou <code>process_grant</code> d'une poignée vers un autre processus encore <code>Created</code> (depuis 0.4.69 : deux processus non démarrés ne se tiennent jamais l'un l'autre).</td></tr>
@@ -424,7 +433,7 @@
               <tr><td>13</td><td><code>NotSupported</code></td><td>Possibilité absente de ce jalon ou de cette machine : accès d'exécution à l'arène ou à un périphérique, message MSI vers un identifiant APIC au-delà de 255 ; appels des jalons suivants depuis l'anneau 3 (<code>process_set_cpus</code> 27, <code>endpoint_revoke</code> 41 à <code>reply_receive</code> 45, <code>notification_bind</code> 51, <code>interrupt_bind</code> 61, <code>interrupt_ack</code> 62, et <code>interrupt_trigger</code> 73 avec <code>debug-syscalls</code> ; sans elle 72 et 73 rendent <code>UnknownSyscall</code>).</td></tr>
               <tr><td>14</td><td><code>Busy</code></td><td>Projection qui en chevauche une autre ; indice de départ déjà occupé (<code>insert_at</code>) ; projection ou protection exécutable d'une mémoire dont la source a encore une projection inscriptible (depuis 0.4.26).</td></tr>
               <tr><td>15</td><td><code>Exhausted</code></td><td>Plus de vecteur libre dans la réserve 33 à 249 ; plus de <code>MAX_MAPPINGS</code> (4 096) projections dans un processus (depuis 0.4.26).</td></tr>
-              <tr><td>16</td><td><code>UnknownSyscall</code></td><td>Numéro d'appel inconnu : prévu (jalon 1.5).</td></tr>
+              <tr><td>16</td><td><code>UnknownSyscall</code></td><td>Numéro d'appel inconnu (depuis 0.4.22), ou appel de développement dans un noyau sans <code>debug-syscalls</code>.</td></tr>
             </tbody>
           </table>
         </div>
@@ -449,6 +458,82 @@
         </div>
       </section>
 
+      <section aria-labelledby="appels">
+        <h2 id="appels">Appels système</h2>
+        <p>Depuis le jalon 1.5 (0.5.0), un processus entre dans le noyau par l'instruction <code>syscall</code> : numéro dans <code>rax</code>, arguments dans <code>rdi</code>, <code>rsi</code>, <code>rdx</code>, <code>r10</code>, <code>r8</code>, <code>r9</code> (<code>rcx</code> et <code>r11</code> sont écrasés par l'instruction) ; au retour, <code>rax</code> porte le code d'erreur (0 = succès, <a href="reference.html#erreurs-droits">table des erreurs</a>) et les résultats sont dans <code>rdi</code>, <code>rsi</code>, <code>rdx</code>, <code>r10</code>, <code>r8</code>, <code>r9</code>. Les enveloppes en Rust sont dans <code>user/sys</code> (<code>silex_sys</code>) ; celles d'un appel à travail borné recommencent d'elles-mêmes tant que le noyau rend <code>WouldBlock</code> ou un résultat partiel. Un numéro inconnu rend <code>UnknownSyscall</code> ; un appel des jalons suivants rend <code>NotSupported</code> ; les deux appels de développement (72, 73) n'existent que dans un noyau compilé avec <code>debug-syscalls</code> (tout noyau de <code>run</code> et <code>test</code>, jamais celui de <code>dist</code>), sinon <code>UnknownSyscall</code>. Aucune valeur venue d'un processus ne fait paniquer le noyau.</p>
+        <p><strong>Erreurs communes</strong>, non répétées dans la table : toute poignée lue rend <code>InvalidHandle</code> (nulle, hors table, périmée, fermée), <code>WrongType</code> ou <code>AccessDenied</code> (droit manquant) ; tout appel qui crée un objet ou une poignée peut rendre <code>QuotaExceeded</code> (compte du payeur épuisé) ou <code>TableFull</code> ; tout pointeur rend <code>BadAddress</code> s'il sort de l'espace utilisateur ou désigne une page qui ne peut être prise ; un appelant dont le processus meurt ne reprend jamais. <strong>Borne de travail</strong> : ce qu'un appel fait au plus sous le verrou du noyau ; au-delà, il rend <code>WouldBlock</code> (ou un résultat partiel) et l'appelant recommence. Chaque entrée dans le noyau sert en plus, au plus, 64 réveils d'échéances, 64 recharges de budget et 64 unités de démontage (<code>serve_tick</code>).</p>
+        <div class="table-wrap wide">
+          <table>
+            <caption>Appels servis au jalon 1.5 (<code>silex_abi::Syscall</code>)</caption>
+            <thead><tr><th scope="col">N°</th><th scope="col">Appel</th><th scope="col">Entrées → sorties</th><th scope="col">Erreurs propres</th><th scope="col">Borne de travail</th></tr></thead>
+            <tbody>
+              <tr><td>1</td><td><code>handle_close</code></td><td>h → —</td><td>—</td><td>constante ; la mort de l'objet qui suit (dernière poignée) est servie par pas</td></tr>
+              <tr><td>2</td><td><code>handle_duplicate</code></td><td>h, droits, étiquette, drapeaux (bit 0 <code>SET_TAG</code>) → <code>rdi</code> poignée</td><td><code>AccessDenied</code> (droits au-delà de la source, étiquette sans <code>RECEIVE</code> ni <code>MANAGE</code>), <code>InvalidArgument</code> (bit réservé, droit sans objet pour le type)</td><td>constante</td></tr>
+              <tr><td>3</td><td><code>handle_info</code></td><td>h, preuve → <code>rdi</code> type, droits, drapeaux ; <code>rsi</code> taille ; <code>rdx</code> étiquette</td><td>—</td><td>constante</td></tr>
+              <tr><td>4</td><td><code>object_destroy</code></td><td>h → —</td><td><code>AccessDenied</code> (sans <code>MANAGE</code>)</td><td>proportionnelle au nombre de poignées de l'objet, toutes tables confondues (non bornée par une constante : écart consigné, repris au jalon 1.6)</td></tr>
+              <tr><td>10</td><td><code>memory_create</code></td><td>pages, drapeaux (0), compte (0 = soi) → <code>rdi</code> h</td><td><code>InvalidArgument</code> (0 page, plus de 2<sup>24</sup>, drapeau), <code>BadState</code> (compte mourant)</td><td>constante : pages débitées à la création, prises à la première utilisation</td></tr>
+              <tr><td>11</td><td><code>memory_derive</code></td><td>h, décalage, pages, droits, cache → <code>rdi</code> h</td><td><code>InvalidArgument</code> (sous-plage hors de la source), <code>AccessDenied</code> (<code>WC</code> hors périphérique)</td><td>constante (plage de la racine de l'arène mise à zéro d'un bloc)</td></tr>
+              <tr><td>12</td><td><code>memory_map</code></td><td>proc, mem, adresse, décalage, pages, accès (R 1, W 2, X 4) → —</td><td><code>InvalidArgument</code> (plage non alignée, hors de l'espace utilisateur, accès sans lecture), <code>Busy</code> (chevauchement ; exécution d'une source encore projetée en écriture), <code>AccessDenied</code> (écriture d'une mémoire scellée ou en lecture seule), <code>Exhausted</code> (plus de 4 096 projections), <code>WouldBlock</code> (sceau à reprendre), <code>BadState</code></td><td>mémoire anonyme ou fenêtre : aucune entrée écrite, quelle que soit la longueur ; autres genres : 512 pages ; sceau d'une projection exécutable : 512 trames par appel</td></tr>
+              <tr><td>13</td><td><code>memory_unmap</code></td><td>proc, adresse, pages → —</td><td><code>InvalidArgument</code>, <code>AccessDenied</code> (coupe chez un autre processus sans <code>MANAGE</code>), <code>Exhausted</code></td><td>512 entrées de table par appel (<code>WALK_BUDGET</code>), une coupe au plus ; pages traitées rendues, la suite à l'appel suivant</td></tr>
+              <tr><td>14</td><td><code>memory_protect</code></td><td>proc, adresse, pages, accès → —</td><td>comme <code>memory_unmap</code>, plus <code>AccessDenied</code> (accès au-delà de la projection, écriture d'une mémoire scellée), <code>Busy</code>, <code>WouldBlock</code></td><td>comme <code>memory_unmap</code> ; sceau : 512 trames par appel</td></tr>
+              <tr><td>15</td><td><code>memory_physical</code></td><td>h → <code>rdi</code> adresse physique</td><td><code>AccessDenied</code> (sans <code>DMA</code>)</td><td>constante</td></tr>
+              <tr><td>20</td><td><code>process_create</code></td><td>quota (pages), bande, notification de fin, bits → <code>rdi</code> h</td><td><code>AccessDenied</code> (bande plus prioritaire que l'appelant, notification sans <code>SEND</code>), <code>InvalidArgument</code> (bande au-delà de 3, notification sans bits ou bits sans notification), <code>QuotaExceeded</code> (quota sous 3 pages, 4 en mode isolé)</td><td>constante</td></tr>
+              <tr><td>21</td><td><code>process_grant</code></td><td>proc, h, droits → <code>rdi</code> indice chez l'enfant</td><td><code>BadState</code> (enfant déjà démarré, ou poignée vers un autre <code>Created</code>), <code>AccessDenied</code></td><td>constante</td></tr>
+              <tr><td>22</td><td><code>process_start</code></td><td>proc → —</td><td><code>BadState</code> (déjà démarré, mourant), <code>WouldBlock</code> (fils garés restants)</td><td>64 fils garés rendus prêts par appel (<code>START_STEP</code>)</td></tr>
+              <tr><td>23</td><td><code>process_exit</code></td><td>code → (ne revient pas)</td><td>—</td><td>constante ; démontage par pas</td></tr>
+              <tr><td>24</td><td><code>process_kill</code></td><td>proc → —</td><td>—</td><td>constante ; démontage par pas, descendants tués un par unité</td></tr>
+              <tr><td>25</td><td><code>process_status</code></td><td>proc → <code>rdi</code> état | cause &lt;&lt; 8 | vecteur &lt;&lt; 16 | octet bas du code d'erreur &lt;&lt; 24 ; <code>rsi</code> code ou adresse de faute ; <code>rdx</code> pages débitées ; <code>r10</code> limite ; <code>r8</code> ns de processeur ; <code>r9</code> mises de côté pour budget</td><td>—</td><td>constante</td></tr>
+              <tr><td>26</td><td><code>process_set_budget</code></td><td>proc, temps (ns), période (ns) → —</td><td><code>AccessDenied</code> (appelant hors du groupe racine), <code>BadState</code> (déjà démarré), <code>InvalidArgument</code> (bornes)</td><td>constante</td></tr>
+              <tr><td>28</td><td><code>thread_create</code></td><td>proc, pointeur vers <code>ThreadSpec</code> (64 octets) → <code>rdi</code> h du fil</td><td><code>InvalidArgument</code> (version, pile ou point d'entrée hors de l'espace utilisateur, notification de fin sans bits), <code>AccessDenied</code> (<code>MAP</code> chez soi, <code>MANAGE</code> ailleurs ; notification sans <code>SEND</code>), <code>BadAddress</code></td><td>constante (copie de 64 octets)</td></tr>
+              <tr><td>29</td><td><code>thread_set_tls</code></td><td>base → —</td><td><code>InvalidArgument</code> (base non canonique ou hors de l'espace utilisateur)</td><td>constante</td></tr>
+              <tr><td>30</td><td><code>thread_exit</code></td><td>— → (ne revient pas)</td><td>—</td><td>constante ; le dernier fil finit le processus</td></tr>
+              <tr><td>31</td><td><code>thread_yield</code></td><td>— → —</td><td>—</td><td>une élection : 64 fils sautés au plus (<code>PICK_STEP</code>)</td></tr>
+              <tr><td>40</td><td><code>endpoint_create</code></td><td>— → <code>rdi</code> h</td><td>—</td><td>constante</td></tr>
+              <tr><td>50</td><td><code>notification_create</code></td><td>— → <code>rdi</code> h</td><td>—</td><td>constante</td></tr>
+              <tr><td>52</td><td><code>notify</code></td><td>notif, bits → —</td><td>—</td><td>un réveil, 64 fils de mourants sautés au plus (<code>SIGNAL_SKIP</code>)</td></tr>
+              <tr><td>53</td><td><code>wait</code></td><td>notif, échéance (ns) → <code>rdi</code> bits</td><td><code>WouldBlock</code> (échéance 0, aucun bit), <code>TimedOut</code></td><td>constante</td></tr>
+              <tr><td>55</td><td><code>futex_wait</code></td><td>adresse, valeur (32 bits), échéance → —</td><td><code>InvalidArgument</code> (adresse non alignée sur 4, valeur sur plus de 32 bits), <code>BadAddress</code>, <code>WouldBlock</code> (mot différent, échéance 0), <code>TimedOut</code> ; <code>rdi</code> = 1 (<code>FUTEX_AGAIN</code>) : parcours à reprendre</td><td>64 clés examinées (<code>FUTEX_STEP</code>)</td></tr>
+              <tr><td>56</td><td><code>futex_wake</code></td><td>adresse, n → <code>rdi</code> réveillés ; <code>rsi</code> = 1 : parcours à reprendre</td><td><code>InvalidArgument</code></td><td>64 clés examinées, <code>min(n, 64)</code> réveils</td></tr>
+              <tr><td>60</td><td><code>interrupt_create</code></td><td>racine, cœur → <code>rdi</code> h</td><td><code>InvalidArgument</code> (cœur ≠ 0), <code>Exhausted</code> (plus de vecteur libre)</td><td>217 vecteurs examinés au plus (33 à 249)</td></tr>
+              <tr><td>63</td><td><code>interrupt_msi_message</code></td><td>irq → <code>rdi</code> adresse ; <code>rsi</code> donnée</td><td><code>NotSupported</code> (identifiant APIC au-delà de 255)</td><td>constante</td></tr>
+              <tr><td>70</td><td><code>clock_now</code></td><td>genre (0 monotone, 1 UTC) → <code>rdi</code> ns (UTC : 128 bits, <code>rsi</code> partie haute)</td><td><code>InvalidArgument</code> (genre), <code>NotSupported</code> (UTC inconnue)</td><td>constante</td></tr>
+              <tr><td>71</td><td><code>system_stats</code></td><td>racine des interruptions, cœur → <code>rdi</code> trames libres ; <code>rsi</code> totales ; <code>rdx</code> ns de repos ; <code>r10</code> cœurs ; <code>r8</code> repos finis par un battement ; <code>r9</code> pas de démontage</td><td><code>InvalidArgument</code> (cœur ≠ 0)</td><td>constante</td></tr>
+              <tr><td>72</td><td><code>debug_write</code></td><td>pointeur, longueur → —</td><td><code>InvalidArgument</code> (plus de 4 096 octets), <code>BadAddress</code></td><td>4 096 octets ; développement seulement</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p>Appels réservés aux jalons suivants, qui rendent <code>NotSupported</code> : <code>process_set_cpus</code> (27, jalon 1.8), <code>endpoint_revoke</code>, <code>call</code>, <code>receive</code>, <code>reply</code>, <code>reply_receive</code> (41 à 45), <code>notification_bind</code> (51), <code>interrupt_bind</code>, <code>interrupt_ack</code> (61, 62) : jalon 1.6 ; <code>interrupt_trigger</code> (73, développement : <code>UnknownSyscall</code> sans <code>debug-syscalls</code>) : jalon 1.6.</p>
+        <p><strong>Échéances</strong> (<code>wait</code>, <code>futex_wait</code>) : nanosecondes absolues de <code>clock_now(0)</code> ; 0 : ne pas attendre (<code>WouldBlock</code>) ; <code>u64::MAX</code> : pas d'échéance. Servies au premier battement (10 ms) qui les atteint, jamais en avance ; au plus 64 fils échus réveillés par battement servi, les suivants au battement suivant.</p>
+
+        <h3 id="cycle-processus">Cycle de vie d'un processus</h3>
+        <p>États rendus par <code>process_status</code> (octet bas de <code>rdi</code>) et causes (octet suivant) :</p>
+        <div class="table-wrap">
+          <table>
+            <caption>États et causes (<code>silex_abi::PROCESS_*</code>, <code>CAUSE_*</code>)</caption>
+            <thead><tr><th scope="col">Valeur</th><th scope="col">État</th><th scope="col">Cause</th></tr></thead>
+            <tbody>
+              <tr><td>0</td><td><code>Created</code> : créé, ses fils attendent <code>process_start</code> ; on peut encore lui donner des poignées (<code>process_grant</code>), projeter chez lui, régler son budget</td><td><code>NONE</code> : vivant</td></tr>
+              <tr><td>1</td><td><code>Running</code> : démarré</td><td><code>EXITED</code> : <code>process_exit</code> ou fin du dernier fil (code 0)</td></tr>
+              <tr><td>2</td><td><code>Dying</code> : plus aucun fil élu, espace retiré de tout cache de traduction, démontage en cours par pas</td><td><code>KILLED</code> : <code>process_kill</code>, <code>object_destroy</code>, mort d'un ancêtre tué</td></tr>
+              <tr><td>3</td><td><code>Dead</code> : démonté, sa limite rendue au compte qui l'avait réservée, sa notification de fin signalée</td><td><code>FAULT</code> : exception de l'anneau 3 (vecteur, code d'erreur et adresse rendus)</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p>Un processus passe à <code>Dying</code> par sa sortie, une faute, <code>process_kill</code> (le processus visé seulement ; son démontage tue ses enfants, un par unité), la fin de son dernier fil ou la perte de sa dernière poignée (même <code>Created</code>, tenu par ses seuls fils garés). Le démontage est servi par pas de 64 unités au plus, à chaque décision de l'ordonnanceur, à chaque battement de la minuterie et au repos, dans l'ordre des morts : enfants, fils (sortis de leur file ou de leur attente, puis finis), poignées, pages de la table, projections, tables de pages. Un processus mort n'est <code>Dead</code> qu'après ses enfants encore vivants. Codes de sortie des processus : <a href="reference.html#codes-sortie">ci-dessous</a>.</p>
+
+        <h3 id="budgets">Budgets de processeur</h3>
+        <p>Chaque processus appartient à un groupe, hérité de son créateur ; le groupe racine (celui d'<code>init</code>) est illimité. <code>process_set_budget(proc, temps_ns, période_ns)</code>, par un appelant du groupe racine, sur un enfant <code>Created</code> tenu avec <code>MANAGE</code>, fait de lui le porteur d'un groupe neuf, pour lui et ses futurs descendants : au plus <code>temps_ns</code> de processeur (somme de ses fils, sur tous les cœurs) par <code>période_ns</code>. Bornes : période de 100 ms à 10 s, temps de 10 ms à 64 périodes (<code>InvalidArgument</code> sinon). Précision : un battement (10 ms) ; la période est arrondie au battement inférieur. Le temps est compté au TSC à chaque entrée depuis l'anneau 3 et à chaque élection. Un fil d'un groupe épuisé est mis de côté quand il cède ou à son élection (compté par <code>process_status</code>, <code>r9</code>) ; à la fin de la période, ses fils reviennent aux files, au plus 64 par battement. Un dépassement est dû à la période suivante, jamais plus d'une période entière. Il n'y a pas d'appel pour changer le budget d'un processus lancé.</p>
+
+        <h3 id="futex">Attente par adresse</h3>
+        <p><code>futex_wait(adresse, valeur, échéance)</code> lit le mot de 32 bits à <code>adresse</code> (alignée sur 4, dans l'espace utilisateur) et, s'il vaut <code>valeur</code>, met le fil en attente sur la clé (espace, adresse) dans le même appel, sous le verrou que prend aussi tout réveil : aucun réveil perdu. <code>futex_wake(adresse, n)</code> réveille au plus <code>min(n, 64)</code> fils de la clé, dans l'ordre d'arrivée. Les clés vivent dans une page de 512 seaux par processus, prise au premier <code>futex_wait</code> qui attend et débitée au processus ; attendre ne prend aucune autre mémoire. L'attente est privée au processus : deux processus qui partagent une page n'ont pas les mêmes clés. Un parcours examine au plus 64 clés et rend un résultat partiel que <code>silex_sys</code> recommence.</p>
+
+        <h3 id="pages-demande">Pages à la demande</h3>
+        <p>Une projection d'une mémoire anonyme (ou d'une fenêtre d'une mémoire anonyme) n'écrit aucune entrée de table : sa longueur n'est bornée que par l'espace utilisateur et le nombre de projections (4 096). Les pages, débitées dès <code>memory_create</code>, sont prises à la première faute de l'anneau 3 ou d'une copie du noyau, avec l'accès de la projection ; une faute hors de toute projection, ou contraire à son accès, termine le processus (cause <code>FAULT</code>). Une mémoire de périphérique, l'arène DMA ou une image en lecture seule sont projetées présentes, 512 pages au plus par appel. <code>memory_unmap</code> et <code>memory_protect</code> parcourent au plus 512 entrées par appel et rendent les pages traitées.</p>
+
+        <h3 id="sceau">Sceau</h3>
+        <p>Une mémoire ne se projette exécutable que scellée : la première projection ou protection exécutable la scelle, après avoir vérifié qu'aucune projection inscriptible de sa source n'existe (<code>Busy</code> sinon). Le sceau passe en lecture seule les alias de ses trames dans la projection physique du noyau (découpant au besoin une grande page de 2 Mio, table payée par la réserve du noyau), 512 trames par appel (<code>WouldBlock</code> : l'appelant recommence) ; une mémoire scellée ne se projette plus jamais en écriture, même par une fenêtre (<code>AccessDenied</code>). À sa mort, seules ses trames scellées sont descellées, par pas. Le noyau écrit à l'arrêt <samp>physmap: &lt;n&gt; large pages split by seals, &lt;n&gt; kernel frames</samp>.</p>
+      </section>
+
       <section aria-labelledby="codes-sortie">
         <h2 id="codes-sortie">Codes de sortie</h2>
         <div class="table-wrap">
@@ -460,6 +545,20 @@
               <tr><td>35</td><td><code>0x11</code> écrit sur <code>isa-debug-exit</code> : panique du noyau (exceptions décrites comprises), <samp>lowhalf: STILL MAPPED</samp>, ou échec de <code>silex-testos</code>.</td><td>échec (<code>EXIT_FAILURE</code>)</td></tr>
               <tr><td>0</td><td>Arrêt sans passer par <code>isa-debug-exit</code> ; avec <code>-no-reboot</code>, une triple faute devient un arrêt ordinaire.</td><td>triple faute (<code>EXIT_TRIPLE_FAULT</code>) ; attendu par aucun scénario depuis la 0.2.19 (exceptions décrites) : toujours un échec</td></tr>
               <tr><td>−1</td><td>Valeur notée par le banc de test pour un QEMU terminé par un signal.</td><td>échec</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <caption>Codes de sortie réservés d'un processus (<code>silex_abi::EXIT_*</code>, rendus par <code>process_status</code> dans <code>rsi</code>)</caption>
+            <thead><tr><th scope="col">Code</th><th scope="col">Nom</th><th scope="col">Sens</th></tr></thead>
+            <tbody>
+              <tr><td>0</td><td><code>EXIT_SUCCESS</code></td><td>succès ; aussi le code d'un processus fini par la fin de son dernier fil</td></tr>
+              <tr><td>1</td><td><code>EXIT_FAILURE</code></td><td>échec</td></tr>
+              <tr><td><code>0xFFFF_FF01</code></td><td><code>EXIT_PANIC</code></td><td>panique d'un programme écrit avec <code>silex_sys</code></td></tr>
+              <tr><td><code>0xFFFF_FF02</code></td><td><code>EXIT_OUT_OF_MEMORY</code></td><td>mémoire épuisée (réservé)</td></tr>
+              <tr><td><code>0xFFFF_FF03</code></td><td><code>EXIT_KILLED</code></td><td>tué (cause <code>KILLED</code>)</td></tr>
+              <tr><td><code>0xFFFF_FF04</code></td><td><code>EXIT_FAULT</code></td><td>réservé : un processus fini par une exception de l'anneau 3 (cause <code>FAULT</code>) rend dans <code>rsi</code> l'adresse de la faute (faute de page) ou le code d'erreur, pas ce code</td></tr>
             </tbody>
           </table>
         </div>

@@ -15,7 +15,7 @@
     <p class="brand">
       <a href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><path class="logo-stone" d="M5 22 10 9.5 20 6.5 26.5 14.5 23.5 25.5 11.5 27.5Z"/><path class="logo-spark" d="M25 1.5l1.3 3.4 3.4 1.3-3.4 1.3L25 10.9l-1.3-3.4-3.4-1.3 3.4-1.3z"/></svg>Silex</a>
       <span class="sub">Manuel</span>
-      <span class="version">0.4.73</span>
+      <span class="version">0.5.0</span>
     </p>
     <nav class="site-nav" aria-label="Pages du manuel">
       <ul>
@@ -74,7 +74,7 @@
           <li>son <strong>chargeur</strong>, une application UEFI, est lancé par le micrologiciel de la machine ;</li>
           <li>si le micrologiciel connaît d'autres systèmes, le chargeur affiche un <strong>menu de démarrage</strong> et peut passer la main à l'un d'eux ;</li>
           <li>sinon, ou si l'on choisit Silex, il charge le <strong>noyau</strong> en mémoire et lui passe la main ;</li>
-          <li>le noyau écrit dix-sept lignes sur le <strong>port série</strong> (sa bannière, la mémoire, le résultat de ses contrôles, la mémoire qu'il peut distribuer, son arène DMA, son tas, ses exceptions, ses contrôleurs d'interruptions, sa minuterie, l'accès aux périphériques, ses objets et capacités ; vingt au plus dans des cas particuliers), puis arrête la machine virtuelle.</li>
+          <li>le noyau écrit sur le <strong>port série</strong> le résultat de ses contrôles (mémoire, exceptions, minuterie, périphériques, capacités, protections du processeur), lance le programme de test <code>init</code>, qui écrit une ligne par vérification, puis arrête la machine virtuelle.</li>
         </ol>
         <figure class="diagram">
           <svg viewBox="0 0 640 150" role="img" aria-labelledby="flux-t flux-d">
@@ -152,12 +152,15 @@
 
         <h3 id="sortie-attendue">La sortie, ligne à ligne</h3>
         <p>Sur une machine virtuelle neuve, la fin de la sortie série est :</p>
-<pre class="output"><samp>silex &lt;version&gt;
+<pre class="output"><samp>boot: test kernel
+silex &lt;version&gt;
 memory: &lt;n&gt; MiB usable
 paging: lower half unmapped
 paging: physmap aliases checked (&lt;n&gt; pages)
 paging: physmap excludes non-RAM (0xa0000 unmapped)
 paging: usable regions mapped
+bootimg: 1 file, init &lt;n&gt; bytes
+time: utc &lt;secondes&gt;
 frames: &lt;n&gt; free of &lt;m&gt;
 dma: 16 MiB at 0x&lt;adresse&gt;
 heap: ok
@@ -168,18 +171,31 @@ apic: x2apic, timer 100 Hz
 timer: 10 ticks
 devices: ECAM 0xe0000000-0xf0000000 derivable (1 range), 2 reserved firmware ranges refused
 caps: ok
-init: all checks passed</samp></pre>
+cpu: smep smap umip, xsave &lt;n&gt; bytes
+cpu: kpti off (rdcl_no)
+spec: v2 eibrs, ibpb on, stale immune, ret ok, bhi hw, ssb exposed, its immune
+entry: ok
+pcid: reused slot kept, reload after an inactive unmap flushed, alias seal and unseal flushed the other spaces (&lt;n&gt; kernel, &lt;n&gt; user flushes)
+user: init entered at &lt;n&gt; ms
+init: started
+<var>… vingt-deux lignes d'init (sched:, wait:, futex:, lazy:, tree:, fault: probe killed …, vm:, abi: …)</var>
+init: all checks passed
+pcid: &lt;n&gt; reloads after an inactive unmap, all flushed
+physmap: &lt;n&gt; large pages split by seals, &lt;n&gt; kernel frames</samp></pre>
         <div class="table-wrap">
           <table>
-            <caption>Les dix-sept lignes du noyau</caption>
+            <caption>Les lignes du démarrage</caption>
             <thead><tr><th scope="col">Ligne</th><th scope="col">Ce qu'elle signifie</th></tr></thead>
             <tbody>
+              <tr><td><samp>boot: test kernel</samp></td><td>Écrite par le chargeur : le noyau chargé est un noyau de test (celui de <code>cargo xtask run</code> et des scénarios). Le noyau de l'archive publiée ne la porte pas.</td></tr>
               <tr><td><samp>silex &lt;version&gt;</samp></td><td>La bannière : le noyau s'exécute et a pris le contrôle du processeur. La version est celle affichée en tête de ce manuel.</td></tr>
               <tr><td><samp>memory: &lt;n&gt; MiB usable</samp></td><td>La mémoire libre que le chargeur a transmise au noyau, en mébioctets. QEMU est lancé avec 256 Mio ; une partie est occupée par le micrologiciel et le noyau. Le banc de test exige une valeur comprise entre 128 et 256 (entre 7936 et 8192 dans le scénario <code>big-memory</code>, lancé avec 8 Gio) ; la valeur exacte dépend de la version d'OVMF.</td></tr>
               <tr><td><samp>paging: lower half unmapped</samp></td><td>Le noyau a retiré la moitié basse de l'espace d'adressage, laissée par le micrologiciel, et a vérifié qu'elle est vide. Il ne reste que ce que le noyau a besoin de voir.</td></tr>
               <tr><td><samp>paging: physmap aliases checked (&lt;n&gt; pages)</samp></td><td>Le noyau a vérifié, dans ses tables de pages réelles, page par page (<var>n</var> pages : tout son code, ses constantes, ses données et sa pile), que la copie de sa propre mémoire visible dans la projection de la mémoire physique n'est jamais exécutable, et n'est inscriptible que là où le noyau l'est lui-même : son code et ses constantes ne peuvent pas y être modifiés.</td></tr>
               <tr><td><samp>paging: physmap excludes non-RAM (0xa0000 unmapped)</samp></td><td>Le noyau a vérifié que la projection de la mémoire physique ne couvre pas une zone qui n'est pas de la mémoire vive (ici l'ancienne mémoire vidéo, à l'adresse <code>0xA0000</code>) : seule la mémoire vive y est visible, jamais les périphériques.</td></tr>
               <tr><td><samp>paging: usable regions mapped</samp></td><td>Le noyau a vérifié que chaque zone de mémoire libre qu'on lui a annoncée est bien visible dans la projection de la mémoire physique (première et dernière page de chacune) : la mémoire qu'il pourra distribuer lui est accessible.</td></tr>
+              <tr><td><samp>bootimg: 1 file, init &lt;n&gt; bytes</samp></td><td>Le noyau a trouvé et vérifié l'image de démarrage (<code>boot.img</code>), qui contient le premier programme, <code>init</code>.</td></tr>
+              <tr><td><samp>time: utc &lt;secondes&gt;</samp></td><td>L'heure transmise par le micrologiciel, en secondes depuis 1970 (absente si le micrologiciel n'en donne pas).</td></tr>
               <tr><td><samp>frames: &lt;n&gt; free of &lt;m&gt;</samp></td><td>Le noyau a pris en main la mémoire libre : <var>m</var> pages de 4 Kio peuvent être distribuées, dont <var>n</var> sont libres (toutes, à ce stade). La mémoire libre sous 1 Mio n'y compte pas : le noyau la garde en réserve pour démarrer plus tard les autres cœurs du processeur. Sous QEMU avec 256 Mio, environ 63 550.</td></tr>
               <tr><td><samp>dma: 16 MiB at 0x&lt;adresse&gt;</samp></td><td>Le noyau a mis de côté 16 Mio de mémoire contiguë pour les transferts directs des futurs pilotes de périphériques (l'« arène DMA »), à l'adresse indiquée. Sur une machine trop petite, la ligne devient <samp>dma: none, no 16 MiB contiguous region</samp> et le système démarre sans elle.</td></tr>
               <tr><td><samp>heap: ok</samp></td><td>Le noyau a préparé sa réserve de mémoire pour ses propres structures (le tas) et l'a éprouvée : des blocs de toutes tailles alloués, remplis, relus et rendus, sans perte.</td></tr>
@@ -190,11 +206,16 @@ init: all checks passed</samp></pre>
               <tr><td><samp>timer: 10 ticks</samp></td><td>La minuterie bat : le noyau a compté dix battements et vérifié à l'horloge du processeur qu'ils ont pris environ un dixième de seconde (entre 80 et 150 ms).</td></tr>
               <tr><td><samp>devices: ECAM 0xe0000000-0xf0000000 derivable (1 range), 2 reserved firmware ranges refused</samp></td><td>Le noyau a vérifié ce que les futurs pilotes pourront atteindre : l'espace de configuration des périphériques PCI Express (l'« ECAM », 256 Mio à l'adresse <code>0xE0000000</code> sous QEMU), que le micrologiciel décrit dans ses tables ACPI, leur est accessible ; la mémoire que le micrologiciel garde pour lui sans dire ce qu'elle est (deux zones sous QEMU, dont de la mémoire vive) leur est refusée. Le nombre de zones refusées dépend de la version d'OVMF.</td></tr>
               <tr><td><samp>caps: ok</samp></td><td>Les objets du noyau et les capacités marchent : un processus de test (sans programme) a créé, dupliqué, fermé et détruit des poignées ; tout a été rendu.</td></tr>
-              <tr><td><samp>init: all checks passed</samp></td><td>Le démarrage est complet. Le noyau arrête aussitôt QEMU avec le code de succès.</td></tr>
+              <tr><td><samp>cpu: smep smap umip, xsave &lt;n&gt; bytes</samp></td><td>Le noyau a activé les protections du processeur qui l'empêchent d'exécuter ou de lire par mégarde la mémoire des programmes, et réservé, pour chaque fil, la place de l'état des calculs flottants et vectoriels.</td></tr>
+              <tr><td><samp>cpu: kpti …</samp>, <samp>spec: …</samp></td><td>Les défenses contre les failles du processeur (Meltdown, Spectre et leurs suites) choisies pour ce processeur, et ce qui reste exposé. Leur lecture est détaillée dans le <a href="admin.html#securite">manuel d'administration</a> ; elles varient d'une machine à l'autre.</td></tr>
+              <tr><td><samp>entry: ok</samp>, <samp>pcid: reused slot kept, …</samp></td><td>Le passage entre programmes et noyau est en place, et le cache des traductions d'adresses a été éprouvé.</td></tr>
+              <tr><td><samp>user: init entered at &lt;n&gt; ms</samp></td><td>Le premier programme, <code>init</code>, s'exécute, <var>n</var> millisecondes après l'entrée du noyau.</td></tr>
+              <tr><td><samp>init: started</samp> … <samp>init: all checks passed</samp></td><td>Écrites par <code>init</code>, un programme de test : chaque ligne est une vérification réussie (alternance des processus, échéances, attente par adresse, pages à la demande, mort d'un processus et de ses enfants, fautes attrapées, arguments hostiles refusés…).</td></tr>
+              <tr><td><samp>pcid: … all flushed</samp>, <samp>physmap: …</samp></td><td>Bilans du noyau après la fin d'<code>init</code>. Le démarrage est complet : le noyau arrête aussitôt QEMU avec le code de succès.</td></tr>
             </tbody>
           </table>
         </div>
-        <p>D'autres lignes n'apparaissent que dans des cas particuliers (vingt lignes au plus en tout) : <samp>memory: map truncated</samp>, juste après la ligne de la mémoire, si la carte mémoire transmise par le chargeur a dû être tronquée (la mémoire annoncée est alors sous-estimée ; le démarrage continue) ; <samp>memory: unmapped regions reserved</samp>, juste après, si le chargeur a trouvé dans la carte finale de la mémoire vive qu'il n'avait pas projetée et l'a mise de côté (la mémoire annoncée est alors sous-estimée ; le démarrage continue ; OVMF ne le provoque pas) ; <samp>frames: &lt;k&gt; usable frames (&lt;n&gt; MiB) left unmanaged, no room for their metadata</samp>, juste après la ligne des trames, si la mémoire libre la plus haute a dû être laissée de côté faute de place pour la décrire ; <samp>devices: none, memory map incomplete</samp>, à la place de la ligne <samp>devices: ECAM …</samp>, si la carte a été tronquée ou de la mémoire vive mise de côté : sans carte sûre, le noyau ne donne accès à aucun périphérique (le démarrage continue) ; et, à la place de la cinquième ligne, <samp>paging: physmap non-RAM check skipped (map truncated)</samp> si la carte a été tronquée (elle ne suffit alors pas à dire ce qui est de la mémoire vive), ou <samp>paging: physmap non-RAM check skipped (0xa0000 listed as RAM)</samp> si le micrologiciel décrit l'adresse <code>0xA0000</code> comme de la mémoire vive (le contrôle n'a alors pas de sens ; OVMF ne le fait pas).</p>
+        <p>D'autres lignes n'apparaissent que dans des cas particuliers : <samp>memory: map truncated</samp>, juste après la ligne de la mémoire, si la carte mémoire transmise par le chargeur a dû être tronquée (la mémoire annoncée est alors sous-estimée ; le démarrage continue) ; <samp>memory: unmapped regions reserved</samp>, juste après, si le chargeur a trouvé dans la carte finale de la mémoire vive qu'il n'avait pas projetée et l'a mise de côté (la mémoire annoncée est alors sous-estimée ; le démarrage continue ; OVMF ne le provoque pas) ; <samp>frames: &lt;k&gt; usable frames (&lt;n&gt; MiB) left unmanaged, no room for their metadata</samp>, juste après la ligne des trames, si la mémoire libre la plus haute a dû être laissée de côté faute de place pour la décrire ; <samp>devices: none, memory map incomplete</samp>, à la place de la ligne <samp>devices: ECAM …</samp>, si la carte a été tronquée ou de la mémoire vive mise de côté : sans carte sûre, le noyau ne donne accès à aucun périphérique (le démarrage continue) ; et, à la place de la cinquième ligne, <samp>paging: physmap non-RAM check skipped (map truncated)</samp> si la carte a été tronquée (elle ne suffit alors pas à dire ce qui est de la mémoire vive), ou <samp>paging: physmap non-RAM check skipped (0xa0000 listed as RAM)</samp> si le micrologiciel décrit l'adresse <code>0xA0000</code> comme de la mémoire vive (le contrôle n'a alors pas de sens ; OVMF ne le fait pas).</p>
         <p>Avant ces lignes, le terminal peut montrer des messages ou des séquences de contrôle du micrologiciel OVMF lui-même : ils ne viennent pas de Silex et leur contenu dépend de la version d'OVMF installée.</p>
         <p>Si une ligne commence par <samp>boot: error:</samp> ou <samp>panic:</samp>, quelque chose s'est mal passé : la <a href="reference.html#messages">liste des messages</a> donne la cause et le remède de chacun.</p>
 
@@ -209,6 +230,7 @@ init: all checks passed</samp></pre>
     -drive format=raw,file=fat:rw:silex-esp \
     -serial stdio -device isa-debug-exit,iobase=0xf4,iosize=0x04 -no-reboot \
     -netdev user,id=net0,restrict=on -device e1000e,netdev=net0,romfile=</code></pre>
+        <p>Le noyau de l'archive n'est pas un noyau de test : il n'a pas l'appel de développement par lequel <code>init</code> écrit ses lignes. Tant qu'aucun <code>init</code> de production n'existe (jalon 1.7), sa sortie s'arrête donc à <samp>user: init entered at &lt;n&gt; ms</samp>, suivie des bilans <samp>pcid:</samp> et <samp>physmap:</samp>, puis de <samp>kernel: init exited (code 0xffffff01)</samp> : <code>init</code>, privé de sa sortie, s'arrête dès sa première ligne, et QEMU se termine avec le code 35. C'est attendu à ce jalon ; la sortie complète est celle de <code>cargo xtask run</code>.</p>
         <p>Le fichier des variables UEFI est copié parce que le micrologiciel y écrit ; le modèle installé par la distribution doit rester intact. Avec KVM, remplacez <code>-cpu max,la57=off</code> par <code>-cpu host,la57=off -accel kvm</code> ; <code>la57=off</code> n'offre pas la pagination à 5 niveaux, que le chargeur refuse. Pour n'avoir aucune fenêtre, ajoutez <code>-display none</code>. La carte réseau est déclarée sans sa ROM de démarrage (<code>romfile=</code> vide), sur un réseau isolé (<code>restrict=on</code>) : le micrologiciel n'essaie pas de démarrer par le réseau (PXE) quand une option échoue. <code>-nic none</code> aurait le même effet, mais avec QEMU 11.1 et KVM la machine gèle alors parfois avant même le chargeur.</p>
       </section>
 
@@ -271,7 +293,7 @@ Booting 1 in 3 s - press a number</samp></pre>
           <li><strong>QEMU uniquement.</strong> Silex n'a jamais été démarré sur un ordinateur réel. Le menu de démarrage et le lancement des autres systèmes ne sont validés que sous QEMU avec OVMF.</li>
           <li><strong>Pas de Secure Boot.</strong> Le chargeur n'est pas signé : il ne démarre pas sur une machine où Secure Boot est actif.</li>
           <li><strong>Port série seulement.</strong> Après le passage au noyau, rien n'est dessiné à l'écran ; aucune touche n'est lue.</li>
-          <li><strong>Aucun programme.</strong> Le noyau affiche dix-sept lignes (vingt au plus dans des cas particuliers) puis arrête la machine. Il n'y a ni processus, ni fichiers, ni réseau.</li>
+          <li><strong>Un seul programme, de test.</strong> Le noyau affiche ses lignes de démarrage, lance <code>init</code>, un programme de test qui éprouve processus, fils, ordonnanceur et protections en environ une seconde et écrit une ligne par vérification, puis arrête la machine. Il n'y a ni messages entre processus, ni fichiers, ni réseau, et un seul cœur est utilisé.</li>
           <li><strong>Pagination à 5 niveaux.</strong> Un micrologiciel qui l'a activée est refusé (<samp>boot: error: unsupported paging mode</samp>) : le chargeur ne construit que des tables à 4 niveaux. Ce refus est éprouvé par le scénario <code>la57</code> ; seule la lecture matérielle du registre <code>CR4</code> sur un micrologiciel réellement en 5 niveaux ne l'est pas.</li>
           <li><strong>Processeur sans NX.</strong> Un processeur qui n'offre pas le bit NX (par exemple désactivé dans le micrologiciel) est refusé avant toute allocation (<samp>boot: error: unsupported CPU: no NX</samp>) : le chargeur active ce bit avant de lancer le noyau. Ce refus est éprouvé par le scénario <code>no-nx</code> ; seule la lecture matérielle de <code>CPUID</code> sur un processeur sans NX ne l'est pas.</li>
           <li><strong>Processeur sans SMEP, SMAP ou XSAVE.</strong> Depuis 0.4.15, le noyau refuse aussi un processeur qui n'offre pas ces protections (<samp>panic: unsupported CPU: no SMAP</samp>, par exemple) : tout processeur Intel depuis 2014 et AMD depuis Zen les a.</li>
@@ -318,7 +340,7 @@ Booting 1 in 3 s - press a number</samp></pre>
             <caption>Les sept étapes du projet</caption>
             <thead><tr><th scope="col">Étape</th><th scope="col">Contenu</th><th scope="col">Ce qu'on verra à la fin</th><th scope="col">État</th></tr></thead>
             <tbody>
-              <tr><th scope="row">1</th><td>Noyau : mémoire, fils, messages, capacités</td><td>deux processus isolés qui s'échangent des messages</td><td><span class="state wip">en cours (jalons 1.1 à 1.4 faits)</span></td></tr>
+              <tr><th scope="row">1</th><td>Noyau : mémoire, fils, messages, capacités</td><td>deux processus isolés qui s'échangent des messages</td><td><span class="state wip">en cours (jalons 1.1 à 1.5 faits)</span></td></tr>
               <tr><th scope="row">2</th><td>Bus PCI et pilotes virtio (disque, écran, entrées)</td><td>une image à l'écran, clavier et tablette lus, disque lu et écrit</td><td><span class="state todo">à faire</span></td></tr>
               <tr><th scope="row">3</th><td>Système de fichiers, terminal ; autorisations et quotas (forme texte), localisation</td><td>un shell qui lit et écrit des fichiers, en français ou en anglais</td><td><span class="state todo">à faire</span></td></tr>
               <tr><th scope="row">4</th><td>Bibliothèque standard Rust sur Silex</td><td>un programme Rust ordinaire tourne sur Silex</td><td><span class="state todo">à faire</span></td></tr>

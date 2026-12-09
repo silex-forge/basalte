@@ -18,17 +18,21 @@ sable). Tout le système est localisable et multi-fil partout où c'est
 possible ; quand deux exigences s'opposent, l'ordre tranche : sécurité,
 performance, légèreté, qualité, stabilité, beauté.
 
-**État : 0.4.73 — jalon 1.5 en cours.** Les jalons 1.1 (démarrage), 1.2
-(mémoire du noyau), 1.3 (exceptions, interruptions, minuterie) et 1.4
-(objets du noyau et capacités), premiers des huit de l'étape 1, sont
-terminés : 0.1.0 est publiée sur GitHub, 0.2.5 (fin du jalon 1.2), 0.3.0
-(fin du jalon 1.3), 0.4.0 (fin du jalon 1.4) et les autres versions sont
-locales — rien d'autre n'est poussé avant que le bureau
-fonctionne. Silex démarre sous QEMU, gère
-lui-même sa mémoire, décrit toute exception, fait battre sa minuterie,
-tient ses objets et leurs capacités sous quota, se vérifie, écrit sur le port série et sait passer la
-main à un autre système. Il n'y a pas encore de bureau, ni de processus, ni
-de fichiers : le noyau affiche ses contrôles puis arrête la machine.
+**État : 0.5.0 — jalon 1.5 terminé.** Les jalons 1.1 (démarrage), 1.2
+(mémoire du noyau), 1.3 (exceptions, interruptions, minuterie), 1.4
+(objets du noyau et capacités) et 1.5 (processus et ordonnanceur),
+premiers des huit de l'étape 1, sont terminés : 0.1.0 est publiée sur
+GitHub, 0.2.5, 0.3.0, 0.4.0, 0.5.0 (fins des jalons 1.2 à 1.5) et les
+autres versions sont locales — rien d'autre n'est poussé avant que le
+bureau fonctionne. Silex démarre sous QEMU, gère lui-même sa mémoire,
+décrit toute exception, tient ses objets et leurs capacités sous quota,
+exécute des processus et des fils en mode utilisateur sur un cœur, avec un
+ordonnanceur préemptif à bandes, des budgets de processeur, des échéances
+et l'attente par adresse, se protège des failles du processeur, se
+vérifie, écrit sur le port série et sait passer la main à un autre
+système. Il n'y a pas encore de messages entre processus (jalon 1.6), ni
+de bureau, ni de fichiers : le seul programme est un `init` de test, qui
+éprouve le noyau puis arrête la machine.
 
 ## Ce qui fonctionne aujourd'hui
 
@@ -45,11 +49,10 @@ de fichiers : le noyau affiche ses contrôles puis arrête la machine.
   propose avec un compte à rebours de 3 secondes, puis lance celui qu'on
   choisit par le micrologiciel (`LoadImage`/`StartImage`) ; un lancement
   manqué ramène au menu.
-- **Noyau minimal** (`silex-kernel`) : il prend le contrôle du processeur,
-  écrit sur le port série sa bannière et la mémoire utilisable, retire la
-  moitié basse de l'espace d'adressage, vérifie ses tables de pages réelles,
-  puis arrête QEMU avec le code de succès ; une panique s'affiche sur le
-  port série et arrête QEMU en échec.
+- **Noyau** (`silex-kernel`) : il prend le contrôle du processeur, retire
+  la moitié basse de l'espace d'adressage, vérifie ses tables de pages
+  réelles et écrit ses contrôles sur le port série ; une panique s'affiche
+  sur le port série et arrête QEMU en échec.
 - **Exceptions, interruptions, minuterie** (jalon 1.3) : GDT complète, TSS avec
   trois piles de secours gardées, IDT de 256 portes ; toute exception du
   processeur est décrite sur le port série (nom, `rip`, code d'erreur,
@@ -71,8 +74,7 @@ de fichiers : le noyau affiche ses contrôles puis arrête la machine.
   `memory_derive` (fenêtres, sous-arènes, droits jamais agrandis),
   `memory_physical`, `memory_map`, `memory_unmap`, `memory_protect`
   (espaces d'adressage par processus, projections qui gardent leur mémoire
-  en vie, jamais exécutables avant le jalon 1.5), `process_status`
-  (fonctions du noyau, pas encore d'entrée `syscall`) ;
+  en vie), `process_status` ;
   `interrupt_create`, `interrupt_msi_message` ; arène DMA de 16 Mio
   contigus découpée avant l'allocateur (`dma:`) ; racine des périphériques
   (tout l'espace physique moins tout ce qui n'est pas de la MMIO déclarée
@@ -81,6 +83,20 @@ de fichiers : le noyau affiche ses contrôles puis arrête la machine.
   la PAT en `WC` ;
   autotest à chaque démarrage (`caps: ok`) ; quota épuisé page par page
   sans que l'allocateur ne manque (scénario `quota-exhaust`).
+- **Processus et ordonnanceur** (jalon 1.5) : entrée `syscall` et sortie
+  `sysretq`/`iretq`, 31 appels servis, plus `debug_write` en développement (table dans la
+  [référence](docs/manual/reference.html#appels)), chacun à travail borné,
+  aucun ne pouvant faire paniquer le noyau ; SMEP, SMAP, UMIP, état
+  x87/SSE/AVX par fil ; `init` chargé depuis une image de démarrage
+  (`boot.img`) à une adresse tirée au hasard ; fils, ordonnanceur
+  préemptif à quatre bandes, budgets de processeur par groupe,
+  notifications à échéance, attente par adresse (futex), stockage local
+  aux fils ; pages prises à la demande, mémoires exécutables scellées ;
+  mort d'un processus et de ses descendants démontée par pas bornés ;
+  isolation des tables du noyau (contre Meltdown, avec PCID) et
+  protections contre l'exécution spéculative, annoncées par les lignes
+  `cpu: kpti …` et `spec: …` ; mesures sous KVM : appel nul 90 ns,
+  changement de fil 348 ns, de processus 600 ns.
 - **Mémoire du noyau** : allocateur de trames physiques (buddy binaire,
   `silex-frame-alloc`), projection et retrait de pages dans ses propres
   tables (avec invalidation de la TLB), tas de 16 Mio agrandi à la demande
@@ -90,10 +106,10 @@ de fichiers : le noyau affiche ses contrôles puis arrête la machine.
 - **Vérification automatique** : une commande, `cargo xtask check`, enchaîne
   formatage, clippy, tests sur l'hôte, vérification du manuel, Miri et
   63 scénarios QEMU qui démarrent réellement Silex et lisent sa sortie
-  série (dont un avec 8 Gio de mémoire, et un qui chronomètre la minuterie
-  à l'horloge de l'hôte, et un dont les tables ACPI sont hors de la mémoire
-  vive) ; un 53e scénario, lent, éprouve
-  le chien de garde du micrologiciel.
+  série (dont un avec 8 Gio de mémoire, un qui chronomètre la minuterie à
+  l'horloge de l'hôte, des modèles de processeur qui forcent chaque
+  défense, et trois bancs de mesure) ; un 64e scénario, lent, éprouve le
+  chien de garde du micrologiciel.
 - **Archive de la partition de démarrage** (`cargo xtask dist`). La porte
   de qualité est locale : `cargo xtask check`, la suite aussi sans KVM
   (`SILEX_NO_KVM=1`) et `cargo xtask dist` ; l'intégration continue sur
@@ -136,21 +152,26 @@ cargo xtask test   # les scénarios QEMU, sans fenêtre
 ```
 
 `cargo xtask run` affiche la sortie série dans le terminal. Voici la sortie
-réelle du scénario `boot` (machine virtuelle neuve, sans autre système, donc
-sans menu ; le nombre de Mio dépend de la version d'OVMF) : deux lignes du
-micrologiciel, puis les dix-sept lignes du noyau (vingt au plus dans des
-cas particuliers) :
+réelle du scénario `boot` sous KVM (machine virtuelle neuve, sans autre
+système, donc sans menu ; le nombre de Mio dépend de la version d'OVMF,
+les lignes `cpu:` et `spec:` du processeur) : deux lignes du
+micrologiciel, la ligne du chargeur qui annonce un noyau de test, les
+lignes du noyau, puis celles d'`init` (vingt-quatre, abrégées ici) et les
+bilans du noyau :
 
 ```text
 BdsDxe: loading Boot0002 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
 BdsDxe: starting Boot0002 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
-silex 0.4.73
+boot: test kernel
+silex 0.5.0
 memory: 249 MiB usable
 paging: lower half unmapped
-paging: physmap aliases checked (49 pages)
+paging: physmap aliases checked (85 pages)
 paging: physmap excludes non-RAM (0xa0000 unmapped)
 paging: usable regions mapped
-frames: 59432 free of 59432
+bootimg: 1 file, init 51400 bytes
+time: utc 1796779811
+frames: 59382 free of 59382
 dma: 16 MiB at 0xa00000
 heap: ok
 traps: ok
@@ -160,13 +181,30 @@ apic: x2apic, timer 100 Hz
 timer: 10 ticks
 devices: ECAM 0xe0000000-0xf0000000 derivable (1 range), 2 reserved firmware ranges refused
 caps: ok
+cpu: smep smap umip, xsave 832 bytes
+cpu: kpti off (rdcl_no)
+spec: v2 eibrs, ibpb on, stale immune, ret ok, bhi hw, ssb exposed, its immune
+entry: ok
+pcid: reused slot kept, reload after an inactive unmap flushed, alias seal and unseal flushed the other spaces (6 kernel, 0 user flushes)
+user: init entered at 144 ms
+init: started
+pcid: page removed while inactive unreadable after reload
+fault: faulty child killed alone, dead with vector 14 at its address
+…
+vm: 173 MiB mapped, first and last page touched
+abi: hostile arguments refused
 init: all checks passed
+pcid: 1 reloads after an inactive unmap, all flushed
+physmap: 0 large pages split by seals, 0 kernel frames
 ```
 
-Après `init: all checks passed`, QEMU s'arrête de lui-même et `run` affiche
+Après le bilan `physmap:`, QEMU s'arrête de lui-même et `run` affiche
 `QEMU terminé (exit status: 33)` : le code 33 signifie le succès. Chaque
 ligne est expliquée dans le
-[guide de l'utilisateur](docs/manual/user.html#sortie-attendue).
+[guide de l'utilisateur](docs/manual/user.html#sortie-attendue). Le noyau
+de l'archive (`cargo xtask dist`) n'est pas un noyau de test : son `init`
+s'arrête dès sa première ligne (`kernel: init exited (code 0xffffff01)`,
+code 35), attendu tant qu'il n'y a pas d'`init` de production (jalon 1.7).
 
 ## Commandes
 
@@ -247,12 +285,12 @@ La seule dépendance tierce est la crate `uefi`, pour le chargeur et
 ## Feuille de route
 
 Sept étapes ; le jalon N.M donne une version mineure qui suit la
-précédente sans trou. Silex en est à l'**étape 1**, jalons 1.1 à 1.4
+précédente sans trou. Silex en est à l'**étape 1**, jalons 1.1 à 1.5
 faits.
 
 | Étape | Contenu | Ce qu'on voit à la fin | Versions | État |
 |---|---|---|---|---|
-| 1 | Noyau : mémoire, fils, messages, capacités | deux processus isolés qui s'échangent des messages | 0.1.0 – 0.8.0 | en cours (jalons 1.1 à 1.4 faits) |
+| 1 | Noyau : mémoire, fils, messages, capacités | deux processus isolés qui s'échangent des messages | 0.1.0 – 0.8.0 | en cours (jalons 1.1 à 1.5 faits) |
 | 2 | Bus PCI et pilotes virtio (disque, écran, entrées) | une image à l'écran, clavier et tablette lus, disque lu et écrit | 0.9.0 – 0.14.0 | à faire |
 | 3 | Système de fichiers, terminal ; autorisations et quotas (forme texte), localisation | un shell qui lit et écrit des fichiers, en français ou en anglais | 0.15.0 – 0.21.0 | à faire |
 | 4 | Bibliothèque standard Rust sur Silex | un programme Rust ordinaire tourne sur Silex | 0.22.0 – 0.26.0 | à faire |
@@ -271,7 +309,7 @@ répartis :
 | 1.2 | Allocateur de pages physiques, tables de pages, tas du noyau | fait (version 0.2.5, locale) |
 | 1.3 | GDT, IDT, exceptions, APIC local, minuterie | fait (version 0.3.0, locale) |
 | 1.4 | Objets du noyau, table de capacités, quotas ; étiquettes de 64 bits, `handle_info`, modes de cache, arène DMA, message MSI, espaces d'adressage sans fil, comptes de pages (N1–N3, N7, N9, N11, N12) | fait (version 0.4.0, locale) |
-| 1.5 | Mode utilisateur, appels système, processus, ordonnanceur, notifications ; isolation des tables du noyau et protections contre l'exécution spéculative ; heure UTC, budget de processeur, priorités, stockage local aux fils, attente par adresse (N5, N8, N11, N13, N16–N18) | plan écrit, à faire |
+| 1.5 | Mode utilisateur, appels système, processus, ordonnanceur, notifications ; isolation des tables du noyau et protections contre l'exécution spéculative ; heure UTC, budget de processeur, priorités, stockage local aux fils, attente par adresse (N5, N8, N11, N13, N16–N18) | fait (version 0.5.0, locale) |
 | 1.6 | Messages, notifications liées, interruptions livrées ; échéances, `PeerClosed`, révocation par étiquette, plusieurs fils en réception (N4, N6, N15, N19) | plan écrit, à faire |
 | 1.7 | `init`, manifeste, surveillance et relance ; tables ACPI pour `init` (N10) | plan écrit, à faire |
 | 1.8 | Plusieurs cœurs (SMP) ; affinité, interruptions dirigées (N3, N14) | plan écrit, à faire |
@@ -295,6 +333,11 @@ manuel à jour), vérifiée par la porte de qualité locale.
   où Secure Boot est activé.
 - Port série seulement : après le passage au noyau, rien n'est dessiné à
   l'écran et aucune touche n'est lue.
+- Un seul cœur est utilisé (plusieurs : jalon 1.8) et les processus ne
+  s'échangent pas encore de messages (jalon 1.6) ; le seul programme est
+  l'`init` de test. Démarrage jusqu'au premier processus : 144 ms sous
+  KVM, au-dessus de la cible de 100 ms (dont 100 ms d'autotest de la
+  minuterie).
 - Pagination à 5 niveaux : un micrologiciel qui l'a activée (`CR4.LA57`)
   est refusé (`boot: error: unsupported paging mode`), le chargeur ne
   construisant que des tables à 4 niveaux. Ce refus est prouvé par le
@@ -381,8 +424,8 @@ manuel à jour), vérifiée par la porte de qualité locale.
 ## Documentation
 
 - [Manuel HTML](docs/manual/index.html) : guides de l'utilisateur, de
-  l'administrateur et du développeur, référence des messages, commandes et
-  variables ; il s'ouvre dans un navigateur, sans ressource externe.
+  l'administrateur et du développeur, référence des appels système,
+  messages, commandes et variables ; il s'ouvre dans un navigateur, sans ressource externe.
 - [Conception d'ensemble et étape 1](docs/design/2026-12-07-silex-os-design.md) :
   architecture, objectifs, feuille de route et décisions.
 - [Spécifications des étapes 2 à 7](docs/design/README.md) : ordre des
@@ -397,11 +440,12 @@ manuel à jour), vérifiée par la porte de qualité locale.
   [1.1](docs/plans/2026-12-07-silex-jalon-1.1-demarrage.md),
   [1.2](docs/plans/2026-12-07-silex-jalon-1.2-memoire.md) et
   [1.3](docs/plans/2026-12-07-silex-jalon-1.3-interruptions.md)
-  (exceptions, interruptions, minuterie) : faits ;
+  (exceptions, interruptions, minuterie),
   [1.4](docs/plans/2026-12-08-silex-jalon-1.4-objets-capacites.md)
-  (objets et capacités),
+  (objets et capacités) et
   [1.5](docs/plans/2026-12-08-silex-jalon-1.5-processus-ordonnanceur.md)
-  (processus et ordonnanceur),
+  (processus et ordonnanceur ; écarts et mesures dans sa section
+  « Clôture ») : faits ;
   [1.6](docs/plans/2026-12-08-silex-jalon-1.6-messages.md) (messages),
   [1.7](docs/plans/2026-12-08-silex-jalon-1.7-init.md) (`init`) et
   [1.8](docs/plans/2026-12-08-silex-jalon-1.8-plusieurs-coeurs.md)

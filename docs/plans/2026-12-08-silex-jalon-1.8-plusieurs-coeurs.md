@@ -30,6 +30,55 @@ désormais vraiment éprouvée : un gestionnaire d'interruption, y compris
 celui des interruptions entre processeurs, ne prend aucun verrou et
 n'alloue rien.
 
+## Hypothèses mono-cœur héritées du jalon 1.5
+
+Regroupées à la clôture du jalon 1.5 (0.5.0) depuis les rapports de ses
+implémenteurs et les commentaires du code (« un seul cœur jusqu'au jalon
+1.8 », « cœur 0 ») ; chacune est à lever, ou à justifier, par une tâche
+ci-dessous (entre crochets : la tâche).
+
+- **État par cœur tenu en statique** (bloc par cœur sous `GS`) [2, 4] :
+  `dispatch::CPU = 0`, `dispatch::CURRENT` et `EXIT` ; `entry::RUN_CONTEXT`
+  et `RUNNING` (un seul `run_user`) ; `block_write`/`block_read` sur
+  `entry_page(0)` ; `entry::LAST_SPACE`, `SPACE_CHANGES`,
+  `LAST_USER_ROOT`, `FLUSH_USER` ; `context::LOADED` et `context::park`
+  (état étendu du cœur 0) ; compteurs `dispatch::IDLE_TSC`,
+  `IDLE_TIMER_WAKES`, `RUN_TSC`, `Kernel::reap_steps[cpu]`.
+- **`silex_cap::CPUS = 1`** [4] : files, roues des échéances et des
+  groupes, listes de travail `reaping[cpu]` et `dying[cpu]`, horloge des
+  budgets `ticks[cpu]` sont déjà par cœur et chaque appel désigne son
+  cœur ; restent en dur sur le cœur 0 : le démontage (`reap_thread` : file
+  et roue du cœur 0, `unthrottle(0, …)`), `kill_tree` (insère dans
+  `reaping[0]`), `end_memory` (`dying[0]`), le signal de fin d'un
+  processus et de fin d'un fil (fil réveillé dans la file du cœur 0 ; au
+  jalon 1.8, celle de son propre cœur ; même question pour `notify`, qui
+  prend le cœur de l'appelant), `system_stats` (1 cœur).
+- **Invalidations locales** [5] : `pcid::CACHE`, `KERNEL_FLUSHES`,
+  `USER_FLUSHES`, `STALE`, `STALE_RELOADS`, `STALE_KERNEL_PCIDS` (cœur 0) ;
+  l'éviction d'un espace (`retire_space`, `memory_unmap`) ne vise que le
+  cache de ce cœur ; `vmm::set_alias_writable` (sceau, découpe d'une
+  grande page, alias des paramètres d'entrée) n'invalide que ce cœur
+  (`invlpg` et cache PCID) : abattage vers les autres cœurs avant de
+  rendre la main. Les chemins d'entrée en assembleur rechargent la vue du
+  noyau du fil courant avec `NOFLUSH` sans contrôle (aucun changement de
+  la moitié haute ne peut survenir entre sortie et entrée sur un seul
+  cœur).
+- **Mort d'un fil qui tourne ailleurs** [4] : `ensure_alive` panique si
+  un fil d'un processus mourant entre dans le noyau ; sur plusieurs
+  cœurs, un autre cœur pourra tuer le processus d'un fil qui tourne ici :
+  `ensure_alive` devra finir le fil au lieu de paniquer (noté dans le
+  code).
+- **Attente** [4] : `futex_wait` et `futex_wake` sous le seul verrou
+  `KERNEL` (page des seaux lue sans autre verrou) ; la reprise d'une
+  élection bornée recommence `run_next` sur le cœur 0.
+- **Temps** [2] : base du temps monotone commune, qui suppose des TSC
+  synchrones entre cœurs (`CPUID.80000007H:EDX[8]`, TSC invariant, de
+  mémoire) : contrôle du TSC de chaque cœur au démarrage.
+- **Piles de secours** [3] : une NMI venue de l'anneau 3 passe désormais
+  par IBRS, IBPB et la purge de l'historique des branches (0.4.73) ; elle
+  reste fatale hors autotest : les NMI entre processeurs (arrêt sur
+  panique) devront être servies sans panique.
+
 ## Décisions
 
 ### Verrou du noyau et modèle d'exécution

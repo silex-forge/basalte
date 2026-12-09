@@ -918,6 +918,57 @@ les autres lignes à code utilisateur l'étant déjà par `kpti-on`,
     entered`, coût d'un changement de fil, coûts des primitives
     `spec: cost` sous KVM), version 0.5.0.
 
+## Clôture (0.5.0) : écarts au plan et mesures
+
+Toutes les tâches sont faites. Le code s'écarte du plan sur ces points,
+chacun amendé là où il est décrit ou consigné dans la conception (6.3,
+« Corrections du jalon 1.5 » et entrées datées de 0.4.61 à 0.4.73) :
+
+- **Taille** : le noyau compte 8 848 lignes (5 945 hors commentaires et
+  lignes vides), contre 3 247 à la fin du jalon 1.4 (0.4.0) : 5 601 de
+  plus, plus du double des 2 700 prévues. Le dépassement vient surtout
+  des contrôles écrits dans le noyau (vue utilisateur, alias, PCID,
+  marques de test, autotests de l'anneau 0), des commentaires de sûreté
+  et des corrections des relectures ; la cible de l'étape (moins de
+  10 000 lignes) tient.
+- **Sortie série** (amendé en 0.4.52, ci-dessus) : lignes réelles de
+  l'`init` de test, sondes copiées par `init` et non second ELF `probe`.
+- **Appels** (amendé en 0.4.51) : `process_status` rend l'octet bas du
+  code d'erreur de l'exception ; `memory_map` d'une mémoire anonyme sans
+  borne de longueur, pages prises à la faute (0.4.45) ; `memory_unmap` et
+  `memory_protect` à travail borné (512 entrées par appel, reprise par
+  l'appelant) ; `MANAGE` exigé pour couper la projection d'un autre
+  processus (0.4.71) ; `process_grant` refuse une poignée vers un autre
+  `Created` (0.4.69).
+- **Bornes de travail** ajoutées par les relectures, toutes à 64 unités
+  par pas sauf mention : démontage (`REAP_STEP`), réveils d'échéances
+  (`WAKE_STEP`), recharges (`REFILL_STEP`), élection (`PICK_STEP`),
+  démarrage (`START_STEP`), saut des fils de mourants par signal
+  (`SIGNAL_SKIP`), clés de futex par parcours (`FUTEX_STEP`), sceau
+  (`SEAL_STEP`, 512 trames), parcours des tables (`WALK_BUDGET`, 512).
+- **Bits gardés d'une notification** : repassés au suivant par toute
+  sortie d'attente (0.4.72) ; **roue arrêtée à sa borne** visible du
+  répartiteur, budgets au battement servi (0.4.73).
+- **Protections** : boucle de purge de l'historique des branches aussi
+  sur le chemin des piles de secours venu de l'anneau 3, registres remis à
+  zéro après `SPEC_CTRL` quel que soit le verdict, alias de la page des
+  paramètres d'entrée en lecture seule (0.4.73).
+
+Mesures consignées (KVM, machine de développement, Intel Core Ultra 9
+285H, processeur immunisé contre Meltdown : `kpti off (rdcl_no)` en mode
+naturel ; 0.4.73) :
+
+| Mesure | Valeur |
+|---|---|
+| `user: init entered at` | 144–145 ms (scénarios `boot`, `bench*`) : cible de moins de 100 ms non tenue ; horodatage de la sortie série : 24 ms jusqu'à `apic:`, 100 ms d'autotest de la minuterie (`timer: 10 ticks`), 20 ms de périphériques, capacités et entrée |
+| appel nul / changement de fil / changement de processus, mode naturel (`bench`) | 90 / 348 / 600 ns |
+| idem, immunisé forcé (`bench-flat`) | 90 / 351 / 601 ns |
+| idem, isolé forcé avec PCID (`bench-kpti`) | 210 / 477 / 743 ns |
+| `spec: cost` (`bench`) | IBPB 107 ns, `verw` absent (processeur non concerné), recharge de `CR3` 65 ns (85 ns en mode isolé), IBRS lever-rendre 99 ns |
+
+Tailles des binaires et durées de la suite : rapport de clôture du jalon
+et entrée 0.5.0 de `CHANGELOG.md`.
+
 ## Laissé aux jalons suivants
 
 - Messages, liaison d'une notification à une `Endpoint`, interruptions
@@ -932,6 +983,17 @@ les autres lignes à code utilisateur l'étant déjà par `kpti-on`,
 - Mesure de l'aller-retour des messages dans les deux modes : 1.6.
 - Changer le quota, le budget ou l'affinité d'un processus déjà lancé :
   pas d'appel (voir la conception d'ensemble) ; l'étape 3 relance.
+- Écarts consignés à la clôture : un vecteur de 16 à 31 programmé par le
+  détenteur de la racine des périphériques arrive sans code d'erreur
+  (remappage des interruptions de l'IOMMU, étape 2) ; `copy_to_user` avec
+  faute, jamais exercé depuis l'anneau 3 (premier appel qui écrit en
+  mémoire utilisateur, 1.6) ; contrôle de `process_grant` (pas de poignée
+  vers un autre `Created`) à refaire pour le transfert de poignées par
+  message (1.6) ; `object_destroy`, qui vide toutes les poignées de
+  l'objet en un appel (1.6, avec la révocation par étiquette) ;
+  démarrage jusqu'au premier processus en 144 ms au lieu de 100 et
+  archive `dist` dont l'`init` de test s'arrête à sa première ligne
+  (1.7). Hypothèses mono-cœur : regroupées dans le plan du jalon 1.8.
 
 ## À vérifier
 

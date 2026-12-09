@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.5.0 — 2026-12-09 · « Jalon 1.5 : processus et ordonnanceur »
+
+Fin du jalon 1.5 (versions 0.4.15 à 0.4.73) : le noyau exécute des processus en mode utilisateur.
+
+- Entrée et sortie de l'anneau 3 (`syscall`/`sysretq`, `iretq` assaini, zone d'entrée à part), SMEP, SMAP, UMIP, état x87/SSE/AVX par fil, copies utilisateur validées par un seul module ; 31 appels système servis, plus `debug_write` en développement, chacun à travail borné ; ceux des jalons 1.6 et 1.8 rendent `NotSupported`.
+- Image de démarrage (`boot.img`) et chargement d'`init` (ELF indépendant de la position) à une adresse tirée au hasard ; fils, stockage local, ordonnanceur préemptif à quatre bandes, budgets de processeur par groupe, notifications à échéance, attente par adresse ; pages prises à la demande, mémoires exécutables scellées (alias de la projection physique en lecture seule) ; mort d'un processus et de ses descendants démontée par pas bornés.
+- Isolation des tables du noyau (deux vues, PCID) sauf processeur immunisé, protections contre l'exécution spéculative (IBRS, IBPB, RSB, BHI, `verw`), lignes `cpu: kpti` et `spec:`, expositions acceptées et nommées.
+- Documentation de clôture : référence des appels système (numéros, registres, erreurs, borne de travail de chacun), cycle de vie des processus, budgets, attente par adresse, pages à la demande, sceau, codes de sortie des processus ; lignes `cpu: kpti` et `spec:` expliquées dans le guide de l'administrateur ; guide du développeur (jalons 1.4 et 1.5, figure de l'entrée dans le noyau) ; guide de l'utilisateur et README alignés sur la sortie réelle ; conception (4.4, 4.6, 6.1, 6.2, 6.3) et plan alignés sur le code, écarts consignés avec le jalon qui les reprend (vecteurs 16 à 31 → étape 2 ; `copy_to_user` avec faute, contrôle de `process_grant` pour les messages et `object_destroy` par pas → 1.6 ; démarrage en 144 ms au lieu de 100 et `init` de l'archive arrêté à sa première ligne → 1.7) ; hypothèses mono-cœur regroupées dans le plan du jalon 1.8.
+- Mesures (KVM, Intel Core Ultra 9 285H, `kpti off (rdcl_no)`) : appel nul 90 ns, changement de fil 348 ns, de processus 600 ns (isolé forcé avec PCID : 210, 477, 743 ns) ; IBPB 107 ns, recharge de `CR3` 65 ns, IBRS lever-rendre 99 ns ; `user: init entered at 144 ms`. Noyau : 8 848 lignes (5 945 hors commentaires et vides ; 3 247 à la 0.4.0), sous la cible de 10 000. Archive de 0.4.73 : `kernel.elf` 343 824 octets, `BOOTX64.EFI` 85 504, `boot.img` 57 344.
+
 ## 0.4.73 — 2026-12-09 · « Plus de repos avec du travail échu, registres nuls après SPEC_CTRL »
 
 Re-relecture du jalon 1.5, mineurs et durcissements :

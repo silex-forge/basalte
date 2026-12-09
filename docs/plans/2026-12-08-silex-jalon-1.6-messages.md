@@ -40,6 +40,32 @@ chemin d'un message** (6.3) : un message ne passe jamais par un tampon
 du noyau ; la seule écriture possible dans le chemin est une page de
 table de poignées pour un transfert, débitée au receveur.
 
+## Repris du jalon 1.5
+
+Écarts consignés à la clôture du jalon 1.5 (0.5.0), à fermer ici :
+
+- **`copy_to_user` avec faute** : aucun appel du jalon 1.5 n'écrit en
+  mémoire utilisateur (tous rendent leurs résultats en registres) ; la
+  copie vers l'utilisateur et sa reprise sur faute (prise d'une page à la
+  demande, ou `BadAddress`, reprise exacte de `rep movsb`, SDM vol. 2B, de
+  mémoire) ne sont exercées que par l'autotest de l'anneau 0
+  (`usertest`), sans prise de page. Le premier appel qui écrit (tampon
+  de messages, `receive`) doit les prouver depuis l'anneau 3, page absente
+  comprise.
+- **`process_grant` et les messages** : `process_grant` refuse une
+  poignée vers un autre processus `Created` (`BadState`, 0.4.69 : pas de
+  cycle de processus jamais démarrés qui se tiennent). Aucun objet ne
+  transporte encore de poignée ; le transfert de poignées par message
+  doit refaire ce contrôle (ou prouver qu'il est inutile), et
+  `copy_handle`, public et sans ce contrôle, ne doit servir qu'à
+  l'autotest et aux tests.
+- **`object_destroy` à travail non borné** : il vide toutes les poignées
+  de l'objet en un appel (`close_all`), travail proportionnel à leur
+  nombre (borné par les quotas de leurs détenteurs, pas par une
+  constante). La révocation par étiquette (`endpoint_revoke`, N15)
+  parcourt elle aussi des poignées : les deux se font par pas, avec
+  reprise (`WouldBlock`) ou travail confié au démontage.
+
 ## Décisions
 
 ### Crates de logique

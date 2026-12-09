@@ -519,8 +519,13 @@ laisse son numéro vide.
 
 **Échéances** : nanosecondes absolues de `clock_now(Monotonic)` ;
 0 = ne pas attendre (`WouldBlock`), `u64::MAX` = pas d'échéance ; servies
-au premier battement qui les atteint (jamais en avance, au plus 10 ms de
-retard).
+au premier battement qui les atteint (jamais en avance ; au plus 10 ms de
+retard tant que 64 fils au plus échoient au même battement, les suivants
+au battement suivant, `WAKE_STEP`). Fait en 0.5.0 : tous les appels de
+la table marqués 1.4 et 1.5 sont servis par `syscall` ; ceux des jalons
+1.6 et 1.8 rendent `NotSupported` (`interrupt_trigger` : `UnknownSyscall`
+sans `debug-syscalls`). Table servie, erreurs et bornes de travail par
+appel : manuel, référence, « Appels système ».
 
 **Erreurs** (`silex_abi::Error`, `#[repr(u64)]`) :
 
@@ -544,10 +549,14 @@ retard).
 | 15 | `Exhausted` | plus de vecteur d'interruption libre |
 | 16 | `UnknownSyscall` | numéro inconnu |
 
-**`ThreadSpec`** (jalon 1.5, 64 octets, `#[repr(C)]`) : `version: u32`
-(1), `flags: u32` (0), `entry: u64`, `stack: u64`, `fs_base: u64`,
-`arg: u64` (→ `rdi`), `ipc_memory: u32`, `ipc_page: u32`,
-`end_notification: u32`, `reserved: u32`, `end_bits: u64`.
+**`ThreadSpec`** (jalon 1.5, 64 octets, `#[repr(C)]`, huit mots de 64
+bits petit-boutistes, tels que livrés en 0.5.0) : `version` (1), `entry`,
+`stack` (aligné sur 16), `fs_base`, `arg` (→ `rdi`), `handles` (bits
+0–31 : poignée de la `Memory` du tampon de messages, bits 32–63 :
+poignée de la notification de fin ; 0 = aucune), `message_page`,
+`end_bits`. Écart à la disposition d'abord prévue (champs de 32 bits,
+`flags` et `reserved`) : le code a retenu des mots entiers, sans champ
+réservé ; la version 1 désigne cette disposition.
 
 **Codes de sortie réservés** : 0 succès, 1 échec, `PANIC` 0xFFFF_FF01,
 `OUT_OF_MEMORY` 0xFFFF_FF02, `KILLED` 0xFFFF_FF03, `FAULT` 0xFFFF_FF04.
@@ -556,7 +565,7 @@ retard).
 
 | # | Silence ou contradiction | Décision | Coût si c'est faux |
 |---|---|---|---|
-| 21 | `debug_write` « uniquement en build de développement » ; 6.1 attend des lignes de `ping` et `pong` | les scénarios sont construits avec `debug-syscalls` ; l'archive `dist` ne l'a pas et n'écrit rien après `user: init entered` | jusqu'au service `log` (étapes 2-3), une version livrée de l'étape 1 est muette |
+| 21 | `debug_write` « uniquement en build de développement » ; 6.1 attend des lignes de `ping` et `pong` | les scénarios sont construits avec `debug-syscalls` ; l'archive `dist` ne l'a pas : son `init` de test s'arrête à sa première ligne (`kernel: init exited (code 0xffffff01)`, code 35, constaté en 0.5.0) | jusqu'au service `log` (étapes 2-3), une version livrée de l'étape 1 est muette |
 
 ### 4.5 Espace utilisateur
 
@@ -679,7 +688,17 @@ retard).
   Le jalon 1.5 ajoute aussi l'**isolation des tables du noyau** (contre
   Meltdown) et les **protections contre l'exécution spéculative**
   détaillées ci-dessous ; le jalon 1.8 les étend aux autres cœurs (frères
-  SMT compris).
+  SMT compris). Fait au jalon 1.5 (0.5.0) : SMEP, SMAP et UMIP
+  (s'il existe) actifs, XSAVE exigé ; tout pointeur venu de l'espace
+  utilisateur validé puis copié par le seul module `usercopy` (`stac`
+  suivi de `lfence`) ; espace d'`init` placé au hasard (`rdrand`, sinon le
+  TSC et la ligne `aslr: no rdrand, weak entropy`), pages de garde sous
+  les piles ; projection exécutable seulement d'une mémoire scellée, dont
+  les alias de la projection physique passent en lecture seule ;
+  isolation des tables et protections spéculatives ci-dessous, éprouvées
+  dans les deux modes par les scénarios `kpti-*`, `spec-ibrs`,
+  `spec-ibrs-hw`, `nmi-user-*`, `smep`, `smap`, `exec-alias` et
+  `seal-alias`.
 - **Isolation des tables du noyau et exécution spéculative (jalon 1.5).**
   Sauf processeur immunisé contre Meltdown (`RDCL_NO`, ou AMD et Hygon
   d'après la liste blanche de Linux), chaque processus a une racine en
@@ -970,6 +989,22 @@ et `caps: ok` (1.4, faits),
 (1.5) et `smp:` (1.8) ; `boot: ok` disparaît au jalon 1.5. Le compte des
 lignes d'un démarrage ordinaire est refait par chaque jalon qui en ajoute.
 
+**Fait au jalon 1.5 (0.5.0).** `boot: ok` a disparu : après `caps: ok`, le
+noyau écrit `cpu: smep smap [umip], xsave <n> bytes`, `cpu: kpti <on|off>
+(<raison>)`, `spec: v2 …, ibpb …, stale …, ret …, bhi …, ssb …, its …`,
+`kpti: user view holds <n> kernel pages, all in the entry area` (mode
+isolé seulement), `entry: ok`, l'autotest `pcid: reused slot kept, …`,
+puis `user: init entered at <n> ms` ; les lignes de l'`init` de test
+(`sched:`, `wait:`, `futex:`, `lazy:`, `big:`, `tree:`, `fault: probe
+killed …`, `vm:`, `abi:` … ; liste exacte : plan du jalon 1.5, « Sortie
+série attendue », amendé en 0.4.52) et du noyau (`pcid: page removed
+while inactive unreadable after reload`) suivent, puis le noyau écrit
+`pcid: <n> reloads after an inactive unmap, all flushed` et `physmap:
+<n> large pages split by seals, <n> kernel frames` avant d'arrêter QEMU
+(code 33).
+Un noyau de test est annoncé par le chargeur (`boot: test kernel`,
+0.4.73). Les lignes `ping:`/`pong:` restent celles des jalons 1.6 et 1.7.
+
 Ce scénario prouve : démarrage UEFI, mémoire virtuelle, mode utilisateur,
 appels système, messages avec transfert de capacité, isolation (un processus
 qui plante n'affecte pas les autres) et relance par `init`.
@@ -984,7 +1019,7 @@ Chacun est une version livrable, testée.
 | 1.2 | Allocateur de pages physiques, tables de pages, tas du noyau | tests hôte + test QEMU d'allocation |
 | 1.3 | GDT, IDT, exceptions, APIC local, minuterie | test QEMU : une faute est attrapée et décrite ; la minuterie bat (fait : 0.3.0, local) |
 | 1.4 | Objets du noyau (les six types, avec leurs règles), table de capacités, quotas, étiquettes de 64 bits et duplication étiquetée par le détenteur de `RECEIVE` ou de `MANAGE` (N12), destruction ; `handle_info` (N7) ; `Memory` et `memory_derive` pour tous les genres, modes de cache `UC`/`WC` de la mémoire des périphériques (N1) ; arène DMA de 16 Mio et droit `DMA` (N2) ; objet `Interrupt`, sa création et son message MSI (N3) ; `process_create`, espaces d'adressage et `memory_map` sans fil, projections qui gardent leurs pages (N9) ; comptes de pages (N11, première partie) | tests hôte : droits décroissants, poignée invalide refusée, quota dépassé refusé, étiquette fabriquée par un simple détenteur de `SEND` refusée, `DMA` jamais ajouté par `memory_derive` (fait : 0.4.0, local) |
-| 1.5 | Mode utilisateur, entrée `syscall`, chargement ELF, exécution des processus, fils, ordonnanceur préemptif ; `Notification` (`notification_create`, `notify`, `wait` avec échéance) et notification de fin d'un processus ; isolation des tables du noyau et protections contre l'exécution spéculative (4.6) ; heure réelle UTC dans `BootInfo` et `clock_now(Monotonic \| Utc)` (N5) ; `process_grant`, `memory_map` dans un enfant pas encore démarré, `process_kill` des descendants (N8) ; comptes de processeur, `process_status`, `system_stats` (N11) ; budget de processeur par groupe (N13) ; priorité fixée par le créateur, par bandes (N16) ; stockage local aux fils (N17) ; attente par adresse privée au processus (N18) | test QEMU : deux processus alternent ; un processus à budget épuisé attend ; deux fils se réveillent par `futex_wake` |
+| 1.5 | Mode utilisateur, entrée `syscall`, chargement ELF, exécution des processus, fils, ordonnanceur préemptif ; `Notification` (`notification_create`, `notify`, `wait` avec échéance) et notification de fin d'un processus ; isolation des tables du noyau et protections contre l'exécution spéculative (4.6) ; heure réelle UTC dans `BootInfo` et `clock_now(Monotonic \| Utc)` (N5) ; `process_grant`, `memory_map` dans un enfant pas encore démarré, `process_kill` des descendants (N8) ; comptes de processeur, `process_status`, `system_stats` (N11) ; budget de processeur par groupe (N13) ; priorité fixée par le créateur, par bandes (N16) ; stockage local aux fils (N17) ; attente par adresse privée au processus (N18) | test QEMU : deux processus alternent ; un processus à budget épuisé attend ; deux fils se réveillent par `futex_wake` (fait : 0.5.0, local ; écarts : plan du jalon 1.5, « Clôture ») |
 | 1.6 | Messages sur `Endpoint`, `Notification` liée à une `Endpoint`, liaison, acquittement et livraison des `Interrupt`, transfert de poignées ; échéances absolues sur `receive` et `reply_receive` (N4 ; celles de `wait` dès 1.5) ; appel orphelin → `PeerClosed` (N6) ; révocation par étiquette `endpoint_revoke` (N15) ; plusieurs fils en réception, réponse par le fil receveur (N19) | test QEMU : ping/pong ; une interruption logicielle réveille un serveur ; `TimedOut` ; serveur tué en plein appel → `PeerClosed` ; révocation qui ferme aussi les poignées en file |
 | 1.7 | `init`, manifeste, surveillance et relance ; tables ACPI en lecture seule pour `init` (N10) | scénario complet de 6.1 |
 | 1.8 | Plusieurs cœurs (SMP) ; affinité `process_set_cpus` (N14) ; interruption dirigée vers un processeur choisi (N3, seconde partie) | scénario complet sur 4 cœurs, 100 exécutions sans échec ; un processus au masque d'un cœur n'en quitte pas |
@@ -2195,9 +2230,11 @@ client avant 1.6.
     `test-build`, qui pose la marque `SILEX-TEST-BUILD` refusée par `dist`
     (`bench` et `selftest-*` n'en avaient pas) ; décision sur l'`init`
     livré : `dist` embarque l'`init` de test tant qu'aucun `init` de
-    production n'existe ; sans `debug-syscalls`, ses lignes tombent en
-    `UnknownSyscall` et ses sondes fautent dans son propre espace, sans
-    autre effet. M8 : chemin IST (`clac`, `SPEC_CTRL`) et relocations hors
+    production n'existe ; sans `debug-syscalls`, sa première ligne tombe
+    en `UnknownSyscall` et il s'arrête (`process_exit(EXIT_PANIC)`) : le
+    noyau livré écrit `kernel: init exited (code 0xffffff01)` et QEMU sort
+    avec le code 35 (vérifié à la clôture, 0.5.0 ; manuel de
+    l'utilisateur, « Depuis l'archive »). M8 : chemin IST (`clac`, `SPEC_CTRL`) et relocations hors
     `mem_size` ou en lecture seule (`RelocationOutOfBounds`) déjà traités
     par 0.4.56 et 0.4.60. Entrée par interruption ou exception sans purge
     de l'historique des branches : conforme à Linux (seul `syscall` la
@@ -2266,6 +2303,25 @@ client avant 1.6.
     sans KVM : la NMI de l'hôte tombait toujours dans l'anneau 0 (la
     ligne atteint l'hôte pendant l'appel qui l'écrit) ; le noyau de test
     ignore une NMI de l'anneau 0 et l'hôte en envoie jusqu'à six.
+  - *Clôture du jalon 1.5* (0.5.0) : écarts consignés, chacun avec le
+    jalon qui le reprend. Vecteurs 16 à 31 sans code d'erreur (ci-dessus)
+    → étape 2, remappage des interruptions de l'IOMMU. `copy_to_user`
+    avec faute (pager qui prend la page puis reprend la copie) : écrit,
+    exercé par l'autotest du noyau sans pager seulement, jamais sur une
+    page à prendre, aucun appel du jalon n'écrivant en mémoire
+    utilisateur → 1.6,
+    premier appel qui écrit en mémoire utilisateur (`receive`). Contrôle
+    de `process_grant` (aucune poignée vers un autre processus `Created`,
+    0.4.69) → 1.6, à refaire pour le transfert de poignées par message.
+    `object_destroy` vide toutes les poignées de l'objet en un appel
+    (travail proportionnel à leur nombre, borné par les quotas des
+    détenteurs, pas par une constante) → 1.6, avec la révocation par
+    étiquette qui doit, elle aussi, parcourir des poignées par pas.
+    Démarrage jusqu'au premier processus : 144 ms sous KVM, au-dessus de
+    la cible de 100 ms (100 ms d'autotest de la minuterie) → 1.7, quand
+    `init` devient le vrai système. Archive `dist` : son `init` de test
+    s'arrête dès sa première ligne (code 35) → 1.7. Hypothèses mono-cœur :
+    regroupées dans le plan du jalon 1.8.
   - *Pages de l'arène jamais remises à zéro* (0.4.0) : une plage dérivée
     pour un pilote, rendue puis dérivée pour un autre, montrait les
     tampons du premier. Décision : toute dérivation depuis la racine de
