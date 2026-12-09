@@ -196,6 +196,12 @@ impl Wheel {
         self.now
     }
 
+    /// Premier fil de la case `slot` (modulo `WHEEL_SLOTS`), 0 si vide :
+    /// pour parcourir la roue (tests d'invariants).
+    pub const fn head(&self, slot: u64) -> u64 {
+        self.slots[(slot % WHEEL_SLOTS) as usize]
+    }
+
     /// Vrai si aucun fil n'est inscrit : `WHEEL_SLOTS` mots lus.
     pub fn is_empty(&self) -> bool {
         self.slots.iter().all(|&head| head == 0)

@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.5.4 — 2026-12-09 · « Entrelacements des notifications »
+
+- Test aléatoire d'entrelacement des notifications (`random_interleavings_keep_notifications_waits_and_the_wheel_consistent`) : racine et trois enfants (un enfant mort remplacé), jusqu'à trois fils chacun, deux notifications ; élections, `wait` sans attendre, sans ou avec échéance, `notify`, battements (échéances et démontage), cession, fins de fils et de processus, `process_kill`, fermetures de poignées, nouveaux fils. Invariants après chaque pas : aucun fil dans deux listes, liens et queues cohérents, roue égale aux attentes à échéance, aucun bit en attente tant qu'un fil vivant attend, aucun fil d'un mourant réveillé avec des bits, aucun fil fini deux fois.
+- Couverture vérifiée par le test : 64 graines de 2 000 pas sur l'hôte (4 386 attentes, 2 836 réveils, 872 échéances servies, 1 058 fins avec des fils en attente, un pas sur trois avec une attente) ; sous Miri, deux séquences de 300 pas (étape dédiée `miri-cap-interleave`) choisies pour exercer chaque issue au moins six fois. Aucun défaut trouvé.
+- Mutations : bits donnés à un fil d'un mourant, roue non quittée, bits présents ignorés par `wait`, queue de l'attente non réparée : tuées par le test. Échu réveillé deux fois et bits gardés non repassés : hors de sa portée (plus de `SIGNAL_SKIP` fils de mourants devant un vivant), tuées par les tests ciblés de 0.4.72.
+- `silex_sched::Wheel::head` : premier fil d'une case, pour parcourir la roue.
+- Documentation : guide du développeur (propriétés aléatoires), conception (écart corrigé).
+
 ## 0.5.3 — 2026-12-09 · « object_destroy borné »
 
 - `object_destroy` ne vide plus toutes les poignées de l'objet en un appel : au plus `DESTROY_STEP` (64). L'objet est marqué `FLAG_REVOKING` : aucune de ses poignées n'est plus trouvée (`InvalidHandle` dans toutes les tables) dès le retour de l'appel, et il n'entre pas dans la liste d'attente. Le reste passe par une nouvelle liste de la liste de travail du démontage (`revoking`, chaînée par `PENDING`), une poignée par unité, servie tour à tour avec les mémoires mortes et les processus mourants (`reap_turn` remplace `reap_memory_turn`). La dernière poignée vidée, la fin de l'objet entre dans la liste d'attente (elle tient lieu des fins sautées pendant la révocation). Un processus détruit est tué aussitôt, comme avant.

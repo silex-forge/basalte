@@ -251,7 +251,11 @@ fn a_wheel_is_empty_only_without_any_inscribed_thread() {
     // Dernière case : toute la roue est lue.
     w.insert(&mut l, 1, WHEEL_SLOTS - 1);
     assert!(!w.is_empty());
+    assert_eq!(w.head(WHEEL_SLOTS - 1), 1);
+    assert_eq!(w.head(2 * WHEEL_SLOTS - 1), 1, "case modulo la taille");
+    assert_eq!(w.head(0), 0);
     w.remove(&mut l, 1);
+    assert_eq!(w.head(WHEEL_SLOTS - 1), 0);
     assert!(w.is_empty());
     w.insert(&mut l, 2, 3);
     run(&mut w, &mut l, 3);

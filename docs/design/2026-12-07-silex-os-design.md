@@ -2331,7 +2331,11 @@ client avant 1.6.
     la cible de 100 ms (100 ms d'autotest de la minuterie) ; corrigé en
     0.5.2 : contrôle de dix battements à 1 kHz (10 ms, mêmes tolérances
     relatives, 20 fenêtres au plus), étalonnage inchangé ; 55 à 56 ms sous
-    KVM, borne de 100 ms vérifiée par les bancs. Archive `dist` : son `init` de test
+    KVM, borne de 100 ms vérifiée par les bancs. Aucun test aléatoire
+    d'entrelacement des notifications : ajouté en 0.5.4 (attentes avec et
+    sans échéance, signaux, battements, morts, fermetures ; invariants des
+    listes, de la roue et des bits après chaque pas), aucun défaut trouvé.
+    Archive `dist` : son `init` de test
     s'arrêtait dès sa première ligne (code 35) ; corrigé en 0.5.1 (`init`
     de distribution, scénario `dist-boot`). Hypothèses mono-cœur :
     regroupées dans le plan du jalon 1.8.

@@ -6298,3 +6298,402 @@ fn interleaved_bucket_walks_keep_one_sorted_key_per_address_and_arrival_order() 
     check(&k, &[&root]);
     k.put(root);
 }
+
+// ---- Entrelacements aléatoires des notifications ----
+
+/// Processus du test d'entrelacement : sa référence, sa poignée dans la
+/// table de la racine (0 : la racine elle-même) et ses poignées des deux
+/// notifications.
+struct Actor {
+    p: ProcessRef,
+    h: u64,
+    notifs: [u64; 2],
+}
+
+/// Fils de la roue du cœur 0, case par case : chaque fil y attend, dans la
+/// case de son échéance, liens cohérents, échéance encore à venir.
+fn wheel_threads(k: &Kernel<TestMachine>) -> Vec<u64> {
+    let wheel = &k.wheels[0];
+    let mut found = Vec::new();
+    for slot in 0..silex_sched::WHEEL_SLOTS {
+        let (mut t, mut prev) = (wheel.head(slot), 0);
+        while t != 0 {
+            assert_eq!(k.r(t + T_STATE), TS_WAITING, "fil de la roue en attente");
+            let deadline = k.r(t + T_DEADLINE);
+            assert_eq!(
+                deadline % silex_sched::WHEEL_SLOTS,
+                slot,
+                "case de l'échéance"
+            );
+            assert!(deadline > wheel.now(), "échéance servie encore inscrite");
+            assert_eq!(k.r(t + T_WHEEL_PREV), prev, "lien précédent de la roue");
+            found.push(t);
+            prev = t;
+            t = k.r(t + T_WHEEL_NEXT);
+        }
+    }
+    found
+}
+
+/// Invariants des notifications après chaque pas : aucun fil dans deux
+/// listes (files, attentes), chaque liste conforme à l'état de ses fils ;
+/// la roue porte exactement les attentes à échéance ; aucun bit en
+/// attente tant qu'un fil d'un processus vivant attend (moins de
+/// [`SIGNAL_SKIP`] fils ici : aucun signal n'atteint sa borne) ; aucun fil
+/// d'un processus déjà mourant au pas précédent n'a reçu de bits depuis.
+/// Rend les fils en file réveillés avec des bits, pour le pas suivant.
+fn interleave_invariants(
+    k: &Kernel<TestMachine>,
+    notifs: &[u64],
+    woken_before: &[u64],
+    dying_before: &[u64],
+) -> Vec<u64> {
+    let mut seen: Vec<u64> = Vec::new();
+    let mut woken = Vec::new();
+    let (heads, _) = k.queues[0].parts();
+    for head in heads {
+        let (mut t, mut prev) = (head, 0);
+        while t != 0 {
+            assert!(!seen.contains(&t), "fil {t:#x} dans deux listes");
+            seen.push(t);
+            assert_eq!(k.r(t + T_STATE), TS_QUEUED, "fil en file");
+            assert_eq!(k.r(t + T_WAIT_PREV), prev, "lien précédent de la file");
+            if k.r(t + T_RESULT) == SUCCESS_CODE + 1 && k.r(t + T_VALUE) != 0 {
+                woken.push(t);
+                assert!(
+                    woken_before.contains(&t) || !dying_before.contains(&k.r(t + T_PROCESS)),
+                    "fil {t:#x} d'un processus mourant réveillé avec des bits"
+                );
+            }
+            prev = t;
+            t = k.r(t + T_NEXT);
+        }
+    }
+    let mut timed = Vec::new();
+    for &n in notifs {
+        let (mut t, mut prev) = (k.r(n + N_HEAD), 0);
+        let mut live_waiter = false;
+        while t != 0 {
+            assert!(!seen.contains(&t), "fil {t:#x} dans deux listes");
+            seen.push(t);
+            assert_eq!(k.r(t + T_STATE), TS_WAITING, "fil en attente");
+            assert_eq!(k.r(t + T_WAIT_ON), n, "notification attendue");
+            assert_eq!(k.r(t + T_WAIT_PREV), prev, "lien précédent de l'attente");
+            live_waiter |= k.state(k.r(t + T_PROCESS)) < PROCESS_DYING;
+            if k.r(t + T_DEADLINE) != 0 {
+                timed.push(t);
+            }
+            prev = t;
+            t = k.r(t + T_NEXT);
+        }
+        assert_eq!(k.r(n + N_TAIL), prev, "queue de l'attente");
+        assert!(
+            k.r(n + N_BITS) == 0 || !live_waiter,
+            "bits {:#x} en attente alors qu'un fil vivant attend",
+            k.r(n + N_BITS)
+        );
+    }
+    let mut wheel = wheel_threads(k);
+    wheel.sort_unstable();
+    timed.sort_unstable();
+    assert_eq!(wheel, timed, "roue et attentes à échéance");
+    woken
+}
+
+/// Ce qu'une séquence a exercé : attentes bloquées (dont à échéance),
+/// réveils par des bits, réveils par l'échéance, processus tués ou finis
+/// avec des fils en attente, pas avec des fils en attente.
+#[derive(Default)]
+struct Exercised {
+    blocked: u64,
+    timed: u64,
+    woken: u64,
+    timed_out: u64,
+    ended_waiting: u64,
+    waiting_steps: u64,
+}
+
+/// Enfant du test d'entrelacement : processus démarré, deux notifications
+/// de la racine accordées (`SEND`, `RECEIVE`) ; rien si la racine n'a plus
+/// de quoi le payer (un enfant mort pas encore démonté tient sa limite).
+fn interleave_child(
+    k: &mut Kernel<TestMachine>,
+    root: &ProcessRef,
+    notifs: [u64; 2],
+    band: u64,
+) -> Option<Actor> {
+    let h = k.sys_process_create(root, 32, band, 0, 0).ok()?;
+    let granted = notifs.map(|n| k.sys_process_grant(root, h, n, SEND | RECEIVE).unwrap());
+    k.sys_process_start(root, 0, h).unwrap();
+    let p = k.process_of(root, h).unwrap();
+    Some(Actor {
+        p,
+        h,
+        notifs: granted,
+    })
+}
+
+/// Un fil de plus pour `target` (poignée de la racine), prêt ; rien si le
+/// processus meurt ou en a déjà trois (bien moins que `SIGNAL_SKIP`).
+fn interleave_thread(k: &mut Kernel<TestMachine>, root: &ProcessRef, p: u64, target: u64) {
+    if k.state(p) >= PROCESS_DYING || k.r(p + P_THREADS) >= 3 {
+        return;
+    }
+    if let Ok((th, t)) = k.sys_thread_create(root, target, &spec(VA, VA + 16 * PAGE), 64) {
+        k.sys_handle_close(root, th).unwrap();
+        k.thread_ready(0, t);
+    }
+}
+
+/// Une séquence aléatoire (graine `seed`, `steps` pas) sur la racine et
+/// trois enfants, autour de deux notifications de la racine accordées à
+/// chacun : élections, `wait` sans attendre, sans ou avec échéance,
+/// `notify`, battements (échéances et démontage), cession, fin de fil, fin
+/// de processus, `process_kill`, fermeture de poignées, nouveaux fils, et
+/// un enfant mort remplacé par un nouveau ; invariants après chaque pas,
+/// puis tout est défait.
+fn interleave(seed: u64, steps: usize) -> Exercised {
+    let mut k = kernel(512);
+    let root = k.root();
+    let mut rng = Rng(seed);
+    let mut seen = Exercised::default();
+    let notifs = [
+        k.sys_notification_create(&root).unwrap(),
+        k.sys_notification_create(&root).unwrap(),
+    ];
+    let objs = notifs.map(|h| k.lookup(&root, h).unwrap().object);
+    let me = u64::from(silex_abi::INIT_SELF);
+    // Les acteurs remplacés restent (leurs fils peuvent encore être élus
+    // ou attendre) ; `children` désigne les trois enfants du moment.
+    let mut actors = Vec::from([Actor {
+        p: k.root(),
+        h: 0,
+        notifs,
+    }]);
+    let mut children = [1, 2, 3];
+    for band in 1..=3 {
+        let child = interleave_child(&mut k, &root, notifs, band).unwrap();
+        actors.push(child);
+    }
+    let first: Vec<(u64, u64)> = actors
+        .iter()
+        .enumerate()
+        .map(|(i, a)| (a.p.0, if i == 0 { me } else { a.h }))
+        .collect();
+    for (p, target) in first {
+        for _ in 0..2 {
+            interleave_thread(&mut k, &root, p, target);
+        }
+    }
+    let actor_of = |k: &Kernel<TestMachine>, actors: &[Actor], t: &ThreadRef| {
+        let p = k.r(t.0 + T_PROCESS);
+        actors.iter().position(|a| a.p.0 == p).unwrap()
+    };
+    let mut current: Option<ThreadRef> = None;
+    let mut tick = 0;
+    let (mut woken, mut dying) = (Vec::new(), Vec::new());
+    for _ in 0..steps {
+        let r = rng.next();
+        let pick = (r >> 8) as usize;
+        let waiting_before: u64 = objs.iter().map(|&n| u64::from(k.r(n + N_HEAD) != 0)).sum();
+        match r % 32 {
+            0..=5 => {
+                if current.is_none() {
+                    current = k.thread_pick(0);
+                    if let Some(t) = &current {
+                        let p = k.r(t.0 + T_PROCESS);
+                        assert!(k.state(p) < PROCESS_DYING, "fil d'un mourant élu");
+                        match k.thread_take_result(t) {
+                            Some((SUCCESS_CODE, _)) => seen.woken += 1,
+                            Some(_) => seen.timed_out += 1,
+                            None => {}
+                        }
+                    }
+                }
+            }
+            6..=13 => {
+                if let Some(t) = current.take() {
+                    let a = &actors[actor_of(&k, &actors, &t)];
+                    let deadline = match pick % 3 {
+                        0 => 0,
+                        1 => NO_DEADLINE,
+                        _ => (tick + 1 + (pick >> 2) as u64 % 4) * silex_sched::TICK_NS,
+                    };
+                    match k.sys_wait(&a.p, a.notifs[(pick >> 4) & 1], deadline) {
+                        Ok(Waited::Block(b)) => {
+                            seen.blocked += 1;
+                            seen.timed += u64::from(deadline != NO_DEADLINE);
+                            k.thread_block(0, t, b);
+                        }
+                        _ => current = Some(t),
+                    }
+                }
+            }
+            14..=18 => {
+                // Par le fil courant, ou par la racine sans fil élu.
+                let a = match &current {
+                    Some(t) => actor_of(&k, &actors, t),
+                    None => 0,
+                };
+                let a = &actors[a];
+                let _ = k.sys_notify(&a.p, 0, a.notifs[pick & 1], 1 << ((pick >> 1) % 8));
+            }
+            19..=21 => {
+                tick += 1 + (pick % 3) as u64;
+                k.serve_tick(0, tick);
+            }
+            22 => {
+                if let Some(t) = current.take() {
+                    k.thread_ready(0, t);
+                }
+            }
+            23 | 24 => {
+                if let Some(t) = current.take() {
+                    if pick.is_multiple_of(2) || actor_of(&k, &actors, &t) == 0 {
+                        k.thread_finished(t);
+                    } else {
+                        seen.ended_waiting += waiting_before;
+                        k.thread_process_ends(&t, End::Exited(0));
+                        k.thread_finished(t);
+                    }
+                }
+            }
+            25..=27 => {
+                let i = if pick.is_multiple_of(4) {
+                    0
+                } else {
+                    children[pick % 3]
+                };
+                let target = if i == 0 { me } else { actors[i].h };
+                interleave_thread(&mut k, &root, actors[i].p.0, target);
+            }
+            28 => {
+                if k.sys_process_kill(&root, actors[children[pick % 3]].h)
+                    .is_ok()
+                {
+                    seen.ended_waiting += waiting_before;
+                }
+            }
+            29 => {
+                let a = &actors[children[pick % 3]];
+                let _ = k.sys_handle_close(&a.p, a.notifs[(pick >> 2) & 1]);
+            }
+            _ => {
+                // Un enfant mort est remplacé : sa poignée fermée, son
+                // processus encore démonté peut-être, ses fils encore listés.
+                let slot = pick % 3;
+                let old = children[slot];
+                if k.state(actors[old].p.0) >= PROCESS_DYING && actors[old].h != 0 {
+                    k.sys_handle_close(&root, actors[old].h).unwrap();
+                    actors[old].h = 0;
+                }
+                if actors[old].h == 0
+                    && let Some(child) = interleave_child(&mut k, &root, notifs, 1 + slot as u64)
+                {
+                    actors.push(child);
+                    children[slot] = actors.len() - 1;
+                    let i = children[slot];
+                    for _ in 0..2 {
+                        interleave_thread(&mut k, &root, actors[i].p.0, actors[i].h);
+                    }
+                }
+            }
+        }
+        // Retour d'appel : un fil dont le processus meurt ne reprend pas.
+        if current.as_ref().is_some_and(|t| k.thread_must_end(t)) {
+            k.thread_finished(current.take().unwrap());
+        }
+        woken = interleave_invariants(&k, &objs, &woken, &dying);
+        dying = actors
+            .iter()
+            .filter(|a| k.state(a.p.0) >= PROCESS_DYING)
+            .map(|a| a.p.0)
+            .collect();
+        seen.waiting_steps += u64::from(waiting_before != 0);
+        assert_eq!(k.finish_refusals(), 0, "fil fini deux fois");
+    }
+    // Défait : enfants tués, fils de la racine réveillés et finis.
+    if let Some(t) = current.take() {
+        k.thread_finished(t);
+    }
+    for &i in &children {
+        let _ = k.sys_process_kill(&root, actors[i].h);
+    }
+    for _ in 0..64 {
+        tick += 1;
+        k.serve_tick(0, tick);
+        for &n in &notifs {
+            k.sys_notify(&root, 0, n, 1).unwrap();
+        }
+        while let Some(t) = k.thread_pick(0) {
+            k.thread_finished(t);
+        }
+    }
+    for a in actors.drain(1..) {
+        if a.h != 0 {
+            k.sys_handle_close(&root, a.h).unwrap();
+        }
+        k.put(a.p);
+    }
+    let first = actors.pop().unwrap();
+    k.put(first.p);
+    for n in notifs {
+        k.sys_handle_close(&root, n).unwrap();
+    }
+    settle(&mut k);
+    check(&k, &[&root]);
+    k.put(root);
+    seen
+}
+
+/// Entrelacements aléatoires des notifications (constat de la clôture du
+/// jalon 1.5 : la correction de N1 ne reposait que sur des tests ciblés).
+/// Sur l'hôte, 64 graines de 2 000 pas ; sous Miri, deux séquences de 300
+/// pas dont les graines ont été choisies (sur l'hôte) pour exercer chaque
+/// issue d'une attente au moins six fois. Ce que ce test n'atteint pas :
+/// plus de `SIGNAL_SKIP` fils de mourants devant un fil vivant (bits
+/// gardés puis repassés), couvert par les tests ciblés de 0.4.72.
+#[test]
+fn random_interleavings_keep_notifications_waits_and_the_wheel_consistent() {
+    let (seeds, steps): (Vec<u64>, usize) = if cfg!(miri) {
+        (Vec::from([106, 396]), 300)
+    } else {
+        ((1..=64).collect(), 2000)
+    };
+    let mut all = Exercised::default();
+    for &seed in &seeds {
+        let seen = interleave(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15), steps);
+        all.blocked += seen.blocked;
+        all.timed += seen.timed;
+        all.woken += seen.woken;
+        all.timed_out += seen.timed_out;
+        all.ended_waiting += seen.ended_waiting;
+        all.waiting_steps += seen.waiting_steps;
+    }
+    // Les séquences exercent bien ce qu'elles prétendent : au moins un
+    // pas sur dix avec un fil en attente, et chaque issue d'une attente
+    // (au moins une fois pour mille pas ; six fois sous Miri).
+    let n = seeds.len() as u64 * steps as u64;
+    std::eprintln!(
+        "entrelacements : {} attentes ({} à échéance), {} réveils, {} échéances, {} fins avec attente, {} pas sur {n} avec attente",
+        all.blocked,
+        all.timed,
+        all.woken,
+        all.timed_out,
+        all.ended_waiting,
+        all.waiting_steps
+    );
+    assert!(all.waiting_steps * 10 >= n, "trop peu d'attentes");
+    for (what, count) in [
+        ("attentes", all.blocked),
+        ("échéances posées", all.timed),
+        ("réveils", all.woken),
+        ("échéances servies", all.timed_out),
+        ("fins avec attente", all.ended_waiting),
+    ] {
+        assert!(
+            count * 1000 >= n && count >= 6,
+            "{what} : {count} sur {n} pas"
+        );
+    }
+}
