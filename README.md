@@ -18,7 +18,7 @@ sable). Tout le système est localisable et multi-fil partout où c'est
 possible ; quand deux exigences s'opposent, l'ordre tranche : sécurité,
 performance, légèreté, qualité, stabilité, beauté.
 
-**État : 0.5.4 — jalon 1.5 terminé.** Les jalons 1.1 (démarrage), 1.2
+**État : 0.5.5 — jalon 1.5 terminé.** Les jalons 1.1 (démarrage), 1.2
 (mémoire du noyau), 1.3 (exceptions, interruptions, minuterie), 1.4
 (objets du noyau et capacités) et 1.5 (processus et ordonnanceur),
 premiers des huit de l'étape 1, sont terminés : 0.1.0 est publiée sur
@@ -106,7 +106,7 @@ de bureau, ni de fichiers : le seul programme est un `init` de test, qui
   rendu.
 - **Vérification automatique** : une commande, `cargo xtask check`, enchaîne
   formatage, clippy, tests sur l'hôte, vérification du manuel, Miri et
-  64 scénarios QEMU qui démarrent réellement Silex et lisent sa sortie
+  65 scénarios QEMU qui démarrent réellement Silex et lisent sa sortie
   série (dont un avec 8 Gio de mémoire, un qui chronomètre la minuterie à
   l'horloge de l'hôte, des modèles de processeur qui forcent chaque
   défense, un qui démarre l'ESP de l'archive, et trois bancs de mesure) ;
@@ -165,7 +165,7 @@ bilans du noyau :
 BdsDxe: loading Boot0002 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
 BdsDxe: starting Boot0002 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
 boot: test kernel
-silex 0.5.4
+silex 0.5.5
 memory: 249 MiB usable
 paging: lower half unmapped
 paging: physmap aliases checked (85 pages)

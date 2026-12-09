@@ -2334,7 +2334,11 @@ client avant 1.6.
     KVM, borne de 100 ms vérifiée par les bancs. Aucun test aléatoire
     d'entrelacement des notifications : ajouté en 0.5.4 (attentes avec et
     sans échéance, signaux, battements, morts, fermetures ; invariants des
-    listes, de la roue et des bits après chaque pas), aucun défaut trouvé.
+    listes, de la roue et des bits après chaque pas), aucun défaut trouvé ;
+    mode « foule » en 0.5.5 (plus de `SIGNAL_SKIP` fils de mourants
+    devant un fil vivant), qui tue les deux mutations qui lui survivaient.
+    Ligne de repos écrite malgré une échéance inscrite : invisible à
+    `dist-boot`, vue en 0.5.5 par `dist-checks`.
     Archive `dist` : son `init` de test
     s'arrêtait dès sa première ligne (code 35) ; corrigé en 0.5.1 (`init`
     de distribution, scénario `dist-boot`). Hypothèses mono-cœur :

@@ -17,8 +17,9 @@ sections 4 (règle d'attente vers le bas) et 7 (N4, N6, N15, N19) ;
 6.3, 8.3 ; [étape 3](../design/2026-12-07-silex-etape-3-fichiers-terminal.md),
 sections 9.1 et 13.6. Table des appels : [conception d'ensemble](../design/2026-12-07-silex-os-design.md), 4.4.
 
-**Version livrée :** 0.6.0 ; tâche k → 0.5.k (k = 1 à 7), tâche 8 →
-0.6.0. Versions locales.
+**Version livrée :** 0.6.0 ; un patch par commit à partir de 0.5.5
+(0.5.1 à 0.5.4 ont servi à la clôture du jalon 1.5 ; 0.5.5 renforce deux
+tests repris de cette clôture), tâche 8 → 0.6.0. Versions locales.
 
 **Taille :** au plus 1 000 lignes de plus dans le noyau.
 

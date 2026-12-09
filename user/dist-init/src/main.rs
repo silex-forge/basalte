@@ -8,8 +8,20 @@
 //! un code non nul, que le noyau écrit (`kernel: init exited (code …)`).
 //! Distinct de l'`init` de test (`user/init`), qui ne doit jamais entrer
 //! dans l'archive.
+//!
+//! Fonctionnalité `exit-after-checks` (scénario `dist-checks`, jamais dans
+//! l'archive : le programme porte alors la marque de test) : fin en code 0
+//! juste après les vérifications, sans l'attente finale. Le noyau ne doit
+//! pas avoir annoncé le repos pendant l'attente bornée des vérifications,
+//! où une échéance est inscrite.
 #![no_std]
 #![no_main]
+
+/// Marque d'un programme de test (`xtask`, `TEST_BUILD_MARKER`) : cette
+/// variante n'entre jamais dans l'archive.
+#[cfg(feature = "exit-after-checks")]
+#[used]
+static TEST_BUILD: [u8; 35] = *b"SILEX-TEST-BUILD: dist init (exits)";
 
 use silex_sys::{Error, clock_now, notification_create, notify, process_exit, wait};
 
@@ -60,6 +72,9 @@ fn checks() -> Result<u64, u64> {
 #[unsafe(no_mangle)]
 extern "C" fn silex_main(_arg: u64, _messages: u64) -> ! {
     let n = checks().unwrap_or_else(|code| process_exit(code));
+    if cfg!(feature = "exit-after-checks") {
+        process_exit(0);
+    }
     // Personne d'autre ne tient `n` : l'attente ne finit jamais. Si elle
     // finissait, c'est un défaut, et le processus ne doit pas boucler en
     // consommant le cœur.

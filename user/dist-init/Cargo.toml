@@ -19,3 +19,8 @@ bench = false
 
 [dependencies]
 silex-sys = { path = "../sys" }
+
+[features]
+# Fin en code 0 après les vérifications (scénario `dist-checks`) ; porte la
+# marque de test, jamais dans l'archive.
+exit-after-checks = []

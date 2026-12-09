@@ -6338,16 +6338,19 @@ fn wheel_threads(k: &Kernel<TestMachine>) -> Vec<u64> {
 /// Invariants des notifications après chaque pas : aucun fil dans deux
 /// listes (files, attentes), chaque liste conforme à l'état de ses fils ;
 /// la roue porte exactement les attentes à échéance ; aucun bit en
-/// attente tant qu'un fil d'un processus vivant attend (moins de
-/// [`SIGNAL_SKIP`] fils ici : aucun signal n'atteint sa borne) ; aucun fil
-/// d'un processus déjà mourant au pas précédent n'a reçu de bits depuis.
-/// Rend les fils en file réveillés avec des bits, pour le pas suivant.
+/// attente tant qu'un fil d'un processus vivant attend, sauf si le fil en
+/// tête est d'un mourant (borne [`SIGNAL_SKIP`] atteinte : les bits sont
+/// gardés et repassés à chaque sortie d'attente, jusqu'au premier vivant) ;
+/// aucun fil d'un processus déjà mourant au pas précédent n'a reçu de bits
+/// depuis. Rend les fils en file réveillés avec des bits, pour le pas
+/// suivant, et vrai si des bits sont gardés devant un fil vivant.
 fn interleave_invariants(
     k: &Kernel<TestMachine>,
     notifs: &[u64],
     woken_before: &[u64],
     dying_before: &[u64],
-) -> Vec<u64> {
+) -> (Vec<u64>, bool) {
+    let mut held = false;
     let mut seen: Vec<u64> = Vec::new();
     let mut woken = Vec::new();
     let (heads, _) = k.queues[0].parts();
@@ -6387,17 +6390,20 @@ fn interleave_invariants(
             t = k.r(t + T_NEXT);
         }
         assert_eq!(k.r(n + N_TAIL), prev, "queue de l'attente");
+        let head = k.r(n + N_HEAD);
+        let dying_head = head != 0 && k.state(k.r(head + T_PROCESS)) >= PROCESS_DYING;
         assert!(
-            k.r(n + N_BITS) == 0 || !live_waiter,
+            k.r(n + N_BITS) == 0 || !live_waiter || dying_head,
             "bits {:#x} en attente alors qu'un fil vivant attend",
             k.r(n + N_BITS)
         );
+        held |= k.r(n + N_BITS) != 0 && live_waiter;
     }
     let mut wheel = wheel_threads(k);
     wheel.sort_unstable();
     timed.sort_unstable();
     assert_eq!(wheel, timed, "roue et attentes à échéance");
-    woken
+    (woken, held)
 }
 
 /// Ce qu'une séquence a exercé : attentes bloquées (dont à échéance),
@@ -6411,18 +6417,41 @@ struct Exercised {
     timed_out: u64,
     ended_waiting: u64,
     waiting_steps: u64,
+    /// Pas finis avec des bits gardés devant un fil vivant (foule).
+    held_steps: u64,
+    /// Signaux qui ont atteint leur borne devant un fil vivant (foule).
+    held_signals: u64,
 }
 
-/// Enfant du test d'entrelacement : processus démarré, deux notifications
-/// de la racine accordées (`SEND`, `RECEIVE`) ; rien si la racine n'a plus
-/// de quoi le payer (un enfant mort pas encore démonté tient sa limite).
+impl Exercised {
+    fn add(&mut self, other: &Self) {
+        self.blocked += other.blocked;
+        self.timed += other.timed;
+        self.woken += other.woken;
+        self.timed_out += other.timed_out;
+        self.ended_waiting += other.ended_waiting;
+        self.waiting_steps += other.waiting_steps;
+        self.held_steps += other.held_steps;
+        self.held_signals += other.held_signals;
+    }
+}
+
+/// Fils au plus d'un enfant « foule » : assez pour que plus de
+/// [`SIGNAL_SKIP`] fils d'un mourant attendent devant un fil vivant.
+const CROWD: u64 = SIGNAL_SKIP + 16;
+
+/// Enfant du test d'entrelacement : processus démarré (limite `quota`),
+/// deux notifications de la racine accordées (`SEND`, `RECEIVE`) ; rien si
+/// la racine n'a plus de quoi le payer (un enfant mort pas encore démonté
+/// tient sa limite).
 fn interleave_child(
     k: &mut Kernel<TestMachine>,
     root: &ProcessRef,
     notifs: [u64; 2],
     band: u64,
+    quota: u64,
 ) -> Option<Actor> {
-    let h = k.sys_process_create(root, 32, band, 0, 0).ok()?;
+    let h = k.sys_process_create(root, quota, band, 0, 0).ok()?;
     let granted = notifs.map(|n| k.sys_process_grant(root, h, n, SEND | RECEIVE).unwrap());
     k.sys_process_start(root, 0, h).unwrap();
     let p = k.process_of(root, h).unwrap();
@@ -6445,15 +6474,81 @@ fn interleave_thread(k: &mut Kernel<TestMachine>, root: &ProcessRef, p: u64, tar
     }
 }
 
+/// Échéance des fils de la foule ajoutés au battement `tick`.
+fn crowd_deadline(tick: u64, pick: usize) -> u64 {
+    (tick + 3 + (pick >> 40) as u64 % 4) * silex_sched::TICK_NS
+}
+
+/// La foule `a` est tuée si elle vit et a plus de [`SIGNAL_SKIP`] fils,
+/// un fil vivant de la racine attendant `n` derrière elle ; puis,
+/// selon `pick`, un signal de la racine sur `n` (sa poignée) avant le
+/// démontage, qui atteint sa borne s'il reste plus de `SIGNAL_SKIP` fils
+/// de la foule en tête, et le démontage servi au même battement (sans
+/// échéance servie, comme le répartiteur qui reprend sans se reposer),
+/// jusqu'à sa fin (au plus 64 fois) : sans notification entre-temps, seuls les fils qui
+/// sortent de l'attente repassent les bits gardés. Rend `None` si elle
+/// n'est pas tuée, sinon vrai si le signal a gardé ses bits (`obj` :
+/// l'objet de `n`) devant un fil vivant.
+fn kill_crowd(
+    k: &mut Kernel<TestMachine>,
+    root: &ProcessRef,
+    a: &Actor,
+    (n, obj): (u64, u64),
+    tick: u64,
+    pick: usize,
+) -> Option<bool> {
+    if k.r(a.p.0 + P_THREADS) <= SIGNAL_SKIP || k.state(a.p.0) >= PROCESS_DYING {
+        return None;
+    }
+    // Un fil vivant de la racine attend derrière la foule, à l'échéance
+    // des derniers fils de la foule (même battement) ou sans échéance.
+    let me = u64::from(silex_abi::INIT_SELF);
+    if let Ok((th, t)) = k.sys_thread_create(root, me, &spec(VA, VA + 16 * PAGE), 64) {
+        k.sys_handle_close(root, th).unwrap();
+        let deadline = if (pick >> 5) & 1 == 0 {
+            NO_DEADLINE
+        } else {
+            crowd_deadline(tick, pick)
+        };
+        match k.sys_wait(root, n, deadline) {
+            Ok(Waited::Block(b)) => k.thread_block(0, t, b),
+            _ => k.thread_ready(0, t),
+        }
+    }
+    k.sys_process_kill(root, a.h).unwrap();
+    let mut held = false;
+    if pick & 8 == 0 {
+        k.sys_notify(root, 0, n, 1 << (pick % 8)).unwrap();
+        let mut t = k.r(obj + N_HEAD);
+        while t != 0 && k.r(obj + N_BITS) != 0 {
+            held |= k.state(k.r(t + T_PROCESS)) < PROCESS_DYING;
+            t = k.r(t + T_NEXT);
+        }
+        if pick & 16 == 0 {
+            for _ in 0..64 {
+                if !k.serve_tick(0, tick) {
+                    break;
+                }
+            }
+        }
+    }
+    Some(held)
+}
+
 /// Une séquence aléatoire (graine `seed`, `steps` pas) sur la racine et
 /// trois enfants, autour de deux notifications de la racine accordées à
 /// chacun : élections, `wait` sans attendre, sans ou avec échéance,
 /// `notify`, battements (échéances et démontage), cession, fin de fil, fin
 /// de processus, `process_kill`, fermeture de poignées, nouveaux fils, et
 /// un enfant mort remplacé par un nouveau ; invariants après chaque pas,
-/// puis tout est défait.
-fn interleave(seed: u64, steps: usize) -> Exercised {
-    let mut k = kernel(512);
+/// puis tout est défait. Avec `crowd`, le premier enfant est une « foule »
+/// : des lots de fils qui attendent aussitôt créés (comme élus puis
+/// bloqués), jusqu'à [`CROWD`] fils, pour qu'à sa mort plus de
+/// [`SIGNAL_SKIP`] fils de mourant précèdent un fil vivant (borne du
+/// signal atteinte, bits gardés puis repassés par les sorties d'attente).
+fn interleave(seed: u64, steps: usize, crowd: bool) -> Exercised {
+    let mut k = kernel(if crowd { 4096 } else { 512 });
+    let quota_of = |slot: usize| if crowd && slot == 0 { 1024 } else { 32 };
     let root = k.root();
     let mut rng = Rng(seed);
     let mut seen = Exercised::default();
@@ -6462,6 +6557,7 @@ fn interleave(seed: u64, steps: usize) -> Exercised {
         k.sys_notification_create(&root).unwrap(),
     ];
     let objs = notifs.map(|h| k.lookup(&root, h).unwrap().object);
+    let crowd_notif = (notifs[0], objs[0]);
     let me = u64::from(silex_abi::INIT_SELF);
     // Les acteurs remplacés restent (leurs fils peuvent encore être élus
     // ou attendre) ; `children` désigne les trois enfants du moment.
@@ -6472,7 +6568,8 @@ fn interleave(seed: u64, steps: usize) -> Exercised {
     }]);
     let mut children = [1, 2, 3];
     for band in 1..=3 {
-        let child = interleave_child(&mut k, &root, notifs, band).unwrap();
+        let child =
+            interleave_child(&mut k, &root, notifs, band, quota_of(band as usize - 1)).unwrap();
         actors.push(child);
     }
     let first: Vec<(u64, u64)> = actors
@@ -6558,6 +6655,44 @@ fn interleave(seed: u64, steps: usize) -> Exercised {
                     }
                 }
             }
+            25 | 26 if crowd => {
+                // Toujours sur la première notification : une seule file
+                // assez longue.
+                let a = &actors[children[0]];
+                for i in 0..16 {
+                    if k.state(a.p.0) >= PROCESS_DYING || k.r(a.p.0 + P_THREADS) >= CROWD {
+                        break;
+                    }
+                    let Ok((th, t)) =
+                        k.sys_thread_create(&root, a.h, &spec(VA, VA + 16 * PAGE), 64)
+                    else {
+                        break;
+                    };
+                    k.sys_handle_close(&root, th).unwrap();
+                    let deadline = if (pick >> (2 * i)) & 1 != 0 {
+                        NO_DEADLINE
+                    } else {
+                        crowd_deadline(tick, pick)
+                    };
+                    match k.sys_wait(&a.p, a.notifs[0], deadline) {
+                        Ok(Waited::Block(b)) => {
+                            seen.blocked += 1;
+                            seen.timed += u64::from(deadline != NO_DEADLINE);
+                            k.thread_block(0, t, b);
+                        }
+                        _ => k.thread_ready(0, t),
+                    }
+                }
+                // Foule assez nombreuse : tuée aussitôt (une fois sur deux),
+                // ses dernières échéances encore à venir.
+                if (pick >> 48) & 1 == 0
+                    && let Some(held) =
+                        kill_crowd(&mut k, &root, &actors[children[0]], crowd_notif, tick, pick)
+                {
+                    seen.ended_waiting += waiting_before;
+                    seen.held_signals += u64::from(held);
+                }
+            }
             25..=27 => {
                 let i = if pick.is_multiple_of(4) {
                     0
@@ -6568,9 +6703,17 @@ fn interleave(seed: u64, steps: usize) -> Exercised {
                 interleave_thread(&mut k, &root, actors[i].p.0, target);
             }
             28 => {
-                if k.sys_process_kill(&root, actors[children[pick % 3]].h)
-                    .is_ok()
-                {
+                // La foule n'est tuée qu'assez nombreuse pour dépasser la
+                // borne du signal.
+                let i = children[pick % 3];
+                if crowd && i == children[0] {
+                    if let Some(held) =
+                        kill_crowd(&mut k, &root, &actors[i], crowd_notif, tick, pick)
+                    {
+                        seen.ended_waiting += waiting_before;
+                        seen.held_signals += u64::from(held);
+                    }
+                } else if k.sys_process_kill(&root, actors[i].h).is_ok() {
                     seen.ended_waiting += waiting_before;
                 }
             }
@@ -6588,7 +6731,8 @@ fn interleave(seed: u64, steps: usize) -> Exercised {
                     actors[old].h = 0;
                 }
                 if actors[old].h == 0
-                    && let Some(child) = interleave_child(&mut k, &root, notifs, 1 + slot as u64)
+                    && let Some(child) =
+                        interleave_child(&mut k, &root, notifs, 1 + slot as u64, quota_of(slot))
                 {
                     actors.push(child);
                     children[slot] = actors.len() - 1;
@@ -6603,7 +6747,9 @@ fn interleave(seed: u64, steps: usize) -> Exercised {
         if current.as_ref().is_some_and(|t| k.thread_must_end(t)) {
             k.thread_finished(current.take().unwrap());
         }
-        woken = interleave_invariants(&k, &objs, &woken, &dying);
+        let held;
+        (woken, held) = interleave_invariants(&k, &objs, &woken, &dying);
+        seen.held_steps += u64::from(held);
         dying = actors
             .iter()
             .filter(|a| k.state(a.p.0) >= PROCESS_DYING)
@@ -6650,9 +6796,8 @@ fn interleave(seed: u64, steps: usize) -> Exercised {
 /// jalon 1.5 : la correction de N1 ne reposait que sur des tests ciblés).
 /// Sur l'hôte, 64 graines de 2 000 pas ; sous Miri, deux séquences de 300
 /// pas dont les graines ont été choisies (sur l'hôte) pour exercer chaque
-/// issue d'une attente au moins six fois. Ce que ce test n'atteint pas :
-/// plus de `SIGNAL_SKIP` fils de mourants devant un fil vivant (bits
-/// gardés puis repassés), couvert par les tests ciblés de 0.4.72.
+/// issue d'une attente au moins six fois. Plus de `SIGNAL_SKIP` fils de
+/// mourants devant un fil vivant : test suivant (foule).
 #[test]
 fn random_interleavings_keep_notifications_waits_and_the_wheel_consistent() {
     let (seeds, steps): (Vec<u64>, usize) = if cfg!(miri) {
@@ -6660,28 +6805,65 @@ fn random_interleavings_keep_notifications_waits_and_the_wheel_consistent() {
     } else {
         ((1..=64).collect(), 2000)
     };
+    let all = interleave_seeds(&seeds, steps, false);
+    assert_eq!(
+        all.held_steps + all.held_signals,
+        0,
+        "borne du signal atteinte sans foule"
+    );
+}
+
+/// Entrelacements aléatoires avec une foule : plus de `SIGNAL_SKIP` fils
+/// d'un mourant devant un fil vivant, bits gardés par la borne du signal
+/// puis repassés à chaque sortie d'attente (démontage, échéance), échus
+/// réveillés entre-temps par ces bits. Sur l'hôte, 32 graines de 2 000
+/// pas ; sous Miri, une séquence choisie sur l'hôte.
+#[test]
+fn random_interleavings_with_a_crowd_keep_held_bits_moving_to_live_waiters() {
+    let (seeds, steps): (Vec<u64>, usize) = if cfg!(miri) {
+        (Vec::from([CROWD_MIRI_SEED]), 400)
+    } else {
+        ((1..=32).collect(), 2000)
+    };
+    let all = interleave_seeds(&seeds, steps, true);
+    let least = if cfg!(miri) { 1 } else { 6 };
+    assert!(
+        all.held_steps >= least && all.held_signals >= least,
+        "bits gardés : {} pas, {} signaux",
+        all.held_steps,
+        all.held_signals
+    );
+}
+
+/// Graine de la séquence avec foule exécutée sous Miri : choisie sur
+/// l'hôte parmi 400 (400 pas : un signal borné, chaque issue d'une attente
+/// au moins six fois).
+const CROWD_MIRI_SEED: u64 = 320;
+
+/// Séquences `seeds` de `steps` pas (`interleave`), et contrôle qu'elles
+/// exercent bien ce qu'elles prétendent : au moins un pas sur dix avec un
+/// fil en attente, et chaque issue d'une attente (au moins une fois pour
+/// mille pas ; six fois sous Miri).
+fn interleave_seeds(seeds: &[u64], steps: usize, crowd: bool) -> Exercised {
     let mut all = Exercised::default();
-    for &seed in &seeds {
-        let seen = interleave(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15), steps);
-        all.blocked += seen.blocked;
-        all.timed += seen.timed;
-        all.woken += seen.woken;
-        all.timed_out += seen.timed_out;
-        all.ended_waiting += seen.ended_waiting;
-        all.waiting_steps += seen.waiting_steps;
+    for &seed in seeds {
+        all.add(&interleave(
+            seed.wrapping_mul(0x9E37_79B9_7F4A_7C15),
+            steps,
+            crowd,
+        ));
     }
-    // Les séquences exercent bien ce qu'elles prétendent : au moins un
-    // pas sur dix avec un fil en attente, et chaque issue d'une attente
-    // (au moins une fois pour mille pas ; six fois sous Miri).
     let n = seeds.len() as u64 * steps as u64;
     std::eprintln!(
-        "entrelacements : {} attentes ({} à échéance), {} réveils, {} échéances, {} fins avec attente, {} pas sur {n} avec attente",
+        "entrelacements : {} attentes ({} à échéance), {} réveils, {} échéances, {} fins avec attente, {} pas sur {n} avec attente, {} avec bits gardés, {} signaux bornés",
         all.blocked,
         all.timed,
         all.woken,
         all.timed_out,
         all.ended_waiting,
-        all.waiting_steps
+        all.waiting_steps,
+        all.held_steps,
+        all.held_signals
     );
     assert!(all.waiting_steps * 10 >= n, "trop peu d'attentes");
     for (what, count) in [
@@ -6696,4 +6878,5 @@ fn random_interleavings_keep_notifications_waits_and_the_wheel_consistent() {
             "{what} : {count} sur {n} pas"
         );
     }
+    all
 }
