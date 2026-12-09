@@ -313,12 +313,25 @@ ping: sending 1
 pong: received 1, replying 2
 ping: received 2
 transfer: 4 handles moved, rights reduced
+death: server died holding 1 call (peer closed), 2 queued calls kept
+destroy: 2 queued callers closed, 2 queued receivers refused
 multi: 3 receivers served 30 calls
 notify: interrupt woke server
 timeout: ok
 peer: closed ok
 revoke: 3 handles closed (1 queued)
 ```
+
+**Ajout (0.5.9, relecture de la tâche 2)** : `death:` et `destroy:`
+prouvent sous QEMU deux sorties d'attente que seuls les tests de l'hôte
+voyaient : un serveur (enfant de la bande 1) meurt en tenant un appel
+pendant que deux autres attendent en file (le premier reçoit
+`PeerClosed`, les deux autres restent en file et sont servis ensuite) ;
+deux `Endpoint` détruites avec deux appelants en file (`PeerClosed`) et
+deux receveurs en file (`InvalidHandle`). Sans hypothèse sur les
+battements : un enfant de la bande 1 n'est élu que quand aucun fil
+d'`init` (bande 0) n'est prêt, donc après leurs mises en file
+(hypothèse mono-cœur, à revoir au jalon 1.8).
 
 **Décision (0.5.7)** : `ping` et `pong` ne sont pas des programmes ELF
 séparés à ce jalon. Ce sont deux points d'entrée de l'image d'`init`,

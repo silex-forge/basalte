@@ -1026,6 +1026,7 @@ struct Seen {
     dismissed: u64,
     retried: u64,
     deaths_in_exchange: u64,
+    reaped_from_wheel: u64,
 }
 
 impl Seen {
@@ -1041,6 +1042,7 @@ impl Seen {
         self.dismissed += o.dismissed;
         self.retried += o.retried;
         self.deaths_in_exchange += o.deaths_in_exchange;
+        self.reaped_from_wheel += o.reaped_from_wheel;
     }
 }
 
@@ -1140,6 +1142,27 @@ fn engaged(k: &Kernel<TestMachine>, t_or_p: u64) -> bool {
     false
 }
 
+/// Fils de la roue d'un processus mourant sortis de la roue par `serve`
+/// avant leur échéance (le battement `tick` atteint) : sortis par leur
+/// mort.
+fn reaped_from_wheel(
+    k: &mut Kernel<TestMachine>,
+    tick: u64,
+    serve: impl FnOnce(&mut Kernel<TestMachine>),
+) -> u64 {
+    let dying: Vec<(u64, u64)> = wheel_threads(k)
+        .into_iter()
+        .filter(|&t| k.state(k.r(t + T_PROCESS)) >= PROCESS_DYING)
+        .map(|t| (t, k.r(t + T_DEADLINE)))
+        .collect();
+    serve(k);
+    let still = wheel_threads(k);
+    dying
+        .iter()
+        .filter(|&&(t, at)| at > tick && !still.contains(&t))
+        .count() as u64
+}
+
 /// Enfant du test : processus démarré (quota 48) qui tient `SEND` et
 /// `RECEIVE` (avec `TRANSFER`) sur les deux `Endpoint` de la racine.
 fn exchange_child(
@@ -1185,7 +1208,8 @@ fn exchange_thread(k: &mut Kernel<TestMachine>, root: &ProcessRef, party: &Party
 /// racine et trois enfants autour de deux `Endpoint` : élections, `call`
 /// (avec ou sans poignée), `receive` sans attendre, sans ou avec échéance,
 /// `reply`, `reply_receive`, battements, cession, fin de fil ou de
-/// processus, `process_kill`, poignées fermées, destruction d'une
+/// processus, `process_kill` (démontage parfois servi aussitôt, sans
+/// battement), poignées fermées, destruction d'une
 /// `Endpoint` remplacée par une neuve, nouveaux fils, enfants remplacés.
 /// Chaque appelant envoie son identité (adresse de son fil) en `mr0` et
 /// dans ses octets ; chaque serveur la renvoie en `mr0` de sa réponse :
@@ -1367,7 +1391,9 @@ fn exchange(seed: u64, steps: usize) -> Seen {
             }
             18..=20 => {
                 tick += 1 + (pick % 3) as u64;
-                k.serve_tick(0, tick);
+                seen.reaped_from_wheel += reaped_from_wheel(&mut k, tick, |k| {
+                    k.serve_tick(0, tick);
+                });
             }
             21 => {
                 if let Some(t) = current.take() {
@@ -1392,6 +1418,13 @@ fn exchange(seed: u64, steps: usize) -> Seen {
                 let alive = k.state(p) < PROCESS_DYING;
                 if alive && k.sys_process_kill(&root, parties[i].h).is_ok() {
                     seen.deaths_in_exchange += u64::from(engaged(&k, p));
+                    // Parfois démonté aussitôt, sans battement : ses
+                    // receveurs à échéance sortent de la roue par leur mort,
+                    // jamais par l'échéance (le démontage par battements est
+                    // trop lent pour les atteindre avant elle).
+                    if pick & 8 != 0 {
+                        seen.reaped_from_wheel += reaped_from_wheel(&mut k, tick, settle);
+                    }
                 }
             }
             25 => {
@@ -1484,7 +1517,8 @@ fn exchange(seed: u64, steps: usize) -> Seen {
 
 /// Entrelacements aléatoires des messages : sur l'hôte, 48 graines de
 /// 2 000 pas ; sous Miri, une séquence de 1 200 pas choisie sur l'hôte.
-/// Chaque issue d'un échange au moins six fois.
+/// Chaque issue d'un échange au moins six fois (sous Miri, la sortie de la
+/// roue par la mort au moins une fois : la plus rare).
 #[test]
 fn random_exchanges_keep_queues_reply_slots_and_the_wheel_consistent() {
     let (seeds, steps): (Vec<u64>, usize) = if cfg!(miri) {
@@ -1509,11 +1543,21 @@ fn random_exchanges_keep_queues_reply_slots_and_the_wheel_consistent() {
         ("congés par destruction", all.dismissed),
         ("réceptions refaites", all.retried),
         ("morts pendant un échange", all.deaths_in_exchange),
+        (
+            "receveurs à échéance sortis de la roue par leur mort",
+            all.reaped_from_wheel,
+        ),
     ] {
-        assert!(count >= 6, "{what} : {count}");
+        let least = if cfg!(miri) && what.starts_with("receveurs") {
+            1
+        } else {
+            6
+        };
+        assert!(count >= least, "{what} : {count}");
     }
 }
 
 /// Graine de la séquence exécutée sous Miri (choisie sur l'hôte : chaque
-/// issue au moins six fois en 1 200 pas ; la seule des graines 1 à 100).
+/// issue au moins six fois en 1 200 pas, la sortie de la roue par la mort
+/// une fois ; la seule des graines 1 à 80).
 const EXCHANGE_MIRI_SEED: u64 = 54;

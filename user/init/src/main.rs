@@ -2029,20 +2029,30 @@ fn image_segments() -> ([Segment; 6], usize) {
     (segments, n)
 }
 
-/// Processus enfant qui exécute `entry(h)`, où `h` est sa poignée de `ep`
-/// réduite à `rights` : segments de l'image projetés, pile, tampon de
-/// messages à `MSG_BUFFER_VA` ; démarré. Rend le processus et les
-/// poignées à fermer à sa fin (lui compris ; 0 : aucune).
-fn message_child(
-    image: &[Segment],
-    ended: u64,
-    bit: u64,
+/// Ce qu'exécute un enfant de [`message_child`] : point d'entrée, bande,
+/// et sa poignée de l'`Endpoint` (réduite à ses droits) en argument.
+#[derive(Clone, Copy)]
+struct ChildRun {
     entry: extern "C" fn(u64) -> !,
+    band: u64,
     ep: u64,
     rights: Rights,
-) -> (u64, [u64; 9]) {
+}
+
+/// Processus enfant qui exécute `run.entry(h)` dans la bande `run.band`,
+/// où `h` est sa poignée de `run.ep` réduite à `run.rights` : segments de
+/// l'image projetés, pile, tampon de messages à `MSG_BUFFER_VA` ; démarré.
+/// Rend le processus et les poignées à fermer à sa fin (lui compris ; 0 :
+/// aucune).
+fn message_child(image: &[Segment], ended: u64, bit: u64, run: ChildRun) -> (u64, [u64; 9]) {
+    let ChildRun {
+        entry,
+        band,
+        ep,
+        rights,
+    } = run;
     let bad = || -> ! { fail(b"ping: FAILED (child setup)\n") };
-    let child = process_create(KID_QUOTA, 0, ended, bit).unwrap_or_else(|_| bad());
+    let child = process_create(KID_QUOTA, band, ended, bit).unwrap_or_else(|_| bad());
     // Lui, sa pile, son tampon, puis ses segments inscriptibles copiés.
     let mut owned = [0u64; 9];
     owned[0] = child;
@@ -2200,8 +2210,14 @@ fn messages_phase() {
     let ended = notification_create().unwrap_or_else(|_| fail(b"ping: FAILED (notification)\n"));
     let (image, n) = image_segments();
     let image = &image[..n];
-    let (pong, pong_owned) = message_child(image, ended, END_PONG, pong_main, ep, Rights::RECEIVE);
-    let (ping, ping_owned) = message_child(image, ended, END_PING, ping_main, ep, Rights::SEND);
+    let run = |entry, rights| ChildRun {
+        entry,
+        band: 0,
+        ep,
+        rights,
+    };
+    let (pong, pong_owned) = message_child(image, ended, END_PONG, run(pong_main, Rights::RECEIVE));
+    let (ping, ping_owned) = message_child(image, ended, END_PING, run(ping_main, Rights::SEND));
     let deadline = clock_now(0).unwrap_or(0) + 2_000_000_000;
     let mut got = 0;
     while got != END_PING | END_PONG {
@@ -2213,11 +2229,10 @@ fn messages_phase() {
             _ => fail(b"ping: FAILED (status)\n"),
         }
     }
-    for h in ping_owned.into_iter().chain(pong_owned).filter(|&h| h != 0) {
-        if handle_close(h).is_err() {
-            fail(b"ping: FAILED (close)\n");
-        }
+    for owned in [ping_owned, pong_owned] {
+        close_owned(&owned);
     }
+    departure_check(image, ended);
     for s in image.iter().filter(|s| s.mem != 0) {
         let _ = handle_close(s.mem);
     }
@@ -2227,10 +2242,225 @@ fn messages_phase() {
     }
 }
 
+/// Ferme les poignées rendues par [`message_child`] (0 : aucune).
+fn close_owned(owned: &[u64]) {
+    for &h in owned.iter().filter(|&&h| h != 0) {
+        if handle_close(h).is_err() {
+            fail(b"ping: FAILED (close)\n");
+        }
+    }
+}
+
+/// Fils d'`init` des contrôles d'échanges : la place `slot` a son tampon de
+/// messages à `worker_va(slot)` et sa pile juste au-dessus ; chaque fil
+/// note son issue (code + 1, 1 : succès) et le mot `mr0` reçu.
+const WORKER_VA: u64 = 335 << 30;
+const WORKERS: usize = 8;
+static WORKER_RESULT: [AtomicU64; WORKERS] = [const { AtomicU64::new(0) }; WORKERS];
+static WORKER_WORD: [AtomicU64; WORKERS] = [const { AtomicU64::new(0) }; WORKERS];
+
+const fn worker_va(slot: usize) -> u64 {
+    WORKER_VA + slot as u64 * 0x10_0000
+}
+
+/// Note l'issue `r` d'un échange du fil de la place `slot`.
+fn worker_done(slot: usize, r: Result<Message, Error>) -> ! {
+    let code = match r {
+        Ok(m) => {
+            WORKER_WORD[slot].store(m.words[0], Ordering::SeqCst);
+            0
+        }
+        Err(e) => e.code(),
+    };
+    WORKER_RESULT[slot].store(code + 1, Ordering::SeqCst);
+    thread_exit()
+}
+
+/// `arg` : `Endpoint` (bits 0–31) et place (bits 32–63). Appelle avec sa
+/// place en `mr0`.
+extern "C" fn calling_worker(arg: u64) -> ! {
+    let (ep, slot) = (arg & 0xFFFF_FFFF, (arg >> 32) as usize);
+    worker_done(slot, call(ep, msg_info(0, 0), [slot as u64, 0, 0, 0]))
+}
+
+/// Comme [`calling_worker`], en réception sans échéance.
+extern "C" fn receiving_worker(arg: u64) -> ! {
+    let (ep, slot) = (arg & 0xFFFF_FFFF, (arg >> 32) as usize);
+    worker_done(slot, receive(ep, u64::MAX))
+}
+
+/// Fil d'`init` à la place `slot` qui exécute `entry(ep | slot << 32)` ;
+/// rend son tampon et sa pile (à rendre par [`worker_end`]).
+fn worker(slot: usize, entry: extern "C" fn(u64) -> !, ep: u64) -> [u64; 2] {
+    let bad = || -> ! { fail(b"worker: FAILED (setup)\n") };
+    WORKER_RESULT[slot].store(0, Ordering::SeqCst);
+    WORKER_WORD[slot].store(0, Ordering::SeqCst);
+    let (me, rw) = (u64::from(INIT_SELF), ACCESS_READ | ACCESS_WRITE);
+    let buffer = memory_create(1).unwrap_or_else(|_| bad());
+    let stack = memory_create(MSG_STACK_PAGES).unwrap_or_else(|_| bad());
+    let va = worker_va(slot);
+    let spec = ThreadSpec {
+        version: THREAD_SPEC_VERSION,
+        entry: entry as *const () as u64,
+        stack: va + (1 + MSG_STACK_PAGES) * 4096,
+        arg: ep | (slot as u64) << 32,
+        handles: buffer,
+        ..ThreadSpec::default()
+    };
+    if memory_map(me, buffer, va, 0, 1, rw).is_err()
+        || memory_map(me, stack, va + 4096, 0, MSG_STACK_PAGES, rw).is_err()
+        || thread_create(me, &spec).is_err()
+    {
+        bad();
+    }
+    [buffer, stack]
+}
+
+/// Attend l'issue des fils des places `slots` (échéance de 2 s), puis rend
+/// leurs tampons et leurs piles.
+fn worker_end(slots: core::ops::Range<usize>, owned: &[[u64; 2]], failed: &[u8]) {
+    let deadline = clock_now(0).unwrap_or(0) + 2_000_000_000;
+    for slot in slots.clone() {
+        while WORKER_RESULT[slot].load(Ordering::SeqCst) == 0 {
+            if clock_now(0).unwrap_or(u64::MAX) >= deadline {
+                fail(failed);
+            }
+            thread_yield();
+        }
+    }
+    for (slot, mems) in slots.zip(owned) {
+        unmap_all(worker_va(slot), 1 + MSG_STACK_PAGES, failed);
+        for &m in mems {
+            let _ = handle_close(m);
+        }
+    }
+}
+
+/// Bits de fin du serveur qui meurt en tenant un appel et de la
+/// sentinelle.
+const END_HOLDER: u64 = 1 << 2;
+const END_SENTINEL: u64 = 1 << 3;
+
+/// Serveur qui meurt en tenant un appel : reçoit, puis sort sans répondre
+/// (code 0 s'il a reçu, 1 sinon).
+extern "C" fn holder_main(ep: u64) -> ! {
+    process_exit(u64::from(receive(ep, u64::MAX).is_err()))
+}
+
+/// Sentinelle : sort aussitôt. Dans la bande 1, elle n'est élue que quand
+/// aucun fil d'`init` (bande 0) n'est prêt : sa fin prouve que chacun
+/// attend (en file d'une `Endpoint`, ici).
+extern "C" fn sentinel_main(_: u64) -> ! {
+    process_exit(0)
+}
+
+/// Attend le bit `bit` de `ended` (2 s au plus), puis la fin de `child`
+/// avec le code 0 ; ferme ses poignées.
+fn child_end(ended: u64, bit: u64, child: u64, owned: &[u64], failed: &[u8]) {
+    let deadline = clock_now(0).unwrap_or(0) + 2_000_000_000;
+    while wait(ended, deadline).unwrap_or_else(|_| fail(failed)) & bit == 0 {}
+    match process_status(child) {
+        Ok(s) if s.state == PROCESS_DEAD | CAUSE_EXITED << 8 && s.code == 0 => {}
+        _ => fail(failed),
+    }
+    close_owned(owned);
+}
+
+/// Sorties d'attente sous QEMU, sans hypothèse sur les battements : les
+/// fils d'`init` (bande 0) appellent ou reçoivent avant qu'un enfant de la
+/// bande 1 ne soit élu (la bande 0 passe toujours avant).
+///
+/// 1. Un serveur (bande 1) meurt en tenant un appel alors que deux autres
+///    attendent en file : le plus ancien reçoit `PeerClosed`, les deux
+///    autres restent en file et `init` les sert ensuite.
+/// 2. Deux `Endpoint` détruites, l'une avec deux appelants en file
+///    (`PeerClosed`), l'autre avec deux receveurs (`InvalidHandle`).
+fn departure_check(image: &[Segment], ended: u64) {
+    let death = b"death: FAILED\n";
+    let ep = endpoint_create().unwrap_or_else(|_| fail(death));
+    let (holder, holder_owned) = message_child(
+        image,
+        ended,
+        END_HOLDER,
+        ChildRun {
+            entry: holder_main,
+            band: 1,
+            ep,
+            rights: Rights::RECEIVE,
+        },
+    );
+    let callers: [[u64; 2]; 3] = core::array::from_fn(|slot| worker(slot, calling_worker, ep));
+    child_end(ended, END_HOLDER, holder, &holder_owned, death);
+    // Les deux appels restés en file, servis dans leur ordre d'arrivée.
+    let mut served = [usize::MAX; 2];
+    for s in &mut served {
+        match receive(ep, 0) {
+            Ok(m) if m.words[0] < 3 => *s = m.words[0] as usize,
+            _ => fail(death),
+        }
+        if reply(msg_info(0, 0), [100 + *s as u64, 0, 0, 0]).is_err() {
+            fail(death);
+        }
+    }
+    if receive(ep, 0) != Err(Error::WouldBlock) {
+        fail(death);
+    }
+    worker_end(0..3, &callers, death);
+    let held = (0..3).find(|x| !served.contains(x)).unwrap_or(usize::MAX);
+    for slot in 0..3 {
+        let (result, word) = (
+            WORKER_RESULT[slot].load(Ordering::SeqCst),
+            WORKER_WORD[slot].load(Ordering::SeqCst),
+        );
+        let ok = if slot == held {
+            result == Error::PeerClosed.code() + 1
+        } else {
+            result == 1 && word == 100 + slot as u64
+        };
+        if !ok || served[0] == served[1] {
+            fail(death);
+        }
+    }
+    let _ = handle_close(ep);
+    say(b"death: server died holding 1 call (peer closed), 2 queued calls kept\n");
+    let destroy = b"destroy: FAILED\n";
+    let e1 = endpoint_create().unwrap_or_else(|_| fail(destroy));
+    let e2 = endpoint_create().unwrap_or_else(|_| fail(destroy));
+    let mut owned = [[0u64; 2]; 4];
+    for (i, o) in owned.iter_mut().enumerate() {
+        *o = if i < 2 {
+            worker(3 + i, calling_worker, e1)
+        } else {
+            worker(3 + i, receiving_worker, e2)
+        };
+    }
+    let (sentinel, sentinel_owned) = message_child(
+        image,
+        ended,
+        END_SENTINEL,
+        ChildRun {
+            entry: sentinel_main,
+            band: 1,
+            ep: e1,
+            rights: Rights::SEND,
+        },
+    );
+    child_end(ended, END_SENTINEL, sentinel, &sentinel_owned, destroy);
+    if object_destroy(e1).is_err() || object_destroy(e2).is_err() {
+        fail(destroy);
+    }
+    worker_end(3..7, &owned, destroy);
+    let codes = [Error::PeerClosed, Error::InvalidHandle];
+    for (i, result) in WORKER_RESULT[3..7].iter().enumerate() {
+        if result.load(Ordering::SeqCst) != codes[i / 2].code() + 1 {
+            fail(destroy);
+        }
+    }
+    say(b"destroy: 2 queued callers closed, 2 queued receivers refused\n");
+}
+
 /// Fil d'`init` dont l'appel attend en file pendant que sa poignée est
-/// fermée (`retry_check`) : signale qu'il appelle, puis note le code rendu
-/// (+ 1).
-static RETRY_CALLING: AtomicU64 = AtomicU64::new(0);
+/// fermée (`retry_check`) : note le code rendu (+ 1).
 static RETRY_RESULT: AtomicU64 = AtomicU64::new(0);
 const RETRY_BUFFER_VA: u64 = 333 << 30;
 const RETRY_STACK_VA: u64 = 334 << 30;
@@ -2246,7 +2476,6 @@ extern "C" fn retry_caller(arg: u64) -> ! {
     }
     // Premier appel, mis en file avant la réception : rendu par `receive`
     // lui-même (le receveur est le fil courant).
-    RETRY_CALLING.store(1, Ordering::SeqCst);
     match call(ep, msg_info(0, 0), [7, 8, 9, 10]) {
         Ok(m) if m.words[0] == 11 => {}
         _ => {
@@ -2254,7 +2483,6 @@ extern "C" fn retry_caller(arg: u64) -> ! {
             thread_exit()
         }
     }
-    RETRY_CALLING.store(2, Ordering::SeqCst);
     let code = match call(ep, msg_info(0, 1), [0; 4]) {
         Ok(_) => 0,
         Err(e) => e.code(),
@@ -2266,9 +2494,11 @@ extern "C" fn retry_caller(arg: u64) -> ! {
 /// Appels en file : un fil d'`init` appelle `ep`, attend en file, et
 /// `receive(ep, 0)` rend son message (étiquette, `info`, mots) ; la
 /// réponse lui revient. Réception refaite : il appelle de nouveau avec une
-/// poignée, attend en file ; la poignée est fermée ; `receive(ep, 0)` ne peut pas le
+/// poignée fermée, attend en file ; `receive(ep, 0)` ne peut pas le
 /// livrer, le réveille avec `InvalidHandle` et reprend (le noyau refait
 /// l'appel sur son instruction `syscall`) : plus personne, `WouldBlock`.
+/// Aucune hypothèse sur le moment des battements : `init` ne fait que des
+/// réceptions sans attente, répétées.
 fn retry_check(ep: u64) {
     let bad = |what: &[u8]| -> ! {
         say(b"ping: retried receive ");
@@ -2294,16 +2524,18 @@ fn retry_check(ep: u64) {
     {
         bad(b"(setup)");
     }
-    // Le fil appelle aussitôt après son signal (un seul cœur) : une
-    // cession de plus et il attend en file.
-    let queued = |n: u64| {
-        while RETRY_CALLING.load(Ordering::SeqCst) != n {
-            thread_yield();
+    // Réceptions sans attente, répétées jusqu'à l'appel : `init` n'attend
+    // jamais en réception, donc tout message reçu l'est d'un appel en file
+    // (livré au fil courant), quel que soit le moment où un battement
+    // interrompt l'appelant. Borné par une échéance.
+    let deadline = clock_now(0).unwrap_or(0) + 2_000_000_000;
+    let in_time = || clock_now(0).unwrap_or(u64::MAX) < deadline;
+    let first = loop {
+        match receive(ep, 0) {
+            Err(Error::WouldBlock) if in_time() => thread_yield(),
+            got => break got,
         }
-        thread_yield();
     };
-    queued(1);
-    let first = receive(ep, 0);
     let expected = Message {
         label: 0,
         info: msg_info(0, 0),
@@ -2312,11 +2544,17 @@ fn retry_check(ep: u64) {
     if first != Ok(expected) || reply(msg_info(0, 0), [11, 0, 0, 0]).is_err() {
         bad(b"(queued call)");
     }
-    queued(2);
-    if handle_close(h).is_err() || receive(ep, 0) != Err(Error::WouldBlock) {
-        bad(b"(receive)");
+    // Second appel, sa poignée fermée avant ou après sa mise en file : seule
+    // une réception d'`init` peut le finir (livraison refusée, appelant
+    // réveillé avec `InvalidHandle`, réception refaite) ; chacune rend
+    // `WouldBlock`, jamais un message.
+    if handle_close(h).is_err() {
+        bad(b"(close)");
     }
     while RETRY_RESULT.load(Ordering::SeqCst) == 0 {
+        if receive(ep, 0) != Err(Error::WouldBlock) || !in_time() {
+            bad(b"(receive)");
+        }
         thread_yield();
     }
     if RETRY_RESULT.load(Ordering::SeqCst) != Error::InvalidHandle.code() + 1 {

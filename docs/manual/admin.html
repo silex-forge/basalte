@@ -15,7 +15,7 @@
     <p class="brand">
       <a href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><path class="logo-stone" d="M5 22 10 9.5 20 6.5 26.5 14.5 23.5 25.5 11.5 27.5Z"/><path class="logo-spark" d="M25 1.5l1.3 3.4 3.4 1.3-3.4 1.3L25 10.9l-1.3-3.4-3.4-1.3 3.4-1.3z"/></svg>Silex</a>
       <span class="sub">Manuel</span>
-      <span class="version">0.5.8</span>
+      <span class="version">0.5.9</span>
     </p>
     <nav class="site-nav" aria-label="Pages du manuel">
       <ul>
@@ -358,7 +358,7 @@ panic: &lt;message&gt;
             <caption>Raisons d'échec d'un scénario</caption>
             <thead><tr><th scope="col">Raison affichée</th><th scope="col">Signification</th></tr></thead>
             <tbody>
-              <tr><td><samp>texte interdit présent : « … »</samp></td><td>un texte que ce scénario refuse est apparu (par exemple le menu dans le scénario <code>boot</code>, ou <samp>init: all checks passed</samp> après un refus) ; QEMU a été arrêté dès cette ligne. Cette raison passe avant toutes les autres.</td></tr>
+              <tr><td><samp>texte interdit présent : « … » (ligne « … »)</samp></td><td>un texte que ce scénario refuse est apparu (par exemple le menu dans le scénario <code>boot</code>, ou <samp>init: all checks passed</samp> après un refus) ; QEMU a été arrêté dès cette ligne. Cette raison passe avant toutes les autres.</td></tr>
               <tr><td><samp>exécution arrêtée sans texte interdit dans la sortie</samp></td><td>QEMU a été arrêté par le banc sans qu'un texte interdit figure dans la sortie : incohérence du banc lui-même, à signaler.</td></tr>
               <tr><td><samp>délai dépassé</samp></td><td>QEMU n'a ni fini ni produit la sortie attendue dans le délai ; il a été tué. Le rapport ajoute <samp>(délai : &lt;n&gt; s)</samp>.</td></tr>
               <tr><td><samp>panique inattendue dans la sortie</samp></td><td>une ligne contient <samp>panic:</samp> alors que le scénario ne l'attend pas.</td></tr>
