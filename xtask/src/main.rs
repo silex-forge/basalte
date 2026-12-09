@@ -29,7 +29,7 @@ use scenario::{Monitor, Scenario, check_bench, check_costs, check_wall, scenario
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const DEFAULT_TIMEOUT_SECS: u64 = 60;
-const USAGE: &str = "usage : cargo xtask <check [--changed [<git-ref>]]|build|run|test [--jobs <n>] [--slow|--list|<scénario>…]|dist|docs|bump <X.Y.Z>>";
+const USAGE: &str = "usage : cargo xtask <check [--changed [<git-ref>]]|build|run|test [--jobs <n>] [--slow|--list|<scénario>…]|dist|kernel <dossier>|docs|bump <X.Y.Z>>";
 
 /// Code de sortie d'une commande dont l'erreur est un texte, affiché.
 fn report(result: Result<(), String>) -> ExitCode {
@@ -50,6 +50,10 @@ fn main() -> ExitCode {
         Some("run") => run_window(),
         Some("test") => return test(&args[1..]),
         Some("dist") => dist(),
+        Some("kernel") => match &args[1..] {
+            [dir] => kernel_files(Path::new(dir)),
+            _ => Err(io::Error::other("usage : cargo xtask kernel <dossier>")),
+        },
         Some("docs") => {
             return report(docs::run(&check::workspace_root()));
         }
@@ -222,6 +226,24 @@ fn build_esp() -> io::Result<()> {
     let esp_dir = interactive_esp_dir(&build::target_dir());
     let esp = build_scenario_esp(&boot_scenario(), &esp_dir, &boot, None)?;
     println!("ESP assemblée : {}", esp.display());
+    Ok(())
+}
+
+/// `kernel <dossier>` : le noyau et l'image de démarrage que démarrent les
+/// scénarios (noyau sans fonctionnalité d'autotest, appels de
+/// développement compris ; image de l'`init` de test), écrits dans
+/// `<dossier>/kernel.elf` et `<dossier>/boot.img`. C'est ce que prend le
+/// banc d'un chargeur (Galet) pour démarrer le vrai noyau à une révision
+/// donnée de Basalte, sans rien savoir de sa construction.
+fn kernel_files(dir: &Path) -> io::Result<()> {
+    let kernel = build::build_kernel(&[])?;
+    let image = build::build_boot_image(true)?;
+    fs::create_dir_all(dir)?;
+    for (name, bytes) in [("kernel.elf", &kernel), ("boot.img", &image)] {
+        let path = dir.join(name);
+        fs::write(&path, bytes)?;
+        println!("écrit : {}", path.display());
+    }
     Ok(())
 }
 
@@ -698,6 +720,20 @@ fn dirty_tree_refusal(changed: &[String]) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Compile le noyau et l'init de test : lent la première fois.
+    #[test]
+    fn kernel_writes_the_kernel_and_the_boot_image_a_loader_bench_starts() {
+        let dir = std::env::temp_dir().join(format!("basalte-xtask-kernel-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        kernel_files(&dir.join("out")).unwrap();
+        let kernel = fs::read(dir.join("out/kernel.elf")).unwrap();
+        let image = fs::read(dir.join("out/boot.img")).unwrap();
+        assert!(basalte_elf::ElfFile::parse(&kernel).is_ok());
+        assert_eq!(kernel, build::build_kernel(&[]).unwrap());
+        assert_eq!(image, build::build_boot_image(false).unwrap());
+        fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn dist_refuses_a_kernel_built_with_a_protection_test_feature() {

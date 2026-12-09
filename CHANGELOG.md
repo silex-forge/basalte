@@ -6,6 +6,13 @@
 > variables `SILEX_*` et l'archive `silex-<version>-esp.tar.gz`, devenues
 > `basalte-*`, `BASALTE_*` et `basalte-<version>-esp.tar.gz`.
 
+## 0.5.14 — 2026-12-09 · « cargo xtask kernel, intégration continue en conteneur Arch, diagnostic de l'autotest de l'anneau 3 »
+
+- Nouvelle commande `cargo xtask kernel <dossier>` : compile le noyau des scénarios (sans fonctionnalité d'autotest, `debug-syscalls` compris) et l'image de démarrage de l'`init` de test, et les écrit dans `<dossier>/kernel.elf` et `<dossier>/boot.img`. C'est l'interface par laquelle le banc de Galet, le chargeur de démarrage qui quitte ce dépôt, démarre le vrai noyau à une révision épinglée de Basalte sans rien savoir de sa construction.
+- Test de `xtask` : les deux fichiers écrits sont exactement le noyau et l'image que construisent les scénarios.
+- Première exécution de l'intégration continue (0.5.13, machine AMD sous KVM imbriqué) : 36 scénarios en échec. Les scénarios d'IBRS ne démarraient pas (QEMU 8.2 d'Ubuntu 24.04, qui ne connaît pas `bhi-ctrl`) : le travail `qemu` tourne désormais dans un conteneur `archlinux:latest`, comme la machine de développement, `/dev/kvm` donné au conteneur. Les autres paniquaient dans l'autotest de l'anneau 3 (`user read of kernel memory did not fault`), introuvable sous QEMU sans KVM avec un processeur EPYC : la panique dit désormais l'étape atteinte et la dernière entrée servie (vecteur, code d'erreur, `rip`, `cs`, `ss`), pour diagnostiquer sur la machine d'intégration.
+- README (tableau des commandes, hôtes, version de QEMU), manuel : référence (commandes `cargo xtask`, panique de l'autotest de l'anneau 3), administrateur (version de QEMU, travail `qemu` en conteneur).
+
 ## 0.5.13 — 2026-12-09 · « Intégration continue économe pour un dépôt privé »
 
 - `.github/workflows/ci.yml` : le dépôt `yrbane/basalte` est privé, ses minutes d'intégration continue sont comptées. Les travaux `lints` et `qemu` tournent à chaque poussée sur `main`, à chaque demande de fusion, aux tags `v*` et à la demande (`workflow_dispatch`) ; la matrice `miri` (une trentaine de travaux, des centaines de minutes) ne tourne plus qu'aux tags `v*` et à la demande. Miri reste exigé en local à chaque commit par `cargo xtask check`.

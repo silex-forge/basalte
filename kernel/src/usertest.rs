@@ -29,7 +29,7 @@
 
 use core::arch::global_asm;
 use core::cell::UnsafeCell;
-use core::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicU8, AtomicU64, AtomicUsize, Ordering};
 
 use basalte_abi::{ACCESS_EXECUTE, ACCESS_READ, ACCESS_WRITE, Error, Rights};
 use basalte_boot_info::PHYS_OFFSET;
@@ -190,6 +190,11 @@ static FRAME: Shared<TrapFrame> = Shared(UnsafeCell::new(TrapFrame {
 
 /// Étape attendue (0 à `SPIN_STAGE`).
 static STAGE: AtomicU8 = AtomicU8::new(0);
+/// Dernière entrée inattendue servie (vecteur, code d'erreur, `rip`, `cs`,
+/// `ss`), décrite par la panique d'un échec : sur une machine où l'autotest
+/// échoue sans qu'on puisse l'y déboguer, le message dit ce qui est arrivé.
+static SEEN: [AtomicU64; 5] = [const { AtomicU64::new(0) }; 5];
+
 /// Interruptions servies pendant que le programme tournait.
 static INTERRUPTS: AtomicUsize = AtomicUsize::new(0);
 
@@ -369,7 +374,13 @@ pub fn run() {
     k.put(root);
     drop(guard);
     if outcome != 0 {
-        panic!("entry: ring-3 self-test failed: {}", FAILURES[outcome - 1]);
+        let [vector, error, rip, cs, ss] = SEEN.each_ref().map(|v| v.load(Ordering::Relaxed));
+        panic!(
+            "entry: ring-3 self-test failed: {} (stage {}, last entry: vector {vector}, \
+             error {error:#x}, rip {rip:#x}, cs {cs:#x}, ss {ss:#x})",
+            FAILURES[outcome - 1],
+            STAGE.load(Ordering::Relaxed),
+        );
     }
 }
 
@@ -415,6 +426,9 @@ pub fn entered(f: &mut TrapFrame, interrupted: bool) -> ! {
             failed(if stage == 3 { 9 } else { 8 });
         }
         resume(f);
+    }
+    for (slot, value) in SEEN.iter().zip([f.vector, f.error_code, f.rip, f.cs, f.ss]) {
+        slot.store(value, Ordering::Relaxed);
     }
     match stage {
         0 => first_call(f),

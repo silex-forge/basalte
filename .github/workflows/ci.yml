@@ -182,28 +182,30 @@ jobs:
     name: scénarios QEMU, scénario lent, cargo xtask dist
     runs-on: ubuntu-24.04
     timeout-minutes: 60
+    # Arch Linux, comme la machine de développement : le QEMU d'Ubuntu
+    # 24.04 (8.2) ne connaît pas les propriétés de processeur des scénarios
+    # d'IBRS (`bhi-ctrl`), et ses scénarios échouaient avant le démarrage.
+    # /dev/kvm de la machine hébergée est donné au conteneur s'il existe.
+    container:
+      image: archlinux:latest
+      options: --device /dev/kvm
     steps:
-      - uses: actions/checkout@v4
-
-      - name: QEMU et OVMF
+      - name: Paquets (git, chaîne, QEMU, OVMF)
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends qemu-system-x86 ovmf
-          ls -l /usr/share/OVMF/OVMF_CODE_4M.fd /usr/share/OVMF/OVMF_VARS_4M.fd
+          pacman -Syu --noconfirm --needed git base-devel rustup qemu-base edk2-ovmf
+          ls -l /usr/share/edk2/x64/OVMF_CODE.4m.fd /usr/share/edk2/x64/OVMF_VARS.4m.fd
+          qemu-system-x86_64 --version
+
+      - uses: actions/checkout@v4
 
       - name: KVM s'il est offert, émulation sinon
         # `xtask` emploie KVM si /dev/kvm s'ouvre en écriture ; sinon,
         # BASALTE_NO_KVM=1 rend l'émulation explicite dans le journal (les
         # bornes des bancs ne sont alors pas exigées).
         run: |
-          if [ -e /dev/kvm ]; then
-            echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
-              | sudo tee /etc/udev/rules.d/99-kvm4all.rules
-            sudo udevadm control --reload-rules
-            sudo udevadm trigger --name-match=kvm
-          fi
           if [ -w /dev/kvm ]; then
             echo "KVM utilisable"
+            grep -m1 'model name' /proc/cpuinfo
           else
             echo "KVM absent : émulation (TCG)"
             echo "BASALTE_NO_KVM=1" >> "$GITHUB_ENV"

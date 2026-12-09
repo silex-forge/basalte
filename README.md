@@ -20,7 +20,7 @@ bureau, réseau) sont décrites dans le dépôt Silex, `docs/design/`. Le
 système démarré reste nommé Silex : menu de démarrage, dossier `\silex\`
 de la partition EFI, bannière du noyau sur le port série.
 
-**État : 0.5.13 — jalon 1.6 en cours.** Les jalons 1.1 (démarrage), 1.2
+**État : 0.5.14 — jalon 1.6 en cours.** Les jalons 1.1 (démarrage), 1.2
 (mémoire du noyau), 1.3 (exceptions, interruptions, minuterie), 1.4
 (objets du noyau et capacités) et 1.5 (processus et ordonnanceur) sont
 clos et ont été relus à la version 0.5.4. Le jalon 1.6 (messages) est en
@@ -100,6 +100,9 @@ pacman -S --needed qemu-system-x86 edk2-ovmf base-devel git rustup
 apt-get install qemu-system-x86 ovmf build-essential git rustup
 ```
 
+Les scénarios d'IBRS demandent QEMU 9 ou plus (propriété `bhi-ctrl`) :
+avec le QEMU 8.2 d'Ubuntu 24.04, ils échouent avant de démarrer.
+
 La chaîne Rust est figée dans `rust-toolchain.toml` (stable 1.96.0, avec
 `rustfmt`, `clippy` et les cibles `x86_64-unknown-none` et
 `x86_64-unknown-uefi`) ; `rustup` l'installe à la première commande. Miri,
@@ -130,7 +133,7 @@ lignes du noyau, dont la bannière du système, puis celles d'`init`
 BdsDxe: loading Boot0002 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
 BdsDxe: starting Boot0002 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
 boot: test kernel
-silex 0.5.13
+silex 0.5.14
 memory: 249 MiB usable
 paging: lower half unmapped
 paging: physmap aliases checked (85 pages)
@@ -181,6 +184,7 @@ retard est refusé au lieu d'être récrit en silence.
 | `cargo xtask test <nom>…` | Les seuls scénarios nommés, lents compris. |
 | `cargo xtask test --list` | Chaque scénario, `normal` ou `lent`, et ce qu'il prouve. |
 | `cargo xtask dist` | Crée `target/dist/basalte-<version>-esp.tar.gz` (partition, licences et `NOTICE`, `README.md`, `CHANGELOG.md`, `docs/dependencies.md`, fichiers suivis du manuel, de la conception et des plans), reproductible ; refuse un arbre de travail modifié. |
+| `cargo xtask kernel <dossier>` | Écrit `<dossier>/kernel.elf` et `<dossier>/boot.img`, le noyau et l'image de démarrage que démarrent les scénarios : ce que prend le banc d'un chargeur (Galet) pour démarrer le vrai noyau à une révision donnée. |
 | `cargo xtask docs` | Vérifie le manuel HTML. |
 | `cargo xtask bump <X.Y.Z>` | Écrit la version partout où elle figure, sauf `CHANGELOG.md`. |
 
@@ -276,9 +280,11 @@ donne la version 0.N.0. Les ajouts au noyau demandés par les étapes 2 à 4
 - Le détail des limites du menu de démarrage (huit autres systèmes au
   plus, reconnaissance de sa propre entrée, disques clonés) est dans le
   [guide de l'utilisateur](docs/manual/user.html).
-- Hôtes exercés : la machine de développement, sous Arch Linux ; Ubuntu
-  24.04 seulement par l'intégration continue de la version 0.1.0, en
-  émulation (sans KVM), puis par celle de Basalte.
+- Hôtes exercés : la machine de développement, sous Arch Linux (Intel) ;
+  Ubuntu 24.04 par l'intégration continue de la version 0.1.0, en
+  émulation (sans KVM) ; depuis 0.5.14, un conteneur Arch Linux sur les
+  machines d'intégration continue de GitHub (processeur AMD, KVM
+  imbriqué) pour les scénarios QEMU.
 - Intégration continue (`.github/workflows/ci.yml`, dépôt privé, minutes
   comptées) : lints, tests de l'hôte et scénarios QEMU à chaque poussée
   sur `main`, à chaque demande de fusion, aux tags `v*` et à la demande
