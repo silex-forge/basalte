@@ -5,10 +5,9 @@
 //! 1. `syscall` (registres connus, un mot poussé sur sa pile) : le cadre
 //!    rangé est vérifié ; le noyau lit la pile par `usercopy` (SMAP levé
 //!    le temps de la copie), vérifie qu'une lecture sans `stac` faute, que
-//!    l'écriture de la page de code et la lecture d'une page absente
-//!    rendent `BadAddress`, réécrit le mot, rend deux valeurs ; sortie par
-//!    `sysretq` ;
-//! 2. `syscall` : les valeurs rendues, le mot réécrit et les registres
+//!    la lecture d'une page absente ou hors de l'espace utilisateur rend
+//!    `BadAddress`, rend deux valeurs ; sortie par `sysretq` ;
+//! 2. `syscall` : les valeurs rendues, le mot dépilé et les registres
 //!    préservés sont vérifiés ; le noyau rend l'adresse d'une page du
 //!    noyau ;
 //! 3. lecture de cette adresse : faute de page venue de l'anneau 3 (code
@@ -58,12 +57,11 @@ const LONE_VA: u64 = 3 << 39;
 /// seul l'autotest les voit).
 const CALL_A: u64 = 0x5113_0001;
 const CALL_B: u64 = 0x5113_0002;
-/// Mot poussé par le programme, puis mot que le noyau écrit à sa place.
+/// Mot poussé par le programme, lu par le noyau, puis dépilé et renvoyé.
 const STACK_WORD: u64 = 0x1234_5678;
 /// Valeur laissée dans `xmm0` par le programme : le fil suivant ne doit
 /// jamais la voir (`context::switch_to`).
 pub const XMM_MARKER: u64 = 0x5EC2_E7A5_0000_0001;
-const NEW_WORD: u64 = 0x0BAD_CAFE_F00D_0001;
 /// Valeurs rendues par le premier appel (`rax`, `rdi`).
 const RESULT_A: u64 = 0xA5A5_0000_0000_0001;
 const RESULT_B: u64 = 0x5A5A_0000_0000_0002;
@@ -196,13 +194,11 @@ static STAGE: AtomicU8 = AtomicU8::new(0);
 static INTERRUPTS: AtomicUsize = AtomicUsize::new(0);
 
 /// Écarts possibles, rendus par `entry::return_to_kernel` (indice + 1).
-const FAILURES: [&str; 14] = [
+const FAILURES: [&str; 12] = [
     "unexpected entry",
     "first syscall frame",
     "usercopy read of the user stack",
     "kernel read without stac did not fault (SMAP)",
-    "usercopy write of the user stack",
-    "usercopy write to a read-only page",
     "usercopy read of an unmapped page",
     "second syscall frame",
     "user read of kernel memory did not fault",
@@ -406,7 +402,7 @@ pub fn entered(f: &mut TrapFrame, interrupted: bool) -> ! {
             let spin = user_address(&raw const silex_user_probe_spin);
             let end = user_address(&raw const silex_user_probe_end);
             if !hardware || !(spin..end).contains(&f.rip) || f.rsp != STACK_TOP {
-                failed(10);
+                failed(8);
             }
             finish(0);
         }
@@ -432,7 +428,7 @@ pub fn entered(f: &mut TrapFrame, interrupted: bool) -> ! {
             STAGE.store(3, Ordering::SeqCst);
             resume(f)
         }
-        2 => failed(8),
+        2 => failed(6),
         3 if f.vector == u64::from(GENERAL_PROTECTION)
             && hardware
             && f.rip == user_address(&raw const silex_user_probe_privileged) =>
@@ -441,7 +437,7 @@ pub fn entered(f: &mut TrapFrame, interrupted: bool) -> ! {
             STAGE.store(4, Ordering::SeqCst);
             resume(f)
         }
-        3 => failed(9),
+        3 => failed(7),
         // Même lecture après une sortie par `iretq` (la première suivait
         // `sysretq`) : les deux sorties chargent la vue utilisateur.
         4 if f.vector == u64::from(PAGE_FAULT)
@@ -453,14 +449,14 @@ pub fn entered(f: &mut TrapFrame, interrupted: bool) -> ! {
             STAGE.store(5, Ordering::SeqCst);
             resume(f)
         }
-        4 => failed(8),
+        4 => failed(6),
         // `syscall` à `USER_TOP - 2` : `rip` rendu = `USER_TOP`, hors de la
         // sortie par `sysretq` ; reprise par `iretq`, sans panique.
         5 if f.vector == SYSCALL_VECTOR && f.rip == silex_uspace::USER_TOP && f.rcx == f.rip => {
             STAGE.store(6, Ordering::SeqCst);
             resume(f)
         }
-        5 => failed(12),
+        5 => failed(10),
         // L'exécution à `USER_TOP` (jamais projetable) : faute de page de
         // l'anneau 3, sur l'instruction elle-même.
         6 if f.vector == u64::from(PAGE_FAULT)
@@ -472,7 +468,7 @@ pub fn entered(f: &mut TrapFrame, interrupted: bool) -> ! {
             STAGE.store(SPIN_STAGE, Ordering::SeqCst);
             resume(f)
         }
-        6 => failed(13),
+        6 => failed(11),
         _ => failed(0),
     }
 }
@@ -500,22 +496,14 @@ fn first_call(f: &mut TrapFrame) -> ! {
     if usercopy::read_without_stac(f.rsp).is_some() {
         failed(3);
     }
-    if usercopy::copy_to_user(f.rsp, &NEW_WORD.to_le_bytes(), &mut usercopy::no_pager).is_err()
-        || usercopy::read_user_u64(f.rsp, &mut usercopy::no_pager) != Ok(NEW_WORD)
-    {
-        failed(4);
-    }
-    if usercopy::copy_to_user(CODE_VA, &[0], &mut usercopy::no_pager) != Err(Error::BadAddress) {
-        failed(5);
-    }
     if usercopy::read_user_u64(STACK_VA - 4096, &mut usercopy::no_pager) != Err(Error::BadAddress) {
-        failed(6);
+        failed(4);
     }
     if usercopy::read_user_u64(PHYS_OFFSET, &mut usercopy::no_pager) != Err(Error::BadAddress)
         || usercopy::read_user_u64(silex_uspace::USER_TOP - 4, &mut usercopy::no_pager)
             != Err(Error::BadAddress)
     {
-        failed(11);
+        failed(9);
     }
     f.rax = RESULT_A;
     f.rdi = RESULT_B;
@@ -523,20 +511,20 @@ fn first_call(f: &mut TrapFrame) -> ! {
     resume(f)
 }
 
-/// Second `syscall` : valeurs rendues, mot réécrit, registres préservés
+/// Second `syscall` : valeurs rendues, mot dépilé, registres préservés
 /// par `sysretq`.
 fn second_call(f: &mut TrapFrame) -> ! {
     let ok = f.vector == SYSCALL_VECTOR
         && f.rax == CALL_B
         && f.r8 == RESULT_A
         && f.r9 == RESULT_B
-        && f.r10 == NEW_WORD
+        && f.r10 == STACK_WORD
         && [f.rsi, f.rdx] == [0x2222, 0x3333]
         && [f.rbx, f.rbp, f.r12, f.r13, f.r14, f.r15]
             == [0x7777, 0x8888, 0x9999, 0xAAAA, 0xBBBB, 0xCCCC]
         && f.rsp == STACK_TOP;
     if !ok {
-        failed(7);
+        failed(5);
     }
     // Une page du noyau, présente dans la moitié haute de chaque espace.
     f.rdi = FRAME.0.get() as u64;

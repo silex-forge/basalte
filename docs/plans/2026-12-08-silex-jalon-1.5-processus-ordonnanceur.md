@@ -986,8 +986,8 @@ et entrée 0.5.0 de `CHANGELOG.md`.
 - Écarts consignés à la clôture : un vecteur de 16 à 31 programmé par le
   détenteur de la racine des périphériques arrive sans code d'erreur
   (remappage des interruptions de l'IOMMU, étape 2) ; `copy_to_user` avec
-  faute, jamais exercé depuis l'anneau 3 (premier appel qui écrit en
-  mémoire utilisateur, 1.6) ; contrôle de `process_grant` (pas de poignée
+  faute, jamais exercé depuis l'anneau 3 (retiré en 0.5.7 : aucun appel
+  du jalon 1.6 n'écrit par une adresse utilisateur) ; contrôle de `process_grant` (pas de poignée
   vers un autre `Created`) à refaire pour le transfert de poignées par
   message (1.6) ; `object_destroy`, qui vide toutes les poignées de
   l'objet en un appel (renvoyé au jalon 1.6, corrigé avant la fusion en

@@ -2314,11 +2314,10 @@ client avant 1.6.
   - *Clôture du jalon 1.5* (0.5.0) : écarts consignés, chacun avec le
     jalon qui le reprend. Vecteurs 16 à 31 sans code d'erreur (ci-dessus)
     → étape 2, remappage des interruptions de l'IOMMU. `copy_to_user`
-    avec faute (pager qui prend la page puis reprend la copie) : écrit,
-    exercé par l'autotest du noyau sans pager seulement, jamais sur une
-    page à prendre, aucun appel du jalon n'écrivant en mémoire
-    utilisateur → 1.6,
-    premier appel qui écrit en mémoire utilisateur (`receive`). Contrôle
+    avec faute : exercé par l'autotest du noyau seulement, aucun appel
+    n'écrivant en mémoire utilisateur ; au jalon 1.6, `receive` écrit par
+    la projection physique du tampon de messages : la fonction, sans
+    autre appelant, est retirée (0.5.7). Contrôle
     de `process_grant` (aucune poignée vers un autre processus `Created`,
     0.4.69) → 1.6, à refaire pour le transfert de poignées par message.
     `object_destroy` vidait toutes les poignées de l'objet en un appel

@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.5.7 — 2026-12-09 · « Copie vers l'utilisateur retirée, ping et pong décidés »
+
+- Jalon 1.6, deux décisions consignées dans le plan avant la tâche 2.
+- `usercopy::copy_to_user` retirée (YAGNI) : aucun appel n'écrit dans la mémoire d'un processus par ses adresses virtuelles (les résultats partent en registres ; `receive` et `reply` écriront le tampon de messages par la projection physique de sa page, prise à la déclaration). Son seul appelant était l'autotest de l'anneau 3 : ses deux contrôles (écriture de la pile, écriture refusée de la page de code) disparaissent, le second appel vérifie désormais le mot poussé puis dépilé ; `copy` se réduit à `copy_from_user`. Mention « à prouver au jalon 1.6 » retirée du plan 1.5, du plan 1.6 et de la conception ; manuel à jour.
+- `ping` et `pong` ne sont pas des programmes ELF séparés à ce jalon : deux points d'entrée de l'image d'`init`, lancés dans des processus enfants distincts où le texte d'`init` est projeté, scellé (même mécanisme que les sondes du jalon 1.5) ; les programmes séparés viennent au jalon 1.7 avec le chargeur en espace utilisateur.
+- Mutation : second appel de l'autotest qui attend un autre mot → `boot` échoue (`entry: ring-3 self-test failed: second syscall frame`).
+
 ## 0.5.6 — 2026-12-09 · « Logique des messages »
 
 - Jalon 1.6, tâche 1 : nouvelle crate `silex-msg` (`lib/msg`, `no_std`, sans `unsafe`), logique des messages sans matériel, pas encore employée par le noyau.

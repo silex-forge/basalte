@@ -46,13 +46,15 @@ table de poignées pour un transfert, débitée au receveur.
 Écarts consignés à la clôture du jalon 1.5 (0.5.0), à fermer ici :
 
 - **`copy_to_user` avec faute** : aucun appel du jalon 1.5 n'écrit en
-  mémoire utilisateur (tous rendent leurs résultats en registres) ; la
-  copie vers l'utilisateur et sa reprise sur faute (prise d'une page à la
-  demande, ou `BadAddress`, reprise exacte de `rep movsb`, SDM vol. 2B, de
-  mémoire) ne sont exercées que par l'autotest de l'anneau 0
-  (`usertest`), sans prise de page. Le premier appel qui écrit (tampon
-  de messages, `receive`) doit les prouver depuis l'anneau 3, page absente
-  comprise.
+  mémoire utilisateur (tous rendent leurs résultats en registres), et
+  aucun appel de ce jalon non plus : `receive` et `reply` écrivent dans le
+  tampon de messages du receveur par la projection physique de sa page,
+  prise à la déclaration (`thread_create`). **Décision (0.5.7)** : la
+  copie vers l'utilisateur, qui n'avait que l'autotest de l'anneau 0 pour
+  appelant, est retirée (YAGNI) avec ses deux contrôles de l'autotest ;
+  rien n'est plus à prouver ici. Un appel futur qui écrirait par une
+  adresse virtuelle la réintroduira avec sa preuve depuis l'anneau 3
+  (page à prendre à la demande, adresse invalide).
 - **`process_grant` et les messages** : `process_grant` refuse une
   poignée vers un autre processus `Created` (`BadState`, 0.4.69 : pas de
   cycle de processus jamais démarrés qui se tiennent). Aucun objet ne
@@ -283,8 +285,19 @@ peer: closed ok
 revoke: 3 handles closed (1 queued)
 ```
 
-`ping` et `pong` sont deux binaires de l'image de démarrage, lancés par
-l'`init` de test (sans manifeste avant 1.7). Le scénario `ipc-bench`
+**Décision (0.5.7)** : `ping` et `pong` ne sont pas des programmes ELF
+séparés à ce jalon. Ce sont deux points d'entrée de l'image d'`init`,
+lancés chacun dans un **processus enfant distinct** où le texte d'`init`
+est projeté, scellé, à la même adresse (même mécanisme que les sondes du
+jalon 1.5 : copie dans une `Memory` anonyme, projetée exécutable chez
+l'enfant). Raison : `init` est le seul programme que le noyau charge, et
+aucun chargeur en espace utilisateur n'existe avant le jalon 1.7 ;
+charger un second ELF ici voudrait ce chargeur, ou un second chargement
+par le noyau. Les programmes séparés tirés de l'image de démarrage
+arrivent au jalon 1.7 avec ce chargeur. Coût : `ping` et `pong` ne
+prouvent pas le chargement d'un second programme (le jalon 1.7 le fait).
+Les lignes `ping:`, `pong:` et `transfer:` restent exigées telles
+qu'écrites. Le scénario `ipc-bench`
 ajoute `ipc: round trip <n> ns (median of 100000, kpti <on|off>, pcid
 <on|off>, ibpb <on|absent>)`. Comme tous les scénarios depuis 1.5,
 ceux de ce jalon tournent dans les deux modes (`@kpti`, `@flat`). Les
