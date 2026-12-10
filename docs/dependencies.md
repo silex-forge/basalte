@@ -2,32 +2,20 @@
 
 ## Dépendances tierces
 
-Toute dépendance tierce est listée ici avec sa raison. Le noyau et `xtask`
-n'en ont aucune.
+Toute dépendance tierce est listée ici avec sa raison. Le noyau, les
+bibliothèques et `xtask` n'en ont aucune : la seule, `uefi`, est celle du
+chargeur, Galet, parti dans son propre dépôt (voir son
+`docs/dependencies.md`).
 
-### `uefi` 0.42.0 — chargeur (`basalte-boot`) et outil de test (`basalte-testos`)
+### Galet — chargeur de démarrage, à la révision de `galet.rev`
 
-- **Raison :** interface UEFI du chargeur (table système, services de
-  démarrage, système de fichiers de l'ESP, GOP, table de configuration ACPI,
-  carte mémoire, sortie des services de démarrage ; pour le menu de
-  démarrage : variables `BootOrder`/`Boot####`, clavier, minuterie,
-  `LoadImage`/`StartImage`). Elle est absente du
-  système une fois le noyau lancé : rien de cette crate ne s'exécute après le
-  passage de relais.
-- **Fonctionnalités :** aucune (`default-features = false`) — ni allocateur
-  global, ni journal, ni gestionnaire de panique fournis par la crate.
-- **Dépendances transitives** (`cargo tree -p basalte-boot --target
-  x86_64-unknown-uefi`) : `uefi-raw` 0.18.0, `uguid` 2.2.1, `bitflags`
-  2.13.2, `log` 0.4.35, `ptr_meta` 0.3.2, `ucs2` 0.3.3 (→ `bit_field`
-  0.10.4) ; macros procédurales, exécutées à la compilation seulement :
-  `uefi-macros` 0.20.0, `ptr_meta_derive` 0.3.2, `syn` 3.0.10, `quote`
-  1.0.47, `proc-macro2` 1.0.107, `unicode-ident` 1.0.27.
-
-- **`basalte-testos`** (`test/testos`, hors `default-members`) : application
-  UEFI de test qui joue « l'autre système » dans les scénarios QEMU du menu
-  de démarrage (inscription de `Boot0100`, lancement par le chargeur). Même
-  version de `uefi`, mêmes fonctionnalités (aucune) ; elle n'est jamais
-  livrée dans l'archive de `cargo xtask dist`.
+- **Raison :** les scénarios QEMU, `build`, `run` et `dist` démarrent le
+  noyau par le vrai chargeur de Silex. `xtask` clone Galet à la révision
+  épinglée dans `galet.rev` (sous `target/galet/`) et le compile avec les
+  crates `basalte-*` de cet arbre à la place de celles de sa dépendance
+  git. Ce n'est pas une dépendance de Cargo de ce dépôt : ni `Cargo.toml`
+  ni `Cargo.lock` ne la nomment ; le `Cargo.lock` de Galet fige ses
+  propres dépendances (dont `uefi`).
 
 ## Ressources tierces
 
@@ -46,8 +34,8 @@ tierce elles-mêmes, testées sur l'hôte et sous Miri par `cargo xtask check`.
 - **`basalte-arch`** (`lib/arch`) : constantes de la machine (`PAGE_SIZE`,
   `LARGE_PAGE_SIZE`, `TABLE_ENTRIES`, `ADDR_MASK`) et du périphérique de
   test `isa-debug-exit` de QEMU (module `qemu`). Aucune dépendance. Utilisée
-  par `basalte-boot-info`, `basalte-elf`, `basalte-paging`, le chargeur, le noyau,
-  `basalte-testos` et `xtask`.
+  par `basalte-boot-info`, `basalte-elf`, `basalte-paging`, le noyau, `xtask`
+  et Galet.
 - **`basalte-boot-info`** (`lib/boot-info`) : contrat de démarrage entre le
   chargeur et le noyau ; dépend de `basalte-arch`.
 - **`basalte-elf`** (`lib/elf`) et **`basalte-paging`** (`lib/paging`) :
@@ -64,7 +52,7 @@ tierce elles-mêmes, testées sur l'hôte et sous Miri par `cargo xtask check`.
 - **`basalte-acpi`** (`lib/acpi`) : lecture vérifiée des tables ACPI ;
   aucune dépendance. Employée par le noyau à partir du jalon 1.3.
 - **`basalte-tsc`** (`lib/tsc`) : fréquence du TSC (CPUID, mesure du
-  chargeur) ; aucune dépendance. Utilisée par le chargeur.
+  chargeur) ; aucune dépendance. Utilisée par le noyau et par Galet.
 - **`basalte-abi`** (`lib/abi`) : interface figée entre le noyau et l'espace
   utilisateur (appels, erreurs, droits, poignées) ; aucune dépendance.
   Employée par le noyau à partir du jalon 1.4.
@@ -83,8 +71,12 @@ tierce elles-mêmes, testées sur l'hôte et sous Miri par `cargo xtask check`.
   `basalte-slab` (traits de la mémoire vue par mots). Employée par
   `basalte-cap` et par le noyau (lecture des entrées de table dans son
   autotest).
-- **`basalte-uart16550`** (`lib/uart16550`) et **`basalte-bootmenu`**
-  (`lib/bootmenu`) : aucune dépendance.
+- **`basalte-uart16550`** (`lib/uart16550`) : aucune dépendance.
+
+Galet dépend de `basalte-arch`, `basalte-boot-info`, `basalte-elf`,
+`basalte-paging` et `basalte-tsc` : le protocole de démarrage est défini
+ici, et un changement de ces crates se voit dans les scénarios QEMU de
+Basalte (Galet y est compilé avec elles).
 
 ## Chaînes d'outils
 

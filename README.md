@@ -12,15 +12,17 @@ qualité, stabilité, beauté.
 **Place dans Silex.** Silex est découpé en projets à noms de pierres :
 Silex, le système qui assemble le tout (dépôt
 [`yrbane/silex`](https://github.com/yrbane/silex)) ; Basalte, ce dépôt,
-le noyau, son chargeur UEFI et son banc de test QEMU ; Jaspe, la boîte à
-outils graphique ; Pyrite, le compilateur Rust et la bibliothèque standard.
+le noyau et son banc de test QEMU ; Galet, le chargeur de démarrage UEFI
+(dépôt `yrbane/galet`) ; Jaspe, la boîte à outils graphique ; Pyrite, le
+compilateur Rust et la bibliothèque standard ; Géode, le répertoire
+d'applications.
 Basalte correspond à l'étape 1 de la feuille de route de Silex ; les
 étapes 2 à 7 (pilotes, fichiers, bibliothèque standard, compilateur,
 bureau, réseau) sont décrites dans le dépôt Silex, `docs/design/`. Le
 système démarré reste nommé Silex : menu de démarrage, dossier `\silex\`
 de la partition EFI, bannière du noyau sur le port série.
 
-**État : 0.5.15 — jalon 1.6 en cours.** Les jalons 1.1 (démarrage), 1.2
+**État : 0.5.16 — jalon 1.6 en cours.** Les jalons 1.1 (démarrage), 1.2
 (mémoire du noyau), 1.3 (exceptions, interruptions, minuterie), 1.4
 (objets du noyau et capacités) et 1.5 (processus et ordonnanceur) sont
 clos et ont été relus à la version 0.5.4. Le jalon 1.6 (messages) est en
@@ -35,19 +37,15 @@ avant la séparation ; les versions suivantes sont locales.
 
 ## Ce qui fonctionne aujourd'hui
 
-- **Chargeur UEFI** (`basalte-boot`) : il lit le noyau ELF sur la
-  partition EFI ; il refuse un noyau invalide, un segment à la fois
-  inscriptible et exécutable, un segment dans la moitié basse ou un
-  micrologiciel en pagination à 5 niveaux, et rend alors la main au
-  micrologiciel.
-- **Tables de pages construites avant le noyau** : noyau dans la moitié
-  haute, jamais une page à la fois inscriptible et exécutable, NX actif,
-  seule la mémoire vive visible dans la projection de la mémoire physique.
-- **Menu de démarrage** : s'il existe d'autres systèmes connus du
-  micrologiciel (variables `BootOrder` et `Boot####`), le chargeur les
-  propose avec un compte à rebours de 3 secondes, puis lance celui qu'on
-  choisit par le micrologiciel (`LoadImage`/`StartImage`) ; un lancement
-  manqué ramène au menu.
+- **Protocole de démarrage** : ce que le chargeur remet au noyau est
+  défini ici, par les crates `basalte-boot-info` (contrat `BootInfo`),
+  `basalte-paging` (tables de pages construites avant le noyau : noyau
+  dans la moitié haute, jamais une page à la fois inscriptible et
+  exécutable, seule la mémoire vive dans la projection de la mémoire
+  physique), `basalte-elf`, `basalte-arch` et `basalte-tsc`. Le chargeur
+  lui-même, Galet (menu de démarrage, lecture et projection du noyau),
+  est un dépôt à part qui dépend de ces crates ; voir
+  [Galet, le chargeur](#galet-le-chargeur).
 - **Noyau** (`basalte-kernel`) : il prend le contrôle du processeur, retire
   la moitié basse de l'espace d'adressage, vérifie ses tables de pages
   réelles et écrit ses contrôles sur le port série ; une panique s'affiche
@@ -81,9 +79,8 @@ avant la séparation ; les versions suivantes sont locales.
   l'autre bout (`PeerClosed`).
 - **Vérification automatique** : `cargo xtask check` enchaîne formatage,
   clippy, tests sur l'hôte, vérification du manuel, Miri et
-  65 scénarios QEMU qui démarrent réellement le noyau et lisent sa sortie
-  série ; un 66e scénario, lent, éprouve le chien de garde du
-  micrologiciel.
+  44 scénarios QEMU qui démarrent réellement le noyau et lisent sa sortie
+  série, avec le chargeur Galet à la révision de `galet.rev`.
 - **Archive de la partition de démarrage** (`cargo xtask dist`),
   reproductible octet pour octet.
 
@@ -123,7 +120,7 @@ cargo xtask dist     # archive de la partition EFI dans target/dist/
 
 `cargo xtask run` affiche la sortie série dans le terminal. Voici la sortie
 réelle du scénario `boot` sous KVM (machine virtuelle neuve, sans autre
-système, donc sans menu ; le nombre de Mio dépend de la version d'OVMF,
+système, donc sans le menu de Galet ; le nombre de Mio dépend de la version d'OVMF,
 les lignes `cpu:` et `spec:` du processeur) : deux lignes du
 micrologiciel, la ligne du chargeur qui annonce un noyau de test, les
 lignes du noyau, dont la bannière du système, puis celles d'`init`
@@ -133,7 +130,7 @@ lignes du noyau, dont la bannière du système, puis celles d'`init`
 BdsDxe: loading Boot0002 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
 BdsDxe: starting Boot0002 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
 boot: test kernel
-silex 0.5.15
+silex 0.5.16
 memory: 249 MiB usable
 paging: lower half unmapped
 paging: physmap aliases checked (85 pages)
@@ -175,12 +172,12 @@ retard est refusé au lieu d'être récrit en silence.
 
 | Commande | Effet |
 |---|---|
-| `cargo xtask check` | Toute la suite : `fmt`, `clippy-host`, `test-host`, `docs`, `clippy-kernel`, `clippy-boot`, `clippy-testos`, `qemu-test` dans l'ordre et, à côté, une étape Miri par bibliothèque (`miri-<dossier>`, plus quelques étapes pour les plus longs tests de `basalte-paging` et `basalte-cap`) ; la première étape en échec arrête les suivantes ; se termine par le tableau `==> durées`. Exigée avant chaque commit. |
+| `cargo xtask check` | Toute la suite : `fmt`, `clippy-host`, `test-host`, `docs`, `clippy-kernel`, `qemu-test` dans l'ordre et, à côté, une fois les scénarios finis (les bancs se mesurent seuls), une étape Miri par bibliothèque (`miri-<dossier>`, plus quelques étapes pour les plus longs tests de `basalte-paging` et `basalte-cap`) ; la première étape en échec arrête les suivantes ; se termine par le tableau `==> durées`. Exigée avant chaque commit. |
 | `cargo xtask check --changed [<git-ref>]` | Boucle rapide : seulement ce que les fichiers modifiés depuis `<git-ref>` (par défaut `HEAD`) peuvent toucher. |
-| `cargo xtask build` | Compile le chargeur et le noyau et assemble la partition EFI dans `target/run/esp`. |
+| `cargo xtask build` | Compile le chargeur (Galet, à la révision de `galet.rev`) et le noyau et assemble la partition EFI dans `target/run/esp`. |
 | `cargo xtask run` | Comme `build`, puis démarre QEMU avec une fenêtre. |
 | `cargo xtask test [--jobs <n>]` | Tous les scénarios QEMU sauf les lents, sans fenêtre, `<n>` à la fois au plus (par défaut `BASALTE_TEST_JOBS`, sinon deux par cœur, bornés par la mémoire disponible et à 32). |
-| `cargo xtask test --slow` | Tous les scénarios, lents compris (le lent, `watchdog`, dure environ 6 minutes). |
+| `cargo xtask test --slow` | Tous les scénarios, lents compris (aucun pour l'instant : le seul, `watchdog`, éprouvait le chargeur et est parti dans Galet). |
 | `cargo xtask test <nom>…` | Les seuls scénarios nommés, lents compris. |
 | `cargo xtask test --list` | Chaque scénario, `normal` ou `lent`, et ce qu'il prouve. |
 | `cargo xtask dist` | Crée `target/dist/basalte-<version>-esp.tar.gz` (partition, licences et `NOTICE`, `README.md`, `CHANGELOG.md`, `docs/dependencies.md`, fichiers suivis du manuel, de la conception et des plans), reproductible ; refuse un arbre de travail modifié. |
@@ -201,6 +198,7 @@ plus le nightly de Miri.
 | `BASALTE_NO_KVM` | `1` : émulation (TCG) imposée même si KVM est utilisable ; `0` ou vide : KVM s'il est utilisable. Toute autre valeur est refusée. | KVM si utilisable |
 | `BASALTE_TEST_TIMEOUT` | Délai de chaque exécution de QEMU, en secondes (entier supérieur à zéro). | `60` |
 | `BASALTE_TEST_JOBS` | Nombre de scénarios exécutés en même temps quand `--jobs` n'est pas donné (entier supérieur à zéro). | deux par cœur, au plus une machine par 384 Mio de `MemAvailable`, au plus 32 |
+| `BASALTE_GALET_SOURCE` | Dépôt git (chemin ou URL) d'où cloner Galet, le chargeur, à la révision de `galet.rev`. | le dépôt frère `../galet` s'il existe, sinon `ssh://git@github.com/yrbane/galet.git` |
 
 `run`, `test` et `check` (pour son étape `qemu-test`) lisent et valident
 toutes leurs variables `BASALTE_*` d'un coup, avant de compiler quoi que ce
@@ -210,7 +208,6 @@ soit, et affichent toutes les erreurs ensemble.
 
 | Dossier | Crate | Rôle |
 |---|---|---|
-| `boot/` | `basalte-boot` | Chargeur UEFI : menu, lecture et projection du noyau, carte mémoire, passage de relais. |
 | `kernel/` | `basalte-kernel` | Noyau : processeur, exceptions, mémoire, objets, processus, messages, console série. |
 | `lib/abi/` | `basalte-abi` | Interface figée entre le noyau et l'espace utilisateur : appels, erreurs, droits, poignées, messages. |
 | `lib/acpi/` | `basalte-acpi` | Lecture vérifiée des tables ACPI (RSDP, XSDT, MADT). |
@@ -218,7 +215,6 @@ soit, et affichent toutes les erreurs ensemble.
 | `lib/arch/` | `basalte-arch` | Constantes de la machine et du périphérique `isa-debug-exit` de QEMU. |
 | `lib/boot-info/` | `basalte-boot-info` | Contrat entre le chargeur et le noyau : `BootInfo` et régions mémoire. |
 | `lib/bootimg/` | `basalte-bootimg` | Format de l'image de démarrage `\silex\boot.img` : lecture validée par le noyau, écriture par `xtask`. |
-| `lib/bootmenu/` | `basalte-bootmenu` | Logique du menu de démarrage : entrées `Boot####`, `BootOrder`, machine à états, texte affiché. |
 | `lib/cap/` | `basalte-cap` | Objets du noyau et capacités : tables de poignées, droits, étiquettes, fonctions d'appel système. |
 | `lib/cpufeat/` | `basalte-cpufeat` | Décodage de `CPUID` : protections exigées, `XCR0`, tables du noyau isolées, protections spéculatives. |
 | `lib/elf/` | `basalte-elf` | Lecture validée d'un exécutable ELF64 x86-64 (noyau et programmes indépendants de la position). |
@@ -234,16 +230,53 @@ soit, et affichent toutes les erreurs ensemble.
 | `lib/tsc/` | `basalte-tsc` | Fréquence du TSC et base de temps. |
 | `lib/uart16550/` | `basalte-uart16550` | Pilote du port série UART 16550. |
 | `lib/uspace/` | `basalte-uspace` | Bornes de l'espace utilisateur, validation des plages venues d'un processus, cache de PCID. |
-| `test/testos/` | `basalte-testos` | Application UEFI de test qui joue « l'autre système » ; jamais livrée. |
 | `user/sys/` | `basalte-sys` | Bibliothèque des programmes : `_start`, appels système, panique vers `process_exit`. |
 | `user/init/` | `basalte-init` | `init` de test, premier programme de l'image de démarrage des tests ; jamais livré. |
 | `user/dist-init/` | `basalte-dist-init` | `init` de l'archive `dist` : vérifie l'horloge et les notifications, puis attend sans fin. |
-| `xtask/` | `xtask` | Construction, partition EFI, QEMU, scénarios, `check`, `dist`, `docs`, `bump`. |
+| `xtask/` | `xtask` | Construction (Galet compris, depuis son clone épinglé), partition EFI, QEMU, scénarios, `check`, `dist`, `docs`, `bump`. |
+| `galet.rev` | — | Révision épinglée de Galet, le chargeur que construisent les scénarios et `dist`. |
 
 Les crates `lib/*` sont `no_std` et interdisent `unsafe` ; elles sont
-testées sur l'hôte et sous Miri. La seule dépendance tierce est la crate
-`uefi`, pour le chargeur et `basalte-testos` (voir
+testées sur l'hôte et sous Miri. Basalte n'a aucune dépendance tierce ;
+la crate `uefi` est celle de Galet (voir
 [docs/dependencies.md](docs/dependencies.md)).
+
+## Galet, le chargeur
+
+Galet, le chargeur de démarrage UEFI de Silex (menu de démarrage,
+lecture et projection du noyau, passage de relais), a quitté ce dépôt à
+la version 0.5.16, avec son historique, pour un dépôt à part
+(`yrbane/galet`, local et privé pour l'instant). Les deux dépôts se
+référencent ainsi :
+
+- **Galet dépend de Basalte** par une dépendance git épinglée
+  (`basalte-arch`, `basalte-boot-info`, `basalte-elf`, `basalte-paging`,
+  `basalte-tsc`, à une révision poussée de ce dépôt) : le protocole de
+  démarrage reste défini par le noyau. Son banc démarre le vrai noyau par
+  `cargo xtask kernel <dossier>` de cette révision.
+- **Basalte construit Galet** à la révision du fichier `galet.rev` (40
+  chiffres hexadécimaux) : `xtask` le clone dans
+  `target/galet/<révision>/` depuis `BASALTE_GALET_SOURCE` si elle est
+  définie, sinon depuis le dépôt frère `../galet` s'il existe, sinon
+  depuis `ssh://git@github.com/yrbane/galet.git`, puis le compile en
+  remplaçant (`--config patch…`) ses dépendances git vers Basalte par les
+  crates de cet arbre : le protocole éprouvé par les scénarios est
+  toujours celui de l'arbre courant, jamais celui de la révision épinglée
+  par Galet.
+- **Mettre à jour la révision** : valider dans Galet, puis écrire son
+  `git rev-parse HEAD` dans `galet.rev` et lancer `cargo xtask check` (le
+  changement de `galet.rev` relance les scénarios QEMU, même avec
+  `--changed`). Dans l'autre sens, quand le protocole change ici :
+  pousser Basalte, attendre son intégration continue verte, puis mettre à
+  jour la révision épinglée dans le `Cargo.toml` de Galet (voir son
+  README) ; enfin, si Galet a changé, avancer `galet.rev` ici.
+- **Intégration continue et dépôts privés** : la CI de chaque dépôt ne
+  peut pas lire l'autre tant qu'ils sont privés (ou que Galet n'a pas de
+  dépôt GitHub) ; il faudrait une clé de déploiement en lecture, ou passer
+  les dépôts en public. Sans cela, la CI de Basalte saute les scénarios
+  QEMU et `cargo xtask dist` avec un avertissement (« Galet
+  injoignable ») ; ils restent exigés en local par `cargo xtask check`.
+
 
 ## Jalons
 
@@ -254,7 +287,7 @@ donne la version 0.N.0. Les ajouts au noyau demandés par les étapes 2 à 4
 
 | Jalon | Contenu | État |
 |---|---|---|
-| 1.1 | Espace de travail, `xtask`, chargeur UEFI et menu de démarrage, noyau qui écrit sur le port série, banc de test QEMU | clos (0.1.0), relu |
+| 1.1 | Espace de travail, `xtask`, chargeur UEFI et menu de démarrage (partis dans Galet à 0.5.16), noyau qui écrit sur le port série, banc de test QEMU | clos (0.1.0), relu |
 | 1.2 | Allocateur de pages physiques, tables de pages, tas du noyau | clos (0.2.5), relu |
 | 1.3 | GDT, IDT, exceptions, APIC local, minuterie | clos (0.3.0), relu |
 | 1.4 | Objets du noyau, capacités, quotas (N1–N3, N7, N9, N11, N12) | clos (0.4.0), relu |
@@ -266,20 +299,16 @@ donne la version 0.N.0. Les ajouts au noyau demandés par les étapes 2 à 4
 ## Limites connues
 
 - Validé sous QEMU et OVMF seulement ; jamais démarré sur un ordinateur
-  réel. Le chargeur n'est pas signé et ne démarre donc pas sur une machine
-  où Secure Boot est activé.
-- **Windows avec BitLocker, Linux chiffré avec une clé scellée au TPM** :
-  lancé par le menu de démarrage de Silex, un tel système demandera sa clé
-  de récupération (la chaîne de démarrage mesurée change).
+  réel. Le chargeur, Galet, n'est pas signé et ne démarre donc pas sur une
+  machine où Secure Boot est activé ; ses autres limites (menu, systèmes
+  chiffrés) sont dans son README.
 - Port série seulement : après le passage au noyau, rien n'est dessiné à
   l'écran et aucune touche n'est lue.
 - Un seul cœur est utilisé (plusieurs : jalon 1.8) ; le seul programme est
   l'`init` de test.
-- Pagination à 5 niveaux refusée (`boot: error: unsupported paging mode`) ;
-  processeur sans NX refusé (`boot: error: unsupported CPU: no NX`).
-- Le détail des limites du menu de démarrage (huit autres systèmes au
-  plus, reconnaissance de sa propre entrée, disques clonés) est dans le
-  [guide de l'utilisateur](docs/manual/user.html).
+- Pagination à 5 niveaux et processeur sans NX refusés par Galet
+  (`boot: error: unsupported paging mode`, `boot: error: unsupported CPU:
+  no NX`).
 - Hôtes exercés : la machine de développement, sous Arch Linux (Intel) ;
   Ubuntu 24.04 par l'intégration continue de la version 0.1.0, en
   émulation (sans KVM) ; depuis 0.5.14, un conteneur Arch Linux sur les
@@ -290,6 +319,8 @@ donne la version 0.N.0. Les ajouts au noyau demandés par les étapes 2 à 4
   sur `main`, à chaque demande de fusion, aux tags `v*` et à la demande
   (`workflow_dispatch`) ; la matrice Miri seulement aux tags `v*` et à la
   demande. Miri tourne en local à chaque commit, dans `cargo xtask check`.
+  Depuis 0.5.16, scénarios QEMU et `dist` sont sautés tant que Galet est
+  injoignable depuis GitHub (voir [Galet, le chargeur](#galet-le-chargeur)).
 
 ## Documentation
 

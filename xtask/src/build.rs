@@ -6,13 +6,16 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use basalte_boot_info::{BOOT_IMAGE_PATH, KERNEL_PATH};
-use basalte_bootmenu::{FALLBACK_LOADER_PATH, testos};
 
 use crate::check::{root_command, workspace_root};
 use crate::env;
 
 const KERNEL_TARGET: &str = "x86_64-unknown-none";
 const BOOT_TARGET: &str = "x86_64-unknown-uefi";
+
+/// Chemin UEFI du chargeur de repli, où l'ESP reçoit Galet
+/// (`galet_bootmenu::FALLBACK_LOADER_PATH`).
+pub const FALLBACK_LOADER_PATH: &str = "\\EFI\\BOOT\\BOOTX64.EFI";
 
 /// Chemin relatif à la racine de l'ESP (séparateur `/`) d'un chemin UEFI
 /// (depuis la racine du volume, séparateur `\`) : les chemins de l'ESP
@@ -98,15 +101,20 @@ fn loader_rustflags(
     plain: Option<&str>,
     cargo_home: &Path,
     root: &Path,
+    galet: &Path,
 ) -> String {
     let remap_cargo = format!("--remap-path-prefix={}=/cargo", cargo_home.display());
     let remap_root = format!("--remap-path-prefix={}=/basalte", root.display());
+    // Après la racine : le clone de Galet est sous `target/`, et la
+    // dernière règle qui correspond l'emporte.
+    let remap_galet = format!("--remap-path-prefix={}=/galet", galet.display());
     with_inherited_rustflags(
         encoded,
         plain,
         &[
             &remap_cargo,
             &remap_root,
+            &remap_galet,
             "-C",
             "link-arg=/Brepro",
             "-C",
@@ -166,17 +174,19 @@ pub fn verify_anonymous(name: &str, binary: &[u8]) -> io::Result<()> {
 /// `kernel/src/dispatch.rs`, `DEBUG_BUILD`).
 pub const TEST_BUILD_MARKER: &[u8] = b"BASALTE-TEST-BUILD: ";
 
+/// Marque d'un chargeur de test de Galet (fonctionnalités `selftest*`) :
+/// le chargeur de `dist` n'en a jamais.
+pub const GALET_TEST_BUILD_MARKER: &[u8] = b"GALET-TEST-BUILD: ";
+
 /// Fonctionnalité des appels de développement (`debug_write`), ajoutée à
 /// chaque noyau sauf celui de `dist`.
 pub const DEBUG_SYSCALLS: &str = "debug-syscalls";
 
-/// Refus d'un binaire qui porte [`TEST_BUILD_MARKER`] : jamais dans
-/// l'archive de `dist`.
+/// Refus d'un binaire qui porte [`TEST_BUILD_MARKER`] ou
+/// [`GALET_TEST_BUILD_MARKER`] : jamais dans l'archive de `dist`.
 pub fn verify_not_test_build(name: &str, binary: &[u8]) -> io::Result<()> {
-    if binary
-        .windows(TEST_BUILD_MARKER.len())
-        .any(|w| w == TEST_BUILD_MARKER)
-    {
+    let marked = |marker: &[u8]| binary.windows(marker.len()).any(|w| w == marker);
+    if marked(TEST_BUILD_MARKER) || marked(GALET_TEST_BUILD_MARKER) {
         return Err(io::Error::other(format!(
             "{name} est compilé avec une fonctionnalité de test (selftest-*, bench, test-kpti-on, test-kpti-off, debug-syscalls) ou contient l'init de test"
         )));
@@ -197,8 +207,9 @@ pub fn target_dir() -> PathBuf {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Package {
     Kernel,
+    /// Galet, le chargeur, construit depuis son clone épinglé
+    /// (`crate::galet`).
     Boot,
-    Testos,
     /// Le noyau de `dist` : sans [`DEBUG_SYSCALLS`] (scénario `dist-boot`).
     DistKernel,
 }
@@ -208,8 +219,7 @@ impl Package {
     pub fn name(self) -> &'static str {
         match self {
             Self::Kernel | Self::DistKernel => crate::changed::KERNEL,
-            Self::Boot => crate::changed::BOOT,
-            Self::Testos => crate::changed::TESTOS,
+            Self::Boot => crate::galet::PACKAGE,
         }
     }
 }
@@ -349,12 +359,15 @@ fn cargo_build(
     artifact: &str,
     output: CargoOutput,
 ) -> io::Result<Vec<u8>> {
-    let dir = match package {
-        Package::Kernel | Package::DistKernel => "kernel",
-        Package::Boot => "boot",
-        Package::Testos => "test/testos",
+    // Galet se compile dans son clone, avec les crates `basalte-*` de cet
+    // arbre (`crate::galet::checkout`) ; le noyau, à la racine.
+    let galet = match package {
+        Package::Boot => Some(crate::galet::checkout(&self::target_dir())?),
+        Package::Kernel | Package::DistKernel => {
+            require_crate(&workspace_root(), "kernel")?;
+            None
+        }
     };
-    require_crate(&workspace_root(), dir)?;
     let target_dir = variant_target_dir(&self::target_dir(), package, features);
     let _lock = if features.is_empty() {
         None
@@ -366,6 +379,12 @@ fn cargo_build(
     };
     let name = package.name();
     let mut cmd = cargo_build_command(name, target, features, &target_dir, envs);
+    if let Some(galet) = &galet {
+        // La chaîne de Galet est celle de son `rust-toolchain.toml`.
+        cmd.current_dir(&galet.dir)
+            .args(&galet.patch)
+            .env_remove("RUSTUP_TOOLCHAIN");
+    }
     let failure = match output {
         CargoOutput::Shown => (!cmd.status()?.success()).then(String::new),
         CargoOutput::Captured => {
@@ -533,20 +552,8 @@ pub fn boot_image(programs: &[(&str, Vec<u8>)]) -> io::Result<Vec<u8>> {
     Ok(image)
 }
 
-/// Compile `basalte-testos` (application UEFI de test, avec ses
-/// fonctionnalités) et la renvoie.
-fn testos(features: &[&str], output: CargoOutput) -> io::Result<Vec<u8>> {
-    cargo_build(
-        Package::Testos,
-        BOOT_TARGET,
-        features,
-        &[],
-        "basalte-testos.efi",
-        output,
-    )
-}
-
-/// Compile `basalte-boot` (avec ses fonctionnalités) et renvoie l'application EFI.
+/// Compile Galet (`galet`, avec ses fonctionnalités) à la révision de
+/// `galet.rev` et renvoie l'application EFI.
 pub fn build_boot(features: &[&str]) -> io::Result<Vec<u8>> {
     boot(features, CargoOutput::Shown)
 }
@@ -554,18 +561,20 @@ pub fn build_boot(features: &[&str]) -> io::Result<Vec<u8>> {
 fn boot(features: &[&str], output: CargoOutput) -> io::Result<Vec<u8>> {
     let encoded = env::var("CARGO_ENCODED_RUSTFLAGS").map_err(io::Error::other)?;
     let plain = env::var("RUSTFLAGS").map_err(io::Error::other)?;
+    let galet = crate::galet::checkout(&target_dir())?;
     let rustflags = loader_rustflags(
         encoded.as_deref(),
         plain.as_deref(),
         &process_cargo_home()?,
         &workspace_root(),
+        &galet.dir,
     );
     cargo_build(
         Package::Boot,
         BOOT_TARGET,
         features,
         &[("CARGO_ENCODED_RUSTFLAGS", &rustflags)],
-        "basalte-boot.efi",
+        "galet.efi",
         output,
     )
 }
@@ -579,7 +588,6 @@ pub fn build_variant(variant: &Variant) -> io::Result<Vec<u8>> {
         Package::Kernel => kernel(&variant.features, output),
         Package::DistKernel => kernel_with(&variant.features, output),
         Package::Boot => boot(&variant.features, output),
-        Package::Testos => testos(&variant.features, output),
     }
 }
 
@@ -614,15 +622,6 @@ fn write_esp(esp_dir: &Path, files: &[(&str, &[u8])]) -> io::Result<PathBuf> {
 pub enum KernelImage {
     /// Le noyau compilé, tel quel.
     Built,
-    /// 64 octets `0xAA` : pas un ELF.
-    Garbage,
-    /// Le noyau compilé, dernier segment `PT_LOAD` déplacé à
-    /// `LOWER_HALF_SEGMENT_ADDR` (moitié basse), pour éprouver le refus du
-    /// chargeur.
-    LowerHalfSegment,
-    /// Le noyau compilé, dernier segment `PT_LOAD` (données, RW) rendu aussi
-    /// exécutable, pour éprouver le refus W+X du chargeur.
-    WritableExecutableSegment,
     /// Le noyau compilé, image de démarrage remplacée par 64 octets `0xAA`,
     /// pour éprouver le refus du noyau.
     CorruptBootImage,
@@ -639,89 +638,15 @@ pub enum KernelImage {
     DistChecks,
 }
 
-/// Adresse virtuelle donnée au segment déplacé par `KernelImage::LowerHalfSegment`.
-pub const LOWER_HALF_SEGMENT_ADDR: u64 = 0x40_0000;
-
-const PT_LOAD: u32 = 1;
-
-fn read_le<const N: usize>(bytes: &[u8], at: usize) -> Option<[u8; N]> {
-    bytes.get(at..at.checked_add(N)?)?.try_into().ok()
-}
-
-/// Bit `PF_X` de `p_flags` : segment exécutable.
-const PF_X: u32 = 1;
-
-/// Copie de l'ELF `elf` où `patch` a modifié l'en-tête (56 octets) du
-/// dernier segment `PT_LOAD` ; `None` si l'ELF n'a pas de tel segment ou si
-/// sa table des segments est illisible.
-fn patch_last_load_header(elf: &[u8], patch: impl FnOnce(&mut [u8])) -> Option<Vec<u8>> {
-    let phoff = usize::try_from(u64::from_le_bytes(read_le(elf, 32)?)).ok()?;
-    let phentsize = usize::from(u16::from_le_bytes(read_le(elf, 54)?));
-    let phnum = usize::from(u16::from_le_bytes(read_le(elf, 56)?));
-    let header = (0..phnum).rev().find_map(|i| {
-        let at = phoff.checked_add(i.checked_mul(phentsize)?)?;
-        (u32::from_le_bytes(read_le(elf, at)?) == PT_LOAD).then_some(at)
-    })?;
-    // L'en-tête entier (56 octets) doit tenir dans le fichier.
-    let end = header.checked_add(56)?;
-    let mut patched = elf.to_vec();
-    patch(patched.get_mut(header..end)?);
-    Some(patched)
-}
-
-/// Copie de l'ELF `elf` dont le dernier segment `PT_LOAD` reçoit l'adresse
-/// virtuelle (et physique) `addr` (voir `patch_last_load_header`).
-pub fn move_last_load_segment(elf: &[u8], addr: u64) -> Option<Vec<u8>> {
-    patch_last_load_header(elf, |header| {
-        // `p_vaddr` (+16) et `p_paddr` (+24).
-        header[16..24].copy_from_slice(&addr.to_le_bytes());
-        header[24..32].copy_from_slice(&addr.to_le_bytes());
-    })
-}
-
-/// Copie de l'ELF `elf` dont le dernier segment `PT_LOAD` reçoit aussi le
-/// droit d'exécution (`PF_X` dans `p_flags`, +4 ; voir
-/// `patch_last_load_header`).
-pub fn make_last_load_segment_executable(elf: &[u8]) -> Option<Vec<u8>> {
-    patch_last_load_header(elf, |header| {
-        let mut flags = [0; 4];
-        flags.copy_from_slice(&header[4..8]);
-        let flags = u32::from_le_bytes(flags) | PF_X;
-        header[4..8].copy_from_slice(&flags.to_le_bytes());
-    })
-}
-
-/// Contenu de `silex/kernel.elf` pour `image`, à partir du noyau compilé.
-fn kernel_bytes(image: KernelImage, kernel: &[u8]) -> io::Result<Vec<u8>> {
-    match image {
-        KernelImage::Built
-        | KernelImage::CorruptBootImage
-        | KernelImage::InvalidInit
-        | KernelImage::Dist
-        | KernelImage::DistChecks => Ok(kernel.to_vec()),
-        KernelImage::Garbage => Ok(vec![0xAA; 64]),
-        KernelImage::LowerHalfSegment => move_last_load_segment(kernel, LOWER_HALF_SEGMENT_ADDR)
-            .ok_or_else(|| {
-                io::Error::other("noyau sans segment PT_LOAD : impossible de le déplacer")
-            }),
-        KernelImage::WritableExecutableSegment => make_last_load_segment_executable(kernel)
-            .ok_or_else(|| {
-                io::Error::other("noyau sans segment PT_LOAD : impossible de le rendre exécutable")
-            }),
-    }
-}
-
 /// Assemble l'ESP `<esp_dir>` : `EFI/BOOT/BOOTX64.EFI`, `silex/kernel.elf`
-/// (selon `image`), `silex/boot.img` (`boot_image`) et, si fourni, `EFI/testos/testos.efi`. Renvoie `esp_dir`.
+/// (selon `image`) et `silex/boot.img` (`boot_image`). Renvoie `esp_dir`.
 pub fn assemble_esp(
     esp_dir: &Path,
     boot: &[u8],
     kernel: &[u8],
     image: KernelImage,
     boot_image: &[u8],
-    testos: Option<&[u8]>,
 ) -> io::Result<PathBuf> {
-    let kernel = kernel_bytes(image, kernel)?;
     let (boot_path, kernel_path) = (esp_path(FALLBACK_LOADER_PATH), esp_path(KERNEL_PATH));
     let image_path = esp_path(BOOT_IMAGE_PATH);
     let invalid_init;
@@ -733,16 +658,14 @@ pub fn assemble_esp(
         }
         _ => boot_image,
     };
-    let testos_path = esp_path(testos::FILE_PATH);
-    let mut files = vec![
-        (boot_path.as_str(), boot),
-        (kernel_path.as_str(), kernel.as_slice()),
-        (image_path.as_str(), boot_image),
-    ];
-    if let Some(testos) = testos {
-        files.push((testos_path.as_str(), testos));
-    }
-    write_esp(esp_dir, &files)
+    write_esp(
+        esp_dir,
+        &[
+            (boot_path.as_str(), boot),
+            (kernel_path.as_str(), kernel),
+            (image_path.as_str(), boot_image),
+        ],
+    )
 }
 
 /// Fichiers (chemins relatifs, séparateur `/`, triés) sous `dir`.
@@ -958,11 +881,6 @@ pub fn create_archive(archive: &Path, esp: &Path, root: &Path, mtime: u64) -> io
     }
 }
 
-/// Assemble l'ESP d'inscription : `basalte-testos` en `EFI/BOOT/BOOTX64.EFI`.
-pub fn assemble_testos_esp(esp_dir: &Path, testos: &[u8]) -> io::Result<PathBuf> {
-    write_esp(esp_dir, &[(&esp_path(FALLBACK_LOADER_PATH), testos)])
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -982,6 +900,7 @@ mod tests {
             None,
             Path::new("/h/.cargo"),
             Path::new("/w/basalte"),
+            Path::new("/w/basalte/target/galet/0123"),
         );
         assert_eq!(
             flags.split('\x1f').collect::<Vec<_>>(),
@@ -990,6 +909,7 @@ mod tests {
                 "warnings",
                 "--remap-path-prefix=/h/.cargo=/cargo",
                 "--remap-path-prefix=/w/basalte=/basalte",
+                "--remap-path-prefix=/w/basalte/target/galet/0123=/galet",
                 "-C",
                 "link-arg=/Brepro",
                 "-C",
@@ -997,7 +917,14 @@ mod tests {
             ]
         );
         assert!(
-            loader_rustflags(None, None, Path::new("/c"), Path::new("/r")).starts_with("--remap")
+            loader_rustflags(
+                None,
+                None,
+                Path::new("/c"),
+                Path::new("/r"),
+                Path::new("/g")
+            )
+            .starts_with("--remap")
         );
     }
 
@@ -1092,37 +1019,10 @@ mod tests {
         );
     }
 
-    /// Dépendance `basalte-bootmenu` déclarée dans le manifeste `manifest`.
-    fn bootmenu_dependency(manifest: &str) -> String {
-        let root = crate::check::workspace_root();
-        let text = std::fs::read_to_string(root.join(manifest)).unwrap();
-        text.lines()
-            .find(|line| line.starts_with("basalte-bootmenu ="))
-            .unwrap_or_else(|| panic!("{manifest} : pas de dépendance basalte-bootmenu"))
-            .to_string()
-    }
-
-    #[test]
-    fn only_testos_and_xtask_enable_the_testos_module_of_bootmenu() {
-        // Le chargeur compile `basalte-bootmenu` sans son module `testos`
-        // (aide aux tests) ; seuls `basalte-testos` et le banc de test l'ont.
-        let root = crate::check::workspace_root();
-        let bootmenu = std::fs::read_to_string(root.join("lib/bootmenu/Cargo.toml")).unwrap();
-        assert!(bootmenu.contains("\ntestos = []"), "fonctionnalité testos");
-        for manifest in ["test/testos/Cargo.toml", "xtask/Cargo.toml"] {
-            assert!(
-                bootmenu_dependency(manifest).contains("features = [\"testos\"]"),
-                "{manifest}"
-            );
-        }
-        assert!(!bootmenu_dependency("boot/Cargo.toml").contains("features"));
-    }
-
     #[test]
     fn esp_paths_come_from_the_uefi_paths() {
         assert_eq!(esp_path(FALLBACK_LOADER_PATH), "EFI/BOOT/BOOTX64.EFI");
         assert_eq!(esp_path(KERNEL_PATH), "silex/kernel.elf");
-        assert_eq!(esp_path(testos::FILE_PATH), "EFI/testos/testos.efi");
     }
 
     #[test]
@@ -1137,7 +1037,7 @@ mod tests {
     #[test]
     fn plain_builds_use_the_target_directory_itself() {
         let target = Path::new("/w/target");
-        for package in [Package::Kernel, Package::Boot, Package::Testos] {
+        for package in [Package::Kernel, Package::Boot] {
             assert_eq!(variant_target_dir(target, package, &[]), target);
         }
     }
@@ -1150,7 +1050,7 @@ mod tests {
         let target = Path::new("/w/target");
         assert_eq!(
             variant_target_dir(target, Package::Boot, &["selftest"]),
-            Path::new("/w/target/variants/basalte-boot")
+            Path::new("/w/target/variants/galet")
         );
         assert_eq!(
             variant_target_dir(target, Package::Boot, &["selftest-la57"]),
@@ -1159,10 +1059,6 @@ mod tests {
         assert_eq!(
             variant_target_dir(target, Package::Kernel, &["selftest-oom"]),
             Path::new("/w/target/variants/basalte-kernel")
-        );
-        assert_eq!(
-            variant_target_dir(target, Package::Testos, &["register-return"]),
-            Path::new("/w/target/variants/basalte-testos")
         );
     }
 
@@ -1188,21 +1084,16 @@ mod tests {
             Variant::new(Package::Kernel, &["selftest-panic"]),
             Variant::new(Package::Boot, &[]),
             Variant::new(Package::Boot, &["selftest"]),
-            Variant::new(Package::Testos, &[]),
         ];
         let chains = build_chains(target, &variants);
         // Un enchaînement par dossier cible, dans l'ordre des variantes :
-        // `target` (constructions simples des trois paquets, compilées
+        // `target` (constructions simples des deux paquets, compilées
         // l'une après l'autre comme cargo le ferait de toute façon),
-        // `variants/basalte-kernel`, `variants/basalte-boot`.
+        // `variants/basalte-kernel`, `variants/galet`.
         assert_eq!(
             chains,
             [
-                vec![
-                    variants[0].clone(),
-                    variants[3].clone(),
-                    variants[5].clone()
-                ],
+                vec![variants[0].clone(), variants[3].clone()],
                 vec![variants[1].clone(), variants[2].clone()],
                 vec![variants[4].clone()],
             ]
@@ -1258,26 +1149,18 @@ mod tests {
     #[test]
     fn a_plain_esp_is_exactly_the_built_loader_and_kernel() {
         let root = temp_dir("verify");
-        let esp =
-            assemble_esp(&root, b"boot", b"kernel", KernelImage::Built, b"img", None).unwrap();
+        let esp = assemble_esp(&root, b"boot", b"kernel", KernelImage::Built, b"img").unwrap();
         assert!(verify_plain_esp(&esp, b"boot", b"kernel", b"img").is_ok());
         // Un autre chargeur (une variante écrite entre-temps) : refus.
         let err = verify_plain_esp(&esp, b"other", b"kernel", b"img").unwrap_err();
         assert!(err.to_string().contains("EFI/BOOT/BOOTX64.EFI"), "{err}");
         let err = verify_plain_esp(&esp, b"boot", b"other", b"img").unwrap_err();
         assert!(err.to_string().contains("silex/kernel.elf"), "{err}");
-        // Un fichier de plus (testos d'un scénario) : refus aussi.
-        assemble_esp(
-            &root,
-            b"boot",
-            b"kernel",
-            KernelImage::Built,
-            b"img",
-            Some(b"t"),
-        )
-        .unwrap();
+        // Un fichier de plus (laissé par un autre outil) : refus aussi.
+        fs::create_dir_all(root.join("EFI/other")).unwrap();
+        fs::write(root.join("EFI/other/x.efi"), b"t").unwrap();
         let err = verify_plain_esp(&esp, b"boot", b"kernel", b"img").unwrap_err();
-        assert!(err.to_string().contains("EFI/testos/testos.efi"), "{err}");
+        assert!(err.to_string().contains("EFI/other/x.efi"), "{err}");
         fs::remove_dir_all(root).unwrap();
     }
 
@@ -1352,7 +1235,6 @@ mod tests {
             b"kernel",
             KernelImage::Built,
             b"img",
-            None,
         )
         .unwrap();
         (root, esp)
@@ -1519,15 +1401,7 @@ mod tests {
     #[test]
     fn an_archive_with_a_missing_file_is_an_error() {
         let root = temp_dir("dist-missing");
-        let esp = assemble_esp(
-            &root.join("esp"),
-            b"b",
-            b"k",
-            KernelImage::Built,
-            b"img",
-            None,
-        )
-        .unwrap();
+        let esp = assemble_esp(&root.join("esp"), b"b", b"k", KernelImage::Built, b"img").unwrap();
         let archive = root.join("basalte.tar.gz");
         let err = create_archive(&archive, &esp, &root, 0).unwrap_err();
         assert!(err.to_string().contains("LICENSE-MIT manque"), "{err}");
@@ -1564,30 +1438,10 @@ mod tests {
     #[test]
     fn esp_contains_bootloader_and_kernel() {
         let root = temp_dir("esp");
-        let esp =
-            assemble_esp(&root, b"boot", b"kernel", KernelImage::Built, b"img", None).unwrap();
+        let esp = assemble_esp(&root, b"boot", b"kernel", KernelImage::Built, b"img").unwrap();
         assert_eq!(fs::read(esp.join("EFI/BOOT/BOOTX64.EFI")).unwrap(), b"boot");
         assert_eq!(fs::read(esp.join("silex/kernel.elf")).unwrap(), b"kernel");
         assert!(!esp.join("EFI/testos").exists());
-        fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
-    fn corrupt_esp_replaces_the_kernel_with_64_bytes() {
-        let root = temp_dir("corrupt");
-        let esp = assemble_esp(
-            &root,
-            b"boot",
-            b"kernel",
-            KernelImage::Garbage,
-            b"img",
-            None,
-        )
-        .unwrap();
-        assert_eq!(
-            fs::read(esp.join("silex/kernel.elf")).unwrap(),
-            vec![0xAA; 64]
-        );
         fs::remove_dir_all(root).unwrap();
     }
 
@@ -1600,57 +1454,16 @@ mod tests {
             b"kernel",
             KernelImage::CorruptBootImage,
             b"img",
-            None,
         )
         .unwrap();
         assert_eq!(fs::read(esp.join("silex/kernel.elf")).unwrap(), b"kernel");
         assert_eq!(fs::read(esp.join("silex/boot.img")).unwrap(), [0xAA; 64]);
-        let esp = assemble_esp(
-            &root,
-            b"boot",
-            b"kernel",
-            KernelImage::InvalidInit,
-            b"img",
-            None,
-        )
-        .unwrap();
+        let esp =
+            assemble_esp(&root, b"boot", b"kernel", KernelImage::InvalidInit, b"img").unwrap();
         let image = fs::read(esp.join("silex/boot.img")).unwrap();
         let image = basalte_bootimg::Image::parse(&image).unwrap();
         let init = image.entry(0).unwrap();
         assert_eq!(image.bytes(&init), [0xAA; 64]);
-        fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
-    fn esp_places_testos_in_its_own_folder() {
-        let root = temp_dir("testos");
-        let esp = assemble_esp(
-            &root,
-            b"boot",
-            b"kernel",
-            KernelImage::Built,
-            b"img",
-            Some(b"testos"),
-        )
-        .unwrap();
-        assert_eq!(fs::read(esp.join("EFI/BOOT/BOOTX64.EFI")).unwrap(), b"boot");
-        assert_eq!(
-            fs::read(esp.join("EFI/testos/testos.efi")).unwrap(),
-            b"testos"
-        );
-        fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
-    fn registration_esp_boots_testos_and_replaces_old_content() {
-        let root = temp_dir("register");
-        assemble_esp(&root, b"boot", b"kernel", KernelImage::Built, b"img", None).unwrap();
-        let esp = assemble_testos_esp(&root, b"testos").unwrap();
-        assert_eq!(
-            fs::read(esp.join("EFI/BOOT/BOOTX64.EFI")).unwrap(),
-            b"testos"
-        );
-        assert!(!esp.join("silex").exists());
         fs::remove_dir_all(root).unwrap();
     }
 
@@ -1717,57 +1530,5 @@ mod tests {
                 (true, true, false)
             ]
         );
-    }
-
-    /// Compile le noyau : lent la première fois.
-    #[test]
-    fn lower_half_image_moves_only_the_last_load_segment() {
-        let built = build_kernel(&[]).unwrap();
-        let moved = kernel_bytes(KernelImage::LowerHalfSegment, &built).unwrap();
-        let before: Vec<_> = basalte_elf::ElfFile::parse(&built)
-            .unwrap()
-            .segments()
-            .collect();
-        let elf = basalte_elf::ElfFile::parse(&moved).unwrap();
-        let after: Vec<_> = elf.segments().collect();
-        let (last, others) = after.split_last().unwrap();
-        assert_eq!(last.virt_addr, LOWER_HALF_SEGMENT_ADDR);
-        assert!(last.virt_addr < basalte_boot_info::KERNEL_BASE);
-        assert_eq!(last.data, before.last().unwrap().data);
-        assert_eq!(others, &before[..before.len() - 1]);
-    }
-
-    /// Compile le noyau : lent la première fois.
-    #[test]
-    fn writable_executable_image_adds_execute_to_the_last_load_segment_only() {
-        let built = build_kernel(&[]).unwrap();
-        let patched = kernel_bytes(KernelImage::WritableExecutableSegment, &built).unwrap();
-        let before: Vec<_> = basalte_elf::ElfFile::parse(&built)
-            .unwrap()
-            .segments()
-            .collect();
-        let elf = basalte_elf::ElfFile::parse(&patched).unwrap();
-        let after: Vec<_> = elf.segments().collect();
-        let (last, others) = after.split_last().unwrap();
-        let original = before.last().unwrap();
-        assert!(original.flags.write && !original.flags.execute);
-        assert!(last.flags.write && last.flags.execute && last.flags.read);
-        assert_eq!(last.virt_addr, original.virt_addr);
-        assert_eq!(last.data, original.data);
-        assert_eq!(others, &before[..before.len() - 1]);
-    }
-
-    #[test]
-    fn making_a_segment_executable_needs_a_readable_load_segment() {
-        assert_eq!(make_last_load_segment_executable(&[0x7F; 16]), None);
-        assert_eq!(make_last_load_segment_executable(&[0; 64]), None);
-        assert!(kernel_bytes(KernelImage::WritableExecutableSegment, &[0; 64]).is_err());
-    }
-
-    #[test]
-    fn moving_a_segment_needs_a_readable_load_segment() {
-        assert_eq!(move_last_load_segment(&[0x7F; 16], 0x1000), None);
-        assert_eq!(move_last_load_segment(&[0; 64], 0x1000), None);
-        assert!(kernel_bytes(KernelImage::LowerHalfSegment, &[0; 64]).is_err());
     }
 }

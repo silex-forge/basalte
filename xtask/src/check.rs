@@ -58,10 +58,8 @@ fn strings(args: &[&str]) -> Vec<String> {
 /// Crates binaires présentes dans l'espace de travail.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Binaries {
-    /// Les crates `kernel/` et `boot/` existent.
-    pub kernel_and_boot: bool,
-    /// La crate `test/testos/` existe.
-    pub testos: bool,
+    /// La crate `kernel/` existe (le chargeur vient de Galet, `galet.rev`).
+    pub kernel: bool,
 }
 
 /// `cargo <command> --locked --target-dir <target_dir>` suivi de `rest` :
@@ -311,26 +309,6 @@ fn clippy_kernel_step(target_dir: &Path) -> Step {
     )
 }
 
-fn clippy_boot_step(target_dir: &Path) -> Step {
-    clippy_target(
-        "clippy-boot",
-        &[crate::changed::BOOT],
-        &[],
-        "x86_64-unknown-uefi",
-        target_dir,
-    )
-}
-
-fn clippy_testos_step(target_dir: &Path) -> Step {
-    clippy_target(
-        "clippy-testos",
-        &[crate::changed::TESTOS],
-        &[],
-        "x86_64-unknown-uefi",
-        target_dir,
-    )
-}
-
 fn qemu_step(target_dir: &Path) -> Step {
     plain_step(
         "qemu-test",
@@ -343,10 +321,11 @@ fn qemu_step(target_dir: &Path) -> Step {
 /// saute la première s'il n'y a aucune crate de bibliothèque, la seconde
 /// s'il n'y a pas de manuel (`skip_reason`).
 ///
-/// Les étapes `clippy-kernel`, `clippy-boot` et `qemu-test` ne sont présentes
-/// que si les crates `kernel/` et `boot/` existent ; `clippy-testos` que si
-/// `test/testos/` existe. Toutes sauf `fmt` passent `--locked` et
-/// `--target-dir <target_dir>` à cargo.
+/// Les étapes `clippy-kernel` et `qemu-test` ne sont présentes que si la
+/// crate `kernel/` existe ; le chargeur, Galet, a son propre banc (ses
+/// lints, Miri et scénarios), et `qemu-test` le construit à la révision de
+/// `galet.rev`. Toutes sauf `fmt` passent `--locked` et `--target-dir
+/// <target_dir>` à cargo.
 pub fn steps(lib_dirs: &[String], binaries: Binaries, target_dir: &Path) -> Vec<Step> {
     let libs: Vec<String> = lib_dirs.iter().map(|d| package_name(d)).collect();
     let mut steps = vec![
@@ -356,14 +335,8 @@ pub fn steps(lib_dirs: &[String], binaries: Binaries, target_dir: &Path) -> Vec<
         docs_step(target_dir),
     ];
     steps.extend(miri_steps(&libs, target_dir));
-    if binaries.kernel_and_boot {
+    if binaries.kernel {
         steps.push(clippy_kernel_step(target_dir));
-        steps.push(clippy_boot_step(target_dir));
-    }
-    if binaries.testos {
-        steps.push(clippy_testos_step(target_dir));
-    }
-    if binaries.kernel_and_boot {
         steps.push(qemu_step(target_dir));
     }
     steps
@@ -394,17 +367,10 @@ pub fn changed_steps(
     if !plan.miri.is_empty() {
         steps.extend(miri_steps(&plan.miri, target_dir));
     }
-    let kernel_and_boot = binaries.kernel_and_boot;
-    if plan.clippy_kernel && kernel_and_boot {
+    if plan.clippy_kernel && binaries.kernel {
         steps.push(clippy_kernel_step(target_dir));
     }
-    if plan.clippy_boot && kernel_and_boot {
-        steps.push(clippy_boot_step(target_dir));
-    }
-    if plan.clippy_testos && binaries.testos {
-        steps.push(clippy_testos_step(target_dir));
-    }
-    if plan.qemu && kernel_and_boot {
+    if plan.qemu && binaries.kernel {
         steps.push(qemu_step(target_dir));
     }
     steps
@@ -493,9 +459,7 @@ pub fn run(args: &[String]) -> ExitCode {
     let root = workspace_root();
     let lib_dirs = lib_crates(&root.join("lib"));
     let binaries = Binaries {
-        kernel_and_boot: root.join("kernel/Cargo.toml").is_file()
-            && root.join("boot/Cargo.toml").is_file(),
-        testos: root.join("test/testos/Cargo.toml").is_file(),
+        kernel: root.join("kernel/Cargo.toml").is_file(),
     };
     let present = Present {
         libs: !lib_dirs.is_empty(),
@@ -553,6 +517,18 @@ pub fn lanes(steps: &[Step]) -> Vec<Vec<usize>> {
     }
     lanes.extend((0..steps.len()).filter(is_miri).map(|i| vec![i]));
     lanes
+}
+
+/// Nombre d'étapes du premier groupe `first` (indices dans `steps`) à
+/// exécuter avant de lancer les groupes Miri : jusqu'à `qemu-test` compris,
+/// aucune sans elle. Les bancs mesurent des temps sous KVM (démarrage,
+/// changements de fil) : une trentaine de Miri en même temps les faisait
+/// sortir de leurs bornes.
+pub fn steps_before_miri(steps: &[Step], first: &[usize]) -> usize {
+    first
+        .iter()
+        .position(|&i| steps[i].name == "qemu-test")
+        .map_or(0, |at| at + 1)
 }
 
 /// Ce qu'il est advenu d'une étape.
@@ -819,6 +795,10 @@ fn run_steps(steps: &[Step], present: Present) -> ExitCode {
         |lane: &Vec<usize>| -> Vec<&Step> { lane.iter().map(|&i| &steps[i]).collect() };
     // Nom de la première étape en échec du groupe affiché au fil de l'eau.
     let stop = &OnceLock::new();
+    // Le premier groupe jusqu'aux scénarios compris, seul (`steps_before_miri`).
+    let first = lanes.first().map_or(&[][..], Vec::as_slice);
+    let (before, after) = first.split_at(steps_before_miri(steps, first));
+    let mut first_outcomes = run_lane(&lane_steps(&before.to_vec()), present, true, stop);
     let results: Vec<(Vec<usize>, Vec<Outcome>)> = thread::scope(|scope| {
         let background: Vec<_> = lanes
             .iter()
@@ -832,11 +812,13 @@ fn run_steps(steps: &[Step], present: Present) -> ExitCode {
             })
             .collect();
         let mut results = Vec::new();
-        if let Some(first) = lanes.first() {
-            results.push((
-                first.clone(),
-                run_lane(&lane_steps(first), present, true, stop),
-            ));
+        if !first.is_empty() {
+            if let Some(&name) = stop.get() {
+                first_outcomes.extend(after.iter().map(|_| Outcome::NotRun(name)));
+            } else {
+                first_outcomes.extend(run_lane(&lane_steps(&after.to_vec()), present, true, stop));
+            }
+            results.push((first.to_vec(), first_outcomes));
         }
         for (lane, handle) in background {
             let outcomes = handle.join().expect("groupe d'étapes");
@@ -877,14 +859,8 @@ fn run_steps(steps: &[Step], present: Present) -> ExitCode {
 mod tests {
     use super::*;
 
-    const NONE: Binaries = Binaries {
-        kernel_and_boot: false,
-        testos: false,
-    };
-    const ALL: Binaries = Binaries {
-        kernel_and_boot: true,
-        testos: true,
-    };
+    const NONE: Binaries = Binaries { kernel: false };
+    const ALL: Binaries = Binaries { kernel: true };
 
     fn names(binaries: Binaries) -> Vec<&'static str> {
         steps(&[], binaries, Path::new("/w/target"))
@@ -921,14 +897,27 @@ mod tests {
                     "test-host",
                     "docs",
                     "clippy-kernel",
-                    "clippy-boot",
-                    "clippy-testos",
                     "qemu-test"
                 ],
                 vec!["miri-elf"],
                 vec!["miri-heap"],
             ]
         );
+    }
+
+    #[test]
+    fn miri_starts_only_after_the_scenarios_which_measure_time() {
+        // Vu à 0.5.16 : une trentaine de Miri lancés avec les scénarios
+        // portaient le démarrage des bancs de 55 ms à 107-141 ms (cible de
+        // 100 ms sous KVM) ; les bancs se mesurent seuls.
+        let dirs = ["elf".to_string()];
+        let all = steps(&dirs, ALL, Path::new("/w/target"));
+        let first = &lanes(&all)[0];
+        let n = steps_before_miri(&all, first);
+        assert_eq!(all[first[n - 1]].name, "qemu-test");
+        assert_eq!(n, first.len());
+        // Sans scénarios, Miri part aussitôt.
+        assert_eq!(steps_before_miri(&[fmt_step()], &[0]), 0);
     }
 
     #[test]
@@ -1119,28 +1108,8 @@ mod tests {
     }
 
     #[test]
-    fn check_adds_kernel_boot_and_qemu_steps_when_both_crates_exist() {
-        let only_kernel_and_boot = Binaries {
-            kernel_and_boot: true,
-            testos: false,
-        };
-        assert_eq!(
-            names(only_kernel_and_boot),
-            [
-                "fmt",
-                "clippy-host",
-                "test-host",
-                "docs",
-                "miri",
-                "clippy-kernel",
-                "clippy-boot",
-                "qemu-test"
-            ]
-        );
-    }
-
-    #[test]
-    fn check_adds_clippy_testos_after_clippy_boot_when_testos_exists() {
+    fn check_adds_the_kernel_lints_and_the_scenarios_when_the_kernel_exists() {
+        // Le chargeur n'a plus d'étape ici : Galet a son banc.
         assert_eq!(
             names(ALL),
             [
@@ -1150,19 +1119,8 @@ mod tests {
                 "docs",
                 "miri",
                 "clippy-kernel",
-                "clippy-boot",
-                "clippy-testos",
                 "qemu-test"
             ]
-        );
-        let clippy = steps(&[], ALL, Path::new("/w/target"))
-            .into_iter()
-            .find(|s| s.name == "clippy-testos")
-            .unwrap();
-        assert_eq!(
-            clippy.args.join(" "),
-            "clippy --locked --target-dir /w/target -p basalte-testos --target x86_64-unknown-uefi \
-             -- -D warnings"
         );
     }
 
@@ -1329,6 +1287,27 @@ mod tests {
     }
 
     #[test]
+    fn the_qemu_container_job_lets_git_read_the_checkout_before_dist() {
+        // Le travail qemu tourne dans un conteneur en root sur une copie qui
+        // appartient à l'utilisateur de la machine hébergée : sans
+        // safe.directory, git tient la copie pour « pas un dépôt » et `dist`
+        // refuse l'archive. git doit aussi précéder actions/checkout, sinon la
+        // copie est téléchargée sans `.git`.
+        let workflow = fs::read_to_string(workspace_root().join(CI_WORKFLOW)).unwrap();
+        let qemu = &workflow[workflow.find("\n  qemu:\n").expect("travail qemu")..];
+        let at = |text: &str| {
+            qemu.find(text)
+                .unwrap_or_else(|| panic!("{CI_WORKFLOW} : « {text} » absent du travail qemu"))
+        };
+        let git = at("pacman -Syu --noconfirm --needed git\n");
+        let checkout = at("- uses: actions/checkout@v4\n");
+        let safe = at("git config --global --add safe.directory \"$GITHUB_WORKSPACE\"\n");
+        let probe = at("git diff --name-only --no-renames HEAD --\n");
+        let dist = at("run: cargo xtask dist\n");
+        assert!(git < checkout && checkout < safe && safe < probe && probe < dist);
+    }
+
+    #[test]
     fn miri_is_the_only_step_using_nightly() {
         for s in steps(&["elf".to_string()], ALL, Path::new("/w/target")) {
             let nightly = s.args.iter().any(|a| a.starts_with("+nightly"));
@@ -1441,15 +1420,11 @@ mod tests {
     #[test]
     fn target_lints_follow_the_plan_and_the_existing_crates() {
         let plan = Plan {
-            clippy_boot: true,
-            clippy_testos: true,
+            clippy_kernel: true,
             qemu: true,
             ..Plan::default()
         };
-        assert_eq!(
-            step_names(&plan),
-            ["fmt", "clippy-boot", "clippy-testos", "qemu-test"]
-        );
+        assert_eq!(step_names(&plan), ["fmt", "clippy-kernel", "qemu-test"]);
         let none = changed_steps(&plan, &[], NONE, Path::new("/w/target"));
         assert_eq!(none.iter().map(|s| s.name).collect::<Vec<_>>(), ["fmt"]);
     }

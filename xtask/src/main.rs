@@ -6,6 +6,7 @@ mod changed;
 mod check;
 mod docs;
 mod env;
+mod galet;
 mod ovmf;
 mod parallel;
 mod qemu;
@@ -24,7 +25,7 @@ use std::time::{Duration, Instant};
 use build::{KernelImage, Package, Variant};
 use env::QemuSettings;
 use qemu::QemuCommand;
-use runner::{Run, RunEnd, Watch, run_with_timeout};
+use runner::{Run, RunEnd, run_with_timeout};
 use scenario::{Monitor, Scenario, check_bench, check_costs, check_wall, scenarios, verdict};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -91,21 +92,9 @@ fn boot_scenario() -> Scenario {
 }
 
 /// Dossier de l'ESP de l'exécution vérifiée d'un scénario, sous le dossier
-/// cible `target` : `<target>/esp/<nom>`, ou `<target>/esp/<nom>/run` s'il
-/// a aussi une exécution d'inscription.
+/// cible `target` : `<target>/esp/<nom>`.
 fn scenario_esp_dir(target: &Path, scenario: &Scenario) -> PathBuf {
-    let dir = target.join("esp").join(scenario.name);
-    if scenario.testos.is_some() {
-        dir.join("run")
-    } else {
-        dir
-    }
-}
-
-/// Dossier de l'ESP d'inscription d'un scénario du menu :
-/// `<target>/esp/<nom>/register`.
-fn register_esp_dir(target: &Path, scenario: &Scenario) -> PathBuf {
-    target.join("esp").join(scenario.name).join("register")
+    target.join("esp").join(scenario.name)
 }
 
 /// Fichier des variables UEFI d'un scénario : `<target>/ovmf-vars-<nom>.fd`.
@@ -126,24 +115,11 @@ fn interactive_vars_file(target: &Path) -> PathBuf {
     target.join("run").join("ovmf-vars.fd")
 }
 
-/// Compile le noyau d'un scénario, assemble son ESP dans `esp_dir` (avec
-/// `testos` dans `\EFI\testos\` si fourni).
-fn build_scenario_esp(
-    scenario: &Scenario,
-    esp_dir: &Path,
-    boot: &[u8],
-    testos: Option<&[u8]>,
-) -> io::Result<PathBuf> {
+/// Compile le noyau d'un scénario, assemble son ESP dans `esp_dir`.
+fn build_scenario_esp(scenario: &Scenario, esp_dir: &Path, boot: &[u8]) -> io::Result<PathBuf> {
     let kernel = build::build_kernel(scenario.kernel_features)?;
     let image = build::build_boot_image(true)?;
-    build::assemble_esp(
-        esp_dir,
-        boot,
-        &kernel,
-        scenario.kernel_image,
-        &image,
-        testos,
-    )
+    build::assemble_esp(esp_dir, boot, &kernel, scenario.kernel_image, &image)
 }
 
 /// Remplace `dst` par une copie de `src`, inscriptible par son propriétaire
@@ -224,7 +200,7 @@ fn failure_report(reason: &str, end: RunEnd, output: &str, timeout: Duration) ->
 fn build_esp() -> io::Result<()> {
     let boot = build::build_boot(&[])?;
     let esp_dir = interactive_esp_dir(&build::target_dir());
-    let esp = build_scenario_esp(&boot_scenario(), &esp_dir, &boot, None)?;
+    let esp = build_scenario_esp(&boot_scenario(), &esp_dir, &boot)?;
     println!("ESP assemblée : {}", esp.display());
     Ok(())
 }
@@ -254,7 +230,7 @@ fn run_window() -> io::Result<()> {
     let settings = env::process_qemu_settings(false).map_err(io::Error::other)?;
     let boot = build::build_boot(&[])?;
     let target = build::target_dir();
-    let esp = build_scenario_esp(&boot_scenario(), &interactive_esp_dir(&target), &boot, None)?;
+    let esp = build_scenario_esp(&boot_scenario(), &interactive_esp_dir(&target), &boot)?;
     let firmware = firmware(&settings, interactive_vars_file(&target))?;
     let status = qemu_command(
         &settings,
@@ -293,32 +269,6 @@ pub fn parse_timeout(raw: Option<&str>) -> Result<Duration, String> {
         },
     };
     Ok(Duration::from_secs(secs))
-}
-
-/// Exécution d'inscription : `basalte-testos` en `BOOTX64.EFI` écrit
-/// `Boot0100` dans les variables du scénario.
-fn register_testos(
-    settings: &QemuSettings,
-    scenario: &Scenario,
-    firmware: &Firmware,
-    testos: &[u8],
-    timeout: Duration,
-) -> Result<(), String> {
-    let esp_dir = register_esp_dir(&build::target_dir(), scenario);
-    let esp = build::assemble_testos_esp(&esp_dir, testos).map_err(|e| e.to_string())?;
-    let cmd = qemu_command(
-        settings,
-        firmware,
-        &esp,
-        true,
-        scenario.memory_mib,
-        scenario.cpu_flags,
-        false,
-    );
-    let Run { end, output, .. } = run_with_timeout(cmd, timeout, &[], &mut |_| Watch::Continue)
-        .map_err(|e| format!("lancement de QEMU impossible : {e}"))?;
-    scenario::registration_verdict(&output, &end)
-        .map_err(|reason| failure_report(&reason, end, &output, timeout))
 }
 
 /// Ce que demande `cargo xtask test` d'après ses arguments.
@@ -484,18 +434,8 @@ fn run_scenario(
     let target = build::target_dir();
     let firmware =
         firmware(settings, scenario_vars_file(&target, scenario)).map_err(|e| e.to_string())?;
-    let testos = match scenario.testos {
-        Some(setup) => {
-            let testos = artifacts.get(Package::Testos, setup.features)?;
-            register_testos(settings, scenario, &firmware, testos, timeout)?;
-            setup.on_esp.then_some(testos)
-        }
-        None => None,
-    };
     let boot = artifacts.get(Package::Boot, scenario.boot_features)?;
     let kernel = match scenario.kernel_image {
-        // Pas un ELF : aucun noyau compilé n'y entre.
-        KernelImage::Garbage => &[][..],
         KernelImage::Dist | KernelImage::DistChecks => {
             artifacts.get(Package::DistKernel, scenario.kernel_features)?
         }
@@ -507,7 +447,7 @@ fn run_scenario(
         _ => &artifacts.image,
     };
     let esp_dir = scenario_esp_dir(&target, scenario);
-    let esp = build::assemble_esp(&esp_dir, boot, kernel, scenario.kernel_image, image, testos)
+    let esp = build::assemble_esp(&esp_dir, boot, kernel, scenario.kernel_image, image)
         .map_err(|e| e.to_string())?;
     let cmd = qemu_command(
         settings,
@@ -668,7 +608,6 @@ fn dist() -> io::Result<()> {
         &kernel,
         build::KernelImage::Built,
         &image,
-        None,
     )?;
     build::verify_plain_esp(&esp, &boot, &kernel, &image)
         .and_then(|()| build::verify_anonymous("EFI/BOOT/BOOTX64.EFI", &boot))
@@ -747,19 +686,20 @@ mod tests {
         assert!(err.to_string().contains("debug-syscalls"), "{err}");
     }
 
+    #[test]
+    fn dist_refuses_a_galet_test_loader() {
+        // Le chargeur vient de Galet : sa marque de test est la sienne.
+        let loader = b"MZ....GALET-TEST-BUILD: test loader".to_vec();
+        let err = build::verify_not_test_build("EFI/BOOT/BOOTX64.EFI", &loader).unwrap_err();
+        assert!(err.to_string().contains("EFI/BOOT/BOOTX64.EFI"), "{err}");
+    }
+
     /// Relecture du jalon 1.5 (noyau, M7) : toute fonctionnalité du noyau
     /// est de test et implique `test-build`, qui pose la marque refusée par
     /// `dist` (`bench` et les `selftest-*` n'en avaient pas).
     #[test]
     fn every_kernel_feature_implies_the_test_build_marker() {
         every_feature_implies_test_build(include_str!("../../kernel/Cargo.toml"), 20);
-    }
-
-    /// Re-relecture du jalon 1.5 (remarque) : le chargeur a sa marque aussi,
-    /// que chacune de ses fonctionnalités `selftest*` implique.
-    #[test]
-    fn every_loader_feature_implies_the_test_build_marker() {
-        every_feature_implies_test_build(include_str!("../../boot/Cargo.toml"), 9);
     }
 
     /// Chaque fonctionnalité du manifeste `manifest` (plus de `min`)
@@ -868,18 +808,14 @@ mod tests {
         assert_eq!(esp, Path::new("/t/run/esp"));
         assert_eq!(vars, Path::new("/t/run/ovmf-vars.fd"));
         for scenario in scenarios(VERSION) {
-            for dir in [
-                scenario_esp_dir(target, &scenario),
-                register_esp_dir(target, &scenario),
-            ] {
-                // Ni le même dossier, ni l'un dans l'autre.
-                assert!(
-                    !dir.starts_with(&esp) && !esp.starts_with(&dir),
-                    "{}",
-                    scenario.name
-                );
-                assert!(!vars.starts_with(&dir), "{}", scenario.name);
-            }
+            let dir = scenario_esp_dir(target, &scenario);
+            // Ni le même dossier, ni l'un dans l'autre.
+            assert!(
+                !dir.starts_with(&esp) && !esp.starts_with(&dir),
+                "{}",
+                scenario.name
+            );
+            assert!(!vars.starts_with(&dir), "{}", scenario.name);
             assert_ne!(
                 vars,
                 scenario_vars_file(target, &scenario),
@@ -907,17 +843,10 @@ mod tests {
         let mut vars = Vec::new();
         for scenario in scenarios(VERSION) {
             dirs.push((scenario.name, scenario_esp_dir(target, &scenario)));
-            dirs.push((scenario.name, register_esp_dir(target, &scenario)));
             vars.push(scenario_vars_file(target, &scenario));
         }
         for (i, (a, dir_a)) in dirs.iter().enumerate() {
             for (b, dir_b) in &dirs[i + 1..] {
-                if a == b {
-                    // Inscription et exécution vérifiée d'un même scénario
-                    // se suivent ; leurs dossiers restent distincts.
-                    assert_ne!(dir_a, dir_b, "{a}");
-                    continue;
-                }
                 assert!(
                     !dir_a.starts_with(dir_b) && !dir_b.starts_with(dir_a),
                     "{a} et {b}"
@@ -934,9 +863,22 @@ mod tests {
         args.iter().map(|a| (*a).to_string()).collect()
     }
 
+    /// Les scénarios et un scénario lent fictif, `slow` (Basalte n'en a
+    /// plus depuis le départ du chargeur dans Galet ; le mécanisme reste).
+    fn suite() -> Vec<Scenario> {
+        let mut all = scenarios(VERSION);
+        all.push(Scenario {
+            name: "slow",
+            slow: true,
+            timeout: Some(Duration::from_secs(600)),
+            ..all[0].clone()
+        });
+        all
+    }
+
     /// Noms des scénarios que `test <args>` exécuterait.
     fn names(raw: &[&str]) -> Vec<&'static str> {
-        match test_request(&args(raw), scenarios(VERSION)) {
+        match test_request(&args(raw), suite()) {
             Ok(TestRequest::Run { selected, .. }) => selected.iter().map(|s| s.name).collect(),
             other => panic!("{raw:?} : {other:?}"),
         }
@@ -945,26 +887,26 @@ mod tests {
     #[test]
     fn test_runs_every_scenario_but_the_slow_ones() {
         let normal = names(&[]);
-        assert!(normal.contains(&"boot") && normal.contains(&"chainload"));
-        assert!(!normal.contains(&"watchdog"));
-        assert_eq!(normal.len(), scenarios(VERSION).len() - 1);
+        assert!(normal.contains(&"boot") && normal.contains(&"panic"));
+        assert!(!normal.contains(&"slow"));
+        assert_eq!(normal.len(), suite().len() - 1);
     }
 
     #[test]
     fn test_slow_runs_every_scenario_the_slow_ones_included() {
-        let all: Vec<&str> = scenarios(VERSION).iter().map(|s| s.name).collect();
+        let all: Vec<&str> = suite().iter().map(|s| s.name).collect();
         assert_eq!(names(&["--slow"]), all);
     }
 
     #[test]
     fn test_with_names_runs_exactly_those_in_the_given_order() {
-        assert_eq!(names(&["chainload", "boot"]), ["chainload", "boot"]);
+        assert_eq!(names(&["panic", "boot"]), ["panic", "boot"]);
         assert_eq!(names(&["boot", "boot"]), ["boot"]);
     }
 
     #[test]
     fn a_slow_scenario_runs_when_named() {
-        assert_eq!(names(&["watchdog", "boot"]), ["watchdog", "boot"]);
+        assert_eq!(names(&["slow", "boot"]), ["slow", "boot"]);
     }
 
     #[test]
@@ -1004,10 +946,7 @@ mod tests {
         assert_eq!(jobs(&["--jobs", "3"]), Some(3));
         assert_eq!(names(&["--jobs", "3"]), names(&[]));
         assert_eq!(jobs(&["--jobs", "1", "--slow"]), Some(1));
-        assert_eq!(
-            names(&["--jobs", "1", "--slow"]).len(),
-            scenarios(VERSION).len()
-        );
+        assert_eq!(names(&["--jobs", "1", "--slow"]).len(), suite().len());
         assert_eq!(jobs(&["--jobs", "2", "boot", "panic"]), Some(2));
         assert_eq!(names(&["--jobs", "2", "boot", "panic"]), ["boot", "panic"]);
     }
@@ -1117,10 +1056,24 @@ mod tests {
     /// Exécute `script` (QEMU simulé par `sh`) sous le moniteur du scénario
     /// `name`, comme `run_scenario` ; renvoie la fin, le verdict et la durée.
     fn simulated(name: &str, script: &str) -> (RunEnd, Result<(), String>, Duration) {
-        let s = scenarios(VERSION)
-            .into_iter()
-            .find(|s| s.name == name)
-            .unwrap();
+        let s = match name {
+            // Refus sans code de sortie, comme ceux du chargeur (Galet) :
+            // le micrologiciel reprend la main.
+            "refusal" => Scenario {
+                name: "refusal",
+                expects: vec![
+                    scenario::Expect::Contains("boot: error: cannot map kernel".to_string()),
+                    scenario::Expect::Contains("BdsDxe: failed to start".to_string()),
+                ],
+                exit_code: None,
+                forbids: vec!["init: all checks passed"],
+                ..scenarios(VERSION).remove(0)
+            },
+            _ => scenarios(VERSION)
+                .into_iter()
+                .find(|s| s.name == name)
+                .unwrap(),
+        };
         let mut cmd = Command::new("sh");
         cmd.args(["-c", script]);
         let start = std::time::Instant::now();
@@ -1140,7 +1093,7 @@ mod tests {
     #[test]
     fn a_refusal_followed_by_a_boot_fails_the_scenario() {
         let (end, verdict, elapsed) = simulated(
-            "wx-segment",
+            "refusal",
             &format!(
                 "{REFUSED_THEN_RETURNED}; sleep 0.5; echo 'init: all checks passed'; exec sleep 60"
             ),
@@ -1154,7 +1107,7 @@ mod tests {
     #[test]
     fn a_refusal_alone_passes_after_the_grace_period() {
         let (end, verdict, elapsed) = simulated(
-            "wx-segment",
+            "refusal",
             &format!("{REFUSED_THEN_RETURNED}; exec sleep 60"),
         );
         assert_eq!(end, RunEnd::Matched);
@@ -1169,10 +1122,8 @@ mod tests {
     #[test]
     fn a_forbidden_text_fails_at_once_even_when_expectations_are_unmet() {
         // Avant : rien ne s'arrêtait avant le délai (« délai dépassé »).
-        let (end, verdict, elapsed) = simulated(
-            "corrupt-kernel",
-            "echo 'init: all checks passed'; exec sleep 60",
-        );
+        let (end, verdict, elapsed) =
+            simulated("refusal", "echo 'init: all checks passed'; exec sleep 60");
         assert_eq!(end, RunEnd::Stopped);
         assert!(
             verdict

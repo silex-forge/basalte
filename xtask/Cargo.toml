@@ -9,12 +9,11 @@ publish = false
 
 [dependencies]
 # Bibliothèques de l'espace de travail (pas des dépendances tierces) :
-# constantes partagées avec le chargeur, le noyau et basalte-testos.
+# constantes partagées avec le noyau (et, par Galet, avec le chargeur).
 basalte-apic = { path = "../lib/apic" }
 basalte-arch = { path = "../lib/arch" }
 basalte-tsc = { path = "../lib/tsc" }
 basalte-boot-info = { path = "../lib/boot-info" }
-basalte-bootmenu = { path = "../lib/bootmenu", features = ["testos"] }
 basalte-bootimg = { path = "../lib/bootimg" }
 basalte-elf = { path = "../lib/elf" }
 

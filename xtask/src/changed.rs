@@ -7,10 +7,6 @@ use std::path::Path;
 
 /// Paquet du noyau.
 pub const KERNEL: &str = "basalte-kernel";
-/// Paquet du chargeur.
-pub const BOOT: &str = "basalte-boot";
-/// Paquet de l'application de test qui joue « l'autre système ».
-pub const TESTOS: &str = "basalte-testos";
 /// Bibliothèque des programmes (jalon 1.5).
 pub const USER_SYS: &str = "basalte-sys";
 /// `init` de test, dans l'image de démarrage.
@@ -21,15 +17,7 @@ pub const USER_DIST_INIT: &str = "basalte-dist-init";
 pub const XTASK: &str = "xtask";
 
 /// Dossiers des crates de l'espace de travail hors `lib/*`.
-const BINARY_DIRS: [&str; 7] = [
-    "kernel",
-    "boot",
-    "test/testos",
-    "user/sys",
-    "user/init",
-    "user/dist-init",
-    "xtask",
-];
+const BINARY_DIRS: [&str; 5] = ["kernel", "user/sys", "user/init", "user/dist-init", "xtask"];
 
 /// Ce qu'un manifeste `Cargo.toml` dit d'un paquet : son nom et les noms
 /// de toutes ses dépendances (normales, de test, de construction, par
@@ -62,8 +50,6 @@ pub struct Plan {
     /// Paquets testés sous Miri, triés : les crates `lib/*` de `host`.
     pub miri: Vec<String>,
     pub clippy_kernel: bool,
-    pub clippy_boot: bool,
-    pub clippy_testos: bool,
     /// Vérification du manuel : un fichier de `docs/manual/` a changé.
     pub docs: bool,
     /// Tous les scénarios QEMU sauf les lents.
@@ -147,9 +133,9 @@ fn touches_everything(path: &str) -> bool {
 ///   de test comprises) ;
 /// - tests et clippy sur l'hôte : les crates `lib/*` touchées, et `xtask`
 ///   s'il est touché ; Miri : les crates `lib/*` touchées ;
-/// - clippy du noyau, du chargeur, de `basalte-testos` : s'il est touché ;
-/// - scénarios QEMU (tous sauf les lents) : si le noyau, le chargeur,
-///   `basalte-testos` ou `xtask` est touché ;
+/// - clippy du noyau (et des programmes) : s'il est touché ;
+/// - scénarios QEMU (tous sauf les lents) : si le noyau, un programme ou
+///   `xtask` est touché, ou si `galet.rev` a changé ;
 /// - manuel : si un chemin est dans `docs/manual/` ;
 /// - tests et clippy de `xtask` sur l'hôte : aussi si un chemin est dans
 ///   `.github/` (un test compare le workflow à `MIRI_TOOLCHAIN`).
@@ -210,20 +196,12 @@ pub fn plan(changed: &[String], members: &[Member]) -> Plan {
         clippy_kernel: [KERNEL, USER_SYS, USER_INIT, USER_DIST_INIT]
             .iter()
             .any(|n| is_touched(n)),
-        clippy_boot: is_touched(BOOT),
-        clippy_testos: is_touched(TESTOS),
         docs: changed.iter().any(|p| is_under(p, "docs/manual")),
-        qemu: [
-            KERNEL,
-            BOOT,
-            TESTOS,
-            USER_SYS,
-            USER_INIT,
-            USER_DIST_INIT,
-            XTASK,
-        ]
-        .iter()
-        .any(|n| is_touched(n)),
+        // `galet.rev` : le chargeur des scénarios change.
+        qemu: changed.iter().any(|p| p == crate::galet::REV_FILE)
+            || [KERNEL, USER_SYS, USER_INIT, USER_DIST_INIT, XTASK]
+                .iter()
+                .any(|n| is_touched(n)),
     }
 }
 
@@ -252,15 +230,11 @@ pub fn describe(plan: &Plan, changed: usize) -> Vec<String> {
             "{files} ; {path} touche tout : plan = cargo xtask check complet"
         )];
     }
-    let targets: Vec<String> = [
-        (plan.clippy_kernel, "noyau"),
-        (plan.clippy_boot, "chargeur"),
-        (plan.clippy_testos, "basalte-testos"),
-    ]
-    .iter()
-    .filter(|(on, _)| *on)
-    .map(|(_, name)| (*name).to_string())
-    .collect();
+    let targets: Vec<String> = [(plan.clippy_kernel, "noyau")]
+        .iter()
+        .filter(|(on, _)| *on)
+        .map(|(_, name)| (*name).to_string())
+        .collect();
     let yes_no = |on: bool| if on { "oui" } else { "non" };
     vec![
         format!("{files} ; plan :"),
@@ -324,7 +298,7 @@ pub fn changed_files(root: &Path, reference: &str) -> Result<Vec<String>, String
 }
 
 /// Crates de l'espace de travail de `root` : chaque `lib/*` puis le noyau,
-/// le chargeur, `basalte-testos` et `xtask`, d'après leurs manifestes.
+/// les programmes et `xtask`, d'après leurs manifestes.
 pub fn members(root: &Path, lib_dirs: &[String]) -> Result<Vec<Member>, String> {
     let dirs = lib_dirs
         .iter()
@@ -362,7 +336,6 @@ mod tests {
         vec![
             member("lib/arch", "basalte-arch", &[]),
             member("lib/boot-info", "basalte-boot-info", &["basalte-arch"]),
-            member("lib/bootmenu", "basalte-bootmenu", &[]),
             member("lib/elf", "basalte-elf", &["basalte-arch"]),
             member(
                 "lib/paging",
@@ -381,31 +354,9 @@ mod tests {
                 ],
             ),
             member(
-                "boot",
-                BOOT,
-                &[
-                    "basalte-arch",
-                    "basalte-boot-info",
-                    "basalte-bootmenu",
-                    "basalte-elf",
-                    "basalte-paging",
-                    "uefi",
-                ],
-            ),
-            member(
-                "test/testos",
-                TESTOS,
-                &["basalte-arch", "basalte-bootmenu", "uefi"],
-            ),
-            member(
                 "xtask",
                 XTASK,
-                &[
-                    "basalte-arch",
-                    "basalte-boot-info",
-                    "basalte-bootmenu",
-                    "basalte-elf",
-                ],
+                &["basalte-arch", "basalte-boot-info", "basalte-elf"],
             ),
         ]
     }
@@ -483,11 +434,12 @@ mod tests {
     #[test]
     fn a_lib_crate_with_dependents_tests_them_all_through_the_manifests() {
         // `basalte-boot-info` : `basalte-paging` en dépend (pour ses tests),
-        // le noyau, le chargeur et `xtask` aussi.
+        // le noyau et `xtask` aussi (et Galet, dont les scénarios QEMU
+        // construisent le chargeur avec les crates de cet arbre).
         let plan = plan_for(&["lib/boot-info/src/lib.rs"]);
         assert_eq!(plan.host, ["basalte-boot-info", "basalte-paging", "xtask"]);
         assert_eq!(plan.miri, ["basalte-boot-info", "basalte-paging"]);
-        assert!(plan.clippy_kernel && plan.clippy_boot && !plan.clippy_testos);
+        assert!(plan.clippy_kernel);
         assert!(plan.qemu && !plan.docs && plan.everything.is_none());
 
         let arch = plan_for(&["lib/arch/Cargo.toml"]);
@@ -501,7 +453,7 @@ mod tests {
             ]
         );
         assert!(arch.host.contains(&"xtask".to_string()));
-        assert!(arch.clippy_kernel && arch.clippy_boot && arch.clippy_testos);
+        assert!(arch.clippy_kernel && arch.qemu);
     }
 
     #[test]
@@ -518,11 +470,15 @@ mod tests {
     }
 
     #[test]
-    fn a_loader_or_testos_change_lints_it_and_runs_the_scenarios() {
-        let boot = plan_for(&["boot/src/menu.rs"]);
-        assert!(boot.clippy_boot && boot.qemu && !boot.clippy_kernel && boot.host.is_empty());
-        let testos = plan_for(&["test/testos/src/main.rs"]);
-        assert!(testos.clippy_testos && testos.qemu && !testos.clippy_boot);
+    fn a_new_galet_revision_runs_the_scenarios_only() {
+        let plan = plan_for(&["galet.rev"]);
+        assert_eq!(
+            plan,
+            Plan {
+                qemu: true,
+                ..Plan::default()
+            }
+        );
     }
 
     #[test]

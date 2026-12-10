@@ -1,15 +1,9 @@
 //! Scénarios de test QEMU et vérification de la sortie série.
 
-use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
 use basalte_apic::{TICK_HZ, WALL_CHECK_TICKS};
 use basalte_arch::qemu;
-use basalte_bootmenu::{
-    COUNTDOWN_PREFIX, Event, FIRMWARE_WATCHDOG_SECS, Launch, LaunchOutcome, MAX_ENTRIES,
-    MAX_OTHER_ENTRIES, MENU_TIMEOUT_TICKS, MENU_TITLE, Menu, MoreEntries, SkippedEntry, TICK_MS,
-    entry_label, render_countdown, testos,
-};
 
 use crate::build::{KernelImage, Package, Variant};
 use crate::qemu::MEMORY_MIB;
@@ -199,10 +193,6 @@ pub struct Scenario {
     /// de `input[n]` (dans toute la sortie si ce texte n'a jamais été
     /// envoyé) ; il peut apparaître ensuite.
     pub forbids_before_input: &'static [(&'static str, usize)],
-    /// `Some` : exécution préalable de `basalte-testos` en `BOOTX64.EFI`, qui
-    /// inscrit l'entrée `Boot0100` dans les variables partagées avec
-    /// l'exécution vérifiée.
-    pub testos: Option<Testos>,
     /// Textes envoyés dans l'ordre sur l'entrée de QEMU, chacun quand son
     /// déclencheur apparaît après l'envoi du précédent (et son attente
     /// écoulée).
@@ -250,24 +240,6 @@ pub struct WallCheck {
     pub min: Duration,
     pub max: Duration,
 }
-
-/// Mise en place de `basalte-testos` pour un scénario.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Testos {
-    /// Fonctionnalités de compilation de `basalte-testos` : choisissent ce que
-    /// l'exécution d'inscription écrit (`register-return` : données
-    /// optionnelles qui le font rendre la main au lieu d'arrêter QEMU).
-    pub features: &'static [&'static str],
-    /// `EFI/testos/testos.efi` présent sur l'ESP de l'exécution vérifiée ;
-    /// absent, `Boot0100` désigne un fichier introuvable.
-    pub on_esp: bool,
-}
-
-/// `basalte-testos` inscrit par défaut et présent sur l'ESP.
-pub const TESTOS: Testos = Testos {
-    features: &[],
-    on_esp: true,
-};
 
 /// Vérifie que les attentes sont satisfaites dans l'ordre, ligne par ligne.
 pub fn check_output(output: &str, expects: &[Expect]) -> Result<(), String> {
@@ -392,15 +364,10 @@ pub const GRACE: Duration = Duration::from_secs(2);
 /// qu'il a lancée lui rend la main avec une erreur (`LOAD_ERROR` pour le
 /// chargeur) : la vraie fin d'un démarrage refusé, après laquelle le
 /// chargeur n'écrit plus rien.
-pub const FIRMWARE_LOAD_FAILED: &str = "BdsDxe: failed to start";
-
-/// Refus d'un segment à la fois inscriptible et exécutable.
-const WX_REFUSAL: &str = "boot: error: cannot map kernel: writable and executable segment";
-
-/// Refus d'une table de pages, d'un segment ou de la pile du noyau hors de
-/// la projection physique.
-const OUTSIDE_PHYSMAP_REFUSAL: &str =
-    "boot: error: cannot map kernel: kernel memory outside the physical mapping";
+/// Titre du menu de démarrage de Galet (`galet_bootmenu::MENU_TITLE`) :
+/// sans autre système inscrit, le chargeur démarre le noyau sans menu, et
+/// ce titre est interdit dans la sortie des scénarios du noyau.
+pub const MENU_TITLE: &str = "Silex boot menu";
 
 /// Suit la sortie d'une exécution vérifiée ligne par ligne, sans jamais la
 /// relire en entier, et décide quand l'arrêter : tout de suite si une ligne
@@ -433,20 +400,6 @@ impl<'a> Monitor<'a> {
             }
         }
         Watch::Continue
-    }
-}
-
-/// Verdict de l'exécution d'inscription de `basalte-testos` : message
-/// `testos: registered` et sortie de QEMU avec le code de succès.
-pub fn registration_verdict(output: &str, end: &RunEnd) -> Result<(), String> {
-    if output.contains(testos::REGISTERED) && *end == RunEnd::Exited(EXIT_SUCCESS) {
-        Ok(())
-    } else {
-        Err(format!(
-            "phase d'inscription de basalte-testos en échec (« {} » et code \
-             {EXIT_SUCCESS} attendus, obtenu {end:?})",
-            testos::REGISTERED
-        ))
     }
 }
 
@@ -910,7 +863,6 @@ fn fault_scenario(
         exit_code: Some(EXIT_FAILURE),
         forbids_before_input: &[],
         forbids: vec!["NOT FAULTED", "init: all checks passed"],
-        testos: None,
         input: vec![],
         max_count: &[],
         memory_mib: MEMORY_MIB,
@@ -944,7 +896,6 @@ fn cpu_refusal(
         exit_code: Some(EXIT_FAILURE),
         forbids_before_input: &[],
         forbids: vec![CAPS_OK, HEAP_OK],
-        testos: None,
         input: vec![],
         max_count: &[],
         memory_mib: MEMORY_MIB,
@@ -986,7 +937,6 @@ fn bootimg_over(name: &'static str, what: &str, version: &str) -> Scenario {
         exit_code: Some(EXIT_FAILURE),
         forbids_before_input: &[],
         forbids: vec![BOOTIMG_LINE, HEAP_OK, "bad boot image magic"],
-        testos: None,
         input: vec![],
         max_count: &[],
         memory_mib: MEMORY_MIB,
@@ -1047,7 +997,6 @@ fn kpti_scenario(
         } else {
             vec!["FAILED", KPTI_VIEW_LINE]
         },
-        testos: None,
         input: vec![],
         max_count: &[],
         memory_mib: MEMORY_MIB,
@@ -1078,7 +1027,6 @@ fn budget_scenario(
         exit_code: Some(EXIT_SUCCESS),
         forbids_before_input: &[],
         forbids: vec!["FAILED"],
-        testos: None,
         input: vec![],
         max_count: &[],
         memory_mib: MEMORY_MIB,
@@ -1306,7 +1254,6 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
                 "memory: map truncated",
                 UNMAPPED_RESERVED,
             ],
-            testos: None,
             input: vec![],
             max_count: &[],
             memory_mib: MEMORY_MIB,
@@ -1326,7 +1273,6 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
             exit_code: Some(EXIT_FAILURE),
             forbids_before_input: &[],
             forbids: vec![],
-            testos: None,
             input: vec![],
             max_count: &[],
             memory_mib: MEMORY_MIB,
@@ -1336,87 +1282,6 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
             timeout: None,
             wall: None,
         },
-        Scenario {
-            name: "corrupt-kernel",
-            purpose: "un noyau invalide est refusé, le micrologiciel reprend la main",
-            kernel_features: &[],
-            boot_features: &[],
-            kernel_image: KernelImage::Garbage,
-            expects: vec![
-                contains("boot: error: bad ELF magic"),
-                contains(FIRMWARE_LOAD_FAILED),
-            ],
-            exit_code: None,
-            forbids_before_input: &[],
-            forbids: vec!["init: all checks passed"],
-            testos: None,
-            input: vec![],
-            max_count: &[],
-            memory_mib: MEMORY_MIB,
-            cpu_flags: &[],
-            slow: false,
-            serial: false,
-            timeout: None,
-            wall: None,
-        },
-        Scenario {
-            name: "menu-default",
-            purpose: "le menu montre un autre système ; le compte à rebours démarre Silex",
-            kernel_features: &[],
-            boot_features: &[],
-            kernel_image: KernelImage::Built,
-            expects: vec![
-                contains(MENU_TITLE),
-                contains(&TESTOS_ENTRY),
-                // Chaque seconde du compte à rebours, dans l'ordre.
-                contains(&countdown_line(3)),
-                contains(&countdown_line(2)),
-                contains(&countdown_line(1)),
-                contains("init: all checks passed"),
-            ],
-            exit_code: Some(EXIT_SUCCESS),
-            forbids_before_input: &[],
-            forbids: vec![],
-            testos: Some(TESTOS),
-            input: vec![],
-            max_count: &[(MENU_TITLE, 1)],
-            memory_mib: MEMORY_MIB,
-            cpu_flags: &[],
-            slow: false,
-            serial: false,
-            timeout: None,
-            wall: None,
-        },
-        testos_started(
-            "chainload",
-            "l'autre système (entrée en forme courte, partition MBR) est lancé depuis le menu, avec ses options",
-            &[],
-            testos::STARTED_OK,
-        ),
-        Scenario {
-            name: "arrows",
-            purpose: "flèche bas puis Entrée lancent la deuxième ligne du menu",
-            input: vec![Input::on(MENU_TITLE, ARROW_DOWN_THEN_ENTER)],
-            ..testos_started("arrows", "", &[], testos::STARTED_OK)
-        },
-        testos_started(
-            "full-path",
-            "une entrée au chemin complet (pas en forme courte) est lancée",
-            &["register-full-path"],
-            testos::STARTED_OK,
-        ),
-        testos_started(
-            "file-only",
-            "une entrée réduite au fichier est lancée depuis le volume qui le porte",
-            &["register-file-only"],
-            testos::STARTED_OK,
-        ),
-        testos_started(
-            "no-options",
-            "une entrée sans données optionnelles est lancée sans options de chargement",
-            &["register-no-options"],
-            testos::STARTED_NO_OPTIONS,
-        ),
         Scenario {
             name: "lowhalf",
             purpose: "la moitié basse n'est plus projetée : lire 0x1000 est une faute de page décrite",
@@ -1434,342 +1299,8 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
             exit_code: Some(EXIT_FAILURE),
             forbids_before_input: &[],
             forbids: vec!["lowhalf: STILL MAPPED", "init: all checks passed"],
-            testos: None,
             input: vec![],
             max_count: &[],
-            memory_mib: MEMORY_MIB,
-            cpu_flags: &[],
-            slow: false,
-            serial: false,
-            timeout: None,
-            wall: None,
-        },
-        Scenario {
-            name: "lowhalf-segment",
-            purpose: "un segment du noyau dans la moitié basse est refusé, la mémoire rendue",
-            kernel_features: &[],
-            boot_features: &["selftest"],
-            kernel_image: KernelImage::LowerHalfSegment,
-            expects: vec![
-                contains("boot: error: cannot map kernel: segment below kernel base"),
-                contains("boot: freed"),
-                contains(FIRMWARE_LOAD_FAILED),
-            ],
-            exit_code: None,
-            forbids_before_input: &[],
-            forbids: vec!["init: all checks passed", "boot: LEAKED", "boot: OVERFREED"],
-            testos: None,
-            input: vec![],
-            max_count: &[],
-            memory_mib: MEMORY_MIB,
-            cpu_flags: &[],
-            slow: false,
-            serial: false,
-            timeout: None,
-            wall: None,
-        },
-        Scenario {
-            name: "wx-segment",
-            purpose: "un segment inscriptible et exécutable est refusé",
-            kernel_features: &[],
-            boot_features: &[],
-            kernel_image: KernelImage::WritableExecutableSegment,
-            expects: vec![contains(WX_REFUSAL), contains(FIRMWARE_LOAD_FAILED)],
-            exit_code: None,
-            forbids_before_input: &[],
-            forbids: vec!["init: all checks passed"],
-            testos: None,
-            input: vec![],
-            max_count: &[],
-            memory_mib: MEMORY_MIB,
-            cpu_flags: &[],
-            slow: false,
-            serial: false,
-            timeout: None,
-            wall: None,
-        },
-        Scenario {
-            name: "la57",
-            purpose: "un micrologiciel en pagination à 5 niveaux est refusé",
-            kernel_features: &[],
-            // CR4 lu par le chargeur marqué LA57 : seule l'entrée de la
-            // décision change, le refus lui-même est le vrai.
-            boot_features: &["selftest-la57"],
-            kernel_image: KernelImage::Built,
-            expects: vec![
-                contains("boot: error: unsupported paging mode"),
-                contains(FIRMWARE_LOAD_FAILED),
-            ],
-            exit_code: None,
-            forbids_before_input: &[],
-            forbids: vec!["init: all checks passed"],
-            testos: None,
-            input: vec![],
-            max_count: &[],
-            memory_mib: MEMORY_MIB,
-            cpu_flags: &[],
-            slow: false,
-            serial: false,
-            timeout: None,
-            wall: None,
-        },
-        Scenario {
-            name: "no-nx",
-            purpose: "un processeur sans NX est refusé avant toute allocation",
-            kernel_features: &[],
-            // CPUID lu par le chargeur privé du bit NX : seule l'entrée de la
-            // décision change, le refus lui-même est le vrai.
-            boot_features: &["selftest-no-nx"],
-            kernel_image: KernelImage::Built,
-            expects: vec![
-                contains("boot: error: unsupported CPU: no NX"),
-                contains(FIRMWARE_LOAD_FAILED),
-            ],
-            exit_code: None,
-            forbids_before_input: &[],
-            forbids: vec!["init: all checks passed"],
-            testos: None,
-            input: vec![],
-            max_count: &[],
-            memory_mib: MEMORY_MIB,
-            cpu_flags: &[],
-            slow: false,
-            serial: false,
-            timeout: None,
-            wall: None,
-        },
-        Scenario {
-            name: "chainload-fail",
-            purpose: "un lancement manqué est signalé, le menu revient sans compte à rebours",
-            kernel_features: &[],
-            boot_features: &[],
-            kernel_image: KernelImage::Built,
-            expects: vec![
-                contains(MENU_TITLE),
-                contains(&TESTOS_ENTRY),
-                contains(&CANNOT_START_TESTOS),
-                // Menu réaffiché, sélection sur l'entrée essayée.
-                contains(&format!("> {}", *TESTOS_ENTRY)),
-                contains("init: all checks passed"),
-            ],
-            exit_code: Some(EXIT_SUCCESS),
-            // Compte à rebours arrêté : Silex ne part qu'à l'envoi de `1`,
-            // plus de 3 s après le retour au menu.
-            forbids_before_input: &[("init: all checks passed", 1)],
-            forbids: vec![testos::STARTED],
-            testos: Some(Testos {
-                features: &[],
-                on_esp: false,
-            }),
-            input: pick_testos_then_basalte_after(&CANNOT_START_TESTOS),
-            // Un seul compte à rebours : celui du premier affichage.
-            max_count: &[(COUNTDOWN, 1)],
-            memory_mib: MEMORY_MIB,
-            cpu_flags: &[],
-            slow: false,
-            serial: false,
-            timeout: None,
-            wall: None,
-        },
-        Scenario {
-            name: "returns",
-            purpose: "une image qui rend la main ramène au menu, sans erreur",
-            kernel_features: &[],
-            boot_features: &[],
-            kernel_image: KernelImage::Built,
-            expects: vec![
-                contains(MENU_TITLE),
-                contains(&TESTOS_ENTRY),
-                contains(testos::STARTED_RETURNING),
-                // Console réinitialisée (écran effacé) et rendue au gris
-                // clair sur noir avant la ligne qui suit le retour : testos
-                // l'a laissée en jaune sur bleu, et la réinitialisation
-                // d'OVMF garde la couleur du texte.
-                Expect::AllOf(vec![
-                    CLEAR_SCREEN.to_string(),
-                    LIGHT_GRAY_ON_BLACK.to_string(),
-                    TESTOS_RETURNED.clone(),
-                ]),
-                // Menu réaffiché, sélection sur l'entrée essayée.
-                contains(&format!("> {}", *TESTOS_ENTRY)),
-                contains("init: all checks passed"),
-            ],
-            exit_code: Some(EXIT_SUCCESS),
-            // Compte à rebours arrêté : Silex ne part qu'à l'envoi de `1`,
-            // plus de 3 s après le retour au menu.
-            forbids_before_input: &[("init: all checks passed", 1)],
-            forbids: vec![CANNOT_START_TESTOS.as_str()],
-            testos: Some(Testos {
-                features: &["register-return"],
-                on_esp: true,
-            }),
-            input: pick_testos_then_basalte_after(&TESTOS_RETURNED),
-            // Un seul compte à rebours : celui du premier affichage.
-            max_count: &[(COUNTDOWN, 1)],
-            memory_mib: MEMORY_MIB,
-            cpu_flags: &[],
-            slow: false,
-            serial: false,
-            timeout: None,
-            wall: None,
-        },
-        reconnect(
-            "reconnect",
-            "une partition déconnectée est retrouvée après la connexion de tous les contrôleurs",
-            &["register-disconnect"],
-        ),
-        reconnect(
-            "reconnect-file-only",
-            "une entrée réduite au fichier sur un volume déconnecté est lancée après la connexion de tous les contrôleurs",
-            &["register-disconnect", "register-file-only"],
-        ),
-        reconnect(
-            "reconnect-full-path",
-            "une entrée au chemin complet sur un volume déconnecté est lancée après la connexion de tous les contrôleurs",
-            &["register-disconnect", "register-full-path"],
-        ),
-        Scenario {
-            name: "large-bootorder",
-            purpose: "un BootOrder de plus de 128 identifiants est lu en entier",
-            kernel_features: &[],
-            boot_features: &[],
-            kernel_image: KernelImage::Built,
-            expects: vec![
-                contains(MENU_TITLE),
-                contains(&TESTOS_ENTRY),
-                contains(testos::STARTED_OK),
-                // `BootOrder` dépassait bien le tampon de 128 identifiants
-                // du chargeur (et les 512 octets de l'ancienne lecture de
-                // testos) quand le menu l'a lu.
-                Expect::AtLeast {
-                    text: testos::BOOT_ORDER_HOLDS,
-                    min: testos::PADDING_IDS.len() as u64 + 1,
-                },
-            ],
-            exit_code: Some(EXIT_SUCCESS),
-            forbids_before_input: &[],
-            forbids: vec!["init: all checks passed"],
-            testos: Some(Testos {
-                features: &["register-large-bootorder"],
-                on_esp: true,
-            }),
-            input: pick_testos(),
-            max_count: &[],
-            memory_mib: MEMORY_MIB,
-            cpu_flags: &[],
-            slow: false,
-            serial: false,
-            timeout: None,
-            wall: None,
-        },
-        Scenario {
-            name: "self-entries",
-            purpose: "Silex est caché de son menu, le chargeur d'un autre volume proposé",
-            kernel_features: &[],
-            boot_features: &[],
-            kernel_image: KernelImage::Built,
-            expects: vec![
-                contains(MENU_TITLE),
-                contains(&TESTOS_ENTRY),
-                // Le fichier de Silex sur une autre partition est proposé…
-                contains(&format!("3. {}", testos::SELF_ELSEWHERE)),
-                // … et, choisi, introuvable (signature forgée) : signalé.
-                contains(&CANNOT_START_ELSEWHERE),
-                contains("init: all checks passed"),
-            ],
-            exit_code: Some(EXIT_SUCCESS),
-            forbids_before_input: &[],
-            // … celui de sa propre partition, caché.
-            forbids: vec![testos::SELF_HERE],
-            testos: Some(Testos {
-                features: &["register-self-entries"],
-                on_esp: true,
-            }),
-            input: vec![
-                Input::on(MENU_TITLE, "3"),
-                // Sur le menu réaffiché, entrée essayée sélectionnée : une
-                // touche envoyée dès la ligne d'erreur arriverait avant le
-                // vidage des touches en attente qui précède ce dessin.
-                Input::on(&SELF_ELSEWHERE_SELECTED, "1"),
-            ],
-            max_count: &[],
-            memory_mib: MEMORY_MIB,
-            cpu_flags: &[],
-            slow: false,
-            serial: false,
-            timeout: None,
-            wall: None,
-        },
-        Scenario {
-            name: "many-entries",
-            purpose: "au-delà de huit systèmes, le menu dit combien il en cache ; une entrée trop grande est signalée",
-            kernel_features: &[],
-            boot_features: &[],
-            kernel_image: KernelImage::Built,
-            expects: vec![
-                // Lue avant le menu : signalée sur sa ligne.
-                contains(
-                    &SkippedEntry {
-                        id: testos::TOO_LARGE_ID,
-                    }
-                    .to_string(),
-                ),
-                contains(MENU_TITLE),
-                contains(&TESTOS_ENTRY),
-                // Entrée sans description : nommée d'après sa variable.
-                contains(&format!("3. {}", unnamed_label(testos::EXTRA_IDS.start))),
-                contains(&format!("{}. {}", MAX_ENTRIES, testos::EXTRA_DESCRIPTION)),
-                contains(
-                    &MoreEntries {
-                        count: MANY_NOT_SHOWN,
-                    }
-                    .to_string(),
-                ),
-                contains(&countdown_line(3)),
-                contains("init: all checks passed"),
-            ],
-            exit_code: Some(EXIT_SUCCESS),
-            forbids_before_input: &[],
-            forbids: vec![testos::STARTED, testos::TOO_LARGE_DESCRIPTION],
-            testos: Some(Testos {
-                features: &["register-many-entries"],
-                on_esp: true,
-            }),
-            input: vec![],
-            max_count: &[(MENU_TITLE, 1)],
-            memory_mib: MEMORY_MIB,
-            cpu_flags: &[],
-            slow: false,
-            serial: false,
-            timeout: None,
-            wall: None,
-        },
-        Scenario {
-            name: "early-keys",
-            purpose: "les touches frappées avant le menu sont ignorées, le compte à rebours va au bout",
-            kernel_features: &[],
-            // Le chargeur attend 2 s avant d'afficher le menu : les
-            // touches envoyées dès son lancement sont arrivées avant. Seul
-            // le moment change, le vidage de l'entrée est le vrai.
-            boot_features: &["selftest-early-keys"],
-            kernel_image: KernelImage::Built,
-            expects: vec![
-                contains(MENU_TITLE),
-                contains(&TESTOS_ENTRY),
-                contains(&countdown_line(3)),
-                contains(&countdown_line(2)),
-                contains(&countdown_line(1)),
-                contains("init: all checks passed"),
-            ],
-            exit_code: Some(EXIT_SUCCESS),
-            forbids_before_input: &[],
-            // `2` frappé avant le menu aurait lancé testos.
-            forbids: vec![testos::STARTED],
-            testos: Some(TESTOS),
-            input: keys_before_the_menu(),
-            // Le menu n'est dessiné qu'une fois : aucune touche ne l'a
-            // touché (pas de compte à rebours arrêté, pas de sélection).
-            max_count: &[(MENU_TITLE, 1)],
             memory_mib: MEMORY_MIB,
             cpu_flags: &[],
             slow: false,
@@ -1811,7 +1342,6 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
             exit_code: Some(EXIT_SUCCESS),
             forbids_before_input: &[],
             forbids: vec![MENU_TITLE, DMA_LINE, UNMAPPED_RESERVED, NON_RAM_UNMAPPED],
-            testos: None,
             input: vec![],
             max_count: &[],
             memory_mib: MEMORY_MIB,
@@ -1860,34 +1390,6 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
             exit_code: Some(EXIT_SUCCESS),
             forbids_before_input: &[],
             forbids: vec![MENU_TITLE, DMA_LINE, "memory: map truncated"],
-            testos: None,
-            input: vec![],
-            max_count: &[],
-            memory_mib: MEMORY_MIB,
-            cpu_flags: &[],
-            slow: false,
-            serial: false,
-            timeout: None,
-            wall: None,
-        },
-        Scenario {
-            name: "outside-physmap",
-            purpose: "une table du noyau hors de la projection physique est refusée, la mémoire rendue",
-            kernel_features: &[],
-            // Table racine du noyau donnée pour non couverte au contrôle
-            // final : seule l'entrée du contrôle change, le refus et la
-            // libération des pages sont les vrais.
-            boot_features: &["selftest", "selftest-outside-physmap"],
-            kernel_image: KernelImage::Built,
-            expects: vec![
-                contains(OUTSIDE_PHYSMAP_REFUSAL),
-                contains("boot: freed"),
-                contains(FIRMWARE_LOAD_FAILED),
-            ],
-            exit_code: None,
-            forbids_before_input: &[],
-            forbids: vec!["init: all checks passed", "boot: LEAKED", "boot: OVERFREED"],
-            testos: None,
             input: vec![],
             max_count: &[],
             memory_mib: MEMORY_MIB,
@@ -1922,7 +1424,6 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
             exit_code: Some(EXIT_SUCCESS),
             forbids_before_input: &[],
             forbids: vec![MENU_TITLE],
-            testos: None,
             input: vec![],
             max_count: &[],
             memory_mib: MEMORY_MIB,
@@ -1954,7 +1455,6 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
             exit_code: Some(EXIT_SUCCESS),
             forbids_before_input: &[],
             forbids: vec![MENU_TITLE],
-            testos: None,
             input: vec![],
             max_count: &[],
             memory_mib: MEMORY_MIB,
@@ -1983,7 +1483,6 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
             exit_code: Some(EXIT_SUCCESS),
             forbids_before_input: &[],
             forbids: vec![MENU_TITLE],
-            testos: None,
             input: vec![],
             max_count: &[],
             memory_mib: MEMORY_MIB,
@@ -2063,7 +1562,6 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
             exit_code: Some(EXIT_SUCCESS),
             forbids_before_input: &[],
             forbids: vec![IOAPIC_MASKED],
-            testos: None,
             input: vec![],
             max_count: &[],
             memory_mib: MEMORY_MIB,
@@ -2090,7 +1588,6 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
             exit_code: Some(EXIT_SUCCESS),
             forbids_before_input: &[],
             forbids: vec!["apic: x2apic"],
-            testos: None,
             input: vec![],
             max_count: &[],
             memory_mib: MEMORY_MIB,
@@ -2115,7 +1612,6 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
             exit_code: Some(EXIT_FAILURE),
             forbids_before_input: &[],
             forbids: vec![BOOTIMG_LINE, HEAP_OK],
-            testos: None,
             input: vec![],
             max_count: &[],
             memory_mib: MEMORY_MIB,
@@ -2138,7 +1634,6 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
             exit_code: Some(EXIT_FAILURE),
             forbids_before_input: &[],
             forbids: vec![BOOTIMG_LINE, HEAP_OK],
-            testos: None,
             input: vec![],
             max_count: &[],
             memory_mib: MEMORY_MIB,
@@ -2220,7 +1715,6 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
             exit_code: Some(EXIT_SUCCESS),
             forbids_before_input: &[],
             forbids: vec!["acpi: "],
-            testos: None,
             input: vec![],
             max_count: &[],
             memory_mib: MEMORY_MIB,
@@ -2247,7 +1741,6 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
             exit_code: Some(EXIT_SUCCESS),
             forbids_before_input: &[],
             forbids: vec![],
-            testos: None,
             input: vec![],
             max_count: &[],
             memory_mib: MEMORY_MIB,
@@ -2344,7 +1837,6 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
                 "memory: map truncated",
                 UNMAPPED_RESERVED,
             ],
-            testos: None,
             input: vec![],
             max_count: &[],
             memory_mib: BIG_MEMORY_MIB,
@@ -2372,7 +1864,6 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
             exit_code: None,
             forbids_before_input: &[],
             forbids: vec![TEST_KERNEL_LINE, INIT_EXITED, "panic:", "FAILED", "init:"],
-            testos: None,
             input: vec![],
             max_count: &[],
             memory_mib: MEMORY_MIB,
@@ -2406,7 +1897,6 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
                 "FAILED",
                 "init:",
             ],
-            testos: None,
             input: vec![],
             max_count: &[],
             memory_mib: MEMORY_MIB,
@@ -2416,270 +1906,27 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
             timeout: None,
             wall: None,
         },
-        Scenario {
-            name: "watchdog",
-            purpose: "le menu arrêté survit au chien de garde du micrologiciel (5 min)",
-            kernel_features: &[],
-            boot_features: &[],
-            kernel_image: KernelImage::Built,
-            expects: vec![
-                contains(MENU_TITLE),
-                contains(&TESTOS_ENTRY),
-                contains("init: all checks passed"),
-            ],
-            exit_code: Some(EXIT_SUCCESS),
-            forbids_before_input: &[],
-            forbids: vec![testos::STARTED],
-            testos: Some(TESTOS),
-            input: stop_then_basalte_after_watchdog(),
-            // Un seul démarrage du firmware ; le menu, et son seul
-            // réaffichage complet à l'arrêt du compte à rebours.
-            max_count: &[(FIRMWARE_BANNER, 1), (MENU_TITLE, 2)],
-            memory_mib: MEMORY_MIB,
-            cpu_flags: &[],
-            slow: true,
-            serial: false,
-            timeout: Some(Duration::from_secs(
-                WATCHDOG_WAIT.as_secs() + FIRMWARE_WATCHDOG.as_secs() / 4,
-            )),
-            wall: None,
-        },
     ]
 }
 
 /// Constructions qu'exigent les scénarios `selected`, chacune une fois,
-/// dans l'ordre (paquet, fonctionnalités) : le noyau de chaque scénario
-/// (sauf une image `Garbage`, qui n'en a pas besoin), son chargeur, et
-/// `basalte-testos` s'il en inscrit un. Une variante qu'aucun scénario choisi
-/// n'emploie n'est pas construite.
+/// dans l'ordre (paquet, fonctionnalités) : le noyau de chaque scénario et
+/// son chargeur (Galet). Une variante qu'aucun scénario choisi n'emploie
+/// n'est pas construite.
 pub fn variants(selected: &[Scenario]) -> Vec<Variant> {
     let mut variants: Vec<Variant> = Vec::new();
     for scenario in selected {
         match scenario.kernel_image {
-            KernelImage::Garbage => {}
             KernelImage::Dist | KernelImage::DistChecks => {
                 variants.push(Variant::new(Package::DistKernel, scenario.kernel_features));
             }
             _ => variants.push(Variant::new(Package::Kernel, scenario.kernel_features)),
         }
         variants.push(Variant::new(Package::Boot, scenario.boot_features));
-        if let Some(testos) = scenario.testos {
-            variants.push(Variant::new(Package::Testos, testos.features));
-        }
     }
     variants.sort();
     variants.dedup();
     variants
-}
-
-/// Effacement de l'écran (séquence ANSI) que le terminal série d'OVMF
-/// écrit quand la console est réinitialisée (`Reset` de la sortie texte).
-const CLEAR_SCREEN: &str = "\x1b[2J";
-/// Séquence ANSI que le terminal série d'OVMF écrit quand la console passe
-/// au gris clair sur noir (attribut par défaut, `SetAttribute(0x07)`) :
-/// attributs remis à zéro, texte gris clair, fond noir. OVMF ne l'écrit
-/// que si l'attribut change.
-const LIGHT_GRAY_ON_BLACK: &str = "\x1b[0m\x1b[37m\x1b[40m";
-
-/// Bannière écrite par le firmware à chaque démarrage d'une entrée.
-const FIRMWARE_BANNER: &str = "BdsDxe: starting";
-/// Délai du chien de garde armé par le firmware avant de lancer une entrée.
-const FIRMWARE_WATCHDOG: Duration = Duration::from_secs(FIRMWARE_WATCHDOG_SECS as u64);
-/// Attente du scénario `watchdog`, menu arrêté : au-delà du chien de garde.
-const WATCHDOG_WAIT: Duration = Duration::from_secs(330);
-
-/// Début de la ligne du compte à rebours du menu, quelle que soit l'entrée
-/// sélectionnée.
-const COUNTDOWN: &str = COUNTDOWN_PREFIX;
-/// Ligne du compte à rebours (sans fin de ligne) que le chargeur écrit
-/// quand il reste `seconds` secondes à un menu neuf, Silex sélectionné :
-/// rendue par `basalte_bootmenu::render_countdown`, la seule définition de ce
-/// texte. Panique si le compte à rebours ne passe jamais par `seconds`.
-fn countdown_line(seconds: u32) -> String {
-    let mut menu = Menu::new(2, MENU_TIMEOUT_TICKS);
-    while menu.seconds_left().is_some_and(|left| left > seconds) {
-        let _ = menu.handle(Event::Tick);
-    }
-    assert_eq!(
-        menu.seconds_left(),
-        Some(seconds),
-        "le compte à rebours ne passe pas par {seconds} s"
-    );
-    let mut line = String::new();
-    render_countdown(&mut line, &menu).expect("écriture dans une String");
-    line.trim_end().to_string()
-}
-
-/// Attente au-delà du compte à rebours du menu (3 s) : un menu qui l'aurait
-/// relancé aurait déjà démarré Silex.
-const PAST_COUNTDOWN: Duration = Duration::from_millis(MENU_TIMEOUT_TICKS as u64 * TICK_MS + 1000);
-
-/// Autres systèmes inscrits par `register-many-entries` qui ne trouvent
-/// pas de place dans le menu : `Boot0100` et `testos::EXTRA_IDS`, moins
-/// les `MAX_OTHER_ENTRIES` proposés.
-const MANY_NOT_SHOWN: usize =
-    1 + (testos::EXTRA_IDS.end - testos::EXTRA_IDS.start) as usize - MAX_OTHER_ENTRIES;
-
-/// Libellé que le menu donne à l'entrée `Boot<id>` sans description
-/// (`basalte_bootmenu::entry_label`, la seule définition de ce texte).
-fn unnamed_label(id: u16) -> String {
-    let mut label = [0; 16];
-    let len = entry_label(&[], id, &mut label);
-    String::from_utf8_lossy(&label[..len]).into_owned()
-}
-
-/// Ligne de `basalte-testos` dans le menu (deuxième entrée), sans la marque
-/// de sélection.
-static TESTOS_ENTRY: LazyLock<String> = LazyLock::new(|| format!("2. {}", testos::DESCRIPTION));
-/// Ligne de `basalte-testos` sélectionnée : le menu réaffiché après son
-/// lancement, une fois les touches en attente jetées.
-static TESTOS_SELECTED: LazyLock<String> = LazyLock::new(|| format!("> {}", *TESTOS_ENTRY));
-/// Ligne du chargeur quand `basalte-testos` n'a pas pu être lancé.
-static CANNOT_START_TESTOS: LazyLock<String> = LazyLock::new(|| testos_outcome(Launch::NotStarted));
-/// Ligne du chargeur quand l'entrée `Silex on another volume` n'a pas pu
-/// être lancée.
-static CANNOT_START_ELSEWHERE: LazyLock<String> = LazyLock::new(|| {
-    LaunchOutcome {
-        launch: Launch::NotStarted,
-        label: testos::SELF_ELSEWHERE,
-    }
-    .to_string()
-});
-/// Ligne `Silex on another volume` sélectionnée : le menu réaffiché après
-/// son lancement manqué, une fois les touches en attente jetées.
-static SELF_ELSEWHERE_SELECTED: LazyLock<String> =
-    LazyLock::new(|| format!("> 3. {}", testos::SELF_ELSEWHERE));
-/// Ligne du chargeur quand `basalte-testos` a rendu la main.
-static TESTOS_RETURNED: LazyLock<String> = LazyLock::new(|| testos_outcome(Launch::Returned));
-
-/// Ligne écrite par le chargeur après le lancement de `basalte-testos`
-/// (`basalte_bootmenu::LaunchOutcome`, la seule définition de ce texte).
-fn testos_outcome(launch: Launch) -> String {
-    LaunchOutcome {
-        launch,
-        label: testos::DESCRIPTION,
-    }
-    .to_string()
-}
-
-/// Flèche bas (séquence VT100, que le terminal série du micrologiciel
-/// traduit en touche « bas ») puis Entrée.
-const ARROW_DOWN_THEN_ENTER: &str = "\x1b[B\r";
-
-/// Scénario qui inscrit `basalte-testos` avec les fonctionnalités
-/// `testos_features`, le choisit dans le menu (touche `2`) et attend la
-/// ligne `started` puis le format de sa partition (MBR : le disque vvfat
-/// de QEMU porte une table MBR) ; Silex ne démarre pas.
-fn testos_started(
-    name: &'static str,
-    purpose: &'static str,
-    testos_features: &'static [&'static str],
-    started: &'static str,
-) -> Scenario {
-    Scenario {
-        name,
-        purpose,
-        kernel_features: &[],
-        boot_features: &[],
-        kernel_image: KernelImage::Built,
-        expects: vec![
-            contains(MENU_TITLE),
-            contains(&TESTOS_ENTRY),
-            contains(started),
-            contains(testos::ON_MBR_PARTITION),
-        ],
-        exit_code: Some(EXIT_SUCCESS),
-        forbids_before_input: &[],
-        forbids: vec!["init: all checks passed", testos::STARTED_MISSING],
-        testos: Some(Testos {
-            features: testos_features,
-            on_esp: true,
-        }),
-        input: pick_testos(),
-        max_count: &[],
-        memory_mib: MEMORY_MIB,
-        cpu_flags: &[],
-        slow: false,
-        serial: false,
-        timeout: None,
-        wall: None,
-    }
-}
-
-/// Scénario de reconnexion : `basalte-testos`, inscrit avec
-/// `testos_features` (dont `register-disconnect`), est lancé ; il
-/// déconnecte les pilotes de son volume et rend la main ; relancé, il n'est
-/// trouvé qu'après la connexion de tous les contrôleurs par le chargeur.
-fn reconnect(
-    name: &'static str,
-    purpose: &'static str,
-    testos_features: &'static [&'static str],
-) -> Scenario {
-    Scenario {
-        name,
-        purpose,
-        kernel_features: &[],
-        boot_features: &[],
-        kernel_image: KernelImage::Built,
-        expects: vec![
-            contains(MENU_TITLE),
-            contains(&TESTOS_ENTRY),
-            // Premier lancement : testos déconnecte les pilotes de son
-            // volume (plus de système de fichiers) et rend la main…
-            contains(testos::STARTED_DISCONNECTED),
-            contains(&TESTOS_RETURNED),
-            // … relancé, il n'est trouvé qu'après la connexion de tous
-            // les contrôleurs par le chargeur.
-            contains(testos::STARTED_DISCONNECTED),
-            contains(&TESTOS_RETURNED),
-        ],
-        // Le volume de Silex est de nouveau déconnecté : le menu attend,
-        // QEMU est arrêté après les attentes.
-        exit_code: None,
-        forbids_before_input: &[],
-        forbids: vec![CANNOT_START_TESTOS.as_str(), "testos: error"],
-        testos: Some(Testos {
-            features: testos_features,
-            on_esp: true,
-        }),
-        input: vec![Input::on(MENU_TITLE, "2"), Input::on(&TESTOS_SELECTED, "2")],
-        max_count: &[],
-        memory_mib: MEMORY_MIB,
-        cpu_flags: &[],
-        slow: false,
-        serial: false,
-        timeout: None,
-        wall: None,
-    }
-}
-
-/// Choisit `Silex test OS` dans le menu.
-fn pick_testos() -> Vec<Input> {
-    vec![Input::on(MENU_TITLE, "2")]
-}
-
-/// Choisit `Silex test OS`, puis Silex une fois `after` affiché (échec ou
-/// retour) et le compte à rebours, s'il avait repris, écoulé.
-fn pick_testos_then_basalte_after(after: &'static str) -> Vec<Input> {
-    vec![
-        Input::on(MENU_TITLE, "2"),
-        Input::on(after, "1").after_waiting(PAST_COUNTDOWN),
-    ]
-}
-
-/// `2` puis `Entrée` frappés dès que le micrologiciel lance le chargeur,
-/// avant que le menu n'apparaisse.
-fn keys_before_the_menu() -> Vec<Input> {
-    vec![Input::on(FIRMWARE_BANNER, "2\r")]
-}
-
-/// Une touche ignorée arrête le compte à rebours ; `1` (Silex) part après
-/// l'échéance du chien de garde du firmware.
-fn stop_then_basalte_after_watchdog() -> Vec<Input> {
-    vec![
-        Input::on(MENU_TITLE, "x"),
-        Input::on("", "1").after_waiting(WATCHDOG_WAIT),
-    ]
 }
 
 #[cfg(test)]
@@ -2703,10 +1950,6 @@ mod tests {
             );
         }
     }
-
-    /// Ligne d'OVMF après le retour du chargeur avec `LOAD_ERROR`.
-    const FAILED: &str = "BdsDxe: failed to start Boot0002 \"UEFI QEMU HARDDISK QM00001 \" \
-                          from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0): Load Error\n";
 
     #[test]
     fn frames_expectation_bounds_the_total_too() {
@@ -3053,8 +2296,9 @@ mod tests {
     fn documented_counts_come_from_the_suite() {
         let all = scenarios("0.0.0");
         let normal: Vec<Scenario> = all.iter().filter(|s| !s.slow).cloned().collect();
-        let (n, total) = (normal.len(), all.len());
-        let slow = total - n;
+        // Aucun scénario lent depuis le départ de `watchdog` dans Galet.
+        assert_eq!(normal.len(), all.len());
+        let n = normal.len();
         let v = variants(&normal).len();
         let readme = include_str!("../../README.md");
         let admin = include_str!("../../docs/manual/admin.html");
@@ -3066,13 +2310,6 @@ mod tests {
                 admin,
                 format!("<samp>{v} variantes compilées</samp> pour toute la suite"),
             ),
-            (
-                admin,
-                format!(
-                    "<samp>{total} scénarios, 32 à la fois au plus, et {slow} lent à côté</samp>"
-                ),
-            ),
-            (admin, format!("les {} autres scénarios passent", total - 1)),
         ] {
             assert!(doc.contains(&text), "« {text} » absent");
         }
@@ -3166,52 +2403,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn many_entries_scenario_expects_the_skipped_and_the_hidden_entries() {
-        let s = named("many-entries");
-        assert_eq!(
-            s.testos,
-            Some(Testos {
-                features: &["register-many-entries"],
-                on_esp: true
-            })
-        );
-        assert_eq!(MANY_NOT_SHOWN, 2);
-        assert_eq!(unnamed_label(0x0103), "Boot0103");
-        let menu = "boot: entry Boot010C skipped (too large)\nSilex boot menu\n\
-                    > 1. Silex 1.2.3\n  2. Silex test OS\n  3. Boot0103\n\
-                    \x20 9. Silex test OS extra\nboot: 2 more entries not shown\n\
-                    Booting 1 in 3 s - press a number\n";
-        let out = format!("{menu}init: all checks passed\n");
-        let ok = RunEnd::Exited(EXIT_SUCCESS);
-        assert!(verdict(&s, &out, &ok, &[]).is_ok());
-        for missing in [
-            "boot: entry Boot010C skipped (too large)\n",
-            "boot: 2 more entries not shown\n",
-            "  3. Boot0103\n",
-        ] {
-            assert!(verdict(&s, &out.replace(missing, ""), &ok, &[]).is_err());
-        }
-        let shown = out.replace("Boot0103", "Silex too large");
-        assert!(verdict(&s, &shown, &ok, &[]).is_err());
-    }
-
-    #[test]
-    fn early_keys_scenario_sends_keys_before_the_menu_and_expects_the_full_countdown() {
-        let s = named("early-keys");
-        assert_eq!(s.testos, Some(TESTOS));
-        assert_eq!(s.input.len(), 1);
-        assert_eq!(s.input[0].trigger, FIRMWARE_BANNER);
-        assert!(!MENU_TITLE.contains(FIRMWARE_BANNER));
-        let out = "BdsDxe: starting Boot0002\nSilex boot menu\n  2. Silex test OS\n\
-                   Booting 1 in 3 s - press a number\nBooting 1 in 2 s - press a number\n\
-                   Booting 1 in 1 s - press a number\ninit: all checks passed\n";
-        assert!(verdict(&s, out, &RunEnd::Exited(EXIT_SUCCESS), &[0]).is_ok());
-        let launched = "BdsDxe: starting Boot0002\nSilex boot menu\n  2. Silex test OS\n\
-                        testos: started (options ok)\n";
-        assert!(verdict(&s, launched, &RunEnd::Exited(EXIT_SUCCESS), &[0]).is_err());
-    }
-
     fn variant(package: Package, features: &[&'static str]) -> Variant {
         Variant::new(package, features)
     }
@@ -3243,47 +2434,31 @@ mod tests {
         let selected = [
             named("boot"),
             named("panic"),
-            named("lowhalf-segment"),
-            named("outside-physmap"),
-            named("chainload"),
-            named("chainload-fail"),
-            named("reconnect-file-only"),
+            named("truncate"),
+            named("unmapped"),
+            named("oom"),
         ];
         assert_eq!(
             variants(&selected),
             [
                 variant(Package::Kernel, &[]),
+                variant(Package::Kernel, &["selftest-oom"]),
                 variant(Package::Kernel, &["selftest-panic"]),
                 variant(Package::Boot, &[]),
-                variant(Package::Boot, &["selftest"]),
-                variant(Package::Boot, &["selftest", "selftest-outside-physmap"]),
-                // `chainload` et `chainload-fail` : le même testos.
-                variant(Package::Testos, &[]),
-                variant(
-                    Package::Testos,
-                    &["register-disconnect", "register-file-only"]
-                ),
+                variant(Package::Boot, &["selftest-truncate"]),
+                variant(Package::Boot, &["selftest-unmapped"]),
             ]
-        );
-    }
-
-    #[test]
-    fn a_garbage_kernel_needs_no_kernel_build() {
-        assert_eq!(
-            variants(&[named("corrupt-kernel")]),
-            [variant(Package::Boot, &[])]
         );
     }
 
     #[test]
     fn a_variant_no_selected_scenario_uses_is_not_built() {
         assert!(variants(&[]).is_empty());
-        let only_la57 = variants(&[named("la57")]);
         assert_eq!(
-            only_la57,
+            variants(&[named("acpi-reserved")]),
             [
                 variant(Package::Kernel, &[]),
-                variant(Package::Boot, &["selftest-la57"])
+                variant(Package::Boot, &["selftest-acpi-reserved"])
             ]
         );
     }
@@ -3293,8 +2468,7 @@ mod tests {
         let all = variants(&scenarios("1.2.3"));
         let count = |package| all.iter().filter(|v| v.package == package).count();
         assert_eq!(count(Package::Kernel), 27);
-        assert_eq!(count(Package::Boot), 11);
-        assert_eq!(count(Package::Testos), 11);
+        assert_eq!(count(Package::Boot), 6);
     }
 
     #[test]
@@ -3305,30 +2479,9 @@ mod tests {
             [
                 "boot",
                 "panic",
-                "corrupt-kernel",
-                "menu-default",
-                "chainload",
-                "arrows",
-                "full-path",
-                "file-only",
-                "no-options",
                 "lowhalf",
-                "lowhalf-segment",
-                "wx-segment",
-                "la57",
-                "no-nx",
-                "chainload-fail",
-                "returns",
-                "reconnect",
-                "reconnect-file-only",
-                "reconnect-full-path",
-                "large-bootorder",
-                "self-entries",
-                "many-entries",
-                "early-keys",
                 "truncate",
                 "unmapped",
-                "outside-physmap",
                 "oom",
                 "quota-exhaust",
                 "heap-guard",
@@ -3367,43 +2520,18 @@ mod tests {
                 "budget-flat",
                 "big-memory",
                 "dist-boot",
-                "dist-checks",
-                "watchdog"
+                "dist-checks"
             ]
         );
     }
 
     #[test]
-    fn only_the_watchdog_scenario_is_slow_and_has_its_own_timeout() {
+    fn no_kernel_scenario_is_slow_or_has_its_own_timeout() {
+        // Le seul scénario lent, `watchdog`, éprouvait le chargeur : il est
+        // parti dans Galet.
         for s in scenarios("1.2.3") {
-            assert_eq!(s.slow, s.name == "watchdog", "{}", s.name);
-            assert_eq!(s.timeout.is_some(), s.slow, "{}", s.name);
+            assert!(!s.slow && s.timeout.is_none(), "{}", s.name);
         }
-    }
-
-    #[test]
-    fn watchdog_scenario_waits_past_the_firmware_watchdog_before_booting() {
-        let s = named("watchdog");
-        assert_eq!(s.testos, Some(TESTOS));
-        let [stop, boot] = s.input.as_slice() else {
-            panic!("deux envois attendus : {:?}", s.input)
-        };
-        assert_eq!(*stop, Input::on(MENU_TITLE, "x"));
-        assert_eq!((boot.trigger, boot.text), ("", "1"));
-        // Le chien de garde du firmware est de 5 minutes.
-        assert!(boot.wait >= Duration::from_secs(330));
-        assert!(s.timeout.unwrap() > boot.wait + Duration::from_secs(60));
-        let out = "BdsDxe: starting Boot0002\nSilex boot menu\n  2. Silex test OS\n\
-                   Silex boot menu\ninit: all checks passed\n";
-        assert!(verdict(&s, out, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_ok());
-        // Réinitialisation pendant l'attente : QEMU (`-no-reboot`) s'arrête.
-        let reset = "BdsDxe: starting Boot0002\nSilex boot menu\n  2. Silex test OS\n";
-        assert!(verdict(&s, reset, &RunEnd::Exited(0), &[]).is_err());
-        // Redémarrage complet : nouvelle bannière du firmware, nouveau menu.
-        let rebooted =
-            format!("{out}BdsDxe: starting Boot0002\nSilex boot menu\ninit: all checks passed\n");
-        let err = verdict(&s, &rebooted, &RunEnd::Exited(EXIT_SUCCESS), &[]).unwrap_err();
-        assert!(err.contains("BdsDxe: starting"), "{err}");
     }
 
     #[test]
@@ -3523,264 +2651,6 @@ mod tests {
     }
 
     #[test]
-    fn large_bootorder_scenario_needs_the_padding_and_a_started_testos() {
-        let s = named("large-bootorder");
-        assert_eq!(
-            s.testos,
-            Some(Testos {
-                features: &["register-large-bootorder"],
-                on_esp: true
-            })
-        );
-        assert_eq!(s.input, [Input::on(MENU_TITLE, "2")]);
-        let out = "Silex boot menu\n  2. Silex test OS\ntestos: started (options ok)\n\
-                   testos: boot order holds 306 ids\n";
-        assert!(verdict(&s, out, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_ok());
-        // Rembourrage disparu : la lecture par tampon alloué n'est pas prouvée.
-        let small = out.replace("306", "6");
-        assert!(verdict(&s, &small, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_err());
-        let no_entry = "Silex boot menu\ninit: all checks passed\n";
-        assert!(verdict(&s, no_entry, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_err());
-    }
-
-    /// Vérifie un scénario « lancement puis retour au menu » : `after` est
-    /// la ligne qui suit le lancement de testos (précédée de `ran`).
-    fn check_back_to_the_menu_then_silex(s: &Scenario, ran: &str, cleared: &str, after: &str) {
-        let [pick, silex] = s.input.as_slice() else {
-            panic!("deux envois attendus : {:?}", s.input)
-        };
-        assert_eq!(*pick, Input::on(MENU_TITLE, "2"));
-        assert_eq!((silex.trigger, silex.text), (after, "1"));
-        // Au-delà du compte à rebours de 3 s, s'il avait repris.
-        assert!(silex.wait > Duration::from_secs(3), "{:?}", silex.wait);
-        let first = "Silex boot menu\n> 1. Silex 1.2.3\n  2. Silex test OS\n\
-                     Booting 1 in 3 s - press a number\n";
-        let back = format!(
-            "{ran}{cleared}{after}\nSilex boot menu\n  1. Silex 1.2.3\n> 2. Silex test OS\n"
-        );
-        let out = format!("{first}{back}init: all checks passed\n");
-        let sent = [first.len(), first.len() + back.len()];
-        let ok = RunEnd::Exited(EXIT_SUCCESS);
-        assert!(verdict(s, &out, &ok, &sent).is_ok());
-        // Compte à rebours relancé au retour : Silex part de lui-même, avant `1`.
-        let restarted =
-            format!("{first}{back}Booting 2 in 3 s - press a number\ninit: all checks passed\n");
-        let early = [first.len(), restarted.len()];
-        let err = verdict(s, &restarted, &ok, &early).unwrap_err();
-        assert!(err.contains("init: all checks passed"), "{err}");
-        let err = verdict(s, &restarted, &ok, &[first.len()]).unwrap_err();
-        assert!(err.contains("init: all checks passed"), "{err}");
-        // Compte à rebours de nouveau affiché, même sans démarrage, quelle
-        // que soit l'entrée sélectionnée.
-        for selected in ["1", "2"] {
-            let again = format!(
-                "{first}{back}Booting {selected} in 3 s - press a number\ninit: all checks passed\n"
-            );
-            let sent_again = [first.len(), again.len() - "init: all checks passed\n".len()];
-            let err = verdict(s, &again, &ok, &sent_again).unwrap_err();
-            assert!(err.contains("Booting "), "{err}");
-        }
-        // Sélection remise sur Silex au retour.
-        let reset = out.replace("  1. Silex 1.2.3\n> 2.", "> 1. Silex 1.2.3\n  2.");
-        assert!(verdict(s, &reset, &ok, &sent).is_err());
-        // Sans la ligne qui suit le lancement.
-        let silent = out.replace(&format!("{after}\n"), "");
-        assert!(verdict(s, &silent, &ok, &[first.len(), silent.len() - 9]).is_err());
-    }
-
-    #[test]
-    fn self_entries_scenario_hides_basalte_here_and_shows_it_elsewhere() {
-        let s = named("self-entries");
-        assert_eq!(
-            s.testos,
-            Some(Testos {
-                features: &["register-self-entries"],
-                on_esp: true
-            })
-        );
-        assert_eq!(s.input[0], Input::on(MENU_TITLE, "3"));
-        // `1` part sur le menu réaffiché, entrée essayée sélectionnée :
-        // après le vidage des touches en attente qui précède ce dessin.
-        assert_eq!(s.input[1], Input::on("> 3. Silex on another volume", "1"));
-        let ok = RunEnd::Exited(EXIT_SUCCESS);
-        let out = "Silex boot menu\n> 1. Silex 1.2.3\n  2. Silex test OS\n\
-                   \x20 3. Silex on another volume\nBooting 1 in 3 s - press a number\n\
-                   boot: error: cannot start Silex on another volume\ninit: all checks passed\n";
-        assert!(verdict(&s, out, &ok, &[]).is_ok());
-        // L'autre volume lancé sans erreur : refusé.
-        let started = out.replace("boot: error: cannot start Silex on another volume\n", "");
-        assert!(verdict(&s, &started, &ok, &[]).is_err());
-        // Ancienne règle (fichier seul) : l'autre volume est caché aussi.
-        let both_hidden = out.replace("  3. Silex on another volume\n", "");
-        let err = verdict(&s, &both_hidden, &ok, &[]).unwrap_err();
-        assert!(err.contains("Silex on another volume"), "{err}");
-        // Silex de sa propre partition proposé dans son propre menu.
-        let shown = out.replace(
-            "  3. Silex on another volume\n",
-            "  3. Silex on this volume\n  4. Silex on another volume\n",
-        );
-        let err = verdict(&s, &shown, &ok, &[]).unwrap_err();
-        assert!(err.contains("Silex on this volume"), "{err}");
-    }
-
-    /// Vrai si `trigger` est une ligne qu'écrit le chargeur après un
-    /// lancement (`LaunchOutcome`) : juste avant le vidage des touches en
-    /// attente qui précède le menu réaffiché.
-    fn is_launch_outcome_line(trigger: &str) -> bool {
-        let launches = [Launch::NotStarted, Launch::Returned];
-        let generic = launches.map(|launch| {
-            LaunchOutcome {
-                launch,
-                label: "\u{1}",
-            }
-            .to_string()
-        });
-        generic.iter().any(|line| {
-            let (before, after) = line.split_once('\u{1}').unwrap();
-            trigger.starts_with(before) && trigger.ends_with(after)
-        })
-    }
-
-    #[test]
-    fn no_input_races_the_key_flush_after_a_launch() {
-        // Une touche envoyée dès la ligne du lancement arrive avant le
-        // vidage des touches en attente et peut être jetée : elle doit
-        // attendre que le menu soit réaffiché (au-delà du compte à
-        // rebours), ou être déclenchée par une ligne de ce menu.
-        assert!(is_launch_outcome_line(&CANNOT_START_ELSEWHERE));
-        assert!(is_launch_outcome_line(&TESTOS_RETURNED));
-        assert!(!is_launch_outcome_line(&TESTOS_SELECTED));
-        for s in scenarios("1.2.3") {
-            for input in &s.input {
-                if is_launch_outcome_line(input.trigger) {
-                    assert!(
-                        input.wait >= PAST_COUNTDOWN,
-                        "{} : « {} » envoyé sans attente",
-                        s.name,
-                        input.text
-                    );
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn chainload_fail_scenario_boots_basalte_after_the_error() {
-        let s = named("chainload-fail");
-        let testos = s.testos.unwrap();
-        assert!(!testos.on_esp, "testos.efi doit manquer sur l'ESP vérifiée");
-        assert!(testos.features.is_empty());
-        let error = "boot: error: cannot start Silex test OS";
-        check_back_to_the_menu_then_silex(&s, "", "", error);
-        // testos ne doit jamais démarrer.
-        let started = format!(
-            "Silex boot menu\n  2. Silex test OS\ntestos: started (options ok)\n\
-                               {error}\n> 2. Silex test OS\ninit: all checks passed\n"
-        );
-        assert!(
-            verdict(
-                &s,
-                &started,
-                &RunEnd::Exited(EXIT_SUCCESS),
-                &[0, started.len() - 9]
-            )
-            .is_err()
-        );
-    }
-
-    #[test]
-    fn reconnect_scenario_launches_testos_twice_and_refuses_a_failed_launch() {
-        let s = named("reconnect");
-        assert_eq!(
-            s.testos,
-            Some(Testos {
-                features: &["register-disconnect"],
-                on_esp: true
-            })
-        );
-        let ran = "testos: started (options ok), volume disconnected, returning\n\
-                   boot: Silex test OS returned\n";
-        let twice = format!("Silex boot menu\n  2. Silex test OS\n{ran}> 2. Silex test OS\n{ran}");
-        assert_eq!(verdict(&s, &twice, &RunEnd::Matched, &[]), Ok(()));
-        // Sans la connexion de tous les contrôleurs, le second lancement
-        // échoue : refusé.
-        let failed = format!(
-            "Silex boot menu\n  2. Silex test OS\n{ran}\
-             boot: error: cannot start Silex test OS\n"
-        );
-        assert!(verdict(&s, &failed, &RunEnd::Matched, &[]).is_err());
-        assert_eq!(s.input.len(), 2);
-        assert_eq!(s.input[1].text, "2");
-        // Déclenché par le menu réaffiché, sélection sur testos : une
-        // touche envoyée avant (dès la ligne du retour) serait jetée avec
-        // les touches en attente.
-        assert_eq!(s.input[1].trigger, "> 2. Silex test OS");
-    }
-
-    #[test]
-    fn reconnect_variants_are_reconnect_with_another_entry_form() {
-        let r = named("reconnect");
-        for (name, form) in [
-            ("reconnect-file-only", "register-file-only"),
-            ("reconnect-full-path", "register-full-path"),
-        ] {
-            let s = named(name);
-            assert_eq!(s.testos.unwrap().features, ["register-disconnect", form]);
-            assert_eq!(s.expects, r.expects, "{name}");
-            assert_eq!(s.forbids, r.forbids, "{name}");
-            assert_eq!(s.input, r.input, "{name}");
-            assert_eq!(s.exit_code, None, "{name}");
-        }
-    }
-
-    #[test]
-    fn returns_scenario_expects_the_return_message_then_silex() {
-        let s = named("returns");
-        assert_eq!(
-            s.testos,
-            Some(Testos {
-                features: &["register-return"],
-                on_esp: true
-            })
-        );
-        let returned = "boot: Silex test OS returned";
-        let ran = "testos: started (options ok), returning\n";
-        // Sortie réelle d'OVMF : la réinitialisation garde le jaune de
-        // testos, puis le chargeur rétablit le gris clair sur noir.
-        let repaired = "\x1b[1m\x1b[33m\x1b[40m\x1b[2J\x1b[001;001H\x1b[0m\x1b[37m\x1b[40m";
-        check_back_to_the_menu_then_silex(&s, ran, repaired, returned);
-        // Écran effacé, mais couleur de testos gardée : échec.
-        let first = "Silex boot menu\n  2. Silex test OS\n";
-        let yellow = format!(
-            "{first}{ran}\x1b[1m\x1b[33m\x1b[40m\x1b[2J{returned}\n> 2. Silex test OS\ninit: all checks passed\n"
-        );
-        let sent = [first.len(), yellow.len() - 9];
-        let err = verdict(&s, &yellow, &RunEnd::Exited(EXIT_SUCCESS), &sent).unwrap_err();
-        assert!(err.contains("returned"), "{err}");
-        // Sans console réinitialisée avant la ligne du retour : échec.
-        let first = "Silex boot menu\n  2. Silex test OS\n";
-        let uncleared =
-            format!("{first}{ran}{returned}\n> 2. Silex test OS\ninit: all checks passed\n");
-        let sent = [first.len(), uncleared.len() - 9];
-        let err = verdict(&s, &uncleared, &RunEnd::Exited(EXIT_SUCCESS), &sent).unwrap_err();
-        assert!(err.contains("returned"), "{err}");
-        // L'ancien message d'échec pour une image revenue est interdit.
-        let error = format!(
-            "Silex boot menu\n  2. Silex test OS\n{ran}{returned}\n\
-             boot: error: cannot start Silex test OS\n> 2. Silex test OS\ninit: all checks passed\n"
-        );
-        assert!(
-            verdict(
-                &s,
-                &error,
-                &RunEnd::Exited(EXIT_SUCCESS),
-                &[0, error.len() - 9]
-            )
-            .is_err()
-        );
-    }
-
-    #[test]
     fn boot_scenario_forbids_a_truncated_memory_map() {
         let boot = named("boot");
         let out = "boot: test kernel\nsilex 1.2.3\nmemory: 200 MiB usable\nmemory: map truncated\n\
@@ -3867,46 +2737,11 @@ mod tests {
     }
 
     #[test]
-    fn wx_segment_scenario_expects_the_refusal_reason() {
-        let s = named("wx-segment");
-        assert_eq!(s.kernel_image, KernelImage::WritableExecutableSegment);
-        let out = format!("{WX_REFUSAL}\n{FAILED}");
-        assert!(verdict(&s, &out, &RunEnd::Matched, &[]).is_ok());
-        let bare = format!("boot: error: cannot map kernel\n{FAILED}");
-        assert!(verdict(&s, &bare, &RunEnd::Matched, &[]).is_err());
-        let booted = format!("{out}init: all checks passed\n");
-        assert!(verdict(&s, &booted, &RunEnd::Matched, &[]).is_err());
-    }
-
-    #[test]
-    fn lowhalf_segment_scenario_proves_the_loader_frees_its_pages() {
-        let s = named("lowhalf-segment");
-        assert_eq!(s.boot_features, ["selftest"]);
-        let refused = "boot: error: cannot map kernel: segment below kernel base\n";
-        let freed = format!("{refused}boot: freed\n{FAILED}");
-        assert!(verdict(&s, &freed, &RunEnd::Matched, &[]).is_ok());
-        // Le refus seul ne suffit plus : la libération doit être constatée.
-        let unfreed = format!("{refused}{FAILED}");
-        assert!(verdict(&s, &unfreed, &RunEnd::Matched, &[]).is_err());
-        let leaked = format!("{refused}boot: LEAKED 3 pages\nboot: freed\n{FAILED}");
-        let err = verdict(&s, &leaked, &RunEnd::Matched, &[]).unwrap_err();
-        assert!(err.contains("boot: LEAKED"), "{err}");
-        let overfreed = format!("{refused}boot: OVERFREED 2 pages\nboot: freed\n{FAILED}");
-        let err = verdict(&s, &overfreed, &RunEnd::Matched, &[]).unwrap_err();
-        assert!(err.contains("boot: OVERFREED"), "{err}");
-    }
-
-    #[test]
     fn only_the_selftest_scenarios_use_a_loader_feature() {
         for s in scenarios("1.2.3") {
             let expected: &[&str] = match s.name {
-                "lowhalf-segment" => &["selftest"],
-                "la57" => &["selftest-la57"],
-                "no-nx" => &["selftest-no-nx"],
-                "early-keys" => &["selftest-early-keys"],
                 "truncate" => &["selftest-truncate"],
                 "unmapped" => &["selftest-unmapped"],
-                "outside-physmap" => &["selftest", "selftest-outside-physmap"],
                 "acpi-reserved" => &["selftest-acpi-reserved"],
                 "bootimg-over-bootinfo" => &["selftest-bootimg-over-bootinfo"],
                 "bootimg-over-tables" => &["selftest-bootimg-over-tables"],
@@ -3914,23 +2749,6 @@ mod tests {
             };
             assert_eq!(s.boot_features, expected, "{}", s.name);
         }
-    }
-
-    #[test]
-    fn outside_physmap_scenario_expects_the_refusal_and_the_pages_freed() {
-        let s = named("outside-physmap");
-        assert_eq!(s.kernel_image, KernelImage::Built);
-        let refused =
-            "boot: error: cannot map kernel: kernel memory outside the physical mapping\n";
-        let freed = format!("{refused}boot: freed\n{FAILED}");
-        assert!(verdict(&s, &freed, &RunEnd::Matched, &[]).is_ok());
-        // Sans le refus, ou avec des pages perdues, ou un noyau démarré : échec.
-        let silent = format!("boot: freed\n{FAILED}");
-        assert!(verdict(&s, &silent, &RunEnd::Matched, &[]).is_err());
-        let leaked = format!("{refused}boot: LEAKED 1 pages\n{FAILED}");
-        assert!(verdict(&s, &leaked, &RunEnd::Matched, &[]).is_err());
-        let booted = format!("{freed}init: all checks passed\n");
-        assert!(verdict(&s, &booted, &RunEnd::Matched, &[]).is_err());
     }
 
     #[test]
@@ -3964,37 +2782,6 @@ mod tests {
         // Bornes propres : la mémoire décrite est réduite aux premières régions.
         let normal = out.replace("3 MiB", "249 MiB");
         assert!(verdict(&s, &normal, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_err());
-    }
-
-    #[test]
-    fn no_nx_scenario_expects_the_cpu_refusal() {
-        let s = named("no-nx");
-        assert_eq!(s.kernel_image, KernelImage::Built);
-        assert!(s.kernel_features.is_empty());
-        let out = format!("boot: error: unsupported CPU: no NX\n{FAILED}");
-        assert!(verdict(&s, &out, &RunEnd::Matched, &[]).is_ok());
-        // Le chargeur a accepté le processeur : le noyau a démarré.
-        let booted = "silex 1.2.3\ninit: all checks passed\n";
-        assert!(verdict(&s, booted, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_err());
-        let both = format!("{out}init: all checks passed\n");
-        assert!(verdict(&s, &both, &RunEnd::Matched, &[]).is_err());
-        // Un autre refus ne prouve rien.
-        let other = format!("boot: error: unsupported paging mode\n{FAILED}");
-        assert!(verdict(&s, &other, &RunEnd::Matched, &[]).is_err());
-    }
-
-    #[test]
-    fn la57_scenario_expects_the_paging_mode_refusal() {
-        let s = named("la57");
-        assert_eq!(s.kernel_image, KernelImage::Built);
-        let out = format!("boot: error: unsupported paging mode\n{FAILED}");
-        assert!(verdict(&s, &out, &RunEnd::Matched, &[]).is_ok());
-        // Le chargeur a accepté la pagination : le noyau a démarré.
-        let booted = "silex 1.2.3\ninit: all checks passed\n";
-        assert!(verdict(&s, booted, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_err());
-        let both = format!("{out}init: all checks passed\n");
-        let err = verdict(&s, &both, &RunEnd::Matched, &[]).unwrap_err();
-        assert!(err.contains("init: all checks passed"), "{err}");
     }
 
     #[test]
@@ -4239,73 +3026,6 @@ mod tests {
         assert!(has_unexpected_panic("panic: x\n", &other));
     }
 
-    #[test]
-    fn chainload_scenario_forbids_boot_ok() {
-        let s = named("chainload");
-        assert_eq!(s.testos, Some(TESTOS));
-        assert_eq!(s.input, [Input::on(MENU_TITLE, "2")]);
-        let out = "Silex boot menu\n  2. Silex test OS\ntestos: started (options ok)\n\
-                   testos: on an MBR partition\n";
-        assert!(verdict(&s, out, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_ok());
-        let missing = out.replace("options ok", "options MISSING");
-        assert!(verdict(&s, &missing, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_err());
-        let gpt = out.replace("an MBR", "a GPT");
-        assert!(verdict(&s, &gpt, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_err());
-        let with_kernel = format!("{out}init: all checks passed\n");
-        let err = verdict(&s, &with_kernel, &RunEnd::Exited(EXIT_SUCCESS), &[]).unwrap_err();
-        assert!(err.contains("init: all checks passed"), "{err}");
-    }
-
-    #[test]
-    fn entry_form_scenarios_register_testos_differently_and_expect_its_start() {
-        for (name, feature, started) in [
-            (
-                "full-path",
-                "register-full-path",
-                "testos: started (options ok)",
-            ),
-            (
-                "file-only",
-                "register-file-only",
-                "testos: started (options ok)",
-            ),
-            (
-                "no-options",
-                "register-no-options",
-                "testos: started (no options)",
-            ),
-        ] {
-            let s = named(name);
-            assert_eq!(s.testos.map(|t| t.features), Some(&[feature][..]), "{name}");
-            assert_eq!(s.input, [Input::on(MENU_TITLE, "2")], "{name}");
-            let ok = RunEnd::Exited(EXIT_SUCCESS);
-            let out = format!(
-                "Silex boot menu\n  2. Silex test OS\n{started}\ntestos: on an MBR partition\n"
-            );
-            assert!(verdict(&s, &out, &ok, &[]).is_ok(), "{name}");
-            // Lancement manqué : Silex démarre à la place.
-            let failed = "Silex boot menu\n  2. Silex test OS\n\
-                          boot: error: cannot start Silex test OS\ninit: all checks passed\n";
-            assert!(verdict(&s, failed, &ok, &[]).is_err(), "{name}");
-        }
-        // Sans options : la ligne « options MISSING » (options reçues mais
-        // fausses) est refusée.
-        let s = named("no-options");
-        let wrong = "Silex boot menu\n  2. Silex test OS\ntestos: started (options MISSING)\n\
-                     testos: on an MBR partition\n";
-        assert!(verdict(&s, wrong, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_err());
-    }
-
-    #[test]
-    fn arrows_scenario_selects_the_second_line_with_the_down_arrow_and_enter() {
-        let s = named("arrows");
-        assert_eq!(s.input, [Input::on(MENU_TITLE, "\x1b[B\r")]);
-        assert_eq!(s.testos, Some(TESTOS));
-        let out = "Silex boot menu\n  2. Silex test OS\ntestos: started (options ok)\n\
-                   testos: on an MBR partition\n";
-        assert!(verdict(&s, out, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_ok());
-    }
-
     /// Lignes de `output` passées une à une au moniteur de `s` ; renvoie
     /// la décision prise après chacune.
     fn watched(s: &Scenario, output: &str) -> Vec<Watch> {
@@ -4319,7 +3039,7 @@ mod tests {
     #[test]
     fn a_forbidden_line_stops_every_kind_of_scenario_at_once() {
         // Sans code attendu : refus puis démarrage quand même.
-        let wx = named("wx-segment");
+        let wx = refusal();
         assert_eq!(
             watched(&wx, "BdsDxe: starting\ninit: all checks passed\n"),
             [Watch::Continue, Watch::Stop]
@@ -4340,8 +3060,8 @@ mod tests {
 
     #[test]
     fn met_expectations_start_a_grace_period_only_without_an_exit_code() {
-        let wx = named("wx-segment");
-        let out = format!("{WX_REFUSAL}\n{FIRMWARE_LOAD_FAILED} Boot0002: Load Error\nmore\n");
+        let wx = refusal();
+        let out = format!("{REFUSED}\n{RETURNED} Boot0002: Load Error\nmore\n");
         assert_eq!(
             watched(&wx, &out),
             [Watch::Continue, Watch::StopAfter(GRACE), Watch::Continue]
@@ -4356,11 +3076,27 @@ mod tests {
 
     #[test]
     fn the_monitor_follows_the_expectations_like_check_output() {
-        let wx = named("wx-segment");
+        let wx = refusal();
         // Dans le désordre : jamais satisfaites.
-        let out = format!("{FIRMWARE_LOAD_FAILED} Boot0002: Load Error\n{WX_REFUSAL}\n");
+        let out = format!("{RETURNED} Boot0002: Load Error\n{REFUSED}\n");
         assert!(check_output(&out, &wx.expects).is_err());
         assert!(watched(&wx, &out).iter().all(|w| *w == Watch::Continue));
+    }
+
+    const REFUSED: &str = "boot: error: bad ELF magic";
+    const RETURNED: &str = "BdsDxe: failed to start";
+
+    /// Scénario d'un refus sans code de sortie (le micrologiciel reprend la
+    /// main), comme ceux du chargeur, que Galet éprouve : deux attentes
+    /// dans l'ordre, démarrage du noyau interdit.
+    fn refusal() -> Scenario {
+        Scenario {
+            name: "refusal",
+            expects: vec![contains(REFUSED), contains(RETURNED)],
+            exit_code: None,
+            forbids: vec!["init: all checks passed"],
+            ..named("boot")
+        }
     }
 
     #[test]
@@ -4369,34 +3105,8 @@ mod tests {
     }
 
     #[test]
-    fn refusal_scenarios_wait_for_the_firmware_to_report_the_failure() {
-        for name in [
-            "corrupt-kernel",
-            "lowhalf-segment",
-            "wx-segment",
-            "la57",
-            "no-nx",
-        ] {
-            let s = named(name);
-            assert_eq!(s.exit_code, None, "{name}");
-            assert_eq!(
-                s.expects.last(),
-                Some(&contains(FIRMWARE_LOAD_FAILED)),
-                "{name}"
-            );
-            assert!(s.forbids.contains(&"init: all checks passed"), "{name}");
-        }
-        // Le refus seul, sans le retour du chargeur au micrologiciel : non.
-        let s = named("corrupt-kernel");
-        let refused = "boot: error: bad ELF magic\n";
-        assert!(verdict(&s, refused, &RunEnd::Matched, &[]).is_err());
-        let failed = format!("{refused}{FIRMWARE_LOAD_FAILED} Boot0002 \"x\": Load Error\n");
-        assert!(verdict(&s, &failed, &RunEnd::Matched, &[]).is_ok());
-    }
-
-    #[test]
     fn a_stopped_run_names_the_forbidden_text() {
-        let s = named("corrupt-kernel");
+        let s = refusal();
         let out = "boot: error: bad ELF magic\ninit: all checks passed\n";
         let err = verdict(&s, out, &RunEnd::Stopped, &[]).unwrap_err();
         assert!(
@@ -4407,60 +3117,8 @@ mod tests {
         let err = verdict(&s, out, &RunEnd::TimedOut, &[]).unwrap_err();
         assert!(err.contains("init: all checks passed"), "{err}");
         // Un arrêt immédiat sans texte interdit n'est jamais un succès.
-        let ok = format!("boot: error: bad ELF magic\n{FIRMWARE_LOAD_FAILED} x\n");
+        let ok = format!("{REFUSED}\n{RETURNED} x\n");
         assert!(verdict(&s, &ok, &RunEnd::Stopped, &[]).is_err());
-    }
-
-    #[test]
-    fn countdown_texts_are_the_loader_rendering() {
-        // Chaque seconde attendue par `menu-default` est la ligne que
-        // `render_countdown` écrit pour un menu neuf (Silex sélectionné).
-        let mut menu = basalte_bootmenu::Menu::new(2, MENU_TIMEOUT_TICKS);
-        let mut rendered = Vec::new();
-        while menu.seconds_left().is_some_and(|s| s > 0) {
-            let mut line = String::new();
-            basalte_bootmenu::render_countdown(&mut line, &menu).unwrap();
-            if rendered.last() != Some(&line) {
-                rendered.push(line);
-            }
-            let _ = menu.handle(basalte_bootmenu::Event::Tick);
-        }
-        let expected: Vec<String> = (1..=3)
-            .rev()
-            .map(|s| format!("{}\n", countdown_line(s)))
-            .collect();
-        assert_eq!(rendered, expected);
-        let s = named("menu-default");
-        for line in &expected {
-            assert!(s.expects.contains(&contains(line.trim_end())), "{line}");
-        }
-        // `max_count` des scénarios de retour compte ces lignes-là.
-        assert!(expected.iter().all(|l| l.starts_with(COUNTDOWN)));
-    }
-
-    #[test]
-    fn menu_default_scenario_registers_testos_without_input() {
-        let s = named("menu-default");
-        assert_eq!(s.testos, Some(TESTOS));
-        assert!(s.input.is_empty());
-        let out = "Silex boot menu\n  2. Silex test OS\nBooting 1 in 3 s - press a number\n\
-                   Booting 1 in 2 s - press a number\nBooting 1 in 1 s - press a number\ninit: all checks passed\n";
-        assert!(verdict(&s, out, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_ok());
-        // Le menu n'est pas réécrit en entier à chaque seconde.
-        let repeated = format!("Silex boot menu\n{out}");
-        assert!(verdict(&s, &repeated, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_err());
-        // Chaque seconde du compte à rebours est affichée, dans l'ordre.
-        for second in ["3", "2", "1"] {
-            let line = format!("Booting 1 in {second} s - press a number\n");
-            let missing = out.replace(&line, "");
-            let err = verdict(&s, &missing, &RunEnd::Exited(EXIT_SUCCESS), &[]).unwrap_err();
-            assert!(err.contains(&format!("Booting 1 in {second} s")), "{err}");
-        }
-        let swapped = out
-            .replace("in 2 s", "in X s")
-            .replace("in 1 s", "in 2 s")
-            .replace("in X s", "in 1 s");
-        assert!(verdict(&s, &swapped, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_err());
     }
 
     #[test]
@@ -4548,39 +3206,9 @@ mod tests {
     }
 
     #[test]
-    fn registration_requires_the_message_and_a_clean_exit() {
-        let ok = "testos: registered\n";
-        assert!(registration_verdict(ok, &RunEnd::Exited(EXIT_SUCCESS)).is_ok());
-        for (out, end) in [
-            ("", RunEnd::Exited(EXIT_SUCCESS)),
-            (ok, RunEnd::Exited(EXIT_FAILURE)),
-            (ok, RunEnd::TimedOut),
-            ("testos: started\n", RunEnd::Exited(EXIT_SUCCESS)),
-        ] {
-            let err = registration_verdict(out, &end).unwrap_err();
-            assert!(err.contains("inscription"), "{err}");
-        }
-    }
-
-    #[test]
-    fn lowhalf_segment_scenario_requires_the_reason() {
-        let s = named("lowhalf-segment");
-        assert_eq!(s.kernel_image, KernelImage::LowerHalfSegment);
-        let out = format!(
-            "boot: error: cannot map kernel: segment below kernel base\nboot: freed\n{FAILED}"
-        );
-        assert!(verdict(&s, &out, &RunEnd::Matched, &[]).is_ok());
-        let bare = format!("boot: error: cannot map kernel\nboot: freed\n{FAILED}");
-        assert!(verdict(&s, &bare, &RunEnd::Matched, &[]).is_err());
-    }
-
-    #[test]
     fn verdict_without_exit_code_accepts_a_match() {
-        let s = scenarios("1.2.3")
-            .into_iter()
-            .find(|s| s.name == "corrupt-kernel")
-            .unwrap();
-        let out = format!("boot: error: bad ELF magic\n{FAILED}");
+        let s = refusal();
+        let out = format!("{REFUSED}\n{RETURNED}");
         assert!(verdict(&s, &out, &RunEnd::Matched, &[]).is_ok());
         assert!(verdict(&s, "", &RunEnd::Matched, &[]).is_err());
     }

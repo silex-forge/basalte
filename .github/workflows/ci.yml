@@ -1,7 +1,9 @@
 # Intégration continue de Basalte : les étapes de `cargo xtask check`
 # réparties entre trois sortes de travaux parallèles — lints et tests de
 # l'hôte ; Miri, une étape par travail ; scénarios QEMU seuls sur leur
-# machine, puis le scénario lent et l'archive de la partition EFI.
+# machine, puis l'archive de la partition EFI. Le chargeur, Galet, vient
+# de son propre dépôt (révision de `galet.rev`) : ses lints, son Miri et ses
+# scénarios sont ceux de son intégration continue.
 #
 # Le dépôt est privé : les minutes sont comptées. Lints et QEMU tournent à
 # chaque poussée sur `main`, à chaque demande de fusion, aux tags `v*` et à
@@ -75,10 +77,6 @@ jobs:
         run: cargo run --locked --target-dir target -p xtask -- docs
       - name: clippy-kernel
         run: cargo clippy --locked --target-dir target -p basalte-kernel -p basalte-sys -p basalte-init -p basalte-dist-init --features basalte-kernel/bench --target x86_64-unknown-none -- -D warnings
-      - name: clippy-boot
-        run: cargo clippy --locked --target-dir target -p basalte-boot --target x86_64-unknown-uefi -- -D warnings
-      - name: clippy-testos
-        run: cargo clippy --locked --target-dir target -p basalte-testos --target x86_64-unknown-uefi -- -D warnings
 
   miri:
     name: ${{ matrix.name }}
@@ -103,8 +101,6 @@ jobs:
             command: 'cargo +$MIRI_TOOLCHAIN miri test --locked --target-dir target -p basalte-boot-info'
           - name: miri-bootimg
             command: 'cargo +$MIRI_TOOLCHAIN miri test --locked --target-dir target -p basalte-bootimg'
-          - name: miri-bootmenu
-            command: 'cargo +$MIRI_TOOLCHAIN miri test --locked --target-dir target -p basalte-bootmenu'
           - name: miri-cap
             command: 'cargo +$MIRI_TOOLCHAIN miri test --locked --target-dir target -p basalte-cap -- --exact --skip tests::protect_and_unmap_touch_at_most_512_entries_per_call_and_say_how_far --skip tests::a_deep_chain_of_processes_dies_without_recursion --skip tests::random_handle_operations_keep_every_list_consistent --skip tests::a_long_sparse_range_walks_at_most_512_tables_per_call --skip tests::interleaved_bucket_walks_keep_one_sorted_key_per_address_and_arrival_order --skip tests::object_destroy_empties_at_most_a_step_of_handles_and_the_work_list_the_rest --skip tests::destroying_a_process_with_many_handles_kills_it_at_once_and_revokes_by_steps --skip tests::random_interleavings_keep_notifications_waits_and_the_wheel_consistent --skip tests::random_interleavings_with_a_crowd_keep_held_bits_moving_to_live_waiters --skip tests::messages::random_exchanges_keep_queues_reply_slots_and_the_wheel_consistent --skip tests::messages::the_fast_path_leaves_every_state_as_the_slow_path_does'
           - name: miri-cap-protect
@@ -179,7 +175,7 @@ jobs:
         run: ${{ matrix.command }} </dev/null
 
   qemu:
-    name: scénarios QEMU, scénario lent, cargo xtask dist
+    name: scénarios QEMU, cargo xtask dist
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     # Arch Linux, comme la machine de développement : le QEMU d'Ubuntu
@@ -190,15 +186,49 @@ jobs:
       image: archlinux:latest
       options: --device /dev/kvm
     steps:
-      - name: Paquets (git, chaîne, QEMU, OVMF)
-        run: |
-          pacman -Syu --noconfirm --needed git base-devel rustup qemu-base edk2-ovmf
-          ls -l /usr/share/edk2/x64/OVMF_CODE.4m.fd /usr/share/edk2/x64/OVMF_VARS.4m.fd
-          qemu-system-x86_64 --version
+      # git avant actions/checkout : sans lui, la copie est téléchargée par
+      # l'API, sans `.git`, et `dist` ne peut pas vérifier l'arbre.
+      - name: git
+        run: pacman -Syu --noconfirm --needed git
 
       - uses: actions/checkout@v4
 
+      # Le conteneur tourne en root ; la copie appartient à l'utilisateur de
+      # la machine hébergée. actions/checkout ne déclare la copie sûre que le
+      # temps de son étape : ensuite git la tient pour « pas un dépôt » et
+      # `cargo xtask dist` refusait l'archive (« Not a git repository »).
+      # La commande de `dist` est rejouée ici : elle doit réussir.
+      - name: Dépôt lu par git
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          git diff --name-only --no-renames HEAD --
+          git log -1 --format='%H %ci'
+
+      # Les scénarios et `dist` construisent Galet, cloné depuis son dépôt
+      # (privé, ou pas encore sur GitHub) : sans clé de déploiement, la
+      # machine ne peut pas le lire. Injoignable : avertissement, et les
+      # étapes coûteuses (paquets, chaîne, scénarios, archive) sont sautées ;
+      # elles restent exigées en local par `check`.
+      - name: Galet joignable
+        id: galet
+        run: |
+          if git ls-remote https://github.com/yrbane/galet.git >/dev/null 2>&1; then
+            echo "BASALTE_GALET_SOURCE=https://github.com/yrbane/galet.git" >> "$GITHUB_ENV"
+            echo "reachable=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::Galet injoignable (dépôt privé ou absent, pas de clé de déploiement) : scénarios QEMU et cargo xtask dist sautés"
+            echo "reachable=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Paquets (chaîne, QEMU, OVMF)
+        if: steps.galet.outputs.reachable == 'true'
+        run: |
+          pacman -Syu --noconfirm --needed base-devel rustup qemu-base edk2-ovmf
+          ls -l /usr/share/edk2/x64/OVMF_CODE.4m.fd /usr/share/edk2/x64/OVMF_VARS.4m.fd
+          qemu-system-x86_64 --version
+
       - name: KVM s'il est offert, émulation sinon
+        if: steps.galet.outputs.reachable == 'true'
         # `xtask` emploie KVM si /dev/kvm s'ouvre en écriture ; sinon,
         # BASALTE_NO_KVM=1 rend l'émulation explicite dans le journal (les
         # bornes des bancs ne sont alors pas exigées).
@@ -212,11 +242,13 @@ jobs:
           fi
 
       - name: Chaîne Rust de rust-toolchain.toml
+        if: steps.galet.outputs.reachable == 'true'
         run: |
           rustup toolchain install
           rustup show
 
       - uses: actions/cache@v4
+        if: steps.galet.outputs.reachable == 'true'
         with:
           path: |
             ~/.cargo/registry
@@ -225,19 +257,17 @@ jobs:
           key: ${{ runner.os }}-qemu-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
 
       - name: qemu-test
+        if: steps.galet.outputs.reachable == 'true'
         run: cargo run --locked --target-dir target -p xtask -- test </dev/null
-
-      # Le seul scénario lent (environ 6 minutes, presque toutes à attendre),
-      # que `check` ne lance pas.
-      - name: scénario lent watchdog
-        run: cargo xtask test watchdog </dev/null
 
       # `dist` refuse un arbre de travail modifié : la copie du dépôt est
       # propre, `target/` est ignoré.
       - name: cargo xtask dist
+        if: steps.galet.outputs.reachable == 'true'
         run: cargo xtask dist
 
       - uses: actions/upload-artifact@v4
+        if: steps.galet.outputs.reachable == 'true'
         with:
           name: basalte-esp
           path: target/dist/basalte-*-esp.tar.gz
