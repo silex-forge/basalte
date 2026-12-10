@@ -75,13 +75,20 @@ pub fn switch_to(area: u64, fs_base: u64) {
         }
         LOADED.store(area, Ordering::Relaxed);
     }
+    trace_mark!(Xstate);
     clear_data_selectors();
+    trace_mark!(Selectors);
     // SAFETY: MSR d'architecture en mode long ; `fs_base` est canonique
     // (contrat), 0 l'est : `wrmsr` ne faute pas.
     unsafe {
         cpu::wrmsr(MSR_FS_BASE, fs_base);
+    }
+    trace_mark!(FsBase);
+    // SAFETY: comme ci-dessus ; 0 est canonique.
+    unsafe {
         cpu::wrmsr(MSR_KERNEL_GS_BASE, 0);
     }
+    trace_mark!(GsBase);
 }
 
 /// Sélecteurs `DS`, `ES`, `FS` et `GS` remis à zéro (relecture du jalon

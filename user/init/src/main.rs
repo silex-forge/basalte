@@ -1887,6 +1887,7 @@ fn bench_phase() -> ! {
     if process_kill(child).is_err() {
         fail(b"bench: FAILED (kill)\n");
     }
+    let round_trip = bench_round_trip();
     say_numbers(
         &[
             (b"bench: null call ", call),
@@ -1895,7 +1896,49 @@ fn bench_phase() -> ! {
         ],
         b" ns",
     );
+    say_numbers(&[(b"bench: ipc round trip ", round_trip)], b" ns");
     process_exit(0)
+}
+
+/// Mot que le serveur de `bench_round_trip` ajoute à chaque appel.
+const BENCH_STEP: u64 = 1;
+
+/// Serveur de `bench_round_trip` : répond à chaque appel le mot reçu plus
+/// [`BENCH_STEP`], 8 octets, sans poignée.
+extern "C" fn bench_server(ep: u64) -> ! {
+    let bad = || -> ! { fail(b"bench: FAILED (server)\n") };
+    let mut m = receive(ep, u64::MAX).unwrap_or_else(|_| bad());
+    loop {
+        m = reply_receive(ep, msg_info(8, 0), [m.words[0] + BENCH_STEP, 0, 0, 0])
+            .unwrap_or_else(|_| bad());
+    }
+}
+
+/// Aller-retour d'un message (`init` appelle, 8 octets sans poignée, un
+/// enfant de même bande en `reply_receive`), comme les autres mesures de
+/// `bench_phase` ; chaque réponse est contrôlée.
+fn bench_round_trip() -> u64 {
+    let bad = || -> ! { fail(b"bench: FAILED (round trip)\n") };
+    let ep = endpoint_create().unwrap_or_else(|_| bad());
+    let ended = notification_create().unwrap_or_else(|_| bad());
+    let (image, n) = image_segments();
+    let run = ChildRun {
+        entry: bench_server,
+        band: 0,
+        ep,
+        rights: Rights::RECEIVE,
+        threads: 1,
+    };
+    let (server, _owned) = message_child(&image[..n], ended, 1, run);
+    let mut word = 0;
+    let ns = bench_min(1, || match call(ep, msg_info(8, 0), [word, 0, 0, 0]) {
+        Ok(m) if m.words[0] == word + BENCH_STEP => word = m.words[0],
+        _ => bad(),
+    });
+    if process_kill(server).is_err() {
+        bad();
+    }
+    ns
 }
 
 /// Temps de processeur de la racine compté depuis le lancement de son

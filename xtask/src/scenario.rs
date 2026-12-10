@@ -131,6 +131,10 @@ pub const BENCH_LINE: Expect = Expect::NumbersIn(&[
     (" ns, thread switch ", 1, BENCH_MAX_SWITCH_NS),
     (" ns, process switch ", 1, BENCH_MAX_SWITCH_NS),
 ]);
+/// Ligne de `bench` : `bench: ipc round trip <n> ns` (aller-retour d'un
+/// message de 8 octets sans poignée vers un enfant en `reply_receive`).
+pub const BENCH_IPC_LINE: Expect =
+    Expect::NumbersIn(&[("bench: ipc round trip ", 1, BENCH_MAX_SWITCH_NS)]);
 /// Bornes larges des mesures de `bench` (avec ou sans KVM) : une mesure
 /// nulle ou absurde échoue ; les valeurs se lisent dans la sortie.
 pub const BENCH_MAX_CALL_NS: u64 = 100_000;
@@ -1120,10 +1124,27 @@ fn bench_scenario(
             SPEC_COST_LINE,
             contains(INIT_HELLO),
             BENCH_LINE,
+            BENCH_IPC_LINE,
         ],
         kernel_features: features,
         ..budget_scenario(name, features, kpti)
     }
+}
+
+/// Décomposition du coût d'un passage dans le noyau (fonctionnalité
+/// `bench-trace`) : les mesures de [`bench_scenario`], puis une ligne
+/// `trace:` par genre d'appel suivi (appel nul, `call`, `reply_receive`).
+fn bench_trace_scenario(
+    name: &'static str,
+    features: &'static [&'static str],
+    kpti: &'static str,
+) -> Scenario {
+    let mut s = bench_scenario(name, features, kpti);
+    s.purpose = "décomposition du coût d'un passage dans le noyau : appel nul, call, reply_receive";
+    for kind in ["null", "call", "reply_receive"] {
+        s.expects.push(Expect::Contains(format!("trace: {kind} ")));
+    }
+    s
 }
 
 fn contains(text: &str) -> Expect {
@@ -1781,6 +1802,12 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
             "bench-flat",
             &["bench", "test-kpti-off"],
             "cpu: kpti off (forced)",
+        ),
+        bench_trace_scenario("bench-trace", &["bench-trace"], KPTI_LINE),
+        bench_trace_scenario(
+            "bench-trace-kpti",
+            &["bench-trace", "test-kpti-on"],
+            "cpu: kpti on (",
         ),
         budget_scenario(
             "budget-flat",
@@ -2467,7 +2494,7 @@ mod tests {
     fn the_whole_suite_builds_each_distinct_variant_once() {
         let all = variants(&scenarios("1.2.3"));
         let count = |package| all.iter().filter(|v| v.package == package).count();
-        assert_eq!(count(Package::Kernel), 27);
+        assert_eq!(count(Package::Kernel), 29);
         assert_eq!(count(Package::Boot), 6);
     }
 
@@ -2517,6 +2544,8 @@ mod tests {
                 "bench",
                 "bench-kpti",
                 "bench-flat",
+                "bench-trace",
+                "bench-trace-kpti",
                 "budget-flat",
                 "big-memory",
                 "dist-boot",
@@ -2532,6 +2561,38 @@ mod tests {
         for s in scenarios("1.2.3") {
             assert!(!s.slow && s.timeout.is_none(), "{}", s.name);
         }
+    }
+
+    #[test]
+    fn bench_scenarios_measure_a_message_round_trip_and_trace_its_cost() {
+        assert!(BENCH_IPC_LINE.matches("bench: ipc round trip 1204 ns"));
+        assert!(!BENCH_IPC_LINE.matches("bench: ipc round trip 0 ns"));
+        assert!(!BENCH_IPC_LINE.matches(&format!(
+            "bench: ipc round trip {} ns",
+            BENCH_MAX_SWITCH_NS + 1
+        )));
+        for name in [
+            "bench",
+            "bench-kpti",
+            "bench-flat",
+            "bench-trace",
+            "bench-trace-kpti",
+        ] {
+            let s = named(name);
+            assert!(s.serial, "{name}");
+            assert!(s.expects.contains(&BENCH_IPC_LINE), "{name}");
+            let traced = name.starts_with("bench-trace");
+            assert_eq!(s.kernel_features.contains(&"bench-trace"), traced, "{name}");
+            for kind in ["null", "call", "reply_receive"] {
+                let line = Expect::Contains(format!("trace: {kind} "));
+                assert_eq!(s.expects.contains(&line), traced, "{name} {kind}");
+            }
+        }
+        assert!(
+            named("bench-trace-kpti")
+                .kernel_features
+                .contains(&"test-kpti-on")
+        );
     }
 
     #[test]

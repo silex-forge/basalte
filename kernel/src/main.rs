@@ -5,6 +5,15 @@
 
 extern crate alloc;
 
+/// Marque de la décomposition du coût d'un passage (fonctionnalité
+/// `bench-trace`, `bench::trace`) ; rien sans elle.
+macro_rules! trace_mark {
+    ($seg:ident) => {
+        #[cfg(feature = "bench-trace")]
+        $crate::bench::trace::mark($crate::bench::trace::Seg::$seg);
+    };
+}
+
 mod apic;
 #[cfg(feature = "bench")]
 mod bench;
@@ -191,7 +200,10 @@ pub extern "sysv64" fn _start(boot_info: *const BootInfo) -> ! {
     #[cfg(feature = "selftest-quota")]
     objects::quota_exhaust(tsc_hz);
     match userinit::run(start_tsc, tsc_hz) {
-        dispatch::Exit::Code(0) => {}
+        dispatch::Exit::Code(0) => {
+            #[cfg(feature = "bench-trace")]
+            bench::trace::report(tsc_hz);
+        }
         dispatch::Exit::Code(code) => {
             println!("kernel: init exited (code {code:#x})");
             exit_qemu(ExitCode::Failure)

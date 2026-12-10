@@ -819,6 +819,7 @@ unsafe fn prepare_exit(frame: *mut TrapFrame) {
     }
     set_frame(frame);
     prepare_views();
+    trace_mark!(Views);
     barrier_on_space_change();
 }
 
@@ -838,6 +839,8 @@ static IBPB_ON: AtomicBool = AtomicBool::new(false);
 fn barrier_on_space_change() {
     let root = takeover::active_root().as_u64();
     if LAST_SPACE.swap(root, Ordering::Relaxed) == root {
+        #[cfg(feature = "bench-trace")]
+        crate::bench::trace::end(crate::bench::trace::Seg::Ibpb);
         return;
     }
     SPACE_CHANGES.fetch_add(1, Ordering::Relaxed);
@@ -846,7 +849,10 @@ fn barrier_on_space_change() {
         // ne change aucun état visible du noyau.
         unsafe { cpu::wrmsr(MSR_PRED_CMD, 1) };
     }
+    trace_mark!(Ibpb);
     fill_return_buffer();
+    #[cfg(feature = "bench-trace")]
+    crate::bench::trace::end(crate::bench::trace::Seg::Rsb);
 }
 
 /// Remplit les 32 entrées du RSB d'adresses de retour qui mènent à `int3`

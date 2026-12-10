@@ -309,8 +309,9 @@ fn clippy_kernel_step(target_dir: &Path) -> Step {
             crate::changed::USER_INIT,
             crate::changed::USER_DIST_INIT,
         ],
-        // Le module des mesures n'existe qu'avec `bench`, inerte sinon.
-        &["basalte-kernel/bench"],
+        // Le module des mesures et sa décomposition n'existent qu'avec
+        // `bench-trace` (qui implique `bench`), inertes sinon.
+        &["basalte-kernel/bench-trace"],
         "x86_64-unknown-none",
         target_dir,
     )

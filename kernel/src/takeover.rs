@@ -55,6 +55,7 @@ pub fn active_root() -> PhysAddr {
 pub fn load_space(root: PhysAddr) {
     let value = crate::pcid::load_value(root.as_u64());
     crate::pcid::note_kernel_load(value);
+    trace_mark!(Pcid);
     // SAFETY: comme `load_root` ; les bits bas sont un PCID de 1 à 8
     // (`CR4.PCIDE` levé) ou nuls, le bit 63 est `NOFLUSH` (PCID levé
     // seulement), jamais rangé dans `CR3`.

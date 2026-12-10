@@ -87,6 +87,12 @@ selftest-nmi = ["test-build"]
 # cost …` (1 000 fois chaque primitive) ; `init` reçoit `rdi` = 2 et ne
 # fait que mesurer l'appel nul et les changements de fil et de processus.
 bench = ["test-build"]
+# Décomposition du coût d'un passage dans le noyau (scénario `bench-trace`) :
+# marques TSC le long du chemin de l'appel nul, de `call` et de
+# `reply_receive`, puis une ligne `trace: …` par genre après la fin
+# d'`init`. Chaque marque coûte un `lfence; rdtsc` : les mesures `bench:` de
+# ce noyau sont gonflées d'autant.
+bench-trace = ["bench", "test-build"]
 # Isolation des tables du noyau imposée (`test-kpti-on`) ou retirée
 # (`test-kpti-off`) quel que soit le processeur (scénarios `kpti-*`) ;
 # ligne `cpu: kpti … (forced)`. Refusées par `cargo xtask dist`.

@@ -6,6 +6,15 @@
 > variables `SILEX_*` et l'archive `silex-<version>-esp.tar.gz`, devenues
 > `basalte-*`, `BASALTE_*` et `basalte-<version>-esp.tar.gz`.
 
+## 0.5.18 — 2026-12-10 · « Aller-retour mesuré et décomposé »
+
+- Jalon 1.6, partie C, étape 1 : instrumenter avant d'optimiser. `init` (fonctionnalité `bench`) mesure aussi l'aller-retour d'un message : il appelle (8 octets, sans poignée) un enfant de même bande en `reply_receive`, qui répond le mot reçu plus 1, contrôlé à chaque retour ; ligne `bench: ipc round trip <n> ns` (minimum de dix tranches de 1 000 appels, comme les autres mesures), exigée par les scénarios `bench*` (`BENCH_IPC_LINE`).
+- Nouvelle fonctionnalité du noyau `bench-trace` (implique `bench`) : des marques `lfence; rdtsc` le long du chemin d'un passage (répartiteur, verrou, service, mise en attente, bascule, `CR3`, état étendu, sélecteurs, `FS_BASE`, `KERNEL_GS_BASE`, vues, IBPB, RSB) cumulent le temps de chaque segment pour l'appel nul, `call` et `reply_receive` ; après la fin d'`init`, `trace: mark …` (prix d'une marque, compris dans chaque segment), `trace: cost …` (`rdtsc` avec et sans `lfence`, `rdmsr` et `wrmsr` de `FS_BASE` et `KERNEL_GS_BASE`) et une ligne `trace: <genre> …` par genre. Rien n'est compilé sans la fonctionnalité (macro `trace_mark!`).
+- Scénarios `bench-trace` et `bench-trace-kpti` (46 scénarios ; seuls sur le banc) ; tests xtask écrits d'abord. `clippy-kernel` (et l'intégration continue) compile désormais avec `bench-trace`, qui couvre aussi `bench`.
+- `cargo xtask test` montre sous la ligne d'un scénario réussi ses lignes de mesure (`spec: cost`, `bench:`, `trace:`, `ipc:`), décalées de deux espaces : les chiffres se lisent sans relancer QEMU à la main.
+- Relevé (KVM, Intel Core Ultra 9 285H, profil d'énergie « quiet » sur batterie, QEMU sur un cœur rapide fixé, autres agents sur les cœurs 8 à 15, charge 9) : aller-retour 2 692 à 2 710 ns sans isolation des tables (`bench`, `bench-flat`), 3 392 ns isolé ; appel nul 210 à 214 ns ; IBPB 237 ns. Ce profil d'énergie ralentit tout d'un facteur 2,2 environ par rapport aux relevés précédents (appel nul 93 ns en 0.4.54, aller-retour 1 204 ns en 0.5.10) : les chiffres d'un même jour se comparent entre eux. Décomposition d'un passage `call` (marque de 45,7 ns retirée de chaque segment) : IBPB 257 ns, verrou et temps compté 101 ns, service 204 ns, `CR3` 123 ns, état étendu 123 ns, `FS_BASE` 107 ns, `KERNEL_GS_BASE` 93 ns, préparatifs 55 ns, PCID 42 ns, RSB 30 ns, entrée 36 ns, mise en attente 22 ns.
+- Manuels de référence, développeur et administrateur.
+
 ## 0.5.17 — 2026-12-10 · « Miri plus court : états comparés, projections à part »
 
 - Jalon 1.6, partie B. Mesure d'abord (horloge virtuelle de Miri, 20 pas) : dans le test différentiel du chemin rapide, `state_digest` prenait 78 % du temps (empreinte mot à mot de la mémoire simulée ≈ 3,7 s par pas, écriture en texte des deux roues de 256 cases ≈ 1,5 s), les invariants 2 %.

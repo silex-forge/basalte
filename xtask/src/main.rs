@@ -430,7 +430,7 @@ fn run_scenario(
     scenario: &Scenario,
     artifacts: &Artifacts,
     timeout: Duration,
-) -> Result<(), String> {
+) -> Result<Vec<String>, String> {
     let target = build::target_dir();
     let firmware =
         firmware(settings, scenario_vars_file(&target, scenario)).map_err(|e| e.to_string())?;
@@ -473,6 +473,7 @@ fn run_scenario(
         .and_then(|()| check_wall(scenario, &output, &stamps))
         .and_then(|()| check_costs(scenario, &output, kvm_enabled(settings)))
         .and_then(|()| check_bench(scenario, &output, kvm_enabled(settings)))
+        .map(|()| measure_lines(&output))
         .map_err(|reason| failure_report(&reason, end, &output, timeout))
 }
 
@@ -493,13 +494,36 @@ fn test(args: &[String]) -> ExitCode {
 
 /// Ligne de résultat du scénario `name`, avec sa durée `elapsed`
 /// (compilations, inscription et exécution vérifiée comprises) :
-/// `scénario <nom> ... ok (<durée>)`, ou `… FAILED (<durée>) : <raison>`.
-fn scenario_line(name: &str, result: &Result<(), String>, elapsed: Duration) -> String {
+/// `scénario <nom> ... ok (<durée>)`, suivie des lignes de mesure du
+/// scénario réussi ([`measure_lines`]), chacune décalée de deux espaces ;
+/// ou `… FAILED (<durée>) : <raison>`.
+fn scenario_line(name: &str, result: &Result<Vec<String>, String>, elapsed: Duration) -> String {
     let elapsed = timing::seconds(elapsed);
     match result {
-        Ok(()) => format!("scénario {name} ... ok ({elapsed})"),
+        Ok(measures) => {
+            let mut line = format!("scénario {name} ... ok ({elapsed})");
+            for measure in measures {
+                line.push_str("\n  ");
+                line.push_str(measure);
+            }
+            line
+        }
         Err(reason) => format!("scénario {name} ... FAILED ({elapsed}) : {reason}"),
     }
+}
+
+/// Débuts des lignes de mesure qu'un scénario réussi montre sous sa ligne :
+/// coût des primitives, mesures d'`init`, décomposition du noyau,
+/// aller-retour des messages.
+const MEASURE_PREFIXES: [&str; 4] = ["spec: cost ", "bench: ", "trace: ", "ipc: "];
+
+/// Lignes de mesure de la sortie `output`, dans leur ordre.
+fn measure_lines(output: &str) -> Vec<String> {
+    output
+        .lines()
+        .filter(|line| MEASURE_PREFIXES.iter().any(|p| line.starts_with(p)))
+        .map(str::to_string)
+        .collect()
 }
 
 /// Exécute `selected` sans s'arrêter au premier échec, `jobs` scénarios
@@ -1013,12 +1037,35 @@ mod tests {
     fn each_scenario_line_gives_its_duration() {
         let elapsed = Duration::from_millis(2_340);
         assert_eq!(
-            scenario_line("boot", &Ok(()), elapsed),
+            scenario_line("boot", &Ok(Vec::new()), elapsed),
             "scénario boot ... ok (2,4 s)"
         );
         assert_eq!(
             scenario_line("panic", &Err("délai dépassé".to_string()), elapsed),
             "scénario panic ... FAILED (2,4 s) : délai dépassé"
+        );
+    }
+
+    #[test]
+    fn a_measuring_scenario_shows_its_measures_under_its_line() {
+        let output = "tsc: 2 GHz\nspec: cost ibpb 101 ns, verw 5 ns, cr3 61 ns, ibrs absent\n\
+                      init: started\nbench: null call 93 ns, thread switch 348 ns\n\
+                      trace: call entry 10 ns\nipc: round trip 900 ns\nnot bench: x\n";
+        let lines = measure_lines(output);
+        assert_eq!(
+            lines,
+            [
+                "spec: cost ibpb 101 ns, verw 5 ns, cr3 61 ns, ibrs absent",
+                "bench: null call 93 ns, thread switch 348 ns",
+                "trace: call entry 10 ns",
+                "ipc: round trip 900 ns",
+            ]
+        );
+        assert_eq!(
+            scenario_line("bench", &Ok(lines), Duration::from_millis(2_340)),
+            "scénario bench ... ok (2,4 s)\n  spec: cost ibpb 101 ns, verw 5 ns, cr3 61 ns, \
+             ibrs absent\n  bench: null call 93 ns, thread switch 348 ns\n  trace: call entry \
+             10 ns\n  ipc: round trip 900 ns"
         );
     }
 

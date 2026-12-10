@@ -106,6 +106,8 @@ pub fn user_entry(frame: *mut TrapFrame) -> ! {
     // le chemin d'entrée vient de la remplir, et rien d'autre ne la
     // désigne pendant cette entrée (un cœur, interruptions masquées).
     let f = unsafe { &mut *frame };
+    #[cfg(feature = "bench-trace")]
+    crate::bench::trace::begin(f.vector == SYSCALL_VECTOR, f.rax);
     let interrupted = f.vector < 256 && trap::interrupt(trap::kind_of(f.vector as u8));
     if CURRENT.lock().is_none() {
         usertest::entered(f, interrupted)
@@ -118,6 +120,7 @@ pub fn user_entry(frame: *mut TrapFrame) -> ! {
     }
     ensure_alive();
     if f.vector == SYSCALL_VECTOR {
+        trace_mark!(Entry);
         syscall(f)
     }
     if f.vector < 32 {
@@ -269,6 +272,8 @@ fn report_rest() {
 /// prêt, le cœur finit ce démontage par pas, puis se repose et sert les
 /// échéances à chaque interruption.
 fn run_next(mut guard: Guard) -> ! {
+    #[cfg(feature = "bench-trace")]
+    crate::bench::trace::slow();
     let next = loop {
         let k = guard.as_mut().expect("entry: kernel not initialised");
         let more = k.serve_tick(CPU, now_tick());
@@ -294,6 +299,7 @@ fn run_next(mut guard: Guard) -> ! {
         idle();
         guard = objects::KERNEL.lock();
     };
+    trace_mark!(Elect);
     switch_thread(guard, next)
 }
 
@@ -328,9 +334,11 @@ fn switch_thread(mut guard: Guard, next: ThreadRef) -> ! {
     }
     RUN_TSC.store(cpu::rdtsc(), Ordering::Relaxed);
     drop(guard);
+    trace_mark!(Switch);
     if takeover::active_root().as_u64() != space {
         takeover::load_space(PhysAddr::new(space));
     }
+    trace_mark!(Cr3);
     context::switch_to(area, fs_base);
     // SAFETY: le cadre est dans l'enregistrement du fil élu, que sa
     // référence (celle du fil courant) tient vivant ; rempli par sa
@@ -412,7 +420,9 @@ fn block(mut guard: Guard, b: Blocker) -> ! {
     let k = guard.as_mut().expect("entry: kernel not initialised");
     let t = CURRENT.lock().take().expect("entry: no current thread");
     k.thread_block(CPU, t, b);
-    match k.thread_direct(CPU) {
+    let direct = k.thread_direct(CPU);
+    trace_mark!(Block);
+    match direct {
         Some(next) => switch_thread(guard, next),
         None => run_next(guard),
     }
@@ -429,6 +439,7 @@ fn syscall(f: &mut TrapFrame) -> ! {
     charge(k, t);
     let caller = k.thread_process(t);
     let mut again = false;
+    trace_mark!(Lock);
     let result = match call {
         Some(Syscall::ProcessExit) => {
             k.put(caller);
@@ -507,6 +518,7 @@ fn syscall(f: &mut TrapFrame) -> ! {
         // dans son cadre tant qu'il attend.
         Some(Syscall::Call) => match k.sys_call(&caller, CPU, t, f.rdi, message_in(f)) {
             Ok(b) => {
+                trace_mark!(Service);
                 k.put(caller);
                 drop(current);
                 block(guard, b)
@@ -525,6 +537,7 @@ fn syscall(f: &mut TrapFrame) -> ! {
                     Ok(label)
                 }
                 Ok(Received::Block(b)) => {
+                    trace_mark!(Service);
                     k.put(caller);
                     drop(current);
                     block(guard, b)
@@ -584,6 +597,7 @@ fn syscall(f: &mut TrapFrame) -> ! {
         Some(Syscall::InterruptTrigger) => Err(Error::UnknownSyscall),
         None => Err(Error::UnknownSyscall),
     };
+    trace_mark!(Service);
     k.put(caller);
     if again {
         // Réception à refaire (l'appel le plus ancien n'a pas pu être
@@ -622,6 +636,7 @@ fn syscall(f: &mut TrapFrame) -> ! {
         }
         AfterCall::Resume => {
             drop(guard);
+            trace_mark!(After);
             resume(f)
         }
     }

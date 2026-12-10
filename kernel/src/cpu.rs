@@ -106,6 +106,20 @@ pub unsafe fn wrmsr(msr: u32, value: u64) {
     }
 }
 
+/// TSC lu sans `lfence` : la lecture peut passer avant des instructions
+/// précédentes encore en vol (comptes de temps, où quelques cycles
+/// d'imprécision ne changent rien).
+#[cfg(feature = "bench-trace")]
+pub fn rdtsc_unordered() -> u64 {
+    let (low, high): (u32, u32);
+    // SAFETY: `rdtsc` ne lit ni n'écrit la mémoire ; permis en anneau 0
+    // quel que soit `CR4.TSD`.
+    unsafe {
+        asm!("rdtsc", out("eax") low, out("edx") high, options(nomem, nostack, preserves_flags));
+    }
+    (u64::from(high) << 32) | u64::from(low)
+}
+
 /// Compteur d'horodatage (TSC). `lfence` avant `rdtsc` : la lecture n'est
 /// pas avancée avant les instructions qui la précèdent (SDM vol. 2B,
 /// `RDTSC`), ce que demandent les mesures encadrées de l'étalonnage.
