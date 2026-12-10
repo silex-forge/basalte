@@ -170,7 +170,7 @@ pub const fn tick_at_or_after(ns: u64) -> u64 {
 
 /// Roue des échéances d'un cœur : `WHEEL_SLOTS` cases d'un battement, fils
 /// chaînés (deux sens) dans la case de leur échéance modulo la taille.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Wheel {
     slots: [u64; WHEEL_SLOTS as usize],
     /// Dernier battement servi.

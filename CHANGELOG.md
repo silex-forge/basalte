@@ -6,6 +6,15 @@
 > variables `SILEX_*` et l'archive `silex-<version>-esp.tar.gz`, devenues
 > `basalte-*`, `BASALTE_*` et `basalte-<version>-esp.tar.gz`.
 
+## 0.5.17 — 2026-12-10 · « Miri plus court : états comparés, projections à part »
+
+- Jalon 1.6, partie B. Mesure d'abord (horloge virtuelle de Miri, 20 pas) : dans le test différentiel du chemin rapide, `state_digest` prenait 78 % du temps (empreinte mot à mot de la mémoire simulée ≈ 3,7 s par pas, écriture en texte des deux roues de 256 cases ≈ 1,5 s), les invariants 2 %.
+- `basalte_slab::sim::SimMachine::snapshot` remplace `digest` : photographie (trames prises et leur contenu, ordre des trames libres, plages déclarées) comparée par `==`, faite de copies de blocs, primitives sous Miri ; sans collision possible. Test écrit d'abord (mot d'une trame prise, ordre des libres, plage déclarée, trame rendue).
+- Test différentiel : l'état comparé après chaque pas est une structure (`State` : mémoire, files, roues, horloges, listes du démontage, compte, fil courant, événements), mêmes champs qu'avant, comparée par égalité ; `basalte_sched::Wheel` dérive `PartialEq` et `Eq`. Même graine (15) et mêmes 100 pas sous Miri. Mutation tuée : valeur d'attente faussée sur le seul passage direct → « états différents au pas 153 ».
+- `miri-cap-fastpath` : environ 1 300 s virtuelles de Miri ramenées à 410 s (361 s réelles, seul, sur 8 cœurs chargés).
+- `miri-cap` mesurée test par test (`--report-time`, 2 263 s en série) : `unmap_cuts_at_its_stop_not_at_the_end_of_the_range`, qui remplit la table des 4 096 projections, en prenait 585 s ; il a sa propre étape `miri-cap-unmap` (`MIRI_ALONE`, intégration continue comprise ; test xtask du workflow rouge d'abord).
+- Manuels administrateur, référence et développeur.
+
 ## 0.5.16 — 2026-12-10 · « Le chargeur part dans Galet »
 
 - `boot/` (chargeur UEFI), `lib/bootmenu` et `test/testos` quittent Basalte : ils forment Galet, dépôt à part (historique conservé, version 0.1.0, crates `galet`, `galet-bootmenu`, `galet-testos`). Le protocole de démarrage reste défini ici (`basalte-arch`, `basalte-boot-info`, `basalte-elf`, `basalte-paging`, `basalte-tsc`) ; Galet en dépend par une révision git épinglée.

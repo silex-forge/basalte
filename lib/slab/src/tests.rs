@@ -207,3 +207,44 @@ fn the_simulated_machine_zeroes_one_page_and_nothing_else() {
         .collect();
     assert_eq!(got, [1, 0, 0, 4]);
 }
+
+#[test]
+fn the_snapshot_sees_frame_words_free_order_and_declared_ranges() {
+    // Deux machines menées par les mêmes opérations : même photographie.
+    let run = |second_word: u64, swap_frees: bool, extra: u64| {
+        let mut m = SimMachine::new(4);
+        m.add_ram(0x1000, 0x2000);
+        let a = m.alloc_frame().unwrap();
+        let b = m.alloc_frame().unwrap();
+        let c = m.alloc_frame().unwrap();
+        m.write(a + 8, 7);
+        m.write(a + 16, second_word);
+        m.write(0x1008, extra);
+        if swap_frees {
+            m.free_frame(c);
+            m.free_frame(b);
+        } else {
+            m.free_frame(b);
+            m.free_frame(c);
+        }
+        m.snapshot()
+    };
+    let base = run(9, false, 3);
+    assert!(base == run(9, false, 3));
+    // Un mot d'une trame prise, l'ordre des trames libres, un mot d'une
+    // plage déclarée : chacun change la photographie.
+    assert!(base != run(10, false, 3));
+    assert!(base != run(9, true, 3));
+    assert!(base != run(9, false, 4));
+    // Le contenu d'une trame rendue n'est plus de l'état visible.
+    let mut m = SimMachine::new(2);
+    let a = m.alloc_frame().unwrap();
+    let before = m.snapshot();
+    m.write(a, 5);
+    assert!(before != m.snapshot());
+    m.free_frame(a);
+    let mut n = SimMachine::new(2);
+    let b = n.alloc_frame().unwrap();
+    n.free_frame(b);
+    assert!(m.snapshot() == n.snapshot());
+}

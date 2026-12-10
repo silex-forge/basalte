@@ -1366,7 +1366,7 @@ fn exchange_thread(k: &mut Kernel<TestMachine>, root: &ProcessRef, party: &Party
 /// Conduite d'une séquence d'échanges : `eager`, le fil qui se met en
 /// attente est aussitôt remplacé, comme par le répartiteur (passage direct
 /// si `fast` le permet, sinon élection) ; sinon l'élection est un pas tiré
-/// au hasard. `trace` : empreinte de l'état après chaque pas.
+/// au hasard. `trace` : état photographié après chaque pas.
 #[derive(Clone, Copy)]
 pub(super) struct Mode {
     pub(super) eager: bool,
@@ -1443,28 +1443,42 @@ fn elect_now(
     next
 }
 
-/// Empreinte de l'état du noyau : mémoire simulée, files d'exécution,
-/// roues, horloges, listes du démontage, fil courant.
-fn state_digest(k: &Kernel<TestMachine>, current: Option<&ThreadRef>) -> u64 {
-    let parts = std::format!(
-        "{:?} {:?} {:?} {:?} {:?} {:?} {:?} {:?} {:?} {:?}",
-        k.queues[0].parts(),
-        k.wheels[0],
-        k.group_wheels[0],
-        k.ticks,
-        (k.reaping, k.reaping_tail, k.dying, k.dying_tail),
-        (k.revoking, k.revoking_tail, k.reap_turn, k.reap_steps),
-        (k.closing, k.closing_tail, k.late_set_asides),
-        k.outstanding(),
-        current.map(|t| t.0),
-        k.machine.events.len(),
-    );
-    let mut h = k.machine.sim.digest();
-    for b in parts.bytes() {
-        h ^= u64::from(b);
-        h = h.wrapping_mul(0x0100_0000_01B3);
+/// Listes d'un cœur, par cœur.
+type PerCpu = [u64; CPUS];
+
+/// État du noyau comparé par le test différentiel : mémoire simulée,
+/// files d'exécution, roues, horloges, listes du démontage, fil courant.
+/// Comparé par `==` : sous Miri, une empreinte mot à mot de la mémoire et
+/// l'écriture en texte des deux roues (256 cases chacune) coûtaient à
+/// chaque pas plus que le pas lui-même.
+#[derive(PartialEq)]
+struct State {
+    memory: basalte_slab::sim::Snapshot,
+    queues: ([u64; basalte_sched::BANDS], [u64; basalte_sched::BANDS]),
+    wheels: (basalte_sched::Wheel, basalte_sched::Wheel),
+    ticks: PerCpu,
+    reaping: (PerCpu, PerCpu, PerCpu, PerCpu),
+    revoking: (PerCpu, PerCpu, [u8; CPUS], PerCpu),
+    closing: (PerCpu, PerCpu, PerCpu),
+    outstanding: u64,
+    current: Option<u64>,
+    events: usize,
+}
+
+/// [`State`] de `k`, `current` étant le fil courant.
+fn state(k: &Kernel<TestMachine>, current: Option<&ThreadRef>) -> State {
+    State {
+        memory: k.machine.sim.snapshot(),
+        queues: k.queues[0].parts(),
+        wheels: (k.wheels[0].clone(), k.group_wheels[0].clone()),
+        ticks: k.ticks,
+        reaping: (k.reaping, k.reaping_tail, k.dying, k.dying_tail),
+        revoking: (k.revoking, k.revoking_tail, k.reap_turn, k.reap_steps),
+        closing: (k.closing, k.closing_tail, k.late_set_asides),
+        outstanding: k.outstanding(),
+        current: current.map(|t| t.0),
+        events: k.machine.events.len(),
     }
-    h
 }
 
 /// Une séquence aléatoire d'échanges (graine `seed`, `steps` pas) entre la
@@ -1480,7 +1494,7 @@ fn state_digest(k: &Kernel<TestMachine>, current: Option<&ThreadRef>) -> u64 {
 /// dans ses octets ; chaque serveur la renvoie en `mr0` de sa réponse :
 /// une réponse reçue par un autre fil que son appelant est vue. Invariants
 /// après chaque pas, puis tout est défait.
-fn exchange(seed: u64, steps: usize, mode: Mode) -> (Seen, Vec<u64>) {
+fn exchange(seed: u64, steps: usize, mode: Mode) -> (Seen, Vec<State>) {
     let mut k = kernel(4096);
     k.set_fast_path(mode.fast);
     let mut trace = Vec::new();
@@ -1740,7 +1754,7 @@ fn exchange(seed: u64, steps: usize, mode: Mode) -> (Seen, Vec<u64>) {
         assert_eq!(k.finish_refusals(), 0, "fil fini deux fois");
         assert_eq!(k.direct[0], 0, "passage direct non suivi");
         if mode.trace {
-            trace.push(state_digest(&k, current.as_ref()));
+            trace.push(state(&k, current.as_ref()));
         }
     }
     // Défait : enfants tués, `Endpoint` détruites (attentes congédiées),
@@ -1776,7 +1790,7 @@ fn exchange(seed: u64, steps: usize, mode: Mode) -> (Seen, Vec<u64>) {
     settle(&mut k);
     check(&k, &[&root]);
     if mode.trace {
-        trace.push(state_digest(&k, None));
+        trace.push(state(&k, None));
     }
     k.put(root);
     (seen, trace)

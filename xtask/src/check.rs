@@ -228,6 +228,13 @@ pub const MIRI_ALONE: &[MiriAlone] = &[
         test: "tests::messages::the_fast_path_leaves_every_state_as_the_slow_path_does",
         label: "fastpath",
     },
+    // Remplit la table des projections (4 096) : 585 s des 2 263 s de
+    // `miri-cap` mesurées seules et en série (0.5.17).
+    MiriAlone {
+        dir: "cap",
+        test: "tests::unmap_cuts_at_its_stop_not_at_the_end_of_the_range",
+        label: "unmap",
+    },
 ];
 
 /// Étapes Miri : une par paquet, `miri-<dossier>` (`basalte-` ôté), chacune

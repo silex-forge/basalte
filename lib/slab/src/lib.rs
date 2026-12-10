@@ -191,6 +191,16 @@ pub mod sim {
     /// Première trame simulée.
     pub const FIRST_FRAME: u64 = 0x10_0000;
 
+    /// État visible d'une [`SimMachine`], rendu par
+    /// [`SimMachine::snapshot`] : seule l'égalité compte.
+    #[derive(PartialEq, Eq)]
+    pub struct Snapshot {
+        taken: Vec<usize>,
+        contents: Vec<u64>,
+        free: Vec<u64>,
+        extra: Vec<(u64, u64)>,
+    }
+
     /// Machine simulée : les trames sont un tableau de mots (rapide sous
     /// Miri) ; les plages déclarées par [`SimMachine::add_ram`] vont dans
     /// une table à part.
@@ -267,29 +277,26 @@ pub mod sim {
             Some(first)
         }
 
-        /// Empreinte (FNV-1a) de l'état visible : contenu de chaque trame
-        /// prise, ordre des trames libres, mots des plages déclarées. Deux
-        /// machines menées par les mêmes opérations ont la même ; une
-        /// écriture de plus ou de moins la change (sauf collision).
-        pub fn digest(&self) -> u64 {
-            let mut h = 0xCBF2_9CE4_8422_2325u64;
-            let mut eat = |x: u64| {
-                h ^= x;
-                h = h.wrapping_mul(0x0100_0000_01B3);
-            };
+        /// Photographie de l'état visible : contenu de chaque trame prise,
+        /// ordre des trames libres, mots des plages déclarées. Deux machines
+        /// menées par les mêmes opérations ont la même ; une écriture de
+        /// plus ou de moins la change. Copie de blocs comparée par `==`
+        /// (sans collision) : sous Miri, copies et comparaisons de blocs
+        /// sont des primitives, alors qu'une empreinte mot à mot y coûtait
+        /// près de 4 s par appel sur une machine de 4 096 trames.
+        pub fn snapshot(&self) -> Snapshot {
             let words = PAGE as usize / 8;
-            for (i, _) in self.taken.iter().enumerate().filter(|(_, t)| **t) {
-                eat(i as u64);
-                self.frames[i * words..(i + 1) * words]
-                    .iter()
-                    .for_each(|&w| eat(w));
+            let taken: Vec<usize> = (0..self.taken.len()).filter(|&i| self.taken[i]).collect();
+            let mut contents = Vec::with_capacity(taken.len() * words);
+            for &i in &taken {
+                contents.extend_from_slice(&self.frames[i * words..(i + 1) * words]);
             }
-            self.free.iter().for_each(|&f| eat(f));
-            self.extra.iter().for_each(|(&a, &w)| {
-                eat(a);
-                eat(w);
-            });
-            h
+            Snapshot {
+                taken,
+                contents,
+                free: self.free.clone(),
+                extra: self.extra.iter().map(|(&a, &w)| (a, w)).collect(),
+            }
         }
 
         fn frame_index(&self, addr: u64) -> Option<usize> {
