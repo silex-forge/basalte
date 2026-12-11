@@ -15,7 +15,7 @@
     <p class="brand">
       <a href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><path class="logo-stone" d="M5 22 10 9.5 20 6.5 26.5 14.5 23.5 25.5 11.5 27.5Z"/><path class="logo-spark" d="M25 1.5l1.3 3.4 3.4 1.3-3.4 1.3L25 10.9l-1.3-3.4-3.4-1.3 3.4-1.3z"/></svg>Basalte</a>
       <span class="sub">Manuel</span>
-      <span class="version">0.5.27</span>
+      <span class="version">0.6.0</span>
     </p>
     <nav class="site-nav" aria-label="Pages du manuel">
       <ul>
@@ -291,7 +291,7 @@ Booting 1 in 3 s - press a number</samp></pre>
           <li><strong>QEMU uniquement.</strong> Silex n'a jamais été démarré sur un ordinateur réel. Le menu de démarrage et le lancement des autres systèmes ne sont validés que sous QEMU avec OVMF.</li>
           <li><strong>Pas de Secure Boot.</strong> Le chargeur n'est pas signé : il ne démarre pas sur une machine où Secure Boot est actif.</li>
           <li><strong>Port série seulement.</strong> Après le passage au noyau, rien n'est dessiné à l'écran ; aucune touche n'est lue.</li>
-          <li><strong>Un seul programme, de test.</strong> Le noyau affiche ses lignes de démarrage, lance <code>init</code>, un programme de test qui éprouve processus, fils, ordonnanceur et protections en environ une seconde et écrit une ligne par vérification, puis arrête la machine. Il n'y a ni messages entre processus, ni fichiers, ni réseau, et un seul cœur est utilisé.</li>
+          <li><strong>Un seul programme, de test.</strong> Le noyau affiche ses lignes de démarrage, lance <code>init</code>, un programme de test qui éprouve processus, fils, ordonnanceur et protections en environ une seconde et écrit une ligne par vérification, puis arrête la machine. Ses processus s'échangent des messages et des poignées depuis le jalon 1.6, mais il n'y a ni fichiers, ni réseau, et un seul cœur est utilisé.</li>
           <li><strong>Pagination à 5 niveaux.</strong> Un micrologiciel qui l'a activée est refusé (<samp>boot: error: unsupported paging mode</samp>) : le chargeur ne construit que des tables à 4 niveaux. Ce refus est éprouvé par le scénario <code>la57</code> ; seule la lecture matérielle du registre <code>CR4</code> sur un micrologiciel réellement en 5 niveaux ne l'est pas.</li>
           <li><strong>Processeur sans NX.</strong> Un processeur qui n'offre pas le bit NX (par exemple désactivé dans le micrologiciel) est refusé avant toute allocation (<samp>boot: error: unsupported CPU: no NX</samp>) : le chargeur active ce bit avant de lancer le noyau. Ce refus est éprouvé par le scénario <code>no-nx</code> ; seule la lecture matérielle de <code>CPUID</code> sur un processeur sans NX ne l'est pas.</li>
           <li><strong>Processeur sans SMEP, SMAP ou XSAVE.</strong> Depuis 0.4.15, le noyau refuse aussi un processeur qui n'offre pas ces protections (<samp>panic: unsupported CPU: no SMAP</samp>, par exemple) : tout processeur Intel depuis 2014 et AMD depuis Zen les a.</li>
@@ -338,7 +338,7 @@ Booting 1 in 3 s - press a number</samp></pre>
             <caption>Les sept étapes du projet</caption>
             <thead><tr><th scope="col">Étape</th><th scope="col">Contenu</th><th scope="col">Ce qu'on verra à la fin</th><th scope="col">État</th></tr></thead>
             <tbody>
-              <tr><th scope="row">1</th><td>Noyau : mémoire, fils, messages, capacités</td><td>deux processus isolés qui s'échangent des messages</td><td><span class="state wip">en cours (jalons 1.1 à 1.5 faits)</span></td></tr>
+              <tr><th scope="row">1</th><td>Noyau : mémoire, fils, messages, capacités</td><td>deux processus isolés qui s'échangent des messages</td><td><span class="state wip">en cours (jalons 1.1 à 1.6 faits)</span></td></tr>
               <tr><th scope="row">2</th><td>Bus PCI et pilotes virtio (disque, écran, entrées)</td><td>une image à l'écran, clavier et tablette lus, disque lu et écrit</td><td><span class="state todo">à faire</span></td></tr>
               <tr><th scope="row">3</th><td>Système de fichiers, terminal ; autorisations et quotas (forme texte), localisation</td><td>un shell qui lit et écrit des fichiers, en français ou en anglais</td><td><span class="state todo">à faire</span></td></tr>
               <tr><th scope="row">4</th><td>Bibliothèque standard Rust sur Silex</td><td>un programme Rust ordinaire tourne sur Silex</td><td><span class="state todo">à faire</span></td></tr>
@@ -348,7 +348,7 @@ Booting 1 in 3 s - press a number</samp></pre>
             </tbody>
           </table>
         </div>
-        <p>La première étape est découpée en huit jalons, de l'outillage et du démarrage (1.1, fait) de la mémoire du noyau (1.2, fait) des exceptions, interruptions et minuterie (1.3, fait) et des objets du noyau et capacités (1.4, fait) jusqu'à la prise en charge de plusieurs cœurs (1.8) ; leur détail est dans le <a href="dev.html#jalons">guide du développeur</a>. Le matériel réel n'est envisagé qu'après la septième étape.</p>
+        <p>La première étape est découpée en huit jalons, de l'outillage et du démarrage (1.1, fait) de la mémoire du noyau (1.2, fait) des exceptions, interruptions et minuterie (1.3, fait) des objets du noyau et capacités (1.4, fait), des processus et de l'ordonnanceur (1.5, fait) et des messages (1.6, fait) jusqu'à la prise en charge de plusieurs cœurs (1.8) ; leur détail est dans le <a href="dev.html#jalons">guide du développeur</a>. Le matériel réel n'est envisagé qu'après la septième étape.</p>
         <h3 id="ce-qui-vient">Ce qui vient</h3>
         <aside class="callout planned" aria-label="Prévu">
           <p class="callout-title">Prévu — rien de ceci n'existe aujourd'hui</p>

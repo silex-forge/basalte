@@ -13,8 +13,8 @@
 use core::sync::atomic::{AtomicU64, Ordering};
 
 use basalte_abi::{
-    BUFFER_DEADLINE, BUFFER_HANDLES, BUFFER_RIGHTS, Error, INFO_DEADLINE, INFO_NOTIFICATION,
-    MESSAGE_MAX_BYTES, MESSAGE_MAX_HANDLES, Rights,
+    BUFFER_HANDLES, BUFFER_RIGHTS, Error, INFO_DEADLINE, INFO_NOTIFICATION, MESSAGE_MAX_BYTES,
+    MESSAGE_MAX_HANDLES, Rights,
 };
 
 // ---- Mot `info` ----
@@ -71,15 +71,6 @@ pub const NOTIFICATION_INFO: u64 = INFO_NOTIFICATION;
 
 // ---- Tampon de messages ----
 
-/// Lecture d'un `u64` petit-boutiste à `at` dans `page` (le tampon est une
-/// page entière : `at + 8 <= page.len()` pour toutes les zones figées).
-fn read_u64(page: &[u8], at: u64) -> u64 {
-    let at = at as usize;
-    let mut b = [0u8; 8];
-    b.copy_from_slice(&page[at..at + 8]);
-    u64::from_le_bytes(b)
-}
-
 /// Poignées à envoyer (zone 256 à 271, `[u32; 4]`) et masques de droits
 /// (zone 272 à 279, `[u16; 4]`) lus dans le tampon `page` de l'émetteur.
 /// À lire une seule fois puis valider la copie (copier puis valider, 4.3).
@@ -101,11 +92,6 @@ impl Outgoing {
         }
         out
     }
-}
-
-/// Échéance de `reply_receive` (octets 280 à 287 du tampon `page`).
-pub fn buffer_deadline(page: &[u8]) -> u64 {
-    read_u64(page, BUFFER_DEADLINE)
 }
 
 /// Inscrit les poignées installées chez le receveur (zone 256 à 271) ;

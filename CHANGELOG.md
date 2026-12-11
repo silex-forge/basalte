@@ -6,6 +6,18 @@
 > variables `SILEX_*` et l'archive `silex-<version>-esp.tar.gz`, devenues
 > `basalte-*`, `BASALTE_*` et `basalte-<version>-esp.tar.gz`.
 
+## 0.6.0 — 2026-12-11 · « Jalon 1.6 clos : les processus se parlent »
+
+- Jalon 1.6, tâche 8 : clôture. Tâches 1 à 7 livrées de 0.5.6 à 0.5.27 (messages, transfert de poignées, chemin rapide, `PeerClosed`, notifications liées et interruptions livrées, révocation par étiquette, banc `ipc-bench`) ; tâches 1 à 4 relues ; relecture finale indépendante à venir, le tag viendra après elle.
+- Guide du développeur : « Ce que le jalon 1.6 ajoute », nouvelle section « Messages et interruptions » avec la figure 8 (un appel et sa réponse par le chemin rapide), inventaire de ce qui reste dans le noyau (console COM1, son journal ; `debug_write` et `isa-debug-exit` en développement seulement ; IOAPIC masqué ; MADT et MCFG seules lues ; `init` seul chargé ; aucun pilote PCI) ; jalon 1.6 marqué fait.
+- Référence : section « Messages : mot `info`, tampon, erreurs » (bits du mot `info`, zones du tampon, erreurs par étape) ; `PeerClosed`, `TimedOut` et `NotSupported` décrits tels qu'ils sont servis (ils disaient « prévu »).
+- Conception (copie de Basalte) : précisions du jalon 1.6 en 4.2, chiffre mesuré en 4.3, appels 41 et 73 en 4.4, sortie de `boot` en 6.1, jalon fait en 6.2, obligations tenues en 6.3.
+- Accueil et guide de l'utilisateur : jalons 1.1 à 1.6 faits, ce que les messages permettent aujourd'hui.
+- README refait : état honnête (jalon clos, relecture finale à venir, cible manquée), ce qui rend le projet intéressant, messages et interruptions parmi ce qui fonctionne.
+- `basalte_msg::buffer_deadline` retiré : sans appelant (le noyau lit l'échéance de `reply_receive` dans la trame du tampon), comme le demandait la relecture du jalon (M7) ; le test des zones du tampon vérifie toujours que `write_installed` ne touche pas l'échéance.
+- Guide du développeur : mesure d'`ipc-bench` sur l'intégration continue de 0.5.27 (Intel Xeon 6975P-C, KVM) : 1 521 ns, 1 786 ns isolé, sous la borne de 5 000 ns.
+- Plan amendé : tâches 5 à 8 faites, taille relevée (`kernel/` + 659 lignes nettes depuis 0.5.4, borne de 1 000 tenue).
+
 ## 0.5.27 — 2026-12-11 · « Banc de l'aller-retour, cible manquée et bornée »
 
 - Jalon 1.6, tâche 7. Fonctionnalité `ipc-bench` du noyau : `init` reçoit `rdi` = 5 et les protections actives aux bits 8 à 10 (isolation, PCID, IBPB) ; client `init`, serveur enfant de même bande en `reply_receive` ; 1 000 appels de chauffe, puis 100 000 appels de 8 octets sans poignée, chacun encadré par `lfence; rdtsc` dans l'anneau 3, convertis en ns par `clock_now` lu avant et après ; médiane ; chaque réponse contrôlée ; puis 1 000 poignées étiquetées vidées par `endpoint_revoke`, coût par poignée.

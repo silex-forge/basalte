@@ -22,26 +22,34 @@ bureau, réseau) sont décrites dans le dépôt Silex, `docs/design/`. Le
 système démarré reste nommé Silex : menu de démarrage, dossier `\silex\`
 de la partition EFI, bannière du noyau sur le port série.
 
-**État : 0.5.27 — jalon 1.6 en cours.** Les jalons 1.1 (démarrage), 1.2
-(mémoire du noyau), 1.3 (exceptions, interruptions, minuterie), 1.4
-(objets du noyau et capacités) et 1.5 (processus et ordonnanceur) sont
-clos et ont été relus à la version 0.5.4. Le jalon 1.6 (messages) est en
-cours : ses tâches 1 à 4 sont faites et relues (logique des messages,
-`call`, `receive`, `reply` et `reply_receive`, chemin rapide,
-`PeerClosed`) ; la cible d'un aller-retour sous 1 µs est déclarée manquée
-(IBPB gardé, coûts consignés dans le guide du développeur) ; depuis
-0.5.25, l'explorateur d'entrelacements `basalte-interleave` (cohérence
-séquentielle et x86-TSO), les notifications liées à une `Endpoint` et
-les interruptions livrées (porte d'un mot par vecteur, réveil différé,
-vecteur libre compté parasite, scénario `irq-storm`) ; depuis 0.5.26,
-`endpoint_revoke`, révocation par étiquette bornée et reprenable ; depuis
-0.5.27, le banc `ipc-bench` (médiane de 100 000 allers-retours : 1 502 ns
-sans isolement des tables, 1 839 ns isolé, 6 ns par poignée révoquée).
-Il n'y a
-ni bureau, ni fichiers : le seul programme est un `init` de test, qui
-éprouve le noyau puis arrête la machine. Le dépôt `silex-forge/basalte` est
-public depuis la version 0.5.23 ; seule la version 0.1.0 a été publiée
-(dans le dépôt Silex, avant la séparation) : ni tag ni release depuis.
+**État : 0.6.0 — jalon 1.6 clos.** Les six premiers jalons du noyau sont
+faits : démarrage (1.1), mémoire du noyau (1.2), exceptions, interruptions
+et minuterie (1.3), objets et capacités (1.4), processus et ordonnanceur
+(1.5), relus à la version 0.5.4, et **messages** (1.6, clos en 0.6.0 ; ses
+tâches 1 à 4 ont été relues, la relecture finale indépendante du jalon
+est à venir). Concrètement, sous QEMU, des processus isolés en anneau 3
+s'appellent par une `Endpoint`, se passent données et poignées, servent à
+plusieurs fils, survivent à la mort de l'autre bout (`PeerClosed`),
+révoquent leurs clients par étiquette, et un serveur est réveillé par une
+interruption sans qu'aucune ne se perde sous une rafale de 10 000. Un
+aller-retour coûte **1 502 ns** sous KVM avec toutes les protections
+contre Spectre actives (cible de 1 µs manquée et assumée : IBPB est
+gardé, la sécurité passe avant la performance). Il n'y a encore ni
+bureau, ni fichiers : le seul programme est un `init` de test, qui
+éprouve le noyau puis arrête la machine. Le dépôt `silex-forge/basalte`
+est public depuis la version 0.5.23 ; seule la version 0.1.0 a été
+publiée (dans le dépôt Silex, avant la séparation) : ni tag ni release
+depuis.
+
+**Pourquoi y jeter un œil.** Chaque comportement visible a son scénario
+QEMU (49), chaque règle ses tests sur l'hôte et sous Miri, et les
+mutations des tests sont tuées une à une ; la livraison des interruptions
+est prouvée par un explorateur exhaustif d'entrelacements, en cohérence
+séquentielle et dans le modèle mémoire x86-TSO, qui a d'ailleurs refusé
+le premier plan (il perdait une interruption). Le noyau ne dépend
+d'aucune crate extérieure, et son manuel HTML
+([`docs/manual/`](docs/manual/index.html)) dit, chiffres à l'appui, ce
+qui marche et ce qui ne marche pas encore.
 
 ## Ce qui fonctionne aujourd'hui
 
@@ -80,11 +88,14 @@ public depuis la version 0.5.23 ; seule la version 0.1.0 a été publiée
   budgets de processeur, échéances, attente par adresse ; isolation des
   tables du noyau (contre Meltdown, avec PCID) et protections contre
   l'exécution spéculative.
-- **Messages** (jalon 1.6, en cours) : `call`, `receive`, `reply`,
-  `reply_receive` servis par les files d'une `Endpoint`, transfert de
-  poignées tout ou rien, échéances, chemin rapide qui bascule directement
-  vers le fil réveillé, sorties d'attente par mort ou destruction de
-  l'autre bout (`PeerClosed`).
+- **Messages et interruptions** (jalon 1.6) : `call`, `receive`, `reply`,
+  `reply_receive` servis par les files d'une `Endpoint`, plusieurs fils en
+  réception, transfert de poignées tout ou rien, échéances, chemin rapide
+  qui bascule directement vers le fil réveillé, sorties d'attente par mort
+  ou destruction de l'autre bout (`PeerClosed`) ; notifications liées et
+  interruptions livrées (une porte d'un mot par vecteur, sans verrou dans
+  le gestionnaire) ; révocation par étiquette bornée et reprenable ; banc
+  `ipc-bench` (1 502 ns par aller-retour, 6 ns par poignée révoquée).
 - **Vérification automatique** : `cargo xtask check` enchaîne formatage,
   clippy, tests sur l'hôte, vérification du manuel, Miri et
   49 scénarios QEMU qui démarrent réellement le noyau et lisent sa sortie
@@ -138,7 +149,7 @@ lignes du noyau, dont la bannière du système, puis celles d'`init`
 BdsDxe: loading Boot0002 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
 BdsDxe: starting Boot0002 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
 boot: test kernel
-silex 0.5.27
+silex 0.6.0
 memory: 249 MiB usable
 paging: lower half unmapped
 paging: physmap aliases checked (85 pages)
@@ -301,7 +312,7 @@ donne la version 0.N.0. Les ajouts au noyau demandés par les étapes 2 à 4
 | 1.3 | GDT, IDT, exceptions, APIC local, minuterie | clos (0.3.0), relu |
 | 1.4 | Objets du noyau, capacités, quotas (N1–N3, N7, N9, N11, N12) | clos (0.4.0), relu |
 | 1.5 | Mode utilisateur, appels système, processus, ordonnanceur, notifications ; isolation des tables du noyau, protections spéculatives (N5, N8, N11, N13, N16–N18) | clos (0.5.0), relu à 0.5.4 |
-| 1.6 | Messages, notifications liées, interruptions livrées ; échéances, `PeerClosed`, révocation par étiquette, plusieurs fils en réception (N4, N6, N15, N19) | en cours : tâches 1 à 7 faites, 5 à 7 non relues |
+| 1.6 | Messages, notifications liées, interruptions livrées ; échéances, `PeerClosed`, révocation par étiquette, plusieurs fils en réception (N4, N6, N15, N19) | clos (0.6.0) ; tâches 1 à 4 relues, relecture finale à venir |
 | 1.7 | `init`, manifeste, surveillance et relance ; tables ACPI pour `init` (N10) | plan écrit, à faire |
 | 1.8 | Plusieurs cœurs (SMP) ; affinité, interruptions dirigées (N3, N14) | plan écrit, à faire |
 

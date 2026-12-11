@@ -19,9 +19,19 @@ sections 9.1 et 13.6. Table des appels : [conception d'ensemble](../design/2026-
 
 **Version livrée :** 0.6.0 ; un patch par commit à partir de 0.5.5
 (0.5.1 à 0.5.4 ont servi à la clôture du jalon 1.5 ; 0.5.5 renforce deux
-tests repris de cette clôture), tâche 8 → 0.6.0. Versions locales.
+tests repris de cette clôture), tâche 8 → 0.6.0. Versions locales
+jusqu'à 0.5.22 ; dépôt public depuis 0.5.23 (sans tag ni release).
+
+**Livré (0.6.0).** Tâches 1 à 8 faites ; 1 à 4 relues (0.5.9 à
+0.5.21) ; relecture finale indépendante du jalon à venir, tag après elle.
 
 **Taille :** au plus 1 000 lignes de plus dans le noyau.
+
+**Taille relevée (0.6.0, depuis 0.5.4, `git diff --shortstat`)** :
+`kernel/` + 659 lignes nettes (1 187 ajoutées, 528 retirées) : tenu ;
+la logique du noyau dans `basalte-cap` (hors tests) + 1 245 nettes, et
+`basalte-msg` et `basalte-interleave` (tests compris) + 2 078, hors de
+cette borne, qui ne visait que la crate du noyau.
 
 ## Ce que les jalons suivants attendent de ce jalon
 
@@ -575,12 +585,19 @@ plus haut) : 6 ns par poignée vidée (9 en mode isolé), au lieu des
    TSO) ; `notification_bind`, `interrupt_bind`, `interrupt_ack`,
    `interrupt_trigger`, réveils différés et leurs modèles ; `notify:`,
    `irq-storm`.
-6. `endpoint_revoke` ; `revoke:`.
+   Fait (0.5.25), avec le vecteur libre compté parasite.
+6. `endpoint_revoke` ; `revoke:`. Fait (0.5.26), borné et repris
+   (écart écrit à « Révocation par étiquette »).
 7. Scénario `ipc-bench` dans les deux modes ; mesures consignées avec
-   `spec: cost` ; jugement de la cible sur le chiffre `kpti off`.
+   `spec: cost` ; jugement de la cible sur le chiffre `kpti off`. Fait
+   (0.5.27) : cible manquée, borne réaliste vérifiée sous KVM
+   (`IPC_BENCH_BOUNDS_KVM`).
 8. Manuel (guide du développeur : messages, schéma d'un appel avec le
    chemin rapide, transfert ; référence : `info`, tampon, erreurs),
-   README, conception (4.2, 4.3, 6.1, 6.2, 6.3), version 0.6.0.
+   README, conception (4.2, 4.3, 6.1, 6.2, 6.3), version 0.6.0. Fait
+   (0.6.0) : figure 8 du guide du développeur, section « Messages : mot
+   `info`, tampon, erreurs » de la référence, inventaire de ce qui reste
+   dans le noyau.
 
 ## Laissé aux jalons suivants
 

@@ -305,6 +305,25 @@ les messages en file. Détruire une `Memory` invalide ses poignées mais pas
 les projections existantes ; les pages sont rendues au dernier retrait
 (N9).
 
+Précisions du jalon 1.6 (0.6.0). Une notification liée passe avant les
+appels en file ; `wait` sur elle rend `BadState`. `endpoint_revoke` ne
+vise que les poignées `SEND` sans `RECEIVE` ni `MANAGE` (étiqueter réduit
+aux droits `TAGGED` : une poignée de serveur n'est jamais visée) ; il est
+**borné et repris** comme `object_destroy` : filtre posé sur l'`Endpoint`
+dès le premier appel (poignées visées introuvables partout), au plus 64
+cases par appel, `rsi` = 1 tant qu'il reste à faire, `Busy` pour un
+autre filtre entre-temps ; une poignée portée par un appel en file est
+vidée dans la table de l'appelant et la livraison échoue
+(`InvalidHandle`). **Interruptions** : chaque vecteur a une porte d'un
+mot (libre, armée, signalée, en attente) changée par compare-échange
+dans le gestionnaire, sans verrou ; un signal au plus par acquittement,
+aucune interruption perdue (prouvé par `basalte-interleave` en SC et en
+x86-TSO ; les deux atomiques du premier plan perdaient une interruption
+même en SC) ; les fils sont réveillés plus tard, sous le verrou du noyau,
+à la sortie d'une interruption venue de l'anneau 3 ou au tour suivant de
+l'élection. Un vecteur sans objet lié compte ses interruptions comme
+parasites.
+
 **Quotas du noyau.** Aucune création n'est gratuite. Chaque `Process` a un
 quota en pages, fixé par son créateur et prélevé sur le quota de ce dernier.
 Tout objet du noyau créé par un processus (mémoire, fils, endpoints, tables de
@@ -423,6 +442,15 @@ donne la décision et son coût si elle est fausse.
   peut encore modifier.
 - **Notifications** pour tout ce qui est asynchrone (interruptions, « des
   données sont prêtes »).
+- **Mesuré au jalon 1.6** (0.6.0, `ipc-bench`, KVM, Intel Core Ultra 9
+  285H, profil « performance ») : aller-retour de 8 octets sans poignée
+  entre deux processus, médiane de 100 000 appels, **1 502 ns** en
+  `kpti off` (toutes les autres protections actives, IBPB compris) ;
+  1 839 ns en mode isolé. La cible de 1 µs est **manquée** et consignée :
+  IBPB (≈ 300 ns par aller-retour) est gardé, la sécurité passant avant
+  la performance, et l'aller-retour resterait au-dessus de 1 µs sans lui
+  (≈ 1 090 ns). Coûts détaillés dans le guide du développeur de Basalte
+  (« Aller-retour d'un message »). À remesurer au jalon 1.8.
 - **Disposition (figée par les plans, jalon 1.6).** Quatre mots dans les
   registres. Mot `info` : bits 0–8 longueur (≤ 256), 9–11 nombre de
   poignées (≤ 4), 12 `DEADLINE`, 13 `NOTIFICATION` (sortie), 16–47
@@ -508,7 +536,7 @@ laisse son numéro vide.
 | 30 | `thread_exit` | — | (ne revient pas) | — | 1.5 |
 | 31 | `thread_yield` | — | — | — | 1.5 |
 | 40 | `endpoint_create` | — | `rdi` h | — | 1.4 |
-| 41 | `endpoint_revoke` | ep, masque, valeur | `rdi` nombre fermé | `MANAGE` | 1.6 |
+| 41 | `endpoint_revoke` | ep, masque, valeur | `rdi` nombre fermé ; `rsi` = 1 : à reprendre (64 cases par appel) | `MANAGE` | 1.6 |
 | 42 | `call` | ep, info, mr0, mr1, mr2, mr3 | `rsi` info ; `rdx`, `r10`, `r8`, `r9` mr0–mr3 | `SEND` | 1.6 |
 | 43 | `receive` | ep, échéance (ns) | `rdi` étiquette ; `rsi` info ; `rdx`…`r9` mr0–mr3 | `RECEIVE` | 1.6 |
 | 44 | `reply` | info, mr0, mr1, mr2, mr3 | — | appel en attente de réponse sur ce fil | 1.6 |
@@ -526,7 +554,7 @@ laisse son numéro vide.
 | 70 | `clock_now` | genre (0 `Monotonic`, 1 `Utc`) | `rdi` ns | — | 1.5 |
 | 71 | `system_stats` | racine des interruptions, cœur | `rdi` trames libres ; `rsi` trames totales ; `rdx` ns de repos du cœur ; `r10` cœurs en service | `READ` sur la racine | 1.5 |
 | 72 | `debug_write` | pointeur, longueur (≤ 4 096) | — | fonctionnalité `debug-syscalls` | 1.5 |
-| 73 | `interrupt_trigger` | irq | — | `MANAGE` ; fonctionnalité `debug-syscalls` | 1.6 |
+| 73 | `interrupt_trigger` | irq, quand (0 aussitôt, 1 au prochain repos du cœur) | — | `MANAGE` ; fonctionnalité `debug-syscalls` | 1.6 |
 
 **Échéances** : nanosecondes absolues de `clock_now(Monotonic)` ;
 0 = ne pas attendre (`WouldBlock`), `u64::MAX` = pas d'échéance ; servies
@@ -1017,6 +1045,18 @@ while inactive unreadable after reload`) suivent, puis le noyau écrit
 Un noyau de test est annoncé par le chargeur (`boot: test kernel`,
 0.4.73). Les lignes `ping:`/`pong:` restent celles des jalons 1.6 et 1.7.
 
+**Fait au jalon 1.6 (0.6.0).** L'`init` de test ajoute à `boot` les lignes
+des messages : `ping:`, `pong:` et `transfer:` (appel, réponse, poignées
+déplacées), `multi:` (trois receveurs, trente appels), `death:` et
+`destroy:` (serveur mort en tenant un appel, `Endpoint` détruite avec ses
+files), `notify: interrupt woke server` (interruption livrée par la
+notification liée), `timeout: ok`, `peer: closed ok` (`PeerClosed`) et
+`revoke: 3 handles closed (1 queued)` (révocation par étiquette, poignée
+d'un appel en file comprise) ; liste exacte : plan du jalon 1.6, « Sortie
+série attendue ». Les scénarios `irq-storm` (10 001 interruptions, un
+signal au plus par acquittement), `ipc-bench` et `ipc-bench-kpti` (médiane
+de 100 000 allers-retours) s'y ajoutent.
+
 Ce scénario prouve : démarrage UEFI, mémoire virtuelle, mode utilisateur,
 appels système, messages avec transfert de capacité, isolation (un processus
 qui plante n'affecte pas les autres) et relance par `init`.
@@ -1032,7 +1072,7 @@ Chacun est une version livrable, testée.
 | 1.3 | GDT, IDT, exceptions, APIC local, minuterie | test QEMU : une faute est attrapée et décrite ; la minuterie bat (fait : 0.3.0, local) |
 | 1.4 | Objets du noyau (les six types, avec leurs règles), table de capacités, quotas, étiquettes de 64 bits et duplication étiquetée par le détenteur de `RECEIVE` ou de `MANAGE` (N12), destruction ; `handle_info` (N7) ; `Memory` et `memory_derive` pour tous les genres, modes de cache `UC`/`WC` de la mémoire des périphériques (N1) ; arène DMA de 16 Mio et droit `DMA` (N2) ; objet `Interrupt`, sa création et son message MSI (N3) ; `process_create`, espaces d'adressage et `memory_map` sans fil, projections qui gardent leurs pages (N9) ; comptes de pages (N11, première partie) | tests hôte : droits décroissants, poignée invalide refusée, quota dépassé refusé, étiquette fabriquée par un simple détenteur de `SEND` refusée, `DMA` jamais ajouté par `memory_derive` (fait : 0.4.0, local) |
 | 1.5 | Mode utilisateur, entrée `syscall`, chargement ELF, exécution des processus, fils, ordonnanceur préemptif ; `Notification` (`notification_create`, `notify`, `wait` avec échéance) et notification de fin d'un processus ; isolation des tables du noyau et protections contre l'exécution spéculative (4.6) ; heure réelle UTC dans `BootInfo` et `clock_now(Monotonic \| Utc)` (N5) ; `process_grant`, `memory_map` dans un enfant pas encore démarré, `process_kill` des descendants (N8) ; comptes de processeur, `process_status`, `system_stats` (N11) ; budget de processeur par groupe (N13) ; priorité fixée par le créateur, par bandes (N16) ; stockage local aux fils (N17) ; attente par adresse privée au processus (N18) | test QEMU : deux processus alternent ; un processus à budget épuisé attend ; deux fils se réveillent par `futex_wake` (fait : 0.5.0, local ; écarts : plan du jalon 1.5, « Clôture ») |
-| 1.6 | Messages sur `Endpoint`, `Notification` liée à une `Endpoint`, liaison, acquittement et livraison des `Interrupt`, transfert de poignées ; échéances absolues sur `receive` et `reply_receive` (N4 ; celles de `wait` dès 1.5) ; appel orphelin → `PeerClosed` (N6) ; révocation par étiquette `endpoint_revoke` (N15) ; plusieurs fils en réception, réponse par le fil receveur (N19) | test QEMU : ping/pong ; une interruption logicielle réveille un serveur ; `TimedOut` ; serveur tué en plein appel → `PeerClosed` ; révocation qui ferme aussi les poignées en file |
+| 1.6 | Messages sur `Endpoint`, `Notification` liée à une `Endpoint`, liaison, acquittement et livraison des `Interrupt`, transfert de poignées ; échéances absolues sur `receive` et `reply_receive` (N4 ; celles de `wait` dès 1.5) ; appel orphelin → `PeerClosed` (N6) ; révocation par étiquette `endpoint_revoke` (N15) ; plusieurs fils en réception, réponse par le fil receveur (N19) | test QEMU : ping/pong ; une interruption logicielle réveille un serveur ; `TimedOut` ; serveur tué en plein appel → `PeerClosed` ; révocation qui ferme aussi les poignées en file (fait : 0.6.0) |
 | 1.7 | `init`, manifeste, surveillance et relance ; tables ACPI en lecture seule pour `init` (N10) | scénario complet de 6.1 |
 | 1.8 | Plusieurs cœurs (SMP) ; affinité `process_set_cpus` (N14) ; interruption dirigée vers un processeur choisi (N3, seconde partie) | scénario complet sur 4 cœurs, 100 exécutions sans échec ; un processus au masque d'un cœur n'en quitte pas |
 
@@ -2328,13 +2368,20 @@ client avant 1.6.
     la projection physique du tampon de messages : la fonction, sans
     autre appelant, est retirée (0.5.7). Contrôle
     de `process_grant` (aucune poignée vers un autre processus `Created`,
-    0.4.69) → 1.6, à refaire pour le transfert de poignées par message.
+    0.4.69) → 1.6, à refaire pour le transfert de poignées par message :
+    fait (`BadState`, testé et tué par mutation, relu avec les tâches 1 à 4 du jalon). Copie du
+    noyau vers un programme avec faute en cours de route : sans objet
+    depuis 0.5.7, `receive` écrivant par la projection physique du tampon
+    déclaré (aucune faute possible).
     `object_destroy` vidait toutes les poignées de l'objet en un appel
     (travail proportionnel à leur nombre, borné par les quotas des
     détenteurs, pas par une constante) ; corrigé en 0.5.3 : au plus
     `DESTROY_STEP` (64) par appel, toutes refusées dès le retour
     (`FLAG_REVOKING`), le reste par la liste de travail du démontage. La
-    révocation par étiquette (1.6) reprendra ce chemin.
+    révocation par étiquette (1.6) reprend la même règle (0.6.0) : filtre
+    posé sur l'`Endpoint` dès le premier appel, 64 cases par appel, repris
+    par l'appelant (`rsi` = 1) plutôt que par la liste de travail, pour
+    rendre le nombre de poignées vidées.
     Démarrage jusqu'au premier processus : 144 ms sous KVM, au-dessus de
     la cible de 100 ms (100 ms d'autotest de la minuterie) ; corrigé en
     0.5.2 : contrôle de dix battements à 1 kHz (10 ms, mêmes tolérances
@@ -2447,7 +2494,11 @@ client avant 1.6.
     sinon désactivation de MSI dans la configuration PCI) avant que le
     vecteur ne revienne à la réserve ; une interruption arrivée sur un
     vecteur libre est comptée comme parasite. Coût : au plus 256 essais
-    par création.
+    par création. Tenue en 0.6.0 côté noyau : la fin d'un `Interrupt` rend
+    sa porte libre (`Machine::free_vector`), ses interruptions sont
+    comptées parasites et jamais signalées, contrôlé au démarrage ;
+    masquer la source revient au pilote, seul à tenir la configuration
+    PCI (étape 2).
   - *Obligations écrites pour les jalons suivants* :
     **jalon 1.5, KPTI** : `init_process` ne copie que la moitié haute
     du noyau ; la vue utilisateur (moitié haute réduite aux trampolines

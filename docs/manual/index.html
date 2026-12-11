@@ -15,7 +15,7 @@
     <p class="brand">
       <a href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><path class="logo-stone" d="M5 22 10 9.5 20 6.5 26.5 14.5 23.5 25.5 11.5 27.5Z"/><path class="logo-spark" d="M25 1.5l1.3 3.4 3.4 1.3-3.4 1.3L25 10.9l-1.3-3.4-3.4-1.3 3.4-1.3z"/></svg>Basalte</a>
       <span class="sub">Manuel</span>
-      <span class="version">0.5.27</span>
+      <span class="version">0.6.0</span>
     </p>
     <nav class="site-nav" aria-label="Pages du manuel">
       <ul>
@@ -62,7 +62,7 @@
 
       <section aria-labelledby="etat">
         <h2 id="etat">Où en est le projet</h2>
-        <p>Les <strong>jalons 1.1 à 1.5</strong>, premiers de la première étape (le noyau), sont terminés : la version 0.1.0 est publiée, les versions 0.2.5 (fin du jalon 1.2), 0.3.0 (fin du jalon 1.3), 0.4.0 (fin du jalon 1.4), 0.5.0 (fin du jalon 1.5) et les autres sont locales. Concrètement, Basalte sait aujourd'hui ceci :</p>
+        <p>Les <strong>jalons 1.1 à 1.6</strong>, premiers de la première étape (le noyau), sont terminés : la version 0.1.0 est publiée, les versions 0.2.5 (fin du jalon 1.2), 0.3.0 (fin du jalon 1.3), 0.4.0 (fin du jalon 1.4), 0.5.0 (fin du jalon 1.5) et 0.6.0 (fin du jalon 1.6, relecture finale à venir) sont dans le dépôt, public depuis 0.5.23. Concrètement, Basalte sait aujourd'hui ceci :</p>
         <ul>
           <li>Le chargeur UEFI de Silex, Galet (révision de <code>galet.rev</code>), démarre sous QEMU avec le micrologiciel OVMF. S'il trouve d'autres systèmes déclarés au micrologiciel, il affiche un menu texte et sait les lancer.</li>
           <li>Il charge le noyau, construit ses tables de pages et lui passe la main.</li>
@@ -71,11 +71,12 @@
           <li>Le noyau attrape les exceptions du processeur et les décrit sur le port série (nom, adresse de l'instruction, code d'erreur, adresse fautive) au lieu de laisser la machine redémarrer ; il l'éprouve à chaque démarrage (<samp>traps: ok</samp>). Il lit et vérifie les tables ACPI du micrologiciel et prend en main le contrôleur d'interruptions de son processeur, dont la minuterie bat 100 fois par seconde (<samp>apic: x2apic, timer 100 Hz</samp>, <samp>timer: 10 ticks</samp>).</li>
           <li>Le noyau a ses objets et ses capacités : un processus racine, des tables de poignées aux droits qui ne font que décroître, des mémoires, des espaces d'adressage, des vecteurs d'interruption, et un compte de pages pour chaque processus, qui paie tout ce qu'il crée. Elles sont éprouvées à chaque démarrage (<samp>caps: ok</samp>).</li>
           <li>Depuis le jalon 1.5, le noyau exécute des processus en mode utilisateur : il charge un premier programme de test, <code>init</code>, depuis une image de démarrage, à une adresse tirée au hasard (<samp>user: init entered at … ms</samp>) ; <code>init</code> crée des processus et des fils, que le noyau fait alterner sur le processeur selon leur priorité et leur budget, qui s'attendent et se réveillent, et dont il démonte proprement ceux qui meurent ou fautent. Le noyau se protège des failles du processeur (Meltdown, Spectre et leurs suites) et l'annonce (<samp>cpu: kpti …</samp>, <samp>spec: …</samp>).</li>
+          <li>Depuis le jalon 1.6, les processus se parlent : appels synchrones sur une <code>Endpoint</code>, avec données et poignées transférées (<samp>ping:</samp>, <samp>pong:</samp>, <samp>transfer:</samp>), plusieurs fils serveurs, échéances, appel orphelin signalé (<samp>peer: closed ok</samp>), révocation des clients par étiquette (<samp>revoke: …</samp>) ; une interruption réveille un serveur par sa notification liée (<samp>notify: interrupt woke server</samp>), sans en perdre aucune sous une rafale de 10 000 (<code>irq-storm</code>). Un aller-retour coûte 1,5 µs sous KVM, toutes protections actives (<code>ipc-bench</code>).</li>
           <li>Une suite de vérifications automatiques (formatage, lints, tests sur l'hôte, vérification de ce manuel, Miri, scénarios QEMU) se lance d'une seule commande.</li>
         </ul>
         <aside class="callout warning" aria-label="Attention">
           <p class="callout-title">Pas encore un système utilisable</p>
-          <p>Il n'y a ni bureau, ni terminal, ni pilote de disque ; les seuls processus sont ceux du programme de test, dont deux s'échangent des messages et des poignées depuis 0.5.8 (jalon 1.6, en cours). Basalte n'a été exécuté que dans QEMU ; le matériel réel n'est pas pris en charge à ce stade.</p>
+          <p>Il n'y a ni bureau, ni terminal, ni pilote de disque ; les seuls processus sont ceux du programme de test, qui s'échangent des messages et des poignées depuis 0.5.8 (jalon 1.6, clos en 0.6.0). Basalte n'a été exécuté que dans QEMU ; le matériel réel n'est pas pris en charge à ce stade.</p>
         </aside>
         <p>La feuille de route compte <strong>sept étapes</strong> : 1 le noyau (en cours), 2 les pilotes, 3 les fichiers et le terminal, 4 la bibliothèque standard de Rust, 5 le compilateur Rust sur Silex, 6 le bureau, 7 le réseau, le pare-feu et SSH. La fin de l'étape 5 (version 0.33.0) est le <strong>système minimal viable</strong> : Silex se construit lui-même, et le bureau est ensuite développé sur Silex. Détail dans le <a href="user.html#feuille-de-route">guide de l'utilisateur</a> et le <a href="dev.html#jalons">guide du développeur</a>.</p>
       </section>

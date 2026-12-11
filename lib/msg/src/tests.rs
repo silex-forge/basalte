@@ -69,10 +69,12 @@ fn buffer_zones_are_read_and_written_at_their_frozen_offsets() {
     let out = Outgoing::read(&page);
     assert_eq!(out.handles, [7, 0x1234_5678, 0, u32::MAX]);
     assert_eq!(out.masks, [0, 0x30, 0xFFFF, 1]);
-    assert_eq!(buffer_deadline(&page), 0x0102_0304_0506_0708);
     write_installed(&mut page, &[9, 10]);
     assert_eq!(Outgoing::read(&page).handles, [9, 10, 0, 0]);
-    // Rien d'autre n'est touché.
+    // Rien d'autre n'est touché : ni les données, ni les masques, ni
+    // l'échéance de `reply_receive` (lue par le noyau à l'octet 280).
+    assert_eq!(Outgoing::read(&page).masks, [0, 0x30, 0xFFFF, 1]);
+    assert_eq!(page[280..288], 0x0102_0304_0506_0708u64.to_le_bytes());
     assert!(page[..256].iter().all(|&b| b == 0xEE));
     assert!(page[288..].iter().all(|&b| b == 0xEE));
 }
