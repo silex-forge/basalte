@@ -18,17 +18,17 @@ use basalte_acpi::enumerate::{CopyView, RSDP_SIGNATURE};
 use basalte_sys::{
     ACCESS_EXECUTE, ACCESS_READ, ACCESS_WRITE, BUFFER_ACCEPT, CACHE_UNCACHED,
     CACHE_WRITE_COMBINING, CAUSE_EXITED, CAUSE_FAULT, CAUSE_KILLED, DUPLICATE_SET_TAG, EXIT_KILLED,
-    EXIT_PANIC, Error, INFO_NOTIFICATION, INIT_ACPI_TABLES, INIT_DMA_ARENA, INIT_INTERRUPT_ROOT,
-    INIT_SELF, Message, ObjectType, PROCESS_CREATED, PROCESS_DEAD, Rights, Syscall,
-    THREAD_SPEC_VERSION, ThreadSpec, USER_END, call, clock_now, debug_write, endpoint_create,
-    endpoint_revoke, futex_wait, futex_wake, handle_close, handle_duplicate, handle_info,
-    info_word, interrupt_ack, interrupt_bind, interrupt_create, interrupt_msi_message,
-    interrupt_trigger, interrupt_trigger_at_rest, interrupt_trigger_stuck, memory_create,
-    memory_derive, memory_map, memory_physical, memory_protect, memory_unmap, message_info,
-    notification_bind, notification_create, notify, object_destroy, process_create, process_exit,
-    process_grant, process_kill, process_set_budget, process_start, process_status, receive, reply,
-    reply_receive, syscall, system_direct_switches, system_interrupt_counts, system_stats,
-    thread_create, thread_exit, thread_set_tls, thread_yield, wait,
+    EXIT_PANIC, Error, INFO_NOTIFICATION, INIT_ACPI_TABLES, INIT_DMA_ARENA, INIT_FRAMEBUFFER,
+    INIT_INTERRUPT_ROOT, INIT_SELF, MAX_MAP_PAGES, Message, ObjectType, PROCESS_CREATED,
+    PROCESS_DEAD, Rights, Syscall, THREAD_SPEC_VERSION, ThreadSpec, USER_END, call, clock_now,
+    debug_write, endpoint_create, endpoint_revoke, futex_wait, futex_wake, handle_close,
+    handle_duplicate, handle_info, info_word, interrupt_ack, interrupt_bind, interrupt_create,
+    interrupt_msi_message, interrupt_trigger, interrupt_trigger_at_rest, interrupt_trigger_stuck,
+    memory_create, memory_derive, memory_map, memory_physical, memory_protect, memory_unmap,
+    message_info, notification_bind, notification_create, notify, object_destroy, process_create,
+    process_exit, process_grant, process_kill, process_set_budget, process_start, process_status,
+    receive, reply, reply_receive, syscall, system_direct_switches, system_interrupt_counts,
+    system_stats, thread_create, thread_exit, thread_set_tls, thread_yield, wait,
 };
 
 /// Marque d'un programme de test (`xtask`, `TEST_BUILD_MARKER`) :
@@ -3789,6 +3789,9 @@ fn ipc_bench_phase(protections: u64) -> ! {
 /// Adresse où la sonde `acpi-ro` projette la copie des tables.
 const ACPI_VA: u64 = 340 << 30;
 
+/// Projection du tampon GOP (sonde `framebuffer-rw`, E4).
+const FB_VA: u64 = 344 << 30;
+
 /// `acpi-ro` (jalon 1.7, N10) : la copie des tables ACPI reçue à
 /// l'indice 7 se projette en lecture seule, se lit par `basalte-acpi`
 /// comme les tables d'origine (RSDP, XSDT et MADT vérifiées, APIC local à
@@ -3841,10 +3844,80 @@ fn acpi_phase() {
     say_hex(&prefix[..at + tail.len()], lapic, b", writable map refused");
 }
 
+/// Sonde `framebuffer-rw` (E4, jalon 1.7) : la géométrie reçue dans `rdx`
+/// (`size` : largeur | hauteur << 32) et `r8` (`layout` : pas | format <<
+/// 32) décrit le tampon de l'indice 4 (`READ`, `WRITE`, `MAP`,
+/// `DUPLICATE`, assez grand) ; le premier et le dernier pixel s'écrivent
+/// et se relisent, puis reprennent leur valeur. Sans tampon : géométrie
+/// nulle et indice 4 vide.
+fn framebuffer_phase(size: u64, layout: u64) {
+    let fb = u64::from(INIT_FRAMEBUFFER);
+    let (width, height) = (size & 0xFFFF_FFFF, size >> 32);
+    let (stride, format) = (layout & 0xFFFF_FFFF, layout >> 32);
+    let Ok(info) = handle_info(fb, 0) else {
+        if size != 0 || layout != 0 {
+            fail(b"framebuffer-rw: FAILED (geometry without buffer)\n");
+        }
+        say(b"framebuffer-rw: none\n");
+        return;
+    };
+    let rights = Rights::READ | Rights::WRITE | Rights::MAP | Rights::DUPLICATE;
+    let bytes = stride * height * 4;
+    if info.word != info_word(ObjectType::Memory, rights, false)
+        || width == 0
+        || height == 0
+        || stride < width
+        || format > 1
+        || info.bytes < bytes
+    {
+        fail(b"framebuffer-rw: FAILED (geometry or rights)\n");
+    }
+    let pages = bytes.div_ceil(4096);
+    let me = u64::from(INIT_SELF);
+    // Mémoire de périphérique : au plus `MAX_MAP_PAGES` pages par appel.
+    let mut done = 0;
+    while done < pages {
+        let n = (pages - done).min(MAX_MAP_PAGES);
+        let va = FB_VA + done * 4096;
+        if let Err(e) = memory_map(me, fb, va, done, n, ACCESS_READ | ACCESS_WRITE) {
+            say_hex(b"framebuffer-rw: FAILED (map, error 0x", e as u64, b")");
+            process_exit(EXIT_PANIC);
+        }
+        done += n;
+    }
+    let last = ((height - 1) * stride + width - 1) * 4;
+    for at in [0, last] {
+        let pixel = (FB_VA + at) as *mut u32;
+        // SAFETY: `pixel` est dans les `pages` pages projetées en lecture
+        // et écriture à `FB_VA` à l'instant (`at + 4 <= bytes`), alignée
+        // sur 4 octets ; mémoire de périphérique : accès volatils.
+        let ok = unsafe {
+            let old = pixel.read_volatile();
+            pixel.write_volatile(0x00FF_00FF);
+            let seen = pixel.read_volatile();
+            pixel.write_volatile(old);
+            seen == 0x00FF_00FF
+        };
+        if !ok {
+            fail(b"framebuffer-rw: FAILED (pixel)\n");
+        }
+    }
+    unmap_all(FB_VA, pages, b"framebuffer-rw: FAILED (unmap)\n");
+    let mut line = [0u8; 96];
+    let head = b"framebuffer-rw: ";
+    line[..head.len()].copy_from_slice(head);
+    let mut at = push_number(&mut line, head.len(), width);
+    line[at] = b'x';
+    at = push_number(&mut line, at + 1, height);
+    let tail = b", first and last pixels written and read back\n";
+    line[at..at + tail.len()].copy_from_slice(tail);
+    say(&line[..at + tail.len()]);
+}
+
 /// Point d'entrée, appelé par `_start` (`basalte-sys`) avec `rdi` = 0, ou 1
 /// dans le scénario `budget`, et `rsi` l'adresse du tampon de messages.
 #[unsafe(no_mangle)]
-extern "C" fn basalte_main(arg: u64, messages: u64) -> ! {
+extern "C" fn basalte_main(arg: u64, messages: u64, fb_size: u64, _rcx: u64, fb_layout: u64) -> ! {
     say(b"init: started\n");
     messages_check(messages);
     cpu_time_check();
@@ -3936,6 +4009,7 @@ extern "C" fn basalte_main(arg: u64, messages: u64) -> ! {
     vm_phase();
     abi_phase();
     acpi_phase();
+    framebuffer_phase(fb_size, fb_layout);
     say(b"init: all checks passed\n");
     process_exit(0)
 }

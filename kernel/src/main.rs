@@ -189,7 +189,7 @@ pub extern "sysv64" fn _start(boot_info: *const BootInfo) -> ! {
     selftest::tick_wall();
     apic::enable_write_combining();
     let map_complete = !boot_info.is_truncated() && !boot_info.unmapped_regions_reserved();
-    objects::init(regions, &acpi, map_complete);
+    objects::init(regions, &acpi, map_complete, boot_info.framebuffer);
     objects::self_test();
     objects::seal_self_test();
     println!("caps: ok");

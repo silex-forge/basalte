@@ -7,7 +7,7 @@
 use core::sync::atomic::{AtomicU64, Ordering};
 
 use basalte_acpi::{AcpiTables, MAX_ECAMS};
-use basalte_boot_info::{MemoryKind, MemoryRegion, PHYS_OFFSET};
+use basalte_boot_info::{FramebufferInfo, MemoryKind, MemoryRegion, PHYS_OFFSET, PixelFormat};
 use basalte_cap::{FrameSource, IndexClamp, Kernel, Machine, PhysMem, ProcessRef};
 use basalte_memobj::without;
 use basalte_paging::{PhysAddr, VirtAddr};
@@ -251,7 +251,12 @@ pub static KERNEL: SpinLock<Option<Kernel<KernelMachine>>> = SpinLock::new(None)
 /// carte incomplète, où une région de mémoire vive pourrait passer pour
 /// un périphérique), arène DMA, racine des interruptions. Panique décrite
 /// sans trame.
-pub fn init(regions: &'static [MemoryRegion], acpi: &AcpiTables, map_complete: bool) {
+pub fn init(
+    regions: &'static [MemoryRegion],
+    acpi: &AcpiTables,
+    map_complete: bool,
+    framebuffer: FramebufferInfo,
+) {
     let madt = &acpi.madt;
     let processors = madt.processors;
     let arena = frames::arena();
@@ -374,7 +379,77 @@ pub fn init(regions: &'static [MemoryRegion], acpi: &AcpiTables, map_complete: b
         .install_boot_image(image, pages)
         .unwrap_or_else(|e| panic!("caps: boot image not installed ({e:?})"));
     install_acpi_copy(&mut kernel);
+    install_framebuffer(&mut kernel, &framebuffer);
     *KERNEL.lock() = Some(kernel);
+}
+
+/// Géométrie du tampon GOP passée à `init` (E4) : `rdx` = largeur |
+/// hauteur << 32, `r8` = pas | format << 32 (0 : RGB, 1 : BGR) ; (0, 0)
+/// sans tampon posé.
+static FB_GEOMETRY: SpinLock<(u64, u64)> = SpinLock::new((0, 0));
+
+/// Registres de géométrie du tampon GOP pour `init` (E4).
+pub fn framebuffer_geometry() -> (u64, u64) {
+    *FB_GEOMETRY.lock()
+}
+
+/// Tampon GOP pour `init` (E4, jalon 1.7) : dérivé de la racine des
+/// périphériques (donc jamais de la mémoire vive ni une plage exclue),
+/// écriture combinée, posé à l'indice `INIT_FRAMEBUFFER`. Ligne
+/// `framebuffer: <l>x<h>, stride <p>, <rgb|bgr> at index 4`, ou
+/// `framebuffer: none (<raison>)` : l'indice reste vide.
+fn install_framebuffer(k: &mut Kernel<KernelMachine>, fb: &FramebufferInfo) {
+    let why = if fb.addr == 0 || fb.width == 0 || fb.height == 0 {
+        Some("no framebuffer")
+    } else if fb.stride < fb.width {
+        Some("stride below width")
+    } else if !fb.addr.is_multiple_of(4096) {
+        Some("not page aligned")
+    } else {
+        None
+    };
+    if let Some(why) = why {
+        println!("framebuffer: none ({why})");
+        return;
+    }
+    // Quatre octets par pixel (GOP RGB ou BGR 32 bits) ; produit sur 64
+    // bits, jamais de débordement (u32 × u32 × 4).
+    let bytes = u64::from(fb.stride) * u64::from(fb.height) * 4;
+    let root = k.root();
+    let rights = basalte_abi::Rights::READ
+        | basalte_abi::Rights::WRITE
+        | basalte_abi::Rights::MAP
+        | basalte_abi::Rights::DUPLICATE;
+    let derived = k.sys_memory_derive(
+        &root,
+        u64::from(basalte_abi::INIT_DEVICE_ROOT),
+        fb.addr / 4096,
+        bytes.div_ceil(4096),
+        u64::from(rights.bits()),
+        basalte_abi::CACHE_WRITE_COMBINING,
+    );
+    k.put(root);
+    let h = match derived {
+        Ok(h) => h,
+        Err(e) => {
+            println!("framebuffer: none (not derivable, {e:?})");
+            return;
+        }
+    };
+    k.install_framebuffer(h)
+        .unwrap_or_else(|e| panic!("caps: framebuffer not installed ({e:?})"));
+    let (format, name) = match fb.format {
+        PixelFormat::Rgb => (0, "rgb"),
+        PixelFormat::Bgr => (1, "bgr"),
+    };
+    *FB_GEOMETRY.lock() = (
+        u64::from(fb.width) | u64::from(fb.height) << 32,
+        u64::from(fb.stride) | format << 32,
+    );
+    println!(
+        "framebuffer: {}x{}, stride {}, {name} at index 4",
+        fb.width, fb.height, fb.stride
+    );
 }
 
 /// Copie des tables ACPI pour `init` (N10, jalon 1.7) : `Memory` anonyme

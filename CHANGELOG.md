@@ -6,6 +6,17 @@
 > variables `SILEX_*` et l'archive `silex-<version>-esp.tar.gz`, devenues
 > `basalte-*`, `BASALTE_*` et `basalte-<version>-esp.tar.gz`.
 
+## 0.6.10 — 2026-12-12 · « L'écran d'`init` »
+
+Jalon 1.7, exigence E4 (tâche ajoutée avant l'`init` réel).
+
+- **Noyau** : `objects::init` reçoit la description du tampon GOP du chargeur ; le tampon est dérivé de la racine des périphériques (`Memory` de genre `Device`, jamais de la mémoire vive ni d'une plage exclue), en écriture combinée, et `Kernel::install_framebuffer` le pose à l'indice 4 d'`init` avec `READ`, `WRITE`, `MAP` et `DUPLICATE`, puis ferme la poignée du noyau. Ligne `framebuffer: 1280x800, stride 1280, bgr at index 4` sur `q35`, ou `framebuffer: none (<raison>)` (adresse, largeur ou hauteur nulle, pas inférieur à la largeur, adresse non alignée, dérivation refusée), l'indice restant vide.
+- **Registres de départ d'`init`** : `rdx` = largeur | hauteur << 32, `r8` = pas | format << 32 (0 : RGB, 1 : BGR), 0 et 0 sans tampon.
+- **`basalte-cap`** : `install_framebuffer` (seul un `Memory` de genre `Device` est accepté : ni mémoire vive, ni image, ni racine des périphériques, ni objet d'un autre type ; `Busy` une seconde fois) ; la pose à un indice d'`init` est partagée avec la copie ACPI (`move_to_init_index`).
+- **Sonde `framebuffer-rw`** dans l'`init` de test : géométrie cohérente avec la `Memory` de l'indice 4 et ses droits, projection par 512 pages au plus, premier et dernier pixels écrits et relus puis remis. `boot` attend la ligne du noyau et la sonde et interdit `framebuffer: none`.
+- **Mutations** : sept (genre, type, `Busy`, droits, fermeture de la poignée sur l'hôte ; pose et géométrie sous QEMU), toutes tuées ; un test donne à une `Notification` l'octet de genre `Device` pour que le contrôle du type compte.
+- **Plan** : tâche E4 ajoutée, tâches suivantes renumérotées (0.6.11 à 0.6.14). Référence, guide de l'utilisateur, README.
+
 ## 0.6.9 — 2026-12-11 · « Le manifeste d'`init` »
 
 Jalon 1.7, tâche 2.

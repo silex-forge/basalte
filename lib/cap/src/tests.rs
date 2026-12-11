@@ -7026,3 +7026,107 @@ fn only_a_fresh_anonymous_memory_of_the_root_becomes_the_acpi_copy() {
     );
     k.put(root);
 }
+
+// ---- Tampon GOP d'`init` (E4, jalon 1.7) ----
+
+const FB_PAGE: u64 = 0x8000_0000 / 4096;
+
+/// Tampon dérivé de la racine des périphériques comme le fait le noyau :
+/// lecture, écriture, projection, duplication, écriture combinée.
+fn derived_framebuffer(k: &mut Kernel<TestMachine>, root: &ProcessRef, pages: u64) -> u64 {
+    let rights = Rights::READ | Rights::WRITE | Rights::MAP | Rights::DUPLICATE;
+    k.sys_memory_derive(
+        root,
+        DEVICE_ROOT,
+        FB_PAGE,
+        pages,
+        u64::from(rights.bits()),
+        basalte_abi::CACHE_WRITE_COMBINING,
+    )
+    .unwrap()
+}
+
+#[test]
+fn the_framebuffer_is_device_memory_at_index_4() {
+    // E4 : le noyau pose à l'indice 4 d'`init` le tampon GOP, dérivé de la
+    // racine des périphériques (jamais de la mémoire vive), et ferme sa
+    // poignée ; `init` peut l'écrire, le projeter et le donner.
+    let mut k = kernel_with_devices(256);
+    let root = k.root();
+    let fb = derived_framebuffer(&mut k, &root, 3);
+    let obj = k.lookup(&root, fb).unwrap().object;
+    k.install_framebuffer(fb).unwrap();
+    assert_eq!(
+        k.lookup(&root, fb),
+        Err(Error::InvalidHandle),
+        "poignée du noyau fermée"
+    );
+    let four = u64::from(basalte_abi::INIT_FRAMEBUFFER);
+    let cap = k.lookup(&root, four).unwrap();
+    assert_eq!(cap.object, obj);
+    assert_eq!(cap.otype, ObjectType::Memory);
+    assert_eq!(
+        cap.rights,
+        Rights::READ | Rights::WRITE | Rights::MAP | Rights::DUPLICATE
+    );
+    let me = u64::from(basalte_abi::INIT_SELF);
+    k.sys_memory_map(&root, me, four, VA, 0, 3, R | W).unwrap();
+    // Donné à un enfant sans `DUPLICATE` : il l'écrit, ne le redonne pas.
+    let child = k.sys_process_create(&root, 64, 1, 0, 0).unwrap();
+    let granted = k
+        .sys_process_grant(
+            &root,
+            child,
+            four,
+            u64::from((Rights::READ | Rights::WRITE | Rights::MAP).bits()),
+        )
+        .unwrap();
+    let cp = k.process_of(&root, child).unwrap();
+    k.sys_memory_map(&cp, me, granted, VA, 0, 3, R | W).unwrap();
+    k.sys_memory_unmap(&cp, me, VA, 3).unwrap();
+    k.sys_memory_unmap(&root, me, VA, 3).unwrap();
+    k.sys_handle_close(&root, four).unwrap();
+    k.put(cp);
+    k.sys_object_destroy(&root, child).unwrap();
+    k.put(root);
+}
+
+#[test]
+fn only_device_memory_becomes_the_framebuffer_once() {
+    let mut k = kernel_with_devices(256);
+    let root = k.root();
+    let four = u64::from(basalte_abi::INIT_FRAMEBUFFER);
+    // Mémoire vive anonyme, image de démarrage, autre type : refusés.
+    let ram = k.sys_memory_create(&root, 1, 0, 0).unwrap();
+    assert_eq!(k.install_framebuffer(ram), Err(Error::InvalidArgument));
+    assert!(k.lookup(&root, ram).is_ok(), "rien ne change");
+    k.install_boot_image(0x40_0000, 1).unwrap();
+    let six = u64::from(basalte_abi::INIT_BOOT_IMAGE);
+    assert_eq!(k.install_framebuffer(six), Err(Error::InvalidArgument));
+    let n = k.sys_notification_create(&root).unwrap();
+    assert_eq!(k.install_framebuffer(n), Err(Error::InvalidArgument));
+    assert_eq!(k.install_framebuffer(0x7FFF), Err(Error::InvalidHandle));
+    // Un objet d'un autre type dont l'octet de genre vaudrait `Device` :
+    // le type est vérifié, pas seulement le genre.
+    let disguised = k.lookup(&root, n).unwrap().object;
+    let meta = k.r(disguised + META);
+    k.w(
+        disguised + META,
+        meta & !(0xFF << 40) | (Kind::Device as u64) << 40,
+    );
+    assert_eq!(k.install_framebuffer(n), Err(Error::InvalidArgument));
+    k.w(disguised + META, meta);
+    // La racine des périphériques elle-même n'est pas un tampon.
+    assert_eq!(
+        k.install_framebuffer(DEVICE_ROOT),
+        Err(Error::InvalidArgument)
+    );
+    assert_eq!(k.lookup(&root, four), Err(Error::InvalidHandle));
+    // Une seule fois : le second reste à l'appelant.
+    let first = derived_framebuffer(&mut k, &root, 1);
+    k.install_framebuffer(first).unwrap();
+    let second = derived_framebuffer(&mut k, &root, 1);
+    assert_eq!(k.install_framebuffer(second), Err(Error::Busy));
+    assert!(k.lookup(&root, second).is_ok());
+    k.put(root);
+}

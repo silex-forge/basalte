@@ -194,6 +194,15 @@ performance, et `init` ne fait presque rien une fois le système lancé.
   coût : quelques dizaines de Kio copiés une fois, et les adresses
   physiques des tables passent par l'index (`basalte-acpi` lit la copie par
   son trait `PhysicalMemory`, sans changement).
+- **Tâche ajoutée E4 (0.6.10)**, avant l'`init` réel : l'indice 4
+  (`framebuffer`) était vide depuis la 1.4 ; le noyau y pose désormais le
+  tampon GOP, dérivé de la racine des périphériques (genre `Device`,
+  écriture combinée, `READ`, `WRITE`, `MAP`, `DUPLICATE`), et met sa
+  géométrie dans `rdx` et `r8` (ligne `framebuffer: <l>x<h>, stride <p>,
+  <rgb|bgr> at index 4`, ou `framebuffer: none (<raison>)`). Sonde
+  `framebuffer-rw` dans l'`init` de test. Les tâches 3 à 6 passent donc à
+  0.6.11 à 0.6.14 ; la projection d'une mémoire de périphérique se fait
+  par 512 pages au plus (`MAX_MAP_PAGES`), ce que fait la sonde.
 - **Écarts de la tâche 2 (0.6.9)** :
   - **mot de départ** : `rsi` vaut 0 pour un fil créé par `thread_create`
     (seul `init` reçoit son tampon de messages dans `rsi`) ; tout tient

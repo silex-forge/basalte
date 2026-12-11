@@ -17,6 +17,8 @@
 //!   5 avec `ipc-bench` ; bits 8 à 10 : protections actives).
 //! - Tampon de messages du fil initial : une page sous la page de garde de
 //!   la pile, tenue par le fil, son adresse dans `rsi`.
+//! - Géométrie du tampon GOP de l'indice 4 (E4, 0.6.10) : `rdx` = largeur |
+//!   hauteur << 32, `r8` = pas | format << 32 ; 0 et 0 sans tampon.
 //!
 //! Les poignées des segments sont fermées une fois projetés : la table
 //! d'`init` ne garde que ses capacités de départ.
@@ -194,6 +196,8 @@ unsafe fn run_thread(
         .thread_new(&root, u64::from(features::get().xsave_size))
         .unwrap_or_else(|e| panic!("init: thread ({e:?})"));
     let mut rsi = 0;
+    // E4 : géométrie du tampon GOP posé à l'indice 4 (0 sans tampon).
+    let geometry = objects::framebuffer_geometry();
     if let Some((h, va)) = messages {
         k.thread_set_messages(&root, &thread, h, 0)
             .and_then(|()| k.sys_handle_close(&root, h))
@@ -216,6 +220,8 @@ unsafe fn run_thread(
             ss: u64::from(USER_DATA_SELECTOR | 3),
             rdi: INIT_ARG | protections(),
             rsi,
+            rdx: geometry.0,
+            r8: geometry.1,
             ..TrapFrame::default()
         });
     }

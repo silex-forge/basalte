@@ -22,7 +22,7 @@ bureau, réseau) sont décrites dans le dépôt Silex, `docs/design/`. Le
 système démarré reste nommé Silex : menu de démarrage, dossier `\silex\`
 de la partition EFI, bannière du noyau sur le port série.
 
-**État : 0.6.9 — jalon 1.7 (`init`) en cours.** Les six premiers jalons du noyau sont
+**État : 0.6.10 — jalon 1.7 (`init`) en cours.** Les six premiers jalons du noyau sont
 faits : démarrage (1.1), mémoire du noyau (1.2), exceptions, interruptions
 et minuterie (1.3), objets et capacités (1.4), processus et ordonnanceur
 (1.5), relus à la version 0.5.4, et **messages** (1.6, clos en 0.6.0 ; ses
@@ -47,7 +47,8 @@ prouvé sous QEMU, contrôle « aucun C » dans la porte de qualité) ; en
 0.6.8, `init` reçoit une copie scellée de toutes les tables ACPI (N10) ; en
 0.6.9, `basalte-manifest` décrit ses services (lecture du texte à la
 construction, format binaire revalidé par `init`, fenêtre de relance,
-capacités à garder).
+capacités à garder) ; en 0.6.10, le tampon GOP est posé à l'indice 4
+d'`init`, sa géométrie dans `rdx` et `r8` (E4).
 
 **Pourquoi y jeter un œil.** Chaque comportement visible a son scénario
 QEMU (50), chaque règle ses tests sur l'hôte et sous Miri, et les
@@ -159,7 +160,7 @@ lignes du noyau, dont la bannière du système, puis celles d'`init`
 BdsDxe: loading Boot0002 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
 BdsDxe: starting Boot0002 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
 boot: test kernel
-silex 0.6.9
+silex 0.6.10
 memory: 249 MiB usable
 paging: lower half unmapped
 paging: physmap aliases checked (85 pages)

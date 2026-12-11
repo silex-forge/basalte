@@ -3,12 +3,13 @@
 //! d'ensemble, 4.2 (genres, N1, N2) et 4.4.
 
 use basalte_abi::{
-    INIT_ACPI_TABLES, INIT_BOOT_IMAGE, INIT_DEVICE_ROOT, INIT_DMA_ARENA, ObjectType, Rights,
+    INIT_ACPI_TABLES, INIT_BOOT_IMAGE, INIT_DEVICE_ROOT, INIT_DMA_ARENA, INIT_FRAMEBUFFER,
+    ObjectType, Rights,
 };
 use basalte_memobj::{self as memobj, Cache, DEVICE_RIGHTS, DEVICE_ROOT_RIGHTS, Exclusions, Kind};
 
 use crate::layout::*;
-use crate::{Error, Kernel, Machine, PAGE, ProcessRef, checked_rights};
+use crate::{Cap, Error, Kernel, Machine, PAGE, ProcessRef, checked_rights};
 
 /// Pages scellées au plus par appel (travail borné, plan du jalon 1.5).
 pub(crate) const SEAL_STEP: u64 = 512;
@@ -471,21 +472,59 @@ impl<M: Machine> Kernel<M> {
         {
             return Err(Error::InvalidArgument);
         }
-        let index = u64::from(INIT_ACPI_TABLES);
+        self.move_to_init_index(
+            cap,
+            INIT_ACPI_TABLES,
+            Rights::READ | Rights::MAP | Rights::DUPLICATE,
+            |k| {
+                let mut budget = k.r(obj + M_PAGES);
+                k.seal(obj, &mut budget)
+            },
+        )
+    }
+
+    /// Donne à `init` le tampon GOP (E4, jalon 1.7) : `h`, poignée de la
+    /// racine vers une `Memory` de genre `Device` (dérivée de la racine
+    /// des périphériques, donc hors de toute mémoire vive et de toute plage
+    /// exclue), est posée à l'indice `INIT_FRAMEBUFFER` avec `READ`,
+    /// `WRITE`, `MAP` et `DUPLICATE`, puis fermée. `InvalidHandle` sans
+    /// `h`, `InvalidArgument` pour tout autre objet (la racine des
+    /// périphériques comprise), `Busy` si l'indice est déjà servi ; rien ne
+    /// change alors.
+    pub fn install_framebuffer(&mut self, h: u64) -> Result<(), Error> {
+        let cap = self.find(self.root, h)?;
+        if cap.otype != ObjectType::Memory || self.mem_kind(cap.object) != Kind::Device {
+            return Err(Error::InvalidArgument);
+        }
+        self.move_to_init_index(
+            cap,
+            INIT_FRAMEBUFFER,
+            Rights::READ | Rights::WRITE | Rights::MAP | Rights::DUPLICATE,
+            |_| Ok(()),
+        )
+    }
+
+    /// Déplace la poignée `cap` de la racine à l'indice `index` d'`init`
+    /// avec `rights` : `Busy` si l'indice est servi (vérifié avant tout
+    /// changement), puis `prepare` (le sceau de la copie ACPI : son erreur
+    /// laisse la poignée à l'appelant), pose, fermeture de `cap`.
+    fn move_to_init_index(
+        &mut self,
+        cap: Cap,
+        index: u32,
+        rights: Rights,
+        prepare: impl FnOnce(&mut Self) -> Result<(), Error>,
+    ) -> Result<(), Error> {
+        let root = self.root;
+        let index = u64::from(index);
         let slot = self.slot_of(root, index).ok_or(Error::InvalidArgument)?;
         if self.r(slot + S_OBJECT) != 0 {
             return Err(Error::Busy);
         }
-        let mut budget = self.r(obj + M_PAGES);
-        self.seal(obj, &mut budget)?;
+        prepare(self)?;
+        let obj = cap.object;
         self.hold(obj);
-        let placed = self.insert_at(
-            root,
-            index,
-            obj,
-            ObjectType::Memory,
-            Rights::READ | Rights::MAP | Rights::DUPLICATE,
-        );
+        let placed = self.insert_at(root, index, obj, ObjectType::Memory, rights);
         self.unless_placed(obj, placed)?;
         self.remove_slot(cap.slot);
         self.drain();
