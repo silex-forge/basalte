@@ -185,7 +185,11 @@ fn a_receiver_of_an_exhausted_group_or_a_dying_process_is_not_switched_to() {
     k.sys_process_kill(&root, h).unwrap();
     settle(&mut k);
     // Receveur d'un processus qui meurt (sortie d'un autre de ses fils),
-    // pas encore atteint par son démontage.
+    // pas encore atteint par son démontage. Ici l'appelant de la première
+    // partie attend encore en file : la bande refuserait aussi ; le cas
+    // isolé (file vide, seule la liste de travail refuse) est
+    // `a_dying_receiver_is_refused_by_the_work_list_alone` (relecture
+    // finale, M1).
     let h2 = k.sys_process_create(&root, 64, 0, 0, 0).unwrap();
     let sep2 = k.sys_process_grant(&root, h2, ep, RECEIVE).unwrap();
     k.sys_process_start(&root, 0, h2).unwrap();
@@ -428,4 +432,140 @@ fn the_fast_path_waits_for_the_refills_left_by_the_refill_bound() {
         assert_eq!(elected, g, "fast={fast} : G (bande 0, rechargé) d'abord");
         drop(k);
     }
+}
+
+/// Preuve R3 du relecteur, rendue porteuse (relecture finale du jalon 1.6,
+/// M1) : file vide, receveur d'un processus mourant. Seule la liste de
+/// travail du démontage (`tick_quiet`) refuse le passage direct ; sans
+/// elle, l'assertion de `wake_direct` (processus qui tourne) ferait échouer
+/// le test.
+#[test]
+fn a_dying_receiver_is_refused_by_the_work_list_alone() {
+    let mut k = kernel(2048);
+    k.set_fast_path(true);
+    let root = k.root();
+    k.thread_tick(0, 1);
+    let (ep, _) = endpoint(&mut k, &root);
+    let h2 = k.sys_process_create(&root, 64, 0, 0, 0).unwrap();
+    let sep2 = k.sys_process_grant(&root, h2, ep, RECEIVE).unwrap();
+    k.sys_process_start(&root, 0, h2).unwrap();
+    let child2 = k.process_of(&root, h2).unwrap();
+    let (server2, _) = buffered(&mut k, &root, h2);
+    let (client2, _) = buffered(&mut k, &root, ME);
+    // Les fils neufs sont en file : vidée avant l'échange.
+    while let Some(t) = k.thread_pick(0) {
+        if t.0 != server2.0 && t.0 != client2.0 {
+            k.thread_finished(t);
+        }
+    }
+    receive_blocks(&mut k, &child2, server2, sep2, NO_DEADLINE);
+    let (other, _) = buffered(&mut k, &root, h2);
+    while let Some(t) = k.thread_pick(0) {
+        assert_eq!(t.0, other.0);
+    }
+    k.thread_process_ends(&other, End::Exited(0));
+    k.thread_finished(other);
+    assert!(!k.thread_queued(0), "file vide : la bande ne refuse rien");
+    assert!(k.reap_pending(0), "le processus mourant est dans la liste");
+    let before = k.thread_direct_switches(0);
+    call_blocks(&mut k, &root, client2, ep, msg(info(0, 0), 10));
+    assert!(
+        k.thread_direct(0).is_none(),
+        "passage direct vers un mourant"
+    );
+    assert_eq!(k.thread_direct_switches(0), before);
+    let _ = k.sys_process_kill(&root, h2);
+    settle(&mut k);
+    while let Some(t) = k.thread_pick(0) {
+        k.thread_finished(t);
+    }
+    k.sys_handle_close(&root, h2).unwrap();
+    k.sys_handle_close(&root, ep).unwrap();
+    settle(&mut k);
+    k.put(child2);
+    check(&k, &[&root]);
+}
+
+/// M1, effet de bord mesuré et borné : un démontage en cours coupe le
+/// chemin rapide pour tous les fils du cœur, jusqu'à ce que la liste de
+/// travail soit vide, et pas au-delà. Un aller-retour entre deux fils de
+/// la racine bascule directement ; pendant le démontage d'un enfant qui
+/// tenait 600 poignées (plusieurs pas de `REAP_STEP`), aucune bascule
+/// directe ; dès la liste vidée, de nouveau. La coupure dure le temps du
+/// démontage, servi par pas de `REAP_STEP` unités à chaque battement.
+#[test]
+fn a_teardown_turns_the_fast_path_off_for_the_core_only_while_it_runs() {
+    let mut k = kernel(4096);
+    k.set_fast_path(true);
+    let root = k.root();
+    let (ep, _) = endpoint(&mut k, &root);
+    let (server, _) = buffered(&mut k, &root, ME);
+    let (client, _) = buffered(&mut k, &root, ME);
+    let mut tick = 1;
+    k.thread_tick(0, tick);
+    k.set_present(0, tick);
+    receive_blocks(&mut k, &root, server, ep, NO_DEADLINE);
+    // Un aller-retour : `call` livre au serveur qui attend (passage
+    // direct), le serveur répond et attend (passage direct).
+    let round = |k: &mut Kernel<TestMachine>, client: ThreadRef| -> (ThreadRef, u64) {
+        let before = k.thread_direct_switches(0);
+        call_blocks(k, &root, client, ep, msg(info(0, 0), 1));
+        let s = k
+            .thread_direct(0)
+            .unwrap_or_else(|| k.thread_pick(0).unwrap());
+        let _ = k.thread_take_result(&s);
+        let r = k
+            .sys_reply_receive(&root, 0, &s, ep, msg(info(0, 0), 2))
+            .unwrap();
+        let Received::Block(b) = r else {
+            panic!("{r:?}")
+        };
+        k.thread_block(0, s, b);
+        let c = k
+            .thread_direct(0)
+            .unwrap_or_else(|| k.thread_pick(0).unwrap());
+        let _ = k.thread_take_result(&c);
+        (c, k.thread_direct_switches(0) - before)
+    };
+    let (client, n) = round(&mut k, client);
+    assert_eq!(n, 2, "sans démontage : deux bascules directes");
+    // Un enfant qui tient 600 poignées, tué : son démontage prend
+    // plusieurs pas de la liste de travail.
+    let h = k.sys_process_create(&root, 64, 0, 0, 0).unwrap();
+    for _ in 0..600 {
+        k.sys_process_grant(&root, h, ep, SEND).unwrap();
+    }
+    k.sys_process_kill(&root, h).unwrap();
+    let mut client = client;
+    let mut ticks = 0;
+    while k.reap_pending(0) {
+        let (c, n) = round(&mut k, client);
+        client = c;
+        assert_eq!(n, 0, "démontage en cours : chemin rapide coupé");
+        tick += 1;
+        ticks += 1;
+        k.serve_tick(0, tick);
+        k.set_present(0, tick);
+        assert!(ticks < 64, "démontage borné");
+    }
+    // Mesuré : 22 battements pour 600 poignées (le démontage sert aussi
+    // la table, le compte et les genres de travail tour à tour) ; borne :
+    // deux tours de `REAP_STEP` par poignée, plus quatre.
+    let bound = 2 * 600u64.div_ceil(crate::process::REAP_STEP) + 4;
+    assert!(
+        (2..=bound).contains(&ticks),
+        "battements : {ticks} (borne {bound})"
+    );
+    let (client, n) = round(&mut k, client);
+    assert_eq!(n, 2, "liste vidée : de nouveau direct");
+    std::eprintln!("chemin rapide coupé pendant {ticks} battements (600 poignées)");
+    k.thread_finished(client);
+    k.sys_object_destroy(&root, ep).unwrap();
+    settle(&mut k);
+    while let Some(t) = k.thread_pick(0) {
+        k.thread_finished(t);
+    }
+    k.sys_handle_close(&root, h).unwrap();
+    settle(&mut k);
+    check(&k, &[&root]);
 }

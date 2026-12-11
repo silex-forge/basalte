@@ -569,12 +569,19 @@ fn syscall(f: &mut TrapFrame) -> ! {
             .sys_memory_map(&caller, f.rdi, f.rsi, f.rdx, f.r10, f.r8, f.r9)
             .map(|()| 0),
         Some(Syscall::ClockNow) => clock_now(f.rdi),
-        Some(Syscall::SystemStats) => k.sys_system_stats(&caller, f.rdi, f.rsi).map(|()| {
-            let (free, total) = frames::counts();
-            (f.rsi, f.rdx, f.r10) = (total, idle_ns(), basalte_cap::CPUS as u64);
-            (f.r8, f.r9) = (IDLE_TIMER_WAKES.load(Ordering::Relaxed), k.reap_steps(CPU));
-            free
-        }),
+        Some(Syscall::SystemStats) => {
+            k.sys_system_stats(&caller, f.rdi, f.rsi, f.rdx).map(|()| {
+                if f.rdx == basalte_abi::SYSTEM_STATS_SCHED {
+                    // Page de l'ordonnanceur : passages directs.
+                    (f.rsi, f.rdx, f.r10, f.r8, f.r9) = (0, 0, 0, 0, 0);
+                    return k.thread_direct_switches(CPU);
+                }
+                let (free, total) = frames::counts();
+                (f.rsi, f.rdx, f.r10) = (total, idle_ns(), basalte_cap::CPUS as u64);
+                (f.r8, f.r9) = (IDLE_TIMER_WAKES.load(Ordering::Relaxed), k.reap_steps(CPU));
+                free
+            })
+        }
         Some(Syscall::NotificationCreate) => k.sys_notification_create(&caller),
         Some(Syscall::Notify) => k.sys_notify(&caller, CPU, f.rdi, f.rsi).map(|()| 0),
         Some(Syscall::FutexWake) => k.sys_futex_wake(&caller, CPU, f.rdi, f.rsi).map(|w| {

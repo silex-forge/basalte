@@ -25,8 +25,8 @@ use basalte_sys::{
     memory_create, memory_derive, memory_map, memory_physical, memory_protect, memory_unmap,
     message_info, notification_bind, notification_create, notify, object_destroy, process_create,
     process_exit, process_grant, process_kill, process_set_budget, process_start, process_status,
-    receive, reply, reply_receive, syscall, system_stats, thread_create, thread_exit,
-    thread_set_tls, thread_yield, wait,
+    receive, reply, reply_receive, syscall, system_direct_switches, system_stats, thread_create,
+    thread_exit, thread_set_tls, thread_yield, wait,
 };
 
 /// Marque d'un programme de test (`xtask`, `TEST_BUILD_MARKER`) :
@@ -2309,6 +2309,7 @@ fn messages_phase() {
     timeout_check();
     peer_check(image, ended);
     revoke_check(image, ended);
+    fast_check(image, ended);
     window_check(image, ended);
     for s in image.iter().filter(|s| s.mem != 0) {
         let _ = handle_close(s.mem);
@@ -2446,6 +2447,72 @@ fn notify_check(image: &[Segment], ended: u64) {
         let _ = handle_close(h);
     }
     say(b"notify: interrupt woke server\n");
+}
+
+// ---- Chemin rapide compté (relecture finale du jalon 1.6, I3) ----
+
+/// Bit de fin du serveur de `fast:`.
+const END_FAST: u64 = 1 << 9;
+/// Allers-retours de `fast:`, et passages directs exigés sur les
+/// `2 × FAST_ROUNDS` bascules (les battements de la minuterie qui tombent
+/// pendant la série font passer quelques bascules par l'élection).
+const FAST_ROUNDS: u64 = 200;
+const FAST_LEAST: u64 = 2 * FAST_ROUNDS * 3 / 4;
+
+/// `fast:` : `init` appelle `FAST_ROUNDS` fois un serveur enfant de même
+/// bande en `reply_receive` ; le compteur de passages directs du noyau
+/// (`system_stats`, page `SYSTEM_STATS_SCHED`) doit avoir avancé d'au
+/// moins [`FAST_LEAST`] : le chemin rapide est réellement pris (avant
+/// 0.6.3, le couper ne faisait échouer aucun scénario). Indépendant de
+/// l'horloge.
+fn fast_check(image: &[Segment], ended: u64) {
+    let bad = |what: &[u8]| -> ! {
+        say(b"fast: ");
+        say(what);
+        fail(b" FAILED\n")
+    };
+    let root = u64::from(INIT_INTERRUPT_ROOT);
+    let ep = endpoint_create().unwrap_or_else(|_| bad(b"(setup)"));
+    let run = ChildRun {
+        entry: bench_server,
+        band: 0,
+        ep,
+        rights: Rights::RECEIVE,
+        threads: 1,
+    };
+    let (server, owned) = message_child(image, ended, END_FAST, run);
+    let mut word = 0;
+    let mut round = || match call(ep, msg_info(8, 0), [word, 0, 0, 0]) {
+        Ok(m) if m.words[0] == word + BENCH_STEP => word = m.words[0],
+        _ => bad(b"(reply)"),
+    };
+    // Premier appel hors du compte : le serveur n'attend peut-être pas
+    // encore.
+    round();
+    let before = system_direct_switches(root, 0).unwrap_or_else(|_| bad(b"(stats)"));
+    for _ in 0..FAST_ROUNDS {
+        round();
+    }
+    let after = system_direct_switches(root, 0).unwrap_or_else(|_| bad(b"(stats)"));
+    let direct = after - before;
+    if process_kill(server).is_err() {
+        bad(b"(kill)");
+    }
+    let deadline = clock_now(0).unwrap_or(0) + 2_000_000_000;
+    while wait(ended, deadline).unwrap_or_else(|_| bad(b"(end)")) & END_FAST == 0 {}
+    close_owned(&owned);
+    let _ = handle_close(ep);
+    if direct < FAST_LEAST {
+        say_numbers(
+            &[
+                (b"fast: ", direct),
+                (b" direct switches of ", 2 * FAST_ROUNDS),
+            ],
+            b" FAILED\n",
+        );
+        fail(b"");
+    }
+    say(b"fast: 200 round trips switched directly\n");
 }
 
 // ---- Révocation par étiquette (jalon 1.6, tâche 6) ----
@@ -3515,6 +3582,8 @@ fn ipc_bench_phase(protections: u64) -> ! {
     for _ in 0..IPC_WARMUP {
         round();
     }
+    let irq_root = u64::from(INIT_INTERRUPT_ROOT);
+    let d0 = system_direct_switches(irq_root, 0).unwrap_or_else(|_| bad(b"(stats)"));
     let (t0, c0) = (clock_now(0).unwrap_or(0), user_rdtsc());
     for s in samples.iter_mut() {
         let a = user_rdtsc();
@@ -3522,6 +3591,7 @@ fn ipc_bench_phase(protections: u64) -> ! {
         *s = u32::try_from(user_rdtsc() - a).unwrap_or(u32::MAX);
     }
     let (c1, t1) = (user_rdtsc(), clock_now(0).unwrap_or(0));
+    let d1 = system_direct_switches(irq_root, 0).unwrap_or_else(|_| bad(b"(stats)"));
     if process_kill(server).is_err() || c1 <= c0 || t1 <= t0 {
         bad(b"(clock)");
     }
@@ -3555,6 +3625,15 @@ fn ipc_bench_phase(protections: u64) -> ! {
         at += part.len();
     }
     say(&line[..at]);
+    // Bascules de la série mesurée faites par passage direct (deux par
+    // aller-retour) : `xtask` exige au moins 99 % (relecture finale, I3).
+    say_numbers(
+        &[
+            (b"ipc: direct switches ", d1 - d0),
+            (b" of ", 2 * IPC_CALLS as u64),
+        ],
+        b"\n",
+    );
     // Coût d'une révocation par poignée vidée (N15, « à mesurer ») :
     // `IPC_REVOKED` poignées étiquetées, vidées par `endpoint_revoke`
     // (64 cases par appel, repris jusqu'à la fin).

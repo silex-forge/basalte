@@ -4172,22 +4172,33 @@ fn system_stats_needs_read_on_an_interrupt_root_and_a_served_cpu() {
     let root = k.root();
     k.install_interrupt_root(33, 35, 0).unwrap();
     let irq_root = u64::from(basalte_abi::INIT_INTERRUPT_ROOT);
-    assert_eq!(k.sys_system_stats(&root, irq_root, 0), Ok(()));
+    assert_eq!(k.sys_system_stats(&root, irq_root, 0, 0), Ok(()));
     assert_eq!(
-        k.sys_system_stats(&root, irq_root, 1),
+        k.sys_system_stats(&root, irq_root, 0, basalte_abi::SYSTEM_STATS_SCHED),
+        Ok(())
+    );
+    assert_eq!(
+        k.sys_system_stats(&root, irq_root, 0, basalte_abi::SYSTEM_STATS_SCHED + 1),
+        Err(Error::InvalidArgument)
+    );
+    assert_eq!(
+        k.sys_system_stats(&root, irq_root, 1, 0),
         Err(Error::InvalidArgument)
     );
     let read = k.sys_handle_duplicate(&root, irq_root, READ, 0, 0).unwrap();
-    assert_eq!(k.sys_system_stats(&root, read, 0), Ok(()));
+    assert_eq!(k.sys_system_stats(&root, read, 0, 0), Ok(()));
     let none = k.sys_handle_duplicate(&root, irq_root, 0, 0, 0).unwrap();
-    assert_eq!(k.sys_system_stats(&root, none, 0), Err(Error::AccessDenied));
+    assert_eq!(
+        k.sys_system_stats(&root, none, 0, 0),
+        Err(Error::AccessDenied)
+    );
     let vector = k.sys_interrupt_create(&root, irq_root, 0).unwrap();
     assert_eq!(
-        k.sys_system_stats(&root, vector, 0),
+        k.sys_system_stats(&root, vector, 0, 0),
         Err(Error::InvalidArgument)
     );
     let n = k.sys_notification_create(&root).unwrap();
-    assert_eq!(k.sys_system_stats(&root, n, 0), Err(Error::WrongType));
+    assert_eq!(k.sys_system_stats(&root, n, 0, 0), Err(Error::WrongType));
     k.put(root);
 }
 

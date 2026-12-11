@@ -297,6 +297,28 @@ table de poignées pour un transfert, débitée au receveur.
   compté à personne, comme avant une élection. Équivalence prouvée par un
   test différentiel de l'hôte (mêmes séquences aléatoires sans et avec
   passage direct : même état après chaque pas).
+- **Amendé par la relecture finale (0.6.3, I3, M1)** : (1) le chemin
+  rapide est prouvé *pris*, pas seulement équivalent : le noyau compte
+  ses passages directs par cœur (`thread_direct_switches`, lus par
+  `system_stats` page `SYSTEM_STATS_SCHED`) ; `ipc-bench` exige au moins
+  99 % de bascules directes sur les 200 000 de sa série (ligne
+  `ipc: direct switches <d> of 200000`), `bench-trace` au plus 100
+  passages lents sur 10 000 pour `call` et `reply_receive`, et le
+  scénario `boot` (ligne `fast:`) au moins 300 bascules directes sur 400
+  entre `init` et un serveur de même bande. Ces bornes sont des comptes,
+  pas des durées : elles tiennent sans KVM. Couper le chemin rapide
+  (`set_fast_path(false)`) fait échouer les trois. (2) Le contrôle
+  « processus qui tourne » de `wake_direct` était redondant : un
+  processus mourant est dans la liste de travail jusqu'à la fin de son
+  dernier fil, et une liste non vide refuse le passage direct ; retiré,
+  remplacé par une assertion de développement, et prouvé par un test à
+  file vide où seule la liste de travail refuse. (3) Effet de bord
+  assumé : tant que la liste de travail du cœur n'est pas vide, le chemin
+  rapide est coupé pour tous ses fils, le temps du démontage (mesuré :
+  22 battements pour un enfant de 600 poignées). Le borner au seul fil
+  concerné n'est pas sûr : `run_next` sert ce travail avant d'élire, et
+  ce service peut rendre prêt un fil plus prioritaire ; le chemin rapide
+  ne serait plus équivalent au chemin lent.
 
 ### Notifications liées et interruptions livrées
 
@@ -481,7 +503,12 @@ notify: interrupt woke server
 timeout: ok
 peer: closed ok
 revoke: 4 handles closed (1 queued), 1 queued call cancelled
+fast: 200 round trips switched directly
 ```
+
+**`fast:` (0.6.3, relecture finale, I3)** : 200 allers-retours vers un
+serveur enfant de même bande ; le compteur de passages directs du noyau
+doit avancer d'au moins 300 sur les 400 bascules.
 
 **`multi:` (0.5.10)** : six appels d'`init` seul d'abord (les rangs des
 receveurs tournent, période trois : ordre d'arrivée), puis trois fils

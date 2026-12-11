@@ -323,6 +323,16 @@ pub fn system_stats(root: u64, cpu: u64) -> Result<Stats, Error> {
     })
 }
 
+/// `system_stats(racine, cœur, SYSTEM_STATS_SCHED)` : passages directs
+/// faits par le cœur (chemin rapide, depuis 0.6.3).
+pub fn system_direct_switches(root: u64, cpu: u64) -> Result<u64, Error> {
+    syscall(
+        Syscall::SystemStats,
+        [root, cpu, basalte_abi::SYSTEM_STATS_SCHED, 0, 0, 0],
+    )
+    .result()
+}
+
 /// `handle_close(h)`.
 pub fn handle_close(h: u64) -> Result<(), Error> {
     syscall(Syscall::HandleClose, [h, 0, 0, 0, 0, 0])

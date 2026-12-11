@@ -296,9 +296,8 @@ impl<M: Machine> Kernel<M> {
     /// cœur `cpu` qui va attendre à son tour, reprend avec `rax` = `code` et
     /// `rdi` = `value` : désigné pour le passage direct si l'élection qui
     /// suivrait l'élirait de toute façon, sans contrôle sauté, sinon en file
-    /// comme par [`Kernel::wake_with`]. Désigné : son processus tourne (ni
-    /// pas encore démarré, ni mourant : l'élection le finirait), son groupe
-    /// de budget n'est pas épuisé (l'élection le mettrait de côté), et sa
+    /// comme par [`Kernel::wake_with`]. Désigné : son groupe de budget
+    /// n'est pas épuisé (l'élection le mettrait de côté), et sa
     /// bande est strictement plus prioritaire que celle de tout fil prêt du
     /// cœur (à bande égale, l'élection prendrait le plus ancien de la file :
     /// le chemin rapide ne double personne), et le battement présent est
@@ -306,10 +305,27 @@ impl<M: Machine> Kernel<M> {
     /// sinon `run_next` servirait d'abord ce battement, qui peut rendre
     /// prêt un fil plus prioritaire). Doit être le dernier réveil de
     /// l'appel : la file ne change plus avant l'attente du fil courant.
+    ///
+    /// Jamais un fil d'un processus mourant ou pas encore démarré : c'est
+    /// [`Kernel::tick_quiet`] qui le garantit, pas un contrôle de l'état
+    /// (relecture finale du jalon 1.6, M1 : ce contrôle était redondant,
+    /// sa mutation survivait). Un processus mourant est dans la liste de
+    /// travail du démontage (`dying` puis `reaping`) jusqu'à la fin de son
+    /// dernier fil, et une liste de travail non vide refuse tout passage
+    /// direct ; un fil qui attend un échange a tourné, son processus est
+    /// donc démarré. L'assertion le garde en développement (les tests de
+    /// l'hôte et les noyaux de test) : basculer vers un tel fil ferait
+    /// paniquer `switch_thread`. Effet de bord assumé : tant que la liste
+    /// de travail du cœur n'est pas vide (démontage, révocation d'objet,
+    /// congé), le chemin rapide est coupé pour tous les fils du cœur, au
+    /// plus le temps de servir cette liste, `REAP_STEP` unités par
+    /// battement ; borner la coupure au seul fil concerné laisserait
+    /// l'élection du chemin rapide différer de celle de `run_next`, qui
+    /// sert d'abord ce travail (il peut rendre prêt un fil plus
+    /// prioritaire).
     pub(crate) fn wake_direct(&mut self, cpu: usize, t: u64, code: u64, value: u64) {
         let eligible = self.fast_path
             && self.tick_quiet(cpu)
-            && self.state(self.r(t + T_PROCESS)) == PROCESS_RUNNING
             && !self.thread_exhausted(cpu, t)
             && basalte_sched::preempt_on_wake(self.band_of(t), self.queues[cpu].best());
         if !eligible {
@@ -317,6 +333,11 @@ impl<M: Machine> Kernel<M> {
             return;
         }
         debug_assert_eq!(self.direct[cpu], 0, "sched: two direct switches");
+        debug_assert_eq!(
+            self.state(self.r(t + T_PROCESS)),
+            PROCESS_RUNNING,
+            "sched: direct switch to a thread of a process not running"
+        );
         self.leave_wheel(cpu, t);
         self.w(t + T_RESULT, code + 1);
         self.w(t + T_VALUE, value);
@@ -331,8 +352,16 @@ impl<M: Machine> Kernel<M> {
     pub fn thread_direct(&mut self, cpu: usize) -> Option<ThreadRef> {
         match core::mem::take(&mut self.direct[cpu]) {
             0 => None,
-            t => Some(ThreadRef(t)),
+            t => {
+                self.direct_switches[cpu] += 1;
+                Some(ThreadRef(t))
+            }
         }
+    }
+
+    /// Passages directs faits par le cœur `cpu` depuis le démarrage.
+    pub fn thread_direct_switches(&self, cpu: usize) -> u64 {
+        self.direct_switches[cpu]
     }
 
     /// Prochain fil à élire sur le cœur `cpu`, retiré de sa file ; un fil

@@ -457,6 +457,12 @@ pub const INFO_DEADLINE: u64 = 1 << 12;
 /// liée, pas par un message.
 pub const INFO_NOTIFICATION: u64 = 1 << 13;
 
+/// Page de `system_stats` (troisième argument, `rdx`) : comptes de
+/// l'ordonnanceur du cœur ; `rax` = passages directs faits (chemin rapide
+/// de `call` et `reply_receive`, depuis 0.6.3). La page 0 (mémoire, repos,
+/// démontage) est celle d'avant.
+pub const SYSTEM_STATS_SCHED: u64 = 1;
+
 /// Tampon de messages d'un fil (une page) : décalages des zones.
 pub const BUFFER_DATA: u64 = 0;
 pub const BUFFER_HANDLES: u64 = 256;

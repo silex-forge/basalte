@@ -6,7 +6,7 @@
 //! verrou, est `basalte_msg::Gates`, tenue par le noyau ; ce module ne voit
 //! que ses décisions. Conception d'ensemble, 4.2 et 4.4.
 
-use basalte_abi::{INIT_INTERRUPT_ROOT, ObjectType, Rights};
+use basalte_abi::{INIT_INTERRUPT_ROOT, ObjectType, Rights, SYSTEM_STATS_SCHED};
 use basalte_apic::{msi_address, msi_data};
 
 use crate::layout::*;
@@ -78,14 +78,25 @@ impl<M: Machine> Kernel<M> {
         self.handle_for(caller, obj, ObjectType::Interrupt)
     }
 
-    /// `system_stats(racine, cœur)` (71) : contrôle seulement (le noyau
-    /// remplit les comptes) — `READ` sur une racine des interruptions
-    /// (`InvalidArgument` pour un vecteur), cœur servi (`InvalidArgument`
-    /// sinon).
-    pub fn sys_system_stats(&self, caller: &ProcessRef, root: u64, cpu: u64) -> Result<(), Error> {
+    /// `system_stats(racine, cœur, page)` (71) : contrôle seulement (le
+    /// noyau remplit les comptes) — `READ` sur une racine des interruptions
+    /// (`InvalidArgument` pour un vecteur), cœur servi et page connue
+    /// (`InvalidArgument` sinon) : 0, mémoire et repos ;
+    /// [`SYSTEM_STATS_SCHED`], ordonnanceur (passages directs, depuis
+    /// 0.6.3).
+    pub fn sys_system_stats(
+        &self,
+        caller: &ProcessRef,
+        root: u64,
+        cpu: u64,
+        page: u64,
+    ) -> Result<(), Error> {
         let caller = self.live(caller)?;
         let cap = self.find_as(caller, root, ObjectType::Interrupt, Rights::READ)?;
-        if self.kind(cap.object) != KIND_INTERRUPT_ROOT || cpu >= crate::CPUS as u64 {
+        if self.kind(cap.object) != KIND_INTERRUPT_ROOT
+            || cpu >= crate::CPUS as u64
+            || page > SYSTEM_STATS_SCHED
+        {
             return Err(Error::InvalidArgument);
         }
         Ok(())

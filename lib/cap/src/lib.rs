@@ -552,6 +552,10 @@ pub struct Kernel<M> {
     /// Fils mis de côté à leur élection, par cœur
     /// ([`Kernel::thread_late_set_asides`]).
     pub(crate) late_set_asides: [u64; CPUS],
+    /// Passages directs faits par chaque cœur ([`Kernel::thread_direct`]),
+    /// lus par `system_stats` (page 1) : preuve, sous QEMU, que le chemin
+    /// rapide est pris (relecture finale du jalon 1.6, I3).
+    pub(crate) direct_switches: [u64; CPUS],
     /// Fins de fil refusées parce que le fil avait déjà fini
     /// ([`Kernel::thread_finished`]) : nul sans défaut du noyau.
     pub(crate) finish_refusals: u64,
@@ -613,6 +617,7 @@ impl<M: Machine> Kernel<M> {
             reap_turn: [0; CPUS],
             reap_steps: [0; CPUS],
             late_set_asides: [0; CPUS],
+            direct_switches: [0; CPUS],
             finish_refusals: 0,
             fast_path: false,
             direct: [0; CPUS],

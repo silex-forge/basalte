@@ -6,6 +6,14 @@
 > variables `SILEX_*` et l'archive `silex-<version>-esp.tar.gz`, devenues
 > `basalte-*`, `BASALTE_*` et `basalte-<version>-esp.tar.gz`.
 
+## 0.6.3 — 2026-12-11 · « Le chemin rapide se compte »
+
+Relecture finale indépendante du jalon 1.6 : constats I3 et M1.
+
+- **I3 — chemin rapide prouvé pris.** Le noyau compte ses passages directs par cœur (`Kernel::thread_direct_switches`), lus par `system_stats` page 1 (`SYSTEM_STATS_SCHED`, nouvel argument `rdx` ; `basalte_sys::system_direct_switches`). Nouvelle ligne `boot` `fast: 200 round trips switched directly` (au moins 300 bascules directes sur 400 entre `init` et un serveur de même bande), ligne `ipc: direct switches <d> of 200000` d'`ipc-bench` (au moins 99 %), et `bench-trace` borne ses passages lents (au plus 100 sur 10 000 pour `call` et `reply_receive`). Des comptes, pas des durées : valables sans KVM. Mutation `set_fast_path(false)` : `boot`, `ipc-bench` et `bench-trace` échouent (avant : aucun scénario).
+- **M1 — garde redondante de `wake_direct`.** Le contrôle « processus qui tourne » est retiré : la liste de travail non vide (un processus mourant y reste jusqu'à la fin de son dernier fil) refuse déjà le passage direct ; une assertion de développement le garde. Preuve R3 du relecteur rendue porteuse (`a_dying_receiver_is_refused_by_the_work_list_alone` : file vide, seule la liste refuse ; retirer `tick_quiet` le fait échouer). Effet de bord mesuré et borné par un test : un démontage coupe le chemin rapide de tout le cœur le temps de son service (22 battements pour 600 poignées), pas au-delà ; le limiter au fil concerné casserait l'équivalence avec le chemin lent (documenté).
+- Manuel (guide du développeur, référence), conception et plan (amendement 0.6.3) mis à jour.
+
 ## 0.6.2 — 2026-12-11 · « La révocation coupe aussi les appels, et ne laisse rien filer »
 
 Relecture finale indépendante du jalon 1.6 : constats I1, I2 et M2.
