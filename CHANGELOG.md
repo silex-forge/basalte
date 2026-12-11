@@ -6,6 +6,17 @@
 > variables `SILEX_*` et l'archive `silex-<version>-esp.tar.gz`, devenues
 > `basalte-*`, `BASALTE_*` et `basalte-<version>-esp.tar.gz`.
 
+## 0.6.2 — 2026-12-11 · « La révocation coupe aussi les appels, et ne laisse rien filer »
+
+Relecture finale indépendante du jalon 1.6 : constats I1, I2 et M2.
+
+- **I1 — appels d'une poignée révoquée.** `endpoint_revoke` annule désormais les appels faits par une poignée visée : en file comme livrés et en attente de leur réponse, l'appelant est réveillé avec `InvalidHandle` ; la réponse d'un serveur à un appel annulé rend `BadState`. Avant, un appel en file d'un client révoqué était livré ensuite avec l'étiquette révoquée (confusion d'identité possible si l'étiquette était réattribuée). Droits et étiquette de la poignée de l'appel notés dans le fil (`T_CALL_RIGHTS`, `T_LABEL`) ; appelants en attente de réponse chaînés dans une liste de l'`Endpoint` (`E_REPLY_WAIT`, chacun la tenant ; `E_SIZE` 128, `T_SIZE` + 16) ; trois phases bornées (poignées, file, réponses), un curseur, 64 entrées par appel ; un appel visé en tête de file n'est plus livré pendant la révocation (réception refaite).
+- **I2 — poignée visée créée pendant la révocation.** Refusée (`Busy`) : duplication, `process_grant`, transfert par message, réduction par masque comprise (vérifié pour tout le plan avant tout effet). Avant, une telle poignée, posée « devant le curseur », échappait à la révocation quand le curseur était retombé à 0 par une fermeture extérieure, et la révocation se déclarait finie. L'insertion sous le curseur est retirée de `fill` : la tête suffit, rien de visé n'y entre.
+- **M2 — révocation abandonnée.** Elle appartient à l'`Endpoint` : un autre filtre la fait avancer d'un pas et rend `rsi` = 1, puis commence la sienne ; `endpoint_revoke` ne rend plus jamais `Busy`, et tout détenteur de `MANAGE` achève la révocation d'un révocateur mort.
+- Preuves : tests rouges du relecteur R1 et R2 versés dans `lib/cap/src/tests/revoke.rs` (verts désormais), six tests nouveaux, dont une propriété aléatoire (40 graines de 1 500 pas sur l'hôte, une de 300 sous Miri) : « fini » veut dire plus rien de visé (poignée, appel en file, réponse en attente) ; aucun appel visé livré après le début, aucune réponse après la fin. Invariants des échanges aléatoires étendus à la liste des réponses (références de l'`Endpoint`, liens). Quinze mutations ciblées : quatorze tuées, une équivalente (curseur comparé à une case dans une phase où il désigne un fil), retirée.
+- Ligne `boot` : `revoke: 4 handles closed (1 queued), 1 queued call cancelled` (un appel en file annulé sans rien livrer, une création visée refusée entre deux reprises d'une révocation longue).
+- Manuel (guide du développeur, référence), conception (Précisions du jalon 1.6), README et plan (« Révocation par étiquette », amendé) mis à jour.
+
 ## 0.6.1 — 2026-12-11 · « Galet 0.1.3, qui lit Basalte 0.6.0 »
 
 - `galet.rev` recalé sur Galet 0.1.3 (`16c979a`) : ses cinq dépendances `basalte-*` sont épinglées sur Basalte 0.6.0 (`d09f6c3`) au lieu de 0.5.16 ; aucun changement du chargeur ni du protocole de démarrage (les cinq crates sont identiques entre les deux révisions). Porte de Galet verte avec le vrai noyau 0.6.0 (21 scénarios), intégration continue de Galet verte.

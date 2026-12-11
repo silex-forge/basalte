@@ -228,6 +228,13 @@ pub const MIRI_ALONE: &[MiriAlone] = &[
         test: "tests::messages::the_fast_path_leaves_every_state_as_the_slow_path_does",
         label: "fastpath",
     },
+    // Propriété aléatoire de la révocation par étiquette (relecture finale
+    // du jalon 1.6) : environ 3 min sous Miri.
+    MiriAlone {
+        dir: "cap",
+        test: "tests::revoke::random_revokes_leave_no_targeted_handle_call_or_reply_alive",
+        label: "revoke-random",
+    },
     // Remplit la table des projections (4 096) : 585 s des 2 263 s de
     // `miri-cap` mesurées seules et en série (0.5.17).
     MiriAlone {

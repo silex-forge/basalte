@@ -368,14 +368,61 @@ aurait ajouté aux interruptions une latence sans borne constante, ce que
 l'`Endpoint` et toute poignée visée devient introuvable, dans toutes
 les tables ; chaque appel examine au plus `DESTROY_STEP` (64) cases
 depuis un curseur et rend le nombre vidé et `rsi` = 1 s'il reste à
-faire ; `basalte_sys::endpoint_revoke` recommence jusqu'à la fin. Un
-autre filtre pendant ce temps : `Busy`. Une case retirée par un autre
-chemin fait avancer le curseur ; une poignée créée pendant la
-révocation est posée devant lui et examinée. Limite écrite : une
-révocation abandonnée laisse ses poignées visées introuvables, leurs
-cases occupées jusqu'à la reprise par un détenteur de `MANAGE`, la mort
-de leur processus ou la destruction de l'`Endpoint`. Coût mesuré
+faire ; `basalte_sys::endpoint_revoke` recommence jusqu'à la fin. Une
+case retirée par un autre chemin fait avancer le curseur. Coût mesuré
 (tâche 7) : ligne `ipc: revoke <n> ns per handle (1000 handles)`.
+
+**Amendé par la relecture finale (0.6.2, I1, I2, M2).** Trois défauts de
+0.5.26, corrigés : (I1) un appel en file, ou livré et en attente de sa
+réponse, fait par une poignée visée, survivait à la révocation et était
+livré avec l'étiquette révoquée ; (I2) une poignée visée créée pendant
+la révocation, posée « devant le curseur », lui échappait quand le
+curseur était retombé à 0 par une fermeture extérieure, et la
+révocation se déclarait finie ; (M2) un autre filtre recevait `Busy`
+tant que l'auteur de la révocation, mort ou arrêté, ne la reprenait
+pas. Décisions :
+
+- **Ce que coupe la révocation** : les poignées visées, puis les appels
+  en file, puis les appels livrés qui attendent une réponse, faits par
+  une poignée visée (droits et étiquette de la poignée notés dans le fil
+  à l'appel, `T_CALL_RIGHTS` et `T_LABEL`). L'appelant coupé est
+  réveillé avec `InvalidHandle` ; la réponse d'un serveur à un appel
+  annulé rend `BadState`, comme à un appelant mort. Pendant la
+  révocation, un appel visé en tête de file n'est plus livré (la
+  réception le congédie et se refait). Trois phases, un seul curseur,
+  au plus `DESTROY_STEP` entrées examinées par appel ; les appelants qui
+  attendent une réponse sont chaînés dans une liste de l'`Endpoint`
+  (`E_REPLY_WAIT`, liens libres pendant cette attente), chacun la
+  tenant. Coût : un mot de plus par `Endpoint` (128 octets, la classe de
+  slab visée), deux par fil.
+- **Refus plutôt qu'examen (I2)** : pendant une révocation, aucune
+  poignée visée n'est créée ni installée (duplication, `process_grant`,
+  transfert par message, réduction par masque comprise) : `Busy`. Choisi
+  contre une génération de révocation comparée à la création, et contre
+  l'insertion sous le curseur : le refus rend l'invariant trivial
+  (l'ensemble des visées ne fait que décroître, et le curseur, parti de
+  la tête, les rencontre toutes), sans travail ajouté ni reprise sans
+  fin ; il ne retire rien à l'appelant, la poignée aurait été morte dès
+  sa création. Même raisonnement pour la file des appelants (un appel
+  visé n'y entre plus, la poignée n'est plus trouvée) et la liste des
+  réponses (un appel visé n'est plus livré).
+- **La révocation appartient à l'`Endpoint` (M2)** : un appel avec un
+  autre filtre fait avancer celle en cours d'un pas et rend `rsi` = 1 ;
+  sa propre révocation commence quand l'autre est finie. `Busy` n'est
+  plus jamais rendu par `endpoint_revoke`. Un révocateur arrêté en route
+  ne bloque donc personne : tout détenteur de `MANAGE` l'achève, ne
+  serait-ce qu'en révoquant autre chose.
+- **Preuves** : tests rouges du relecteur (R1, R2) versés dans
+  `lib/cap/src/tests/revoke.rs`, tests de l'annulation des réponses en
+  attente, d'un appel visé en file pendant la révocation, des refus, de
+  la reprise d'une révocation abandonnée, et une propriété aléatoire
+  (40 graines de 1 500 pas : créations, appels, réceptions, réponses,
+  fermetures, révocations par la racine ou par un enfant qui meurt en
+  route, filtres mêlés) : quand un appel rend « fini », plus rien de visé
+  ne vit ; aucun appel visé n'est livré après le début, aucune réponse ne
+  lui parvient après la fin. Quinze mutations, quatorze tuées, la
+  quinzième équivalente et retirée. Ligne `revoke:` de `boot` : un appel
+  en file annulé, une création refusée entre deux reprises.
 
 ### Concurrence et preuves par modèle
 
@@ -433,7 +480,7 @@ multi: 3 receivers served 30 calls
 notify: interrupt woke server
 timeout: ok
 peer: closed ok
-revoke: 3 handles closed (1 queued)
+revoke: 4 handles closed (1 queued), 1 queued call cancelled
 ```
 
 **`multi:` (0.5.10)** : six appels d'`init` seul d'abord (les rangs des

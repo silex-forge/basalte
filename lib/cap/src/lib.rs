@@ -152,8 +152,16 @@ pub mod layout {
     pub const FLAG_SEALING: u64 = 1 << 51;
     /// Drapeau d'une `Endpoint` : révocation par étiquette commencée, pas
     /// finie (`endpoint_revoke`, filtre `E_REVOKE_MASK`/`E_REVOKE_VALUE`) ;
-    /// les poignées qu'elle vise ne sont plus trouvées.
+    /// les poignées qu'elle vise ne sont plus trouvées, aucune ne peut être
+    /// créée, et aucun appel qu'elle vise n'est plus livré.
     pub const FLAG_REVOKE_TAG: u64 = 1 << 52;
+    /// Drapeaux d'une `Endpoint` en révocation par étiquette : phase en
+    /// cours après celle des poignées (relecture du jalon 1.6, I1). Avec
+    /// `FLAG_REVOKE_CALLERS`, le curseur parcourt la file des appelants ;
+    /// avec `FLAG_REVOKE_REPLIES`, la liste des appelants qui attendent une
+    /// réponse (`E_REPLY_WAIT`).
+    pub const FLAG_REVOKE_CALLERS: u64 = 1 << 53;
+    pub const FLAG_REVOKE_REPLIES: u64 = 1 << 54;
 
     // `Process` : compte, têtes du slab, table de poignées, état.
     pub const P_LIMIT: u64 = 40;
@@ -304,11 +312,19 @@ pub mod layout {
     /// la fin de l'une délie l'autre.
     pub const E_NOTIF: u64 = 88;
     /// Révocation par étiquette en cours (`FLAG_REVOKE_TAG`) : filtre, et
-    /// prochaine case de la liste des poignées à examiner (0 : fin).
+    /// prochaine entrée à examiner (0 : fin de la phase) : case de la liste
+    /// des poignées, puis fil de la file des appelants
+    /// (`FLAG_REVOKE_CALLERS`), puis fil de la liste des réponses en
+    /// attente (`FLAG_REVOKE_REPLIES`).
     pub const E_REVOKE_MASK: u64 = 96;
     pub const E_REVOKE_VALUE: u64 = 104;
     pub const E_REVOKE_CURSOR: u64 = 112;
-    pub const E_SIZE: u64 = 120;
+    /// Premier des appelants livrés qui attendent une réponse (relecture
+    /// du jalon 1.6, I1) : liste doublement chaînée par `T_NEXT` et
+    /// `T_WAIT_PREV` (libres pendant cette attente), insertion en tête ;
+    /// chacun tient l'`Endpoint` (une référence, `T_REPLY_EP`).
+    pub const E_REPLY_WAIT: u64 = 120;
+    pub const E_SIZE: u64 = 128;
 
     // `Thread` : processus tenu, base de `FS`, zone XSAVE (adresse
     // physique, payée par le processus), puis la `TrapFrame` (176 octets)
@@ -363,7 +379,15 @@ pub mod layout {
     /// attend la réponse (0 : il n'en attend pas).
     pub const T_REPLY: u64 = T_NEXT + 168;
     pub const T_SERVER: u64 = T_NEXT + 176;
-    pub const T_SIZE: u64 = T_NEXT + 184;
+    /// Appelant qui attend une réponse : `Endpoint` de son appel (tenue ;
+    /// 0 : hors de toute liste de réponses), dans la liste `E_REPLY_WAIT`
+    /// de laquelle il est. `T_CALL_RIGHTS` : droits de la poignée `SEND`
+    /// de son appel, avec `T_LABEL` ce qu'examine la révocation par
+    /// étiquette (`basalte_msg::revoked`), en file comme en attente de
+    /// réponse.
+    pub const T_REPLY_EP: u64 = T_NEXT + 184;
+    pub const T_CALL_RIGHTS: u64 = T_NEXT + 192;
+    pub const T_SIZE: u64 = T_NEXT + 200;
     /// Décalages dans la `TrapFrame` (ordre de `basalte_trap::TrapFrame`,
     /// vérifié par un test) des registres d'un message.
     pub const FRAME_R10: u64 = 40;
@@ -1035,6 +1059,7 @@ impl<M: Machine> Kernel<M> {
     ) -> Result<Handle, Error> {
         self.alive(p)?;
         self.has_room(p, obj)?;
+        self.revoke_admits(obj, otype, rights, tag)?;
         let free = self.r(p + P_FREE_SLOT);
         let slot = if free != 0 {
             self.w(p + P_FREE_SLOT, self.r(free + S_FREE));
@@ -1085,6 +1110,7 @@ impl<M: Machine> Kernel<M> {
             return Err(Error::Busy);
         }
         self.has_room(p, obj)?;
+        self.revoke_admits(obj, otype, rights, 0)?;
         Ok(self.fill(slot, p, obj, otype, rights, 0))
     }
 
@@ -1114,38 +1140,55 @@ impl<M: Machine> Kernel<M> {
             // elle ne garde pas le processus en vie ; sa table la vide.
             return handle;
         }
-        // En tête de la liste des poignées de l'objet ; pendant une
-        // révocation par étiquette, juste avant son curseur, qui la désigne :
-        // elle sera examinée (visée, elle est déjà morte, et sera vidée).
-        let cursor = if self.flags(obj) & FLAG_REVOKE_TAG != 0 {
-            self.r(obj + E_REVOKE_CURSOR)
-        } else {
-            0
-        };
-        let (prev, next) = if cursor != 0 {
-            (self.r(cursor + S_PREV), cursor)
-        } else {
-            (0, self.r(obj + HANDLES))
-        };
-        self.w(slot + S_PREV, prev);
+        // En tête de la liste des poignées de l'objet. Pendant une
+        // révocation par étiquette, la tête est derrière le curseur, jamais
+        // examinée : sûr, car aucune poignée visée n'est plus créée
+        // ([`Kernel::revoke_admits`], relecture du jalon 1.6, I2).
+        debug_assert!(self.revoke_admits(obj, otype, rights, tag).is_ok());
+        let next = self.r(obj + HANDLES);
+        self.w(slot + S_PREV, 0);
         self.w(slot + S_NEXT, next);
         if next != 0 {
             self.w(next + S_PREV, slot);
         }
-        if prev == 0 {
-            self.w(obj + HANDLES, slot);
-        } else {
-            self.w(prev + S_NEXT, slot);
-        }
-        if cursor != 0 {
-            self.w(obj + E_REVOKE_CURSOR, slot);
-        }
+        self.w(obj + HANDLES, slot);
         // Jamais de retenue dans le type : `has_room` a refusé à u32::MAX.
         self.w(obj + META, self.r(obj + META) + 1);
         if otype == ObjectType::Endpoint && rights.contains(Rights::RECEIVE) {
             self.w(obj + E_RECEIVERS, self.r(obj + E_RECEIVERS) + 1);
         }
         handle
+    }
+
+    /// `Busy` si une poignée de droits `rights` et d'étiquette `tag` vers
+    /// `obj` serait visée par la révocation par étiquette en cours de `obj`
+    /// (une `Endpoint`) : pendant une révocation, aucune poignée visée
+    /// n'est créée ni installée (duplication, `process_grant`, transfert
+    /// par message, réduction comprise). C'est ce qui rend sa fin exacte :
+    /// l'ensemble des poignées visées ne fait que décroître, et le curseur,
+    /// parti de la tête, les rencontre toutes (relecture du jalon 1.6, I2).
+    /// Une telle poignée serait de toute façon morte dès sa création
+    /// ([`Kernel::find`]) : le refus ne retire rien à l'appelant, il le
+    /// lui dit.
+    pub(crate) fn revoke_admits(
+        &self,
+        obj: u64,
+        otype: ObjectType,
+        rights: Rights,
+        tag: u64,
+    ) -> Result<(), Error> {
+        if otype == ObjectType::Endpoint
+            && self.flags(obj) & FLAG_REVOKE_TAG != 0
+            && basalte_msg::revoked(
+                rights,
+                tag,
+                self.r(obj + E_REVOKE_MASK),
+                self.r(obj + E_REVOKE_VALUE),
+            )
+        {
+            return Err(Error::Busy);
+        }
+        Ok(())
     }
 
     /// `TableFull` si `obj` (autre que `p`, dont la poignée de soi n'est
@@ -1177,7 +1220,9 @@ impl<M: Machine> Kernel<M> {
         if obj != p {
             let prev = self.r(slot + S_PREV);
             let next = self.r(slot + S_NEXT);
-            // Le curseur d'une révocation par étiquette passe à la suivante.
+            // Le curseur d'une révocation par étiquette passe à la suivante
+            // (dans les phases des appelants et des réponses, il désigne un
+            // fil, jamais une case : la comparaison échoue).
             if self.flags(obj) & FLAG_REVOKE_TAG != 0 && self.r(obj + E_REVOKE_CURSOR) == slot {
                 self.w(obj + E_REVOKE_CURSOR, next);
             }

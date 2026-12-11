@@ -311,10 +311,16 @@ vise que les poignées `SEND` sans `RECEIVE` ni `MANAGE` (étiqueter réduit
 aux droits `TAGGED` : une poignée de serveur n'est jamais visée) ; il est
 **borné et repris** comme `object_destroy` : filtre posé sur l'`Endpoint`
 dès le premier appel (poignées visées introuvables partout), au plus 64
-cases par appel, `rsi` = 1 tant qu'il reste à faire, `Busy` pour un
-autre filtre entre-temps ; une poignée portée par un appel en file est
-vidée dans la table de l'appelant et la livraison échoue
-(`InvalidHandle`). **Interruptions** : chaque vecteur a une porte d'un
+entrées par appel, `rsi` = 1 tant qu'il reste à faire ; une poignée
+portée par un appel en file est vidée dans la table de l'appelant et la
+livraison échoue (`InvalidHandle`). Depuis 0.6.2 (relecture finale du
+jalon) : les appels faits par une poignée visée, en file ou livrés et
+en attente de réponse, sont annulés (`InvalidHandle` pour l'appelant) ;
+pendant la révocation, aucune poignée visée ne se crée ni ne se transfère
+(`Busy`), aucun appel visé n'est livré ; un autre filtre fait avancer la
+révocation en cours au lieu d'être refusé (elle appartient à l'objet :
+tout détenteur de `MANAGE` achève celle d'un révocateur mort).
+**Interruptions** : chaque vecteur a une porte d'un
 mot (libre, armée, signalée, en attente) changée par compare-échange
 dans le gestionnaire, sans verrou ; un signal au plus par acquittement,
 aucune interruption perdue (prouvé par `basalte-interleave` en SC et en
@@ -1051,8 +1057,9 @@ déplacées), `multi:` (trois receveurs, trente appels), `death:` et
 `destroy:` (serveur mort en tenant un appel, `Endpoint` détruite avec ses
 files), `notify: interrupt woke server` (interruption livrée par la
 notification liée), `timeout: ok`, `peer: closed ok` (`PeerClosed`) et
-`revoke: 3 handles closed (1 queued)` (révocation par étiquette, poignée
-d'un appel en file comprise) ; liste exacte : plan du jalon 1.6, « Sortie
+`revoke: 4 handles closed (1 queued), 1 queued call cancelled`
+(révocation par étiquette : poignées, dont celle qu'un appel en file
+transporte, et appels faits par une poignée visée, annulés) ; liste exacte : plan du jalon 1.6, « Sortie
 série attendue ». Les scénarios `irq-storm` (10 001 interruptions, un
 signal au plus par acquittement), `ipc-bench` et `ipc-bench-kpti` (médiane
 de 100 000 allers-retours) s'y ajoutent.

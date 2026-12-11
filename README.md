@@ -22,7 +22,7 @@ bureau, réseau) sont décrites dans le dépôt Silex, `docs/design/`. Le
 système démarré reste nommé Silex : menu de démarrage, dossier `\silex\`
 de la partition EFI, bannière du noyau sur le port série.
 
-**État : 0.6.1 — jalon 1.6 clos.** Les six premiers jalons du noyau sont
+**État : 0.6.2 — jalon 1.6 clos.** Les six premiers jalons du noyau sont
 faits : démarrage (1.1), mémoire du noyau (1.2), exceptions, interruptions
 et minuterie (1.3), objets et capacités (1.4), processus et ordonnanceur
 (1.5), relus à la version 0.5.4, et **messages** (1.6, clos en 0.6.0 ; ses
@@ -30,7 +30,7 @@ tâches 1 à 4 ont été relues, la relecture finale indépendante du jalon
 est à venir). Concrètement, sous QEMU, des processus isolés en anneau 3
 s'appellent par une `Endpoint`, se passent données et poignées, servent à
 plusieurs fils, survivent à la mort de l'autre bout (`PeerClosed`),
-révoquent leurs clients par étiquette, et un serveur est réveillé par une
+révoquent leurs clients par étiquette (poignées et appels en cours), et un serveur est réveillé par une
 interruption sans qu'aucune ne se perde sous une rafale de 10 000. Un
 aller-retour coûte **1 502 ns** sous KVM avec toutes les protections
 contre Spectre actives (cible de 1 µs manquée et assumée : IBPB est
@@ -149,7 +149,7 @@ lignes du noyau, dont la bannière du système, puis celles d'`init`
 BdsDxe: loading Boot0002 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
 BdsDxe: starting Boot0002 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
 boot: test kernel
-silex 0.6.1
+silex 0.6.2
 memory: 249 MiB usable
 paging: lower half unmapped
 paging: physmap aliases checked (85 pages)

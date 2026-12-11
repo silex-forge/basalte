@@ -128,7 +128,7 @@ impl<M: Machine> Kernel<M> {
             self.w(f + FRAME_R10, m.words[1]);
             self.w(f + FRAME_R8, m.words[2]);
             self.w(f + FRAME_R9, m.words[3]);
-            return Ok(Blocker::call(ep, cap.tag));
+            return Ok(Blocker::call(ep, cap.tag, cap.rights));
         }
         let out = Outbound {
             info,
@@ -139,7 +139,7 @@ impl<M: Machine> Kernel<M> {
         self.hold_call(cpu, r, t.0);
         // Dernier réveil de l'appel : l'appelant attend aussitôt après.
         self.wake_direct(cpu, r, SUCCESS, cap.tag);
-        Ok(Blocker::reply(r))
+        Ok(Blocker::reply(r, ep, cap.tag, cap.rights))
     }
 
     /// `receive(ep, échéance)` (43) par le fil courant `t` : `RECEIVE` sur
@@ -247,16 +247,27 @@ impl<M: Machine> Kernel<M> {
         }
     }
 
-    /// `endpoint_revoke(ep, masque, valeur)` (41, `MANAGE`) : vide toute
-    /// poignée de l'`Endpoint`, dans toutes les tables, qui porte `SEND` sans
-    /// `RECEIVE` ni `MANAGE` et dont `étiquette & masque == valeur`
-    /// (`basalte_msg::revoked`). Dès le premier appel, aucune poignée visée
-    /// n'est plus trouvée (`FLAG_REVOKE_TAG`, filtre posé sur l'`Endpoint`) ;
-    /// chaque appel examine au plus [`DESTROY_STEP`] cases de la liste des
-    /// poignées et rend `(vidées, à reprendre)` : l'appelant recommence avec
-    /// le même filtre jusqu'à `false` ; un autre filtre entre-temps est
-    /// refusé (`Busy`). Une poignée visée créée pendant la révocation est
-    /// examinée elle aussi (posée devant le curseur).
+    /// `endpoint_revoke(ep, masque, valeur)` (41, `MANAGE`) : coupe de
+    /// l'`Endpoint` tout client dont la poignée porte `SEND` sans `RECEIVE`
+    /// ni `MANAGE` et `étiquette & masque == valeur`
+    /// (`basalte_msg::revoked`) : ses poignées, dans toutes les tables, sont
+    /// vidées ; ses appels en file et ses appels livrés qui attendent une
+    /// réponse sont annulés (appelant réveillé avec `InvalidHandle` ; la
+    /// réponse d'un serveur à un appel annulé rend `BadState`, comme à un
+    /// appelant mort). Dès le premier appel (`FLAG_REVOKE_TAG`, filtre posé
+    /// sur l'`Endpoint`), aucune poignée visée n'est plus trouvée ni créée
+    /// (`Busy`, [`Kernel::revoke_admits`]) et aucun appel visé n'est plus
+    /// livré. Chaque appel examine au plus [`DESTROY_STEP`] entrées, dans
+    /// l'ordre : liste des poignées, file des appelants, liste des réponses
+    /// en attente ; il rend `(coupées, à reprendre)`, `coupées` comptant
+    /// poignées vidées et appels annulés. Quand il rend `false`, plus rien
+    /// de visé ne vit (relecture du jalon 1.6, I1 et I2).
+    ///
+    /// La révocation en cours appartient à l'`Endpoint`, pas à qui l'a
+    /// commencée (relecture du jalon 1.6, M2) : un appel avec un autre
+    /// filtre la fait avancer d'un pas et rend `à reprendre` ; il commencera
+    /// la sienne quand elle sera finie. Un révocateur arrêté en route ne
+    /// bloque donc personne : tout détenteur de `MANAGE` l'achève.
     ///
     /// [`DESTROY_STEP`]: crate::DESTROY_STEP
     pub fn sys_endpoint_revoke(
@@ -269,35 +280,84 @@ impl<M: Machine> Kernel<M> {
         let caller = self.live(caller)?;
         let cap = self.find_as(caller, ep, ObjectType::Endpoint, Rights::MANAGE)?;
         let obj = cap.object;
-        if self.flags(obj) & FLAG_REVOKE_TAG != 0 {
-            if (self.r(obj + E_REVOKE_MASK), self.r(obj + E_REVOKE_VALUE)) != (mask, value) {
-                return Err(Error::Busy);
-            }
+        let mine = if self.flags(obj) & FLAG_REVOKE_TAG != 0 {
+            (self.r(obj + E_REVOKE_MASK), self.r(obj + E_REVOKE_VALUE)) == (mask, value)
         } else {
             self.w(obj + E_REVOKE_MASK, mask);
             self.w(obj + E_REVOKE_VALUE, value);
             self.w(obj + E_REVOKE_CURSOR, self.r(obj + HANDLES));
             self.set_flag(obj, FLAG_REVOKE_TAG, true);
-        }
-        let mut emptied = 0;
-        for _ in 0..crate::DESTROY_STEP {
-            let slot = self.r(obj + E_REVOKE_CURSOR);
-            if slot == 0 {
-                break;
+            true
+        };
+        let (cut, done) = self.revoke_tag_step(obj, crate::DESTROY_STEP);
+        Ok((cut, !(done && mine)))
+    }
+
+    /// Au plus `budget` entrées examinées de la révocation par étiquette en
+    /// cours de `ep`, depuis son curseur, phase après phase (poignées,
+    /// appelants en file, réponses en attente ; un changement de phase ne
+    /// coûte rien, il y en a deux). Rend le nombre d'entrées coupées et
+    /// vrai si la révocation est finie (drapeaux retirés).
+    ///
+    /// Pourquoi la fin est exacte : dans chaque liste, rien de visé n'entre
+    /// plus après le début (aucune poignée visée n'est créée, aucun appel
+    /// visé n'entre en file ni n'est livré) ; ce qui entre est posé en tête
+    /// ou en queue, sans visée ; ce qui sort fait passer le curseur au
+    /// suivant (`remove_slot`, `leave_endpoint`, `end_reply_wait`). Un
+    /// curseur à 0 dit donc que toutes les entrées présentes au début de la
+    /// phase ont été examinées.
+    fn revoke_tag_step(&mut self, ep: u64, budget: u64) -> (u64, bool) {
+        let mut cut = 0;
+        let mut examined = 0;
+        loop {
+            let cursor = self.r(ep + E_REVOKE_CURSOR);
+            let flags = self.flags(ep);
+            if cursor == 0 {
+                if flags & FLAG_REVOKE_REPLIES != 0 {
+                    self.set_flag(ep, FLAG_REVOKE_REPLIES, false);
+                    self.set_flag(ep, FLAG_REVOKE_TAG, false);
+                    return (cut, true);
+                } else if flags & FLAG_REVOKE_CALLERS != 0 {
+                    self.set_flag(ep, FLAG_REVOKE_CALLERS, false);
+                    self.set_flag(ep, FLAG_REVOKE_REPLIES, true);
+                    self.w(ep + E_REVOKE_CURSOR, self.r(ep + E_REPLY_WAIT));
+                } else {
+                    self.set_flag(ep, FLAG_REVOKE_CALLERS, true);
+                    self.w(ep + E_REVOKE_CURSOR, self.queues_of(ep).callers.head);
+                }
+                continue;
             }
-            if self.revoke_targets(obj, slot) {
+            if examined == budget {
+                return (cut, false);
+            }
+            examined += 1;
+            if flags & FLAG_REVOKE_REPLIES != 0 {
+                if self.call_revoked(ep, cursor) {
+                    // `end_reply_wait` avance le curseur. Révocation servie
+                    // par le cœur 0 (un seul cœur jusqu'au jalon 1.8).
+                    self.leave_reply_wait(cursor);
+                    self.wake_with(0, cursor, Error::InvalidHandle.code(), 0);
+                    cut += 1;
+                } else {
+                    self.w(ep + E_REVOKE_CURSOR, self.r(cursor + T_NEXT));
+                }
+            } else if flags & FLAG_REVOKE_CALLERS != 0 {
+                if self.call_revoked(ep, cursor) {
+                    // `leave_endpoint` avance le curseur.
+                    self.leave_endpoint(0, cursor);
+                    self.wake_with(0, cursor, Error::InvalidHandle.code(), 0);
+                    cut += 1;
+                } else {
+                    self.w(ep + E_REVOKE_CURSOR, self.r(cursor + T_NEXT));
+                }
+            } else if self.revoke_targets(ep, cursor) {
                 // `remove_slot` avance le curseur.
-                self.remove_slot(slot);
-                emptied += 1;
+                self.remove_slot(cursor);
+                cut += 1;
             } else {
-                self.w(obj + E_REVOKE_CURSOR, self.r(slot + S_NEXT));
+                self.w(ep + E_REVOKE_CURSOR, self.r(cursor + S_NEXT));
             }
         }
-        let more = self.r(obj + E_REVOKE_CURSOR) != 0;
-        if !more {
-            self.set_flag(obj, FLAG_REVOKE_TAG, false);
-        }
-        Ok((emptied, more))
     }
 
     /// `notification_bind(notif, ep)` (51) : `RECEIVE` sur les deux ; une
@@ -401,6 +461,14 @@ impl<M: Machine> Kernel<M> {
             }
             Pending::Call => {}
         }
+        // Un appel fait par une poignée que vise la révocation par étiquette
+        // en cours n'est plus livré (relecture du jalon 1.6, I1) : son
+        // appelant sort avec `InvalidHandle`, la réception est à refaire.
+        if self.call_revoked(ep, c) {
+            self.leave_endpoint(cpu, c);
+            self.wake_with(cpu, c, Error::InvalidHandle.code(), 0);
+            return Ok(Received::Again);
+        }
         // L'appel que `t` tenait encore est libéré (`PeerClosed`) par
         // `hold_call` à la livraison ; un échec le laisse tenu jusqu'à la
         // réception refaite.
@@ -421,10 +489,12 @@ impl<M: Machine> Kernel<M> {
         self.leave_endpoint(cpu, c);
         match delivered {
             Ok(info) => {
-                // L'appelant attend désormais la réponse de `t`.
+                // L'appelant attend désormais la réponse de `t`, dans la
+                // liste des réponses en attente de `ep`.
                 self.w(c + T_STATE, TS_WAITING);
                 self.hold_call(cpu, t, c);
                 self.w(c + T_SERVER, t);
+                self.enter_reply_list(c, ep);
                 Ok(Received::Message {
                     label,
                     message: Message {
@@ -446,7 +516,7 @@ impl<M: Machine> Kernel<M> {
         let out = Outbound { info, words };
         self.deliver(t, c, out, Recipient::Waiting)?;
         self.w(t + T_REPLY, 0);
-        self.w(c + T_SERVER, 0);
+        self.end_reply_wait(c);
         Ok(())
     }
 
@@ -458,7 +528,7 @@ impl<M: Machine> Kernel<M> {
         let previous = slot.deliver(c);
         self.w(t + T_REPLY, slot.0);
         if let Some(previous) = previous {
-            self.w(previous + T_SERVER, 0);
+            self.end_reply_wait(previous);
             self.wake_with(cpu, previous, Error::PeerClosed.code(), 0);
         }
     }
@@ -469,7 +539,7 @@ impl<M: Machine> Kernel<M> {
         let c = self.r(t + T_REPLY);
         if c != 0 {
             self.w(t + T_REPLY, 0);
-            self.w(c + T_SERVER, 0);
+            self.end_reply_wait(c);
             self.wake_with(cpu, c, Error::PeerClosed.code(), 0);
         }
     }
@@ -508,11 +578,12 @@ impl<M: Machine> Kernel<M> {
 
     /// Le fil `t` attend dans une file de `ep` (appelant d'étiquette
     /// `label` si `calling`) : `ep` tenue, fil en queue.
-    pub(crate) fn enqueue(&mut self, t: u64, ep: u64, calling: bool, label: u64) {
+    pub(crate) fn enqueue(&mut self, t: u64, ep: u64, calling: bool, label: u64, rights: Rights) {
         self.hold(ep);
         self.w(t + T_EP_WAIT, ep);
         self.w(t + T_EP_CALLING, u64::from(calling));
         self.w(t + T_LABEL, label);
+        self.w(t + T_CALL_RIGHTS, u64::from(rights.bits()));
         let mut q = self.queues_of(ep);
         if calling {
             q.callers.push(self, t);
@@ -528,6 +599,11 @@ impl<M: Machine> Kernel<M> {
         let ep = self.r(t + T_EP_WAIT);
         let mut q = self.queues_of(ep);
         if self.r(t + T_EP_CALLING) != 0 {
+            // Le curseur d'une révocation, dans sa phase des appelants,
+            // passe au suivant.
+            if self.flags(ep) & FLAG_REVOKE_CALLERS != 0 && self.r(ep + E_REVOKE_CURSOR) == t {
+                self.w(ep + E_REVOKE_CURSOR, self.r(t + T_NEXT));
+            }
             q.callers.remove(self, t);
         } else {
             q.receivers.remove(self, t);
@@ -546,8 +622,73 @@ impl<M: Machine> Kernel<M> {
         let mut slot = ReplySlot(self.r(server + T_REPLY));
         slot.forget(t);
         self.w(server + T_REPLY, slot.0);
-        self.w(t + T_SERVER, 0);
+        self.end_reply_wait(t);
         self.w(t + T_STATE, TS_RUNNING);
+    }
+
+    /// L'appelant `c` n'attend plus de réponse : `T_SERVER` effacé, hors de
+    /// la liste des réponses en attente de son `Endpoint` (relâchée), le
+    /// curseur d'une révocation qui le désignait passé au suivant. Seul
+    /// chemin de sortie de cette liste (réponse, `PeerClosed`, mort de
+    /// l'appelant, révocation).
+    fn end_reply_wait(&mut self, c: u64) {
+        self.w(c + T_SERVER, 0);
+        let ep = self.r(c + T_REPLY_EP);
+        if ep == 0 {
+            return;
+        }
+        let (prev, next) = (self.r(c + T_WAIT_PREV), self.r(c + T_NEXT));
+        if self.flags(ep) & FLAG_REVOKE_REPLIES != 0 && self.r(ep + E_REVOKE_CURSOR) == c {
+            self.w(ep + E_REVOKE_CURSOR, next);
+        }
+        if prev == 0 {
+            self.w(ep + E_REPLY_WAIT, next);
+        } else {
+            self.w(prev + T_NEXT, next);
+        }
+        if next != 0 {
+            self.w(next + T_WAIT_PREV, prev);
+        }
+        self.w(c + T_NEXT, 0);
+        self.w(c + T_WAIT_PREV, 0);
+        self.w(c + T_REPLY_EP, 0);
+        self.release(ep);
+    }
+
+    /// L'appelant `c`, livré sur `ep`, attend sa réponse : en tête de la
+    /// liste des réponses en attente de `ep`, qu'il tient. La tête est
+    /// derrière le curseur d'une révocation en cours : sûr, car un appel
+    /// qu'elle vise n'est plus livré (`call_revoked`) et la poignée qui
+    /// l'aurait fait n'est plus trouvée.
+    pub(crate) fn enter_reply_list(&mut self, c: u64, ep: u64) {
+        debug_assert_eq!(self.r(c + T_REPLY_EP), 0);
+        self.hold(ep);
+        let head = self.r(ep + E_REPLY_WAIT);
+        self.w(c + T_WAIT_PREV, 0);
+        self.w(c + T_NEXT, head);
+        if head != 0 {
+            self.w(head + T_WAIT_PREV, c);
+        }
+        self.w(ep + E_REPLY_WAIT, c);
+        self.w(c + T_REPLY_EP, ep);
+    }
+
+    /// L'appel du fil `c` (en file de `ep` ou en attente de sa réponse)
+    /// a-t-il été fait par une poignée que vise la révocation par étiquette
+    /// en cours de `ep` ?
+    pub(crate) fn call_revoked(&self, ep: u64, c: u64) -> bool {
+        if self.flags(ep) & FLAG_REVOKE_TAG == 0 {
+            return false;
+        }
+        let Some(rights) = Rights::from_bits(self.r(c + T_CALL_RIGHTS)) else {
+            return false;
+        };
+        basalte_msg::revoked(
+            rights,
+            self.r(c + T_LABEL),
+            self.r(ep + E_REVOKE_MASK),
+            self.r(ep + E_REVOKE_VALUE),
+        )
     }
 
     /// `ep`, détruite, a-t-elle encore des fils en file ?
@@ -659,6 +800,13 @@ impl<M: Machine> Kernel<M> {
                 }
             },
         )?;
+        // Aucune poignée visée par une révocation par étiquette en cours
+        // n'est installée, même réduite par son masque (relecture du jalon
+        // 1.6, I2) : vérifié pour tout le plan avant tout effet.
+        for mv in plan.moves() {
+            let cap = self.find(src, u64::from(mv.handle))?;
+            self.revoke_admits(cap.object, cap.otype, mv.rights, cap.tag)?;
+        }
         if !dying && plan.count > 0 {
             self.take_slot_pages(dst, plan.count)?;
         }

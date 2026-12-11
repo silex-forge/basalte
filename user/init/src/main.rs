@@ -2491,12 +2491,17 @@ extern "C" fn revoke_holder(h: u64) -> ! {
     process_exit(0)
 }
 
-/// `revoke:` : trois poignées étiquetées `REVOKED_TAG` dans deux processus
-/// (une d'`init`, une d'un enfant, une que transporte un appel d'`init` en
-/// file sur une autre `Endpoint`) ; une voisine (`SPARED_TAG`) et la
-/// poignée du serveur restent. `endpoint_revoke` en rend trois ; l'appel en
-/// file échoue (`InvalidHandle`) quand `init` le reçoit ; l'enfant voit la
-/// sienne morte.
+/// `revoke:` : quatre poignées étiquetées `REVOKED_TAG` dans deux
+/// processus (deux d'`init`, une d'un enfant, une que transporte un appel
+/// d'`init` en file sur une autre `Endpoint`) ; une voisine (`SPARED_TAG`)
+/// et la poignée du serveur restent. Un fil d'`init` appelle `ep` par une
+/// poignée visée : son appel attend en file. `endpoint_revoke` en rend
+/// cinq (quatre poignées, un appel annulé, relecture du jalon 1.6, I1) :
+/// l'appelant en file sort avec `InvalidHandle` sans que personne reçoive ;
+/// l'appel qui transporte une poignée vidée échoue (`InvalidHandle`) quand
+/// `init` le reçoit ; l'enfant voit la sienne morte. Pendant une
+/// révocation, une poignée visée ne se crée pas (`Busy`, I2) : vérifié
+/// entre deux reprises de la révocation longue.
 fn revoke_check(image: &[Segment], ended: u64) {
     let bad = |what: &[u8]| -> ! {
         say(b"revoke: ");
@@ -2514,6 +2519,7 @@ fn revoke_check(image: &[Segment], ended: u64) {
     let spared = tag(ep, Rights::SEND, SPARED_TAG);
     let carried = tag(ep, Rights::SEND | Rights::TRANSFER, REVOKED_TAG);
     let given = tag(ep, Rights::SEND | Rights::DUPLICATE, REVOKED_TAG);
+    let calling = tag(ep, Rights::SEND, REVOKED_TAG);
     let run = ChildRun {
         entry: revoke_holder,
         band: 1,
@@ -2524,7 +2530,10 @@ fn revoke_check(image: &[Segment], ended: u64) {
     let (holder, holder_owned) = message_child(image, ended, END_REVOKE_HOLDER, run);
     let _ = handle_close(given);
     REVOKE_CARRIED.store(carried, Ordering::SeqCst);
-    let worker_owned = [worker(0, carrying_worker, ep2)];
+    let worker_owned = [
+        worker(0, carrying_worker, ep2),
+        worker(1, calling_worker, calling),
+    ];
     // La sentinelle (bande 1) ne finit qu'une fois le fil d'`init` en file.
     let sentinel_run = ChildRun {
         entry: sentinel_main,
@@ -2542,7 +2551,7 @@ fn revoke_check(image: &[Segment], ended: u64) {
         b"revoke: (sentinel) FAILED\n",
     );
     match endpoint_revoke(ep, 0xFF, REVOKED_TAG) {
-        Ok(3) => {}
+        Ok(5) => {}
         _ => bad(b"(count)"),
     }
     if handle_info(own, 0) != Err(Error::InvalidHandle)
@@ -2557,9 +2566,15 @@ fn revoke_check(image: &[Segment], ended: u64) {
     if receive(ep2, 0).map(|_| ()) != Err(Error::WouldBlock) {
         bad(b"(queued call delivered)");
     }
-    worker_end(0..1, &worker_owned, b"revoke: (worker) FAILED\n");
+    worker_end(0..2, &worker_owned, b"revoke: (worker) FAILED\n");
     if WORKER_RESULT[0].load(Ordering::SeqCst) != Error::InvalidHandle.code() + 1 {
         bad(b"(queued caller)");
+    }
+    // L'appel fait par une poignée révoquée est annulé, jamais livré.
+    if WORKER_RESULT[1].load(Ordering::SeqCst) != Error::InvalidHandle.code() + 1
+        || receive(ep, 0).map(|_| ()) != Err(Error::WouldBlock)
+    {
+        bad(b"(revoked call)");
     }
     child_end(
         ended,
@@ -2573,13 +2588,28 @@ fn revoke_check(image: &[Segment], ended: u64) {
     for _ in 0..REVOKE_MANY {
         tag(ep, Rights::SEND, SPARED_TAG + 1);
     }
-    if endpoint_revoke(ep, 0xFF, SPARED_TAG + 1) != Ok(REVOKE_MANY) {
+    // Un premier pas, puis une poignée visée refusée (`Busy`), puis la
+    // reprise jusqu'à la fin.
+    let first = syscall(Syscall::EndpointRevoke, [ep, 0xFF, SPARED_TAG + 1, 0, 0, 0]);
+    let more = first.more[0];
+    let step = first.result().unwrap_or_else(|_| bad(b"(first step)"));
+    if more == 0
+        || handle_duplicate(
+            ep,
+            u64::from(Rights::SEND.bits()),
+            SPARED_TAG + 1,
+            DUPLICATE_SET_TAG,
+        ) != Err(Error::Busy)
+    {
+        bad(b"(refused during)");
+    }
+    if endpoint_revoke(ep, 0xFF, SPARED_TAG + 1).map(|n| n + step) != Ok(REVOKE_MANY) {
         bad(b"(resumed count)");
     }
     for h in [spared, ep, ep2] {
         let _ = handle_close(h);
     }
-    say(b"revoke: 3 handles closed (1 queued)\n");
+    say(b"revoke: 4 handles closed (1 queued), 1 queued call cancelled\n");
 }
 
 // ---- Fenêtres bornées (relecture du jalon 1.6, C1) ----

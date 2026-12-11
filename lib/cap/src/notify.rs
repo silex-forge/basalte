@@ -50,7 +50,9 @@ pub struct Blocker {
     endpoint: u64,
     calling: bool,
     label: u64,
+    rights: Rights,
     server: u64,
+    reply_ep: u64,
     tick: u64,
 }
 
@@ -64,17 +66,20 @@ impl Blocker {
         endpoint: 0,
         calling: false,
         label: 0,
+        rights: Rights::NONE,
         server: 0,
+        reply_ep: 0,
         tick: 0,
     };
 
-    /// Appelant en file de l'`Endpoint` `ep`, d'étiquette `label` (un
-    /// `call` n'a pas d'échéance).
-    pub(crate) const fn call(ep: u64, label: u64) -> Self {
+    /// Appelant en file de l'`Endpoint` `ep`, par une poignée de droits
+    /// `rights` et d'étiquette `label` (un `call` n'a pas d'échéance).
+    pub(crate) const fn call(ep: u64, label: u64, rights: Rights) -> Self {
         Self {
             endpoint: ep,
             calling: true,
             label,
+            rights,
             ..Self::NONE
         }
     }
@@ -89,10 +94,15 @@ impl Blocker {
         }
     }
 
-    /// Appelant livré, qui attend la réponse du fil `server`.
-    pub(crate) const fn reply(server: u64) -> Self {
+    /// Appelant livré sur l'`Endpoint` `ep` par une poignée de droits
+    /// `rights` et d'étiquette `label`, qui attend la réponse du fil
+    /// `server`.
+    pub(crate) const fn reply(server: u64, ep: u64, label: u64, rights: Rights) -> Self {
         Self {
             server,
+            reply_ep: ep,
+            label,
+            rights,
             ..Self::NONE
         }
     }
@@ -244,10 +254,14 @@ impl<M: Machine> Kernel<M> {
         if b.futex != 0 {
             self.futex_enqueue(t, b.futex, b.bucket, b.key, b.after);
         } else if b.endpoint != 0 {
-            self.enqueue(t, b.endpoint, b.calling, b.label);
+            self.enqueue(t, b.endpoint, b.calling, b.label, b.rights);
         } else if b.server != 0 {
-            // Sa référence passe à l'emplacement de réponse du serveur.
+            // Sa référence passe à l'emplacement de réponse du serveur ; il
+            // entre dans la liste des réponses en attente de l'`Endpoint`.
             self.w(t + T_SERVER, b.server);
+            self.w(t + T_LABEL, b.label);
+            self.w(t + T_CALL_RIGHTS, u64::from(b.rights.bits()));
+            self.enter_reply_list(t, b.reply_ep);
         } else {
             self.hold(n);
             self.w(t + T_WAIT_ON, n);

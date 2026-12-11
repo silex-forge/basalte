@@ -250,7 +250,9 @@ fn a_receive_takes_the_oldest_queued_call_in_its_return_values() {
     assert_eq!(a.0, ta);
     assert_eq!(result, Some((Error::PeerClosed.code(), 0)));
     assert_eq!(k.r(server.0 + T_REPLY), tb);
-    assert_eq!(k.r(obj + REFS), 0);
+    // Plus personne en file ; l'appelant livré qui attend sa réponse tient
+    // l'`Endpoint` (liste des réponses en attente, relecture 1.6, I1).
+    assert_eq!((k.r(obj + REFS), k.r(obj + E_REPLY_WAIT)), (1, tb));
     // Plus rien : `WouldBlock` sans échéance ; l'appel tenu reste tenu.
     assert_eq!(
         k.sys_receive(&root, 0, &server, ep, 0),
@@ -1224,9 +1226,23 @@ fn exchange_invariants(k: &Kernel<TestMachine>, eps: &[u64], parties: &[Party]) 
             }
             assert_eq!(queue.tail, prev, "queue de la file");
         }
-        // Une référence par fil en file, plus celle du test, plus celle de
-        // la liste de congé si elle y est (`PeerClosed` (b)) ; des appelants
-        // en file sans détenteur de `RECEIVE` y sont toujours.
+        // Appelants livrés qui attendent une réponse : liste doublement
+        // chaînée, chacun tient l'`Endpoint` (relecture 1.6, I1).
+        let (mut t, mut prev) = (k.r(ep + E_REPLY_WAIT), 0);
+        while t != 0 {
+            assert!(listed.insert(t, "reply").is_none(), "fil {t:#x} deux fois");
+            assert_eq!(k.r(t + T_STATE), TS_WAITING);
+            assert_ne!(k.r(t + T_SERVER), 0, "attend un serveur");
+            assert_eq!(k.r(t + T_REPLY_EP), ep);
+            assert_eq!(k.r(t + T_WAIT_PREV), prev, "lien précédent");
+            held += 1;
+            prev = t;
+            t = k.r(t + T_NEXT);
+        }
+        // Une référence par fil en file ou en attente de réponse, plus celle
+        // du test, plus celle de la liste de congé si elle y est
+        // (`PeerClosed` (b)) ; des appelants en file sans détenteur de
+        // `RECEIVE` y sont toujours.
         let closing = closing_list(k).contains(&ep);
         assert_eq!(
             k.r(ep + REFS),
@@ -1257,6 +1273,9 @@ fn exchange_invariants(k: &Kernel<TestMachine>, eps: &[u64], parties: &[Party]) 
             }
             if server != 0 {
                 assert_eq!(k.r(server + T_REPLY), t, "emplacement du serveur");
+                assert_eq!(listed.get(&t), Some(&"reply"), "liste des réponses");
+            } else {
+                assert_eq!(k.r(t + T_REPLY_EP), 0, "hors des réponses");
             }
             if reply != 0 {
                 assert_eq!(k.r(reply + T_SERVER), t, "appelant tenu");
