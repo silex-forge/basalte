@@ -6,6 +6,15 @@
 > variables `SILEX_*` et l'archive `silex-<version>-esp.tar.gz`, devenues
 > `basalte-*`, `BASALTE_*` et `basalte-<version>-esp.tar.gz`.
 
+## 0.6.5 — 2026-12-11 · « Des preuves qui comptent juste »
+
+Relecture finale indépendante du jalon 1.6 : constats M4, M5 et M6.
+
+- **M4 — tests aléatoires étendus.** Les échanges aléatoires (`random_exchanges_…`) et le test différentiel du chemin rapide mêlent désormais des révocations par étiquette d'un pas (poignées de client étiquetées des enfants, appels faits par elles), une notification liée à chaque `Endpoint` (l'une signalée par la racine, l'autre par un vecteur dont la porte est jouée comme par le gestionnaire et `interrupt_ack`, via `gate_fire`, `gate_ack` et `interrupt_fired`) et des poignées d'`Endpoint` transférées ; cinq issues nouvelles exigées. Ils vérifient la propriété de la révocation à chaque pas (registre `Ledger`) : aucun appel fait par une poignée née avant le début d'une révocation qui la vise n'est livré après ce début ni répondu après sa fin ; à chaque fin, plus aucune poignée visée ne vit ; jamais `Busy` ; un appel congédié a perdu sa poignée ; toute poignée annoncée est installée. Bourrage de 72 poignées par `Endpoint` (révocations sur plusieurs tirages), filtre nul une fois sur quatre, poignée `RECEIVE` transférée réduite à `SEND`, poignées de client refaites et transférées : les quatorze mutations de la campagne de la révocation sont tuées par ces deux tests seuls (une seule avant le registre). Sur l'hôte : 96 graines (48 avant), test différentiel sur 128 graines (64 avant), 900 passages directs au moins (les notifications réveillent des receveurs qui auraient attendu un appel). Graines de Miri rechoisies par `pick_miri_seeds` (1064 et 4746, parmi 24 000 et 6 000 ; les poignées déplacées passent parmi les issues rares sous Miri).
+- **M5 — explorateur.** Les tests des modèles exigent le nombre exact d'états et d'états de fin (84 et 3 ; 538 et 3 en SC, 783 et 3 en TSO ; sous Miri 31 et 2, 197 et 2, 290 et 2) au lieu d'« au moins une fin ». L'exploration x86-TSO du premier modèle est gardée et justifiée : le test vérifie qu'elle atteint exactement les états de SC (que des compare-échanges).
+- **M6 — documentation.** Les deux points « À vérifier » du plan fermés (raccourci « soi » de l'ICR éprouvé par `irq-storm` ; coût d'IBPB répondu, cible de 1 µs manquée). Les points (a) et (b) l'ont été en 0.6.2, (d) était juste.
+- Manuel (guide du développeur) et plan mis à jour.
+
 ## 0.6.4 — 2026-12-11 · « Le receveur choisit ce qu'il prend »
 
 Relecture finale indépendante du jalon 1.6 : constat M3.

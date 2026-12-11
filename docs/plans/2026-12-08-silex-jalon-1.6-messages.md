@@ -658,7 +658,39 @@ plus haut) : 6 ns par poignée vidée (9 en mode isolé), au lieu des
   versions réduites) : ceux ci-dessus, en cohérence séquentielle et en
   x86-TSO ; chacun accompagné d'une variante volontairement fausse
   (ordre des deux atomiques inversé) que l'explorateur **doit** rejeter
-  — preuve que le modèle voit l'erreur.
+  — preuve que le modèle voit l'erreur. **Amendé par la relecture finale
+  (0.6.5, M5)** : les tests exigent le nombre exact d'états atteints et
+  d'états de fin, figés (porte d'un mot : 84 états et 3 fins, en SC comme
+  en TSO ; réveil différé : 538 et 3 en SC, 783 et 3 en TSO ; sous Miri,
+  deux interruptions : 31 et 2, puis 197 et 2, 290 et 2) : un modèle qui
+  perdrait un pas change ces nombres. L'exploration TSO du premier modèle
+  est gardée et justifiée : il n'a que des compare-échanges, qui vident le
+  tampon d'écriture, et TSO y atteint exactement les états de SC — ce que
+  le test vérifie ; une écriture simple ajoutée le ferait diverger.
+- **Échanges aléatoires et test différentiel (amendé par la relecture
+  finale, 0.6.5, M4)** : les séquences mêlent aussi des révocations par
+  étiquette d'un pas (poignées de client étiquetées des enfants, appels
+  faits par elles), des notifications liées aux deux `Endpoint`, un
+  vecteur dont la porte est jouée comme par le gestionnaire et
+  `interrupt_ack`, et des poignées d'`Endpoint` transférées ; chaque
+  issue est exigée (sur l'hôte, 96 graines de 2 000 pas ; test
+  différentiel, 128 graines, 900 passages directs au moins), et le chemin
+  rapide doit laisser le même état que le chemin lent après chaque pas,
+  révocations, notifications et interruptions comprises. Les échanges
+  vérifient aussi, à chaque pas, la propriété de la révocation (registre
+  `Ledger`) : aucun appel fait par une poignée née avant le début d'une
+  révocation qui la vise n'est livré après ce début ni répondu après sa
+  fin ; à chaque fin, plus aucune poignée visée ne vit (`targeted_alive`) ;
+  `endpoint_revoke` ne rend jamais `Busy` ; un appel congédié
+  (`InvalidHandle`) a bien perdu sa poignée ; toute poignée annoncée au
+  receveur est installée. Pour que les révocations durent plusieurs
+  tirages, chaque `Endpoint` porte 72 poignées `SEND` de bourrage (plus
+  qu'un pas) ; le filtre nul (une fois sur quatre) vise aussi les poignées
+  sans étiquette, et la racine transfère une poignée `RECEIVE` réduite à
+  `SEND` (visée une fois réduite) ; les enfants refont et transfèrent leur
+  poignée de client étiquetée. Preuve : les quatorze mutations de la
+  campagne de la révocation (I1, I2, M2) sont tuées par ces deux tests
+  seuls (`mut/revoke-m4.log` ; avant ce registre, une seule l'était).
 - **Scénarios QEMU**, avec et sans KVM :
 
 | Scénario | Ce qu'il prouve | Comment une mise en œuvre fausse échoue |
@@ -717,9 +749,15 @@ plus haut) : 6 ns par poignée vidée (9 en mode isolé), au lieu des
 
 ## À vérifier
 
-- Registre `SELF IPI` du x2APIC (MSR 0x83F, vecteur en bits 7:0) et
-  raccourci « soi-même » de l'`ICR` en xAPIC (bits 19:18 à 01) : SDM
-  vol. 3A, chapitre de l'APIC ; repris de mémoire.
-- Coût d'IBPB sous KVM sur la machine de développement : décide si la
-  cible de 1 µs tient avec IBPB à chaque changement d'espace (la
-  décision de le garder ne dépend pas de la réponse).
+- ~~Registre `SELF IPI` du x2APIC et raccourci « soi-même » de
+  l'`ICR`~~ — fermé (0.6.5, relecture finale, M6) : le noyau n'emploie
+  que le raccourci « soi » de l'`ICR` (bits 19:18 à 01, SDM vol. 3A,
+  « Interrupt Command Register »), dans les deux modes de l'APIC, et le
+  scénario `irq-storm` l'éprouve sous QEMU à chaque passage (10 000
+  déclenchements comptés) ; le registre `SELF IPI` n'est pas employé.
+- ~~Coût d'IBPB sous KVM~~ — fermé (0.6.5, M6) : répondu dans « Mesure
+  de l'aller-retour » ci-dessus (0.5.23 et 0.5.27) : IBPB à chaque
+  changement d'espace est gardé, la cible de 1 µs est **manquée** (1 392 ns
+  mesurés en mode « performance » sans KPTI, davantage en économie
+  d'énergie), écrite telle quelle au README, au manuel et au
+  CHANGELOG.

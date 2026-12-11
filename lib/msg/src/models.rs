@@ -181,12 +181,28 @@ impl Model for HandlerAck {
     }
 }
 
+/// Nombre exact d'états atteints et d'états de fin, figés (relecture
+/// finale du jalon 1.6, M5) : un modèle qui s'appauvrirait (un pas
+/// manquant, une interruption de moins) change ces nombres et est vu.
+/// Sous Miri, deux interruptions au lieu de trois.
+fn expect_stats(stats: basalte_interleave::Stats, host: (usize, usize), miri: (usize, usize)) {
+    let want = if cfg!(miri) { miri } else { host };
+    assert_eq!((stats.states, stats.ends), want, "{stats:?}");
+}
+
+/// Porte d'un mot : aucune interruption perdue, un signal par
+/// acquittement (`at_end`, `invariant`), dans tous les entrelacements.
+/// L'exploration en x86-TSO est gardée comme preuve qu'elle n'ajoute rien
+/// ici : le modèle 1 n'a que des compare-échanges (verrouillés, ils
+/// vident le tampon d'écriture), et TSO atteint exactement les mêmes
+/// états que SC ; elle tomberait en défaut si une écriture simple y
+/// entrait.
 #[test]
 fn the_one_word_gate_loses_no_interrupt_and_signals_once_per_ack() {
     for memory in [Memory::Sc, Memory::Tso] {
         let stats = explore(&HandlerAck(Protocol::OneWord), memory, LIMIT)
             .unwrap_or_else(|f| panic!("{memory:?} {f:?}"));
-        assert!(stats.ends > 0, "{stats:?}");
+        expect_stats(stats, (84, 3), (31, 2));
     }
 }
 
@@ -359,7 +375,11 @@ fn the_deferred_wake_loses_no_wake_up_and_signals_once_per_ack() {
     for memory in [Memory::Sc, Memory::Tso] {
         let stats = explore(&DeferredWake(Wake::Kernel), memory, LIMIT)
             .unwrap_or_else(|f| panic!("{memory:?} {f:?}"));
-        assert!(stats.ends > 0, "{stats:?}");
+        // TSO ajoute ici des états (écritures simples sous le verrou).
+        match memory {
+            Memory::Sc => expect_stats(stats, (538, 3), (197, 2)),
+            Memory::Tso => expect_stats(stats, (783, 3), (290, 2)),
+        }
     }
 }
 

@@ -249,7 +249,7 @@ fn an_endpoint_destroyed_or_a_holder_killed_during_a_revoke_stays_consistent() {
 
 /// Toutes les poignées vivantes de `ep` dans la table de `p` qui portent
 /// `SEND` sans `RECEIVE` ni `MANAGE` et `étiquette & masque == valeur`.
-fn targeted_alive(k: &Kernel<TestMachine>, obj: u64, mask: u64, value: u64) -> u64 {
+pub(super) fn targeted_alive(k: &Kernel<TestMachine>, obj: u64, mask: u64, value: u64) -> u64 {
     let mut n = 0;
     let mut slot = k.r(obj + HANDLES);
     while slot != 0 {
