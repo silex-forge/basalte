@@ -163,6 +163,7 @@ pub extern "sysv64" fn _start(boot_info: *const BootInfo) -> ! {
     apic::mask_pic();
     let (mode, acpi) = apic::init(boot_info.rsdp);
     apic::check_tables_kept(regions);
+    apic::enumerate_tables(boot_info.rsdp, regions);
     let io = apic::mask_ioapics(&acpi.madt, regions);
     println!(
         "ioapic: {} pins masked ({} IOAPIC{}, {} found unmasked)",

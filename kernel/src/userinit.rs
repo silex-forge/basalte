@@ -597,7 +597,7 @@ fn exec_alias_selftest(phys: u64) {
 
 /// Écrit `bytes` à l'octet `offset` de la `Memory` anonyme `mem` (poignée
 /// de `root`), par la projection physique de ses trames.
-fn write_bytes(
+pub(crate) fn write_bytes(
     k: &mut Kernel<KernelMachine>,
     root: &ProcessRef,
     mem: u64,
@@ -609,7 +609,7 @@ fn write_bytes(
     while !rest.is_empty() {
         let frame = k
             .back_page(root, mem, at / PAGE)
-            .unwrap_or_else(|e| panic!("init: segment frame ({e:?})"));
+            .unwrap_or_else(|e| panic!("init: memory frame ({e:?})"));
         let inside = at % PAGE;
         let n = rest.len().min((PAGE - inside) as usize);
         // SAFETY: `frame` est une trame de `mem`, prise à l'instant, à

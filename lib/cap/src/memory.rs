@@ -2,7 +2,9 @@
 //! pages prises à la demande, fin. Règles de `basalte-memobj` ; conception
 //! d'ensemble, 4.2 (genres, N1, N2) et 4.4.
 
-use basalte_abi::{INIT_BOOT_IMAGE, INIT_DEVICE_ROOT, INIT_DMA_ARENA, ObjectType, Rights};
+use basalte_abi::{
+    INIT_ACPI_TABLES, INIT_BOOT_IMAGE, INIT_DEVICE_ROOT, INIT_DMA_ARENA, ObjectType, Rights,
+};
 use basalte_memobj::{self as memobj, Cache, DEVICE_RIGHTS, DEVICE_ROOT_RIGHTS, Exclusions, Kind};
 
 use crate::layout::*;
@@ -421,8 +423,9 @@ impl<M: Machine> Kernel<M> {
 
     /// Déclare l'image de démarrage (`pages` pages à l'adresse physique
     /// `base`) : une `ReadOnlyRam` payée par la racine, poignée à l'indice
-    /// `INIT_BOOT_IMAGE` avec `READ` et `MAP` seuls (conception
-    /// d'ensemble, capacités de départ d'`init`).
+    /// `INIT_BOOT_IMAGE` avec `READ`, `MAP` et `DUPLICATE` (conception
+    /// d'ensemble, capacités de départ d'`init` ; `DUPLICATE` depuis le
+    /// jalon 1.7, pour qu'`init` la donne aux services qui la déclarent).
     pub fn install_boot_image(&mut self, base: u64, pages: u64) -> Result<(), Error> {
         if pages == 0 {
             return Err(Error::InvalidArgument);
@@ -441,10 +444,51 @@ impl<M: Machine> Kernel<M> {
             u64::from(INIT_BOOT_IMAGE),
             obj,
             ObjectType::Memory,
-            Rights::READ | Rights::MAP,
+            Rights::READ | Rights::MAP | Rights::DUPLICATE,
         );
         self.unless_placed(obj, placed)?;
         // L'objet reste vivant par sa poignée : le noyau ne le tient pas.
+        self.release(obj);
+        Ok(())
+    }
+
+    /// Donne à `init` la copie des tables ACPI (N10, jalon 1.7) : `h`,
+    /// poignée de la racine vers une `Memory` anonyme que le noyau vient
+    /// de remplir (pas une fenêtre, aucune projection inscriptible), est
+    /// scellée en entier (plus jamais inscriptible, alias de la projection
+    /// physique compris), posée à l'indice `INIT_ACPI_TABLES` avec `READ`,
+    /// `MAP` et `DUPLICATE`, puis fermée. `InvalidHandle` sans `h`,
+    /// `InvalidArgument` pour tout autre objet, `Busy` si l'indice est déjà
+    /// servi ; rien ne change alors. Une erreur du sceau (`OutOfMemory`)
+    /// laisse `h` à l'appelant, sceau commencé.
+    pub fn install_acpi_tables(&mut self, h: u64) -> Result<(), Error> {
+        let root = self.root;
+        let cap = self.find(root, h)?;
+        let obj = cap.object;
+        if cap.otype != ObjectType::Memory
+            || self.mem_kind(obj) != Kind::Anonymous
+            || self.r(obj + M_WRITERS) != 0
+        {
+            return Err(Error::InvalidArgument);
+        }
+        let index = u64::from(INIT_ACPI_TABLES);
+        let slot = self.slot_of(root, index).ok_or(Error::InvalidArgument)?;
+        if self.r(slot + S_OBJECT) != 0 {
+            return Err(Error::Busy);
+        }
+        let mut budget = self.r(obj + M_PAGES);
+        self.seal(obj, &mut budget)?;
+        self.hold(obj);
+        let placed = self.insert_at(
+            root,
+            index,
+            obj,
+            ObjectType::Memory,
+            Rights::READ | Rights::MAP | Rights::DUPLICATE,
+        );
+        self.unless_placed(obj, placed)?;
+        self.remove_slot(cap.slot);
+        self.drain();
         self.release(obj);
         Ok(())
     }

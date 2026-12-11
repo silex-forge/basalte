@@ -22,7 +22,7 @@ bureau, réseau) sont décrites dans le dépôt Silex, `docs/design/`. Le
 système démarré reste nommé Silex : menu de démarrage, dossier `\silex\`
 de la partition EFI, bannière du noyau sur le port série.
 
-**État : 0.6.7 — jalon 1.7 (`init`) en cours.** Les six premiers jalons du noyau sont
+**État : 0.6.8 — jalon 1.7 (`init`) en cours.** Les six premiers jalons du noyau sont
 faits : démarrage (1.1), mémoire du noyau (1.2), exceptions, interruptions
 et minuterie (1.3), objets et capacités (1.4), processus et ordonnanceur
 (1.5), relus à la version 0.5.4, et **messages** (1.6, clos en 0.6.0 ; ses
@@ -43,10 +43,11 @@ est public depuis la version 0.5.23 ; versions publiées sous tag : 0.1.0
 du jalon 1.6). Le jalon 1.7 fait d'`init` un vrai premier processus
 (manifeste, lancement des services, relance) ; ses dettes héritées du
 jalon 1.6 sont soldées en 0.6.7 (refus d'une poignée dans une réponse
-prouvé sous QEMU, contrôle « aucun C » dans la porte de qualité).
+prouvé sous QEMU, contrôle « aucun C » dans la porte de qualité) ; en
+0.6.8, `init` reçoit une copie scellée de toutes les tables ACPI (N10).
 
 **Pourquoi y jeter un œil.** Chaque comportement visible a son scénario
-QEMU (49), chaque règle ses tests sur l'hôte et sous Miri, et les
+QEMU (50), chaque règle ses tests sur l'hôte et sous Miri, et les
 mutations des tests sont tuées une à une ; la livraison des interruptions
 est prouvée par un explorateur exhaustif d'entrelacements, en cohérence
 séquentielle et dans le modèle mémoire x86-TSO, qui a d'ailleurs refusé
@@ -104,7 +105,7 @@ qui marche et ce qui ne marche pas encore.
   `ipc-bench` (1 502 ns par aller-retour, 6 ns par poignée révoquée).
 - **Vérification automatique** : `cargo xtask check` enchaîne formatage,
   clippy, tests sur l'hôte, vérification du manuel, Miri et
-  49 scénarios QEMU qui démarrent réellement le noyau et lisent sa sortie
+  50 scénarios QEMU qui démarrent réellement le noyau et lisent sa sortie
   série, avec le chargeur Galet à la révision de `galet.rev`.
 - **Archive de la partition de démarrage** (`cargo xtask dist`),
   reproductible octet pour octet.
@@ -155,7 +156,7 @@ lignes du noyau, dont la bannière du système, puis celles d'`init`
 BdsDxe: loading Boot0002 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
 BdsDxe: starting Boot0002 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
 boot: test kernel
-silex 0.6.7
+silex 0.6.8
 memory: 249 MiB usable
 paging: lower half unmapped
 paging: physmap aliases checked (85 pages)
@@ -236,7 +237,7 @@ soit, et affichent toutes les erreurs ensemble.
 |---|---|---|
 | `kernel/` | `basalte-kernel` | Noyau : processeur, exceptions, mémoire, objets, processus, messages, console série. |
 | `lib/abi/` | `basalte-abi` | Interface figée entre le noyau et l'espace utilisateur : appels, erreurs, droits, poignées, messages. |
-| `lib/acpi/` | `basalte-acpi` | Lecture vérifiée des tables ACPI (RSDP, XSDT, MADT). |
+| `lib/acpi/` | `basalte-acpi` | Lecture vérifiée des tables ACPI (RSDP, XSDT, MADT, MCFG) ; énumération de toutes les tables et copie lue par `init` (`enumerate`, 0.6.8). |
 | `lib/apic/` | `basalte-apic` | APIC local et IOAPIC sans matériel : registres, messages MSI. |
 | `lib/arch/` | `basalte-arch` | Constantes de la machine et du périphérique `isa-debug-exit` de QEMU. |
 | `lib/boot-info/` | `basalte-boot-info` | Contrat entre le chargeur et le noyau : `BootInfo` et régions mémoire. |

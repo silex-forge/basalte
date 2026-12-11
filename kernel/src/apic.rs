@@ -5,7 +5,8 @@
 
 use core::sync::atomic::{AtomicU8, Ordering};
 
-use basalte_acpi::{AcpiTables, Madt, PageByPage, PageWindow, TableRange};
+use basalte_acpi::enumerate::{self, COPY_ENTRY, COPY_HEADER, TableList};
+use basalte_acpi::{AcpiTables, Madt, PageByPage, PageWindow, PhysicalMemory, TableRange};
 use basalte_apic::ioapic;
 use basalte_apic::{
     ApicMode, IA32_APIC_BASE, IA32_PAT, LVT_MASKED, PAT_UC, PAT_WC, Register, UNCACHED_PAT_INDEX,
@@ -20,6 +21,7 @@ use basalte_uart16550::PortIo;
 
 use crate::layout::{ACPI_WINDOW, IOAPIC_WINDOW, XAPIC_BASE};
 use crate::port::X86Ports;
+use crate::println;
 use crate::sync::SpinLock;
 use crate::{cpu, physmap, takeover, vmm};
 
@@ -137,6 +139,94 @@ pub fn check_tables_kept(regions: &[MemoryRegion]) {
         if overlaps_usable(regions, range.addr, range.len) {
             panic!("acpi: table at {:#x} lies in usable memory", range.addr);
         }
+    }
+}
+
+/// Toutes les tables énumérées par [`enumerate_tables`] (jalon 1.7, N10) :
+/// copiées pour `init` par [`copy_tables`], exclues de la racine des
+/// périphériques ; `None` avant l'énumération.
+static TABLE_LIST: SpinLock<Option<TableList>> = SpinLock::new(None);
+
+/// Énumère toutes les tables à partir de la RSDP (après [`init`] et
+/// [`check_tables_kept`]) : une table malformée ou dans la mémoire
+/// distribuable est sautée et dite (`acpi: table at <adresse> skipped
+/// (<raison>)`, au plus 16 lignes, puis `acpi: <n> more tables skipped`),
+/// jamais une panique ; la RSDP et la XSDT, déjà vérifiées par [`init`],
+/// sont exigées.
+pub fn enumerate_tables(rsdp: u64, regions: &[MemoryRegion]) {
+    // Scénario `acpi-skip` : la MCFG est tenue pour de la mémoire
+    // distribuable, comme le ferait une carte qui la range mal.
+    #[cfg(feature = "selftest-acpi-skip")]
+    let refused = table_ranges()[3].addr;
+    #[cfg(not(feature = "selftest-acpi-skip"))]
+    let refused = u64::MAX;
+    let list = enumerate::enumerate(&mut PageByPage(TableWindow), rsdp, |addr, len| {
+        addr != refused && !overlaps_usable(regions, addr, len)
+    })
+    .unwrap_or_else(|e| panic!("acpi: {e}"));
+    for s in list.skipped() {
+        println!("acpi: table at {:#x} skipped ({})", s.addr, s.reason);
+    }
+    if list.skipped_beyond() > 0 {
+        println!("acpi: {} more tables skipped", list.skipped_beyond());
+    }
+    if physmap::is_mapped(takeover::active_root(), ACPI_WINDOW, PAGE_SIZE) {
+        panic!("acpi: table window left mapped");
+    }
+    *TABLE_LIST.lock() = Some(list);
+}
+
+/// Plages de toutes les tables énumérées (vide avant
+/// [`enumerate_tables`]), page entière : exclues de la racine des
+/// périphériques.
+pub fn listed_pages() -> impl Iterator<Item = (u64, u64)> {
+    let list = *TABLE_LIST.lock();
+    let mut pages = [(0, 0); enumerate::MAX_ENTRIES];
+    let mut n = 0;
+    for t in list.iter().flat_map(TableList::tables) {
+        let end = t.addr.saturating_add(t.len).next_multiple_of(PAGE_SIZE);
+        pages[n] = (t.addr & !(PAGE_SIZE - 1), end);
+        n += 1;
+    }
+    pages.into_iter().take(n)
+}
+
+/// Longueur de la copie des tables et nombre de tables ; panique
+/// `acpi: tables not enumerated` avant [`enumerate_tables`].
+pub fn copy_size() -> (u64, usize) {
+    let list = (*TABLE_LIST.lock()).unwrap_or_else(|| panic!("acpi: tables not enumerated"));
+    (list.copy_len(), list.tables().len())
+}
+
+/// Écrit la copie des tables par `write(décalage, octets)` : en-tête,
+/// index, puis chaque table relue morceau par morceau. Panique `acpi:
+/// table at <adresse> unreadable for the copy` si une table vérifiée ne
+/// se relit plus ; `init` revérifie de toute façon chaque table qu'il lit
+/// dans la copie (sommes de contrôle de `basalte_acpi::walk`).
+pub fn copy_tables(mut write: impl FnMut(u64, &[u8])) {
+    let list = (*TABLE_LIST.lock()).unwrap_or_else(|| panic!("acpi: tables not enumerated"));
+    write(0, &list.header());
+    for (i, (t, at)) in list.placed().enumerate() {
+        write(
+            COPY_HEADER + COPY_ENTRY * i as u64,
+            &enumerate::entry(&t, at),
+        );
+    }
+    let mut mem = PageByPage(TableWindow);
+    let mut buf = [0u8; 512];
+    for (t, at) in list.placed() {
+        let mut done = 0;
+        while done < t.len {
+            let n = (t.len - done).min(buf.len() as u64) as usize;
+            if !mem.read(t.addr + done, &mut buf[..n]) {
+                panic!("acpi: table at {:#x} unreadable for the copy", t.addr);
+            }
+            write(at + done, &buf[..n]);
+            done += n as u64;
+        }
+    }
+    if physmap::is_mapped(takeover::active_root(), ACPI_WINDOW, PAGE_SIZE) {
+        panic!("acpi: table window left mapped");
     }
 }
 

@@ -11,6 +11,7 @@ mod noc;
 mod ovmf;
 mod parallel;
 mod qemu;
+mod results;
 mod runner;
 mod scenario;
 mod timing;
@@ -47,6 +48,13 @@ fn report(result: Result<(), String>) -> ExitCode {
 }
 
 fn main() -> ExitCode {
+    // Panique = abandon (`panic = "abort"`) : ses descendants (cargo,
+    // Miri, QEMU) seraient laissés sans parent ; ils sont tués d'abord.
+    let report_panic = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let _ = check::kill_descendants();
+        report_panic(info);
+    }));
     let args: Vec<String> = std::env::args().skip(1).collect();
     let result = match args.first().map(String::as_str) {
         Some("check") => return check::run(&args[1..]),

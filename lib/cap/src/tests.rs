@@ -3167,10 +3167,37 @@ fn the_boot_image_is_read_only_memory_at_index_6() {
         .lookup(&root, u64::from(basalte_abi::INIT_BOOT_IMAGE))
         .unwrap();
     assert_eq!(cap.otype, ObjectType::Memory);
-    assert_eq!(cap.rights, Rights::READ | Rights::MAP);
+    // `DUPLICATE` (jalon 1.7) : `init` la donne aux services qui la
+    // déclarent (`boot-image`), qui la reçoivent sans `DUPLICATE`.
+    assert_eq!(cap.rights, Rights::READ | Rights::MAP | Rights::DUPLICATE);
     let me = u64::from(basalte_abi::INIT_SELF);
     let six = u64::from(basalte_abi::INIT_BOOT_IMAGE);
     let va = 0x100_0000;
+    let child = k.sys_process_create(&root, 64, 1, 0, 0).unwrap();
+    let granted = k
+        .sys_process_grant(
+            &root,
+            child,
+            six,
+            u64::from((Rights::READ | Rights::MAP).bits()),
+        )
+        .unwrap();
+    let cp = k.process_of(&root, child).unwrap();
+    assert_eq!(
+        k.sys_memory_map(
+            &cp,
+            me,
+            granted,
+            va,
+            0,
+            1,
+            basalte_abi::ACCESS_READ | basalte_abi::ACCESS_WRITE
+        ),
+        Err(Error::AccessDenied),
+        "donnée, l'image reste en lecture seule"
+    );
+    k.put(cp);
+    k.sys_object_destroy(&root, child).unwrap();
     assert_eq!(
         k.sys_memory_map(
             &root,
@@ -6909,3 +6936,93 @@ mod interrupts;
 mod messages;
 mod revoke;
 mod window;
+
+#[test]
+fn the_acpi_copy_is_sealed_read_only_memory_at_index_7() {
+    // N10 (jalon 1.7) : le noyau remplit une `Memory` anonyme de la racine
+    // puis la donne à `init` à l'indice 7, `READ`, `MAP` et `DUPLICATE`
+    // (pour la donner aux services), scellée : aucune projection
+    // inscriptible, dans aucun processus, jamais.
+    let mut k = kernel(256);
+    let root = k.root();
+    let mem = k.sys_memory_create(&root, 2, 0, 0).unwrap();
+    k.back_page(&root, mem, 0).unwrap();
+    let obj = k.lookup(&root, mem).unwrap().object;
+    k.install_acpi_tables(mem).unwrap();
+    assert_eq!(
+        k.lookup(&root, mem),
+        Err(Error::InvalidHandle),
+        "poignée du noyau fermée"
+    );
+    let seven = u64::from(basalte_abi::INIT_ACPI_TABLES);
+    let cap = k.lookup(&root, seven).unwrap();
+    assert_eq!(cap.object, obj);
+    assert_eq!(cap.otype, ObjectType::Memory);
+    assert_eq!(cap.rights, Rights::READ | Rights::MAP | Rights::DUPLICATE);
+    assert_ne!(k.flags(obj) & FLAG_SEALED, 0, "scellée");
+    let me = u64::from(basalte_abi::INIT_SELF);
+    assert_eq!(
+        k.sys_memory_map(&root, me, seven, VA, 0, 2, R | W),
+        Err(Error::AccessDenied)
+    );
+    k.sys_memory_map(&root, me, seven, VA, 0, 2, R).unwrap();
+    assert_eq!(
+        k.sys_memory_protect(&root, me, VA, 2, R | W),
+        Err(Error::AccessDenied)
+    );
+    // Donnée à un enfant, elle reste en lecture seule ; une dérivée aussi.
+    let child = k.sys_process_create(&root, 64, 1, 0, 0).unwrap();
+    let granted = k
+        .sys_process_grant(
+            &root,
+            child,
+            seven,
+            u64::from((Rights::READ | Rights::MAP).bits()),
+        )
+        .unwrap();
+    let cp = k.process_of(&root, child).unwrap();
+    assert_eq!(
+        k.sys_memory_map(&cp, me, granted, VA, 0, 1, R | W),
+        Err(Error::AccessDenied)
+    );
+    // `init` peut la fermer (V2) : l'objet meurt avec sa dernière poignée.
+    k.sys_memory_unmap(&root, me, VA, 2).unwrap();
+    k.sys_handle_close(&root, seven).unwrap();
+    k.put(cp);
+    k.sys_object_destroy(&root, child).unwrap();
+    k.put(root);
+}
+
+#[test]
+fn only_a_fresh_anonymous_memory_of_the_root_becomes_the_acpi_copy() {
+    let mut k = kernel(256);
+    let root = k.root();
+    let me = u64::from(basalte_abi::INIT_SELF);
+    // Projetée inscriptible : refusée, rien ne change.
+    let mapped = k.sys_memory_create(&root, 1, 0, 0).unwrap();
+    k.sys_memory_map(&root, me, mapped, VA, 0, 1, R | W)
+        .unwrap();
+    assert_eq!(k.install_acpi_tables(mapped), Err(Error::InvalidArgument));
+    assert!(k.lookup(&root, mapped).is_ok());
+    // Une `ReadOnlyRam` ou l'image : refusées ; un autre type aussi.
+    k.install_boot_image(0x40_0000, 1).unwrap();
+    let six = u64::from(basalte_abi::INIT_BOOT_IMAGE);
+    assert_eq!(k.install_acpi_tables(six), Err(Error::InvalidArgument));
+    let n = k.sys_notification_create(&root).unwrap();
+    assert_eq!(k.install_acpi_tables(n), Err(Error::InvalidArgument));
+    assert_eq!(k.install_acpi_tables(0x7FFF), Err(Error::InvalidHandle));
+    let seven = u64::from(basalte_abi::INIT_ACPI_TABLES);
+    assert_eq!(k.lookup(&root, seven), Err(Error::InvalidHandle));
+    // Une seule fois.
+    let fresh = k.sys_memory_create(&root, 1, 0, 0).unwrap();
+    k.install_acpi_tables(fresh).unwrap();
+    let again = k.sys_memory_create(&root, 1, 0, 0).unwrap();
+    assert_eq!(k.install_acpi_tables(again), Err(Error::Busy));
+    let obj = k.lookup(&root, again).unwrap().object;
+    assert_eq!(
+        k.flags(obj) & FLAG_SEALED,
+        0,
+        "refusée, elle n'est pas scellée"
+    );
+    k.put(root);
+}

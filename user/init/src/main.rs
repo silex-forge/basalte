@@ -14,20 +14,21 @@
 use core::arch::{asm, global_asm};
 use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
+use basalte_acpi::enumerate::{CopyView, RSDP_SIGNATURE};
 use basalte_sys::{
     ACCESS_EXECUTE, ACCESS_READ, ACCESS_WRITE, BUFFER_ACCEPT, CACHE_UNCACHED,
     CACHE_WRITE_COMBINING, CAUSE_EXITED, CAUSE_FAULT, CAUSE_KILLED, DUPLICATE_SET_TAG, EXIT_KILLED,
-    EXIT_PANIC, Error, INFO_NOTIFICATION, INIT_DMA_ARENA, INIT_INTERRUPT_ROOT, INIT_SELF, Message,
-    ObjectType, PROCESS_CREATED, PROCESS_DEAD, Rights, Syscall, THREAD_SPEC_VERSION, ThreadSpec,
-    USER_END, call, clock_now, debug_write, endpoint_create, endpoint_revoke, futex_wait,
-    futex_wake, handle_close, handle_duplicate, handle_info, info_word, interrupt_ack,
-    interrupt_bind, interrupt_create, interrupt_msi_message, interrupt_trigger,
-    interrupt_trigger_at_rest, interrupt_trigger_stuck, memory_create, memory_derive, memory_map,
-    memory_physical, memory_protect, memory_unmap, message_info, notification_bind,
-    notification_create, notify, object_destroy, process_create, process_exit, process_grant,
-    process_kill, process_set_budget, process_start, process_status, receive, reply, reply_receive,
-    syscall, system_direct_switches, system_interrupt_counts, system_stats, thread_create,
-    thread_exit, thread_set_tls, thread_yield, wait,
+    EXIT_PANIC, Error, INFO_NOTIFICATION, INIT_ACPI_TABLES, INIT_DMA_ARENA, INIT_INTERRUPT_ROOT,
+    INIT_SELF, Message, ObjectType, PROCESS_CREATED, PROCESS_DEAD, Rights, Syscall,
+    THREAD_SPEC_VERSION, ThreadSpec, USER_END, call, clock_now, debug_write, endpoint_create,
+    endpoint_revoke, futex_wait, futex_wake, handle_close, handle_duplicate, handle_info,
+    info_word, interrupt_ack, interrupt_bind, interrupt_create, interrupt_msi_message,
+    interrupt_trigger, interrupt_trigger_at_rest, interrupt_trigger_stuck, memory_create,
+    memory_derive, memory_map, memory_physical, memory_protect, memory_unmap, message_info,
+    notification_bind, notification_create, notify, object_destroy, process_create, process_exit,
+    process_grant, process_kill, process_set_budget, process_start, process_status, receive, reply,
+    reply_receive, syscall, system_direct_switches, system_interrupt_counts, system_stats,
+    thread_create, thread_exit, thread_set_tls, thread_yield, wait,
 };
 
 /// Marque d'un programme de test (`xtask`, `TEST_BUILD_MARKER`) :
@@ -3783,6 +3784,63 @@ fn ipc_bench_phase(protections: u64) -> ! {
     process_exit(0)
 }
 
+// ---- Copie des tables ACPI (jalon 1.7, N10) ----
+
+/// Adresse où la sonde `acpi-ro` projette la copie des tables.
+const ACPI_VA: u64 = 340 << 30;
+
+/// `acpi-ro` (jalon 1.7, N10) : la copie des tables ACPI reçue à
+/// l'indice 7 se projette en lecture seule, se lit par `basalte-acpi`
+/// comme les tables d'origine (RSDP, XSDT et MADT vérifiées, APIC local à
+/// l'adresse de `q35`, DSDT présente), et sa projection inscriptible est
+/// refusée.
+fn acpi_phase() {
+    let bad = |why: &[u8]| -> ! {
+        let mut line = [0u8; 64];
+        let head = b"acpi-ro: FAILED ";
+        line[..head.len()].copy_from_slice(head);
+        line[head.len()..head.len() + why.len()].copy_from_slice(why);
+        fail(&line[..head.len() + why.len()])
+    };
+    let tables = u64::from(INIT_ACPI_TABLES);
+    let info = handle_info(tables, 0).unwrap_or_else(|_| bad(b"(no copy)\n"));
+    let pages = info.bytes / 4096;
+    let me = u64::from(INIT_SELF);
+    let rights = Rights::READ | Rights::MAP | Rights::DUPLICATE;
+    if info.word != info_word(ObjectType::Memory, rights, false)
+        || memory_map(me, tables, ACPI_VA, 0, pages, ACCESS_READ | ACCESS_WRITE)
+            != Err(Error::AccessDenied)
+        || memory_map(me, tables, ACPI_VA, 0, pages, ACCESS_READ).is_err()
+    {
+        bad(b"(rights)\n");
+    }
+    // SAFETY: `info.bytes` octets projetés en lecture à `ACPI_VA` à
+    // l'instant et retirés après la dernière lecture ; personne ne les
+    // écrit (mémoire scellée).
+    let copy = unsafe { core::slice::from_raw_parts(ACPI_VA as *const u8, info.bytes as usize) };
+    let mut view = CopyView::parse(copy).unwrap_or_else(|_| bad(b"(copy)\n"));
+    let count = view.tables().count() as u64;
+    let rsdp = view
+        .find(&RSDP_SIGNATURE)
+        .unwrap_or_else(|| bad(b"(rsdp)\n"))
+        .addr;
+    let lapic = basalte_acpi::walk(&mut view, rsdp)
+        .unwrap_or_else(|_| bad(b"(walk)\n"))
+        .madt
+        .local_apic_address;
+    if view.find(b"DSDT").is_none() {
+        bad(b"(no DSDT)\n");
+    }
+    unmap_all(ACPI_VA, pages, b"acpi-ro: FAILED (unmap)\n");
+    let mut prefix = [0u8; 64];
+    let head = b"acpi-ro: ";
+    prefix[..head.len()].copy_from_slice(head);
+    let at = push_number(&mut prefix, head.len(), count);
+    let tail = b" tables copied, MADT local APIC at 0x";
+    prefix[at..at + tail.len()].copy_from_slice(tail);
+    say_hex(&prefix[..at + tail.len()], lapic, b", writable map refused");
+}
+
 /// Point d'entrée, appelé par `_start` (`basalte-sys`) avec `rdi` = 0, ou 1
 /// dans le scénario `budget`, et `rsi` l'adresse du tampon de messages.
 #[unsafe(no_mangle)]
@@ -3877,6 +3935,7 @@ extern "C" fn basalte_main(arg: u64, messages: u64) -> ! {
     fault_phase();
     vm_phase();
     abi_phase();
+    acpi_phase();
     say(b"init: all checks passed\n");
     process_exit(0)
 }

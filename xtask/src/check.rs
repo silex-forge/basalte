@@ -1,7 +1,7 @@
 //! Commande `check` : formatage, lints, tests, puis Miri.
 
 use std::fs;
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, ExitStatus, Stdio};
 use std::sync::OnceLock;
@@ -601,9 +601,7 @@ fn run_lane(
             }
             let start = Instant::now();
             let result = if live {
-                step_command(step)
-                    .status()
-                    .map(|status| Captured::Finished(String::new(), status))
+                run_live(step_command(step))
             } else {
                 run_captured(step_command(step), stop)
             };
@@ -613,18 +611,20 @@ fn run_lane(
                     failed = Some(name);
                     continue;
                 }
-                Ok(Captured::Finished(output, status)) if status.success() => (output, None),
+                Ok(Captured::Finished(output, status)) if status.success() => {
+                    // Code nul : encore faut-il que tous les résultats
+                    // attendus soient là (0.6.8 : disque plein, sortie
+                    // tronquée, filtre sans effet).
+                    let failure = crate::results::verify(step, &output)
+                        .err()
+                        .map(|why| format!("étape {} : résultats incomplets ({why})", step.name));
+                    (output, failure)
+                }
                 Ok(Captured::Finished(output, status)) => (
                     output,
                     Some(format!("étape {} en échec ({status})", step.name)),
                 ),
-                Err(err) => (
-                    String::new(),
-                    Some(format!(
-                        "étape {} : lancement impossible ({err})",
-                        step.name
-                    )),
-                ),
+                Err(err) => (String::new(), Some(format!("étape {} : {err}", step.name))),
             };
             if failure.is_some() {
                 failed = Some(step.name);
@@ -733,17 +733,36 @@ fn signal(signal: &str, pids: &[u32]) -> io::Result<()> {
         .map(|_| ())
 }
 
-/// Tue `root` et tous ses descendants. Ils sont d'abord tous arrêtés
-/// (`SIGSTOP`) jusqu'à ce que l'arbre ne grandisse plus : aucun ne peut
-/// plus lancer de processus ni, tué trop tôt, laisser ses enfants
-/// rattachés à un autre parent (introuvables) ; puis tous tués.
+/// Tue `root` et tous ses descendants (voir [`kill_below`]).
 fn kill_tree(root: u32) -> io::Result<()> {
-    let mut tree = vec![root];
+    kill_below(root, true)
+}
+
+/// Tue tous les descendants de xtask lui-même, avant l'abandon d'une
+/// panique (0.6.8) : une sortie refusée (tuyau fermé, disque plein) fait
+/// paniquer `println!`, et `panic = "abort"` laissait alors compilateurs,
+/// Miri et QEMU tourner sans parent.
+pub fn kill_descendants() -> io::Result<()> {
+    kill_below(std::process::id(), false)
+}
+
+/// Tue les descendants de `root`, et `root` aussi si `with_root`. Ils
+/// sont d'abord tous arrêtés (`SIGSTOP`) jusqu'à ce que l'arbre ne
+/// grandisse plus : aucun ne peut plus lancer de processus ni, tué trop
+/// tôt, laisser ses enfants rattachés à un autre parent (introuvables) ;
+/// puis tous tués.
+fn kill_below(root: u32, with_root: bool) -> io::Result<()> {
+    let with = |mut found: Vec<u32>| {
+        if with_root {
+            found.push(root);
+        }
+        found.sort_unstable();
+        found
+    };
+    let mut tree = with(Vec::new());
     loop {
         signal("-STOP", &tree)?;
-        let mut found = descendants(&process_table(), root);
-        found.push(root);
-        found.sort_unstable();
+        let found = with(descendants(&process_table(), root));
         if found == tree {
             break;
         }
@@ -766,10 +785,64 @@ enum Captured {
 /// compilateurs, programmes de test) sont tués (`kill_tree`). Il reste
 /// dans le groupe de processus de `xtask` : un Ctrl-C au terminal
 /// l'arrête comme les autres étapes.
+fn launch_error(err: io::Error) -> io::Error {
+    io::Error::other(format!("lancement impossible ({err})"))
+}
+
+/// Recopie `reader` dans `sink` au fil de l'eau et rend tout ce qui est
+/// passé ; une écriture refusée (disque plein) est une erreur.
+fn copy_live(mut reader: impl Read, sink: &mut dyn Write) -> io::Result<String> {
+    let mut kept = Vec::new();
+    let mut buf = [0u8; 8192];
+    loop {
+        let n = reader.read(&mut buf)?;
+        if n == 0 {
+            sink.flush()?;
+            return Ok(String::from_utf8_lossy(&kept).into_owned());
+        }
+        sink.write_all(&buf[..n])?;
+        sink.flush()?;
+        kept.extend_from_slice(&buf[..n]);
+    }
+}
+
+/// Exécute `cmd`, sortie et erreur réunies, recopiées au fil de l'eau sur
+/// la sortie de `check` et gardées. Une écriture refusée arrête l'étape
+/// (processus tués) et en fait un échec.
+/// Où va la sortie affichée au fil de l'eau : la sortie standard, ou rien
+/// sous `cargo test` — elle y passerait outre la capture des tests, et ses
+/// faux bilans (`running 2 tests`…) se mêleraient à ceux de `test-host`.
+#[cfg(not(test))]
+fn live_sink() -> io::StdoutLock<'static> {
+    io::stdout().lock()
+}
+
+#[cfg(test)]
+fn live_sink() -> io::Sink {
+    io::sink()
+}
+
+fn run_live(mut cmd: Command) -> io::Result<Captured> {
+    let (reader, writer) = io::pipe()?;
+    cmd.stdout(writer.try_clone()?).stderr(writer);
+    let mut child = cmd.spawn().map_err(launch_error)?;
+    drop(cmd);
+    match copy_live(reader, &mut live_sink()) {
+        Ok(output) => Ok(Captured::Finished(output, child.wait()?)),
+        Err(err) => {
+            kill_tree(child.id())?;
+            child.wait()?;
+            Err(io::Error::other(format!(
+                "écriture de la sortie impossible ({err})"
+            )))
+        }
+    }
+}
+
 fn run_captured(mut cmd: Command, stop: &OnceLock<&'static str>) -> io::Result<Captured> {
     let (mut reader, writer) = io::pipe()?;
     cmd.stdout(writer.try_clone()?).stderr(writer);
-    let mut child = cmd.spawn()?;
+    let mut child = cmd.spawn().map_err(launch_error)?;
     // Les extrémités d'écriture gardées par `cmd` doivent être fermées,
     // sinon la lecture n'atteindrait jamais la fin.
     drop(cmd);
@@ -988,8 +1061,84 @@ mod tests {
     }
 
     #[test]
-    fn a_live_lane_keeps_no_output_but_still_sees_failures() {
-        // Sortie affichée au fil de l'eau : rien à recueillir.
+    fn a_live_lane_copies_and_keeps_its_output() {
+        // Affichée au fil de l'eau et gardée : ses résultats se comptent.
+        let step = sh_step("a", "echo un; echo deux >&2; echo trois");
+        let outcomes = run_lane(&[&step], PRESENT, true, &OnceLock::new());
+        let [
+            Outcome::Ran {
+                output, failure, ..
+            },
+        ] = outcomes.as_slice()
+        else {
+            panic!("{outcomes:?}")
+        };
+        assert_eq!(output, "un\ndeux\ntrois\n");
+        assert_eq!(*failure, None);
+    }
+
+    /// Écrivain qui refuse tout, comme un disque plein.
+    struct Full;
+
+    impl Write for Full {
+        fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+            Err(io::Error::from_raw_os_error(28))
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_refused_write_of_the_live_output_is_a_failure() {
+        let mut out = Vec::new();
+        assert_eq!(
+            copy_live(&b"un\ndeux\n"[..], &mut out).unwrap(),
+            "un\ndeux\n"
+        );
+        assert_eq!(out, b"un\ndeux\n");
+        let err = copy_live(&b"un\n"[..], &mut Full).unwrap_err();
+        assert_eq!(err.raw_os_error(), Some(28));
+    }
+
+    #[test]
+    fn a_successful_step_with_incomplete_results_fails() {
+        // Code de sortie nul, mais un banc annoncé sans bilan (sortie
+        // tronquée, disque plein) : échec nommé, dans les deux modes.
+        let cut = sh_step("test-host", "echo 'running 3 tests'; echo 'test a ... ok'");
+        let short = sh_step(
+            "miri-x",
+            "echo 'running 3 tests'; echo 'test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s'",
+        );
+        let scenarios = sh_step(
+            "qemu-test",
+            "echo '2 scénarios, 16 à la fois au plus'; echo 'scénario boot ... ok (1,0 s)'",
+        );
+        for live in [true, false] {
+            for step in [&cut, &short, &scenarios] {
+                let outcomes = run_lane(&[step], PRESENT, live, &OnceLock::new());
+                let [
+                    Outcome::Ran {
+                        failure: Some(f), ..
+                    },
+                ] = outcomes.as_slice()
+                else {
+                    panic!("{}: {outcomes:?}", step.name)
+                };
+                assert!(f.contains("résultats incomplets"), "{f}");
+            }
+        }
+        // Une étape sans résultats comptés n'est pas touchée.
+        let other = sh_step("clippy-host", "true");
+        let outcomes = run_lane(&[&other], PRESENT, true, &OnceLock::new());
+        assert!(matches!(
+            outcomes.as_slice(),
+            [Outcome::Ran { failure: None, .. }]
+        ));
+    }
+
+    #[test]
+    fn a_live_lane_still_sees_failures() {
         let (ok, bad) = (sh_step("ok", "true"), sh_step("bad", "exit 2"));
         let outcomes = run_lane(&[&ok, &bad], PRESENT, true, &OnceLock::new());
         let [
@@ -1041,6 +1190,28 @@ mod tests {
         found.sort_unstable();
         assert_eq!(found, [3, 4, 6]);
         assert!(descendants(&table, 6).is_empty());
+    }
+
+    #[test]
+    fn killing_the_descendants_spares_the_root() {
+        // Ce que fait la panique de xtask (0.6.8) : ses descendants
+        // tués, lui-même laissé à son abandon.
+        let mut shell = Command::new("sh")
+            .args(["-c", "sleep 30 & sleep 30 & wait; sleep 30"])
+            .spawn()
+            .unwrap();
+        let root = shell.id();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while descendants(&process_table(), root).len() < 2 {
+            assert!(Instant::now() < deadline, "enfants pas lancés");
+            thread::sleep(Duration::from_millis(20));
+        }
+        kill_below(root, false).unwrap();
+        // `wait` rend la main : le shell vit et lance son dernier `sleep`.
+        thread::sleep(Duration::from_millis(300));
+        assert!(shell.try_wait().unwrap().is_none(), "racine tuée");
+        kill_tree(root).unwrap();
+        assert!(!shell.wait().unwrap().success());
     }
 
     #[test]

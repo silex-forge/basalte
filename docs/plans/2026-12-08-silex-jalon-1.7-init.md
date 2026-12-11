@@ -186,13 +186,34 @@ performance, et `init` ne fait presque rien une fois le système lancé.
 - **Le noyau copie** la RSDP, la XSDT et ces tables dans une `Memory`
   neuve (débitée au compte d'`init`), précédée d'un index (signature,
   adresse physique d'origine, décalage, longueur), et la donne à `init`
-  avec `READ` et `MAP` seulement (indice 7). Écart à la lettre de N10
+  avec `READ` et `MAP` (indice 7 ; `DUPLICATE` en plus depuis 0.6.8,
+  voir plus bas). Écart à la lettre de N10
   (« une `Memory` couvrant les pages ») : une projection des pages
   d'origine exposerait aussi la mémoire vive voisine des tables dans les
   mêmes pages ; la copie n'expose rien d'autre. La sécurité l'emporte ;
   coût : quelques dizaines de Kio copiés une fois, et les adresses
   physiques des tables passent par l'index (`basalte-acpi` lit la copie par
   son trait `PhysicalMemory`, sans changement).
+- **Écarts de la tâche 1 (0.6.8)** :
+  - la copie et l'image de démarrage portent aussi `DUPLICATE` :
+    `process_grant` l'exige, et sans lui `init` ne pourrait les donner ni
+    à `probes` ni à `devmgr` (E6). Les copies données restent en lecture
+    seule (copie scellée, image `ReadOnlyRam`), et `init` les donne sans
+    `DUPLICATE` ;
+  - une table dans une région `Usable` est sautée (`in usable memory`)
+    plutôt que copiée : le filtre est passé par le noyau à
+    `basalte_acpi::enumerate`, appliqué dès l'en-tête lu. Une table de la
+    RSDP, de la XSDT, de la MADT ou de la MCFG en mémoire distribuable
+    reste une panique (`acpi: table at … lies in usable memory`, 1.3) ;
+  - toutes les tables copiées sont exclues de la racine des périphériques
+    (pas seulement celles que lit le noyau), et l'autotest l'essaie ;
+  - scénario `acpi-skip` (noyau `selftest-acpi-skip`, la MCFG tenue pour
+    distribuable) : la table sautée est dite, absente de la copie, et
+    `basalte_acpi::walk` relit quand même la copie (une entrée de la XSDT
+    illisible est passée, sauf la MADT) ;
+  - `acpi-reserved` attend aussi la copie et la sonde `acpi-ro` (copie
+    lue par la fenêtre temporaire) ; il interdisait toute ligne `acpi: `,
+    il n'interdit plus que `acpi: table at ` et `acpi: table window`.
 
 ## Sortie série attendue
 

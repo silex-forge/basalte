@@ -76,6 +76,10 @@ selftest-exec-alias = ["test-build"]
 # violation, write, supervisor` ; alias inscriptible : `seal-alias: STILL
 # WRITABLE`.
 selftest-seal-alias = ["test-build"]
+# La MCFG est tenue pour de la mémoire distribuable (scénario `acpi-skip`) :
+# sautée et dite (`acpi: table at <adresse> skipped (in usable memory)`),
+# absente de la copie d'`init`, démarrage poursuivi.
+selftest-acpi-skip = ["test-build"]
 # `init` reçoit `rdi` = 1 (scénario `budget`) : l'`init` de test n'éprouve
 # que les budgets de processeur (une sonde à 20 ms par 100 ms pendant 1 s).
 selftest-budget = ["test-build"]

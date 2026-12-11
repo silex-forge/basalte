@@ -835,3 +835,440 @@ fn ecams_beyond_the_capacity_are_not_kept() {
     let tables = walk(&mut mem, RSDP_ADDR).unwrap();
     assert_eq!(tables.mcfg.ecams().len(), MAX_ECAMS);
 }
+
+// --- Énumération de toutes les tables et copie pour `init` (jalon 1.7, N10)
+
+use crate::enumerate::{
+    COPY_ENTRY, COPY_HEADER, COPY_MAGIC, CopyError, CopyView, MAX_COPY_BYTES, MAX_ENTRIES,
+    MAX_SKIPPED, MAX_TABLES, RSDP_SIGNATURE, SkipReason, Skipped, Table, TableList, entry,
+    enumerate,
+};
+
+const DSDT_ADDR: u64 = 0x7fb6_0000;
+
+/// FADT dont l'octet 40 désigne `dsdt` (32 bits) et, si `x_dsdt` est
+/// donné, l'octet 140 aussi (64 bits) : longueur 244 (ACPI 6.5) ou 116.
+fn fadt(dsdt: u32, x_dsdt: Option<u64>) -> Vec<u8> {
+    let mut body = vec![0u8; if x_dsdt.is_some() { 244 - 36 } else { 116 - 36 }];
+    body[40 - 36..44 - 36].copy_from_slice(&dsdt.to_le_bytes());
+    if let Some(x) = x_dsdt {
+        body[140 - 36..148 - 36].copy_from_slice(&x.to_le_bytes());
+    }
+    table(b"FACP", &body)
+}
+
+/// Machine de `q35` réduite : RSDP → XSDT → (FACP → DSDT, APIC, MCFG).
+fn q35() -> FakeMemory {
+    let mut mem = FakeMemory::default();
+    mem.put(RSDP_ADDR, rsdp(2, XSDT_ADDR));
+    mem.put(XSDT_ADDR, xsdt(&[FACP_ADDR, MADT_ADDR, MCFG_ADDR]));
+    mem.put(FACP_ADDR, fadt(DSDT_ADDR as u32, None));
+    mem.put(DSDT_ADDR, table(b"DSDT", &[0x5b; 300]));
+    mem.put(
+        MADT_ADDR,
+        table(b"APIC", &madt_body(0xfee0_0000, 1, &[&LOCAL_APIC])),
+    );
+    let mut mcfg = vec![0u8; 8];
+    mcfg.extend_from_slice(&ecam_entry(0xe000_0000, 0, 0, 255));
+    mem.put(MCFG_ADDR, table(b"MCFG", &mcfg));
+    mem
+}
+
+fn signatures(list: &TableList) -> Vec<[u8; 4]> {
+    list.tables().iter().map(|t| t.signature).collect()
+}
+
+#[test]
+fn every_table_of_the_xsdt_and_the_dsdt_of_the_fadt_are_listed_in_order() {
+    let mut mem = q35();
+    let list = enumerate(&mut mem, RSDP_ADDR, |_, _| true).unwrap();
+    assert_eq!(
+        signatures(&list),
+        [
+            RSDP_SIGNATURE,
+            *b"XSDT",
+            *b"FACP",
+            *b"DSDT",
+            *b"APIC",
+            *b"MCFG"
+        ]
+    );
+    assert!(list.skipped().is_empty());
+    assert_eq!(list.skipped_beyond(), 0);
+    let dsdt = list.tables()[3];
+    assert_eq!((dsdt.addr, dsdt.len), (DSDT_ADDR, 336));
+    assert_eq!(
+        (list.tables()[0].addr, list.tables()[0].len),
+        (RSDP_ADDR, 36)
+    );
+}
+
+#[test]
+fn the_64_bit_dsdt_address_of_a_long_fadt_wins_over_the_32_bit_one() {
+    let mut mem = q35();
+    let x = 0x1_0000_0000;
+    replace(&mut mem, FACP_ADDR, fadt(0x1234_5000, Some(x)));
+    mem.put(x, table(b"DSDT", &[1; 8]));
+    let list = enumerate(&mut mem, RSDP_ADDR, |_, _| true).unwrap();
+    assert_eq!(list.tables()[3].addr, x);
+    // `X_DSDT` nul : l'adresse 32 bits sert.
+    replace(&mut mem, FACP_ADDR, fadt(DSDT_ADDR as u32, Some(0)));
+    let list = enumerate(&mut mem, RSDP_ADDR, |_, _| true).unwrap();
+    assert_eq!(list.tables()[3].addr, DSDT_ADDR);
+    // Ni l'une ni l'autre : pas de DSDT, rien de sauté.
+    replace(&mut mem, FACP_ADDR, fadt(0, None));
+    let list = enumerate(&mut mem, RSDP_ADDR, |_, _| true).unwrap();
+    assert_eq!(
+        signatures(&list),
+        [RSDP_SIGNATURE, *b"XSDT", *b"FACP", *b"APIC", *b"MCFG"]
+    );
+    assert!(list.skipped().is_empty());
+}
+
+#[test]
+fn a_malformed_table_is_skipped_and_named_never_an_error() {
+    let mut mem = q35();
+    let (bad_sum, short, huge, missing, wraps) = (
+        0x1000_0000,
+        0x1100_0000,
+        0x1200_0000,
+        0x1300_0000,
+        u64::MAX - 8,
+    );
+    let mut t = table(b"SSDT", &[7; 20]);
+    t[9] ^= 1;
+    mem.put(bad_sum, t);
+    let mut t = table(b"SSDT", &[]);
+    t[4..8].copy_from_slice(&35u32.to_le_bytes());
+    mem.put(short, t);
+    let mut t = table(b"SSDT", &[]);
+    t[4..8].copy_from_slice(&(MAX_TABLE_LENGTH as u32 + 1).to_le_bytes());
+    mem.put(huge, t);
+    replace(
+        &mut mem,
+        XSDT_ADDR,
+        xsdt(&[
+            bad_sum, FACP_ADDR, short, MADT_ADDR, huge, missing, MADT_ADDR, wraps, MCFG_ADDR,
+        ]),
+    );
+    // La DSDT que désigne la FADT n'en est pas une.
+    replace(&mut mem, DSDT_ADDR, table(b"SSDT", &[0; 4]));
+    let list = enumerate(&mut mem, RSDP_ADDR, |_, _| true).unwrap();
+    assert_eq!(
+        signatures(&list),
+        [RSDP_SIGNATURE, *b"XSDT", *b"FACP", *b"APIC", *b"MCFG"]
+    );
+    let skip = |addr, reason| Skipped { addr, reason };
+    assert_eq!(
+        list.skipped(),
+        [
+            skip(bad_sum, SkipReason::BadChecksum),
+            skip(DSDT_ADDR, SkipReason::NotDsdt),
+            skip(short, SkipReason::BadLength),
+            skip(huge, SkipReason::BadLength),
+            skip(missing, SkipReason::Unreadable),
+            skip(MADT_ADDR, SkipReason::Duplicate),
+            skip(wraps, SkipReason::Unreadable),
+        ]
+    );
+    // Corps illisible après un en-tête lisible.
+    let cut = 0x1400_0000;
+    mem.put(cut, table(b"SSDT", &[3; 100])[..40].to_vec());
+    replace(&mut mem, XSDT_ADDR, xsdt(&[cut]));
+    let list = enumerate(&mut mem, RSDP_ADDR, |_, _| true).unwrap();
+    assert_eq!(list.skipped(), [skip(cut, SkipReason::Unreadable)]);
+}
+
+#[test]
+fn the_rsdp_and_the_xsdt_are_required_as_by_the_walk() {
+    let mut mem = q35();
+    assert_eq!(enumerate(&mut mem, 0, |_, _| true), Err(AcpiError::NoRsdp));
+    let mut bad = xsdt(&[MADT_ADDR]);
+    bad[9] ^= 1;
+    replace(&mut mem, XSDT_ADDR, bad);
+    assert_eq!(
+        enumerate(&mut mem, RSDP_ADDR, |_, _| true),
+        Err(AcpiError::BadChecksum { addr: XSDT_ADDR })
+    );
+}
+
+/// `n` tables valides distinctes, 4 Kio l'une de l'autre, à partir de 2 Gio.
+fn many_tables(mem: &mut FakeMemory, n: u64) -> Vec<u64> {
+    (0..n)
+        .map(|i| {
+            let addr = 0x8000_0000 + i * 4096;
+            mem.put(addr, table(b"SSDT", &[i as u8; 4]));
+            addr
+        })
+        .collect()
+}
+
+#[test]
+fn at_most_64_tables_are_kept_and_more_than_16_skipped_only_counted() {
+    let mut mem = q35();
+    let addrs = many_tables(&mut mem, MAX_TABLES as u64 + 20);
+    replace(&mut mem, XSDT_ADDR, xsdt(&addrs));
+    let list = enumerate(&mut mem, RSDP_ADDR, |_, _| true).unwrap();
+    assert_eq!(list.tables().len(), MAX_ENTRIES);
+    assert_eq!(list.tables()[MAX_ENTRIES - 1].addr, addrs[MAX_TABLES - 1]);
+    assert_eq!(list.skipped().len(), MAX_SKIPPED);
+    assert!(
+        list.skipped()
+            .iter()
+            .all(|s| s.reason == SkipReason::TooMany)
+    );
+    assert_eq!(list.skipped()[0].addr, addrs[MAX_TABLES]);
+    assert_eq!(list.skipped_beyond(), 20 - MAX_SKIPPED);
+}
+
+/// Mémoire d'une table de `len` octets à `addr` : en-tête puis zéros,
+/// somme juste, sans tampon de sa taille.
+struct BigTables {
+    small: FakeMemory,
+    big: Vec<(u64, [u8; 36])>,
+    len: u64,
+}
+
+impl PhysicalMemory for BigTables {
+    fn read(&mut self, addr: u64, buf: &mut [u8]) -> bool {
+        for (start, header) in &self.big {
+            let Some(inside) = addr.checked_sub(*start) else {
+                continue;
+            };
+            if inside + buf.len() as u64 <= self.len {
+                for (i, b) in buf.iter_mut().enumerate() {
+                    *b = header.get(inside as usize + i).copied().unwrap_or(0);
+                }
+                return true;
+            }
+        }
+        self.small.read(addr, buf)
+    }
+}
+
+#[test]
+fn tables_past_4_mib_in_all_are_skipped_for_the_copy_limit() {
+    let mut small = FakeMemory::default();
+    let addrs: Vec<u64> = (0..5)
+        .map(|i| 0x1_0000_0000 + i * MAX_TABLE_LENGTH)
+        .collect();
+    small.put(RSDP_ADDR, rsdp(2, XSDT_ADDR));
+    small.put(XSDT_ADDR, xsdt(&addrs));
+    let header = |i: u64| {
+        let mut h = table(b"SSDT", &[]);
+        h[4..8].copy_from_slice(&(MAX_TABLE_LENGTH as u32).to_le_bytes());
+        h[20] = i as u8;
+        fix_checksum(&mut h, 9);
+        let mut a = [0; 36];
+        a.copy_from_slice(&h);
+        a
+    };
+    let mut mem = BigTables {
+        small,
+        big: addrs
+            .iter()
+            .enumerate()
+            .map(|(i, a)| (*a, header(i as u64)))
+            .collect(),
+        len: MAX_TABLE_LENGTH,
+    };
+    let list = enumerate(&mut mem, RSDP_ADDR, |_, _| true).unwrap();
+    // 36 + 76 + 3 Mio tiennent dans 4 Mio, pas un quatrième Mio.
+    assert_eq!(list.tables().len(), 2 + 3);
+    let data: u64 = list.tables().iter().map(|t| t.len).sum();
+    assert!(data <= MAX_COPY_BYTES);
+    assert_eq!(
+        list.skipped(),
+        [
+            Skipped {
+                addr: addrs[3],
+                reason: SkipReason::CopyFull
+            },
+            Skipped {
+                addr: addrs[4],
+                reason: SkipReason::CopyFull
+            },
+        ]
+    );
+}
+
+#[test]
+fn a_table_in_memory_the_kernel_hands_out_is_skipped() {
+    // Le noyau refuse toute table dans la mémoire qu'il distribue : sautée
+    // dès son en-tête lu, sans que son corps compte (la trame peut déjà
+    // servir à autre chose).
+    let mut mem = q35();
+    let usable = |addr: u64, _len: u64| addr == MADT_ADDR || addr == DSDT_ADDR;
+    let list = enumerate(&mut mem, RSDP_ADDR, |addr, len| !usable(addr, len)).unwrap();
+    assert_eq!(
+        signatures(&list),
+        [RSDP_SIGNATURE, *b"XSDT", *b"FACP", *b"MCFG"]
+    );
+    let skip = |addr, reason| Skipped { addr, reason };
+    assert_eq!(
+        list.skipped(),
+        [
+            skip(DSDT_ADDR, SkipReason::Usable),
+            skip(MADT_ADDR, SkipReason::Usable)
+        ]
+    );
+    // Le filtre reçoit la longueur de l'en-tête.
+    let mut seen = Vec::new();
+    let cell = core::cell::RefCell::new(&mut seen);
+    enumerate(&mut mem, RSDP_ADDR, |addr, len| {
+        cell.borrow_mut().push((addr, len));
+        true
+    })
+    .unwrap();
+    let madt_len = q35()
+        .areas
+        .iter()
+        .find(|(a, _)| *a == MADT_ADDR)
+        .map(|(_, b)| b.len() as u64);
+    assert!(seen.contains(&(MADT_ADDR, madt_len.unwrap())));
+}
+
+#[test]
+fn skip_reasons_are_named_for_the_kernel_message() {
+    let names: Vec<std::string::String> = [
+        SkipReason::Unreadable,
+        SkipReason::BadLength,
+        SkipReason::BadChecksum,
+        SkipReason::NotDsdt,
+        SkipReason::Duplicate,
+        SkipReason::TooMany,
+        SkipReason::CopyFull,
+        SkipReason::Usable,
+    ]
+    .iter()
+    .map(|r| std::format!("{r}"))
+    .collect();
+    assert_eq!(
+        names,
+        [
+            "unreadable",
+            "bad length",
+            "bad checksum",
+            "not a DSDT",
+            "listed twice",
+            "more than 64 tables",
+            "copy limit reached",
+            "in usable memory"
+        ]
+    );
+}
+
+/// La copie que le noyau écrit : en-tête, index, tables lues dans `mem`.
+fn copy_of(list: &TableList, mem: &mut impl PhysicalMemory) -> Vec<u8> {
+    let mut out = vec![0u8; list.copy_len() as usize];
+    out[..COPY_HEADER as usize].copy_from_slice(&list.header());
+    for (i, (t, at)) in list.placed().enumerate() {
+        let e = (COPY_HEADER + COPY_ENTRY * i as u64) as usize;
+        out[e..e + COPY_ENTRY as usize].copy_from_slice(&entry(&t, at));
+        assert!(at.is_multiple_of(8));
+        assert!(mem.read(t.addr, &mut out[at as usize..(at + t.len) as usize]));
+    }
+    out
+}
+
+#[test]
+fn the_copy_is_walked_like_the_firmware_tables() {
+    let mut mem = q35();
+    let list = enumerate(&mut mem, RSDP_ADDR, |_, _| true).unwrap();
+    let copy = copy_of(&list, &mut mem);
+    assert_eq!(copy[..8], COPY_MAGIC);
+    let mut view = CopyView::parse(&copy).unwrap();
+    assert_eq!(view.tables().collect::<Vec<Table>>(), list.tables());
+    let rsdp = view.find(&RSDP_SIGNATURE).unwrap().addr;
+    assert_eq!(rsdp, RSDP_ADDR);
+    let direct = walk(&mut mem, RSDP_ADDR).unwrap();
+    assert_eq!(walk(&mut view, rsdp).unwrap(), direct);
+    assert_eq!(view.find(b"DSDT").map(|t| t.addr), Some(DSDT_ADDR));
+    // Une lecture à cheval sur deux tables, ou hors de toute table, est
+    // refusée.
+    let mut two = [0u8; 8];
+    assert!(!view.read(RSDP_ADDR + 32, &mut two));
+    assert!(!view.read(0x10, &mut two));
+    assert!(view.read(MADT_ADDR, &mut two));
+    assert_eq!(&two[..4], b"APIC");
+}
+
+#[test]
+fn a_malformed_copy_is_refused() {
+    let mut mem = q35();
+    let list = enumerate(&mut mem, RSDP_ADDR, |_, _| true).unwrap();
+    let good = copy_of(&list, &mut mem);
+    let with = |f: &dyn Fn(&mut Vec<u8>)| {
+        let mut c = good.clone();
+        f(&mut c);
+        CopyView::parse(&c).err()
+    };
+    assert_eq!(with(&|c| c.truncate(15)), Some(CopyError::Truncated));
+    assert_eq!(with(&|c| c[0] = b'X'), Some(CopyError::BadMagic));
+    assert_eq!(with(&|c| c[8] = 2), Some(CopyError::BadVersion));
+    assert_eq!(
+        with(&|c| c[12..16].copy_from_slice(&(MAX_ENTRIES as u32 + 1).to_le_bytes())),
+        Some(CopyError::TooMany)
+    );
+    assert_eq!(
+        with(&|c| c.truncate((COPY_HEADER + COPY_ENTRY * 3) as usize)),
+        Some(CopyError::Truncated)
+    );
+    let field = |i: usize, at: usize| (COPY_HEADER + COPY_ENTRY * i as u64) as usize + at;
+    // Longueur qui sort de la copie.
+    assert_eq!(
+        with(&|c| {
+            let at = field(2, 24);
+            c[at..at + 8].copy_from_slice(&u64::MAX.to_le_bytes());
+        }),
+        Some(CopyError::BadEntry { index: 2 })
+    );
+    // Table dans l'index.
+    assert_eq!(
+        with(&|c| {
+            let at = field(1, 16);
+            c[at..at + 8].copy_from_slice(&8u64.to_le_bytes());
+        }),
+        Some(CopyError::BadEntry { index: 1 })
+    );
+    // Adresse d'origine qui sort de l'espace d'adressage.
+    assert_eq!(
+        with(&|c| {
+            let at = field(0, 8);
+            c[at..at + 8].copy_from_slice(&(u64::MAX - 4).to_le_bytes());
+        }),
+        Some(CopyError::BadEntry { index: 0 })
+    );
+}
+
+#[test]
+fn mutated_copies_never_panic() {
+    let mut mem = q35();
+    let list = enumerate(&mut mem, RSDP_ADDR, |_, _| true).unwrap();
+    let good = copy_of(&list, &mut mem);
+    // Générateur congruentiel déterministe (Knuth, MMIX).
+    let mut x: u64 = 0x5EED_1007;
+    let mut next = || {
+        x = x
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        x >> 33
+    };
+    let rounds = if cfg!(miri) { 40 } else { 2000 };
+    for _ in 0..rounds {
+        let mut c = good.clone();
+        for _ in 0..1 + next() % 8 {
+            let at = (next() as usize) % c.len();
+            c[at] = next() as u8;
+        }
+        if next() % 8 == 0 {
+            c.truncate((next() as usize) % good.len());
+        }
+        if let Ok(mut view) = CopyView::parse(&c) {
+            let _ = view.tables().count();
+            if let Some(r) = view.find(&RSDP_SIGNATURE) {
+                let _ = walk(&mut view, r.addr);
+            }
+        }
+    }
+}

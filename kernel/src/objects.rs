@@ -343,13 +343,16 @@ pub fn init(regions: &'static [MemoryRegion], acpi: &AcpiTables, map_complete: b
                 (page, page + 4096)
             }))
             // Les tables ACPI lues, si le micrologiciel les range dans une
-            // région `Reserved` (scénario `acpi-reserved`).
+            // région `Reserved` (scénario `acpi-reserved`), et toutes les
+            // tables énumérées pour `init` (jalon 1.7) : il les lit dans
+            // sa copie, jamais en place.
             .chain(apic::table_ranges().into_iter().map(|t| {
                 (
                     t.addr & !0xFFF,
                     t.addr.saturating_add(t.len).next_multiple_of(4096),
                 )
-            }));
+            }))
+            .chain(apic::listed_pages());
         match kernel.install_device_root(physical_width(), excluded) {
             Ok(()) => {}
             Err(basalte_abi::Error::Exhausted) => {
@@ -370,7 +373,25 @@ pub fn init(regions: &'static [MemoryRegion], acpi: &AcpiTables, map_complete: b
     kernel
         .install_boot_image(image, pages)
         .unwrap_or_else(|e| panic!("caps: boot image not installed ({e:?})"));
+    install_acpi_copy(&mut kernel);
     *KERNEL.lock() = Some(kernel);
+}
+
+/// Copie des tables ACPI pour `init` (N10, jalon 1.7) : `Memory` anonyme
+/// de la racine écrite par la projection physique, puis scellée et posée
+/// à l'indice `INIT_ACPI_TABLES` (`acpi: <n> tables copied for init
+/// (<octets> bytes)`).
+fn install_acpi_copy(k: &mut Kernel<KernelMachine>) {
+    let (len, count) = apic::copy_size();
+    let root = k.root();
+    let mem = k
+        .sys_memory_create(&root, len.div_ceil(4096), 0, 0)
+        .unwrap_or_else(|e| panic!("caps: ACPI copy not created ({e:?})"));
+    apic::copy_tables(|offset, bytes| crate::userinit::write_bytes(k, &root, mem, offset, bytes));
+    k.put(root);
+    k.install_acpi_tables(mem)
+        .unwrap_or_else(|e| panic!("caps: ACPI copy not installed ({e:?})"));
+    println!("acpi: {count} tables copied for init ({len} bytes)");
 }
 
 /// Largeur des adresses physiques (`MAXPHYADDR`) : `CPUID.80000008H:EAX`
@@ -700,6 +721,10 @@ fn devices(k: &mut Kernel<KernelMachine>, root: &ProcessRef) {
         }
         for t in apic::table_ranges() {
             refuse("ACPI table", t.addr, t.addr.saturating_add(t.len));
+        }
+        // Toutes les tables copiées pour `init` (jalon 1.7).
+        for (start, end) in apic::listed_pages() {
+            refuse("ACPI table", start, end);
         }
         if derived > 0 {
             panic!("caps: {derived} excluded pages derived from the device root");

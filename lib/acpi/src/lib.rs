@@ -8,8 +8,9 @@
 //! une panique. Rien n'est alloué : les tables sont lues par petits
 //! morceaux, sans tampon de leur taille.
 //!
-//! Réutilisable hors du noyau : l'étape 2 y ajoute la table `MCFG`, lue en
-//! espace utilisateur.
+//! Réutilisable hors du noyau : [`enumerate`] (jalon 1.7) énumère toutes
+//! les tables et décrit la copie qu'en reçoit `init` ; [`enumerate::CopyView`]
+//! la relit en espace utilisateur comme la mémoire physique d'origine.
 //!
 //! Référence : ACPI 6.5, 5.2.5.3 (RSDP, tableau 5.3), 5.2.6 (en-tête,
 //! tableau 5.4), 5.2.8 (XSDT, tableau 5.8), 5.2.12 (MADT, tableaux 5.19 à
@@ -571,6 +572,8 @@ pub fn walk(mem: &mut impl PhysicalMemory, rsdp: u64) -> Result<AcpiTables, Acpi
         ],
     })
 }
+
+pub mod enumerate;
 
 #[cfg(test)]
 extern crate std;
