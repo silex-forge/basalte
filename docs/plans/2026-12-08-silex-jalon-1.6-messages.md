@@ -265,9 +265,18 @@ table de poignées pour un transfert, débitée au receveur.
   (2) `reply` seul ne bascule pas : le serveur continue (rien à
   économiser, et basculer changerait l'ordre) ; `call` et
   `reply_receive` qui va attendre basculent. (3) Le passage direct ne sert
-  ni la roue des échéances ni un pas du démontage (l'élection le fait) :
-  le battement suivant les sert, dans la règle « au plus un battement de
-  retard ». (4) Temps : l'appelant est compté jusqu'à son entrée dans le
+  ni la roue des échéances ni un pas du démontage (l'élection le fait).
+  **Amendé (0.5.20, relecture, M1)** : il n'est donc pris que si ce
+  service n'aurait rien fait — battement présent (lu par le répartiteur à
+  l'entrée de l'appel) déjà servi par la roue des échéances et celle des
+  recharges (l'horloge des budgets, posée avant elles, suit), liste de
+  travail vide : aucun démontage, révocation ni congé en attente
+  (`tick_quiet`). Sinon le fil réveillé entre en file et
+  `run_next` sert le battement avant d'élire : une échéance due d'un fil
+  plus prioritaire n'attend plus le battement suivant (inversion de
+  priorité d'au plus un battement, trouvée par la relecture). Le test
+  différentiel compare au vrai chemin lent (`serve_tick` puis élection).
+  (4) Temps : l'appelant est compté jusqu'à son entrée dans le
   noyau, le fil désigné à partir de la bascule, à son processus et à son
   groupe, jamais à l'appelant ; le travail du noyau entre les deux n'est
   compté à personne, comme avant une élection. Équivalence prouvée par un

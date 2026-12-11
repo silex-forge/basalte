@@ -229,6 +229,12 @@ impl<M: Machine> Kernel<M> {
             self.reap_steps[cpu] += 1;
         }
         self.drain();
+        self.reap_pending(cpu)
+    }
+
+    /// Vrai si la liste de travail du cœur `cpu` n'est pas vide : mémoires
+    /// mortes, processus mourants, objets détruits ou `Endpoint` à congédier.
+    pub(crate) fn reap_pending(&self, cpu: usize) -> bool {
         self.reaping[cpu] != 0
             || self.dying[cpu] != 0
             || self.revoking[cpu] != 0

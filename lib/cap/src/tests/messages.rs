@@ -1160,6 +1160,10 @@ struct Seen {
     /// appelants en file) et appels refusés faute de receveur possible.
     closed_queues: u64,
     refused_calls: u64,
+    /// Appels (`call`, `reply_receive`) entrés avec un battement présent
+    /// pas encore servi ou un démontage en attente : passage direct refusé
+    /// (relecture du jalon 1.6, M1).
+    unserved_at_call: u64,
 }
 
 impl Seen {
@@ -1179,6 +1183,7 @@ impl Seen {
         self.direct_switches += o.direct_switches;
         self.closed_queues += o.closed_queues;
         self.refused_calls += o.refused_calls;
+        self.unserved_at_call += o.unserved_at_call;
     }
 }
 
@@ -1328,8 +1333,15 @@ fn exchange_child(
     root: &ProcessRef,
     eps: [u64; 2],
     band: u64,
+    budget: bool,
 ) -> Option<Party> {
     let h = k.sys_process_create(root, 48, band, 0, 0).ok()?;
+    // Budget serré (10 ms par 100 ms) : groupe épuisé puis rechargé par la
+    // roue des recharges au fil des battements.
+    if budget {
+        k.sys_process_set_budget(root, 0, h, 10 * MS, 100 * MS)
+            .unwrap();
+    }
     let mut granted = [0; 2];
     for (g, &ep) in granted.iter_mut().zip(&eps) {
         *g = k
@@ -1364,21 +1376,21 @@ fn exchange_thread(k: &mut Kernel<TestMachine>, root: &ProcessRef, party: &Party
 }
 
 /// Conduite d'une séquence d'échanges : `eager`, le fil qui se met en
-/// attente est aussitôt remplacé, comme par le répartiteur (passage direct
-/// si `fast` le permet, sinon élection) ; sinon l'élection est un pas tiré
-/// au hasard. `trace` : état photographié après chaque pas.
+/// attente est aussitôt remplacé, comme par `run_next` (passage direct si
+/// `fast` le permet, sinon battement présent servi puis élection) ; le
+/// temps passe parfois sans que son battement soit servi (interruption pas
+/// encore prise), les enfants ont un budget et le fil courant est compté
+/// avant chaque appel. Sinon l'élection est un pas tiré au hasard.
 #[derive(Clone, Copy)]
 pub(super) struct Mode {
     pub(super) eager: bool,
     pub(super) fast: bool,
-    pub(super) trace: bool,
 }
 
 impl Mode {
     const LAZY: Self = Self {
         eager: false,
         fast: false,
-        trace: false,
     };
 }
 
@@ -1423,6 +1435,7 @@ fn elected(
 fn elect_now(
     k: &mut Kernel<TestMachine>,
     mode: Mode,
+    tick: u64,
     roles: &mut BTreeMap<u64, Role>,
     holds: &mut BTreeMap<u64, u64>,
     seen: &mut Seen,
@@ -1435,7 +1448,12 @@ fn elect_now(
             seen.direct_switches += 1;
             Some(t)
         }
-        None => k.thread_pick(0),
+        // Le vrai chemin lent : `run_next` sert le battement présent, puis
+        // élit.
+        None => {
+            k.serve_tick(0, tick);
+            k.thread_pick(0)
+        }
     };
     if let Some(t) = &next {
         elected(k, t, roles, holds, seen);
@@ -1450,7 +1468,8 @@ type PerCpu = [u64; CPUS];
 /// files d'exécution, roues, horloges, listes du démontage, fil courant.
 /// Comparé par `==` : sous Miri, une empreinte mot à mot de la mémoire et
 /// l'écriture en texte des deux roues (256 cases chacune) coûtaient à
-/// chaque pas plus que le pas lui-même.
+/// chaque pas plus que le pas lui-même. Les deux modes avancent ensemble,
+/// un état à la fois (jamais toute la trace en mémoire).
 #[derive(PartialEq)]
 struct State {
     memory: basalte_slab::sim::Snapshot,
@@ -1494,10 +1513,9 @@ fn state(k: &Kernel<TestMachine>, current: Option<&ThreadRef>) -> State {
 /// dans ses octets ; chaque serveur la renvoie en `mr0` de sa réponse :
 /// une réponse reçue par un autre fil que son appelant est vue. Invariants
 /// après chaque pas, puis tout est défait.
-fn exchange(seed: u64, steps: usize, mode: Mode) -> (Seen, Vec<State>) {
+fn exchange(seed: u64, steps: usize, mode: Mode, sink: &mut dyn FnMut(State)) -> Seen {
     let mut k = kernel(4096);
     k.set_fast_path(mode.fast);
-    let mut trace = Vec::new();
     let root = k.root();
     let mut rng = Rng(seed);
     let mut seen = Seen::default();
@@ -1516,7 +1534,7 @@ fn exchange(seed: u64, steps: usize, mode: Mode) -> (Seen, Vec<State>) {
     }]);
     let mut children = [1, 2, 3];
     for band in 1..=3 {
-        let c = exchange_child(&mut k, &root, eps, band).unwrap();
+        let c = exchange_child(&mut k, &root, eps, band, mode.eager).unwrap();
         parties.push(c);
     }
     for party in &parties {
@@ -1541,6 +1559,10 @@ fn exchange(seed: u64, steps: usize, mode: Mode) -> (Seen, Vec<State>) {
         match r % 32 {
             0..=5 => {
                 if current.is_none() {
+                    // Élection : en mode `eager`, celle de `run_next`.
+                    if mode.eager {
+                        k.serve_tick(0, tick);
+                    }
                     current = k.thread_pick(0);
                     if let Some(t) = &current {
                         elected(&mut k, t, &mut roles, &mut holds, &mut seen);
@@ -1559,10 +1581,27 @@ fn exchange(seed: u64, steps: usize, mode: Mode) -> (Seen, Vec<State>) {
                         put_handles(&mut k, frame, &[h], &[0]);
                         (n, sent) = (1, h);
                     }
-                    let ep = a.eps[(pick >> 2) & 1];
+                    let mut ep = a.eps[(pick >> 2) & 1];
+                    // Conduite du répartiteur : l'appel va de préférence où
+                    // un receveur attend (passages directs plus fréquents).
+                    let waiting = |k: &Kernel<TestMachine>, ep| {
+                        k.lookup(&a.p, ep)
+                            .is_ok_and(|cap| k.r(cap.object + E_RECEIVING) != 0)
+                    };
+                    let other = a.eps[((pick >> 2) & 1) ^ 1];
+                    if mode.eager && !waiting(&k, ep) && waiting(&k, other) {
+                        ep = other;
+                    }
                     let queued = k
                         .lookup(&a.p, ep)
                         .is_ok_and(|cap| k.r(cap.object + E_RECEIVING) == 0);
+                    if mode.eager {
+                        // Temps du fil courant jusqu'à l'appel, puis
+                        // battement présent lu par le répartiteur.
+                        k.thread_charge(0, &t, 0, (pick as u64 >> 5) % 4 * MS);
+                        k.set_present(0, tick);
+                        seen.unserved_at_call += u64::from(!k.tick_quiet(0));
+                    }
                     match k.sys_call(&a.p, 0, &t, ep, msg(info(8, n), t.0)) {
                         Ok(b) => {
                             if queued {
@@ -1573,7 +1612,8 @@ fn exchange(seed: u64, steps: usize, mode: Mode) -> (Seen, Vec<State>) {
                             }
                             roles.insert(t.0, Role::Calling);
                             k.thread_block(0, t, b);
-                            current = elect_now(&mut k, mode, &mut roles, &mut holds, &mut seen);
+                            current =
+                                elect_now(&mut k, mode, tick, &mut roles, &mut holds, &mut seen);
                             // Un autre fil ferme la poignée à envoyer : la
                             // réception de cet appel échouera.
                             if queued && n == 1 && pick & 16 != 0 {
@@ -1604,6 +1644,11 @@ fn exchange(seed: u64, steps: usize, mode: Mode) -> (Seen, Vec<State>) {
                         let frame = k.r(t.0 + T_MSG_FRAME);
                         k.w(frame + BUFFER_DEADLINE, deadline);
                         let held = k.r(t.0 + T_REPLY) != 0;
+                        if mode.eager {
+                            k.thread_charge(0, &t, 0, (pick as u64 >> 5) % 4 * MS);
+                            k.set_present(0, tick);
+                            seen.unserved_at_call += u64::from(!k.tick_quiet(0));
+                        }
                         let res = k.sys_reply_receive(
                             &a.p,
                             0,
@@ -1629,7 +1674,8 @@ fn exchange(seed: u64, steps: usize, mode: Mode) -> (Seen, Vec<State>) {
                             holds.remove(&t.0);
                             roles.insert(t.0, Role::Receiving);
                             k.thread_block(0, t, b);
-                            current = elect_now(&mut k, mode, &mut roles, &mut holds, &mut seen);
+                            current =
+                                elect_now(&mut k, mode, tick, &mut roles, &mut holds, &mut seen);
                         }
                         Ok(Received::Again) => {
                             seen.retried += 1;
@@ -1651,9 +1697,13 @@ fn exchange(seed: u64, steps: usize, mode: Mode) -> (Seen, Vec<State>) {
             }
             18..=20 => {
                 tick += 1 + (pick % 3) as u64;
-                seen.reaped_from_wheel += reaped_from_wheel(&mut k, tick, |k| {
-                    k.serve_tick(0, tick);
-                });
+                // Conduite du répartiteur : parfois le temps passe sans que
+                // son battement soit servi, la prochaine élection le sert.
+                if !(mode.eager && pick & 4 != 0) {
+                    seen.reaped_from_wheel += reaped_from_wheel(&mut k, tick, |k| {
+                        k.serve_tick(0, tick);
+                    });
+                }
             }
             21 => {
                 if let Some(t) = current.take() {
@@ -1682,7 +1732,9 @@ fn exchange(seed: u64, steps: usize, mode: Mode) -> (Seen, Vec<State>) {
                     // receveurs à échéance sortent de la roue par leur mort,
                     // jamais par l'échéance (le démontage par battements est
                     // trop lent pour les atteindre avant elle).
-                    if pick & 8 != 0 {
+                    // (En mode `eager`, plus souvent : un démontage en
+                    // cours interdit le passage direct.)
+                    if pick & 8 != 0 || (mode.eager && pick & 0x60 != 0) {
                         seen.reaped_from_wheel += reaped_from_wheel(&mut k, tick, settle);
                     }
                 }
@@ -1731,7 +1783,7 @@ fn exchange(seed: u64, steps: usize, mode: Mode) -> (Seen, Vec<State>) {
                     parties[old].h = 0;
                 }
                 if parties[old].h == 0
-                    && let Some(c) = exchange_child(&mut k, &root, eps, 1 + slot as u64)
+                    && let Some(c) = exchange_child(&mut k, &root, eps, 1 + slot as u64, mode.eager)
                 {
                     parties.push(c);
                     children[slot] = parties.len() - 1;
@@ -1753,9 +1805,7 @@ fn exchange(seed: u64, steps: usize, mode: Mode) -> (Seen, Vec<State>) {
         exchange_invariants(&k, &objs, &parties);
         assert_eq!(k.finish_refusals(), 0, "fil fini deux fois");
         assert_eq!(k.direct[0], 0, "passage direct non suivi");
-        if mode.trace {
-            trace.push(state(&k, current.as_ref()));
-        }
+        sink(state(&k, current.as_ref()));
     }
     // Défait : enfants tués, `Endpoint` détruites (attentes congédiées),
     // fils finis.
@@ -1789,11 +1839,9 @@ fn exchange(seed: u64, steps: usize, mode: Mode) -> (Seen, Vec<State>) {
     }
     settle(&mut k);
     check(&k, &[&root]);
-    if mode.trace {
-        trace.push(state(&k, None));
-    }
+    sink(state(&k, None));
     k.put(root);
-    (seen, trace)
+    seen
 }
 
 /// Entrelacements aléatoires des messages : sur l'hôte, 48 graines de
@@ -1809,7 +1857,8 @@ fn random_exchanges_keep_queues_reply_slots_and_the_wheel_consistent() {
     };
     let mut all = Seen::default();
     for &seed in &seeds {
-        all.add(&exchange(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15), steps, Mode::LAZY).0);
+        let seed = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        all.add(&exchange(seed, steps, Mode::LAZY, &mut |_| {}));
     }
     std::eprintln!("échanges : {all:?}");
     for (what, count) in [
@@ -1851,41 +1900,43 @@ fn random_exchanges_keep_queues_reply_slots_and_the_wheel_consistent() {
 /// réceptions refaites (4) ; aucune graine ne les porte toutes à six).
 const EXCHANGE_MIRI_SEED: u64 = 1566;
 
-/// Chemin rapide équivalent au chemin lent (tâche 3) : les mêmes séquences
-/// aléatoires, le fil qui attend remplacé aussitôt (comme par le
-/// répartiteur), jouées sans puis avec passage direct, donnent après
-/// chaque pas le même état (mémoire, files, roues, fil courant) et les
-/// mêmes issues ; le passage direct a bien servi. Sur l'hôte, 16 graines
-/// de 1 500 pas ; sous Miri, une séquence de 100 pas.
+/// Chemin rapide équivalent au chemin lent (tâche 3, relecture M1 à M3) :
+/// les mêmes séquences aléatoires, le fil qui attend remplacé aussitôt
+/// comme par `run_next` (sert le battement présent, puis élit), enfants à
+/// budget serré comptés avant chaque appel, battements parfois laissés à
+/// servir, jouées sans puis avec passage direct en même temps (deux fils,
+/// un état en vol : la trace n'est jamais gardée), donnent après chaque
+/// pas le même état (mémoire, files, roues, horloges, fil courant) et les
+/// mêmes issues ; le passage direct a servi souvent, y compris refusé pour
+/// un battement à servir. Sur l'hôte, DIFF_SEEDS graines de 2 000 pas ;
+/// sous Miri, une séquence de DIFF_MIRI_STEPS pas.
 #[test]
 fn the_fast_path_leaves_every_state_as_the_slow_path_does() {
-    // Graine de Miri choisie sur l'hôte : 5 passages directs en 100 pas.
     let (seeds, steps): (Vec<u64>, usize) = if cfg!(miri) {
-        (Vec::from([15]), 100)
+        (Vec::from([DIFF_MIRI_SEED]), DIFF_MIRI_STEPS)
     } else {
-        ((1..=16).collect(), 1500)
+        ((1..=DIFF_SEEDS).collect(), 2000)
     };
-    let mut direct = 0;
+    let (mut direct, mut unserved) = (0, 0);
     for &seed in &seeds {
         let seed = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15);
-        let run = |fast| {
-            exchange(
-                seed,
-                steps,
-                Mode {
-                    eager: true,
-                    fast,
-                    trace: true,
-                },
-            )
-        };
-        let (slow, slow_trace) = run(false);
-        let (fast, fast_trace) = run(true);
+        let mode = |fast| Mode { eager: true, fast };
+        let (tx, rx) = std::sync::mpsc::sync_channel::<State>(1);
+        let slow = std::thread::spawn(move || {
+            exchange(seed, steps, mode(false), &mut |s| tx.send(s).unwrap())
+        });
+        let mut step = 0;
+        let fast = exchange(seed, steps, mode(true), &mut |s| {
+            let other = rx.recv().expect("chemin lent plus court");
+            assert!(
+                other == s,
+                "graine {seed:#x} : états différents au pas {step}"
+            );
+            step += 1;
+        });
+        let slow = slow.join().unwrap();
+        assert!(rx.recv().is_err(), "chemin lent plus long");
         assert_eq!(slow.direct_switches, 0);
-        if let Some(step) = (0..slow_trace.len()).find(|&i| slow_trace[i] != fast_trace[i]) {
-            panic!("graine {seed:#x} : états différents au pas {step}");
-        }
-        assert_eq!(slow_trace.len(), fast_trace.len());
         assert_eq!(
             std::format!("{slow:?}"),
             std::format!(
@@ -1897,10 +1948,25 @@ fn the_fast_path_leaves_every_state_as_the_slow_path_does() {
             )
         );
         direct += fast.direct_switches;
+        unserved += fast.unserved_at_call;
     }
-    std::eprintln!("passages directs : {direct}");
+    std::eprintln!("passages directs : {direct}, appels à battement non servi : {unserved}");
+    let (least, least_unserved) = if cfg!(miri) {
+        (DIFF_MIRI_DIRECT, 1)
+    } else {
+        (1200, 100)
+    };
+    assert!(direct >= least, "passages directs : {direct}");
     assert!(
-        direct >= if cfg!(miri) { 3 } else { 100 },
-        "passages directs : {direct}"
+        unserved >= least_unserved,
+        "battements non servis : {unserved}"
     );
 }
+
+/// Graines de l'hôte du test différentiel.
+const DIFF_SEEDS: u64 = 64;
+/// Séquence de Miri du test différentiel (choisie sur l'hôte), sa longueur
+/// et le nombre de passages directs qu'elle porte au moins.
+const DIFF_MIRI_SEED: u64 = 392;
+const DIFF_MIRI_STEPS: usize = 200;
+const DIFF_MIRI_DIRECT: u64 = 14;

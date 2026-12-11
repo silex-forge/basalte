@@ -508,6 +508,11 @@ pub struct Kernel<M> {
     /// cours (0 : aucun) ; sa référence est tenue ici jusqu'à
     /// [`Kernel::thread_direct`].
     pub(crate) direct: [u64; CPUS],
+    /// Battement présent de chaque cœur, lu par le répartiteur à l'entrée
+    /// d'un appel qui peut désigner un fil ([`Kernel::set_present`]) : le
+    /// passage direct n'est pris que si ce battement est déjà entièrement
+    /// servi (relecture du jalon 1.6, M1).
+    pub(crate) present: [u64; CPUS],
 }
 
 /// Cœurs servis (un seul jusqu'au jalon 1.8, qui l'élève sans autre
@@ -557,6 +562,7 @@ impl<M: Machine> Kernel<M> {
             finish_refusals: 0,
             fast_path: false,
             direct: [0; CPUS],
+            present: [0; CPUS],
         };
         k.w(
             root + META,

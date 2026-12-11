@@ -516,19 +516,28 @@ fn syscall(f: &mut TrapFrame) -> ! {
         // Messages : le message de l'appelant est dans ses registres
         // (`rsi` le mot `info`, `rdx`, `r10`, `r8`, `r9` ses mots), rangés
         // dans son cadre tant qu'il attend.
-        Some(Syscall::Call) => match k.sys_call(&caller, CPU, t, f.rdi, message_in(f)) {
-            Ok(b) => {
-                trace_mark!(Service);
-                k.put(caller);
-                drop(current);
-                block(guard, b)
+        // `call` et `reply_receive` peuvent désigner un fil pour le passage
+        // direct : seulement si le battement présent est déjà servi (sinon
+        // `run_next` le servirait avant d'élire).
+        Some(Syscall::Call) => {
+            match k
+                .set_present(CPU, now_tick())
+                .sys_call(&caller, CPU, t, f.rdi, message_in(f))
+            {
+                Ok(b) => {
+                    trace_mark!(Service);
+                    k.put(caller);
+                    drop(current);
+                    block(guard, b)
+                }
+                Err(e) => Err(e),
             }
-            Err(e) => Err(e),
-        },
+        }
         Some(call @ (Syscall::Receive | Syscall::ReplyReceive)) => {
             match if call == Syscall::Receive {
                 k.sys_receive(&caller, CPU, t, f.rdi, f.rsi)
             } else {
+                k.set_present(CPU, now_tick());
                 k.sys_reply_receive(&caller, CPU, t, f.rdi, message_in(f))
             } {
                 Ok(Received::Message { label, message }) => {

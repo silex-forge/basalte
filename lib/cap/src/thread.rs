@@ -269,6 +269,29 @@ impl<M: Machine> Kernel<M> {
         self.fast_path = on;
     }
 
+    /// Battement présent du cœur `cpu` (`now_tick` du répartiteur), posé à
+    /// l'entrée de `call` et de `reply_receive`, avant leur service ; rend
+    /// le noyau pour enchaîner l'appel.
+    pub fn set_present(&mut self, cpu: usize, tick: u64) -> &mut Self {
+        self.present[cpu] = tick;
+        self
+    }
+
+    /// `serve_tick(cpu, present)` ne ferait rien : échéances et recharges
+    /// servies jusqu'au battement présent compris (une roue arrêtée à sa
+    /// borne est restée en deçà) et liste de travail vide. C'est la
+    /// condition pour que le passage direct soit l'élection même de
+    /// `run_next`, qui sert ce battement avant d'élire (relecture du jalon
+    /// 1.6, M1). L'horloge des budgets n'a pas à être lue : `thread_tick`
+    /// la pose avant d'avancer les roues, elle n'est jamais en deçà d'elles.
+    pub(crate) fn tick_quiet(&self, cpu: usize) -> bool {
+        let now = self.present[cpu];
+        debug_assert!(self.ticks[cpu] >= self.wheels[cpu].now());
+        self.wheels[cpu].now() >= now
+            && self.group_wheels[cpu].now() >= now
+            && !self.reap_pending(cpu)
+    }
+
     /// Le fil `t`, sorti de son attente par un échange du fil courant du
     /// cœur `cpu` qui va attendre à son tour, reprend avec `rax` = `code` et
     /// `rdi` = `value` : désigné pour le passage direct si l'élection qui
@@ -278,10 +301,14 @@ impl<M: Machine> Kernel<M> {
     /// de budget n'est pas épuisé (l'élection le mettrait de côté), et sa
     /// bande est strictement plus prioritaire que celle de tout fil prêt du
     /// cœur (à bande égale, l'élection prendrait le plus ancien de la file :
-    /// le chemin rapide ne double personne). Doit être le dernier réveil de
+    /// le chemin rapide ne double personne), et le battement présent est
+    /// entièrement servi sans travail en attente ([`Kernel::tick_quiet`] :
+    /// sinon `run_next` servirait d'abord ce battement, qui peut rendre
+    /// prêt un fil plus prioritaire). Doit être le dernier réveil de
     /// l'appel : la file ne change plus avant l'attente du fil courant.
     pub(crate) fn wake_direct(&mut self, cpu: usize, t: u64, code: u64, value: u64) {
         let eligible = self.fast_path
+            && self.tick_quiet(cpu)
             && self.state(self.r(t + T_PROCESS)) == PROCESS_RUNNING
             && !self.thread_exhausted(cpu, t)
             && basalte_sched::preempt_on_wake(self.band_of(t), self.queues[cpu].best());

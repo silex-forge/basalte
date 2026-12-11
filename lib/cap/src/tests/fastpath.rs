@@ -255,3 +255,177 @@ fn a_reply_receive_that_finds_a_queued_call_wakes_its_caller_through_the_run_que
     check(&k, &[&root]);
     k.put(root);
 }
+
+/// Relecture du jalon 1.6, M1 : le passage direct n'est pris que si
+/// `serve_tick` du battement présent n'aurait rien fait. Un fil de la bande
+/// 0 dont l'échéance (battement 2) est passée au battement présent 3, pas
+/// encore servi, est élu par le chemin lent (`run_next` : `serve_tick` puis
+/// élection) ; le chemin rapide le refuse et donne le même élu. Puis, le
+/// battement servi, le passage direct reprend.
+#[test]
+fn the_fast_path_waits_for_a_due_tick_as_the_slow_path_does() {
+    for fast in [false, true] {
+        let mut k = kernel(2048);
+        k.set_fast_path(fast);
+        let root = k.root();
+        k.thread_tick(0, 1);
+        let (ep, _) = endpoint(&mut k, &root);
+        let h = k.sys_process_create(&root, 64, 1, 0, 0).unwrap();
+        let sep = k.sys_process_grant(&root, h, ep, RECEIVE).unwrap();
+        k.sys_process_start(&root, 0, h).unwrap();
+        let child = k.process_of(&root, h).unwrap();
+        let (server, _) = buffered(&mut k, &root, h);
+        let s = server.0;
+        receive_blocks(&mut k, &child, server, sep, NO_DEADLINE);
+        let n = k.sys_notification_create(&root).unwrap();
+        let (w, _) = buffered(&mut k, &root, ME);
+        let wt = w.0;
+        match k.sys_wait(&root, n, 2 * basalte_sched::TICK_NS).unwrap() {
+            Waited::Block(b) => k.thread_block(0, w, b),
+            Waited::Bits(_) => panic!("attente attendue"),
+        }
+        // Battement présent 3, lu par le répartiteur à l'entrée de l'appel.
+        k.set_present(0, 3);
+        let (client, _) = buffered(&mut k, &root, ME);
+        let b = k
+            .sys_call(&root, 0, &client, ep, msg(info(0, 0), 1))
+            .unwrap();
+        k.thread_block(0, client, b);
+        let next = match k.thread_direct(0) {
+            Some(t) => t,
+            None => {
+                k.serve_tick(0, 3);
+                k.thread_pick(0).unwrap()
+            }
+        };
+        assert_eq!(
+            next.0, wt,
+            "fast={fast} : W (bande 0, échéance due) d'abord"
+        );
+        // Battement servi : W attend de nouveau, le serveur répond et attend,
+        // le client est désigné par le chemin rapide.
+        k.thread_take_result(&next);
+        match k.sys_wait(&root, n, NO_DEADLINE).unwrap() {
+            Waited::Block(b) => k.thread_block(0, next, b),
+            Waited::Bits(_) => panic!("attente attendue"),
+        }
+        let server = k.thread_pick(0).unwrap();
+        assert_eq!(server.0, s);
+        k.thread_take_result(&server);
+        k.set_present(0, 3);
+        let r = k.sys_reply_receive(&child, 0, &server, sep, msg(info(0, 0), 2));
+        let Ok(Received::Block(b)) = r else {
+            panic!("réception en attente attendue")
+        };
+        k.thread_block(0, server, b);
+        assert_eq!(k.thread_direct(0).is_some(), fast, "fast={fast}");
+        drop(k);
+        let _ = (child, n);
+    }
+}
+
+/// Serveur de la bande 1, en réception sur `ep` de la racine ; rend son
+/// fil.
+fn band_one_server(k: &mut Kernel<TestMachine>, root: &ProcessRef, ep: u64) -> u64 {
+    let h = k.sys_process_create(root, 64, 1, 0, 0).unwrap();
+    let sep = k.sys_process_grant(root, h, ep, RECEIVE).unwrap();
+    k.sys_process_start(root, 0, h).unwrap();
+    let child = k.process_of(root, h).unwrap();
+    let (server, _) = buffered(k, root, h);
+    let s = server.0;
+    receive_blocks(k, &child, server, sep, NO_DEADLINE);
+    k.put(child);
+    s
+}
+
+/// Un appel de la racine au battement présent `now` vers `ep`, puis l'élu :
+/// le fil désigné, sinon celui du chemin lent (`run_next` : `serve_tick`
+/// du battement présent, puis élection).
+fn call_then_elect(k: &mut Kernel<TestMachine>, root: &ProcessRef, ep: u64, now: u64) -> u64 {
+    k.set_present(0, now);
+    let (client, _) = buffered(k, root, ME);
+    call_blocks(k, root, client, ep, msg(info(0, 0), 1));
+    match k.thread_direct(0) {
+        Some(t) => t.0,
+        None => {
+            k.serve_tick(0, now);
+            k.thread_pick(0).unwrap().0
+        }
+    }
+}
+
+/// Relecture du jalon 1.6, M1, roue des échéances arrêtée à sa borne : W
+/// (bande 0), inscrit avant [`WAKE_STEP`] fils de la bande 2 échus au même
+/// battement, reste dans la roue après un premier service du battement 3 ;
+/// le battement présent n'est donc pas entièrement servi. Le chemin lent le
+/// sert et élit W ; le chemin rapide doit s'en abstenir (il passerait au
+/// serveur de la bande 1).
+#[test]
+fn the_fast_path_waits_for_the_deadlines_left_by_the_wake_bound() {
+    for fast in [false, true] {
+        let mut k = kernel(8192);
+        k.set_fast_path(fast);
+        let root = k.root();
+        k.thread_tick(0, 1);
+        let (ep, _) = endpoint(&mut k, &root);
+        band_one_server(&mut k, &root, ep);
+        let n = k.sys_notification_create(&root).unwrap();
+        let low = k.sys_process_create(&root, 64, 2, 0, 0).unwrap();
+        k.sys_process_start(&root, 0, low).unwrap();
+        let mut wt = 0;
+        for i in 0..=WAKE_STEP {
+            let t = buffered(&mut k, &root, if i == 0 { ME } else { low }).0;
+            if i == 0 {
+                wt = t.0;
+            }
+            match k.sys_wait(&root, n, 2 * basalte_sched::TICK_NS).unwrap() {
+                Waited::Block(b) => k.thread_block(0, t, b),
+                Waited::Bits(_) => panic!("attente attendue"),
+            }
+        }
+        assert!(k.serve_tick(0, 3), "roue arrêtée à sa borne");
+        assert_eq!(k.r(wt + T_STATE), TS_WAITING, "W encore dans la roue");
+        let elected = call_then_elect(&mut k, &root, ep, 3);
+        assert_eq!(elected, wt, "fast={fast} : W (bande 0, échu) d'abord");
+        drop(k);
+    }
+}
+
+/// Relecture du jalon 1.6, M1, roue des recharges arrêtée à sa borne : le
+/// groupe de G (bande 0), épuisé avant [`REFILL_STEP`] groupes de la bande
+/// 2 épuisés au même battement, n'est pas rechargé au premier service ; le
+/// chemin lent le recharge et élit G ; le chemin rapide doit s'en abstenir.
+#[test]
+fn the_fast_path_waits_for_the_refills_left_by_the_refill_bound() {
+    for fast in [false, true] {
+        let mut k = kernel(16384);
+        k.set_fast_path(fast);
+        let root = k.root();
+        k.thread_tick(0, 1);
+        let (ep, _) = endpoint(&mut k, &root);
+        band_one_server(&mut k, &root, ep);
+        let mut g = 0;
+        for i in 0..=REFILL_STEP {
+            let band = if i == 0 { 0 } else { 2 };
+            let h = k.sys_process_create(&root, 64, band, 0, 0).unwrap();
+            k.sys_process_set_budget(&root, 0, h, 10 * MS, 100 * MS)
+                .unwrap();
+            k.sys_process_start(&root, 0, h).unwrap();
+            let (t, _) = buffered(&mut k, &root, h);
+            k.thread_charge(0, &t, 1, 10 * MS);
+            if i == 0 {
+                g = t.0;
+            }
+            k.thread_ready(0, t);
+        }
+        assert_eq!(k.r(g + T_STATE), TS_THROTTLED);
+        assert!(
+            k.serve_tick(0, 100),
+            "roue des recharges arrêtée à sa borne"
+        );
+        assert_eq!(k.r(g + T_STATE), TS_THROTTLED, "G pas encore rechargé");
+        let elected = call_then_elect(&mut k, &root, ep, 100);
+        assert_eq!(elected, g, "fast={fast} : G (bande 0, rechargé) d'abord");
+        drop(k);
+    }
+}
