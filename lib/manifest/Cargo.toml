@@ -1,0 +1,12 @@
+[package]
+name = "basalte-manifest"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "Manifeste d'init de Basalte : lecture du texte (xtask), validation, format binaire lu par init, fenêtre de relance (no_std, sans unsafe)"
+publish = false
+
+[lints]
+workspace = true

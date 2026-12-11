@@ -6,6 +6,16 @@
 > variables `SILEX_*` et l'archive `silex-<version>-esp.tar.gz`, devenues
 > `basalte-*`, `BASALTE_*` et `basalte-<version>-esp.tar.gz`.
 
+## 0.6.9 — 2026-12-11 · « Le manifeste d'`init` »
+
+Jalon 1.7, tâche 2.
+
+- **`basalte-manifest`** (`lib/manifest`, `no_std`, sans `unsafe`, aucune dépendance) : lecture du sous-ensemble texte (`text::parse`, à la construction seulement), `Manifest::validate` à erreurs nommées (clé ou genre inconnu, source absente de l'image, cycle d'`after`, relance absente ou hors bornes, quota sous le minimum du noyau, réserve dépassée, somme des `rest:` au-delà de 100 %, plus de 63 services, genre privilégié pour la bande `app`, cible qui ne reçoit pas) ; format binaire `BSLTMNFT` écrit par `write` et relu par `read`, qui revalide toute la table (jamais une panique) ; `RestartWindow` (fenêtre glissante) ; `StartWord` (mot de départ dans `rdi`) ; `rest_pages` (K7) ; `start_caps_needed` (V2 : capacités de départ qu'`init` garde pour relancer).
+- **xtask** : `manifest::compile` (texte → binaire, relu comme `init` le fera) et `image_with` ; tests `manifest-errors`, une erreur nommée par cas. Compilé pour les tests seulement jusqu'à la tâche 3.
+- **Tests** : 18 sur l'hôte et sous Miri (étape `miri-manifest` ajoutée d'elle-même à la porte, et à l'intégration continue), dont binaires corrompus et textes mutés par un générateur déterministe ; 9 dans xtask.
+- **Mutations** : vingt-deux sur la validation, la lecture du binaire, la fenêtre de relance et le calcul V2, toutes tuées (le premier tour en laissait huit : tests ajoutés pour les contrôles que ni le texte ni un binaire simple n'atteignaient).
+- **Plan** : écarts de la tâche 2 (mot de départ, quota minimal, compilation branchée à la tâche 3). README, guide du développeur.
+
 ## 0.6.8 — 2026-12-11 · « Les tables ACPI d'`init` »
 
 Tâche 1 du jalon 1.7 : `init` reçoit une copie scellée de toutes les tables ACPI (exigence N10).

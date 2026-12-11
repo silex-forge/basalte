@@ -143,6 +143,8 @@ jobs:
             command: 'cargo +$MIRI_TOOLCHAIN miri test --locked --target-dir target -p basalte-heap'
           - name: miri-interleave
             command: 'cargo +$MIRI_TOOLCHAIN miri test --locked --target-dir target -p basalte-interleave'
+          - name: miri-manifest
+            command: 'cargo +$MIRI_TOOLCHAIN miri test --locked --target-dir target -p basalte-manifest'
           - name: miri-memobj
             command: 'cargo +$MIRI_TOOLCHAIN miri test --locked --target-dir target -p basalte-memobj'
           - name: miri-msg

@@ -1,0 +1,549 @@
+use std::format;
+use std::string::String;
+use std::vec;
+
+use super::*;
+use crate::text::parse;
+
+const BOOT: &str = "\
+# Scénario boot (6.1)
+[system]
+reserve = 8M
+
+[ping]
+source = boot:ping
+after = [pong]
+caps = [endpoint:pong]
+quota = rest:100%
+restart = never
+role = check
+
+[pong]
+source = boot:pong   # le serveur
+caps = [receive]
+quota = 1M
+restart = 5/30s
+";
+
+fn pages(name: &str) -> Option<u64> {
+    match name {
+        "ping" | "pong" | "probes" | "devmgr" | "app" => Some(10),
+        _ => None,
+    }
+}
+
+fn build(text: &str) -> Result<Manifest, BuildError> {
+    let m = parse(text)?;
+    m.validate(Some(&pages))?;
+    Ok(m)
+}
+
+#[test]
+fn the_boot_manifest_is_read_in_launch_order() {
+    let m = build(BOOT).unwrap();
+    assert_eq!(m.reserve, 2048);
+    let [pong, ping] = m.services() else {
+        panic!("deux services")
+    };
+    assert_eq!((pong.name(), pong.source()), ("pong", "pong"));
+    assert_eq!(pong.caps(), [Cap::Receive]);
+    assert_eq!(pong.quota, Quota::Pages(256));
+    assert_eq!(
+        pong.restart,
+        Restart::Window {
+            count: 5,
+            window_ns: 30_000_000_000
+        }
+    );
+    assert!(!pong.check);
+    assert_eq!(ping.name(), "ping");
+    // `ping` suit `pong`, rangé avant lui : indice 0.
+    assert_eq!(ping.after, 1);
+    assert_eq!(ping.caps(), [Cap::Endpoint(0)]);
+    assert_eq!(ping.quota, Quota::Rest(100));
+    assert_eq!(ping.restart, Restart::Never);
+    assert!(ping.check);
+    assert_eq!(ping.band, Band::Service);
+    assert_eq!(m.checks(), 0b10);
+    assert_eq!(m.restartable(), 0b01);
+    assert_eq!(m.find("ping"), Some(1));
+}
+
+#[test]
+fn the_binary_form_reads_back_exactly() {
+    let m = build(BOOT).unwrap();
+    let mut out = [0u8; MAX_BYTES];
+    let n = m.write(&mut out).unwrap();
+    assert_eq!(n, HEADER_BYTES + 2 * RECORD_BYTES);
+    assert_eq!(out[..8], MAGIC);
+    assert_eq!(Manifest::read(&out[..n]).unwrap(), m);
+    assert_eq!(m.write(&mut [0u8; 40]), None);
+}
+
+#[test]
+fn every_key_and_capability_kind_round_trips() {
+    let text = "\
+[system]
+reserve = 1G
+[devmgr]
+source = boot:devmgr
+caps = [receive, acpi, device-root, dma, irq-root, framebuffer, boot-image]
+quota = 4M
+priority = kernel
+budget = 20ms/100ms
+restart = 3/1m
+[app]
+source = boot:app
+after = [devmgr]
+caps = [registry:0x30, endpoint:devmgr]
+quota = 512K
+priority = app
+restart = 1/500ms
+";
+    let m = build(text).unwrap();
+    let d = &m.services()[0];
+    assert_eq!(d.band, Band::Kernel);
+    assert_eq!(d.budget, Some((20_000_000, 100_000_000)));
+    let idx: std::vec::Vec<(Cap, u32)> = d.indices().collect();
+    assert_eq!(idx[0], (Cap::Receive, 2));
+    assert_eq!(idx[6], (Cap::BootImage, 8));
+    let a = &m.services()[1];
+    assert_eq!(a.caps(), [Cap::Registry(0, 0x30), Cap::Endpoint(0)]);
+    assert_eq!(
+        a.indices().collect::<std::vec::Vec<_>>(),
+        [(Cap::Registry(0, 0x30), 2), (Cap::Endpoint(0), 3)]
+    );
+    assert_eq!(a.band, Band::App);
+    let mut out = [0u8; MAX_BYTES];
+    let n = m.write(&mut out).unwrap();
+    assert_eq!(Manifest::read(&out[..n]).unwrap(), m);
+}
+
+/// `BOOT` où `from` est remplacé par `to`.
+fn boot_with(from: &str, to: &str) -> String {
+    assert!(BOOT.contains(from), "{from}");
+    BOOT.replacen(from, to, 1)
+}
+
+#[test]
+fn each_build_error_is_named() {
+    use BuildError::*;
+    let cases: &[(&str, &str, BuildError)] = &[
+        (
+            "caps = [receive]",
+            "caps = [receive, keyboard]",
+            UnknownCap { line: 15 },
+        ),
+        ("quota = 1M", "colour = blue", UnknownKey { line: 16 }),
+        (
+            "quota = 1M",
+            "quota = 1M\nquota = 2M",
+            DuplicateKey { line: 17 },
+        ),
+        ("restart = 5/30s", "", NoRestart { index: 1 }),
+        ("quota = 1M", "", NoQuota { index: 1 }),
+        (
+            "source = boot:pong   # le serveur",
+            "",
+            NoSource { index: 1 },
+        ),
+        (
+            "after = [pong]",
+            "after = [pang]",
+            UnknownService { line: 7 },
+        ),
+        ("\n[pong]", "\n[ping]", BadSection { line: 13 }),
+        ("\n[pong]", "\n[Pong]", BadSection { line: 13 }),
+        ("reserve = 8M", "", NoReserve),
+        ("reserve = 8M", "reserve = 8 M", BadValue { line: 3 }),
+        ("quota = 1M", "quota = 1000", BadValue { line: 16 }),
+        ("quota = 1M", "quota = 6K", BadValue { line: 16 }),
+        (
+            "quota = rest:100%",
+            "quota = rest:101%",
+            BadValue { line: 9 },
+        ),
+        (
+            "restart = never",
+            "restart = sometimes",
+            BadValue { line: 10 },
+        ),
+        ("role = check", "role = boss", BadValue { line: 11 }),
+        (
+            "source = boot:ping",
+            "source = disk:ping",
+            BadValue { line: 6 },
+        ),
+        ("reserve = 8M", "reserve = 512K", ReserveExceeded),
+        (
+            "caps = [endpoint:pong]",
+            "caps = [endpoint:ping]",
+            NotAServer { index: 1 },
+        ),
+        ("caps = [receive]", "caps = []", NotAServer { index: 1 }),
+        (
+            "restart = 5/30s",
+            "restart = 17/30s",
+            BadRestart { index: 0 },
+        ),
+        ("restart = 5/30s", "restart = 5/0s", BadRestart { index: 0 }),
+        (
+            "caps = [receive]",
+            "caps = [receive, receive]",
+            TooManyCaps { index: 1 },
+        ),
+        (
+            "# Scénario boot (6.1)",
+            "reserve = 1M",
+            OutsideSection { line: 1 },
+        ),
+        ("# Scénario boot (6.1)", "[system", Syntax { line: 1 }),
+        (
+            "restart = never",
+            "restart = never\nbudget = 1ms/100ms",
+            BadBudget { index: 1 },
+        ),
+        (
+            "restart = never",
+            "restart = never\nbudget = 20ms/50ms",
+            BadBudget { index: 1 },
+        ),
+    ];
+    for (from, to, want) in cases {
+        assert_eq!(build(&boot_with(from, to)), Err(*want), "{from} -> {to}");
+        assert!(!format!("{want}").is_empty());
+    }
+}
+
+#[test]
+fn build_only_errors_need_the_boot_image() {
+    // Source absente et quota trop petit : vus seulement avec l'image.
+    let absent = boot_with("source = boot:pong", "source = boot:pang");
+    assert!(parse(&absent).is_ok());
+    assert_eq!(build(&absent), Err(BuildError::SourceAbsent { index: 0 }));
+    let small = boot_with("quota = 1M", "quota = 344K");
+    assert!(parse(&small).is_ok());
+    assert_eq!(build(&small), Err(BuildError::QuotaTooSmall { index: 0 }));
+    // 4 + 73 + 10 = 87 pages : 348 Kio suffisent.
+    assert!(build(&boot_with("quota = 1M", "quota = 348K")).is_ok());
+}
+
+#[test]
+fn a_cycle_in_after_is_refused() {
+    let text = boot_with("caps = [receive]", "caps = [receive]\nafter = [ping]");
+    assert_eq!(build(&text), Err(BuildError::Cycle));
+    let selfish = boot_with("after = [pong]", "after = [ping]");
+    assert_eq!(build(&selfish), Err(BuildError::Cycle));
+}
+
+#[test]
+fn privileged_kinds_are_refused_to_the_app_band() {
+    for kind in [
+        "acpi",
+        "device-root",
+        "dma",
+        "irq-root",
+        "framebuffer",
+        "boot-image",
+    ] {
+        let text = boot_with(
+            "caps = [receive]",
+            &format!("caps = [receive, {kind}]\npriority = app"),
+        );
+        assert_eq!(
+            build(&text),
+            Err(BuildError::PrivilegedForApp { index: 0 }),
+            "{kind}"
+        );
+        let text = boot_with(
+            "caps = [receive]",
+            &format!("caps = [receive, {kind}]\npriority = session"),
+        );
+        assert!(build(&text).is_ok(), "{kind}");
+    }
+}
+
+#[test]
+fn registry_targets_devmgr_and_needs_a_class_mask() {
+    let text = boot_with("caps = [endpoint:pong]", "caps = [registry:3]");
+    assert_eq!(build(&text), Err(BuildError::UnknownService { line: 8 }));
+    let text = boot_with("caps = [endpoint:pong]", "caps = [registry:0]")
+        .replace("[pong]", "[devmgr]")
+        .replace("after = [pong]", "after = [devmgr]");
+    assert_eq!(build(&text), Err(BuildError::BadValue { line: 8 }));
+}
+
+#[test]
+fn rest_quotas_share_what_init_keeps_beyond_fixed_quotas_and_its_margin() {
+    let text = boot_with("quota = rest:100%", "quota = rest:60%");
+    let m = build(&text).unwrap();
+    let account = 10_000;
+    let left = account - 256 - INIT_MARGIN_PAGES;
+    assert_eq!(m.rest_pages(account)[..2], [0, left * 60 / 100]);
+    assert_eq!(m.rest_pages(100)[1], 0);
+    let over = text.replace("quota = 1M", "quota = rest:41%");
+    assert_eq!(build(&over), Err(BuildError::RestOver100));
+}
+
+#[test]
+fn init_keeps_only_the_start_capabilities_of_restartable_services() {
+    let text = "\
+[system]
+reserve = 64M
+[devmgr]
+source = boot:devmgr
+caps = [receive, acpi, dma]
+quota = 4M
+restart = 3/1m
+[app]
+source = boot:app
+caps = [framebuffer, irq-root]
+quota = 4M
+priority = session
+restart = never
+";
+    let m = build(text).unwrap();
+    // Tous vivants : ce que déclare `devmgr` (relançable), et l'image.
+    assert_eq!(
+        m.start_caps_needed(m.restartable()),
+        1 << 7 | 1 << 3 | 1 << 6
+    );
+    // `app` ne se relance pas : son tampon et ses interruptions ne sont
+    // pas gardés.
+    assert_eq!(m.restartable(), 0b01);
+    // Plus aucun service relançable : rien, pas même l'image.
+    assert_eq!(m.start_caps_needed(0), 0);
+}
+
+#[test]
+fn the_restart_window_allows_n_then_refuses_until_it_slides() {
+    let policy = Restart::Window {
+        count: 3,
+        window_ns: 30,
+    };
+    let mut w = RestartWindow::default();
+    assert!(w.is_empty());
+    for t in [0, 10, 20] {
+        assert!(w.allow(policy, t), "{t}");
+    }
+    assert!(!w.allow(policy, 29));
+    assert_eq!(w.len(), 3);
+    // La relance de 0 sort de la fenêtre à 30.
+    assert!(w.allow(policy, 30));
+    assert!(!w.allow(policy, 31));
+    assert!(w.allow(policy, 100));
+    assert_eq!(w.len(), 1);
+    assert!(!RestartWindow::default().allow(Restart::Never, 0));
+}
+
+#[test]
+fn durations_and_sizes_have_their_units() {
+    use crate::text::duration_for_tests as d;
+    assert_eq!(d("7ns"), Some(7));
+    assert_eq!(d("7us"), Some(7_000));
+    assert_eq!(d("2m"), Some(120_000_000_000));
+    assert_eq!(d("5"), None);
+    assert_eq!(d("5h"), None);
+    assert_eq!(d("99999999999999999999s"), None);
+    assert_eq!(d("18446744073709551615s"), None);
+}
+
+#[test]
+fn a_malformed_binary_manifest_is_refused_never_a_panic() {
+    let m = build(BOOT).unwrap();
+    let mut good = [0u8; MAX_BYTES];
+    let n = m.write(&mut good).unwrap();
+    let good = &good[..n];
+    let bad = |f: &dyn Fn(&mut std::vec::Vec<u8>)| {
+        let mut b = good.to_vec();
+        f(&mut b);
+        Manifest::read(&b)
+    };
+    assert_eq!(bad(&|b| b[0] = 0), Err(BuildError::Malformed));
+    assert_eq!(bad(&|b| b[8] = 2), Err(BuildError::Malformed));
+    assert_eq!(bad(&|b| b.truncate(n - 1)), Err(BuildError::Malformed));
+    assert_eq!(bad(&|b| b.push(0)), Err(BuildError::Malformed));
+    assert_eq!(bad(&|b| b[12] = 64), Err(BuildError::Malformed));
+    let r1 = HEADER_BYTES + RECORD_BYTES;
+    // Bande inconnue, rôle inconnu, capacité inconnue, octet après le nom.
+    assert_eq!(bad(&|b| b[r1 + 64] = 4), Err(BuildError::Malformed));
+    assert_eq!(bad(&|b| b[r1 + 65] = 2), Err(BuildError::Malformed));
+    assert_eq!(bad(&|b| b[r1 + 96] = 10), Err(BuildError::Malformed));
+    assert_eq!(bad(&|b| b[r1 + 15] = b'x'), Err(BuildError::Malformed));
+    // `ping` qui se suivrait lui-même ; cible hors du manifeste.
+    assert_eq!(bad(&|b| b[r1 + 48] = 0b11), Err(BuildError::Cycle));
+    assert_eq!(
+        bad(&|b| b[r1 + 97] = 5),
+        Err(BuildError::NotAServer { index: 1 })
+    );
+    // Plus de capacités que d'emplacements ; octet non nul dans un
+    // emplacement inutilisé ; nom d'un autre service.
+    assert_eq!(bad(&|b| b[r1 + 66] = 9), Err(BuildError::Malformed));
+    assert_eq!(bad(&|b| b[r1 + 96 + 8 + 2] = 1), Err(BuildError::Malformed));
+    assert_eq!(
+        bad(&|b| b[r1..r1 + 4].copy_from_slice(b"pong")),
+        Err(BuildError::Malformed)
+    );
+    // Mutations aléatoires : jamais de panique.
+    let mut x: u64 = 0x0017_5EED;
+    let mut next = || {
+        x = x
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        x >> 33
+    };
+    let rounds = if cfg!(miri) { 60 } else { 5000 };
+    for _ in 0..rounds {
+        let mut b = good.to_vec();
+        for _ in 0..1 + next() % 6 {
+            let at = (next() as usize) % b.len();
+            b[at] = next() as u8;
+        }
+        let _ = Manifest::read(&b);
+    }
+}
+
+#[test]
+fn mutated_text_never_panics() {
+    let bytes = BOOT.as_bytes();
+    let alphabet = b"[]=,:#%/ \nabcdefgimnoprstuvwxyz0123456789KMG-";
+    let mut x: u64 = 0xBA5A_17E0;
+    let mut next = || {
+        x = x
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        x >> 33
+    };
+    let rounds = if cfg!(miri) { 60 } else { 5000 };
+    for _ in 0..rounds {
+        let mut b = bytes.to_vec();
+        for _ in 0..1 + next() % 6 {
+            let at = (next() as usize) % b.len();
+            b[at] = alphabet[(next() as usize) % alphabet.len()];
+        }
+        if let Ok(text) = core::str::from_utf8(&b)
+            && let Ok(m) = parse(text)
+        {
+            let mut out = [0u8; MAX_BYTES];
+            let n = m.write(&mut out).unwrap();
+            assert_eq!(Manifest::read(&out[..n]), Ok(m));
+        }
+    }
+    let _ = vec![0u8; 0];
+}
+
+#[test]
+fn more_than_63_services_are_refused() {
+    let mut text = String::from("[system]\nreserve = 1G\n");
+    for i in 0..64 {
+        text.push_str(&format!(
+            "[s{i}]\nsource = boot:probes\nquota = 1M\nrestart = never\n"
+        ));
+    }
+    assert_eq!(parse(&text), Err(BuildError::TooManyServices));
+}
+
+#[test]
+fn the_start_word_carries_restarts_the_init_word_and_the_message_page() {
+    let w = StartWord {
+        restarts: 3,
+        init_word: 0x0305,
+        messages: 0x10_0012_3000,
+    };
+    let word = w.encode().unwrap();
+    assert_eq!(word, 3 | 0x0305 << 16 | 0x100_0123 << 32);
+    assert_eq!(StartWord::decode(word), w);
+    // Relances saturées, jamais débordées dans le mot d'`init`.
+    let many = StartWord {
+        restarts: 70_000,
+        ..w
+    }
+    .encode()
+    .unwrap();
+    assert_eq!(StartWord::decode(many).restarts, 0xFFFF);
+    assert_eq!(StartWord::decode(many).init_word, 0x0305);
+    // Tampon non aligné ou trop haut : refusé.
+    assert_eq!(
+        StartWord {
+            messages: 0x1001,
+            ..w
+        }
+        .encode(),
+        None
+    );
+    assert_eq!(
+        StartWord {
+            messages: 1 << 44,
+            ..w
+        }
+        .encode(),
+        None
+    );
+    assert_eq!(
+        StartWord { messages: 0, ..w }.encode().map(|x| x >> 32),
+        Some(0)
+    );
+}
+
+/// Ce que `validate` refuse même quand ni le texte ni le binaire ne
+/// peuvent le produire : la table qu'`init` reçoit est revalidée en entier.
+#[test]
+fn validate_refuses_each_inconsistent_table() {
+    let m = build(BOOT).unwrap();
+    let with = |f: &dyn Fn(&mut Manifest)| {
+        let mut t = m;
+        f(&mut t);
+        t.validate(None)
+    };
+    assert_eq!(
+        with(&|t| t.count = MAX_SERVICES + 1),
+        Err(BuildError::TooManyServices)
+    );
+    assert_eq!(
+        with(&|t| t.services[1].source_len = 0),
+        Err(BuildError::NoSource { index: 1 })
+    );
+    assert_eq!(
+        with(&|t| {
+            t.services[0].caps[1] = Cap::Receive;
+            t.services[0].cap_count = 2;
+        }),
+        Err(BuildError::TooManyCaps { index: 0 })
+    );
+    assert_eq!(
+        with(&|t| {
+            t.services[0].caps[1] = Cap::Endpoint(0);
+            t.services[0].cap_count = 2;
+        }),
+        Err(BuildError::NotAServer { index: 0 })
+    );
+    assert_eq!(
+        with(&|t| t.services[1].quota = Quota::Rest(0)),
+        Err(BuildError::Malformed)
+    );
+    assert_eq!(with(&|_| {}), Ok(()));
+}
+
+/// Un compte de capacités au-delà de [`MAX_CAPS`] est refusé même quand
+/// les huit emplacements sont pleins et valides.
+#[test]
+fn a_binary_with_more_caps_than_slots_is_refused() {
+    let mut m = build(BOOT).unwrap();
+    m.services[1].caps = [
+        Cap::Receive,
+        Cap::Endpoint(0),
+        Cap::Acpi,
+        Cap::DeviceRoot,
+        Cap::Dma,
+        Cap::IrqRoot,
+        Cap::Framebuffer,
+        Cap::BootImage,
+    ];
+    m.services[1].cap_count = MAX_CAPS as u8;
+    assert_eq!(m.validate(None), Ok(()));
+    let mut b = [0u8; MAX_BYTES];
+    let n = m.write(&mut b).unwrap();
+    assert_eq!(Manifest::read(&b[..n]), Ok(m));
+    b[HEADER_BYTES + RECORD_BYTES + 66] = MAX_CAPS as u8 + 1;
+    assert_eq!(Manifest::read(&b[..n]), Err(BuildError::Malformed));
+}

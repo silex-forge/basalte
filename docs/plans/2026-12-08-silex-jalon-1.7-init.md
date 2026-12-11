@@ -194,6 +194,25 @@ performance, et `init` ne fait presque rien une fois le système lancé.
   coût : quelques dizaines de Kio copiés une fois, et les adresses
   physiques des tables passent par l'index (`basalte-acpi` lit la copie par
   son trait `PhysicalMemory`, sans changement).
+- **Écarts de la tâche 2 (0.6.9)** :
+  - **mot de départ** : `rsi` vaut 0 pour un fil créé par `thread_create`
+    (seul `init` reçoit son tampon de messages dans `rsi`) ; tout tient
+    donc dans `rdi` (`StartWord`) : bits 0 à 15, relances faites
+    (saturées) ; bits 16 à 31, les 16 bits bas du mot de départ d'`init` ;
+    bits 32 à 63, page du tampon de messages que lui projette `init`. Le
+    réalignement (relances sur 32 bits, mot d'`init` sur 32 bits) est
+    remplacé ;
+  - **quota minimal** : 4 pages du noyau + 73 pages fixes par service
+    (pile de 256 Kio, soit 64 pages, comme celle d'`init` — le plan
+    disait 64 Kio —, tampon de messages d'une page, 8 pages de tables de
+    pages) + pages du binaire ; `rest:<n>%` se partage ce qui reste au compte
+    d'`init` après les quotas fixes et une marge de 256 pages ;
+  - **compilation par xtask** (`xtask/src/manifest.rs`, tests
+    `manifest-errors`) écrite mais compilée pour les tests seulement :
+    branchée sur l'image de démarrage à la tâche 3, quand `init` lit la
+    table (avant, l'entrée ne servirait à rien) ;
+  - `restart = never` est accepté (un service `check` ne se relance pas) ;
+    un service sans clé `restart` reste une erreur.
 - **Écarts de la tâche 1 (0.6.8)** :
   - la copie et l'image de démarrage portent aussi `DUPLICATE` :
     `process_grant` l'exige, et sans lui `init` ne pourrait les donner ni

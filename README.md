@@ -22,7 +22,7 @@ bureau, réseau) sont décrites dans le dépôt Silex, `docs/design/`. Le
 système démarré reste nommé Silex : menu de démarrage, dossier `\silex\`
 de la partition EFI, bannière du noyau sur le port série.
 
-**État : 0.6.8 — jalon 1.7 (`init`) en cours.** Les six premiers jalons du noyau sont
+**État : 0.6.9 — jalon 1.7 (`init`) en cours.** Les six premiers jalons du noyau sont
 faits : démarrage (1.1), mémoire du noyau (1.2), exceptions, interruptions
 et minuterie (1.3), objets et capacités (1.4), processus et ordonnanceur
 (1.5), relus à la version 0.5.4, et **messages** (1.6, clos en 0.6.0 ; ses
@@ -44,7 +44,10 @@ du jalon 1.6). Le jalon 1.7 fait d'`init` un vrai premier processus
 (manifeste, lancement des services, relance) ; ses dettes héritées du
 jalon 1.6 sont soldées en 0.6.7 (refus d'une poignée dans une réponse
 prouvé sous QEMU, contrôle « aucun C » dans la porte de qualité) ; en
-0.6.8, `init` reçoit une copie scellée de toutes les tables ACPI (N10).
+0.6.8, `init` reçoit une copie scellée de toutes les tables ACPI (N10) ; en
+0.6.9, `basalte-manifest` décrit ses services (lecture du texte à la
+construction, format binaire revalidé par `init`, fenêtre de relance,
+capacités à garder).
 
 **Pourquoi y jeter un œil.** Chaque comportement visible a son scénario
 QEMU (50), chaque règle ses tests sur l'hôte et sous Miri, et les
@@ -156,7 +159,7 @@ lignes du noyau, dont la bannière du système, puis celles d'`init`
 BdsDxe: loading Boot0002 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
 BdsDxe: starting Boot0002 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
 boot: test kernel
-silex 0.6.8
+silex 0.6.9
 memory: 249 MiB usable
 paging: lower half unmapped
 paging: physmap aliases checked (85 pages)
@@ -248,6 +251,7 @@ soit, et affichent toutes les erreurs ensemble.
 | `lib/frame-alloc/` | `basalte-frame-alloc` | Allocateur de trames physiques par compagnons (buddy). |
 | `lib/heap/` | `basalte-heap` | Tas par classes de taille sur une région virtuelle bornée. |
 | `lib/memobj/` | `basalte-memobj` | Objets `Memory` : genres, dérivation, modes de cache, arbre des pages. |
+| `lib/manifest/` | `basalte-manifest` | Manifeste d'`init` : lecture du texte (à la construction), validation à erreurs nommées, format binaire revalidé à la lecture, fenêtre glissante de relance, mot de départ, capacités de départ à garder (V2) (0.6.9). |
 | `lib/interleave/` | `basalte-interleave` | Explorateur exhaustif d'entrelacements de modèles en pas atomiques, cohérence séquentielle et x86-TSO (tests seulement). |
 | `lib/msg/` | `basalte-msg` | Messages sans matériel : mot `info`, tampon, files d'une `Endpoint`, emplacement de réponse, transfert de poignées, portes des vecteurs d'interruption et leurs modèles. |
 | `lib/paging/` | `basalte-paging` | Adresses typées, tables de pages à 4 niveaux, projection de la mémoire physique. |

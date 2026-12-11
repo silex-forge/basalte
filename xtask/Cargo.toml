@@ -15,6 +15,7 @@ basalte-arch = { path = "../lib/arch" }
 basalte-tsc = { path = "../lib/tsc" }
 basalte-boot-info = { path = "../lib/boot-info" }
 basalte-bootimg = { path = "../lib/bootimg" }
+basalte-manifest = { path = "../lib/manifest" }
 basalte-elf = { path = "../lib/elf" }
 
 [lints]

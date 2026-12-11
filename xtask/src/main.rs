@@ -10,6 +10,11 @@ mod galet;
 mod noc;
 mod ovmf;
 mod parallel;
+// Compilation des manifestes : branchée sur l'image de démarrage à la
+// tâche 3 du jalon 1.7, quand `init` les lit ; jusque-là, ses tests
+// (`manifest-errors`) seulement.
+#[cfg(test)]
+mod manifest;
 mod qemu;
 mod results;
 mod runner;
