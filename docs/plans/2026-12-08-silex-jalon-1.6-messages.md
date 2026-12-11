@@ -231,7 +231,12 @@ table de poignées pour un transfert, débitée au receveur.
     `RECEIVE` : l'appelant en file reçoit `PeerClosed` par la liste de
     congé, un appel suivant échoue aussitôt) ; la réponse d'`init` au
     serveur mort rend `BadState`. `timeout:` : `receive` d'échéance
-    30 ms, `TimedOut` entre 30 et 60 ms.
+    30 ms, `TimedOut` jamais en avance. **Amendé (0.5.21, relecture,
+    M4 et M5)** : la borne haute compte les battements de la minuterie
+    reçus pendant le repos du cœur (au plus 30 ms / 10 ms + 2, au moins
+    un), plus l'horloge murale, que la charge de l'hôte faussait ; l'appel
+    qui suit la mort du serveur dans `peer:` est fait par un fil auxiliaire
+    attendu avec échéance (`peer: FAILED (call not refused)`).
   - Entrelacement aléatoire : la racine cède parfois `RECEIVE` (elle garde
     `SEND`, `MANAGE`, `DUPLICATE`, `TRANSFER`) ; invariant ajouté : des
     appelants en file sans détenteur de `RECEIVE` sont dans la liste de
@@ -467,7 +472,7 @@ processeur AMD qui reçoit l'IBPB à chaque entrée (`ret ibpb-entry`,
 
 | Scénario | Ce qu'il prouve | Comment une mise en œuvre fausse échoue |
 |---|---|---|
-| `boot` (modifié) | les lignes ci-dessus | `ping:`/`pong:` manquantes si la livraison ou la réponse se perd ; `transfer:` refuse un nombre ou des droits faux (`FAILED`) ; `multi:` compte les réponses reçues par chaque appelant (une réponse au mauvais appelant → `FAILED`) ; `notify:` délai dépassé si le réveil différé manque ; `timeout:` borne `TimedOut` entre 30 et 60 ms pour une échéance de 30 ms (en avance → `FAILED`) ; `peer:` le serveur est tué entre `receive` et `reply` : sans N6, le client attend jusqu'au délai ; `revoke:` 3 poignées étiquetées dans 2 processus et une poignée en file : compte faux ou poignée encore utilisable → `FAILED` |
+| `boot` (modifié) | les lignes ci-dessus | `ping:`/`pong:` manquantes si la livraison ou la réponse se perd ; `transfer:` refuse un nombre ou des droits faux (`FAILED`) ; `multi:` compte les réponses reçues par chaque appelant (une réponse au mauvais appelant → `FAILED`) ; `notify:` délai dépassé si le réveil différé manque ; `timeout:` : `TimedOut` jamais en avance (horloge), au plus un battement de retard compté en battements de la minuterie (0.5.21) ; sinon `FAILED` ; `peer:` le serveur est tué entre `receive` et `reply` : sans N6, `peer: FAILED` (fil auxiliaire attendu avec échéance, 0.5.21) ; `revoke:` 3 poignées étiquetées dans 2 processus et une poignée en file : compte faux ou poignée encore utilisable → `FAILED` |
 | `ipc-bench` (nouveau, exécuté seul, deux fois : `test-kpti-off` et `test-kpti-on`) | les deux mesures ci-dessus sont produites, chacune avec son mode | ligne absente ; mode écrit différent du mode forcé : `FAILED` |
 | `irq-storm` (nouveau, fonctionnalité de la sonde) | 10 000 `interrupt_trigger` sans attendre l'acquittement : le serveur voit au moins un signal par acquittement et jamais deux signaux sans acquittement entre eux | perte : le serveur attend jusqu'au délai ; double signal : `FAILED` |
 
@@ -500,6 +505,14 @@ processeur AMD qui reçoit l'IBPB à chaque entrée (`ret ibpb-entry`,
 - Livraison des interruptions et attente sur plusieurs cœurs (1.8 : la
   liaison d'un vecteur à une notification doit alors attendre qu'aucun
   gestionnaire ne la lise encore avant de la défaire).
+- Hypothèses mono-cœur des messages, à reprendre en bloc au jalon 1.8
+  (relecture du jalon 1.6, M7) : cœur 0 codé en dur dans `dismiss_one`,
+  `close_endpoint` (`closing[0]`) et `thread_finished` (appelant libéré
+  mis dans la file du cœur 0) ; `release_call` et `wake_with` mettent le
+  fil dans la file du cœur qui sert l'appel, pas celle de son affinité ;
+  `wake_direct`, `direct[cpu]` et `present[cpu]` supposent que rien ne
+  change entre la désignation et `block` (vrai sous le verrou unique
+  `KERNEL`).
 - Envoi sans réponse (`send`) : non prévu ; l'asynchrone passe par les
   notifications et la mémoire partagée (4.3).
 - Échéance sur `call` : non prévue.

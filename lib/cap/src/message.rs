@@ -612,9 +612,10 @@ impl<M: Machine> Kernel<M> {
     /// Place pour `n` poignées de plus dans la table de `p` : cases libres
     /// d'abord, puis cases neuves (`TableFull` au-delà du dernier indice) ;
     /// rend les pages de cases à prendre pour elles (`QuotaExceeded` si le
-    /// compte de `p` ne peut pas les payer). Ne change rien. Travail
-    /// borné : au plus `n` (≤ 4) cases libres parcourues.
-    fn slot_room(&self, p: u64, n: usize) -> Result<u64, Error> {
+    /// compte de `p` ne peut pas les payer) et le nombre de cases neuves.
+    /// Ne change rien. Travail borné : au plus `n` (≤ 4) cases libres
+    /// parcourues.
+    fn slot_room(&self, p: u64, n: usize) -> Result<(u64, u64), Error> {
         let mut free = 0;
         let mut s = self.r(p + P_FREE_SLOT);
         while s != 0 && free < n {
@@ -623,7 +624,7 @@ impl<M: Machine> Kernel<M> {
         }
         let fresh = (n - free) as u64;
         if fresh == 0 {
-            return Ok(0);
+            return Ok((0, 0));
         }
         let next = self.r(p + P_NEXT_INDEX);
         if next + fresh - 1 > u64::from(MAX_HANDLE_INDEX) {
@@ -634,7 +635,7 @@ impl<M: Machine> Kernel<M> {
         let pages = (first..=last).filter(|i| self.r(dir + 8 * i) == 0).count() as u64;
         let mut a = self.account_of(p);
         a.charge(pages)?;
-        Ok(pages)
+        Ok((pages, fresh))
     }
 
     /// Prend les pages de cases que `n` poignées de plus demandent à la
@@ -643,14 +644,17 @@ impl<M: Machine> Kernel<M> {
     /// l'allocateur manque d'une trame déjà débitable (invariant global) ;
     /// rien n'a encore changé pour le message.
     fn take_slot_pages(&mut self, p: u64, n: usize) -> Result<(), Error> {
-        if self.slot_room(p, n)? == 0 {
+        let (pages, fresh) = self.slot_room(p, n)?;
+        if pages == 0 {
             return Ok(());
         }
         let next = self.r(p + P_NEXT_INDEX);
         let dir = self.r(p + P_DIR);
-        // `slot_room` a compté les cases libres : les cases neuves sont au
-        // plus `n` à partir de `next`.
-        for i in next / SLOTS_PER_PAGE..=(next + n as u64 - 1) / SLOTS_PER_PAGE {
+        // Exactement les pages que `slot_room` a comptées et débitées : celles
+        // des `fresh` cases neuves à partir de `next` (relecture du jalon
+        // 1.6, M7 : parcourir `n` cases pouvait, en principe, viser une page
+        // non débitée).
+        for i in next / SLOTS_PER_PAGE..=(next + fresh - 1) / SLOTS_PER_PAGE {
             if self.r(dir + 8 * i) == 0 {
                 let page = self.take_frame(p)?;
                 self.w(dir + 8 * i, page);

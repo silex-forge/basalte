@@ -1512,8 +1512,10 @@ fn state(k: &Kernel<TestMachine>, current: Option<&ThreadRef>) -> State {
 /// Chaque appelant envoie son identité (adresse de son fil) en `mr0` et
 /// dans ses octets ; chaque serveur la renvoie en `mr0` de sa réponse :
 /// une réponse reçue par un autre fil que son appelant est vue. Invariants
-/// après chaque pas, puis tout est défait.
-fn exchange(seed: u64, steps: usize, mode: Mode, sink: &mut dyn FnMut(State)) -> Seen {
+/// après chaque pas, puis tout est défait. `sink` reçoit l'état après
+/// chaque pas (test différentiel) ; sans lui, l'état n'est pas photographié
+/// (sous Miri, la photographie de chaque pas coûtait deux tiers du test).
+fn exchange(seed: u64, steps: usize, mode: Mode, mut sink: Option<&mut dyn FnMut(State)>) -> Seen {
     let mut k = kernel(4096);
     k.set_fast_path(mode.fast);
     let root = k.root();
@@ -1805,7 +1807,9 @@ fn exchange(seed: u64, steps: usize, mode: Mode, sink: &mut dyn FnMut(State)) ->
         exchange_invariants(&k, &objs, &parties);
         assert_eq!(k.finish_refusals(), 0, "fil fini deux fois");
         assert_eq!(k.direct[0], 0, "passage direct non suivi");
-        sink(state(&k, current.as_ref()));
+        if let Some(sink) = sink.as_mut() {
+            sink(state(&k, current.as_ref()));
+        }
     }
     // Défait : enfants tués, `Endpoint` détruites (attentes congédiées),
     // fils finis.
@@ -1839,7 +1843,9 @@ fn exchange(seed: u64, steps: usize, mode: Mode, sink: &mut dyn FnMut(State)) ->
     }
     settle(&mut k);
     check(&k, &[&root]);
-    sink(state(&k, None));
+    if let Some(sink) = sink.as_mut() {
+        sink(state(&k, None));
+    }
     k.put(root);
     seen
 }
@@ -1858,7 +1864,7 @@ fn random_exchanges_keep_queues_reply_slots_and_the_wheel_consistent() {
     let mut all = Seen::default();
     for &seed in &seeds {
         let seed = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15);
-        all.add(&exchange(seed, steps, Mode::LAZY, &mut |_| {}));
+        all.add(&exchange(seed, steps, Mode::LAZY, None));
     }
     std::eprintln!("échanges : {all:?}");
     for (what, count) in [
@@ -1923,17 +1929,22 @@ fn the_fast_path_leaves_every_state_as_the_slow_path_does() {
         let mode = |fast| Mode { eager: true, fast };
         let (tx, rx) = std::sync::mpsc::sync_channel::<State>(1);
         let slow = std::thread::spawn(move || {
-            exchange(seed, steps, mode(false), &mut |s| tx.send(s).unwrap())
+            exchange(seed, steps, mode(false), Some(&mut |s| tx.send(s).unwrap()))
         });
         let mut step = 0;
-        let fast = exchange(seed, steps, mode(true), &mut |s| {
-            let other = rx.recv().expect("chemin lent plus court");
-            assert!(
-                other == s,
-                "graine {seed:#x} : états différents au pas {step}"
-            );
-            step += 1;
-        });
+        let fast = exchange(
+            seed,
+            steps,
+            mode(true),
+            Some(&mut |s| {
+                let other = rx.recv().expect("chemin lent plus court");
+                assert!(
+                    other == s,
+                    "graine {seed:#x} : états différents au pas {step}"
+                );
+                step += 1;
+            }),
+        );
         let slow = slow.join().unwrap();
         assert!(rx.recv().is_err(), "chemin lent plus long");
         assert_eq!(slow.direct_switches, 0);

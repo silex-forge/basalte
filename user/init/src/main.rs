@@ -2629,25 +2629,44 @@ fn departure_check(image: &[Segment], ended: u64) {
 }
 
 /// `timeout:` : une réception sans appelant, d'échéance 30 ms, rend
-/// `TimedOut` jamais avant l'échéance et au plus 30 ms après (un battement
-/// de retard, plus la marge de l'émulation).
+/// `TimedOut` jamais avant l'échéance (horloge) et au plus un battement
+/// après elle, compté en battements de la minuterie reçus pendant le repos
+/// du cœur (relecture du jalon 1.6, M4) : un compteur que la charge de
+/// l'hôte ne peut que réduire (QEMU privé de processeur saute des
+/// battements, il n'en ajoute pas), là où une borne de l'horloge murale
+/// échouait sous la charge sans défaut du noyau.
 fn timeout_check() {
     const DELAY: u64 = 30_000_000;
+    const TICK: u64 = 10_000_000;
     let bad = |what: &[u8]| -> ! {
         say(b"timeout: FAILED ");
         fail(what)
     };
+    let root = u64::from(INIT_INTERRUPT_ROOT);
+    let wakes = || {
+        system_stats(root, 0)
+            .map(|s| s.idle_timer_wakes)
+            .unwrap_or_else(|_| bad(b"(stats)\n"))
+    };
     let ep = endpoint_create().unwrap_or_else(|_| bad(b"(setup)\n"));
+    let before = wakes();
     let start = clock_now(0).unwrap_or_else(|_| bad(b"(clock)\n"));
     let got = receive(ep, start + DELAY);
     let end = clock_now(0).unwrap_or_else(|_| bad(b"(clock)\n"));
+    let ticks = wakes() - before;
     if got != Err(Error::TimedOut) {
         bad(b"(result)\n");
     }
     if end < start + DELAY {
         bad(b"(early)\n");
     }
-    if end > start + 2 * DELAY {
+    // Battements pendant l'attente : ceux de l'échéance (DELAY / TICK),
+    // un pour la fraction du battement de départ, un de retard au plus.
+    // Au moins un : le cœur s'est bien reposé, la borne a compté.
+    if ticks == 0 {
+        bad(b"(no tick counted)\n");
+    }
+    if ticks > DELAY / TICK + 2 {
         bad(b"(late)\n");
     }
     let _ = handle_close(ep);
@@ -2742,11 +2761,16 @@ fn peer_check(image: &[Segment], ended: u64) {
     }
     close_owned(&server_owned);
     worker_end(0..2, &callers, peer);
+    // Appel suivant, plus aucun détenteur de `RECEIVE` : refusé aussitôt.
+    // Fait par un fil auxiliaire attendu avec échéance (relecture du jalon
+    // 1.6, M5) : un appel mis en file au lieu d'être refusé donne une ligne
+    // `FAILED`, pas le seul délai du scénario.
+    let late = [worker(2, calling_worker, send)];
+    worker_end(2..3, &late, b"peer: FAILED (call not refused)\n");
     let closed = Error::PeerClosed.code() + 1;
-    if WORKER_RESULT[..2]
+    if WORKER_RESULT[..3]
         .iter()
         .any(|r| r.load(Ordering::SeqCst) != closed)
-        || call(send, msg_info(0, 0), [0; 4]) != Err(Error::PeerClosed)
         || reply(msg_info(0, 0), [0; 4]) != Err(Error::BadState)
     {
         fail(peer);
