@@ -139,6 +139,15 @@ fn test_host_step(packages: &[String], target_dir: &Path) -> Step {
     plain_step("test-host", args)
 }
 
+/// Contrôle « aucun C » (`noc`) : `cargo tree` pour l'hôte et la cible du
+/// noyau, aucune crate `*-sys` ni outil de construction C.
+fn no_c_step(target_dir: &Path) -> Step {
+    plain_step(
+        "no-c",
+        cargo_args(&["run"], target_dir, &["-p", "xtask", "--", "no-c"]),
+    )
+}
+
 fn docs_step(target_dir: &Path) -> Step {
     Step {
         needs_manual: true,
@@ -345,6 +354,7 @@ pub fn steps(lib_dirs: &[String], binaries: Binaries, target_dir: &Path) -> Vec<
     let libs: Vec<String> = lib_dirs.iter().map(|d| package_name(d)).collect();
     let mut steps = vec![
         fmt_step(),
+        no_c_step(target_dir),
         clippy_host_step(&[], target_dir),
         test_host_step(&[], target_dir),
         docs_step(target_dir),
@@ -371,7 +381,8 @@ pub fn changed_steps(
     if plan.everything.is_some() {
         return steps(lib_dirs, binaries, target_dir);
     }
-    let mut steps = vec![fmt_step()];
+    // Rapide (deux `cargo tree`) : toujours, comme `fmt`.
+    let mut steps = vec![fmt_step(), no_c_step(target_dir)];
     if !plan.host.is_empty() {
         steps.push(clippy_host_step(&plan.host, target_dir));
         steps.push(test_host_step(&plan.host, target_dir));
@@ -908,6 +919,7 @@ mod tests {
             [
                 vec![
                     "fmt",
+                    "no-c",
                     "clippy-host",
                     "test-host",
                     "docs",
@@ -1119,7 +1131,10 @@ mod tests {
     #[test]
     fn check_runs_fmt_clippy_tests_then_miri_in_order() {
         let names = names(NONE);
-        assert_eq!(names, ["fmt", "clippy-host", "test-host", "docs", "miri"]);
+        assert_eq!(
+            names,
+            ["fmt", "no-c", "clippy-host", "test-host", "docs", "miri"]
+        );
     }
 
     #[test]
@@ -1129,6 +1144,7 @@ mod tests {
             names(ALL),
             [
                 "fmt",
+                "no-c",
                 "clippy-host",
                 "test-host",
                 "docs",
@@ -1365,8 +1381,8 @@ mod tests {
     }
 
     #[test]
-    fn an_empty_plan_runs_fmt_only() {
-        assert_eq!(step_names(&Plan::default()), ["fmt"]);
+    fn an_empty_plan_runs_fmt_and_no_c_only() {
+        assert_eq!(step_names(&Plan::default()), ["fmt", "no-c"]);
     }
 
     #[test]
@@ -1395,6 +1411,7 @@ mod tests {
             step_names(&plan),
             [
                 "fmt",
+                "no-c",
                 "clippy-host",
                 "test-host",
                 "miri-uart16550",
@@ -1424,12 +1441,12 @@ mod tests {
     }
 
     #[test]
-    fn a_manual_plan_runs_fmt_and_docs() {
+    fn a_manual_plan_runs_fmt_no_c_and_docs() {
         let plan = Plan {
             docs: true,
             ..Plan::default()
         };
-        assert_eq!(step_names(&plan), ["fmt", "docs"]);
+        assert_eq!(step_names(&plan), ["fmt", "no-c", "docs"]);
     }
 
     #[test]
@@ -1439,9 +1456,15 @@ mod tests {
             qemu: true,
             ..Plan::default()
         };
-        assert_eq!(step_names(&plan), ["fmt", "clippy-kernel", "qemu-test"]);
+        assert_eq!(
+            step_names(&plan),
+            ["fmt", "no-c", "clippy-kernel", "qemu-test"]
+        );
         let none = changed_steps(&plan, &[], NONE, Path::new("/w/target"));
-        assert_eq!(none.iter().map(|s| s.name).collect::<Vec<_>>(), ["fmt"]);
+        assert_eq!(
+            none.iter().map(|s| s.name).collect::<Vec<_>>(),
+            ["fmt", "no-c"]
+        );
     }
 
     #[test]

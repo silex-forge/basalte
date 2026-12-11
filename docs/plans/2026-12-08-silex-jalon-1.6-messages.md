@@ -193,7 +193,11 @@ table de poignées pour un transfert, débitée au receveur.
   receveur de poignées doit désormais déclarer combien il en prend
   (`init` en accepte quatre dans son tampon, `pong` l'ouvre après avoir
   refusé, ligne `transfer: 4 handles refused, then moved, rights
-  reduced`).
+  reduced`). Le sens de la réponse n'était éprouvé que sur l'hôte ; depuis
+  0.6.7, aussi sous QEMU : `pong` rend une poignée à `ping`, qui n'en
+  accepte aucune (`AccessDenied`, la poignée reste, `ping` attend
+  toujours), puis `ping` en accepte une et la reçoit (ligne allongée de
+  `; reply handle refused, then moved`).
 - **Précisions de la tâche 1 (0.5.6, `basalte-msg`)** : une même poignée
   deux fois dans un message → `InvalidArgument` (elle ne peut pas partir
   deux fois) ; un masque qui lève un bit qui n'est pas un droit →

@@ -46,7 +46,7 @@ env:
 
 jobs:
   lints:
-    name: fmt, clippy, tests de l'hôte, manuel
+    name: fmt, aucun C, clippy, tests de l'hôte, manuel
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -69,6 +69,10 @@ jobs:
 
       - name: fmt
         run: cargo fmt --all --check
+      - name: no-c
+        # Aucune crate `*-sys` ni `cc`, `cmake`, `bindgen`, `pkg-config`
+        # dans `cargo tree`, pour l'hôte et la cible du noyau.
+        run: cargo run --locked --target-dir target -p xtask -- no-c
       - name: clippy-host
         run: cargo clippy --locked --target-dir target --workspace --all-targets -- -D warnings
       - name: test-host

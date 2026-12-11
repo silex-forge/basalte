@@ -6,6 +6,15 @@
 > variables `SILEX_*` et l'archive `silex-<version>-esp.tar.gz`, devenues
 > `basalte-*`, `BASALTE_*` et `basalte-<version>-esp.tar.gz`.
 
+## 0.6.7 — 2026-12-11 · « Deux dettes soldées avant `init` »
+
+Ouverture du jalon 1.7 (`init`) : les deux dettes héritées du jalon 1.6, et le plan réaligné sur l'état réel du noyau.
+
+- **Refus d'une poignée dans une réponse, prouvé sous QEMU.** Seul le sens de l'appel l'était (le sens de la réponse ne l'était que sur l'hôte). Dans le scénario `boot`, `pong` essaie de rendre une poignée à `ping`, dont le tampon neuf n'en accepte aucune : `reply` rend `AccessDenied`, la poignée reste chez `pong`, `ping` n'est pas réveillé ; `pong` répond sans poignée, puis `ping` en accepte une et la reçoit par la réponse suivante, droits intacts. Ligne `transfer: 4 handles refused, then moved, rights reduced; reply handle refused, then moved`. Mutation tuée : une réponse qui ignore ce qu'accepte le client fait échouer `boot` (`transfer: FAILED (reply not refused)`).
+- **Contrôle « aucun C ».** Nouvelle commande `cargo xtask no-c`, étape `no-c` de `cargo xtask check` (après `fmt`, aussi dans `check --changed`) et de l'intégration continue (travail des lints) : `cargo tree --locked --workspace --edges normal,build,dev` pour l'hôte puis pour `x86_64-unknown-none` ne doit contenir ni `cc`, ni `cmake`, ni `bindgen`, ni `pkg-config`, ni crate `*-sys` venue du registre ou de git ; aucun fichier suivi en `.c`, `.h`, `.cc`, `.cpp`, `.cxx`, `.hpp`. Une crate du dépôt n'est pas refusée pour son seul nom (`basalte-sys`, l'enveloppe des appels système, en Rust). Hors du contrôle : la chaîne d'outils de l'hôte, QEMU, OVMF ; Galet a le sien. Quatre tests de `xtask`, six mutations tuées.
+- **Plan du jalon 1.7 réaligné** (section « Réalignement sur l'état réel ») : versions (0.6.7 à 0.7.0), noms `basalte-*`, registres de départ (`rsi` déjà pris par le tampon de messages), exigences des autres projets à ce jalon (E4 géométrie du tampon GOP, E6 genres `boot-image` et `registry:`, E7 sortie définitive, K4 `rip` de la faute, K7 `quota = rest:<pourcentage>`, V2 `init` qui abandonne ce qu'il a donné), service `probes` pour les sondes des jalons 1.5 et 1.6.
+- Documentation : référence (`cargo xtask no-c`, ligne `transfer:`), guide de l'administrateur (étape `no-c`, travail des lints), README (état, commande, versions publiées sous tag corrigées : 0.1.0 et 0.6.6), accueil du manuel, plan du jalon 1.6 (M3 éprouvé sous QEMU).
+
 ## 0.6.6 — 2026-12-11 · « La minuterie passe avant la tempête »
 
 Relecture finale indépendante du jalon 1.6 : soupçons S1 et S2 instruits et corrigés ; version qui clôt la relecture du jalon 1.6, premier tag publié depuis 0.1.0.

@@ -2254,7 +2254,26 @@ extern "C" fn ping_main(ep: u64) -> ! {
     {
         fail(b"transfer: FAILED (a handle stayed with the sender)\n");
     }
-    say(b"transfer: 4 handles refused, then moved, rights reduced\n");
+    // Sens de la réponse (M3) : `ping` n'accepte encore aucune poignée ;
+    // `pong` essaie de lui rendre la quatrième, refusée sans réveiller
+    // `ping`, puis répond sans poignée. `ping` en accepte une ensuite et
+    // la reçoit par la réponse suivante, droits intacts.
+    match call(ep, msg_info(0, 0), [5, 0, 0, 0]) {
+        Ok(m) if m.words[0] == 5 && m.info == msg_info(0, 0) => {}
+        _ => fail(b"transfer: FAILED (reply refused)\n"),
+    }
+    buffer_write(BUFFER_ACCEPT, &1u64.to_le_bytes());
+    let m = call(ep, msg_info(0, 0), [6, 0, 0, 0])
+        .unwrap_or_else(|_| fail(b"transfer: FAILED (reply moved)\n"));
+    let b = buffer_bytes(256, 4);
+    let got = u64::from(u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+    if m.words[0] != 6
+        || m.info != msg_info(0, 1)
+        || handle_info(got, 0).map(|i| i.word) != Ok(kept)
+    {
+        fail(b"transfer: FAILED (reply handle)\n");
+    }
+    say(b"transfer: 4 handles refused, then moved, rights reduced; reply handle refused, then moved\n");
     process_exit(0)
 }
 
@@ -2303,8 +2322,25 @@ extern "C" fn pong_main(ep: u64) -> ! {
     if !ok {
         fail(b"transfer: FAILED (rights)\n");
     }
-    if reply(msg_info(0, 0), [1, 0, 0, 0]).is_err() {
-        fail(b"transfer: FAILED (reply)\n");
+    let m = reply_receive(ep, msg_info(0, 0), [1, 0, 0, 0])
+        .unwrap_or_else(|_| fail(b"transfer: FAILED (reply)\n"));
+    // `ping` (tampon neuf) n'accepte aucune poignée : la réponse qui en
+    // porte une échoue ici, la poignée reste, l'appel reste tenu.
+    buffer_write(256, &(got[3] as u32).to_le_bytes());
+    if m.words[0] != 5
+        || reply(msg_info(0, 1), [5, 0, 0, 0]) != Err(Error::AccessDenied)
+        || handle_info(got[3], 0).is_err()
+    {
+        fail(b"transfer: FAILED (reply not refused)\n");
+    }
+    let m = reply_receive(ep, msg_info(0, 0), [5, 0, 0, 0])
+        .unwrap_or_else(|_| fail(b"transfer: FAILED (reply)\n"));
+    buffer_write(256, &(got[3] as u32).to_le_bytes());
+    if m.words[0] != 6
+        || reply(msg_info(0, 1), [6, 0, 0, 0]).is_err()
+        || handle_info(got[3], 0) != Err(Error::InvalidHandle)
+    {
+        fail(b"transfer: FAILED (reply handle kept)\n");
     }
     process_exit(0)
 }

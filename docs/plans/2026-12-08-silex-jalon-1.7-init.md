@@ -15,12 +15,65 @@ de la conception (6.1) passe.
 6.3 et 13 (N10) ; étape 3 (dépôt Silex, `docs/design/2026-12-07-silex-etape-3-fichiers-terminal.md`),
 section 6 (format du manifeste). Table des appels : [conception d'ensemble](../design/2026-12-07-silex-os-design.md), 4.4.
 
-**Version livrée :** 0.7.0 ; tâche k → 0.6.k (k = 1 à 5), tâche 6 →
-0.7.0. Versions locales.
+**Version livrée :** 0.7.0 ; dettes du jalon 1.6 → 0.6.7, tâche k →
+0.6.(k + 7) (k = 1 à 5), tâche 6 → 0.7.0, sans tag avant une relecture
+indépendante.
 
 **Taille :** au plus 250 lignes de plus dans le noyau (N10) ; `init`
-lui-même vise moins de 1 200 lignes, sa logique pure étant dans
-`basalte-manifest`.
+lui-même vise moins de 1 200 lignes (la conception d'ensemble, V2, en
+permet 1 500), sa logique pure étant dans `basalte-manifest`.
+
+## Réalignement sur l'état réel (0.6.7)
+
+Ce plan date de 0.3.7 ; le noyau a changé depuis (jalons 1.5 et 1.6,
+projet Basalte à part, exigences des autres projets du 2026-12-11). Écarts
+au texte d'origine, décidés avant la première tâche :
+
+- **Versions** : la 1.6 a fini en 0.6.6 ; voir « Version livrée ».
+- **Noms** : crates `basalte-*` (`basalte-manifest`, `basalte-acpi`,
+  `basalte-elf`, `basalte-bootimg`), appels de `basalte-sys` ; le chargeur
+  vient de Galet (`galet.rev`), qui ne change pas à ce jalon.
+- **Registres de départ** : `rsi` porte déjà l'adresse du tampon de
+  messages du fil initial (1.6). Le nombre de relances va dans les bits 0
+  à 31 de `rdi` ; les bits 32 à 63 recopient les 32 bits bas du mot de
+  départ d'`init` (argument des fonctionnalités de test et protections
+  actives, bits 8 à 10), pour que le service de sondes garde les modes du
+  noyau de test (`budget`, `bench`, `ipc-bench`…).
+- **E4** (géométrie du tampon GOP, étape 2) : le noyau la dépose dans les
+  registres de départ d'`init`, `rdx` = `largeur | hauteur << 32`, `r8` =
+  `pas | format << 32` (le texte d'E4 prévoyait `rsi` et `rdx` : `rsi` est
+  pris). `init` la refuse si elle est incohérente.
+- **E6** : genres `boot-image` (pour `devmgr`, refusé à la bande `app`) et
+  `registry:<classes>` (`SEND` étiqueté vers l'`Endpoint` du service
+  nommé `devmgr`, étiquette = masque de classes) ajoutés au manifeste.
+- **E7** : un service qui sort avec le code 3 (`EXIT_DEFINITIVE`) n'est
+  pas relancé (`init: <service> exited (3), not restarted`), quelle que
+  soit sa politique.
+- **K4** (Pyrite A9) : `process_status` rend aussi le `rip` de la faute
+  (`r10`) ; `init` l'écrit dans sa ligne de faute.
+- **K7** : genre `quota = rest:<pourcentage>` : le pourcentage de ce
+  qui reste au compte d'`init` au lancement du service, après les quotas
+  fixes, calculé par `init` (la construction vérifie que la somme des
+  pourcentages ne dépasse pas 100).
+- **V2** (principe P1, audit du 2026-12-11 : `init` gardait toutes ses
+  capacités sans limite de durée) : après avoir lancé les services,
+  `init` **ferme** chaque capacité de départ qu'aucun service relançable
+  ne déclare (et l'image de démarrage dès qu'aucun service ne peut plus
+  être relancé) ; à chaque abandon ou sortie définitive, il recalcule et
+  ferme ce qui ne sert plus. Il ne garde que de quoi relancer. Ligne
+  `init: kept <n> start capabilities, closed <m>` ; le scénario vérifie
+  par `handle_info` que les fermées sont mortes. Le calcul est pur, dans
+  `basalte-manifest`, testé sur l'hôte. `init` n'a aucune `Endpoint` à
+  recevoir : il ne reçoit que des notifications de fin (V2 c).
+- **Sondes** : l'`init` de test des jalons 1.5 et 1.6 devient le service
+  `probes` (crate `basalte-probes`), lancé par le vrai `init` avec ses
+  capacités aux mêmes indices qu'avant (`caps = [device-root, dma,
+  framebuffer, irq-root, boot-image, acpi]` → indices 2 à 7) ; tous les
+  scénarios qui démarraient l'`init` de test démarrent ce manifeste. Son
+  quota est `rest:100%` après les autres services.
+- **Dettes de la 1.6 soldées en 0.6.7** : refus d'une poignée dans une
+  **réponse** prouvé sous QEMU (ligne `transfer:` allongée), contrôle
+  « aucun C » (`cargo xtask no-c`, porte et intégration continue).
 
 ## Ce que les étapes suivantes attendent de ce jalon
 

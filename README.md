@@ -22,7 +22,7 @@ bureau, réseau) sont décrites dans le dépôt Silex, `docs/design/`. Le
 système démarré reste nommé Silex : menu de démarrage, dossier `\silex\`
 de la partition EFI, bannière du noyau sur le port série.
 
-**État : 0.6.6 — jalon 1.6 clos.** Les six premiers jalons du noyau sont
+**État : 0.6.7 — jalon 1.7 (`init`) en cours.** Les six premiers jalons du noyau sont
 faits : démarrage (1.1), mémoire du noyau (1.2), exceptions, interruptions
 et minuterie (1.3), objets et capacités (1.4), processus et ordonnanceur
 (1.5), relus à la version 0.5.4, et **messages** (1.6, clos en 0.6.0 ; ses
@@ -38,9 +38,12 @@ contre Spectre actives (cible de 1 µs manquée et assumée : IBPB est
 gardé, la sécurité passe avant la performance). Il n'y a encore ni
 bureau, ni fichiers : le seul programme est un `init` de test, qui
 éprouve le noyau puis arrête la machine. Le dépôt `silex-forge/basalte`
-est public depuis la version 0.5.23 ; seule la version 0.1.0 a été
-publiée (dans le dépôt Silex, avant la séparation) : ni tag ni release
-depuis.
+est public depuis la version 0.5.23 ; versions publiées sous tag : 0.1.0
+(dans le dépôt Silex, avant la séparation) et 0.6.6 (fin de la relecture
+du jalon 1.6). Le jalon 1.7 fait d'`init` un vrai premier processus
+(manifeste, lancement des services, relance) ; ses dettes héritées du
+jalon 1.6 sont soldées en 0.6.7 (refus d'une poignée dans une réponse
+prouvé sous QEMU, contrôle « aucun C » dans la porte de qualité).
 
 **Pourquoi y jeter un œil.** Chaque comportement visible a son scénario
 QEMU (49), chaque règle ses tests sur l'hôte et sous Miri, et les
@@ -152,7 +155,7 @@ lignes du noyau, dont la bannière du système, puis celles d'`init`
 BdsDxe: loading Boot0002 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
 BdsDxe: starting Boot0002 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
 boot: test kernel
-silex 0.6.6
+silex 0.6.7
 memory: 249 MiB usable
 paging: lower half unmapped
 paging: physmap aliases checked (85 pages)
@@ -194,7 +197,7 @@ retard est refusé au lieu d'être récrit en silence.
 
 | Commande | Effet |
 |---|---|
-| `cargo xtask check` | Toute la suite : `fmt`, `clippy-host`, `test-host`, `docs`, `clippy-kernel`, `qemu-test` dans l'ordre et, à côté, une fois les scénarios finis (les bancs se mesurent seuls), une étape Miri par bibliothèque (`miri-<dossier>`, plus quelques étapes pour les plus longs tests de `basalte-paging` et `basalte-cap`) ; la première étape en échec arrête les suivantes ; se termine par le tableau `==> durées`. Exigée avant chaque commit. |
+| `cargo xtask check` | Toute la suite : `fmt`, `no-c`, `clippy-host`, `test-host`, `docs`, `clippy-kernel`, `qemu-test` dans l'ordre et, à côté, une fois les scénarios finis (les bancs se mesurent seuls), une étape Miri par bibliothèque (`miri-<dossier>`, plus quelques étapes pour les plus longs tests de `basalte-paging` et `basalte-cap`) ; la première étape en échec arrête les suivantes ; se termine par le tableau `==> durées`. Exigée avant chaque commit. |
 | `cargo xtask check --changed [<git-ref>]` | Boucle rapide : seulement ce que les fichiers modifiés depuis `<git-ref>` (par défaut `HEAD`) peuvent toucher. |
 | `cargo xtask build` | Compile le chargeur (Galet, à la révision de `galet.rev`) et le noyau et assemble la partition EFI dans `target/run/esp`. |
 | `cargo xtask run` | Comme `build`, puis démarre QEMU avec une fenêtre. |
@@ -205,6 +208,7 @@ retard est refusé au lieu d'être récrit en silence.
 | `cargo xtask dist` | Crée `target/dist/basalte-<version>-esp.tar.gz` (partition, licences et `NOTICE`, `README.md`, `CHANGELOG.md`, `docs/dependencies.md`, fichiers suivis du manuel, de la conception et des plans), reproductible ; refuse un arbre de travail modifié. |
 | `cargo xtask kernel <dossier>` | Écrit `<dossier>/kernel.elf` et `<dossier>/boot.img`, le noyau et l'image de démarrage que démarrent les scénarios : ce que prend le banc d'un chargeur (Galet) pour démarrer le vrai noyau à une révision donnée. |
 | `cargo xtask docs` | Vérifie le manuel HTML. |
+| `cargo xtask no-c` | Contrôle « aucun C » : ni `cc`, `cmake`, `bindgen`, `pkg-config`, ni crate `*-sys` venue d'ailleurs que du dépôt dans `cargo tree` (hôte et cible du noyau), ni source C suivie. |
 | `cargo xtask bump <X.Y.Z>` | Écrit la version partout où elle figure, sauf `CHANGELOG.md`. |
 
 `build` et `dist` ne demandent que la chaîne Rust (et `tar` pour `dist`) :

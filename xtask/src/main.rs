@@ -7,6 +7,7 @@ mod check;
 mod docs;
 mod env;
 mod galet;
+mod noc;
 mod ovmf;
 mod parallel;
 mod qemu;
@@ -32,7 +33,7 @@ use scenario::{
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const DEFAULT_TIMEOUT_SECS: u64 = 60;
-const USAGE: &str = "usage : cargo xtask <check [--changed [<git-ref>]]|build|run|test [--jobs <n>] [--slow|--list|<scénario>…]|dist|kernel <dossier>|docs|bump <X.Y.Z>>";
+const USAGE: &str = "usage : cargo xtask <check [--changed [<git-ref>]]|build|run|test [--jobs <n>] [--slow|--list|<scénario>…]|dist|kernel <dossier>|docs|no-c|bump <X.Y.Z>>";
 
 /// Code de sortie d'une commande dont l'erreur est un texte, affiché.
 fn report(result: Result<(), String>) -> ExitCode {
@@ -60,6 +61,7 @@ fn main() -> ExitCode {
         Some("docs") => {
             return report(docs::run(&check::workspace_root()));
         }
+        Some("no-c") => return report(noc::run()),
         Some("bump") => {
             return report(match &args[1..] {
                 [version] => version::bump(&check::workspace_root(), version).map(|written| {
