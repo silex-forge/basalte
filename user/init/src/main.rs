@@ -3413,6 +3413,140 @@ fn irq_storm_phase() -> ! {
     process_exit(0)
 }
 
+// ---- Banc de l'aller-retour (scénario `ipc-bench`, jalon 1.6) ----
+
+/// Argument d'`init` des scénarios `ipc-bench` (noyau `ipc-bench`).
+const ARG_IPC_BENCH: u64 = 5;
+/// Appels de chauffe, puis appels mesurés.
+const IPC_WARMUP: u64 = 1_000;
+const IPC_CALLS: usize = 100_000;
+/// Poignées vidées par la mesure de `endpoint_revoke`.
+const IPC_REVOKED: u64 = 1_000;
+/// Mesures du banc (cycles du TSC, une par appel), projetées ici.
+const IPC_SAMPLES_VA: u64 = 341 << 30;
+const IPC_SAMPLES_PAGES: u64 = (IPC_CALLS as u64 * 4).div_ceil(4096);
+
+/// TSC lu dans l'anneau 3 (`CR4.TSD` baissé par le noyau), sérialisé
+/// avant par `lfence`.
+fn user_rdtsc() -> u64 {
+    let (lo, hi): (u32, u32);
+    // SAFETY: `lfence; rdtsc` ne lit que le compteur ; permis à l'anneau 3.
+    unsafe {
+        core::arch::asm!("lfence", "rdtsc", out("eax") lo, out("edx") hi, options(nomem, nostack));
+    }
+    u64::from(hi) << 32 | u64::from(lo)
+}
+
+/// `ipc-bench` : `init` (client) appelle un serveur enfant de même bande
+/// en `reply_receive` ; 1 000 appels de chauffe, puis 100 000 appels de 8
+/// octets sans poignée, chacun encadré par `rdtsc` ; cycles convertis en
+/// ns par `clock_now` lu avant et après la série ; médiane écrite avec les
+/// protections actives (`protections` : bits 0 à 2, isolation, PCID,
+/// IBPB). Chaque réponse est contrôlée.
+fn ipc_bench_phase(protections: u64) -> ! {
+    let bad = |what: &[u8]| -> ! {
+        say(b"ipc: ");
+        say(what);
+        fail(b" FAILED\n")
+    };
+    let ep = endpoint_create().unwrap_or_else(|_| bad(b"(setup)"));
+    let ended = notification_create().unwrap_or_else(|_| bad(b"(setup)"));
+    let samples_mem = memory_create(IPC_SAMPLES_PAGES).unwrap_or_else(|_| bad(b"(setup)"));
+    let rw = ACCESS_READ | ACCESS_WRITE;
+    if memory_map(
+        u64::from(INIT_SELF),
+        samples_mem,
+        IPC_SAMPLES_VA,
+        0,
+        IPC_SAMPLES_PAGES,
+        rw,
+    )
+    .is_err()
+    {
+        bad(b"(setup)");
+    }
+    // SAFETY: `IPC_SAMPLES_PAGES` pages projetées RW à `IPC_SAMPLES_VA`,
+    // à `init` seul, assez pour `IPC_CALLS` mots de 32 bits.
+    let samples = unsafe { core::slice::from_raw_parts_mut(IPC_SAMPLES_VA as *mut u32, IPC_CALLS) };
+    let (image, n) = image_segments();
+    let run = ChildRun {
+        entry: bench_server,
+        band: 0,
+        ep,
+        rights: Rights::RECEIVE,
+        threads: 1,
+    };
+    let (server, _owned) = message_child(&image[..n], ended, 1, run);
+    let mut word = 0;
+    let mut round = || match call(ep, msg_info(8, 0), [word, 0, 0, 0]) {
+        Ok(m) if m.words[0] == word + BENCH_STEP => word = m.words[0],
+        _ => bad(b"(reply)"),
+    };
+    for _ in 0..IPC_WARMUP {
+        round();
+    }
+    let (t0, c0) = (clock_now(0).unwrap_or(0), user_rdtsc());
+    for s in samples.iter_mut() {
+        let a = user_rdtsc();
+        round();
+        *s = u32::try_from(user_rdtsc() - a).unwrap_or(u32::MAX);
+    }
+    let (c1, t1) = (user_rdtsc(), clock_now(0).unwrap_or(0));
+    if process_kill(server).is_err() || c1 <= c0 || t1 <= t0 {
+        bad(b"(clock)");
+    }
+    samples.sort_unstable();
+    let mid = IPC_CALLS / 2;
+    let cycles = (u64::from(samples[mid - 1]) + u64::from(samples[mid])) / 2;
+    let ns = (u128::from(cycles) * u128::from(t1 - t0) / u128::from(c1 - c0)) as u64;
+    let on = |bit: u64, yes: &'static [u8], no: &'static [u8]| -> &'static [u8] {
+        if protections & bit != 0 { yes } else { no }
+    };
+    // Une seule ligne : le banc la lit entière.
+    let mut line = [0u8; 128];
+    let mut at = 0;
+    for (text, n) in [
+        (b"ipc: round trip " as &[u8], ns),
+        (b" ns (median of ", IPC_CALLS as u64),
+    ] {
+        line[at..at + text.len()].copy_from_slice(text);
+        at = push_number(&mut line, at + text.len(), n);
+    }
+    for part in [
+        b", kpti " as &[u8],
+        on(1, b"on", b"off"),
+        b", pcid ",
+        on(2, b"on", b"off"),
+        b", ibpb ",
+        on(4, b"on", b"absent"),
+        b")\n",
+    ] {
+        line[at..at + part.len()].copy_from_slice(part);
+        at += part.len();
+    }
+    say(&line[..at]);
+    // Coût d'une révocation par poignée vidée (N15, « à mesurer ») :
+    // `IPC_REVOKED` poignées étiquetées, vidées par `endpoint_revoke`
+    // (64 cases par appel, repris jusqu'à la fin).
+    for _ in 0..IPC_REVOKED {
+        if handle_duplicate(ep, u64::from(Rights::SEND.bits()), 1, DUPLICATE_SET_TAG).is_err() {
+            bad(b"(revoke setup)");
+        }
+    }
+    let a = user_rdtsc();
+    let emptied = endpoint_revoke(ep, u64::MAX, 1);
+    let cycles = user_rdtsc() - a;
+    if emptied != Ok(IPC_REVOKED) {
+        bad(b"(revoke count)");
+    }
+    let per = (u128::from(cycles) * u128::from(t1 - t0) / u128::from(c1 - c0)) as u64 / IPC_REVOKED;
+    say_numbers(
+        &[(b"ipc: revoke ", per), (b" ns per handle (", IPC_REVOKED)],
+        b" handles)",
+    );
+    process_exit(0)
+}
+
 /// Point d'entrée, appelé par `_start` (`basalte-sys`) avec `rdi` = 0, ou 1
 /// dans le scénario `budget`, et `rsi` l'adresse du tampon de messages.
 #[unsafe(no_mangle)]
@@ -3420,6 +3554,11 @@ extern "C" fn basalte_main(arg: u64, messages: u64) -> ! {
     say(b"init: started\n");
     messages_check(messages);
     cpu_time_check();
+    // Octet bas : la phase ; bits 8 à 10 : protections actives (banc).
+    let (arg, protections) = (arg & 0xFF, arg >> 8);
+    if arg == ARG_IPC_BENCH {
+        ipc_bench_phase(protections)
+    }
     if arg == ARG_BUDGET {
         budget_phase()
     }

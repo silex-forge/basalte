@@ -6,6 +6,15 @@
 > variables `SILEX_*` et l'archive `silex-<version>-esp.tar.gz`, devenues
 > `basalte-*`, `BASALTE_*` et `basalte-<version>-esp.tar.gz`.
 
+## 0.5.27 — 2026-12-11 · « Banc de l'aller-retour, cible manquée et bornée »
+
+- Jalon 1.6, tâche 7. Fonctionnalité `ipc-bench` du noyau : `init` reçoit `rdi` = 5 et les protections actives aux bits 8 à 10 (isolation, PCID, IBPB) ; client `init`, serveur enfant de même bande en `reply_receive` ; 1 000 appels de chauffe, puis 100 000 appels de 8 octets sans poignée, chacun encadré par `lfence; rdtsc` dans l'anneau 3, convertis en ns par `clock_now` lu avant et après ; médiane ; chaque réponse contrôlée ; puis 1 000 poignées étiquetées vidées par `endpoint_revoke`, coût par poignée.
+- Scénarios `ipc-bench` (`test-kpti-off`) et `ipc-bench-kpti` (`test-kpti-on`), seuls sur le banc ; la ligne `ipc:` doit écrire le mode forcé, `spec: cost …` le prix de chaque primitive.
+- Mesure (KVM, Intel Core Ultra 9 285H, profil d'énergie « performance », charge 5 à 6, neuf passages par mode) : **1 502 ns** sans isolement (1 438 à 1 518), 1 839 ns isolé (1 743 à 1 951) ; `endpoint_revoke` 6 ns par poignée (9 isolé). **Cible de moins de 1 µs déclarée manquée** (IBPB gardé, décision de 0.5.23 ; la piste de l'horloge sans division sur 128 bits a été tentée et livrée en 0.5.23, 1 473 → 1 392 ns sur `bench`).
+- Le banc vérifie à la place, sous KVM, une borne réaliste avec marge, et l'écrit quand elle est franchie : `IPC_BENCH_BOUNDS_KVM`, aller-retour sous 5 000 ns, révocation sous 100 ns par poignée, démarrage sous 100 ms (`check_ipc_bench`, testé).
+- Mutations sous QEMU, toutes tuées : mode d'isolation mal écrit (mot, bit), mesure nulle, nombre d'appels, révocation non divisée par le nombre de poignées, et la borne `IPC_BENCH_BOUNDS_KVM` abaissée à 1 000 ns.
+- Suite : 49 scénarios, 39 variantes compilées. Guide du développeur (tableau des coûts, chiffre de référence), référence (lignes `ipc:`), plan amendé.
+
 ## 0.5.26 — 2026-12-11 · « Révocation par étiquette, bornée et reprise »
 
 - Jalon 1.6, tâche 6 (N15). `endpoint_revoke(ep, masque, valeur)` (41, `MANAGE`) vide toute poignée de l'`Endpoint`, dans toutes les tables, qui porte `SEND` sans `RECEIVE` ni `MANAGE` et dont `étiquette & masque == valeur` (`basalte_msg::revoked`) ; les poignées de serveur ne sont jamais visées.

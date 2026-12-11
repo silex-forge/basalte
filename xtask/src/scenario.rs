@@ -135,6 +135,20 @@ pub const BENCH_LINE: Expect = Expect::NumbersIn(&[
 /// message de 8 octets sans poignée vers un enfant en `reply_receive`).
 pub const BENCH_IPC_LINE: Expect =
     Expect::NumbersIn(&[("bench: ipc round trip ", 1, BENCH_MAX_SWITCH_NS)]);
+/// Ligne d'`ipc-bench` : `ipc: round trip <n> ns (median of 100000, kpti
+/// <on|off>, pcid <on|off>, ibpb <on|absent>)` ; médiane de 100 000
+/// appels, bornée comme les autres mesures (sans KVM, écrite mais non
+/// interprétée).
+pub const IPC_ROUND_TRIP_LINE: Expect = Expect::NumbersIn(&[
+    ("ipc: round trip ", 1, BENCH_MAX_SWITCH_NS),
+    (" ns (median of ", 100_000, 100_000),
+]);
+/// Ligne d'`ipc-bench` : `ipc: revoke <n> ns per handle (1000 handles)`,
+/// coût d'`endpoint_revoke` par poignée vidée (N15).
+pub const IPC_REVOKE_LINE: Expect = Expect::NumbersIn(&[
+    ("ipc: revoke ", 1, BENCH_MAX_CALL_NS),
+    (" ns per handle (", 1_000, 1_000),
+]);
 /// Bornes larges des mesures de `bench` (avec ou sans KVM) : une mesure
 /// nulle ou absurde échoue ; les valeurs se lisent dans la sortie.
 pub const BENCH_MAX_CALL_NS: u64 = 100_000;
@@ -696,6 +710,35 @@ pub fn check_bench(scenario: &Scenario, output: &str, kvm: bool) -> Result<(), S
     )
 }
 
+/// Bornes d'`ipc-bench` sous KVM (ns, exclues) : aller-retour, coût
+/// d'`endpoint_revoke` par poignée. La cible de la conception (moins de
+/// 1 µs) est déclarée manquée (0.5.23) ; ces bornes sont réalistes, avec
+/// marge : relevé de la tâche 7 (profil « performance », neuf passages par
+/// mode) 1 438 à 1 518 ns sans isolement, 1 743 à 1 951 isolé, 6 à 10 ns
+/// par poignée ; `bench` sur l'intégration continue (AMD EPYC 9V74, KVM
+/// imbriqué) 1 078 à 1 883 ns. Une régression de plus du double échoue.
+pub const IPC_BENCH_BOUNDS_KVM: [u64; 2] = [5_000, 100];
+
+/// Contrôle des mesures d'un scénario qui attend la ligne `ipc: round
+/// trip`, sous KVM seulement : démarrage, puis [`IPC_BENCH_BOUNDS_KVM`].
+pub fn check_ipc_bench(scenario: &Scenario, output: &str, kvm: bool) -> Result<(), String> {
+    if !kvm || !scenario.expects.contains(&IPC_ROUND_TRIP_LINE) {
+        return Ok(());
+    }
+    check_boot_time(output)?;
+    let [round_trip, revoke] = IPC_BENCH_BOUNDS_KVM.map(|b| b - 1);
+    check_bounds(
+        output,
+        "ipc: round trip ",
+        &[("ipc: round trip ", "aller-retour (ipc-bench)", round_trip)],
+    )?;
+    check_bounds(
+        output,
+        "ipc: revoke ",
+        &[("ipc: revoke ", "révocation par poignée", revoke)],
+    )
+}
+
 /// Borne du démarrage sous KVM (ms, exclue) : la cible de la conception,
 /// moins de 100 ms de l'entrée du noyau au premier processus. Relevé en
 /// 0.5.2 (5 lancements) : 55 à 56 ms (144 à 145 ms en 0.5.0, dont 100 ms
@@ -1137,6 +1180,40 @@ fn bench_scenario(
             BENCH_IPC_LINE,
         ],
         kernel_features: features,
+        ..budget_scenario(name, features, kpti)
+    }
+}
+
+/// Banc de l'aller-retour d'un message (fonctionnalité `ipc-bench`, jalon
+/// 1.6), seul sur le banc : isolation des tables forcée (`test-kpti-on`)
+/// ou retirée (`test-kpti-off`), la ligne `ipc:` doit écrire ce mode ;
+/// `spec: cost …` (écrite au démarrage, avant `init`) donne le prix de
+/// chaque primitive.
+fn ipc_bench_scenario(name: &'static str, kpti_on: bool) -> Scenario {
+    let (features, kpti, wrong): (&'static [&'static str], _, _) = if kpti_on {
+        (
+            &["ipc-bench", "test-kpti-on"],
+            "cpu: kpti on (",
+            ", kpti off, pcid ",
+        )
+    } else {
+        (
+            &["ipc-bench", "test-kpti-off"],
+            "cpu: kpti off (forced)",
+            ", kpti on, pcid ",
+        )
+    };
+    Scenario {
+        name,
+        purpose: "aller-retour d'un message : médiane de 100 000 appels de 8 octets, protections écrites",
+        expects: vec![
+            contains(kpti),
+            SPEC_COST_LINE,
+            contains(INIT_HELLO),
+            IPC_ROUND_TRIP_LINE,
+            IPC_REVOKE_LINE,
+        ],
+        forbids: vec!["FAILED", wrong],
         ..budget_scenario(name, features, kpti)
     }
 }
@@ -1835,6 +1912,8 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
             &["bench", "test-kpti-off"],
             "cpu: kpti off (forced)",
         ),
+        ipc_bench_scenario("ipc-bench", false),
+        ipc_bench_scenario("ipc-bench-kpti", true),
         bench_trace_scenario("bench-trace", &["bench-trace"], KPTI_LINE),
         bench_trace_scenario(
             "bench-trace-kpti",
@@ -2077,6 +2156,73 @@ mod tests {
         assert!(!BUDGET_LINE.matches("budget: 200 ms of cpu in 999 ms, throttled 10 times"));
         assert!(!BUDGET_LINE.matches("budget: ms of cpu in 1000 ms, throttled 10 times"));
         assert!(BUDGET_LINE.describe().contains("150 <= n <= 260"));
+    }
+
+    #[test]
+    fn ipc_bench_runs_alone_in_both_modes_and_bounds_its_median() {
+        for (name, forced, other) in [
+            ("ipc-bench", "test-kpti-off", "on"),
+            ("ipc-bench-kpti", "test-kpti-on", "off"),
+        ] {
+            let s = named(name);
+            assert!(s.serial, "{name}");
+            assert_eq!(s.kernel_features, ["ipc-bench", forced]);
+            assert!(s.expects.contains(&SPEC_COST_LINE), "{name}");
+            assert!(s.expects.contains(&IPC_ROUND_TRIP_LINE), "{name}");
+            assert!(s.expects.contains(&IPC_REVOKE_LINE), "{name}");
+            // Mode écrit différent du mode forcé : refusé.
+            let wrong = format!(", kpti {other}, pcid ");
+            assert!(s.forbids.iter().any(|f| *f == wrong), "{name}");
+            assert!(s.forbids.contains(&"FAILED"), "{name}");
+        }
+        let line = |n: u64, calls: u64| {
+            format!("ipc: round trip {n} ns (median of {calls}, kpti off, pcid on, ibpb on)")
+        };
+        assert!(IPC_ROUND_TRIP_LINE.matches(&line(1392, 100_000)));
+        assert!(IPC_ROUND_TRIP_LINE.matches(&line(BENCH_MAX_SWITCH_NS, 100_000)));
+        assert!(!IPC_ROUND_TRIP_LINE.matches(&line(0, 100_000)));
+        assert!(!IPC_ROUND_TRIP_LINE.matches(&line(BENCH_MAX_SWITCH_NS + 1, 100_000)));
+        assert!(!IPC_ROUND_TRIP_LINE.matches(&line(1392, 99_999)));
+        let revoke = |n: u64, h: u64| format!("ipc: revoke {n} ns per handle ({h} handles)");
+        assert!(IPC_REVOKE_LINE.matches(&revoke(20, 1_000)));
+        assert!(!IPC_REVOKE_LINE.matches(&revoke(0, 1_000)));
+        assert!(!IPC_REVOKE_LINE.matches(&revoke(20, 999)));
+        assert!(!IPC_REVOKE_LINE.matches(&revoke(BENCH_MAX_CALL_NS + 1, 1_000)));
+    }
+
+    #[test]
+    fn ipc_bench_bounds_are_realistic_under_kvm_and_named_when_crossed() {
+        let s = named("ipc-bench");
+        let out = |rt: u64, rv: u64| {
+            format!(
+                "user: init entered at 60 ms\n\
+                 ipc: round trip {rt} ns (median of 100000, kpti off, pcid on, ibpb on)\n\
+                 ipc: revoke {rv} ns per handle (1000 handles)\n"
+            )
+        };
+        let [rt, rv] = IPC_BENCH_BOUNDS_KVM;
+        // Mesures de la tâche 7 (1 502 et 1 839 ns, 6 et 9 ns) : bien dedans.
+        assert!(check_ipc_bench(&s, &out(1_502, 6), true).is_ok());
+        assert!(check_ipc_bench(&s, &out(rt - 1, rv - 1), true).is_ok());
+        let err = check_ipc_bench(&s, &out(rt, 6), true).unwrap_err();
+        assert!(
+            err.contains(&format!("{rt}")) && err.contains("aller-retour"),
+            "{err}"
+        );
+        let err = check_ipc_bench(&s, &out(1_502, rv), true).unwrap_err();
+        assert!(
+            err.contains(&format!("{rv}")) && err.contains("révocation"),
+            "{err}"
+        );
+        // Démarrage au-delà de la cible : refusé comme dans `bench`.
+        let slow = out(1_502, 6).replace("at 60 ms", "at 100 ms");
+        assert!(check_ipc_bench(&s, &slow, true).is_err());
+        // Sans KVM, écrites mais non interprétées ; un autre scénario : rien.
+        assert!(check_ipc_bench(&s, &out(rt * 10, rv * 10), false).is_ok());
+        assert!(check_ipc_bench(&named("boot"), &out(rt * 10, rv * 10), true).is_ok());
+        // Borne au-dessus de la mesure, sous la borne large de la ligne.
+        assert!(rt > 1_839 && rt < BENCH_MAX_SWITCH_NS && rv > 9 && rv < BENCH_MAX_CALL_NS);
+        assert!(check_ipc_bench(&named("ipc-bench-kpti"), &out(1_839, 9), true).is_ok());
     }
 
     #[test]
@@ -2538,7 +2684,7 @@ mod tests {
     fn the_whole_suite_builds_each_distinct_variant_once() {
         let all = variants(&scenarios("1.2.3"));
         let count = |package| all.iter().filter(|v| v.package == package).count();
-        assert_eq!(count(Package::Kernel), 30);
+        assert_eq!(count(Package::Kernel), 32);
         assert_eq!(count(Package::Boot), 6);
     }
 
@@ -2589,6 +2735,8 @@ mod tests {
                 "bench",
                 "bench-kpti",
                 "bench-flat",
+                "ipc-bench",
+                "ipc-bench-kpti",
                 "bench-trace",
                 "bench-trace-kpti",
                 "budget-flat",

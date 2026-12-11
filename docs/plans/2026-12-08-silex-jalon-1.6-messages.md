@@ -523,6 +523,20 @@ fois plus : travail du noyau ≈ 913, IBPB ≈ 527. Sans IBPB : ≈ 1 090 ns
 lui. Tableau complet dans le guide du développeur (« Feuille de route et
 jalons »). Le chiffre de référence est celui d'`ipc-bench` (tâche 7).
 
+**Mesure de la tâche 7 (0.5.27).** `ipc-bench` (`test-kpti-off`) et
+`ipc-bench-kpti` (`test-kpti-on`), seuls sur le banc, KVM, profil
+« performance » (`powerprofilesctl get` relevé à chaque passage), charge
+5 à 6, neuf passages par mode : **`kpti off` 1 502 ns** (1 438 à 1 518) —
+**cible manquée** ; le banc vérifie à la place, sous KVM, des bornes réalistes avec marge (`IPC_BENCH_BOUNDS_KVM` : aller-retour sous 5 000 ns, révocation sous 100 ns par poignée, dans les deux modes) ; `kpti on` 1 839 ns (1 743 à 1 951), sans cible ; `spec: cost`
+écrit au démarrage, avant `init` (IBPB ≈ 135 ns, `CR3` ≈ 80 ns) plutôt
+qu'après la ligne `ipc:` : même noyau, mêmes chiffres, et le banc les
+exige dans cet ordre. Écart avec `bench` (1 392 ns) : deux `lfence;
+rdtsc` par appel et une médiane d'appels isolés au lieu du minimum de
+lots. Coût d'`endpoint_revoke` mesuré par le même banc (« à mesurer »
+plus haut) : 6 ns par poignée vidée (9 en mode isolé), au lieu des
+20 ns estimés ; latence ajoutée aux interruptions bornée par un appel de
+64 cases (≈ 0,4 µs).
+
 ## Preuves
 
 - **Hôte et Miri** : `basalte-msg` — `info` (bits inconnus, longueur 257,

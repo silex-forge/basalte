@@ -13,7 +13,8 @@
 //! - Pile de [`INIT_STACK_PAGES`] pages sous une page de garde ; fil
 //!   initial (objet `Thread`) avec `rdi` = 0 (1 avec `selftest-budget` :
 //!   l'`init` de test n'éprouve alors que les budgets de processeur ; 2
-//!   avec `bench` ; 3 avec `selftest-nmi` ; 4 avec `selftest-irq-storm`).
+//!   avec `bench` ; 3 avec `selftest-nmi` ; 4 avec `selftest-irq-storm` ;
+//!   5 avec `ipc-bench` ; bits 8 à 10 : protections actives).
 //! - Tampon de messages du fil initial : une page sous la page de garde de
 //!   la pile, tenue par le fil, son adresse dans `rsi`.
 //!
@@ -33,13 +34,15 @@ use basalte_uspace::{INIT_STACK_PAGES, init_layout};
 
 use crate::dispatch::{self, Exit};
 
-/// Argument d'`init` (`rdi`) : 0 ; 4 avec `selftest-irq-storm` ; 2 avec
-/// `bench` (mesures seules) ; 1 dans
+/// Argument d'`init` (`rdi`, octet bas) : 0 ; 5 avec `ipc-bench` ; 4 avec
+/// `selftest-irq-storm` ; 2 avec `bench` (mesures seules) ; 1 dans
 /// le scénario `budget` (l'`init`
 /// de test ne fait que l'épreuve des budgets de processeur, seule sur le
 /// banc parce que sa mesure dépend du temps).
 const INIT_ARG: u64 = if cfg!(feature = "selftest-budget") {
     1
+} else if cfg!(feature = "ipc-bench") {
+    5
 } else if cfg!(feature = "bench") {
     2
 } else if cfg!(feature = "selftest-nmi") {
@@ -54,6 +57,15 @@ use crate::{
     bootimg, context, cpu, entry, features, frames, pcid, println, takeover, usercopy, usertest,
     vmm,
 };
+
+/// Protections actives, données à `init` dans `rdi` (bits 8 à 10 :
+/// isolation des tables, PCID, IBPB) : le banc `ipc-bench` les écrit à
+/// côté de sa mesure.
+fn protections() -> u64 {
+    u64::from(features::kpti_on()) << 8
+        | u64::from(features::pcid_on()) << 9
+        | u64::from(features::get().spec.ibpb) << 10
+}
 
 /// Essais de `rdrand` avant de conclure à un générateur épuisé (Intel,
 /// « Digital Random Number Generator Software Implementation Guide »).
@@ -202,7 +214,7 @@ unsafe fn run_thread(
             rflags: entry::user_rflags(0),
             rsp,
             ss: u64::from(USER_DATA_SELECTOR | 3),
-            rdi: INIT_ARG,
+            rdi: INIT_ARG | protections(),
             rsi,
             ..TrapFrame::default()
         });

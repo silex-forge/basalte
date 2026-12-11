@@ -91,6 +91,12 @@ selftest-irq-storm = ["test-build"]
 # cost …` (1 000 fois chaque primitive) ; `init` reçoit `rdi` = 2 et ne
 # fait que mesurer l'appel nul et les changements de fil et de processus.
 bench = ["test-build"]
+# Banc de l'aller-retour d'un message (scénarios `ipc-bench`,
+# `ipc-bench-kpti`, jalon 1.6) : `init` reçoit `rdi` = 5 et les protections
+# actives (bits 8 à 10 : isolation, PCID, IBPB) ; 1 000 appels de chauffe
+# puis 100 000 appels mesurés un à un par `rdtsc`, médiane écrite ; la
+# ligne `spec: cost …` de `bench` les explique.
+ipc-bench = ["bench", "test-build"]
 # Décomposition du coût d'un passage dans le noyau (scénario `bench-trace`) :
 # marques TSC le long du chemin de l'appel nul, de `call` et de
 # `reply_receive`, puis une ligne `trace: …` par genre après la fin
