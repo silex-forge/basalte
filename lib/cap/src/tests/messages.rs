@@ -50,7 +50,7 @@ pub(super) fn frame_words(k: &Kernel<TestMachine>, t: u64) -> [u64; 5] {
 }
 
 /// Écrit `bytes` à l'octet `at` du tampon de trame `frame`.
-fn put_bytes(k: &mut Kernel<TestMachine>, frame: u64, at: u64, bytes: &[u8]) {
+pub(super) fn put_bytes(k: &mut Kernel<TestMachine>, frame: u64, at: u64, bytes: &[u8]) {
     for (i, &b) in bytes.iter().enumerate() {
         let a = at + i as u64;
         let word = frame + (a & !7);
@@ -68,7 +68,7 @@ fn get_bytes(k: &Kernel<TestMachine>, frame: u64, at: u64, len: usize) -> Vec<u8
 }
 
 /// Poignées à envoyer et leurs masques, dans le tampon `frame`.
-fn put_handles(k: &mut Kernel<TestMachine>, frame: u64, handles: &[u64], masks: &[u16]) {
+pub(super) fn put_handles(k: &mut Kernel<TestMachine>, frame: u64, handles: &[u64], masks: &[u16]) {
     let mut h = [0u8; 16];
     for (i, &x) in handles.iter().enumerate() {
         h[4 * i..4 * i + 4].copy_from_slice(&(x as u32).to_le_bytes());

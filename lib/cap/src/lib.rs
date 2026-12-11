@@ -150,6 +150,10 @@ pub mod layout {
     /// Drapeau d'une `Memory` source anonyme : sceau commencé, pas fini
     /// (`M_SEALED_UPTO` pages scellées) ; plus jamais projetée en écriture.
     pub const FLAG_SEALING: u64 = 1 << 51;
+    /// Drapeau d'une `Endpoint` : révocation par étiquette commencée, pas
+    /// finie (`endpoint_revoke`, filtre `E_REVOKE_MASK`/`E_REVOKE_VALUE`) ;
+    /// les poignées qu'elle vise ne sont plus trouvées.
+    pub const FLAG_REVOKE_TAG: u64 = 1 << 52;
 
     // `Process` : compte, têtes du slab, table de poignées, état.
     pub const P_LIMIT: u64 = 40;
@@ -299,7 +303,12 @@ pub mod layout {
     /// Notification liée (`notification_bind`, jalon 1.6), sans référence :
     /// la fin de l'une délie l'autre.
     pub const E_NOTIF: u64 = 88;
-    pub const E_SIZE: u64 = 96;
+    /// Révocation par étiquette en cours (`FLAG_REVOKE_TAG`) : filtre, et
+    /// prochaine case de la liste des poignées à examiner (0 : fin).
+    pub const E_REVOKE_MASK: u64 = 96;
+    pub const E_REVOKE_VALUE: u64 = 104;
+    pub const E_REVOKE_CURSOR: u64 = 112;
+    pub const E_SIZE: u64 = 120;
 
     // `Thread` : processus tenu, base de `FS`, zone XSAVE (adresse
     // physique, payée par le processus), puis la `TrapFrame` (176 octets)
@@ -981,6 +990,10 @@ impl<M: Machine> Kernel<M> {
             return Err(Error::InvalidHandle);
         }
         let rights = self.r(slot + S_RIGHTS);
+        // Visée par une révocation par étiquette pas finie : déjà morte.
+        if self.flags(object) & FLAG_REVOKE_TAG != 0 && self.revoke_targets(object, slot) {
+            return Err(Error::InvalidHandle);
+        }
         Ok(Cap {
             slot,
             object,
@@ -1101,14 +1114,32 @@ impl<M: Machine> Kernel<M> {
             // elle ne garde pas le processus en vie ; sa table la vide.
             return handle;
         }
-        // En tête de la liste des poignées de l'objet.
-        let head = self.r(obj + HANDLES);
-        self.w(slot + S_PREV, 0);
-        self.w(slot + S_NEXT, head);
-        if head != 0 {
-            self.w(head + S_PREV, slot);
+        // En tête de la liste des poignées de l'objet ; pendant une
+        // révocation par étiquette, juste avant son curseur, qui la désigne :
+        // elle sera examinée (visée, elle est déjà morte, et sera vidée).
+        let cursor = if self.flags(obj) & FLAG_REVOKE_TAG != 0 {
+            self.r(obj + E_REVOKE_CURSOR)
+        } else {
+            0
+        };
+        let (prev, next) = if cursor != 0 {
+            (self.r(cursor + S_PREV), cursor)
+        } else {
+            (0, self.r(obj + HANDLES))
+        };
+        self.w(slot + S_PREV, prev);
+        self.w(slot + S_NEXT, next);
+        if next != 0 {
+            self.w(next + S_PREV, slot);
         }
-        self.w(obj + HANDLES, slot);
+        if prev == 0 {
+            self.w(obj + HANDLES, slot);
+        } else {
+            self.w(prev + S_NEXT, slot);
+        }
+        if cursor != 0 {
+            self.w(obj + E_REVOKE_CURSOR, slot);
+        }
         // Jamais de retenue dans le type : `has_room` a refusé à u32::MAX.
         self.w(obj + META, self.r(obj + META) + 1);
         if otype == ObjectType::Endpoint && rights.contains(Rights::RECEIVE) {
@@ -1146,6 +1177,10 @@ impl<M: Machine> Kernel<M> {
         if obj != p {
             let prev = self.r(slot + S_PREV);
             let next = self.r(slot + S_NEXT);
+            // Le curseur d'une révocation par étiquette passe à la suivante.
+            if self.flags(obj) & FLAG_REVOKE_TAG != 0 && self.r(obj + E_REVOKE_CURSOR) == slot {
+                self.w(obj + E_REVOKE_CURSOR, next);
+            }
             if prev == 0 {
                 self.w(obj + HANDLES, next);
             } else {

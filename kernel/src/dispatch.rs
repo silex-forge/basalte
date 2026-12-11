@@ -701,10 +701,18 @@ fn syscall(f: &mut TrapFrame) -> ! {
             }
             0
         }),
-        // Appels des jalons suivants (conception, 4.4) : révocation (1.6,
-        // tâche 6), affinité (1.8). Liste fermée : un appel ajouté à
-        // `basalte-abi` ne compile pas tant qu'il n'est pas rangé ici ou servi.
-        Some(Syscall::ProcessSetCpus | Syscall::EndpointRevoke) => Err(Error::NotSupported),
+        // Révocation par étiquette, bornée : `rsi` = 1, à reprendre.
+        Some(Syscall::EndpointRevoke) => {
+            k.sys_endpoint_revoke(&caller, f.rdi, f.rsi, f.rdx)
+                .map(|(n, more)| {
+                    f.rsi = u64::from(more);
+                    n
+                })
+        }
+        // Appel du jalon 1.8 (conception, 4.4) : affinité. Liste fermée : un
+        // appel ajouté à `basalte-abi` ne compile pas tant qu'il n'est pas
+        // rangé ici ou servi.
+        Some(Syscall::ProcessSetCpus) => Err(Error::NotSupported),
         // Interruption envoyée à soi-même sur le vecteur (raccourci « soi »
         // de l'ICR, en xAPIC comme en x2APIC) : `rsi` = 0, aussitôt, reçue à
         // la sortie vers l'anneau 3 ; `rsi` = 1, au prochain repos du cœur,

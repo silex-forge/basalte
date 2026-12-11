@@ -351,6 +351,22 @@ le nombre vidé. **Coût écrit** : O(poignées de l'`Endpoint`), environ
 latence ajoutée aux interruptions (noyau non préemptible). L'étape 3
 révoque à la main de l'utilisateur : accepté.
 
+**Réalisé (0.5.26, tâche 6) — écart.** Le coût O(poignées) en un appel
+aurait ajouté aux interruptions une latence sans borne constante, ce que
+`object_destroy` a corrigé en 0.5.3. `endpoint_revoke` est donc
+**borné et repris** : dès le premier appel, le filtre est posé sur
+l'`Endpoint` et toute poignée visée devient introuvable, dans toutes
+les tables ; chaque appel examine au plus `DESTROY_STEP` (64) cases
+depuis un curseur et rend le nombre vidé et `rsi` = 1 s'il reste à
+faire ; `basalte_sys::endpoint_revoke` recommence jusqu'à la fin. Un
+autre filtre pendant ce temps : `Busy`. Une case retirée par un autre
+chemin fait avancer le curseur ; une poignée créée pendant la
+révocation est posée devant lui et examinée. Limite écrite : une
+révocation abandonnée laisse ses poignées visées introuvables, leurs
+cases occupées jusqu'à la reprise par un détenteur de `MANAGE`, la mort
+de leur processus ou la destruction de l'`Endpoint`. Coût mesuré
+(tâche 7) : ligne `ipc: revoke <n> ns per handle (1000 handles)`.
+
 ### Concurrence et preuves par modèle
 
 - **Pas de `loom`** : ce serait la première dépendance tierce de

@@ -427,6 +427,21 @@ pub fn notification_bind(notification: u64, ep: u64) -> Result<(), Error> {
         .map(|_| ())
 }
 
+/// `endpoint_revoke(ep, masque, valeur)` (`MANAGE`) : nombre de poignées
+/// `SEND` (sans `RECEIVE` ni `MANAGE`) vidées dont `étiquette & masque ==
+/// valeur` ; les appels bornés sont repris jusqu'à la fin.
+pub fn endpoint_revoke(ep: u64, mask: u64, value: u64) -> Result<u64, Error> {
+    let mut total = 0;
+    loop {
+        let raw = syscall(Syscall::EndpointRevoke, [ep, mask, value, 0, 0, 0]);
+        let more = raw.more[0] != 0;
+        total += raw.result()?;
+        if !more {
+            return Ok(total);
+        }
+    }
+}
+
 /// `interrupt_msi_message(irq)` → (adresse, donnée).
 pub fn interrupt_msi_message(irq: u64) -> Result<(u64, u64), Error> {
     let raw = syscall(Syscall::InterruptMsiMessage, [irq, 0, 0, 0, 0, 0]);

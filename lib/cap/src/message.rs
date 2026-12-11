@@ -247,6 +247,59 @@ impl<M: Machine> Kernel<M> {
         }
     }
 
+    /// `endpoint_revoke(ep, masque, valeur)` (41, `MANAGE`) : vide toute
+    /// poignée de l'`Endpoint`, dans toutes les tables, qui porte `SEND` sans
+    /// `RECEIVE` ni `MANAGE` et dont `étiquette & masque == valeur`
+    /// (`basalte_msg::revoked`). Dès le premier appel, aucune poignée visée
+    /// n'est plus trouvée (`FLAG_REVOKE_TAG`, filtre posé sur l'`Endpoint`) ;
+    /// chaque appel examine au plus [`DESTROY_STEP`] cases de la liste des
+    /// poignées et rend `(vidées, à reprendre)` : l'appelant recommence avec
+    /// le même filtre jusqu'à `false` ; un autre filtre entre-temps est
+    /// refusé (`Busy`). Une poignée visée créée pendant la révocation est
+    /// examinée elle aussi (posée devant le curseur).
+    ///
+    /// [`DESTROY_STEP`]: crate::DESTROY_STEP
+    pub fn sys_endpoint_revoke(
+        &mut self,
+        caller: &ProcessRef,
+        ep: u64,
+        mask: u64,
+        value: u64,
+    ) -> Result<(u64, bool), Error> {
+        let caller = self.live(caller)?;
+        let cap = self.find_as(caller, ep, ObjectType::Endpoint, Rights::MANAGE)?;
+        let obj = cap.object;
+        if self.flags(obj) & FLAG_REVOKE_TAG != 0 {
+            if (self.r(obj + E_REVOKE_MASK), self.r(obj + E_REVOKE_VALUE)) != (mask, value) {
+                return Err(Error::Busy);
+            }
+        } else {
+            self.w(obj + E_REVOKE_MASK, mask);
+            self.w(obj + E_REVOKE_VALUE, value);
+            self.w(obj + E_REVOKE_CURSOR, self.r(obj + HANDLES));
+            self.set_flag(obj, FLAG_REVOKE_TAG, true);
+        }
+        let mut emptied = 0;
+        for _ in 0..crate::DESTROY_STEP {
+            let slot = self.r(obj + E_REVOKE_CURSOR);
+            if slot == 0 {
+                break;
+            }
+            if self.revoke_targets(obj, slot) {
+                // `remove_slot` avance le curseur.
+                self.remove_slot(slot);
+                emptied += 1;
+            } else {
+                self.w(obj + E_REVOKE_CURSOR, self.r(slot + S_NEXT));
+            }
+        }
+        let more = self.r(obj + E_REVOKE_CURSOR) != 0;
+        if !more {
+            self.set_flag(obj, FLAG_REVOKE_TAG, false);
+        }
+        Ok((emptied, more))
+    }
+
     /// `notification_bind(notif, ep)` (51) : `RECEIVE` sur les deux ; une
     /// notification liée à une seule `Endpoint` et réciproquement (`Busy`).
     /// Ses bits sont dès lors reçus par `receive` sur `ep`, avant tout appel
@@ -270,6 +323,21 @@ impl<M: Machine> Kernel<M> {
         self.w(n + N_BOUND, e);
         self.w(e + E_NOTIF, n);
         Ok(())
+    }
+
+    /// La case `slot` de l'`Endpoint` `ep` est-elle visée par sa
+    /// révocation par étiquette (filtre posé) ?
+    pub(crate) fn revoke_targets(&self, ep: u64, slot: u64) -> bool {
+        let held = self.r(slot + S_RIGHTS);
+        let Some(rights) = Rights::from_bits(held & 0xFFFF) else {
+            return false;
+        };
+        basalte_msg::revoked(
+            rights,
+            self.r(slot + S_TAG),
+            self.r(ep + E_REVOKE_MASK),
+            self.r(ep + E_REVOKE_VALUE),
+        )
     }
 
     /// Bits présents dans la notification liée à `ep` (0 sans liaison).

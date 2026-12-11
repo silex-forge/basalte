@@ -6,6 +6,15 @@
 > variables `SILEX_*` et l'archive `silex-<version>-esp.tar.gz`, devenues
 > `basalte-*`, `BASALTE_*` et `basalte-<version>-esp.tar.gz`.
 
+## 0.5.26 — 2026-12-11 · « Révocation par étiquette, bornée et reprise »
+
+- Jalon 1.6, tâche 6 (N15). `endpoint_revoke(ep, masque, valeur)` (41, `MANAGE`) vide toute poignée de l'`Endpoint`, dans toutes les tables, qui porte `SEND` sans `RECEIVE` ni `MANAGE` et dont `étiquette & masque == valeur` (`basalte_msg::revoked`) ; les poignées de serveur ne sont jamais visées.
+- Écart au plan, écrit dans le plan : travail **borné et repris** au lieu d'un parcours en un appel. Dès le premier appel, le filtre est posé sur l'`Endpoint` (`FLAG_REVOKE_TAG`, `E_REVOKE_MASK`, `E_REVOKE_VALUE`) et `find` ne trouve plus aucune poignée visée ; chaque appel examine au plus `DESTROY_STEP` (64) cases depuis un curseur (`E_REVOKE_CURSOR`) et rend `rsi` = 1 s'il reste à faire ; `basalte_sys::endpoint_revoke` recommence jusqu'à la fin. Un autre filtre pendant ce temps : `Busy`. Une case retirée par un autre chemin fait avancer le curseur ; une poignée créée pendant la révocation est posée devant lui et examinée.
+- Une poignée qu'un appel en file transporte est vidée comme les autres : la livraison de l'appel échoue ensuite (`InvalidHandle` pour l'appelant, réception refaite).
+- Cinq tests de `basalte-cap` (`tests/revoke.rs` : droits et filtre, toutes les tables et l'appel en file, révocation longue bornée et reprise, `Endpoint` détruite ou détenteur tué en route) ; ligne `revoke: 3 handles closed (1 queued)` dans `boot` et les modes KPTI (deux processus, une poignée transportée par un appel en file, voisine d'une autre étiquette et poignée du serveur gardées).
+- Mutations de `basalte-cap` : 10 tuées sur 11 au premier passage (filtre caché de `find`, curseur, insertion devant le curseur, `Busy`, drapeau effacé, pas borné, `MANAGE`, compte, serveur épargné) ; celle du filtre d'étiquette survivait (son script est perdu), récrite et tuée, puis 5 de plus sur le filtre (`revoke_targets` : étiquette, masque des droits, masque et valeur inversés ; `Busy` sur le seul masque ; pas de 65 cases), toutes tuées ; 2 sous QEMU (reprise oubliée, total de l'enveloppe), tuées.
+- Guide du développeur et référence (appel 41, ligne `revoke:`), plan amendé.
+
 ## 0.5.25 — 2026-12-11 · « Interruptions livrées, notifications liées »
 
 - Jalon 1.6, tâche 5. `notification_bind` (51) lie une notification à une `Endpoint` : `receive` rend ses bits avant tout appel en file (`info` = `NOTIFICATION`, bits dans l'étiquette), `wait` sur une notification liée rend `BadState`, `notify` réveille d'abord un receveur de l'`Endpoint` liée, la fin de l'une délie l'autre.

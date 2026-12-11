@@ -19,14 +19,14 @@ use basalte_sys::{
     CAUSE_FAULT, CAUSE_KILLED, DUPLICATE_SET_TAG, EXIT_KILLED, EXIT_PANIC, Error,
     INFO_NOTIFICATION, INIT_DMA_ARENA, INIT_INTERRUPT_ROOT, INIT_SELF, Message, ObjectType,
     PROCESS_CREATED, PROCESS_DEAD, Rights, Syscall, THREAD_SPEC_VERSION, ThreadSpec, USER_END,
-    call, clock_now, debug_write, endpoint_create, futex_wait, futex_wake, handle_close,
-    handle_duplicate, handle_info, info_word, interrupt_ack, interrupt_bind, interrupt_create,
-    interrupt_msi_message, interrupt_trigger, interrupt_trigger_at_rest, memory_create,
-    memory_derive, memory_map, memory_physical, memory_protect, memory_unmap, message_info,
-    notification_bind, notification_create, notify, object_destroy, process_create, process_exit,
-    process_grant, process_kill, process_set_budget, process_start, process_status, receive, reply,
-    reply_receive, syscall, system_stats, thread_create, thread_exit, thread_set_tls, thread_yield,
-    wait,
+    call, clock_now, debug_write, endpoint_create, endpoint_revoke, futex_wait, futex_wake,
+    handle_close, handle_duplicate, handle_info, info_word, interrupt_ack, interrupt_bind,
+    interrupt_create, interrupt_msi_message, interrupt_trigger, interrupt_trigger_at_rest,
+    memory_create, memory_derive, memory_map, memory_physical, memory_protect, memory_unmap,
+    message_info, notification_bind, notification_create, notify, object_destroy, process_create,
+    process_exit, process_grant, process_kill, process_set_budget, process_start, process_status,
+    receive, reply, reply_receive, syscall, system_stats, thread_create, thread_exit,
+    thread_set_tls, thread_yield, wait,
 };
 
 /// Marque d'un programme de test (`xtask`, `TEST_BUILD_MARKER`) :
@@ -2308,6 +2308,7 @@ fn messages_phase() {
     notify_check(image, ended);
     timeout_check();
     peer_check(image, ended);
+    revoke_check(image, ended);
     window_check(image, ended);
     for s in image.iter().filter(|s| s.mem != 0) {
         let _ = handle_close(s.mem);
@@ -2445,6 +2446,140 @@ fn notify_check(image: &[Segment], ended: u64) {
         let _ = handle_close(h);
     }
     say(b"notify: interrupt woke server\n");
+}
+
+// ---- Révocation par étiquette (jalon 1.6, tâche 6) ----
+
+/// Bit de fin du détenteur de `revoke:`.
+const END_REVOKE_HOLDER: u64 = 1 << 8;
+/// Étiquette visée par `revoke:`, et une voisine épargnée.
+const REVOKED_TAG: u64 = 0x5A;
+const SPARED_TAG: u64 = 0x5B;
+/// Poignées d'une révocation qui demande plusieurs appels (64 cases
+/// examinées par appel).
+const REVOKE_MANY: u64 = 150;
+/// Poignée que le fil de `revoke:` transporte dans son appel en file.
+static REVOKE_CARRIED: AtomicU64 = AtomicU64::new(0);
+
+/// Fil d'`init` (place `slot`) : appelle `ep` en transférant
+/// [`REVOKE_CARRIED`] ; l'appel attend en file, la poignée encore dans la
+/// table d'`init`.
+extern "C" fn carrying_worker(arg: u64) -> ! {
+    let (ep, slot) = (arg & 0xFFFF_FFFF, (arg >> 32) as usize);
+    let h = REVOKE_CARRIED.load(Ordering::SeqCst);
+    // SAFETY: tampon de messages de ce fil, projeté RW à `worker_va(slot)`
+    // par `worker` avant sa création.
+    unsafe {
+        ((worker_va(slot) + 256) as *mut u32).write_volatile(h as u32);
+        ((worker_va(slot) + 272) as *mut u16).write_volatile(0);
+    }
+    worker_done(slot, call(ep, msg_info(0, 1), [0; 4]))
+}
+
+/// Détenteur de `revoke:` (bande 1) : tient une poignée étiquetée
+/// `REVOKED_TAG` (`arg`) et cède jusqu'à ce qu'elle soit morte (2 s au
+/// plus). Code de sortie : 0, ou 1 si elle a survécu.
+extern "C" fn revoke_holder(h: u64) -> ! {
+    let h = h & 0xFFFF_FFFF;
+    let deadline = clock_now(0).unwrap_or(0) + 2_000_000_000;
+    while handle_info(h, 0).is_ok() {
+        if clock_now(0).unwrap_or(u64::MAX) > deadline {
+            process_exit(1)
+        }
+        thread_yield();
+    }
+    process_exit(0)
+}
+
+/// `revoke:` : trois poignées étiquetées `REVOKED_TAG` dans deux processus
+/// (une d'`init`, une d'un enfant, une que transporte un appel d'`init` en
+/// file sur une autre `Endpoint`) ; une voisine (`SPARED_TAG`) et la
+/// poignée du serveur restent. `endpoint_revoke` en rend trois ; l'appel en
+/// file échoue (`InvalidHandle`) quand `init` le reçoit ; l'enfant voit la
+/// sienne morte.
+fn revoke_check(image: &[Segment], ended: u64) {
+    let bad = |what: &[u8]| -> ! {
+        say(b"revoke: ");
+        say(what);
+        fail(b" FAILED\n")
+    };
+    let setup = || -> ! { bad(b"(setup)") };
+    let tag = |ep, rights: Rights, tag| {
+        handle_duplicate(ep, u64::from(rights.bits()), tag, DUPLICATE_SET_TAG)
+            .unwrap_or_else(|_| setup())
+    };
+    let ep = endpoint_create().unwrap_or_else(|_| setup());
+    let ep2 = endpoint_create().unwrap_or_else(|_| setup());
+    let own = tag(ep, Rights::SEND, REVOKED_TAG);
+    let spared = tag(ep, Rights::SEND, SPARED_TAG);
+    let carried = tag(ep, Rights::SEND | Rights::TRANSFER, REVOKED_TAG);
+    let given = tag(ep, Rights::SEND | Rights::DUPLICATE, REVOKED_TAG);
+    let run = ChildRun {
+        entry: revoke_holder,
+        band: 1,
+        ep: given,
+        rights: Rights::SEND,
+        threads: 1,
+    };
+    let (holder, holder_owned) = message_child(image, ended, END_REVOKE_HOLDER, run);
+    let _ = handle_close(given);
+    REVOKE_CARRIED.store(carried, Ordering::SeqCst);
+    let worker_owned = [worker(0, carrying_worker, ep2)];
+    // La sentinelle (bande 1) ne finit qu'une fois le fil d'`init` en file.
+    let sentinel_run = ChildRun {
+        entry: sentinel_main,
+        band: 1,
+        ep: ep2,
+        rights: Rights::SEND,
+        threads: 1,
+    };
+    let (sentinel, sentinel_owned) = message_child(image, ended, END_SENTINEL, sentinel_run);
+    child_end(
+        ended,
+        END_SENTINEL,
+        sentinel,
+        &sentinel_owned,
+        b"revoke: (sentinel) FAILED\n",
+    );
+    match endpoint_revoke(ep, 0xFF, REVOKED_TAG) {
+        Ok(3) => {}
+        _ => bad(b"(count)"),
+    }
+    if handle_info(own, 0) != Err(Error::InvalidHandle)
+        || handle_info(carried, 0) != Err(Error::InvalidHandle)
+        || handle_info(spared, 0).is_err()
+        || handle_info(ep, 0).is_err()
+    {
+        bad(b"(handles)");
+    }
+    // L'appel en file ne peut plus être livré : son fil reçoit
+    // `InvalidHandle`, la réception refaite ne trouve plus rien.
+    if receive(ep2, 0).map(|_| ()) != Err(Error::WouldBlock) {
+        bad(b"(queued call delivered)");
+    }
+    worker_end(0..1, &worker_owned, b"revoke: (worker) FAILED\n");
+    if WORKER_RESULT[0].load(Ordering::SeqCst) != Error::InvalidHandle.code() + 1 {
+        bad(b"(queued caller)");
+    }
+    child_end(
+        ended,
+        END_REVOKE_HOLDER,
+        holder,
+        &holder_owned,
+        b"revoke: (holder) FAILED\n",
+    );
+    // Plus de poignées qu'un appel n'en examine : `endpoint_revoke` de
+    // `basalte_sys` reprend jusqu'à la fin (`rsi` = 1 entre-temps).
+    for _ in 0..REVOKE_MANY {
+        tag(ep, Rights::SEND, SPARED_TAG + 1);
+    }
+    if endpoint_revoke(ep, 0xFF, SPARED_TAG + 1) != Ok(REVOKE_MANY) {
+        bad(b"(resumed count)");
+    }
+    for h in [spared, ep, ep2] {
+        let _ = handle_close(h);
+    }
+    say(b"revoke: 3 handles closed (1 queued)\n");
 }
 
 // ---- Fenêtres bornées (relecture du jalon 1.6, C1) ----
