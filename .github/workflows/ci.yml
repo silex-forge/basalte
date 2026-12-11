@@ -5,7 +5,7 @@
 # de son propre dépôt (révision de `galet.rev`) : ses lints, son Miri et ses
 # scénarios sont ceux de son intégration continue.
 #
-# Le dépôt est privé : les minutes sont comptées. Lints et QEMU tournent à
+# Le dépôt est public depuis 0.5.23 ; la CI reste sobre. Lints et QEMU tournent à
 # chaque poussée sur `main`, à chaque demande de fusion, aux tags `v*` et à
 # la demande (`workflow_dispatch`). La matrice Miri (une trentaine de
 # travaux, des centaines de minutes) ne tourne qu'aux tags `v*` et à la
@@ -207,10 +207,10 @@ jobs:
           git log -1 --format='%H %ci'
 
       # Les scénarios et `dist` construisent Galet, cloné depuis son dépôt
-      # (privé, ou pas encore sur GitHub) : sans clé de déploiement, la
-      # machine ne peut pas le lire. Injoignable : avertissement, et les
-      # étapes coûteuses (paquets, chaîne, scénarios, archive) sont sautées ;
-      # elles restent exigées en local par `check`.
+      # public (depuis 0.5.23 ; aucune clé). S'il devenait injoignable
+      # (panne, dépôt retiré) : avertissement, et les étapes coûteuses
+      # (paquets, chaîne, scénarios, archive) sont sautées ; elles restent
+      # exigées en local par `check`.
       - name: Galet joignable
         id: galet
         run: |
@@ -218,7 +218,7 @@ jobs:
             echo "BASALTE_GALET_SOURCE=https://github.com/yrbane/galet.git" >> "$GITHUB_ENV"
             echo "reachable=true" >> "$GITHUB_OUTPUT"
           else
-            echo "::warning::Galet injoignable (dépôt privé ou absent, pas de clé de déploiement) : scénarios QEMU et cargo xtask dist sautés"
+            echo "::warning::Galet injoignable (dépôt retiré ou panne de GitHub) : scénarios QEMU et cargo xtask dist sautés"
             echo "reachable=false" >> "$GITHUB_OUTPUT"
           fi
 

@@ -364,6 +364,92 @@ pub fn elapsed_ns(tsc0: u64, tsc: u64, tsc_hz: u64) -> u64 {
     u64::try_from(ns).unwrap_or(u64::MAX)
 }
 
+/// Conversion des cycles du TSC en nanosecondes sans division à l'usage
+/// (partie C du jalon 1.6) : `floor(cycles × 10⁹ / hz)` par la division
+/// d'un mot double par un mot à diviseur fixe de Möller et Granlund
+/// (« Improved division by invariant integers », 2011, algorithme 4), dont
+/// la réciproque est calculée une fois par [`TscScale::new`]. Le résultat est
+/// exactement celui de [`elapsed_ns`] (même saturation, 0 pour une fréquence
+/// nulle) : prouvé par propriété contre la division sur toute la plage.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TscScale {
+    /// Fréquence décalée à gauche jusqu'à son bit de poids fort (0 : nulle).
+    d: u64,
+    /// Réciproque : `floor((2¹²⁸ − 1) / d) − 2⁶⁴`.
+    v: u64,
+    /// Décalage de normalisation (zéros de tête de la fréquence).
+    shift: u32,
+}
+
+impl TscScale {
+    /// Conversion d'une fréquence nulle : toujours 0.
+    pub const ZERO: Self = Self {
+        d: 0,
+        v: 0,
+        shift: 0,
+    };
+
+    /// Conversion à `hz` cycles par seconde (une division sur 128 bits).
+    pub const fn new(hz: u64) -> Self {
+        if hz == 0 {
+            return Self::ZERO;
+        }
+        let shift = hz.leading_zeros();
+        let d = hz << shift;
+        Self {
+            d,
+            v: (u128::MAX / d as u128 - (1 << 64)) as u64,
+            shift,
+        }
+    }
+
+    /// Mots de la conversion, pour la ranger dans des atomiques.
+    pub const fn parts(self) -> [u64; 3] {
+        [self.d, self.v, self.shift as u64]
+    }
+
+    /// Conversion rangée par [`TscScale::parts`] ; d'autres mots donnent un
+    /// résultat sans signification (jamais de faute).
+    pub const fn from_parts(parts: [u64; 3]) -> Self {
+        Self {
+            d: parts[0],
+            v: parts[1],
+            shift: (parts[2] & 63) as u32,
+        }
+    }
+
+    /// `floor(cycles × 10⁹ / hz)`, saturé à `u64::MAX` : deux
+    /// multiplications et au plus deux corrections.
+    pub const fn ns(self, cycles: u64) -> u64 {
+        if self.d == 0 {
+            return 0;
+        }
+        let n = cycles as u128 * 1_000_000_000;
+        // Le numérateur normalisé doit tenir sur 128 bits et son mot haut
+        // rester sous `d`, sinon le quotient dépasse 64 bits.
+        if self.shift > 0 && n >> (128 - self.shift) != 0 {
+            return u64::MAX;
+        }
+        let u = n << self.shift;
+        let (u1, u0) = ((u >> 64) as u64, u as u64);
+        if u1 >= self.d {
+            return u64::MAX;
+        }
+        let q = (self.v as u128 * u1 as u128).wrapping_add(u);
+        let mut q1 = ((q >> 64) as u64).wrapping_add(1);
+        let q0 = q as u64;
+        let mut r = u0.wrapping_sub(q1.wrapping_mul(self.d));
+        if r > q0 {
+            q1 = q1.wrapping_sub(1);
+            r = r.wrapping_add(self.d);
+        }
+        if r >= self.d {
+            q1 += 1;
+        }
+        q1
+    }
+}
+
 /// Heure UTC en nanosecondes depuis 1970 : `utc_ns` lue au TSC `utc_tsc`
 /// (chargeur), plus l'écoulé jusqu'à `tsc` ; saturée.
 pub fn utc_ns(utc_ns: u64, utc_tsc: u64, tsc: u64, tsc_hz: u64) -> u64 {

@@ -290,6 +290,85 @@ fn time_is_computed_on_128_bits_and_never_goes_back() {
     assert_eq!(utc_ns(u64::MAX, 0, hz, hz), u64::MAX);
 }
 
+/// Générateur pseudo-aléatoire déterministe (xorshift64*).
+struct Xorshift(u64);
+
+impl Xorshift {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 >> 12;
+        self.0 ^= self.0 << 25;
+        self.0 ^= self.0 >> 27;
+        self.0.wrapping_mul(0x2545_F491_4F6C_DD1D)
+    }
+}
+
+/// La conversion par réciproque rend exactement la division sur 128 bits.
+fn same_as_division(hz: u64, cycles: u64) {
+    assert_eq!(
+        TscScale::new(hz).ns(cycles),
+        elapsed_ns(0, cycles, hz),
+        "hz {hz}, cycles {cycles}"
+    );
+}
+
+#[test]
+fn the_reciprocal_conversion_equals_the_division_on_the_whole_range() {
+    // Bornes : fréquence nulle, 1, puissances de deux et voisines, extrêmes ;
+    // cycles nuls, extrêmes, et autour du seuil de saturation.
+    let mut hzs = std::vec![
+        0,
+        1,
+        2,
+        3,
+        999_999_999,
+        1_000_000_000,
+        1_000_000_001,
+        u64::MAX
+    ];
+    hzs.extend((0..64).flat_map(|b| [1u64 << b, (1u64 << b).wrapping_sub(1), (1 << b) + 1]));
+    for &hz in &hzs {
+        for c in [0, 1, 2, u64::MAX, u64::MAX - 1, 1 << 63] {
+            same_as_division(hz, c);
+        }
+        if hz != 0 {
+            // Plus grand nombre de cycles qui ne sature pas, et le suivant.
+            let edge = (u128::from(hz) * (1u128 << 64)).div_ceil(1_000_000_000);
+            for c in [edge.saturating_sub(1), edge, edge + 1] {
+                if let Ok(c) = u64::try_from(c) {
+                    same_as_division(hz, c);
+                }
+            }
+        }
+    }
+    let rounds = if cfg!(miri) { 2_000 } else { 2_000_000 };
+    let mut rng = Xorshift(0x005E_ED0F_CAFE);
+    for i in 0..rounds {
+        // Fréquences de toute la plage, et souvent plausibles (1 MHz à 10 GHz).
+        let hz = match i % 3 {
+            0 => rng.next(),
+            1 => 1_000_000 + rng.next() % 10_000_000_000,
+            _ => rng.next() >> (rng.next() % 64),
+        };
+        // Cycles de toute la plage, petits, et juste autour d'un multiple :
+        // là où l'arrondi à l'inférieur change.
+        let r = rng.next();
+        let cycles = match i % 4 {
+            0 => r,
+            1 => r >> (rng.next() % 64),
+            _ if hz != 0 => {
+                let q = u128::from(rng.next() >> (rng.next() % 64));
+                let at = (q * u128::from(hz)).div_ceil(1_000_000_000);
+                u64::try_from(at)
+                    .unwrap_or(r)
+                    .wrapping_add(rng.next() % 3)
+                    .wrapping_sub(1)
+            }
+            _ => r,
+        };
+        same_as_division(hz, cycles);
+    }
+}
+
 #[test]
 fn queues_stored_as_words_and_read_back_are_the_same_lists() {
     let mut l = Words::default();

@@ -15,7 +15,7 @@
     <p class="brand">
       <a href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><path class="logo-stone" d="M5 22 10 9.5 20 6.5 26.5 14.5 23.5 25.5 11.5 27.5Z"/><path class="logo-spark" d="M25 1.5l1.3 3.4 3.4 1.3-3.4 1.3L25 10.9l-1.3-3.4-3.4-1.3 3.4-1.3z"/></svg>Basalte</a>
       <span class="sub">Manuel</span>
-      <span class="version">0.5.22</span>
+      <span class="version">0.5.23</span>
     </p>
     <nav class="site-nav" aria-label="Pages du manuel">
       <ul>
@@ -1061,6 +1061,35 @@
           </table>
         </div>
         <p>Cibles mesurées sous QEMU + KVM, consignées dans le journal à chaque étape sans être bloquantes : noyau de moins de 10 000 lignes de Rust hors tests, aller-retour d'un message sous 1 µs, démarrage jusqu'au premier processus sous 100 ms (étape 1 ; 144 ms mesurées au jalon 1.5, dont 100 ms pour l'autotest qui attendait 10 battements à 100 Hz ; depuis 0.5.2, 10 battements à 1 kHz : <samp>user: init entered at 55 ms</samp> sous KVM ; la borne est vérifiée sous KVM par les bancs, <code>BOOT_BOUND_KVM_MS</code>) ; bureau en moins d'1 s et moins de 64 Mo au repos (étape 6). Chaque document d'étape ajoute ses propres cibles.</p>
+        <p id="cout-aller-retour"><strong>Aller-retour d'un message : cible manquée (0.5.23).</strong> La règle du jalon 1.6 est appliquée : aucune protection n'est retirée pour tenir la cible de 1 µs, IBPB compris (la sécurité passe avant la performance). Deux optimisations sans effet sur les protections ont été faites, une à la fois, mesurées avant et après : <code>FS_BASE</code> et <code>KERNEL_GS_BASE</code> écrites seulement si elles changent (0.5.22, 2 805 → 2 624 ns en power-saver) ; lecture de l'horloge sans division sur 128 bits (0.5.23, <code>basalte_sched::TscScale</code> : réciproque de la fréquence calculée une fois, puis deux multiplications et au plus deux corrections, résultat exactement celui de la division, prouvé par propriété sur toute la plage ; servie à l'entrée de chaque appel pour compter le temps du fil et, dans <code>call</code> et <code>reply_receive</code>, pour noter le battement présent). Mesures du banc <code>bench</code>/<code>bench-trace</code> : KVM, Intel Core Ultra 9 285H, QEMU fixé sur un cœur, médianes ; <strong>profil d'énergie relevé par <code>powerprofilesctl get</code> à chaque mesure</strong>, jamais changé par la mesure :</p>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Aller-retour (<code>kpti off</code>)</th><th>0.5.22</th><th>0.5.23</th><th>Passages</th></tr></thead>
+            <tbody>
+              <tr><td>profil « power-saver »</td><td>2 620 ns (2 617 à 2 636)</td><td>2 519 ns (2 502 à 2 526)</td><td>5 et 5, charge 5 à 6</td></tr>
+              <tr><td>profil « performance »</td><td>1 473 ns (1 271 à 1 515)</td><td>1 392 ns (1 352 à 1 494)</td><td>9 et 9, charge 12 à 13</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p>Coûts par passage de <code>call</code> en 0.5.23, profil « performance » (deux passages par aller-retour ; marque de mesure retirée, ≈ 28 ns, le coût d'un segment vide : sélecteurs et vues en <code>kpti off</code>) :</p>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Poste</th><th>Par passage</th><th>Par aller-retour</th><th>Rôle</th></tr></thead>
+            <tbody>
+              <tr><td>Travail du noyau (entrée, verrou et temps compté, service, mise en attente, élection, bascule)</td><td>≈ 232 ns</td><td>≈ 463 ns</td><td>aucune protection</td></tr>
+              <tr><td>IBPB (changement d'espace)</td><td>≈ 151 ns</td><td>≈ 301 ns</td><td>Spectre v2 entre processus</td></tr>
+              <tr><td><code>CR3</code> (changement d'espace, PCID <code>NOFLUSH</code>)</td><td>≈ 76 ns</td><td>≈ 152 ns</td><td>isolation des espaces</td></tr>
+              <tr><td>État étendu (<code>XSAVEOPT</code> + <code>XRSTOR</code>, toujours)</td><td>≈ 72 ns</td><td>≈ 145 ns</td><td>LazyFP, fuite de registres</td></tr>
+              <tr><td><code>FS_BASE</code> + <code>KERNEL_GS_BASE</code> (après 0.5.22)</td><td>≈ 54 ns</td><td>≈ 108 ns</td><td>isolation des bases</td></tr>
+              <tr><td>Case du cache de PCID</td><td>≈ 24 ns</td><td>≈ 47 ns</td><td>évite les vidages du TLB</td></tr>
+              <tr><td>Remplissage du RSB</td><td>≈ 17 ns</td><td>≈ 34 ns</td><td>Spectre-RSB</td></tr>
+              <tr><td>Sélecteurs, vues (<code>kpti off</code>)</td><td>≈ 0 ns</td><td>≈ 1 ns</td><td>isolation</td></tr>
+              <tr><td><code>verw</code></td><td>absent sur ce processeur</td><td>0</td><td>MDS</td></tr>
+              <tr><td>Mode isolé (KPTI) en plus</td><td>—</td><td>+ ≈ 442 ns (<code>bench-kpti</code> 1 834 ns, cinq passages)</td><td>Meltdown (ce processeur est immunisé : chiffre consigné, non jugé)</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p>La somme des postes (≈ 1 252 ns) laisse ≈ 140 ns au retour vers l'anneau 3 et au code du banc, hors des marques. En power-saver, les mêmes postes coûtent environ 1,8 fois plus (0.5.22 : travail du noyau ≈ 913 ns par aller-retour, IBPB ≈ 527, <code>CR3</code> ≈ 260, état étendu ≈ 252, bases ≈ 197, PCID ≈ 84, RSB ≈ 59 ; mode isolé + 725 à 960). Sans IBPB, l'aller-retour serait ≈ 1 090 ns en « performance » et ≈ 1 990 ns en power-saver : la cible ne tient ni avec ni sans IBPB, et le travail du noyau hors protections devrait encore baisser. Le banc <code>ipc-bench</code> du jalon (tâche 7) donne la mesure de référence et ses bornes ; la mesure sera refaite au jalon 1.8, sur plusieurs cœurs.</p>
         <aside class="callout planned" aria-label="Prévu">
           <p class="callout-title">Prévu</p>
           <p>Décisions déjà prises pour la suite (celles des jalons 1.3 à 1.5 sont appliquées : APIC local et minuterie calibrée par le TSC, points d'entrée en assembleur, ordonnanceur préemptif à bandes avec une file par cœur, énumération d'erreurs unique dans <code>lib/abi</code>) : interruptions MSI/MSI-X uniquement, pas d'allocation dans les chemins critiques, un verrou unique du noyau au jalon 1.8. Le tampon d'affichage sera confié à <code>init</code> comme capacité <code>Memory</code> ; rien n'y sera dessiné avant l'étape 2.</p>

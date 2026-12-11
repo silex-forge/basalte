@@ -60,7 +60,7 @@ static RUN_TSC: AtomicU64 = AtomicU64::new(0);
 fn charge(k: &mut Kernel<KernelMachine>, t: &ThreadRef) {
     let now = cpu::rdtsc();
     let cycles = now.wrapping_sub(RUN_TSC.swap(now, Ordering::Relaxed));
-    let ns = basalte_sched::elapsed_ns(0, cycles, wallclock::tsc_hz());
+    let ns = wallclock::scale().ns(cycles);
     k.thread_charge(CPU, t, cycles, ns);
 }
 

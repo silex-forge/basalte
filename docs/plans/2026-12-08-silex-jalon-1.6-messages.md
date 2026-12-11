@@ -454,6 +454,36 @@ consignée ; aucune protection n'est retirée pour l'atteindre. Sur un
 processeur AMD qui reçoit l'IBPB à chaque entrée (`ret ibpb-entry`,
 1.5), la cible n'est pas jugée.
 
+**Clôture de la partie C (0.5.23) : cible déclarée manquée.** Décision du
+contrôleur : IBPB est gardé (la sécurité passe avant la performance) ;
+une seule piste bornée de plus, sans toucher aux protections. Faites, une
+à la fois, mesurées avant et après (banc `bench`/`bench-trace`, KVM, Intel
+Core Ultra 9 285H, QEMU fixé sur un cœur, médianes ; profil d'énergie
+relevé par `powerprofilesctl get` à chaque mesure, jamais changé par la
+mesure) :
+
+1. `FS_BASE` et `KERNEL_GS_BASE` écrites seulement si elles changent
+   (0.5.22) : 2 805 → 2 624 ns (power-saver).
+2. Horloge sans division sur 128 bits (0.5.23) : `basalte_sched::TscScale`
+   (réciproque de la fréquence précalculée, division d'un mot double par
+   un mot de Möller et Granlund ; exactement `elapsed_ns`, prouvé par
+   propriété contre la division sur toute la plage, six mutations tuées),
+   à l'entrée de chaque appel (temps compté) et dans `call` /
+   `reply_receive` (battement présent) : 2 620 → 2 519 ns en power-saver
+   (cinq passages chacun) ; 1 473 → 1 392 ns en « performance » (le
+   profil de la machine a changé pendant la clôture ; neuf passages
+   chacun, machine chargée, charge 12 à 13).
+
+Coûts par aller-retour en 0.5.23 (`kpti off`, profil « performance »,
+marque de mesure retirée) : travail du noyau ≈ 463 ns ; IBPB ≈ 301 ;
+`CR3` ≈ 152 ; état étendu ≈ 145 ; MSR `FS`/`GS` ≈ 108 ; case du cache de
+PCID ≈ 47 ; RSB ≈ 34 ; sélecteurs et vues ≈ 1 ; `verw` absent ; KPTI en
+plus ≈ 442 (`bench-kpti` 1 834 ns). En power-saver (0.5.22), environ 1,8
+fois plus : travail du noyau ≈ 913, IBPB ≈ 527. Sans IBPB : ≈ 1 090 ns
+(performance), ≈ 1 990 ns (power-saver) : la cible ne tient pas même sans
+lui. Tableau complet dans le guide du développeur (« Feuille de route et
+jalons »). Le chiffre de référence est celui d'`ipc-bench` (tâche 7).
+
 ## Preuves
 
 - **Hôte et Miri** : `basalte-msg` — `info` (bits inconnus, longueur 257,

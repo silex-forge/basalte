@@ -22,18 +22,20 @@ bureau, réseau) sont décrites dans le dépôt Silex, `docs/design/`. Le
 système démarré reste nommé Silex : menu de démarrage, dossier `\silex\`
 de la partition EFI, bannière du noyau sur le port série.
 
-**État : 0.5.22 — jalon 1.6 en cours.** Les jalons 1.1 (démarrage), 1.2
+**État : 0.5.23 — jalon 1.6 en cours.** Les jalons 1.1 (démarrage), 1.2
 (mémoire du noyau), 1.3 (exceptions, interruptions, minuterie), 1.4
 (objets du noyau et capacités) et 1.5 (processus et ordonnanceur) sont
 clos et ont été relus à la version 0.5.4. Le jalon 1.6 (messages) est en
-cours : ses tâches 1 à 4 sont faites (logique des messages, `call`,
-`receive`, `reply` et `reply_receive`, chemin rapide, `PeerClosed`), pas
-encore relues ; restent l'explorateur d'entrelacements, les notifications
-et interruptions liées, `endpoint_revoke` et le banc `ipc-bench`. Il n'y a
+cours : ses tâches 1 à 4 sont faites et relues (logique des messages,
+`call`, `receive`, `reply` et `reply_receive`, chemin rapide,
+`PeerClosed`) ; la cible d'un aller-retour sous 1 µs est déclarée manquée
+(IBPB gardé, coûts consignés dans le guide du développeur) ; restent
+l'explorateur d'entrelacements, les notifications et interruptions liées,
+`endpoint_revoke` et le banc `ipc-bench`. Il n'y a
 ni bureau, ni fichiers : le seul programme est un `init` de test, qui
-éprouve le noyau puis arrête la machine. Basalte n'a pas encore de dépôt
-public : la version 0.1.0 a été publiée sur GitHub dans le dépôt Silex,
-avant la séparation ; les versions suivantes sont locales.
+éprouve le noyau puis arrête la machine. Le dépôt `yrbane/basalte` est
+public depuis la version 0.5.23 ; seule la version 0.1.0 a été publiée
+(dans le dépôt Silex, avant la séparation) : ni tag ni release depuis.
 
 ## Ce qui fonctionne aujourd'hui
 
@@ -130,7 +132,7 @@ lignes du noyau, dont la bannière du système, puis celles d'`init`
 BdsDxe: loading Boot0002 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
 BdsDxe: starting Boot0002 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
 boot: test kernel
-silex 0.5.22
+silex 0.5.23
 memory: 249 MiB usable
 paging: lower half unmapped
 paging: physmap aliases checked (85 pages)
@@ -246,7 +248,7 @@ la crate `uefi` est celle de Galet (voir
 Galet, le chargeur de démarrage UEFI de Silex (menu de démarrage,
 lecture et projection du noyau, passage de relais), a quitté ce dépôt à
 la version 0.5.16, avec son historique, pour un dépôt à part
-(`yrbane/galet`, local et privé pour l'instant). Les deux dépôts se
+(`yrbane/galet`, public depuis la version 0.5.23 de Basalte). Les deux dépôts se
 référencent ainsi :
 
 - **Galet dépend de Basalte** par une dépendance git épinglée
@@ -270,12 +272,11 @@ référencent ainsi :
   pousser Basalte, attendre son intégration continue verte, puis mettre à
   jour la révision épinglée dans le `Cargo.toml` de Galet (voir son
   README) ; enfin, si Galet a changé, avancer `galet.rev` ici.
-- **Intégration continue et dépôts privés** : la CI de chaque dépôt ne
-  peut pas lire l'autre tant qu'ils sont privés (ou que Galet n'a pas de
-  dépôt GitHub) ; il faudrait une clé de déploiement en lecture, ou passer
-  les dépôts en public. Sans cela, la CI de Basalte saute les scénarios
-  QEMU et `cargo xtask dist` avec un avertissement (« Galet
-  injoignable ») ; ils restent exigés en local par `cargo xtask check`.
+- **Intégration continue** : les deux dépôts sont publics, chacun lit
+  l'autre sans clé. La CI de Basalte clone Galet par HTTPS et lance les
+  scénarios QEMU et `cargo xtask dist` ; si Galet devenait injoignable,
+  elle les sauterait avec un avertissement (« Galet injoignable ») ; ils
+  restent exigés en local par `cargo xtask check`.
 
 
 ## Jalons
@@ -314,13 +315,14 @@ donne la version 0.N.0. Les ajouts au noyau demandés par les étapes 2 à 4
   émulation (sans KVM) ; depuis 0.5.14, un conteneur Arch Linux sur les
   machines d'intégration continue de GitHub (processeur AMD, KVM
   imbriqué) pour les scénarios QEMU.
-- Intégration continue (`.github/workflows/ci.yml`, dépôt privé, minutes
-  comptées) : lints, tests de l'hôte et scénarios QEMU à chaque poussée
+- Intégration continue (`.github/workflows/ci.yml`, dépôt public depuis
+  0.5.23, sobre) : lints, tests de l'hôte et scénarios QEMU à chaque poussée
   sur `main`, à chaque demande de fusion, aux tags `v*` et à la demande
   (`workflow_dispatch`) ; la matrice Miri seulement aux tags `v*` et à la
   demande. Miri tourne en local à chaque commit, dans `cargo xtask check`.
-  Depuis 0.5.16, scénarios QEMU et `dist` sont sautés tant que Galet est
-  injoignable depuis GitHub (voir [Galet, le chargeur](#galet-le-chargeur)).
+  De 0.5.16 à 0.5.22, scénarios QEMU et `dist` étaient sautés (Galet
+  privé, injoignable) ; depuis 0.5.23, ils tournent (voir
+  [Galet, le chargeur](#galet-le-chargeur)).
 
 ## Documentation
 

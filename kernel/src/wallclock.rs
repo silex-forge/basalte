@@ -5,6 +5,7 @@
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use basalte_boot_info::BootInfo;
+use basalte_sched::TscScale;
 
 use crate::println;
 
@@ -30,11 +31,24 @@ pub fn init(boot_info: &BootInfo) {
 /// TSC à l'entrée du noyau et fréquence : base de `clock_now(Monotonic)`.
 static START_TSC: AtomicU64 = AtomicU64::new(0);
 static TSC_HZ: AtomicU64 = AtomicU64::new(0);
+/// Conversion des cycles en ns à cette fréquence, précalculée
+/// (`TscScale::parts`) : la lecture de l'horloge, sur le chemin de chaque
+/// appel, ne divise pas (partie C du jalon 1.6).
+static SCALE: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
 
 /// Pose la base du temps monotone : TSC à l'entrée du noyau, fréquence.
 pub fn set_base(start_tsc: u64, tsc_hz: u64) {
     START_TSC.store(start_tsc, Ordering::Relaxed);
     TSC_HZ.store(tsc_hz, Ordering::Relaxed);
+    for (word, part) in SCALE.iter().zip(TscScale::new(tsc_hz).parts()) {
+        word.store(part, Ordering::Relaxed);
+    }
+}
+
+/// Conversion des cycles du TSC en ns posée par [`set_base`] (toujours 0
+/// avant) : exactement `basalte_sched::elapsed_ns`, sans division.
+pub fn scale() -> TscScale {
+    TscScale::from_parts(SCALE.each_ref().map(|w| w.load(Ordering::Relaxed)))
 }
 
 /// Fréquence du TSC posée par [`set_base`] (0 avant).
@@ -44,11 +58,8 @@ pub fn tsc_hz() -> u64 {
 
 /// Nanosecondes depuis l'entrée du noyau.
 pub fn monotonic_ns() -> u64 {
-    basalte_sched::elapsed_ns(
-        START_TSC.load(Ordering::Relaxed),
-        crate::cpu::rdtsc(),
-        TSC_HZ.load(Ordering::Relaxed),
-    )
+    let start = START_TSC.load(Ordering::Relaxed);
+    scale().ns(crate::cpu::rdtsc().saturating_sub(start))
 }
 
 /// Heure UTC en nanosecondes depuis 1970 ; `None` sans heure transmise.
