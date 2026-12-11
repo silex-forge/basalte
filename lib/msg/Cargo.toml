@@ -13,3 +13,6 @@ workspace = true
 
 [dependencies]
 basalte-abi = { path = "../abi" }
+
+[dev-dependencies]
+basalte-interleave = { path = "../interleave" }

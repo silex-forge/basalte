@@ -13,7 +13,7 @@
 //! - Pile de [`INIT_STACK_PAGES`] pages sous une page de garde ; fil
 //!   initial (objet `Thread`) avec `rdi` = 0 (1 avec `selftest-budget` :
 //!   l'`init` de test n'éprouve alors que les budgets de processeur ; 2
-//!   avec `bench` ; 3 avec `selftest-nmi`).
+//!   avec `bench` ; 3 avec `selftest-nmi` ; 4 avec `selftest-irq-storm`).
 //! - Tampon de messages du fil initial : une page sous la page de garde de
 //!   la pile, tenue par le fil, son adresse dans `rsi`.
 //!
@@ -33,7 +33,8 @@ use basalte_uspace::{INIT_STACK_PAGES, init_layout};
 
 use crate::dispatch::{self, Exit};
 
-/// Argument d'`init` (`rdi`) : 0 ; 2 avec `bench` (mesures seules) ; 1 dans
+/// Argument d'`init` (`rdi`) : 0 ; 4 avec `selftest-irq-storm` ; 2 avec
+/// `bench` (mesures seules) ; 1 dans
 /// le scénario `budget` (l'`init`
 /// de test ne fait que l'épreuve des budgets de processeur, seule sur le
 /// banc parce que sa mesure dépend du temps).
@@ -43,6 +44,8 @@ const INIT_ARG: u64 = if cfg!(feature = "selftest-budget") {
     2
 } else if cfg!(feature = "selftest-nmi") {
     3
+} else if cfg!(feature = "selftest-irq-storm") {
+    4
 } else {
     0
 };

@@ -322,7 +322,7 @@ pub extern "sysv64" fn kernel_trap(frame: &mut TrapFrame) {
     if !(&raw const *frame as usize).is_multiple_of(16) {
         panic!("traps: misaligned trap frame (vector {vector})");
     }
-    if interrupt(kind) {
+    if interrupt(vector, kind) {
         return;
     }
     match kind {
@@ -346,33 +346,74 @@ pub extern "sysv64" fn kernel_trap(frame: &mut TrapFrame) {
 }
 
 /// Interruptions de périphérique reçues (vecteurs 33 à 254 en service),
-/// comptées et acquittées : personne ne les reçoit avant `interrupt_bind`
-/// (jalon 1.6).
+/// comptées et acquittées.
 static DEVICE: AtomicU64 = AtomicU64::new(0);
+
+/// Portes des vecteurs (armé, signalé, en attente : `basalte_msg::Gates`),
+/// changées par le gestionnaire sans verrou, par `interrupt_ack` et
+/// `interrupt_bind` sous le verrou du noyau (jalon 1.6).
+pub static GATES: basalte_msg::Gates = basalte_msg::Gates::new();
+
+/// Vecteurs dont la porte a signalé, à livrer par le réveil différé
+/// (`dispatch::serve_interrupts`) sous le verrou du noyau. Cœur 0 (par
+/// cœur au jalon 1.8).
+pub static SERVED: basalte_msg::Served = basalte_msg::Served::new();
 
 /// Interruptions de périphérique reçues depuis le démarrage.
 pub fn device_interrupts() -> u64 {
     DEVICE.load(Ordering::Relaxed)
 }
 
-/// Contrôle du démarrage : une interruption envoyée à soi-même sur le
-/// premier vecteur des périphériques est comptée et acquittée (plus en
-/// service), sans panique ; sinon, panique.
+/// Interruptions de périphérique parasites : reçues sur un vecteur sans
+/// objet lié (jamais lié, ou rendu à la réserve), jamais signalées.
+static STRAY: AtomicU64 = AtomicU64::new(0);
+
+/// Interruptions parasites de périphérique reçues depuis le démarrage.
+pub fn stray_interrupts() -> u64 {
+    STRAY.load(Ordering::Relaxed)
+}
+
+/// Contrôle du démarrage : trois interruptions envoyées à soi-même sur le
+/// premier vecteur des périphériques, chacune comptée et acquittée (plus
+/// en service), sans panique : vecteur libre, parasite et rien de
+/// signalé ; porte armée, vecteur marqué servi ; vecteur rendu à la
+/// réserve par [`KernelMachine`](crate::objects::KernelMachine) (fin d'un
+/// `Interrupt`), de nouveau parasite. Sinon, panique.
 pub fn check_device_interrupt() {
+    use basalte_cap::Machine;
+
+    let v = FIRST_FREE_VECTOR;
+    let expect = |stray: bool, served: [u64; 4]| {
+        let (before, strays) = (device_interrupts(), stray_interrupts());
+        send_to_self(v);
+        if device_interrupts() != before + 1 || apic::in_service(v) {
+            panic!("traps: device interrupt not counted and acknowledged");
+        }
+        if stray_interrupts() != strays + u64::from(stray) || SERVED.take() != served {
+            panic!("traps: interrupt on a free vector not counted stray");
+        }
+    };
+    expect(true, [0; 4]);
+    GATES.reset(v);
+    let mut served = [0; 4];
+    served[usize::from(v / 64)] = 1 << (v % 64);
+    expect(false, served);
+    crate::objects::KernelMachine.free_vector(v);
+    expect(true, [0; 4]);
+}
+
+/// Envoie le vecteur `v` à soi-même et attend qu'il soit servi.
+fn send_to_self(v: u8) {
     use basalte_apic::{reg, self_interrupt};
 
-    let before = device_interrupts();
-    apic::write(reg::ICR, self_interrupt(FIRST_FREE_VECTOR));
+    apic::write(reg::ICR, self_interrupt(v));
     // Livrée au plus tard après le `sti` qui suit sa mise en attente ; un
     // nombre fixe de fenêtres borne l'attente.
     for _ in 0..1000 {
         cpu::serve_pending_interrupts();
-        if !apic::pending(FIRST_FREE_VECTOR) {
+        if !apic::pending(v) {
             break;
         }
-    }
-    if device_interrupts() != before + 1 || apic::in_service(FIRST_FREE_VECTOR) {
-        panic!("traps: device interrupt not counted and acknowledged");
     }
 }
 
@@ -380,9 +421,10 @@ pub fn check_device_interrupt() {
 /// la minuterie, interruption parasite (comptée, sans fin d'interruption,
 /// SDM vol. 3A, 13.9), interruption d'un périphérique (comptée, fin
 /// d'interruption : un détenteur de périphérique qui programme un MSI ou
-/// une broche ne fait pas paniquer le noyau). Faux si ce n'est pas une
-/// interruption servie ici.
-pub fn interrupt(kind: VectorKind) -> bool {
+/// une broche ne fait pas paniquer le noyau ; sa porte décide du signal,
+/// marqué pour le réveil différé, règle du jalon 1.3 : ni verrou ni
+/// allocation ici). Faux si ce n'est pas une interruption servie ici.
+pub fn interrupt(vector: u8, kind: VectorKind) -> bool {
     match kind {
         VectorKind::Timer => timer::tick(),
         VectorKind::Spurious => {
@@ -390,6 +432,15 @@ pub fn interrupt(kind: VectorKind) -> bool {
         }
         VectorKind::Device => {
             DEVICE.fetch_add(1, Ordering::Relaxed);
+            match GATES.fire(vector) {
+                basalte_msg::Fired::Signal => SERVED.mark(vector),
+                basalte_msg::Fired::Held => {}
+                // Vecteur sans objet lié : parasite (en service, il attend
+                // sa fin d'interruption comme les autres).
+                basalte_msg::Fired::Stray => {
+                    STRAY.fetch_add(1, Ordering::Relaxed);
+                }
+            }
             apic::end_of_interrupt();
         }
         _ => return false,

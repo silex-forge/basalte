@@ -17,16 +17,13 @@ pub const REV_FILE: &str = "galet.rev";
 
 /// Dépôt git de Galet, quand ni `BASALTE_GALET_SOURCE` ni le dépôt frère
 /// `../galet` ne sont là.
-pub const URL: &str = "ssh://git@github.com/yrbane/galet.git";
+pub const URL: &str = "https://github.com/silex-forge/galet.git";
 
 /// Variable d'environnement : dépôt git d'où cloner Galet.
 pub const ENV_SOURCE: &str = "BASALTE_GALET_SOURCE";
 
 /// Paquet du chargeur dans le dépôt de Galet.
 pub const PACKAGE: &str = "galet";
-
-/// Dépôt d'où Galet prend les crates `basalte-*` (ses dépendances git).
-pub const BASALTE_URL: &str = "ssh://git@github.com/yrbane/basalte.git";
 
 /// Révision de Galet d'après le contenu de `galet.rev` : 40 chiffres
 /// hexadécimaux, blancs autour ignorés.
@@ -93,11 +90,13 @@ pub fn local_manifest(manifest: &str, root: &Path) -> String {
 }
 
 /// Crates du `Cargo.lock` de Galet `lock` pas encore remplacées par
-/// celles de cet arbre : encore prises du dépôt git de Basalte, ou rangées
+/// celles de cet arbre : encore prises d'un dépôt git (quelle que soit son
+/// adresse : `ssh://…/yrbane/…` jusqu'à Galet 0.1.1, `https://…/silex-forge/…`
+/// depuis), ou rangées
 /// sous `[[patch.unused]]` (verrou d'avant 0.5.24), ou verrouillées à une
 /// autre version que `version`, celle de cet arbre.
 pub fn unpatched(lock: &str, version: &str) -> Vec<String> {
-    let git = format!("source = \"git+{BASALTE_URL}");
+    let git = "source = \"git+";
     let current = format!("version = \"{version}\"");
     lock.split("\n[[")
         .filter_map(|block| {
@@ -106,7 +105,7 @@ pub fn unpatched(lock: &str, version: &str) -> Vec<String> {
                 .find_map(|l| l.strip_prefix("name = \"basalte-"))?
                 .trim_end_matches('"');
             let stale = block.starts_with("patch.unused]]")
-                || block.lines().any(|l| l.starts_with(&git))
+                || block.lines().any(|l| l.starts_with(git))
                 || !block.lines().any(|l| l == current);
             stale.then(|| format!("basalte-{name}"))
         })
@@ -249,16 +248,22 @@ mod tests {
         // révision épinglée par Galet (0.5.14) et rangeait les crates de cet
         // arbre (0.5.16) sous `[[patch.unused]]` : Galet était construit
         // avec l'ancien protocole, sur un simple avertissement.
-        let git = format!("git+{BASALTE_URL}?rev=2a26#2a26");
+        // Les deux adresses de Basalte : SSH (Galet 0.1.1) et HTTPS (0.1.2).
+        let git = "git+ssh://git@github.com/yrbane/basalte.git?rev=2a26#2a26";
+        let https = "git+https://github.com/silex-forge/basalte.git?rev=2a26#2a26";
         let lock = format!(
             "version = 4\n\n\
              [[package]]\nname = \"basalte-arch\"\nversion = \"0.5.14\"\nsource = \"{git}\"\n\n\
+             [[package]]\nname = \"basalte-paging\"\nversion = \"0.5.16\"\nsource = \"{https}\"\n\n\
              [[package]]\nname = \"basalte-elf\"\nversion = \"0.5.16\"\n\n\
              [[package]]\nname = \"uefi\"\nversion = \"0.36.1\"\n\
              source = \"registry+https://github.com/rust-lang/crates.io-index\"\n\n\
              [[patch.unused]]\nname = \"basalte-tsc\"\nversion = \"0.5.16\"\n"
         );
-        assert_eq!(unpatched(&lock, "0.5.16"), ["basalte-arch", "basalte-tsc"]);
+        assert_eq!(
+            unpatched(&lock, "0.5.16"),
+            ["basalte-arch", "basalte-paging", "basalte-tsc"]
+        );
         let patched = "[[package]]\nname = \"basalte-arch\"\nversion = \"0.5.16\"\n\n\
                        [[package]]\nname = \"galet\"\nversion = \"0.1.0\"\n";
         assert!(unpatched(patched, "0.5.16").is_empty());

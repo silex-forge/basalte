@@ -2,7 +2,7 @@ Basalte
 Copyright (c) les auteurs de Basalte — MIT OR Apache-2.0
 (voir LICENSE-MIT et LICENSE-APACHE)
 
-Basalte est le noyau du système Silex (https://github.com/yrbane/silex).
+Basalte est le noyau du système Silex (https://github.com/silex-forge/silex).
 
 Ce dépôt ne contient aucune ressource tierce. Les ressources tierces de
 la conception du bureau (icônes, polices) sont dans le dépôt Silex, avec

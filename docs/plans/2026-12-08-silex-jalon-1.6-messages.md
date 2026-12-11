@@ -318,6 +318,29 @@ table de poignées pour un transfert, débitée au receveur.
   0x83F, en x2APIC ; `ICR` avec le raccourci « soi-même » en xAPIC).
   C'est l'« interruption déclenchée par logiciel » de 4.2.
 
+**Réalisé (0.5.25, tâche 5) — écarts.** (1) **Porte à un mot** au lieu des
+deux atomiques : l'explorateur trouve une interruption perdue avec deux
+atomiques même en cohérence séquentielle (le gestionnaire lit `armé`
+faux ; `interrupt_ack` le remet vrai et lit `en attente` encore faux ;
+le gestionnaire lève `en attente` : personne ne la livre), dans les deux
+ordres d'écriture ; un mot à trois états (armée, signalée, en attente)
+changé par compare-échange (`basalte_msg::Gates`) ne la perd pas, prouvé
+en SC et en TSO. Un quatrième état, **libre**, sert l'obligation du
+jalon 1.6 écrite en 6.3 : vecteur sans objet lié (jamais lié, ou rendu
+à la réserve, `Machine::free_vector`), interruption comptée parasite,
+jamais signalée ; masquer la source avant de fermer revient au pilote,
+seul à tenir la configuration PCI (étape 2). (2) `interrupt_trigger`
+passe par l'ICR avec le raccourci « soi » dans les deux modes de l'APIC
+(le registre `SELF IPI` n'apporte rien ici) et prend un second argument :
+0, aussitôt (reçue à la sortie vers l'anneau 3) ; 1, au prochain repos
+du cœur (reçue dans l'anneau 0), seul moyen d'éprouver le réveil différé
+de l'élection. (3) Réveil différé servi en deux endroits, sortie d'une
+interruption de périphérique venue de l'anneau 3 et chaque tour de
+l'élection ; le battement n'en sert pas (le noyau ne prend
+d'interruption que dans l'anneau 3, au repos ou dans la fenêtre de
+l'élection). (4) Modèles à trois interruptions, deux sous Miri (même
+chemins, l'exploration à trois dépasse dix minutes sous Miri).
+
 ### Révocation par étiquette (N15)
 
 `endpoint_revoke(ep, masque, valeur)` (`MANAGE`) parcourt la liste des

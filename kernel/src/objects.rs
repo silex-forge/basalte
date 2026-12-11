@@ -111,6 +111,10 @@ impl Machine for KernelMachine {
         context::forget_area(area);
     }
 
+    fn free_vector(&mut self, vector: u8) {
+        crate::trap::GATES.free(vector);
+    }
+
     fn user_view_top(&self) -> Option<u64> {
         entry::user_view_top()
     }

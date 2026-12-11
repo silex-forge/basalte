@@ -135,6 +135,8 @@ jobs:
             command: 'cargo +$MIRI_TOOLCHAIN miri test --locked --target-dir target -p basalte-frame-alloc'
           - name: miri-heap
             command: 'cargo +$MIRI_TOOLCHAIN miri test --locked --target-dir target -p basalte-heap'
+          - name: miri-interleave
+            command: 'cargo +$MIRI_TOOLCHAIN miri test --locked --target-dir target -p basalte-interleave'
           - name: miri-memobj
             command: 'cargo +$MIRI_TOOLCHAIN miri test --locked --target-dir target -p basalte-memobj'
           - name: miri-msg
@@ -214,8 +216,8 @@ jobs:
       - name: Galet joignable
         id: galet
         run: |
-          if git ls-remote https://github.com/yrbane/galet.git >/dev/null 2>&1; then
-            echo "BASALTE_GALET_SOURCE=https://github.com/yrbane/galet.git" >> "$GITHUB_ENV"
+          if git ls-remote https://github.com/silex-forge/galet.git >/dev/null 2>&1; then
+            echo "BASALTE_GALET_SOURCE=https://github.com/silex-forge/galet.git" >> "$GITHUB_ENV"
             echo "reachable=true" >> "$GITHUB_OUTPUT"
           else
             echo "::warning::Galet injoignable (dépôt retiré ou panne de GitHub) : scénarios QEMU et cargo xtask dist sautés"

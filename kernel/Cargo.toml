@@ -83,6 +83,10 @@ selftest-budget = ["test-build"]
 # l'anneau 3 avec `AC` levé, l'hôte envoie une NMI par le moniteur de QEMU ;
 # la NMI venue de l'anneau 3 est décrite puis reprise au lieu de paniquer.
 selftest-nmi = ["test-build"]
+# `init` reçoit `rdi` = 4 (scénario `irq-storm`) : un fil déclenche 10 000
+# interruptions d'un vecteur lié à une notification sans attendre ; le fil
+# principal attend, vérifie et acquitte chaque signal (jalon 1.6).
+selftest-irq-storm = ["test-build"]
 # Mesures (scénarios `bench`, `bench-kpti`, `bench-flat`) : ligne `spec:
 # cost …` (1 000 fois chaque primitive) ; `init` reçoit `rdi` = 2 et ne
 # fait que mesurer l'appel nul et les changements de fil et de processus.
@@ -107,6 +111,7 @@ debug-syscalls = ["test-build"]
 basalte-abi = { path = "../lib/abi" }
 basalte-acpi = { path = "../lib/acpi" }
 basalte-apic = { path = "../lib/apic" }
+basalte-msg = { path = "../lib/msg" }
 basalte-arch = { path = "../lib/arch" }
 basalte-boot-info = { path = "../lib/boot-info" }
 basalte-bootimg = { path = "../lib/bootimg" }

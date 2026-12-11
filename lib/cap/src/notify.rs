@@ -151,7 +151,9 @@ impl<M: Machine> Kernel<M> {
 
     /// Ajoute `bits` à la notification `n` et réveille son premier fil en
     /// attente d'un processus vivant, s'il y en a un et si des bits sont
-    /// présents. Un fil en tête d'un processus qui meurt (pas encore atteint
+    /// présents : d'abord le premier receveur en file de l'`Endpoint` liée
+    /// (il reçoit `NOTIFICATION` et les bits, jalon 1.6), sinon le premier
+    /// fil en `wait`. Un fil en tête d'un processus qui meurt (pas encore atteint
     /// par son démontage) ne reçoit rien : il sort de l'attente sans bits et
     /// sera fini à l'élection. Au plus [`SIGNAL_SKIP`] sautés par appel ;
     /// au-delà, les bits restent dans la notification, et chaque fil qui
@@ -165,23 +167,39 @@ impl<M: Machine> Kernel<M> {
         self.w(n + N_BITS, 0);
         let mut skipped = 0;
         loop {
-            let t = self.r(n + N_HEAD);
+            let ep = self.r(n + N_BOUND);
+            let r = if ep == 0 {
+                0
+            } else {
+                self.queues_of(ep).receivers.head
+            };
+            let t = if r != 0 { r } else { self.r(n + N_HEAD) };
             if t == 0 || all == 0 {
                 self.w(n + N_BITS, all);
                 return;
             }
-            if self.state(self.r(t + T_PROCESS)) < basalte_abi::PROCESS_DYING {
-                self.end_wait(cpu, t, SUCCESS, all);
-                return;
-            }
-            if skipped == SIGNAL_SKIP {
-                self.w(n + N_BITS, all);
+            let live = self.state(self.r(t + T_PROCESS)) < basalte_abi::PROCESS_DYING;
+            if live || skipped == SIGNAL_SKIP {
+                if live && r != 0 {
+                    self.notify_receiver(cpu, r, all);
+                } else if live {
+                    self.end_wait(cpu, t, SUCCESS, all);
+                } else {
+                    self.w(n + N_BITS, all);
+                }
                 return;
             }
             skipped += 1;
             // Sa notification est tenue par l'appelant de `signal` (poignée,
             // ou processus qui signale sa fin) : la sortie ne la rend pas.
-            self.end_wait(cpu, t, SUCCESS, 0);
+            // Un receveur sort de la file de l'`Endpoint` sans repasser les
+            // bits (ils sont tenus ici).
+            if r != 0 {
+                self.leave_endpoint(cpu, r);
+                self.wake_with(cpu, r, SUCCESS, 0);
+            } else {
+                self.end_wait(cpu, t, SUCCESS, 0);
+            }
         }
     }
 
@@ -199,6 +217,10 @@ impl<M: Machine> Kernel<M> {
         let n = self
             .find_as(caller, h, ObjectType::Notification, Rights::RECEIVE)?
             .object;
+        // Liée, elle ne se reçoit que par `receive` sur son `Endpoint`.
+        if self.r(n + N_BOUND) != 0 {
+            return Err(Error::BadState);
+        }
         let bits = self.r(n + N_BITS);
         if bits != 0 {
             self.w(n + N_BITS, 0);
@@ -310,8 +332,19 @@ impl<M: Machine> Kernel<M> {
     /// sont repassés (un signal borné, sans récursion : `signal` tient les
     /// bits hors de la notification pendant ses sauts).
     pub(crate) fn unwait(&mut self, cpu: usize, t: u64) {
-        if self.r(t + T_EP_WAIT) != 0 {
+        let ep = self.r(t + T_EP_WAIT);
+        if ep != 0 {
+            // Un receveur qui sort (échéance, démontage, fin) repasse au
+            // suivant les bits gardés de la notification liée, comme un fil
+            // en `wait`.
+            let receiving = self.r(t + T_EP_CALLING) == 0;
+            self.hold(ep);
             self.leave_endpoint(cpu, t);
+            let n = self.r(ep + E_NOTIF);
+            if receiving && n != 0 && self.r(n + N_BITS) != 0 {
+                self.signal(cpu, n, 0);
+            }
+            self.release(ep);
             return;
         }
         if self.r(t + T_SERVER) != 0 {

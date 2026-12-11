@@ -433,3 +433,64 @@ fn a_bound_notification_comes_before_queued_calls() {
     assert_eq!(pending(0, true), Pending::Call);
     assert_eq!(pending(0, false), Pending::Nothing);
 }
+
+// ---- Interruptions : porte d'un vecteur ----
+
+#[test]
+fn an_armed_gate_signals_once_then_keeps_one_interrupt_pending() {
+    assert_eq!(gate_fire(GATE_ARMED), (GATE_SIGNALED, true));
+    assert_eq!(gate_fire(GATE_SIGNALED), (GATE_PENDING, false));
+    assert_eq!(gate_fire(GATE_PENDING), (GATE_PENDING, false));
+}
+
+#[test]
+fn an_ack_rearms_or_signals_the_pending_interrupt_at_once() {
+    assert_eq!(gate_ack(GATE_SIGNALED), (GATE_ARMED, false));
+    assert_eq!(gate_ack(GATE_PENDING), (GATE_SIGNALED, true));
+    // Acquittement sans signal reçu : rien ne change.
+    assert_eq!(gate_ack(GATE_ARMED), (GATE_ARMED, false));
+}
+
+#[test]
+fn a_free_gate_never_signals_and_stays_free() {
+    assert_eq!(gate_fire(GATE_FREE), (GATE_FREE, false));
+    assert_eq!(gate_ack(GATE_FREE), (GATE_FREE, false));
+}
+
+#[test]
+fn gates_follow_their_transitions_vector_by_vector() {
+    let gates = Gates::new();
+    // Vecteur sans objet lié : parasite, rien à signaler.
+    assert_eq!(gates.fire(7), Fired::Stray);
+    assert_eq!(gates.fire(7), Fired::Stray);
+    gates.reset(7);
+    gates.reset(255);
+    assert_eq!(gates.fire(7), Fired::Signal);
+    assert_eq!(gates.fire(7), Fired::Held);
+    assert_eq!(gates.fire(7), Fired::Held);
+    // Un autre vecteur ne voit rien de celui-ci.
+    assert_eq!(gates.fire(255), Fired::Signal);
+    assert!(gates.ack(7));
+    assert!(!gates.ack(7));
+    assert_eq!(gates.fire(7), Fired::Signal);
+    // Une porte remise à neuf (vecteur repris par un autre objet) est armée.
+    gates.reset(7);
+    assert_eq!(gates.fire(7), Fired::Signal);
+    // Vecteur rendu à la réserve : de nouveau parasite, même en attente.
+    assert_eq!(gates.fire(7), Fired::Held);
+    gates.free(7);
+    assert_eq!(gates.fire(7), Fired::Stray);
+    assert!(!gates.ack(7));
+    assert_eq!(gates.fire(255), Fired::Held);
+}
+
+#[test]
+fn served_vectors_are_taken_once_each() {
+    let served = Served::new();
+    assert_eq!(served.take(), [0; 4]);
+    for v in [0, 63, 64, 200, 255, 64] {
+        served.mark(v);
+    }
+    assert_eq!(served.take(), [1 | 1 << 63, 1, 0, 1 << 8 | 1 << 63]);
+    assert_eq!(served.take(), [0; 4]);
+}

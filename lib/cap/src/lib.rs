@@ -76,6 +76,13 @@ pub trait Machine: PhysMem + FrameSource + IndexClamp {
     /// meurt).
     fn forget_thread_state(&mut self, area: u64);
 
+    /// Le vecteur `vector` revient à la réserve (fin de son `Interrupt`) :
+    /// ses interruptions suivantes sont parasites, jamais signalées, jusqu'à
+    /// sa prochaine liaison (obligation du jalon 1.6, conception 6.3).
+    /// Masquer la source (MSI, MSI-X) avant de fermer revient à son pilote,
+    /// seul à tenir la configuration PCI.
+    fn free_vector(&mut self, vector: u8);
+
     /// Entrée 511 de la vue utilisateur de chaque espace (arbre commun des
     /// points d'entrée) si les tables du noyau sont isolées ; `None` sinon.
     /// Isolées, la racine d'un espace est une paire de pages alignée sur
@@ -267,10 +274,15 @@ pub mod layout {
     pub const MAP_ACCESS: u64 = 56;
     pub const MAP_SIZE: u64 = 64;
 
-    // `Interrupt` : vecteur et cœur (un vecteur) ; genre de la racine.
+    // `Interrupt` : vecteur (bits 0 à 7) et cœur (bits 8 et au-delà) d'un
+    // vecteur, dans un mot (l'objet tient dans 64 octets) ; genre de la
+    // racine.
     pub const I_VECTOR: u64 = 40;
-    pub const I_CPU: u64 = 48;
-    pub const I_SIZE: u64 = 56;
+    /// Notification liée par `interrupt_bind` (tenue : une référence) et
+    /// bits qu'elle reçoit à chaque signal (jalon 1.6).
+    pub const I_NOTIF: u64 = 48;
+    pub const I_BITS: u64 = 56;
+    pub const I_SIZE: u64 = 64;
     pub const KIND_INTERRUPT_ROOT: u64 = 1;
 
     // `Endpoint` : nombre de détenteurs de `RECEIVE` (jalon 1.6).
@@ -284,7 +296,10 @@ pub mod layout {
     /// dont la dernière poignée `RECEIVE` est fermée, appelants en file à
     /// congédier (`PeerClosed`, cas (b)).
     pub const E_CLOSE_NEXT: u64 = 80;
-    pub const E_SIZE: u64 = 88;
+    /// Notification liée (`notification_bind`, jalon 1.6), sans référence :
+    /// la fin de l'une délie l'autre.
+    pub const E_NOTIF: u64 = 88;
+    pub const E_SIZE: u64 = 96;
 
     // `Thread` : processus tenu, base de `FS`, zone XSAVE (adresse
     // physique, payée par le processus), puis la `TrapFrame` (176 octets)
@@ -368,7 +383,9 @@ pub mod layout {
     pub const N_BITS: u64 = 40;
     pub const N_HEAD: u64 = 48;
     pub const N_TAIL: u64 = 56;
-    pub const N_SIZE: u64 = 64;
+    /// `Endpoint` liée (`notification_bind`, jalon 1.6), sans référence.
+    pub const N_BOUND: u64 = 64;
+    pub const N_SIZE: u64 = 72;
 
     // Case d'une table de poignées (64 octets).
     pub const S_OBJECT: u64 = 0;
@@ -448,6 +465,9 @@ pub struct Kernel<M> {
     pub(crate) vectors: interrupt::Vectors,
     /// Prochain vecteur essayé : la réserve est parcourue en tournant.
     pub(crate) next_vector: u8,
+    /// Objet `Interrupt` lié de chaque vecteur (`interrupt_bind`), 0 sinon :
+    /// la livraison différée d'un vecteur servi le trouve sans parcours.
+    pub(crate) bound_vectors: [u64; 256],
     /// Identifiant APIC du cœur 0 (les autres cœurs : jalon 1.8).
     pub(crate) apic_id: u32,
     /// Objet `Arena` racine (0 : pas d'arène) : une dérivation depuis lui
@@ -541,6 +561,7 @@ impl<M: Machine> Kernel<M> {
             exclusions: Exclusions::new(),
             vectors: interrupt::NO_VECTOR,
             next_vector: 0,
+            bound_vectors: [0; 256],
             apic_id: 0,
             arena: 0,
             outstanding: 0,
@@ -878,6 +899,10 @@ impl<M: Machine> Kernel<M> {
             Some(ObjectType::Process) => self.end_process(obj, unreachable),
             Some(ObjectType::Memory) if unreachable => self.end_memory(obj),
             Some(ObjectType::Interrupt) if unreachable => self.end_interrupt(obj),
+            Some(ObjectType::Endpoint | ObjectType::Notification) if unreachable => {
+                self.unbind(obj);
+                self.free_record(obj);
+            }
             Some(ObjectType::Thread) if unreachable => self.end_thread(obj),
             Some(_) if unreachable => self.free_record(obj),
             _ => {}

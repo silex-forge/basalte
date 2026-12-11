@@ -11,7 +11,7 @@ multi-fil, publication), puis au fil du travail du noyau
 > par l'utilisateur garde le nom Silex (menu de démarrage, dossier
 > `\silex\` de la partition EFI, bannière du noyau). Les documents des
 > étapes 2 à 7 et la charte du bureau sont dans le dépôt Silex
-> (https://github.com/yrbane/silex), `docs/design/`.
+> (https://github.com/silex-forge/silex), `docs/design/`.
 
 ## 1. Intention
 

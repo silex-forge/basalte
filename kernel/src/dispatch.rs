@@ -16,7 +16,8 @@
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use basalte_abi::{
-    ACCESS_EXECUTE, ACCESS_READ, ACCESS_WRITE, Error, IndexClamp, SUCCESS, Syscall, ThreadSpec,
+    ACCESS_EXECUTE, ACCESS_READ, ACCESS_WRITE, Error, INFO_NOTIFICATION as NOTIFICATION_INFO,
+    IndexClamp, SUCCESS, Syscall, ThreadSpec,
 };
 use basalte_boot_info::PHYS_OFFSET;
 use basalte_cap::{
@@ -108,7 +109,8 @@ pub fn user_entry(frame: *mut TrapFrame) -> ! {
     let f = unsafe { &mut *frame };
     #[cfg(feature = "bench-trace")]
     crate::bench::trace::begin(f.vector == SYSCALL_VECTOR, f.rax);
-    let interrupted = f.vector < 256 && trap::interrupt(trap::kind_of(f.vector as u8));
+    let interrupted =
+        f.vector < 256 && trap::interrupt(f.vector as u8, trap::kind_of(f.vector as u8));
     if CURRENT.lock().is_none() {
         usertest::entered(f, interrupted)
     }
@@ -116,7 +118,7 @@ pub fn user_entry(frame: *mut TrapFrame) -> ! {
         if f.vector == u64::from(TIMER_VECTOR) {
             tick(f)
         }
-        resume(f)
+        device(f)
     }
     ensure_alive();
     if f.vector == SYSCALL_VECTOR {
@@ -199,9 +201,73 @@ fn finish(exit: Exit) -> ! {
     entry::return_to_kernel(0)
 }
 
+/// Réveil différé (jalon 1.6) : les vecteurs que le gestionnaire a marqués
+/// servis sont livrés à leur notification, sous le verrou du noyau (le
+/// gestionnaire n'en prend aucun). Appelé à la sortie d'une interruption
+/// de périphérique venue de l'anneau 3 et à chaque tour de l'élection
+/// (interruption reçue pendant le repos du cœur ou dans la fenêtre entre
+/// deux tours).
+fn serve_interrupts(k: &mut Kernel<KernelMachine>) {
+    for (word, mut bits) in trap::SERVED.take().into_iter().enumerate() {
+        while bits != 0 {
+            let v = (word * 64) as u32 + bits.trailing_zeros();
+            bits &= bits - 1;
+            k.interrupt_fired(CPU, v as u8);
+        }
+    }
+}
+
+/// Interruption de périphérique (ou parasite) venue de l'anneau 3 : réveil
+/// différé, puis le fil courant reprend, ou cède à un fil réveillé plus
+/// urgent.
+fn device(f: &mut TrapFrame) -> ! {
+    let mut guard = objects::KERNEL.lock();
+    let k = guard.as_mut().expect("entry: kernel not initialised");
+    serve_interrupts(k);
+    continue_current(guard, f)
+}
+
+/// Le fil courant, servi, reprend avec `f` ; ou finit si son processus
+/// meurt ; ou cède si un réveil a rendu prêt un fil plus urgent ou si son
+/// groupe est épuisé.
+fn continue_current(mut guard: Guard, f: &mut TrapFrame) -> ! {
+    let k = guard.as_mut().expect("entry: kernel not initialised");
+    let after = {
+        let current = CURRENT.lock();
+        k.thread_after_call(CPU, current.as_ref().expect("entry: no current thread"))
+    };
+    match after {
+        // Le processus de l'appelant meurt (`process_kill` ou
+        // `object_destroy` de lui-même) : le fil courant ne reprend pas (son
+        // espace est retiré). Un ancêtre tué ne tue l'appelant qu'au fil de
+        // son démontage (`thread_pick` ne l'élit plus).
+        AfterCall::End => {
+            let t = CURRENT.lock().take().expect("entry: no current thread");
+            context::forget();
+            k.thread_finished(t);
+            run_next(guard)
+        }
+        // Un réveil a rendu prêt un fil plus prioritaire (`need_resched`) :
+        // le fil courant cède, son résultat déjà dans son cadre.
+        AfterCall::Yield => {
+            let t = CURRENT.lock().take().expect("entry: no current thread");
+            k.thread_ready(CPU, t);
+            run_next(guard)
+        }
+        AfterCall::Resume => {
+            drop(guard);
+            trace_mark!(After);
+            resume(f)
+        }
+    }
+}
+
 /// Battement venu de l'anneau 3 : échéances et un pas du démontage
 /// servis ; le fil courant cède s'il est dû (tourniquet, budget épuisé,
-/// processus mourant), sinon reprend.
+/// processus mourant), sinon reprend. (Aucun vecteur servi n'attend ici :
+/// le noyau ne prend d'interruption que dans l'anneau 3, servie à sa
+/// sortie, et au repos ou dans la fenêtre de l'élection, servie par son
+/// tour suivant.)
 fn tick(f: &mut TrapFrame) -> ! {
     let mut guard = objects::KERNEL.lock();
     let k = guard.as_mut().expect("entry: kernel not initialised");
@@ -244,6 +310,18 @@ static IDLE_TIMER_WAKES: AtomicU64 = AtomicU64::new(0);
 /// tenu. Un battement servi pendant l'attente est compté.
 fn idle() {
     context::park();
+    // `interrupt_trigger(irq, 1)` : l'interruption part maintenant, prise
+    // par `wait_for_interrupt` dans l'anneau 0.
+    #[cfg(feature = "debug-syscalls")]
+    {
+        let armed = AT_REST.swap(0, Ordering::Relaxed);
+        if armed & REST_ARMED != 0 {
+            crate::apic::write(
+                basalte_apic::reg::ICR,
+                basalte_apic::self_interrupt(armed as u8),
+            );
+        }
+    }
     let start = cpu::rdtsc();
     let ticks = timer::ticks();
     cpu::wait_for_interrupt();
@@ -252,6 +330,13 @@ fn idle() {
         IDLE_TIMER_WAKES.fetch_add(1, Ordering::Relaxed);
     }
 }
+
+/// Vecteur à déclencher au prochain repos du cœur (`interrupt_trigger`,
+/// `rsi` = 1), marqué par [`REST_ARMED`] ; 0 : aucun.
+#[cfg(feature = "debug-syscalls")]
+static AT_REST: AtomicU64 = AtomicU64::new(0);
+#[cfg(feature = "debug-syscalls")]
+const REST_ARMED: u64 = 1 << 8;
 
 /// Le cœur s'est déjà reposé sans fil prêt ni échéance.
 static RESTED: AtomicBool = AtomicBool::new(false);
@@ -276,6 +361,7 @@ fn run_next(mut guard: Guard) -> ! {
     crate::bench::trace::slow();
     let next = loop {
         let k = guard.as_mut().expect("entry: kernel not initialised");
+        serve_interrupts(k);
         let more = k.serve_tick(CPU, now_tick());
         if let Some(next) = k.thread_pick(CPU) {
             break next;
@@ -555,6 +641,12 @@ fn syscall(f: &mut TrapFrame) -> ! {
                     again = true;
                     Ok(0)
                 }
+                // Réveil par la notification liée : `NOTIFICATION` seul, les
+                // bits dans `rdi`.
+                Ok(Received::Notification(bits)) => {
+                    (f.rsi, f.rdx, f.r10, f.r8, f.r9) = (NOTIFICATION_INFO, 0, 0, 0, 0);
+                    Ok(bits)
+                }
                 Err(e) => Err(e),
             }
         }
@@ -590,18 +682,47 @@ fn syscall(f: &mut TrapFrame) -> ! {
                     address
                 })
         }
-        // Appels des jalons suivants (conception, 4.4) : révocation et
-        // liaisons (1.6, tâches suivantes), affinité (1.8). Liste fermée : un appel ajouté à
+        Some(Syscall::NotificationBind) => {
+            k.sys_notification_bind(&caller, f.rdi, f.rsi).map(|()| 0)
+        }
+        // Liaison d'un vecteur : sa porte remise à neuf, armée (rien de son
+        // ancien détenteur ne passe au nouveau).
+        Some(Syscall::InterruptBind) => {
+            k.sys_interrupt_bind(&caller, f.rdi, f.rsi, f.rdx).map(|v| {
+                trap::GATES.reset(v);
+                0
+            })
+        }
+        // Acquittement : porte réarmée ; une interruption qui attendait est
+        // signalée aussitôt, sous le verrou.
+        Some(Syscall::InterruptAck) => k.sys_interrupt_ack(&caller, f.rdi).map(|v| {
+            if trap::GATES.ack(v) {
+                k.interrupt_fired(CPU, v);
+            }
+            0
+        }),
+        // Appels des jalons suivants (conception, 4.4) : révocation (1.6,
+        // tâche 6), affinité (1.8). Liste fermée : un appel ajouté à
         // `basalte-abi` ne compile pas tant qu'il n'est pas rangé ici ou servi.
-        Some(
-            Syscall::ProcessSetCpus
-            | Syscall::EndpointRevoke
-            | Syscall::NotificationBind
-            | Syscall::InterruptBind
-            | Syscall::InterruptAck,
-        ) => Err(Error::NotSupported),
+        Some(Syscall::ProcessSetCpus | Syscall::EndpointRevoke) => Err(Error::NotSupported),
+        // Interruption envoyée à soi-même sur le vecteur (raccourci « soi »
+        // de l'ICR, en xAPIC comme en x2APIC) : `rsi` = 0, aussitôt, reçue à
+        // la sortie vers l'anneau 3 ; `rsi` = 1, au prochain repos du cœur,
+        // reçue dans l'anneau 0 (seul moyen d'éprouver le réveil différé
+        // de l'élection, celui des vrais périphériques qui interrompent le
+        // repos).
         #[cfg(feature = "debug-syscalls")]
-        Some(Syscall::InterruptTrigger) => Err(Error::NotSupported),
+        Some(Syscall::InterruptTrigger) => match f.rsi {
+            0 | 1 => k.sys_interrupt_trigger(&caller, f.rdi).map(|v| {
+                if f.rsi == 0 {
+                    crate::apic::write(basalte_apic::reg::ICR, basalte_apic::self_interrupt(v));
+                } else {
+                    AT_REST.store(REST_ARMED | u64::from(v), Ordering::Relaxed);
+                }
+                0
+            }),
+            _ => Err(Error::InvalidArgument),
+        },
         #[cfg(not(feature = "debug-syscalls"))]
         Some(Syscall::InterruptTrigger) => Err(Error::UnknownSyscall),
         None => Err(Error::UnknownSyscall),
@@ -623,32 +744,8 @@ fn syscall(f: &mut TrapFrame) -> ! {
             Err(e) => (e.code(), 0),
         };
     }
-    let after = k.thread_after_call(CPU, current.as_ref().expect("entry: no current thread"));
     drop(current);
-    match after {
-        // Le processus de l'appelant meurt (`process_kill` ou
-        // `object_destroy` de lui-même) : le fil courant ne reprend pas (son
-        // espace est retiré). Un ancêtre tué ne tue l'appelant qu'au fil de
-        // son démontage (`thread_pick` ne l'élit plus).
-        AfterCall::End => {
-            let t = CURRENT.lock().take().expect("entry: no current thread");
-            context::forget();
-            k.thread_finished(t);
-            run_next(guard)
-        }
-        // Un réveil a rendu prêt un fil plus prioritaire (`need_resched`) :
-        // le fil courant cède, son résultat déjà dans son cadre.
-        AfterCall::Yield => {
-            let t = CURRENT.lock().take().expect("entry: no current thread");
-            k.thread_ready(CPU, t);
-            run_next(guard)
-        }
-        AfterCall::Resume => {
-            drop(guard);
-            trace_mark!(After);
-            resume(f)
-        }
-    }
+    continue_current(guard, f)
 }
 
 /// Un fil n'entre depuis l'anneau 3 (appel, exception) que si son

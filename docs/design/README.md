@@ -14,7 +14,7 @@ deux s'opposent, la première l'emporte et la décision le dit.
 Dans le dépôt Basalte (le noyau), cet index est gardé pour ses décisions
 transversales et pour les ajouts au noyau (N1 à N19) que les étapes 2 à 7
 demandent ; les documents d'étape eux-mêmes et la charte du bureau sont
-dans le dépôt Silex (https://github.com/yrbane/silex), `docs/design/`.
+dans le dépôt Silex (https://github.com/silex-forge/silex), `docs/design/`.
 
 ## 1. Documents
 

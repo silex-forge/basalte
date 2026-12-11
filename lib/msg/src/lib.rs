@@ -10,6 +10,8 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
+use core::sync::atomic::{AtomicU64, Ordering};
+
 use basalte_abi::{
     BUFFER_DEADLINE, BUFFER_HANDLES, BUFFER_RIGHTS, Error, INFO_DEADLINE, INFO_NOTIFICATION,
     MESSAGE_MAX_BYTES, MESSAGE_MAX_HANDLES, Rights,
@@ -386,5 +388,146 @@ pub const fn pending(bound_bits: u64, caller_queued: bool) -> Pending {
     }
 }
 
+// ---- Interruptions : porte d'un vecteur ----
+//
+// Le gestionnaire d'une interruption ne prend ni verrou ni allocation
+// (règle du jalon 1.3) : il ne touche qu'à la porte de son vecteur, un mot
+// à trois états changé par compare-échange, et au masque des vecteurs
+// servis du cœur. Le réveil des fils est différé à la sortie de
+// l'interruption, sous le verrou du noyau.
+//
+// Écart au plan (prouvé par les modèles de `models.rs`) : le protocole à
+// deux atomiques (« armé », « en attente ») perd une interruption quand le
+// gestionnaire et `interrupt_ack` se croisent sur deux cœurs, même en
+// cohérence séquentielle ; un seul mot ne le peut pas.
+
+/// Porte armée : la prochaine interruption est signalée.
+pub const GATE_ARMED: u64 = 0;
+/// Signal fait, pas encore acquitté.
+pub const GATE_SIGNALED: u64 = 1;
+/// Signal fait, et au moins une interruption reçue depuis : signalée dès
+/// l'acquittement (les interruptions reçues entre deux acquittements se
+/// fondent en une).
+pub const GATE_PENDING: u64 = 2;
+/// Vecteur sans objet lié (jamais lié, ou rendu à la réserve) : ses
+/// interruptions sont parasites, jamais signalées (obligation du jalon 1.6,
+/// conception 6.3).
+pub const GATE_FREE: u64 = 3;
+
+/// Ce que le gestionnaire fait d'une interruption reçue ([`Gates::fire`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fired {
+    /// Porte armée : à signaler (réveil différé).
+    Signal,
+    /// Signal déjà fait : retenue jusqu'à l'acquittement.
+    Held,
+    /// Vecteur libre : interruption parasite, comptée comme telle.
+    Stray,
+}
+
+/// Interruption reçue par une porte dans l'état `state` : nouvel état, et
+/// vrai s'il faut signaler.
+pub const fn gate_fire(state: u64) -> (u64, bool) {
+    match state {
+        GATE_ARMED => (GATE_SIGNALED, true),
+        GATE_FREE => (GATE_FREE, false),
+        _ => (GATE_PENDING, false),
+    }
+}
+
+/// `interrupt_ack` sur une porte dans l'état `state` : nouvel état, et vrai
+/// s'il faut signaler aussitôt (une interruption attendait).
+pub const fn gate_ack(state: u64) -> (u64, bool) {
+    match state {
+        GATE_PENDING => (GATE_SIGNALED, true),
+        GATE_FREE => (GATE_FREE, false),
+        _ => (GATE_ARMED, false),
+    }
+}
+
+/// Applique `step` au mot `word` par compare-échange ; rend l'état lu et
+/// le signal.
+fn gate_update(word: &AtomicU64, step: fn(u64) -> (u64, bool)) -> (u64, bool) {
+    let mut state = word.load(Ordering::Acquire);
+    loop {
+        let (next, signal) = step(state);
+        match word.compare_exchange_weak(state, next, Ordering::AcqRel, Ordering::Acquire) {
+            Ok(_) => return (state, signal),
+            Err(seen) => state = seen,
+        }
+    }
+}
+
+/// Portes des 256 vecteurs.
+pub struct Gates([AtomicU64; 256]);
+
+impl Gates {
+    /// Toutes libres.
+    pub const fn new() -> Self {
+        Self([const { AtomicU64::new(GATE_FREE) }; 256])
+    }
+
+    /// Interruption du vecteur `v` reçue (gestionnaire).
+    pub fn fire(&self, v: u8) -> Fired {
+        match gate_update(&self.0[usize::from(v)], gate_fire) {
+            (GATE_FREE, _) => Fired::Stray,
+            (_, true) => Fired::Signal,
+            (_, false) => Fired::Held,
+        }
+    }
+
+    /// `interrupt_ack` du vecteur `v` : vrai s'il faut signaler aussitôt.
+    pub fn ack(&self, v: u8) -> bool {
+        gate_update(&self.0[usize::from(v)], gate_ack).1
+    }
+
+    /// Vecteur `v` rendu à la réserve (fin de son `Interrupt`) : ses
+    /// interruptions suivantes sont parasites.
+    pub fn free(&self, v: u8) {
+        self.0[usize::from(v)].store(GATE_FREE, Ordering::Release);
+    }
+
+    /// Porte du vecteur `v` remise à neuf, armée (liaison à un objet neuf :
+    /// rien de son ancien détenteur ne passe au suivant).
+    pub fn reset(&self, v: u8) {
+        self.0[usize::from(v)].store(GATE_ARMED, Ordering::Release);
+    }
+}
+
+impl Default for Gates {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Masque des vecteurs servis d'un cœur : levés par le gestionnaire, pris
+/// par le réveil différé.
+pub struct Served([AtomicU64; 4]);
+
+impl Served {
+    /// Aucun vecteur servi.
+    pub const fn new() -> Self {
+        Self([const { AtomicU64::new(0) }; 4])
+    }
+
+    /// Le vecteur `v` est à servir.
+    pub fn mark(&self, v: u8) {
+        self.0[usize::from(v / 64)].fetch_or(1 << (v % 64), Ordering::AcqRel);
+    }
+
+    /// Les vecteurs à servir, retirés du masque.
+    pub fn take(&self) -> [u64; 4] {
+        self.0.each_ref().map(|w| w.swap(0, Ordering::AcqRel))
+    }
+}
+
+impl Default for Served {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[cfg(test)]
+mod models;
 #[cfg(test)]
 mod tests;

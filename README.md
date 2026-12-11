@@ -1,7 +1,7 @@
 # Basalte
 
 Basalte est le noyau du système d'exploitation
-[Silex](https://github.com/yrbane/silex) : un micro-noyau à capacités écrit
+[Silex](https://github.com/silex-forge/silex) : un micro-noyau à capacités écrit
 de zéro en Rust, pour x86_64, démarré par UEFI. Il ne garde que la mémoire,
 l'ordonnancement, les messages et les capacités ; tout le reste — pilotes,
 fichiers, réseau, fenêtrage — vivra dans des processus isolés qui ne
@@ -11,9 +11,9 @@ qualité, stabilité, beauté.
 
 **Place dans Silex.** Silex est découpé en projets à noms de pierres :
 Silex, le système qui assemble le tout (dépôt
-[`yrbane/silex`](https://github.com/yrbane/silex)) ; Basalte, ce dépôt,
+[`silex-forge/silex`](https://github.com/silex-forge/silex)) ; Basalte, ce dépôt,
 le noyau et son banc de test QEMU ; Galet, le chargeur de démarrage UEFI
-(dépôt `yrbane/galet`) ; Jaspe, la boîte à outils graphique ; Pyrite, le
+(dépôt `silex-forge/galet`) ; Jaspe, la boîte à outils graphique ; Pyrite, le
 compilateur Rust et la bibliothèque standard ; Géode, le répertoire
 d'applications.
 Basalte correspond à l'étape 1 de la feuille de route de Silex ; les
@@ -22,18 +22,21 @@ bureau, réseau) sont décrites dans le dépôt Silex, `docs/design/`. Le
 système démarré reste nommé Silex : menu de démarrage, dossier `\silex\`
 de la partition EFI, bannière du noyau sur le port série.
 
-**État : 0.5.24 — jalon 1.6 en cours.** Les jalons 1.1 (démarrage), 1.2
+**État : 0.5.25 — jalon 1.6 en cours.** Les jalons 1.1 (démarrage), 1.2
 (mémoire du noyau), 1.3 (exceptions, interruptions, minuterie), 1.4
 (objets du noyau et capacités) et 1.5 (processus et ordonnanceur) sont
 clos et ont été relus à la version 0.5.4. Le jalon 1.6 (messages) est en
 cours : ses tâches 1 à 4 sont faites et relues (logique des messages,
 `call`, `receive`, `reply` et `reply_receive`, chemin rapide,
 `PeerClosed`) ; la cible d'un aller-retour sous 1 µs est déclarée manquée
-(IBPB gardé, coûts consignés dans le guide du développeur) ; restent
-l'explorateur d'entrelacements, les notifications et interruptions liées,
+(IBPB gardé, coûts consignés dans le guide du développeur) ; depuis
+0.5.25, l'explorateur d'entrelacements `basalte-interleave` (cohérence
+séquentielle et x86-TSO), les notifications liées à une `Endpoint` et
+les interruptions livrées (porte d'un mot par vecteur, réveil différé,
+vecteur libre compté parasite, scénario `irq-storm`) ; restent
 `endpoint_revoke` et le banc `ipc-bench`. Il n'y a
 ni bureau, ni fichiers : le seul programme est un `init` de test, qui
-éprouve le noyau puis arrête la machine. Le dépôt `yrbane/basalte` est
+éprouve le noyau puis arrête la machine. Le dépôt `silex-forge/basalte` est
 public depuis la version 0.5.23 ; seule la version 0.1.0 a été publiée
 (dans le dépôt Silex, avant la séparation) : ni tag ni release depuis.
 
@@ -81,7 +84,7 @@ public depuis la version 0.5.23 ; seule la version 0.1.0 a été publiée
   l'autre bout (`PeerClosed`).
 - **Vérification automatique** : `cargo xtask check` enchaîne formatage,
   clippy, tests sur l'hôte, vérification du manuel, Miri et
-  46 scénarios QEMU qui démarrent réellement le noyau et lisent sa sortie
+  47 scénarios QEMU qui démarrent réellement le noyau et lisent sa sortie
   série, avec le chargeur Galet à la révision de `galet.rev`.
 - **Archive de la partition de démarrage** (`cargo xtask dist`),
   reproductible octet pour octet.
@@ -132,7 +135,7 @@ lignes du noyau, dont la bannière du système, puis celles d'`init`
 BdsDxe: loading Boot0002 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
 BdsDxe: starting Boot0002 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
 boot: test kernel
-silex 0.5.24
+silex 0.5.25
 memory: 249 MiB usable
 paging: lower half unmapped
 paging: physmap aliases checked (85 pages)
@@ -200,7 +203,7 @@ plus le nightly de Miri.
 | `BASALTE_NO_KVM` | `1` : émulation (TCG) imposée même si KVM est utilisable ; `0` ou vide : KVM s'il est utilisable. Toute autre valeur est refusée. | KVM si utilisable |
 | `BASALTE_TEST_TIMEOUT` | Délai de chaque exécution de QEMU, en secondes (entier supérieur à zéro). | `60` |
 | `BASALTE_TEST_JOBS` | Nombre de scénarios exécutés en même temps quand `--jobs` n'est pas donné (entier supérieur à zéro). | deux par cœur, au plus une machine par 384 Mio de `MemAvailable`, au plus 32 |
-| `BASALTE_GALET_SOURCE` | Dépôt git (chemin ou URL) d'où cloner Galet, le chargeur, à la révision de `galet.rev`. | le dépôt frère `../galet` s'il existe, sinon `ssh://git@github.com/yrbane/galet.git` |
+| `BASALTE_GALET_SOURCE` | Dépôt git (chemin ou URL) d'où cloner Galet, le chargeur, à la révision de `galet.rev`. | le dépôt frère `../galet` s'il existe, sinon `https://github.com/silex-forge/galet.git` |
 
 `run`, `test` et `check` (pour son étape `qemu-test`) lisent et valident
 toutes leurs variables `BASALTE_*` d'un coup, avant de compiler quoi que ce
@@ -223,7 +226,8 @@ soit, et affichent toutes les erreurs ensemble.
 | `lib/frame-alloc/` | `basalte-frame-alloc` | Allocateur de trames physiques par compagnons (buddy). |
 | `lib/heap/` | `basalte-heap` | Tas par classes de taille sur une région virtuelle bornée. |
 | `lib/memobj/` | `basalte-memobj` | Objets `Memory` : genres, dérivation, modes de cache, arbre des pages. |
-| `lib/msg/` | `basalte-msg` | Messages sans matériel : mot `info`, tampon, files d'une `Endpoint`, emplacement de réponse, transfert de poignées. |
+| `lib/interleave/` | `basalte-interleave` | Explorateur exhaustif d'entrelacements de modèles en pas atomiques, cohérence séquentielle et x86-TSO (tests seulement). |
+| `lib/msg/` | `basalte-msg` | Messages sans matériel : mot `info`, tampon, files d'une `Endpoint`, emplacement de réponse, transfert de poignées, portes des vecteurs d'interruption et leurs modèles. |
 | `lib/paging/` | `basalte-paging` | Adresses typées, tables de pages à 4 niveaux, projection de la mémoire physique. |
 | `lib/quota/` | `basalte-quota` | Comptes de pages : limite, pages débitées, réserves. |
 | `lib/sched/` | `basalte-sched` | Ordonnanceur sans matériel : bandes, tourniquet, échéances, temps. |
@@ -248,7 +252,7 @@ la crate `uefi` est celle de Galet (voir
 Galet, le chargeur de démarrage UEFI de Silex (menu de démarrage,
 lecture et projection du noyau, passage de relais), a quitté ce dépôt à
 la version 0.5.16, avec son historique, pour un dépôt à part
-(`yrbane/galet`, public depuis la version 0.5.23 de Basalte). Les deux dépôts se
+(`silex-forge/galet`, public depuis la version 0.5.23 de Basalte). Les deux dépôts se
 référencent ainsi :
 
 - **Galet dépend de Basalte** par une dépendance git épinglée
@@ -260,7 +264,7 @@ référencent ainsi :
   chiffres hexadécimaux) : `xtask` le clone dans
   `target/galet/<révision>/` depuis `BASALTE_GALET_SOURCE` si elle est
   définie, sinon depuis le dépôt frère `../galet` s'il existe, sinon
-  depuis `ssh://git@github.com/yrbane/galet.git`, puis le compile en
+  depuis `https://github.com/silex-forge/galet.git`, puis le compile en
   récrivant dans le clone ses dépendances git vers Basalte en chemins vers
   les crates de cet arbre (depuis 0.5.24 ; un `[patch]` exigeait encore
   la source git, absente d'une machine neuve) : le protocole éprouvé par les scénarios est

@@ -49,6 +49,8 @@ enum Event {
     /// Fin d'un pas de sceau.
     SealDone,
     Invalidate(u64, u64),
+    /// Vecteur rendu à la réserve.
+    VectorFreed(u8),
 }
 
 impl core::ops::Deref for TestMachine {
@@ -111,6 +113,9 @@ impl Machine for TestMachine {
     }
     fn forget_thread_state(&mut self, area: u64) {
         self.events.push(Event::ThreadState(area));
+    }
+    fn free_vector(&mut self, vector: u8) {
+        self.events.push(Event::VectorFreed(vector));
     }
     fn zero_frame(&mut self, frame: u64) {
         assert!(
@@ -6889,5 +6894,6 @@ fn interleave_seeds(seeds: &[u64], steps: usize, crowd: bool) -> Exercised {
 }
 
 mod fastpath;
+mod interrupts;
 mod messages;
 mod window;

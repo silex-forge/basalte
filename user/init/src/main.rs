@@ -16,15 +16,17 @@ use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 use basalte_sys::{
     ACCESS_EXECUTE, ACCESS_READ, ACCESS_WRITE, CACHE_UNCACHED, CACHE_WRITE_COMBINING, CAUSE_EXITED,
-    CAUSE_FAULT, CAUSE_KILLED, DUPLICATE_SET_TAG, EXIT_KILLED, EXIT_PANIC, Error, INIT_DMA_ARENA,
-    INIT_INTERRUPT_ROOT, INIT_SELF, Message, ObjectType, PROCESS_CREATED, PROCESS_DEAD, Rights,
-    Syscall, THREAD_SPEC_VERSION, ThreadSpec, USER_END, call, clock_now, debug_write,
-    endpoint_create, futex_wait, futex_wake, handle_close, handle_duplicate, handle_info,
-    info_word, interrupt_create, interrupt_msi_message, memory_create, memory_derive, memory_map,
-    memory_physical, memory_protect, memory_unmap, message_info, notification_create, notify,
-    object_destroy, process_create, process_exit, process_grant, process_kill, process_set_budget,
-    process_start, process_status, receive, reply, reply_receive, syscall, system_stats,
-    thread_create, thread_exit, thread_set_tls, thread_yield, wait,
+    CAUSE_FAULT, CAUSE_KILLED, DUPLICATE_SET_TAG, EXIT_KILLED, EXIT_PANIC, Error,
+    INFO_NOTIFICATION, INIT_DMA_ARENA, INIT_INTERRUPT_ROOT, INIT_SELF, Message, ObjectType,
+    PROCESS_CREATED, PROCESS_DEAD, Rights, Syscall, THREAD_SPEC_VERSION, ThreadSpec, USER_END,
+    call, clock_now, debug_write, endpoint_create, futex_wait, futex_wake, handle_close,
+    handle_duplicate, handle_info, info_word, interrupt_ack, interrupt_bind, interrupt_create,
+    interrupt_msi_message, interrupt_trigger, interrupt_trigger_at_rest, memory_create,
+    memory_derive, memory_map, memory_physical, memory_protect, memory_unmap, message_info,
+    notification_bind, notification_create, notify, object_destroy, process_create, process_exit,
+    process_grant, process_kill, process_set_budget, process_start, process_status, receive, reply,
+    reply_receive, syscall, system_stats, thread_create, thread_exit, thread_set_tls, thread_yield,
+    wait,
 };
 
 /// Marque d'un programme de test (`xtask`, `TEST_BUILD_MARKER`) :
@@ -2303,6 +2305,7 @@ fn messages_phase() {
     }
     departure_check(image, ended);
     multi_check(image, ended);
+    notify_check(image, ended);
     timeout_check();
     peer_check(image, ended);
     window_check(image, ended);
@@ -2313,6 +2316,135 @@ fn messages_phase() {
     for h in [ep, ended] {
         let _ = handle_close(h);
     }
+}
+
+// ---- Interruption livrée par notification (jalon 1.6, tâche 5) ----
+
+/// Bit de fin du serveur de `notify:`.
+const END_NOTIFY_SERVER: u64 = 1 << 7;
+/// Bits que l'interruption de `notify:` signale à sa notification.
+const NOTIFY_BITS: u64 = 1 << 3;
+
+/// Serveur de `notify:` : reçoit l'appel d'`init` (mot 1), y répond 2 et
+/// attend dans le même appel (`reply_receive`) ; l'interruption que
+/// déclenche ensuite `init` le réveille par la notification liée à son
+/// `Endpoint` (`NOTIFICATION` seul dans `info`, bits dans l'étiquette).
+/// Code de sortie : 0, 1 si l'appel est faux, 2 si le réveil l'est.
+extern "C" fn notify_server(ep: u64) -> ! {
+    let ep = ep & 0xFFFF_FFFF;
+    match receive(ep, u64::MAX) {
+        Ok(m) if m.words[0] == 1 && m.info & INFO_NOTIFICATION == 0 => {}
+        _ => process_exit(1),
+    }
+    match reply_receive(ep, msg_info(0, 0), [2, 0, 0, 0]) {
+        Ok(m) if m.info == INFO_NOTIFICATION && m.label == NOTIFY_BITS && m.words == [0; 4] => {
+            process_exit(0)
+        }
+        _ => process_exit(2),
+    }
+}
+
+/// `notify:` : une interruption liée à une notification, elle-même liée à
+/// l'`Endpoint` d'un serveur qui attend en réception, réveille ce serveur
+/// par le réveil différé du noyau. Puis, le serveur parti, `init` reçoit
+/// lui-même sur l'`Endpoint` : un second déclenchement avant
+/// l'acquittement ne signale rien ; l'acquittement le livre aussitôt ; le
+/// suivant, sans déclenchement, ne livre rien.
+fn notify_check(image: &[Segment], ended: u64) {
+    let bad = |what: &[u8]| -> ! {
+        say(b"notify: ");
+        say(what);
+        fail(b" FAILED\n")
+    };
+    let ep = endpoint_create().unwrap_or_else(|_| bad(b"(setup)"));
+    let n = notification_create().unwrap_or_else(|_| bad(b"(setup)"));
+    let irq =
+        interrupt_create(u64::from(INIT_INTERRUPT_ROOT), 0).unwrap_or_else(|_| bad(b"(setup)"));
+    if notification_bind(n, ep).is_err() || interrupt_bind(irq, n, NOTIFY_BITS).is_err() {
+        bad(b"(bind)");
+    }
+    // Liée, la notification ne s'attend plus par `wait`.
+    if wait(n, 0) != Err(Error::BadState) {
+        bad(b"(wait on a bound notification)");
+    }
+    let run = ChildRun {
+        entry: notify_server,
+        band: 0,
+        ep,
+        rights: Rights::RECEIVE,
+        threads: 1,
+    };
+    let (server, owned) = message_child(image, ended, END_NOTIFY_SERVER, run);
+    // Au retour de l'appel, le serveur attend déjà (`reply_receive`).
+    match call(ep, msg_info(0, 0), [1, 0, 0, 0]) {
+        Ok(m) if m.words[0] == 2 => {}
+        _ => bad(b"(call)"),
+    }
+    if interrupt_trigger(irq).is_err() {
+        bad(b"(trigger)");
+    }
+    child_end(
+        ended,
+        END_NOTIFY_SERVER,
+        server,
+        &owned,
+        b"notify: server FAILED\n",
+    );
+    let bound = |m: Result<Message, Error>| matches!(m, Ok(m) if m.info == INFO_NOTIFICATION && m.label == NOTIFY_BITS);
+    // Porte signalée, pas acquittée : un déclenchement ne livre rien.
+    if interrupt_trigger(irq).is_err() || receive(ep, 0).map(|_| ()) != Err(Error::WouldBlock) {
+        bad(b"(signal before ack)");
+    }
+    // L'acquittement livre l'interruption qui attendait.
+    if interrupt_ack(irq).is_err() || !bound(receive(ep, 0)) {
+        bad(b"(pending interrupt not delivered by ack)");
+    }
+    if interrupt_ack(irq).is_err() || receive(ep, 0).map(|_| ()) != Err(Error::WouldBlock) {
+        bad(b"(signal without interrupt)");
+    }
+    // Porte armée : l'interruption est livrée à la sortie même de l'appel
+    // qui la déclenche (réveil différé à la sortie de l'interruption).
+    if interrupt_trigger(irq).is_err() || !bound(receive(ep, 0)) {
+        bad(b"(interrupt not delivered on its exit)");
+    }
+    // Le vecteur est rendu porte signalée (pas d'acquittement) : repris par
+    // une nouvelle `Interrupt`, il est lié porte armée et livre aussitôt.
+    let vector = |irq| interrupt_msi_message(irq).map(|(_, data)| data & 0xFF);
+    let old = vector(irq).unwrap_or_else(|_| bad(b"(vector)"));
+    let _ = handle_close(irq);
+    // Les vecteurs sont pris à tour de rôle : un tour complet au plus pour
+    // retrouver celui-là.
+    let mut irq = 0;
+    for _ in 0..256 {
+        irq =
+            interrupt_create(u64::from(INIT_INTERRUPT_ROOT), 0).unwrap_or_else(|_| bad(b"(setup)"));
+        if vector(irq) == Ok(old) {
+            break;
+        }
+        let _ = handle_close(irq);
+        irq = 0;
+    }
+    if irq == 0 {
+        bad(b"(vector not reused)");
+    }
+    if interrupt_bind(irq, n, NOTIFY_BITS).is_err()
+        || interrupt_trigger(irq).is_err()
+        || !bound(receive(ep, 0))
+    {
+        bad(b"(reused vector kept its former gate)");
+    }
+    // Reçue pendant le repos du cœur (`init` seul, qui attend) : servie par
+    // l'élection, sous le verrou, avant de rendormir le cœur.
+    let _ = interrupt_ack(irq);
+    if interrupt_trigger_at_rest(irq).is_err()
+        || !bound(receive(ep, clock_now(0).unwrap_or(0) + 2_000_000_000))
+    {
+        bad(b"(interrupt during rest not delivered)");
+    }
+    for h in [irq, n, ep] {
+        let _ = handle_close(h);
+    }
+    say(b"notify: interrupt woke server\n");
 }
 
 // ---- Fenêtres bornées (relecture du jalon 1.6, C1) ----
@@ -3021,6 +3153,131 @@ fn retry_check(ep: u64) {
     }
 }
 
+// ---- Tempête d'interruptions (scénario `irq-storm`, jalon 1.6) ----
+
+/// Argument d'`init` du scénario `irq-storm` (noyau `selftest-irq-storm`).
+const ARG_IRQ_STORM: u64 = 4;
+/// Déclenchements de la tempête, sans attendre les acquittements.
+const STORM_TRIGGERS: u64 = 10_000;
+/// Pile et tampon du fil qui déclenche.
+const STORM_STACK_VA: u64 = 337 << 30;
+const STORM_BUFFER_VA: u64 = 338 << 30;
+/// Le fil déclencheur a fini ses `STORM_TRIGGERS` déclenchements.
+static STORM_DONE: AtomicU64 = AtomicU64::new(0);
+/// Le serveur a tout acquitté, rien ne reste en attente : le dernier
+/// déclenchement peut partir.
+static STORM_IDLE: AtomicU64 = AtomicU64::new(0);
+/// Le fil déclencheur a échoué (1) ou envoyé le dernier déclenchement (2).
+static STORM_LAST: AtomicU64 = AtomicU64::new(0);
+
+/// Fil déclencheur : `STORM_TRIGGERS` déclenchements d'affilée (sans
+/// attendre le serveur, qui ne tourne qu'à son tour), puis, quand le
+/// serveur est au repos, un dernier qui doit lui parvenir.
+extern "C" fn storm_trigger(irq: u64) -> ! {
+    for _ in 0..STORM_TRIGGERS {
+        if interrupt_trigger(irq).is_err() {
+            STORM_LAST.store(1, Ordering::Release);
+            thread_exit()
+        }
+    }
+    STORM_DONE.store(1, Ordering::Release);
+    let deadline = clock_now(0).unwrap_or(0) + 5_000_000_000;
+    while STORM_IDLE.load(Ordering::Acquire) == 0 {
+        if clock_now(0).unwrap_or(u64::MAX) > deadline {
+            STORM_LAST.store(1, Ordering::Release);
+            thread_exit()
+        }
+        thread_yield();
+    }
+    let last = if interrupt_trigger(irq).is_ok() { 2 } else { 1 };
+    STORM_LAST.store(last, Ordering::Release);
+    thread_exit()
+}
+
+/// `irq-storm` : un fil d'`init` déclenche 10 000 interruptions du même
+/// vecteur sans attendre ; le fil principal attend la notification liée,
+/// vérifie qu'aucun second signal n'arrive avant son acquittement (porte
+/// signalée), acquitte, recommence. Chaque attente a une échéance : une
+/// interruption perdue la dépasse. Le dernier déclenchement, envoyé quand
+/// tout est acquitté, doit arriver.
+fn irq_storm_phase() -> ! {
+    let bad = |what: &[u8]| -> ! {
+        say(b"irq-storm: ");
+        say(what);
+        fail(b" FAILED\n")
+    };
+    let me = u64::from(INIT_SELF);
+    let rw = ACCESS_READ | ACCESS_WRITE;
+    let n = notification_create().unwrap_or_else(|_| bad(b"(setup)"));
+    let irq =
+        interrupt_create(u64::from(INIT_INTERRUPT_ROOT), 0).unwrap_or_else(|_| bad(b"(setup)"));
+    let stack = memory_create(MSG_STACK_PAGES).unwrap_or_else(|_| bad(b"(setup)"));
+    let buffer = memory_create(1).unwrap_or_else(|_| bad(b"(setup)"));
+    let spec = ThreadSpec {
+        version: THREAD_SPEC_VERSION,
+        entry: storm_trigger as *const () as u64,
+        stack: STORM_STACK_VA + MSG_STACK_PAGES * 4096,
+        arg: irq,
+        handles: buffer,
+        ..ThreadSpec::default()
+    };
+    if interrupt_bind(irq, n, 1).is_err()
+        || memory_map(me, stack, STORM_STACK_VA, 0, MSG_STACK_PAGES, rw).is_err()
+        || memory_map(me, buffer, STORM_BUFFER_VA, 0, 1, rw).is_err()
+        || thread_create(me, &spec).is_err()
+    {
+        bad(b"(setup)");
+    }
+    let mut signals = 0u64;
+    // Un signal : attendu avant l'échéance, aucun autre avant
+    // l'acquittement.
+    let mut serve = |deadline: u64| -> bool {
+        match wait(n, deadline) {
+            Ok(1) => {}
+            Err(Error::WouldBlock) if deadline == 0 => return false,
+            _ => bad(b"(interrupt lost)"),
+        }
+        if wait(n, 0) != Err(Error::WouldBlock) {
+            bad(b"(two signals without an ack)");
+        }
+        signals += 1;
+        if interrupt_ack(irq).is_err() {
+            bad(b"(ack)");
+        }
+        true
+    };
+    let soon = || clock_now(0).unwrap_or(0) + 5_000_000_000;
+    loop {
+        let done = STORM_DONE.load(Ordering::Acquire) == 1;
+        serve(soon());
+        if done {
+            break;
+        }
+    }
+    // Plus aucun déclenchement : l'acquittement a pu livrer une dernière
+    // interruption en attente, pas davantage.
+    while serve(0) {}
+    STORM_IDLE.store(1, Ordering::Release);
+    serve(soon());
+    while STORM_LAST.load(Ordering::Acquire) == 0 {
+        thread_yield();
+    }
+    if STORM_LAST.load(Ordering::Acquire) != 2 || STORM_DONE.load(Ordering::Acquire) != 1 {
+        bad(b"(trigger thread)");
+    }
+    if !(2..=STORM_TRIGGERS + 1).contains(&signals) {
+        bad(b"(signal count)");
+    }
+    say_numbers(
+        &[
+            (b"irq-storm: ", STORM_TRIGGERS + 1),
+            (b" triggers, ", signals),
+        ],
+        b" signals, one per ack\n",
+    );
+    process_exit(0)
+}
+
 /// Point d'entrée, appelé par `_start` (`basalte-sys`) avec `rdi` = 0, ou 1
 /// dans le scénario `budget`, et `rsi` l'adresse du tampon de messages.
 #[unsafe(no_mangle)]
@@ -3036,6 +3293,9 @@ extern "C" fn basalte_main(arg: u64, messages: u64) -> ! {
     }
     if arg == ARG_NMI {
         nmi_phase()
+    }
+    if arg == ARG_IRQ_STORM {
+        irq_storm_phase()
     }
     let me = u64::from(INIT_SELF);
     let stack = memory_create(STACK_PAGES).unwrap_or_else(|_| fail(b"init: stack FAILED\n"));

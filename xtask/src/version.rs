@@ -628,7 +628,7 @@ mod tests {
         let root = crate::check::workspace_root();
         let cargo = fs::read_to_string(root.join("Cargo.toml")).unwrap();
         assert!(
-            cargo.contains("\nrepository = \"https://github.com/yrbane/basalte\"\n"),
+            cargo.contains("\nrepository = \"https://github.com/silex-forge/basalte\"\n"),
             "{cargo}"
         );
         // La version minimale de Rust est celle de la chaîne figée.

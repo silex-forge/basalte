@@ -1683,6 +1683,9 @@ fn exchange(seed: u64, steps: usize, mode: Mode, mut sink: Option<&mut dyn FnMut
                             seen.retried += 1;
                             current = Some(t);
                         }
+                        Ok(Received::Notification(_)) => {
+                            unreachable!("no notification is bound here")
+                        }
                         Err(_) => current = Some(t),
                     }
                 }

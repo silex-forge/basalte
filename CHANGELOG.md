@@ -6,6 +6,19 @@
 > variables `SILEX_*` et l'archive `silex-<version>-esp.tar.gz`, devenues
 > `basalte-*`, `BASALTE_*` et `basalte-<version>-esp.tar.gz`.
 
+## 0.5.25 — 2026-12-11 · « Interruptions livrées, notifications liées »
+
+- Jalon 1.6, tâche 5. `notification_bind` (51) lie une notification à une `Endpoint` : `receive` rend ses bits avant tout appel en file (`info` = `NOTIFICATION`, bits dans l'étiquette), `wait` sur une notification liée rend `BadState`, `notify` réveille d'abord un receveur de l'`Endpoint` liée, la fin de l'une délie l'autre.
+- `interrupt_bind` (61), `interrupt_ack` (62) : chaque interruption d'un vecteur lié signale ses bits, puis plus rien jusqu'à l'acquittement ; une interruption reçue entre-temps est signalée dès l'acquittement. Porte d'un vecteur en un seul mot changé par compare-échange (`basalte_msg::Gates` : libre, armée, signalée, en attente) au lieu des deux atomiques du plan, que l'explorateur prend en défaut même en cohérence séquentielle (écart écrit dans le plan).
+- Réveil différé : le gestionnaire (ni verrou, ni allocation) marque le vecteur servi ; le noyau livre sous son verrou à la sortie d'une interruption de périphérique venue de l'anneau 3 et à chaque tour de l'élection.
+- Obligation du jalon 1.6 (conception 6.3) : un vecteur sans objet lié, jamais lié ou rendu à la réserve (`Machine::free_vector`), a sa porte libre ; ses interruptions sont comptées parasites, jamais signalées. Le contrôle du démarrage envoie trois interruptions au premier vecteur : libre, armé, rendu.
+- `interrupt_trigger` (73, noyau de développement) : auto-IPI par l'ICR, aussitôt (0) ou au prochain repos du cœur (1).
+- Nouvelle crate `basalte-interleave` (sans dépendance, sans `unsafe`) : explorateur exhaustif d'entrelacements en cohérence séquentielle et en x86-TSO (tampons d'écritures, lecture de ses propres écritures, opérations verrouillées et `mfence`), invariant, interblocage, condition de fin. Modèles de `basalte-msg` : porte contre acquittement, réveil différé contre attente, et leurs variantes fausses, rejetées. Étape `miri-interleave` dans `check` et la CI.
+- Ligne `notify: interrupt woke server` dans `boot` et les modes KPTI (serveur réveillé dans `reply_receive`, signal retenu jusqu'à l'acquittement, livraison à la sortie de l'appel, vecteur repris sans rien de l'ancien, interruption reçue au repos livrée par l'élection) ; scénario `irq-storm` (10 001 déclenchements, un signal au plus par acquittement, aucun perdu) ; 47 scénarios.
+- Mutations : 16 sur `basalte-cap`, 12 sur l'explorateur, 9 sous QEMU, 7 sur le vecteur libre, toutes tuées.
+- Dépôts transférés vers l'organisation `silex-forge` : adresses `yrbane/basalte`, `yrbane/galet`, `yrbane/silex` remplacées par `silex-forge/…` (manifeste `repository`, workflow, xtask, README, manuel, conception ; entrées passées de ce journal et citations d'erreurs laissées telles quelles). Galet est cloné par défaut depuis `https://github.com/silex-forge/galet.git` (public) au lieu de SSH.
+- `galet.rev` recalé sur Galet 0.1.2 (`e627090`), qui lit Basalte par HTTPS ; `xtask` reconnaît une crate `basalte-*` encore prise d'un dépôt git quelle que soit son adresse (SSH jusqu'à Galet 0.1.1, HTTPS depuis), testé avec les deux.
+
 ## 0.5.24 — 2026-12-11 · « Galet construit sans la source git de Basalte »
 
 - Première intégration continue avec les scénarios QEMU et `cargo xtask dist` (dépôts publics depuis 0.5.23) : échec avant tout démarrage, `cargo update --offline` du clone de Galet ne pouvait pas charger `ssh://git@github.com/yrbane/basalte.git` (« you are in the offline mode ») : cargo charge la source qu'un `[patch]` remplace, et la machine neuve n'avait ni son cache ni clé SSH. Reproduit en local avec un `CARGO_HOME` vide et le cache de Galet retiré.

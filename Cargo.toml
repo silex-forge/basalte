@@ -24,17 +24,18 @@ members = [
     "lib/bootimg",
     "lib/sched",
     "lib/msg",
+    "lib/interleave",
     "user/sys",
     "user/init",
     "user/dist-init",
 ]
-default-members = ["xtask", "lib/arch", "lib/elf", "lib/boot-info", "lib/paging", "lib/uart16550", "lib/frame-alloc", "lib/heap", "lib/trap", "lib/acpi", "lib/tsc", "lib/apic", "lib/abi", "lib/quota", "lib/slab", "lib/cap", "lib/memobj", "lib/cpufeat", "lib/uspace", "lib/bootimg", "lib/sched", "lib/msg"]
+default-members = ["xtask", "lib/arch", "lib/elf", "lib/boot-info", "lib/paging", "lib/uart16550", "lib/frame-alloc", "lib/heap", "lib/trap", "lib/acpi", "lib/tsc", "lib/apic", "lib/abi", "lib/quota", "lib/slab", "lib/cap", "lib/memobj", "lib/cpufeat", "lib/uspace", "lib/bootimg", "lib/sched", "lib/msg", "lib/interleave"]
 
 [workspace.package]
-version = "0.5.24"
+version = "0.5.25"
 edition = "2024"
 license = "MIT OR Apache-2.0"
-repository = "https://github.com/yrbane/basalte"
+repository = "https://github.com/silex-forge/basalte"
 rust-version = "1.96"
 
 [workspace.lints.rust]

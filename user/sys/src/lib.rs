@@ -19,9 +19,9 @@ use core::sync::atomic::AtomicU32;
 pub use basalte_abi::{
     ACCESS_EXECUTE, ACCESS_READ, ACCESS_WRITE, CACHE_UNCACHED, CACHE_WRITE_COMBINING, CAUSE_EXITED,
     CAUSE_FAULT, CAUSE_KILLED, DUPLICATE_SET_TAG, EXIT_KILLED, EXIT_PANIC, Error, FUTEX_AGAIN,
-    FUTEX_STEP, INIT_DMA_ARENA, INIT_INTERRUPT_ROOT, INIT_SELF, ObjectType, PROCESS_CREATED,
-    PROCESS_DEAD, PROCESS_DYING, PROCESS_RUNNING, Rights, Syscall, THREAD_SPEC_VERSION, ThreadSpec,
-    USER_END, info_word, message_info,
+    FUTEX_STEP, INFO_NOTIFICATION, INIT_DMA_ARENA, INIT_INTERRUPT_ROOT, INIT_SELF, ObjectType,
+    PROCESS_CREATED, PROCESS_DEAD, PROCESS_DYING, PROCESS_RUNNING, Rights, Syscall,
+    THREAD_SPEC_VERSION, ThreadSpec, USER_END, info_word, message_info,
 };
 
 global_asm!(
@@ -385,6 +385,46 @@ pub fn endpoint_create() -> Result<u64, Error> {
 /// `interrupt_create(racine, cœur)` → poignée.
 pub fn interrupt_create(root: u64, cpu: u64) -> Result<u64, Error> {
     syscall(Syscall::InterruptCreate, [root, cpu, 0, 0, 0, 0]).result()
+}
+
+/// `interrupt_bind(irq, notif, bits)` : chaque interruption du vecteur
+/// signale `bits` à la notification, jusqu'à l'acquittement.
+pub fn interrupt_bind(irq: u64, notification: u64, bits: u64) -> Result<(), Error> {
+    syscall(Syscall::InterruptBind, [irq, notification, bits, 0, 0, 0])
+        .result()
+        .map(|_| ())
+}
+
+/// `interrupt_ack(irq)` : le vecteur peut signaler de nouveau (aussitôt si
+/// une interruption attendait).
+pub fn interrupt_ack(irq: u64) -> Result<(), Error> {
+    syscall(Syscall::InterruptAck, [irq, 0, 0, 0, 0, 0])
+        .result()
+        .map(|_| ())
+}
+
+/// `interrupt_trigger(irq)` (noyau de test, `debug-syscalls`) : interruption
+/// du vecteur envoyée par logiciel.
+pub fn interrupt_trigger(irq: u64) -> Result<(), Error> {
+    syscall(Syscall::InterruptTrigger, [irq, 0, 0, 0, 0, 0])
+        .result()
+        .map(|_| ())
+}
+
+/// `interrupt_trigger(irq, 1)` (noyau de test) : l'interruption part au
+/// prochain repos du cœur, reçue dans l'anneau 0.
+pub fn interrupt_trigger_at_rest(irq: u64) -> Result<(), Error> {
+    syscall(Syscall::InterruptTrigger, [irq, 1, 0, 0, 0, 0])
+        .result()
+        .map(|_| ())
+}
+
+/// `notification_bind(notif, ep)` : les bits de la notification sont reçus
+/// par `receive` sur `ep` (`info` = `NOTIFICATION`, bits dans `label`).
+pub fn notification_bind(notification: u64, ep: u64) -> Result<(), Error> {
+    syscall(Syscall::NotificationBind, [notification, ep, 0, 0, 0, 0])
+        .result()
+        .map(|_| ())
 }
 
 /// `interrupt_msi_message(irq)` → (adresse, donnée).

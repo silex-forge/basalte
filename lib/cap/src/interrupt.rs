@@ -1,6 +1,10 @@
-//! Objets `Interrupt` (N3, première partie) : la racine, réserve des
-//! vecteurs MSI, et les vecteurs qu'elle crée ; message MSI d'un vecteur.
-//! Liaison et acquittement : jalon 1.6. Conception d'ensemble, 4.2 et 4.4.
+//! Objets `Interrupt` (N3) : la racine, réserve des vecteurs MSI, et les
+//! vecteurs qu'elle crée ; message MSI d'un vecteur ; liaison à une
+//! notification, acquittement, déclenchement de test et livraison différée
+//! d'un vecteur servi (jalon 1.6). La porte de chaque vecteur (armé,
+//! signalé, en attente), que le gestionnaire d'interruption change sans
+//! verrou, est `basalte_msg::Gates`, tenue par le noyau ; ce module ne voit
+//! que ses décisions. Conception d'ensemble, 4.2 et 4.4.
 
 use basalte_abi::{INIT_INTERRUPT_ROOT, ObjectType, Rights};
 use basalte_apic::{msi_address, msi_data};
@@ -70,8 +74,7 @@ impl<M: Machine> Kernel<M> {
         let obj = self.new_object(caller, I_SIZE, ObjectType::Interrupt, 0)?;
         self.vectors[usize::from(v / 64)] |= 1 << (v % 64);
         self.next_vector = v.wrapping_add(1);
-        self.w(obj + I_VECTOR, u64::from(v));
-        self.w(obj + I_CPU, cpu);
+        self.w(obj + I_VECTOR, u64::from(v) | cpu << 8);
         self.handle_for(caller, obj, ObjectType::Interrupt)
     }
 
@@ -105,13 +108,97 @@ impl<M: Machine> Kernel<M> {
         Ok((address, msi_data(self.r(cap.object + I_VECTOR) as u8)))
     }
 
-    /// Fin d'un vecteur : rendu à la réserve. Une interruption qui
-    /// arriverait encore sur lui est comptée comme parasite (jalon 1.6).
+    /// `interrupt_bind(irq, notif, bits)` (61) : `RECEIVE` sur un vecteur
+    /// (une racine n'a jamais ce droit), `SEND` sur la notification, `bits`
+    /// non nuls ; une seule liaison par vecteur (`Busy`). Le vecteur tient
+    /// la notification jusqu'à sa fin. Rend le numéro du vecteur : le
+    /// répartiteur remet sa porte à neuf (armée).
+    pub fn sys_interrupt_bind(
+        &mut self,
+        caller: &ProcessRef,
+        irq: u64,
+        notif: u64,
+        bits: u64,
+    ) -> Result<u8, Error> {
+        let caller = self.live(caller)?;
+        let i = self
+            .find_as(caller, irq, ObjectType::Interrupt, Rights::RECEIVE)?
+            .object;
+        let n = self
+            .find_as(caller, notif, ObjectType::Notification, Rights::SEND)?
+            .object;
+        if bits == 0 || self.kind(i) == KIND_INTERRUPT_ROOT {
+            return Err(Error::InvalidArgument);
+        }
+        if self.r(i + I_NOTIF) != 0 {
+            return Err(Error::Busy);
+        }
+        self.hold(n);
+        self.w(i + I_NOTIF, n);
+        self.w(i + I_BITS, bits);
+        let v = self.r(i + I_VECTOR) as u8;
+        self.bound_vectors[usize::from(v)] = i;
+        Ok(v)
+    }
+
+    /// `interrupt_ack(irq)` (62) : `RECEIVE` sur un vecteur lié (`BadState`
+    /// sinon). Rend le vecteur, dont le répartiteur réarme la porte (et
+    /// signale aussitôt l'interruption qui attendait).
+    pub fn sys_interrupt_ack(&mut self, caller: &ProcessRef, irq: u64) -> Result<u8, Error> {
+        let caller = self.live(caller)?;
+        let i = self
+            .find_as(caller, irq, ObjectType::Interrupt, Rights::RECEIVE)?
+            .object;
+        if self.r(i + I_NOTIF) == 0 {
+            return Err(Error::BadState);
+        }
+        Ok(self.r(i + I_VECTOR) as u8)
+    }
+
+    /// `interrupt_trigger(irq)` (73, fonctionnalité `debug-syscalls` du
+    /// noyau) : `MANAGE` sur un vecteur (une racine : `InvalidArgument`).
+    /// Rend le vecteur, que le répartiteur s'envoie (« interruption
+    /// déclenchée par logiciel », 4.2).
+    pub fn sys_interrupt_trigger(&mut self, caller: &ProcessRef, irq: u64) -> Result<u8, Error> {
+        let caller = self.live(caller)?;
+        let i = self
+            .find_as(caller, irq, ObjectType::Interrupt, Rights::MANAGE)?
+            .object;
+        if self.kind(i) == KIND_INTERRUPT_ROOT {
+            return Err(Error::InvalidArgument);
+        }
+        Ok(self.r(i + I_VECTOR) as u8)
+    }
+
+    /// Livraison différée du vecteur `v`, servi par le gestionnaire (porte
+    /// passée à « signalé ») ou par un acquittement qui le trouvait en
+    /// attente : ses bits sont signalés à sa notification (réveil du
+    /// receveur de l'`Endpoint` liée, ou du fil en `wait`), dans la file du
+    /// cœur `cpu`. Un vecteur sans liaison (rendu entre-temps) est ignoré.
+    pub fn interrupt_fired(&mut self, cpu: usize, v: u8) {
+        let i = self.bound_vectors[usize::from(v)];
+        if i != 0 {
+            let (n, bits) = (self.r(i + I_NOTIF), self.r(i + I_BITS));
+            self.signal(cpu, n, bits);
+        }
+    }
+
+    /// Fin d'un vecteur : rendu à la réserve, délié (une interruption qui
+    /// arrive encore sur lui ne signale plus rien), sa notification
+    /// relâchée.
     pub(crate) fn end_interrupt(&mut self, obj: u64) {
+        let n = self.r(obj + I_NOTIF);
         if self.kind(obj) != KIND_INTERRUPT_ROOT {
-            let v = self.r(obj + I_VECTOR);
+            let v = self.r(obj + I_VECTOR) & 0xFF;
             self.vectors[(v / 64) as usize] &= !(1 << (v % 64));
+            if self.bound_vectors[(v % 256) as usize] == obj {
+                self.bound_vectors[(v % 256) as usize] = 0;
+            }
+            self.machine.free_vector(v as u8);
         }
         self.free_record(obj);
+        if n != 0 {
+            self.release(n);
+        }
     }
 }

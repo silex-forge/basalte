@@ -36,7 +36,7 @@ use basalte_abi::{
     BUFFER_DEADLINE, BUFFER_HANDLES, BUFFER_RUNTIME, Error, MAX_HANDLE_INDEX, MESSAGE_MAX_BYTES,
     MESSAGE_MAX_HANDLES, ObjectType, PROCESS_CREATED, PROCESS_DYING, Rights, SUCCESS,
 };
-use basalte_msg::{Info, Outgoing, Queue, QueueLinks, Queues, ReplySlot, Source};
+use basalte_msg::{Info, Outgoing, Pending, Queue, QueueLinks, Queues, ReplySlot, Source};
 
 use crate::layout::*;
 use crate::{Blocker, Kernel, Machine, ProcessRef, ThreadRef};
@@ -64,6 +64,10 @@ pub enum Received {
     /// de livraison par appel (travail borné) ; le répartiteur fait
     /// reprendre le fil sur son instruction `syscall`.
     Again,
+    /// Les bits de la notification liée (rendus et effacés), servis avant
+    /// tout appel en file : `info` = `NOTIFICATION` seul (`rsi`), les bits
+    /// dans `rdi`, mots à zéro (jalon 1.6).
+    Notification(u64),
 }
 
 /// Destinataire d'une livraison : le fil courant (registres rendus par
@@ -223,9 +227,9 @@ impl<M: Machine> Kernel<M> {
             // passage direct possible. Sinon il entre en file avant tout
             // autre réveil de la réception, comme par `reply`.
             let blocks = deadline != 0
-                && found
-                    .as_ref()
-                    .is_ok_and(|cap| self.queues_of(cap.object).callers.head == 0);
+                && found.as_ref().is_ok_and(|cap| {
+                    self.queues_of(cap.object).callers.head == 0 && self.bound_bits(cap.object) == 0
+                });
             if blocks {
                 self.wake_direct(cpu, c, SUCCESS, 0);
             } else {
@@ -243,7 +247,70 @@ impl<M: Machine> Kernel<M> {
         }
     }
 
-    /// Réception par le fil `t` sur `ep` (droits et tampon vérifiés).
+    /// `notification_bind(notif, ep)` (51) : `RECEIVE` sur les deux ; une
+    /// notification liée à une seule `Endpoint` et réciproquement (`Busy`).
+    /// Ses bits sont dès lors reçus par `receive` sur `ep`, avant tout appel
+    /// (`wait` sur elle : `BadState`). La fin de l'une délie l'autre.
+    pub fn sys_notification_bind(
+        &mut self,
+        caller: &ProcessRef,
+        notif: u64,
+        ep: u64,
+    ) -> Result<(), Error> {
+        let caller = self.live(caller)?;
+        let n = self
+            .find_as(caller, notif, ObjectType::Notification, Rights::RECEIVE)?
+            .object;
+        let e = self
+            .find_as(caller, ep, ObjectType::Endpoint, Rights::RECEIVE)?
+            .object;
+        if self.r(n + N_BOUND) != 0 || self.r(e + E_NOTIF) != 0 {
+            return Err(Error::Busy);
+        }
+        self.w(n + N_BOUND, e);
+        self.w(e + E_NOTIF, n);
+        Ok(())
+    }
+
+    /// Bits présents dans la notification liée à `ep` (0 sans liaison).
+    fn bound_bits(&self, ep: u64) -> u64 {
+        match self.r(ep + E_NOTIF) {
+            0 => 0,
+            n => self.r(n + N_BITS),
+        }
+    }
+
+    /// `obj`, `Endpoint` ou notification, meurt : l'autre côté de sa
+    /// liaison est délié.
+    pub(crate) fn unbind(&mut self, obj: u64) {
+        let (mine, theirs) = if self.otype(obj) == ObjectType::Endpoint as u64 {
+            (E_NOTIF, N_BOUND)
+        } else {
+            (N_BOUND, E_NOTIF)
+        };
+        let other = self.r(obj + mine);
+        if other != 0 {
+            self.w(other + theirs, 0);
+        }
+    }
+
+    /// Le fil `r`, receveur en file de l'`Endpoint` liée à une notification
+    /// signalée, reçoit ses bits : hors de la file, `info` = `NOTIFICATION`,
+    /// mots à zéro, bits dans `rdi`, en file du cœur `cpu`.
+    pub(crate) fn notify_receiver(&mut self, cpu: usize, r: u64, bits: u64) {
+        self.leave_endpoint(cpu, r);
+        let f = r + T_FRAME;
+        self.w(f + FRAME_RSI, basalte_msg::NOTIFICATION_INFO);
+        for o in [FRAME_RDX, FRAME_R10, FRAME_R8, FRAME_R9] {
+            self.w(f + o, 0);
+        }
+        self.wake_with(cpu, r, SUCCESS, bits);
+    }
+
+    /// Réception par le fil `t` sur `ep` (droits et tampon vérifiés) : les
+    /// bits de la notification liée d'abord, puis l'appel le plus ancien
+    /// (`basalte_msg::pending`). Toute réception libère l'appel que `t`
+    /// tenait encore (N19).
     fn receive_on(
         &mut self,
         cpu: usize,
@@ -252,12 +319,19 @@ impl<M: Machine> Kernel<M> {
         deadline: u64,
     ) -> Result<Received, Error> {
         let c = self.queues_of(ep).callers.head;
-        if c == 0 {
-            if deadline == 0 {
-                return Err(Error::WouldBlock);
+        match basalte_msg::pending(self.bound_bits(ep), c != 0) {
+            Pending::Notification(bits) => {
+                let n = self.r(ep + E_NOTIF);
+                self.w(n + N_BITS, 0);
+                self.release_call(cpu, t);
+                return Ok(Received::Notification(bits));
             }
-            self.release_call(cpu, t);
-            return Ok(Received::Block(Blocker::receive(ep, deadline)));
+            Pending::Nothing if deadline == 0 => return Err(Error::WouldBlock),
+            Pending::Nothing => {
+                self.release_call(cpu, t);
+                return Ok(Received::Block(Blocker::receive(ep, deadline)));
+            }
+            Pending::Call => {}
         }
         // L'appel que `t` tenait encore est libéré (`PeerClosed`) par
         // `hold_call` à la livraison ; un échec le laisse tenu jusqu'à la
