@@ -78,17 +78,56 @@ pub fn switch_to(area: u64, fs_base: u64) {
     trace_mark!(Xstate);
     clear_data_selectors();
     trace_mark!(Selectors);
+    set_bases(fs_base);
+}
+
+/// `FS_BASE` reçoit `fs_base` (canonique), `KERNEL_GS_BASE` 0. Chaque MSR
+/// n'est écrit que s'il diffère de la valeur voulue, lue dans le cœur
+/// lui-même (partie C du jalon 1.6 : `rdmsr` coûte moitié moins que
+/// `wrmsr`, et deux fils qui se répondent ont souvent la même base) : quoi
+/// qu'ait fait le fil précédent (chargement d'un sélecteur), l'état à la
+/// sortie est celui de l'écriture inconditionnelle ([`self_test`]).
+fn set_bases(fs_base: u64) {
     // SAFETY: MSR d'architecture en mode long ; `fs_base` est canonique
     // (contrat), 0 l'est : `wrmsr` ne faute pas.
     unsafe {
-        cpu::wrmsr(MSR_FS_BASE, fs_base);
+        if cpu::rdmsr(MSR_FS_BASE) != fs_base {
+            cpu::wrmsr(MSR_FS_BASE, fs_base);
+        }
     }
     trace_mark!(FsBase);
     // SAFETY: comme ci-dessus ; 0 est canonique.
     unsafe {
-        cpu::wrmsr(MSR_KERNEL_GS_BASE, 0);
+        if cpu::rdmsr(MSR_KERNEL_GS_BASE) != 0 {
+            cpu::wrmsr(MSR_KERNEL_GS_BASE, 0);
+        }
     }
     trace_mark!(GsBase);
+}
+
+/// Autotest du démarrage (avant le premier fil) : bases quelconques dans
+/// les deux MSR, puis [`set_bases`] ; chacune doit valoir la valeur voulue,
+/// que l'ancienne diffère ou non. Panique sinon. Rend `FS_BASE` et
+/// `KERNEL_GS_BASE` à 0.
+pub fn self_test() {
+    const ODD: u64 = 0x0000_7F00_DEAD_B000;
+    for (fs_before, kgs_before, fs_wanted) in [(ODD, ODD, 0x1000), (0x1000, 0, 0x1000), (0, ODD, 0)]
+    {
+        // SAFETY: MSR d'architecture, valeurs canoniques ; aucun fil ne
+        // tourne encore, le noyau n'adresse rien par `FS` ni par la base
+        // de `GS` de l'utilisateur.
+        let (fs, kgs) = unsafe {
+            cpu::wrmsr(MSR_FS_BASE, fs_before);
+            cpu::wrmsr(MSR_KERNEL_GS_BASE, kgs_before);
+            set_bases(fs_wanted);
+            (cpu::rdmsr(MSR_FS_BASE), cpu::rdmsr(MSR_KERNEL_GS_BASE))
+        };
+        assert!(
+            fs == fs_wanted && kgs == 0,
+            "context: bases not set (fs {fs:#x}, kernel gs {kgs:#x})"
+        );
+    }
+    set_bases(0);
 }
 
 /// Sélecteurs `DS`, `ES`, `FS` et `GS` remis à zéro (relecture du jalon

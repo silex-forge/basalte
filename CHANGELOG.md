@@ -6,6 +6,13 @@
 > variables `SILEX_*` et l'archive `silex-<version>-esp.tar.gz`, devenues
 > `basalte-*`, `BASALTE_*` et `basalte-<version>-esp.tar.gz`.
 
+## 0.5.22 — 2026-12-11 · « FS_BASE et KERNEL_GS_BASE écrites seulement si elles changent »
+
+- Jalon 1.6, partie C, première optimisation de l'aller-retour (une à la fois, mesurée avant et après). La décomposition de 0.5.18 donnait `FS_BASE` et `KERNEL_GS_BASE` à environ 100 ns chacune par passage (`wrmsr` 96 ns, `rdmsr` 44 ns : `trace: cost`). `context::switch_to` lit désormais chaque MSR et ne l'écrit que s'il diffère de la valeur voulue (base du fil, 0) : l'état à la sortie est exactement celui de l'écriture inconditionnelle, quoi qu'ait fait le fil précédent ; aucune protection retirée.
+- Test écrit d'abord : `context::self_test` au démarrage (avant `entry: ok`) pose des valeurs anciennes égales et différentes dans les deux MSR, appelle `set_bases`, vérifie la valeur voulue et panique sinon. Mutations, toutes tuées (le scénario `boot` panique) : écriture de `FS_BASE` retirée, de `KERNEL_GS_BASE` retirée, chacune des deux comparaisons inversée. Sans cet autotest, la mutation qui retire l'écriture de `KERNEL_GS_BASE` survivait : aucun fil ne peut aujourd'hui y laisser une valeur non nulle.
+- Mesuré (KVM, Intel Core Ultra 9 285H, profil d'énergie « power-saver », QEMU fixé sur le cœur 2, autres agents sur les cœurs 8 à 15, charge 8 à 9 ; cinq passages de `bench` et de `bench-trace`, médianes) : aller-retour 2 805 ns (2 804 à 2 814) avant, 2 624 ns (2 602 à 2 643) après, soit −181 ns ; par passage de `call`, `fs_base` 154 → 100 ns et `gs_base` 143 → 89 ns (marque de 45,7 ns comprise). Les chiffres de ce profil d'énergie sont environ 2,2 fois ceux du profil normal (1 204 ns en 0.5.10) : ils se comparent entre eux.
+- Guide du développeur.
+
 ## 0.5.21 — 2026-12-11 · « Scénarios sans délai ni horloge murale »
 
 - Relecture indépendante du jalon 1.6, M4 : la borne haute de `timeout:` (60 ms d'horloge murale pour une échéance de 30 ms) échouait sous la charge de l'hôte sans défaut du noyau. Elle compte désormais les battements de la minuterie reçus pendant le repos du cœur (`system_stats`, `idle_timer_wakes`) : au plus 30 ms / 10 ms + 2 (fraction du battement de départ, un battement de retard), au moins 1 (le cœur s'est bien reposé). La charge de l'hôte ne peut que réduire ce compte (QEMU privé de processeur saute des battements). La borne basse (jamais avant l'échéance) reste sur l'horloge. Mutation : échéance de `receive` servie 3 battements en retard → `timeout: FAILED (late)`. Le battement exact (ni avant, ni après) reste prouvé par le test de l'hôte `a_receive_deadline_times_out_and_leaves_the_queue`.

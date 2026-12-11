@@ -195,6 +195,7 @@ pub extern "sysv64" fn _start(boot_info: *const BootInfo) -> ! {
     features::report();
     #[cfg(feature = "bench")]
     bench::spec_cost(tsc_hz);
+    context::self_test();
     usertest::run();
     println!("entry: ok");
     #[cfg(feature = "selftest-quota")]
