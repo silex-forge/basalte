@@ -170,6 +170,30 @@ table de poignées pour un transfert, débitée au receveur.
   en file » (4.2) sans structure de plus ; la livraison échoue alors avec
   `InvalidHandle` pour l'appelant.
 - Une réponse peut transférer des poignées aux mêmes conditions.
+- **Amendé par la relecture finale (0.6.4, M3) : le receveur déclare ce
+  qu'il accepte.** Constat : un serveur ne pouvait pas refuser les
+  poignées qu'un client lui transfère ; un client hostile remplissait sa
+  table (et son quota) d'objets à son nom. Décision : chaque fil écrit
+  dans son tampon (`BUFFER_ACCEPT`, octets 288 à 295) le nombre de
+  poignées qu'il accepte dans le prochain message reçu — appel pour un
+  serveur, réponse pour un client — de 0 à 4 (au-delà, 4) ; **0 par
+  défaut**, le tampon étant neuf. Un message qui en porte plus échoue
+  chez son émetteur avec `AccessDenied`, vérifié avec la place et le
+  quota du receveur, avant tout effet : l'appel en file est réveillé avec
+  l'erreur (le receveur refait sa réception), la réponse refusée laisse
+  le client attendre. Un receveur mourant n'installe rien et ne refuse
+  rien. Pourquoi ce choix plutôt qu'un quota par client : la conception
+  d'ensemble (4.2, capacités et principe P1) met la décision chez qui
+  reçoit l'autorité ; un serveur sait ce que son protocole attend
+  (souvent rien), et le noyau n'a ni à connaître les clients ni à tenir
+  un compte par paire. Le quota du receveur (1.5) borne déjà la mémoire.
+  Coût : une lecture d'un mot du tampon du receveur à chaque livraison,
+  sous le verrou, déjà dans la page projetée ; `BUFFER_RUNTIME` passe de
+  288 à 296 (huit octets de moins au programme). Compatibilité : tout
+  receveur de poignées doit désormais déclarer combien il en prend
+  (`init` en accepte quatre dans son tampon, `pong` l'ouvre après avoir
+  refusé, ligne `transfer: 4 handles refused, then moved, rights
+  reduced`).
 - **Précisions de la tâche 1 (0.5.6, `basalte-msg`)** : une même poignée
   deux fois dans un message → `InvalidArgument` (elle ne peut pas partir
   deux fois) ; un masque qui lève un bit qui n'est pas un droit →
@@ -495,7 +519,7 @@ Après `init: started` et les lignes du jalon 1.5, avant
 ping: sending 1
 pong: received 1, replying 2
 ping: received 2
-transfer: 4 handles moved, rights reduced
+transfer: 4 handles refused, then moved, rights reduced
 death: server died holding 1 call (peer closed), 2 queued calls kept
 destroy: 2 queued callers closed, 2 queued receivers refused
 multi: 3 receivers served 30 calls

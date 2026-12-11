@@ -15,18 +15,18 @@ use core::arch::{asm, global_asm};
 use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 use basalte_sys::{
-    ACCESS_EXECUTE, ACCESS_READ, ACCESS_WRITE, CACHE_UNCACHED, CACHE_WRITE_COMBINING, CAUSE_EXITED,
-    CAUSE_FAULT, CAUSE_KILLED, DUPLICATE_SET_TAG, EXIT_KILLED, EXIT_PANIC, Error,
-    INFO_NOTIFICATION, INIT_DMA_ARENA, INIT_INTERRUPT_ROOT, INIT_SELF, Message, ObjectType,
-    PROCESS_CREATED, PROCESS_DEAD, Rights, Syscall, THREAD_SPEC_VERSION, ThreadSpec, USER_END,
-    call, clock_now, debug_write, endpoint_create, endpoint_revoke, futex_wait, futex_wake,
-    handle_close, handle_duplicate, handle_info, info_word, interrupt_ack, interrupt_bind,
-    interrupt_create, interrupt_msi_message, interrupt_trigger, interrupt_trigger_at_rest,
-    memory_create, memory_derive, memory_map, memory_physical, memory_protect, memory_unmap,
-    message_info, notification_bind, notification_create, notify, object_destroy, process_create,
-    process_exit, process_grant, process_kill, process_set_budget, process_start, process_status,
-    receive, reply, reply_receive, syscall, system_direct_switches, system_stats, thread_create,
-    thread_exit, thread_set_tls, thread_yield, wait,
+    ACCESS_EXECUTE, ACCESS_READ, ACCESS_WRITE, BUFFER_ACCEPT, CACHE_UNCACHED,
+    CACHE_WRITE_COMBINING, CAUSE_EXITED, CAUSE_FAULT, CAUSE_KILLED, DUPLICATE_SET_TAG, EXIT_KILLED,
+    EXIT_PANIC, Error, INFO_NOTIFICATION, INIT_DMA_ARENA, INIT_INTERRUPT_ROOT, INIT_SELF, Message,
+    ObjectType, PROCESS_CREATED, PROCESS_DEAD, Rights, Syscall, THREAD_SPEC_VERSION, ThreadSpec,
+    USER_END, call, clock_now, debug_write, endpoint_create, endpoint_revoke, futex_wait,
+    futex_wake, handle_close, handle_duplicate, handle_info, info_word, interrupt_ack,
+    interrupt_bind, interrupt_create, interrupt_msi_message, interrupt_trigger,
+    interrupt_trigger_at_rest, memory_create, memory_derive, memory_map, memory_physical,
+    memory_protect, memory_unmap, message_info, notification_bind, notification_create, notify,
+    object_destroy, process_create, process_exit, process_grant, process_kill, process_set_budget,
+    process_start, process_status, receive, reply, reply_receive, syscall, system_direct_switches,
+    system_stats, thread_create, thread_exit, thread_set_tls, thread_yield, wait,
 };
 
 /// Marque d'un programme de test (`xtask`, `TEST_BUILD_MARKER`) :
@@ -1409,6 +1409,17 @@ fn messages_check(messages: u64) {
     if seen != PATTERN_C {
         fail(b"init: message buffer FAILED\n");
     }
+    // Tampon neuf : aucune poignée acceptée (M3). `init`, qui reçoit des
+    // poignées de ses enfants dans ses contrôles, en accepte quatre ; le
+    // refus par défaut est éprouvé par `pong` (ligne `transfer:`).
+    // SAFETY: même page, mot `BUFFER_ACCEPT` aligné, hors de la page.
+    unsafe {
+        let accept = (messages + BUFFER_ACCEPT) as *mut u64;
+        if accept.read_volatile() != 0 {
+            fail(b"init: message buffer FAILED (accepts handles when new)\n");
+        }
+        accept.write_volatile(4);
+    }
 }
 
 /// Les appels du jalon 1.4 servis depuis l'anneau 3, chacun réussi puis
@@ -2216,6 +2227,22 @@ extern "C" fn ping_main(ep: u64) -> ! {
     // `mr0` = 3, `mr1` le mot de la quatrième (masque 0 : droits
     // gardés) : `pong` vérifie les droits installés et répond 1.
     let kept = handle_info(handles[3], 0).unwrap_or_else(|_| bad()).word;
+    // `pong` n'accepte encore aucune poignée (tampon neuf, M3) : l'appel
+    // échoue ici, rien ne part ; puis `pong`, prévenu par un appel sans
+    // poignée, en accepte quatre.
+    if call(ep, msg_info(0, 4), [3, kept, 0, 0]).map(|_| ()) != Err(Error::AccessDenied)
+        || handles.iter().any(|&h| handle_info(h, 0).is_err())
+    {
+        fail(b"transfer: FAILED (not refused by a receiver accepting none)\n");
+    }
+    match call(ep, msg_info(0, 0), [4, 0, 0, 0]) {
+        Ok(m) if m.words[0] == 4 => {}
+        _ => fail(b"transfer: FAILED (accept)\n"),
+    }
+    // La réponse a remis à zéro la zone des poignées : réécrite.
+    for (i, &h) in handles.iter().enumerate() {
+        buffer_write(256 + 4 * i as u64, &(h as u32).to_le_bytes());
+    }
     match call(ep, msg_info(0, 4), [3, kept, 0, 0]) {
         Ok(m) if m.words[0] == 1 => {}
         _ => fail(b"transfer: FAILED (receiver)\n"),
@@ -2226,7 +2253,7 @@ extern "C" fn ping_main(ep: u64) -> ! {
     {
         fail(b"transfer: FAILED (a handle stayed with the sender)\n");
     }
-    say(b"transfer: 4 handles moved, rights reduced\n");
+    say(b"transfer: 4 handles refused, then moved, rights reduced\n");
     process_exit(0)
 }
 
@@ -2240,6 +2267,14 @@ extern "C" fn pong_main(ep: u64) -> ! {
     say(b"pong: received 1, replying 2\n");
     buffer_write(0, b"pong");
     let m = reply_receive(ep, msg_info(4, 0), [2, 0, 0, 0])
+        .unwrap_or_else(|_| fail(b"transfer: FAILED (receive)\n"));
+    // Appel sans poignée (après le refus vu par `ping`) : quatre poignées
+    // acceptées désormais (`BUFFER_ACCEPT`, M3).
+    if m.words[0] != 4 || m.info != msg_info(0, 0) {
+        fail(b"transfer: FAILED (accept call)\n");
+    }
+    buffer_write(BUFFER_ACCEPT, &4u64.to_le_bytes());
+    let m = reply_receive(ep, msg_info(0, 0), [4, 0, 0, 0])
         .unwrap_or_else(|_| fail(b"transfer: FAILED (receive)\n"));
     let mut got = [0u64; 4];
     for (i, h) in got.iter_mut().enumerate() {
@@ -3061,6 +3096,8 @@ extern "C" fn peer_caller(arg: u64) -> ! {
 /// `SEND` de l'`Endpoint` de synchronisation), puis, sans répondre, appelle
 /// `init` par elle : il est tué là, entre `receive` et `reply`.
 extern "C" fn peer_server(ep: u64) -> ! {
+    // Reçoit la poignée de synchronisation : en accepte une (M3).
+    buffer_write(BUFFER_ACCEPT, &1u64.to_le_bytes());
     if receive(ep, u64::MAX).is_err() {
         process_exit(1)
     }

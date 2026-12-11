@@ -4,7 +4,10 @@
 
 use super::*;
 use crate::message::{Message, Received};
-use basalte_abi::{BUFFER_DEADLINE, BUFFER_HANDLES, BUFFER_RIGHTS, INFO_DEADLINE, message_info};
+use basalte_abi::{
+    BUFFER_ACCEPT, BUFFER_DEADLINE, BUFFER_HANDLES, BUFFER_RIGHTS, INFO_DEADLINE,
+    MESSAGE_MAX_HANDLES, message_info,
+};
 
 const ME: u64 = basalte_abi::INIT_SELF as u64;
 const MANAGE: u64 = Rights::MANAGE.bits() as u64;
@@ -25,7 +28,9 @@ pub(super) fn msg(info: u64, w: u64) -> Message {
 
 /// Fil neuf du processus `proc` (poignée de `owner`) avec un tampon de
 /// messages d'une page (payée par `owner`, poignée fermée) ; rend le fil
-/// et la trame de son tampon.
+/// et la trame de son tampon. Le tampon neuf n'accepte aucune poignée
+/// (`BUFFER_ACCEPT` à 0, vérifié) ; les tests l'ouvrent à quatre, ceux de
+/// M3 le referment ([`accept`]).
 pub(super) fn buffered(
     k: &mut Kernel<TestMachine>,
     owner: &ProcessRef,
@@ -40,7 +45,19 @@ pub(super) fn buffered(
     k.sys_handle_close(owner, h).unwrap();
     k.sys_handle_close(owner, m).unwrap();
     let frame = k.r(t.0 + T_MSG_FRAME);
+    assert_eq!(
+        k.r(frame + BUFFER_ACCEPT),
+        0,
+        "tampon neuf : aucune poignée"
+    );
+    accept(k, frame, MESSAGE_MAX_HANDLES);
     (t, frame)
+}
+
+/// Le fil du tampon `frame` acceptera `n` poignées dans le prochain
+/// message reçu (M3).
+pub(super) fn accept(k: &mut Kernel<TestMachine>, frame: u64, n: u64) {
+    k.w(frame + BUFFER_ACCEPT, n);
 }
 
 /// Registres `rsi`, `rdx`, `r10`, `r8`, `r9` du cadre du fil `t`.
@@ -512,6 +529,109 @@ fn tables(k: &Kernel<TestMachine>, ps: &[&ProcessRef]) -> Vec<(u64, u64, u64, u6
         }
     }
     all
+}
+
+/// M3 : un serveur qui n'accepte aucune poignée (tampon neuf) fait
+/// échouer chez l'émetteur l'appel qui en porte, qu'il attende déjà
+/// (`AccessDenied` rendu à `call`) ou que l'appel soit en file (appelant
+/// réveillé avec `AccessDenied`, la réception refaite) ; rien ne bouge
+/// des tables. Ouvert à deux, il en prend deux, pas trois.
+#[test]
+fn a_server_refuses_more_handles_than_it_accepts_and_the_caller_fails() {
+    let mut k = kernel(1024);
+    let p = pair(&mut k, 64);
+    let (server, sbuf) = buffered(&mut k, &p.root, ME);
+    let (client, cbuf) = buffered(&mut k, &p.root, p.child_h);
+    accept(&mut k, sbuf, 0);
+    let mems: Vec<u64> = (0..3)
+        .map(|_| k.sys_memory_create(&p.child, 1, 0, 0).unwrap())
+        .collect();
+    put_handles(&mut k, cbuf, &mems, &[0, 0, 0]);
+    // Serveur en attente : refus à l'appel, rien déplacé.
+    receive_blocks(&mut k, &p.root, server, p.ep, NO_DEADLINE);
+    let before = tables(&k, &[&p.root, &p.child]);
+    assert_eq!(
+        k.sys_call(&p.child, 0, &client, p.child_ep, msg(info(0, 1), 0))
+            .err(),
+        Some(Error::AccessDenied)
+    );
+    assert_eq!(tables(&k, &[&p.root, &p.child]), before);
+    // Sans poignée, l'appel passe.
+    call_blocks(&mut k, &p.child, client, p.child_ep, msg(info(0, 0), 7));
+    let (server, _) = pick_one(&mut k);
+    k.sys_reply(&p.root, 0, &server, msg(info(0, 0), 0))
+        .unwrap();
+    let (client, _) = pick_one(&mut k);
+    // Appel en file, serveur qui reçoit ensuite : l'appelant sort avec
+    // `AccessDenied`, la réception est refaite et ne trouve rien. (La
+    // réponse a remis à zéro la zone des poignées du client.)
+    put_handles(&mut k, cbuf, &mems, &[0, 0, 0]);
+    call_blocks(&mut k, &p.child, client, p.child_ep, msg(info(0, 2), 0));
+    let before = tables(&k, &[&p.root, &p.child]);
+    assert!(matches!(
+        k.sys_receive(&p.root, 0, &server, p.ep, 0),
+        Ok(Received::Again)
+    ));
+    let (client, result) = pick_one(&mut k);
+    assert_eq!(result, Some((Error::AccessDenied.code(), 0)));
+    assert_eq!(tables(&k, &[&p.root, &p.child]), before);
+    assert_eq!(
+        k.sys_receive(&p.root, 0, &server, p.ep, 0).err(),
+        Some(Error::WouldBlock)
+    );
+    // Ouvert à deux : trois refusées, deux prises.
+    accept(&mut k, sbuf, 2);
+    receive_blocks(&mut k, &p.root, server, p.ep, NO_DEADLINE);
+    assert_eq!(
+        k.sys_call(&p.child, 0, &client, p.child_ep, msg(info(0, 3), 0))
+            .err(),
+        Some(Error::AccessDenied)
+    );
+    call_blocks(&mut k, &p.child, client, p.child_ep, msg(info(0, 2), 0));
+    let (server, _) = pick_one(&mut k);
+    let got = installed(&k, sbuf);
+    assert!(got[0] != 0 && got[1] != 0 && got[2] == 0, "{got:?}");
+    assert_eq!(k.lookup(&p.child, mems[2]).map(|_| ()), Ok(()));
+    k.sys_reply(&p.root, 0, &server, msg(info(0, 0), 0))
+        .unwrap();
+    let (client, _) = pick_one(&mut k);
+    for t in [server, client] {
+        k.thread_finished(t);
+    }
+    p.end(&mut k);
+}
+
+/// M3, sens de la réponse : un client qui n'accepte aucune poignée fait
+/// échouer chez le serveur la réponse qui en porte (`AccessDenied`) ; il
+/// attend toujours, et une réponse sans poignée lui parvient.
+#[test]
+fn a_caller_refuses_handles_in_the_reply_unless_it_accepts_them() {
+    let mut k = kernel(1024);
+    let p = pair(&mut k, 64);
+    let (server, sbuf) = buffered(&mut k, &p.root, ME);
+    let (client, cbuf) = buffered(&mut k, &p.root, p.child_h);
+    accept(&mut k, cbuf, 0);
+    receive_blocks(&mut k, &p.root, server, p.ep, NO_DEADLINE);
+    call_blocks(&mut k, &p.child, client, p.child_ep, msg(info(0, 0), 1));
+    let (server, _) = pick_one(&mut k);
+    let mem = k.sys_memory_create(&p.root, 1, 0, 0).unwrap();
+    put_handles(&mut k, sbuf, &[mem], &[0]);
+    let before = tables(&k, &[&p.root, &p.child]);
+    assert_eq!(
+        k.sys_reply(&p.root, 0, &server, msg(info(0, 1), 0)).err(),
+        Some(Error::AccessDenied)
+    );
+    assert_eq!(tables(&k, &[&p.root, &p.child]), before);
+    assert!(k.thread_pick(0).is_none(), "le client attend toujours");
+    k.sys_reply(&p.root, 0, &server, msg(info(0, 0), 2))
+        .unwrap();
+    let (client, result) = pick_one(&mut k);
+    assert_eq!(result.map(|r| r.0), Some(SUCCESS_CODE));
+    for t in [server, client] {
+        k.thread_finished(t);
+    }
+    k.sys_handle_close(&p.root, mem).unwrap();
+    p.end(&mut k);
 }
 
 #[test]
@@ -1162,6 +1282,9 @@ struct Seen {
     /// appelants en file) et appels refusés faute de receveur possible.
     closed_queues: u64,
     refused_calls: u64,
+    /// Messages refusés parce qu'ils portaient plus de poignées que le
+    /// receveur n'en acceptait (M3), à l'appel ou à la réception.
+    refused_handles: u64,
     /// Appels (`call`, `reply_receive`) entrés avec un battement présent
     /// pas encore servi ou un démontage en attente : passage direct refusé
     /// (relecture du jalon 1.6, M1).
@@ -1185,6 +1308,7 @@ impl Seen {
         self.direct_switches += o.direct_switches;
         self.closed_queues += o.closed_queues;
         self.refused_calls += o.refused_calls;
+        self.refused_handles += o.refused_handles;
         self.unserved_at_call += o.unserved_at_call;
     }
 }
@@ -1389,6 +1513,14 @@ fn exchange_thread(k: &mut Kernel<TestMachine>, root: &ProcessRef, party: &Party
     };
     if let Ok((th, t)) = k.sys_thread_create(root, target, &s, 64) {
         k.sys_handle_close(root, th).unwrap();
+        // Un fil sur quatre n'accepte aucune poignée (M3) : les messages
+        // qui lui en portent échouent chez leur émetteur.
+        let n = if k.r(party.p.0 + P_THREADS) % 4 == 3 {
+            0
+        } else {
+            4
+        };
+        accept(k, k.r(t.0 + T_MSG_FRAME), n);
         k.thread_ready(0, t);
     }
     k.sys_handle_close(root, m).unwrap();
@@ -1445,6 +1577,7 @@ fn elected(
         (_, Some((code, _))) if code == Error::PeerClosed.code() => seen.peer_closed += 1,
         (_, Some((code, _))) if code == Error::TimedOut.code() => seen.timed_out += 1,
         (_, Some((code, _))) if code == Error::InvalidHandle.code() => seen.dismissed += 1,
+        (_, Some((code, _))) if code == Error::AccessDenied.code() => seen.refused_handles += 1,
         _ => {}
     }
 }
@@ -1644,6 +1777,9 @@ fn exchange(seed: u64, steps: usize, mode: Mode, mut sink: Option<&mut dyn FnMut
                         Err(e) => {
                             if e == Error::PeerClosed {
                                 seen.refused_calls += 1;
+                            }
+                            if e == Error::AccessDenied {
+                                seen.refused_handles += 1;
                             }
                             current = Some(t);
                         }
@@ -1910,9 +2046,15 @@ fn random_exchanges_keep_queues_reply_slots_and_the_wheel_consistent() {
             all.closed_queues,
         ),
         ("appels refusés sans receveur", all.refused_calls),
+        ("poignées refusées par le receveur", all.refused_handles),
     ] {
         // Sous Miri, les trois issues les plus rares au moins une fois.
-        let rare = ["receveurs", "files congédiées", "réceptions refaites"];
+        let rare = [
+            "receveurs",
+            "files congédiées",
+            "réceptions refaites",
+            "poignées refusées",
+        ];
         let least = if cfg!(miri) && rare.iter().any(|r| what.starts_with(r)) {
             1
         } else {
@@ -1923,10 +2065,12 @@ fn random_exchanges_keep_queues_reply_slots_and_the_wheel_consistent() {
 }
 
 /// Graine de la séquence exécutée sous Miri (choisie sur l'hôte parmi les
-/// graines 1 à 2 400 : chaque issue au moins six fois en 1 200 pas, sauf
-/// la sortie de la roue par la mort (1), les files congédiées (2) et les
-/// réceptions refaites (4) ; aucune graine ne les porte toutes à six).
-const EXCHANGE_MIRI_SEED: u64 = 1566;
+/// graines 1 à 2 400 par `pick_miri_seeds` : chaque issue au moins six
+/// fois en 1 200 pas, sauf les quatre rares, au moins une fois : sortie de
+/// la roue par la mort, files congédiées, réceptions refaites, poignées
+/// refusées par le receveur (0.6.4) ; aucune graine ne les porte toutes à
+/// deux).
+const EXCHANGE_MIRI_SEED: u64 = 19;
 
 /// Chemin rapide équivalent au chemin lent (tâche 3, relecture M1 à M3) :
 /// les mêmes séquences aléatoires, le fil qui attend remplacé aussitôt
@@ -1987,7 +2131,9 @@ fn the_fast_path_leaves_every_state_as_the_slow_path_does() {
     let (least, least_unserved) = if cfg!(miri) {
         (DIFF_MIRI_DIRECT, 1)
     } else {
-        (1200, 100)
+        // 1 150 depuis 0.6.4 (M3 : un fil sur quatre refuse les poignées,
+        // 1 193 mesurés ; 1 200 exigés avant).
+        (1150, 100)
     };
     assert!(direct >= least, "passages directs : {direct}");
     assert!(
@@ -2000,6 +2146,69 @@ fn the_fast_path_leaves_every_state_as_the_slow_path_does() {
 const DIFF_SEEDS: u64 = 64;
 /// Séquence de Miri du test différentiel (choisie sur l'hôte), sa longueur
 /// et le nombre de passages directs qu'elle porte au moins.
-const DIFF_MIRI_SEED: u64 = 392;
+const DIFF_MIRI_SEED: u64 = 112;
 const DIFF_MIRI_STEPS: usize = 200;
-const DIFF_MIRI_DIRECT: u64 = 14;
+const DIFF_MIRI_DIRECT: u64 = 13;
+
+/// Choix des graines de Miri (lancé à la main sur l'hôte :
+/// `cargo test -p basalte-cap --lib pick_miri_seeds -- --ignored
+/// --nocapture`) : pour `random_exchanges_…`, les graines de 1 à 2 400
+/// dont chaque issue atteint six en 1 200 pas, sauf les rares (une) ; pour
+/// le test différentiel, les passages directs et battements non servis
+/// de chaque graine en DIFF_MIRI_STEPS pas.
+#[test]
+#[ignore]
+fn pick_miri_seeds() {
+    let mut best: Option<(u64, u64)> = None;
+    for seed in 1..=2400u64 {
+        let s = exchange(
+            seed.wrapping_mul(0x9E37_79B9_7F4A_7C15),
+            1200,
+            Mode::LAZY,
+            None,
+        );
+        let common = [
+            s.delivered_at_call,
+            s.queued_calls,
+            s.received_at_once,
+            s.blocked_receives,
+            s.replies,
+            s.moved_handles,
+            s.peer_closed,
+            s.timed_out,
+            s.dismissed,
+            s.deaths_in_exchange,
+            s.refused_calls,
+        ];
+        let rare = [
+            s.reaped_from_wheel,
+            s.closed_queues,
+            s.retried,
+            s.refused_handles,
+        ];
+        if common.iter().all(|&c| c >= 6) && rare.iter().all(|&c| c >= 1) {
+            let score = *rare.iter().min().unwrap();
+            if best.is_none_or(|(_, b)| score > b) {
+                best = Some((seed, score));
+                std::eprintln!("échanges : graine {seed}, rares {rare:?}");
+            }
+        }
+    }
+    std::eprintln!("échanges : meilleure {best:?}");
+    let mut best_diff: Option<(u64, u64)> = None;
+    for seed in 1..=600u64 {
+        let fast = exchange(
+            seed.wrapping_mul(0x9E37_79B9_7F4A_7C15),
+            DIFF_MIRI_STEPS,
+            Mode {
+                eager: true,
+                fast: true,
+            },
+            None,
+        );
+        if fast.unserved_at_call >= 1 && best_diff.is_none_or(|(_, d)| fast.direct_switches > d) {
+            best_diff = Some((seed, fast.direct_switches));
+        }
+    }
+    std::eprintln!("différentiel : meilleure {best_diff:?}");
+}

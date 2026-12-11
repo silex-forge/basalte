@@ -305,7 +305,11 @@ les messages en file. Détruire une `Memory` invalide ses poignées mais pas
 les projections existantes ; les pages sont rendues au dernier retrait
 (N9).
 
-Précisions du jalon 1.6 (0.6.0). Une notification liée passe avant les
+Précisions du jalon 1.6 (0.6.0). Le receveur d'un message (serveur pour
+un appel, client pour une réponse) déclare dans son tampon combien de
+poignées il accepte, aucune par défaut ; au-delà, le message échoue chez
+son émetteur (`AccessDenied`, 0.6.4) : un client ne remplit pas la table
+d'un serveur. Une notification liée passe avant les
 appels en file ; `wait` sur elle rend `BadState`. `endpoint_revoke` ne
 vise que les poignées `SEND` sans `RECEIVE` ni `MANAGE` (étiqueter réduit
 aux droits `TAGGED` : une poignée de serveur n'est jamais visée) ; il est

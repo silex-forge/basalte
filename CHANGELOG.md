@@ -6,6 +6,15 @@
 > variables `SILEX_*` et l'archive `silex-<version>-esp.tar.gz`, devenues
 > `basalte-*`, `BASALTE_*` et `basalte-<version>-esp.tar.gz`.
 
+## 0.6.4 — 2026-12-11 · « Le receveur choisit ce qu'il prend »
+
+Relecture finale indépendante du jalon 1.6 : constat M3.
+
+- **M3 — poignées imposées au serveur.** Chaque fil déclare dans son tampon (`BUFFER_ACCEPT`, octets 288 à 295, `basalte_abi`) combien de poignées il accepte dans le prochain message reçu, appel ou réponse, de 0 à 4 ; **0 dans un tampon neuf**. Un message qui en porte plus échoue chez son émetteur avec `AccessDenied`, avant tout effet (tables et comptes intacts) : refusé à `call` si le serveur attend, appelant en file réveillé avec l'erreur sinon (réception refaite), réponse refusée au serveur sans réveiller le client. `BUFFER_RUNTIME` passe à 296. Logique pure `basalte_msg::accepts`.
+- Décision et coût écrits dans le plan (amendement 0.6.4 de « Transfert de poignées ») : la décision reste chez qui reçoit l'autorité, pas de quota par client ; une lecture d'un mot par livraison.
+- Preuves : deux tests de l'hôte (refus à l'appel, en file, ouverture partielle à deux ; refus dans la réponse), test pur d'`accepts`, test aléatoire des échanges où un fil sur quatre refuse les poignées (nouvelle issue comptée, graines de Miri rechoisies : 19 et 112, test ignoré `pick_miri_seeds` qui les choisit) ; mutation « contrôle retiré » tuée. Ligne `boot` : `transfer: 4 handles refused, then moved, rights reduced` (`pong` refuse d'abord, puis accepte quatre) ; `init` déclare quatre poignées dans son tampon, le serveur de `peer:` une.
+- Manuel (guide du développeur, référence : tampon de messages), conception, README et plan mis à jour.
+
 ## 0.6.3 — 2026-12-11 · « Le chemin rapide se compte »
 
 Relecture finale indépendante du jalon 1.6 : constats I3 et M1.

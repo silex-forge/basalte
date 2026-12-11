@@ -248,9 +248,10 @@ fn message_layout_is_frozen() {
             BUFFER_HANDLES,
             BUFFER_RIGHTS,
             BUFFER_DEADLINE,
+            BUFFER_ACCEPT,
             BUFFER_RUNTIME
         ],
-        [0, 256, 272, 280, 288]
+        [0, 256, 272, 280, 288, 296]
     );
 }
 

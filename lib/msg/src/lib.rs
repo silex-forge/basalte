@@ -335,6 +335,18 @@ pub fn plan_transfer(
     Ok(plan)
 }
 
+/// Le receveur qui a écrit `accept` dans son tampon (`BUFFER_ACCEPT`)
+/// prend-il `count` poignées ? `accept` au-delà de 4 vaut 4 ; 0 (tampon
+/// neuf) n'en prend aucune (relecture finale du jalon 1.6, M3).
+pub const fn accepts(accept: u64, count: usize) -> bool {
+    let most = if accept > MESSAGE_MAX_HANDLES {
+        MESSAGE_MAX_HANDLES
+    } else {
+        accept
+    };
+    count as u64 <= most
+}
+
 // ---- Révocation par étiquette ----
 
 /// `endpoint_revoke(ep, masque, valeur)` vide-t-il une poignée de droits

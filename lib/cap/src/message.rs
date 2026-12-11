@@ -33,8 +33,9 @@
 //! contrôles sont faits avant, par le même code.
 
 use basalte_abi::{
-    BUFFER_DEADLINE, BUFFER_HANDLES, BUFFER_RUNTIME, Error, MAX_HANDLE_INDEX, MESSAGE_MAX_BYTES,
-    MESSAGE_MAX_HANDLES, ObjectType, PROCESS_CREATED, PROCESS_DYING, Rights, SUCCESS,
+    BUFFER_ACCEPT, BUFFER_DEADLINE, BUFFER_HANDLES, BUFFER_RUNTIME, Error, MAX_HANDLE_INDEX,
+    MESSAGE_MAX_BYTES, MESSAGE_MAX_HANDLES, ObjectType, PROCESS_CREATED, PROCESS_DYING, Rights,
+    SUCCESS,
 };
 use basalte_msg::{Info, Outgoing, Pending, Queue, QueueLinks, Queues, ReplySlot, Source};
 
@@ -788,6 +789,10 @@ impl<M: Machine> Kernel<M> {
             .unwrap_or(0);
         let outgoing = Outgoing::read(&self.buffer_tail(src_buf));
         let dying = self.state(dst) >= PROCESS_DYING;
+        // Poignées que le receveur accepte (M3), lues une fois dans son
+        // tampon, sous le verrou : un mourant n'installe rien, il n'a rien
+        // à refuser.
+        let accept = self.r(dst_buf + BUFFER_ACCEPT);
         let plan = basalte_msg::plan_transfer(
             &outgoing,
             count,
@@ -795,6 +800,8 @@ impl<M: Machine> Kernel<M> {
             |n| {
                 if dying {
                     Ok(())
+                } else if !basalte_msg::accepts(accept, n) {
+                    Err(Error::AccessDenied)
                 } else {
                     self.slot_room(dst, n).map(|_| ())
                 }

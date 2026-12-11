@@ -496,3 +496,15 @@ fn served_vectors_are_taken_once_each() {
     assert_eq!(served.take(), [1 | 1 << 63, 1, 0, 1 << 8 | 1 << 63]);
     assert_eq!(served.take(), [0; 4]);
 }
+
+/// M3 : un tampon neuf n'accepte aucune poignée ; au-delà de 4, 4.
+#[test]
+fn a_receiver_accepts_what_its_buffer_declares_and_none_by_default() {
+    assert!(accepts(0, 0));
+    assert!(!accepts(0, 1));
+    assert!(accepts(2, 2));
+    assert!(!accepts(2, 3));
+    assert!(accepts(4, 4));
+    assert!(accepts(u64::MAX, 4));
+    assert!(!accepts(u64::MAX, 5));
+}

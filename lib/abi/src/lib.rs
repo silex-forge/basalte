@@ -468,7 +468,14 @@ pub const BUFFER_DATA: u64 = 0;
 pub const BUFFER_HANDLES: u64 = 256;
 pub const BUFFER_RIGHTS: u64 = 272;
 pub const BUFFER_DEADLINE: u64 = 280;
-pub const BUFFER_RUNTIME: u64 = 288;
+/// Poignées que le fil accepte dans le prochain message qu'il reçoit (un
+/// appel en `receive` ou `reply_receive`, la réponse à son `call`) : 0 à
+/// [`MESSAGE_MAX_HANDLES`] (au-delà, 4), 0 dans un tampon neuf. Un
+/// message qui en porte plus échoue chez son émetteur (`AccessDenied`),
+/// rien n'est déplacé (relecture finale du jalon 1.6, M3 : un client ne
+/// remplit plus la table d'un serveur qui n'attend aucune poignée).
+pub const BUFFER_ACCEPT: u64 = 288;
+pub const BUFFER_RUNTIME: u64 = 296;
 
 /// Version de [`ThreadSpec`] comprise par ce noyau.
 pub const THREAD_SPEC_VERSION: u64 = 1;
