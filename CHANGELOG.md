@@ -6,6 +6,11 @@
 > variables `SILEX_*` et l'archive `silex-<version>-esp.tar.gz`, devenues
 > `basalte-*`, `BASALTE_*` et `basalte-<version>-esp.tar.gz`.
 
+## 0.6.1 — 2026-12-11 · « Galet 0.1.3, qui lit Basalte 0.6.0 »
+
+- `galet.rev` recalé sur Galet 0.1.3 (`16c979a`) : ses cinq dépendances `basalte-*` sont épinglées sur Basalte 0.6.0 (`d09f6c3`) au lieu de 0.5.16 ; aucun changement du chargeur ni du protocole de démarrage (les cinq crates sont identiques entre les deux révisions). Porte de Galet verte avec le vrai noyau 0.6.0 (21 scénarios), intégration continue de Galet verte.
+- Pendant cette intégration continue de Galet, un premier passage a échoué hors du code : `apt-get update` du runner Ubuntu refusé par une source tierce préinstallée (`packages.microsoft.com`, 403) ; relancé, il est passé.
+
 ## 0.6.0 — 2026-12-11 · « Jalon 1.6 clos : les processus se parlent »
 
 - Jalon 1.6, tâche 8 : clôture. Tâches 1 à 7 livrées de 0.5.6 à 0.5.27 (messages, transfert de poignées, chemin rapide, `PeerClosed`, notifications liées et interruptions livrées, révocation par étiquette, banc `ipc-bench`) ; tâches 1 à 4 relues ; relecture finale indépendante à venir, le tag viendra après elle.
