@@ -1,7 +1,8 @@
 //! Galet, le chargeur de démarrage de Silex, vu du banc de Basalte : clone
 //! en cache à la révision épinglée (`galet.rev`), construit avec les crates
-//! `basalte-*` de cet arbre-ci à la place de ses dépendances git, si bien
-//! que les scénarios éprouvent toujours le protocole de démarrage courant.
+//! `basalte-*` de cet arbre-ci à la place de ses dépendances git (son
+//! manifeste récrit en chemins vers cet arbre), si bien que les scénarios
+//! éprouvent toujours le protocole de démarrage courant.
 
 use std::fs;
 use std::io;
@@ -24,7 +25,7 @@ pub const ENV_SOURCE: &str = "BASALTE_GALET_SOURCE";
 /// Paquet du chargeur dans le dépôt de Galet.
 pub const PACKAGE: &str = "galet";
 
-/// Dépôt d'où Galet prend les crates `basalte-*` : la clé de ses `[patch]`.
+/// Dépôt d'où Galet prend les crates `basalte-*` (ses dépendances git).
 pub const BASALTE_URL: &str = "ssh://git@github.com/yrbane/basalte.git";
 
 /// Révision de Galet d'après le contenu de `galet.rev` : 40 chiffres
@@ -63,26 +64,38 @@ pub fn basalte_crates(manifest: &str) -> Vec<String> {
     names
 }
 
-/// Arguments `--config` de cargo qui remplacent chaque crate de `crates`
-/// (`basalte-<dir>`) par `<root>/lib/<dir>`.
-pub fn patch_args(crates: &[String], root: &Path) -> Vec<String> {
-    crates
-        .iter()
-        .flat_map(|name| {
-            let dir = name.strip_prefix("basalte-").unwrap_or(name);
-            let path = root.join("lib").join(dir);
-            [
-                "--config".to_string(),
-                format!("patch.\"{BASALTE_URL}\".{name}.path=\"{}\"", path.display()),
-            ]
-        })
-        .collect()
+/// Le `Cargo.toml` racine `manifest` de Galet, chaque dépendance
+/// `basalte-<dir>` (ligne qui commence par `basalte-`) remplacée par le
+/// chemin `<root>/lib/<dir>` : aucune source git de Basalte à charger, pas
+/// même pour un `[patch]` (cargo charge la source remplacée : sans son
+/// cache ni clé SSH, l'intégration continue de 0.5.23 échouait). Les autres
+/// lignes restent telles quelles.
+pub fn local_manifest(manifest: &str, root: &Path) -> String {
+    let mut out = String::with_capacity(manifest.len());
+    for line in manifest.split_inclusive('\n') {
+        let name = line
+            .starts_with("basalte-")
+            .then(|| line.split_whitespace().next())
+            .flatten();
+        match name {
+            Some(name) => {
+                let dir = name.strip_prefix("basalte-").unwrap_or(name);
+                let path = root.join("lib").join(dir);
+                out.push_str(&format!("{name} = {{ path = \"{}\" }}", path.display()));
+                if line.ends_with('\n') {
+                    out.push('\n');
+                }
+            }
+            None => out.push_str(line),
+        }
+    }
+    out
 }
 
-/// Crates du `Cargo.lock` de Galet `lock` que les `[patch]` n'ont pas
-/// remplacées : encore prises du dépôt git de Basalte, ou rangées sous
-/// `[[patch.unused]]`, ou verrouillées à une autre version que `version`,
-/// celle de cet arbre.
+/// Crates du `Cargo.lock` de Galet `lock` pas encore remplacées par
+/// celles de cet arbre : encore prises du dépôt git de Basalte, ou rangées
+/// sous `[[patch.unused]]` (verrou d'avant 0.5.24), ou verrouillées à une
+/// autre version que `version`, celle de cet arbre.
 pub fn unpatched(lock: &str, version: &str) -> Vec<String> {
     let git = format!("source = \"git+{BASALTE_URL}");
     let current = format!("version = \"{version}\"");
@@ -100,11 +113,9 @@ pub fn unpatched(lock: &str, version: &str) -> Vec<String> {
         .collect()
 }
 
-/// Un clone prêt de Galet : son dossier et les arguments `[patch]` à
-/// passer à chaque appel de cargo qui y compile.
+/// Un clone prêt de Galet : son dossier, où cargo compile.
 pub struct Checkout {
     pub dir: PathBuf,
-    pub patch: Vec<String>,
 }
 
 fn git(dir: &Path, args: &[&str]) -> io::Result<bool> {
@@ -154,14 +165,19 @@ pub fn checkout(target: &Path) -> io::Result<Checkout> {
         }
         fs::rename(&partial, &dir)?;
     }
-    let manifest = fs::read_to_string(dir.join("Cargo.toml"))?;
-    let crates = basalte_crates(&manifest);
-    let patch = patch_args(&crates, &root);
+    // Manifeste récrit en chemins vers cet arbre (écrit seulement s'il
+    // change : sa date compte pour cargo).
+    let manifest_path = dir.join("Cargo.toml");
+    let manifest = fs::read_to_string(&manifest_path)?;
+    let local = local_manifest(&manifest, &root);
+    if local != manifest {
+        fs::write(&manifest_path, &local)?;
+    }
+    let crates = basalte_crates(&local);
     // Le verrou de Galet nomme les crates git de sa révision épinglée, ou
     // celles de cet arbre à une version passée : `cargo update -p` les
-    // remplace par celles de cet arbre (`cargo metadata` ne le fait pas
-    // quand la version diffère : `[[patch.unused]]`). Puis vérification :
-    // jamais de construction avec l'ancien protocole sur un avertissement.
+    // remplace par celles de cet arbre. Puis vérification : jamais de
+    // construction avec l'ancien protocole sur un avertissement.
     let lock_path = dir.join("Cargo.lock");
     let version = crate::version::workspace_version(&fs::read_to_string(root.join("Cargo.toml"))?)
         .map_err(io::Error::other)?
@@ -169,8 +185,10 @@ pub fn checkout(target: &Path) -> io::Result<Checkout> {
     if !unpatched(&fs::read_to_string(&lock_path)?, &version).is_empty() {
         let ok = Command::new("cargo")
             .current_dir(&dir)
-            .args(["update", "--offline", "--quiet"])
-            .args(&patch)
+            // Sans `--offline` : le verrou se résout avec les crates de
+            // crates.io de Galet (`uefi`…), que la construction téléchargera
+            // de toute façon sur une machine neuve.
+            .args(["update", "--quiet"])
             .args(crates.iter().flat_map(|c| ["-p", c.as_str()]))
             .env_remove("RUSTUP_TOOLCHAIN")
             .stdin(Stdio::null())
@@ -184,7 +202,7 @@ pub fn checkout(target: &Path) -> io::Result<Checkout> {
             )));
         }
     }
-    Ok(Checkout { dir, patch })
+    Ok(Checkout { dir })
 }
 
 #[cfg(test)]
@@ -249,21 +267,28 @@ mod tests {
     }
 
     #[test]
-    fn every_basalte_crate_of_galet_is_patched_to_this_tree() {
+    fn every_basalte_crate_of_galet_becomes_a_path_to_this_tree() {
+        // Jamais le dépôt git de Basalte : une machine sans son cache (ni
+        // clé SSH) ne le chargerait pas, même remplacé par `[patch]`
+        // (intégration continue de 0.5.23).
         let manifest = "[workspace.dependencies]\n\
             basalte-elf = { git = \"x\", rev = \"y\" }\n\
             basalte-boot-info = { git = \"x\", rev = \"y\" }\n\
             uefi = \"0.42\"\n";
-        let crates = basalte_crates(manifest);
-        assert_eq!(crates, ["basalte-boot-info", "basalte-elf"]);
         assert_eq!(
-            patch_args(&crates, Path::new("/w")),
-            [
-                "--config",
-                "patch.\"ssh://git@github.com/yrbane/basalte.git\".basalte-boot-info.path=\"/w/lib/boot-info\"",
-                "--config",
-                "patch.\"ssh://git@github.com/yrbane/basalte.git\".basalte-elf.path=\"/w/lib/elf\"",
-            ]
+            basalte_crates(manifest),
+            ["basalte-boot-info", "basalte-elf"]
         );
+        let local = local_manifest(manifest, Path::new("/w"));
+        assert_eq!(
+            local,
+            "[workspace.dependencies]\n\
+             basalte-elf = { path = \"/w/lib/elf\" }\n\
+             basalte-boot-info = { path = \"/w/lib/boot-info\" }\n\
+             uefi = \"0.42\"\n"
+        );
+        // Déjà local, ou local à un autre arbre : refait pour celui-ci.
+        assert_eq!(local_manifest(&local, Path::new("/w")), local);
+        assert!(local_manifest(&local, Path::new("/v")).contains("{ path = \"/v/lib/elf\" }"));
     }
 }

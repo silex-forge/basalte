@@ -6,6 +6,12 @@
 > variables `SILEX_*` et l'archive `silex-<version>-esp.tar.gz`, devenues
 > `basalte-*`, `BASALTE_*` et `basalte-<version>-esp.tar.gz`.
 
+## 0.5.24 — 2026-12-11 · « Galet construit sans la source git de Basalte »
+
+- Première intégration continue avec les scénarios QEMU et `cargo xtask dist` (dépôts publics depuis 0.5.23) : échec avant tout démarrage, `cargo update --offline` du clone de Galet ne pouvait pas charger `ssh://git@github.com/yrbane/basalte.git` (« you are in the offline mode ») : cargo charge la source qu'un `[patch]` remplace, et la machine neuve n'avait ni son cache ni clé SSH. Reproduit en local avec un `CARGO_HOME` vide et le cache de Galet retiré.
+- Correction à la racine : `xtask` récrit le `Cargo.toml` du clone (`galet::local_manifest`) ; chaque dépendance `basalte-<dossier>` y devient un chemin vers `lib/<dossier>` de cet arbre, plus aucun `--config patch…` (`patch_args` retiré). Le verrou est mis à jour sans `--offline` (les crates de crates.io de Galet, comme `uefi`, doivent être résolues sur une machine neuve ; la construction les télécharge de toute façon). Test écrit d'abord : `every_basalte_crate_of_galet_becomes_a_path_to_this_tree` (récriture, idempotence, autre racine). Vérifié : `cargo xtask build` puis le scénario `boot` depuis un `CARGO_HOME` vide.
+- README et guide du développeur (construction de Galet).
+
 ## 0.5.23 — 2026-12-11 · « Horloge sans division, cible de l'aller-retour déclarée manquée »
 
 - Jalon 1.6, partie C, clôture. Décision : IBPB est gardé (la sécurité passe avant la performance) ; une seule piste de plus, bornée, qui ne touche à aucune protection.

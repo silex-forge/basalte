@@ -381,9 +381,7 @@ fn cargo_build(
     let mut cmd = cargo_build_command(name, target, features, &target_dir, envs);
     if let Some(galet) = &galet {
         // La chaîne de Galet est celle de son `rust-toolchain.toml`.
-        cmd.current_dir(&galet.dir)
-            .args(&galet.patch)
-            .env_remove("RUSTUP_TOOLCHAIN");
+        cmd.current_dir(&galet.dir).env_remove("RUSTUP_TOOLCHAIN");
     }
     let failure = match output {
         CargoOutput::Shown => (!cmd.status()?.success()).then(String::new),

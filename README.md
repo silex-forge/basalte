@@ -22,7 +22,7 @@ bureau, réseau) sont décrites dans le dépôt Silex, `docs/design/`. Le
 système démarré reste nommé Silex : menu de démarrage, dossier `\silex\`
 de la partition EFI, bannière du noyau sur le port série.
 
-**État : 0.5.23 — jalon 1.6 en cours.** Les jalons 1.1 (démarrage), 1.2
+**État : 0.5.24 — jalon 1.6 en cours.** Les jalons 1.1 (démarrage), 1.2
 (mémoire du noyau), 1.3 (exceptions, interruptions, minuterie), 1.4
 (objets du noyau et capacités) et 1.5 (processus et ordonnanceur) sont
 clos et ont été relus à la version 0.5.4. Le jalon 1.6 (messages) est en
@@ -132,7 +132,7 @@ lignes du noyau, dont la bannière du système, puis celles d'`init`
 BdsDxe: loading Boot0002 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
 BdsDxe: starting Boot0002 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
 boot: test kernel
-silex 0.5.23
+silex 0.5.24
 memory: 249 MiB usable
 paging: lower half unmapped
 paging: physmap aliases checked (85 pages)
@@ -261,8 +261,9 @@ référencent ainsi :
   `target/galet/<révision>/` depuis `BASALTE_GALET_SOURCE` si elle est
   définie, sinon depuis le dépôt frère `../galet` s'il existe, sinon
   depuis `ssh://git@github.com/yrbane/galet.git`, puis le compile en
-  remplaçant (`--config patch…`) ses dépendances git vers Basalte par les
-  crates de cet arbre : le protocole éprouvé par les scénarios est
+  récrivant dans le clone ses dépendances git vers Basalte en chemins vers
+  les crates de cet arbre (depuis 0.5.24 ; un `[patch]` exigeait encore
+  la source git, absente d'une machine neuve) : le protocole éprouvé par les scénarios est
   toujours celui de l'arbre courant, jamais celui de la révision épinglée
   par Galet.
 - **Mettre à jour la révision** : valider dans Galet, puis écrire son
