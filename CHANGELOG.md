@@ -6,6 +6,14 @@
 > variables `SILEX_*` et l'archive `silex-<version>-esp.tar.gz`, devenues
 > `basalte-*`, `BASALTE_*` et `basalte-<version>-esp.tar.gz`.
 
+## 0.5.19 — 2026-12-11 · « Un tampon de messages reste dans sa fenêtre »
+
+- Correctif critique (relecture indépendante du jalon 1.6, C1). Un tampon de messages déclaré sur une fenêtre n'était borné qu'à la taille de la **source** : `back_frame` ajoutait l'indice demandé au décalage de la fenêtre sans le comparer aux pages de la fenêtre. Un enfant qui ne tenait qu'une fenêtre de la page 1 d'une mémoire de 4 pages déclarait son tampon « page 2 » et obtenait la page 3 de la source : il la lisait par `call` et l'écrivait par `reply` (et la zone des poignées installées). `message_page = u64::MAX` faisait déborder l'addition : panique du noyau en profil de test, retour à la page 0 de la source en `--release`.
+- `back_frame` contrôle désormais l'indice contre les pages de l'objet lui-même (fenêtre comprise), le masque (Spectre v1), rapporte la fenêtre à sa source par une addition vérifiée, puis contrôle et masque de nouveau contre la source. Tous ses appelants en profitent : déclaration du tampon (`thread_create`, `thread_set_messages`), `back_page` (autotests du noyau), faute de page d'une projection, sceau. Audit des autres calculs fenêtre/source (dérivation d'une fenêtre de fenêtre, projection, `protect`, `unmap`, futex, pages paresseuses) : chacun part d'une plage déjà bornée par `sub_range` sur l'objet désigné ; rien d'autre à corriger.
+- Tests de l'hôte et de Miri écrits d'abord (`lib/cap/src/tests/window.rs`, repris des preuves de la relecture) : pages 1, 2, 3, 4, `u64::MAX` et `u64::MAX - 1` d'une fenêtre d'une page refusées sans rien prendre, échange par la page 0 sans toucher au secret de la page 3 ; aucune trame au-delà d'une fenêtre ou d'une fenêtre de fenêtre ; propriété aléatoire (300 tours, 12 sous Miri) : ni `back_frame`, ni la déclaration d'un tampon, ni une projection suivie d'une faute n'atteignent une trame hors de la fenêtre. Mutation (ancien `back_frame`) : les trois tests échouent.
+- Scénario `boot` : ligne `window: buffer outside its window refused`, prouvée depuis un vrai processus enfant (qui ne tient que la fenêtre) ; avec l'ancien `back_frame`, `window: FAILED (buffer outside its window accepted)`.
+- Manuels de référence et développeur.
+
 ## 0.5.18 — 2026-12-10 · « Aller-retour mesuré et décomposé »
 
 - Jalon 1.6, partie C, étape 1 : instrumenter avant d'optimiser. `init` (fonctionnalité `bench`) mesure aussi l'aller-retour d'un message : il appelle (8 octets, sans poignée) un enfant de même bande en `reply_receive`, qui répond le mot reçu plus 1, contrôlé à chaque retour ; ligne `bench: ipc round trip <n> ns` (minimum de dix tranches de 1 000 appels, comme les autres mesures), exigée par les scénarios `bench*` (`BENCH_IPC_LINE`).

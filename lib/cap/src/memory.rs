@@ -268,14 +268,32 @@ impl<M: Machine> Kernel<M> {
     /// `obj`, prise à la première demande (chemin de la faute de page du
     /// jalon 1.5). Ses trames sont déjà débitées : `OutOfMemory` ne peut
     /// venir que d'un invariant global violé.
+    ///
+    /// L'indice est contrôlé contre la taille de `obj` lui-même : une
+    /// fenêtre ne donne jamais une trame hors de ses pages (relecture du
+    /// jalon 1.6, C1 : un tampon de messages déclaré à la page 2 d'une
+    /// fenêtre d'une page lisait et écrivait la page suivante de la source).
     pub(crate) fn back_frame(&mut self, obj: u64, index: u64) -> Result<u64, Error> {
-        let (src, index) = match self.mem_kind(obj) {
-            Kind::Window => (self.r(obj + M_BASE), self.r(obj + M_OFFSET) + index),
-            Kind::Anonymous => (obj, index),
-            _ => return Err(Error::InvalidArgument),
+        let kind = self.mem_kind(obj);
+        if !matches!(kind, Kind::Window | Kind::Anonymous) {
+            return Err(Error::InvalidArgument);
+        }
+        // Indice contrôlé puis masqué (Spectre v1) contre les pages de
+        // `obj` : même en spéculation, rien au-delà de la fenêtre.
+        let index = self
+            .machine
+            .clamp(index as usize, self.r(obj + M_PAGES) as usize)
+            .ok_or(Error::InvalidArgument)? as u64;
+        let (src, index) = if kind == Kind::Window {
+            // Décalage + indice ≤ pages de la source (`memory_derive`) :
+            // l'addition vérifiée ne refuse qu'un objet incohérent.
+            let at = self.r(obj + M_OFFSET).checked_add(index);
+            (self.r(obj + M_BASE), at.ok_or(Error::InvalidArgument)?)
+        } else {
+            (obj, index)
         };
-        // Indice contrôlé puis masqué (Spectre v1) : même en spéculation,
-        // la descente de l'arbre ne part pas d'un indice hors de la source.
+        // Contrôlé puis masqué de nouveau contre la source : la descente de
+        // l'arbre ne part jamais d'un indice hors d'elle.
         let pages = self.r(src + M_PAGES) as usize;
         let index = self
             .machine

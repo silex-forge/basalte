@@ -2305,6 +2305,7 @@ fn messages_phase() {
     multi_check(image, ended);
     timeout_check();
     peer_check(image, ended);
+    window_check(image, ended);
     for s in image.iter().filter(|s| s.mem != 0) {
         let _ = handle_close(s.mem);
     }
@@ -2312,6 +2313,100 @@ fn messages_phase() {
     for h in [ep, ended] {
         let _ = handle_close(h);
     }
+}
+
+// ---- Fenêtres bornées (relecture du jalon 1.6, C1) ----
+
+/// Mémoire de 4 pages de `window:`, projetée dans `init`.
+const WINDOW_VA: u64 = 336 << 30;
+/// Bit de fin de l'enfant de `window:`.
+const END_WINDOW: u64 = 1 << 6;
+
+/// Fil créé par l'enfant de `window:` avec un tampon permis : finit aussitôt.
+extern "C" fn window_kid_thread(_: u64) -> ! {
+    thread_exit()
+}
+
+/// Enfant de `window:` : il ne tient qu'une fenêtre d'une page (`arg`,
+/// bits 0–31) d'une mémoire de 4 pages d'`init`. Un fil dont le tampon de
+/// messages serait la page 1, 2, 3 ou `u64::MAX` de cette fenêtre (hors
+/// d'elle) est refusé (`InvalidArgument`) ; la page 0 est permise. Code de
+/// sortie : 0, ou le rang de la première page mal servie (plus 1).
+extern "C" fn window_kid(arg: u64) -> ! {
+    let window = arg & 0xFFFF_FFFF;
+    let me = u64::from(INIT_SELF);
+    let spec = |page| ThreadSpec {
+        version: THREAD_SPEC_VERSION,
+        entry: window_kid_thread as *const () as u64,
+        // Pile du fil permis : la page du tampon de messages de ce fil, qu'il
+        // n'emploie pas (il finit aussitôt).
+        stack: MSG_BUFFER_VA + 4096,
+        handles: window,
+        message_page: page,
+        ..ThreadSpec::default()
+    };
+    for (i, page) in [1, 2, 3, u64::MAX].into_iter().enumerate() {
+        if thread_create(me, &spec(page)) != Err(Error::InvalidArgument) {
+            process_exit(1 + i as u64)
+        }
+    }
+    if thread_create(me, &spec(0)).is_err() {
+        process_exit(9)
+    }
+    process_exit(0)
+}
+
+/// `window:` (C1) : un enfant qui ne tient qu'une fenêtre de la page 1
+/// d'une mémoire de 4 pages ne peut pas y déclarer de tampon de messages
+/// hors d'elle ; la page 3, marquée par `init`, reste intacte.
+fn window_check(image: &[Segment], ended: u64) {
+    let bad = |what: &[u8]| -> ! {
+        say(b"window: FAILED ");
+        fail(what)
+    };
+    let rw = ACCESS_READ | ACCESS_WRITE;
+    let mem = memory_create(4).unwrap_or_else(|_| bad(b"(setup)\n"));
+    let me = u64::from(INIT_SELF);
+    if memory_map(me, mem, WINDOW_VA, 0, 4, rw).is_err() {
+        bad(b"(map)\n");
+    }
+    const MARK: u64 = 0x5EC2_E75E_C2E7;
+    // SAFETY: quatre pages projetées RW à `WINDOW_VA` juste au-dessus.
+    unsafe { ((WINDOW_VA + 3 * 4096) as *mut u64).write_volatile(MARK) };
+    let rights = Rights::READ | Rights::WRITE | Rights::MAP | Rights::DUPLICATE;
+    let window = memory_derive(mem, 1, 1, u64::from(rights.bits()), 0)
+        .unwrap_or_else(|_| bad(b"(derive)\n"));
+    let (kid, owned) = message_child(
+        image,
+        ended,
+        END_WINDOW,
+        ChildRun {
+            entry: window_kid,
+            band: 0,
+            ep: window,
+            rights: Rights::READ | Rights::WRITE | Rights::MAP,
+            threads: 1,
+        },
+    );
+    let deadline = clock_now(0).unwrap_or(0) + 2_000_000_000;
+    while wait(ended, deadline).unwrap_or_else(|_| bad(b"(never ended)\n")) & END_WINDOW == 0 {}
+    match process_status(kid) {
+        Ok(s) if s.state == PROCESS_DEAD | CAUSE_EXITED << 8 && s.code == 0 => {}
+        Ok(s) if s.state == PROCESS_DEAD | CAUSE_EXITED << 8 && s.code == 9 => {
+            bad(b"(page 0 refused)\n")
+        }
+        _ => bad(b"(buffer outside its window accepted)\n"),
+    }
+    // SAFETY: comme ci-dessus.
+    if unsafe { ((WINDOW_VA + 3 * 4096) as *const u64).read_volatile() } != MARK {
+        bad(b"(page 3 written)\n");
+    }
+    close_owned(&owned);
+    unmap_all(WINDOW_VA, 4, b"window: FAILED (unmap)\n");
+    for h in [window, mem] {
+        let _ = handle_close(h);
+    }
+    say(b"window: buffer outside its window refused\n");
 }
 
 /// Ferme les poignées rendues par [`message_child`] (0 : aucune).

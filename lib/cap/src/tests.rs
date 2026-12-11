@@ -6890,3 +6890,4 @@ fn interleave_seeds(seeds: &[u64], steps: usize, crowd: bool) -> Exercised {
 
 mod fastpath;
 mod messages;
+mod window;
