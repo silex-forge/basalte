@@ -517,8 +517,14 @@ fn scenario_line(name: &str, result: &Result<Vec<String>, String>, elapsed: Dura
 
 /// Débuts des lignes de mesure qu'un scénario réussi montre sous sa ligne :
 /// coût des primitives, mesures d'`init`, décomposition du noyau,
-/// aller-retour des messages.
-const MEASURE_PREFIXES: [&str; 4] = ["spec: cost ", "bench: ", "trace: ", "ipc: "];
+/// aller-retour des messages, tempête d'une ligne coincée (0.6.6).
+const MEASURE_PREFIXES: [&str; 5] = [
+    "spec: cost ",
+    "bench: ",
+    "trace: ",
+    "ipc: ",
+    "irq-storm: stuck line ",
+];
 
 /// Lignes de mesure de la sortie `output`, dans leur ordre.
 fn measure_lines(output: &str) -> Vec<String> {

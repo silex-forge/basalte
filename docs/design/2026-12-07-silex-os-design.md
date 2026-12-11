@@ -1559,9 +1559,12 @@ client avant 1.6.
     (`unexpected interrupt (vector n) on an exception vector` : sans code
     d'erreur, le cadre de 17, 21, 29 ou 30 est décalé, et elle était
     jusque-là prise pour un cadre mal aligné ou pour l'exception) ; le
-    vecteur 32 n'est un battement qu'en service (avant la prise en main de
-    l'APIC ou par `int 32`, interruption inattendue, et non plus un
-    battement compté). Coût : une lecture de l'ISR par trappe (un `rdmsr`
+    vecteur de la minuterie n'est un battement qu'en service (avant la
+    prise en main de l'APIC ou par un `int` logiciel, interruption
+    inattendue, et non plus un battement compté) ; depuis 0.6.6 (relecture
+    finale du jalon 1.6, S1), la minuterie est sur le vecteur 254, au-dessus
+    de toute la réserve des périphériques : une tempête de périphérique ne
+    retarde jamais le battement. Coût : une lecture de l'ISR par trappe (un `rdmsr`
     en x2APIC, quelques dizaines de cycles), sans verrou. Scénarios
     `interrupt-17` (interruption envoyée à soi par l'ICR sur 17) et
     `early-vector-32`. Les accès aux registres prennent un

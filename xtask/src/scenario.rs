@@ -192,6 +192,14 @@ pub const BUDGET_LINE: Expect = Expect::NumbersIn(&[
 /// au plus un par déclenchement.
 pub const IRQ_STORM_LINE: Expect =
     Expect::NumbersIn(&[("irq-storm: ", 10_001, 10_001), (" triggers, ", 2, 10_001)]);
+/// Ligne d'`irq-storm` (0.6.6, S1) : `irq-storm: stuck line held <n>
+/// interrupts, <t> ticks served, one signal` ; au moins 100 interruptions
+/// d'une ligne coincée, et ses 20 battements servis pendant elle (la
+/// minuterie au vecteur 32, la tempête ne finissait pas).
+pub const IRQ_STUCK_LINE: Expect = Expect::NumbersIn(&[
+    ("irq-storm: stuck line held ", 100, u64::MAX),
+    (" interrupts, ", 20, 40),
+]);
 
 /// Début de la ligne du noyau qui compte les trames de l'allocateur :
 /// `frames: <n> free of <m>`.
@@ -1912,7 +1920,12 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
             kernel_features: &["selftest-irq-storm"],
             boot_features: &[],
             kernel_image: KernelImage::Built,
-            expects: vec![contains(KPTI_LINE), contains(INIT_HELLO), IRQ_STORM_LINE],
+            expects: vec![
+                contains(KPTI_LINE),
+                contains(INIT_HELLO),
+                IRQ_STORM_LINE,
+                IRQ_STUCK_LINE,
+            ],
             exit_code: Some(EXIT_SUCCESS),
             forbids_before_input: &[],
             forbids: vec!["FAILED"],

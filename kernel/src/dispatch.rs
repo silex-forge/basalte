@@ -572,8 +572,10 @@ fn syscall(f: &mut TrapFrame) -> ! {
         Some(Syscall::SystemStats) => {
             k.sys_system_stats(&caller, f.rdi, f.rsi, f.rdx).map(|()| {
                 if f.rdx == basalte_abi::SYSTEM_STATS_SCHED {
-                    // Page de l'ordonnanceur : passages directs.
-                    (f.rsi, f.rdx, f.r10, f.r8, f.r9) = (0, 0, 0, 0, 0);
+                    // Page de l'ordonnanceur : passages directs, puis
+                    // interruptions de périphérique et battements reçus.
+                    (f.rsi, f.rdx) = (trap::device_interrupts(), crate::timer::ticks());
+                    (f.r10, f.r8, f.r9) = (0, 0, 0);
                     return k.thread_direct_switches(CPU);
                 }
                 let (free, total) = frames::counts();
@@ -726,6 +728,22 @@ fn syscall(f: &mut TrapFrame) -> ! {
         // reçue dans l'anneau 0 (seul moyen d'éprouver le réveil différé
         // de l'élection, celui des vrais périphériques qui interrompent le
         // repos).
+        // `rsi` = 2 : ligne coincée pendant `rdx` battements (1 à 100) :
+        // le vecteur se relève à chaque fin d'interruption
+        // (`trap::STORM_VECTOR`, S1).
+        #[cfg(feature = "debug-syscalls")]
+        Some(Syscall::InterruptTrigger) if f.rsi == 2 => {
+            if f.rdx == 0 || f.rdx > 100 {
+                Err(Error::InvalidArgument)
+            } else {
+                k.sys_interrupt_trigger(&caller, f.rdi).map(|v| {
+                    trap::STORM_END.store(crate::timer::ticks() + f.rdx, Ordering::Relaxed);
+                    trap::STORM_VECTOR.store(u64::from(v), Ordering::Relaxed);
+                    crate::apic::write(basalte_apic::reg::ICR, basalte_apic::self_interrupt(v));
+                    0
+                })
+            }
+        }
         #[cfg(feature = "debug-syscalls")]
         Some(Syscall::InterruptTrigger) => match f.rsi {
             0 | 1 => k.sys_interrupt_trigger(&caller, f.rdi).map(|v| {
@@ -746,11 +764,13 @@ fn syscall(f: &mut TrapFrame) -> ! {
     k.put(caller);
     if again {
         // Réception à refaire (l'appel le plus ancien n'a pas pu être
-        // livré) : le fil reprend sur son instruction `syscall`, de deux
-        // octets (`0F 05`), registres d'entrée intacts. Une tentative par
-        // entrée : le travail reste borné, et le battement peut élire un
-        // autre fil entre deux.
-        f.rip -= 2;
+        // livré) : le fil reprend sur son instruction `syscall`, registres
+        // d'entrée intacts. Une tentative par entrée : le travail reste
+        // borné, et le battement peut élire un autre fil entre deux. Le
+        // cadre doit être celui d'une entrée par `syscall` (S2) : sinon,
+        // reculer de deux octets reprendrait au milieu d'une instruction.
+        f.rip = basalte_trap::syscall_restart(f)
+            .expect("dispatch: call to redo not entered by syscall");
     } else {
         // Résultat dans `rdi` (conception, 4.4 : les résultats dans `rdi`,
         // `rsi`, `rdx`, `r10`, `r8`, `r9`).

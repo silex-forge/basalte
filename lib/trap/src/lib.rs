@@ -298,15 +298,21 @@ pub fn is_stack_overflow(vector: u8, cr2: u64, guard: u64) -> bool {
 
 // --- Vecteurs --------------------------------------------------------------
 
-/// Vecteur de la minuterie de l'APIC local.
-pub const TIMER_VECTOR: u8 = 32;
+/// Vecteur de la minuterie de l'APIC local : 254, au-dessus de toute la
+/// réserve des périphériques (33 à [`LAST_MSI_VECTOR`]) et des
+/// interruptions entre processeurs (250 à 253). L'APIC livre d'abord le
+/// vecteur en attente le plus haut (SDM vol. 3A, 13.8.3) : une tempête
+/// sur un vecteur de périphérique, si continue soit-elle, ne retarde
+/// jamais le battement, et l'ordonnanceur garde la main (relecture finale
+/// du jalon 1.6, S1 ; 32 avant 0.6.6, la classe la plus basse).
+pub const TIMER_VECTOR: u8 = 254;
 /// Premier vecteur libre pour les interruptions MSI des jalons suivants.
 pub const FIRST_FREE_VECTOR: u8 = 33;
-/// Dernier vecteur libre.
-pub const LAST_FREE_VECTOR: u8 = 254;
+/// Dernier vecteur libre (254 est la minuterie depuis 0.6.6).
+pub const LAST_FREE_VECTOR: u8 = 253;
 /// Dernier vecteur de la réserve MSI (`FIRST_FREE_VECTOR` à celui-ci) :
-/// 250 à 254 sont gardés pour les interruptions entre processeurs du
-/// jalon 1.8.
+/// 250 à 253 sont gardés pour les interruptions entre processeurs du
+/// jalon 1.8, 254 est la minuterie.
 pub const LAST_MSI_VECTOR: u8 = 249;
 /// Vecteur des interruptions parasites de l'APIC local : ses quatre bits
 /// bas sont à 1, comme l'exigent les P6 et Pentium (SDM vol. 3A, 13.9).
@@ -321,11 +327,12 @@ pub const FIRST_APIC_VECTOR: u8 = 16;
 pub enum VectorKind {
     /// 0 à 31, sans bit en service à l'APIC : exception du processeur.
     Exception,
-    /// 32, en service à l'APIC : minuterie de l'APIC local.
+    /// [`TIMER_VECTOR`] (254), en service à l'APIC : minuterie de l'APIC
+    /// local.
     Timer,
     /// 255 sans bit en service : interruption parasite de l'APIC local.
     Spurious,
-    /// 33 à 254, en service à l'APIC : interruption d'un périphérique
+    /// 33 à 253, en service à l'APIC : interruption d'un périphérique
     /// (MSI ou broche d'IOAPIC programmée par le détenteur d'un
     /// périphérique). Comptée et acquittée tant que `interrupt_bind` (1.6)
     /// ne la remet à personne.
@@ -516,6 +523,33 @@ pub const fn interrupt_gate(handler: u64, selector: u16, ist: u8) -> [u64; 2] {
         | (1 << 47)
         | (((handler >> 16) & 0xFFFF) << 48);
     [low, handler >> 32]
+}
+
+// --- Reprise d'un appel système ----------------------------------------------
+
+/// Numéro de « vecteur » d'un cadre rangé par `syscall` (hors des 256
+/// vrais vecteurs) : il décide de la sortie par `sysretq`. Un cadre qui le
+/// garde peut voir son `rip` ou ses `rflags` réécrits (réveil d'un appel
+/// bloquant) : la sortie contrôle `rip` (sinon `iretq`) et assainit
+/// `rflags` ; elle ne rend ni `rcx` ni `r11`, que `syscall` écrase par
+/// définition. Qui voudrait rendre ces deux registres (débogueur futur)
+/// changerait le vecteur du cadre.
+pub const SYSCALL_VECTOR: u64 = 256;
+
+/// Longueur de l'instruction `syscall` (`0F 05`).
+pub const SYSCALL_LENGTH: u64 = 2;
+
+/// Adresse où reprendre un appel système à refaire (réception qui n'a pas
+/// pu livrer l'appel le plus ancien) : l'instruction `syscall` elle-même,
+/// juste avant `rip`. `None` si le cadre n'est pas celui d'une entrée par
+/// `syscall` intacte : vecteur [`SYSCALL_VECTOR`], `rip` égal au `rcx`
+/// rangé (le processeur y met l'adresse de retour, SDM vol. 2B,
+/// SYSCALL), au-delà de la première instruction possible. Relecture
+/// finale du jalon 1.6, S2 : la reprise ne suppose plus la forme de
+/// l'entrée, elle la contrôle.
+pub fn syscall_restart(f: &TrapFrame) -> Option<u64> {
+    (f.vector == SYSCALL_VECTOR && f.rip == f.rcx && f.rip >= SYSCALL_LENGTH)
+        .then(|| f.rip - SYSCALL_LENGTH)
 }
 
 #[cfg(test)]

@@ -219,13 +219,14 @@ fn a_vector_is_judged_with_the_apic_in_service_bit() {
         assert_eq!(classify(v, false), VectorKind::Unexpected, "vecteur {v}");
     }
     assert_eq!(classify(255, false), VectorKind::Spurious);
-    // En service à l'APIC : la minuterie sur 32 ; un périphérique de 33 à
-    // 254 (servi : compté et acquitté, depuis 0.4.66) ; une interruption
+    // En service à l'APIC : la minuterie sur 254 (32 avant 0.6.6) ; un
+    // périphérique de 33 à 253 (servi : compté et acquitté, depuis
+    // 0.4.66) ; une interruption
     // matérielle inattendue sur un vecteur d'exception (16 à 31, que
     // l'APIC livre : SDM vol. 3A, 13.5.2) et sur 255 (une interruption
     // parasite ne met aucun bit en service, 13.9).
-    assert_eq!(classify(32, true), VectorKind::Timer);
-    for v in 33..=254 {
+    assert_eq!(classify(254, true), VectorKind::Timer);
+    for v in 33..=253 {
         assert_eq!(classify(v, true), VectorKind::Device, "vecteur {v}");
     }
     for v in (16..32).chain([255]) {
@@ -235,12 +236,14 @@ fn a_vector_is_judged_with_the_apic_in_service_bit() {
     for v in 0..16 {
         assert_eq!(classify(v, true), VectorKind::Exception, "vecteur {v}");
     }
-    assert_eq!((TIMER_VECTOR, SPURIOUS_VECTOR), (32, 255));
-    assert_eq!((FIRST_FREE_VECTOR, LAST_FREE_VECTOR), (33, 254));
-    // MSI de 33 à 249 ; 250 à 254 gardés pour les interruptions entre
+    assert_eq!((TIMER_VECTOR, SPURIOUS_VECTOR), (254, 255));
+    // Vecteur 32, libre depuis 0.6.6 : comme tout vecteur hors réserve.
+    assert_eq!(classify(32, true), VectorKind::Unexpected);
+    assert_eq!((FIRST_FREE_VECTOR, LAST_FREE_VECTOR), (33, 253));
+    // MSI de 33 à 249 ; 250 à 253 gardés pour les interruptions entre
     // processeurs du jalon 1.8.
     assert_eq!((FIRST_FREE_VECTOR, LAST_MSI_VECTOR), (33, 249));
-    assert_eq!(LAST_FREE_VECTOR - LAST_MSI_VECTOR, 5);
+    assert_eq!(LAST_FREE_VECTOR - LAST_MSI_VECTOR, 4);
     // Le vecteur parasite a ses quatre bits bas à 1 (exigence des P6 et
     // Pentium, SDM vol. 3A, 13.9 ; sans effet ailleurs).
     assert_eq!(SPURIOUS_VECTOR & 0x0f, 0x0f);
@@ -360,4 +363,57 @@ fn an_interrupt_gate_points_to_its_handler_with_its_stack() {
     // Le champ IST n'a que trois bits : un indice au-delà de 7 est refusé
     // plutôt que tronqué en silence.
     assert!(std::panic::catch_unwind(|| interrupt_gate(0, 8, 8)).is_err());
+}
+
+/// S2 : la reprise d'un appel exige un cadre de `syscall` intact.
+#[test]
+fn a_call_is_redone_only_from_an_intact_syscall_frame() {
+    let syscall = TrapFrame {
+        vector: SYSCALL_VECTOR,
+        rip: 0x40_1002,
+        rcx: 0x40_1002,
+        ..TrapFrame::default()
+    };
+    assert_eq!(syscall_restart(&syscall), Some(0x40_1000));
+    // Entrée par une interruption ou une exception : pas de `syscall`
+    // à refaire.
+    for vector in [13, 32, 33, 255] {
+        let f = TrapFrame { vector, ..syscall };
+        assert_eq!(syscall_restart(&f), None, "vecteur {vector}");
+    }
+    // `rip` réécrit depuis l'entrée (réveil, sonde) : refusé.
+    let moved = TrapFrame {
+        rip: 0x40_2000,
+        ..syscall
+    };
+    assert_eq!(syscall_restart(&moved), None);
+    // Pas d'instruction avant l'adresse 2.
+    let low = TrapFrame {
+        rip: 1,
+        rcx: 1,
+        ..syscall
+    };
+    assert_eq!(syscall_restart(&low), None);
+    let edge = TrapFrame {
+        rip: 2,
+        rcx: 2,
+        ..syscall
+    };
+    assert_eq!(syscall_restart(&edge), Some(0));
+    assert_eq!((SYSCALL_VECTOR, SYSCALL_LENGTH), (256, 2));
+}
+
+/// S1 : la minuterie passe avant tout périphérique. L'APIC livre le
+/// vecteur en attente le plus haut, et une classe de priorité (vecteur
+/// / 16) au moins égale à celle de tout vecteur de la réserve : aucun
+/// vecteur de périphérique, en attente ou en service, ne la retient.
+#[test]
+fn the_timer_outranks_every_device_vector() {
+    for v in FIRST_FREE_VECTOR..=LAST_MSI_VECTOR {
+        assert!(TIMER_VECTOR > v, "vecteur {v}");
+        assert!(TIMER_VECTOR >> 4 >= v >> 4, "classe du vecteur {v}");
+        assert_eq!(classify(v, true), VectorKind::Device, "vecteur {v}");
+    }
+    assert_eq!(classify(TIMER_VECTOR, true), VectorKind::Timer);
+    assert_eq!(classify(TIMER_VECTOR, false), VectorKind::Unexpected);
 }

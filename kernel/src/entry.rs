@@ -51,14 +51,9 @@ use crate::layout::{
 use crate::pcid::NOFLUSH;
 use crate::{cpu, features, frames, takeover, trap, vmm};
 
-/// Numéro de « vecteur » d'un cadre rangé par `syscall` (hors des 256
-/// vrais vecteurs) : il décide de la sortie par `sysretq`. Un cadre qui le
-/// garde peut voir son `rip` ou ses `rflags` réécrits (réveil d'un appel
-/// bloquant) : la sortie contrôle `rip` (sinon `iretq`) et assainit
-/// `rflags` ; elle ne rend ni `rcx` ni `r11`, que `syscall` écrase par
-/// définition. Qui voudrait rendre ces deux registres (débogueur futur)
-/// changerait le vecteur du cadre.
-pub const SYSCALL_VECTOR: u64 = 256;
+/// Numéro de « vecteur » d'un cadre rangé par `syscall`
+/// ([`basalte_trap::SYSCALL_VECTOR`]).
+pub use basalte_trap::SYSCALL_VECTOR;
 
 // Bloc d'entrée du cœur, à la fin de sa page d'entrée, désigné par `GS`
 // dans le noyau ; la pile d'entrée descend du bloc vers le début de la

@@ -334,6 +334,26 @@ pub fn system_direct_switches(root: u64, cpu: u64) -> Result<u64, Error> {
     .result()
 }
 
+/// `system_stats(racine, cœur, SYSTEM_STATS_SCHED)` : interruptions de
+/// périphérique et battements de la minuterie reçus par le cœur (depuis
+/// 0.6.6).
+pub fn system_interrupt_counts(root: u64, cpu: u64) -> Result<(u64, u64), Error> {
+    let r = syscall(
+        Syscall::SystemStats,
+        [root, cpu, basalte_abi::SYSTEM_STATS_SCHED, 0, 0, 0],
+    );
+    let (device, ticks) = (r.more[0], r.more[1]);
+    r.result().map(|_| (device, ticks))
+}
+
+/// `interrupt_trigger(irq, 2, battements)` (noyau de test) : ligne coincée
+/// sur le vecteur pendant `ticks` battements (S1).
+pub fn interrupt_trigger_stuck(irq: u64, ticks: u64) -> Result<(), Error> {
+    syscall(Syscall::InterruptTrigger, [irq, 2, ticks, 0, 0, 0])
+        .result()
+        .map(|_| ())
+}
+
 /// `handle_close(h)`.
 pub fn handle_close(h: u64) -> Result<(), Error> {
     syscall(Syscall::HandleClose, [h, 0, 0, 0, 0, 0])

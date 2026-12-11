@@ -22,12 +22,13 @@ bureau, réseau) sont décrites dans le dépôt Silex, `docs/design/`. Le
 système démarré reste nommé Silex : menu de démarrage, dossier `\silex\`
 de la partition EFI, bannière du noyau sur le port série.
 
-**État : 0.6.5 — jalon 1.6 clos.** Les six premiers jalons du noyau sont
+**État : 0.6.6 — jalon 1.6 clos.** Les six premiers jalons du noyau sont
 faits : démarrage (1.1), mémoire du noyau (1.2), exceptions, interruptions
 et minuterie (1.3), objets et capacités (1.4), processus et ordonnanceur
 (1.5), relus à la version 0.5.4, et **messages** (1.6, clos en 0.6.0 ; ses
-tâches 1 à 4 ont été relues, la relecture finale indépendante du jalon
-est à venir). Concrètement, sous QEMU, des processus isolés en anneau 3
+tâches 1 à 4 ont été relues, et la relecture finale indépendante du jalon
+a été faite : ses constats sont corrigés de 0.6.2 à 0.6.6, première
+version publiée sous tag depuis 0.1.0). Concrètement, sous QEMU, des processus isolés en anneau 3
 s'appellent par une `Endpoint`, se passent données et poignées, servent à
 plusieurs fils, survivent à la mort de l'autre bout (`PeerClosed`),
 révoquent leurs clients par étiquette (poignées et appels en cours), et un serveur est réveillé par une
@@ -151,7 +152,7 @@ lignes du noyau, dont la bannière du système, puis celles d'`init`
 BdsDxe: loading Boot0002 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
 BdsDxe: starting Boot0002 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
 boot: test kernel
-silex 0.6.5
+silex 0.6.6
 memory: 249 MiB usable
 paging: lower half unmapped
 paging: physmap aliases checked (85 pages)
@@ -314,7 +315,7 @@ donne la version 0.N.0. Les ajouts au noyau demandés par les étapes 2 à 4
 | 1.3 | GDT, IDT, exceptions, APIC local, minuterie | clos (0.3.0), relu |
 | 1.4 | Objets du noyau, capacités, quotas (N1–N3, N7, N9, N11, N12) | clos (0.4.0), relu |
 | 1.5 | Mode utilisateur, appels système, processus, ordonnanceur, notifications ; isolation des tables du noyau, protections spéculatives (N5, N8, N11, N13, N16–N18) | clos (0.5.0), relu à 0.5.4 |
-| 1.6 | Messages, notifications liées, interruptions livrées ; échéances, `PeerClosed`, révocation par étiquette, plusieurs fils en réception (N4, N6, N15, N19) | clos (0.6.0) ; tâches 1 à 4 relues, relecture finale à venir |
+| 1.6 | Messages, notifications liées, interruptions livrées ; échéances, `PeerClosed`, révocation par étiquette, plusieurs fils en réception (N4, N6, N15, N19) | clos (0.6.0) ; tâches 1 à 4 relues, relecture finale faite, constats corrigés de 0.6.2 à 0.6.6 |
 | 1.7 | `init`, manifeste, surveillance et relance ; tables ACPI pour `init` (N10) | plan écrit, à faire |
 | 1.8 | Plusieurs cœurs (SMP) ; affinité, interruptions dirigées (N3, N14) | plan écrit, à faire |
 

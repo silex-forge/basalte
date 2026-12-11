@@ -397,6 +397,40 @@ d'interruption que dans l'anneau 3, au repos ou dans la fenêtre de
 l'élection). (4) Modèles à trois interruptions, deux sous Miri (même
 chemins, l'exploration à trois dépasse dix minutes sous Miri).
 
+- **Amendé par la relecture finale (0.6.6, S1) : tempête matérielle.**
+  Soupçon : sur un vecteur plus prioritaire que la minuterie (32, la
+  classe la plus basse), une tempête continue (ligne coincée, MSI rejoué
+  par un pilote compromis) affamait les battements, donc l'ordonnanceur.
+  Instruit et prouvé : `interrupt_trigger` (noyau de développement) prend
+  un mode 2, ligne coincée qui se relève à chaque fin d'interruption
+  pendant N battements ; le scénario `irq-storm` la lance sur le vecteur
+  du serveur (le fil ne progresse plus du tout pendant la tempête). Avec
+  la minuterie sur 32, la tempête ne finit jamais (délai dépassé, mutation
+  vérifiée). Défense retenue : **priorité de la minuterie garantie**, son
+  vecteur passe à 254, au-dessus de toute la réserve des périphériques
+  (33 à 249) et des interruptions entre processeurs (250 à 253) : l'APIC
+  livre toujours le battement avant eux, l'ordonnanceur garde la main
+  (20 battements servis pendant 123 664 interruptions sous KVM). **Limite
+  de débit par porte** : déjà là pour les réveils — une porte ne signale
+  qu'une fois par acquittement, la tempête ne coûte au noyau que le
+  gestionnaire (compter, fin d'interruption), sans réveil ni verrou.
+  **Écart assumé : pas de masquage de la source à la livraison.** Le
+  noyau ne tient ni la configuration PCI ni la table MSI-X des
+  périphériques (elles reviennent au gestionnaire de périphériques de
+  l'étape 2, seul à pouvoir masquer un MSI) ; différer la fin
+  d'interruption pour « masquer » le vecteur bloquerait toutes les classes
+  inférieures, et la fin d'interruption non ciblée de l'APIC rendrait
+  l'ordre des acquittements faux. Le coût d'une tempête reste donc le
+  temps du gestionnaire, compté (interruptions de périphérique lues par
+  `system_stats` page 1) ; le pilote qui la provoque peut être tué par
+  qui l'a lancé, puisque l'ordonnanceur tourne.
+- **Amendé par la relecture finale (0.6.6, S2)** : la reprise d'une
+  réception à refaire (`rip` reculé sur l'instruction `syscall`) ne
+  suppose plus la forme de l'entrée : `basalte_trap::syscall_restart`
+  exige un cadre de `syscall` intact (vecteur `SYSCALL_VECTOR`, `rip`
+  égal au `rcx` rangé, au moins deux octets) et le répartiteur panique
+  sinon ; test de l'hôte.
+
 ### Révocation par étiquette (N15)
 
 `endpoint_revoke(ep, masque, valeur)` (`MANAGE`) parcourt la liste des

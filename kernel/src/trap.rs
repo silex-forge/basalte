@@ -345,7 +345,7 @@ pub extern "sysv64" fn kernel_trap(frame: &mut TrapFrame) {
     }
 }
 
-/// Interruptions de périphérique reçues (vecteurs 33 à 254 en service),
+/// Interruptions de périphérique reçues (vecteurs 33 à 253 en service),
 /// comptées et acquittées.
 static DEVICE: AtomicU64 = AtomicU64::new(0);
 
@@ -358,6 +358,18 @@ pub static GATES: basalte_msg::Gates = basalte_msg::Gates::new();
 /// (`dispatch::serve_interrupts`) sous le verrou du noyau. Cœur 0 (par
 /// cœur au jalon 1.8).
 pub static SERVED: basalte_msg::Served = basalte_msg::Served::new();
+
+/// Tempête simulée (fonctionnalité `debug-syscalls`, scénario
+/// `irq-storm`) : ligne coincée sur le vecteur [`STORM_VECTOR`] (0 :
+/// aucune), qui se relève à chaque fin d'interruption jusqu'au battement
+/// [`STORM_END`] — un périphérique qui ne baisse jamais sa ligne, ou un
+/// MSI rejoué sans fin par un pilote compromis. Si la minuterie était
+/// moins prioritaire, le battement n'arriverait jamais et la tempête ne
+/// finirait pas (relecture finale du jalon 1.6, S1).
+#[cfg(feature = "debug-syscalls")]
+pub static STORM_VECTOR: AtomicU64 = AtomicU64::new(0);
+#[cfg(feature = "debug-syscalls")]
+pub static STORM_END: AtomicU64 = AtomicU64::new(0);
 
 /// Interruptions de périphérique reçues depuis le démarrage.
 pub fn device_interrupts() -> u64 {
@@ -439,6 +451,16 @@ pub fn interrupt(vector: u8, kind: VectorKind) -> bool {
                 // sa fin d'interruption comme les autres).
                 basalte_msg::Fired::Stray => {
                     STRAY.fetch_add(1, Ordering::Relaxed);
+                }
+            }
+            #[cfg(feature = "debug-syscalls")]
+            if STORM_VECTOR.load(Ordering::Relaxed) == u64::from(vector) {
+                if crate::timer::ticks() < STORM_END.load(Ordering::Relaxed) {
+                    // La ligne reste levée : de nouveau en attente, livrée
+                    // dès la fin de celle-ci.
+                    apic::write(basalte_apic::reg::ICR, basalte_apic::self_interrupt(vector));
+                } else {
+                    STORM_VECTOR.store(0, Ordering::Relaxed);
                 }
             }
             apic::end_of_interrupt();

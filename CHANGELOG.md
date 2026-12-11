@@ -6,6 +6,15 @@
 > variables `SILEX_*` et l'archive `silex-<version>-esp.tar.gz`, devenues
 > `basalte-*`, `BASALTE_*` et `basalte-<version>-esp.tar.gz`.
 
+## 0.6.6 — 2026-12-11 · « La minuterie passe avant la tempête »
+
+Relecture finale indépendante du jalon 1.6 : soupçons S1 et S2 instruits et corrigés ; version qui clôt la relecture du jalon 1.6, premier tag publié depuis 0.1.0.
+
+- **S1 — tempête matérielle.** Instruite sous QEMU : `interrupt_trigger` (noyau de développement) prend un mode 2, ligne coincée qui se relève à chaque fin d'interruption pendant N battements (`basalte_sys::interrupt_trigger_stuck`) ; nouvelle ligne `irq-storm: stuck line held <n> interrupts, <t> ticks served, one signal` (au moins 100 interruptions, 123 664 sous KVM ; 20 battements servis pendant la tempête ; un seul signal jusqu'à l'acquittement). Avec la minuterie sur le vecteur 32, la tempête d'un vecteur plus haut ne finissait jamais (délai dépassé : mutation vérifiée). Défense : la minuterie passe au **vecteur 254**, au-dessus de toute la réserve des périphériques (33 à 249) et des interruptions entre processeurs (250 à 253, `LAST_FREE_VECTOR` = 253) ; test de l'hôte `the_timer_outranks_every_device_vector`. La porte limite déjà les réveils à un par acquittement. Écart assumé et écrit au plan : pas de masquage de la source par le noyau (configuration PCI et MSI-X au gestionnaire de périphériques de l'étape 2). `system_stats` page 1 rend aussi les interruptions de périphérique et les battements reçus (`basalte_sys::system_interrupt_counts`).
+- **S2 — reprise d'un appel.** `basalte_trap::syscall_restart` (et `SYSCALL_VECTOR`, déplacé dans `basalte-trap`) : la réception à refaire ne recule `rip` de deux octets que depuis un cadre de `syscall` intact (vecteur, `rip` égal au `rcx` rangé, au moins 2) ; le répartiteur panique sinon ; test de l'hôte.
+- Lignes de mesure de `cargo xtask test` : la ligne de la ligne coincée s'affiche sous le scénario.
+- Documentation : guide du développeur (minuterie, reprise, état du jalon 1.6), référence (vecteurs, `interrupt_trigger`, `system_stats`, `irq-storm`), conception, plan (amendements S1, S2), README et accueil du manuel (relecture finale faite).
+
 ## 0.6.5 — 2026-12-11 · « Des preuves qui comptent juste »
 
 Relecture finale indépendante du jalon 1.6 : constats M4, M5 et M6.

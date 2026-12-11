@@ -22,11 +22,12 @@ use basalte_sys::{
     USER_END, call, clock_now, debug_write, endpoint_create, endpoint_revoke, futex_wait,
     futex_wake, handle_close, handle_duplicate, handle_info, info_word, interrupt_ack,
     interrupt_bind, interrupt_create, interrupt_msi_message, interrupt_trigger,
-    interrupt_trigger_at_rest, memory_create, memory_derive, memory_map, memory_physical,
-    memory_protect, memory_unmap, message_info, notification_bind, notification_create, notify,
-    object_destroy, process_create, process_exit, process_grant, process_kill, process_set_budget,
-    process_start, process_status, receive, reply, reply_receive, syscall, system_direct_switches,
-    system_stats, thread_create, thread_exit, thread_set_tls, thread_yield, wait,
+    interrupt_trigger_at_rest, interrupt_trigger_stuck, memory_create, memory_derive, memory_map,
+    memory_physical, memory_protect, memory_unmap, message_info, notification_bind,
+    notification_create, notify, object_destroy, process_create, process_exit, process_grant,
+    process_kill, process_set_budget, process_start, process_status, receive, reply, reply_receive,
+    syscall, system_direct_switches, system_interrupt_counts, system_stats, thread_create,
+    thread_exit, thread_set_tls, thread_yield, wait,
 };
 
 /// Marque d'un programme de test (`xtask`, `TEST_BUILD_MARKER`) :
@@ -3544,7 +3545,60 @@ fn irq_storm_phase() -> ! {
         ],
         b" signals, one per ack\n",
     );
+    stuck_line_check(irq, n);
     process_exit(0)
+}
+
+/// Battements d'une ligne coincée (`stuck_line_check`).
+const STUCK_TICKS: u64 = 20;
+
+/// S1 (relecture finale du jalon 1.6) : une ligne coincée sur le vecteur
+/// de `irq`, qui se relève à chaque fin d'interruption pendant
+/// `STUCK_TICKS` battements. Le fil n'avance plus pendant la tempête
+/// (chaque retour vers l'anneau 3 est aussitôt interrompu) ; elle ne finit
+/// que si les battements passent avant elle. Au retour : les
+/// `STUCK_TICKS` battements comptés, des centaines d'interruptions au
+/// moins, et la porte n'a signalé qu'une fois (retenue jusqu'à
+/// l'acquittement), plus une au plus après lui.
+fn stuck_line_check(irq: u64, n: u64) {
+    let bad = |what: &[u8]| -> ! {
+        say(b"irq-storm: stuck line ");
+        say(what);
+        fail(b" FAILED\n")
+    };
+    let root = u64::from(INIT_INTERRUPT_ROOT);
+    let (d0, t0) = system_interrupt_counts(root, 0).unwrap_or_else(|_| bad(b"(stats)"));
+    if interrupt_trigger_stuck(irq, STUCK_TICKS).is_err() {
+        bad(b"(trigger)");
+    }
+    // Rien ne s'exécute ici avant la fin de la tempête.
+    let (d1, t1) = system_interrupt_counts(root, 0).unwrap_or_else(|_| bad(b"(stats)"));
+    let (held, ticks) = (d1 - d0, t1 - t0);
+    if ticks < STUCK_TICKS {
+        bad(b"(ended before its ticks)");
+    }
+    if held < 100 {
+        bad(b"(too few interrupts)");
+    }
+    // Un signal pendant la tempête, aucun second avant l'acquittement.
+    if wait(n, 0) != Ok(1) || wait(n, 0) != Err(Error::WouldBlock) {
+        bad(b"(signals)");
+    }
+    if interrupt_ack(irq).is_err() {
+        bad(b"(ack)");
+    }
+    // L'acquittement livre l'interruption retenue, une seule.
+    let _ = wait(n, 0);
+    if wait(n, 0) != Err(Error::WouldBlock) {
+        bad(b"(after ack)");
+    }
+    say_numbers(
+        &[
+            (b"irq-storm: stuck line held ", held),
+            (b" interrupts, ", ticks),
+        ],
+        b" ticks served, one signal\n",
+    );
 }
 
 // ---- Banc de l'aller-retour (scénario `ipc-bench`, jalon 1.6) ----
