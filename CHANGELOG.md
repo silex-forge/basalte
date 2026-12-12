@@ -6,6 +6,24 @@
 > variables `SILEX_*` et l'archive `silex-<version>-esp.tar.gz`, devenues
 > `basalte-*`, `BASALTE_*` et `basalte-<version>-esp.tar.gz`.
 
+## 0.6.18 — 2026-12-12 · « Graine de Miri des échanges aléatoires »
+
+Correctif de test, aucun changement du noyau ; suite de 0.6.16.
+
+- La porte complète de 0.6.16 était encore **rouge sur une étape**,
+  `miri-cap-exchange` : `random_exchanges_keep_queues_reply_slots_and_the_wheel_consistent`
+  exige sous Miri que chaque issue commune arrive six fois dans une
+  séquence de 1 200 pas ; « livraisons à l'appel » n'en comptait plus que
+  cinq. Même cause qu'en 0.6.16 : depuis 0.6.14 le mot d'acceptation ne
+  vaut que pour un message. La porte de 0.6.14 s'arrêtait à la première
+  étape rouge du même groupe et n'avait montré que l'autre.
+- Graine rechoisie par `pick_miri_seeds` (24 000 graines essayées) : 14014,
+  la seule à tenir les vingt-quatre critères (dix issues communes à six,
+  quatorze rares à une). Les invariants vérifiés à chaque pas ne changent
+  pas ; le test de l'hôte (96 graines de 2 000 pas) était vert.
+- Les versions 0.6.14 à 0.6.17 n'ont jamais été poussées seules : la porte
+  complète et l'intégration continue portent sur celle-ci.
+
 ## 0.6.17 — 2026-12-12 · « Journal du noyau »
 
 Tout ce que dit le noyau entre dans un journal, le « dmesg » du système ;

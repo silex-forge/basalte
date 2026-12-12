@@ -2464,7 +2464,11 @@ fn random_exchanges_keep_queues_reply_slots_and_the_wheel_consistent() {
 /// contrôlés, poignées étiquetées refaites ou envoyées, fins de révocation
 /// vérifiées, appels refusés pendant une révocation). Aucune graine ne les
 /// tient toutes.
-const EXCHANGE_MIRI_SEED: u64 = 1064;
+// Rechoisie en 0.6.18, comme celle du test différentiel en 0.6.16 : depuis
+// 0.6.14 (mot d'acceptation valable pour un seul message) la graine
+// d'avant (1064) ne portait plus que cinq livraisons à l'appel sur les six
+// exigées. 14014 tient les vingt-quatre critères.
+const EXCHANGE_MIRI_SEED: u64 = 14014;
 
 /// Chemin rapide équivalent au chemin lent (tâche 3, relecture M1 à M3) :
 /// les mêmes séquences aléatoires, le fil qui attend remplacé aussitôt
