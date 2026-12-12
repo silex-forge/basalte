@@ -6,6 +6,50 @@
 > variables `SILEX_*` et l'archive `silex-<version>-esp.tar.gz`, devenues
 > `basalte-*`, `BASALTE_*` et `basalte-<version>-esp.tar.gz`.
 
+## 0.6.29 — 2026-12-12 · « bavard dès l'entrée »
+
+Premier essai sur une machine réelle sans port série : écran figé sur la
+dernière ligne du chargeur, aucune ligne du noyau, cause inconnue. Rien
+de ce qui précédait l'ouverture de l'écran ne se voyait, et si l'écran
+ne s'ouvrait pas, plus rien du tout. Le gel n'est pas reproduit sous
+QEMU ; cette version ne le corrige pas, elle fait dire au noyau où il
+s'arrête.
+
+- `_start` commence par les tables du noyau (`trap::load` : GDT, TSS,
+  IDT), pour qu'une faute, même pendant l'ouverture de l'écran, soit
+  décrite par une panique au lieu de tomber dans les gestionnaires du
+  micrologiciel ; puis la bannière, l'écran et la région du journal
+  préservé, ouverts par lecture brute du contrat de démarrage
+  (`console::open_screen_early`, `console::preserve_early`, jamais de
+  panique), avant le retrait de la moitié basse, le réglage du
+  processeur et la validation du contrat.
+- Trois traces écrites **avant** l'étape qu'elles nomment : `start:
+  dropping the firmware's lower half`, `start: checking the processor`,
+  `start: reading the boot contract`. La dernière ligne visible dit
+  l'étape qui n'a pas fini.
+- La ligne `screen:` porte l'adresse physique du tampon (`(buffer at
+  0x…)`) ; un écran refusé dit la raison et ce que le chargeur avait
+  décrit (`screen: none (<raison>), buffer at …, <l>x<h>, stride <pas>,
+  format <code>`), gardés au journal et dans sa région préservée ; un
+  contrat illisible le dit (`screen: none (boot contract unreadable)`,
+  `dmesg: not preserved (boot contract unreadable)`).
+- Panique : le message entre dans le journal, sa région préservée et le
+  port série **avant** que l'écran soit projeté ou repeint (sauf si le
+  noyau y dessinait déjà) ; un écran refusé à l'ouverture précoce est
+  retenté par la panique (format supposé). Une panique pendant
+  l'écriture d'une panique renonce à l'écran (`panic: nested, screen
+  given up`) et s'écrit quand même ; une troisième n'écrit plus rien et
+  arrête ou redémarre la machine : la panique finit toujours.
+- `takeover::take_over` disparaît : `trap::load` puis
+  `takeover::unmap_lower_half`, appelés par `_start`.
+- Scénarios : `early-trace` (ordre des premières lignes) et
+  `screen-fault` (tampon dont la première écriture faute, noyau de test
+  `selftest-screen-fault`), 63 scénarios ; `screen-panic` et
+  `bad-pixel-format` attendent l'écran ouvert ou refusé dès l'entrée.
+- Aucun changement du contrat de démarrage ni de l'interface des
+  appels : le chargeur n'a pas à changer.
+- README, conception et manuel (utilisateur, référence, développeur).
+
 ## 0.6.28 — 2026-12-12 · « init surveille et relance »
 
 Jalon 1.7, tâches 4 et 5.

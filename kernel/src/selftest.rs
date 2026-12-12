@@ -406,6 +406,7 @@ pub fn dmesg_after_panic() {
 #[cfg(any(
     feature = "selftest-bad-pixel-format",
     feature = "selftest-no-framebuffer",
+    feature = "selftest-screen-fault",
     feature = "selftest-diagnostic"
 ))]
 pub fn spoil_boot_info(ptr: *const basalte_boot_info::BootInfo) {
@@ -420,7 +421,8 @@ pub fn spoil_boot_info(ptr: *const basalte_boot_info::BootInfo) {
     }
     #[cfg(any(
         feature = "selftest-bad-pixel-format",
-        feature = "selftest-no-framebuffer"
+        feature = "selftest-no-framebuffer",
+        feature = "selftest-screen-fault"
     ))]
     // SAFETY: voir ci-dessus ; un seul cœur, rien d'autre ne lit encore la
     // structure ; aucune référence n'est formée.
@@ -428,6 +430,11 @@ pub fn spoil_boot_info(ptr: *const basalte_boot_info::BootInfo) {
         let fb = &raw mut (*ptr).framebuffer;
         if cfg!(feature = "selftest-bad-pixel-format") {
             (&raw mut (*fb).format).cast::<u32>().write(7);
+        } else if cfg!(feature = "selftest-screen-fault") {
+            // Bit 51 : réservé dans une entrée de table sur tout
+            // processeur dont les adresses physiques font moins de 52
+            // bits ; la première écriture d'un point faute.
+            (&raw mut (*fb).addr).write(1 << 51);
         } else {
             (&raw mut (*fb).addr).write(0);
             (&raw mut (*fb).width).write(0);

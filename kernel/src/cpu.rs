@@ -35,7 +35,7 @@ pub fn disable_interrupts() {
 /// Permet les interruptions masquables (`sti`).
 pub fn enable_interrupts() {
     // SAFETY: `sti` ne touche que `RFLAGS.IF` (anneau 0). L'IDT du noyau
-    // est chargée dès `takeover::take_over` : toute interruption servie
+    // est chargée dès `trap::load`, en tête de `_start` : toute interruption servie
     // ensuite a son point d'entrée. Barrière du compilateur, comme `cli`.
     unsafe { asm!("sti", options(nostack, preserves_flags)) };
 }

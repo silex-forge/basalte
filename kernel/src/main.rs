@@ -48,6 +48,7 @@ mod wallclock;
 mod window;
 
 use core::panic::PanicInfo;
+use core::sync::atomic::{AtomicU32, Ordering};
 
 use basalte_apic::{CHECK_HZ, CHECKED_TICKS, TICK_HZ};
 use basalte_boot_info::{
@@ -61,9 +62,17 @@ const BYTES_PER_MIB: u64 = 1024 * 1024;
 
 /// Point d'entrée, appelé par le chargeur avec `rsp = KERNEL_STACK_TOP - 8`
 /// (adresse de retour nulle empilée, comme après un `call`), interruptions
-/// coupées et NX actif. Commence par reprendre la main sur le processeur
-/// (GDT, TSS, IDT, retrait de la moitié basse) : ensuite, plus rien de la
-/// moitié basse n'est accessible, et toute exception est décrite.
+/// coupées et NX actif.
+///
+/// Bavard au plus tôt, pour une machine sans port série : les tables du
+/// noyau d'abord (GDT, TSS, IDT — dès lors toute exception est décrite
+/// par une panique, au lieu de tomber dans les gestionnaires du
+/// micrologiciel, qui figent la machine sans un mot), puis la bannière,
+/// l'écran et la région du journal préservé, ouverts par lecture brute du
+/// contrat (jamais de panique). Chaque étape suivante est annoncée
+/// **avant** d'être faite : la dernière ligne visible nomme l'étape qui
+/// n'a pas fini. Après le retrait de la moitié basse, plus rien n'en est
+/// accessible.
 ///
 /// `boot_info` arrive en pointeur brut : sa signature et sa version sont lues
 /// champ par champ avant qu'une référence `&BootInfo` n'existe (voir
@@ -78,25 +87,29 @@ pub extern "sysv64" fn _start(boot_info: *const BootInfo) -> ! {
     #[cfg(any(
         feature = "selftest-bad-pixel-format",
         feature = "selftest-no-framebuffer",
+        feature = "selftest-screen-fault",
         feature = "selftest-diagnostic"
     ))]
     selftest::spoil_boot_info(boot_info);
-    takeover::take_over();
+    trap::load();
     println!("silex {}", env!("CARGO_PKG_VERSION"));
+    console::open_screen_early();
+    // La région du journal préservé, si le chargeur en a réservé une,
+    // reçoit ce qui a déjà été dit : sans allocateur, donc dès maintenant.
+    #[cfg(not(feature = "selftest-dmesg"))]
+    console::preserve_early();
+    println!("start: dropping the firmware's lower half");
+    takeover::unmap_lower_half();
+    println!("start: checking the processor");
     sync::check_interrupt_masking();
     if cfg!(feature = "selftest-panic") {
         panic!("selftest");
     }
     features::init();
+    println!("start: reading the boot contract");
     let boot_info = validated_boot_info(boot_info);
-    let fb = &boot_info.framebuffer;
-    console::open_screen(fb.addr, fb.width, fb.height, fb.stride, fb.format as u32);
     diagnostic::init(boot_info.is_diagnostic());
     let regions = regions(boot_info);
-    // La région du journal préservé, si le chargeur en a réservé une,
-    // reçoit ce qui a déjà été dit : sans allocateur, donc dès maintenant.
-    #[cfg(not(feature = "selftest-dmesg"))]
-    console::preserve(regions);
     // `usable_bytes` suppose qu'aucune région `Usable` n'en chevauche une
     // autre : le chargeur l'a exclu, le noyau le vérifie.
     if has_overlapping_usable(regions) {
@@ -344,6 +357,19 @@ fn panic(info: &PanicInfo) -> ! {
     // (et sa région préservée, drapeau de panique levé) et sort sur le
     // port série, dont l'attente est bornée : la panique finit toujours.
     cpu::disable_interrupts();
+    // Panique pendant l'écriture d'une panique : la deuxième renonce à
+    // l'écran (sa projection ou son dessin est peut-être la cause) et
+    // s'écrit au journal et sur le port série ; la troisième n'écrit plus
+    // rien. La panique finit toujours.
+    static PANICS: AtomicU32 = AtomicU32::new(0);
+    match PANICS.fetch_add(1, Ordering::Relaxed) {
+        0 => {}
+        1 => {
+            console::give_up_screen();
+            console::panic_print(format_args!("panic: nested, screen given up\n"));
+        }
+        _ => diagnostic::after_silent_panic(),
+    }
     match info.location() {
         Some(location) => console::panic_print(format_args!(
             "panic: {}\n  at {}:{}\n",

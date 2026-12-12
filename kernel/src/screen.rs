@@ -1,6 +1,7 @@
 //! Écran du noyau : le tampon d'écran laissé par le chargeur, projeté sans
-//! allocateur pour que les lignes du démarrage — et une panique, même
-//! avant la carte mémoire — se voient sur une machine sans port série.
+//! allocateur, dès l'entrée du noyau, pour que les lignes du démarrage —
+//! et une panique, même avant la carte mémoire — se voient sur une
+//! machine sans port série.
 //!
 //! La projection passe par une fenêtre à tables statiques (`window`,
 //! pages de 2 Mio) : ni trame à allouer, ni verrou des tables. Les points
@@ -53,8 +54,18 @@ impl Pixels for Surface {
     }
 }
 
+/// Projette le tampon d'écran de géométrie `geometry` à l'adresse physique
+/// `addr`. Ne panique jamais.
+pub fn map(addr: u64, geometry: &Geometry) -> Result<Surface, NoScreen> {
+    let base = window::map_large(addr, geometry.bytes() as u64).map_err(NoScreen::Window)?;
+    Ok(Surface {
+        base: base as usize,
+        len: geometry.pixels(),
+    })
+}
+
 /// Valide le tampon d'écran décrit par le chargeur (champs bruts) et le
-/// projette. Ne panique jamais : s'emploie aussi depuis la panique.
+/// projette. Ne panique jamais.
 pub fn open(
     addr: u64,
     width: u32,
@@ -63,26 +74,20 @@ pub fn open(
     format: u32,
 ) -> Result<(Geometry, Surface), NoScreen> {
     let geometry = Geometry::new(addr, width, height, stride, format).map_err(NoScreen::Refused)?;
-    let base = window::map_large(addr, geometry.bytes() as u64).map_err(NoScreen::Window)?;
-    Ok((
-        geometry,
-        Surface {
-            base: base as usize,
-            len: geometry.pixels(),
-        },
-    ))
+    Ok((geometry, map(addr, &geometry)?))
 }
 
-/// Comme [`open`] sur le `BootInfo` gardé, pour la panique : un format
-/// inconnu n'empêche pas d'écrire (blanc sur noir se lit dans tout format
-/// à 32 bits ; seule la teinte de l'alerte peut changer).
-pub fn open_for_panic() -> Option<(Geometry, Surface)> {
+/// Adresse et géométrie du tampon d'écran du `BootInfo` gardé, pour la
+/// panique, sans rien projeter : un format inconnu n'empêche pas d'écrire
+/// (blanc sur noir se lit dans tout format à 32 bits ; seule la teinte de
+/// l'alerte peut changer).
+pub fn describe_for_panic() -> Option<(u64, Geometry)> {
     let (addr, width, height, stride, format) = bootraw::framebuffer()?;
-    match open(addr, width, height, stride, format) {
-        Ok(screen) => Some(screen),
-        Err(NoScreen::Refused(Refusal::Format)) => {
-            open(addr, width, height, stride, FORMAT_BGR).ok()
-        }
+    match Geometry::new(addr, width, height, stride, format) {
+        Ok(geometry) => Some((addr, geometry)),
+        Err(Refusal::Format) => Geometry::new(addr, width, height, stride, FORMAT_BGR)
+            .ok()
+            .map(|geometry| (addr, geometry)),
         Err(_) => None,
     }
 }

@@ -92,8 +92,26 @@ pub fn after_panic() {
     }
 }
 
+/// Après une panique qui ne peut plus rien écrire (troisième panique
+/// imbriquée) : en diagnostic, redémarre sans un mot — le journal
+/// préservé porte ce qui a pu être écrit ; sinon arrête la machine.
+pub fn after_silent_panic() -> ! {
+    if ENABLED.load(Ordering::Relaxed) || bootraw::is_diagnostic() {
+        reset();
+    }
+    crate::exit::exit_qemu(crate::exit::ExitCode::Failure)
+}
+
 /// Redémarre à chaud, au mieux ; ne revient pas.
 fn warm_reboot() -> ! {
+    reset();
+    console::panic_print(format_args!("diagnostic: the machine did not reboot\n"));
+    crate::exit::halt()
+}
+
+/// Les deux moyens de réinitialisation, l'un après l'autre ; revient si
+/// aucun n'a pris.
+fn reset() {
     let mut ports = X86Ports;
     ports.write(RESET_CONTROL, WARM);
     ports.write(RESET_CONTROL, WARM_NOW);
@@ -103,8 +121,6 @@ fn warm_reboot() -> ! {
         ports.write((acpi >> 8) as u16, acpi as u8);
         settle();
     }
-    console::panic_print(format_args!("diagnostic: the machine did not reboot\n"));
-    crate::exit::halt()
 }
 
 /// Laisse à la machine le temps de redémarrer.

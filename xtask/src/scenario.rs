@@ -481,6 +481,15 @@ pub const DIAGNOSTIC_REST: &str = "diagnostic: warm reboot 10 s after rest";
 pub const DIAGNOSTIC_STUCK: &str = "diagnostic: the machine did not reboot";
 /// Début de la bannière du noyau (`silex <version>`), sa première ligne.
 pub const KERNEL_BANNER: &str = "silex ";
+/// Traces du tout début du noyau (0.6.29), chacune écrite **avant**
+/// l'étape qu'elle nomme : sur une machine sans port série, la dernière
+/// ligne visible est celle de l'étape qui n'a pas fini.
+pub const START_LOWER_HALF: &str = "start: dropping the firmware's lower half";
+pub const START_CPU: &str = "start: checking the processor";
+pub const START_CONTRACT: &str = "start: reading the boot contract";
+/// Ligne d'une panique survenue pendant l'écriture d'une panique : l'écran
+/// n'est plus touché, le journal et le port série reçoivent la suite.
+pub const SCREEN_GIVEN_UP: &str = "panic: nested, screen given up";
 /// Ligne du noyau de test `selftest-panic-hold` : la panique est écrite,
 /// il attend un octet sur le port série avant d'arrêter QEMU.
 pub const PANIC_HOLD: &str = "panic-hold: waiting";
@@ -2251,14 +2260,19 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
         },
         Scenario {
             name: "screen-panic",
-            purpose: "panique avant la lecture du contrat de démarrage : l'écran est ouvert par la panique et porte la bannière puis la panique en couleur d'alerte (capture relue avec la police du noyau)",
+            purpose: "panique avant la lecture du contrat de démarrage : l'écran, ouvert dès l'entrée du noyau, porte la bannière, les traces précoces puis la panique en couleur d'alerte (capture relue avec la police du noyau)",
             kernel_features: &["selftest-panic", "selftest-panic-hold"],
             boot_features: &[],
             kernel_image: KernelImage::Built,
-            expects: vec![contains("panic: selftest"), contains(PANIC_HOLD)],
+            expects: vec![
+                contains("screen: "),
+                contains(START_CPU),
+                contains("panic: selftest"),
+                contains(PANIC_HOLD),
+            ],
             exit_code: Some(EXIT_FAILURE),
             forbids_before_input: &[],
-            forbids: vec!["FAILED", "screen:"],
+            forbids: vec!["FAILED", "screen: none", START_CONTRACT],
             input: vec![],
             max_count: &[],
             memory_mib: MEMORY_MIB,
@@ -2295,17 +2309,19 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
         },
         Scenario {
             name: "bad-pixel-format",
-            purpose: "code de format de points inconnu dans le contrat de démarrage : refusé avant toute référence à la structure, et le refus se lit à l'écran",
+            purpose: "code de format de points inconnu dans le contrat de démarrage : l'écran est refusé à l'ouverture précoce (raison au journal), le contrat avant toute référence à la structure, et la panique ouvre quand même l'écran pour s'y écrire",
             kernel_features: &["selftest-bad-pixel-format", "selftest-panic-hold"],
             boot_features: &[],
             kernel_image: KernelImage::Built,
             expects: vec![
+                contains("screen: none (Refused(Format))"),
+                contains(START_CONTRACT),
                 contains("panic: invalid boot info: bad pixel format"),
                 contains(PANIC_HOLD),
             ],
             exit_code: Some(EXIT_FAILURE),
             forbids_before_input: &[],
-            forbids: vec!["FAILED", "screen:", "memory:"],
+            forbids: vec!["FAILED", "memory:"],
             input: vec![],
             max_count: &[],
             memory_mib: MEMORY_MIB,
@@ -2331,6 +2347,59 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
             exit_code: Some(EXIT_SUCCESS),
             forbids_before_input: &[],
             forbids: vec!["panic:", "FAILED", SCREEN_HANDED],
+            input: vec![],
+            max_count: &[],
+            memory_mib: MEMORY_MIB,
+            cpu_flags: &[],
+            slow: false,
+            serial: false,
+            timeout: None,
+            screen: None,
+            wall: None,
+        },
+        Scenario {
+            name: "early-trace",
+            purpose: "noyau bavard dès son entrée : bannière, écran ouvert et journal préservé cherché avant tout le reste, puis une trace écrite avant chaque étape précoce (moitié basse, processeur, contrat de démarrage), dans cet ordre",
+            kernel_features: &[],
+            boot_features: &[],
+            kernel_image: KernelImage::Built,
+            expects: vec![
+                contains(&format!("silex {version}")),
+                Expect::AllOf(vec!["screen: ".to_string(), "(buffer at 0x".to_string()]),
+                contains("dmesg: "),
+                contains(START_LOWER_HALF),
+                contains(START_CPU),
+                contains(START_CONTRACT),
+                contains("paging: lower half unmapped"),
+                contains("init: all checks passed"),
+            ],
+            exit_code: Some(EXIT_SUCCESS),
+            forbids_before_input: &[],
+            forbids: vec!["panic:", "FAILED", "screen: none"],
+            input: vec![],
+            max_count: &[],
+            memory_mib: MEMORY_MIB,
+            cpu_flags: &[],
+            slow: false,
+            serial: false,
+            timeout: None,
+            screen: None,
+            wall: None,
+        },
+        Scenario {
+            name: "screen-fault",
+            purpose: "tampon d'écran dont la première écriture faute (adresse au-delà des adresses physiques du processeur) : la faute est décrite par une panique écrite au journal avant de toucher l'écran, la seconde faute, pendant le dessin de la panique, fait abandonner l'écran, et le noyau s'arrête au lieu de se figer",
+            kernel_features: &["selftest-screen-fault"],
+            boot_features: &[],
+            kernel_image: KernelImage::Built,
+            expects: vec![
+                Expect::AllOf(vec!["panic: ".to_string(), "page fault".to_string()]),
+                contains(SCREEN_GIVEN_UP),
+                Expect::AllOf(vec!["panic: ".to_string(), "page fault".to_string()]),
+            ],
+            exit_code: Some(EXIT_FAILURE),
+            forbids_before_input: &[],
+            forbids: vec!["FAILED", "memory:", START_LOWER_HALF],
             input: vec![],
             max_count: &[],
             memory_mib: MEMORY_MIB,
@@ -3022,7 +3091,16 @@ mod tests {
             } else {
                 ""
             };
-            let out = format!("silex 1.2.3\n{handed}{line}\n  at x.rs:1\n{PANIC_HOLD}\n");
+            // 0.6.29 : l'écran est ouvert (ou refusé) dès l'entrée, puis
+            // viennent les traces précoces.
+            let early = match name {
+                "screen-panic" => format!("screen: 1280x800\n{START_CPU}\n"),
+                "bad-pixel-format" => {
+                    format!("screen: none (Refused(Format))\n{START_CPU}\n{START_CONTRACT}\n")
+                }
+                _ => String::new(),
+            };
+            let out = format!("silex 1.2.3\n{early}{handed}{line}\n  at x.rs:1\n{PANIC_HOLD}\n");
             assert!(
                 verdict(&s, &out, &RunEnd::Exited(EXIT_FAILURE), &[]).is_ok(),
                 "{name}"
@@ -3708,7 +3786,7 @@ mod tests {
     fn the_whole_suite_builds_each_distinct_variant_once() {
         let all = variants(&scenarios("1.2.3"));
         let count = |package| all.iter().filter(|v| v.package == package).count();
-        assert_eq!(count(Package::Kernel), 41);
+        assert_eq!(count(Package::Kernel), 42);
         assert_eq!(count(Package::Boot), 6);
     }
 
@@ -3761,6 +3839,8 @@ mod tests {
                 "screen-panic-late",
                 "bad-pixel-format",
                 "no-framebuffer",
+                "early-trace",
+                "screen-fault",
                 "diag-panic",
                 "diag-panic-early",
                 "diag-rest",

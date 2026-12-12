@@ -978,8 +978,11 @@ sans changement de code (les mêmes sources se compilent depuis l'hôte).
 
 ```
 silex 0.x.y
-screen: <l>x<h>, <c> columns by <r> rows, kernel lines until init starts
+screen: <l>x<h>, <c> columns by <r> rows, kernel lines until init starts (buffer at <adresse>)
 dmesg: not preserved (no region from the loader)
+start: dropping the firmware's lower half
+start: checking the processor
+start: reading the boot contract
 memory: <n> MiB usable
 paging: lower half unmapped
 paging: physmap aliases checked (<n> pages)

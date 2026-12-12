@@ -16,6 +16,7 @@
 //! série et, par le chargeur, dans un fichier du volume de démarrage.
 
 use core::fmt::{self, Write};
+use core::sync::atomic::{AtomicBool, Ordering};
 
 use basalte_boot_info::dmesg::{self, Journal};
 use basalte_boot_info::{MemoryRegion, PreservedLogRefusal, preserved_log_region};
@@ -65,8 +66,6 @@ struct Console {
     /// l'entrée d'`init`, puis dans la panique. Sinon la grille avance
     /// sans rien dessiner.
     drawing: bool,
-    /// L'ouverture de l'écran a été tentée (une seule fois).
-    screen_tried: bool,
     /// L'attache de la région préservée a été tentée (une seule fois).
     mirror_tried: bool,
     /// Adresse (projection physique) de la copie du journal lisible par
@@ -87,7 +86,6 @@ static CONSOLE: SpinLock<Console> = SpinLock::new(Console {
     screen: basalte_screen::Console::new(),
     surface: Surface::NONE,
     drawing: false,
-    screen_tried: false,
     mirror_tried: false,
     reader: 0,
     draw_cycles: 0,
@@ -114,20 +112,49 @@ impl Console {
         }
     }
 
-    /// Ouvre l'écran : la grille reçoit tout ce que le journal tient déjà
-    /// (et la ligne en cours), puis l'écran est peint d'un coup.
-    fn open_screen(&mut self, geometry: Geometry, surface: Surface) {
+    /// Donne sa géométrie à la grille de texte, qui reçoit tout ce que le
+    /// journal tient déjà (et la ligne en cours). Rien n'est projeté ni
+    /// dessiné : de la mémoire du noyau seulement.
+    fn attach_grid(&mut self, geometry: Geometry) {
         self.screen.attach(geometry);
         let (first, second) = self.journal.text();
         self.screen.write(first, &mut NoPixels);
         self.screen.write(second, &mut NoPixels);
         self.screen
             .write(&self.line[..self.line_len], &mut NoPixels);
-        self.surface = surface;
+    }
+
+    /// Peint tout l'écran de la grille, puis le noyau y dessine. La
+    /// surface est connue avant le premier point : si une écriture faute,
+    /// la panique sait qu'un écran existe et qu'il n'est pas sûr.
+    fn paint(&mut self) {
         let start = cpu::rdtsc();
         self.screen.repaint(&mut self.surface);
         self.draw_cycles += cpu::rdtsc() - start;
         self.drawing = true;
+    }
+
+    /// Ouvre l'écran : grille attachée, puis écran peint d'un coup.
+    fn open_screen(&mut self, geometry: Geometry, surface: Surface) {
+        self.attach_grid(geometry);
+        self.surface = surface;
+        self.paint();
+    }
+
+    /// Dans la panique, une fois le message au journal : projette l'écran
+    /// s'il ne l'est pas (contrat brut), et le peint de la grille.
+    fn paint_for_panic(&mut self) {
+        if !self.surface.is_some()
+            && let Some(geometry) = self.screen.geometry()
+            && let Some((addr, described)) = screen::describe_for_panic()
+            && described == geometry
+            && let Ok(surface) = screen::map(addr, &geometry)
+        {
+            self.surface = surface;
+        }
+        if self.surface.is_some() {
+            self.paint();
+        }
     }
 }
 
@@ -184,9 +211,9 @@ macro_rules! println {
 /// statiques du journal, elle reçoit tout ce que le journal tient déjà,
 /// puis chaque ligne. Ligne `dmesg: preserved in a 64 KiB region kept by
 /// the loader` ou `dmesg: not preserved (<raison>)`. Sans allocateur :
-/// appelée dès que la carte mémoire est lue, pour que les premières
-/// lignes d'un démarrage qui tourne mal soient déjà gardées.
-pub fn preserve(regions: &[MemoryRegion]) {
+/// appelée dès l'entrée du noyau ([`preserve_early`]), pour que les
+/// premières lignes d'un démarrage qui tourne mal soient déjà gardées.
+fn preserve(regions: &[MemoryRegion]) {
     let attached = match preserved_log_region(regions) {
         Ok(Some(phys)) => attach_mirror(phys),
         Ok(None) => Err(NotPreserved::NoRegion),
@@ -306,17 +333,20 @@ pub fn panic_print(args: fmt::Arguments) {
             let _ = attach_mirror_to(console, phys);
         }
     }
-    // L'écran : jamais ouvert (panique précoce), il l'est maintenant, sans
-    // allocateur ; rendu à `init`, il est repris et repeint.
-    if !console.screen_tried {
-        console.screen_tried = true;
-        if let Some((geometry, surface)) = screen::open_for_panic() {
-            console.open_screen(geometry, surface);
-        }
-    } else if console.surface.is_some() && !console.drawing {
-        console.screen.repaint(&mut console.surface);
-        console.drawing = true;
+    // La grille de texte : sans géométrie (écran refusé ou jamais ouvert),
+    // elle la reçoit du contrat brut, sans rien projeter encore.
+    if console.screen.geometry().is_none()
+        && let Some((_, geometry)) = screen::describe_for_panic()
+    {
+        console.attach_grid(geometry);
     }
+    // Le message entre d'abord dans le journal, sa région préservée et le
+    // port série. L'écran n'est dessiné pendant l'écriture que s'il
+    // l'était déjà (il a donc fait ses preuves) ; sinon il est projeté et
+    // peint après, et une faute à ce moment-là ne coûte plus le message.
+    let allowed = !SCREEN_GIVEN_UP.load(Ordering::Relaxed);
+    let direct = console.drawing && allowed;
+    console.drawing = direct;
     // Ligne interrompue : close, pour que la panique commence la sienne.
     if console.line_len != 0 {
         let _ = console.write_str("\n");
@@ -328,31 +358,72 @@ pub fn panic_print(args: fmt::Arguments) {
         .set_to(dmesg::FLAG_PANIC, [console.mirror.as_deref_mut(), reader]);
     let _ = console.write_fmt(args);
     console.flush();
+    if allowed && !direct {
+        console.paint_for_panic();
+    }
+}
+
+/// Une panique est survenue pendant l'écriture d'une panique : l'écran
+/// n'est plus jamais touché (sa projection ou son dessin est peut-être la
+/// cause), le journal, sa région préservée et le port série reçoivent la
+/// suite.
+pub fn give_up_screen() {
+    SCREEN_GIVEN_UP.store(true, Ordering::Relaxed);
+}
+
+/// Vrai dès [`give_up_screen`].
+static SCREEN_GIVEN_UP: AtomicBool = AtomicBool::new(false);
+
+/// Ouvre l'écran du noyau au plus tôt, avant la validation du contrat de
+/// démarrage : le tampon décrit par le chargeur est lu brut
+/// (`bootraw::framebuffer`, qui ne panique jamais) et validé par
+/// [`open_screen`]. Un contrat illisible le dit (`screen: none (boot
+/// contract unreadable)`) : la raison reste au journal.
+pub fn open_screen_early() {
+    match bootraw::framebuffer() {
+        Some((addr, width, height, stride, format)) => {
+            open_screen(addr, width, height, stride, format);
+        }
+        None => println!("screen: none (boot contract unreadable)"),
+    }
+}
+
+/// Cherche la région du journal préservé au plus tôt, par le contrat brut
+/// (`bootraw::regions`, mêmes contrôles que le démarrage, sans panique) :
+/// voir [`preserve`]. Un contrat illisible le dit.
+pub fn preserve_early() {
+    match bootraw::regions() {
+        Some(regions) => preserve(regions),
+        None => println!("dmesg: not preserved (boot contract unreadable)"),
+    }
 }
 
 /// Ouvre l'écran du noyau sur le tampon décrit par le chargeur (champs
 /// bruts, validés ici) : les lignes déjà dites y sont peintes, les
 /// suivantes s'y ajoutent jusqu'à [`hand_screen_over`]. Ligne `screen:
-/// <l>x<h>, <c> columns by <r> rows, kernel lines until init starts` ou
-/// `screen: none (<raison>)`.
-pub fn open_screen(addr: u64, width: u32, height: u32, stride: u32, format: u32) {
+/// <l>x<h>, <c> columns by <r> rows, kernel lines until init starts
+/// (buffer at <adresse>)` ou `screen: none (<raison>), buffer at
+/// <adresse>, <l>x<h>, stride <pas>, format <code>` : la raison et ce que
+/// le chargeur a décrit restent au journal.
+fn open_screen(addr: u64, width: u32, height: u32, stride: u32, format: u32) {
     let opened = screen::open(addr, width, height, stride, format);
     {
         let mut console = CONSOLE.lock();
-        console.screen_tried = true;
         if let Ok((geometry, surface)) = opened {
             console.open_screen(geometry, surface);
         }
     }
     match opened {
         Ok((geometry, _)) => println!(
-            "screen: {}x{}, {} columns by {} rows, kernel lines until init starts",
+            "screen: {}x{}, {} columns by {} rows, kernel lines until init starts (buffer at {addr:#x})",
             geometry.width(),
             geometry.height(),
             geometry.cols(),
             geometry.rows()
         ),
-        Err(why) => println!("screen: none ({why:?})"),
+        Err(why) => println!(
+            "screen: none ({why:?}), buffer at {addr:#x}, {width}x{height}, stride {stride}, format {format}"
+        ),
     }
 }
 

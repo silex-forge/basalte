@@ -1,30 +1,30 @@
-//! Reprise en main du processeur laissé par le chargeur : GDT, TSS et IDT
-//! propres au noyau (module `trap`), puis retrait de la moitié basse
-//! (projection identité du firmware, inscriptible et exécutable sous OVMF).
+//! Reprise en main du processeur laissé par le chargeur, après le
+//! chargement de la GDT, du TSS et de l'IDT du noyau (`trap::load`) :
+//! retrait de la moitié basse (projection identité du firmware,
+//! inscriptible et exécutable sous OVMF), racine active, vidage de la TLB.
 
 use core::arch::asm;
 
 use basalte_paging::{PhysAddr, clear_lower_half, lower_half_is_clear, root_from_cr3};
 
 use crate::physmap::PhysmapTables;
-use crate::trap;
 
 /// Adresse sondée par le scénario `lowhalf` : basse, projetée à l'identique
 /// par le firmware tant que la moitié basse n'est pas retirée.
 const LOW_PROBE_ADDR: usize = 0x1000;
 
-/// Charge la GDT, le TSS et l'IDT du noyau (`trap::load`), puis retire la
-/// moitié basse de l'espace d'adressage. À appeler en tout premier : les
-/// tables du firmware (GDT, IDT) vivent dans la moitié basse et deviennent
-/// inaccessibles.
-///
-/// Dès lors, toute exception est décrite par une panique, sur la pile
-/// courante tant que les piles de secours n'existent pas
-/// (`trap::init_ist_stacks`). Les interruptions masquables restent coupées
-/// (`cli` du chargeur).
-pub fn take_over() {
-    trap::load();
-    unmap_lower_half();
+/// Retire la moitié basse de l'espace d'adressage : les tables du
+/// micrologiciel (GDT, IDT) y vivent et deviennent inaccessibles, celles
+/// du noyau sont déjà chargées (`trap::load`, première étape de `_start`).
+/// Les interruptions masquables restent coupées (`cli` du chargeur).
+pub fn unmap_lower_half() {
+    // SAFETY: seule la racine active, construite par le chargeur dans une
+    // trame `LOADER_DATA` que la projection physique couvre en écriture,
+    // est écrite, entrée par entrée ; rien d'autre ne l'emprunte (noyau
+    // mono-fil, interruptions coupées).
+    let mut tables = unsafe { PhysmapTables::new() };
+    clear_lower_half(&mut tables, active_root());
+    flush_tlb();
 }
 
 /// Vrai si la table racine active, relue, n'a plus aucune entrée dans la
@@ -79,16 +79,6 @@ pub fn load_root(root: PhysAddr) {
     unsafe {
         asm!("mov cr3, {}", in(reg) root.as_u64(), options(nostack, preserves_flags));
     }
-}
-
-fn unmap_lower_half() {
-    // SAFETY: seule la racine active, construite par le chargeur dans une
-    // trame `LOADER_DATA` que la projection physique couvre en écriture,
-    // est écrite, entrée par entrée ; rien d'autre ne l'emprunte (noyau
-    // mono-fil, interruptions coupées).
-    let mut tables = unsafe { PhysmapTables::new() };
-    clear_lower_half(&mut tables, active_root());
-    flush_tlb();
 }
 
 /// Vide la TLB : recharge `CR3`, puis, si `CR4.PGE` est actif, le bascule
