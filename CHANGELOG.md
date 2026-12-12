@@ -6,6 +6,20 @@
 > variables `SILEX_*` et l'archive `silex-<version>-esp.tar.gz`, devenues
 > `basalte-*`, `BASALTE_*` et `basalte-<version>-esp.tar.gz`.
 
+## 0.6.23 — 2026-12-12 · « Tests de l'écran sous Miri »
+
+- **Défaut d'un test, vu par Miri** : `a_new_console_is_all_zeroes`
+  (0.6.19) lisait la console octet par octet, bourrage compris — une
+  lecture de mémoire non initialisée, comportement indéfini dans le test
+  (pas dans la crate, qui n'a aucun code `unsafe`). Le test vérifie
+  maintenant chaque champ.
+- **Tests de dessin écartés sous Miri** : douze tests de `basalte-screen`
+  dessinent un écran entier point par point, des minutes chacun sous
+  Miri ; ils y sont ignorés avec leur raison (`cfg_attr(miri, ignore)`),
+  et tournent tous sur l'hôte (19 tests). Miri garde les sept autres.
+- **Dit sans détour** : l'étape `miri-screen` était donc rouge de 0.6.19 à
+  0.6.22 ; aucune de ces versions n'avait passé la porte complète.
+
 ## 0.6.22 — 2026-12-12 · « Cible de démarrage au meilleur de trois lancements »
 
 - **Porte** : la cible de 100 ms jusqu'au premier processus, vérifiée par

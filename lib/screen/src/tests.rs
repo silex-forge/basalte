@@ -168,14 +168,23 @@ fn colors_follow_the_pixel_format() {
 #[test]
 fn a_new_console_is_all_zeroes() {
     // Le noyau garde sa console dans un statique : faite de zéros, elle
-    // tient dans la section `.bss` et ne pèse rien dans son image.
-    static NEW: Console = Console::new();
-    // SAFETY: lecture des octets d'un statique immuable, sans bourrage
-    // non initialisé à craindre pour un type fait d'entiers, de booléens
-    // et de tableaux d'octets rangés dans cet ordre.
-    let bytes =
-        unsafe { core::slice::from_raw_parts((&raw const NEW).cast::<u8>(), size_of::<Console>()) };
-    assert!(bytes.iter().all(|&b| b == 0));
+    // tient dans la section `.bss` et ne pèse rien dans son image. Champ
+    // par champ : les octets de bourrage n'ont pas de valeur à lire
+    // (0.6.23 : la lecture brute de la structure était un comportement
+    // indéfini, vu par Miri).
+    let c = Console::new();
+    assert_eq!(
+        (c.geometry.width, c.geometry.height, c.geometry.stride),
+        (0, 0, 0)
+    );
+    assert_eq!(c.geometry.format as u32, 0);
+    assert_eq!(Format::Rgb as u32, 0);
+    assert_eq!(
+        (c.attached as u8, c.alert as u8, c.row, c.col),
+        (0, 0, 0, 0)
+    );
+    assert!(c.cells.iter().flatten().all(|&b| b == 0));
+    assert_eq!(crate::BLANK, 0);
 }
 
 #[test]
@@ -194,6 +203,10 @@ fn a_console_without_geometry_ignores_everything() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "dessin point par point d'un écran entier : des minutes sous Miri, et la crate n'a aucun code unsafe"
+)]
 fn repaint_covers_the_visible_screen_and_never_the_padding() {
     // Pas plus grand que la largeur : les points de bourrage ne sont
     // jamais écrits.
@@ -212,6 +225,10 @@ fn repaint_covers_the_visible_screen_and_never_the_padding() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "dessin point par point d'un écran entier : des minutes sous Miri, et la crate n'a aucun code unsafe"
+)]
 fn text_is_drawn_scaled_and_read_back() {
     // Grands écrans ou longues séquences : trop lent sous Miri, qui garde
     // les autres tests de la grille.
@@ -230,6 +247,10 @@ fn text_is_drawn_scaled_and_read_back() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "dessin point par point d'un écran entier : des minutes sous Miri, et la crate n'a aucun code unsafe"
+)]
 fn every_printable_byte_is_read_back_as_itself_and_others_as_a_block() {
     // Grands écrans ou longues séquences : trop lent sous Miri, qui garde
     // les autres tests de la grille.
@@ -247,6 +268,10 @@ fn every_printable_byte_is_read_back_as_itself_and_others_as_a_block() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "dessin point par point d'un écran entier : des minutes sous Miri, et la crate n'a aucun code unsafe"
+)]
 fn a_cell_is_exactly_its_scaled_glyph() {
     // Grands écrans ou longues séquences : trop lent sous Miri, qui garde
     // les autres tests de la grille.
@@ -272,6 +297,10 @@ fn a_cell_is_exactly_its_scaled_glyph() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "dessin point par point d'un écran entier : des minutes sous Miri, et la crate n'a aucun code unsafe"
+)]
 fn carriage_returns_are_ignored_and_long_lines_wrap() {
     let g = geometry(640, 480, 640);
     let (mut c, mut fb) = console(g);
@@ -293,6 +322,10 @@ fn carriage_returns_are_ignored_and_long_lines_wrap() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "dessin point par point d'un écran entier : des minutes sous Miri, et la crate n'a aucun code unsafe"
+)]
 fn the_screen_scrolls_and_keeps_the_most_recent_lines() {
     // Grands écrans ou longues séquences : trop lent sous Miri, qui garde
     // les autres tests de la grille.
@@ -322,6 +355,10 @@ fn the_screen_scrolls_and_keeps_the_most_recent_lines() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "dessin point par point d'un écran entier : des minutes sous Miri, et la crate n'a aucun code unsafe"
+)]
 fn scrolling_redraws_only_the_cells_that_change() {
     let g = geometry(640, 480, 640);
     let rows = g.rows();
@@ -339,6 +376,10 @@ fn scrolling_redraws_only_the_cells_that_change() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "dessin point par point d'un écran entier : des minutes sous Miri, et la crate n'a aucun code unsafe"
+)]
 fn the_alert_style_changes_the_ink_by_format_and_is_still_read_back() {
     for (format, ink) in [(FORMAT_RGB, 0x0060_60FF), (FORMAT_BGR, 0x00FF_6060)] {
         let g = Geometry::new(4096, 640, 480, 640, format).unwrap();
@@ -366,6 +407,10 @@ fn the_alert_style_changes_the_ink_by_format_and_is_still_read_back() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "dessin point par point d'un écran entier : des minutes sous Miri, et la crate n'a aucun code unsafe"
+)]
 fn the_grid_advances_without_pixels_and_repaint_shows_it() {
     // Le noyau a rendu l'écran à `init` : la grille suit toujours, rien
     // n'est dessiné ; à la panique, tout est repeint.
@@ -385,6 +430,10 @@ fn the_grid_advances_without_pixels_and_repaint_shows_it() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "dessin point par point d'un écran entier : des minutes sous Miri, et la crate n'a aucun code unsafe"
+)]
 fn the_last_row_takes_a_status_line_without_touching_the_rest() {
     // `init` écrit sa ligne d'état sur la dernière rangée d'un écran que
     // le noyau a rempli : rien d'autre n'est repeint.
@@ -445,6 +494,10 @@ fn the_last_row_takes_a_status_line_without_touching_the_rest() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "dessin point par point d'un écran entier : des minutes sous Miri, et la crate n'a aucun code unsafe"
+)]
 fn read_cell_refuses_what_is_not_a_glyph() {
     let g = geometry(1280, 800, 1280);
     let (mut c, mut fb) = console(g);
@@ -465,6 +518,10 @@ fn read_cell_refuses_what_is_not_a_glyph() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "dessin point par point d'un écran entier : des minutes sous Miri, et la crate n'a aucun code unsafe"
+)]
 fn the_largest_screen_stays_within_its_buffer() {
     if cfg!(miri) {
         return;
