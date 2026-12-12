@@ -248,7 +248,8 @@ pub struct Status {
 
 /// `process_status(proc)`.
 pub fn process_status(proc: u64) -> Result<Status, Error> {
-    let raw = syscall(Syscall::ProcessStatus, [proc, 0, 0, 0, 0, 0]);
+    let page = basalte_abi::PROCESS_STATUS_ACCOUNT;
+    let raw = syscall(Syscall::ProcessStatus, [proc, page, 0, 0, 0, 0]);
     raw.result().map(|state| Status {
         state,
         code: raw.more[0],
@@ -256,6 +257,31 @@ pub fn process_status(proc: u64) -> Result<Status, Error> {
         limit: raw.more[2],
         cpu_ns: raw.more[3],
         budget_waits: raw.more[4],
+    })
+}
+
+/// Ce que rend [`process_fault`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Fault {
+    /// État (bits 0 à 7), cause (8 à 15), vecteur (16 à 23), octet bas du
+    /// code d'erreur (24 à 31).
+    pub state: u64,
+    /// Adresse de la faute (`CR2` d'une faute de page, l'instruction
+    /// sinon).
+    pub address: u64,
+    /// Adresse de l'instruction fautive (0 sans faute).
+    pub rip: u64,
+}
+
+/// `process_status(proc, PROCESS_STATUS_FAULT)` : la faute dont un
+/// processus est mort (depuis 0.6.33).
+pub fn process_fault(proc: u64) -> Result<Fault, Error> {
+    let page = basalte_abi::PROCESS_STATUS_FAULT;
+    let raw = syscall(Syscall::ProcessStatus, [proc, page, 0, 0, 0, 0]);
+    raw.result().map(|state| Fault {
+        state,
+        address: raw.more[0],
+        rip: raw.more[1],
     })
 }
 

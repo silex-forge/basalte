@@ -417,6 +417,15 @@ pub const CAUSE_KILLED: u64 = 2;
 /// Exception venue de l'anneau 3 (code : l'adresse de la faute).
 pub const CAUSE_FAULT: u64 = 3;
 
+/// Second argument de `process_status` : la page ordinaire (état, code,
+/// compte, temps de processeur, attentes de budget).
+pub const PROCESS_STATUS_ACCOUNT: u64 = 0;
+/// Second argument de `process_status` (depuis 0.6.33, K4) : la page de la
+/// faute — `rdi` l'état, `rsi` l'adresse de la faute, `rdx` l'adresse de
+/// l'instruction fautive (0 si le processus n'est pas mort d'une faute).
+/// Toute autre valeur : `InvalidArgument`.
+pub const PROCESS_STATUS_FAULT: u64 = 1;
+
 /// Accès d'une projection (`memory_map`, `memory_protect`).
 /// Pages au plus d'un `memory_map`, `memory_unmap` ou `memory_protect`
 /// (2 Mio) : borne du travail fait sous le verrou du noyau par un appel.

@@ -249,6 +249,7 @@ pub extern "sysv64" fn _start(boot_info: *const BootInfo) -> ! {
             vector,
             error,
             address,
+            ..
         } => {
             console::take_screen_back();
             println!(

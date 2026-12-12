@@ -78,11 +78,12 @@ pub enum Exit {
     /// `process_exit(code)`, ou fin du dernier fil (code 0).
     Code(u64),
     /// Exception venue de l'anneau 3 : vecteur, code d'erreur, adresse
-    /// (`CR2` d'une faute de page, `rip` sinon).
+    /// (`CR2` d'une faute de page, `rip` sinon), instruction fautive.
     Fault {
         vector: u64,
         error: u64,
         address: u64,
+        rip: u64,
     },
 }
 
@@ -138,6 +139,7 @@ pub fn user_entry(frame: *mut TrapFrame) -> ! {
             vector: f.vector,
             error: f.error_code,
             address,
+            rip: f.rip,
         })
     }
     // Seul le matériel envoie un vecteur d'interruption depuis l'anneau 3
@@ -461,10 +463,12 @@ fn process_ends(exit: Exit) -> ! {
             vector,
             error,
             address,
+            rip,
         } => End::Fault {
             vector,
             error,
             address,
+            rip,
         },
     };
     k.thread_process_ends(&t, end);
@@ -573,11 +577,19 @@ fn syscall(f: &mut TrapFrame) -> ! {
             .sys_process_set_budget(&caller, CPU, f.rdi, f.rsi, f.rdx)
             .map(|()| 0),
         Some(Syscall::ProcessKill) => k.sys_process_kill(&caller, f.rdi).map(|()| 0),
-        Some(Syscall::ProcessStatus) => k.sys_process_status(&caller, f.rdi).map(|s| {
-            let ns = basalte_sched::elapsed_ns(0, s.cpu_cycles, wallclock::tsc_hz());
-            (f.rsi, f.rdx, f.r10, f.r8, f.r9) = (s.code, s.used, s.limit, ns, s.budget_waits);
-            s.state
-        }),
+        Some(Syscall::ProcessStatus) => match f.rsi {
+            basalte_abi::PROCESS_STATUS_ACCOUNT => k.sys_process_status(&caller, f.rdi).map(|s| {
+                let ns = basalte_sched::elapsed_ns(0, s.cpu_cycles, wallclock::tsc_hz());
+                (f.rsi, f.rdx, f.r10, f.r8, f.r9) = (s.code, s.used, s.limit, ns, s.budget_waits);
+                s.state
+            }),
+            // Page de la faute (K4) : adresse de la faute, instruction.
+            basalte_abi::PROCESS_STATUS_FAULT => k.sys_process_status(&caller, f.rdi).map(|s| {
+                (f.rsi, f.rdx, f.r10, f.r8, f.r9) = (s.code, s.fault_rip, 0, 0, 0);
+                s.state
+            }),
+            _ => Err(Error::InvalidArgument),
+        },
         Some(Syscall::MemoryMap) => k
             .sys_memory_map(&caller, f.rdi, f.rsi, f.rdx, f.r10, f.r8, f.r9)
             .map(|()| 0),

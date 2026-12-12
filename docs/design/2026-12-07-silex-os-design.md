@@ -1000,7 +1000,7 @@ init: started
 ping: sending 1
 pong: received 1, replying 2
 ping: received 2
-init: pong crashed, restarting
+init: pong crashed at 0x<n>, restarting
 pong: started (restart 1)
 init: all checks passed
 ```

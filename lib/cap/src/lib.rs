@@ -240,7 +240,9 @@ pub mod layout {
     /// Page des 512 seaux de l'attente par adresse (trame débitée au
     /// processus, prise au premier `futex_wait` ; 0 : aucune).
     pub const P_FUTEX: u64 = P_THROTTLED_TAIL + 8 * basalte_sched::BANDS as u64;
-    pub const P_SIZE: u64 = P_FUTEX + 8;
+    /// Adresse de l'instruction qui a fauté (K4 ; 0 sans faute).
+    pub const P_FAULT_RIP: u64 = P_FUTEX + 8;
+    pub const P_SIZE: u64 = P_FAULT_RIP + 8;
     /// Pages de la table triée des projections : `MAX_MAPPINGS` / 512.
     pub const MAP_INDEX_PAGES: u64 = basalte_uspace::MAX_MAPPINGS / MAP_INDEX_ENTRIES;
     /// Enregistrements par page de la table triée.

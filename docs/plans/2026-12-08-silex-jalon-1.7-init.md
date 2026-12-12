@@ -242,9 +242,14 @@ performance, et `init` ne fait presque rien une fois le système lancé.
     Preuve côté service (« les fermées sont mortes » vues de l'extérieur) :
     impossible, un service ne voit pas la table d'`init` ; la preuve est
     le contrôle d'`init` lui-même et sept mutations tuées ;
-  - **K4** (adresse de l'instruction fautive dans la ligne de faute) :
-    **pas fait** — les sept registres de retour de `process_status` sont
-    pris ; il faut un second mode de l'appel. Voir le rapport.
+  - **K4**, fait en 0.6.33 : les sept registres de retour de
+    `process_status` étant pris (le réalignement prévoyait `r10`, qui
+    porte la limite du compte), l'appel reçoit un second argument, la
+    page : 0, le compte (inchangé) ; 1, la faute (`rsi` adresse de la
+    faute, `rdx` instruction fautive). `init` écrit l'instruction
+    **comptée depuis l'adresse de chargement** du binaire : l'adresse
+    absolue, tirée à chaque lancement, ne servirait à personne et
+    n'entre pas dans le journal.
 - **Écarts de la tâche 3 (0.6.25)** :
   - **bloc de départ** : un fil créé par `thread_create` ne reçoit que
     `rdi`, et la géométrie du tampon d'écran (E4) ne tient pas dans le mot
@@ -333,7 +338,7 @@ init: started
 ping: sending 1
 pong: received 1, replying 2
 ping: received 2
-init: pong crashed, restarting
+init: pong crashed at 0x<n>, restarting
 pong: started (restart 1)
 init: all checks passed
 ```

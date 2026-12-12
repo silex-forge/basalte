@@ -1879,6 +1879,7 @@ fn process_status_reports_the_state_and_the_pages_of_the_account() {
     assert_eq!(s.state, basalte_abi::PROCESS_CREATED);
     assert_eq!((s.used, s.limit), (MIN_PROCESS_QUOTA, 40));
     assert_eq!((s.code, s.cpu_cycles, s.budget_waits), (0, 0, 0));
+    assert_eq!(s.fault_rip, 0);
     let _ = k.sys_memory_create(&root, 4, 0, child).unwrap();
     assert_eq!(
         k.sys_process_status(&root, child).unwrap().used,
@@ -5124,10 +5125,13 @@ fn a_fault_is_kept_with_its_vector_and_address() {
             vector: 14,
             error: 0x1_0007,
             address: 0xdead,
+            rip: 0x4000_1234,
         },
     );
     k.thread_finished(t);
     let s = k.sys_process_status(&root, child).unwrap();
+    // L'instruction fautive (K4) : gardée à part de l'adresse de la faute.
+    assert_eq!(s.fault_rip, 0x4000_1234);
     // Octet bas du code d'erreur (présente, écriture, utilisateur) en 24–31.
     assert_eq!(
         s.state,

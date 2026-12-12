@@ -15,7 +15,7 @@
     <p class="brand">
       <a href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><path class="logo-stone" d="M5 22 10 9.5 20 6.5 26.5 14.5 23.5 25.5 11.5 27.5Z"/><path class="logo-spark" d="M25 1.5l1.3 3.4 3.4 1.3-3.4 1.3L25 10.9l-1.3-3.4-3.4-1.3 3.4-1.3z"/></svg>Basalte</a>
       <span class="sub">Manuel</span>
-      <span class="version">0.6.32</span>
+      <span class="version">0.6.33</span>
     </p>
     <nav class="site-nav" aria-label="Pages du manuel">
       <ul>
@@ -460,7 +460,7 @@ role = check</code></pre>
               <tr><td><samp>init: started</samp></td><td><code>init</code> tourne.</td></tr>
               <tr><td><samp>init: kept &lt;n&gt; start capabilities, closed &lt;m&gt;</samp></td><td>Au démarrage, puis à chaque fermeture : ce qu'<code>init</code> garde pour relancer, ce qu'il vient de fermer.</td></tr>
               <tr><td><samp>init: &lt;service&gt; not started (&lt;raison&gt;)</samp></td><td>Lancement impossible (binaire introuvable ou faux, quota trop petit…) ; le service est tenu pour fini, les autres continuent.</td></tr>
-              <tr><td><samp>init: &lt;service&gt; crashed, restarting</samp></td><td>Faute ou mise à mort ; relance.</td></tr>
+              <tr><td><samp>init: &lt;service&gt; crashed at 0x&lt;n&gt;, restarting</samp></td><td>Faute ; relance. <samp>&lt;n&gt;</samp> est la place de l'instruction fautive dans le binaire du service (à chercher avec un désassembleur) ; l'adresse de chargement, tirée au hasard, n'est pas écrite. Sans <samp>at …</samp> : le service a été tué.</td></tr>
               <tr><td><samp>init: &lt;service&gt; exited (&lt;code&gt;), restarting</samp></td><td>Sortie avec un code non nul ; relance.</td></tr>
               <tr><td><samp>init: &lt;service&gt; exited (3), not restarted</samp></td><td>Sortie définitive, demandée par le service.</td></tr>
               <tr><td><samp>init: &lt;service&gt; failed, giving up</samp></td><td>Trop de relances dans la fenêtre : abandon, point de réception fermé.</td></tr>
@@ -470,7 +470,7 @@ role = check</code></pre>
             </tbody>
           </table>
         </div>
-        <p>Non fait à ce stade : la ligne de faute ne donne pas encore l'adresse de l'instruction fautive ; il n'y a pas de protocole « service prêt » ; l'archive de <code>cargo xtask dist</code> embarque encore un <code>init</code> minimal sans manifeste.</p>
+        <p>Non fait à ce stade : il n'y a pas de protocole « service prêt » ; l'archive de <code>cargo xtask dist</code> embarque encore un <code>init</code> minimal sans manifeste.</p>
 
         <h2 id="securite">Sécurité : état réel</h2>
         <p>L'architecture repose sur des capacités : aucun processus n'a d'autorité ambiante. Depuis le jalon 1.5 (0.5.0), le noyau exécute des processus en mode utilisateur (<code>init</code> et ses enfants), chacun avec sa table de poignées, son quota de mémoire et, s'il en a reçu un, son budget de processeur ; il n'y a encore ni messages (jalon 1.6), ni pilotes, ni système de fichiers. Voici, sans exagération, ce qui est appliqué aujourd'hui et ce qui ne l'est pas.</p>

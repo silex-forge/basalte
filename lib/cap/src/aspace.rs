@@ -35,6 +35,9 @@ pub struct Status {
     pub cpu_cycles: u64,
     /// Mises en attente pour budget épuisé (jalon 1.5).
     pub budget_waits: u64,
+    /// Adresse de l'instruction qui a fauté (0 sans faute) : rendue par
+    /// le mode `PROCESS_STATUS_FAULT` de l'appel.
+    pub fault_rip: u64,
 }
 
 /// Indice, dans la table de niveau `level` (4 = racine), de l'entrée qui

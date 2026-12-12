@@ -44,11 +44,13 @@ pub enum End {
     /// `process_exit(code)`.
     Exited(u64),
     /// Exception venue de l'anneau 3 : vecteur, code d'erreur (son octet
-    /// bas est rendu par `process_status`), adresse.
+    /// bas est rendu par `process_status`), adresse de la faute, adresse
+    /// de l'instruction fautive.
     Fault {
         vector: u64,
         error: u64,
         address: u64,
+        rip: u64,
     },
 }
 
@@ -481,8 +483,14 @@ impl<M: Machine> Kernel<M> {
                 vector,
                 error,
                 address,
+                rip,
             } => {
                 let cause = CAUSE_FAULT | (vector & 0xFF) << 8 | (error & 0xFF) << 16;
+                // Première faute seulement : un processus déjà mourant
+                // garde la cause de sa fin.
+                if self.kind(p) != KIND_ROOT && self.state(p) < PROCESS_DYING {
+                    self.w(p + P_FAULT_RIP, rip);
+                }
                 self.start_dying(p, cause, address);
             }
         }
@@ -611,6 +619,7 @@ impl<M: Machine> Kernel<M> {
             limit: a.limit,
             cpu_cycles: self.r(p + P_CPU),
             budget_waits: self.r(p + P_BUDGET_WAITS),
+            fault_rip: self.r(p + P_FAULT_RIP),
         })
     }
 }

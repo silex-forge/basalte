@@ -6,6 +6,41 @@
 > variables `SILEX_*` et l'archive `silex-<version>-esp.tar.gz`, devenues
 > `basalte-*`, `BASALTE_*` et `basalte-<version>-esp.tar.gz`.
 
+## 0.6.33 — 2026-12-12 · « où le service a fauté »
+
+Dernière exigence du réalignement du jalon 1.7 (K4, demande de Pyrite) :
+la ligne de faute d'`init` dit quelle instruction a fauté.
+
+- **Noyau.** La fin d'un processus par une faute garde, à part de
+  l'adresse de la faute (`CR2` d'une faute de page), l'adresse de
+  l'instruction fautive (`P_FAULT_RIP`, 8 octets de plus par processus).
+- **Appel `process_status` (25) : second argument, la page.** Les sept
+  registres de retour étaient pris. Page 0 (`PROCESS_STATUS_ACCOUNT`) :
+  inchangée. Page 1 (`PROCESS_STATUS_FAULT`) : `rdi` l'état, `rsi`
+  l'adresse de la faute, `rdx` l'instruction fautive (0 sans faute).
+  Toute autre valeur : `InvalidArgument`. **Compatibilité** : `rsi`
+  était ignoré ; un appelant qui y laissait autre chose que 0 est
+  maintenant refusé. `basalte-sys` y a toujours mis 0 : `ABI_REVISION`
+  reste à 1, et la règle de compatibilité du manuel dit désormais ce
+  cas (un argument jusque-là ignoré qui reçoit un sens) — décision de
+  l'écrivain, à confirmer. Enveloppe `basalte_sys::process_fault`.
+- **`init`.** `init: <service> crashed at 0x<n>, restarting`, où `<n>`
+  est l'instruction comptée depuis l'adresse de chargement du binaire :
+  la même faute donne la même ligne à chaque démarrage, et l'adresse
+  tirée au hasard n'entre pas dans le journal. Un service tué garde
+  `crashed, restarting`.
+- Preuves : test de l'hôte de `basalte-cap` (instruction gardée, nulle
+  sans faute) ; scénarios `services` et `restart-limit` exigent la
+  nouvelle ligne (vus rouges d'abord). Relevé : `pong crashed at 0x16e1`,
+  dans le texte de `pong`, dont les relocalisations en lecture seule —
+  l'adresse de la faute — commencent à `0x2000`.
+- **Non prouvé** : le refus d'une page inconnue (`InvalidArgument`) n'a
+  ni test de l'hôte ni sonde (il est décidé dans la répartition des
+  appels du noyau, hors de `basalte-cap`) ; aucun mutant ne distingue,
+  sous QEMU, l'instruction fautive de l'adresse de la faute — seul le
+  relevé ci-dessus le fait.
+- Conception (6.1), plan du jalon, manuel et référence des appels à jour.
+
 ## 0.6.32 — 2026-12-12 · « init ne garde que de quoi relancer »
 
 Deux exigences du réalignement du jalon 1.7 que la tâche 4 (0.6.28)

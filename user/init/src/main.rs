@@ -24,13 +24,13 @@ use basalte_manifest::{
     StartWord,
 };
 use basalte_sys::{
-    ACCESS_EXECUTE, ACCESS_READ, ACCESS_WRITE, BUFFER_ACCEPT, CAUSE_EXITED, DUPLICATE_SET_TAG,
-    EXIT_FAILURE, Error, INIT_BOOT_IMAGE, INIT_DEVICE_ROOT, INIT_FRAMEBUFFER, INIT_KERNEL_LOG,
-    INIT_SELF, MAX_MAP_PAGES, PROCESS_DEAD, Rights, THREAD_SPEC_VERSION, ThreadSpec, clock_now,
-    cycle_counter, debug_write, endpoint_create, handle_close, handle_duplicate, handle_info,
-    hardware_random, memory_create_for, memory_map, memory_unmap, notification_create,
-    object_destroy, process_create, process_exit, process_grant, process_set_budget, process_start,
-    process_status, thread_create, wait,
+    ACCESS_EXECUTE, ACCESS_READ, ACCESS_WRITE, BUFFER_ACCEPT, CAUSE_EXITED, CAUSE_FAULT,
+    DUPLICATE_SET_TAG, EXIT_FAILURE, Error, INIT_BOOT_IMAGE, INIT_DEVICE_ROOT, INIT_FRAMEBUFFER,
+    INIT_KERNEL_LOG, INIT_SELF, MAX_MAP_PAGES, PROCESS_DEAD, Rights, THREAD_SPEC_VERSION,
+    ThreadSpec, clock_now, cycle_counter, debug_write, endpoint_create, handle_close,
+    handle_duplicate, handle_info, hardware_random, memory_create_for, memory_map, memory_unmap,
+    notification_create, object_destroy, process_create, process_exit, process_fault,
+    process_grant, process_set_budget, process_start, process_status, thread_create, wait,
 };
 use basalte_uspace::{INIT_STACK_PAGES, init_layout};
 
@@ -174,6 +174,8 @@ struct Slot {
     process: u64,
     /// Son `Endpoint`, avec tous les droits (0 : il ne reçoit pas).
     endpoint: u64,
+    /// Adresse de chargement de son binaire (tirée à chaque lancement).
+    base: u64,
     /// Relances déjà faites.
     restarts: u64,
     /// Relances récentes, pour la politique `restart = n/durée`.
@@ -225,6 +227,7 @@ extern "C" fn basalte_main(word: u64, messages: u64, fb_size: u64, _rcx: u64, fb
         slots: [Slot {
             process: 0,
             endpoint: 0,
+            base: 0,
             restarts: 0,
             window: RestartWindow::EMPTY,
         }; MAX_SERVICES],
@@ -266,7 +269,7 @@ impl Init {
     fn prepare(&mut self, i: usize) {
         let s = self.manifest.services()[i];
         match self.spawn(i, &s) {
-            Ok(process) => self.slots[i].process = process,
+            Ok((process, base)) => (self.slots[i].process, self.slots[i].base) = (process, base),
             Err(why) => self.not_started(i, &s, why),
         }
     }
@@ -327,7 +330,7 @@ impl Init {
     /// code non nul, si sa politique le permet encore ; sinon l'abandonne.
     /// Relance sans recâblage : même `Endpoint`, nouveau processus, les
     /// poignées `SEND` des clients ne changent pas.
-    fn restart(&mut self, i: usize, s: &Service, exited: bool, code: u64) {
+    fn restart(&mut self, i: usize, s: &Service, exited: bool, code: u64, rip: u64) {
         let name = s.name().as_bytes();
         // Horloge illisible : pas de relance (jamais de boucle sans borne).
         let allowed = clock_now(0).is_ok_and(|now| self.slots[i].window.allow(s.restart, now));
@@ -340,6 +343,13 @@ impl Init {
             let mut digits = [0u8; 20];
             let code = decimal(code, &mut digits);
             say(&[b"init: ", name, b" exited (", code, b"), restarting"]);
+        } else if rip != 0 {
+            // Par rapport à l'adresse de chargement, tirée à chaque
+            // lancement : la même faute donne la même ligne, et l'adresse
+            // tirée n'entre pas dans le journal.
+            let mut digits = [0u8; 16];
+            let at = hex(rip.wrapping_sub(self.slots[i].base), &mut digits);
+            say(&[b"init: ", name, b" crashed at 0x", at, b", restarting"]);
         } else {
             say(&[b"init: ", name, b" crashed, restarting"]);
         }
@@ -369,7 +379,7 @@ impl Init {
     /// Processus neuf du service `i`, construit, pas encore démarré ; un échec
     /// ferme sa poignée, ce qui le détruit avec tout ce qui lui a été
     /// débité.
-    fn spawn(&self, i: usize, s: &Service) -> Result<u64, Why> {
+    fn spawn(&self, i: usize, s: &Service) -> Result<(u64, u64), Why> {
         let entry = self.image.find(s.source()).ok_or(b"source".as_slice())?;
         let pie = Pie::parse(self.image.bytes(&entry)).map_err(|_| b"elf".as_slice())?;
         let quota = match s.quota {
@@ -382,12 +392,15 @@ impl Init {
         if built.is_err() {
             let _ = handle_close(child);
         }
-        built.map(|()| child)
+        built.map(|base| (child, base))
     }
 
     /// Espace, capacités et fil initial de `child`, processus `Created`
     /// du service `i`.
-    fn build(&self, i: usize, s: &Service, pie: &Pie<'_>, child: u64) -> Result<(), Why> {
+    ///
+    /// Rend l'adresse de chargement du binaire : la ligne d'une faute
+    /// donne l'instruction fautive par rapport à elle.
+    fn build(&self, i: usize, s: &Service, pie: &Pie<'_>, child: u64) -> Result<u64, Why> {
         if let Some((time, period)) = s.budget {
             process_set_budget(child, time, period).map_err(|_| b"budget".as_slice())?;
         }
@@ -441,6 +454,7 @@ impl Init {
         let _ = handle_close(messages);
         made.map(|thread| {
             let _ = handle_close(thread);
+            layout.base
         })
     }
 
@@ -548,6 +562,13 @@ impl Init {
                 if status.state & 0xFF != PROCESS_DEAD {
                     continue;
                 }
+                // Mort d'une faute : l'instruction fautive (K4), lue avant
+                // de fermer la poignée ; 0 si elle n'est pas connue.
+                let rip = if status.state >> 8 & 0xFF == CAUSE_FAULT {
+                    process_fault(process).map_or(0, |fault| fault.rip)
+                } else {
+                    0
+                };
                 let _ = handle_close(process);
                 self.slots[i].process = 0;
                 let s = self.manifest.services()[i];
@@ -573,7 +594,7 @@ impl Init {
                     ]);
                     self.abandon(i);
                 } else {
-                    self.restart(i, &s, exited, status.code);
+                    self.restart(i, &s, exited, status.code, rip);
                 }
             }
         }
@@ -589,6 +610,21 @@ fn open_start_caps() -> u16 {
         }
     }
     open
+}
+
+/// `n` en hexadécimal, sans zéros de tête, dans `digits` ; rend la
+/// tranche écrite.
+fn hex(mut n: u64, digits: &mut [u8; 16]) -> &[u8] {
+    let mut at = digits.len();
+    loop {
+        at -= 1;
+        digits[at] = b"0123456789abcdef"[(n & 0xF) as usize];
+        n >>= 4;
+        if n == 0 {
+            break;
+        }
+    }
+    &digits[at..]
 }
 
 /// `n` en décimal, dans `digits` ; rend la tranche écrite.

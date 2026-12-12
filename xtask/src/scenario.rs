@@ -615,8 +615,10 @@ pub const ACPI_SKIPPED: &str = "acpi: table at ";
 /// `basalte-acpi` (APIC local de `q35`), projection inscriptible refusée.
 pub const ACPI_RO_LINE: &str =
     " tables copied, MADT local APIC at 0xfee00000, writable map refused";
-/// Lignes d'`init` qui surveille ses services (0.6.28).
-pub const PONG_CRASHED: &str = "init: pong crashed, restarting";
+/// Début de la ligne d'`init` quand `pong` meurt d'une faute : suivie de
+/// l'adresse de l'instruction fautive (K4, depuis 0.6.33), puis de
+/// `, restarting`.
+pub const PONG_CRASHED: &str = "init: pong crashed at 0x";
 pub const GIVING_UP: &str = "failed, giving up";
 /// Ligne d'`init` quand `pong` est sorti de lui-même avec un code non nul
 /// (scénario `services`, deuxième arrêt).
@@ -2748,7 +2750,10 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
                 contains("ping: sending 1"),
                 contains("pong: received 1, replying 2"),
                 contains("ping: received 2"),
-                contains(PONG_CRASHED),
+                Expect::EndsWith {
+                    texts: vec![PONG_CRASHED.to_string()],
+                    end: ", restarting".to_string(),
+                },
                 contains("pong: started (restart 1)"),
                 contains("pong: received 3, replying 4"),
                 contains(PONG_EXITED),
@@ -2782,7 +2787,10 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
                 contains(INIT_ENTERED),
                 contains("init: started"),
                 contains(START_CAPS_IMAGE_KEPT),
-                contains(PONG_CRASHED),
+                Expect::EndsWith {
+                    texts: vec![PONG_CRASHED.to_string()],
+                    end: ", restarting".to_string(),
+                },
                 contains("pong: started (restart 3)"),
                 contains("init: pong failed, giving up"),
                 contains(START_CAPS_IMAGE_CLOSED),
