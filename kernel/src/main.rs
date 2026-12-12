@@ -18,9 +18,11 @@ mod apic;
 #[cfg(feature = "bench")]
 mod bench;
 mod bootimg;
+mod bootraw;
 mod console;
 mod context;
 mod cpu;
+mod diagnostic;
 mod dispatch;
 mod entry;
 mod exit;
@@ -43,6 +45,7 @@ mod userinit;
 mod usertest;
 mod vmm;
 mod wallclock;
+mod window;
 
 use core::panic::PanicInfo;
 
@@ -69,13 +72,15 @@ const BYTES_PER_MIB: u64 = 1024 * 1024;
 pub extern "sysv64" fn _start(boot_info: *const BootInfo) -> ! {
     let start_tsc = cpu::rdtsc();
     // Gardée avant toute vérification : une panique, même celle d'un
-    // processeur refusé, y cherchera l'écran.
-    screen::remember_boot_info(boot_info);
+    // processeur refusé, y cherchera l'écran, la région du journal et le
+    // mode de diagnostic.
+    bootraw::remember(boot_info);
     #[cfg(any(
         feature = "selftest-bad-pixel-format",
-        feature = "selftest-no-framebuffer"
+        feature = "selftest-no-framebuffer",
+        feature = "selftest-diagnostic"
     ))]
-    selftest::spoil_framebuffer(boot_info);
+    selftest::spoil_boot_info(boot_info);
     takeover::take_over();
     println!("silex {}", env!("CARGO_PKG_VERSION"));
     sync::check_interrupt_masking();
@@ -86,7 +91,12 @@ pub extern "sysv64" fn _start(boot_info: *const BootInfo) -> ! {
     let boot_info = validated_boot_info(boot_info);
     let fb = &boot_info.framebuffer;
     console::open_screen(fb.addr, fb.width, fb.height, fb.stride, fb.format as u32);
+    diagnostic::init(boot_info.is_diagnostic());
     let regions = regions(boot_info);
+    // La région du journal préservé, si le chargeur en a réservé une,
+    // reçoit ce qui a déjà été dit : sans allocateur, donc dès maintenant.
+    #[cfg(not(feature = "selftest-dmesg"))]
+    console::preserve(regions);
     // `usable_bytes` suppose qu'aucune région `Usable` n'en chevauche une
     // autre : le chargeur l'a exclu, le noyau le vérifie.
     if has_overlapping_usable(regions) {
@@ -152,10 +162,7 @@ pub extern "sysv64" fn _start(boot_info: *const BootInfo) -> ! {
     heap::init();
     heap::self_test();
     println!("heap: ok");
-    // Le noyau sait projeter une page : la région du journal préservé, si
-    // le chargeur en a réservé une, reçoit ce qui a déjà été dit.
-    #[cfg(not(feature = "selftest-dmesg"))]
-    console::preserve(regions);
+    // Scénario `dmesg` : seize trames tiennent lieu de région préservée.
     #[cfg(feature = "selftest-dmesg")]
     selftest::dmesg();
     #[cfg(feature = "selftest-oom")]
@@ -350,5 +357,8 @@ fn panic(info: &PanicInfo) -> ! {
     selftest::dmesg_after_panic();
     #[cfg(feature = "selftest-panic-hold")]
     selftest::hold_after_panic();
+    // Démarrage de diagnostic : redémarrage à chaud, le journal préservé
+    // porte la panique.
+    diagnostic::after_panic();
     exit_qemu(ExitCode::Failure)
 }

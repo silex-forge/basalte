@@ -1,0 +1,186 @@
+//! Fenêtres du noyau projetées **sans allocateur** : des tables de pages
+//! statiques, accrochées à des entrées libres de la table des 512 derniers
+//! Gio. Ni trame à allouer, ni verrou des tables : elles servent dès les
+//! premières lignes du démarrage et dans la panique, même avant la carte
+//! mémoire.
+//!
+//! - l'écran ([`map_large`]) : jusqu'à 1 Gio en pages de 2 Mio ;
+//! - le journal préservé ([`map_small`]) : jusqu'à 2 Mio en pages de
+//!   4 Kio, exactement les pages demandées (aucune page voisine n'est
+//!   rendue inscriptible par cette fenêtre).
+//!
+//! Toutes les entrées sont inscriptibles, non exécutables, non globales,
+//! réservées au noyau. Une fenêtre projetée ne l'est jamais deux fois sur
+//! des adresses différentes : la redemander rend la même projection.
+
+use core::cell::UnsafeCell;
+
+use basalte_arch::PAGE_SIZE;
+use basalte_paging::{PhysAddr, TableAccess, VirtAddr, translate};
+
+use crate::physmap::PhysmapTables;
+use crate::{cpu, takeover};
+
+/// Entrée de la table de niveau 3 (dernière entrée de la racine) de la
+/// fenêtre de l'écran : `0xFFFF_FFFF_0000_0000`, sous l'image du noyau
+/// (entrée 510) et sa pile, que rien d'autre n'emploie.
+const SCREEN_SLOT: usize = 508;
+/// Entrée de la fenêtre du journal préservé : `0xFFFF_FFFE_C000_0000`.
+const LOG_SLOT: usize = 507;
+const LAST_ROOT_ENTRY: usize = 511;
+/// Début des 512 derniers Gio.
+const LAST_ROOT_BASE: u64 = 0xFFFF_FF80_0000_0000;
+const LARGE_PAGE: u64 = 2 << 20;
+const ENTRIES: usize = 512;
+
+const PRESENT: u64 = 1 << 0;
+const WRITABLE: u64 = 1 << 1;
+const LARGE: u64 = 1 << 7;
+const NO_EXECUTE: u64 = 1 << 63;
+const ADDRESS: u64 = 0x000F_FFFF_FFFF_F000;
+
+/// Une table de pages statique.
+#[repr(C, align(4096))]
+struct Table(UnsafeCell<[u64; ENTRIES]>);
+
+// SAFETY: écrites seulement par ce module, sous le verrou de la console ou
+// dans la panique (un seul cœur, interruptions masquées) ; lues ensuite
+// par le processeur seul.
+unsafe impl Sync for Table {}
+
+impl Table {
+    const fn new() -> Self {
+        Self(UnsafeCell::new([0; ENTRIES]))
+    }
+
+    fn address(&self) -> u64 {
+        self.0.get() as u64
+    }
+
+    fn set(&self, index: usize, entry: u64) {
+        // SAFETY: voir `Sync` ; `index < ENTRIES` (vérifié par les
+        // appelants, qui bornent le nombre de pages).
+        unsafe { (self.0.get() as *mut u64).add(index).write_volatile(entry) };
+    }
+}
+
+/// Répertoire de la fenêtre de l'écran (entrées de 2 Mio).
+static SCREEN_DIRECTORY: Table = Table::new();
+/// Répertoire de la fenêtre du journal : une entrée, vers [`LOG_PAGES`].
+static LOG_DIRECTORY: Table = Table::new();
+/// Table des pages de 4 Kio du journal.
+static LOG_PAGES: Table = Table::new();
+
+/// Pourquoi une fenêtre n'est pas projetée.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WindowError {
+    /// La plage dépasse les adresses physiques du processeur, ou la
+    /// taille de la fenêtre.
+    Range,
+    /// Les tables actives n'ont pas la forme attendue (entrée de la
+    /// fenêtre prise par un autre, dernière entrée de la racine absente,
+    /// table statique introuvable).
+    Tables,
+}
+
+/// Vrai si `[phys, phys + bytes)` tient sous la largeur d'adresse physique
+/// du processeur : au-delà, une entrée porterait des bits réservés et la
+/// première écriture fauterait.
+fn is_addressable(phys: u64, bytes: u64) -> bool {
+    let bits = if cpu::cpuid(0x8000_0000).eax >= 0x8000_0008 {
+        cpu::cpuid(0x8000_0008).eax & 0xFF
+    } else {
+        36
+    };
+    phys.checked_add(bytes)
+        .is_some_and(|end| end <= 1 << bits.clamp(32, 52))
+}
+
+/// Accroche `directory` à l'entrée `slot` de la table de niveau 3 de la
+/// dernière entrée de la racine active, si elle est libre ou déjà la
+/// sienne.
+fn hook(tables: &mut PhysmapTables, slot: usize, directory: &Table) -> Result<(), WindowError> {
+    let root = takeover::active_root();
+    let directory_phys = physical(tables, root, directory).ok_or(WindowError::Tables)?;
+    let last = tables.read(root, LAST_ROOT_ENTRY);
+    if last & PRESENT == 0 || last & LARGE != 0 {
+        return Err(WindowError::Tables);
+    }
+    let level3 = PhysAddr::new(last & ADDRESS);
+    let entry = tables.read(level3, slot);
+    if entry & PRESENT == 0 {
+        // Entrée absente rendue présente : aucune traduction à invalider.
+        tables.write(
+            level3,
+            slot,
+            directory_phys | PRESENT | WRITABLE | NO_EXECUTE,
+        );
+        Ok(())
+    } else if entry & ADDRESS == directory_phys {
+        Ok(())
+    } else {
+        Err(WindowError::Tables)
+    }
+}
+
+/// Adresse physique d'une table statique, par les tables actives.
+fn physical(tables: &mut PhysmapTables, root: PhysAddr, table: &Table) -> Option<u64> {
+    let virt = VirtAddr::new(table.address()).ok()?;
+    translate(tables, root, virt).map(|t| t.phys.as_u64())
+}
+
+/// Accès aux tables actives.
+fn tables() -> PhysmapTables {
+    // SAFETY: seules la racine active et les tables qu'elle désigne sont
+    // lues et écrites, par la projection physique ; un seul cœur,
+    // interruptions masquées (verrou de la console ou panique). Dans la
+    // panique, le code interrompu tenait peut-être le verrou des tables :
+    // il ne reprendra jamais, et seules des entrées absentes sont écrites.
+    unsafe { PhysmapTables::new() }
+}
+
+/// Projette les `bytes` octets physiques à `phys` dans la fenêtre de
+/// l'écran, en pages de 2 Mio ; rend l'adresse virtuelle du premier.
+pub fn map_large(phys: u64, bytes: u64) -> Result<u64, WindowError> {
+    if !is_addressable(phys, bytes) {
+        return Err(WindowError::Range);
+    }
+    let first = phys & !(LARGE_PAGE - 1);
+    let pages = (phys + bytes - first).div_ceil(LARGE_PAGE) as usize;
+    if pages > ENTRIES {
+        return Err(WindowError::Range);
+    }
+    for page in 0..pages {
+        // Une entrée déjà posée reçoit la même valeur.
+        SCREEN_DIRECTORY.set(
+            page,
+            (first + page as u64 * LARGE_PAGE) | PRESENT | WRITABLE | LARGE | NO_EXECUTE,
+        );
+    }
+    hook(&mut tables(), SCREEN_SLOT, &SCREEN_DIRECTORY)?;
+    Ok(LAST_ROOT_BASE + ((SCREEN_SLOT as u64) << 30) + (phys - first))
+}
+
+/// Projette les `pages` pages physiques à `phys` (aligné) dans la fenêtre
+/// du journal, en pages de 4 Kio ; rend l'adresse virtuelle de la
+/// première.
+pub fn map_small(phys: u64, pages: u64) -> Result<u64, WindowError> {
+    if !phys.is_multiple_of(PAGE_SIZE)
+        || pages as usize > ENTRIES
+        || !is_addressable(phys, pages * PAGE_SIZE)
+    {
+        return Err(WindowError::Range);
+    }
+    let mut tables = tables();
+    let pages_phys =
+        physical(&mut tables, takeover::active_root(), &LOG_PAGES).ok_or(WindowError::Tables)?;
+    for page in 0..pages {
+        LOG_PAGES.set(
+            page as usize,
+            (phys + page * PAGE_SIZE) | PRESENT | WRITABLE | NO_EXECUTE,
+        );
+    }
+    LOG_DIRECTORY.set(0, pages_phys | PRESENT | WRITABLE | NO_EXECUTE);
+    hook(&mut tables, LOG_SLOT, &LOG_DIRECTORY)?;
+    Ok(LAST_ROOT_BASE + ((LOG_SLOT as u64) << 30))
+}

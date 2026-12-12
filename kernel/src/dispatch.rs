@@ -350,6 +350,7 @@ fn report_rest() {
     if !RESTED.swap(true, Ordering::Relaxed) {
         println!("kernel: idle, every thread waiting without deadline");
         crate::console::rested();
+        crate::diagnostic::rested();
     }
 }
 

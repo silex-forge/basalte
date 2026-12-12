@@ -1272,3 +1272,114 @@ fn mutated_copies_never_panic() {
         }
     }
 }
+
+// ---- Registre de réinitialisation de la FADT (0.6.20) ----
+
+/// Corps d'une FADT (après l'en-tête de 36 octets) long de `len` octets,
+/// avec ses drapeaux, l'adresse générique de son registre de
+/// réinitialisation et la valeur à y écrire.
+fn fadt_body(
+    len: usize,
+    flags: u32,
+    space: u8,
+    width: u8,
+    offset: u8,
+    port: u64,
+    value: u8,
+) -> Vec<u8> {
+    let mut body = vec![0u8; len];
+    let at = |field: usize| field - 36;
+    if len >= at(116) {
+        body[at(112)..at(116)].copy_from_slice(&flags.to_le_bytes());
+    }
+    if len >= at(129) {
+        body[at(116)] = space;
+        body[at(117)] = width;
+        body[at(118)] = offset;
+        body[at(120)..at(128)].copy_from_slice(&port.to_le_bytes());
+        body[at(128)] = value;
+    }
+    body
+}
+
+fn reset_of(body: &[u8]) -> Option<ResetRegister> {
+    let mut mem = machine();
+    replace(&mut mem, FACP_ADDR, table(b"FACP", body));
+    walk(&mut mem, RSDP_ADDR).unwrap().reset
+}
+
+#[test]
+fn the_reset_register_of_the_fadt_is_read_when_announced_in_io_space() {
+    // QEMU q35 : port 0xCF9, valeur 0x0F, FADT de 244 octets.
+    let body = fadt_body(244 - 36, 1 << 10, 1, 8, 0, 0xCF9, 0x0F);
+    assert_eq!(
+        reset_of(&body),
+        Some(ResetRegister {
+            port: 0xCF9,
+            value: 0x0F
+        })
+    );
+    // La plus courte qui le porte : 129 octets.
+    let body = fadt_body(129 - 36, 1 << 10, 1, 8, 0, 0x92, 0x01);
+    assert_eq!(
+        reset_of(&body),
+        Some(ResetRegister {
+            port: 0x92,
+            value: 0x01
+        })
+    );
+    // D'autres drapeaux levés ne gênent pas.
+    let body = fadt_body(244 - 36, u32::MAX, 1, 8, 0, 0xFFFF, 0xAB);
+    assert_eq!(
+        reset_of(&body),
+        Some(ResetRegister {
+            port: 0xFFFF,
+            value: 0xAB
+        })
+    );
+}
+
+#[test]
+fn a_reset_register_that_cannot_be_used_is_none_never_an_error() {
+    // Non annoncé (seul le bit 10 compte).
+    assert_eq!(
+        reset_of(&fadt_body(208, !(1 << 10), 1, 8, 0, 0xCF9, 6)),
+        None
+    );
+    // En mémoire, dans l'espace de configuration PCI.
+    assert_eq!(
+        reset_of(&fadt_body(208, 1 << 10, 0, 8, 0, 0xFED0_0000, 6)),
+        None
+    );
+    assert_eq!(reset_of(&fadt_body(208, 1 << 10, 2, 8, 0, 0xCF9, 6)), None);
+    // Large de 16 bits, décalé, port au-delà de 16 bits.
+    assert_eq!(reset_of(&fadt_body(208, 1 << 10, 1, 16, 0, 0xCF9, 6)), None);
+    assert_eq!(reset_of(&fadt_body(208, 1 << 10, 1, 8, 4, 0xCF9, 6)), None);
+    assert_eq!(
+        reset_of(&fadt_body(208, 1 << 10, 1, 8, 0, 0x1_0CF9, 6)),
+        None
+    );
+    // FADT d'ACPI 1.0 (116 octets) ou un octet trop courte.
+    assert_eq!(
+        reset_of(&fadt_body(116 - 36, 1 << 10, 1, 8, 0, 0xCF9, 6)),
+        None
+    );
+    assert_eq!(
+        reset_of(&fadt_body(128 - 36, 1 << 10, 1, 8, 0, 0xCF9, 6)),
+        None
+    );
+    // La FADT de la machine de test (44 octets).
+    assert_eq!(walk(&mut machine(), RSDP_ADDR).unwrap().reset, None);
+    // Somme fausse : ignorée, le reste des tables est lu.
+    let mut mem = machine();
+    let mut fadt = table(b"FACP", &fadt_body(208, 1 << 10, 1, 8, 0, 0xCF9, 6));
+    fadt[9] ^= 1;
+    replace(&mut mem, FACP_ADDR, fadt);
+    let tables = walk(&mut mem, RSDP_ADDR).unwrap();
+    assert_eq!(tables.reset, None);
+    assert_eq!(tables.madt.local_apic_address, 0xfee0_0000);
+    // Pas de FADT du tout.
+    let mut mem = machine();
+    replace(&mut mem, XSDT_ADDR, xsdt(&[MADT_ADDR]));
+    assert_eq!(walk(&mut mem, RSDP_ADDR).unwrap().reset, None);
+}

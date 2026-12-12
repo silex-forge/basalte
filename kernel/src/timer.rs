@@ -35,6 +35,8 @@ pub fn tick() {
         WATCHED_TSC.store(cpu::rdtsc(), Ordering::SeqCst);
     }
     apic::end_of_interrupt();
+    // Démarrage de diagnostic : dix secondes après le repos, redémarrage.
+    crate::diagnostic::on_tick(n);
 }
 
 /// Battements servis depuis le dernier armement.

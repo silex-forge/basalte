@@ -103,6 +103,9 @@ selftest-no-framebuffer = ["test-build"]
 selftest-panic-hold = ["test-build"]
 # Scénario `screen-panic-late` : panique à la première ligne qu'`init` écrit.
 selftest-panic-after-init = ["test-build"]
+# Scénarios `diag-*` : le noyau de test lève le bit de diagnostic du
+# `BootInfo` reçu, avant toute vérification.
+selftest-diagnostic = ["test-build"]
 # Scénario `dmesg` : sans région du chargeur, le noyau prend seize trames
 # pour région du journal préservé, puis (code de test seulement) la relit
 # comme le chargeur le ferait et la compare à son journal.

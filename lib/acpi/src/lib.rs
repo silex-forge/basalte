@@ -195,6 +195,54 @@ pub struct AcpiTables {
     pub madt: Madt,
     pub mcfg: Mcfg,
     pub ranges: [TableRange; 4],
+    /// Registre de réinitialisation de la FADT, s'il est annoncé et dans
+    /// l'espace des ports.
+    pub reset: Option<ResetRegister>,
+}
+
+/// Registre de réinitialisation de la FADT (ACPI 6.5, 4.8.4.6 et tableau
+/// 5.9, non lue : disposition de l'en-tête EDK2 `Acpi20.h`) : écrire
+/// `value` sur le port `port` réinitialise la machine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ResetRegister {
+    pub port: u16,
+    pub value: u8,
+}
+
+/// Décalage des drapeaux de la FADT.
+const FADT_FLAGS: u64 = 112;
+/// Bit `RESET_REG_SUP` des drapeaux : le registre de réinitialisation
+/// existe.
+const FADT_RESET_SUPPORTED: u32 = 1 << 10;
+/// Décalage du registre de réinitialisation (adresse générique de 12
+/// octets : espace, largeur en bits, décalage en bits, taille d'accès,
+/// adresse de 8 octets), suivi de la valeur à y écrire.
+const FADT_RESET_REGISTER: u64 = 116;
+/// Longueur d'une FADT qui porte le registre et sa valeur.
+const FADT_RESET_LENGTH: u64 = FADT_RESET_REGISTER + 12 + 1;
+/// Espace d'adressage « ports d'E/S » d'une adresse générique.
+const SPACE_SYSTEM_IO: u8 = 1;
+
+/// Registre de réinitialisation de la FADT à `addr`, s'il est annoncé,
+/// dans l'espace des ports, large de 8 bits sans décalage et à un port de
+/// 16 bits. Tout autre cas — FADT illisible, trop courte (ACPI 1.0), de
+/// somme fausse, registre en mémoire ou dans l'espace de configuration
+/// PCI — rend `None` : la table est facultative ici, jamais une erreur.
+fn read_reset(mem: &mut impl PhysicalMemory, addr: u64) -> Option<ResetRegister> {
+    checked_table(mem, addr, b"FACP", FADT_RESET_LENGTH, 1).ok()?;
+    let flags: [u8; 4] = read_array(mem, addr + FADT_FLAGS).ok()?;
+    if u32::from_le_bytes(flags) & FADT_RESET_SUPPORTED == 0 {
+        return None;
+    }
+    let register: [u8; 13] = read_array(mem, addr + FADT_RESET_REGISTER).ok()?;
+    let port = u64_at(&register, 4);
+    if register[0] != SPACE_SYSTEM_IO || register[1] != 8 || register[2] != 0 || port > 0xFFFF {
+        return None;
+    }
+    Some(ResetRegister {
+        port: port as u16,
+        value: register[12],
+    })
 }
 
 /// Nombre de structures d'allocation retenues de la MCFG ; les suivantes
@@ -552,9 +600,14 @@ pub fn walk(mem: &mut impl PhysicalMemory, rsdp: u64) -> Result<AcpiTables, Acpi
         }
         None => (Mcfg::EMPTY, TableRange { addr: 0, len: 0 }),
     };
+    let reset = match find_table(mem, xsdt, xsdt_len, b"FACP")? {
+        Some(addr) => read_reset(mem, addr),
+        None => None,
+    };
     Ok(AcpiTables {
         madt,
         mcfg,
+        reset,
         ranges: [
             TableRange {
                 addr: rsdp,

@@ -6,6 +6,58 @@
 > variables `SILEX_*` et l'archive `silex-<version>-esp.tar.gz`, devenues
 > `basalte-*`, `BASALTE_*` et `basalte-<version>-esp.tar.gz`.
 
+## 0.6.20 — 2026-12-12 · « Démarrage de diagnostic »
+
+Sur une machine sans port série ni clavier, le noyau sait maintenant rendre
+la main au chargeur pour qu'il sauve le journal : redémarrage à chaud,
+seulement quand le chargeur le demande.
+
+- **Redémarrage à chaud** (`kernel/src/diagnostic.rs`) : avec le bit
+  `BOOT_INFO_DIAGNOSTIC` du contrat de démarrage, le noyau dit
+  `diagnostic: on, warm reboot 10 s after rest, at once after a panic`,
+  puis réinitialise la machine dix secondes après le repos (compte de
+  battements, dans le gestionnaire de la minuterie) ou aussitôt après une
+  panique écrite. Deux moyens, rien d'autre : `0x02` puis `0x06` sur le
+  port `0xCF9`, puis le registre de réinitialisation de la FADT. Aucun
+  appel au micrologiciel. Si rien ne prend,
+  `diagnostic: the machine did not reboot` et le cœur s'arrête. Sans le
+  bit, aucun redémarrage automatique : `dist-boot` interdit désormais
+  toute ligne `diagnostic:`.
+- **Registre de réinitialisation de la FADT** (`basalte-acpi`,
+  `AcpiTables::reset`) : lu seulement s'il est annoncé (bit 10 des
+  drapeaux), dans l'espace des ports, large de 8 bits, sans décalage, à
+  un port de 16 bits ; tout autre cas (FADT d'ACPI 1.0, somme fausse,
+  registre en mémoire ou en configuration PCI) rend « aucun », jamais une
+  erreur de démarrage. Deux tests, huit mutations tuées.
+- **Panique précoce** (`kernel/src/bootraw.rs`) : l'adresse du contrat est
+  gardée à l'entrée ; une panique survenue avant sa validation y relit,
+  en entiers bruts et après contrôle de la signature et de la version, le
+  bit de diagnostic, la carte mémoire (pour la région du journal) et le
+  tampon d'écran.
+- **Région du journal prise plus tôt** (`kernel/src/window.rs`) : les
+  seize pages sont projetées par des tables de pages statiques (4 Kio,
+  exactement les pages de la région), sans allocateur ni verrou des
+  tables, dès la lecture de la carte mémoire au lieu d'après le tas. La
+  ligne `dmesg: preserved…` ou `dmesg: not preserved (…)` passe donc avant
+  `memory:`. La fenêtre de l'écran (0.6.19) emploie le même module ;
+  `LOG_MIRROR_BASE` disparaît.
+- **Scénarios** `diag-panic` (panique gardée dans la région, puis
+  réinitialisation), `diag-panic-early` (panique avant la lecture du
+  contrat) et `diag-rest` (de 9,5 à 25 s à l'horloge de l'hôte entre le
+  repos et la réinitialisation) : 59 scénarios, 41 variantes du noyau.
+  QEMU, lancé avec `-no-reboot`, finit en code 0 ; comme une triple faute
+  rend le même code, chaque scénario exige la ligne du noyau qui précède.
+- **Limites dites.** Le bit est levé par un noyau de test
+  (`selftest-diagnostic`) : le chargeur épinglé ne le pose pas encore.
+  Sous QEMU q35 les deux moyens désignent le même port : chacun, seul,
+  suffit (deux mutations survivantes le montrent, attendues), mais le
+  repli de l'un sur l'autre n'est pas distingué. La survie de la mémoire
+  vive à une réinitialisation à chaud n'est éprouvée sur aucune machine
+  réelle. Le chemin « région trouvée dans la carte mémoire » n'est
+  éprouvé que par les tests de l'hôte de `preserved_log_region` et par
+  l'attache d'une région de test : les deux démarrages enchaînés
+  attendent le chargeur.
+
 ## 0.6.19 — 2026-12-12 · « Un signe de vie à l'écran »
 
 Le noyau écrit à l'écran pendant le démarrage et dans la panique : sur une

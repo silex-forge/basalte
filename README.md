@@ -22,7 +22,7 @@ bureau, réseau) sont décrites dans le dépôt Silex, `docs/design/`. Le
 système démarré reste nommé Silex : menu de démarrage, dossier `\silex\`
 de la partition EFI, bannière du noyau sur le port série.
 
-**État : 0.6.19 — jalon 1.7 (`init`) en cours.** Les six premiers jalons du noyau sont
+**État : 0.6.20 — jalon 1.7 (`init`) en cours.** Les six premiers jalons du noyau sont
 faits : démarrage (1.1), mémoire du noyau (1.2), exceptions, interruptions
 et minuterie (1.3), objets et capacités (1.4), processus et ordonnanceur
 (1.5), relus à la version 0.5.4, et **messages** (1.6, clos en 0.6.0 ; ses
@@ -111,7 +111,22 @@ faudra le remappage des interruptions (IOMMU), prévu avec les pilotes.
   démarrage suivant. Le chargeur épinglé ne réserve pas encore cette
   région : sous QEMU le noyau dit `dmesg: not preserved`, et les scénarios
   `dmesg` et `dmesg-panic` éprouvent le chemin avec une région de test.
-  Rien de secret n'entre dans le journal.
+  Depuis 0.6.20 la région est prise dès la lecture de la carte mémoire
+  (fenêtre à tables statiques, sans allocateur), et une panique plus
+  précoce encore la cherche elle-même. Rien de secret n'entre dans le
+  journal.
+- **Démarrage de diagnostic** (0.6.20) : quand le chargeur pose le bit de
+  diagnostic du contrat de démarrage, le noyau redémarre la machine **à
+  chaud** dix secondes après le repos, et aussitôt après une panique, pour
+  que le chargeur retrouve le journal en mémoire et l'écrive dans un
+  fichier — utile sur une machine sans port série. Deux moyens, rien
+  d'autre : le port `0xCF9`, puis le registre de réinitialisation de la
+  FADT s'il est dans l'espace des ports ; aucun appel au micrologiciel.
+  Sans ce bit, jamais de redémarrage automatique. Au mieux : rien ne
+  garantit que la mémoire vive survive à la réinitialisation d'une
+  machine réelle, et le chargeur épinglé ne pose pas encore ce bit (les
+  scénarios `diag-panic`, `diag-panic-early` et `diag-rest` le lèvent
+  dans un noyau de test).
 - **Écran** (0.6.19) : pendant le démarrage le noyau écrit ses lignes sur
   le tampon d'écran laissé par le chargeur, en texte seul, avec une police
   de 5 points sur 7 embarquée (`basalte-screen`, aucune dépendance) :
@@ -160,7 +175,7 @@ faudra le remappage des interruptions (IOMMU), prévu avec les pilotes.
   `ipc-bench` (1 502 ns par aller-retour, 6 ns par poignée révoquée).
 - **Vérification automatique** : `cargo xtask check` enchaîne formatage,
   clippy, tests sur l'hôte, vérification du manuel, Miri et
-  56 scénarios QEMU qui démarrent réellement le noyau et lisent sa sortie
+  59 scénarios QEMU qui démarrent réellement le noyau et lisent sa sortie
   série ; quatre capturent aussi l'écran et le relisent avec la police du
   noyau
   série, avec le chargeur Galet à la révision de `galet.rev`.
@@ -213,8 +228,9 @@ lignes du noyau, dont la bannière du système, puis celles d'`init`
 BdsDxe: loading Boot0002 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
 BdsDxe: starting Boot0002 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
 boot: test kernel
-silex 0.6.19
+silex 0.6.20
 screen: 1280x800, 106 columns by 50 rows, kernel lines until init starts
+dmesg: not preserved (no region from the loader)
 memory: 249 MiB usable
 paging: lower half unmapped
 paging: physmap aliases checked (85 pages)
@@ -225,7 +241,6 @@ time: utc 1796779811
 frames: 59382 free of 59382
 dma: 16 MiB at 0xa00000
 heap: ok
-dmesg: not preserved (no region from the loader)
 traps: ok
 ioapic: 24 pins masked (1 IOAPIC, 0 found unmasked)
 tsc: 3687 MHz, measured

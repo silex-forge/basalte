@@ -322,7 +322,9 @@ pub fn dmesg() {
     let region = frames::alloc_zeroed(4)
         .unwrap_or_else(|| panic!("dmesg-test: no sixteen contiguous frames"));
     DMESG_REGION.store(region.as_u64(), core::sync::atomic::Ordering::Relaxed);
-    console::attach_mirror(region.as_u64());
+    console::attach_mirror(region.as_u64())
+        .unwrap_or_else(|e| panic!("dmesg-test: region not attached ({e:?})"));
+    println!("dmesg: preserved in a 64 KiB region kept by the loader");
     println!("dmesg-test: a line written after the region was attached");
     // SAFETY: seize trames `Usable` allouées ci-dessus, dans la projection
     // physique ; lecture seule, pendant qu'aucun affichage n'a lieu (un
@@ -396,17 +398,30 @@ pub fn dmesg_after_panic() {
     panic_print(format_args!("dmesg-test: {verdict}\n"));
 }
 
-/// Scénarios `bad-pixel-format` et `no-framebuffer` : gâte le tampon
-/// d'écran du `BootInfo` reçu, avant toute vérification, comme l'aurait
+/// Scénarios `bad-pixel-format`, `no-framebuffer` et `diag-*` : gâte le
+/// `BootInfo` reçu (tampon d'écran, ou bit de diagnostic), avant toute vérification, comme l'aurait
 /// transmis un chargeur fautif ou sans écran. Écritures brutes, champ par
 /// champ : le chargeur de test a transmis un `BootInfo` valide, en mémoire
 /// que la projection physique couvre en écriture.
 #[cfg(any(
     feature = "selftest-bad-pixel-format",
-    feature = "selftest-no-framebuffer"
+    feature = "selftest-no-framebuffer",
+    feature = "selftest-diagnostic"
 ))]
-pub fn spoil_framebuffer(ptr: *const basalte_boot_info::BootInfo) {
+pub fn spoil_boot_info(ptr: *const basalte_boot_info::BootInfo) {
     let ptr = ptr.cast_mut();
+    // Scénarios `diag-*` : le bit de diagnostic, que le chargeur épinglé
+    // ne sait pas encore poser, est levé comme il le fera.
+    #[cfg(feature = "selftest-diagnostic")]
+    // SAFETY: comme ci-dessous ; écriture brute d'un entier.
+    unsafe {
+        let flags = &raw mut (*ptr).flags;
+        flags.write(flags.read() | basalte_boot_info::BOOT_INFO_DIAGNOSTIC);
+    }
+    #[cfg(any(
+        feature = "selftest-bad-pixel-format",
+        feature = "selftest-no-framebuffer"
+    ))]
     // SAFETY: voir ci-dessus ; un seul cœur, rien d'autre ne lit encore la
     // structure ; aucune référence n'est formée.
     unsafe {

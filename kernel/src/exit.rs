@@ -12,6 +12,17 @@ pub enum ExitCode {
     Failure = qemu::EXIT_FAILURE,
 }
 
+/// Arrête le cœur pour toujours.
+pub fn halt() -> ! {
+    loop {
+        // SAFETY: `hlt` suspend le processeur jusqu'à la prochaine
+        // interruption ; il ne touche ni à la mémoire ni à la pile.
+        unsafe {
+            asm!("hlt", options(nomem, nostack, preserves_flags));
+        }
+    }
+}
+
 /// Demande à QEMU de s'arrêter avec `code`, puis attend indéfiniment si
 /// l'écriture n'a pas d'effet (hors QEMU).
 pub fn exit_qemu(code: ExitCode) -> ! {

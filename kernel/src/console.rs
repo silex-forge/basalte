@@ -18,18 +18,17 @@
 use core::fmt::{self, Write};
 
 use basalte_boot_info::dmesg::{self, Journal};
-use basalte_boot_info::{MemoryRegion, preserved_log_region};
-use basalte_paging::{PageFlags, PhysAddr, VirtAddr};
+use basalte_boot_info::{MemoryRegion, PreservedLogRefusal, preserved_log_region};
 use basalte_uart16550::{COM1, Uart};
 
 use basalte_screen::{Geometry, NoPixels, Style};
 
+use crate::bootraw;
 use crate::cpu;
-use crate::layout::LOG_MIRROR_BASE;
 use crate::port::X86Ports;
 use crate::screen::{self, Surface};
 use crate::sync::SpinLock;
-use crate::vmm;
+use crate::window::{self, WindowError};
 
 /// Octets d'une ligne tenus avant d'entrer dans le journal : une ligne y
 /// entre d'un seul tenant (une mise à jour du miroir par ligne), une ligne
@@ -68,6 +67,8 @@ struct Console {
     drawing: bool,
     /// L'ouverture de l'écran a été tentée (une seule fois).
     screen_tried: bool,
+    /// L'attache de la région préservée a été tentée (une seule fois).
+    mirror_tried: bool,
     /// Cycles du TSC passés à peindre et à dessiner depuis l'ouverture.
     draw_cycles: u64,
 }
@@ -82,6 +83,7 @@ static CONSOLE: SpinLock<Console> = SpinLock::new(Console {
     surface: Surface::NONE,
     drawing: false,
     screen_tried: false,
+    mirror_tried: false,
     draw_cycles: 0,
 });
 
@@ -170,74 +172,70 @@ macro_rules! println {
     };
 }
 
-/// Projection de la région préservée : inscriptible, jamais exécutable,
-/// jamais globale (aucune vue utilisateur ne la porte).
-const MIRROR_FLAGS: PageFlags = PageFlags {
-    writable: true,
-    executable: false,
-    user: false,
-    global: false,
-    uncached: false,
-};
-
 /// Prend la région du journal préservé si le chargeur en a transmis une
-/// que `preserved_log_region` accepte : projetée dans la fenêtre
-/// `LOG_MIRROR_BASE`, elle reçoit tout ce que le journal tient déjà, puis
-/// chaque ligne. Ligne `dmesg: preserved in a 64 KiB region kept by the
-/// loader` ou `dmesg: not preserved (<raison>)`. À appeler une fois, dès
-/// que le noyau sait projeter une page (`vmm::map`).
+/// que `preserved_log_region` accepte : projetée par la fenêtre à tables
+/// statiques du journal, elle reçoit tout ce que le journal tient déjà,
+/// puis chaque ligne. Ligne `dmesg: preserved in a 64 KiB region kept by
+/// the loader` ou `dmesg: not preserved (<raison>)`. Sans allocateur :
+/// appelée dès que la carte mémoire est lue, pour que les premières
+/// lignes d'un démarrage qui tourne mal soient déjà gardées.
 pub fn preserve(regions: &[MemoryRegion]) {
-    let phys = match preserved_log_region(regions) {
-        Ok(Some(phys)) => phys,
-        Ok(None) => {
-            println!("dmesg: not preserved (no region from the loader)");
-            return;
-        }
-        Err(refusal) => {
-            println!("dmesg: not preserved (region refused: {refusal:?})");
-            return;
-        }
+    let attached = match preserved_log_region(regions) {
+        Ok(Some(phys)) => attach_mirror(phys),
+        Ok(None) => Err(NotPreserved::NoRegion),
+        Err(refusal) => Err(NotPreserved::Refused(refusal)),
     };
-    attach_mirror(phys);
+    match attached {
+        Ok(()) => println!("dmesg: preserved in a 64 KiB region kept by the loader"),
+        Err(NotPreserved::NoRegion) => {
+            println!("dmesg: not preserved (no region from the loader)");
+        }
+        Err(NotPreserved::Refused(refusal)) => {
+            println!("dmesg: not preserved (region refused: {refusal:?})");
+        }
+        Err(NotPreserved::Window(e)) => {
+            println!("dmesg: not preserved (cannot map the region: {e:?})");
+        }
+        Err(NotPreserved::Already) => {
+            println!("dmesg: not preserved (a region is already attached)");
+        }
+    }
 }
 
-/// Projette les pages physiques de la région à `phys` et en fait le miroir
-/// du journal.
-pub fn attach_mirror(phys: u64) {
-    for page in 0..dmesg::PRESERVED_LOG_PAGES {
-        let at = page * basalte_arch::PAGE_SIZE;
-        if let Err(e) = vmm::map(
-            VirtAddr::new(LOG_MIRROR_BASE + at)
-                .unwrap_or_else(|_| panic!("dmesg: non-canonical window")),
-            PhysAddr::new(phys + at),
-            MIRROR_FLAGS,
-        ) {
-            // Rien n'a été écrit dans la région ; les pages déjà
-            // projetées restent, sans usage.
-            println!("dmesg: not preserved (cannot map the region: {e})");
-            return;
-        }
+/// Pourquoi le journal n'est pas préservé.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NotPreserved {
+    NoRegion,
+    Refused(PreservedLogRefusal),
+    Window(WindowError),
+    Already,
+}
+
+/// Projette les seize pages physiques de la région à `phys` et en fait le
+/// miroir du journal : tout ce qui a déjà été dit y est copié. Ne dit
+/// rien et ne panique jamais.
+pub fn attach_mirror(phys: u64) -> Result<(), NotPreserved> {
+    let mut console = CONSOLE.lock();
+    attach_mirror_to(&mut console, phys)
+}
+
+fn attach_mirror_to(console: &mut Console, phys: u64) -> Result<(), NotPreserved> {
+    console.mirror_tried = true;
+    if console.mirror.is_some() {
+        return Err(NotPreserved::Already);
     }
-    // SAFETY: les `PRESERVED_LOG_BYTES` octets à `LOG_MIRROR_BASE` viennent
-    // d'être projetés, inscriptibles, sur une région que le chargeur a
-    // réservée au journal (`PreservedLog` : ni à l'allocateur, ni dans la
+    let base = window::map_small(phys, dmesg::PRESERVED_LOG_PAGES).map_err(NotPreserved::Window)?;
+    // SAFETY: les `PRESERVED_LOG_BYTES` octets à `base` viennent d'être
+    // projetés, inscriptibles, sur une région que le chargeur a réservée
+    // au journal (`PreservedLog` : ni à l'allocateur, ni dans la
     // projection physique, ni dans la racine des périphériques) : aucune
     // autre référence n'y mène, et la projection n'est jamais retirée. La
-    // fenêtre n'est donnée qu'une fois (`mirror` vide, sous le verrou).
-    let region = unsafe {
-        core::slice::from_raw_parts_mut(LOG_MIRROR_BASE as *mut u8, dmesg::PRESERVED_LOG_BYTES)
-    };
-    {
-        let mut console = CONSOLE.lock();
-        if console.mirror.is_some() {
-            drop(console);
-            println!("dmesg: not preserved (a region is already attached)");
-            return;
-        }
-        console.journal.mirror_all(region);
-        console.mirror = Some(region);
-    }
-    println!("dmesg: preserved in a 64 KiB region kept by the loader");
+    // fenêtre n'est donnée qu'une fois (`mirror` vide, console tenue).
+    let region =
+        unsafe { core::slice::from_raw_parts_mut(base as *mut u8, dmesg::PRESERVED_LOG_BYTES) };
+    console.journal.mirror_all(region);
+    console.mirror = Some(region);
+    Ok(())
 }
 
 /// Inscrit dans le journal que le noyau a atteint le repos (drapeau
@@ -260,6 +258,14 @@ pub fn panic_print(args: fmt::Arguments) {
     // masquées, sur l'unique cœur : si le verrou est tenu, c'est par le
     // code que la panique a interrompu et qui ne reprendra jamais.
     let console = unsafe { CONSOLE.force() };
+    // La région préservée : jamais cherchée (panique avant la lecture de
+    // la carte mémoire), elle l'est maintenant, par le contrat brut.
+    if !console.mirror_tried {
+        console.mirror_tried = true;
+        if let Some(Ok(Some(phys))) = bootraw::regions().map(preserved_log_region) {
+            let _ = attach_mirror_to(console, phys);
+        }
+    }
     // L'écran : jamais ouvert (panique précoce), il l'est maintenant, sans
     // allocateur ; rendu à `init`, il est repris et repeint.
     if !console.screen_tried {

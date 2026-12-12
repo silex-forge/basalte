@@ -20,7 +20,8 @@ pub const EXIT_FAILURE: i32 = qemu::exit_status(qemu::EXIT_FAILURE);
 /// demande de redémarrage devient un arrêt ordinaire. Plus aucun scénario
 /// ne l'attend depuis que les exceptions sont décrites (0.2.19) ; les tests
 /// vérifient qu'il est refusé là où une panique décrite est attendue.
-#[cfg(test)]
+/// Depuis 0.6.20 c'est aussi le code d'un redémarrage voulu
+/// ([`EXIT_RESET`]).
 pub const EXIT_TRIPLE_FAULT: i32 = 0;
 
 /// Une attente sur la sortie série.
@@ -465,6 +466,19 @@ pub fn verdict(
     Ok(())
 }
 
+/// Code de sortie de QEMU (`-no-reboot`) quand la machine se
+/// réinitialise : le même qu'après une triple faute, d'où la ligne que
+/// chaque scénario de diagnostic exige avant.
+pub const EXIT_RESET: i32 = EXIT_TRIPLE_FAULT;
+/// Ligne du noyau en démarrage de diagnostic.
+pub const DIAGNOSTIC_ON: &str =
+    "diagnostic: on, warm reboot 10 s after rest, at once after a panic";
+/// Dernière ligne avant le redémarrage qui suit une panique.
+pub const DIAGNOSTIC_PANIC: &str = "diagnostic: warm reboot after a panic";
+/// Dernière ligne avant le redémarrage qui suit le repos.
+pub const DIAGNOSTIC_REST: &str = "diagnostic: warm reboot 10 s after rest";
+/// Ligne du noyau quand aucune réinitialisation n'a pris.
+pub const DIAGNOSTIC_STUCK: &str = "diagnostic: the machine did not reboot";
 /// Début de la bannière du noyau (`silex <version>`), sa première ligne.
 pub const KERNEL_BANNER: &str = "silex ";
 /// Ligne du noyau de test `selftest-panic-hold` : la panique est écrite,
@@ -2225,6 +2239,87 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
             wall: None,
         },
         Scenario {
+            name: "diag-panic",
+            purpose: "démarrage de diagnostic : après une panique le journal préservé la porte, puis la machine redémarre à chaud aussitôt",
+            kernel_features: &["selftest-diagnostic", "selftest-dmesg-panic"],
+            boot_features: &[],
+            kernel_image: KernelImage::Built,
+            expects: vec![
+                contains(DIAGNOSTIC_ON),
+                contains(DMESG_PRESERVED),
+                contains("panic: dmesg-test: deliberate panic"),
+                contains(DMESG_PANIC_KEPT),
+                contains(DIAGNOSTIC_PANIC),
+            ],
+            // Réinitialisation de la machine : QEMU, lancé avec
+            // `-no-reboot`, finit en code 0.
+            exit_code: Some(EXIT_RESET),
+            forbids_before_input: &[],
+            forbids: vec!["FAILED", DIAGNOSTIC_STUCK, "caps: ok"],
+            input: vec![],
+            max_count: &[],
+            memory_mib: MEMORY_MIB,
+            cpu_flags: &[],
+            slow: false,
+            serial: false,
+            timeout: None,
+            screen: None,
+            wall: None,
+        },
+        Scenario {
+            name: "diag-panic-early",
+            purpose: "démarrage de diagnostic : une panique avant la lecture du contrat de démarrage le lit brut et redémarre à chaud",
+            kernel_features: &["selftest-diagnostic", "selftest-panic"],
+            boot_features: &[],
+            kernel_image: KernelImage::Built,
+            expects: vec![contains("panic: selftest"), contains(DIAGNOSTIC_PANIC)],
+            // Réinitialisation de la machine : QEMU, lancé avec
+            // `-no-reboot`, finit en code 0.
+            exit_code: Some(EXIT_RESET),
+            forbids_before_input: &[],
+            forbids: vec!["FAILED", DIAGNOSTIC_STUCK, DIAGNOSTIC_ON, "memory:"],
+            input: vec![],
+            max_count: &[],
+            memory_mib: MEMORY_MIB,
+            cpu_flags: &[],
+            slow: false,
+            serial: false,
+            timeout: None,
+            screen: None,
+            wall: None,
+        },
+        Scenario {
+            name: "diag-rest",
+            purpose: "démarrage de diagnostic : dix secondes après le repos, à l'horloge de l'hôte, la machine redémarre à chaud",
+            kernel_features: &["selftest-diagnostic"],
+            boot_features: &[],
+            kernel_image: KernelImage::Dist,
+            expects: vec![
+                contains(DIAGNOSTIC_ON),
+                contains(KERNEL_IDLE),
+                contains(DIAGNOSTIC_REST),
+            ],
+            // Réinitialisation de la machine : QEMU, lancé avec
+            // `-no-reboot`, finit en code 0.
+            exit_code: Some(EXIT_RESET),
+            forbids_before_input: &[],
+            forbids: vec![INIT_EXITED, "panic:", "FAILED", DIAGNOSTIC_STUCK],
+            input: vec![],
+            max_count: &[],
+            memory_mib: MEMORY_MIB,
+            cpu_flags: &[],
+            slow: false,
+            serial: false,
+            timeout: None,
+            screen: None,
+            wall: Some(WallCheck {
+                from: KERNEL_IDLE,
+                to: DIAGNOSTIC_REST.to_string(),
+                min: Duration::from_millis(9_500),
+                max: Duration::from_secs(25),
+            }),
+        },
+        Scenario {
             name: "dmesg",
             purpose: "journal du noyau : copié dans une région préservée puis tenu à jour ligne par ligne, relu comme le chargeur le relira (sommes et bornes), de la bannière à la dernière ligne",
             kernel_features: &["selftest-dmesg"],
@@ -2375,7 +2470,16 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
             // sortirait de son attente).
             exit_code: None,
             forbids_before_input: &[],
-            forbids: vec![TEST_KERNEL_LINE, INIT_EXITED, "panic:", "FAILED", "init:"],
+            // « diagnostic: » : sans le bit du contrat, jamais de
+            // redémarrage automatique ni d'annonce.
+            forbids: vec![
+                TEST_KERNEL_LINE,
+                INIT_EXITED,
+                "panic:",
+                "FAILED",
+                "init:",
+                "diagnostic:",
+            ],
             input: vec![],
             max_count: &[],
             memory_mib: MEMORY_MIB,
@@ -2766,6 +2870,59 @@ mod tests {
         assert!(verdict(&s, out, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_ok());
         let with = out.replace("screen: none (Refused(NoFramebuffer))", "screen: 1280x800");
         assert!(verdict(&s, &with, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_err());
+    }
+
+    /// 0.6.20 : en diagnostic, la machine redémarre après une panique et
+    /// dix secondes après le repos ; le code 0 de QEMU ne suffit pas (une
+    /// triple faute le rend aussi), la ligne du noyau est exigée.
+    #[test]
+    fn diagnostic_scenarios_require_the_reboot_line_before_the_reset() {
+        let reset = RunEnd::Exited(EXIT_RESET);
+        let s = named("diag-panic");
+        assert_eq!(
+            s.kernel_features,
+            ["selftest-diagnostic", "selftest-dmesg-panic"]
+        );
+        let out = format!(
+            "silex 1.2.3\n{DIAGNOSTIC_ON}\n{DMESG_PRESERVED}\ndmesg-test: region read back as \
+             the loader will, 900 bytes from the banner to the last line\npanic: dmesg-test: \
+             deliberate panic\n  at x.rs:1\n{DMESG_PANIC_KEPT}\n{DIAGNOSTIC_PANIC}\n"
+        );
+        assert!(verdict(&s, &out, &reset, &[]).is_ok());
+        for missing in [DIAGNOSTIC_ON, DMESG_PANIC_KEPT, DIAGNOSTIC_PANIC] {
+            let cut = out.replace(missing, "");
+            assert!(verdict(&s, &cut, &reset, &[]).is_err(), "{missing}");
+        }
+        // Arrêt par le port de test (pas de redémarrage) : échec.
+        assert!(verdict(&s, &out, &RunEnd::Exited(EXIT_FAILURE), &[]).is_err());
+        let stuck = format!("{out}{DIAGNOSTIC_STUCK}\n");
+        assert!(verdict(&s, &stuck, &reset, &[]).is_err());
+
+        let s = named("diag-panic-early");
+        assert_eq!(s.kernel_features, ["selftest-diagnostic", "selftest-panic"]);
+        let out = format!("silex 1.2.3\npanic: selftest\n  at x.rs:1\n{DIAGNOSTIC_PANIC}\n");
+        assert!(verdict(&s, &out, &reset, &[]).is_ok());
+        let cut = out.replace(DIAGNOSTIC_PANIC, "");
+        assert!(verdict(&s, &cut, &reset, &[]).is_err());
+
+        let s = named("diag-rest");
+        assert_eq!(s.kernel_image, KernelImage::Dist);
+        assert_eq!(s.kernel_features, ["selftest-diagnostic"]);
+        let wall = s.wall.clone().unwrap();
+        assert_eq!(
+            (wall.from, wall.to.as_str()),
+            (KERNEL_IDLE, DIAGNOSTIC_REST)
+        );
+        assert!(
+            wall.min >= Duration::from_millis(9_500),
+            "dix secondes, pas moins"
+        );
+        let out = format!("silex 1.2.3\n{DIAGNOSTIC_ON}\n{KERNEL_IDLE}\n{DIAGNOSTIC_REST}\n");
+        assert!(verdict(&s, &out, &reset, &[]).is_ok());
+        let cut = out.replace(DIAGNOSTIC_REST, "");
+        assert!(verdict(&s, &cut, &reset, &[]).is_err());
+        // Sans le bit, `dist-boot` interdit toute ligne de diagnostic.
+        assert!(named("dist-boot").forbids.contains(&"diagnostic:"));
     }
 
     #[test]
@@ -3255,7 +3412,7 @@ mod tests {
     fn the_whole_suite_builds_each_distinct_variant_once() {
         let all = variants(&scenarios("1.2.3"));
         let count = |package| all.iter().filter(|v| v.package == package).count();
-        assert_eq!(count(Package::Kernel), 39);
+        assert_eq!(count(Package::Kernel), 41);
         assert_eq!(count(Package::Boot), 6);
     }
 
@@ -3308,6 +3465,9 @@ mod tests {
                 "screen-panic-late",
                 "bad-pixel-format",
                 "no-framebuffer",
+                "diag-panic",
+                "diag-panic-early",
+                "diag-rest",
                 "dmesg",
                 "dmesg-panic",
                 "bench",
@@ -4128,9 +4288,9 @@ mod tests {
         assert!(s.expects.contains(&contains(TICK_WALL_START)));
         assert!(s.expects.contains(&contains(&end)));
         assert!(s.expects.contains(&contains("init: all checks passed")));
-        // Aucun autre scénario n'est chronométré.
+        // Aucun autre scénario n'est chronométré, sauf `diag-rest` (0.6.20).
         for other in scenarios("1.2.3") {
-            if other.name != "tick-wall" {
+            if other.name != "tick-wall" && other.name != "diag-rest" {
                 assert!(other.wall.is_none(), "{}", other.name);
                 assert!(check_wall(&other, "", &[]).is_ok());
             }
