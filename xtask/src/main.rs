@@ -609,7 +609,8 @@ fn test_scenarios(selected: &[Scenario], jobs: Option<usize>) -> ExitCode {
     let flags: Vec<(bool, bool)> = selected.iter().map(|s| (s.slow, s.serial)).collect();
     let run = |scenario: &Scenario| {
         let start = Instant::now();
-        let result = run_scenario(&settings, scenario, &artifacts, timeout);
+        let result =
+            scenario::best_boot_of(|| run_scenario(&settings, scenario, &artifacts, timeout));
         (result, start.elapsed())
     };
     let mut failed = 0;

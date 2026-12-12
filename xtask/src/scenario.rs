@@ -908,6 +908,60 @@ pub fn check_ipc_bench(scenario: &Scenario, output: &str, kvm: bool) -> Result<(
 /// sans KVM, elle n'est pas une cible (83 à 84 ms relevés).
 pub const BOOT_BOUND_KVM_MS: u64 = 100;
 
+/// Lancements au plus d'un banc dont **seul** le temps de démarrage a
+/// dépassé la cible (0.6.22). Ce temps est une durée réelle lue dans une
+/// machine virtuelle : un hôte chargé (autre porte en cours, exécuteur
+/// partagé de l'intégration continue) retire le processeur au milieu du
+/// démarrage et l'allonge sans que le noyau y soit pour rien. La cible
+/// reste la même ; elle doit être tenue au meilleur de trois lancements,
+/// et chaque dépassement est affiché. Tout autre échec n'est jamais
+/// relancé.
+pub const BOOT_BOUND_ATTEMPTS: u32 = 3;
+
+/// Début du message d'un dépassement de la cible de démarrage.
+const BOOT_BOUND_MISS: &str = "démarrage : ";
+
+/// Vrai si `reason` est un dépassement de la cible de démarrage, rien
+/// d'autre.
+pub fn is_boot_bound_miss(reason: &str) -> bool {
+    reason.starts_with(BOOT_BOUND_MISS) && reason.contains("au-delà de la cible")
+}
+
+/// Lance `run` jusqu'à [`BOOT_BOUND_ATTEMPTS`] fois tant que son échec est
+/// un dépassement de la cible de démarrage. Réussite : ses mesures,
+/// suivies d'une ligne par dépassement précédent. Échec : le dernier,
+/// avec les dépassements précédents.
+pub fn best_boot_of(
+    mut run: impl FnMut() -> Result<Vec<String>, String>,
+) -> Result<Vec<String>, String> {
+    let mut misses: Vec<String> = Vec::new();
+    loop {
+        match run() {
+            Ok(mut measures) => {
+                for (i, miss) in misses.iter().enumerate() {
+                    measures.push(format!("lancement {} écarté, {miss}", i + 1));
+                }
+                return Ok(measures);
+            }
+            Err(reason)
+                if is_boot_bound_miss(&reason)
+                    && (misses.len() as u32) < BOOT_BOUND_ATTEMPTS - 1 =>
+            {
+                let first_line = reason.lines().next().unwrap_or_default();
+                misses.push(first_line.to_string());
+            }
+            Err(reason) if misses.is_empty() => return Err(reason),
+            Err(reason) => {
+                return Err(format!(
+                    "{reason}\n(après {} lancement(s) écarté(s) : {})",
+                    misses.len(),
+                    misses.join(" ; ")
+                ));
+            }
+        }
+    }
+}
+
 /// Contrôle de `user: init entered at <n> ms` sous KVM : `n` <
 /// [`BOOT_BOUND_KVM_MS`].
 fn check_boot_time(output: &str) -> Result<(), String> {
@@ -2883,6 +2937,91 @@ mod tests {
         assert!(verdict(&s, out, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_ok());
         let with = out.replace("screen: none (Refused(NoFramebuffer))", "screen: 1280x800");
         assert!(verdict(&s, &with, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_err());
+    }
+
+    /// 0.6.22 : seul un dépassement de la cible de démarrage est relancé,
+    /// trois lancements au plus, et chaque dépassement reste affiché.
+    #[test]
+    fn only_a_boot_bound_miss_is_run_again_and_at_most_three_times() {
+        let miss = |ms: u64| check_boot_time(&format!("{INIT_ENTERED}{ms} ms\n")).unwrap_err();
+        assert!(is_boot_bound_miss(&miss(103)));
+        assert!(!is_boot_bound_miss(
+            "coût de appel nul : 1178 ns, au-delà de 999"
+        ));
+        assert!(!is_boot_bound_miss("délai dépassé (délai : 60 s)"));
+        assert!(!is_boot_bound_miss(
+            "attente non satisfaite : « démarrage : »"
+        ));
+        assert!(check_boot_time(&format!("{INIT_ENTERED}99 ms\n")).is_ok());
+        assert!(check_boot_time(&format!("{INIT_ENTERED}100 ms\n")).is_err());
+
+        // Réussi d'emblée : un seul lancement, rien d'ajouté.
+        let mut runs = 0;
+        let ok = best_boot_of(|| {
+            runs += 1;
+            Ok(vec!["m".to_string()])
+        });
+        assert_eq!((ok, runs), (Ok(vec!["m".to_string()]), 1));
+        // Deux dépassements puis la cible tenue : dit dans les mesures.
+        let mut runs = 0;
+        let ok = best_boot_of(|| {
+            runs += 1;
+            if runs < 3 {
+                Err(miss(100 + runs))
+            } else {
+                Ok(vec![])
+            }
+        })
+        .unwrap();
+        assert_eq!(runs, 3);
+        assert_eq!(ok.len(), 2);
+        assert!(
+            ok[0].starts_with("lancement 1 écarté, démarrage : 101 ms"),
+            "{}",
+            ok[0]
+        );
+        assert!(
+            ok[1].starts_with("lancement 2 écarté, démarrage : 102 ms"),
+            "{}",
+            ok[1]
+        );
+        // Trois dépassements : échec, pas de quatrième lancement.
+        let mut runs = 0;
+        let err = best_boot_of(|| {
+            runs += 1;
+            Err(miss(100 + runs))
+        })
+        .unwrap_err();
+        assert_eq!(runs, 3);
+        assert!(
+            err.starts_with("démarrage : 103 ms")
+                && err.contains("101 ms")
+                && err.contains("102 ms"),
+            "{err}"
+        );
+        // Tout autre échec : jamais relancé, même après un dépassement.
+        let mut runs = 0;
+        let err = best_boot_of(|| {
+            runs += 1;
+            Err("délai dépassé".to_string())
+        })
+        .unwrap_err();
+        assert_eq!((err.as_str(), runs), ("délai dépassé", 1));
+        let mut runs = 0;
+        let err = best_boot_of(|| {
+            runs += 1;
+            if runs == 1 {
+                Err(miss(150))
+            } else {
+                Err("panic: x".to_string())
+            }
+        })
+        .unwrap_err();
+        assert_eq!(runs, 2);
+        assert!(
+            err.starts_with("panic: x") && err.contains("150 ms"),
+            "{err}"
+        );
     }
 
     /// 0.6.20 : en diagnostic, la machine redémarre après une panique et

@@ -15,7 +15,7 @@
     <p class="brand">
       <a href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><path class="logo-stone" d="M5 22 10 9.5 20 6.5 26.5 14.5 23.5 25.5 11.5 27.5Z"/><path class="logo-spark" d="M25 1.5l1.3 3.4 3.4 1.3-3.4 1.3L25 10.9l-1.3-3.4-3.4-1.3 3.4-1.3z"/></svg>Basalte</a>
       <span class="sub">Manuel</span>
-      <span class="version">0.6.21</span>
+      <span class="version">0.6.22</span>
     </p>
     <nav class="site-nav" aria-label="Pages du manuel">
       <ul>
@@ -1182,6 +1182,7 @@
             </tbody>
           </table>
         </div>
+        <p><strong>Cible de démarrage et hôte chargé</strong> (0.6.22). Les bancs (<code>bench</code>, <code>ipc-bench</code>, <code>bench-trace</code> et leurs variantes) exigent sous KVM moins de 100 ms de l'entrée du noyau au premier processus. Ce temps est une durée réelle lue dans une machine virtuelle : un hôte chargé (autre porte en cours, exécuteur partagé de l'intégration continue) l'allonge sans que le noyau y soit pour rien (63 à 64 ms au calme, 101 à 181 ms relevés sous charge). La cible ne change pas ; elle doit être tenue au meilleur de trois lancements (<code>scenario::best_boot_of</code>, <code>BOOT_BOUND_ATTEMPTS</code>). Seul un dépassement de cette cible est relancé, jamais un autre échec, et chaque lancement écarté est affiché sous le scénario (<samp>lancement 1 écarté, démarrage : 103 ms…</samp>).</p>
         <p>Cibles mesurées sous QEMU + KVM, consignées dans le journal à chaque étape sans être bloquantes : noyau de moins de 10 000 lignes de Rust hors tests, aller-retour d'un message sous 1 µs, démarrage jusqu'au premier processus sous 100 ms (étape 1 ; 144 ms mesurées au jalon 1.5, dont 100 ms pour l'autotest qui attendait 10 battements à 100 Hz ; depuis 0.5.2, 10 battements à 1 kHz : <samp>user: init entered at 55 ms</samp> sous KVM ; la borne est vérifiée sous KVM par les bancs, <code>BOOT_BOUND_KVM_MS</code>) ; bureau en moins d'1 s et moins de 64 Mo au repos (étape 6). Chaque document d'étape ajoute ses propres cibles.</p>
         <p id="cout-aller-retour"><strong>Aller-retour d'un message : cible manquée (0.5.23).</strong> La règle du jalon 1.6 est appliquée : aucune protection n'est retirée pour tenir la cible de 1 µs, IBPB compris (la sécurité passe avant la performance). Deux optimisations sans effet sur les protections ont été faites, une à la fois, mesurées avant et après : <code>FS_BASE</code> et <code>KERNEL_GS_BASE</code> écrites seulement si elles changent (0.5.22, 2 805 → 2 624 ns en power-saver) ; lecture de l'horloge sans division sur 128 bits (0.5.23, <code>basalte_sched::TscScale</code> : réciproque de la fréquence calculée une fois, puis deux multiplications et au plus deux corrections, résultat exactement celui de la division, prouvé par propriété sur toute la plage ; servie à l'entrée de chaque appel pour compter le temps du fil et, dans <code>call</code> et <code>reply_receive</code>, pour noter le battement présent). Mesures du banc <code>bench</code>/<code>bench-trace</code> : KVM, Intel Core Ultra 9 285H, QEMU fixé sur un cœur, médianes ; <strong>profil d'énergie relevé par <code>powerprofilesctl get</code> à chaque mesure</strong>, jamais changé par la mesure :</p>
         <div class="table-wrap">
