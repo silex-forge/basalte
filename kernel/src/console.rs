@@ -22,8 +22,12 @@ use basalte_boot_info::{MemoryRegion, preserved_log_region};
 use basalte_paging::{PageFlags, PhysAddr, VirtAddr};
 use basalte_uart16550::{COM1, Uart};
 
+use basalte_screen::{Geometry, NoPixels, Style};
+
+use crate::cpu;
 use crate::layout::LOG_MIRROR_BASE;
 use crate::port::X86Ports;
+use crate::screen::{self, Surface};
 use crate::sync::SpinLock;
 use crate::vmm;
 
@@ -53,6 +57,19 @@ struct Console {
     /// Ligne en cours.
     line: [u8; LINE_BYTES],
     line_len: usize,
+    /// Grille de texte de l'écran ; sans géométrie tant que l'écran n'est
+    /// pas ouvert, elle ignore alors ce qu'on lui écrit.
+    screen: basalte_screen::Console,
+    /// Tampon d'écran projeté, ou [`Surface::NONE`].
+    surface: Surface,
+    /// Vrai tant que le noyau dessine : de l'ouverture de l'écran à
+    /// l'entrée d'`init`, puis dans la panique. Sinon la grille avance
+    /// sans rien dessiner.
+    drawing: bool,
+    /// L'ouverture de l'écran a été tentée (une seule fois).
+    screen_tried: bool,
+    /// Cycles du TSC passés à peindre et à dessiner depuis l'ouverture.
+    draw_cycles: u64,
 }
 
 static CONSOLE: SpinLock<Console> = SpinLock::new(Console {
@@ -61,6 +78,11 @@ static CONSOLE: SpinLock<Console> = SpinLock::new(Console {
     mirror: None,
     line: [0; LINE_BYTES],
     line_len: 0,
+    screen: basalte_screen::Console::new(),
+    surface: Surface::NONE,
+    drawing: false,
+    screen_tried: false,
+    draw_cycles: 0,
 });
 
 impl Console {
@@ -69,6 +91,34 @@ impl Console {
         let len = core::mem::take(&mut self.line_len);
         self.journal
             .append(&self.line[..len], self.mirror.as_deref_mut());
+    }
+
+    /// Écrit sur l'écran : dessiné si le noyau en est le propriétaire,
+    /// porté dans la grille seulement sinon.
+    fn show(&mut self, bytes: &[u8]) {
+        if self.drawing {
+            let start = cpu::rdtsc();
+            self.screen.write(bytes, &mut self.surface);
+            self.draw_cycles += cpu::rdtsc() - start;
+        } else {
+            self.screen.write(bytes, &mut NoPixels);
+        }
+    }
+
+    /// Ouvre l'écran : la grille reçoit tout ce que le journal tient déjà
+    /// (et la ligne en cours), puis l'écran est peint d'un coup.
+    fn open_screen(&mut self, geometry: Geometry, surface: Surface) {
+        self.screen.attach(geometry);
+        let (first, second) = self.journal.text();
+        self.screen.write(first, &mut NoPixels);
+        self.screen.write(second, &mut NoPixels);
+        self.screen
+            .write(&self.line[..self.line_len], &mut NoPixels);
+        self.surface = surface;
+        let start = cpu::rdtsc();
+        self.screen.repaint(&mut self.surface);
+        self.draw_cycles += cpu::rdtsc() - start;
+        self.drawing = true;
     }
 }
 
@@ -90,6 +140,7 @@ impl Write for Console {
                 UART_DEAD
             };
         }
+        self.show(s.as_bytes());
         for &b in s.as_bytes() {
             if self.line_len == LINE_BYTES {
                 self.flush();
@@ -209,13 +260,81 @@ pub fn panic_print(args: fmt::Arguments) {
     // masquées, sur l'unique cœur : si le verrou est tenu, c'est par le
     // code que la panique a interrompu et qui ne reprendra jamais.
     let console = unsafe { CONSOLE.force() };
+    // L'écran : jamais ouvert (panique précoce), il l'est maintenant, sans
+    // allocateur ; rendu à `init`, il est repris et repeint.
+    if !console.screen_tried {
+        console.screen_tried = true;
+        if let Some((geometry, surface)) = screen::open_for_panic() {
+            console.open_screen(geometry, surface);
+        }
+    } else if console.surface.is_some() && !console.drawing {
+        console.screen.repaint(&mut console.surface);
+        console.drawing = true;
+    }
     // Ligne interrompue : close, pour que la panique commence la sienne.
     if console.line_len != 0 {
         let _ = console.write_str("\n");
     }
+    console.screen.set_style(Style::Alert);
     console
         .journal
         .set(dmesg::FLAG_PANIC, console.mirror.as_deref_mut());
     let _ = console.write_fmt(args);
     console.flush();
+}
+
+/// Ouvre l'écran du noyau sur le tampon décrit par le chargeur (champs
+/// bruts, validés ici) : les lignes déjà dites y sont peintes, les
+/// suivantes s'y ajoutent jusqu'à [`hand_screen_over`]. Ligne `screen:
+/// <l>x<h>, <c> columns by <r> rows, kernel lines until init starts` ou
+/// `screen: none (<raison>)`.
+pub fn open_screen(addr: u64, width: u32, height: u32, stride: u32, format: u32) {
+    let opened = screen::open(addr, width, height, stride, format);
+    {
+        let mut console = CONSOLE.lock();
+        console.screen_tried = true;
+        if let Ok((geometry, surface)) = opened {
+            console.open_screen(geometry, surface);
+        }
+    }
+    match opened {
+        Ok((geometry, _)) => println!(
+            "screen: {}x{}, {} columns by {} rows, kernel lines until init starts",
+            geometry.width(),
+            geometry.height(),
+            geometry.cols(),
+            geometry.rows()
+        ),
+        Err(why) => println!("screen: none ({why:?})"),
+    }
+}
+
+/// `init` a fini ou est mort : le tampon d'écran n'a plus de propriétaire,
+/// le noyau le reprend, le repeint de sa grille (tout ce qui a été dit) et
+/// y dessine de nouveau. Sans effet sans écran.
+pub fn take_screen_back() {
+    let mut console = CONSOLE.lock();
+    let console = &mut *console;
+    if console.surface.is_some() && !console.drawing {
+        console.screen.repaint(&mut console.surface);
+        console.drawing = true;
+    }
+}
+
+/// Le tampon d'écran revient à `init` : le noyau le dit sur l'écran, avec
+/// le temps qu'il a passé à y dessiner (`screen: handed to init after <n>
+/// us of drawing`, `tsc_hz` cycles du TSC par seconde), puis n'y dessine
+/// plus (un seul propriétaire). Sa grille de texte continue d'avancer,
+/// pour l'écran de panique. Sans effet sans écran.
+pub fn hand_screen_over(tsc_hz: u64) {
+    let cycles = {
+        let console = CONSOLE.lock();
+        if !console.drawing {
+            return;
+        }
+        console.draw_cycles
+    };
+    let us = u128::from(cycles) * 1_000_000 / u128::from(tsc_hz.max(1));
+    println!("screen: handed to init after {us} us of drawing");
+    CONSOLE.lock().drawing = false;
 }

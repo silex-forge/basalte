@@ -8,6 +8,7 @@ use basalte_arch::qemu;
 use crate::build::{KernelImage, Package, Variant};
 use crate::qemu::MEMORY_MIB;
 use crate::runner::{Input, RunEnd, Watch};
+use crate::screen::{CAPTURE_TAIL, SCREEN_CAPTURED, SCREEN_HANDED, ScreenCheck, ScreenKind};
 
 /// Code de sortie QEMU après l'écriture de `qemu::EXIT_SUCCESS` sur
 /// `isa-debug-exit` (33).
@@ -298,6 +299,8 @@ pub struct Scenario {
     pub serial: bool,
     /// Délai propre au scénario ; `None` : le délai commun.
     pub timeout: Option<Duration>,
+    /// Capture de l'écran et comparaison aux lignes du port série.
+    pub screen: Option<ScreenCheck>,
     /// Intervalle chronométré à l'horloge de l'hôte entre deux lignes
     /// (`tick-wall` seulement).
     pub wall: Option<WallCheck>,
@@ -309,9 +312,31 @@ pub const MONITOR_TOGGLE: &str = "\x01c";
 
 impl Scenario {
     /// Vrai si une entrée du scénario passe par le moniteur de QEMU
-    /// ([`MONITOR_TOGGLE`]) : le port série est alors `mon:stdio`.
+    /// ([`MONITOR_TOGGLE`]), ou si son écran est capturé (par le
+    /// moniteur) : le port série est alors `mon:stdio`.
     pub fn uses_monitor(&self) -> bool {
-        self.input.iter().any(|i| i.text.contains(MONITOR_TOGGLE))
+        self.screen.is_some() || self.input.iter().any(|i| i.text.contains(MONITOR_TOGGLE))
+    }
+
+    /// Entrées du scénario, suivies de la capture de son écran dans
+    /// `shot` s'il en demande une : sur la ligne `after`, le moniteur
+    /// reçoit `screendump`, puis la commande dont le résultat
+    /// ([`SCREEN_CAPTURED`]) dit que la capture est écrite ; le port série
+    /// reçoit ensuite `release`.
+    pub fn inputs_with_capture(&self, shot: &std::path::Path) -> Vec<Input> {
+        let mut inputs = self.input.clone();
+        if let Some(check) = &self.screen {
+            let text = format!(
+                "{MONITOR_TOGGLE}screendump {}{CAPTURE_TAIL}{MONITOR_TOGGLE}{}",
+                shot.display(),
+                check.release
+            );
+            // `Input` porte des textes statiques ; celui-ci dépend du
+            // dossier de construction : il est gardé jusqu'à la fin du
+            // processus, une fois par scénario exécuté.
+            inputs.push(Input::on(check.after, Box::leak(text.into_boxed_str())));
+        }
+        inputs
     }
 }
 
@@ -439,6 +464,25 @@ pub fn verdict(
     }
     Ok(())
 }
+
+/// Début de la bannière du noyau (`silex <version>`), sa première ligne.
+pub const KERNEL_BANNER: &str = "silex ";
+/// Ligne du noyau de test `selftest-panic-hold` : la panique est écrite,
+/// il attend un octet sur le port série avant d'arrêter QEMU.
+pub const PANIC_HOLD: &str = "panic-hold: waiting";
+/// Ligne d'état que l'`init` de distribution dessine sur la dernière
+/// rangée de l'écran (`user/dist-init`, `STATUS`).
+pub const DIST_STATUS: &str = "init: checks passed, system at rest";
+/// Ligne suivante du même noyau, sur le port série seul : [`PANIC_HOLD`]
+/// est dessinée, l'hôte peut capturer l'écran.
+pub const PANIC_CAPTURE: &str = "panic-hold: capture";
+/// Capture de l'écran d'une panique tenue : sur [`PANIC_CAPTURE`], l'écran
+/// porte tout jusqu'à [`PANIC_HOLD`] ; un octet libère ensuite le noyau.
+const PANIC_SCREEN: ScreenCheck = ScreenCheck {
+    after: PANIC_CAPTURE,
+    kind: ScreenKind::Panic(PANIC_HOLD),
+    release: "g",
+};
 
 /// Délai de grâce d'un scénario sans code de sortie attendu : une fois ses
 /// attentes satisfaites, la sortie est encore lue pendant ce délai, où un
@@ -1025,6 +1069,7 @@ fn fault_scenario(
         slow: false,
         serial: false,
         timeout: None,
+        screen: None,
         wall: None,
     }
 }
@@ -1058,6 +1103,7 @@ fn cpu_refusal(
         slow: false,
         serial: false,
         timeout: None,
+        screen: None,
         wall: None,
     }
 }
@@ -1099,6 +1145,7 @@ fn bootimg_over(name: &'static str, what: &str, version: &str) -> Scenario {
         slow: false,
         serial: false,
         timeout: None,
+        screen: None,
         wall: None,
     }
 }
@@ -1159,6 +1206,7 @@ fn kpti_scenario(
         slow: false,
         serial: false,
         timeout: None,
+        screen: None,
         wall: None,
     }
 }
@@ -1189,6 +1237,7 @@ fn budget_scenario(
         slow: false,
         serial: true,
         timeout: None,
+        screen: None,
         wall: None,
     }
 }
@@ -1480,6 +1529,7 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
             slow: false,
             serial: false,
             timeout: None,
+            screen: None,
             wall: None,
         },
         Scenario {
@@ -1499,6 +1549,7 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
             slow: false,
             serial: false,
             timeout: None,
+            screen: None,
             wall: None,
         },
         Scenario {
@@ -1525,6 +1576,7 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
             slow: false,
             serial: false,
             timeout: None,
+            screen: None,
             wall: None,
         },
         Scenario {
@@ -1568,6 +1620,7 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
             slow: false,
             serial: false,
             timeout: None,
+            screen: None,
             wall: None,
         },
         Scenario {
@@ -1616,6 +1669,7 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
             slow: false,
             serial: false,
             timeout: None,
+            screen: None,
             wall: None,
         },
         Scenario {
@@ -1650,6 +1704,7 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
             slow: false,
             serial: false,
             timeout: None,
+            screen: None,
             wall: None,
         },
         Scenario {
@@ -1681,6 +1736,7 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
             slow: false,
             serial: false,
             timeout: None,
+            screen: None,
             wall: None,
         },
         Scenario {
@@ -1709,6 +1765,7 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
             slow: false,
             serial: false,
             timeout: None,
+            screen: None,
             wall: None,
         },
         fault_scenario(
@@ -1770,6 +1827,7 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
             slow: false,
             serial: false,
             timeout: None,
+            screen: None,
             wall: None,
         },
         fault_scenario(
@@ -1805,6 +1863,7 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
             slow: false,
             serial: false,
             timeout: None,
+            screen: None,
             wall: None,
         },
         Scenario {
@@ -1831,6 +1890,7 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
             slow: false,
             serial: false,
             timeout: None,
+            screen: None,
             wall: None,
         },
         cpu_refusal("no-smap", &["smap=off"], "no SMAP", version),
@@ -1855,6 +1915,7 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
             slow: false,
             serial: false,
             timeout: None,
+            screen: None,
             wall: None,
         },
         Scenario {
@@ -1877,6 +1938,7 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
             slow: false,
             serial: false,
             timeout: None,
+            screen: None,
             wall: None,
         },
         bootimg_over("bootimg-over-bootinfo", "bootinfo", version),
@@ -1962,6 +2024,7 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
             slow: false,
             serial: false,
             timeout: None,
+            screen: None,
             wall: None,
         },
         Scenario {
@@ -1986,6 +2049,7 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
             slow: false,
             serial: false,
             timeout: None,
+            screen: None,
             wall: None,
         },
         Scenario {
@@ -2016,6 +2080,7 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
             // une ligne lue en retard par l'hôte n'allongent l'intervalle
             // que d'une fraction ; une base de temps fausse d'un facteur
             // 1,5 (ou d'un quart en trop vite) en sort.
+            screen: None,
             wall: Some(WallCheck {
                 from: TICK_WALL_START,
                 to: tick_wall_end(),
@@ -2064,6 +2129,99 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
             slow: false,
             serial: false,
             timeout: None,
+            screen: None,
+            wall: None,
+        },
+        Scenario {
+            name: "screen-panic",
+            purpose: "panique avant la lecture du contrat de démarrage : l'écran est ouvert par la panique et porte la bannière puis la panique en couleur d'alerte (capture relue avec la police du noyau)",
+            kernel_features: &["selftest-panic", "selftest-panic-hold"],
+            boot_features: &[],
+            kernel_image: KernelImage::Built,
+            expects: vec![contains("panic: selftest"), contains(PANIC_HOLD)],
+            exit_code: Some(EXIT_FAILURE),
+            forbids_before_input: &[],
+            forbids: vec!["FAILED", "screen:"],
+            input: vec![],
+            max_count: &[],
+            memory_mib: MEMORY_MIB,
+            cpu_flags: &[],
+            slow: false,
+            serial: false,
+            timeout: None,
+            screen: Some(PANIC_SCREEN),
+            wall: None,
+        },
+        Scenario {
+            name: "screen-panic-late",
+            purpose: "panique pendant qu'init tient l'écran : le noyau le reprend, le repeint de tout ce qui a été dit et y écrit la panique en couleur d'alerte",
+            kernel_features: &["selftest-panic-after-init", "selftest-panic-hold"],
+            boot_features: &[],
+            kernel_image: KernelImage::Built,
+            expects: vec![
+                contains(SCREEN_HANDED),
+                contains("panic: selftest after init"),
+                contains(PANIC_HOLD),
+            ],
+            exit_code: Some(EXIT_FAILURE),
+            forbids_before_input: &[],
+            forbids: vec!["FAILED", "screen: none"],
+            input: vec![],
+            max_count: &[],
+            memory_mib: MEMORY_MIB,
+            cpu_flags: &[],
+            slow: false,
+            serial: false,
+            timeout: None,
+            screen: Some(PANIC_SCREEN),
+            wall: None,
+        },
+        Scenario {
+            name: "bad-pixel-format",
+            purpose: "code de format de points inconnu dans le contrat de démarrage : refusé avant toute référence à la structure, et le refus se lit à l'écran",
+            kernel_features: &["selftest-bad-pixel-format", "selftest-panic-hold"],
+            boot_features: &[],
+            kernel_image: KernelImage::Built,
+            expects: vec![
+                contains("panic: invalid boot info: bad pixel format"),
+                contains(PANIC_HOLD),
+            ],
+            exit_code: Some(EXIT_FAILURE),
+            forbids_before_input: &[],
+            forbids: vec!["FAILED", "screen:", "memory:"],
+            input: vec![],
+            max_count: &[],
+            memory_mib: MEMORY_MIB,
+            cpu_flags: &[],
+            slow: false,
+            serial: false,
+            timeout: None,
+            screen: Some(PANIC_SCREEN),
+            wall: None,
+        },
+        Scenario {
+            name: "no-framebuffer",
+            purpose: "chargeur sans tampon d'écran : le noyau le dit, n'ouvre aucun écran, laisse l'indice 4 vide et démarre jusqu'au bout",
+            kernel_features: &["selftest-no-framebuffer"],
+            boot_features: &[],
+            kernel_image: KernelImage::Built,
+            expects: vec![
+                contains("screen: none (Refused(NoFramebuffer))"),
+                contains("framebuffer: none (no framebuffer)"),
+                contains("framebuffer-rw: none"),
+                contains("init: all checks passed"),
+            ],
+            exit_code: Some(EXIT_SUCCESS),
+            forbids_before_input: &[],
+            forbids: vec!["panic:", "FAILED", SCREEN_HANDED],
+            input: vec![],
+            max_count: &[],
+            memory_mib: MEMORY_MIB,
+            cpu_flags: &[],
+            slow: false,
+            serial: false,
+            timeout: None,
+            screen: None,
             wall: None,
         },
         Scenario {
@@ -2089,6 +2247,7 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
             slow: false,
             serial: false,
             timeout: None,
+            screen: None,
             wall: None,
         },
         Scenario {
@@ -2113,6 +2272,7 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
             slow: false,
             serial: false,
             timeout: None,
+            screen: None,
             wall: None,
         },
         bench_scenario("bench", &["bench"], KPTI_LINE),
@@ -2192,6 +2352,7 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
             slow: false,
             serial: false,
             timeout: None,
+            screen: None,
             wall: None,
         },
         Scenario {
@@ -2205,10 +2366,13 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
                 contains(CAPS_OK),
                 contains(ENTRY_OK),
                 contains(INIT_ENTERED),
+                contains(SCREEN_HANDED),
                 contains(KERNEL_IDLE),
+                contains(SCREEN_CAPTURED),
             ],
-            // Jamais fini : QEMU est tué `GRACE` après le repos annoncé, et
-            // rien ne doit suivre (`init` qui sortirait de son attente).
+            // Jamais fini : QEMU est tué `GRACE` après le repos annoncé et
+            // la capture de l'écran, et rien ne doit suivre (`init` qui
+            // sortirait de son attente).
             exit_code: None,
             forbids_before_input: &[],
             forbids: vec![TEST_KERNEL_LINE, INIT_EXITED, "panic:", "FAILED", "init:"],
@@ -2219,6 +2383,13 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
             slow: false,
             serial: false,
             timeout: None,
+            // 0.6.19 : l'écran porte les lignes du noyau jusqu'à la remise
+            // à `init`, puis la ligne d'état d'`init`.
+            screen: Some(ScreenCheck {
+                after: KERNEL_IDLE,
+                kind: ScreenKind::BootThenStatus(DIST_STATUS),
+                release: "",
+            }),
             wall: None,
         },
         Scenario {
@@ -2252,6 +2423,7 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
             slow: false,
             serial: false,
             timeout: None,
+            screen: None,
             wall: None,
         },
     ]
@@ -2542,6 +2714,58 @@ mod tests {
         ] {
             assert!(verdict(&s, &out(bad), &RunEnd::Exited(EXIT_FAILURE), &[]).is_err());
         }
+    }
+
+    /// 0.6.19 : les trois scénarios de panique à l'écran tiennent la
+    /// panique, capturent l'écran, puis libèrent le noyau d'un octet.
+    #[test]
+    fn panic_screen_scenarios_hold_capture_then_release() {
+        for (name, feature, line) in [
+            ("screen-panic", "selftest-panic", "panic: selftest"),
+            (
+                "screen-panic-late",
+                "selftest-panic-after-init",
+                "panic: selftest after init",
+            ),
+            (
+                "bad-pixel-format",
+                "selftest-bad-pixel-format",
+                "panic: invalid boot info: bad pixel format",
+            ),
+        ] {
+            let s = named(name);
+            assert_eq!(
+                s.kernel_features,
+                [feature, "selftest-panic-hold"],
+                "{name}"
+            );
+            assert_eq!(s.exit_code, Some(EXIT_FAILURE));
+            assert_eq!(s.screen, Some(PANIC_SCREEN));
+            let capture = s.inputs_with_capture(std::path::Path::new("p.ppm"));
+            assert_eq!(capture[0].trigger, PANIC_CAPTURE);
+            assert!(capture[0].text.ends_with("\x01cg"), "{name}");
+            let handed = if name == "screen-panic-late" {
+                "screen: handed to init\n"
+            } else {
+                ""
+            };
+            let out = format!("silex 1.2.3\n{handed}{line}\n  at x.rs:1\n{PANIC_HOLD}\n");
+            assert!(
+                verdict(&s, &out, &RunEnd::Exited(EXIT_FAILURE), &[]).is_ok(),
+                "{name}"
+            );
+            let unheld = out.replace(PANIC_HOLD, "");
+            assert!(verdict(&s, &unheld, &RunEnd::Exited(EXIT_FAILURE), &[]).is_err());
+        }
+        // Sans tampon d'écran : démarrage complet, aucune capture.
+        let s = named("no-framebuffer");
+        assert_eq!(s.kernel_features, ["selftest-no-framebuffer"]);
+        assert_eq!((s.screen, s.uses_monitor()), (None, false));
+        let out = "silex 1.2.3\nscreen: none (Refused(NoFramebuffer))\nframebuffer: none (no \
+                   framebuffer)\nframebuffer-rw: none\ninit: all checks passed\n";
+        assert!(verdict(&s, out, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_ok());
+        let with = out.replace("screen: none (Refused(NoFramebuffer))", "screen: 1280x800");
+        assert!(verdict(&s, &with, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_err());
     }
 
     #[test]
@@ -2888,8 +3112,36 @@ mod tests {
         );
         assert!(!variants(std::slice::from_ref(&s)).contains(&Variant::new(Package::Kernel, &[])));
         let ok = "silex 1.2.3\ncaps: ok\nentry: ok\nuser: init entered at 80 ms\n\
-                  kernel: idle, every thread waiting without deadline\n";
+                  screen: handed to init\n\
+                  kernel: idle, every thread waiting without deadline\n\
+                  (qemu) screendump x.ppm\n(qemu) print /d 6*7*10101\n424242\n";
         assert!(verdict(&s, ok, &RunEnd::Matched, &[]).is_ok());
+        // 0.6.19 : l'écran est capturé au repos puis comparé aux lignes
+        // du noyau et à la ligne d'état d'`init` ; sans capture finie, ou
+        // si le noyau n'a pas rendu l'écran, échec.
+        assert_eq!(
+            s.screen,
+            Some(ScreenCheck {
+                after: KERNEL_IDLE,
+                kind: ScreenKind::BootThenStatus(DIST_STATUS),
+                release: "",
+            })
+        );
+        assert!(s.uses_monitor());
+        let capture = s.inputs_with_capture(std::path::Path::new("/t/esp/dist-boot.ppm"));
+        assert_eq!(capture.len(), 1);
+        assert_eq!(capture[0].trigger, KERNEL_IDLE);
+        assert_eq!(
+            capture[0].text,
+            "\x01cscreendump /t/esp/dist-boot.ppm\nprint /d 6*7*10101\n\x01c"
+        );
+        for missing in ["screen: handed to init\n", "424242\n"] {
+            let out = ok.replace(missing, "");
+            assert!(
+                verdict(&s, &out, &RunEnd::Matched, &[]).is_err(),
+                "{missing}"
+            );
+        }
         let test_init = "silex 1.2.3\ncaps: ok\nentry: ok\nuser: init entered at 80 ms\n\
                          kernel: init exited (code 0xffffff01)\n";
         assert!(verdict(&s, test_init, &RunEnd::Exited(EXIT_FAILURE), &[]).is_err());
@@ -3003,7 +3255,7 @@ mod tests {
     fn the_whole_suite_builds_each_distinct_variant_once() {
         let all = variants(&scenarios("1.2.3"));
         let count = |package| all.iter().filter(|v| v.package == package).count();
-        assert_eq!(count(Package::Kernel), 35);
+        assert_eq!(count(Package::Kernel), 39);
         assert_eq!(count(Package::Boot), 6);
     }
 
@@ -3052,6 +3304,10 @@ mod tests {
                 "spec-ibrs",
                 "spec-ibrs-hw",
                 "irq-storm",
+                "screen-panic",
+                "screen-panic-late",
+                "bad-pixel-format",
+                "no-framebuffer",
                 "dmesg",
                 "dmesg-panic",
                 "bench",

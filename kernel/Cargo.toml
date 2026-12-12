@@ -91,6 +91,18 @@ selftest-nmi = ["test-build"]
 # interruptions d'un vecteur lié à une notification sans attendre ; le fil
 # principal attend, vérifie et acquitte chaque signal (jalon 1.6).
 selftest-irq-storm = ["test-build"]
+# Scénario `bad-pixel-format` : avant toute vérification, le noyau de test
+# écrit un code de format inconnu dans le `BootInfo` reçu.
+selftest-bad-pixel-format = ["test-build"]
+# Scénario `no-framebuffer` : avant toute vérification, le noyau de test
+# efface le tampon d'écran du `BootInfo` reçu (chargeur sans GOP).
+selftest-no-framebuffer = ["test-build"]
+# Scénarios à capture d'écran : après une panique, le noyau de test attend
+# un octet sur le port série (dix secondes au plus) avant d'arrêter QEMU,
+# le temps que l'hôte capture l'écran.
+selftest-panic-hold = ["test-build"]
+# Scénario `screen-panic-late` : panique à la première ligne qu'`init` écrit.
+selftest-panic-after-init = ["test-build"]
 # Scénario `dmesg` : sans région du chargeur, le noyau prend seize trames
 # pour région du journal préservé, puis (code de test seulement) la relit
 # comme le chargeur le ferait et la compare à son journal.
@@ -145,6 +157,7 @@ basalte-sched = { path = "../lib/sched" }
 basalte-trap = { path = "../lib/trap" }
 basalte-uspace = { path = "../lib/uspace" }
 basalte-tsc = { path = "../lib/tsc" }
+basalte-screen = { path = "../lib/screen" }
 basalte-uart16550 = { path = "../lib/uart16550" }
 
 [lints]

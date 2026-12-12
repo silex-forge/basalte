@@ -156,7 +156,12 @@ pub fn run(start_tsc: u64, tsc_hz: u64) -> Exit {
             layout.base + pie.entry(),
             layout.stack_top,
             Some((messages, layout.messages())),
-            || println!("user: init entered at {ms} ms"),
+            || {
+                println!("user: init entered at {ms} ms");
+                // `init` va tourner : le tampon d'écran, posé à son
+                // indice 4, est à lui ; le noyau cesse d'y dessiner.
+                crate::console::hand_screen_over(tsc_hz);
+            },
         )
     };
     // Espaces rechargés après avoir perdu une traduction inactifs pendant

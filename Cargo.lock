@@ -4,37 +4,37 @@ version = 4
 
 [[package]]
 name = "basalte-abi"
-version = "0.6.18"
+version = "0.6.19"
 
 [[package]]
 name = "basalte-acpi"
-version = "0.6.18"
+version = "0.6.19"
 dependencies = [
  "basalte-arch",
 ]
 
 [[package]]
 name = "basalte-apic"
-version = "0.6.18"
+version = "0.6.19"
 
 [[package]]
 name = "basalte-arch"
-version = "0.6.18"
+version = "0.6.19"
 
 [[package]]
 name = "basalte-boot-info"
-version = "0.6.18"
+version = "0.6.19"
 dependencies = [
  "basalte-arch",
 ]
 
 [[package]]
 name = "basalte-bootimg"
-version = "0.6.18"
+version = "0.6.19"
 
 [[package]]
 name = "basalte-cap"
-version = "0.6.18"
+version = "0.6.19"
 dependencies = [
  "basalte-abi",
  "basalte-apic",
@@ -49,25 +49,26 @@ dependencies = [
 
 [[package]]
 name = "basalte-cpufeat"
-version = "0.6.18"
+version = "0.6.19"
 
 [[package]]
 name = "basalte-dist-init"
-version = "0.6.18"
+version = "0.6.19"
 dependencies = [
+ "basalte-screen",
  "basalte-sys",
 ]
 
 [[package]]
 name = "basalte-elf"
-version = "0.6.18"
+version = "0.6.19"
 dependencies = [
  "basalte-arch",
 ]
 
 [[package]]
 name = "basalte-frame-alloc"
-version = "0.6.18"
+version = "0.6.19"
 dependencies = [
  "basalte-arch",
  "basalte-paging",
@@ -75,14 +76,14 @@ dependencies = [
 
 [[package]]
 name = "basalte-heap"
-version = "0.6.18"
+version = "0.6.19"
 dependencies = [
  "basalte-arch",
 ]
 
 [[package]]
 name = "basalte-init"
-version = "0.6.18"
+version = "0.6.19"
 dependencies = [
  "basalte-acpi",
  "basalte-sys",
@@ -90,11 +91,11 @@ dependencies = [
 
 [[package]]
 name = "basalte-interleave"
-version = "0.6.18"
+version = "0.6.19"
 
 [[package]]
 name = "basalte-kernel"
-version = "0.6.18"
+version = "0.6.19"
 dependencies = [
  "basalte-abi",
  "basalte-acpi",
@@ -112,6 +113,7 @@ dependencies = [
  "basalte-paging",
  "basalte-quota",
  "basalte-sched",
+ "basalte-screen",
  "basalte-trap",
  "basalte-tsc",
  "basalte-uart16550",
@@ -120,11 +122,11 @@ dependencies = [
 
 [[package]]
 name = "basalte-manifest"
-version = "0.6.18"
+version = "0.6.19"
 
 [[package]]
 name = "basalte-memobj"
-version = "0.6.18"
+version = "0.6.19"
 dependencies = [
  "basalte-abi",
  "basalte-slab",
@@ -132,7 +134,7 @@ dependencies = [
 
 [[package]]
 name = "basalte-msg"
-version = "0.6.18"
+version = "0.6.19"
 dependencies = [
  "basalte-abi",
  "basalte-interleave",
@@ -140,7 +142,7 @@ dependencies = [
 
 [[package]]
 name = "basalte-paging"
-version = "0.6.18"
+version = "0.6.19"
 dependencies = [
  "basalte-arch",
  "basalte-boot-info",
@@ -148,18 +150,22 @@ dependencies = [
 
 [[package]]
 name = "basalte-quota"
-version = "0.6.18"
+version = "0.6.19"
 dependencies = [
  "basalte-abi",
 ]
 
 [[package]]
 name = "basalte-sched"
-version = "0.6.18"
+version = "0.6.19"
+
+[[package]]
+name = "basalte-screen"
+version = "0.6.19"
 
 [[package]]
 name = "basalte-slab"
-version = "0.6.18"
+version = "0.6.19"
 dependencies = [
  "basalte-abi",
  "basalte-quota",
@@ -167,33 +173,33 @@ dependencies = [
 
 [[package]]
 name = "basalte-sys"
-version = "0.6.18"
+version = "0.6.19"
 dependencies = [
  "basalte-abi",
 ]
 
 [[package]]
 name = "basalte-trap"
-version = "0.6.18"
+version = "0.6.19"
 
 [[package]]
 name = "basalte-tsc"
-version = "0.6.18"
+version = "0.6.19"
 
 [[package]]
 name = "basalte-uart16550"
-version = "0.6.18"
+version = "0.6.19"
 
 [[package]]
 name = "basalte-uspace"
-version = "0.6.18"
+version = "0.6.19"
 dependencies = [
  "basalte-abi",
 ]
 
 [[package]]
 name = "xtask"
-version = "0.6.18"
+version = "0.6.19"
 dependencies = [
  "basalte-apic",
  "basalte-arch",
@@ -201,5 +207,6 @@ dependencies = [
  "basalte-bootimg",
  "basalte-elf",
  "basalte-manifest",
+ "basalte-screen",
  "basalte-tsc",
 ]

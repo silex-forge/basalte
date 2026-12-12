@@ -908,6 +908,8 @@ fn debug_write(
         // Que de l'ASCII : la conversion ne peut pas échouer.
         let text = core::str::from_utf8(&chunk[..n]).unwrap_or("?");
         crate::console::print(format_args!("{text}"));
+        #[cfg(feature = "selftest-panic-after-init")]
+        panic!("selftest after init");
         done += n as u64;
     }
     Ok(0)

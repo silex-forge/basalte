@@ -150,6 +150,13 @@ pub enum PixelFormat {
     Bgr = 1,
 }
 
+/// Vrai si `raw` est le code d'un [`PixelFormat`]. À vérifier sur le champ
+/// lu comme un entier, avant de former une référence à la structure qui
+/// le porte : le chargeur n'est pas cru sur parole.
+pub const fn is_valid_pixel_format(raw: u32) -> bool {
+    raw == PixelFormat::Rgb as u32 || raw == PixelFormat::Bgr as u32
+}
+
 /// Description du framebuffer graphique.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1982,5 +1989,15 @@ mod tests {
             boot_image_check(&r, at(0x20_0008), 10, true),
             BootImageCheck::Invalid
         );
+    }
+
+    /// Dette du jalon 1.7 : le format des points n'est pas cru sur parole.
+    #[test]
+    fn only_the_two_pixel_format_codes_are_valid() {
+        assert!(is_valid_pixel_format(PixelFormat::Rgb as u32));
+        assert!(is_valid_pixel_format(PixelFormat::Bgr as u32));
+        for raw in [2, 3, 7, 0x100, 0x1_0000, u32::MAX] {
+            assert!(!is_valid_pixel_format(raw), "{raw:#x}");
+        }
     }
 }

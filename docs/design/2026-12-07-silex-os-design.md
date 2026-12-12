@@ -978,6 +978,7 @@ sans changement de code (les mêmes sources se compilent depuis l'hôte).
 
 ```
 silex 0.x.y
+screen: <l>x<h>, <c> columns by <r> rows, kernel lines until init starts
 memory: <n> MiB usable
 paging: lower half unmapped
 paging: physmap aliases checked (<n> pages)

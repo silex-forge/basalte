@@ -395,3 +395,52 @@ pub fn dmesg_after_panic() {
     };
     panic_print(format_args!("dmesg-test: {verdict}\n"));
 }
+
+/// Scénarios `bad-pixel-format` et `no-framebuffer` : gâte le tampon
+/// d'écran du `BootInfo` reçu, avant toute vérification, comme l'aurait
+/// transmis un chargeur fautif ou sans écran. Écritures brutes, champ par
+/// champ : le chargeur de test a transmis un `BootInfo` valide, en mémoire
+/// que la projection physique couvre en écriture.
+#[cfg(any(
+    feature = "selftest-bad-pixel-format",
+    feature = "selftest-no-framebuffer"
+))]
+pub fn spoil_framebuffer(ptr: *const basalte_boot_info::BootInfo) {
+    let ptr = ptr.cast_mut();
+    // SAFETY: voir ci-dessus ; un seul cœur, rien d'autre ne lit encore la
+    // structure ; aucune référence n'est formée.
+    unsafe {
+        let fb = &raw mut (*ptr).framebuffer;
+        if cfg!(feature = "selftest-bad-pixel-format") {
+            (&raw mut (*fb).format).cast::<u32>().write(7);
+        } else {
+            (&raw mut (*fb).addr).write(0);
+            (&raw mut (*fb).width).write(0);
+            (&raw mut (*fb).height).write(0);
+        }
+    }
+}
+
+/// Scénarios à capture d'écran d'une panique : dit `panic-hold: waiting`
+/// (journal, port série, écran), puis `panic-hold: capture` sur le port
+/// série **seul** — l'hôte capture l'écran sur cette ligne-ci, écrite
+/// après que la précédente est dessinée, et qui n'a pas à l'être — puis
+/// attend un octet sur le port série, 20 millions de lectures de son
+/// registre d'état au plus, avant que l'appelant n'arrête QEMU.
+#[cfg(feature = "selftest-panic-hold")]
+pub fn hold_after_panic() {
+    use core::fmt::Write;
+
+    use basalte_uart16550::{COM1, PortIo, Uart};
+
+    crate::console::panic_print(format_args!("panic-hold: waiting\n"));
+    let _ = Uart::attach(crate::port::X86Ports, COM1).write_str("panic-hold: capture\n");
+    let mut ports = crate::port::X86Ports;
+    for _ in 0..20_000_000u32 {
+        // Bit 0 du registre d'état : un octet reçu attend.
+        if ports.read(COM1 + 5) & 1 != 0 {
+            break;
+        }
+        core::hint::spin_loop();
+    }
+}

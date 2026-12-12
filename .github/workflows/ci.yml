@@ -157,6 +157,8 @@ jobs:
             command: 'cargo +$MIRI_TOOLCHAIN miri test --locked --target-dir target -p basalte-quota'
           - name: miri-sched
             command: 'cargo +$MIRI_TOOLCHAIN miri test --locked --target-dir target -p basalte-sched'
+          - name: miri-screen
+            command: 'cargo +$MIRI_TOOLCHAIN miri test --locked --target-dir target -p basalte-screen'
           - name: miri-slab
             command: 'cargo +$MIRI_TOOLCHAIN miri test --locked --target-dir target -p basalte-slab'
           - name: miri-trap

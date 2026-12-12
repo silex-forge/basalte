@@ -22,7 +22,7 @@ bureau, réseau) sont décrites dans le dépôt Silex, `docs/design/`. Le
 système démarré reste nommé Silex : menu de démarrage, dossier `\silex\`
 de la partition EFI, bannière du noyau sur le port série.
 
-**État : 0.6.18 — jalon 1.7 (`init`) en cours.** Les six premiers jalons du noyau sont
+**État : 0.6.19 — jalon 1.7 (`init`) en cours.** Les six premiers jalons du noyau sont
 faits : démarrage (1.1), mémoire du noyau (1.2), exceptions, interruptions
 et minuterie (1.3), objets et capacités (1.4), processus et ordonnanceur
 (1.5), relus à la version 0.5.4, et **messages** (1.6, clos en 0.6.0 ; ses
@@ -112,6 +112,18 @@ faudra le remappage des interruptions (IOMMU), prévu avec les pilotes.
   région : sous QEMU le noyau dit `dmesg: not preserved`, et les scénarios
   `dmesg` et `dmesg-panic` éprouvent le chemin avec une région de test.
   Rien de secret n'entre dans le journal.
+- **Écran** (0.6.19) : pendant le démarrage le noyau écrit ses lignes sur
+  le tampon d'écran laissé par le chargeur, en texte seul, avec une police
+  de 5 points sur 7 embarquée (`basalte-screen`, aucune dépendance) :
+  largeur, hauteur, pas et format des points sont validés par le noyau,
+  rien n'est écrit sans écran. Il s'arrête à l'entrée d'`init`, à qui le
+  tampon revient, et dit `screen: handed to init` ; l'`init` de l'archive
+  dessine sa ligne d'état sur la dernière rangée. Une panique reprend
+  l'écran, le repeint de tout ce qui a été dit et s'y écrit en rouge clair,
+  même avant la lecture de la carte mémoire (projection par des tables
+  statiques, sans allocateur) ; un `init` qui finit en échec rend aussi
+  l'écran au noyau. Éprouvé sous QEMU seulement : aucune de ces lignes n'a
+  encore été vue sur un ordinateur réel.
 - **Mémoire du noyau** (jalon 1.2) : allocateur de trames physiques (buddy
   binaire, `basalte-frame-alloc`), projection et retrait de pages dans ses
   propres tables, tas de 16 Mio (`basalte-heap`) derrière l'allocateur
@@ -148,7 +160,9 @@ faudra le remappage des interruptions (IOMMU), prévu avec les pilotes.
   `ipc-bench` (1 502 ns par aller-retour, 6 ns par poignée révoquée).
 - **Vérification automatique** : `cargo xtask check` enchaîne formatage,
   clippy, tests sur l'hôte, vérification du manuel, Miri et
-  52 scénarios QEMU qui démarrent réellement le noyau et lisent sa sortie
+  56 scénarios QEMU qui démarrent réellement le noyau et lisent sa sortie
+  série ; quatre capturent aussi l'écran et le relisent avec la police du
+  noyau
   série, avec le chargeur Galet à la révision de `galet.rev`.
 - **Archive de la partition de démarrage** (`cargo xtask dist`),
   reproductible octet pour octet.
@@ -199,7 +213,8 @@ lignes du noyau, dont la bannière du système, puis celles d'`init`
 BdsDxe: loading Boot0002 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
 BdsDxe: starting Boot0002 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
 boot: test kernel
-silex 0.6.18
+silex 0.6.19
+screen: 1280x800, 106 columns by 50 rows, kernel lines until init starts
 memory: 249 MiB usable
 paging: lower half unmapped
 paging: physmap aliases checked (85 pages)
@@ -223,6 +238,7 @@ cpu: kpti off (rdcl_no)
 spec: v2 eibrs, ibpb on, stale immune, ret ok, bhi hw, ssb exposed, its immune
 entry: ok
 user: init entered at 55 ms
+screen: handed to init after 1840 us of drawing
 init: started
 …
 init: all checks passed
@@ -292,6 +308,7 @@ soit, et affichent toutes les erreurs ensemble.
 | `lib/frame-alloc/` | `basalte-frame-alloc` | Allocateur de trames physiques par compagnons (buddy). |
 | `lib/heap/` | `basalte-heap` | Tas par classes de taille sur une région virtuelle bornée. |
 | `lib/memobj/` | `basalte-memobj` | Objets `Memory` : genres, dérivation, modes de cache, arbre des pages. |
+| `lib/screen/` | `basalte-screen` | Console de texte sur un tampon d'écran : géométrie validée, police 5x7 embarquée, grille bornée, défilement, relecture d'une capture. |
 | `lib/manifest/` | `basalte-manifest` | Manifeste d'`init` : lecture du texte (à la construction), validation à erreurs nommées, format binaire revalidé à la lecture, fenêtre glissante de relance, mot de départ, capacités de départ à garder (V2) (0.6.9). |
 | `lib/interleave/` | `basalte-interleave` | Explorateur exhaustif d'entrelacements de modèles en pas atomiques, cohérence séquentielle et x86-TSO (tests seulement). |
 | `lib/msg/` | `basalte-msg` | Messages sans matériel : mot `info`, tampon, files d'une `Endpoint`, emplacement de réponse, transfert de poignées, portes des vecteurs d'interruption et leurs modèles. |

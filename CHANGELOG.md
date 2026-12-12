@@ -6,6 +6,55 @@
 > variables `SILEX_*` et l'archive `silex-<version>-esp.tar.gz`, devenues
 > `basalte-*`, `BASALTE_*` et `basalte-<version>-esp.tar.gz`.
 
+## 0.6.19 — 2026-12-12 · « Un signe de vie à l'écran »
+
+Le noyau écrit à l'écran pendant le démarrage et dans la panique : sur une
+machine sans port série, on voit enfin où il en est.
+
+- **Crate `basalte-screen`** (`no_std`, sans `unsafe`, aucune dépendance) :
+  `Geometry::new` valide un tampon d'écran décrit par des entiers bruts
+  (adresse, dimensions et pas d'au plus 8 192 points, pas au moins égal à
+  la largeur, format 0 ou 1) ; police de 95 glyphes ASCII de 5 points sur
+  7, dessinée dans la source ; `Console` à grille bornée (128 colonnes, 64
+  rangées), retour à la ligne, défilement qui ne redessine que les cases
+  qui changent ; `draw_row` pour une ligne sans grille ; `read_cell` pour
+  relire une capture. Les points sont écrits, jamais relus.
+- **Noyau.** L'écran est ouvert dès le contrat de démarrage validé, par un
+  répertoire de pages statique (pages de 2 Mio, fenêtre
+  `0xFFFF_FFFF_0000_0000`), sans allocateur ni verrou ; les lignes déjà
+  dites y sont peintes, les suivantes s'y ajoutent. Lignes `screen: <l>x<h>,
+  <c> columns by <r> rows, kernel lines until init starts` ou `screen: none
+  (<raison>)`.
+- **Un seul propriétaire.** À l'entrée d'`init` le noyau écrit `screen:
+  handed to init after <n> us of drawing` et cesse de dessiner. L'`init`
+  de l'archive dessine `init: checks passed, system at rest` sur la
+  dernière rangée, par sa capacité sur le tampon d'écran. Un `init` fini
+  en échec rend l'écran au noyau.
+- **Panique à l'écran** (P1.14, texte seul) : la panique reprend l'écran,
+  le repeint de tout ce qui a été dit et s'y écrit en rouge clair. Avant
+  même la lecture du contrat (processeur refusé, contrat invalide), elle
+  ouvre l'écran elle-même à partir de l'adresse gardée à l'entrée.
+- **Format des points vérifié par le noyau** (dette du jalon 1.7) : le
+  code est lu comme un entier et refusé avant qu'une référence au contrat
+  n'existe (`is_valid_pixel_format`, panique `invalid boot info: bad pixel
+  format`) ; le refus se lit à l'écran.
+- **Scénarios** (56, 46 variantes) : `dist-boot` capture l'écran au repos
+  (`screendump` du moniteur de QEMU) et `xtask` le relit case par case
+  avec la police du noyau — les lignes du port série, de la bannière à la
+  remise, puis la ligne d'état d'`init` ; `screen-panic` (panique avant le
+  contrat), `screen-panic-late` (panique pendant qu'`init` tient l'écran),
+  `bad-pixel-format`, encre d'alerte comprise ; `no-framebuffer`
+  (démarrage complet sans écran). Le contrat est gâté par le noyau de
+  test, faute de chargeur fautif sous QEMU. 22 mutations tuées.
+- **Mesures** (QEMU/KVM, 1280x800, machine chargée) : 1,9 ms passés à
+  dessiner avant `init` (la ligne le dit à chaque démarrage) ; `init`
+  atteint en 65 à 74 ms avec écran, 67 à 71 ms sans : la borne de 100 ms
+  tient. Noyau de l'archive : 405 472 → 410 736 octets (+5 264), `.bss`
+  de 73 304 à 88 768 octets. `xtask test` affiche désormais sous chaque
+  scénario réussi le temps du démarrage et celui du dessin.
+- **Non prouvé** : rien de tout cela n'a été vu sur un ordinateur réel ;
+  sur un tampon en mémoire non cachée le coût du dessin n'est pas mesuré.
+
 ## 0.6.18 — 2026-12-12 · « Graine de Miri des échanges aléatoires »
 
 Correctif de test, aucun changement du noyau ; suite de 0.6.16.

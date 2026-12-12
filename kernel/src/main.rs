@@ -32,6 +32,7 @@ mod objects;
 mod pcid;
 mod physmap;
 mod port;
+mod screen;
 mod selftest;
 mod sync;
 mod takeover;
@@ -48,7 +49,8 @@ use core::panic::PanicInfo;
 use basalte_apic::{CHECK_HZ, CHECKED_TICKS, TICK_HZ};
 use basalte_boot_info::{
     BootInfo, MemoryRegion, NonRamCheck, are_valid_regions, has_overlapping_usable,
-    is_boot_info_address, is_valid_header, is_valid_phys_offset, usable_bytes,
+    is_boot_info_address, is_valid_header, is_valid_phys_offset, is_valid_pixel_format,
+    usable_bytes,
 };
 use exit::{ExitCode, exit_qemu};
 
@@ -66,6 +68,14 @@ const BYTES_PER_MIB: u64 = 1024 * 1024;
 #[unsafe(no_mangle)]
 pub extern "sysv64" fn _start(boot_info: *const BootInfo) -> ! {
     let start_tsc = cpu::rdtsc();
+    // Gardée avant toute vérification : une panique, même celle d'un
+    // processeur refusé, y cherchera l'écran.
+    screen::remember_boot_info(boot_info);
+    #[cfg(any(
+        feature = "selftest-bad-pixel-format",
+        feature = "selftest-no-framebuffer"
+    ))]
+    selftest::spoil_framebuffer(boot_info);
     takeover::take_over();
     println!("silex {}", env!("CARGO_PKG_VERSION"));
     sync::check_interrupt_masking();
@@ -74,6 +84,8 @@ pub extern "sysv64" fn _start(boot_info: *const BootInfo) -> ! {
     }
     features::init();
     let boot_info = validated_boot_info(boot_info);
+    let fb = &boot_info.framebuffer;
+    console::open_screen(fb.addr, fb.width, fb.height, fb.stride, fb.format as u32);
     let regions = regions(boot_info);
     // `usable_bytes` suppose qu'aucune région `Usable` n'en chevauche une
     // autre : le chargeur l'a exclu, le noyau le vérifie.
@@ -209,6 +221,7 @@ pub extern "sysv64" fn _start(boot_info: *const BootInfo) -> ! {
             bench::trace::report(tsc_hz);
         }
         dispatch::Exit::Code(code) => {
+            console::take_screen_back();
             println!("kernel: init exited (code {code:#x})");
             exit_qemu(ExitCode::Failure)
         }
@@ -217,6 +230,7 @@ pub extern "sysv64" fn _start(boot_info: *const BootInfo) -> ! {
             error,
             address,
         } => {
+            console::take_screen_back();
             println!(
                 "kernel: init exited (fault: vector {vector}, error {error:#x}, at {address:#x})"
             );
@@ -263,6 +277,16 @@ fn validated_boot_info(ptr: *const BootInfo) -> &'static BootInfo {
     };
     if !is_valid_header(magic, version) {
         panic!("invalid boot info");
+    }
+    // Le format des points est une énumération dans le type : son code est
+    // lu comme l'entier qu'il occupe et vérifié avant qu'une référence à
+    // la structure n'existe (un code inconnu derrière une référence serait
+    // un comportement indéfini). Le chargeur n'est pas cru sur parole.
+    // SAFETY: comme ci-dessus ; lecture brute d'un `u32`, tout motif de
+    // bits y est valide.
+    let format = unsafe { (&raw const (*ptr).framebuffer.format).cast::<u32>().read() };
+    if !is_valid_pixel_format(format) {
+        panic!("invalid boot info: bad pixel format");
     }
     // SAFETY: signature et version vérifiées : la structure a été écrite par
     // un chargeur de ce format, qui y a placé des valeurs valides pour chaque
@@ -324,5 +348,7 @@ fn panic(info: &PanicInfo) -> ! {
     }
     #[cfg(feature = "selftest-dmesg-panic")]
     selftest::dmesg_after_panic();
+    #[cfg(feature = "selftest-panic-hold")]
+    selftest::hold_after_panic();
     exit_qemu(ExitCode::Failure)
 }

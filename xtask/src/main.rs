@@ -19,6 +19,7 @@ mod qemu;
 mod results;
 mod runner;
 mod scenario;
+mod screen;
 mod timing;
 mod version;
 
@@ -476,18 +477,32 @@ fn run_scenario(
         scenario.uses_monitor(),
     );
     let timeout = scenario.timeout.map_or(timeout, |own| own.max(timeout));
+    // Capture de l'écran, à côté de l'ESP du scénario ; celle d'une
+    // exécution précédente ne doit pas tenir lieu de la nouvelle.
+    let shot = esp_dir.with_extension("ppm");
+    if scenario.screen.is_some() {
+        match std::fs::remove_file(&shot) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => {
+                return Err(format!("{} : {e}", shot.display()));
+            }
+            _ => {}
+        }
+    }
+    let inputs = scenario.inputs_with_capture(&shot);
     let mut monitor = Monitor::new(scenario);
     let Run {
         end,
         output,
         sent_at,
         stamps,
-    } = run_with_timeout(cmd, timeout, &scenario.input, &mut |line| {
-        monitor.line(line)
-    })
-    .map_err(|e| format!("lancement de QEMU impossible : {e}"))?;
+    } = run_with_timeout(cmd, timeout, &inputs, &mut |line| monitor.line(line))
+        .map_err(|e| format!("lancement de QEMU impossible : {e}"))?;
     verdict(scenario, &output, &end, &sent_at)
         .and_then(|()| check_wall(scenario, &output, &stamps))
+        .and_then(|()| match &scenario.screen {
+            Some(check) => screen::check_screen_file(&shot, &output, check),
+            None => Ok(()),
+        })
         .and_then(|()| check_costs(scenario, &output, kvm_enabled(settings)))
         .and_then(|()| check_bench(scenario, &output, kvm_enabled(settings)))
         .and_then(|()| check_ipc_bench(scenario, &output, kvm_enabled(settings)))
@@ -533,12 +548,16 @@ fn scenario_line(name: &str, result: &Result<Vec<String>, String>, elapsed: Dura
 /// Débuts des lignes de mesure qu'un scénario réussi montre sous sa ligne :
 /// coût des primitives, mesures d'`init`, décomposition du noyau,
 /// aller-retour des messages, tempête d'une ligne coincée (0.6.6).
-const MEASURE_PREFIXES: [&str; 5] = [
+const MEASURE_PREFIXES: [&str; 7] = [
     "spec: cost ",
     "bench: ",
     "trace: ",
     "ipc: ",
     "irq-storm: stuck line ",
+    // Temps du démarrage jusqu'à `init`, et temps passé à dessiner à
+    // l'écran (0.6.19) : sous chaque scénario réussi.
+    "user: init entered at ",
+    "screen: handed to init",
 ];
 
 /// Lignes de mesure de la sortie `output`, dans leur ordre.
