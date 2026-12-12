@@ -199,6 +199,20 @@ fn kernel_with_view(frames: usize, view: Option<u64>) -> Kernel<TestMachine> {
     Kernel::new(m, 4, kernel_root, |m| m.free_frames() as u64).unwrap()
 }
 
+impl Kernel<TestMachine> {
+    /// Attente d'un fil dans les tests : **la séquence du répartiteur**
+    /// (`kernel/src/dispatch.rs`), par la seule entrée publique
+    /// [`Kernel::block_current`] — référence du processus du fil prise
+    /// comme à l'entrée d'un appel système, rendue avant l'attente. Un
+    /// test ne peut donc pas enchaîner un appel et son attente sans le
+    /// `put` qui les sépare dans le noyau (relecture de 0.6.2 à 0.6.9,
+    /// C1 : c'est ce raccourci qui cachait l'usage après libération).
+    fn thread_block(&mut self, cpu: usize, t: ThreadRef, b: Blocker) {
+        let caller = self.thread_process(&t);
+        self.block_current(cpu, caller, t, b);
+    }
+}
+
 /// Vérifie la cohérence de tout ce qui est visible : chaque case pleine
 /// est dans la liste de son objet, les liens sont symétriques, le nombre
 /// de poignées est la longueur de la liste, chaque compte tient son
@@ -6934,6 +6948,7 @@ fn interleave_seeds(seeds: &[u64], steps: usize, crowd: bool) -> Exercised {
 mod fastpath;
 mod interrupts;
 mod messages;
+mod review17;
 mod revoke;
 mod window;
 

@@ -6,6 +6,51 @@
 > variables `SILEX_*` et l'archive `silex-<version>-esp.tar.gz`, devenues
 > `basalte-*`, `BASALTE_*` et `basalte-<version>-esp.tar.gz`.
 
+## 0.6.11 — 2026-12-12 · « L'appelant tient son `Endpoint` »
+
+Relecture indépendante de 0.6.1 à 0.6.9, constat **C1 (critique)** :
+usage après libération de l'`Endpoint`, introduit en 0.6.2 et présent
+dans la version 0.6.6 publiée. **Les versions 0.6.2 à 0.6.10 portent ce
+défaut.**
+
+- **Le défaut.** `call` livrait à un receveur d'un processus mourant un
+  message qui déplaçait la dernière poignée de l'`Endpoint` : la poignée,
+  reçue par un mourant, était fermée ; le receveur quittait la file et
+  relâchait la dernière référence ; le répartiteur rendait la référence
+  du processus appelant, ce qui vidait la liste des objets à finir et
+  rendait l'enregistrement au slab ; puis l'attente de l'appelant y
+  inscrivait sa référence et sa place dans la liste des réponses —
+  écriture dans un enregistrement libéré, rendu une seconde fois à la
+  sortie de l'appelant. À la portée d'un processus sans privilège.
+- **La cause, corrigée.** L'appelant prend sa référence à l'`Endpoint`
+  dans `sys_call`, **avant la livraison**, tant que sa poignée garantit
+  l'objet ; l'attente rendue (`Blocker::reply`) la porte et la cède à la
+  liste des réponses en attente. Règle écrite dans le code : aucune
+  adresse d'objet ne traverse un `drain` sans poignée de l'appelant que
+  l'appel n'a pas pu fermer, ni référence portée par l'attente.
+- **Le point aveugle des tests, fermé.** Les tests de l'hôte
+  enchaînaient `sys_call` puis `thread_block` sans le `put` que le
+  répartiteur fait entre les deux : aucun ne pouvait voir ce défaut.
+  `Kernel::thread_block` n'est plus public ; la seule entrée est
+  `Kernel::block_current(cpu, caller, t, b)`, qui rend la référence de
+  l'appelant **puis** met le fil en attente. Le répartiteur
+  (`kernel/src/dispatch.rs`) et les 37 attentes des tests de l'hôte
+  (échanges aléatoires et explorateur compris) passent par elle.
+- **Preuves.** Les deux tests du relecteur repris tels quels
+  (`lib/cap/src/tests/review17.rs`), rouges avant, verts après ; l'issue
+  de l'appelant (`PeerClosed` quand le démontage atteint le receveur) ;
+  les 32 combinaisons de ce qui tient encore l'`Endpoint` quand
+  l'appelant bloque. **Sous QEMU**, sonde `uaf:` du scénario `boot` : un
+  vrai processus tente l'attaque (enfant tué avec un receveur en file,
+  dernière poignée déplacée dans l'appel) ; sur le noyau d'avant, panique
+  `cap: slot index and generation in range` ; après, `PeerClosed` et
+  seize notifications neuves distinctes.
+- **Revue des autres sites** du même motif (une référence rendue ou un
+  `drain`, puis un accès à l'objet) : les 38 sites du noyau et de
+  `basalte-cap` relus un par un, aucun autre défaut ; détail dans le
+  rapport du jalon.
+- README : section « Sécurité ».
+
 ## 0.6.10 — 2026-12-12 · « L'écran d'`init` »
 
 Jalon 1.7, exigence E4 (tâche ajoutée avant l'`init` réel).

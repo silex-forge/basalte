@@ -22,7 +22,7 @@ bureau, réseau) sont décrites dans le dépôt Silex, `docs/design/`. Le
 système démarré reste nommé Silex : menu de démarrage, dossier `\silex\`
 de la partition EFI, bannière du noyau sur le port série.
 
-**État : 0.6.10 — jalon 1.7 (`init`) en cours.** Les six premiers jalons du noyau sont
+**État : 0.6.11 — jalon 1.7 (`init`) en cours.** Les six premiers jalons du noyau sont
 faits : démarrage (1.1), mémoire du noyau (1.2), exceptions, interruptions
 et minuterie (1.3), objets et capacités (1.4), processus et ordonnanceur
 (1.5), relus à la version 0.5.4, et **messages** (1.6, clos en 0.6.0 ; ses
@@ -59,6 +59,18 @@ le premier plan (il perdait une interruption). Le noyau ne dépend
 d'aucune crate extérieure, et son manuel HTML
 ([`docs/manual/`](docs/manual/index.html)) dit, chiffres à l'appui, ce
 qui marche et ce qui ne marche pas encore.
+
+## Sécurité
+
+**Les versions 0.6.2 à 0.6.10 portent un usage après libération dans le
+noyau** (constat C1 de la relecture indépendante du 2026-12-12), y compris
+la version 0.6.6 publiée sous tag : un processus sans privilège qui
+appelle (`call`) un receveur d'un processus mourant en déplaçant dans le
+message la dernière poignée de l'`Endpoint` fait rendre l'enregistrement
+de cet objet avant que le noyau n'y inscrive l'appelant en attente —
+écriture dans de la mémoire libérée, puis double libération. Corrigé en
+0.6.11 (l'appelant tient l'`Endpoint` avant la livraison ; preuve sous
+QEMU par la sonde `uaf:`). N'utilisez aucune version de 0.6.2 à 0.6.10.
 
 ## Ce qui fonctionne aujourd'hui
 
@@ -160,7 +172,7 @@ lignes du noyau, dont la bannière du système, puis celles d'`init`
 BdsDxe: loading Boot0002 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
 BdsDxe: starting Boot0002 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
 boot: test kernel
-silex 0.6.10
+silex 0.6.11
 memory: 249 MiB usable
 paging: lower half unmapped
 paging: physmap aliases checked (85 pages)

@@ -30,7 +30,7 @@ pub const WAKE_STEP: u64 = 64;
 pub enum Waited {
     /// Bits rendus (et effacés) tout de suite.
     Bits(u64),
-    /// Rien à rendre : le fil doit attendre ([`Kernel::thread_block`]).
+    /// Rien à rendre : le fil doit attendre ([`Kernel::block_current`]).
     Block(Blocker),
 }
 
@@ -96,7 +96,10 @@ impl Blocker {
 
     /// Appelant livré sur l'`Endpoint` `ep` par une poignée de droits
     /// `rights` et d'étiquette `label`, qui attend la réponse du fil
-    /// `server`.
+    /// `server`. **Porte une référence à `ep`**, prise par l'appelant
+    /// avant la livraison et cédée à la liste des réponses en attente par
+    /// [`Kernel::block_current`] : une attente de ce genre doit toujours
+    /// être consommée.
     pub(crate) const fn reply(server: u64, ep: u64, label: u64, rights: Rights) -> Self {
         Self {
             server,
@@ -246,9 +249,25 @@ impl<M: Machine> Kernel<M> {
         }))
     }
 
-    /// Met le fil courant `t` du cœur `cpu` en attente selon `b` (sa
-    /// référence passe à la liste d'attente).
-    pub fn thread_block(&mut self, cpu: usize, t: ThreadRef, b: Blocker) {
+    /// Fin d'un appel système qui bloque, **dans l'ordre exact du
+    /// répartiteur** : la référence `caller` du processus appelant est
+    /// rendue (ce qui finit tout objet que l'appel a laissé sans poignée
+    /// ni référence), puis le fil courant `t` du cœur `cpu` attend selon
+    /// `b` (sa référence passe à la liste d'attente). Seule entrée
+    /// publique : le noyau et les tests de l'hôte partagent cette
+    /// séquence, pour qu'une attente qui nomme un objet libéré par
+    /// l'appel soit vue par les tests (relecture de 0.6.2 à 0.6.9, C1).
+    pub fn block_current(&mut self, cpu: usize, caller: ProcessRef, t: ThreadRef, b: Blocker) {
+        self.put(caller);
+        self.enter_wait(cpu, t, b);
+    }
+
+    /// Met le fil `t` en attente selon `b`. Tout objet que nomme `b` doit
+    /// être tenu à travers le `put` qui précède : par une poignée de
+    /// l'appelant que l'appel n'a pas pu fermer (`Endpoint` d'un appel en
+    /// file ou d'une réception, `Notification`), ou par la référence que
+    /// porte l'attente (`Blocker::reply`).
+    fn enter_wait(&mut self, cpu: usize, t: ThreadRef, b: Blocker) {
         let (t, n) = (t.0, b.notification);
         self.w(t + T_STATE, TS_WAITING);
         if b.futex != 0 {
@@ -261,7 +280,7 @@ impl<M: Machine> Kernel<M> {
             self.w(t + T_SERVER, b.server);
             self.w(t + T_LABEL, b.label);
             self.w(t + T_CALL_RIGHTS, u64::from(b.rights.bits()));
-            self.enter_reply_list(t, b.reply_ep);
+            self.enter_reply_list_held(t, b.reply_ep);
         } else {
             self.hold(n);
             self.w(t + T_WAIT_ON, n);

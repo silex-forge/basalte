@@ -57,7 +57,7 @@ pub enum Received {
     /// l'appelant (`rdi`), mot `info` livré (`rsi`) et ses quatre mots
     /// (`rdx`, `r10`, `r8`, `r9`).
     Message { label: u64, message: Message },
-    /// Rien à recevoir : le fil doit attendre ([`Kernel::thread_block`]).
+    /// Rien à recevoir : le fil doit attendre ([`Kernel::block_current`]).
     Block(Blocker),
     /// L'appelant le plus ancien n'a pas pu être livré (son transfert a
     /// échoué, il est réveillé avec l'erreur) : l'appel est à refaire
@@ -135,7 +135,18 @@ impl<M: Machine> Kernel<M> {
             info,
             words: m.words,
         };
-        self.deliver(t.0, r, out, Recipient::Waiting)?;
+        // L'appelant va attendre sa réponse dans la liste de `ep`, qu'il
+        // doit tenir. Sa référence est prise ici, tant que sa poignée
+        // garantit l'objet : la livraison peut la déplacer vers un
+        // receveur mourant, qui la ferme, et `leave_endpoint` relâche
+        // alors la dernière référence — l'enregistrement serait rendu au
+        // slab avant que le fil n'attende (relecture de 0.6.2 à 0.6.9, C1).
+        // Elle voyage dans l'attente rendue, que `block_current` consomme.
+        self.hold(ep);
+        if let Err(e) = self.deliver(t.0, r, out, Recipient::Waiting) {
+            self.release(ep);
+            return Err(e);
+        }
         self.leave_endpoint(cpu, r);
         self.hold_call(cpu, r, t.0);
         // Dernier réveil de l'appel : l'appelant attend aussitôt après.
@@ -662,8 +673,14 @@ impl<M: Machine> Kernel<M> {
     /// qu'elle vise n'est plus livré (`call_revoked`) et la poignée qui
     /// l'aurait fait n'est plus trouvée.
     pub(crate) fn enter_reply_list(&mut self, c: u64, ep: u64) {
-        debug_assert_eq!(self.r(c + T_REPLY_EP), 0);
         self.hold(ep);
+        self.enter_reply_list_held(c, ep);
+    }
+
+    /// Comme [`Kernel::enter_reply_list`], avec une référence à `ep` déjà
+    /// prise pour `c` (par `sys_call`, avant sa livraison).
+    pub(crate) fn enter_reply_list_held(&mut self, c: u64, ep: u64) {
+        debug_assert_eq!(self.r(c + T_REPLY_EP), 0);
         let head = self.r(ep + E_REPLY_WAIT);
         self.w(c + T_WAIT_PREV, 0);
         self.w(c + T_NEXT, head);

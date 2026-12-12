@@ -502,10 +502,10 @@ fn message_in(f: &TrapFrame) -> Message {
 /// suivant est celui que l'appel a désigné pour le passage direct (chemin
 /// rapide de `call` et de `reply_receive` : l'élection l'aurait élu), sinon
 /// l'élu.
-fn block(mut guard: Guard, b: Blocker) -> ! {
+fn block(mut guard: Guard, caller: ProcessRef, b: Blocker) -> ! {
     let k = guard.as_mut().expect("entry: kernel not initialised");
     let t = CURRENT.lock().take().expect("entry: no current thread");
-    k.thread_block(CPU, t, b);
+    k.block_current(CPU, caller, t, b);
     let direct = k.thread_direct(CPU);
     trace_mark!(Block);
     match direct {
@@ -602,9 +602,8 @@ fn syscall(f: &mut TrapFrame) -> ! {
         } {
             Ok(Waited::Bits(bits)) => Ok(bits),
             Ok(Waited::Block(b)) => {
-                k.put(caller);
                 drop(current);
-                block(guard, b)
+                block(guard, caller, b)
             }
             Err(e) => Err(e),
         },
@@ -621,9 +620,8 @@ fn syscall(f: &mut TrapFrame) -> ! {
             {
                 Ok(b) => {
                     trace_mark!(Service);
-                    k.put(caller);
                     drop(current);
-                    block(guard, b)
+                    block(guard, caller, b)
                 }
                 Err(e) => Err(e),
             }
@@ -642,9 +640,8 @@ fn syscall(f: &mut TrapFrame) -> ! {
                 }
                 Ok(Received::Block(b)) => {
                     trace_mark!(Service);
-                    k.put(caller);
                     drop(current);
-                    block(guard, b)
+                    block(guard, caller, b)
                 }
                 Ok(Received::Again) => {
                     again = true;

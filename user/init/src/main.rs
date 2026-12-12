@@ -20,15 +20,16 @@ use basalte_sys::{
     CACHE_WRITE_COMBINING, CAUSE_EXITED, CAUSE_FAULT, CAUSE_KILLED, DUPLICATE_SET_TAG, EXIT_KILLED,
     EXIT_PANIC, Error, INFO_NOTIFICATION, INIT_ACPI_TABLES, INIT_DMA_ARENA, INIT_FRAMEBUFFER,
     INIT_INTERRUPT_ROOT, INIT_SELF, MAX_MAP_PAGES, Message, ObjectType, PROCESS_CREATED,
-    PROCESS_DEAD, Rights, Syscall, THREAD_SPEC_VERSION, ThreadSpec, USER_END, call, clock_now,
-    debug_write, endpoint_create, endpoint_revoke, futex_wait, futex_wake, handle_close,
-    handle_duplicate, handle_info, info_word, interrupt_ack, interrupt_bind, interrupt_create,
-    interrupt_msi_message, interrupt_trigger, interrupt_trigger_at_rest, interrupt_trigger_stuck,
-    memory_create, memory_derive, memory_map, memory_physical, memory_protect, memory_unmap,
-    message_info, notification_bind, notification_create, notify, object_destroy, process_create,
-    process_exit, process_grant, process_kill, process_set_budget, process_start, process_status,
-    receive, reply, reply_receive, syscall, system_direct_switches, system_interrupt_counts,
-    system_stats, thread_create, thread_exit, thread_set_tls, thread_yield, wait,
+    PROCESS_DEAD, PROCESS_RUNNING, Rights, Syscall, THREAD_SPEC_VERSION, ThreadSpec, USER_END,
+    call, clock_now, debug_write, endpoint_create, endpoint_revoke, futex_wait, futex_wake,
+    handle_close, handle_duplicate, handle_info, info_word, interrupt_ack, interrupt_bind,
+    interrupt_create, interrupt_msi_message, interrupt_trigger, interrupt_trigger_at_rest,
+    interrupt_trigger_stuck, memory_create, memory_derive, memory_map, memory_physical,
+    memory_protect, memory_unmap, message_info, notification_bind, notification_create, notify,
+    object_destroy, process_create, process_exit, process_grant, process_kill, process_set_budget,
+    process_start, process_status, receive, reply, reply_receive, syscall, system_direct_switches,
+    system_interrupt_counts, system_stats, thread_create, thread_exit, thread_set_tls,
+    thread_yield, wait,
 };
 
 /// Marque d'un programme de test (`xtask`, `TEST_BUILD_MARKER`) :
@@ -2384,6 +2385,7 @@ fn messages_phase() {
     revoke_check(image, ended);
     fast_check(image, ended);
     window_check(image, ended);
+    uaf_check(image, ended);
     for s in image.iter().filter(|s| s.mem != 0) {
         let _ = handle_close(s.mem);
     }
@@ -2844,6 +2846,121 @@ fn window_check(image: &[Segment], ended: u64) {
         let _ = handle_close(h);
     }
     say(b"window: buffer outside its window refused\n");
+}
+
+/// Bit de fin de l'enfant de `uaf:`.
+const END_UAF: u64 = 1 << 10;
+/// Essais de `uaf:` : un battement peut démonter l'enfant avant l'appel.
+const UAF_TRIES: u32 = 50;
+/// Objets neufs créés après l'attaque de `uaf:`.
+const UAF_FRESH: usize = 16;
+/// Tampon de messages du fil initial d'`init` (pour `uaf:`).
+static MESSAGES: AtomicU64 = AtomicU64::new(0);
+
+/// Enfant de `uaf:` : le fil 0 attend en `receive` et n'est jamais servi
+/// (il reste en file quand `init` tue le processus) ; le fil 1 ferme la
+/// seule poignée `RECEIVE` de l'`Endpoint`, puis cède sans fin.
+extern "C" fn dying_receiver(arg: u64) -> ! {
+    let (h, thread) = (arg & 0xFFFF_FFFF, arg >> 32);
+    if thread == 0 {
+        let _ = receive(h, u64::MAX);
+        fail(b"uaf: FAILED (the dying receiver ran again)\n");
+    }
+    for _ in 0..3 {
+        thread_yield();
+    }
+    let _ = handle_close(h);
+    loop {
+        thread_yield();
+    }
+}
+
+/// `uaf:` (relecture de 0.6.2 à 0.6.9, C1) : l'attaque d'un processus
+/// sans privilège contre l'`Endpoint`. Un enfant a un receveur en file et
+/// a fermé sa poignée `RECEIVE` ; `init` le tue (`process_kill` : le
+/// démontage est différé, le receveur reste en file) et appelle aussitôt
+/// en déplaçant dans le message **sa propre poignée, la dernière** : livrée
+/// à un mourant, elle est fermée, et plus rien ne tient l'objet que
+/// l'appelant qui attend sa réponse. Il doit le tenir jusqu'à sa sortie
+/// (`PeerClosed` quand le démontage atteint le receveur). Un noyau qui
+/// rend l'enregistrement avant écrit dans de la mémoire libérée puis le
+/// rend deux fois : deux objets neufs partageraient alors la même case —
+/// ici seize notifications neuves gardent chacune son seul bit.
+fn uaf_check(image: &[Segment], ended: u64) {
+    let bad = |why: &[u8]| -> ! {
+        say(b"uaf: FAILED ");
+        fail(why)
+    };
+    let messages = MESSAGES.load(Ordering::SeqCst);
+    for _ in 0..UAF_TRIES {
+        let ep = endpoint_create().unwrap_or_else(|_| bad(b"(endpoint)\n"));
+        let run = ChildRun {
+            entry: dying_receiver,
+            band: 0,
+            ep,
+            rights: Rights::RECEIVE,
+            threads: 2,
+        };
+        let (child, owned) = message_child(image, ended, END_UAF, run);
+        // `init` ne garde qu'une poignée sans `RECEIVE` : la seule de
+        // l'`Endpoint` une fois celle de l'enfant fermée.
+        let rights = Rights::SEND | Rights::TRANSFER | Rights::DUPLICATE;
+        let send = handle_duplicate(ep, u64::from(rights.bits()), 0, 0)
+            .unwrap_or_else(|_| bad(b"(duplicate)\n"));
+        if handle_close(ep).is_err() {
+            bad(b"(close)\n");
+        }
+        let ep = send;
+        // Même bande : chaque `thread_yield` donne un tour à chaque fil de
+        // l'enfant ; après dix, le fil 0 attend et le fil 1 a fermé.
+        for _ in 0..10 {
+            thread_yield();
+        }
+        if process_status(child).map(|s| s.state & 0xFF) != Ok(PROCESS_RUNNING)
+            || process_kill(child).is_err()
+        {
+            bad(b"(kill)\n");
+        }
+        // SAFETY: tampon de messages du fil initial (une page inscriptible
+        // projetée par le noyau) : première poignée à déplacer et son
+        // masque (0 : droits gardés), mots alignés dans la page.
+        unsafe {
+            ((messages + 256) as *mut u32).write_volatile(ep as u32);
+            ((messages + 272) as *mut u16).write_volatile(0);
+        }
+        let reply = call(ep, msg_info(0, 1), [0; 4]).map(|_| ());
+        let moved = handle_info(ep, 0) == Err(Error::InvalidHandle);
+        let deadline = clock_now(0).unwrap_or(0) + 2_000_000_000;
+        while wait(ended, deadline).unwrap_or_else(|_| bad(b"(child end)\n")) & END_UAF == 0 {}
+        close_owned(&owned);
+        if !moved {
+            // Le fil 0 n'attendait pas encore, ou le fil 1 n'avait pas
+            // fermé : `PeerClosed` immédiat, rien n'est parti ; on
+            // recommence.
+            let _ = handle_close(ep);
+            continue;
+        }
+        if reply != Err(Error::PeerClosed) {
+            bad(b"(the call to a dying receiver did not end with PeerClosed)\n");
+        }
+        let mut fresh = [0u64; UAF_FRESH];
+        for f in &mut fresh {
+            *f = notification_create().unwrap_or_else(|_| bad(b"(fresh objects)\n"));
+        }
+        for (i, &f) in fresh.iter().enumerate() {
+            if notify(f, 1 << i).is_err() {
+                bad(b"(notify)\n");
+            }
+        }
+        for (i, &f) in fresh.iter().enumerate() {
+            if wait(f, 0) != Ok(1 << i) || handle_close(f).is_err() {
+                bad(b"(a freed record was given to two objects)\n");
+            }
+        }
+        say(b"uaf: last endpoint handle moved to a dying receiver, record held by the waiting caller\n");
+        return;
+    }
+    bad(b"(never reached a dying receiver)\n")
 }
 
 /// Ferme les poignées rendues par [`message_child`] (0 : aucune).
@@ -3920,6 +4037,7 @@ fn framebuffer_phase(size: u64, layout: u64) {
 extern "C" fn basalte_main(arg: u64, messages: u64, fb_size: u64, _rcx: u64, fb_layout: u64) -> ! {
     say(b"init: started\n");
     messages_check(messages);
+    MESSAGES.store(messages, Ordering::SeqCst);
     cpu_time_check();
     // Octet bas : la phase ; bits 8 à 10 : protections actives (banc).
     let (arg, protections) = (arg & 0xFF, arg >> 8);

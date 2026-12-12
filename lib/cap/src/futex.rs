@@ -89,7 +89,7 @@ impl<M: Machine> Kernel<M> {
     /// erreur) ; il diffère de `valeur`, ou l'échéance est 0 :
     /// `WouldBlock`. Sinon le parcours du seau : partiel, l'appel rend
     /// [`FUTEX_AGAIN`] sans attendre ; fini, l'attente à faire
-    /// ([`Kernel::thread_block`]), la page des seaux prise au besoin
+    /// ([`Kernel::block_current`]), la page des seaux prise au besoin
     /// (`QuotaExceeded`, `OutOfMemory`). Un fil réveillé par `futex_wake`
     /// rend 0, un fil échu `TimedOut`.
     pub fn sys_futex_wait(
