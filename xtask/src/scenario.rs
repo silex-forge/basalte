@@ -618,6 +618,9 @@ pub const ACPI_RO_LINE: &str =
 /// Lignes d'`init` qui surveille ses services (0.6.28).
 pub const PONG_CRASHED: &str = "init: pong crashed, restarting";
 pub const GIVING_UP: &str = "failed, giving up";
+/// Ligne d'`init` quand `pong` est sorti de lui-même avec un code non nul
+/// (scénario `services`, deuxième arrêt).
+pub const PONG_EXITED: &str = "init: pong exited (7), restarting";
 /// Ligne du noyau quand le journal est remis à `init` (0.6.21).
 pub const DMESG_READABLE: &str = "dmesg: readable by init at index 8 (64 KiB)";
 /// Fin de la ligne de la sonde `dmesg-ro` de l'`init` de test (0.6.21) :
@@ -2182,6 +2185,32 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
             wall: None,
         },
         Scenario {
+            name: "acpi-usable",
+            purpose: "une table ACPI que le noyau garde (la MADT, simulée) dans la mémoire distribuable : refusée par une panique qui donne son adresse, avant que l'allocateur de trames ne puisse la distribuer",
+            kernel_features: &["selftest-acpi-usable"],
+            boot_features: &[],
+            kernel_image: KernelImage::Built,
+            expects: vec![
+                contains(TRAPS_OK),
+                Expect::AllOf(vec![
+                    "panic: acpi: table at 0x".to_string(),
+                    " lies in usable memory".to_string(),
+                ]),
+            ],
+            exit_code: Some(EXIT_FAILURE),
+            forbids_before_input: &[],
+            forbids: vec!["FAILED", "apic: ", "init:"],
+            input: vec![],
+            max_count: &[],
+            memory_mib: MEMORY_MIB,
+            cpu_flags: &[],
+            slow: false,
+            serial: false,
+            timeout: None,
+            screen: None,
+            wall: None,
+        },
+        Scenario {
             name: "tick-wall",
             purpose: "200 battements de la minuterie durent 2 s à l'horloge de l'hôte (base de temps juste, pas seulement cohérente avec le TSC)",
             kernel_features: &["selftest-tick-wall"],
@@ -2694,7 +2723,7 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
         },
         Scenario {
             name: "services",
-            purpose: "la suite de démarrage de la conception (6.1) : init lance pong et ping d'après le manifeste, ping appelle, pong répond puis plante, init le relance sans recâbler et le second appel de ping aboutit par la même poignée",
+            purpose: "la suite de démarrage de la conception (6.1) : init lance pong et ping d'après le manifeste, ping appelle, pong répond puis plante (écriture dans ses relocalisations remises en lecture seule), init le relance sans recâbler et le deuxième appel de ping aboutit par la même poignée ; pong relancé répond puis sort avec le code 7, init le relance encore et le troisième appel aboutit",
             kernel_features: &[],
             boot_features: &[],
             kernel_image: KernelImage::Services,
@@ -2707,13 +2736,16 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
                 contains(PONG_CRASHED),
                 contains("pong: started (restart 1)"),
                 contains("pong: received 3, replying 4"),
+                contains(PONG_EXITED),
+                contains("pong: started (restart 2)"),
+                contains("pong: received 5, replying 6"),
                 contains(ALL_PASSED),
             ],
             exit_code: Some(EXIT_SUCCESS),
             forbids_before_input: &[],
             forbids: vec!["panic:", "FAILED", GIVING_UP, "init: check", "not started"],
             input: vec![],
-            max_count: &[(PONG_CRASHED, 1)],
+            max_count: &[(PONG_CRASHED, 1), (PONG_EXITED, 1)],
             memory_mib: MEMORY_MIB,
             cpu_flags: &[],
             slow: false,
@@ -3809,7 +3841,7 @@ mod tests {
     fn the_whole_suite_builds_each_distinct_variant_once() {
         let all = variants(&scenarios("1.2.3"));
         let count = |package| all.iter().filter(|v| v.package == package).count();
-        assert_eq!(count(Package::Kernel), 43);
+        assert_eq!(count(Package::Kernel), 44);
         assert_eq!(count(Package::Boot), 6);
     }
 
@@ -3849,6 +3881,7 @@ mod tests {
                 "seal-alias",
                 "acpi-reserved",
                 "acpi-skip",
+                "acpi-usable",
                 "tick-wall",
                 "budget",
                 "budget-kpti",

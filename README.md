@@ -22,7 +22,7 @@ bureau, réseau) sont décrites dans le dépôt Silex, `docs/design/`. Le
 système démarré reste nommé Silex : menu de démarrage, dossier `\silex\`
 de la partition EFI, bannière du noyau sur le port série.
 
-**État : 0.6.30 — jalon 1.7 (`init`) en cours.** Les six premiers jalons du noyau sont
+**État : 0.6.31 — jalon 1.7 (`init`) en cours.** Les six premiers jalons du noyau sont
 faits : démarrage (1.1), mémoire du noyau (1.2), exceptions, interruptions
 et minuterie (1.3), objets et capacités (1.4), processus et ordonnanceur
 (1.5), relus à la version 0.5.4, et **messages** (1.6, clos en 0.6.0 ; ses
@@ -192,7 +192,7 @@ faudra le remappage des interruptions (IOMMU), prévu avec les pilotes.
   `ipc-bench` (1 502 ns par aller-retour, 6 ns par poignée révoquée).
 - **Vérification automatique** : `cargo xtask check` enchaîne formatage,
   clippy, tests sur l'hôte, vérification du manuel, Miri et
-  64 scénarios QEMU qui démarrent réellement le noyau et lisent sa sortie
+  65 scénarios QEMU qui démarrent réellement le noyau et lisent sa sortie
   série ; quatre capturent aussi l'écran et le relisent avec la police du
   noyau
   série, avec le chargeur Galet à la révision de `galet.rev`.
@@ -246,7 +246,7 @@ passed` quand elles ont fini avec le code 0, et les bilans du noyau :
 BdsDxe: loading Boot0002 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
 BdsDxe: starting Boot0002 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
 boot: test kernel
-silex 0.6.30
+silex 0.6.31
 screen: 1280x800, 106 columns by 50 rows, kernel lines until init starts (buffer at 0x80000000)
 dmesg: not preserved (no region from the loader)
 start: dropping the firmware's lower half

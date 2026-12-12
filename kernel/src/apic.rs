@@ -135,8 +135,11 @@ pub fn table_ranges() -> [TableRange; 4] {
 /// `acpi: table at <adresse> lies in usable memory` sinon.
 pub fn check_tables_kept(regions: &[MemoryRegion]) {
     let ranges = (*TABLE_RANGES.lock()).unwrap_or_else(|| panic!("acpi: tables not walked"));
-    for range in ranges {
-        if overlaps_usable(regions, range.addr, range.len) {
+    for (rank, range) in ranges.into_iter().enumerate() {
+        // Scénario `acpi-usable` : la MADT (rang 2) est tenue pour de la
+        // mémoire distribuable, comme le ferait une carte qui la range mal.
+        let simulated = cfg!(feature = "selftest-acpi-usable") && rank == 2;
+        if simulated || overlaps_usable(regions, range.addr, range.len) {
             panic!("acpi: table at {:#x} lies in usable memory", range.addr);
         }
     }

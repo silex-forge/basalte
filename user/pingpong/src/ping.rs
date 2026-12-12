@@ -1,7 +1,8 @@
 //! `ping` (jalon 1.7) : client de `pong`, service `role = check`. Il
-//! appelle deux fois par la même poignée `SEND` (indice 2, donnée par
-//! `init` d'après le manifeste) : le second appel part pendant que `pong`
-//! plante et aboutit chez le `pong` relancé — la relance ne recâble rien.
+//! appelle trois fois par la même poignée `SEND` (indice 2, donnée par
+//! `init` d'après le manifeste) : le deuxième appel part pendant que
+//! `pong` plante, le troisième pendant qu'il sort avec un code non nul ;
+//! chacun aboutit chez le `pong` relancé — la relance ne recâble rien.
 //! Avec `restart-limit`, `pong` ne répond jamais : l'appel doit finir en
 //! `PeerClosed` quand `init` abandonne et ferme l'`Endpoint`.
 #![no_std]
@@ -53,6 +54,11 @@ extern "C" fn basalte_main(_word: u64) -> ! {
     // relancé, par la même poignée.
     if ask(3) != Ok(4) {
         fail(b"ping: FAILED (second call, after the restart)\n");
+    }
+    // `pong` relancé sort avec un code non nul après cette réponse : le
+    // troisième appel attend le `pong` relancé une seconde fois.
+    if ask(5) != Ok(6) {
+        fail(b"ping: FAILED (third call, after the second restart)\n");
     }
     process_exit(0)
 }

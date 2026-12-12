@@ -80,6 +80,10 @@ selftest-seal-alias = ["test-build"]
 # sautée et dite (`acpi: table at <adresse> skipped (in usable memory)`),
 # absente de la copie d'`init`, démarrage poursuivi.
 selftest-acpi-skip = ["test-build"]
+# La MADT est tenue pour de la mémoire distribuable par le contrôle des
+# tables gardées (scénario `acpi-usable`) : panique `acpi: table at
+# <adresse> lies in usable memory`.
+selftest-acpi-usable = ["test-build"]
 # `init` reçoit `rdi` = 1 (scénario `budget`) : l'`init` de test n'éprouve
 # que les budgets de processeur (une sonde à 20 ms par 100 ms pendant 1 s).
 selftest-budget = ["test-build"]

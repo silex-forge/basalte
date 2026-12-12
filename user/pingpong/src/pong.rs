@@ -1,8 +1,11 @@
 //! `pong` (jalon 1.7) : serveur de `ping`. Il reçoit sur son `Endpoint`
 //! (indice 2, `RECEIVE` seul, donné par `init`), répond la valeur reçue
 //! plus un, et **plante juste après sa première réponse** quand il n'a
-//! jamais été relancé (mot de départ : zéro relance) ; relancé, il sert
-//! pour toujours. Avec `restart-limit`, il plante à chaque démarrage,
+//! jamais été relancé (mot de départ : zéro relance) ; relancé une fois,
+//! il **sort avec le code 7** après sa première réponse ; relancé deux
+//! fois, il sert pour toujours. Il plante en écrivant dans ses propres
+//! relocalisations, qu'`init` a remises en lecture seule : si l'écriture
+//! passe, il le dit (`FAILED`). Avec `restart-limit`, il plante à chaque démarrage,
 //! avant de recevoir.
 #![no_std]
 #![no_main]
@@ -56,11 +59,28 @@ fn say_numbers(parts: &[(&[u8], u64)], end: &[u8]) {
     say(&buf[..at + end.len()]);
 }
 
-/// Faute voulue : écriture à l'adresse 8, jamais projetée.
+/// Code de sortie du `pong` relancé une fois : non nul, `init` le relance.
+const EXIT_CODE: u64 = 7;
+
+/// Cible de [`RELOCATED`] : son adresse n'est connue qu'au chargement.
+static TARGET: u8 = 0;
+
+/// Un pointeur à reloger : l'éditeur de liens le range dans la partie des
+/// données qu'`init` remet en lecture seule une fois les relocalisations
+/// appliquées (`PT_GNU_RELRO`).
+#[used]
+static RELOCATED: [&u8; 1] = [&TARGET];
+
+/// Faute voulue : écriture dans [`RELOCATED`], en lecture seule depuis le
+/// chargement. Si elle passe, `init` a oublié de reprotéger : dit, et
+/// sortie en échec.
 fn crash() -> ! {
-    // SAFETY: aucune : l'écriture faute, le noyau tue le processus
-    // (c'est le but) ; rien ne s'exécute après.
-    unsafe { core::ptr::without_provenance_mut::<u64>(8).write_volatile(0) };
+    let relocated = (&raw const RELOCATED).cast_mut().cast::<u64>();
+    // SAFETY: aucune : la page est en lecture seule, l'écriture faute et
+    // le noyau tue le processus (c'est le but). Si elle ne faute pas, rien
+    // ne relit `RELOCATED` : le processus sort aussitôt.
+    unsafe { relocated.write_volatile(0) };
+    say(b"pong: FAILED (wrote into its read-only relocations)\n");
     process_exit(1)
 }
 
@@ -89,8 +109,12 @@ extern "C" fn basalte_main(word: u64) -> ! {
             process_exit(1)
         }
         served += 1;
-        if start.restarts == 0 && served == 1 {
-            crash()
+        if served == 1 {
+            match start.restarts {
+                0 => crash(),
+                1 => process_exit(EXIT_CODE),
+                _ => {}
+            }
         }
     }
 }

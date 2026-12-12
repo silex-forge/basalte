@@ -220,10 +220,14 @@ performance, et `init` ne fait presque rien une fois le système lancé.
     aussi son `Endpoint` (sans cela ses appelants attendraient toujours) ;
   - horloge illisible : pas de relance (abandon), jamais de boucle sans
     borne ;
-  - **non prouvé** : la ligne `init: <service> exited (<code>),
-    restarting` (aucun scénario ne fait sortir un service relançable avec
-    un code non nul) ; la remise en lecture seule du RELRO d'un service
-    (le plan l'attendait de la faute de `pong`, qui faute ailleurs).
+  - **prouvé depuis 0.6.31** (non prouvé en 0.6.28) : la ligne `init:
+    <service> exited (<code>), restarting` — `pong` relancé une fois sort
+    avec le code 7 après sa première réponse, `init` le relance et le
+    troisième appel de `ping` aboutit ; la remise en lecture seule du
+    RELRO d'un service — `pong` plante en écrivant dans un pointeur
+    relogé de ses propres données : si `init` oublie de reprotéger,
+    l'écriture passe, `pong` le dit et le scénario échoue (mutation
+    tuée).
 - **Écarts de la tâche 3 (0.6.25)** :
   - **bloc de départ** : un fil créé par `thread_create` ne reçoit que
     `rdi`, et la géométrie du tampon d'écran (E4) ne tient pas dans le mot
@@ -256,7 +260,8 @@ performance, et `init` ne fait presque rien une fois le système lancé.
     (`init: <service> ended`) ;
   - **non prouvé à cette tâche** : la remise en lecture seule du RELRO
     d'un service (mutant survivant : aucune sonde n'écrit dans son RELRO) ;
-    prouvé à la tâche 5 par la faute de `pong`.
+    prouvé en 0.6.31 par la faute de `pong` (voir les écarts des tâches 4
+    et 5).
 - **Écarts de la tâche 2 (0.6.9)** :
   - **mot de départ** : `rsi` vaut 0 pour un fil créé par `thread_create`
     (seul `init` reçoit son tampon de messages dans `rsi`) ; tout tient

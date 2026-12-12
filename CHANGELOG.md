@@ -6,6 +6,36 @@
 > variables `SILEX_*` et l'archive `silex-<version>-esp.tar.gz`, devenues
 > `basalte-*`, `BASALTE_*` et `basalte-<version>-esp.tar.gz`.
 
+## 0.6.31 — 2026-12-12 · « dettes du jalon 1.7 : trois preuves »
+
+Trois points laissés « non prouvé » par les tâches 3 à 5, fermés par des
+scénarios ; aucun comportement du noyau ni d'`init` ne change.
+
+- **Sortie avec un code non nul, puis relance.** `pong` relancé une fois
+  sort avec le code 7 après sa première réponse ; `init` écrit `init:
+  pong exited (7), restarting`, le relance, et `ping` — qui appelle
+  maintenant trois fois par la même poignée — reçoit sa troisième
+  réponse du `pong` relancé deux fois. Le scénario `services` l'exige
+  (ligne vue rouge avant le changement de `pong`).
+- **Remise en lecture seule des relocalisations d'un service.** `pong`
+  ne plante plus en écrivant à l'adresse 8 mais dans un pointeur relogé
+  de ses propres données, que l'éditeur de liens range sous
+  `PT_GNU_RELRO` et qu'`init` reprotège après les relocalisations. Un
+  `init` qui oublie de reprotéger laisse passer l'écriture : `pong` dit
+  `pong: FAILED (wrote into its read-only relocations)` et le scénario
+  échoue. Le mutant « RELRO oublié », qui survivait depuis la tâche 3,
+  est tué. `restart-limit` plante de la même façon.
+- **Table ACPI gardée dans la mémoire distribuable.** Scénario
+  `acpi-usable` (65 scénarios) : noyau de test qui tient la MADT pour de
+  la mémoire `Usable` dans le contrôle des tables gardées
+  (`selftest-acpi-usable`) ; panique `acpi: table at <adresse> lies in
+  usable memory` exigée, avant toute ligne `apic:`. Vu rouge avec la
+  fonctionnalité sans effet. Le cas voisin d'une table *énumérée* en
+  mémoire distribuable, sautée sans panique, restait couvert par
+  `acpi-skip`. Dans les deux cas la carte mémoire fautive est simulée
+  dans le noyau de test : QEMU et OVMF n'en produisent pas.
+- Plan du jalon 1.7 et manuel du développeur à jour.
+
 ## 0.6.30 — 2026-12-12 · « plus d'attente sans borne »
 
 Sur matériel réel le noyau se fige encore sans dire où. Chaque attente
