@@ -6,6 +6,25 @@
 > variables `SILEX_*` et l'archive `silex-<version>-esp.tar.gz`, devenues
 > `basalte-*`, `BASALTE_*` et `basalte-<version>-esp.tar.gz`.
 
+## 0.6.16 — 2026-12-12 · « Graine de Miri du test différentiel »
+
+Correctif de test, aucun changement du noyau.
+
+- La porte complète de 0.6.14 était **rouge sur une étape**,
+  `miri-cap-fastpath` : `the_fast_path_leaves_every_state_as_the_slow_path_does`
+  exige sous Miri au moins douze passages directs dans une séquence de 200
+  pas, et n'en comptait plus que quatre. Cause : depuis 0.6.14 le mot
+  d'acceptation ne vaut que pour un message, les transferts de poignées de
+  la séquence aléatoire sont donc plus souvent refusés. Le chemin rapide
+  et le chemin lent restent identiques, état pour état ; seule la
+  couverture de la graine avait baissé.
+- Graine rechoisie par `pick_miri_seeds` (6 000 graines essayées) : 2655,
+  dix passages directs, seuil à dix. Le seuil de l'hôte (900 passages sur
+  128 graines) était tenu et ne change pas.
+- 0.6.14 et 0.6.15 n'ont jamais été poussées seules : les trois versions
+  partent ensemble, la porte complète et l'intégration continue portent
+  sur celle-ci.
+
 ## 0.6.15 — 2026-12-12 · « Protocole du journal préservé »
 
 Contrat de démarrage en version 11 : de quoi retrouver le journal du noyau

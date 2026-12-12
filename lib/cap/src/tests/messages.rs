@@ -2542,9 +2542,13 @@ fn the_fast_path_leaves_every_state_as_the_slow_path_does() {
 const DIFF_SEEDS: u64 = 128;
 /// Séquence de Miri du test différentiel (choisie sur l'hôte), sa longueur
 /// et le nombre de passages directs qu'elle porte au moins.
-const DIFF_MIRI_SEED: u64 = 4746;
+// Rechoisie en 0.6.16 : depuis 0.6.14 le mot d'acceptation ne vaut que
+// pour un message, les transferts de poignées de la séquence sont plus
+// souvent refusés et la graine d'avant (4746) ne portait plus que quatre
+// passages directs. La meilleure des 6 000 graines en porte dix.
+const DIFF_MIRI_SEED: u64 = 2655;
 const DIFF_MIRI_STEPS: usize = 200;
-const DIFF_MIRI_DIRECT: u64 = 12;
+const DIFF_MIRI_DIRECT: u64 = 10;
 
 /// Choix des graines de Miri (lancé à la main sur l'hôte :
 /// `cargo test -p basalte-cap --lib pick_miri_seeds -- --ignored
