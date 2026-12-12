@@ -477,6 +477,10 @@ pub const BUFFER_DEADLINE: u64 = 280;
 /// message qui en porte plus échoue chez son émetteur (`AccessDenied`),
 /// rien n'est déplacé (relecture finale du jalon 1.6, M3 : un client ne
 /// remplit plus la table d'un serveur qui n'attend aucune poignée).
+/// Le noyau remet le mot à 0 à chaque message livré au fil, avec ou sans
+/// poignée (depuis 0.6.14 ; de 0.6.4 à 0.6.13 il restait posé, contre ce
+/// texte) : qui attend des poignées l'écrit avant chaque réception. Un
+/// message refusé et un réveil par la notification liée le laissent.
 pub const BUFFER_ACCEPT: u64 = 288;
 pub const BUFFER_RUNTIME: u64 = 296;
 

@@ -346,3 +346,125 @@ fn e2_an_unprivileged_feeder_keeps_the_fast_path_off_for_the_whole_core() {
          battement d'un tiers"
     );
 }
+
+/// m1 — `BUFFER_ACCEPT` vaut pour le prochain message reçu, pas au-delà.
+/// Preuve du relecteur (`m_accept_is_sticky_not_for_the_next_message_only`,
+/// rouge avant 0.6.14 : « set once to 1, 3 messages with a handle
+/// delivered »), reprise avec sa mise en place, sa boucle et son compte ;
+/// seule adaptation : le deuxième et le troisième appel, maintenant
+/// refusés à la réception (`Received::Again`), réveillent l'appelant avec
+/// `AccessDenied`, sa poignée lui reste.
+#[test]
+fn m1_accept_is_for_the_next_message_only() {
+    use super::messages::{accept, call_blocks, pick_one};
+    use crate::message::Received;
+    let mut k = kernel(2048);
+    let root = k.root();
+    let (ep, _) = endpoint(&mut k, &root);
+    let (server, sframe) = buffered(&mut k, &root, ME);
+    let (client, cframe) = buffered(&mut k, &root, ME);
+    while let Some(t) = k.thread_pick(0) {
+        if t.0 != server.0 && t.0 != client.0 {
+            k.thread_finished(t);
+        }
+    }
+    accept(&mut k, sframe, 1);
+    let mut client = client;
+    let mut delivered = 0;
+    for _ in 0..3 {
+        let n = k.sys_notification_create(&root).unwrap();
+        put_handles(&mut k, cframe, &[n], &[0]);
+        call_blocks(&mut k, &root, client, ep, msg(info(0, 1), 1));
+        match k.sys_receive(&root, 0, &server, ep, NO_DEADLINE) {
+            Ok(Received::Message { .. }) => {
+                delivered += 1;
+                assert_eq!(k.r(sframe + basalte_abi::BUFFER_ACCEPT), 0, "mot consommé");
+                k.sys_reply(&root, 0, &server, msg(info(0, 0), 2)).unwrap();
+                let (c, _) = pick_one(&mut k);
+                client = c;
+            }
+            Ok(Received::Again) => {
+                let (c, r) = pick_one(&mut k);
+                client = c;
+                assert_eq!(r.map(|r| r.0), Some(Error::AccessDenied.code()));
+                assert!(k.lookup(&root, n).is_ok(), "la poignée refusée reste");
+            }
+            other => panic!("receive : {other:?}"),
+        }
+    }
+    println!("ACCEPT: set once to 1, {delivered} messages with a handle delivered");
+    assert_eq!(
+        delivered, 1,
+        "BUFFER_ACCEPT vaut au-delà du prochain message"
+    );
+}
+
+/// m1, les autres sens : un message sans poignée consomme aussi le mot
+/// (c'est « le prochain message », pas « le prochain qui porte des
+/// poignées »), la réponse à un `call` de même ; un message refusé ne le
+/// consomme pas.
+#[test]
+fn m1_any_delivered_message_spends_the_accept_word_and_a_refused_one_does_not() {
+    use super::messages::{accept, call_blocks, pick_one};
+    use crate::message::Received;
+    let mut k = kernel(2048);
+    let root = k.root();
+    let (ep, _) = endpoint(&mut k, &root);
+    let (server, sframe) = buffered(&mut k, &root, ME);
+    let (client, cframe) = buffered(&mut k, &root, ME);
+    while let Some(t) = k.thread_pick(0) {
+        if t.0 != server.0 && t.0 != client.0 {
+            k.thread_finished(t);
+        }
+    }
+    let word = |k: &Kernel<TestMachine>, f: u64| k.r(f + basalte_abi::BUFFER_ACCEPT);
+    // Refusé (deux poignées, une acceptée) : le mot reste.
+    accept(&mut k, sframe, 1);
+    let a = k.sys_notification_create(&root).unwrap();
+    let b = k.sys_notification_create(&root).unwrap();
+    put_handles(&mut k, cframe, &[a, b], &[0, 0]);
+    call_blocks(&mut k, &root, client, ep, msg(info(0, 2), 1));
+    assert!(matches!(
+        k.sys_receive(&root, 0, &server, ep, NO_DEADLINE),
+        Ok(Received::Again)
+    ));
+    assert_eq!(word(&k, sframe), 1);
+    let (client, r) = pick_one(&mut k);
+    assert_eq!(r.map(|r| r.0), Some(Error::AccessDenied.code()));
+    // Message sans poignée, livré : le mot du serveur est consommé.
+    accept(&mut k, cframe, 4);
+    call_blocks(&mut k, &root, client, ep, msg(info(0, 0), 1));
+    assert!(matches!(
+        k.sys_receive(&root, 0, &server, ep, NO_DEADLINE),
+        Ok(Received::Message { .. })
+    ));
+    assert_eq!(word(&k, sframe), 0);
+    // La réponse, livrée à l'appelant : son mot est consommé aussi.
+    assert_eq!(word(&k, cframe), 4);
+    k.sys_reply(&root, 0, &server, msg(info(0, 0), 2)).unwrap();
+    assert_eq!(word(&k, cframe), 0);
+    let _ = pick_one(&mut k);
+}
+
+/// m4 — un receveur mourant ne refuse rien, quel que soit son
+/// `BUFFER_ACCEPT` (garde sans test à la relecture : inverser les deux
+/// contrôles de `deliver` ne faisait échouer aucun test). Il n'installe
+/// rien : la poignée déplacée quitte l'émetteur et l'appel part, pour
+/// finir en `PeerClosed`.
+#[test]
+fn m4_a_dying_receiver_refuses_nothing_whatever_its_accept_word() {
+    for accept in [0, 1, 4] {
+        let (mut k, root, client, ep, _obj, server, _child) = c1_setup();
+        let frame = k.r(server + T_MSG_FRAME);
+        k.w(frame + basalte_abi::BUFFER_ACCEPT, accept);
+        let b = k
+            .sys_call(&root, 0, &client, ep, msg(info(0, 1), 10))
+            .unwrap_or_else(|e| panic!("accept {accept} : refusé par un mourant ({e:?})"));
+        assert_eq!(
+            k.lookup(&root, ep).err(),
+            Some(Error::InvalidHandle),
+            "accept {accept} : la poignée a quitté l'émetteur"
+        );
+        k.thread_block(0, client, b);
+    }
+}

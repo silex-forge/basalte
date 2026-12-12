@@ -520,14 +520,14 @@ impl Manifest {
     /// `account` moins les quotas fixes et [`INIT_MARGIN_PAGES`], partagé
     /// selon les pourcentages.
     pub fn rest_pages(&self, account: u64) -> [u64; MAX_SERVICES] {
-        let fixed: u64 = self
-            .services()
-            .iter()
-            .map(|s| match s.quota {
-                Quota::Pages(p) => p,
-                Quota::Rest(_) => 0,
-            })
-            .sum();
+        // Somme saturée, comme dans `validate` (relecture de 0.6.2 à
+        // 0.6.9, m2) : `read` accepte des quotas dont la somme dépasse
+        // 2^64 ; elle paniquait ici en développement et bouclait en
+        // profil optimisé, les parts calculées sur un total faux.
+        let fixed = self.services().iter().fold(0u64, |sum, s| match s.quota {
+            Quota::Pages(p) => sum.saturating_add(p),
+            Quota::Rest(_) => sum,
+        });
         let left = account
             .saturating_sub(fixed)
             .saturating_sub(INIT_MARGIN_PAGES);

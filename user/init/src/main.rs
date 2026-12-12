@@ -21,16 +21,17 @@ use basalte_sys::{
     EXIT_PANIC, Error, INFO_NOTIFICATION, INIT_ACPI_TABLES, INIT_DMA_ARENA, INIT_FRAMEBUFFER,
     INIT_INTERRUPT_ROOT, INIT_SELF, MAX_MAP_PAGES, Message, ObjectType, PROCESS_CREATED,
     PROCESS_DEAD, PROCESS_RUNNING, Rights, Syscall, THREAD_SPEC_VERSION, ThreadSpec, USER_END,
-    call, clock_now, debug_write, endpoint_create, endpoint_revoke, futex_wait, futex_wake,
-    handle_close, handle_duplicate, handle_info, info_word, interrupt_ack, interrupt_bind,
-    interrupt_create, interrupt_msi_message, interrupt_trigger, interrupt_trigger_at_rest,
-    interrupt_trigger_stuck, interrupt_trigger_vector, memory_create, memory_derive, memory_map,
-    memory_physical, memory_protect, memory_unmap, message_info, notification_bind,
-    notification_create, notify, object_destroy, process_create, process_exit, process_grant,
-    process_kill, process_set_budget, process_start, process_status, receive, reply, reply_receive,
-    syscall, system_direct_switches, system_interrupt_counts, system_interrupt_strays,
-    system_stats, thread_create, thread_exit, thread_set_tls, thread_yield, wait,
+    clock_now, debug_write, endpoint_create, endpoint_revoke, futex_wait, futex_wake, handle_close,
+    handle_duplicate, handle_info, info_word, interrupt_ack, interrupt_bind, interrupt_create,
+    interrupt_msi_message, interrupt_trigger, interrupt_trigger_at_rest, interrupt_trigger_stuck,
+    interrupt_trigger_vector, memory_create, memory_derive, memory_map, memory_physical,
+    memory_protect, memory_unmap, message_info, notification_bind, notification_create, notify,
+    object_destroy, process_create, process_exit, process_grant, process_kill, process_set_budget,
+    process_start, process_status, reply, syscall, system_direct_switches, system_interrupt_counts,
+    system_interrupt_strays, system_stats, thread_create, thread_exit, thread_set_tls,
+    thread_yield, wait,
 };
+use basalte_sys::{call, receive, reply_receive};
 
 /// Marque d'un programme de test (`xtask`, `TEST_BUILD_MARKER`) :
 /// `cargo xtask dist` refuse une image de démarrage qui la porte (cet
@@ -1412,16 +1413,16 @@ fn messages_check(messages: u64) {
     if seen != PATTERN_C {
         fail(b"init: message buffer FAILED\n");
     }
-    // Tampon neuf : aucune poignée acceptée (M3). `init`, qui reçoit des
-    // poignées de ses enfants dans ses contrôles, en accepte quatre ; le
-    // refus par défaut est éprouvé par `pong` (ligne `transfer:`).
+    // Tampon neuf : aucune poignée acceptée (M3). Le mot ne vaut que pour
+    // un message (depuis 0.6.14) : le fil qui attend des poignées l'écrit
+    // avant chaque réception ; le refus par défaut et le mot consommé sont
+    // éprouvés par `ping` et `pong` (ligne `transfer:`).
     // SAFETY: même page, mot `BUFFER_ACCEPT` aligné, hors de la page.
     unsafe {
         let accept = (messages + BUFFER_ACCEPT) as *mut u64;
         if accept.read_volatile() != 0 {
             fail(b"init: message buffer FAILED (accepts handles when new)\n");
         }
-        accept.write_volatile(4);
     }
 }
 
@@ -2256,6 +2257,17 @@ extern "C" fn ping_main(ep: u64) -> ! {
     {
         fail(b"transfer: FAILED (a handle stayed with the sender)\n");
     }
+    // `pong` avait accepté quatre poignées pour un message : le mot est
+    // consommé (relecture de 0.6.2 à 0.6.9, m1). Une cinquième, dans un
+    // appel de plus, est refusée ici, sans réveiller `pong`, et reste.
+    let fifth = notification_create().unwrap_or_else(|_| bad());
+    buffer_write(256, &(fifth as u32).to_le_bytes());
+    buffer_write(272, &0u16.to_le_bytes());
+    if call(ep, msg_info(0, 1), [7, 0, 0, 0]).map(|_| ()) != Err(Error::AccessDenied)
+        || handle_info(fifth, 0).is_err()
+    {
+        fail(b"transfer: FAILED (accept not spent by the message it let in)\n");
+    }
     // Sens de la réponse (M3) : `ping` n'accepte encore aucune poignée ;
     // `pong` essaie de lui rendre la quatrième, refusée sans réveiller
     // `ping`, puis répond sans poignée. `ping` en accepte une ensuite et
@@ -2275,7 +2287,7 @@ extern "C" fn ping_main(ep: u64) -> ! {
     {
         fail(b"transfer: FAILED (reply handle)\n");
     }
-    say(b"transfer: 4 handles refused, then moved, rights reduced; reply handle refused, then moved\n");
+    say(b"transfer: 4 handles refused, then moved, rights reduced; a fifth refused, accept spent; reply handle refused, then moved\n");
     process_exit(0)
 }
 

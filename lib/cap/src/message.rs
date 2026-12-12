@@ -806,8 +806,8 @@ impl<M: Machine> Kernel<M> {
             .unwrap_or(0);
         let outgoing = Outgoing::read(&self.buffer_tail(src_buf));
         let dying = self.state(dst) >= PROCESS_DYING;
-        // Poignées que le receveur accepte (M3), lues une fois dans son
-        // tampon, sous le verrou : un mourant n'installe rien, il n'a rien
+        // Poignées que le receveur accepte dans ce message (M3), lues une
+        // fois dans son tampon, sous le verrou : un mourant n'installe rien, il n'a rien
         // à refuser.
         let accept = self.r(dst_buf + BUFFER_ACCEPT);
         let plan = basalte_msg::plan_transfer(
@@ -861,6 +861,11 @@ impl<M: Machine> Kernel<M> {
             word.copy_from_slice(&tail[at..at + 8]);
             self.w(dst_buf + BUFFER_HANDLES + 8 * i, u64::from_le_bytes(word));
         }
+        // Le mot vaut pour ce message seulement (relecture de 0.6.2 à
+        // 0.6.9, m1) : consommé par toute livraison, avec ou sans poignée.
+        // Un serveur ouvert pour un appel ne le reste pas pour les
+        // réponses à ses propres `call` ; un message refusé le laisse.
+        self.w(dst_buf + BUFFER_ACCEPT, 0);
         if recipient == Recipient::Waiting {
             let f = to + T_FRAME;
             self.w(f + FRAME_RSI, out.info.delivered());

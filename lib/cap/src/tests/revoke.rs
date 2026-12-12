@@ -465,6 +465,18 @@ fn no_targeted_handle_is_made_or_moved_while_a_revoke_runs() {
         k.sys_handle_duplicate(&root, ep, SEND, 3, SET_TAG),
         Err(Error::Busy)
     );
+    // m4 (relecture de 0.6.2 à 0.6.9) : la pose à un indice réservé de la
+    // racine passe par la même garde (aucune `Endpoint` n'y est posée
+    // aujourd'hui : la garde était sans test). Visée : refusée, la case
+    // reste vide et l'objet ne gagne aucune poignée.
+    let handles = k.r(obj + META);
+    assert_eq!(
+        k.insert_at(root.0, 4, obj, ObjectType::Endpoint, Rights::SEND)
+            .map(|_| ()),
+        Err(Error::Busy)
+    );
+    assert_eq!(k.lookup(&root, 4).err(), Some(Error::InvalidHandle));
+    assert_eq!(k.r(obj + META), handles);
     assert_eq!(
         k.sys_handle_duplicate(&root, server, SEND, 0, 0),
         Err(Error::Busy)

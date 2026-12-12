@@ -6,6 +6,41 @@
 > variables `SILEX_*` et l'archive `silex-<version>-esp.tar.gz`, devenues
 > `basalte-*`, `BASALTE_*` et `basalte-<version>-esp.tar.gz`.
 
+## 0.6.14 — 2026-12-12 · « Un mot d'acceptation par message »
+
+Relecture indépendante de 0.6.1 à 0.6.9, constats mineurs **m1**, **m2**
+et **m4** : les derniers ; tous les constats de cette relecture sont
+corrigés.
+
+- **m1 — `BUFFER_ACCEPT` ne vaut que pour un message.** Le manuel,
+  `basalte-abi` et l'entrée 0.6.4 disaient « dans le prochain message
+  reçu », le noyau ne remettait jamais le mot à zéro : un serveur ouvert
+  pour un appel le restait pour tous les suivants et pour les réponses à
+  ses propres `call`. Le plus sûr est retenu : `deliver` remet le mot à 0
+  à chaque message livré, avec ou sans poignée ; un message refusé et un
+  réveil par la notification liée le laissent. **Changement de
+  comportement** : qui attend des poignées écrit le mot avant chaque
+  réception. Preuve du relecteur reprise (`m1_accept_is_for_the_next_
+  message_only` : 3 messages livrés avant, 1 après), un second test pour
+  les autres sens ; sous QEMU, `ping` envoie une cinquième poignée après
+  les quatre acceptées par `pong` : refusée (ligne `transfer:` complétée
+  de `a fifth refused, accept spent`). `init` n'accepte plus aucune
+  poignée par défaut (il en acceptait quatre en permanence sans en
+  recevoir).
+- **m2 — `Manifest::rest_pages` ne déborde plus.** La somme des quotas
+  fixes est saturée, comme dans `validate` : sur un manifeste que `read`
+  accepte (réserve à 2^64 − 1, cinq quotas de 2^62 pages) elle paniquait
+  en développement et bouclait en profil optimisé, les parts `rest:`
+  calculées sur un total faux. Preuve du relecteur reprise
+  (`lib/manifest/tests/review17.rs`) et un test de la part rendue (0).
+- **m4 — deux gardes sans test.** `insert_at` refuse (`Busy`) une
+  poignée visée par une révocation par étiquette en cours, case laissée
+  vide ; un receveur mourant ne refuse rien quel que soit son
+  `BUFFER_ACCEPT` (0, 1 ou 4), la poignée quitte l'émetteur.
+- **Mutations.** 6 sur 6 tuées (mot jamais consommé, sur l'hôte et sous
+  QEMU ; mot consommé avant le refus ; somme non saturée ; pose sans
+  garde ; mourant qui refuse).
+
 ## 0.6.13 — 2026-12-12 · « La source masquée à la livraison »
 
 Relecture indépendante de 0.6.1 à 0.6.9, constats **m5** (tempête
