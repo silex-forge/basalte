@@ -6,6 +6,18 @@
 > variables `SILEX_*` et l'archive `silex-<version>-esp.tar.gz`, devenues
 > `basalte-*`, `BASALTE_*` et `basalte-<version>-esp.tar.gz`.
 
+## 0.6.27 — 2026-12-12 · « Plan du jalon 1.9 : pilotes »
+
+- **Plan seulement, aucun code** : `docs/plans/2026-12-12-basalte-jalon-1.9-pilotes.md`
+  range les exigences de Quartz (QB-1 à QB-12) : ce qui est déjà offert
+  (géométrie de l'écran, cession de l'écran, interface consommable), ce
+  qui est à faire dans ce jalon (interruptions héritées livrées par
+  notification, objet de ports d'entrée-sortie borné, attente courte),
+  ce qui attend le jalon 1.8 ou l'étape 2. Ordre retenu : finir 1.7,
+  puis 1.9, avant 1.8 — le pilote d'écran n'attend que la fin de 1.7, le
+  clavier attend les interruptions héritées puis les ports.
+- Table des jalons du README complétée.
+
 ## 0.6.26 — 2026-12-12 · « Interface consommable par un autre dépôt »
 
 Exigence QB-12 de Quartz : les pilotes, Ardoise et Jaspe se construisent
