@@ -490,6 +490,9 @@ pub const START_CONTRACT: &str = "start: reading the boot contract";
 /// Ligne d'une panique survenue pendant l'écriture d'une panique : l'écran
 /// n'est plus touché, le journal et le port série reçoivent la suite.
 pub const SCREEN_GIVEN_UP: &str = "panic: nested, screen given up";
+/// Panique du contrôle de démarrage quand la minuterie ne bat pas (scénario
+/// `no-tick`) : attente bornée à une seconde du TSC, aucun battement servi.
+pub const NO_TICK: &str = "panic: timer: no tick after 1000000 us (0 of 10 served at 1000 Hz)";
 /// Ligne du noyau de test `selftest-panic-hold` : la panique est écrite,
 /// il attend un octet sur le port série avant d'arrêter QEMU.
 pub const PANIC_HOLD: &str = "panic-hold: waiting";
@@ -2411,6 +2414,26 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
             wall: None,
         },
         Scenario {
+            name: "no-tick",
+            purpose: "minuterie de l'APIC local muette (entrée masquée par le noyau de test) : l'attente des battements du contrôle de démarrage est bornée par le TSC et finit en panique lisible au bout d'une seconde, au lieu de figer le noyau dans hlt",
+            kernel_features: &["selftest-no-tick"],
+            boot_features: &[],
+            kernel_image: KernelImage::Built,
+            expects: vec![contains("apic: "), contains(NO_TICK)],
+            exit_code: Some(EXIT_FAILURE),
+            forbids_before_input: &[],
+            forbids: vec!["FAILED", "ticks at", "caps: ok"],
+            input: vec![],
+            max_count: &[],
+            memory_mib: MEMORY_MIB,
+            cpu_flags: &[],
+            slow: false,
+            serial: false,
+            timeout: None,
+            screen: None,
+            wall: None,
+        },
+        Scenario {
             name: "diag-panic",
             purpose: "démarrage de diagnostic : après une panique le journal préservé la porte, puis la machine redémarre à chaud aussitôt",
             kernel_features: &["selftest-diagnostic", "selftest-dmesg-panic"],
@@ -3786,7 +3809,7 @@ mod tests {
     fn the_whole_suite_builds_each_distinct_variant_once() {
         let all = variants(&scenarios("1.2.3"));
         let count = |package| all.iter().filter(|v| v.package == package).count();
-        assert_eq!(count(Package::Kernel), 42);
+        assert_eq!(count(Package::Kernel), 43);
         assert_eq!(count(Package::Boot), 6);
     }
 
@@ -3841,6 +3864,7 @@ mod tests {
                 "no-framebuffer",
                 "early-trace",
                 "screen-fault",
+                "no-tick",
                 "diag-panic",
                 "diag-panic-early",
                 "diag-rest",

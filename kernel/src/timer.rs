@@ -11,7 +11,7 @@ use core::sync::atomic::{AtomicU64, Ordering};
 
 use basalte_apic::{
     CALIBRATION_SAMPLES, CALIBRATION_US, CHECK_HZ, CHECKED_TICKS, CalibrationSample, DIVIDE_BY_16,
-    MAX_CHECKED_US, MIN_CHECKED_US, Reading, TICK_CHECK_ATTEMPTS, TickTimer, TickVerdict,
+    MAX_CHECKED_US, MIN_CHECKED_US, Reading, TICK_CHECK_ATTEMPTS, TickTimer, TickVerdict, TickWait,
     check_ticks, initial_count, lvt_timer_one_shot_masked, lvt_timer_periodic, reg, timer_hz,
 };
 use basalte_boot_info::BootInfo;
@@ -111,7 +111,11 @@ impl TickTimer for ApicTimer {
         TICKS.store(0, Ordering::SeqCst);
         WATCHED_TSC.store(0, Ordering::SeqCst);
         WATCHED_TICK.store(CHECKED_TICKS, Ordering::SeqCst);
-        apic::write(reg::LVT_TIMER, lvt_timer_periodic(TIMER_VECTOR));
+        let lvt = lvt_timer_periodic(TIMER_VECTOR);
+        // Scénario `no-tick` : entrée masquée, aucun battement livré.
+        #[cfg(feature = "selftest-no-tick")]
+        let lvt = lvt | basalte_apic::LVT_MASKED;
+        apic::write(reg::LVT_TIMER, lvt);
     }
 
     fn rdtsc(&mut self) -> u64 {
@@ -122,11 +126,16 @@ impl TickTimer for ApicTimer {
         apic::write(reg::INITIAL_COUNT, count);
     }
 
-    fn last_tick_tsc(&mut self) -> u64 {
-        while ticks() < CHECKED_TICKS {
-            cpu::wait_for_interrupt();
+    fn poll(&mut self) -> TickWait {
+        // Pas de `hlt` : si aucun battement ne vient, rien ne réveillerait
+        // le processeur pour constater que le délai est passé.
+        cpu::serve_pending_interrupts();
+        let served = ticks();
+        if served < CHECKED_TICKS {
+            TickWait::Served(served)
+        } else {
+            TickWait::Last(WATCHED_TSC.load(Ordering::SeqCst))
         }
-        WATCHED_TSC.load(Ordering::SeqCst)
     }
 }
 
@@ -134,14 +143,19 @@ impl TickTimer for ApicTimer {
 /// de `CHECK_HZ`), bat `CHECKED_TICKS` fois en `MIN_CHECKED_US` à
 /// `MAX_CHECKED_US` µs du TSC (règle des fenêtres :
 /// `basalte_apic::check_ticks`) ; rend la durée de la fenêtre retenue, en µs.
-/// Les battements sont attendus interruptions permises dans `hlt`
-/// seulement. La minuterie reste armée, à réarmer au compte du battement
-/// ([`arm`]).
+/// Les battements sont attendus en boucle active, interruptions permises
+/// une instruction à la fois, et l'attente est bornée par le TSC : une
+/// minuterie muette finit en panique lisible au bout de
+/// `TICK_DEADLINE_US`, jamais en gel. La minuterie reste armée, à réarmer
+/// au compte du battement ([`arm`]).
 pub fn check(count: u32, tsc_hz: u64) -> u64 {
     match check_ticks(&mut ApicTimer, count, tsc_hz) {
         TickVerdict::Ok(us) => us,
         TickVerdict::TooFast(us) | TickVerdict::TooSlow(us) => panic!(
             "timer: {CHECKED_TICKS} ticks at {CHECK_HZ} Hz took {us} us at best in {TICK_CHECK_ATTEMPTS} windows (expected {MIN_CHECKED_US} to {MAX_CHECKED_US})"
+        ),
+        TickVerdict::NoTick { us, served } => panic!(
+            "timer: no tick after {us} us ({served} of {CHECKED_TICKS} served at {CHECK_HZ} Hz)"
         ),
     }
 }

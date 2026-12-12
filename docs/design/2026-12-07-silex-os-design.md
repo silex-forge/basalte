@@ -1630,8 +1630,10 @@ client avant 1.6.
     (règle des gestionnaires).
   - *Attente* : `sti; hlt; cli` (la fenêtre d'une instruction après `sti`
     garantit qu'aucune interruption n'est servie avant `hlt`, SDM vol. 3A,
-    7.8.1) ; une minuterie muette laisse le noyau dans `hlt`, et le
-    scénario échoue sur son délai plutôt que par une panique décrite.
+    7.8.1) pour le repos ; le contrôle de démarrage, lui, attend ses
+    battements en boucle active bornée par le TSC (une seconde, depuis
+    0.6.30) : une minuterie muette finit en panique décrite (`timer: no
+    tick after …`, scénario `no-tick`), plus en gel dans `hlt`.
   - *Écart au plan* : le contrôle du verrou interruptions permises tourne
     après `timer: 10 ticks`, non avant `traps: ok` : il lui faut les 8259
     masqués, l'APIC et la minuterie. Le contrôle du chemin masqué reste à

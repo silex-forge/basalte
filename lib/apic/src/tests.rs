@@ -301,6 +301,9 @@ struct FakeTimer {
     windows: std::vec::Vec<(u64, i64)>,
     started_at: u64,
     used: usize,
+    /// Battements que la minuterie sert au plus par fenêtre (`None` :
+    /// tous) : 0 pour une minuterie muette.
+    served_at_most: Option<u64>,
 }
 
 const FAKE_HZ: u64 = 1_000_000_000;
@@ -314,6 +317,15 @@ impl FakeTimer {
             windows: windows.to_vec(),
             started_at: 0,
             used: 0,
+            served_at_most: None,
+        }
+    }
+
+    /// Minuterie qui ne sert que `ticks` battements par fenêtre.
+    fn stuck_after(ticks: u64) -> Self {
+        Self {
+            served_at_most: Some(ticks),
+            ..Self::new(1000, &[])
         }
     }
 
@@ -337,14 +349,75 @@ impl TickTimer for FakeTimer {
         self.clock += self.window().0 * US;
     }
 
-    fn last_tick_tsc(&mut self) -> u64 {
+    fn poll(&mut self) -> TickWait {
+        // Chaque tour de l'attente active coûte du temps au TSC.
+        self.clock += 100 * US;
         let (_, shift) = self.window();
         let last = self.started_at + CHECKED_TICKS * self.period_us * US;
         let last = last.saturating_add_signed(shift * US as i64);
-        self.clock = self.clock.max(last);
-        self.used += 1;
-        last
+        let due = (self.clock - self.started_at) / (self.period_us * US);
+        match self.served_at_most {
+            Some(most) if most < CHECKED_TICKS => TickWait::Served(due.min(most)),
+            _ if self.clock < last => TickWait::Served(due.min(CHECKED_TICKS - 1)),
+            _ => {
+                self.used += 1;
+                TickWait::Last(last)
+            }
+        }
     }
+}
+
+/// Une minuterie qui ne bat pas ne fige pas le démarrage : l'attente est
+/// bornée par le TSC et conclut tout de suite, sans autre fenêtre.
+#[test]
+fn a_silent_timer_ends_the_check_at_the_deadline() {
+    let mut timer = FakeTimer::stuck_after(0);
+    let before = timer.clock;
+    assert_eq!(
+        check_ticks(&mut timer, 1, FAKE_HZ),
+        TickVerdict::NoTick {
+            us: TICK_DEADLINE_US,
+            served: 0
+        }
+    );
+    let waited = (timer.clock - before) / US;
+    assert!(
+        (TICK_DEADLINE_US..TICK_DEADLINE_US + 2000).contains(&waited),
+        "{waited} µs"
+    );
+}
+
+/// Des battements qui s'arrêtent en route : même borne, et le verdict dit
+/// combien sont arrivés.
+#[test]
+fn a_timer_that_stops_ticking_ends_the_check_too() {
+    let mut timer = FakeTimer::stuck_after(3);
+    assert_eq!(
+        check_ticks(&mut timer, 1, FAKE_HZ),
+        TickVerdict::NoTick {
+            us: TICK_DEADLINE_US,
+            served: 3
+        }
+    );
+}
+
+/// La borne est très au-dessus de la plus longue fenêtre tolérée : elle ne
+/// transforme pas un hôte lent en minuterie muette.
+#[test]
+fn the_deadline_is_far_above_a_slow_window() {
+    const { assert!(TICK_DEADLINE_US >= 50 * MAX_CHECKED_US) };
+    // 900 ms de pause de l'hôte, puis une bonne fenêtre.
+    let mut timer = FakeTimer::new(1000, &[(0, 900_000), (0, 0)]);
+    assert_eq!(check_ticks(&mut timer, 1, FAKE_HZ), TickVerdict::Ok(10_000));
+    // Sans fréquence du TSC, pas d'attente du tout.
+    let mut timer = FakeTimer::stuck_after(0);
+    assert_eq!(
+        check_ticks(&mut timer, 1, 0),
+        TickVerdict::NoTick {
+            us: TICK_DEADLINE_US,
+            served: 0
+        }
+    );
 }
 
 #[test]

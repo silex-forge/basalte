@@ -6,6 +6,48 @@
 > variables `SILEX_*` et l'archive `silex-<version>-esp.tar.gz`, devenues
 > `basalte-*`, `BASALTE_*` et `basalte-<version>-esp.tar.gz`.
 
+## 0.6.30 — 2026-12-12 · « plus d'attente sans borne »
+
+Sur matériel réel le noyau se fige encore sans dire où. Chaque attente
+sans borne du démarrage est un suspect ; il en restait une.
+
+- `timer::check` attendait les dix battements du contrôle de démarrage
+  dans `hlt`, sans limite : une minuterie d'APIC local muette
+  (interruption jamais livrée) figeait le noyau après `apic: …, timer
+  100 Hz`. L'attente est maintenant active (`sti; nop; cli` à chaque
+  tour, plus de `hlt` : rien ne réveille un processeur arrêté pour lui
+  faire constater que le délai est passé) et bornée par le TSC à une
+  seconde (`basalte_apic::TICK_DEADLINE_US`, soixante fois la plus
+  longue fenêtre tolérée). Passé le délai : verdict
+  `TickVerdict::NoTick` dès la première fenêtre et panique `timer: no
+  tick after 1000000 us (<n> of 10 served at 1000 Hz)`, qui dit combien
+  de battements sont arrivés.
+- La règle vit dans `basalte_apic::check_ticks` (trait `TickTimer` :
+  `poll` remplace `last_tick_tsc`), avec trois tests de l'hôte :
+  minuterie muette, minuterie qui s'arrête en route, hôte lent de 900 ms
+  qui ne déclenche pas la borne. Sans la borne, ces tests ne finissent
+  pas.
+- Scénario `no-tick` (64 scénarios) : noyau de test dont l'entrée de la
+  minuterie est masquée pendant le contrôle (`selftest-no-tick`) ;
+  panique attendue, code 35. Vu rouge d'abord : sans la borne, il échoue
+  sur son délai.
+- Autres attentes du démarrage relues, aucune sans borne trouvée :
+  étalonnage (fenêtres comptées au TSC, compte qui ne décroît pas
+  refusé), battement attendu sous verrou (une seconde au TSC), port
+  série (nombre de tours), tables ACPI (MADT : chaque structure avance
+  d'au moins deux octets ; MCFG : pas fixe ; sommes : longueur bornée),
+  copie des tables. Les `hlt` restants (repos, scénarios `tick-wall` et
+  mesure des coûts) viennent après le contrôle, donc après la preuve que
+  la minuterie bat.
+- Relecture de 0.6.29 (écrite par un autre que l'écrivain habituel) :
+  rien à corriger trouvé à la lecture du noyau. Sa porte était restée
+  incomplète (Miri non lancé, banc `bench-trace-kpti` rouge) ; rejouée
+  en profil d'énergie « performance », son étape QEMU est verte, banc
+  compris : le rouge venait de l'hôte, retombé en profil « balanced »
+  après un redémarrage, pas du dépôt. Seuil inchangé.
+- Non prouvé : rien de tout cela sur une machine réelle ; la cause du
+  gel reste inconnue.
+
 ## 0.6.29 — 2026-12-12 · « bavard dès l'entrée »
 
 Premier essai sur une machine réelle sans port série : écran figé sur la

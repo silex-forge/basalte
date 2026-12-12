@@ -396,6 +396,12 @@ pub const WALL_CHECK_TICKS: u64 = 200;
 /// démarrage. Au pire 20 fenêtres de 15 ms et plus, 300 ms ; d'ordinaire
 /// la première conclut.
 pub const TICK_CHECK_ATTEMPTS: u32 = 20;
+/// Attente maximale du dernier battement d'une fenêtre, en µs du TSC : 1 s,
+/// soixante fois la plus longue fenêtre tolérée. Passé ce délai la
+/// minuterie est tenue pour muette (interruption jamais livrée, LVT
+/// masquée, micrologiciel qui a laissé l'APIC dans un autre état) et le
+/// contrôle conclut au lieu d'attendre sans fin.
+pub const TICK_DEADLINE_US: u64 = 1_000_000;
 
 /// Verdict sur une fenêtre de [`CHECKED_TICKS`] battements, avec sa durée
 /// en µs (arrondie à l'inférieur, saturée).
@@ -408,13 +414,21 @@ pub enum TickVerdict {
     /// Plus de [`MAX_CHECKED_US`] : minuterie trop lente, ou battements
     /// perdus pendant que la machine virtuelle n'avait pas le processeur.
     TooSlow(u64),
+    /// Le dernier battement n'est pas arrivé en [`TICK_DEADLINE_US`] :
+    /// `served` battements servis sur [`CHECKED_TICKS`], `us` attendues.
+    NoTick {
+        /// Durée de l'attente, en µs.
+        us: u64,
+        /// Battements servis pendant l'attente.
+        served: u64,
+    },
 }
 
 impl TickVerdict {
     /// Durée de la fenêtre, en µs.
     pub fn us(self) -> u64 {
         match self {
-            Self::Ok(us) | Self::TooFast(us) | Self::TooSlow(us) => us,
+            Self::Ok(us) | Self::TooFast(us) | Self::TooSlow(us) | Self::NoTick { us, .. } => us,
         }
     }
 }
@@ -449,9 +463,19 @@ pub trait TickTimer {
     fn rdtsc(&mut self) -> u64;
     /// Écrit le compte initial `count` : la minuterie démarre.
     fn start(&mut self, count: u32);
-    /// Attend le [`CHECKED_TICKS`]-ième battement et rend le TSC que son
-    /// gestionnaire a relevé.
-    fn last_tick_tsc(&mut self) -> u64;
+    /// Sert les interruptions en attente, sans jamais attendre, et dit où
+    /// en sont les battements.
+    fn poll(&mut self) -> TickWait;
+}
+
+/// État des battements d'une fenêtre, rendu par [`TickTimer::poll`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TickWait {
+    /// Le [`CHECKED_TICKS`]-ième battement est servi : TSC relevé par son
+    /// gestionnaire.
+    Last(u64),
+    /// Battements servis jusqu'ici, moins de [`CHECKED_TICKS`].
+    Served(u64),
 }
 
 /// Contrôle de démarrage des battements : arme `timer` au compte `count`
@@ -466,13 +490,34 @@ pub trait TickTimer {
 /// d'un côté ou de l'autre, n'est donc un verdict à elle seule : la
 /// première fenêtre dans les bornes conclut ; si aucune ne l'est, le
 /// verdict est celui de la plus courte, la moins touchée par l'hôte.
+///
+/// L'attente du dernier battement est active et bornée par le TSC
+/// ([`TICK_DEADLINE_US`]) : une minuterie muette rend
+/// [`TickVerdict::NoTick`] dès la première fenêtre, sans autre essai — dans
+/// `hlt`, un processeur que rien ne réveille ne pourrait pas regarder
+/// l'heure.
 pub fn check_ticks(timer: &mut impl TickTimer, count: u32, tsc_hz: u64) -> TickVerdict {
     let mut shortest: Option<TickVerdict> = None;
+    let deadline = u64::try_from(u128::from(tsc_hz) * u128::from(TICK_DEADLINE_US) / 1_000_000)
+        .unwrap_or(u64::MAX);
     for _ in 0..TICK_CHECK_ATTEMPTS {
         timer.prepare();
         let armed = timer.rdtsc();
         timer.start(count);
-        let elapsed = timer.last_tick_tsc().wrapping_sub(armed);
+        let last = loop {
+            match timer.poll() {
+                TickWait::Last(tsc) => break tsc,
+                TickWait::Served(served) => {
+                    if timer.rdtsc().wrapping_sub(armed) >= deadline {
+                        return TickVerdict::NoTick {
+                            us: TICK_DEADLINE_US,
+                            served,
+                        };
+                    }
+                }
+            }
+        };
+        let elapsed = last.wrapping_sub(armed);
         let verdict = judge_ticks(elapsed, tsc_hz);
         if let TickVerdict::Ok(_) = verdict {
             return verdict;

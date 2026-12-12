@@ -102,6 +102,10 @@ selftest-no-framebuffer = ["test-build"]
 # physiques du processeur, et la fenêtre de l'écran ne refuse pas cette
 # adresse : la première écriture d'un point faute (bit réservé).
 selftest-screen-fault = ["test-build"]
+# Scénario `no-tick` : le noyau de test masque l'entrée de la minuterie de
+# l'APIC local pendant le contrôle de démarrage : aucun battement n'est
+# livré, l'attente bornée du contrôle finit en panique.
+selftest-no-tick = ["test-build"]
 # Scénarios à capture d'écran : après une panique, le noyau de test attend
 # un octet sur le port série (dix secondes au plus) avant d'arrêter QEMU,
 # le temps que l'hôte capture l'écran.
