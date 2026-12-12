@@ -603,6 +603,9 @@ pub const ACPI_SKIPPED: &str = "acpi: table at ";
 /// `basalte-acpi` (APIC local de `q35`), projection inscriptible refusée.
 pub const ACPI_RO_LINE: &str =
     " tables copied, MADT local APIC at 0xfee00000, writable map refused";
+/// Lignes d'`init` qui surveille ses services (0.6.28).
+pub const PONG_CRASHED: &str = "init: pong crashed, restarting";
+pub const GIVING_UP: &str = "failed, giving up";
 /// Ligne du noyau quand le journal est remis à `init` (0.6.21).
 pub const DMESG_READABLE: &str = "dmesg: readable by init at index 8 (64 KiB)";
 /// Fin de la ligne de la sonde `dmesg-ro` de l'`init` de test (0.6.21) :
@@ -2598,6 +2601,71 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
             wall: None,
         },
         Scenario {
+            name: "services",
+            purpose: "la suite de démarrage de la conception (6.1) : init lance pong et ping d'après le manifeste, ping appelle, pong répond puis plante, init le relance sans recâbler et le second appel de ping aboutit par la même poignée",
+            kernel_features: &[],
+            boot_features: &[],
+            kernel_image: KernelImage::Services,
+            expects: vec![
+                contains(INIT_ENTERED),
+                contains("init: started"),
+                contains("ping: sending 1"),
+                contains("pong: received 1, replying 2"),
+                contains("ping: received 2"),
+                contains(PONG_CRASHED),
+                contains("pong: started (restart 1)"),
+                contains("pong: received 3, replying 4"),
+                contains(ALL_PASSED),
+            ],
+            exit_code: Some(EXIT_SUCCESS),
+            forbids_before_input: &[],
+            forbids: vec!["panic:", "FAILED", GIVING_UP, "init: check", "not started"],
+            input: vec![],
+            max_count: &[(PONG_CRASHED, 1)],
+            memory_mib: MEMORY_MIB,
+            cpu_flags: &[],
+            slow: false,
+            serial: false,
+            timeout: None,
+            screen: None,
+            wall: None,
+        },
+        Scenario {
+            name: "restart-limit",
+            purpose: "pong plante à chaque démarrage : trois relances (restart = 3/30s), puis init abandonne et ferme son Endpoint, et l'appel de ping finit en PeerClosed au lieu d'attendre toujours",
+            kernel_features: &[],
+            boot_features: &[],
+            kernel_image: KernelImage::RestartLimit,
+            expects: vec![
+                contains(INIT_ENTERED),
+                contains("init: started"),
+                contains(PONG_CRASHED),
+                contains("pong: started (restart 3)"),
+                contains("init: pong failed, giving up"),
+                contains("ping: peer closed"),
+                contains(ALL_PASSED),
+            ],
+            exit_code: Some(EXIT_SUCCESS),
+            forbids_before_input: &[],
+            forbids: vec![
+                "panic:",
+                "FAILED",
+                "pong: received",
+                "pong: started (restart 4)",
+                "init: check",
+                "not started",
+            ],
+            input: vec![],
+            max_count: &[(PONG_CRASHED, 3), (GIVING_UP, 1)],
+            memory_mib: MEMORY_MIB,
+            cpu_flags: &[],
+            slow: false,
+            serial: false,
+            timeout: None,
+            screen: None,
+            wall: None,
+        },
+        Scenario {
             name: "dist-checks",
             purpose: "noyau de dist, init de dist fini en code 0 après ses vérifications : aucun repos annoncé pendant son attente à échéance",
             kernel_features: &[],
@@ -3708,6 +3776,8 @@ mod tests {
                 "budget-flat",
                 "big-memory",
                 "dist-boot",
+                "services",
+                "restart-limit",
                 "dist-checks"
             ]
         );

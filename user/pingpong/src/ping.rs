@@ -1,0 +1,58 @@
+//! `ping` (jalon 1.7) : client de `pong`, service `role = check`. Il
+//! appelle deux fois par la même poignée `SEND` (indice 2, donnée par
+//! `init` d'après le manifeste) : le second appel part pendant que `pong`
+//! plante et aboutit chez le `pong` relancé — la relance ne recâble rien.
+//! Avec `restart-limit`, `pong` ne répond jamais : l'appel doit finir en
+//! `PeerClosed` quand `init` abandonne et ferme l'`Endpoint`.
+#![no_std]
+#![no_main]
+
+use basalte_sys::{Error, call, debug_write, message_info, process_exit};
+
+/// Marque d'un programme de test (`xtask`, `TEST_BUILD_MARKER`).
+#[used]
+static TEST_BUILD: [u8; 24] = *b"BASALTE-TEST-BUILD: ping";
+
+/// Poignée `SEND` vers `pong` : première capacité déclarée.
+const PONG: u64 = 2;
+
+fn say(line: &[u8]) {
+    if debug_write(line).is_err() {
+        process_exit(1);
+    }
+}
+
+fn fail(line: &[u8]) -> ! {
+    say(line);
+    process_exit(1)
+}
+
+/// Appelle `pong` avec `value` ; rend sa réponse.
+fn ask(value: u64) -> Result<u64, Error> {
+    call(PONG, message_info(0, 0, 0, false), [value, 0, 0, 0]).map(|m| m.words[0])
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn basalte_main(_word: u64) -> ! {
+    if cfg!(feature = "restart-limit") {
+        // `pong` plante avant de recevoir, à chaque démarrage : l'appel
+        // attend, puis `init` abandonne et ferme l'`Endpoint`.
+        match ask(1) {
+            Err(Error::PeerClosed) => say(b"ping: peer closed\n"),
+            Ok(_) => fail(b"ping: FAILED (answered by a pong that never serves)\n"),
+            Err(_) => fail(b"ping: FAILED (not PeerClosed)\n"),
+        }
+        process_exit(0)
+    }
+    say(b"ping: sending 1\n");
+    if ask(1) != Ok(2) {
+        fail(b"ping: FAILED (first call)\n");
+    }
+    say(b"ping: received 2\n");
+    // `pong` plante après sa première réponse : cet appel attend le `pong`
+    // relancé, par la même poignée.
+    if ask(3) != Ok(4) {
+        fail(b"ping: FAILED (second call, after the restart)\n");
+    }
+    process_exit(0)
+}

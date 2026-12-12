@@ -22,7 +22,7 @@ bureau, réseau) sont décrites dans le dépôt Silex, `docs/design/`. Le
 système démarré reste nommé Silex : menu de démarrage, dossier `\silex\`
 de la partition EFI, bannière du noyau sur le port série.
 
-**État : 0.6.27 — jalon 1.7 (`init`) en cours.** Les six premiers jalons du noyau sont
+**État : 0.6.28 — jalon 1.7 (`init`) en cours.** Les six premiers jalons du noyau sont
 faits : démarrage (1.1), mémoire du noyau (1.2), exceptions, interruptions
 et minuterie (1.3), objets et capacités (1.4), processus et ordonnanceur
 (1.5), relus à la version 0.5.4, et **messages** (1.6, clos en 0.6.0 ; ses
@@ -52,8 +52,12 @@ d'`init`, sa géométrie dans `rdx` et `r8` (E4) ; en 0.6.25, le vrai
 `init` remplace l'`init` de test : il lit le manifeste compilé de l'image
 de démarrage, charge chaque service en espace utilisateur au compte de ce
 service et lui donne exactement les capacités déclarées ; l'ancien `init`
-de test est devenu le service `probes`, et tous les scénarios (59)
-passent par lui.
+de test est devenu le service `probes`, et les 59 scénarios d'alors
+passent par lui ; en 0.6.28, `init` surveille ses services : relance sans
+recâblage selon la politique du manifeste (`restart = n/durée`), abandon
+qui ferme l'`Endpoint` (les appelants reçoivent `PeerClosed`), et la
+suite de démarrage de la conception tourne (`ping`, `pong`, scénarios
+`services` et `restart-limit`).
 
 **Pourquoi y jeter un œil.** Chaque comportement visible a son scénario
 QEMU (50), chaque règle ses tests sur l'hôte et sous Miri, et les
@@ -188,7 +192,7 @@ faudra le remappage des interruptions (IOMMU), prévu avec les pilotes.
   `ipc-bench` (1 502 ns par aller-retour, 6 ns par poignée révoquée).
 - **Vérification automatique** : `cargo xtask check` enchaîne formatage,
   clippy, tests sur l'hôte, vérification du manuel, Miri et
-  59 scénarios QEMU qui démarrent réellement le noyau et lisent sa sortie
+  61 scénarios QEMU qui démarrent réellement le noyau et lisent sa sortie
   série ; quatre capturent aussi l'écran et le relisent avec la police du
   noyau
   série, avec le chargeur Galet à la révision de `galet.rev`.
@@ -242,7 +246,7 @@ passed` quand elles ont fini avec le code 0, et les bilans du noyau :
 BdsDxe: loading Boot0002 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
 BdsDxe: starting Boot0002 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
 boot: test kernel
-silex 0.6.27
+silex 0.6.28
 screen: 1280x800, 106 columns by 50 rows, kernel lines until init starts
 dmesg: not preserved (no region from the loader)
 memory: 249 MiB usable
@@ -417,7 +421,7 @@ donne la version 0.N.0. Les ajouts au noyau demandés par les étapes 2 à 4
 | 1.4 | Objets du noyau, capacités, quotas (N1–N3, N7, N9, N11, N12) | clos (0.4.0), relu |
 | 1.5 | Mode utilisateur, appels système, processus, ordonnanceur, notifications ; isolation des tables du noyau, protections spéculatives (N5, N8, N11, N13, N16–N18) | clos (0.5.0), relu à 0.5.4 |
 | 1.6 | Messages, notifications liées, interruptions livrées ; échéances, `PeerClosed`, révocation par étiquette, plusieurs fils en réception (N4, N6, N15, N19) | clos (0.6.0) ; tâches 1 à 4 relues, relecture finale faite, constats corrigés de 0.6.2 à 0.6.6 |
-| 1.7 | `init`, manifeste, surveillance et relance ; tables ACPI pour `init` (N10) | en cours (0.6.25 : `init` réel, sondes en service) |
+| 1.7 | `init`, manifeste, surveillance et relance ; tables ACPI pour `init` (N10) | en cours (0.6.28 : `init` réel, sondes en service, surveillance et relance ; reste la tâche 6 et les dettes) |
 | 1.8 | Plusieurs cœurs (SMP) ; affinité, interruptions dirigées (N3, N14) | plan écrit, à faire |
 | 1.9 | Ce que les premiers pilotes exigent (Quartz) : interruptions héritées, objet de ports d'entrée-sortie borné | plan écrit (`docs/plans/2026-12-12-basalte-jalon-1.9-pilotes.md`), à faire après 1.7, avant 1.8 |
 

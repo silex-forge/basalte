@@ -481,6 +481,47 @@ pub fn build_boot_image(shown: bool) -> io::Result<Vec<u8>> {
     crate::manifest::image_with(&built, BOOT_MANIFEST.0, BOOT_MANIFEST.1)
 }
 
+/// Paquet des services `ping` et `pong`.
+const PINGPONG: &str = "basalte-pingpong";
+
+/// Manifestes des scénarios `services` et `restart-limit` (jalon 1.7).
+pub const SERVICES_MANIFEST: (&str, &str) = (
+    "services",
+    include_str!("../../user/init/manifests/services.silex"),
+);
+pub const RESTART_LIMIT_MANIFEST: (&str, &str) = (
+    "restart-limit",
+    include_str!("../../user/init/manifests/restart-limit.silex"),
+);
+/// Fonctionnalité de `ping` et `pong` pour le scénario `restart-limit`.
+pub const RESTART_LIMIT_FEATURE: &str = "restart-limit";
+
+/// Image de démarrage d'`init`, `ping` et `pong` (ces deux-là compilés
+/// avec `features`) et du manifeste `manifest` compilé contre eux.
+fn build_pingpong_image(
+    features: &[&str],
+    manifest: (&str, &str),
+    shown: bool,
+) -> io::Result<Vec<u8>> {
+    let mut built = build_programs(&[(USER_PROGRAMS[0].0, "init", "init")], &[], shown)?;
+    built.extend(build_programs(
+        &[(PINGPONG, "ping", "ping"), (PINGPONG, "pong", "pong")],
+        features,
+        shown,
+    )?);
+    crate::manifest::image_with(&built, manifest.0, manifest.1)
+}
+
+/// Image du scénario `services` : la suite de démarrage de la conception.
+pub fn build_services_image(shown: bool) -> io::Result<Vec<u8>> {
+    build_pingpong_image(&[], SERVICES_MANIFEST, shown)
+}
+
+/// Image du scénario `restart-limit` : `pong` plante à chaque démarrage.
+pub fn build_restart_limit_image(shown: bool) -> io::Result<Vec<u8>> {
+    build_pingpong_image(&[RESTART_LIMIT_FEATURE], RESTART_LIMIT_MANIFEST, shown)
+}
+
 /// Image de démarrage de `dist` (et du scénario `dist-boot`) : le seul
 /// [`DIST_INIT`], sous le nom `init`.
 pub fn build_dist_boot_image(shown: bool) -> io::Result<Vec<u8>> {
@@ -646,6 +687,12 @@ pub enum KernelImage {
     /// Le noyau compilé, image de démarrage valide dont `init` est 64
     /// octets `0xAA` (pas un ELF), pour éprouver la vérification d'`init`.
     InvalidInit,
+    /// Le noyau compilé, avec l'image d'`init`, `ping` et `pong`
+    /// (`build_services_image` : scénario `services`).
+    Services,
+    /// Le noyau compilé, avec l'image de `build_restart_limit_image`
+    /// (scénario `restart-limit`).
+    RestartLimit,
     /// Le noyau de `dist` (sans appel de développement), tel quel, avec
     /// l'image de démarrage de `dist` (`build_dist_boot_image`) : ce que
     /// démarre l'archive (scénario `dist-boot`).

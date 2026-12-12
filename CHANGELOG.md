@@ -6,6 +6,38 @@
 > variables `SILEX_*` et l'archive `silex-<version>-esp.tar.gz`, devenues
 > `basalte-*`, `BASALTE_*` et `basalte-<version>-esp.tar.gz`.
 
+## 0.6.28 — 2026-12-12 · « init surveille et relance »
+
+Jalon 1.7, tâches 4 et 5.
+
+- **Surveillance** (`user/init`) : un service qui meurt d'une faute, tué,
+  ou qui sort avec un code non nul est relancé selon sa politique
+  `restart = n/durée` (fenêtre glissante de `basalte-manifest`, horloge
+  monotone) : `init: <service> crashed, restarting` ou
+  `init: <service> exited (<code>), restarting`. **Relance sans
+  recâblage** : nouveau processus, même `Endpoint` gardé par `init`, les
+  poignées `SEND` des clients ne changent pas, et un appel fait pendant
+  la relance attend le nouveau serveur. Le mot de départ porte le nombre
+  de relances.
+- **Abandon** : au-delà de la politique, `init: <service> failed, giving
+  up`, et `init` ferme sa poignée de l'`Endpoint` — les appelants en file
+  et à venir reçoivent `PeerClosed`. Une sortie à 0, ou un service
+  `restart = never` qui finit, donne `init: <service> ended`, `Endpoint`
+  fermé de même.
+- **`ping` et `pong`** (`user/pingpong`) et deux manifestes
+  (`services.silex`, `restart-limit.silex`) ; une image de démarrage par
+  manifeste dans `xtask`.
+- **Scénarios** `services` (la suite de démarrage de la conception :
+  appel, réponse, faute de `pong`, relance, second appel de `ping` par la
+  même poignée) et `restart-limit` (trois relances, abandon, `ping` reçoit
+  `PeerClosed`) : 61 scénarios. Le scénario `boot` garde les sondes, sans
+  changement ; aucun scénario existant n'est modifié.
+- Mutations : 6 tuées sur 6 (abandon qui garde l'`Endpoint`, relances
+  sans borne, jamais de relance, relances non comptées, relance avec un
+  `Endpoint` neuf, fenêtre d'une relance de trop).
+- Non prouvé, dit : la ligne `exited (<code>), restarting` (aucun
+  scénario) ; la remise en lecture seule du RELRO d'un service.
+
 ## 0.6.27 — 2026-12-12 · « Plan du jalon 1.9 : pilotes »
 
 - **Plan seulement, aucun code** : `docs/plans/2026-12-12-basalte-jalon-1.9-pilotes.md`

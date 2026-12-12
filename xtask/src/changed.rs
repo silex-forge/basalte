@@ -13,17 +13,20 @@ pub const USER_SYS: &str = "basalte-sys";
 pub const USER_INIT: &str = "basalte-init";
 /// Service de sondes, dans l'image de démarrage des scénarios.
 pub const USER_PROBES: &str = "basalte-probes";
+/// Services `ping` et `pong` (scénarios `services` et `restart-limit`).
+pub const USER_PINGPONG: &str = "basalte-pingpong";
 /// `init` de l'archive `dist`, dans son image de démarrage.
 pub const USER_DIST_INIT: &str = "basalte-dist-init";
 /// Paquet de l'outillage (le banc de test QEMU compris).
 pub const XTASK: &str = "xtask";
 
 /// Dossiers des crates de l'espace de travail hors `lib/*`.
-const BINARY_DIRS: [&str; 6] = [
+const BINARY_DIRS: [&str; 7] = [
     "kernel",
     "user/sys",
     "user/init",
     "user/probes",
+    "user/pingpong",
     "user/dist-init",
     "xtask",
 ];
@@ -202,9 +205,16 @@ pub fn plan(changed: &[String], members: &[Member]) -> Plan {
         host,
         miri,
         // Les programmes sont vérifiés avec le noyau (même cible).
-        clippy_kernel: [KERNEL, USER_SYS, USER_INIT, USER_PROBES, USER_DIST_INIT]
-            .iter()
-            .any(|n| is_touched(n)),
+        clippy_kernel: [
+            KERNEL,
+            USER_SYS,
+            USER_INIT,
+            USER_PROBES,
+            USER_PINGPONG,
+            USER_DIST_INIT,
+        ]
+        .iter()
+        .any(|n| is_touched(n)),
         docs: changed.iter().any(|p| is_under(p, "docs/manual")),
         // `galet.rev` : le chargeur des scénarios change.
         qemu: changed.iter().any(|p| p == crate::galet::REV_FILE)
@@ -213,6 +223,7 @@ pub fn plan(changed: &[String], members: &[Member]) -> Plan {
                 USER_SYS,
                 USER_INIT,
                 USER_PROBES,
+                USER_PINGPONG,
                 USER_DIST_INIT,
                 XTASK,
             ]

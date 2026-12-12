@@ -375,6 +375,9 @@ struct Artifacts {
     dist_image: Vec<u8>,
     /// Image de démarrage de `dist-checks` (`KernelImage::DistChecks`).
     dist_checks_image: Vec<u8>,
+    /// Images des scénarios `services` et `restart-limit`.
+    services_image: Vec<u8>,
+    restart_limit_image: Vec<u8>,
 }
 
 impl Artifacts {
@@ -401,6 +404,10 @@ fn build_variants(variants: &[Variant]) -> Result<Artifacts, Vec<String>> {
         .map_err(|e| vec![format!("image de démarrage de dist : {e}")])?;
     let dist_checks_image = build::build_dist_checks_image(false)
         .map_err(|e| vec![format!("image de démarrage de dist-checks : {e}")])?;
+    let services_image = build::build_services_image(false)
+        .map_err(|e| vec![format!("image de démarrage de services : {e}")])?;
+    let restart_limit_image = build::build_restart_limit_image(false)
+        .map_err(|e| vec![format!("image de démarrage de restart-limit : {e}")])?;
     let chains = build::build_chains(&build::target_dir(), variants);
     let flags = vec![(false, false); chains.len()];
     let build_chain = |chain: &Vec<Variant>| {
@@ -439,6 +446,8 @@ fn build_variants(variants: &[Variant]) -> Result<Artifacts, Vec<String>> {
         image,
         dist_image,
         dist_checks_image,
+        services_image,
+        restart_limit_image,
     })
 }
 
@@ -464,6 +473,8 @@ fn run_scenario(
     let image = match scenario.kernel_image {
         KernelImage::Dist => &artifacts.dist_image,
         KernelImage::DistChecks => &artifacts.dist_checks_image,
+        KernelImage::Services => &artifacts.services_image,
+        KernelImage::RestartLimit => &artifacts.restart_limit_image,
         _ => &artifacts.image,
     };
     let esp_dir = scenario_esp_dir(&target, scenario);

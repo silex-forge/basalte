@@ -324,6 +324,7 @@ fn clippy_kernel_step(target_dir: &Path) -> Step {
             crate::changed::USER_SYS,
             crate::changed::USER_INIT,
             crate::changed::USER_PROBES,
+            crate::changed::USER_PINGPONG,
             crate::changed::USER_DIST_INIT,
         ],
         // Le module des mesures et sa décomposition n'existent qu'avec

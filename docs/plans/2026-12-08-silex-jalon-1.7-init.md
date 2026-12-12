@@ -206,6 +206,24 @@ performance, et `init` ne fait presque rien une fois le système lancé.
   relecture indépendante, au journal du noyau, à l'écran et au démarrage
   de diagnostic) ; la projection d'une mémoire de périphérique se fait
   par 512 pages au plus (`MAX_MAP_PAGES`), ce que fait la sonde.
+- **Écarts des tâches 4 et 5 (0.6.28, faites ensemble : la surveillance
+  ne se prouve que par ses scénarios)** :
+  - le scénario `boot` **garde les sondes** (son nom et ses attentes ne
+    changent pas : aucun scénario existant n'est touché) ; la suite de la
+    conception (6.1) est le scénario nouveau `services`, et il n'y a pas
+    de scénario `probes` séparé ;
+  - `ping` et `pong` sont deux binaires d'une seule crate
+    (`user/pingpong`) ; `restart-limit` les compile avec la fonctionnalité
+    du même nom (un service ne connaît ni son nom ni son manifeste) ;
+  - un service fini pour de bon sans abandon — sortie à 0, ou
+    `restart = never` — donne `init: <service> ended`, et `init` ferme
+    aussi son `Endpoint` (sans cela ses appelants attendraient toujours) ;
+  - horloge illisible : pas de relance (abandon), jamais de boucle sans
+    borne ;
+  - **non prouvé** : la ligne `init: <service> exited (<code>),
+    restarting` (aucun scénario ne fait sortir un service relançable avec
+    un code non nul) ; la remise en lecture seule du RELRO d'un service
+    (le plan l'attendait de la faute de `pong`, qui faute ailleurs).
 - **Écarts de la tâche 3 (0.6.25)** :
   - **bloc de départ** : un fil créé par `thread_create` ne reçoit que
     `rdi`, et la géométrie du tampon d'écran (E4) ne tient pas dans le mot

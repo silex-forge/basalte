@@ -1,0 +1,33 @@
+[package]
+name = "basalte-pingpong"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "Services ping et pong de Basalte (jalon 1.7) : la suite de démarrage de la conception — appel, réponse, faute, relance sans recâblage, abandon"
+publish = false
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "ping"
+path = "src/ping.rs"
+test = false
+bench = false
+
+[[bin]]
+name = "pong"
+path = "src/pong.rs"
+test = false
+bench = false
+
+[features]
+# Scénario `restart-limit` : `pong` plante à chaque démarrage, `ping`
+# attend `PeerClosed` de son appel.
+restart-limit = []
+
+[dependencies]
+basalte-manifest = { path = "../../lib/manifest" }
+basalte-sys = { path = "../sys" }

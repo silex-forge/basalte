@@ -19,7 +19,9 @@
 use basalte_bootimg::Image;
 use basalte_elf::pie::Pie;
 use basalte_manifest::start::{Geometry, StartBlock, start_block_address};
-use basalte_manifest::{Cap, MAX_CAPS, MAX_SERVICES, Manifest, Quota, Service, StartWord};
+use basalte_manifest::{
+    Cap, MAX_CAPS, MAX_SERVICES, Manifest, Quota, Restart, RestartWindow, Service, StartWord,
+};
 use basalte_sys::{
     ACCESS_EXECUTE, ACCESS_READ, ACCESS_WRITE, BUFFER_ACCEPT, CAUSE_EXITED, DUPLICATE_SET_TAG,
     EXIT_FAILURE, Error, INIT_BOOT_IMAGE, INIT_FRAMEBUFFER, INIT_SELF, MAX_MAP_PAGES, PROCESS_DEAD,
@@ -170,6 +172,8 @@ struct Slot {
     endpoint: u64,
     /// Relances déjà faites.
     restarts: u64,
+    /// Relances récentes, pour la politique `restart = n/durée`.
+    window: RestartWindow,
 }
 
 /// État d'`init`.
@@ -213,6 +217,7 @@ extern "C" fn basalte_main(word: u64, messages: u64, fb_size: u64, _rcx: u64, fb
             process: 0,
             endpoint: 0,
             restarts: 0,
+            window: RestartWindow::EMPTY,
         }; MAX_SERVICES],
         ends,
         word: word as u16,
@@ -244,6 +249,40 @@ impl Init {
                     self.check_failed(&s);
                 }
             }
+        }
+    }
+
+    /// Relance le service `i`, mort d'une faute, tué, ou sorti avec un
+    /// code non nul, si sa politique le permet encore ; sinon l'abandonne.
+    /// Relance sans recâblage : même `Endpoint`, nouveau processus, les
+    /// poignées `SEND` des clients ne changent pas.
+    fn restart(&mut self, i: usize, s: &Service, exited: bool, code: u64) {
+        let name = s.name().as_bytes();
+        // Horloge illisible : pas de relance (jamais de boucle sans borne).
+        let allowed = clock_now(0).is_ok_and(|now| self.slots[i].window.allow(s.restart, now));
+        if !allowed {
+            say(&[b"init: ", name, b" failed, giving up"]);
+            self.abandon(i);
+            return;
+        }
+        if exited {
+            let mut digits = [0u8; 20];
+            let code = decimal(code, &mut digits);
+            say(&[b"init: ", name, b" exited (", code, b"), restarting"]);
+        } else {
+            say(&[b"init: ", name, b" crashed, restarting"]);
+        }
+        self.slots[i].restarts = self.slots[i].restarts.saturating_add(1);
+        self.launch(i);
+    }
+
+    /// Le service `i` ne reviendra pas : `init` ferme sa poignée de son
+    /// `Endpoint`. Plus aucun détenteur de `RECEIVE` : les appelants en
+    /// file et à venir reçoivent `PeerClosed` au lieu d'attendre toujours.
+    fn abandon(&mut self, i: usize) {
+        let endpoint = core::mem::take(&mut self.slots[i].endpoint);
+        if endpoint != 0 {
+            let _ = handle_close(endpoint);
         }
     }
 
@@ -439,15 +478,35 @@ impl Init {
                 let _ = handle_close(process);
                 self.slots[i].process = 0;
                 let s = self.manifest.services()[i];
-                let clean = status.state >> 8 & 0xFF == CAUSE_EXITED && status.code == 0;
-                if !s.check {
+                let exited = status.state >> 8 & 0xFF == CAUSE_EXITED;
+                let clean = exited && status.code == 0;
+                if s.check {
+                    if clean {
+                        passed |= 1 << i;
+                    } else {
+                        self.check_failed(&s);
+                    }
+                } else if clean || s.restart == Restart::Never {
+                    // Fini pour de bon, sans relance prévue.
                     say(&[b"init: ", s.name().as_bytes(), b" ended"]);
-                } else if clean {
-                    passed |= 1 << i;
+                    self.abandon(i);
                 } else {
-                    self.check_failed(&s);
+                    self.restart(i, &s, exited, status.code);
                 }
             }
+        }
+    }
+}
+
+/// `n` en décimal, dans `digits` ; rend la tranche écrite.
+fn decimal(mut n: u64, digits: &mut [u8; 20]) -> &[u8] {
+    let mut at = digits.len();
+    loop {
+        at -= 1;
+        digits[at] = b'0' + (n % 10) as u8;
+        n /= 10;
+        if n == 0 {
+            return &digits[at..];
         }
     }
 }

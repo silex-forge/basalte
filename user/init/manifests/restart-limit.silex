@@ -1,0 +1,21 @@
+# Manifeste du scénario `restart-limit` (jalon 1.7) : `pong` plante à
+# chaque démarrage ; après trois relances `init` abandonne et ferme son
+# `Endpoint`, et l'appel de `ping` finit en `PeerClosed`.
+[system]
+reserve = 4M
+
+[pong]
+source = boot:pong
+caps = [receive]
+quota = 1M
+priority = service
+restart = 3/30s
+
+[ping]
+source = boot:ping
+after = [pong]
+caps = [endpoint:pong]
+quota = 1M
+priority = service
+restart = never
+role = check

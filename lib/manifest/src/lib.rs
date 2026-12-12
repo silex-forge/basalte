@@ -778,6 +778,12 @@ pub struct RestartWindow {
 }
 
 impl RestartWindow {
+    /// Aucune relance encore.
+    pub const EMPTY: Self = Self {
+        times: [0; MAX_RESTARTS as usize],
+        len: 0,
+    };
+
     /// Relance permise à l'instant `now` (ns monotones, croissant) selon
     /// `policy` ? Si oui, elle est comptée.
     pub fn allow(&mut self, policy: Restart, now: u64) -> bool {
