@@ -6,6 +6,26 @@
 > variables `SILEX_*` et l'archive `silex-<version>-esp.tar.gz`, devenues
 > `basalte-*`, `BASALTE_*` et `basalte-<version>-esp.tar.gz`.
 
+## 0.6.26 — 2026-12-12 · « Interface consommable par un autre dépôt »
+
+Exigence QB-12 de Quartz : les pilotes, Ardoise et Jaspe se construisent
+contre le noyau sans vivre dans son dépôt.
+
+- **`ABI_REVISION`** (`basalte-abi`, réexportée par `basalte-sys`),
+  aujourd'hui 1 : elle n'augmente que par une rupture de l'interface
+  binaire ; un ajout la laisse. Figée par un test, comme les autres
+  tables.
+- **Règle de compatibilité écrite** (manuel du développeur, « Consommer
+  l'interface depuis un autre dépôt ») : dépendance git épinglée par
+  révision, `basalte-abi` et `basalte-sys` à la même révision, options de
+  construction d'un programme, ce qui est compatible (ajouts), ce qui est
+  une rupture (annoncée « Rupture d'ABI », jamais dans un correctif), ce
+  qui n'est pas promis (signatures Rust de `basalte-sys` avant la 1.0).
+- **Table figée complétée** : l'indice de départ 8 (`INIT_KERNEL_LOG`,
+  0.6.21) manquait au test des indices de `basalte-abi`.
+- Non fait, dit : le noyau n'expose pas `ABI_REVISION` à l'exécution ;
+  les crates restent `publish = false` (git seulement).
+
 ## 0.6.25 — 2026-12-12 · « Le vrai `init` »
 
 Jalon 1.7, tâche 3.

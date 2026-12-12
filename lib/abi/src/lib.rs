@@ -12,6 +12,20 @@
 
 use core::ops::{BitAnd, BitOr};
 
+/// Révision de l'interface binaire (0.6.26). Elle n'augmente que par une
+/// **rupture** : un numéro d'appel, un code d'erreur, un type, un bit de
+/// droit, un indice de départ, une disposition de structure ou une
+/// convention d'appel qui change de sens ou disparaît. Un **ajout**
+/// (nouvel appel à un numéro libre, nouvelle constante, nouvel indice de
+/// départ) la laisse : un programme construit contre une révision plus
+/// ancienne du dépôt tourne sur un noyau plus récent de même
+/// `ABI_REVISION`. Un dépôt qui consomme cette crate l'épingle par
+/// révision git avec `basalte-sys` à la même révision, et lit cette
+/// constante pour savoir si une mise à jour demande de relire son code
+/// (manuel du développeur, « Consommer l'interface depuis un autre
+/// dépôt »). Le noyau ne l'expose pas encore à l'exécution.
+pub const ABI_REVISION: u32 = 1;
+
 /// Code de retour d'un appel réussi (`rax` = 0).
 pub const SUCCESS: u64 = 0;
 

@@ -15,7 +15,7 @@
     <p class="brand">
       <a href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><path class="logo-stone" d="M5 22 10 9.5 20 6.5 26.5 14.5 23.5 25.5 11.5 27.5Z"/><path class="logo-spark" d="M25 1.5l1.3 3.4 3.4 1.3-3.4 1.3L25 10.9l-1.3-3.4-3.4-1.3 3.4-1.3z"/></svg>Basalte</a>
       <span class="sub">Manuel</span>
-      <span class="version">0.6.25</span>
+      <span class="version">0.6.26</span>
     </p>
     <nav class="site-nav" aria-label="Pages du manuel">
       <ul>
@@ -65,6 +65,7 @@
           <ol>
             <li><a href="dev.html#scenarios">Scénarios QEMU</a></li>
             <li><a href="dev.html#ajouter-scenario">Ajouter un scénario</a></li>
+            <li><a href="dev.html#abi-externe">Consommer l'interface depuis un autre dépôt</a></li>
           </ol>
         </li>
         <li><a href="dev.html#xtask">Dans <code>cargo xtask</code></a></li>
@@ -1094,6 +1095,16 @@
           </table>
         </div>
         <p>Dans tous les scénarios, une ligne <samp>panic:</samp> non annoncée fait échouer, et le délai (<code>BASALTE_TEST_TIMEOUT</code>, 60 s par défaut) borne chaque exécution. Un texte interdit arrête QEMU aussitôt, quel que soit le scénario, et le verdict le nomme (<samp>texte interdit présent : « … »</samp>), même s'il est apparu avant que les attentes soient satisfaites. Un scénario sans code attendu (QEMU ne s'arrêterait pas de lui-même) est encore lu pendant 2 s (<code>GRACE</code>) une fois ses attentes satisfaites : un <samp>init: all checks passed</samp> qui suivrait un refus le ferait échouer ; QEMU est ensuite tué. Les scénarios de refus du chargeur, partis dans Galet avec lui, attendaient en dernier la ligne d'OVMF <samp>BdsDxe: failed to start</samp> : le mécanisme reste, éprouvé par les tests de <code>xtask</code>. Le moniteur (<code>Monitor</code>) suit la sortie ligne par ligne, sans jamais la relire en entier ; après l'arrêt, ce qui restait dans le tube est lu pendant 500 ms au plus.</p>
+
+        <h3 id="abi-externe">Consommer l'interface depuis un autre dépôt</h3>
+        <p>Depuis 0.6.26 (exigence QB-12 de Quartz). Un programme d'un autre dépôt — un pilote, un service — se construit contre deux crates de celui-ci : <code>basalte-abi</code> (les nombres : appels, erreurs, types, droits, indices de départ) et <code>basalte-sys</code> (point d'entrée <code>_start</code>, enveloppes des appels, panique). Elles n'ont aucune dépendance hors de ce dépôt et ne sont pas publiées sur un registre : on les prend par git.</p>
+        <ol>
+          <li><strong>Épingler par révision</strong>, jamais par branche : <code>basalte-sys = { git = "https://github.com/silex-forge/basalte", rev = "&lt;sha ou tag&gt;" }</code>, et de même <code>basalte-abi</code> si le programme la nomme. <strong>Les deux à la même révision</strong> (<code>basalte-sys</code> réexporte ce qu'il faut de <code>basalte-abi</code> ; ne la nommer que si nécessaire évite l'écart).</li>
+          <li><strong>Construire</strong> pour la cible <code>x86_64-unknown-none</code>, en exécutable indépendant de la position, segments chargeables séparés par page : <code>-C relocation-model=pie -C link-arg=-zseparate-loadable-segments</code> (ce que fait <code>xtask</code>, <code>build::user_rustflags</code>). Le programme est <code>#![no_std]</code>, <code>#![no_main]</code>, et définit <code>basalte_main(arg: u64, messages: u64) -> !</code>.</li>
+          <li><strong>Règle de compatibilité.</strong> Les tables de <code>basalte-abi</code> sont figées par des tests (numéros d'appel, codes d'erreur, types, droits, poignées, disposition des messages, indices de départ, codes de sortie). Un <em>ajout</em> — appel à un numéro libre, constante, indice de départ — est compatible : un programme construit contre une révision plus ancienne tourne sur un noyau plus récent. Une <em>rupture</em> — un nombre qui change de sens ou disparaît, une structure dont la disposition change, la convention d'appel — augmente <code>ABI_REVISION</code> (aujourd'hui 1), est annoncée en tête de l'entrée du <code>CHANGELOG.md</code> sous le mot « Rupture d'ABI », et n'arrive jamais dans une version de correctif. Un appel retiré laisse son numéro vide pour toujours.</li>
+          <li><strong>Dans l'autre sens</strong> : un programme construit contre une révision plus récente que le noyau qui le lance peut recevoir <code>UnknownSyscall</code> pour un appel que ce noyau n'a pas ; il doit le traiter comme toute erreur. Le noyau n'expose pas encore <code>ABI_REVISION</code> à l'exécution : la concordance se règle à la construction, en épinglant le programme et le noyau de l'image à des révisions de même <code>ABI_REVISION</code>.</li>
+          <li><strong>Ce qui n'est pas promis</strong> : les signatures Rust de <code>basalte-sys</code> (noms des fonctions, types d'aide) peuvent encore bouger d'une version à l'autre avant la 1.0 ; elles sont dites au <code>CHANGELOG.md</code>. Les appels marqués de développement (<code>debug_write</code> et les appels de banc) n'existent pas dans le noyau d'une archive de distribution.</li>
+        </ol>
 
         <h3 id="ajouter-scenario">Ajouter un scénario</h3>
         <ol>

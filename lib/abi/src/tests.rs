@@ -255,6 +255,15 @@ fn message_layout_is_frozen() {
     );
 }
 
+/// Règle de compatibilité (0.6.26, exigence QB-12 de Quartz) : la
+/// révision de l'interface ne change que par une rupture. Qui modifie
+/// l'une des tables figées de ce fichier — au lieu d'y ajouter — doit
+/// augmenter `ABI_REVISION` et corriger ce test dans le même commit.
+#[test]
+fn the_abi_revision_changes_only_with_a_break() {
+    assert_eq!(ABI_REVISION, 1);
+}
+
 #[test]
 fn init_capability_indices_and_exit_codes_are_frozen() {
     let indices: Vec<u32> = [
@@ -265,9 +274,10 @@ fn init_capability_indices_and_exit_codes_are_frozen() {
         INIT_INTERRUPT_ROOT,
         INIT_BOOT_IMAGE,
         INIT_ACPI_TABLES,
+        INIT_KERNEL_LOG,
     ]
     .to_vec();
-    assert_eq!(indices, [1, 2, 3, 4, 5, 6, 7]);
+    assert_eq!(indices, [1, 2, 3, 4, 5, 6, 7, 8]);
     assert_eq!(
         [
             EXIT_SUCCESS,
