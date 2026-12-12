@@ -36,6 +36,7 @@ mod aspace;
 mod budget;
 pub mod futex;
 mod interrupt;
+pub use interrupt::{FIRST_DEVICE_VECTOR, LAST_DEVICE_VECTOR};
 mod maps;
 mod memory;
 mod message;
@@ -496,6 +497,9 @@ pub struct Kernel<M> {
     pub(crate) exclusions: Exclusions,
     /// Vecteurs pris ou hors de la réserve.
     pub(crate) vectors: interrupt::Vectors,
+    /// Réserve déclarée (`first..=last`) ; vide avant
+    /// `install_interrupt_root`.
+    pub(crate) vector_range: (u8, u8),
     /// Prochain vecteur essayé : la réserve est parcourue en tournant.
     pub(crate) next_vector: u8,
     /// Objet `Interrupt` lié de chaque vecteur (`interrupt_bind`), 0 sinon :
@@ -600,6 +604,7 @@ impl<M: Machine> Kernel<M> {
             pending: 0,
             exclusions: Exclusions::new(),
             vectors: interrupt::NO_VECTOR,
+            vector_range: (1, 0),
             next_vector: 0,
             bound_vectors: [0; 256],
             apic_id: 0,

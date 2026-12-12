@@ -434,3 +434,65 @@ fn the_end_of_a_vector_tells_the_machine_its_vector_is_free() {
     assert_eq!(freed(&k).len(), 1);
     check(&k, &[&root]);
 }
+
+/// Relecture de 0.6.2 à 0.6.9, s1 : la réserve des périphériques ne
+/// couvre ni les vecteurs d'exception, ni 32, ni la classe de la minuterie
+/// (240 à 255, que la priorité de tâche ne retient jamais). Une réserve
+/// qui en sort est refusée, sans rien créer.
+#[test]
+fn the_device_reserve_stays_between_the_exception_vectors_and_the_timer_class() {
+    for (first, last) in [
+        (32, 40),
+        (17, 40),
+        (0, 255),
+        (33, 240),
+        (33, 254),
+        (240, 255),
+    ] {
+        let mut k = kernel(256);
+        let root = k.root();
+        let start = k.account(&root);
+        assert_eq!(
+            k.install_interrupt_root(first, last, 0),
+            Err(Error::InvalidArgument),
+            "{first}..={last}"
+        );
+        assert_eq!(k.account(&root), start);
+        assert_eq!(k.lookup(&root, IRQ_ROOT).err(), Some(Error::InvalidHandle));
+    }
+    let mut k = kernel(256);
+    assert_eq!(
+        k.install_interrupt_root(crate::FIRST_DEVICE_VECTOR, crate::LAST_DEVICE_VECTOR, 0),
+        Ok(())
+    );
+    assert_eq!(
+        (crate::FIRST_DEVICE_VECTOR, crate::LAST_DEVICE_VECTOR),
+        (33, 239)
+    );
+}
+
+/// Relecture de 0.6.2 à 0.6.9, s1 : `interrupt_bind` refuse tout vecteur
+/// hors de la réserve attribuée (ici un enregistrement forgé : aucun
+/// appel ne crée un tel objet), sans rien lier ni retenir.
+#[test]
+fn a_vector_outside_the_reserve_is_never_bound() {
+    for forged in [17u64, 32, 41, 240, 254, 255] {
+        let mut k = kernel(256);
+        let (root, irq, n) = irq_setup(&mut k);
+        let obj = k.lookup(&root, irq).unwrap().object;
+        let nobj = k.lookup(&root, n).unwrap().object;
+        let refs = k.r(nobj + REFS);
+        let honest = k.r(obj + crate::layout::I_VECTOR);
+        k.w(obj + crate::layout::I_VECTOR, forged);
+        assert_eq!(
+            k.sys_interrupt_bind(&root, irq, n, 1),
+            Err(Error::BadState),
+            "{forged}"
+        );
+        assert_eq!(k.r(nobj + REFS), refs, "{forged}");
+        assert_eq!(k.bound_vectors[forged as usize], 0, "{forged}");
+        // Le vecteur honnête, lui, se lie.
+        k.w(obj + crate::layout::I_VECTOR, honest);
+        assert_eq!(k.sys_interrupt_bind(&root, irq, n, 1), Ok(honest as u8));
+    }
+}

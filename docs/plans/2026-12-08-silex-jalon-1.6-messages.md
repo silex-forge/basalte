@@ -428,6 +428,27 @@ chemins, l'exploration à trois dépasse dix minutes sous Miri).
   temps du gestionnaire, compté (interruptions de périphérique lues par
   `system_stats` page 1) ; le pilote qui la provoque peut être tué par
   qui l'a lancé, puisque l'ordonnanceur tourne.
+  **Corrigé en 0.6.13 (relecture indépendante de 0.6.2 à 0.6.9, m5 et
+  s1).** La dernière phrase était fausse pour une ligne saturée : les
+  battements étaient servis, mais chaque retour vers l'anneau 3 était
+  aussitôt interrompu, aucun fil n'exécutait une instruction et personne
+  ne pouvait tuer le pilote ; le scénario ne montrait pas qu'on en sort
+  (la tempête simulée finissait seule). L'écart « pas de masquage de la
+  source » est fermé : le noyau étrangle à la livraison le vecteur relevé
+  sans acquittement (ou sans objet lié, ou étranger) par la priorité de
+  tâche de l'APIC local, jusqu'à l'acquittement du pilote, à défaut
+  jusqu'au battement suivant — deux interruptions par battement au plus.
+  La priorité de tâche ne demande ni fin d'interruption différée ni
+  registre du périphérique : l'objection ci-dessus ne la concernait pas.
+  La réserve s'arrête à 239 (aucun vecteur de périphérique dans la classe
+  de la minuterie). `irq-storm` : un pilote dans un processus enfant
+  coince sa ligne et n'acquitte jamais ; `init` avance à côté (350 000
+  tours en 10 battements, 10 interruptions), le tue pendant la tempête,
+  et la ligne devenue parasite reste bornée. Un vecteur étranger (16 à
+  32, 255) n'est plus une panique. Limites écrites : retard d'un
+  battement au plus pour les vecteurs des classes inférieures ou égales
+  à celle du fautif ; la classe 15 (240 à 255, dont 254 forgé) ne se
+  retient pas sans remappage des interruptions (IOMMU, étape 2).
 - **Amendé par la relecture finale (0.6.6, S2)** : la reprise d'une
   réception à refaire (`rip` reculé sur l'instruction `syscall`) ne
   suppose plus la forme de l'entrée : `basalte_trap::syscall_restart`

@@ -15,6 +15,14 @@ use crate::{Error, Kernel, Machine, ProcessRef};
 /// Vecteurs : un bit par vecteur, levé s'il est pris ou hors de la réserve.
 pub(crate) type Vectors = [u64; 4];
 
+/// Bornes de toute réserve de vecteurs de périphériques : au-dessus des
+/// vecteurs d'exception et de 32, au-dessous de la classe de priorité de
+/// la minuterie (240 à 255), que le noyau ne peut pas retenir par la
+/// priorité de tâche de l'APIC local (relecture de 0.6.2 à 0.6.9, s1).
+pub const FIRST_DEVICE_VECTOR: u8 = 33;
+/// Voir [`FIRST_DEVICE_VECTOR`].
+pub const LAST_DEVICE_VECTOR: u8 = 239;
+
 /// Tous les vecteurs pris : aucune réserve avant `install_interrupt_root`.
 pub(crate) const NO_VECTOR: Vectors = [u64::MAX; 4];
 
@@ -23,13 +31,15 @@ impl<M: Machine> Kernel<M> {
     /// du cœur 0 : un objet `Interrupt` racine payé par la racine, tenu par
     /// le noyau, à l'indice `INIT_INTERRUPT_ROOT` de la racine (tous les
     /// droits du type sauf `RECEIVE` : une racine ne se lie pas).
+    /// `InvalidArgument` pour une réserve vide ou qui sort de
+    /// [`FIRST_DEVICE_VECTOR`]`..=`[`LAST_DEVICE_VECTOR`].
     pub fn install_interrupt_root(
         &mut self,
         first: u8,
         last: u8,
         apic_id: u32,
     ) -> Result<(), Error> {
-        if first > last {
+        if first > last || first < FIRST_DEVICE_VECTOR || last > LAST_DEVICE_VECTOR {
             return Err(Error::InvalidArgument);
         }
         let root = self.root;
@@ -47,6 +57,7 @@ impl<M: Machine> Kernel<M> {
         for v in first..=last {
             self.vectors[usize::from(v / 64)] &= !(1 << (v % 64));
         }
+        self.vector_range = (first, last);
         self.apic_id = apic_id;
         Ok(())
     }
@@ -122,8 +133,9 @@ impl<M: Machine> Kernel<M> {
     /// `interrupt_bind(irq, notif, bits)` (61) : `RECEIVE` sur un vecteur
     /// (une racine n'a jamais ce droit), `SEND` sur la notification, `bits`
     /// non nuls ; une seule liaison par vecteur (`Busy`). Le vecteur tient
-    /// la notification jusqu'à sa fin. Rend le numéro du vecteur : le
-    /// répartiteur remet sa porte à neuf (armée).
+    /// la notification jusqu'à sa fin. Un vecteur hors de la réserve
+    /// attribuée n'est jamais lié (`BadState`). Rend le numéro du vecteur :
+    /// le répartiteur remet sa porte à neuf (armée).
     pub fn sys_interrupt_bind(
         &mut self,
         caller: &ProcessRef,
@@ -144,10 +156,17 @@ impl<M: Machine> Kernel<M> {
         if self.r(i + I_NOTIF) != 0 {
             return Err(Error::Busy);
         }
+        // Jamais un vecteur hors de la réserve attribuée (relecture de
+        // 0.6.2 à 0.6.9, s1) : ni exception, ni minuterie, ni vecteur
+        // gardé au noyau ne reçoit de porte ni de notification, quoi que
+        // dise l'enregistrement.
+        let v = self.r(i + I_VECTOR) as u8;
+        if !(self.vector_range.0..=self.vector_range.1).contains(&v) {
+            return Err(Error::BadState);
+        }
         self.hold(n);
         self.w(i + I_NOTIF, n);
         self.w(i + I_BITS, bits);
-        let v = self.r(i + I_VECTOR) as u8;
         self.bound_vectors[usize::from(v)] = i;
         Ok(v)
     }

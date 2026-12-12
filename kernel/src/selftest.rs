@@ -236,21 +236,44 @@ pub fn tick_wall() {
     println!("tick-wall: {WALL_CHECK_TICKS} ticks");
 }
 
-/// Scénario `interrupt-17` : interruption fixe envoyée à soi-même sur le
-/// vecteur 17, qui est aussi celui de `#AC` (avec code d'erreur) ; l'APIC
-/// la met en service, le noyau doit la décrire comme interruption
-/// inattendue sans lire le cadre.
+/// Scénario `interrupt-17` : interruptions fixes envoyées à soi-même sur
+/// des vecteurs étrangers — 17 et 21, qui sont aussi ceux de `#AC` et de
+/// `#CP` (avec code d'erreur : le point d'entrée remplace le code que
+/// l'APIC n'empile pas), 16 (sans code), 32 et 255 — comme un périphérique
+/// dont le pilote a écrit lui-même la donnée MSI. Chacune est mise en
+/// service par l'APIC ; le noyau la compte, la clôt et reprend (jusqu'à
+/// 0.6.12 la première était une panique). 17, 21, 16 et 32 sont
+/// étranglés ; 255, de la classe de la minuterie, ne peut pas l'être.
 #[cfg(feature = "selftest-interrupt-17")]
 pub fn interrupt_17() {
     use basalte_apic::{reg, self_interrupt};
 
-    use crate::{apic, cpu};
+    use crate::{apic, cpu, trap};
 
     println!("interrupt-17: sending");
-    apic::write(reg::ICR, self_interrupt(17));
-    cpu::serve_pending_interrupts();
-    cpu::wait_for_interrupt();
-    println!("interrupt-17: NOT FAULTED");
+    let (foreign, stray) = (trap::foreign_interrupts(), trap::stray_interrupts());
+    for (i, v) in [17u8, 21, 16, 32, 255].into_iter().enumerate() {
+        apic::write(reg::ICR, self_interrupt(v));
+        cpu::serve_pending_interrupts();
+        if apic::in_service(v) || apic::pending(v) {
+            panic!("interrupt-17: vector {v} not served and closed");
+        }
+        if trap::foreign_interrupts() != foreign + i as u64 + 1 {
+            panic!("interrupt-17: vector {v} not counted foreign");
+        }
+        if trap::THROTTLE.held(v) != (v < 240) {
+            panic!("interrupt-17: vector {v} throttle");
+        }
+        // La minuterie n'est pas armée : rien d'autre ne relâche.
+        trap::unthrottle_all();
+        if apic::read(reg::TPR) != 0 {
+            panic!("interrupt-17: task priority not restored");
+        }
+    }
+    if trap::stray_interrupts() != stray + 5 {
+        panic!("interrupt-17: foreign vectors not counted stray");
+    }
+    println!("interrupt-17: 5 foreign vectors counted and closed (17, 21, 16, 32, 255)");
 }
 
 /// Scénario `early-vector-32` : `int 32` avant la prise en main de l'APIC ;

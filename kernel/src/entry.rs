@@ -220,6 +220,18 @@ global_asm!(
     ".p2align 4",
     "basalte_trap_entry_\\hi\\()_\\lo:",
     ".if ((\\hi*16+\\lo) == {e0}) || ((\\hi*16+\\lo) == {e1}) || ((\\hi*16+\\lo) == {e2}) || ((\\hi*16+\\lo) == {e3}) || ((\\hi*16+\\lo) == {e4}) || ((\\hi*16+\\lo) == {e5}) || ((\\hi*16+\\lo) == {e6}) || ((\\hi*16+\\lo) == {e7}) || ((\\hi*16+\\lo) == {e8}) || ((\\hi*16+\\lo) == {e9})",
+    // Vecteur d'exception à code d'erreur que l'APIC peut livrer (17, 21,
+    // 29, 30) : une interruption matérielle y arrive sans code (vecteur
+    // étranger, relecture de 0.6.2 à 0.6.9, s1). Le processeur aligne la
+    // pile sur 16 octets avant d'empiler son cadre (SDM vol. 3A,
+    // 7.14.2) : 40 octets sans code (`rsp` ≡ 8), 48 avec (`rsp` ≡ 0). Le
+    // code manquant est remplacé par 0, le cadre garde sa forme.
+    ".if ((\\hi*16+\\lo) >= 16)",
+    "test spl, 8",
+    "jz 1f",
+    "push 0",
+    "1:",
+    ".endif",
     ".else",
     "push 0",
     ".endif",

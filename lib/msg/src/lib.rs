@@ -529,3 +529,95 @@ impl Default for Served {
 mod models;
 #[cfg(test)]
 mod tests;
+
+// ---- Étranglement d'un vecteur qui se relève sans acquittement ----
+//
+// La porte retient les signaux (un par acquittement), pas les
+// interruptions : une ligne coincée, ou un MSI rejoué sans fin, interrompt
+// le cœur à chaque retour vers l'anneau 3 et plus aucun fil n'avance
+// (relecture de 0.6.2 à 0.6.9, m5 : « le pilote fautif peut être tué »
+// n'était pas vrai). Le noyau masque donc la source : un vecteur qui se
+// relève alors que son signal n'est pas acquitté, ou qui n'a pas d'objet
+// lié, est étranglé jusqu'à l'acquittement de son pilote, à défaut jusqu'au
+// battement suivant. Le seul masque que l'APIC local offre sans connaître
+// le périphérique est la priorité de tâche (TPR) : elle retient la classe
+// du vecteur (ses quatre bits hauts) et les classes inférieures ; la
+// minuterie, seule dans la classe 15, passe toujours.
+
+/// Classe de priorité de la minuterie de l'APIC local, où aucun vecteur
+/// de périphérique n'est attribué : étrangler un vecteur de cette classe
+/// retiendrait les battements.
+pub const TIMER_CLASS: u8 = 15;
+
+/// Priorité de tâche (registre TPR de l'APIC local) qui retient le
+/// vecteur `highest` et tous ceux de sa classe et des classes
+/// inférieures ; 0 (rien n'est retenu) sans vecteur.
+pub const fn task_priority(highest: Option<u8>) -> u8 {
+    match highest {
+        None => 0,
+        Some(v) => v & 0xF0,
+    }
+}
+
+/// Vecteurs étranglés, un bit par vecteur. Changé par le gestionnaire
+/// d'interruption (sans verrou) et par le répartiteur.
+pub struct Throttle([AtomicU64; 4]);
+
+impl Throttle {
+    /// Aucun vecteur étranglé.
+    pub const fn new() -> Self {
+        Self([const { AtomicU64::new(0) }; 4])
+    }
+
+    /// Le vecteur `v` s'est relevé sans acquittement ([`Fired::Held`]) ou
+    /// sans objet lié ([`Fired::Stray`]) : étranglé. Rend la priorité de
+    /// tâche à poser. Un vecteur de la classe de la minuterie ne peut pas
+    /// l'être (le retenir retiendrait les battements) : aucun n'est
+    /// attribué à un périphérique.
+    pub fn hold(&self, v: u8) -> u8 {
+        if v >> 4 >= TIMER_CLASS {
+            return self.priority();
+        }
+        self.0[usize::from(v / 64)].fetch_or(1 << (v % 64), Ordering::AcqRel);
+        self.priority()
+    }
+
+    /// Le vecteur `v` est acquitté par son pilote, ou lié à un objet neuf :
+    /// il n'est plus étranglé. Rend la priorité de tâche à poser.
+    pub fn release(&self, v: u8) -> u8 {
+        self.0[usize::from(v / 64)].fetch_and(!(1 << (v % 64)), Ordering::AcqRel);
+        self.priority()
+    }
+
+    /// Battement : plus aucun vecteur n'est étranglé (un vecteur encore
+    /// levé interrompt une fois, puis l'est de nouveau : au plus une
+    /// interruption par battement sans acquittement). Vrai si un vecteur
+    /// l'était (la priorité de tâche est à remettre à 0).
+    pub fn clear(&self) -> bool {
+        let mut any = false;
+        for word in &self.0 {
+            any |= word.swap(0, Ordering::AcqRel) != 0;
+        }
+        any
+    }
+
+    /// Le vecteur `v` est-il étranglé ?
+    pub fn held(&self, v: u8) -> bool {
+        self.0[usize::from(v / 64)].load(Ordering::Acquire) & 1 << (v % 64) != 0
+    }
+
+    /// Priorité de tâche qui retient tous les vecteurs étranglés.
+    pub fn priority(&self) -> u8 {
+        let highest = (0..4usize).rev().find_map(|i| {
+            let word = self.0[i].load(Ordering::Acquire);
+            (word != 0).then(|| (i * 64 + 63 - word.leading_zeros() as usize) as u8)
+        });
+        task_priority(highest)
+    }
+}
+
+impl Default for Throttle {
+    fn default() -> Self {
+        Self::new()
+    }
+}

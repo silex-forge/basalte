@@ -24,12 +24,12 @@ use basalte_sys::{
     call, clock_now, debug_write, endpoint_create, endpoint_revoke, futex_wait, futex_wake,
     handle_close, handle_duplicate, handle_info, info_word, interrupt_ack, interrupt_bind,
     interrupt_create, interrupt_msi_message, interrupt_trigger, interrupt_trigger_at_rest,
-    interrupt_trigger_stuck, memory_create, memory_derive, memory_map, memory_physical,
-    memory_protect, memory_unmap, message_info, notification_bind, notification_create, notify,
-    object_destroy, process_create, process_exit, process_grant, process_kill, process_set_budget,
-    process_start, process_status, receive, reply, reply_receive, syscall, system_direct_switches,
-    system_interrupt_counts, system_stats, thread_create, thread_exit, thread_set_tls,
-    thread_yield, wait,
+    interrupt_trigger_stuck, interrupt_trigger_vector, memory_create, memory_derive, memory_map,
+    memory_physical, memory_protect, memory_unmap, message_info, notification_bind,
+    notification_create, notify, object_destroy, process_create, process_exit, process_grant,
+    process_kill, process_set_budget, process_start, process_status, receive, reply, reply_receive,
+    syscall, system_direct_switches, system_interrupt_counts, system_interrupt_strays,
+    system_stats, thread_create, thread_exit, thread_set_tls, thread_yield, wait,
 };
 
 /// Marque d'un programme de test (`xtask`, `TEST_BUILD_MARKER`) :
@@ -3756,59 +3756,218 @@ fn irq_storm_phase() -> ! {
         ],
         b" signals, one per ack\n",
     );
-    stuck_line_check(irq, n);
+    ack_releases_check(irq, n);
+    foreign_vectors_check(irq);
+    stuck_line_check();
     process_exit(0)
 }
 
-/// Battements d'une ligne coincée (`stuck_line_check`).
-const STUCK_TICKS: u64 = 20;
+/// Battements d'une ligne coincée (`stuck_line_check`) : la tempête dure
+/// plus que tout le contrôle.
+const STUCK_TICKS: u64 = 100;
+/// Battements pendant lesquels `init` regarde la tempête, avant de tuer le
+/// pilote puis après.
+const STUCK_WATCH: u64 = 10;
+/// Bit de fin du pilote fautif.
+const END_STORM: u64 = 1 << 11;
 
-/// S1 (relecture finale du jalon 1.6) : une ligne coincée sur le vecteur
-/// de `irq`, qui se relève à chaque fin d'interruption pendant
-/// `STUCK_TICKS` battements. Le fil n'avance plus pendant la tempête
-/// (chaque retour vers l'anneau 3 est aussitôt interrompu) ; elle ne finit
-/// que si les battements passent avant elle. Au retour : les
-/// `STUCK_TICKS` battements comptés, des centaines d'interruptions au
-/// moins, et la porte n'a signalé qu'une fois (retenue jusqu'à
-/// l'acquittement), plus une au plus après lui.
-fn stuck_line_check(irq: u64, n: u64) {
+/// Pilote fautif de `irq-storm` (processus enfant) : lie le vecteur à sa
+/// notification, coince la ligne, n'acquitte jamais et calcule sans fin.
+extern "C" fn stuck_driver(arg: u64) -> ! {
+    let irq = arg & 0xFFFF_FFFF;
+    let bound = notification_create().and_then(|n| interrupt_bind(irq, n, 1));
+    if bound.is_err() || interrupt_trigger_stuck(irq, STUCK_TICKS).is_err() {
+        fail(b"irq-storm: stuck line FAILED (driver)\n");
+    }
+    loop {
+        core::hint::spin_loop();
+    }
+}
+
+/// Vecteurs étrangers levés depuis l'anneau 3 (relecture de 0.6.2 à
+/// 0.6.9, s1) : le périphérique simulé vise 255, 32, 17 et 21 au lieu de
+/// son vecteur. Chacun est compté et clos, `init` reprend ; les trois
+/// derniers, étranglés, arrivent à un battement d'écart.
+fn foreign_vectors_check(irq: u64) {
+    let bad = |what: &[u8]| -> ! {
+        say(b"irq-storm: foreign vectors ");
+        say(what);
+        fail(b" FAILED\n")
+    };
+    let root = u64::from(INIT_INTERRUPT_ROOT);
+    let counts = || system_interrupt_strays(root, 0).unwrap_or_else(|_| bad(b"(stats)"));
+    let (s0, f0, _) = counts();
+    for v in [255, 32, 17, 21] {
+        if interrupt_trigger_vector(irq, v).is_err() {
+            bad(b"(trigger)");
+        }
+    }
+    let deadline = clock_now(0).unwrap_or(0) + 2_000_000_000;
+    loop {
+        let (s, f, _) = counts();
+        if f - f0 == 4 && s - s0 == 4 {
+            break;
+        }
+        if f - f0 > 4 || clock_now(0).unwrap_or(u64::MAX) > deadline {
+            bad(b"(count)");
+        }
+    }
+    say(b"irq-storm: 4 foreign vectors counted and closed (255, 32, 17, 21)\n");
+}
+
+/// L'acquittement relâche le vecteur étranglé, sans attendre le battement
+/// suivant. Trois déclenchements d'affilée : le premier est signalé, le
+/// deuxième, relevé sans acquittement, fait étrangler le vecteur, le
+/// troisième reste donc en attente à l'APIC ; deux interruptions reçues.
+/// L'acquittement le laisse passer aussitôt : trois. (Un battement tombé
+/// entre les déclenchements laisse passer le troisième plus tôt : l'essai
+/// est refait.)
+fn ack_releases_check(irq: u64, n: u64) {
+    let bad = |what: &[u8]| -> ! {
+        say(b"irq-storm: ack ");
+        say(what);
+        fail(b" FAILED\n")
+    };
+    let root = u64::from(INIT_INTERRUPT_ROOT);
+    let received = || {
+        system_interrupt_counts(root, 0)
+            .unwrap_or_else(|_| bad(b"(stats)"))
+            .0
+    };
+    for _ in 0..20 {
+        let before = received();
+        for _ in 0..3 {
+            if interrupt_trigger(irq).is_err() {
+                bad(b"(trigger)");
+            }
+        }
+        let held = received() - before;
+        if wait(n, 0) != Ok(1) || interrupt_ack(irq).is_err() {
+            bad(b"(signal)");
+        }
+        let after = received() - before;
+        // L'acquittement a signalé l'interruption retenue : acquittée à
+        // son tour, la porte est de nouveau armée pour l'essai suivant.
+        if wait(n, 0) != Ok(1) || interrupt_ack(irq).is_err() {
+            bad(b"(held signal)");
+        }
+        let _ = wait(n, 0);
+        let _ = interrupt_ack(irq);
+        if after != 3 {
+            bad(b"(third interrupt not delivered at the ack)");
+        }
+        if held == 2 {
+            say(b"irq-storm: ack released the throttled vector at once\n");
+            return;
+        }
+    }
+    bad(b"(never two interrupts before the ack)")
+}
+
+/// Ligne coincée (relecture de 0.6.2 à 0.6.9, m5 ; S1 de la relecture
+/// finale du jalon 1.6) : un pilote, dans un processus enfant, lie un
+/// vecteur puis coince sa ligne — elle se relève à chaque fin
+/// d'interruption pendant `STUCK_TICKS` battements — et n'acquitte jamais.
+/// Jusqu'à 0.6.12, plus aucun fil n'avançait pendant la tempête (chaque
+/// retour vers l'anneau 3 était aussitôt interrompu) : personne ne pouvait
+/// tuer le pilote. Le noyau masque maintenant le vecteur relevé sans
+/// acquittement, jusqu'au battement suivant : `init` avance à côté de la
+/// tempête, compte au plus deux interruptions par battement, tue le
+/// pilote, rend le vecteur, et la ligne toujours levée, devenue parasite,
+/// reste bornée de même.
+fn stuck_line_check() {
     let bad = |what: &[u8]| -> ! {
         say(b"irq-storm: stuck line ");
         say(what);
         fail(b" FAILED\n")
     };
     let root = u64::from(INIT_INTERRUPT_ROOT);
-    let (d0, t0) = system_interrupt_counts(root, 0).unwrap_or_else(|_| bad(b"(stats)"));
-    if interrupt_trigger_stuck(irq, STUCK_TICKS).is_err() {
-        bad(b"(trigger)");
+    let counts = || system_interrupt_counts(root, 0).unwrap_or_else(|_| bad(b"(stats)"));
+    let strays = || system_interrupt_strays(root, 0).unwrap_or_else(|_| bad(b"(stats)"));
+    // `loops` tours d'`init` et les interruptions reçues pendant `ticks`
+    // battements au moins.
+    let watch = |ticks: u64| -> (u64, u64, u64) {
+        let (d0, t0) = counts();
+        let mut loops = 0u64;
+        loop {
+            let (d, t) = counts();
+            if t - t0 >= ticks {
+                return (d - d0, t - t0, loops);
+            }
+            loops += 1;
+        }
+    };
+    let ended = notification_create().unwrap_or_else(|_| bad(b"(setup)"));
+    let irq = interrupt_create(root, 0).unwrap_or_else(|_| bad(b"(setup)"));
+    let (image, n) = image_segments();
+    let (d0, t0) = counts();
+    let throttled = strays().2;
+    let run = ChildRun {
+        entry: stuck_driver,
+        band: 0,
+        ep: irq,
+        rights: Rights::RECEIVE | Rights::MANAGE,
+        threads: 1,
+    };
+    let (driver, owned) = message_child(&image[..n], ended, END_STORM, run);
+    // Le pilote tourne (même bande) et coince la ligne ; dès qu'`init`
+    // reprend, la tempête est en cours.
+    let deadline = clock_now(0).unwrap_or(0) + 2_000_000_000;
+    while strays().2 == throttled {
+        if clock_now(0).unwrap_or(u64::MAX) > deadline {
+            bad(b"(no throttled storm seen)");
+        }
+        thread_yield();
     }
-    // Rien ne s'exécute ici avant la fin de la tempête.
-    let (d1, t1) = system_interrupt_counts(root, 0).unwrap_or_else(|_| bad(b"(stats)"));
-    let (held, ticks) = (d1 - d0, t1 - t0);
-    if ticks < STUCK_TICKS {
-        bad(b"(ended before its ticks)");
+    // Depuis le début : jamais plus de deux interruptions par battement.
+    let (d1, t1) = counts();
+    if d1 - d0 > 2 * (t1 - t0) + 4 {
+        bad(b"(not throttled before init ran)");
     }
-    if held < 100 {
-        bad(b"(too few interrupts)");
+    // `init` avance à côté de la tempête.
+    let (held, ticks, loops) = watch(STUCK_WATCH);
+    if held > 2 * ticks + 2 || held < ticks / 2 {
+        bad(b"(interrupts per tick)");
     }
-    // Un signal pendant la tempête, aucun second avant l'acquittement.
-    if wait(n, 0) != Ok(1) || wait(n, 0) != Err(Error::WouldBlock) {
-        bad(b"(signals)");
+    if loops < 100 {
+        bad(b"(init did not run beside the storm)");
     }
-    if interrupt_ack(irq).is_err() {
-        bad(b"(ack)");
+    // Et tue le pilote, qui n'a jamais cessé de calculer.
+    if process_status(driver).map(|s| s.state & 0xFF) != Ok(PROCESS_RUNNING)
+        || process_kill(driver).is_err()
+    {
+        bad(b"(kill)");
     }
-    // L'acquittement livre l'interruption retenue, une seule.
-    let _ = wait(n, 0);
-    if wait(n, 0) != Err(Error::WouldBlock) {
-        bad(b"(after ack)");
+    // Vecteur rendu : la ligne, toujours levée, n'a plus d'objet ; ses
+    // interruptions sont parasites, bornées de même. (Rendu avant la fin
+    // du pilote : le vecteur tient la notification qu'il a payée, et un
+    // processus ne finit de mourir que son compte vide.)
+    if handle_close(irq).is_err() {
+        bad(b"(close)");
+    }
+    let deadline = clock_now(0).unwrap_or(0) + 2_000_000_000;
+    while wait(ended, deadline).unwrap_or_else(|_| bad(b"(driver end)")) & END_STORM == 0 {}
+    close_owned(&owned);
+    let (s0, _, _) = strays();
+    let (after, ticks_after, _) = watch(STUCK_WATCH);
+    let stray = strays().0 - s0;
+    if after > 2 * ticks_after + 2 || stray == 0 || stray > after {
+        bad(b"(strays per tick)");
     }
     say_numbers(
         &[
-            (b"irq-storm: stuck line held ", held),
-            (b" interrupts, ", ticks),
+            (b"irq-storm: stuck line throttled to ", held),
+            (b" interrupts in ", ticks),
+            (b" ticks, init ran ", loops),
         ],
-        b" ticks served, one signal\n",
+        b" loops beside it\n",
+    );
+    say_numbers(
+        &[
+            (b"irq-storm: driver killed during the storm, then ", stray),
+            (b" strays in ", ticks_after),
+        ],
+        b" ticks\n",
     );
 }
 

@@ -347,6 +347,26 @@ pub fn system_interrupt_counts(root: u64, cpu: u64) -> Result<(u64, u64), Error>
     r.result().map(|_| (device, ticks))
 }
 
+/// `system_stats(racine, cœur, SYSTEM_STATS_SCHED)` : interruptions
+/// parasites (vecteur sans objet lié ou étranger), sur un vecteur étranger
+/// (16 à 32, 255), et mises en étranglement (depuis 0.6.13).
+pub fn system_interrupt_strays(root: u64, cpu: u64) -> Result<(u64, u64, u64), Error> {
+    let r = syscall(
+        Syscall::SystemStats,
+        [root, cpu, basalte_abi::SYSTEM_STATS_SCHED, 0, 0, 0],
+    );
+    let (stray, foreign, throttled) = (r.more[2], r.more[3], r.more[4]);
+    r.result().map(|_| (stray, foreign, throttled))
+}
+
+/// `interrupt_trigger(irq, 3, vecteur)` (noyau de test) : le périphérique
+/// simulé lève `vector` (16 à 255) au lieu du vecteur de `irq`.
+pub fn interrupt_trigger_vector(irq: u64, vector: u64) -> Result<(), Error> {
+    syscall(Syscall::InterruptTrigger, [irq, 3, vector, 0, 0, 0])
+        .result()
+        .map(|_| ())
+}
+
 /// `interrupt_trigger(irq, 2, battements)` (noyau de test) : ligne coincée
 /// sur le vecteur pendant `ticks` battements (S1).
 pub fn interrupt_trigger_stuck(irq: u64, ticks: u64) -> Result<(), Error> {

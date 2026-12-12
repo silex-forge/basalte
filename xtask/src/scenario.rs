@@ -192,14 +192,35 @@ pub const BUDGET_LINE: Expect = Expect::NumbersIn(&[
 /// au plus un par déclenchement.
 pub const IRQ_STORM_LINE: Expect =
     Expect::NumbersIn(&[("irq-storm: ", 10_001, 10_001), (" triggers, ", 2, 10_001)]);
-/// Ligne d'`irq-storm` (0.6.6, S1) : `irq-storm: stuck line held <n>
-/// interrupts, <t> ticks served, one signal` ; au moins 100 interruptions
-/// d'une ligne coincée, et ses 20 battements servis pendant elle (la
-/// minuterie au vecteur 32, la tempête ne finissait pas).
+/// Lignes d'`irq-storm` (0.6.13, relecture m5 ; 0.6.6, S1) : `irq-storm:
+/// stuck line throttled to <n> interrupts in <t> ticks, init ran <l>
+/// loops beside it`, puis `irq-storm: driver killed during the storm,
+/// then <s> strays in <t> ticks`. Une ligne coincée par un pilote qui
+/// n'acquitte jamais : au plus deux interruptions par battement (22 en 10
+/// battements, 42 en 20), `init` avance à côté (100 tours au moins), tue
+/// le pilote, et la ligne devenue parasite reste bornée. Jusqu'à 0.6.12
+/// la ligne exigeait au moins 100 interruptions, et aucun fil n'avançait
+/// pendant la tempête.
 pub const IRQ_STUCK_LINE: Expect = Expect::NumbersIn(&[
-    ("irq-storm: stuck line held ", 100, u64::MAX),
-    (" interrupts, ", 20, 40),
+    ("irq-storm: stuck line throttled to ", 5, 42),
+    (" interrupts in ", 10, 20),
+    (" ticks, init ran ", 100, u64::MAX),
 ]);
+pub const IRQ_KILLED_LINE: Expect = Expect::NumbersIn(&[
+    ("irq-storm: driver killed during the storm, then ", 1, 42),
+    (" strays in ", 10, 20),
+]);
+/// Ligne d'`irq-storm` (0.6.13) : l'acquittement relâche aussitôt le
+/// vecteur étranglé.
+pub const IRQ_ACK_LINE: &str = "irq-storm: ack released the throttled vector at once";
+/// Ligne d'`irq-storm` (0.6.13, relecture s1) : quatre vecteurs étrangers
+/// levés depuis l'anneau 3, comptés et clos.
+pub const IRQ_FOREIGN_LINE: &str =
+    "irq-storm: 4 foreign vectors counted and closed (255, 32, 17, 21)";
+/// Ligne du scénario `interrupt-17` (0.6.13, relecture s1) : cinq vecteurs
+/// étrangers levés dans le noyau, comptés et clos.
+pub const INTERRUPT_17_LINE: &str =
+    "interrupt-17: 5 foreign vectors counted and closed (17, 21, 16, 32, 255)";
 
 /// Début de la ligne du noyau qui compte les trames de l'allocateur :
 /// `frames: <n> free of <m>`.
@@ -1711,15 +1732,32 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
                 ]),
             ],
         ),
-        fault_scenario(
-            "interrupt-17",
-            "une interruption matérielle sur un vecteur d'exception est décrite comme telle, sans lire le cadre",
-            &["selftest-interrupt-17"],
-            vec![
+        Scenario {
+            name: "interrupt-17",
+            purpose: "une interruption matérielle sur un vecteur étranger (17, 21, 16, 32, 255) est comptée et close, le noyau démarre jusqu'au bout",
+            kernel_features: &["selftest-interrupt-17"],
+            boot_features: &[],
+            kernel_image: KernelImage::Built,
+            expects: vec![
+                contains(HEAP_OK),
+                contains(TRAPS_OK),
                 contains("interrupt-17: sending"),
-                contains("panic: unexpected interrupt (vector 17) on an exception vector"),
+                contains(INTERRUPT_17_LINE),
+                contains(CAPS_OK),
+                contains("init: all checks passed"),
             ],
-        ),
+            exit_code: Some(EXIT_SUCCESS),
+            forbids_before_input: &[],
+            forbids: vec!["panic:"],
+            input: vec![],
+            max_count: &[],
+            memory_mib: MEMORY_MIB,
+            cpu_flags: &[],
+            slow: false,
+            serial: false,
+            timeout: None,
+            wall: None,
+        },
         fault_scenario(
             "early-vector-32",
             "le vecteur de la minuterie avant la prise en main de l'APIC est une interruption inattendue",
@@ -1989,7 +2027,7 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
         },
         Scenario {
             name: "irq-storm",
-            purpose: "tempête d'interruptions : 10 000 déclenchements sans attendre l'acquittement, au plus un signal par acquittement, aucun perdu",
+            purpose: "tempête d'interruptions : 10 000 déclenchements sans attendre l'acquittement, au plus un signal par acquittement, aucun perdu ; vecteurs étrangers comptés ; ligne coincée étranglée, le pilote fautif tué pendant la tempête",
             kernel_features: &["selftest-irq-storm"],
             boot_features: &[],
             kernel_image: KernelImage::Built,
@@ -1997,7 +2035,10 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
                 contains(KPTI_LINE),
                 contains(INIT_HELLO),
                 IRQ_STORM_LINE,
+                contains(IRQ_ACK_LINE),
+                contains(IRQ_FOREIGN_LINE),
                 IRQ_STUCK_LINE,
+                IRQ_KILLED_LINE,
             ],
             exit_code: Some(EXIT_SUCCESS),
             forbids_before_input: &[],
@@ -2329,6 +2370,62 @@ mod tests {
         // Borne au-dessus de la mesure, sous la borne large de la ligne.
         assert!(rt > 1_839 && rt < BENCH_MAX_SWITCH_NS && rv > 9 && rv < BENCH_MAX_CALL_NS);
         assert!(check_ipc_bench(&named("ipc-bench-kpti"), &out(1_839, 9), true).is_ok());
+    }
+
+    /// 0.6.13 (relecture s1) : une interruption matérielle sur un vecteur
+    /// étranger n'est plus une panique ; le noyau la compte et démarre
+    /// jusqu'au bout.
+    #[test]
+    fn interrupt_17_scenario_requires_the_kernel_to_survive_foreign_vectors() {
+        let s = named("interrupt-17");
+        assert_eq!(s.kernel_features, ["selftest-interrupt-17"]);
+        let ok = format!(
+            "silex 1.2.3\nheap: ok\ntraps: ok\ninterrupt-17: sending\n{INTERRUPT_17_LINE}\n\
+             caps: ok\ninit: all checks passed\n"
+        );
+        assert!(verdict(&s, &ok, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_ok());
+        let panicked = "silex 1.2.3\nheap: ok\ntraps: ok\ninterrupt-17: sending\n\
+                        panic: unexpected interrupt (vector 17) on an exception vector\n";
+        assert!(verdict(&s, panicked, &RunEnd::Exited(EXIT_FAILURE), &[]).is_err());
+        let misaligned = "silex 1.2.3\nheap: ok\ntraps: ok\ninterrupt-17: sending\n\
+                          panic: traps: misaligned trap frame (vector 17)\n";
+        assert!(verdict(&s, misaligned, &RunEnd::Exited(EXIT_FAILURE), &[]).is_err());
+        let uncounted = ok.replace(INTERRUPT_17_LINE, "interrupt-17: nothing counted");
+        assert!(verdict(&s, &uncounted, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_err());
+    }
+
+    /// 0.6.13 (relecture m5) : la ligne coincée est étranglée, `init`
+    /// avance à côté et tue le pilote.
+    #[test]
+    fn irq_storm_requires_the_stuck_line_to_be_throttled_and_its_driver_killed() {
+        let s = named("irq-storm");
+        assert!(s.expects.contains(&IRQ_STUCK_LINE));
+        assert!(s.expects.contains(&contains(IRQ_FOREIGN_LINE)));
+        assert!(s.expects.contains(&contains(IRQ_ACK_LINE)));
+        assert!(s.expects.contains(&IRQ_KILLED_LINE));
+        let line = |held: u64, ticks: u64, loops: u64| {
+            format!(
+                "irq-storm: stuck line throttled to {held} interrupts in {ticks} ticks, init \
+                 ran {loops} loops beside it"
+            )
+        };
+        assert!(IRQ_STUCK_LINE.matches(&line(10, 10, 40_000)));
+        // Tempête non étranglée : des centaines d'interruptions.
+        assert!(!IRQ_STUCK_LINE.matches(&line(4000, 10, 40_000)));
+        // `init` n'a pas avancé à côté.
+        assert!(!IRQ_STUCK_LINE.matches(&line(10, 10, 3)));
+        let killed = |stray: u64| {
+            format!("irq-storm: driver killed during the storm, then {stray} strays in 10 ticks")
+        };
+        assert!(IRQ_KILLED_LINE.matches(&killed(10)));
+        // Plus de tempête après la mort du pilote : rien n'est prouvé.
+        assert!(!IRQ_KILLED_LINE.matches(&killed(0)));
+        assert!(!IRQ_KILLED_LINE.matches(&killed(4000)));
+        // L'ancienne ligne (aucun fil n'avançait) est refusée.
+        assert!(
+            !IRQ_STUCK_LINE
+                .matches("irq-storm: stuck line held 4000 interrupts, 20 ticks served, one signal")
+        );
     }
 
     #[test]
@@ -3353,12 +3450,6 @@ mod tests {
                  at rip 0xffffffff80004321, error 0x0\n",
             ),
             (
-                "interrupt-17",
-                "selftest-interrupt-17",
-                "interrupt-17: sending\n\
-                 panic: unexpected interrupt (vector 17) on an exception vector\n",
-            ),
-            (
                 "early-vector-32",
                 "selftest-early-vector-32",
                 "early-vector-32: raising\n\
@@ -3390,13 +3481,8 @@ mod tests {
                 "{name}"
             );
         }
-        // Une interruption sur le vecteur 17 prise pour #AC (cadre lu avec
-        // un code d'erreur qui n'existe pas) est refusée, et le vecteur 32
-        // avant la prise en main de l'APIC n'est pas un battement.
-        let s = named("interrupt-17");
-        let misaligned = "silex 1.2.3\nheap: ok\ntraps: ok\ninterrupt-17: sending\n\
-                          panic: traps: misaligned trap frame (vector 17)\n";
-        assert!(verdict(&s, misaligned, &RunEnd::Exited(EXIT_FAILURE), &[]).is_err());
+        // Le vecteur 32 avant la prise en main de l'APIC n'est pas un
+        // battement.
         let s = named("early-vector-32");
         let ticked = "silex 1.2.3\nheap: ok\ntraps: ok\nearly-vector-32: raising\n\
                       early-vector-32: NOT FAULTED\n";

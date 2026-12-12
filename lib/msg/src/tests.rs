@@ -508,3 +508,66 @@ fn a_receiver_accepts_what_its_buffer_declares_and_none_by_default() {
     assert!(accepts(u64::MAX, 4));
     assert!(!accepts(u64::MAX, 5));
 }
+
+// ---- Étranglement (relecture de 0.6.2 à 0.6.9, m5) ----
+
+#[test]
+fn the_task_priority_retains_the_class_of_the_vector_and_those_below() {
+    assert_eq!(task_priority(None), 0);
+    assert_eq!(task_priority(Some(33)), 0x20);
+    assert_eq!(task_priority(Some(0x4F)), 0x40);
+    assert_eq!(task_priority(Some(239)), 0xE0);
+    // Aucun vecteur étranglable ne retient la classe de la minuterie.
+    for v in 0..240u8 {
+        assert!(task_priority(Some(v)) >> 4 < TIMER_CLASS, "vecteur {v}");
+    }
+}
+
+#[test]
+fn a_throttled_vector_is_retained_until_its_ack_or_the_next_tick() {
+    let t = Throttle::new();
+    assert_eq!(t.priority(), 0);
+    assert!(!t.clear(), "rien à lever");
+    assert_eq!(t.hold(0x51), 0x50);
+    assert!(t.held(0x51));
+    // Un vecteur d'une classe plus basse n'abaisse rien ; plus haute, relève.
+    assert_eq!(t.hold(0x33), 0x50);
+    assert_eq!(t.hold(0xA0), 0xA0);
+    // Acquittement du plus haut : la priorité retombe au suivant.
+    assert_eq!(t.release(0xA0), 0x50);
+    assert_eq!(t.release(0x51), 0x30);
+    assert!(!t.held(0x51) && t.held(0x33));
+    // Relâcher un vecteur qui n'est pas étranglé ne change rien.
+    assert_eq!(t.release(0x99), 0x30);
+    // Battement : tout est levé.
+    assert!(t.clear());
+    assert_eq!(t.priority(), 0);
+    assert!(!t.held(0x33));
+    assert!(!t.clear());
+}
+
+#[test]
+fn every_vector_below_the_timer_class_is_throttled_alone() {
+    let t = Throttle::new();
+    for v in 16..240u8 {
+        assert_eq!(t.hold(v), v & 0xF0, "vecteur {v}");
+        assert!(t.held(v));
+        for other in [v.wrapping_sub(1), v.wrapping_add(1), v ^ 64, v ^ 128] {
+            assert!(!t.held(other), "vecteur {v}, voisin {other}");
+        }
+        assert_eq!(t.release(v), 0, "vecteur {v}");
+        assert!(!t.held(v));
+    }
+}
+
+#[test]
+fn a_vector_of_the_timer_class_is_never_throttled() {
+    let t = Throttle::new();
+    for v in 240..=255u8 {
+        assert_eq!(t.hold(v), 0, "vecteur {v}");
+        assert!(!t.held(v));
+    }
+    assert_eq!(t.hold(239), 0xE0);
+    assert_eq!(t.hold(254), 0xE0, "la priorité posée ne bouge pas");
+    assert!(!t.held(254));
+}

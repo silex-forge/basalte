@@ -311,9 +311,14 @@ pub const FIRST_FREE_VECTOR: u8 = 33;
 /// Dernier vecteur libre (254 est la minuterie depuis 0.6.6).
 pub const LAST_FREE_VECTOR: u8 = 253;
 /// Dernier vecteur de la réserve MSI (`FIRST_FREE_VECTOR` à celui-ci) :
-/// 250 à 253 sont gardés pour les interruptions entre processeurs du
-/// jalon 1.8, 254 est la minuterie.
-pub const LAST_MSI_VECTOR: u8 = 249;
+/// le dernier de la classe de priorité 14. Aucun vecteur attribué à un
+/// périphérique n'est dans la classe de la minuterie (240 à 255) : le
+/// noyau retient un vecteur qui se relève sans acquittement par la
+/// priorité de tâche de l'APIC local, qui retient une classe entière et
+/// les classes inférieures (0.6.13, relecture de 0.6.2 à 0.6.9, m5 ; 249
+/// avant). 250 à 253 sont gardés pour les interruptions entre processeurs
+/// du jalon 1.8, 254 est la minuterie.
+pub const LAST_MSI_VECTOR: u8 = 239;
 /// Vecteur des interruptions parasites de l'APIC local : ses quatre bits
 /// bas sont à 1, comme l'exigent les P6 et Pentium (SDM vol. 3A, 13.9).
 pub const SPURIOUS_VECTOR: u8 = 255;
@@ -337,10 +342,15 @@ pub enum VectorKind {
     /// périphérique). Comptée et acquittée tant que `interrupt_bind` (1.6)
     /// ne la remet à personne.
     Device,
-    /// Tout le reste : interruption matérielle d'un vecteur qui n'a pas de
-    /// gestionnaire (en service à l'APIC, y compris de 16 à 31, où elle
-    /// arrive sans code d'erreur), ou vecteur 32 et plus hors service
-    /// (`int` logiciel, minuterie avant la prise en main de l'APIC).
+    /// En service à l'APIC, hors de la minuterie et de 33 à 253 : vecteur
+    /// étranger (16 à 32, où il arrive sans code d'erreur, ou 255). Seul
+    /// un périphérique dont le pilote a écrit lui-même la donnée MSI peut
+    /// le lever ; il est compté et clos comme une interruption sans objet
+    /// lié, jamais traité comme une faute (0.6.13, relecture de 0.6.2 à
+    /// 0.6.9, s1 ; `Unexpected`, donc une panique, avant).
+    Foreign,
+    /// Tout le reste : vecteur 32 et plus hors service (`int` logiciel,
+    /// minuterie avant la prise en main de l'APIC).
     Unexpected,
 }
 
@@ -353,7 +363,7 @@ pub fn classify(vector: u8, in_service: bool) -> VectorKind {
         (TIMER_VECTOR, true) => VectorKind::Timer,
         (SPURIOUS_VECTOR, false) => VectorKind::Spurious,
         (FIRST_FREE_VECTOR..=LAST_FREE_VECTOR, true) => VectorKind::Device,
-        (v, true) if v >= FIRST_APIC_VECTOR => VectorKind::Unexpected,
+        (v, true) if v >= FIRST_APIC_VECTOR => VectorKind::Foreign,
         (0..=31, _) => VectorKind::Exception,
         _ => VectorKind::Unexpected,
     }

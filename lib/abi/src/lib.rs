@@ -459,8 +459,11 @@ pub const INFO_NOTIFICATION: u64 = 1 << 13;
 
 /// Page de `system_stats` (troisième argument, `rdx`) : comptes de
 /// l'ordonnanceur du cœur ; `rax` = passages directs faits (chemin rapide
-/// de `call` et `reply_receive`, depuis 0.6.3). La page 0 (mémoire, repos,
-/// démontage) est celle d'avant.
+/// de `call` et `reply_receive`, depuis 0.6.3) ; `rsi` interruptions de
+/// périphérique, `rdx` battements (0.6.6) ; `r10` interruptions parasites,
+/// `r8` interruptions sur un vecteur étranger, `r9` mises en étranglement
+/// d'un vecteur (0.6.13). La page 0 (mémoire, repos, démontage) est celle
+/// d'avant.
 pub const SYSTEM_STATS_SCHED: u64 = 1;
 
 /// Tampon de messages d'un fil (une page) : décalages des zones.

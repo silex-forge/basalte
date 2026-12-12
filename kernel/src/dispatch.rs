@@ -584,9 +584,15 @@ fn syscall(f: &mut TrapFrame) -> ! {
             k.sys_system_stats(&caller, f.rdi, f.rsi, f.rdx).map(|()| {
                 if f.rdx == basalte_abi::SYSTEM_STATS_SCHED {
                     // Page de l'ordonnanceur : passages directs, puis
-                    // interruptions de périphérique et battements reçus.
+                    // interruptions de périphérique et battements reçus,
+                    // parasites, vecteurs étrangers et mises en
+                    // étranglement (0.6.13).
                     (f.rsi, f.rdx) = (trap::device_interrupts(), crate::timer::ticks());
-                    (f.r10, f.r8, f.r9) = (0, 0, 0);
+                    (f.r10, f.r8, f.r9) = (
+                        trap::stray_interrupts(),
+                        trap::foreign_interrupts(),
+                        trap::throttled_interrupts(),
+                    );
                     return k.thread_direct_switches(CPU);
                 }
                 let (free, total) = frames::counts();
@@ -706,14 +712,14 @@ fn syscall(f: &mut TrapFrame) -> ! {
         // ancien détenteur ne passe au nouveau).
         Some(Syscall::InterruptBind) => {
             k.sys_interrupt_bind(&caller, f.rdi, f.rsi, f.rdx).map(|v| {
-                trap::GATES.reset(v);
+                trap::gate_reset(v);
                 0
             })
         }
         // Acquittement : porte réarmée ; une interruption qui attendait est
         // signalée aussitôt, sous le verrou.
         Some(Syscall::InterruptAck) => k.sys_interrupt_ack(&caller, f.rdi).map(|v| {
-            if trap::GATES.ack(v) {
+            if trap::gate_ack(v) {
                 k.interrupt_fired(CPU, v);
             }
             0
@@ -748,6 +754,23 @@ fn syscall(f: &mut TrapFrame) -> ! {
                     trap::STORM_END.store(crate::timer::ticks() + f.rdx, Ordering::Relaxed);
                     trap::STORM_VECTOR.store(u64::from(v), Ordering::Relaxed);
                     crate::apic::write(basalte_apic::reg::ICR, basalte_apic::self_interrupt(v));
+                    0
+                })
+            }
+        }
+        // `rsi` = 3 : le périphérique simulé vise le vecteur `rdx` (16 à
+        // 255) au lieu du sien, comme un pilote qui écrit lui-même la
+        // donnée MSI (relecture de 0.6.2 à 0.6.9, s1).
+        #[cfg(feature = "debug-syscalls")]
+        Some(Syscall::InterruptTrigger) if f.rsi == 3 => {
+            if !(16..=255).contains(&f.rdx) {
+                Err(Error::InvalidArgument)
+            } else {
+                k.sys_interrupt_trigger(&caller, f.rdi).map(|_| {
+                    crate::apic::write(
+                        basalte_apic::reg::ICR,
+                        basalte_apic::self_interrupt(f.rdx as u8),
+                    );
                     0
                 })
             }

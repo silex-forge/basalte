@@ -213,7 +213,7 @@ première utilisation, débitées à la création), `Window` (sous-plage d'une
 `Anonymous`), `Arena` (DMA, contiguë), `Device` (fenêtre physique hors
 mémoire vive, `UC` ou `WC`) ou `ReadOnlyRam` (image de démarrage, copie
 des tables ACPI) ; une `Interrupt` est `Root` (réserve des vecteurs 33 à
-249) ou `Vector`.
+239) ou `Vector`.
 
 Capacités de départ d'`init`, à indices figés : 1 lui-même (`READ`,
 `MAP`) ; 2 racine des périphériques ; 3 arène DMA ; 4 tampon d'affichage
@@ -404,7 +404,8 @@ interruptions. À l'étape 1, l'objet est construit et testé avec une
 interruption déclenchée par logiciel (`interrupt_trigger`, appel de
 développement) ; le premier périphérique réel arrive à
 l'étape 2. La « capacité racine » est une `Interrupt` de genre `Root` :
-`MANAGE` y crée des vecteurs (33 à 249), `READ` seul donne `system_stats`.
+`MANAGE` y crée des vecteurs (33 à 239 ; 249 avant 0.6.13 : aucun dans la
+classe de priorité de la minuterie), `READ` seul donne `system_stats`.
 Un message MSI vers un cœur d'identifiant APIC supérieur à 255 est refusé
 (`NotSupported`) faute de remappage des interruptions.
 
@@ -1556,10 +1557,18 @@ client avant 1.6.
     lit le bit du vecteur dans l'ISR de l'APIC (`apic::in_service`) avant
     toute chose : une exception n'en met pas, une interruption acceptée
     si (13.8.4), une interruption parasite non (13.9). Une interruption en
-    service sur un vecteur d'exception est annoncée sans lire le cadre
-    (`unexpected interrupt (vector n) on an exception vector` : sans code
-    d'erreur, le cadre de 17, 21, 29 ou 30 est décalé, et elle était
-    jusque-là prise pour un cadre mal aligné ou pour l'exception) ; le
+    service sur un vecteur étranger (16 à 32, 255 : seul un périphérique
+    dont le pilote écrit la donnée MSI la lève) est, depuis 0.6.13, comptée
+    et close, le point d'entrée de 17, 21, 29 et 30 remplaçant le code
+    d'erreur qu'elle n'empile pas (jusqu'à 0.6.12 : panique `unexpected
+    interrupt (vector n) on an exception vector`, un pilote pouvait donc
+    arrêter la machine ; relecture de 0.6.2 à 0.6.9, s1) ; un vecteur
+    relevé sans acquittement, sans objet lié ou étranger est étranglé par
+    la priorité de tâche de l'APIC jusqu'à l'acquittement, à défaut
+    jusqu'au battement suivant : deux interruptions par battement au plus
+    pour une ligne coincée, les fils avancent et le pilote fautif peut
+    être tué (m5 ; limite : la classe 15, 240 à 255, ne se retient pas,
+    il y faudra le remappage des interruptions de l'étape 2) ; le
     vecteur de la minuterie n'est un battement qu'en service (avant la
     prise en main de l'APIC ou par un `int` logiciel, interruption
     inattendue, et non plus un battement compté) ; depuis 0.6.6 (relecture
@@ -1567,7 +1576,8 @@ client avant 1.6.
     de toute la réserve des périphériques : une tempête de périphérique ne
     retarde jamais le battement. Coût : une lecture de l'ISR par trappe (un `rdmsr`
     en x2APIC, quelques dizaines de cycles), sans verrou. Scénarios
-    `interrupt-17` (interruption envoyée à soi par l'ICR sur 17) et
+    `interrupt-17` (interruptions envoyées à soi par l'ICR sur 17, 21, 16,
+    32 et 255), `irq-storm` et
     `early-vector-32`. Les accès aux registres prennent un
     `basalte_apic::Register`, qui ne se construit que dans la bibliothèque
     (décalage aligné dans la page, MSR de 0x800 à 0x83F) : l'argument de

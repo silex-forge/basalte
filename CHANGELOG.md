@@ -6,6 +6,74 @@
 > variables `SILEX_*` et l'archive `silex-<version>-esp.tar.gz`, devenues
 > `basalte-*`, `BASALTE_*` et `basalte-<version>-esp.tar.gz`.
 
+## 0.6.13 — 2026-12-12 · « La source masquée à la livraison »
+
+Relecture indépendante de 0.6.1 à 0.6.9, constats **m5** (tempête
+d'interruptions : aucun fil n'avançait) et **s1** (vecteur étranger levé
+par un périphérique), et fermeture de l'écart assumé « source non masquée
+par le noyau » du jalon 1.6.
+
+- **Défaut m5.** Une ligne qui se relève sans acquittement (pilote fautif
+  ou compromis) était comptée et close, mais se relevait à chaque fin
+  d'interruption : chaque retour vers l'anneau 3 était aussitôt
+  interrompu. Les battements étaient servis (minuterie au vecteur 254
+  depuis 0.6.6), mais aucun fil n'exécutait une instruction ; personne ne
+  pouvait tuer le pilote, contrairement à ce que disait le plan 1.6.
+- **Correction : la source est masquée à la livraison.** Un vecteur relevé
+  sans acquittement (porte « en attente »), reçu sans objet lié, ou
+  étranger, est étranglé (`basalte_msg::Throttle`) : la priorité de tâche
+  de l'APIC local (TPR) monte à sa classe et retient à l'APIC ce vecteur,
+  sa classe et les classes inférieures. `interrupt_ack` et
+  `interrupt_bind` le relâchent aussitôt ; à défaut le battement suivant
+  relâche tout. Débit d'une ligne coincée : deux interruptions par
+  battement au plus. La réserve des périphériques s'arrête à 239 (249
+  avant) : aucun vecteur attribué n'est dans la classe de la minuterie.
+- **Défaut s1.** Une interruption en service sur 16 à 31 était une panique
+  (`unexpected interrupt … on an exception vector`), sur 32 ou 255 une
+  « interruption inattendue », panique aussi : un pilote, qui écrit
+  lui-même la donnée MSI de son périphérique, pouvait arrêter la machine.
+- **Correction.** `VectorKind::Foreign` : le vecteur étranger est compté
+  (parasite et étranger), étranglé, clos, et le fil interrompu reprend. Le
+  point d'entrée de 17, 21, 29 et 30 empile un code d'erreur nul quand
+  l'interruption n'en apporte pas (test de l'alignement de la pile), le
+  cadre garde sa forme. `install_interrupt_root` refuse une réserve qui
+  sort de 33 à 239 (`InvalidArgument`), `interrupt_bind` un vecteur hors
+  de la réserve attribuée (`BadState`).
+- **Preuves sous QEMU.** `irq-storm` : un pilote, dans un processus
+  enfant, lie un vecteur, coince sa ligne pendant 100 battements,
+  n'acquitte jamais et calcule sans fin ; `init` avance à côté (10
+  interruptions en 10 battements, 350 000 tours mesurés sous KVM), tue le
+  pilote pendant la tempête, rend le vecteur, et la ligne devenue parasite
+  reste bornée ; l'acquittement relâche aussitôt le vecteur étranglé ;
+  quatre vecteurs étrangers (255, 32, 17, 21) levés depuis l'anneau 3 sont
+  comptés et clos. `interrupt-17` : n'attend plus la panique, mais cinq
+  vecteurs étrangers levés dans le noyau, comptés et clos, puis le
+  démarrage jusqu'au bout. Toujours 50 scénarios.
+- **Tests de l'hôte.** `basalte-msg` : quatre tests de l'étranglement ;
+  `basalte-trap` : rôle `Foreign`, réserve hors de la classe de la
+  minuterie ; `basalte-cap` : réserve refusée hors de 33 à 239, liaison
+  refusée hors de la réserve (enregistrement forgé) ; `xtask` : les deux
+  scénarios refusent l'ancienne sortie.
+- **Mutations.** 14 sur 14 tuées (relevé, parasite ou étranger non
+  étranglé ; acquittement, liaison ou battement qui ne relâche pas ;
+  vecteur étranger inattendu, ou sans fin d'interruption ; point d'entrée
+  sans le code manquant ; réserve jusqu'à la minuterie ou depuis les
+  exceptions ; liaison hors réserve ; classe de la minuterie retenue).
+  Sans l'étranglement, `init` n'exécute rien pendant la tempête
+  (`irq-storm: stuck line (no throttled storm seen) FAILED`).
+- **Interface.** `system_stats` page 1 : `r10` parasites, `r8` vecteurs
+  étrangers, `r9` mises en étranglement. `interrupt_trigger` (noyau de
+  développement) : mode 3, le périphérique simulé lève un vecteur choisi.
+  La ligne `irq-storm: stuck line held …` est remplacée par quatre lignes
+  (manuel de référence).
+- **Limites écrites.** Pendant un battement au plus, les vecteurs des
+  classes inférieures ou égales à celle du fautif attendent aussi (rien
+  n'est perdu). La classe 15 (240 à 255) ne se retient pas par la priorité
+  de tâche : un périphérique qui vise 240 à 255, dont 254 (battements
+  forgés), n'est borné que par son propre débit ; il y faudra le remappage
+  des interruptions (IOMMU) de l'étape 2. Le masquage broche par broche
+  viendra avec les IOAPIC. Un seul cœur (par cœur au jalon 1.8).
+
 ## 0.6.12 — 2026-12-12 · « Un pas du démontage par battement »
 
 Relecture indépendante de 0.6.1 à 0.6.9, constats **I-1 (important)** et

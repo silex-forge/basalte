@@ -22,7 +22,7 @@ bureau, réseau) sont décrites dans le dépôt Silex, `docs/design/`. Le
 système démarré reste nommé Silex : menu de démarrage, dossier `\silex\`
 de la partition EFI, bannière du noyau sur le port série.
 
-**État : 0.6.12 — jalon 1.7 (`init`) en cours.** Les six premiers jalons du noyau sont
+**État : 0.6.13 — jalon 1.7 (`init`) en cours.** Les six premiers jalons du noyau sont
 faits : démarrage (1.1), mémoire du noyau (1.2), exceptions, interruptions
 et minuterie (1.3), objets et capacités (1.4), processus et ordonnanceur
 (1.5), relus à la version 0.5.4, et **messages** (1.6, clos en 0.6.0 ; ses
@@ -72,6 +72,20 @@ de cet objet avant que le noyau n'y inscrive l'appelant en attente —
 0.6.11 (l'appelant tient l'`Endpoint` avant la livraison ; preuve sous
 QEMU par la sonde `uaf:`). N'utilisez aucune version de 0.6.2 à 0.6.10.
 
+**Jusqu'à 0.6.12, un pilote pouvait arrêter ou figer la machine par ses
+interruptions** (constats m5 et s1 de la même relecture ; défaut latent :
+aucun pilote réel n'existe avant l'étape 2). Une interruption levée sur un
+vecteur étranger (16 à 32, 255 — le pilote écrit lui-même la donnée MSI de
+son périphérique) était une panique du noyau ; une ligne qui se relève
+sans acquittement interrompait chaque retour vers l'anneau 3, et plus
+aucun fil n'avançait, pas même celui qui aurait tué le pilote. Depuis
+0.6.13 un vecteur étranger est compté et clos, et le noyau masque le
+vecteur relevé sans acquittement (priorité de tâche de l'APIC local)
+jusqu'à l'acquittement, à défaut jusqu'au battement suivant : deux
+interruptions par battement au plus. Limite connue : les vecteurs 240 à
+255 (dont 254, la minuterie) ne peuvent pas être retenus ainsi ; il y
+faudra le remappage des interruptions (IOMMU), prévu avec les pilotes.
+
 ## Ce qui fonctionne aujourd'hui
 
 - **Protocole de démarrage** : ce que le chargeur remet au noyau est
@@ -117,7 +131,9 @@ QEMU par la sonde `uaf:`). N'utilisez aucune version de 0.6.2 à 0.6.10.
   exigé par les scénarios), sorties d'attente par mort
   ou destruction de l'autre bout (`PeerClosed`) ; notifications liées et
   interruptions livrées (une porte d'un mot par vecteur, sans verrou dans
-  le gestionnaire) ; révocation par étiquette bornée et reprenable ; banc
+  le gestionnaire ; un vecteur relevé sans acquittement est masqué par le
+  noyau, deux interruptions par battement au plus, et un vecteur étranger
+  est compté sans panique) ; révocation par étiquette bornée et reprenable ; banc
   `ipc-bench` (1 502 ns par aller-retour, 6 ns par poignée révoquée).
 - **Vérification automatique** : `cargo xtask check` enchaîne formatage,
   clippy, tests sur l'hôte, vérification du manuel, Miri et
@@ -172,7 +188,7 @@ lignes du noyau, dont la bannière du système, puis celles d'`init`
 BdsDxe: loading Boot0002 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
 BdsDxe: starting Boot0002 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
 boot: test kernel
-silex 0.6.12
+silex 0.6.13
 memory: 249 MiB usable
 paging: lower half unmapped
 paging: physmap aliases checked (85 pages)

@@ -30,7 +30,7 @@ use basalte_paging::VirtAddr;
 use basalte_trap::{
     BREAKPOINT, DOUBLE_FAULT, FIRST_FREE_VECTOR, GDT_ENTRIES, IST_STACKS, KERNEL_CODE_SELECTOR,
     KERNEL_DATA_SELECTOR, MACHINE_CHECK, NMI, PAGE_FAULT, TSS_SELECTOR, TrapFrame, Tss, VectorKind,
-    classify, describe, exception, gdt, interrupt_gate, is_stack_overflow, ist_index,
+    classify, describe, gdt, interrupt_gate, is_stack_overflow, ist_index,
 };
 
 use crate::layout::{IST_REGION_BASE, IST_STACK_PAGES, IST_STRIDE};
@@ -312,12 +312,6 @@ pub extern "sysv64" fn kernel_trap(frame: &mut TrapFrame) {
     // quand le cadre est décalé.
     let vector = frame.vector as u8;
     let kind = kind_of(vector);
-    // Interruption matérielle sur un vecteur d'exception (16 à 31) : elle
-    // arrive sans code d'erreur, le cadre peut être décalé ; rien n'en est
-    // lu.
-    if kind == VectorKind::Unexpected && exception(vector).is_some() {
-        panic!("unexpected interrupt (vector {vector}) on an exception vector");
-    }
     // Un code d'erreur oublié ou en trop décale le cadre de 8 octets.
     if !(&raw const *frame as usize).is_multiple_of(16) {
         panic!("traps: misaligned trap frame (vector {vector})");
@@ -385,6 +379,68 @@ pub fn stray_interrupts() -> u64 {
     STRAY.load(Ordering::Relaxed)
 }
 
+/// Interruptions reçues sur un vecteur étranger ([`VectorKind::Foreign`] :
+/// 16 à 32, 255 en service), comptées aussi parmi les parasites.
+static FOREIGN: AtomicU64 = AtomicU64::new(0);
+
+/// Interruptions sur un vecteur étranger reçues depuis le démarrage.
+pub fn foreign_interrupts() -> u64 {
+    FOREIGN.load(Ordering::Relaxed)
+}
+
+/// Vecteurs étranglés (`basalte_msg::Throttle`) : relevés sans
+/// acquittement de leur pilote, ou sans objet lié. La priorité de tâche
+/// de l'APIC local retient leur classe et les classes inférieures jusqu'à
+/// l'acquittement, à défaut jusqu'au battement suivant ; la minuterie,
+/// seule de sa classe avec les vecteurs gardés au noyau, passe toujours.
+/// Cœur 0 (par cœur au jalon 1.8).
+pub static THROTTLE: basalte_msg::Throttle = basalte_msg::Throttle::new();
+
+/// Mises en étranglement depuis le démarrage.
+static THROTTLED: AtomicU64 = AtomicU64::new(0);
+
+/// Mises en étranglement depuis le démarrage.
+pub fn throttled_interrupts() -> u64 {
+    THROTTLED.load(Ordering::Relaxed)
+}
+
+/// Étrangle le vecteur `vector` (gestionnaire d'interruption).
+fn throttle(vector: u8) {
+    THROTTLED.fetch_add(1, Ordering::Relaxed);
+    apic::write(basalte_apic::reg::TPR, u32::from(THROTTLE.hold(vector)));
+}
+
+/// Le vecteur `vector` n'est plus étranglé (acquittement, liaison neuve).
+fn unthrottle(vector: u8) {
+    if THROTTLE.held(vector) {
+        apic::write(basalte_apic::reg::TPR, u32::from(THROTTLE.release(vector)));
+    }
+}
+
+/// Plus aucun vecteur n'est étranglé (battement, fin d'un autotest).
+pub fn unthrottle_all() {
+    if THROTTLE.clear() {
+        apic::write(basalte_apic::reg::TPR, 0);
+    }
+}
+
+/// Porte du vecteur `v` remise à neuf, armée, et vecteur plus étranglé
+/// (liaison à un objet neuf : rien de son ancien détenteur ne passe au
+/// suivant).
+pub fn gate_reset(v: u8) {
+    GATES.reset(v);
+    unthrottle(v);
+}
+
+/// `interrupt_ack` du vecteur `v` : porte réarmée, vecteur plus étranglé
+/// (s'il est encore levé, il interrompt de nouveau, une fois). Vrai s'il
+/// faut signaler aussitôt une interruption qui attendait.
+pub fn gate_ack(v: u8) -> bool {
+    let signal = GATES.ack(v);
+    unthrottle(v);
+    signal
+}
+
 /// Contrôle du démarrage : trois interruptions envoyées à soi-même sur le
 /// premier vecteur des périphériques, chacune comptée et acquittée (plus
 /// en service), sans panique : vecteur libre, parasite et rien de
@@ -406,12 +462,26 @@ pub fn check_device_interrupt() {
         }
     };
     expect(true, [0; 4]);
-    GATES.reset(v);
+    // Parasite : étranglé (la priorité de tâche retient sa classe) ; la
+    // liaison le relâche.
+    if !THROTTLE.held(v) || apic::read(basalte_apic::reg::TPR) != u32::from(v & 0xF0) {
+        panic!("traps: stray vector not throttled");
+    }
+    gate_reset(v);
+    if THROTTLE.held(v) || apic::read(basalte_apic::reg::TPR) != 0 {
+        panic!("traps: bound vector still throttled");
+    }
     let mut served = [0; 4];
     served[usize::from(v / 64)] = 1 << (v % 64);
     expect(false, served);
     crate::objects::KernelMachine.free_vector(v);
     expect(true, [0; 4]);
+    // La minuterie n'est pas encore armée : aucun battement ne lèverait
+    // l'étranglement.
+    unthrottle_all();
+    if apic::read(basalte_apic::reg::TPR) != 0 {
+        panic!("traps: task priority not restored");
+    }
 }
 
 /// Envoie le vecteur `v` à soi-même et attend qu'il soit servi.
@@ -438,7 +508,12 @@ fn send_to_self(v: u8) {
 /// allocation ici). Faux si ce n'est pas une interruption servie ici.
 pub fn interrupt(vector: u8, kind: VectorKind) -> bool {
     match kind {
-        VectorKind::Timer => timer::tick(),
+        VectorKind::Timer => {
+            timer::tick();
+            // Un battement : les vecteurs étranglés sont relâchés (encore
+            // levés, ils interrompent une fois et le sont de nouveau).
+            unthrottle_all();
+        }
         VectorKind::Spurious => {
             SPURIOUS.fetch_add(1, Ordering::Relaxed);
         }
@@ -446,11 +521,18 @@ pub fn interrupt(vector: u8, kind: VectorKind) -> bool {
             DEVICE.fetch_add(1, Ordering::Relaxed);
             match GATES.fire(vector) {
                 basalte_msg::Fired::Signal => SERVED.mark(vector),
-                basalte_msg::Fired::Held => {}
+                // Relevé sans acquittement : la source est masquée jusqu'à
+                // l'acquittement de son pilote (relecture de 0.6.2 à
+                // 0.6.9, m5 : sans cela une ligne coincée interrompt à
+                // chaque retour vers l'anneau 3 et plus aucun fil
+                // n'avance, pas même celui qui tuerait le pilote).
+                basalte_msg::Fired::Held => throttle(vector),
                 // Vecteur sans objet lié : parasite (en service, il attend
-                // sa fin d'interruption comme les autres).
+                // sa fin d'interruption comme les autres), et personne ne
+                // l'acquittera : masqué jusqu'au battement suivant.
                 basalte_msg::Fired::Stray => {
                     STRAY.fetch_add(1, Ordering::Relaxed);
+                    throttle(vector);
                 }
             }
             #[cfg(feature = "debug-syscalls")]
@@ -463,6 +545,15 @@ pub fn interrupt(vector: u8, kind: VectorKind) -> bool {
                     STORM_VECTOR.store(0, Ordering::Relaxed);
                 }
             }
+            apic::end_of_interrupt();
+        }
+        // Vecteur étranger : seul un périphérique dont le pilote a écrit
+        // la donnée MSI le lève. Compté, masqué jusqu'au battement suivant
+        // (sauf dans la classe de la minuterie, que rien ne retient), clos.
+        VectorKind::Foreign => {
+            STRAY.fetch_add(1, Ordering::Relaxed);
+            FOREIGN.fetch_add(1, Ordering::Relaxed);
+            throttle(vector);
             apic::end_of_interrupt();
         }
         _ => return false,

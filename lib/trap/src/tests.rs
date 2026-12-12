@@ -221,16 +221,18 @@ fn a_vector_is_judged_with_the_apic_in_service_bit() {
     assert_eq!(classify(255, false), VectorKind::Spurious);
     // En service à l'APIC : la minuterie sur 254 (32 avant 0.6.6) ; un
     // périphérique de 33 à 253 (servi : compté et acquitté, depuis
-    // 0.4.66) ; une interruption
-    // matérielle inattendue sur un vecteur d'exception (16 à 31, que
-    // l'APIC livre : SDM vol. 3A, 13.5.2) et sur 255 (une interruption
-    // parasite ne met aucun bit en service, 13.9).
+    // 0.4.66) ; partout ailleurs où l'APIC peut livrer, un vecteur
+    // étranger (0.6.13, relecture s1) : un vecteur d'exception (16 à 31,
+    // SDM vol. 3A, 13.5.2), 32, ou 255 (une interruption parasite ne met
+    // aucun bit en service, 13.9). Un périphérique dont le pilote écrit
+    // la donnée MSI peut viser n'importe lequel : le noyau le compte et
+    // le clôt, il n'en fait plus une faute.
     assert_eq!(classify(254, true), VectorKind::Timer);
     for v in 33..=253 {
         assert_eq!(classify(v, true), VectorKind::Device, "vecteur {v}");
     }
-    for v in (16..32).chain([255]) {
-        assert_eq!(classify(v, true), VectorKind::Unexpected, "vecteur {v}");
+    for v in (16..=32).chain([255]) {
+        assert_eq!(classify(v, true), VectorKind::Foreign, "vecteur {v}");
     }
     // 0 à 15 : vecteurs illégaux pour l'APIC, jamais livrés.
     for v in 0..16 {
@@ -238,12 +240,14 @@ fn a_vector_is_judged_with_the_apic_in_service_bit() {
     }
     assert_eq!((TIMER_VECTOR, SPURIOUS_VECTOR), (254, 255));
     // Vecteur 32, libre depuis 0.6.6 : comme tout vecteur hors réserve.
-    assert_eq!(classify(32, true), VectorKind::Unexpected);
+    assert_eq!(classify(32, true), VectorKind::Foreign);
     assert_eq!((FIRST_FREE_VECTOR, LAST_FREE_VECTOR), (33, 253));
-    // MSI de 33 à 249 ; 250 à 253 gardés pour les interruptions entre
-    // processeurs du jalon 1.8.
-    assert_eq!((FIRST_FREE_VECTOR, LAST_MSI_VECTOR), (33, 249));
-    assert_eq!(LAST_FREE_VECTOR - LAST_MSI_VECTOR, 4);
+    // MSI de 33 à 239 (249 avant 0.6.13) : aucun dans la classe de
+    // priorité de la minuterie, pour que le noyau puisse retenir tout
+    // vecteur attribué sans retenir les battements ; 250 à 253 gardés
+    // pour les interruptions entre processeurs du jalon 1.8.
+    assert_eq!((FIRST_FREE_VECTOR, LAST_MSI_VECTOR), (33, 239));
+    const { assert!(LAST_MSI_VECTOR >> 4 < TIMER_VECTOR >> 4) };
     // Le vecteur parasite a ses quatre bits bas à 1 (exigence des P6 et
     // Pentium, SDM vol. 3A, 13.9 ; sans effet ailleurs).
     assert_eq!(SPURIOUS_VECTOR & 0x0f, 0x0f);
@@ -411,7 +415,7 @@ fn a_call_is_redone_only_from_an_intact_syscall_frame() {
 fn the_timer_outranks_every_device_vector() {
     for v in FIRST_FREE_VECTOR..=LAST_MSI_VECTOR {
         assert!(TIMER_VECTOR > v, "vecteur {v}");
-        assert!(TIMER_VECTOR >> 4 >= v >> 4, "classe du vecteur {v}");
+        assert!(TIMER_VECTOR >> 4 > v >> 4, "classe du vecteur {v}");
         assert_eq!(classify(v, true), VectorKind::Device, "vecteur {v}");
     }
     assert_eq!(classify(TIMER_VECTOR, true), VectorKind::Timer);

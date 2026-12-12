@@ -2284,7 +2284,7 @@ fn interrupt_create_exhausts_the_reserve_and_destruction_returns_the_vector() {
 #[test]
 fn interrupt_calls_check_the_root_the_core_and_manage() {
     let mut k = kernel(256);
-    k.install_interrupt_root(33, 249, 300).unwrap();
+    k.install_interrupt_root(33, 239, 300).unwrap();
     let root = k.root();
     assert_eq!(
         k.sys_interrupt_create(&root, IRQ_ROOT, 1),
