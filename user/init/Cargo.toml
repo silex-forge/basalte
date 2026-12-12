@@ -20,4 +20,6 @@ bench = false
 [dependencies]
 # Lecture de la copie des tables ACPI (sonde `acpi-ro`, jalon 1.7).
 basalte-acpi = { path = "../../lib/acpi" }
+# Lecture du journal du noyau (sonde `dmesg-ro`, 0.6.21).
+basalte-boot-info = { path = "../../lib/boot-info" }
 basalte-sys = { path = "../sys" }

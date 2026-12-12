@@ -69,6 +69,11 @@ struct Console {
     screen_tried: bool,
     /// L'attache de la région préservée a été tentée (une seule fois).
     mirror_tried: bool,
+    /// Adresse (projection physique) de la copie du journal lisible par
+    /// `init` (0.6.21), nulle tant qu'il n'y en a pas. Une adresse, pas
+    /// une référence : des processus lisent ces pages, la référence
+    /// exclusive n'existe que le temps d'une écriture, console tenue.
+    reader: u64,
     /// Cycles du TSC passés à peindre et à dessiner depuis l'ouverture.
     draw_cycles: u64,
 }
@@ -84,6 +89,7 @@ static CONSOLE: SpinLock<Console> = SpinLock::new(Console {
     drawing: false,
     screen_tried: false,
     mirror_tried: false,
+    reader: 0,
     draw_cycles: 0,
 });
 
@@ -91,8 +97,9 @@ impl Console {
     /// La ligne en cours entre dans le journal (et son miroir).
     fn flush(&mut self) {
         let len = core::mem::take(&mut self.line_len);
+        let reader = reader_slice(self.reader);
         self.journal
-            .append(&self.line[..len], self.mirror.as_deref_mut());
+            .append_to(&self.line[..len], [self.mirror.as_deref_mut(), reader]);
     }
 
     /// Écrit sur l'écran : dessiné si le noyau en est le propriétaire,
@@ -238,14 +245,47 @@ fn attach_mirror_to(console: &mut Console, phys: u64) -> Result<(), NotPreserved
     Ok(())
 }
 
+/// La copie du journal lisible par `init`, le temps d'une écriture.
+fn reader_slice<'a>(addr: u64) -> Option<&'a mut [u8]> {
+    if addr == 0 {
+        return None;
+    }
+    // SAFETY: `addr` vient d'`attach_reader` : seize trames contiguës de
+    // mémoire vive, dans la projection physique, inscriptibles, que le
+    // noyau garde pour toujours. L'appelant tient la console (verrou, ou
+    // panique sur un seul cœur) et rend la tranche avant de la lâcher :
+    // aucune autre référence du noyau n'existe pendant ce temps. Les
+    // processus qui projettent ces pages (lecture seule) ne sont pas du
+    // code Rust du noyau ; ils peuvent lire un état intermédiaire, que la
+    // somme de contrôle du format leur fait refuser.
+    Some(unsafe { core::slice::from_raw_parts_mut(addr as *mut u8, dmesg::PRESERVED_LOG_BYTES) })
+}
+
+/// Fait des seize trames contiguës à l'adresse physique `phys` (allouées
+/// par l'appelant, jamais rendues) la copie du journal lisible par
+/// `init` : elle reçoit ce qui a déjà été dit, puis chaque ligne. Une
+/// seule fois ; `false` si une copie existe déjà.
+pub fn attach_reader(phys: u64) -> bool {
+    let mut console = CONSOLE.lock();
+    if console.reader != 0 {
+        return false;
+    }
+    console.reader = basalte_boot_info::PHYS_OFFSET + phys;
+    if let Some(reader) = reader_slice(console.reader) {
+        console.journal.mirror_all(reader);
+    }
+    true
+}
+
 /// Inscrit dans le journal que le noyau a atteint le repos (drapeau
 /// `FLAG_REST` de la région préservée).
 pub fn rested() {
     let mut console = CONSOLE.lock();
     let console = &mut *console;
+    let reader = reader_slice(console.reader);
     console
         .journal
-        .set(dmesg::FLAG_REST, console.mirror.as_deref_mut());
+        .set_to(dmesg::FLAG_REST, [console.mirror.as_deref_mut(), reader]);
 }
 
 /// Écrit une panique : dans le journal (drapeau `FLAG_PANIC`), sur le port
@@ -282,9 +322,10 @@ pub fn panic_print(args: fmt::Arguments) {
         let _ = console.write_str("\n");
     }
     console.screen.set_style(Style::Alert);
+    let reader = reader_slice(console.reader);
     console
         .journal
-        .set(dmesg::FLAG_PANIC, console.mirror.as_deref_mut());
+        .set_to(dmesg::FLAG_PANIC, [console.mirror.as_deref_mut(), reader]);
     let _ = console.write_fmt(args);
     console.flush();
 }

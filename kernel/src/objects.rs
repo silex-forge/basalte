@@ -380,6 +380,7 @@ pub fn init(
         .install_boot_image(image, pages)
         .unwrap_or_else(|e| panic!("caps: boot image not installed ({e:?})"));
     install_acpi_copy(&mut kernel);
+    install_kernel_log(&mut kernel);
     install_framebuffer(&mut kernel, &framebuffer);
     *KERNEL.lock() = Some(kernel);
 }
@@ -470,6 +471,27 @@ fn install_acpi_copy(k: &mut Kernel<KernelMachine>) {
     println!("acpi: {count} tables copied for init ({len} bytes)");
 }
 
+/// Journal du noyau pour `init` (0.6.21) : seize trames contiguës, gardées
+/// pour toujours, reçoivent le journal au format de
+/// `basalte_boot_info::dmesg` et chaque ligne ensuite ; `init` les reçoit
+/// en lecture seule à l'indice `INIT_KERNEL_LOG` (`dmesg: readable by init
+/// at index 8 (64 KiB)`). Sans seize trames contiguës, l'indice reste
+/// vide et le noyau le dit.
+fn install_kernel_log(k: &mut Kernel<KernelMachine>) {
+    const ORDER: usize = 4;
+    const _: () = assert!(1 << ORDER == basalte_boot_info::dmesg::PRESERVED_LOG_PAGES);
+    let Some(log) = frames::alloc_zeroed(ORDER) else {
+        println!("dmesg: not readable by init (no sixteen contiguous frames)");
+        return;
+    };
+    k.install_kernel_log(log.as_u64(), 1 << ORDER)
+        .unwrap_or_else(|e| panic!("caps: kernel log not installed ({e:?})"));
+    if !crate::console::attach_reader(log.as_u64()) {
+        panic!("caps: kernel log already attached");
+    }
+    println!("dmesg: readable by init at index 8 (64 KiB)");
+}
+
 /// Largeur des adresses physiques (`MAXPHYADDR`) : `CPUID.80000008H:EAX`
 /// bits 7 à 0, 36 sans cette feuille, au plus 52 (SDM vol. 3A, 2.2.1 et
 /// 4.1.4). Une réduction par le chiffrement de la mémoire (TME) n'est pas
@@ -508,7 +530,7 @@ pub fn self_test() {
     // Indices figés réservés : un objet créé ne s'y pose jamais, et l'arène
     // absente (carte réduite) laisse son indice vide.
     expect(
-        test & 0x7FFF > u64::from(basalte_abi::INIT_ACPI_TABLES),
+        test & 0x7FFF > u64::from(basalte_abi::INIT_KERNEL_LOG),
         "object created at a boot index",
     );
     expect(

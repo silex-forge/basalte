@@ -19,17 +19,17 @@ use basalte_sys::{
     ACCESS_EXECUTE, ACCESS_READ, ACCESS_WRITE, BUFFER_ACCEPT, CACHE_UNCACHED,
     CACHE_WRITE_COMBINING, CAUSE_EXITED, CAUSE_FAULT, CAUSE_KILLED, DUPLICATE_SET_TAG, EXIT_KILLED,
     EXIT_PANIC, Error, INFO_NOTIFICATION, INIT_ACPI_TABLES, INIT_DMA_ARENA, INIT_FRAMEBUFFER,
-    INIT_INTERRUPT_ROOT, INIT_SELF, MAX_MAP_PAGES, Message, ObjectType, PROCESS_CREATED,
-    PROCESS_DEAD, PROCESS_RUNNING, Rights, Syscall, THREAD_SPEC_VERSION, ThreadSpec, USER_END,
-    clock_now, debug_write, endpoint_create, endpoint_revoke, futex_wait, futex_wake, handle_close,
-    handle_duplicate, handle_info, info_word, interrupt_ack, interrupt_bind, interrupt_create,
-    interrupt_msi_message, interrupt_trigger, interrupt_trigger_at_rest, interrupt_trigger_stuck,
-    interrupt_trigger_vector, memory_create, memory_derive, memory_map, memory_physical,
-    memory_protect, memory_unmap, message_info, notification_bind, notification_create, notify,
-    object_destroy, process_create, process_exit, process_grant, process_kill, process_set_budget,
-    process_start, process_status, reply, syscall, system_direct_switches, system_interrupt_counts,
-    system_interrupt_strays, system_stats, thread_create, thread_exit, thread_set_tls,
-    thread_yield, wait,
+    INIT_INTERRUPT_ROOT, INIT_KERNEL_LOG, INIT_SELF, MAX_MAP_PAGES, Message, ObjectType,
+    PROCESS_CREATED, PROCESS_DEAD, PROCESS_RUNNING, Rights, Syscall, THREAD_SPEC_VERSION,
+    ThreadSpec, USER_END, clock_now, debug_write, endpoint_create, endpoint_revoke, futex_wait,
+    futex_wake, handle_close, handle_duplicate, handle_info, info_word, interrupt_ack,
+    interrupt_bind, interrupt_create, interrupt_msi_message, interrupt_trigger,
+    interrupt_trigger_at_rest, interrupt_trigger_stuck, interrupt_trigger_vector, memory_create,
+    memory_derive, memory_map, memory_physical, memory_protect, memory_unmap, message_info,
+    notification_bind, notification_create, notify, object_destroy, process_create, process_exit,
+    process_grant, process_kill, process_set_budget, process_start, process_status, reply, syscall,
+    system_direct_switches, system_interrupt_counts, system_interrupt_strays, system_stats,
+    thread_create, thread_exit, thread_set_tls, thread_yield, wait,
 };
 use basalte_sys::{call, receive, reply_receive};
 
@@ -4137,6 +4137,85 @@ const ACPI_VA: u64 = 340 << 30;
 /// Projection du tampon GOP (sonde `framebuffer-rw`, E4).
 const FB_VA: u64 = 344 << 30;
 
+/// Projection du journal du noyau (sonde `dmesg-ro`, 0.6.21).
+const LOG_VA: u64 = 348 << 30;
+
+/// Vrai si le journal `log` finit par `needle`, boucle du tampon comprise.
+fn log_ends_with(log: &basalte_boot_info::dmesg::Log<'_>, needle: &[u8]) -> bool {
+    let (first, second) = (log.first, log.second);
+    let total = first.len() + second.len();
+    let at = |i: usize| {
+        if i < first.len() {
+            first[i]
+        } else {
+            second[i - first.len()]
+        }
+    };
+    total >= needle.len()
+        && needle
+            .iter()
+            .enumerate()
+            .all(|(j, b)| at(total - needle.len() + j) == *b)
+}
+
+/// `dmesg-ro` (0.6.21) : le journal du noyau reçu à l'indice 8 fait seize
+/// pages, se projette en lecture seule (projection inscriptible refusée),
+/// se relit par `basalte_boot_info::dmesg::parse` comme le chargeur relit
+/// la région préservée, commence à la bannière tant que rien n'a été
+/// recouvert, et suit le noyau : chaque ligne que la sonde vient d'écrire
+/// y est la dernière.
+fn dmesg_phase() {
+    use basalte_boot_info::dmesg::{PRESERVED_LOG_BYTES, parse};
+    let bad = |why: &[u8]| -> ! {
+        let mut line = [0u8; 64];
+        let head = b"dmesg-ro: FAILED ";
+        line[..head.len()].copy_from_slice(head);
+        line[head.len()..head.len() + why.len()].copy_from_slice(why);
+        fail(&line[..head.len() + why.len()])
+    };
+    let log = u64::from(INIT_KERNEL_LOG);
+    let info = handle_info(log, 0).unwrap_or_else(|_| bad(b"(no log)\n"));
+    let pages = info.bytes / 4096;
+    let me = u64::from(INIT_SELF);
+    let rights = Rights::READ | Rights::MAP | Rights::DUPLICATE;
+    if info.bytes != PRESERVED_LOG_BYTES as u64
+        || info.word != info_word(ObjectType::Memory, rights, false)
+        || memory_map(me, log, LOG_VA, 0, pages, ACCESS_READ | ACCESS_WRITE)
+            != Err(Error::AccessDenied)
+        || memory_map(me, log, LOG_VA, 0, pages + 1, ACCESS_READ).is_ok()
+        || memory_map(me, log, LOG_VA, 0, pages, ACCESS_READ).is_err()
+    {
+        bad(b"(rights)\n");
+    }
+    let mut bytes = 0;
+    for marker in [
+        &b"dmesg-ro: first line looked for in the kernel log\n"[..],
+        &b"dmesg-ro: second line, the log follows the kernel\n"[..],
+    ] {
+        say(marker);
+        // SAFETY: seize pages projetées en lecture à `LOG_VA` ci-dessus et
+        // retirées après la dernière lecture ; le noyau, seul écrivain, n'y
+        // écrit que pendant un appel de ce fil (un seul cœur, aucun autre
+        // fil ne parle pendant cette sonde) : pas entre `say` et la fin de
+        // cette lecture.
+        let region =
+            unsafe { core::slice::from_raw_parts(LOG_VA as *const u8, PRESERVED_LOG_BYTES) };
+        let read = parse(region).unwrap_or_else(|_| bad(b"(format)\n"));
+        if read.panicked()
+            || (read.lost == 0 && !read.first.starts_with(b"silex "))
+            || !log_ends_with(&read, marker)
+        {
+            bad(b"(content)\n");
+        }
+        bytes = read.len() as u64;
+    }
+    unmap_all(LOG_VA, pages, b"dmesg-ro: FAILED (unmap)\n");
+    say_numbers(
+        &[(b"dmesg-ro: ", bytes)],
+        b" bytes of kernel log read at index 8, live, writable map refused",
+    );
+}
+
 /// `acpi-ro` (jalon 1.7, N10) : la copie des tables ACPI reçue à
 /// l'indice 7 se projette en lecture seule, se lit par `basalte-acpi`
 /// comme les tables d'origine (RSDP, XSDT et MADT vérifiées, APIC local à
@@ -4355,6 +4434,7 @@ extern "C" fn basalte_main(arg: u64, messages: u64, fb_size: u64, _rcx: u64, fb_
     vm_phase();
     abi_phase();
     acpi_phase();
+    dmesg_phase();
     framebuffer_phase(fb_size, fb_layout);
     say(b"init: all checks passed\n");
     process_exit(0)

@@ -546,6 +546,11 @@ pub const INIT_FRAMEBUFFER: u32 = 4;
 pub const INIT_INTERRUPT_ROOT: u32 = 5;
 pub const INIT_BOOT_IMAGE: u32 = 6;
 pub const INIT_ACPI_TABLES: u32 = 7;
+/// Journal du noyau (0.6.21) : seize pages au format de
+/// `basalte_boot_info::dmesg`, tenues à jour par le noyau, `READ`, `MAP`
+/// et `DUPLICATE` ; absent si le noyau n'a pas trouvé seize trames
+/// contiguës.
+pub const INIT_KERNEL_LOG: u32 = 8;
 
 /// Codes de sortie réservés d'un processus.
 pub const EXIT_SUCCESS: u64 = 0;

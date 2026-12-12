@@ -442,7 +442,7 @@ use layout::*;
 
 /// Dernier indice figé de la table racine (`INIT_SELF` à
 /// `INIT_ACPI_TABLES`) : ces cases ne servent qu'à leur capacité.
-const LAST_BOOT_INDEX: u64 = basalte_abi::INIT_ACPI_TABLES as u64;
+const LAST_BOOT_INDEX: u64 = basalte_abi::INIT_KERNEL_LOG as u64;
 
 /// Quota minimal d'un processus : répertoire de sa table, première page de
 /// poignées, racine de son espace d'adressage (l'objet lui-même est payé

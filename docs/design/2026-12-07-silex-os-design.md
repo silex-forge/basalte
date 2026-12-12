@@ -2445,7 +2445,7 @@ client avant 1.6.
     racine, et une arène ou une racine des périphériques absente laissait
     son indice à un objet quelconque du même type, que `init` aurait pris
     pour elle. Décision : les indices 1 (`INIT_SELF`) à 7
-    (`INIT_ACPI_TABLES`) de la racine sont servis vides dès sa création,
+    (`INIT_ACPI_TABLES` ; 8, `INIT_KERNEL_LOG`, depuis 0.6.21) de la racine sont servis vides dès sa création,
     hors de la liste des cases libres, et n'y entrent jamais, même
     fermés ; `insert_at` ne pose qu'à un de ces indices, d'une case vide,
     dans n'importe quel ordre. Une capacité absente se lit

@@ -317,11 +317,17 @@ impl<const N: usize> Journal<N> {
     /// Pose `flags` ([`FLAG_PANIC`], [`FLAG_REST`]) et récrit l'en-tête du
     /// miroir.
     pub fn set(&mut self, flags: u32, mirror: Option<&mut [u8]>) {
+        self.set_to(flags, [mirror]);
+    }
+
+    /// Comme [`Journal::set`], vers plusieurs miroirs.
+    pub fn set_to<const M: usize>(&mut self, flags: u32, mirrors: [Option<&mut [u8]>; M]) {
         self.flags |= flags & FLAGS;
-        if let Some(mirror) = mirror
-            && Self::fits(mirror)
-        {
-            mirror[..HEADER_BYTES].copy_from_slice(&self.header().encode());
+        let header = self.header().encode();
+        for mirror in mirrors.into_iter().flatten() {
+            if Self::fits(mirror) {
+                mirror[..HEADER_BYTES].copy_from_slice(&header);
+            }
         }
     }
 
@@ -340,17 +346,24 @@ impl<const N: usize> Journal<N> {
     /// l'en-tête ensuite). `bytes` plus long que le tampon : seule sa fin
     /// est gardée. Un miroir d'une autre taille est laissé intact.
     pub fn append(&mut self, bytes: &[u8], mirror: Option<&mut [u8]>) {
+        self.append_to(bytes, [mirror]);
+    }
+
+    /// Comme [`Journal::append`], vers plusieurs miroirs (la région
+    /// préservée et la copie lisible par `init`) : chacun reçoit le texte
+    /// puis l'en-tête ; un miroir absent ou d'une autre taille est passé.
+    pub fn append_to<const M: usize>(&mut self, bytes: &[u8], mirrors: [Option<&mut [u8]>; M]) {
         if N == 0 {
             return;
         }
         self.written = self.written.saturating_add(bytes.len() as u64);
         let bytes = &bytes[bytes.len().saturating_sub(N)..];
-        let mut mirror = mirror.filter(|m| Self::fits(m));
+        let mut mirrors = mirrors.map(|m| m.filter(|m| Self::fits(m)));
         let linear = self.start == 0 && self.len + bytes.len() <= N;
         let mut at = (self.start + self.len) % N;
         for &b in bytes {
             self.text[at] = b;
-            if let Some(m) = mirror.as_deref_mut() {
+            for m in mirrors.iter_mut().flatten() {
                 m[HEADER_BYTES + at] = b;
             }
             at = (at + 1) % N;
@@ -367,8 +380,9 @@ impl<const N: usize> Journal<N> {
             let (first, second) = self.text();
             self.crc_inverted = !crc32_update(crc32_update(CRC_START, first), second);
         }
-        if let Some(m) = mirror {
-            m[..HEADER_BYTES].copy_from_slice(&self.header().encode());
+        let header = self.header().encode();
+        for m in mirrors.into_iter().flatten() {
+            m[..HEADER_BYTES].copy_from_slice(&header);
         }
     }
 }
@@ -471,6 +485,46 @@ mod tests {
         }
         assert_eq!(parse(&[7u8; HEADER_BYTES]), Err(LogError::TooShort));
         assert_eq!(parse(&[]), Err(LogError::TooShort));
+    }
+
+    /// 0.6.21 : deux miroirs (la région préservée et la copie lisible par
+    /// `init`) reçoivent la même chose qu'un seul, boucle et drapeaux
+    /// compris ; un miroir absent ou d'une autre taille ne gêne pas
+    /// l'autre.
+    #[test]
+    fn two_mirrors_receive_what_one_does() {
+        let mut one = vec![0u8; HEADER_BYTES + 40];
+        let mut first = vec![0u8; HEADER_BYTES + 40];
+        let mut second = vec![0u8; HEADER_BYTES + 40];
+        let mut wrong = vec![7u8; HEADER_BYTES + 39];
+        let (mut a, mut b, mut c) = (
+            Journal::<40>::new(),
+            Journal::<40>::new(),
+            Journal::<40>::new(),
+        );
+        for i in 0..30u8 {
+            let piece = [b'a' + i % 26; 7];
+            a.append(&piece, Some(&mut one));
+            b.append_to(&piece, [Some(&mut first), Some(&mut second)]);
+            c.append_to(&piece, [Some(&mut wrong), None]);
+            assert_eq!(first, one, "pas {i}");
+            assert_eq!(second, one, "pas {i}");
+            assert_eq!(c.header(), a.header());
+        }
+        a.set(FLAG_PANIC, Some(&mut one));
+        b.set_to(FLAG_PANIC, [Some(&mut first), Some(&mut second)]);
+        assert_eq!(first, one);
+        assert_eq!(second, one);
+        assert!(parse(&second).unwrap().panicked());
+        assert!(
+            wrong.iter().all(|b| *b == 7),
+            "miroir d'une autre taille écrit"
+        );
+        // Le second seul, le premier absent.
+        let mut alone = vec![0u8; HEADER_BYTES + 40];
+        let mut d = Journal::<40>::new();
+        d.append_to(b"second only", [None, Some(&mut alone)]);
+        assert_eq!(text_of(&parse(&alone).unwrap()), b"second only");
     }
 
     /// Le miroir n'est jamais lu : rempli d'octets hostiles entre deux

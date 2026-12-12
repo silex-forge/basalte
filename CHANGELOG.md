@@ -6,6 +6,31 @@
 > variables `SILEX_*` et l'archive `silex-<version>-esp.tar.gz`, devenues
 > `basalte-*`, `BASALTE_*` et `basalte-<version>-esp.tar.gz`.
 
+## 0.6.21 — 2026-12-12 · « Le journal du noyau lisible par init »
+
+- **Capacité de lecture** : `init` reçoit à l'indice 8
+  (`INIT_KERNEL_LOG`) le journal du noyau, seize pages au format de la
+  région préservée (`basalte_boot_info::dmesg`), en lecture seule
+  (`READ`, `MAP`, `DUPLICATE` ; une `ReadOnlyRam`, jamais de projection
+  inscriptible dans aucun processus). Le noyau la tient à jour ligne par
+  ligne, repos et panique compris ; il dit
+  `dmesg: readable by init at index 8 (64 KiB)`, ou laisse l'indice vide
+  sans seize trames contiguës. Bornée : seize pages. Seule la lecture est
+  prévue ; aucun outil ne l'affiche encore.
+- **Deux miroirs** : `Journal::append_to` et `set_to` écrivent la région
+  préservée et la copie d'`init` ; `append` et `set` restent.
+- **Indices de départ** : 2 à 8 réservés dans la table de la racine
+  (`basalte-cap`), un objet créé ne s'y pose jamais.
+- **Sonde `dmesg-ro`** de l'`init` de test, exigée par `boot` et ses
+  variantes : taille et droits exacts, projection inscriptible et
+  dix-septième page refusées, bannière au début, chaque ligne écrite par
+  la sonde relue comme la dernière. `dist-boot` exige la ligne du noyau.
+  Neuf mutations tuées.
+- **À noter** : ce qui entre dans le journal est lisible par `init` et
+  par ceux à qui il le donne. Rien de secret n'y entre aujourd'hui ; une
+  panique y écrit des adresses du noyau en clair, à masquer le jour où le
+  noyau sera chargé à une adresse aléatoire (KASLR).
+
 ## 0.6.20 — 2026-12-12 · « Démarrage de diagnostic »
 
 Sur une machine sans port série ni clavier, le noyau sait maintenant rendre

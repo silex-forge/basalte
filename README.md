@@ -22,7 +22,7 @@ bureau, réseau) sont décrites dans le dépôt Silex, `docs/design/`. Le
 système démarré reste nommé Silex : menu de démarrage, dossier `\silex\`
 de la partition EFI, bannière du noyau sur le port série.
 
-**État : 0.6.20 — jalon 1.7 (`init`) en cours.** Les six premiers jalons du noyau sont
+**État : 0.6.21 — jalon 1.7 (`init`) en cours.** Les six premiers jalons du noyau sont
 faits : démarrage (1.1), mémoire du noyau (1.2), exceptions, interruptions
 et minuterie (1.3), objets et capacités (1.4), processus et ordonnanceur
 (1.5), relus à la version 0.5.4, et **messages** (1.6, clos en 0.6.0 ; ses
@@ -113,8 +113,12 @@ faudra le remappage des interruptions (IOMMU), prévu avec les pilotes.
   `dmesg` et `dmesg-panic` éprouvent le chemin avec une région de test.
   Depuis 0.6.20 la région est prise dès la lecture de la carte mémoire
   (fenêtre à tables statiques, sans allocateur), et une panique plus
-  précoce encore la cherche elle-même. Rien de secret n'entre dans le
-  journal.
+  précoce encore la cherche elle-même. Depuis 0.6.21 `init` reçoit le
+  journal en lecture seule (capacité de départ d'indice 8 : seize pages au
+  même format, tenues à jour ligne par ligne, jamais inscriptibles par un
+  processus). Rien de secret n'entre dans le journal ; à noter pour plus
+  tard : une panique y écrit des adresses du noyau en clair, ce qu'il
+  faudra masquer le jour où le noyau sera chargé à une adresse aléatoire.
 - **Démarrage de diagnostic** (0.6.20) : quand le chargeur pose le bit de
   diagnostic du contrat de démarrage, le noyau redémarre la machine **à
   chaud** dix secondes après le repos, et aussitôt après une panique, pour
@@ -228,7 +232,7 @@ lignes du noyau, dont la bannière du système, puis celles d'`init`
 BdsDxe: loading Boot0002 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
 BdsDxe: starting Boot0002 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
 boot: test kernel
-silex 0.6.20
+silex 0.6.21
 screen: 1280x800, 106 columns by 50 rows, kernel lines until init starts
 dmesg: not preserved (no region from the loader)
 memory: 249 MiB usable

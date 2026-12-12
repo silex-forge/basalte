@@ -4,7 +4,7 @@
 
 use basalte_abi::{
     INIT_ACPI_TABLES, INIT_BOOT_IMAGE, INIT_DEVICE_ROOT, INIT_DMA_ARENA, INIT_FRAMEBUFFER,
-    ObjectType, Rights,
+    INIT_KERNEL_LOG, ObjectType, Rights,
 };
 use basalte_memobj::{self as memobj, Cache, DEVICE_RIGHTS, DEVICE_ROOT_RIGHTS, Exclusions, Kind};
 
@@ -428,10 +428,34 @@ impl<M: Machine> Kernel<M> {
     /// d'ensemble, capacités de départ d'`init` ; `DUPLICATE` depuis le
     /// jalon 1.7, pour qu'`init` la donne aux services qui la déclarent).
     pub fn install_boot_image(&mut self, base: u64, pages: u64) -> Result<(), Error> {
+        self.install_read_only_ram(INIT_BOOT_IMAGE, base, pages)
+    }
+
+    /// Donne à `init` le journal du noyau (0.6.21) : les `pages` pages à
+    /// l'adresse physique `base`, que le noyau garde pour toujours et
+    /// tient à jour ligne par ligne, deviennent une `ReadOnlyRam` payée
+    /// par la racine, à l'indice `INIT_KERNEL_LOG` avec `READ`, `MAP` et
+    /// `DUPLICATE`. Lecture seule pour tout processus (aucune projection
+    /// inscriptible, jamais) : le noyau en est le seul écrivain, par sa
+    /// propre projection. `InvalidArgument` sans page, `Busy` si l'indice
+    /// est déjà servi.
+    pub fn install_kernel_log(&mut self, base: u64, pages: u64) -> Result<(), Error> {
+        self.install_read_only_ram(INIT_KERNEL_LOG, base, pages)
+    }
+
+    /// Pose à l'indice de départ `index` une `ReadOnlyRam` de `pages`
+    /// pages à `base`, avec `READ`, `MAP` et `DUPLICATE`.
+    fn install_read_only_ram(&mut self, index: u32, base: u64, pages: u64) -> Result<(), Error> {
         if pages == 0 {
             return Err(Error::InvalidArgument);
         }
         let root = self.root;
+        let slot = self
+            .slot_of(root, u64::from(index))
+            .ok_or(Error::InvalidArgument)?;
+        if self.r(slot + S_OBJECT) != 0 {
+            return Err(Error::Busy);
+        }
         let obj = self.new_object(root, M_SIZE, ObjectType::Memory, Kind::ReadOnlyRam as u64)?;
         // Scellée dès sa naissance : aucune projection inscriptible, jamais
         // (`M_WRITERS` reste nul ; le genre la refuse déjà).
@@ -442,7 +466,7 @@ impl<M: Machine> Kernel<M> {
         self.hold(obj);
         let placed = self.insert_at(
             root,
-            u64::from(INIT_BOOT_IMAGE),
+            u64::from(index),
             obj,
             ObjectType::Memory,
             Rights::READ | Rights::MAP | Rights::DUPLICATE,

@@ -1039,7 +1039,7 @@ fn the_table_is_full_at_32767_handles() {
     let root = k.root();
     let e = k.sys_endpoint_create(&root).unwrap();
     let mut last = Ok(0);
-    let mut n = 8; // indice 1 : soi ; 2 à 7 : réservés ; indice 8 : `e`.
+    let mut n = 9; // indice 1 : soi ; 2 à 8 : réservés ; indice 9 : `e`.
     while last.is_ok() {
         last = k.sys_handle_duplicate(&root, e, SEND, 0, 0);
         n += 1;
@@ -2201,8 +2201,8 @@ fn too_many_exclusions_install_no_device_root() {
     assert_eq!(k.install_device_root(12, []), Err(Error::InvalidArgument));
 }
 
-/// Défaut de 0.4.0 : les indices figés 2 à 7 de la racine sont
-/// réservés. Une capacité absente (arène, racine des périphériques)
+/// Défaut de 0.4.0 : les indices figés 2 à 8 de la racine (8 : journal
+/// du noyau, 0.6.21) sont réservés. Une capacité absente (arène, racine des périphériques)
 /// laisse son indice vide pour toujours ; un objet créé ensuite ne s'y
 /// pose jamais ; une capacité se pose à son indice dans n'importe quel
 /// ordre ; une poignée de départ fermée ne rend pas son indice.
@@ -2215,10 +2215,10 @@ fn the_boot_indices_are_reserved_whatever_is_absent_or_closed() {
     let mut made = Vec::new();
     for _ in 0..8 {
         let h = k.sys_endpoint_create(&root).unwrap();
-        assert!(index(h) > 7, "objet dynamique à l'indice {}", index(h));
+        assert!(index(h) > 8, "objet dynamique à l'indice {}", index(h));
         made.push(h);
     }
-    for i in [2, 3, 4, 6, 7] {
+    for i in [2, 3, 4, 6, 7, 8] {
         assert_eq!(k.lookup(&root, i).map(|_| ()), Err(Error::InvalidHandle));
     }
     // Hors d'ordre : la racine des périphériques et l'arène après 5, puis
@@ -2242,7 +2242,7 @@ fn the_boot_indices_are_reserved_whatever_is_absent_or_closed() {
         Err(Error::Busy)
     );
     assert_eq!(
-        k.insert_at(root.0, 8, obj, ObjectType::Endpoint, Rights::SEND)
+        k.insert_at(root.0, 9, obj, ObjectType::Endpoint, Rights::SEND)
             .map(|_| ()),
         Err(Error::InvalidArgument)
     );
@@ -3230,6 +3230,66 @@ fn the_boot_image_is_read_only_memory_at_index_6() {
     assert_eq!(entry & PTE_ADDRESS, base + 2 * PAGE);
     assert_eq!(entry & 2, 0, "image projetée inscriptible");
     assert_eq!(k.install_boot_image(base, 0), Err(Error::InvalidArgument));
+    k.put(root);
+}
+
+/// 0.6.21 : le journal du noyau, lisible par `init` à l'indice 8 : une
+/// `ReadOnlyRam` (jamais de projection inscriptible, dans aucun
+/// processus), `READ`, `MAP` et `DUPLICATE`, posée une seule fois.
+#[test]
+fn the_kernel_log_is_read_only_memory_at_index_8() {
+    let mut k = kernel(256);
+    let root = k.root();
+    let base = 0x80_0000;
+    assert_eq!(basalte_abi::INIT_KERNEL_LOG, 8);
+    assert_eq!(k.install_kernel_log(base, 0), Err(Error::InvalidArgument));
+    assert!(k.lookup(&root, 8).is_err(), "indice servi malgré le refus");
+    k.install_kernel_log(base, 16).unwrap();
+    let cap = k.lookup(&root, 8).unwrap();
+    assert_eq!(cap.otype, ObjectType::Memory);
+    assert_eq!(cap.rights, Rights::READ | Rights::MAP | Rights::DUPLICATE);
+    assert_ne!(k.flags(cap.object) & FLAG_SEALED, 0);
+    assert_eq!(k.install_kernel_log(base, 16), Err(Error::Busy));
+    let me = u64::from(basalte_abi::INIT_SELF);
+    let va = 0x100_0000;
+    let rw = basalte_abi::ACCESS_READ | basalte_abi::ACCESS_WRITE;
+    assert_eq!(
+        k.sys_memory_map(&root, me, 8, va, 0, 16, rw),
+        Err(Error::AccessDenied)
+    );
+    // Dix-sept pages : au-delà de l'objet.
+    assert!(
+        k.sys_memory_map(&root, me, 8, va, 0, 17, basalte_abi::ACCESS_READ)
+            .is_err()
+    );
+    k.sys_memory_map(&root, me, 8, va, 0, 16, basalte_abi::ACCESS_READ)
+        .unwrap();
+    let entry = k.translate(&root, va + 15 * PAGE).unwrap();
+    assert_eq!(entry & PTE_ADDRESS, base + 15 * PAGE);
+    assert_eq!(entry & 2, 0, "journal projeté inscriptible");
+    // Donné à un service, il reste en lecture seule.
+    let child = k.sys_process_create(&root, 64, 1, 0, 0).unwrap();
+    let granted = k
+        .sys_process_grant(
+            &root,
+            child,
+            8,
+            u64::from((Rights::READ | Rights::MAP).bits()),
+        )
+        .unwrap();
+    let cp = k.process_of(&root, child).unwrap();
+    assert_eq!(
+        k.sys_memory_map(&cp, me, granted, va, 0, 1, rw),
+        Err(Error::AccessDenied)
+    );
+    k.put(cp);
+    k.sys_object_destroy(&root, child).unwrap();
+    // Un objet créé ne prend jamais l'indice 8, même libre.
+    let mut fresh = kernel(256);
+    let froot = fresh.root();
+    let h = fresh.sys_memory_create(&froot, 1, 0, 0).unwrap();
+    assert!(h & 0x7FFF > 8, "objet créé à un indice de départ");
+    fresh.put(froot);
     k.put(root);
 }
 
