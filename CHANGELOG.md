@@ -6,6 +6,44 @@
 > variables `SILEX_*` et l'archive `silex-<version>-esp.tar.gz`, devenues
 > `basalte-*`, `BASALTE_*` et `basalte-<version>-esp.tar.gz`.
 
+## 0.6.15 — 2026-12-12 · « Protocole du journal préservé »
+
+Contrat de démarrage en version 11 : de quoi retrouver le journal du noyau
+(« dmesg ») après un redémarrage, sans pilote de disque dans le noyau et
+sans appel au micrologiciel depuis le noyau. **Le protocole seul** : le
+noyau ne tient pas encore de journal (versions suivantes), Galet peut
+commencer.
+
+- **`MemoryKind::PreservedLog` (8).** Région de 16 pages (64 Kio) que le
+  chargeur réserve à une adresse stable d'un démarrage à l'autre et
+  transmet dans la carte des régions : hors de la projection physique,
+  jamais à l'allocateur ni à la racine des périphériques. La disposition
+  de `BootInfo` ne change pas (un genre de région plutôt que deux champs :
+  le chargeur épinglé continue de se compiler et de démarrer le noyau).
+  `preserved_log_region` : le noyau ne l'emploie que seule, de la bonne
+  taille, alignée, sous la limite des allocations, sans chevauchement.
+- **`BOOT_INFO_DIAGNOSTIC` (bit 3 de `flags`).** Démarrage de diagnostic :
+  redémarrage à chaud dix secondes après le repos et aussitôt après une
+  panique (à venir côté noyau). Sans ce bit, aucun redémarrage
+  automatique.
+- **Module `basalte_boot_info::dmesg`.** Format de la région (en-tête de
+  64 octets : signature « SILEXLOG », version, CRC-32 de l'en-tête,
+  capacité, début, longueur, CRC-32 du texte, octets écrits, drapeaux
+  panique et repos ; puis 65 472 octets de texte circulaire) ;
+  `Journal<N>`, le tampon du noyau, qui tient la région comme un miroir en
+  écriture seule (jamais relue) ; `parse`, pour le chargeur, qui traite la
+  région comme hostile ; `DMESG_PATH` (`\silex\dmesg.log`).
+- **Tests.** 13 tests du format (vecteur officiel du CRC-32, bouclage,
+  chaque bit d'une région valide inversé un à un et refusé, en-têtes
+  forgés à somme refaite, octets quelconques sans panique, miroir jamais
+  lu), 3 du contrat ; 18 mutations sur 18 tuées. `boot` et `dist-boot`
+  passent avec le chargeur épinglé, compilé contre la version 11.
+- **Honnêteté.** « Au mieux » : la mémoire vive ne survit ni à une coupure
+  d'alimentation ni à tous les redémarrages ; les sommes disent si le
+  journal retrouvé est intègre. Le journal est écrit en clair : rien de
+  secret n'y entre ; les adresses du noyau qu'une panique y inscrit
+  devront en sortir le jour où le noyau sera placé au hasard (KASLR).
+
 ## 0.6.14 — 2026-12-12 · « Un mot d'acceptation par message »
 
 Relecture indépendante de 0.6.1 à 0.6.9, constats mineurs **m1**, **m2**

@@ -22,7 +22,7 @@ bureau, réseau) sont décrites dans le dépôt Silex, `docs/design/`. Le
 système démarré reste nommé Silex : menu de démarrage, dossier `\silex\`
 de la partition EFI, bannière du noyau sur le port série.
 
-**État : 0.6.14 — jalon 1.7 (`init`) en cours.** Les six premiers jalons du noyau sont
+**État : 0.6.15 — jalon 1.7 (`init`) en cours.** Les six premiers jalons du noyau sont
 faits : démarrage (1.1), mémoire du noyau (1.2), exceptions, interruptions
 et minuterie (1.3), objets et capacités (1.4), processus et ordonnanceur
 (1.5), relus à la version 0.5.4, et **messages** (1.6, clos en 0.6.0 ; ses
@@ -188,7 +188,7 @@ lignes du noyau, dont la bannière du système, puis celles d'`init`
 BdsDxe: loading Boot0002 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
 BdsDxe: starting Boot0002 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
 boot: test kernel
-silex 0.6.14
+silex 0.6.15
 memory: 249 MiB usable
 paging: lower half unmapped
 paging: physmap aliases checked (85 pages)
@@ -272,7 +272,7 @@ soit, et affichent toutes les erreurs ensemble.
 | `lib/acpi/` | `basalte-acpi` | Lecture vérifiée des tables ACPI (RSDP, XSDT, MADT, MCFG) ; énumération de toutes les tables et copie lue par `init` (`enumerate`, 0.6.8). |
 | `lib/apic/` | `basalte-apic` | APIC local et IOAPIC sans matériel : registres, messages MSI. |
 | `lib/arch/` | `basalte-arch` | Constantes de la machine et du périphérique `isa-debug-exit` de QEMU. |
-| `lib/boot-info/` | `basalte-boot-info` | Contrat entre le chargeur et le noyau : `BootInfo` et régions mémoire. |
+| `lib/boot-info/` | `basalte-boot-info` | Contrat entre le chargeur et le noyau : `BootInfo`, régions mémoire, et format du journal du noyau préservé d'un démarrage à l'autre (`dmesg`, version 11 du contrat). |
 | `lib/bootimg/` | `basalte-bootimg` | Format de l'image de démarrage `\silex\boot.img` : lecture validée par le noyau, écriture par `xtask`. |
 | `lib/cap/` | `basalte-cap` | Objets du noyau et capacités : tables de poignées, droits, étiquettes, fonctions d'appel système. |
 | `lib/cpufeat/` | `basalte-cpufeat` | Décodage de `CPUID` : protections exigées, `XCR0`, tables du noyau isolées, protections spéculatives. |

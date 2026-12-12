@@ -4,14 +4,19 @@
 
 use basalte_arch::PAGE_SIZE;
 
+pub mod dmesg;
+
 /// Signature de `BootInfo` : « SILEX_BI ».
 pub const BOOT_INFO_MAGIC: u64 = 0x5349_4C45_585F_4249;
 /// Version du format de `BootInfo`. 8 (0.4.1) : `EfiReservedMemoryType` et les
 /// types inconnus deviennent `Firmware` (disposition inchangée, sens changé :
 /// un noyau et un chargeur de versions différentes se refusent). 9 (0.4.12) :
 /// `EfiReservedMemoryType` devient `FirmwareReserved`. 10 (0.4.18) : image
-/// de démarrage, heure UTC et TSC du même instant.
-pub const BOOT_INFO_VERSION: u32 = 10;
+/// de démarrage, heure UTC et TSC du même instant. 11 (0.6.15) : journal du
+/// noyau préservé — région `MemoryKind::PreservedLog` (format : module
+/// [`dmesg`]) et drapeau [`BOOT_INFO_DIAGNOSTIC`] ; disposition de
+/// `BootInfo` inchangée.
+pub const BOOT_INFO_VERSION: u32 = 11;
 /// Bit 0 de `BootInfo::flags` : la carte du firmware avait plus d'entrées
 /// que la place réservée, ou le rognage des régions `Usable` a perdu une
 /// moitié faute de place (`clip_usable`) ; les régions transmises ne
@@ -21,6 +26,16 @@ pub const BOOT_INFO_TRUNCATED: u32 = 1 << 0;
 /// finale n'étaient pas couvertes par la projection physique ; le chargeur
 /// les a transmises `Reserved` (voir `reserve_unmapped`).
 pub const BOOT_INFO_UNMAPPED_RESERVED: u32 = 1 << 1;
+/// Bit 3 de `BootInfo::flags` (version 11) : démarrage de diagnostic,
+/// choisi dans le menu du chargeur. Le noyau redémarre alors la machine à
+/// chaud dix secondes après le repos, et aussitôt après une panique, pour
+/// que le chargeur retrouve le journal préservé (module [`dmesg`]) sur un
+/// matériel sans clavier ni port série. Sans ce bit, jamais de redémarrage
+/// automatique.
+pub const BOOT_INFO_DIAGNOSTIC: u32 = 1 << 3;
+/// Bits définis de `BootInfo::flags` ; les autres sont à zéro.
+pub const BOOT_INFO_FLAGS: u32 =
+    BOOT_INFO_TRUNCATED | BOOT_INFO_UNMAPPED_RESERVED | BOOT_INFO_UTC | BOOT_INFO_DIAGNOSTIC;
 /// Adresse virtuelle de base du noyau.
 pub const KERNEL_BASE: u64 = 0xFFFF_FFFF_8000_0000;
 /// Début de la projection de la mémoire vive : l'adresse physique `p` d'une
@@ -93,6 +108,15 @@ pub enum MemoryKind {
     /// périphériques comme `Firmware`, sauf la partie qu'une table ACPI
     /// désigne positivement comme ECAM (MCFG).
     FirmwareReserved = 7,
+    /// Région du journal du noyau préservé d'un démarrage à l'autre
+    /// (version 11 ; module [`dmesg`]) : exactement
+    /// [`dmesg::PRESERVED_LOG_PAGES`] pages de mémoire vive que le chargeur
+    /// a réservées à une adresse stable, une seule région de ce genre au
+    /// plus. Jamais donnée à l'allocateur, hors de la projection physique
+    /// et de la racine des périphériques : seul le noyau y écrit, par sa
+    /// propre projection, et il n'en lit rien. Un chargeur qui n'en
+    /// réserve pas n'en transmet pas : le noyau s'en passe.
+    PreservedLog = 8,
 }
 
 /// Plage de pages physiques contiguës de même nature.
@@ -192,6 +216,11 @@ impl BootInfo {
     /// Vrai si l'heure UTC transmise est valide.
     pub fn has_utc(&self) -> bool {
         self.flags & BOOT_INFO_UTC != 0
+    }
+
+    /// Vrai pour un démarrage de diagnostic ([`BOOT_INFO_DIAGNOSTIC`]).
+    pub fn is_diagnostic(&self) -> bool {
+        self.flags & BOOT_INFO_DIAGNOSTIC != 0
     }
 
     /// Vrai si le chargeur a dû rendre `Reserved` des régions de mémoire
@@ -371,6 +400,61 @@ pub fn boot_image_frames(addr: u64, len: u64) -> Option<(u64, u64)> {
         return None;
     }
     Some((addr - PHYS_OFFSET, len.div_ceil(PAGE_SIZE)))
+}
+
+/// Refus de la région du journal préservé par [`preserved_log_region`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PreservedLogRefusal {
+    /// Plus d'une région `PreservedLog`.
+    Several,
+    /// Autre taille que [`dmesg::PRESERVED_LOG_PAGES`] pages.
+    Size,
+    /// Début non aligné sur une page, nul, ou fin au-delà de
+    /// [`LOADER_ALLOCATION_MAX`].
+    Address,
+    /// Chevauche une autre région de la carte.
+    Overlap,
+}
+
+/// Adresse physique de la région du journal préservé dans `regions`
+/// (`Ok(None)` : le chargeur n'en a pas réservé). Le noyau ne l'emploie
+/// que si elle est seule de son genre, de la taille du format, alignée,
+/// sous la limite des allocations du chargeur, et qu'aucune autre région
+/// ne la chevauche : sinon il s'en passe et le dit.
+pub fn preserved_log_region(regions: &[MemoryRegion]) -> Result<Option<u64>, PreservedLogRefusal> {
+    let mut found = None;
+    for (i, r) in regions.iter().enumerate() {
+        if r.kind != MemoryKind::PreservedLog {
+            continue;
+        }
+        if found.is_some() {
+            return Err(PreservedLogRefusal::Several);
+        }
+        if r.page_count != dmesg::PRESERVED_LOG_PAGES {
+            return Err(PreservedLogRefusal::Size);
+        }
+        let bytes = dmesg::PRESERVED_LOG_BYTES as u64;
+        if r.start == 0
+            || !r.start.is_multiple_of(PAGE_SIZE)
+            || r.start > LOADER_ALLOCATION_MAX - bytes
+        {
+            return Err(PreservedLogRefusal::Address);
+        }
+        let end = r.start + bytes;
+        let overlaps = regions.iter().enumerate().any(|(j, o)| {
+            j != i
+                && o.start < end
+                && o.page_count
+                    .checked_mul(PAGE_SIZE)
+                    .and_then(|len| o.start.checked_add(len))
+                    .is_none_or(|o_end| o_end > r.start)
+        });
+        if overlaps {
+            return Err(PreservedLogRefusal::Overlap);
+        }
+        found = Some(r.start);
+    }
+    Ok(found)
 }
 
 /// Drapeaux de `BootInfo` : carte tronquée ou non, régions non projetées
@@ -1043,6 +1127,108 @@ mod tests {
         }
     }
 
+    /// Version 11 : le genre `PreservedLog` vaut 8, n'est pas de la
+    /// mémoire vive pour la projection physique (le noyau la projette
+    /// lui-même), et aucun type UEFI ne le donne : seul le chargeur le
+    /// pose, sur la région qu'il a réservée.
+    #[test]
+    fn the_preserved_log_kind_is_outside_the_physmap_and_never_derived_from_uefi() {
+        assert_eq!(MemoryKind::PreservedLog as u32, 8);
+        assert!(!MemoryKind::PreservedLog.is_ram_like());
+        for ty in 0..64 {
+            for kernel in [0x8000_0000u32, 0x8000_0001] {
+                assert_ne!(memory_kind_from_uefi(ty, kernel), PreservedLog, "{ty}");
+            }
+        }
+        assert!(!overlaps_usable(
+            &[region(0x10_0000, dmesg::PRESERVED_LOG_PAGES, PreservedLog)],
+            0x10_0000,
+            4096
+        ));
+    }
+
+    #[test]
+    fn the_diagnostic_flag_is_bit_three_and_set_by_the_loader_alone() {
+        assert_eq!(BOOT_INFO_DIAGNOSTIC, 8);
+        assert_eq!(BOOT_INFO_FLAGS, 0b1111);
+        let mut bi = info(BOOT_INFO_MAGIC, BOOT_INFO_VERSION);
+        assert!(!bi.is_diagnostic());
+        bi.flags = boot_flags(true, true) | BOOT_INFO_UTC;
+        assert!(!bi.is_diagnostic());
+        bi.flags |= BOOT_INFO_DIAGNOSTIC;
+        assert!(bi.is_diagnostic() && bi.is_truncated() && bi.has_utc());
+    }
+
+    #[test]
+    fn the_preserved_log_region_is_used_only_alone_sized_aligned_and_apart() {
+        use PreservedLogRefusal::*;
+        let pages = dmesg::PRESERVED_LOG_PAGES;
+        let log = |start| region(start, pages, PreservedLog);
+        // Aucune : le noyau s'en passe.
+        assert_eq!(preserved_log_region(&[]), Ok(None));
+        assert_eq!(
+            preserved_log_region(&[region(0, 0xA0, Usable), region(0x10_0000, 64, Loader)]),
+            Ok(None)
+        );
+        // Une, bien formée, où qu'elle soit dans la carte.
+        let good = [
+            region(0, 0xA0, Usable),
+            log(0x7F00_0000),
+            region(0x7F01_0000, 16, Usable),
+        ];
+        assert_eq!(preserved_log_region(&good), Ok(Some(0x7F00_0000)));
+        // Deux.
+        assert_eq!(
+            preserved_log_region(&[log(0x10_0000), log(0x20_0000)]),
+            Err(Several)
+        );
+        // Autre taille.
+        for bad in [0, 1, pages - 1, pages + 1, u64::MAX] {
+            assert_eq!(
+                preserved_log_region(&[region(0x10_0000, bad, PreservedLog)]),
+                Err(Size),
+                "{bad}"
+            );
+        }
+        // Adresse nulle, non alignée, ou région au-delà de la limite.
+        for bad in [
+            0,
+            0x10_0800,
+            LOADER_ALLOCATION_MAX - 0xFFF,
+            LOADER_ALLOCATION_MAX + 1,
+            !0xFFF,
+        ] {
+            assert_eq!(preserved_log_region(&[log(bad)]), Err(Address), "{bad:#x}");
+        }
+        // Chevauchée par une autre région, d'un côté ou de l'autre, ou par
+        // une région dont la taille déborde.
+        for other in [
+            region(0x7F00_F000, 1, Usable),
+            region(0x7EFF_F000, 2, Loader),
+            region(0x7F00_0000, pages, Reserved),
+            region(0x1000, u64::MAX, Usable),
+        ] {
+            assert_eq!(
+                preserved_log_region(&[other, log(0x7F00_0000)]),
+                Err(Overlap),
+                "{other:?}"
+            );
+            assert_eq!(
+                preserved_log_region(&[log(0x7F00_0000), other]),
+                Err(Overlap)
+            );
+        }
+        // Voisines exactes : pas un chevauchement.
+        assert_eq!(
+            preserved_log_region(&[
+                region(0x7EFF_F000, 1, Usable),
+                log(0x7F00_0000),
+                region(0x7F01_0000, 1, Usable)
+            ]),
+            Ok(Some(0x7F00_0000))
+        );
+    }
+
     #[test]
     fn a_region_whose_size_overflows_is_reserved_without_asking() {
         let mut r = [region(0x1000, u64::MAX, Usable)];
@@ -1097,7 +1283,7 @@ mod tests {
         assert_eq!(core::mem::size_of::<FramebufferInfo>(), 24);
         assert_eq!(core::mem::size_of::<BootInfo>(), 128);
         assert_eq!(core::mem::align_of::<BootInfo>(), 8);
-        assert_eq!(BOOT_INFO_VERSION, 10);
+        assert_eq!(BOOT_INFO_VERSION, 11);
         assert_eq!(core::mem::offset_of!(BootInfo, boot_image), 88);
         assert_eq!(core::mem::offset_of!(BootInfo, utc_tsc), 120);
         // `flags` occupe le bourrage qui suivait `version`.

@@ -190,6 +190,7 @@ fn kind_name(kind: MemoryKind) -> &'static str {
         MemoryKind::Kernel => "Kernel region",
         MemoryKind::Firmware => "Firmware region",
         MemoryKind::FirmwareReserved => "FirmwareReserved region",
+        MemoryKind::PreservedLog => "PreservedLog region",
     }
 }
 
