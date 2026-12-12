@@ -2534,12 +2534,27 @@ const END_FAST: u64 = 1 << 9;
 const FAST_ROUNDS: u64 = 200;
 const FAST_LEAST: u64 = 2 * FAST_ROUNDS * 3 / 4;
 
+/// Poignées de l'objet que `fast:` détruit avant sa seconde série : 64
+/// sont révoquées par `object_destroy`, le reste par la liste de travail
+/// du cœur, d'un pas de 64 par battement — une trentaine de battements,
+/// bien plus que la série.
+const FAST_HANDLES: u64 = 2000;
+
 /// `fast:` : `init` appelle `FAST_ROUNDS` fois un serveur enfant de même
 /// bande en `reply_receive` ; le compteur de passages directs du noyau
 /// (`system_stats`, page `SYSTEM_STATS_SCHED`) doit avoir avancé d'au
 /// moins [`FAST_LEAST`] : le chemin rapide est réellement pris (avant
 /// 0.6.3, le couper ne faisait échouer aucun scénario). Indépendant de
-/// l'horloge.
+/// l'horloge. La ligne dit le compte mesuré (relecture de 0.6.2 à 0.6.9,
+/// m3 : elle annonçait 200 allers-retours directs pour 300 bascules
+/// exigées sur 400).
+///
+/// Seconde série (relecture, I-1) : la même, pendant que la liste de
+/// travail du cœur révoque les poignées d'un objet détruit. Jusqu'à
+/// 0.6.11 une liste non vide coupait le chemin rapide de tout le cœur
+/// (aucune bascule directe) ; elle n'y change plus rien. La liste est
+/// encore au travail après la série : les pas du démontage comptés
+/// ensuite le prouvent.
 fn fast_check(image: &[Segment], ended: u64) {
     let bad = |what: &[u8]| -> ! {
         say(b"fast: ");
@@ -2564,12 +2579,41 @@ fn fast_check(image: &[Segment], ended: u64) {
     // Premier appel hors du compte : le serveur n'attend peut-être pas
     // encore.
     round();
-    let before = system_direct_switches(root, 0).unwrap_or_else(|_| bad(b"(stats)"));
-    for _ in 0..FAST_ROUNDS {
-        round();
+    let mut series = || {
+        let before = system_direct_switches(root, 0).unwrap_or_else(|_| bad(b"(stats)"));
+        for _ in 0..FAST_ROUNDS {
+            round();
+        }
+        system_direct_switches(root, 0).unwrap_or_else(|_| bad(b"(stats)")) - before
+    };
+    let direct = series();
+    // Un objet à 2 000 poignées, détruit : sa révocation reste à la liste
+    // de travail.
+    let victim = notification_create().unwrap_or_else(|_| bad(b"(victim)"));
+    let all = handle_info(victim, 0)
+        .unwrap_or_else(|_| bad(b"(victim)"))
+        .word
+        >> 8
+        & 0xFFFF;
+    for _ in 1..FAST_HANDLES {
+        if handle_duplicate(victim, all, 0, 0).is_err() {
+            bad(b"(victim handles)");
+        }
     }
-    let after = system_direct_switches(root, 0).unwrap_or_else(|_| bad(b"(stats)"));
-    let direct = after - before;
+    if object_destroy(victim).is_err() {
+        bad(b"(destroy)");
+    }
+    let busy = series();
+    let steps = || match system_stats(root, 0) {
+        Ok(stats) => stats.reap_steps,
+        Err(_) => bad(b"(stats)"),
+    };
+    let left = steps();
+    // Chaque cession donne un pas à la liste : elle se vide.
+    for _ in 0..FAST_HANDLES / 64 + 8 {
+        thread_yield();
+    }
+    let pending = steps() - left;
     if process_kill(server).is_err() {
         bad(b"(kill)");
     }
@@ -2577,17 +2621,30 @@ fn fast_check(image: &[Segment], ended: u64) {
     while wait(ended, deadline).unwrap_or_else(|_| bad(b"(end)")) & END_FAST == 0 {}
     close_owned(&owned);
     let _ = handle_close(ep);
-    if direct < FAST_LEAST {
+    if direct < FAST_LEAST || busy < FAST_LEAST || pending == 0 {
         say_numbers(
             &[
                 (b"fast: ", direct),
+                (b" then ", busy),
                 (b" direct switches of ", 2 * FAST_ROUNDS),
+                (b", ", pending),
             ],
-            b" FAILED\n",
+            b" teardown steps left FAILED\n",
         );
         fail(b"");
     }
-    say(b"fast: 200 round trips switched directly\n");
+    say_numbers(
+        &[(b"fast: ", direct), (b" of ", 2 * FAST_ROUNDS)],
+        b" switches direct\n",
+    );
+    say_numbers(
+        &[
+            (b"fast: ", busy),
+            (b" of ", 2 * FAST_ROUNDS),
+            (b" switches direct while a teardown had ", pending),
+        ],
+        b" steps left\n",
+    );
 }
 
 // ---- Révocation par étiquette (jalon 1.6, tâche 6) ----

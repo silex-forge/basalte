@@ -255,3 +255,94 @@ fn c1_every_holder_combination_keeps_the_endpoint_until_the_caller_leaves() {
         check(&k, &[&root]);
     }
 }
+
+/// Écart M1 jugé : la coupure du chemin rapide « le temps de servir la
+/// liste de travail » n'a pas de borne si un processus sans privilège
+/// nourrit la liste. Ici, à chaque battement, l'attaquant crée une
+/// notification, en duplique 131 fois la poignée et détruit l'objet
+/// (133 appels) : `object_destroy` vide 64 poignées, les autres passent
+/// par la liste de travail du cœur. Pendant 200 battements, aucun
+/// aller-retour entre deux autres fils ne bascule directement.
+#[test]
+fn e2_an_unprivileged_feeder_keeps_the_fast_path_off_for_the_whole_core() {
+    use super::messages::call_blocks;
+    use crate::message::Received;
+    let mut k = kernel(8192);
+    k.set_fast_path(true);
+    let root = k.root();
+    let (ep, _) = endpoint(&mut k, &root);
+    let (server, _) = buffered(&mut k, &root, ME);
+    let (client, _) = buffered(&mut k, &root, ME);
+    while let Some(t) = k.thread_pick(0) {
+        if t.0 != server.0 && t.0 != client.0 {
+            k.thread_finished(t);
+        }
+    }
+    let mut tick = 1;
+    // Seule retouche à la preuve du relecteur : le battement est servi
+    // par `serve_tick`, comme dans le noyau (depuis 0.6.12 un battement
+    // n'est servi qu'avec son pas du démontage ; `thread_tick` seul ne
+    // sert que les roues).
+    k.serve_tick(0, tick);
+    k.set_present(0, tick);
+    receive_blocks(&mut k, &root, server, ep, NO_DEADLINE);
+    let round = |k: &mut Kernel<TestMachine>, client: ThreadRef| -> (ThreadRef, u64) {
+        let before = k.thread_direct_switches(0);
+        call_blocks(k, &root, client, ep, msg(info(0, 0), 1));
+        let s = k
+            .thread_direct(0)
+            .unwrap_or_else(|| k.thread_pick(0).unwrap());
+        let _ = k.thread_take_result(&s);
+        let r = k
+            .sys_reply_receive(&root, 0, &s, ep, msg(info(0, 0), 2))
+            .unwrap();
+        let Received::Block(b) = r else {
+            panic!("{r:?}")
+        };
+        k.thread_block(0, s, b);
+        let c = k
+            .thread_direct(0)
+            .unwrap_or_else(|| k.thread_pick(0).unwrap());
+        let _ = k.thread_take_result(&c);
+        (c, k.thread_direct_switches(0) - before)
+    };
+    let (mut client, n) = round(&mut k, client);
+    assert_eq!(n, 2, "sans attaquant : deux bascules directes");
+    let (mut direct, mut rounds) = (0, 0);
+    // Sous Miri, 3 battements au lieu de 200 (26 600 appels de
+    // l'attaquant y prennent plus d'une demi-heure) : les comptes sont
+    // prouvés sur l'hôte, Miri ne juge que les accès.
+    let beats = if cfg!(miri) { 3 } else { 200 };
+    for _ in 0..beats {
+        // L'attaquant, dans sa tranche de temps.
+        let victim = k.sys_notification_create(&root).unwrap();
+        let all = k.lookup(&root, victim).unwrap().rights.bits() as u64;
+        for _ in 0..131 {
+            k.sys_handle_duplicate(&root, victim, all, 0, 0).unwrap();
+        }
+        k.sys_object_destroy(&root, victim).unwrap();
+        // Les deux autres fils échangent.
+        let (c, n) = round(&mut k, client);
+        client = c;
+        direct += n;
+        rounds += 1;
+        tick += 1;
+        k.serve_tick(0, tick);
+        k.set_present(0, tick);
+    }
+    println!(
+        "E2: {rounds} round trips under the feeder, {direct} direct switches (400 expected \
+         without it); work list still pending: {}",
+        k.reap_pending(0)
+    );
+    assert_eq!(
+        direct,
+        2 * beats,
+        "I-1 : la liste de travail nourrie par un tiers ne coupe aucun passage direct"
+    );
+    assert!(
+        direct > 0,
+        "E2 : chemin rapide coupé pour tout le cœur pendant 200 battements par 133 appels par \
+         battement d'un tiers"
+    );
+}

@@ -335,15 +335,37 @@ impl<M: Machine> Kernel<M> {
 
     /// Battement du cœur `cpu` (minuterie ou décision de l'ordonnanceur) :
     /// échéances et recharges jusqu'à `tick` ([`Kernel::thread_tick`]),
-    /// puis un pas borné du démontage ([`REAP_STEP`] unités). Servi à chaque
-    /// battement, même quand le fil courant reprend sans élection : un fil
-    /// qui calcule sans appel n'arrête pas le démontage. Vrai s'il reste du
+    /// puis, **une fois par battement**, un pas borné du démontage
+    /// ([`REAP_STEP`] unités). Appelé à
+    /// chaque battement, même quand le fil courant reprend sans élection
+    /// (un fil qui calcule sans appel n'arrête pas le démontage), et à
+    /// chaque élection, où il ne fait rien si le battement est déjà
+    /// servi : le démontage prend au plus un pas par battement sur le
+    /// temps des fils qui tournent, quoi que mette dans la liste un
+    /// processus (relecture de 0.6.2 à 0.6.9, I-1 ; avant 0.6.12, un pas à
+    /// chaque élection, et une liste non vide coupait le chemin rapide du
+    /// cœur). Le reste du travail est pris sur le temps de qui le donne :
+    /// le cœur sans fil à élire ([`Kernel::serve_idle`]) et le fil qui
+    /// cède ([`Kernel::reap`], par le répartiteur). Vrai s'il reste du
     /// travail échu (démontage, échéances ou recharges arrêtées à leur
     /// borne) : le cœur ne doit pas se reposer.
     ///
     /// [`REAP_STEP`]: crate::REAP_STEP
     pub fn serve_tick(&mut self, cpu: usize, tick: u64) -> bool {
         let ticks_left = self.thread_tick(cpu, tick);
+        if self.reap_tick[cpu] < tick {
+            self.reap_tick[cpu] = tick;
+            self.reap(cpu, crate::REAP_STEP);
+        }
+        ticks_left || self.reap_pending(cpu)
+    }
+
+    /// Tour du cœur `cpu` qui n'a aucun fil à élire : le battement, puis
+    /// un pas du démontage sans condition — le cœur donne son temps libre
+    /// à la liste de travail. Vrai s'il reste du travail échu.
+    pub fn serve_idle(&mut self, cpu: usize, tick: u64) -> bool {
+        let ticks_left = self.thread_tick(cpu, tick);
+        self.reap_tick[cpu] = self.reap_tick[cpu].max(tick);
         let reap_left = self.reap(cpu, crate::REAP_STEP);
         ticks_left || reap_left
     }

@@ -279,17 +279,21 @@ impl<M: Machine> Kernel<M> {
 
     /// `serve_tick(cpu, present)` ne ferait rien : échéances et recharges
     /// servies jusqu'au battement présent compris (une roue arrêtée à sa
-    /// borne est restée en deçà) et liste de travail vide. C'est la
-    /// condition pour que le passage direct soit l'élection même de
-    /// `run_next`, qui sert ce battement avant d'élire (relecture du jalon
-    /// 1.6, M1). L'horloge des budgets n'a pas à être lue : `thread_tick`
-    /// la pose avant d'avancer les roues, elle n'est jamais en deçà d'elles.
+    /// borne est restée en deçà), et pas du démontage de ce battement
+    /// servi. C'est la condition pour que le passage direct soit
+    /// l'élection même de `run_next`, qui sert ce battement avant d'élire
+    /// (relecture du jalon 1.6, M1). Que la liste de travail du démontage
+    /// soit vide ou non n'y entre pas : son pas est dû une fois par
+    /// battement ([`Kernel::serve_tick`]), jamais à chaque élection
+    /// (relecture de 0.6.2 à 0.6.9, I-1). L'horloge des budgets n'a
+    /// pas à être lue : `thread_tick` la pose avant d'avancer les roues,
+    /// elle n'est jamais en deçà d'elles.
     pub(crate) fn tick_quiet(&self, cpu: usize) -> bool {
         let now = self.present[cpu];
         debug_assert!(self.ticks[cpu] >= self.wheels[cpu].now());
         self.wheels[cpu].now() >= now
             && self.group_wheels[cpu].now() >= now
-            && !self.reap_pending(cpu)
+            && self.reap_tick[cpu] >= now
     }
 
     /// Le fil `t`, sorti de son attente par un échange du fil courant du
@@ -301,31 +305,27 @@ impl<M: Machine> Kernel<M> {
     /// bande est strictement plus prioritaire que celle de tout fil prêt du
     /// cœur (à bande égale, l'élection prendrait le plus ancien de la file :
     /// le chemin rapide ne double personne), et le battement présent est
-    /// entièrement servi sans travail en attente ([`Kernel::tick_quiet`] :
-    /// sinon `run_next` servirait d'abord ce battement, qui peut rendre
-    /// prêt un fil plus prioritaire). Doit être le dernier réveil de
-    /// l'appel : la file ne change plus avant l'attente du fil courant.
+    /// entièrement servi ([`Kernel::tick_quiet`] : sinon `run_next`
+    /// servirait d'abord ce battement, qui peut rendre prêt un fil plus
+    /// prioritaire), et son processus tourne. Doit être le dernier réveil
+    /// de l'appel : la file ne change plus avant l'attente du fil courant.
     ///
-    /// Jamais un fil d'un processus mourant ou pas encore démarré : c'est
-    /// [`Kernel::tick_quiet`] qui le garantit, pas un contrôle de l'état
-    /// (relecture finale du jalon 1.6, M1 : ce contrôle était redondant,
-    /// sa mutation survivait). Un processus mourant est dans la liste de
-    /// travail du démontage (`dying` puis `reaping`) jusqu'à la fin de son
-    /// dernier fil, et une liste de travail non vide refuse tout passage
-    /// direct ; un fil qui attend un échange a tourné, son processus est
-    /// donc démarré. L'assertion le garde en développement (les tests de
-    /// l'hôte et les noyaux de test) : basculer vers un tel fil ferait
-    /// paniquer `switch_thread`. Effet de bord assumé : tant que la liste
-    /// de travail du cœur n'est pas vide (démontage, révocation d'objet,
-    /// congé), le chemin rapide est coupé pour tous les fils du cœur, au
-    /// plus le temps de servir cette liste, `REAP_STEP` unités par
-    /// battement ; borner la coupure au seul fil concerné laisserait
-    /// l'élection du chemin rapide différer de celle de `run_next`, qui
-    /// sert d'abord ce travail (il peut rendre prêt un fil plus
-    /// prioritaire).
+    /// Jamais un fil d'un processus mourant (basculer vers lui ferait
+    /// paniquer `switch_thread`) : c'est le contrôle de l'état qui le
+    /// garantit, et lui seul. La coupure est celle du seul processus
+    /// concerné. Jusqu'à 0.6.11, c'était une liste de travail non vide
+    /// qui refusait tout passage direct, pour tous les fils du cœur, et un
+    /// processus sans privilège qui la nourrissait (une notification, 131
+    /// poignées, `object_destroy`) tenait le chemin rapide coupé sans
+    /// borne (relecture de 0.6.2 à 0.6.9, I-1). La liste est servie d'un
+    /// pas par battement : elle ne décide plus d'aucune élection entre
+    /// deux battements, ni par `run_next`, ni ici. Un fil qui attend un
+    /// échange a tourné, son processus est donc démarré : `Running` ou
+    /// mourant, jamais `Created`.
     pub(crate) fn wake_direct(&mut self, cpu: usize, t: u64, code: u64, value: u64) {
         let eligible = self.fast_path
             && self.tick_quiet(cpu)
+            && self.state(self.r(t + T_PROCESS)) == PROCESS_RUNNING
             && !self.thread_exhausted(cpu, t)
             && basalte_sched::preempt_on_wake(self.band_of(t), self.queues[cpu].best());
         if !eligible {
@@ -333,11 +333,6 @@ impl<M: Machine> Kernel<M> {
             return;
         }
         debug_assert_eq!(self.direct[cpu], 0, "sched: two direct switches");
-        debug_assert_eq!(
-            self.state(self.r(t + T_PROCESS)),
-            PROCESS_RUNNING,
-            "sched: direct switch to a thread of a process not running"
-        );
         self.leave_wheel(cpu, t);
         self.w(t + T_RESULT, code + 1);
         self.w(t + T_VALUE, value);

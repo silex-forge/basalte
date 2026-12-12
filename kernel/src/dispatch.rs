@@ -352,20 +352,27 @@ fn report_rest() {
     }
 }
 
-/// Élit le fil suivant du cœur et sort vers lui ([`switch_thread`]). Chaque
-/// décision sert un pas du démontage des processus mourants ; sans fil
-/// prêt, le cœur finit ce démontage par pas, puis se repose et sert les
-/// échéances à chaque interruption.
+/// Élit le fil suivant du cœur et sort vers lui ([`switch_thread`]). La
+/// décision sert le battement présent s'il reste à servir (échéances,
+/// recharges et un pas du démontage : une fois par battement, jamais à
+/// chaque élection) ; sans fil prêt, le cœur donne son temps au démontage,
+/// par pas, puis se repose et sert les échéances à chaque interruption.
 fn run_next(mut guard: Guard) -> ! {
     #[cfg(feature = "bench-trace")]
     crate::bench::trace::slow();
+    let mut resting = false;
     let next = loop {
         let k = guard.as_mut().expect("entry: kernel not initialised");
         serve_interrupts(k);
-        let more = k.serve_tick(CPU, now_tick());
+        let more = if resting {
+            k.serve_idle(CPU, now_tick())
+        } else {
+            k.serve_tick(CPU, now_tick())
+        };
         if let Some(next) = k.thread_pick(CPU) {
             break next;
         }
+        resting = true;
         // Démontage pas fini, ou élection bornée qui a laissé des fils en
         // file : pas de repos, mais le verrou rendu et une fenêtre
         // d'interruption entre deux tours (chaque tour est borné, la
@@ -377,9 +384,9 @@ fn run_next(mut guard: Guard) -> ! {
             guard = objects::KERNEL.lock();
             continue;
         }
-        let resting = !k.deadlines_armed(CPU);
+        let forever = !k.deadlines_armed(CPU);
         drop(guard);
-        if resting {
+        if forever {
             report_rest();
         }
         idle();
@@ -481,12 +488,16 @@ fn thread_exit(mut guard: Guard) -> ! {
 }
 
 /// `thread_yield` (31) : le fil courant passe en bout de file (résultat
-/// déjà posé dans son cadre), le suivant est élu.
+/// déjà posé dans son cadre), le suivant est élu. Le fil qui cède donne
+/// un pas au démontage, sur son temps : une élection n'en sert plus
+/// (0.6.12, relecture I-1), et une boucle qui attend en cédant la fin
+/// d'un processus doit la voir venir sans attendre les battements.
 fn thread_yield(f: &mut TrapFrame, mut guard: Guard) -> ! {
     (f.rax, f.rdi) = (SUCCESS, 0);
     let k = guard.as_mut().expect("entry: kernel not initialised");
     let t = CURRENT.lock().take().expect("entry: no current thread");
     k.thread_ready(CPU, t);
+    k.reap(CPU, basalte_cap::REAP_STEP);
     run_next(guard)
 }
 

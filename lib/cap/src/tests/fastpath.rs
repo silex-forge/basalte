@@ -434,13 +434,13 @@ fn the_fast_path_waits_for_the_refills_left_by_the_refill_bound() {
     }
 }
 
-/// Preuve R3 du relecteur, rendue porteuse (relecture finale du jalon 1.6,
-/// M1) : file vide, receveur d'un processus mourant. Seule la liste de
-/// travail du démontage (`tick_quiet`) refuse le passage direct ; sans
-/// elle, l'assertion de `wake_direct` (processus qui tourne) ferait échouer
-/// le test.
+/// File vide, battement servi, receveur d'un processus mourant : seul
+/// l'état de son processus refuse le passage direct (0.6.12, relecture
+/// I-1 ; jusqu'à 0.6.11 c'était la liste de travail non vide, pour tout le
+/// cœur). Sans ce contrôle, le noyau basculerait vers un fil qui ne doit
+/// plus jamais tourner.
 #[test]
-fn a_dying_receiver_is_refused_by_the_work_list_alone() {
+fn a_dying_receiver_is_refused_by_the_state_of_its_process_alone() {
     let mut k = kernel(2048);
     k.set_fast_path(true);
     let root = k.root();
@@ -467,6 +467,7 @@ fn a_dying_receiver_is_refused_by_the_work_list_alone() {
     k.thread_finished(other);
     assert!(!k.thread_queued(0), "file vide : la bande ne refuse rien");
     assert!(k.reap_pending(0), "le processus mourant est dans la liste");
+    assert!(k.tick_quiet(0), "battement servi : il ne refuse rien");
     let before = k.thread_direct_switches(0);
     call_blocks(&mut k, &root, client2, ep, msg(info(0, 0), 10));
     assert!(
@@ -486,15 +487,15 @@ fn a_dying_receiver_is_refused_by_the_work_list_alone() {
     check(&k, &[&root]);
 }
 
-/// M1, effet de bord mesuré et borné : un démontage en cours coupe le
-/// chemin rapide pour tous les fils du cœur, jusqu'à ce que la liste de
-/// travail soit vide, et pas au-delà. Un aller-retour entre deux fils de
-/// la racine bascule directement ; pendant le démontage d'un enfant qui
-/// tenait 600 poignées (plusieurs pas de `REAP_STEP`), aucune bascule
-/// directe ; dès la liste vidée, de nouveau. La coupure dure le temps du
-/// démontage, servi par pas de `REAP_STEP` unités à chaque battement.
+/// Un démontage en cours ne coupe le chemin rapide d'aucun autre fil
+/// (0.6.12, relecture I-1 ; jusqu'à 0.6.11 il le coupait pour tout le
+/// cœur). Un aller-retour entre deux fils de la racine bascule
+/// directement ; pendant le démontage d'un enfant qui tenait 600 poignées
+/// (plusieurs pas de `REAP_STEP`), toujours ; le démontage, lui, avance
+/// d'un pas par battement exactement, que les fils échangent ou non :
+/// aucune élection ne le sert.
 #[test]
-fn a_teardown_turns_the_fast_path_off_for_the_core_only_while_it_runs() {
+fn a_teardown_never_turns_the_fast_path_off_for_the_other_threads() {
     let mut k = kernel(4096);
     k.set_fast_path(true);
     let root = k.root();
@@ -502,7 +503,7 @@ fn a_teardown_turns_the_fast_path_off_for_the_core_only_while_it_runs() {
     let (server, _) = buffered(&mut k, &root, ME);
     let (client, _) = buffered(&mut k, &root, ME);
     let mut tick = 1;
-    k.thread_tick(0, tick);
+    k.serve_tick(0, tick);
     k.set_present(0, tick);
     receive_blocks(&mut k, &root, server, ep, NO_DEADLINE);
     // Un aller-retour : `call` livre au serveur qui attend (passage
@@ -532,33 +533,56 @@ fn a_teardown_turns_the_fast_path_off_for_the_core_only_while_it_runs() {
     // Un enfant qui tient 600 poignées, tué : son démontage prend
     // plusieurs pas de la liste de travail.
     let h = k.sys_process_create(&root, 64, 0, 0, 0).unwrap();
-    for _ in 0..600 {
+    // Sous Miri, 150 poignées et un aller-retour par battement : les
+    // comptes sont prouvés sur l'hôte, Miri ne juge que les accès.
+    let (handles, rounds) = if cfg!(miri) { (150u64, 1) } else { (600, 3) };
+    for _ in 0..handles {
         k.sys_process_grant(&root, h, ep, SEND).unwrap();
     }
     k.sys_process_kill(&root, h).unwrap();
     let mut client = client;
     let mut ticks = 0;
+    let steps = k.reap_steps(0);
     while k.reap_pending(0) {
-        let (c, n) = round(&mut k, client);
-        client = c;
-        assert_eq!(n, 0, "démontage en cours : chemin rapide coupé");
+        // Trois allers-retours par battement : aucun ne sert la liste.
+        for _ in 0..rounds {
+            let (c, n) = round(&mut k, client);
+            client = c;
+            assert_eq!(n, 2, "démontage en cours : toujours direct");
+        }
+        assert_eq!(k.reap_steps(0) - steps, ticks, "un pas par battement");
         tick += 1;
         ticks += 1;
         k.serve_tick(0, tick);
         k.set_present(0, tick);
+        // Le même battement servi de nouveau ne sert pas un second pas.
+        k.serve_tick(0, tick);
+        assert_eq!(k.reap_steps(0) - steps, ticks, "un pas par battement");
         assert!(ticks < 64, "démontage borné");
     }
-    // Mesuré : 22 battements pour 600 poignées (le démontage sert aussi
-    // la table, le compte et les genres de travail tour à tour) ; borne :
-    // deux tours de `REAP_STEP` par poignée, plus quatre.
-    let bound = 2 * 600u64.div_ceil(crate::process::REAP_STEP) + 4;
-    assert!(
-        (2..=bound).contains(&ticks),
-        "battements : {ticks} (borne {bound})"
-    );
+    // Mesuré : 22 battements pour 600 poignées, 15 pour 150 (le démontage
+    // sert aussi la table, le compte et les genres de travail tour à
+    // tour) ; plusieurs pas, et la borne de la boucle (64).
+    assert!(ticks >= 2, "battements : {ticks}");
+    // Battement dont seules les roues sont servies (`thread_tick`), du
+    // travail en attente : son pas du démontage reste dû, `run_next` le
+    // servirait avant d'élire ; pas de passage direct avant lui.
+    let h2 = k.sys_process_create(&root, 64, 0, 0, 0).unwrap();
+    k.sys_process_kill(&root, h2).unwrap();
+    assert!(k.reap_pending(0));
+    tick += 1;
+    k.thread_tick(0, tick);
+    k.set_present(0, tick);
     let (client, n) = round(&mut k, client);
-    assert_eq!(n, 2, "liste vidée : de nouveau direct");
-    std::eprintln!("chemin rapide coupé pendant {ticks} battements (600 poignées)");
+    assert_eq!(n, 0, "pas du battement encore dû : chemin lent");
+    k.serve_tick(0, tick);
+    settle(&mut k);
+    k.sys_handle_close(&root, h2).unwrap();
+    let (client, n) = round(&mut k, client);
+    assert_eq!(n, 2, "liste vidée : toujours direct");
+    std::eprintln!(
+        "démontage de {handles} poignées : {ticks} battements, chemin rapide jamais coupé"
+    );
     k.thread_finished(client);
     k.sys_object_destroy(&root, ep).unwrap();
     settle(&mut k);
@@ -566,6 +590,47 @@ fn a_teardown_turns_the_fast_path_off_for_the_core_only_while_it_runs() {
         k.thread_finished(t);
     }
     k.sys_handle_close(&root, h).unwrap();
+    settle(&mut k);
+    check(&k, &[&root]);
+}
+
+/// Le cœur sans fil à élire donne son temps au démontage (`serve_idle` :
+/// un pas à chaque tour, sans attendre de battement), là où une élection
+/// ne sert qu'un pas par battement (`serve_tick`).
+#[test]
+fn an_idle_core_serves_the_work_list_without_waiting_for_ticks() {
+    let mut k = kernel(4096);
+    let root = k.root();
+    let (ep, _) = endpoint(&mut k, &root);
+    k.serve_tick(0, 1);
+    let h = k.sys_process_create(&root, 64, 0, 0, 0).unwrap();
+    for _ in 0..if cfg!(miri) { 150 } else { 600 } {
+        k.sys_process_grant(&root, h, ep, SEND).unwrap();
+    }
+    k.sys_process_kill(&root, h).unwrap();
+    let steps = k.reap_steps(0);
+    // Élections du même battement : rien n'est servi.
+    for _ in 0..5 {
+        assert!(k.serve_tick(0, 1), "du travail reste");
+    }
+    assert_eq!(k.reap_steps(0), steps);
+    // Cœur au repos à un battement neuf : son pas est celui du battement,
+    // une élection qui suit n'en sert pas un second.
+    assert!(k.serve_idle(0, 2));
+    assert_eq!(k.reap_steps(0) - steps, 1);
+    assert!(k.serve_tick(0, 2));
+    assert_eq!(k.reap_steps(0) - steps, 1);
+    // Cœur au repos, même battement : un pas par tour, jusqu'au bout.
+    let mut turns = 1;
+    while k.serve_idle(0, 2) {
+        turns += 1;
+        assert_eq!(k.reap_steps(0) - steps, turns);
+        assert!(turns < 64);
+    }
+    assert!(turns >= 2, "plusieurs pas : {turns}");
+    assert!(!k.reap_pending(0));
+    k.sys_handle_close(&root, h).unwrap();
+    k.sys_handle_close(&root, ep).unwrap();
     settle(&mut k);
     check(&k, &[&root]);
 }

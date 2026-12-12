@@ -1064,8 +1064,9 @@ notification liée), `timeout: ok`, `peer: closed ok` (`PeerClosed`) et
 `revoke: 4 handles closed (1 queued), 1 queued call cancelled`
 (révocation par étiquette : poignées, dont celle qu'un appel en file
 transporte, et appels faits par une poignée visée, annulés),
-`fast: 200 round trips switched directly` (chemin rapide compté par le
-noyau, 0.6.3) ; liste exacte : plan du jalon 1.6, « Sortie
+`fast: <d> of 400 switches direct` (chemin rapide compté par le
+noyau, 0.6.3 ; compte mesuré et seconde série pendant un démontage,
+0.6.12) ; liste exacte : plan du jalon 1.6, « Sortie
 série attendue ». Les scénarios `irq-storm` (10 001 interruptions, un
 signal au plus par acquittement), `ipc-bench` et `ipc-bench-kpti` (médiane
 de 100 000 allers-retours) s'y ajoutent.

@@ -6,6 +6,54 @@
 > variables `SILEX_*` et l'archive `silex-<version>-esp.tar.gz`, devenues
 > `basalte-*`, `BASALTE_*` et `basalte-<version>-esp.tar.gz`.
 
+## 0.6.12 — 2026-12-12 · « Un pas du démontage par battement »
+
+Relecture indépendante de 0.6.1 à 0.6.9, constats **I-1 (important)** et
+**m3**.
+
+- **I-1, le défaut.** Depuis 0.6.3, une liste de travail non vide
+  (démontage, révocation d'objet, congé) coupait le chemin rapide pour
+  tous les fils du cœur, « au plus le temps de servir cette liste ».
+  Cette borne n'existait pas : un processus sans privilège qui nourrit la
+  liste plus vite qu'elle n'est servie (une notification, 131 poignées,
+  `object_destroy`, à chaque battement) tenait le chemin rapide coupé
+  sans fin — 0 bascule directe sur 400 dans la preuve du relecteur.
+- **La borne, réelle.** Le pas du démontage (64 unités) est dû **une fois
+  par battement** (`Kernel::serve_tick`, qui note le battement servi),
+  plus à chaque élection. Une élection dont le battement est servi ne
+  sert rien : le passage direct reste l'élection même de `run_next`
+  (`tick_quiet` : roues et pas du battement servis), que la liste soit
+  vide ou non. Ce qu'un processus met dans la liste ne prend donc aux
+  fils qui tournent qu'un pas par battement, quoi qu'il fasse.
+- **Coupure du seul processus concerné.** Un fil d'un processus mourant
+  n'est jamais désigné : c'est le contrôle de l'état de son processus
+  dans `wake_direct` qui le refuse (il n'était qu'une assertion de
+  développement depuis 0.6.3, la liste non vide faisant le refus).
+- **Qui donne son temps au démontage.** Le cœur sans fil à élire
+  (`Kernel::serve_idle`, un pas par tour, sans attendre de battement) et
+  le fil qui cède (`thread_yield`, un pas) : une boucle qui attend en
+  cédant la fin d'un processus n'attend pas les battements. Changement de
+  comportement : une élection après un appel bloquant ne sert plus de
+  pas quand d'autres fils sont prêts.
+- **Preuves.** Test du relecteur repris
+  (`e2_an_unprivileged_feeder_…`, rouge : 0 sur 400 ; vert : 400 sur
+  400 ; une ligne retouchée et dite : le battement servi par
+  `serve_tick`). Tests réécrits : `a_teardown_never_turns_the_fast_path_
+  off_for_the_other_threads` (un pas par battement exactement, tous les
+  allers-retours directs, un battement dont le pas reste dû refuse le
+  passage direct), `a_dying_receiver_is_refused_by_the_state_of_its_
+  process_alone`, `an_idle_core_serves_the_work_list_without_waiting_
+  for_ticks`. Huit mutations, huit tuées. L'équivalence des chemins
+  rapide et lent (96 graines) tient sans retouche. **Sous QEMU** :
+  seconde ligne `fast:` du scénario `boot`, 400 bascules directes sur 400
+  pendant que la liste révoque 2 000 poignées (39 pas restaient après la
+  série).
+- **m3.** La ligne `fast: 200 round trips switched directly` annonçait
+  200 allers-retours directs alors que le contrôle n'en exigeait que 300
+  bascules sur 400 : elle dit maintenant le compte mesuré
+  (`fast: <d> of 400 switches direct`).
+- Manuel : la sonde `uaf:` de 0.6.11 est décrite dans la référence.
+
 ## 0.6.11 — 2026-12-12 · « L'appelant tient son `Endpoint` »
 
 Relecture indépendante de 0.6.1 à 0.6.9, constat **C1 (critique)** :

@@ -549,6 +549,9 @@ pub struct Kernel<M> {
     /// [`Kernel::reap`] qui ont servi au moins une unité), lus par
     /// `system_stats`.
     pub(crate) reap_steps: [u64; CPUS],
+    /// Dernier battement dont le pas du démontage a été servi, par cœur
+    /// ([`Kernel::serve_tick`] : un pas par battement).
+    pub(crate) reap_tick: [u64; CPUS],
     /// Fils mis de côté à leur élection, par cœur
     /// ([`Kernel::thread_late_set_asides`]).
     pub(crate) late_set_asides: [u64; CPUS],
@@ -616,6 +619,7 @@ impl<M: Machine> Kernel<M> {
             closing_tail: [0; CPUS],
             reap_turn: [0; CPUS],
             reap_steps: [0; CPUS],
+            reap_tick: [0; CPUS],
             late_set_asides: [0; CPUS],
             direct_switches: [0; CPUS],
             finish_refusals: 0,
