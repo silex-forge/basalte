@@ -298,3 +298,100 @@ pub fn ioapic_unmask(regs: &mut impl basalte_apic::ioapic::Registers) {
     regs.write(ioapic::redirection_low(23), 0x41);
     println!("ioapic-unmasked: pin 23 unmasked");
 }
+
+/// Adresse physique de la région du scénario `dmesg`, nulle avant lui.
+#[cfg(feature = "selftest-dmesg")]
+static DMESG_REGION: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+
+/// Scénario `dmesg` : le chargeur épinglé ne réserve pas encore de région
+/// pour le journal préservé ; seize trames contiguës en tiennent lieu. Le
+/// journal y est copié puis tenu à jour ligne par ligne par le chemin de
+/// production (`console::attach_mirror`). Ensuite — **code de test
+/// seulement**, le noyau ne relit jamais sa région — la région est relue
+/// comme le chargeur la relira (`dmesg::parse`, sommes et bornes), et son
+/// texte doit porter tout ce qui a été dit depuis la bannière jusqu'à la
+/// dernière ligne.
+#[cfg(feature = "selftest-dmesg")]
+pub fn dmesg() {
+    use basalte_boot_info::PHYS_OFFSET;
+    use basalte_boot_info::dmesg::{PRESERVED_LOG_BYTES, parse};
+
+    use crate::{console, frames, println};
+
+    // 2^4 trames contiguës, jamais rendues.
+    let region = frames::alloc_zeroed(4)
+        .unwrap_or_else(|| panic!("dmesg-test: no sixteen contiguous frames"));
+    DMESG_REGION.store(region.as_u64(), core::sync::atomic::Ordering::Relaxed);
+    console::attach_mirror(region.as_u64());
+    println!("dmesg-test: a line written after the region was attached");
+    // SAFETY: seize trames `Usable` allouées ci-dessus, dans la projection
+    // physique ; lecture seule, pendant qu'aucun affichage n'a lieu (un
+    // seul cœur, pas encore de fil).
+    let bytes = unsafe {
+        core::slice::from_raw_parts(
+            (PHYS_OFFSET + region.as_u64()) as *const u8,
+            PRESERVED_LOG_BYTES,
+        )
+    };
+    let log = parse(bytes).unwrap_or_else(|e| panic!("dmesg-test: region refused ({e:?})"));
+    let has = |needle: &[u8]| log.first.windows(needle.len()).any(|w| w == needle);
+    if !log.second.is_empty() || log.lost != 0 || log.panicked() || log.rested() {
+        panic!("dmesg-test: unexpected wrap or flags");
+    }
+    if !log.first.starts_with(b"silex ")
+        || !has(b"\nheap: ok\n")
+        || !has(b"\ndmesg: preserved in a 64 KiB region kept by the loader\n")
+        || !log
+            .first
+            .ends_with(b"dmesg-test: a line written after the region was attached\n")
+    {
+        panic!("dmesg-test: the region does not hold the journal");
+    }
+    println!(
+        "dmesg-test: region read back as the loader will, {} bytes from the banner to the last line",
+        log.len()
+    );
+    #[cfg(feature = "selftest-dmesg-panic")]
+    panic!("dmesg-test: deliberate panic");
+}
+
+/// Scénario `dmesg-panic`, appelé par le gestionnaire de panique après
+/// qu'il a écrit son message — **code de test seulement** : la région est
+/// relue comme le chargeur la relira au démarrage suivant ; elle doit
+/// porter le drapeau de panique et finir par le message et son
+/// emplacement. Ne panique jamais (elle est déjà dans la panique) : dit
+/// ce qu'elle trouve.
+#[cfg(feature = "selftest-dmesg-panic")]
+pub fn dmesg_after_panic() {
+    use basalte_boot_info::PHYS_OFFSET;
+    use basalte_boot_info::dmesg::{PRESERVED_LOG_BYTES, parse};
+
+    use crate::console::panic_print;
+
+    let region = DMESG_REGION.load(core::sync::atomic::Ordering::Relaxed);
+    if region == 0 {
+        panic_print(format_args!(
+            "dmesg-test: FAILED, panic before the region\n"
+        ));
+        return;
+    }
+    // SAFETY: les seize trames du scénario `dmesg`, dans la projection
+    // physique ; lecture seule, plus rien d'autre ne s'exécute.
+    let bytes = unsafe {
+        core::slice::from_raw_parts((PHYS_OFFSET + region) as *const u8, PRESERVED_LOG_BYTES)
+    };
+    let verdict = match parse(bytes) {
+        Err(_) => "FAILED, region refused",
+        Ok(log) if !log.panicked() => "FAILED, no panic flag",
+        Ok(log) => {
+            let needle = b"\npanic: dmesg-test: deliberate panic\n  at ";
+            let found = log.first.windows(needle.len()).any(|w| w == needle);
+            if found && log.first.ends_with(b"\n") && log.second.is_empty() {
+                "panic flag set, message and place kept in the region"
+            } else {
+                "FAILED, message not in the region"
+            }
+        }
+    };
+    panic_print(format_args!("dmesg-test: {verdict}\n"));
+}

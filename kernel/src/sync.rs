@@ -67,6 +67,21 @@ impl<T> SpinLock<T> {
             interrupts_were_enabled,
         }
     }
+
+    /// La valeur, que le verrou soit tenu ou non, sans le prendre ni le
+    /// rendre : pour le seul gestionnaire de panique, qui ne doit pas se
+    /// bloquer sur un verrou tenu par le code qu'il a interrompu.
+    ///
+    /// # Safety
+    ///
+    /// Plus rien d'autre ne doit pouvoir toucher la valeur : interruptions
+    /// masquées, un seul cœur, et l'appelant ne rend jamais la main au
+    /// code interrompu (qui tient peut-être un garde).
+    #[allow(clippy::mut_from_ref)]
+    pub unsafe fn force(&self) -> &mut T {
+        // SAFETY: exclusivité garantie par l'appelant (voir ci-dessus).
+        unsafe { &mut *self.value.get() }
+    }
 }
 
 /// Accès exclusif à la valeur ; libère le verrou quand il est détruit, puis

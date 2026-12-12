@@ -67,6 +67,12 @@ pub const IOAPIC_WINDOW: u64 = ACPI_WINDOW + PAGE_SIZE;
 
 const _: () = assert!(IOAPIC_WINDOW.is_multiple_of(PAGE_SIZE));
 
+/// Fenêtre de la région du journal préservé (`MemoryKind::PreservedLog`,
+/// 16 pages) : 1 Mio au-dessus de la page du xAPIC, dans la même table de
+/// pages. Inscriptible, non exécutable, non globale ; projetée une fois
+/// par `console::attach_mirror`, jamais retirée, jamais lue.
+pub const LOG_MIRROR_BASE: u64 = XAPIC_BASE + 0x10_0000;
+
 /// Zone d'entrée des cœurs (jalon 1.5) : 64 Mio au-dessus des piles de
 /// secours, dans la dernière entrée de la racine. Page 0 : paramètres
 /// d'entrée (`ENTRY_PARAMS`), en lecture seule. Cœur `i` à

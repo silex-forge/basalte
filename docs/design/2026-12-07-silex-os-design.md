@@ -986,6 +986,7 @@ paging: usable regions mapped
 frames: <n> free of <m>
 dma: 16 MiB at 0x<adresse>
 heap: ok
+dmesg: not preserved (no region from the loader)
 traps: ok
 tsc: <n> MHz, measured
 apic: x2apic, timer 100 Hz

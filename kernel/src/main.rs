@@ -43,7 +43,6 @@ mod usertest;
 mod vmm;
 mod wallclock;
 
-use core::fmt::Write;
 use core::panic::PanicInfo;
 
 use basalte_apic::{CHECK_HZ, CHECKED_TICKS, TICK_HZ};
@@ -51,10 +50,7 @@ use basalte_boot_info::{
     BootInfo, MemoryRegion, NonRamCheck, are_valid_regions, has_overlapping_usable,
     is_boot_info_address, is_valid_header, is_valid_phys_offset, usable_bytes,
 };
-use basalte_uart16550::{COM1, Uart};
-
 use exit::{ExitCode, exit_qemu};
-use port::X86Ports;
 
 const BYTES_PER_MIB: u64 = 1024 * 1024;
 
@@ -144,6 +140,12 @@ pub extern "sysv64" fn _start(boot_info: *const BootInfo) -> ! {
     heap::init();
     heap::self_test();
     println!("heap: ok");
+    // Le noyau sait projeter une page : la région du journal préservé, si
+    // le chargeur en a réservé une, reçoit ce qui a déjà été dit.
+    #[cfg(not(feature = "selftest-dmesg"))]
+    console::preserve(regions);
+    #[cfg(feature = "selftest-dmesg")]
+    selftest::dmesg();
     #[cfg(feature = "selftest-oom")]
     selftest::oom();
     #[cfg(feature = "selftest-heap-guard")]
@@ -305,17 +307,22 @@ fn regions(boot_info: &'static BootInfo) -> &'static [MemoryRegion] {
 /// Écrit `panic: <message>` puis l'emplacement, et arrête QEMU en échec.
 #[panic_handler]
 fn panic(info: &PanicInfo) -> ! {
-    // UART dédiée, hors du verrou de la console : une panique survenue
-    // pendant un affichage ne doit pas se bloquer sur ce verrou. Reprise
-    // sans reprogrammation (`attach`) : les FIFO ne sont pas vidées, ce que
-    // la console avait encore à émettre n'est pas perdu. L'UART a été
-    // programmée par la console (bannière) ou, avant elle, par le
-    // micrologiciel ; l'attente de l'émetteur est bornée, la panique finit
-    // toujours par arrêter QEMU.
-    let mut uart = Uart::attach(X86Ports, COM1);
-    let _ = writeln!(uart, "panic: {}", info.message());
-    if let Some(location) = info.location() {
-        let _ = writeln!(uart, "  at {}:{}", location.file(), location.line());
+    // Plus aucune interruption : la console est prise de force
+    // (`console::panic_print`), une panique survenue pendant un affichage
+    // ne se bloque pas sur son verrou. Le message entre dans le journal
+    // (et sa région préservée, drapeau de panique levé) et sort sur le
+    // port série, dont l'attente est bornée : la panique finit toujours.
+    cpu::disable_interrupts();
+    match info.location() {
+        Some(location) => console::panic_print(format_args!(
+            "panic: {}\n  at {}:{}\n",
+            info.message(),
+            location.file(),
+            location.line()
+        )),
+        None => console::panic_print(format_args!("panic: {}\n", info.message())),
     }
+    #[cfg(feature = "selftest-dmesg-panic")]
+    selftest::dmesg_after_panic();
     exit_qemu(ExitCode::Failure)
 }

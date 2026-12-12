@@ -210,6 +210,20 @@ pub const IRQ_KILLED_LINE: Expect = Expect::NumbersIn(&[
     ("irq-storm: driver killed during the storm, then ", 1, 42),
     (" strays in ", 10, 20),
 ]);
+/// Ligne du noyau quand la région du journal préservé est prise (0.6.17).
+pub const DMESG_PRESERVED: &str = "dmesg: preserved in a 64 KiB region kept by the loader";
+/// Ligne du scénario `dmesg` : `dmesg-test: region read back as the loader
+/// will, <n> bytes from the banner to the last line`. Au moins les 300
+/// octets des premières lignes du démarrage, au plus la zone de texte.
+pub const DMESG_READ_BACK: Expect = Expect::NumbersIn(&[(
+    "dmesg-test: region read back as the loader will, ",
+    300,
+    65_472,
+)]);
+/// Ligne du scénario `dmesg-panic`, écrite par le gestionnaire de panique
+/// du noyau de test après relecture de la région.
+pub const DMESG_PANIC_KEPT: &str =
+    "dmesg-test: panic flag set, message and place kept in the region";
 /// Ligne d'`irq-storm` (0.6.13) : l'acquittement relâche aussitôt le
 /// vecteur étranglé.
 pub const IRQ_ACK_LINE: &str = "irq-storm: ack released the throttled vector at once";
@@ -2052,6 +2066,55 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
             timeout: None,
             wall: None,
         },
+        Scenario {
+            name: "dmesg",
+            purpose: "journal du noyau : copié dans une région préservée puis tenu à jour ligne par ligne, relu comme le chargeur le relira (sommes et bornes), de la bannière à la dernière ligne",
+            kernel_features: &["selftest-dmesg"],
+            boot_features: &[],
+            kernel_image: KernelImage::Built,
+            expects: vec![
+                contains(HEAP_OK),
+                contains(DMESG_PRESERVED),
+                DMESG_READ_BACK,
+                contains(CAPS_OK),
+                contains("init: all checks passed"),
+            ],
+            exit_code: Some(EXIT_SUCCESS),
+            forbids_before_input: &[],
+            forbids: vec!["panic:", "FAILED", "dmesg: not preserved"],
+            input: vec![],
+            max_count: &[],
+            memory_mib: MEMORY_MIB,
+            cpu_flags: &[],
+            slow: false,
+            serial: false,
+            timeout: None,
+            wall: None,
+        },
+        Scenario {
+            name: "dmesg-panic",
+            purpose: "panique dans le journal : après une panique voulue, la région préservée porte le drapeau de panique, le message et son emplacement, relue comme le chargeur la relira",
+            kernel_features: &["selftest-dmesg-panic"],
+            boot_features: &[],
+            kernel_image: KernelImage::Built,
+            expects: vec![
+                contains(DMESG_PRESERVED),
+                DMESG_READ_BACK,
+                contains("panic: dmesg-test: deliberate panic"),
+                contains(DMESG_PANIC_KEPT),
+            ],
+            exit_code: Some(EXIT_FAILURE),
+            forbids_before_input: &[],
+            forbids: vec!["FAILED", "dmesg: not preserved", "caps: ok"],
+            input: vec![],
+            max_count: &[],
+            memory_mib: MEMORY_MIB,
+            cpu_flags: &[],
+            slow: false,
+            serial: false,
+            timeout: None,
+            wall: None,
+        },
         bench_scenario("bench", &["bench"], KPTI_LINE),
         bench_scenario("bench-kpti", &["bench", "test-kpti-on"], "cpu: kpti on ("),
         bench_scenario(
@@ -2426,6 +2489,59 @@ mod tests {
             !IRQ_STUCK_LINE
                 .matches("irq-storm: stuck line held 4000 interrupts, 20 ticks served, one signal")
         );
+    }
+
+    /// 0.6.17 : le journal du noyau arrive entier dans la région préservée.
+    #[test]
+    fn dmesg_scenario_requires_the_region_to_be_read_back_whole() {
+        let s = named("dmesg");
+        assert_eq!(s.kernel_features, ["selftest-dmesg"]);
+        let line = |n: u64| {
+            format!(
+                "dmesg-test: region read back as the loader will, {n} bytes from the banner to \
+                 the last line"
+            )
+        };
+        let out = |tail: &str| {
+            format!(
+                "silex 1.2.3\nheap: ok\n{DMESG_PRESERVED}\n{tail}\ncaps: ok\ninit: all checks \
+                 passed\n"
+            )
+        };
+        assert!(verdict(&s, &out(&line(900)), &RunEnd::Exited(EXIT_SUCCESS), &[]).is_ok());
+        // Région vide ou plus grande que la zone de texte : refusé.
+        assert!(verdict(&s, &out(&line(0)), &RunEnd::Exited(EXIT_SUCCESS), &[]).is_err());
+        assert!(verdict(&s, &out(&line(70_000)), &RunEnd::Exited(EXIT_SUCCESS), &[]).is_err());
+        // Région refusée à la relecture : panique du noyau de test.
+        let refused = out("panic: dmesg-test: region refused (TextChecksum)");
+        assert!(verdict(&s, &refused, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_err());
+        // Région non prise.
+        let none = out(&line(900)).replace(DMESG_PRESERVED, "dmesg: not preserved (no region)");
+        assert!(verdict(&s, &none, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_err());
+    }
+
+    /// 0.6.17 : une panique arrive dans la région préservée, drapeau levé.
+    #[test]
+    fn dmesg_panic_scenario_requires_the_panic_in_the_region() {
+        let s = named("dmesg-panic");
+        assert_eq!(s.kernel_features, ["selftest-dmesg-panic"]);
+        assert_eq!(s.exit_code, Some(EXIT_FAILURE));
+        let out = |verdict: &str| {
+            format!(
+                "silex 1.2.3\n{DMESG_PRESERVED}\ndmesg-test: region read back as the loader \
+                 will, 900 bytes from the banner to the last line\npanic: dmesg-test: \
+                 deliberate panic\n  at kernel/src/selftest.rs:1\ndmesg-test: {verdict}\n"
+            )
+        };
+        let kept = "panic flag set, message and place kept in the region";
+        assert!(verdict(&s, &out(kept), &RunEnd::Exited(EXIT_FAILURE), &[]).is_ok());
+        for bad in [
+            "FAILED, no panic flag",
+            "FAILED, region refused",
+            "FAILED, message not in the region",
+        ] {
+            assert!(verdict(&s, &out(bad), &RunEnd::Exited(EXIT_FAILURE), &[]).is_err());
+        }
     }
 
     #[test]
@@ -2887,7 +3003,7 @@ mod tests {
     fn the_whole_suite_builds_each_distinct_variant_once() {
         let all = variants(&scenarios("1.2.3"));
         let count = |package| all.iter().filter(|v| v.package == package).count();
-        assert_eq!(count(Package::Kernel), 33);
+        assert_eq!(count(Package::Kernel), 35);
         assert_eq!(count(Package::Boot), 6);
     }
 
@@ -2936,6 +3052,8 @@ mod tests {
                 "spec-ibrs",
                 "spec-ibrs-hw",
                 "irq-storm",
+                "dmesg",
+                "dmesg-panic",
                 "bench",
                 "bench-kpti",
                 "bench-flat",

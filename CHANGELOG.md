@@ -6,6 +6,45 @@
 > variables `SILEX_*` et l'archive `silex-<version>-esp.tar.gz`, devenues
 > `basalte-*`, `BASALTE_*` et `basalte-<version>-esp.tar.gz`.
 
+## 0.6.17 — 2026-12-12 · « Journal du noyau »
+
+Tout ce que dit le noyau entre dans un journal, le « dmesg » du système ;
+le port série et la région préservée en sont deux sorties.
+
+- **Journal.** `kernel/src/console.rs` tient un `Journal<TEXT_BYTES>`
+  statique : tampon circulaire de 65 472 octets, taille fixe, aucune
+  allocation, dans la section `.bss`. `println!` y verse chaque ligne d'un
+  seul tenant.
+- **Port série borné.** `basalte-uart16550` éprouve le registre de travail
+  avant de programmer l'UART : s'il ne rend pas ce qu'on y écrit, le port
+  est absent et n'est plus jamais touché. Une UART dont l'émetteur reste
+  plein 100 000 lectures est tenue pour morte, une fois pour toutes.
+  **Défaut corrigé** : jusqu'à 0.6.15 chaque octet payait ce délai puis
+  partait quand même ; sur une machine sans COM1 dont le port rend zéro,
+  un démarrage pouvait durer des minutes sans rien montrer. Hypothèse
+  seulement pour l'essai figé sur matériel réel de décembre 2026.
+- **Région préservée.** `console::preserve` prend la région `PreservedLog`
+  que `preserved_log_region` accepte, la projette à `LOG_MIRROR_BASE`, y
+  copie ce qui a déjà été dit, puis chaque ligne. Lignes `dmesg: preserved
+  in a 64 KiB region kept by the loader` ou `dmesg: not preserved (…)`.
+  Le noyau n'en lit jamais rien. Le chargeur épinglé n'en réserve pas
+  encore : tous les démarrages disent `dmesg: not preserved (no region
+  from the loader)`.
+- **Panique et repos.** La panique prend la console de force
+  (`SpinLock::force`), lève `FLAG_PANIC`, écrit message et emplacement dans
+  le journal, la région et le port série ; le repos lève `FLAG_REST`.
+- **Scénarios** `dmesg` et `dmesg-panic` (52 scénarios, 42 variantes) : une
+  région de test, attachée par le chemin de production, est relue comme le
+  chargeur la relira (`dmesg::parse`) — de la bannière à la dernière
+  ligne, puis après une panique voulue. Neuf mutations tuées (UART absente
+  non vue, délai payé à chaque octet, miroir sans le passé, sans les
+  lignes, panique sans drapeau ou hors de la région).
+- **Non prouvé** : le drapeau de repos dans la région et la relecture par
+  le chargeur après un redémarrage à chaud attendent la prise en charge
+  par Galet ; l'UART absente est prouvée sur un double, pas sur matériel.
+- Taille du noyau de l'archive : 387 872 → 405 472 octets (+17 600) ;
+  `.bss` de 7 512 à 73 304 octets.
+
 ## 0.6.16 — 2026-12-12 · « Graine de Miri du test différentiel »
 
 Correctif de test, aucun changement du noyau.

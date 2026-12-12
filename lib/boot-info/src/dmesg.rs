@@ -255,7 +255,10 @@ pub struct Journal<const N: usize> {
     text: [u8; N],
     start: usize,
     len: usize,
-    crc: u32,
+    /// État du CRC-32 du texte, inversé : nul pour un journal vide, pour
+    /// qu'un journal statique neuf ne soit que des zéros (section `.bss`,
+    /// aucun octet dans l'image du noyau).
+    crc_inverted: u32,
     written: u64,
     flags: u32,
 }
@@ -273,7 +276,7 @@ impl<const N: usize> Journal<N> {
             text: [0; N],
             start: 0,
             len: 0,
-            crc: CRC_START,
+            crc_inverted: 0,
             written: 0,
             flags: 0,
         }
@@ -300,7 +303,7 @@ impl<const N: usize> Journal<N> {
             capacity: N as u32,
             start: self.start as u32,
             len: self.len as u32,
-            text_crc: crc32_finish(self.crc),
+            text_crc: self.crc_inverted,
             written: self.written,
             flags: self.flags,
         }
@@ -354,7 +357,7 @@ impl<const N: usize> Journal<N> {
         }
         if linear {
             self.len += bytes.len();
-            self.crc = crc32_update(self.crc, bytes);
+            self.crc_inverted = !crc32_update(!self.crc_inverted, bytes);
         } else {
             // Le tampon boucle : les plus anciens octets sont recouverts,
             // la somme est refaite sur le tampon (jamais sur le miroir).
@@ -362,7 +365,7 @@ impl<const N: usize> Journal<N> {
             self.start = (self.start + total.saturating_sub(N)) % N;
             self.len = total.min(N);
             let (first, second) = self.text();
-            self.crc = crc32_update(crc32_update(CRC_START, first), second);
+            self.crc_inverted = !crc32_update(crc32_update(CRC_START, first), second);
         }
         if let Some(m) = mirror {
             m[..HEADER_BYTES].copy_from_slice(&self.header().encode());

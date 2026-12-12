@@ -22,7 +22,7 @@ bureau, réseau) sont décrites dans le dépôt Silex, `docs/design/`. Le
 système démarré reste nommé Silex : menu de démarrage, dossier `\silex\`
 de la partition EFI, bannière du noyau sur le port série.
 
-**État : 0.6.16 — jalon 1.7 (`init`) en cours.** Les six premiers jalons du noyau sont
+**État : 0.6.17 — jalon 1.7 (`init`) en cours.** Les six premiers jalons du noyau sont
 faits : démarrage (1.1), mémoire du noyau (1.2), exceptions, interruptions
 et minuterie (1.3), objets et capacités (1.4), processus et ordonnanceur
 (1.5), relus à la version 0.5.4, et **messages** (1.6, clos en 0.6.0 ; ses
@@ -101,6 +101,17 @@ faudra le remappage des interruptions (IOMMU), prévu avec les pilotes.
   la moitié basse de l'espace d'adressage, vérifie ses tables de pages
   réelles et écrit ses contrôles sur le port série ; une panique s'affiche
   sur le port série et arrête QEMU en échec.
+- **Journal du noyau** (0.6.17) : tout ce que dit le noyau entre dans un
+  tampon circulaire de 65 472 octets, de taille fixe et sans allocation —
+  le « dmesg » du système. Le port série en est une sortie (absent, il est
+  vu avant d'être programmé et ne coûte rien ; bloqué, il est coupé après
+  un seul délai borné) ; la région préservée du contrat de démarrage
+  version 11 en est une autre, tenue à jour ligne par ligne, panique
+  comprise, pour que le chargeur l'écrive dans `\silex\dmesg.log` au
+  démarrage suivant. Le chargeur épinglé ne réserve pas encore cette
+  région : sous QEMU le noyau dit `dmesg: not preserved`, et les scénarios
+  `dmesg` et `dmesg-panic` éprouvent le chemin avec une région de test.
+  Rien de secret n'entre dans le journal.
 - **Mémoire du noyau** (jalon 1.2) : allocateur de trames physiques (buddy
   binaire, `basalte-frame-alloc`), projection et retrait de pages dans ses
   propres tables, tas de 16 Mio (`basalte-heap`) derrière l'allocateur
@@ -137,7 +148,7 @@ faudra le remappage des interruptions (IOMMU), prévu avec les pilotes.
   `ipc-bench` (1 502 ns par aller-retour, 6 ns par poignée révoquée).
 - **Vérification automatique** : `cargo xtask check` enchaîne formatage,
   clippy, tests sur l'hôte, vérification du manuel, Miri et
-  50 scénarios QEMU qui démarrent réellement le noyau et lisent sa sortie
+  52 scénarios QEMU qui démarrent réellement le noyau et lisent sa sortie
   série, avec le chargeur Galet à la révision de `galet.rev`.
 - **Archive de la partition de démarrage** (`cargo xtask dist`),
   reproductible octet pour octet.
@@ -188,7 +199,7 @@ lignes du noyau, dont la bannière du système, puis celles d'`init`
 BdsDxe: loading Boot0002 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
 BdsDxe: starting Boot0002 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
 boot: test kernel
-silex 0.6.16
+silex 0.6.17
 memory: 249 MiB usable
 paging: lower half unmapped
 paging: physmap aliases checked (85 pages)
@@ -199,6 +210,7 @@ time: utc 1796779811
 frames: 59382 free of 59382
 dma: 16 MiB at 0xa00000
 heap: ok
+dmesg: not preserved (no region from the loader)
 traps: ok
 ioapic: 24 pins masked (1 IOAPIC, 0 found unmasked)
 tsc: 3687 MHz, measured

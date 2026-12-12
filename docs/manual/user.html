@@ -15,7 +15,7 @@
     <p class="brand">
       <a href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><path class="logo-stone" d="M5 22 10 9.5 20 6.5 26.5 14.5 23.5 25.5 11.5 27.5Z"/><path class="logo-spark" d="M25 1.5l1.3 3.4 3.4 1.3-3.4 1.3L25 10.9l-1.3-3.4-3.4-1.3 3.4-1.3z"/></svg>Basalte</a>
       <span class="sub">Manuel</span>
-      <span class="version">0.6.16</span>
+      <span class="version">0.6.17</span>
     </p>
     <nav class="site-nav" aria-label="Pages du manuel">
       <ul>
@@ -162,6 +162,7 @@ time: utc &lt;secondes&gt;
 frames: &lt;n&gt; free of &lt;m&gt;
 dma: 16 MiB at 0x&lt;adresse&gt;
 heap: ok
+dmesg: not preserved (no region from the loader)
 traps: ok
 ioapic: 24 pins masked (1 IOAPIC, 0 found unmasked)
 tsc: &lt;n&gt; MHz, measured
@@ -197,6 +198,7 @@ physmap: &lt;n&gt; large pages split by seals, &lt;n&gt; kernel frames</samp></p
               <tr><td><samp>frames: &lt;n&gt; free of &lt;m&gt;</samp></td><td>Le noyau a pris en main la mémoire libre : <var>m</var> pages de 4 Kio peuvent être distribuées, dont <var>n</var> sont libres (toutes, à ce stade). La mémoire libre sous 1 Mio n'y compte pas : le noyau la garde en réserve pour démarrer plus tard les autres cœurs du processeur. Sous QEMU avec 256 Mio, environ 63 550.</td></tr>
               <tr><td><samp>dma: 16 MiB at 0x&lt;adresse&gt;</samp></td><td>Le noyau a mis de côté 16 Mio de mémoire contiguë pour les transferts directs des futurs pilotes de périphériques (l'« arène DMA »), à l'adresse indiquée. Sur une machine trop petite, la ligne devient <samp>dma: none, no 16 MiB contiguous region</samp> et le système démarre sans elle.</td></tr>
               <tr><td><samp>heap: ok</samp></td><td>Le noyau a préparé sa réserve de mémoire pour ses propres structures (le tas) et l'a éprouvée : des blocs de toutes tailles alloués, remplis, relus et rendus, sans perte.</td></tr>
+              <tr><td><samp>dmesg: not preserved (no region from the loader)</samp></td><td>Le noyau garde dans un journal tout ce qu'il dit (les lignes de cette page). Le chargeur peut lui réserver un coin de mémoire qui survit à un redémarrage, pour retrouver ce journal dans un fichier au démarrage suivant ; le chargeur actuel ne le fait pas encore, et le noyau le dit. Avec un chargeur qui le fait, la ligne devient <samp>dmesg: preserved in a 64 KiB region kept by the loader</samp>.</td></tr>
               <tr><td><samp>traps: ok</samp></td><td>Le noyau sait attraper les exceptions du processeur : il en a déclenché une volontairement (un point d'arrêt), l'a attrapée et a repris son cours. Une vraie exception serait décrite sur le port série (<samp>panic: &lt;exception&gt; at rip …</samp>) au lieu de redémarrer la machine.</td></tr>
               <tr><td><samp>ioapic: 24 pins masked (1 IOAPIC, 0 found unmasked)</samp></td><td>Le noyau a fait taire les contrôleurs d'interruptions des périphériques hérités (les IOAPIC, décrits par les tables ACPI) : chacune de leurs entrées (24 sous QEMU) est masquée et relue. Silex n'attend rien d'eux ; ses futurs pilotes recevront leurs interruptions autrement. Le dernier nombre compte les entrées que le micrologiciel avait laissées actives (0 sous QEMU).</td></tr>
               <tr><td><samp>tsc: &lt;n&gt; MHz, measured</samp></td><td>La fréquence de l'horloge du processeur (le compteur TSC), en mégahertz, que le noyau prend pour mesurer le temps. Le chargeur l'a mesurée contre une attente du micrologiciel ; si le processeur annonce aussi la sienne et qu'elle concorde, la ligne dit <samp>cpuid</samp>, et si elle ne concorde pas, la mesure l'emporte et la ligne le signale (<samp>ignored</samp>). Sous QEMU, <samp>measured</samp>.</td></tr>

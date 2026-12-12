@@ -91,6 +91,14 @@ selftest-nmi = ["test-build"]
 # interruptions d'un vecteur lié à une notification sans attendre ; le fil
 # principal attend, vérifie et acquitte chaque signal (jalon 1.6).
 selftest-irq-storm = ["test-build"]
+# Scénario `dmesg` : sans région du chargeur, le noyau prend seize trames
+# pour région du journal préservé, puis (code de test seulement) la relit
+# comme le chargeur le ferait et la compare à son journal.
+selftest-dmesg = ["test-build"]
+# Scénario `dmesg-panic` : comme `dmesg`, puis une panique voulue ; le
+# gestionnaire de panique (code de test seulement) relit la région et y
+# cherche le drapeau de panique et le message.
+selftest-dmesg-panic = ["test-build", "selftest-dmesg"]
 # Mesures (scénarios `bench`, `bench-kpti`, `bench-flat`) : ligne `spec:
 # cost …` (1 000 fois chaque primitive) ; `init` reçoit `rdi` = 2 et ne
 # fait que mesurer l'appel nul et les changements de fil et de processus.

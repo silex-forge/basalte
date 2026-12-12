@@ -1,27 +1,221 @@
-//! Console série : l'UART de COM1, partagée derrière un verrou tournant.
+//! Console du noyau : tout ce qu'il dit entre dans son **journal** (tampon
+//! circulaire de taille fixe, sans allocation, le « dmesg » du système),
+//! dont le port série (l'UART de COM1) et la région préservée d'un
+//! démarrage à l'autre sont deux sorties.
+//!
+//! - Le journal reçoit chaque ligne, que l'UART existe ou non.
+//! - L'UART absente est vue à sa programmation et coupée ; une UART dont
+//!   l'émetteur reste plein un délai entier l'est aussi : le noyau n'attend
+//!   jamais le port série plus d'un délai borné, une fois.
+//! - La région préservée (`MemoryKind::PreservedLog`, contrat de démarrage
+//!   version 11) est un miroir en écriture seule du journal, tenu à jour
+//!   ligne par ligne : le chargeur la relit au démarrage suivant. Le noyau
+//!   n'en lit jamais rien.
+//!
+//! Rien de secret n'entre dans le journal : il sort en clair sur le port
+//! série et, par le chargeur, dans un fichier du volume de démarrage.
 
 use core::fmt::{self, Write};
 
+use basalte_boot_info::dmesg::{self, Journal};
+use basalte_boot_info::{MemoryRegion, preserved_log_region};
+use basalte_paging::{PageFlags, PhysAddr, VirtAddr};
 use basalte_uart16550::{COM1, Uart};
 
+use crate::layout::LOG_MIRROR_BASE;
 use crate::port::X86Ports;
 use crate::sync::SpinLock;
+use crate::vmm;
 
-/// UART de COM1, initialisée au premier affichage.
-static CONSOLE: SpinLock<Option<Uart<X86Ports>>> = SpinLock::new(None);
+/// Octets d'une ligne tenus avant d'entrer dans le journal : une ligne y
+/// entre d'un seul tenant (une mise à jour du miroir par ligne), une ligne
+/// plus longue en plusieurs morceaux.
+const LINE_BYTES: usize = 256;
 
-/// Écrit `args` sur la console série.
-pub fn print(args: fmt::Arguments) {
-    let mut console = CONSOLE.lock();
-    let uart = console.get_or_insert_with(|| Uart::new(X86Ports, COM1));
-    // L'UART n'échoue jamais : `write_str` renvoie toujours `Ok`.
-    let _ = uart.write_fmt(args);
+/// UART pas encore programmée.
+const UART_NEW: u8 = 0;
+/// UART programmée, vivante.
+const UART_ALIVE: u8 = 1;
+/// UART absente, ou coupée après un délai dépassé.
+const UART_DEAD: u8 = 2;
+
+/// État de la console, derrière son verrou. Tout à zéro au départ : la
+/// structure, dont les 64 Kio du journal, est dans la section `.bss` et ne
+/// pèse rien dans l'image du noyau.
+struct Console {
+    /// État de l'UART de COM1 (`UART_NEW`, `UART_ALIVE`, `UART_DEAD`),
+    /// programmée au premier affichage.
+    uart: u8,
+    /// Journal du noyau.
+    journal: Journal<{ dmesg::TEXT_BYTES }>,
+    /// Région préservée, projetée par [`preserve`] ; écrite, jamais lue.
+    mirror: Option<&'static mut [u8]>,
+    /// Ligne en cours.
+    line: [u8; LINE_BYTES],
+    line_len: usize,
 }
 
-/// Affiche une ligne terminée par `\n` sur la console série.
+static CONSOLE: SpinLock<Console> = SpinLock::new(Console {
+    uart: UART_NEW,
+    journal: Journal::new(),
+    mirror: None,
+    line: [0; LINE_BYTES],
+    line_len: 0,
+});
+
+impl Console {
+    /// La ligne en cours entre dans le journal (et son miroir).
+    fn flush(&mut self) {
+        let len = core::mem::take(&mut self.line_len);
+        self.journal
+            .append(&self.line[..len], self.mirror.as_deref_mut());
+    }
+}
+
+impl Write for Console {
+    fn write_str(&mut self, s: &str) -> fmt::Result {
+        // L'UART d'abord : ce qui est dit sort au plus tôt. Elle n'échoue
+        // jamais (`write_str` rend toujours `Ok`) et n'attend qu'un délai
+        // borné, une fois, si elle est absente ou bloquée.
+        if self.uart != UART_DEAD {
+            let mut uart = if self.uart == UART_NEW {
+                Uart::new(X86Ports, COM1)
+            } else {
+                Uart::attach(X86Ports, COM1)
+            };
+            let _ = uart.write_str(s);
+            self.uart = if uart.is_alive() {
+                UART_ALIVE
+            } else {
+                UART_DEAD
+            };
+        }
+        for &b in s.as_bytes() {
+            if self.line_len == LINE_BYTES {
+                self.flush();
+            }
+            self.line[self.line_len] = b;
+            self.line_len += 1;
+            if b == b'\n' {
+                self.flush();
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Écrit `args` dans le journal et sur ses sorties.
+pub fn print(args: fmt::Arguments) {
+    let mut console = CONSOLE.lock();
+    let _ = console.write_fmt(args);
+}
+
+/// Affiche une ligne terminée par `\n` : journal, port série, région
+/// préservée.
 #[macro_export]
 macro_rules! println {
     ($($arg:tt)*) => {
         $crate::console::print(format_args!("{}\n", format_args!($($arg)*)))
     };
+}
+
+/// Projection de la région préservée : inscriptible, jamais exécutable,
+/// jamais globale (aucune vue utilisateur ne la porte).
+const MIRROR_FLAGS: PageFlags = PageFlags {
+    writable: true,
+    executable: false,
+    user: false,
+    global: false,
+    uncached: false,
+};
+
+/// Prend la région du journal préservé si le chargeur en a transmis une
+/// que `preserved_log_region` accepte : projetée dans la fenêtre
+/// `LOG_MIRROR_BASE`, elle reçoit tout ce que le journal tient déjà, puis
+/// chaque ligne. Ligne `dmesg: preserved in a 64 KiB region kept by the
+/// loader` ou `dmesg: not preserved (<raison>)`. À appeler une fois, dès
+/// que le noyau sait projeter une page (`vmm::map`).
+pub fn preserve(regions: &[MemoryRegion]) {
+    let phys = match preserved_log_region(regions) {
+        Ok(Some(phys)) => phys,
+        Ok(None) => {
+            println!("dmesg: not preserved (no region from the loader)");
+            return;
+        }
+        Err(refusal) => {
+            println!("dmesg: not preserved (region refused: {refusal:?})");
+            return;
+        }
+    };
+    attach_mirror(phys);
+}
+
+/// Projette les pages physiques de la région à `phys` et en fait le miroir
+/// du journal.
+pub fn attach_mirror(phys: u64) {
+    for page in 0..dmesg::PRESERVED_LOG_PAGES {
+        let at = page * basalte_arch::PAGE_SIZE;
+        if let Err(e) = vmm::map(
+            VirtAddr::new(LOG_MIRROR_BASE + at)
+                .unwrap_or_else(|_| panic!("dmesg: non-canonical window")),
+            PhysAddr::new(phys + at),
+            MIRROR_FLAGS,
+        ) {
+            // Rien n'a été écrit dans la région ; les pages déjà
+            // projetées restent, sans usage.
+            println!("dmesg: not preserved (cannot map the region: {e})");
+            return;
+        }
+    }
+    // SAFETY: les `PRESERVED_LOG_BYTES` octets à `LOG_MIRROR_BASE` viennent
+    // d'être projetés, inscriptibles, sur une région que le chargeur a
+    // réservée au journal (`PreservedLog` : ni à l'allocateur, ni dans la
+    // projection physique, ni dans la racine des périphériques) : aucune
+    // autre référence n'y mène, et la projection n'est jamais retirée. La
+    // fenêtre n'est donnée qu'une fois (`mirror` vide, sous le verrou).
+    let region = unsafe {
+        core::slice::from_raw_parts_mut(LOG_MIRROR_BASE as *mut u8, dmesg::PRESERVED_LOG_BYTES)
+    };
+    {
+        let mut console = CONSOLE.lock();
+        if console.mirror.is_some() {
+            drop(console);
+            println!("dmesg: not preserved (a region is already attached)");
+            return;
+        }
+        console.journal.mirror_all(region);
+        console.mirror = Some(region);
+    }
+    println!("dmesg: preserved in a 64 KiB region kept by the loader");
+}
+
+/// Inscrit dans le journal que le noyau a atteint le repos (drapeau
+/// `FLAG_REST` de la région préservée).
+pub fn rested() {
+    let mut console = CONSOLE.lock();
+    let console = &mut *console;
+    console
+        .journal
+        .set(dmesg::FLAG_REST, console.mirror.as_deref_mut());
+}
+
+/// Écrit une panique : dans le journal (drapeau `FLAG_PANIC`), sur le port
+/// série, dans la région préservée. Le verrou de la console est **pris de
+/// force** : une panique survenue pendant un affichage ne doit pas s'y
+/// bloquer, et plus rien d'autre ne s'exécutera (un seul cœur,
+/// interruptions masquées par l'appelant, qui ne revient jamais).
+pub fn panic_print(args: fmt::Arguments) {
+    // SAFETY: appelée par le seul gestionnaire de panique, interruptions
+    // masquées, sur l'unique cœur : si le verrou est tenu, c'est par le
+    // code que la panique a interrompu et qui ne reprendra jamais.
+    let console = unsafe { CONSOLE.force() };
+    // Ligne interrompue : close, pour que la panique commence la sienne.
+    if console.line_len != 0 {
+        let _ = console.write_str("\n");
+    }
+    console
+        .journal
+        .set(dmesg::FLAG_PANIC, console.mirror.as_deref_mut());
+    let _ = console.write_fmt(args);
+    console.flush();
 }
