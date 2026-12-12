@@ -2,7 +2,9 @@
 //! appelle trois fois par la même poignée `SEND` (indice 2, donnée par
 //! `init` d'après le manifeste) : le deuxième appel part pendant que
 //! `pong` plante, le troisième pendant qu'il sort avec un code non nul ;
-//! chacun aboutit chez le `pong` relancé — la relance ne recâble rien.
+//! chacun aboutit chez le `pong` relancé — la relance ne recâble rien. Le
+//! quatrième part quand `pong` sort avec le code définitif : il doit
+//! finir en `PeerClosed`.
 //! Avec `restart-limit`, `pong` ne répond jamais : l'appel doit finir en
 //! `PeerClosed` quand `init` abandonne et ferme l'`Endpoint`.
 #![no_std]
@@ -59,6 +61,13 @@ extern "C" fn basalte_main(_word: u64) -> ! {
     // troisième appel attend le `pong` relancé une seconde fois.
     if ask(5) != Ok(6) {
         fail(b"ping: FAILED (third call, after the second restart)\n");
+    }
+    // `pong` sort ensuite avec le code définitif : `init` ne le relance
+    // pas et ferme son `Endpoint`, l'appel suivant ne peut plus aboutir.
+    match ask(7) {
+        Err(Error::PeerClosed) => say(b"ping: peer closed\n"),
+        Ok(_) => fail(b"ping: FAILED (answered after the definitive exit)\n"),
+        Err(_) => fail(b"ping: FAILED (not PeerClosed after the definitive exit)\n"),
     }
     process_exit(0)
 }

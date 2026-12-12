@@ -1,6 +1,8 @@
 # Manifeste de la suite de démarrage de la conception (6.1, jalon 1.7) :
-# `pong` sert `ping` et plante après sa première réponse ; `init` le
-# relance sans recâbler, et le second appel de `ping` aboutit.
+# `pong` sert `ping`, plante après sa première réponse, sort avec le code
+# 7 après la suivante, puis avec le code définitif 3 : `init` le relance
+# deux fois sans recâbler, puis plus, et le dernier appel de `ping` finit
+# en `PeerClosed`.
 [system]
 reserve = 4M
 

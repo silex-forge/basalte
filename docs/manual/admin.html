@@ -15,7 +15,7 @@
     <p class="brand">
       <a href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><path class="logo-stone" d="M5 22 10 9.5 20 6.5 26.5 14.5 23.5 25.5 11.5 27.5Z"/><path class="logo-spark" d="M25 1.5l1.3 3.4 3.4 1.3-3.4 1.3L25 10.9l-1.3-3.4-3.4-1.3 3.4-1.3z"/></svg>Basalte</a>
       <span class="sub">Manuel</span>
-      <span class="version">0.6.31</span>
+      <span class="version">0.6.32</span>
     </p>
     <nav class="site-nav" aria-label="Pages du manuel">
       <ul>
@@ -57,6 +57,7 @@
         </li>
         <li><a href="admin.html#sans-kvm">QEMU sans KVM</a></li>
         <li><a href="admin.html#publication">Intégration continue et publication</a></li>
+        <li><a href="admin.html#services">Services : manifeste, relance, lignes d'init</a></li>
         <li><a href="admin.html#securite">Sécurité : état réel</a></li>
         <li><a href="admin.html#depannage">Dépannage</a></li>
         <li><a href="admin.html#materiel-reel">Matériel réel</a></li>
@@ -405,6 +406,72 @@ version écrite : /chemin/du/dépôt/docs/manual/admin.html
       </section>
 
       <section aria-labelledby="securite">
+        <h2 id="services">Services : manifeste, relance, lignes d'<code>init</code></h2>
+        <p>Depuis le jalon 1.7, <code>init</code> — le premier programme, le seul que le noyau lance — lit un <strong>manifeste</strong> et lance les services qu'il décrit. Le manifeste s'écrit en texte, mais <code>init</code> ne lit jamais de texte : <code>cargo xtask</code> le compile en table binaire validée, rangée dans l'image de démarrage sous le nom <code>manifest</code>. Une erreur de manifeste arrête donc la construction, pas le démarrage. À ce stade les manifestes sont ceux du dépôt (<code>user/init/manifests/*.silex</code>) : il n'y a pas encore de manifeste lu sur disque (étape 3).</p>
+        <h3 id="manifeste">Écrire un manifeste</h3>
+<pre><code>[system]
+reserve = 4M
+
+[pong]
+source = boot:pong
+caps = [receive]
+quota = 1M
+priority = service
+restart = 5/30s
+
+[ping]
+source = boot:ping
+after = [pong]
+caps = [endpoint:pong]
+quota = 1M
+priority = service
+restart = never
+role = check</code></pre>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Clé</th><th>Sens</th></tr></thead>
+            <tbody>
+              <tr><td><code>[system] reserve</code></td><td>Borne de la somme des quotas fixes : la construction refuse un manifeste qui la dépasse.</td></tr>
+              <tr><td><code>source = boot:&lt;entrée&gt;</code></td><td>Binaire du service, une entrée de l'image de démarrage. Obligatoire ; une entrée absente de l'image est une erreur de construction.</td></tr>
+              <tr><td><code>after = [a, b]</code></td><td>Services lancés avant celui-ci. Un cycle est une erreur de construction. « Lancé » ne veut pas dire « prêt » : un appel fait trop tôt attend dans la file du serveur.</td></tr>
+              <tr><td><code>caps = [...]</code></td><td>Capacités données au service, huit au plus : <code>receive</code> (son propre point de réception, créé par <code>init</code>), <code>endpoint:&lt;service&gt;</code> (droit d'appeler ce service), <code>registry:&lt;classes&gt;</code> (vers <code>devmgr</code>), et les capacités de départ d'<code>init</code> : <code>device-root</code>, <code>dma</code>, <code>framebuffer</code>, <code>irq-root</code>, <code>boot-image</code>, <code>acpi</code>, <code>kernel-log</code> — refusées à un service de priorité <code>app</code>. Rien n'est donné qui ne soit écrit ici.</td></tr>
+              <tr><td><code>quota = 1M</code> ou <code>rest:50%</code></td><td>Mémoire que le service peut consommer, noyau compris (<code>K</code>, <code>M</code>, <code>G</code>, multiple de 4 Kio), ou un pourcentage de ce qui reste à <code>init</code> après les quotas fixes. Obligatoire.</td></tr>
+              <tr><td><code>priority</code></td><td><code>kernel</code>, <code>service</code>, <code>session</code> ou <code>app</code>.</td></tr>
+              <tr><td><code>budget = 20ms/100ms</code></td><td>Temps de processeur par période, facultatif.</td></tr>
+              <tr><td><code>restart = 5/30s</code> ou <code>never</code></td><td>Au plus cinq relances dans toute fenêtre de trente secondes (seize relances au plus par fenêtre). Obligatoire : un service sans politique est une erreur de construction.</td></tr>
+              <tr><td><code>role = check</code></td><td>Le service est une vérification : quand tous les services <code>check</code> ont fini avec le code 0, <code>init</code> écrit <samp>init: all checks passed</samp> et finit (le noyau arrête alors la machine) ; si l'un finit autrement, <samp>init: check &lt;service&gt; failed</samp> et code d'échec. Un manifeste sans <code>check</code> ne finit jamais.</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p>Soixante-trois services au plus. Les messages d'erreur de la construction nomment la ligne (<samp>line 12: unknown key</samp>, <samp>line 9: unknown capability kind</samp>…) ou le service (<samp>service 1: no restart policy</samp>).</p>
+        <h3 id="relance">Relance</h3>
+        <ul>
+          <li>Un service qui meurt d'une faute, qui est tué, ou qui sort avec un code non nul est <strong>relancé aussitôt</strong> tant que sa politique le permet. La relance ne recâble rien : même point de réception, nouveau processus ; les clients gardent leur poignée, et un appel fait pendant la relance attend le nouveau serveur.</li>
+          <li>Au-delà de la fenêtre : <strong>abandon</strong>. <code>init</code> ferme le point de réception du service : ses appelants, en file ou à venir, reçoivent <code>PeerClosed</code> au lieu d'attendre toujours.</li>
+          <li>Un service qui sort avec le code <strong>3</strong> (sortie définitive) n'est <strong>jamais relancé</strong>, quelle que soit sa politique. Une sortie à 0 non plus.</li>
+          <li><code>init</code> lui-même n'est pas relancé : sa mort est la fin du système.</li>
+          <li><code>init</code> ne garde de ses capacités de départ que ce qu'il lui faut pour relancer : avant de démarrer le premier service, il ferme toutes celles qu'aucun service relançable ne déclare ; quand il n'y a plus rien à relancer, il ferme aussi l'image de démarrage.</li>
+        </ul>
+        <h3 id="lignes-init">Lignes d'<code>init</code></h3>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Ligne</th><th>Sens</th></tr></thead>
+            <tbody>
+              <tr><td><samp>init: started</samp></td><td><code>init</code> tourne.</td></tr>
+              <tr><td><samp>init: kept &lt;n&gt; start capabilities, closed &lt;m&gt;</samp></td><td>Au démarrage, puis à chaque fermeture : ce qu'<code>init</code> garde pour relancer, ce qu'il vient de fermer.</td></tr>
+              <tr><td><samp>init: &lt;service&gt; not started (&lt;raison&gt;)</samp></td><td>Lancement impossible (binaire introuvable ou faux, quota trop petit…) ; le service est tenu pour fini, les autres continuent.</td></tr>
+              <tr><td><samp>init: &lt;service&gt; crashed, restarting</samp></td><td>Faute ou mise à mort ; relance.</td></tr>
+              <tr><td><samp>init: &lt;service&gt; exited (&lt;code&gt;), restarting</samp></td><td>Sortie avec un code non nul ; relance.</td></tr>
+              <tr><td><samp>init: &lt;service&gt; exited (3), not restarted</samp></td><td>Sortie définitive, demandée par le service.</td></tr>
+              <tr><td><samp>init: &lt;service&gt; failed, giving up</samp></td><td>Trop de relances dans la fenêtre : abandon, point de réception fermé.</td></tr>
+              <tr><td><samp>init: &lt;service&gt; ended</samp></td><td>Sortie à 0, ou fin d'un service <code>restart = never</code> : rien à relancer.</td></tr>
+              <tr><td><samp>init: all checks passed</samp> / <samp>init: check &lt;service&gt; failed</samp></td><td>Verdict d'un manifeste de vérification.</td></tr>
+              <tr><td><samp>init: weak entropy</samp></td><td>Pas de <code>RDRAND</code> : les adresses des services sont tirées du compteur de cycles.</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p>Non fait à ce stade : la ligne de faute ne donne pas encore l'adresse de l'instruction fautive ; il n'y a pas de protocole « service prêt » ; l'archive de <code>cargo xtask dist</code> embarque encore un <code>init</code> minimal sans manifeste.</p>
+
         <h2 id="securite">Sécurité : état réel</h2>
         <p>L'architecture repose sur des capacités : aucun processus n'a d'autorité ambiante. Depuis le jalon 1.5 (0.5.0), le noyau exécute des processus en mode utilisateur (<code>init</code> et ses enfants), chacun avec sa table de poignées, son quota de mémoire et, s'il en a reçu un, son budget de processeur ; il n'y a encore ni messages (jalon 1.6), ni pilotes, ni système de fichiers. Voici, sans exagération, ce qui est appliqué aujourd'hui et ce qui ne l'est pas.</p>
         <h3 id="securite-applique">Appliqué</h3>

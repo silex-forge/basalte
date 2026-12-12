@@ -324,6 +324,23 @@ restart = never
     assert_eq!(m.start_caps_needed(0), 0);
 }
 
+/// Le journal du noyau est à l'indice 8 : le masque doit le porter (un
+/// masque de huit bits débordait).
+#[test]
+fn the_kernel_log_of_a_restartable_service_is_kept_too() {
+    let text = "\
+[system]
+reserve = 64M
+[devmgr]
+source = boot:devmgr
+caps = [kernel-log]
+quota = 4M
+restart = 3/1m
+";
+    let m = build(text).unwrap();
+    assert_eq!(m.start_caps_needed(m.restartable()), 1 << 8 | 1 << 6);
+}
+
 #[test]
 fn the_restart_window_allows_n_then_refuses_until_it_slides() {
     let policy = Restart::Window {

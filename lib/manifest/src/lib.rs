@@ -505,12 +505,12 @@ impl Manifest {
         mask(self.services().iter().map(|s| s.restart != Restart::Never))
     }
 
-    /// Capacités de départ (masque des indices 2 à 7) qu'`init` doit
+    /// Capacités de départ (masque des indices 2 à 8) qu'`init` doit
     /// garder pour relancer les services de `alive` (V2) : celles qu'ils
     /// déclarent, et l'image de démarrage (6), d'où il recharge leur
     /// binaire, tant qu'il y en a un.
-    pub fn start_caps_needed(&self, alive: u64) -> u8 {
-        let mut keep = 0u8;
+    pub fn start_caps_needed(&self, alive: u64) -> u16 {
+        let mut keep = 0u16;
         for (i, s) in self.services().iter().enumerate() {
             if alive & (1 << i) == 0 {
                 continue;

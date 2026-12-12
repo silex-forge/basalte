@@ -3,14 +3,15 @@
 //! plus un, et **plante juste après sa première réponse** quand il n'a
 //! jamais été relancé (mot de départ : zéro relance) ; relancé une fois,
 //! il **sort avec le code 7** après sa première réponse ; relancé deux
-//! fois, il sert pour toujours. Il plante en écrivant dans ses propres
+//! fois, il répond une fois puis **sort avec le code définitif** (3) :
+//! `init` ne le relance plus. Il plante en écrivant dans ses propres
 //! relocalisations, qu'`init` a remises en lecture seule : si l'écriture
 //! passe, il le dit (`FAILED`). Avec `restart-limit`, il plante à chaque démarrage,
 //! avant de recevoir.
 #![no_std]
 #![no_main]
 
-use basalte_manifest::StartWord;
+use basalte_manifest::{EXIT_DEFINITIVE, StartWord};
 use basalte_sys::{debug_write, message_info, process_exit, receive, reply};
 
 /// Marque d'un programme de test (`xtask`, `TEST_BUILD_MARKER`).
@@ -113,7 +114,8 @@ extern "C" fn basalte_main(word: u64) -> ! {
             match start.restarts {
                 0 => crash(),
                 1 => process_exit(EXIT_CODE),
-                _ => {}
+                // Sortie définitive (E7) : `init` ne relance pas.
+                _ => process_exit(EXIT_DEFINITIVE),
             }
         }
     }

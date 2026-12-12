@@ -6,6 +6,47 @@
 > variables `SILEX_*` et l'archive `silex-<version>-esp.tar.gz`, devenues
 > `basalte-*`, `BASALTE_*` et `basalte-<version>-esp.tar.gz`.
 
+## 0.6.32 — 2026-12-12 · « init ne garde que de quoi relancer »
+
+Deux exigences du réalignement du jalon 1.7 que la tâche 4 (0.6.28)
+n'avait pas faites, et les deux guides de la tâche 6.
+
+- **Sortie définitive (E7).** Un service qui sort avec le code 3
+  (`basalte_manifest::EXIT_DEFINITIVE`) n'est jamais relancé, quelle que
+  soit sa politique : `init: <service> exited (3), not restarted`, puis
+  abandon (point de réception fermé, appelants en `PeerClosed`).
+  Jusqu'ici `init` le relançait comme toute sortie non nulle.
+- **Capacités de départ fermées (V2).** `init` gardait toutes ses
+  capacités de départ sans limite de durée. Il construit maintenant tous
+  les services (capacités données), ferme chaque capacité de départ
+  (indices 2 à 8) qu'aucun service encore relançable ne déclare — et
+  l'image de démarrage s'il n'y a rien à relancer —, écrit `init: kept
+  <n> start capabilities, closed <m>`, puis seulement démarre les
+  services. À chaque abandon, fin sans relance ou sortie définitive, il
+  recalcule et ferme, avant de fermer le point de réception du service.
+  Chaque capacité fermée est vérifiée morte (`handle_info`), sinon
+  `init` s'arrête.
+- **Défaut corrigé** dans `basalte-manifest` :
+  `Manifest::start_caps_needed` rendait un masque de 8 bits, alors que
+  `kernel-log` est à l'indice 8 depuis 0.6.25 — débordement pour un
+  service relançable qui le déclare. Masque de 16 bits, test de l'hôte.
+  Sans effet jusqu'ici : `init` n'appelait pas encore ce calcul.
+- Scénarios : `boot` exige `init: kept 0 start capabilities, closed 7`
+  (les sondes ne se relancent pas) ; `services` exige `kept 1 …, closed
+  6`, puis, quand `pong` relancé deux fois sort avec le code 3, la ligne
+  de sortie définitive, `kept 0 …, closed 1` et un quatrième appel de
+  `ping` fini en `PeerClosed` ; `restart-limit` exige la fermeture de
+  l'image à l'abandon. 65 scénarios verts ; sept mutations tuées (jamais
+  fermée, fermeture sautée, pas de recalcul, morts comptés vivants,
+  code 3 relancé, image non gardée, masque étroit).
+- Manuel : guide de l'administrateur, section « Services : manifeste,
+  relance, lignes d'`init` » ; guide du développeur, « Écrire un service
+  de l'étape 1 » ; référence des lignes ; plan du jalon.
+- **Pas fait, dit** : l'adresse de l'instruction fautive dans la ligne
+  de faute (K4). Les sept registres de retour de `process_status` sont
+  pris ; il faut un second mode de l'appel, décision d'interface qui
+  n'est pas prise ici. Le jalon 1.7 n'est pas clos.
+
 ## 0.6.31 — 2026-12-12 · « dettes du jalon 1.7 : trois preuves »
 
 Trois points laissés « non prouvé » par les tâches 3 à 5, fermés par des

@@ -228,6 +228,23 @@ performance, et `init` ne fait presque rien une fois le système lancé.
     relogé de ses propres données : si `init` oublie de reprotéger,
     l'écriture passe, `pong` le dit et le scénario échoue (mutation
     tuée).
+- **Oublis de 0.6.28 réparés en 0.6.32** (le réalignement les demandait,
+  la tâche 4 ne les avait pas faits) :
+  - **E7** : sortie avec le code 3 → `init: <service> exited (3), not
+    restarted`, abandon (scénario `services`) ;
+  - **V2** : `init` construit tous les services, ferme les capacités de
+    départ qu'aucun service relançable ne déclare, le dit, **puis**
+    démarre les services (ordre voulu : la ligne tombe avant toute ligne
+    d'un service, donc à une place fixe) ; à chaque abandon, il recalcule
+    et ferme **avant** de fermer l'`Endpoint`. Chaque fermeture est
+    vérifiée par `handle_info`. Le masque de `start_caps_needed` passe à
+    16 bits : à 8 bits, l'indice 8 (`kernel-log`, 0.6.25) débordait.
+    Preuve côté service (« les fermées sont mortes » vues de l'extérieur) :
+    impossible, un service ne voit pas la table d'`init` ; la preuve est
+    le contrôle d'`init` lui-même et sept mutations tuées ;
+  - **K4** (adresse de l'instruction fautive dans la ligne de faute) :
+    **pas fait** — les sept registres de retour de `process_status` sont
+    pris ; il faut un second mode de l'appel. Voir le rapport.
 - **Écarts de la tâche 3 (0.6.25)** :
   - **bloc de départ** : un fil créé par `thread_create` ne reçoit que
     `rdi`, et la géométrie du tampon d'écran (E4) ne tient pas dans le mot

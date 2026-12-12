@@ -20,16 +20,17 @@ use basalte_bootimg::Image;
 use basalte_elf::pie::Pie;
 use basalte_manifest::start::{Geometry, StartBlock, start_block_address};
 use basalte_manifest::{
-    Cap, MAX_CAPS, MAX_SERVICES, Manifest, Quota, Restart, RestartWindow, Service, StartWord,
+    Cap, EXIT_DEFINITIVE, MAX_CAPS, MAX_SERVICES, Manifest, Quota, Restart, RestartWindow, Service,
+    StartWord,
 };
 use basalte_sys::{
     ACCESS_EXECUTE, ACCESS_READ, ACCESS_WRITE, BUFFER_ACCEPT, CAUSE_EXITED, DUPLICATE_SET_TAG,
-    EXIT_FAILURE, Error, INIT_BOOT_IMAGE, INIT_FRAMEBUFFER, INIT_SELF, MAX_MAP_PAGES, PROCESS_DEAD,
-    Rights, THREAD_SPEC_VERSION, ThreadSpec, clock_now, cycle_counter, debug_write,
-    endpoint_create, handle_close, handle_duplicate, handle_info, hardware_random,
-    memory_create_for, memory_map, memory_unmap, notification_create, object_destroy,
-    process_create, process_exit, process_grant, process_set_budget, process_start, process_status,
-    thread_create, wait,
+    EXIT_FAILURE, Error, INIT_BOOT_IMAGE, INIT_DEVICE_ROOT, INIT_FRAMEBUFFER, INIT_KERNEL_LOG,
+    INIT_SELF, MAX_MAP_PAGES, PROCESS_DEAD, Rights, THREAD_SPEC_VERSION, ThreadSpec, clock_now,
+    cycle_counter, debug_write, endpoint_create, handle_close, handle_duplicate, handle_info,
+    hardware_random, memory_create_for, memory_map, memory_unmap, notification_create,
+    object_destroy, process_create, process_exit, process_grant, process_set_budget, process_start,
+    process_status, thread_create, wait,
 };
 use basalte_uspace::{INIT_STACK_PAGES, init_layout};
 
@@ -42,6 +43,9 @@ const SCRATCH_VA: u64 = 2 << 40;
 const ME: u64 = INIT_SELF as u64;
 const BOOT_IMAGE: u64 = INIT_BOOT_IMAGE as u64;
 const FRAMEBUFFER: u64 = INIT_FRAMEBUFFER as u64;
+/// Première et dernière capacités de départ qu'`init` peut fermer (V2).
+const FIRST_START_CAP: u64 = INIT_DEVICE_ROOT as u64;
+const LAST_START_CAP: u64 = INIT_KERNEL_LOG as u64;
 const RW: u64 = ACCESS_READ | ACCESS_WRITE;
 
 /// Raison d'un échec, écrite telle quelle.
@@ -189,6 +193,11 @@ struct Init {
     word: u16,
     /// Géométrie du tampon d'écran, pour qui déclare `framebuffer`.
     framebuffer: Option<Geometry>,
+    /// Services qui ne seront plus jamais lancés (abandon, sortie
+    /// définitive, fin sans relance, lancement impossible).
+    gone: u64,
+    /// Capacités de départ encore ouvertes (un bit par indice, 2 à 8).
+    start_caps: u16,
 }
 
 /// Point d'entrée : `rdi` = mot de départ (bits 0 à 7 : argument des
@@ -222,6 +231,8 @@ extern "C" fn basalte_main(word: u64, messages: u64, fb_size: u64, _rcx: u64, fb
         ends,
         word: word as u16,
         framebuffer,
+        gone: 0,
+        start_caps: open_start_caps(),
     };
     let count = init.manifest.services().len();
     for i in 0..count {
@@ -229,8 +240,15 @@ extern "C" fn basalte_main(word: u64, messages: u64, fb_size: u64, _rcx: u64, fb
             init.slots[i].endpoint = endpoint_create().unwrap_or_else(|_| stop(b"endpoint"));
         }
     }
+    // Tous les services sont construits, capacités données, avant que le
+    // premier ne tourne : `init` ferme alors ce qu'il ne garde pas (V2),
+    // et le dit, puis les démarre dans l'ordre.
     for i in 0..count {
-        init.launch(i);
+        init.prepare(i);
+    }
+    init.trim_start_caps(true);
+    for i in 0..count {
+        init.start(i);
     }
     init.supervise()
 }
@@ -240,15 +258,68 @@ impl Init {
     /// pourquoi, et le service est tenu pour fini (un service `check` qui
     /// ne démarre pas est un échec de la vérification).
     fn launch(&mut self, i: usize) {
+        self.prepare(i);
+        self.start(i);
+    }
+
+    /// Construit le processus du service `i`, sans le démarrer.
+    fn prepare(&mut self, i: usize) {
         let s = self.manifest.services()[i];
         match self.spawn(i, &s) {
             Ok(process) => self.slots[i].process = process,
-            Err(why) => {
-                say(&[b"init: ", s.name().as_bytes(), b" not started (", why, b")"]);
-                if s.check {
-                    self.check_failed(&s);
-                }
+            Err(why) => self.not_started(i, &s, why),
+        }
+    }
+
+    /// Démarre le processus construit du service `i`, s'il y en a un.
+    fn start(&mut self, i: usize) {
+        let process = self.slots[i].process;
+        if process != 0 && process_start(process).is_err() {
+            let _ = handle_close(process);
+            self.slots[i].process = 0;
+            let s = self.manifest.services()[i];
+            self.not_started(i, &s, b"start");
+        }
+    }
+
+    /// Le service `i` n'a pas pu être lancé : dit, et tenu pour fini.
+    fn not_started(&mut self, i: usize, s: &Service, why: Why) {
+        say(&[b"init: ", s.name().as_bytes(), b" not started (", why, b")"]);
+        if s.check {
+            self.check_failed(s);
+        }
+        self.gone |= 1 << i;
+    }
+
+    /// V2 : ferme chaque capacité de départ qu'aucun service encore
+    /// relançable ne déclare (et l'image de démarrage quand il n'en reste
+    /// aucun) ; `init` ne garde que de quoi relancer. Une capacité fermée
+    /// est vérifiée morte. Ligne `init: kept <n> start capabilities,
+    /// closed <m>` au démarrage (`announce`), puis chaque fois qu'une
+    /// fermeture a lieu.
+    fn trim_start_caps(&mut self, announce: bool) {
+        let alive = self.manifest.restartable() & !self.gone;
+        let keep = self.manifest.start_caps_needed(alive);
+        let mut closed = 0u64;
+        for index in FIRST_START_CAP..=LAST_START_CAP {
+            let bit = 1u16 << index;
+            if self.start_caps & bit == 0 || keep & bit != 0 {
+                continue;
             }
+            if handle_close(index).is_err() || handle_info(index, 0).is_ok() {
+                stop(b"start capability");
+            }
+            self.start_caps &= !bit;
+            closed += 1;
+        }
+        if announce || closed != 0 {
+            let (mut kept_digits, mut closed_digits) = ([0u8; 20], [0u8; 20]);
+            say(&[
+                b"init: kept ",
+                decimal(u64::from(self.start_caps.count_ones()), &mut kept_digits),
+                b" start capabilities, closed ",
+                decimal(closed, &mut closed_digits),
+            ]);
         }
     }
 
@@ -280,6 +351,10 @@ impl Init {
     /// `Endpoint`. Plus aucun détenteur de `RECEIVE` : les appelants en
     /// file et à venir reçoivent `PeerClosed` au lieu d'attendre toujours.
     fn abandon(&mut self, i: usize) {
+        // D'abord ce qu'`init` ne garde plus (V2), puis l'`Endpoint` : ses
+        // appelants ne repartent qu'après.
+        self.gone |= 1 << i;
+        self.trim_start_caps(false);
         let endpoint = core::mem::take(&mut self.slots[i].endpoint);
         if endpoint != 0 {
             let _ = handle_close(endpoint);
@@ -291,7 +366,7 @@ impl Init {
         process_exit(EXIT_FAILURE)
     }
 
-    /// Processus neuf du service `i`, construit puis démarré ; un échec
+    /// Processus neuf du service `i`, construit, pas encore démarré ; un échec
     /// ferme sa poignée, ce qui le détruit avec tout ce qui lui a été
     /// débité.
     fn spawn(&self, i: usize, s: &Service) -> Result<u64, Why> {
@@ -303,13 +378,11 @@ impl Init {
         };
         let child = process_create(quota, s.band as u64, self.ends, 1 << i)
             .map_err(|_| b"process".as_slice())?;
-        let started = self
-            .build(i, s, &pie, child)
-            .and_then(|()| process_start(child).map_err(|_| b"start".as_slice()));
-        if started.is_err() {
+        let built = self.build(i, s, &pie, child);
+        if built.is_err() {
             let _ = handle_close(child);
         }
-        started.map(|()| child)
+        built.map(|()| child)
     }
 
     /// Espace, capacités et fil initial de `child`, processus `Created`
@@ -490,12 +563,32 @@ impl Init {
                     // Fini pour de bon, sans relance prévue.
                     say(&[b"init: ", s.name().as_bytes(), b" ended"]);
                     self.abandon(i);
+                } else if exited && status.code == EXIT_DEFINITIVE {
+                    // Sortie définitive (E7) : le service demande à ne pas
+                    // être relancé, quelle que soit sa politique.
+                    say(&[
+                        b"init: ",
+                        s.name().as_bytes(),
+                        b" exited (3), not restarted",
+                    ]);
+                    self.abandon(i);
                 } else {
                     self.restart(i, &s, exited, status.code);
                 }
             }
         }
     }
+}
+
+/// Capacités de départ présentes à l'entrée d'`init` (un bit par indice).
+fn open_start_caps() -> u16 {
+    let mut open = 0u16;
+    for index in FIRST_START_CAP..=LAST_START_CAP {
+        if handle_info(index, 0).is_ok() {
+            open |= 1 << index;
+        }
+    }
+    open
 }
 
 /// `n` en décimal, dans `digits` ; rend la tranche écrite.
