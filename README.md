@@ -22,7 +22,7 @@ bureau, réseau) sont décrites dans le dépôt Silex, `docs/design/`. Le
 système démarré reste nommé Silex : menu de démarrage, dossier `\silex\`
 de la partition EFI, bannière du noyau sur le port série.
 
-**État : 0.7.3 — supervision, premiers pilotes, autres cœurs démarrés.** Le noyau démarre sous UEFI,
+**État : 0.7.4 — supervision, premiers pilotes, autres cœurs démarrés.** Le noyau démarre sous UEFI,
 isole les processus, borne leurs ressources et livre messages, capacités
 et interruptions. Le premier processus, `init`, lit un manifeste compilé,
 lance les services et les surveille. Un service peut tomber puis repartir
@@ -174,13 +174,14 @@ faudra le remappage des interruptions (IOMMU), prévu avec les pilotes.
 - **Supervision** (jalon 1.7) et **pilotes** (jalon 1.9) : manifeste
   contrôlé au montage de l'image puis relu au démarrage, relances
   bornées, fin des descendants quand le service meurt. Le noyau applique
-  les redirections ISA de la MADT, masque la broche de l'IOAPIC à chaque
-  livraison et la démasque à l'acquittement. Les objets `IoPorts` bornent
+  les redirections ISA de la MADT. Une ligne de niveau est masquée de la
+  livraison à l'acquittement ; une ligne sur front ne l'est jamais, le
+  front reçu entre-temps est retenu puis signalé à l'acquittement. Les objets `IoPorts` bornent
   tout accès aux ports. La bibliothèque `basalte-sys` propose une attente
   active préemptible de 2 ms au plus par demande.
 - **Vérification automatique** : `cargo xtask check` enchaîne formatage,
   clippy, tests sur l'hôte, vérification du manuel, Miri et
-  73 scénarios QEMU qui démarrent réellement le noyau et lisent sa sortie
+  76 scénarios QEMU qui démarrent réellement le noyau et lisent sa sortie
   série ; quatre capturent aussi l'écran et le relisent avec la police du
   noyau. Le chargeur Galet est épinglé par `galet.rev`.
 - **Archive de la partition de démarrage** (`cargo xtask dist`),
@@ -233,7 +234,7 @@ passed` quand elles ont fini avec le code 0, et les bilans du noyau :
 BdsDxe: loading Boot0002 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
 BdsDxe: starting Boot0002 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
 boot: test kernel
-silex 0.7.3
+silex 0.7.4
 screen: 1280x800, 106 columns by 50 rows, kernel lines until init starts (buffer at 0x80000000)
 dmesg: not preserved (no region from the loader)
 start: dropping the firmware's lower half

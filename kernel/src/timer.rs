@@ -43,6 +43,11 @@ pub fn tick() {
     }
 }
 
+/// Battements servis par le cœur `slot`.
+pub fn ticks_of(slot: usize) -> u64 {
+    TICKS[slot].load(Ordering::SeqCst)
+}
+
 /// Battements servis depuis le dernier armement.
 pub fn ticks() -> u64 {
     TICKS[crate::entry::current_cpu()].load(Ordering::SeqCst)

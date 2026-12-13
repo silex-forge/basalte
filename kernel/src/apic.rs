@@ -3,7 +3,7 @@
 //! hors de la projection de la mémoire vive) ; adresse vérifiée contre la
 //! MADT ; PIC 8259 hérité masqué ; vecteur parasite 255.
 
-use core::sync::atomic::{AtomicU8, AtomicU16, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicU8, AtomicU32, AtomicU64, Ordering};
 
 use basalte_acpi::enumerate::{self, COPY_ENTRY, COPY_HEADER, TableList};
 use basalte_acpi::{
@@ -287,9 +287,13 @@ pub struct IoApicSummary {
 /// Chaque contrôleur garde sa fenêtre. Les adresses sont écrites une
 /// fois au démarrage puis uniquement lues. Un vecteur de ligne garde
 /// l'indice du contrôleur plus un et le numéro de broche, jamais une
-/// adresse de l'objet que le pilote pourrait fermer.
+/// adresse de l'objet que le pilote pourrait fermer. Mot d'un vecteur :
+/// broche (bits 0 à 7), indice du contrôleur plus un (bits 8 à 15),
+/// [`PIN_LEVEL`] ; 0 : pas une ligne.
 static CONTROLLERS: [AtomicU64; MAX_IOAPICS] = [const { AtomicU64::new(0) }; MAX_IOAPICS];
-static PINS: [AtomicU16; 256] = [const { AtomicU16::new(0) }; 256];
+static PINS: [AtomicU32; 256] = [const { AtomicU32::new(0) }; 256];
+/// Ligne de niveau : masquée de chaque livraison à son acquittement.
+const PIN_LEVEL: u32 = 1 << 16;
 
 fn registers(index: u8) -> Option<MappedIoApic> {
     let base = CONTROLLERS.get(usize::from(index))?.load(Ordering::Acquire);
@@ -305,7 +309,8 @@ pub fn prepare_line(line: ioapic::Line, vector: u8, destination: u32) -> bool {
     if !line.program(&mut regs, vector, destination) {
         return false;
     }
-    let pin = u16::from_be_bytes([line.controller + 1, line.pin]);
+    let level = if line.level { PIN_LEVEL } else { 0 };
+    let pin = u32::from(u16::from_be_bytes([line.controller + 1, line.pin])) | level;
     PINS[usize::from(vector)].store(pin, Ordering::Release);
     true
 }
@@ -315,9 +320,26 @@ pub fn prepare_line(line: ioapic::Line, vector: u8, destination: u32) -> bool {
 /// par le choix d'un autre registre. Ni verrou ni allocation dans le
 /// gestionnaire. Pour un MSI, une seule lecture et rien à faire.
 pub fn mask_line(vector: u8, masked: bool) {
+    set_line_mask(PINS[usize::from(vector)].load(Ordering::Acquire), masked);
+}
+
+/// De la livraison à l'acquittement, une ligne de **niveau** est tenue
+/// masquée (`held`) : encore levée, elle interromprait sans fin. Une
+/// ligne sur **front** ne l'est jamais : l'IOAPIC ignore un front reçu
+/// sous le masque (82093AA, 3.2.4), et un contrôleur qui garde sa ligne
+/// levée tant que son octet n'est pas lu (i8042) n'en produirait plus
+/// aucun ; la porte du vecteur retient ce front et l'acquittement le
+/// signale. Mêmes conditions que [`mask_line`].
+pub fn hold_line(vector: u8, held: bool) {
     let route = PINS[usize::from(vector)].load(Ordering::Acquire);
+    if route & PIN_LEVEL != 0 {
+        set_line_mask(route, held);
+    }
+}
+
+fn set_line_mask(route: u32, masked: bool) {
     if route != 0 {
-        let [controller, pin] = route.to_be_bytes();
+        let [controller, pin] = (route as u16).to_be_bytes();
         let mut io = registers(controller - 1).expect("ioapic: missing controller");
         if !ioapic::set_mask(&mut io, pin, masked) {
             panic!("ioapic: pin {pin} did not take mask {masked}");
@@ -371,7 +393,9 @@ pub fn mask_ioapics(madt: &Madt, regions: &[MemoryRegion]) -> IoApicSummary {
             controller: index as u8,
             pin,
             active_low: route.active_low,
-            level: route.level,
+            // Scénario `irq-line-level` : le chemin des lignes de niveau,
+            // exercé par le clavier.
+            level: route.level || cfg!(feature = "selftest-isa-level"),
         })
     });
     summary

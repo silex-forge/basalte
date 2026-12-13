@@ -200,26 +200,46 @@ fn lines() {
     let before = received();
     say(b"irq-line: ready\n");
     next(n, 0x1E);
-    // Le relâchement est bien arrivé au contrôleur. Même si la porte
-    // logicielle retenait un deuxième signal, le compteur du processeur
-    // trahirait une broche restée démasquée.
-    check(read() == 0x9E, b"masked break");
-    check(
-        received() == before + 1 && wait(n, 0) == Err(Error::WouldBlock),
-        b"not masked",
-    );
-    ack(line);
+    // Le relâchement arrive au contrôleur avant tout acquittement. Le
+    // compteur du processeur dit ce que la broche a laissé passer : rien
+    // sur une ligne de niveau (masquée jusqu'à l'acquittement), une
+    // interruption sur une ligne sur front (jamais masquée, car un front
+    // survenu sous le masque serait perdu), que la porte retient.
+    check(read() == 0x9E, b"break code");
+    // Trois battements passent : celui qui lève l'étranglement d'un
+    // front retenu ne signale rien, et la priorité de tâche du cœur qui
+    // reçoit la ligne retombe (sur plusieurs cœurs aussi).
+    let end = now() + 30_000_000;
+    while now() < end {
+        core::hint::spin_loop();
+    }
     check(wait(n, 0) == Err(Error::WouldBlock), b"second signal");
-    say(b"irq-line: masked until ack, ready again\n");
+    let seen = match received() - before {
+        1 => {
+            ack(line);
+            check(wait(n, 0) == Err(Error::WouldBlock), b"signal after ack");
+            say(b"irq-line: masked until ack, ready again\n");
+            1
+        }
+        2 => {
+            ack(line);
+            check(wait(n, 0) == Ok(8), b"edge lost");
+            ack(line);
+            check(wait(n, 0) == Err(Error::WouldBlock), b"third signal");
+            say(b"irq-line: held until ack, signalled once, ready again\n");
+            2
+        }
+        _ => fail(b"interrupt count after the break"),
+    };
     next(n, 0x30);
-    check(received() == before + 2, b"interrupt count");
+    check(received() == before + seen + 1, b"interrupt count");
     check(handle_close(line).is_ok(), b"release keyboard");
     check(
-        read() == 0xB0 && received() == before + 2,
+        read() == 0xB0 && received() == before + seen + 1,
         b"unmasked after close",
     );
     check(handle_close(reserve(1)).is_ok(), b"reuse keyboard");
-    say(b"irq-line: two interrupts, IRQ 1 and 12 released\n");
+    say(b"irq-line: IRQ 1 and 12 released\n");
 }
 
 fn keyboard() {

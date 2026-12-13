@@ -225,6 +225,7 @@ pub extern "sysv64" fn _start(boot_info: *const BootInfo) -> ! {
     selftest::tick_wall();
     apic::enable_write_combining();
     smp::start(plan, tsc_hz, tick_count);
+    smp::check(tsc_hz);
     let map_complete = !boot_info.is_truncated() && !boot_info.unmapped_regions_reserved();
     objects::init(
         regions,

@@ -376,6 +376,43 @@ pub fn start(plan: Plan, hz: u64, count: u32) {
     }
 }
 
+/// Contrôle du démarrage (`trap::check_other_cores`) avec le premier
+/// autre cœur en service ; rien à contrôler sur un seul cœur. Chaque
+/// attente est bornée à 100 ms.
+pub fn check(hz: u64) {
+    let Some(slot) = (1..MAX_CPUS).find(|slot| online() & (1 << slot) != 0) else {
+        return;
+    };
+    let id = IDS[slot].load(Ordering::Relaxed);
+    let wait = |what: &str, done: &dyn Fn() -> bool| {
+        let end = cpu::rdtsc() + tsc_cycles(hz, 100_000);
+        while !done() {
+            if cpu::rdtsc() >= end {
+                panic!("smp: cpu {id} did not serve {what}");
+            }
+            spin_loop();
+        }
+    };
+    trap::check_other_cores(
+        || {
+            // Deux battements : le second n'est compté qu'une fois le
+            // gestionnaire du premier fini.
+            for _ in 0..2 {
+                let before = timer::ticks_of(slot);
+                apic::send(id, Ipi::Fixed(basalte_trap::TIMER_VECTOR));
+                wait("a tick", &|| timer::ticks_of(slot) != before);
+            }
+        },
+        |vector| {
+            let before = trap::interrupts_elsewhere();
+            apic::send(id, Ipi::Fixed(vector));
+            wait("a device vector", &|| {
+                trap::interrupts_elsewhere() != before
+            });
+        },
+    );
+}
+
 extern "sysv64" fn secondary(slot: usize) -> ! {
     let count = TICK_COUNT.load(Ordering::Acquire);
     trap::load_secondary(slot);

@@ -6,6 +6,55 @@
 > variables `SILEX_*` et l'archive `silex-<version>-esp.tar.gz`, devenues
 > `basalte-*`, `BASALTE_*` et `basalte-<version>-esp.tar.gz`.
 
+## 0.7.4 — 2026-12-13 · « Relecture de 0.7.0 à 0.7.3 : fronts perdus, étranglement sur plusieurs cœurs »
+
+Relecture critique des versions 0.7.0 à 0.7.3, écrites par une autre
+session. Deux défauts, chacun vu rouge puis vert.
+
+- **Une ligne ISA sur front n'est plus masquée entre la livraison et
+  l'acquittement.** L'IOAPIC ignore un front reçu sous le masque, et le
+  contrôleur i8042 tient sa ligne levée tant que son octet n'est pas
+  lu : un octet arrivé avant `interrupt_ack` ne produisait aucune
+  interruption, ni alors ni ensuite, et le clavier comme la souris se
+  figeaient. Le front est désormais retenu par la porte du vecteur,
+  comme pour un MSI, et `interrupt_ack` le signale une fois : aucune
+  perte, au plus un signal entre deux acquittements. Seules les lignes
+  de niveau restent masquées de la livraison à l'acquittement.
+- **Sur plusieurs cœurs, le battement d'un autre cœur ne lève plus
+  l'étranglement du cœur 0.** Il vidait l'ensemble des vecteurs
+  étranglés sans baisser la priorité de tâche du cœur 0, que plus rien
+  ne baissait ensuite : la classe du vecteur ne passait plus, et un
+  pilote ne recevait plus rien après une seule interruption retenue.
+- Une interruption de périphérique reçue par un autre cœur que le
+  cœur 0 (seul un message MSI écrit par un pilote fautif en produit
+  avant les interruptions dirigées) est comptée et close sans toucher
+  aux portes, à l'étranglement ni aux registres des IOAPIC, qui sont
+  l'état du cœur 0.
+- Contrôle de démarrage `smp::check` : le cœur 0 fait servir un
+  battement puis un vecteur de périphérique au premier autre cœur et
+  vérifie que son étranglement n'a pas bougé. Paniques `smp: another
+  core's tick lifted the throttle of cpu 0`, `smp: a device interrupt
+  on another core touched cpu 0`, `smp: cpu <id> did not serve …`.
+- Trois scénarios, 76 en tout. `irq-line` exige `irq-line: held until
+  ack, signalled once, ready again`. `irq-line-level` (noyau
+  `selftest-isa-level`, lignes ISA programmées sur niveau) exige
+  `irq-line: masked until ack, ready again`. `irq-line-smp4` rejoue
+  `irq-line` sur 4 processeurs. `boot-smp4-kpti` démarre 4 processeurs
+  avec l'isolation des tables forcée, jamais essayée ensemble.
+- Mutations tuées : ligne de niveau jamais masquée (`irq-line-level`
+  échoue sur son compte d'interruptions) ; interruption de périphérique
+  traitée sur un autre cœur comme sur le cœur 0 (`boot-smp4` panique).
+- Relu sans défaut trouvé : objets `IoPorts`, réservation des lignes,
+  mort des descendants d'un superviseur, code d'entrée des autres
+  cœurs, verrou à tickets, lecture de la MADT, `init`, correctif de
+  `screen-fault`. La fenêtre ECAM de la MCFG est dérivable depuis la
+  racine des périphériques depuis le jalon 1.4 et n'a pas changé.
+- Remarques laissées : les ports 0x70, 0x71 et 0x92 ne sont pas dans la
+  liste réservée (seul `init` dérive une plage, d'après le manifeste) ;
+  les registres des IOAPIC s'écrivent sans verrou, ce qui tient tant
+  que seul le cœur 0 reçoit des périphériques (à verrouiller avec les
+  interruptions dirigées).
+
 ## 0.7.3 — 2026-12-13 · screen-fault faute sur tout processeur
 
 - Le scénario `screen-fault` échouait en intégration continue, où il

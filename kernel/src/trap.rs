@@ -422,6 +422,43 @@ pub fn stray_interrupts() -> u64 {
     STRAY.load(Ordering::Relaxed)
 }
 
+/// Interruptions de périphérique reçues par un autre cœur que le cœur 0,
+/// où aucune n'est dirigée avant le jalon 1.8, tâche 6 : closes sans rien
+/// toucher de l'état du cœur 0 (portes, étranglement, IOAPIC).
+static ELSEWHERE: AtomicU64 = AtomicU64::new(0);
+
+/// Interruptions de périphérique reçues hors du cœur 0 depuis le démarrage.
+pub fn interrupts_elsewhere() -> u64 {
+    ELSEWHERE.load(Ordering::Relaxed)
+}
+
+/// Contrôle du démarrage sur plusieurs cœurs, par le cœur 0, interruptions
+/// masquées : `tick` fait servir un battement à un autre cœur, `device`
+/// lui envoie le premier vecteur des périphériques ; tous deux attendent
+/// qu'il l'ait servi. L'étranglement est celui du cœur 0, seul à recevoir
+/// des périphériques : le battement d'un autre cœur ne le lève pas (la
+/// priorité de tâche du cœur 0 resterait levée sans rien pour la baisser,
+/// et la classe du vecteur ne passerait plus), et une interruption de
+/// périphérique reçue ailleurs n'étrangle rien. Sinon, panique.
+pub fn check_other_cores(tick: impl FnOnce(), device: impl FnOnce(u8)) {
+    let v = FIRST_FREE_VECTOR;
+    // Comme `throttle`, sans compter une mise en étranglement.
+    apic::write(basalte_apic::reg::TPR, u32::from(THROTTLE.hold(v)));
+    tick();
+    if !THROTTLE.held(v) {
+        panic!("smp: another core's tick lifted the throttle of cpu 0");
+    }
+    unthrottle_all();
+    let strays = stray_interrupts();
+    device(v);
+    if THROTTLE.held(v) || stray_interrupts() != strays || SERVED.take() != [0; 4] {
+        panic!("smp: a device interrupt on another core touched cpu 0");
+    }
+    if apic::read(basalte_apic::reg::TPR) != 0 {
+        panic!("smp: task priority not restored");
+    }
+}
+
 /// Interruptions reçues sur un vecteur étranger ([`VectorKind::Foreign`] :
 /// 16 à 32, 255 en service), comptées aussi parmi les parasites.
 static FOREIGN: AtomicU64 = AtomicU64::new(0);
@@ -483,7 +520,7 @@ pub fn gate_ack(v: u8) -> bool {
     let signal = GATES.ack(v);
     unthrottle(v);
     if !signal {
-        apic::mask_line(v, false);
+        apic::hold_line(v, false);
     }
     signal
 }
@@ -554,12 +591,27 @@ fn send_to_self(v: u8) {
 /// marqué pour le réveil différé, règle du jalon 1.3 : ni verrou ni
 /// allocation ici). Faux si ce n'est pas une interruption servie ici.
 pub fn interrupt(vector: u8, kind: VectorKind) -> bool {
+    let on_first_cpu = crate::entry::current_cpu() == 0;
     match kind {
         VectorKind::Timer => {
             timer::tick();
             // Un battement : les vecteurs étranglés sont relâchés (encore
             // levés, ils interrompent une fois et le sont de nouveau).
-            unthrottle_all();
+            // L'étranglement est celui du cœur 0 : le battement d'un
+            // autre cœur viderait l'ensemble sans baisser la priorité de
+            // tâche du cœur 0, que plus rien ne baisserait ensuite.
+            if on_first_cpu {
+                unthrottle_all();
+            }
+        }
+        // Aucune interruption de périphérique n'est dirigée vers un autre
+        // cœur (tâche 6 du jalon 1.8) : celle qui y arrive vient d'un
+        // message MSI écrit par un pilote fautif. Comptée et close, sans
+        // toucher aux portes, à l'étranglement ni aux IOAPIC, qui sont
+        // l'état du cœur 0 et se manipulent sans verrou.
+        VectorKind::Device | VectorKind::Foreign if !on_first_cpu => {
+            ELSEWHERE.fetch_add(1, Ordering::Relaxed);
+            apic::end_of_interrupt();
         }
         VectorKind::Spurious => {
             SPURIOUS.fetch_add(1, Ordering::Relaxed);
@@ -568,7 +620,9 @@ pub fn interrupt(vector: u8, kind: VectorKind) -> bool {
             DEVICE.fetch_add(1, Ordering::Relaxed);
             // Avant l'EOI : une source de niveau encore active doit
             // rester silencieuse tant que le pilote ne l'acquitte pas.
-            apic::mask_line(vector, true);
+            // Une ligne sur front n'est pas masquée (un front serait
+            // perdu) : la porte retient le suivant.
+            apic::hold_line(vector, true);
             match GATES.fire(vector) {
                 basalte_msg::Fired::Signal => SERVED.mark(vector),
                 // Relevé sans acquittement : la source est masquée jusqu'à

@@ -555,7 +555,12 @@ pub fn interrupt_create(root: u64, cpu: u64) -> Result<u64, Error> {
 }
 
 /// Réserve une interruption ISA. La broche reste masquée jusqu'à
-/// [`interrupt_bind`], puis de chaque livraison à [`interrupt_ack`].
+/// [`interrupt_bind`]. Une ligne de niveau l'est ensuite de chaque
+/// livraison à [`interrupt_ack`] ; une ligne sur front (clavier, souris)
+/// ne l'est jamais : le front reçu avant l'acquittement est retenu et
+/// signalé par [`interrupt_ack`], une fois. Vider le périphérique après
+/// la liaison (une ligne déjà levée ne produit aucun front), puis à
+/// chaque signal avant d'acquitter.
 pub fn interrupt_create_line(root: u64, irq: u64) -> Result<u64, Error> {
     syscall(Syscall::InterruptCreateLine, [root, irq, 0, 0, 0, 0]).result()
 }

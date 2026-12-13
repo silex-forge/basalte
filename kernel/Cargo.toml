@@ -21,6 +21,11 @@ bench = false
 test-build = []
 # Scénarios de démarrage des autres cœurs et de choix des frères SMT.
 selftest-no-low-memory = ["test-build"]
+# Scénario `irq-line-level` : toute ligne ISA est programmée sur niveau,
+# quoi qu'en dise la MADT. Le contrôleur i8042 tient sa ligne levée tant
+# que son octet n'est pas lu : le chemin des lignes de niveau (masquage
+# de la livraison à l'acquittement) est ainsi exercé par le clavier.
+selftest-isa-level = ["test-build"]
 test-spec-affected = ["test-build"]
 test-spec-immune = ["test-build"]
 # Panique volontaire juste après la bannière (scénario de test `panic`).

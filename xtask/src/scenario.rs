@@ -1250,6 +1250,47 @@ fn driver_scenario(
     }
 }
 
+/// Ce que dit la sonde quand la broche n'a rien laissé passer avant
+/// l'acquittement (ligne de niveau).
+pub const IRQ_LINE_MASKED: &str = "irq-line: masked until ack, ready again";
+/// Ce qu'elle dit quand un front est passé et a été retenu par la porte
+/// (ligne sur front).
+pub const IRQ_LINE_HELD: &str = "irq-line: held until ack, signalled once, ready again";
+
+/// Les deux scénarios de la ligne du clavier : même sonde, même image,
+/// seul le noyau diffère ; chacun exige sa ligne et interdit l'autre.
+fn irq_line_scenario(
+    name: &'static str,
+    purpose: &'static str,
+    kernel_features: &'static [&'static str],
+    said: &'static str,
+    unsaid: &'static str,
+    smp: &'static str,
+) -> Scenario {
+    let mut scenario = Scenario {
+        kernel_features,
+        smp,
+        input: vec![
+            Input::on("irq-line: ready", "\x01csendkey a 150\r\x01c"),
+            Input::on(said, "\x01csendkey b 150\r\x01c"),
+        ],
+        forbids_before_input: &[("irq-line: ready again", 0), ("irq-line: IRQ 1 and 12", 1)],
+        ..driver_scenario(
+            name,
+            purpose,
+            KernelImage::IrqLine,
+            &[
+                START_CAPS_NONE_KEPT,
+                "irq-line: ready",
+                said,
+                "irq-line: IRQ 1 and 12 released",
+            ],
+        )
+    };
+    scenario.forbids.push(unsaid);
+    scenario
+}
+
 fn fault_scenario(
     name: &'static str,
     purpose: &'static str,
@@ -1652,6 +1693,25 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
         s.forbids.push(SMP_NOT_STARTED);
         all.push(s);
     }
+    // Isolation des tables forcée : pages d'entrée, GDT et piles de
+    // secours de chaque processeur dans la vue utilisateur commune.
+    let mut kpti = Scenario {
+        name: "boot-smp4-kpti",
+        purpose: "démarrage complet sur 4 processeurs avec l'isolation des tables forcée : la vue utilisateur porte les pages d'entrée de chaque processeur et passe son contrôle",
+        kernel_features: &["test-kpti-on"],
+        smp: "4",
+        ..all[0].clone()
+    };
+    for e in &mut kpti.expects {
+        if *e == contains(SMP_ONE) {
+            *e = contains("smp: 4 cpus online, tsc skew < ");
+        }
+    }
+    // La ligne `cpu: kpti on (` précède des attentes ordonnées de `boot` :
+    // son contraire est interdit.
+    kpti.forbids.push("cpu: kpti off");
+    kpti.forbids.push(SMP_NOT_STARTED);
+    all.push(kpti);
     all.push(Scenario {
         name: "no-trampoline",
         purpose: "aucune page basse pour le code d'entrée des autres processeurs : le noyau le dit et reste sur un seul",
@@ -2990,30 +3050,30 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
                 "ioports: 1 ms delay, best ",
             ],
         ),
-        Scenario {
-            input: vec![
-                Input::on("irq-line: ready", "\x01csendkey a 150\r\x01c"),
-                Input::on(
-                    "irq-line: masked until ack, ready again",
-                    "\x01csendkey b 150\r\x01c",
-                ),
-            ],
-            forbids_before_input: &[
-                ("irq-line: masked until ack", 0),
-                ("irq-line: two interrupts", 1),
-            ],
-            ..driver_scenario(
-                "irq-line",
-                "IRQ 1 masquée de chaque livraison à son acquittement, broches 1 et 12 exclusives puis réutilisables",
-                KernelImage::IrqLine,
-                &[
-                    START_CAPS_NONE_KEPT,
-                    "irq-line: ready",
-                    "irq-line: masked until ack, ready again",
-                    "irq-line: two interrupts, IRQ 1 and 12 released",
-                ],
-            )
-        },
+        irq_line_scenario(
+            "irq-line",
+            "IRQ 1 sur front jamais masquée : un front reçu avant l'acquittement est retenu par la porte puis signalé une fois, aucun n'est perdu ; broches 1 et 12 exclusives puis réutilisables",
+            &[],
+            IRQ_LINE_HELD,
+            IRQ_LINE_MASKED,
+            "",
+        ),
+        irq_line_scenario(
+            "irq-line-smp4",
+            "comme irq-line sur 4 processeurs : le front retenu étrangle le vecteur sur le cœur 0, les battements des autres cœurs ne lèvent pas cet étranglement à sa place, et la touche suivante est reçue",
+            &[],
+            IRQ_LINE_HELD,
+            IRQ_LINE_MASKED,
+            "4",
+        ),
+        irq_line_scenario(
+            "irq-line-level",
+            "noyau de test qui programme les lignes ISA sur niveau : IRQ 1 masquée de chaque livraison à son acquittement, rien ne passe entre les deux",
+            &["selftest-isa-level"],
+            IRQ_LINE_MASKED,
+            IRQ_LINE_HELD,
+            "",
+        ),
         Scenario {
             input: vec![Input::on("keyboard: ready", "\x01csendkey x 150\r\x01c")],
             forbids_before_input: &[("keyboard: x pressed", 0)],
@@ -4129,7 +4189,7 @@ mod tests {
     fn the_whole_suite_builds_each_distinct_variant_once() {
         let all = variants(&scenarios("1.2.3"));
         let count = |package| all.iter().filter(|v| v.package == package).count();
-        assert_eq!(count(Package::Kernel), 45);
+        assert_eq!(count(Package::Kernel), 46);
         assert_eq!(count(Package::Boot), 6);
     }
 
@@ -4207,10 +4267,13 @@ mod tests {
                 "supervisor-death",
                 "ioports",
                 "irq-line",
+                "irq-line-smp4",
+                "irq-line-level",
                 "keyboard-probe",
                 "dist-checks",
                 "boot-smp4",
                 "boot-smp8",
+                "boot-smp4-kpti",
                 "no-trampoline",
             ]
         );

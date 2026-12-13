@@ -12,7 +12,7 @@ pilotes de distribution relèvent de Quartz.
 | QB-12, interface pour les autres dépôts | `basalte-abi`, `basalte-sys`, `ABI_REVISION` depuis 0.6.26. Les ajouts conservent les numéros existants. | table figée des appels et des droits |
 | QB-3, QB-4, écran | Le service reçoit la géométrie du tampon dans son bloc de départ. Le noyau ne reprend l'écran qu'en cas de panique ou à la fin d'`init`. | `dist-boot`, `screen-panic-late` |
 | QB-5, supervision | Le même `init` démarre l'archive et les scénarios depuis 0.7.0. | `services`, `restart-limit`, `start-failed` |
-| QB-2, IRQ 1 et 12 | Les redirections ISA, la polarité et le déclenchement viennent de la MADT. La broche est réservée masquée, démasquée à la liaison puis masquée entre la livraison et l'acquittement. | `irq-line` et tests des bibliothèques ACPI, APIC et capacités |
+| QB-2, IRQ 1 et 12 | Les redirections ISA, la polarité et le déclenchement viennent de la MADT. La broche est réservée masquée et démasquée à la liaison. Une ligne de niveau est masquée entre la livraison et l'acquittement ; une ligne sur front ne l'est pas (0.7.4), le front est retenu par la porte et signalé à l'acquittement. | `irq-line`, `irq-line-level`, `irq-line-smp4` et tests des bibliothèques ACPI, APIC et capacités |
 | QB-1, ports bornés | Objet 7 `IoPorts`, racine d'indice 9, dérivation de plages et accès par octet. | `ioports`, `keyboard-probe` |
 | QB-10, attente courte | `basalte_sys::spin_delay(ns)` est préemptible et consomme le budget du fil. La demande est limitée à 2 ms. | `ioports` mesure huit attentes de 1 ms et exige que la meilleure reste sous un battement de 10 ms. |
 | QB-9, mort des descendants | `init` crée chaque service avec le bit `PROCESS_SUPERVISOR`. Une sortie, une faute ou la fin du dernier fil entraîne la mort des descendants. Les autres processus gardent le rattachement au grand-parent. | `supervisor-death` et tests du démontage |
@@ -43,12 +43,22 @@ bande `app`. Le service de vérification des réservations déclare
 ## Épreuves
 
 ```sh
-cargo xtask test ioports irq-line keyboard-probe supervisor-death
+cargo xtask test ioports irq-line irq-line-level irq-line-smp4 keyboard-probe supervisor-death
 ```
 
-- Sans masquage de l'entrée avant la fin d'interruption, le relâchement
-  incrémente le compteur matériel pendant que le pilote diffère
-  l'acquittement. La sonde écrit `i8042: FAILED not masked`.
+- Ligne de niveau (`irq-line-level`, noyau `selftest-isa-level`) : sans
+  masquage de l'entrée avant la fin d'interruption, la ligne encore
+  levée interrompt pendant que le pilote diffère l'acquittement. La
+  sonde écrit `i8042: FAILED interrupt count after the break`.
+- Ligne sur front (`irq-line`) : jusqu'à 0.7.3 elle était masquée de
+  même, et un octet arrivé avant l'acquittement ne produisait aucune
+  interruption, ni alors ni plus tard, le contrôleur tenant sa ligne
+  levée. Le scénario exige l'interruption retenue et son signal à
+  l'acquittement, et interdit la ligne `masked until ack`.
+- Sur 4 processeurs (`irq-line-smp4`, et le contrôle `smp::check` de
+  chaque démarrage) : jusqu'à 0.7.3 le battement d'un autre cœur levait
+  l'étranglement à la place du cœur 0, dont la priorité de tâche restait
+  levée ; la touche suivante n'arrivait plus.
 - Sans démasquage à la liaison, le service ne reçoit pas l'appui dans le
   délai de deux secondes. L'appui et le relâchement de la touche x doivent
   donner 0x2D et 0xAD.
