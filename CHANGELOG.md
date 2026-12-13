@@ -6,6 +6,22 @@
 > variables `SILEX_*` et l'archive `silex-<version>-esp.tar.gz`, devenues
 > `basalte-*`, `BASALTE_*` et `basalte-<version>-esp.tar.gz`.
 
+## 0.7.3 — 2026-12-13 · screen-fault faute sur tout processeur
+
+- Le scénario `screen-fault` échouait en intégration continue, où il
+  tournait pour la première fois (0.6.29 à 0.7.2 poussées ensemble) :
+  le noyau de test plaçait le tampon d'écran à 2^51 et comptait sur un
+  bit réservé. Sur un processeur à 52 bits d'adresse physique (AMD EPYC
+  de la CI) ce bit est valide, aucune faute ne venait et le noyau
+  poursuivait son démarrage jusqu'au délai. Il passait en local, sur 46
+  bits.
+- Le noyau de test projette désormais la fenêtre de l'écran en lecture
+  seule : la première écriture d'un point est une faute de protection,
+  quelle que soit la largeur d'adresse. Le tampon garde son adresse
+  réelle ; `is_addressable` n'a plus d'exception de test.
+- Le noyau ordinaire ne change pas. Vérifié avec et sans KVM en local ;
+  la preuve sur 52 bits est le passage en CI.
+
 ## 0.7.2 — 2026-12-13 · Les autres cœurs démarrent, jalon 1.8 (tâches 1 et 2)
 
 - Le noyau démarre tous les processeurs annoncés par la MADT (64 au

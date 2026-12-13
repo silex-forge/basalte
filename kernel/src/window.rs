@@ -35,6 +35,16 @@ const ENTRIES: usize = 512;
 
 const PRESENT: u64 = 1 << 0;
 const WRITABLE: u64 = 1 << 1;
+/// Droit d'écriture des pages de l'écran. Le noyau du scénario
+/// `screen-fault` les projette en lecture seule : la première écriture
+/// d'un point faute, quelle que soit la largeur d'adresse physique du
+/// processeur (jusqu'à 0.7.2 la faute venait du bit 51 de l'adresse,
+/// qui n'est pas réservé sur un processeur à 52 bits).
+const SCREEN_WRITE: u64 = if cfg!(feature = "selftest-screen-fault") {
+    0
+} else {
+    WRITABLE
+};
 const LARGE: u64 = 1 << 7;
 const NO_EXECUTE: u64 = 1 << 63;
 const ADDRESS: u64 = 0x000F_FFFF_FFFF_F000;
@@ -86,14 +96,7 @@ pub enum WindowError {
 /// Vrai si `[phys, phys + bytes)` tient sous la largeur d'adresse physique
 /// du processeur : au-delà, une entrée porterait des bits réservés et la
 /// première écriture fauterait.
-///
-/// Avec la fonctionnalité `selftest-screen-fault`, toute plage est dite
-/// adressable : seule cette décision change, pour que le scénario
-/// `screen-fault` obtienne la faute qu'elle évite.
 fn is_addressable(phys: u64, bytes: u64) -> bool {
-    if cfg!(feature = "selftest-screen-fault") {
-        return phys.checked_add(bytes).is_some();
-    }
     let bits = if cpu::cpuid(0x8000_0000).eax >= 0x8000_0008 {
         cpu::cpuid(0x8000_0008).eax & 0xFF
     } else {
@@ -161,7 +164,7 @@ pub fn map_large(phys: u64, bytes: u64) -> Result<u64, WindowError> {
         // Une entrée déjà posée reçoit la même valeur.
         SCREEN_DIRECTORY.set(
             page,
-            (first + page as u64 * LARGE_PAGE) | PRESENT | WRITABLE | LARGE | NO_EXECUTE,
+            (first + page as u64 * LARGE_PAGE) | PRESENT | SCREEN_WRITE | LARGE | NO_EXECUTE,
         );
     }
     hook(&mut tables(), SCREEN_SLOT, &SCREEN_DIRECTORY)?;

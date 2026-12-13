@@ -105,10 +105,9 @@ selftest-bad-pixel-format = ["test-build"]
 # Scénario `no-framebuffer` : avant toute vérification, le noyau de test
 # efface le tampon d'écran du `BootInfo` reçu (chargeur sans GOP).
 selftest-no-framebuffer = ["test-build"]
-# Scénario `screen-fault` : avant toute vérification, le noyau de test
-# place le tampon d'écran du `BootInfo` reçu au-delà des adresses
-# physiques du processeur, et la fenêtre de l'écran ne refuse pas cette
-# adresse : la première écriture d'un point faute (bit réservé).
+# Scénario `screen-fault` : le noyau de test projette la fenêtre de
+# l'écran en lecture seule : la première écriture d'un point faute, sur
+# tout processeur.
 selftest-screen-fault = ["test-build"]
 # Scénario `no-tick` : le noyau de test masque l'entrée de la minuterie de
 # l'APIC local pendant le contrôle de démarrage : aucun battement n'est

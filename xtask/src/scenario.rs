@@ -2537,7 +2537,7 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
         },
         Scenario {
             name: "screen-fault",
-            purpose: "tampon d'écran dont la première écriture faute (adresse au-delà des adresses physiques du processeur) : la faute est décrite par une panique écrite au journal avant de toucher l'écran, la seconde faute, pendant le dessin de la panique, fait abandonner l'écran, et le noyau s'arrête au lieu de se figer",
+            purpose: "tampon d'écran dont la première écriture faute (fenêtre projetée en lecture seule) : la faute est décrite par une panique écrite au journal avant de toucher l'écran, la seconde faute, pendant le dessin de la panique, fait abandonner l'écran, et le noyau s'arrête au lieu de se figer",
             kernel_features: &["selftest-screen-fault"],
             boot_features: &[],
             kernel_image: KernelImage::Built,

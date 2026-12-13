@@ -88,7 +88,6 @@ pub extern "sysv64" fn _start(boot_info: *const BootInfo) -> ! {
     #[cfg(any(
         feature = "selftest-bad-pixel-format",
         feature = "selftest-no-framebuffer",
-        feature = "selftest-screen-fault",
         feature = "selftest-diagnostic"
     ))]
     selftest::spoil_boot_info(boot_info);
