@@ -6,6 +6,16 @@
 > variables `SILEX_*` et l'archive `silex-<version>-esp.tar.gz`, devenues
 > `basalte-*`, `BASALTE_*` et `basalte-<version>-esp.tar.gz`.
 
+## 0.7.11 — 2026-12-13 · « Des jalons à l'écran dès la première instruction »
+
+- **Contexte : un gel non expliqué.** Sur un portable réel (trois essais, noyaux 0.6.22, 0.6.29 puis 0.7.9), l'écran reste indéfiniment sur la dernière ligne du chargeur, sans une ligne du noyau ni redémarrage. Deuxième enquête, **sans cause trouvée** : la piste d'un tampon d'image au-dessus de 4 Gio (celui de la machine est à `0x40_0000_0000`) est **réfutée sous QEMU** — avec un tampon annoncé à cette adresse, le noyau projette sa fenêtre sur la bonne adresse physique (`gva2gpa`), ne faute pas et démarre, sous KVM comme en émulation. Cette version ne corrige donc aucune cause : elle fait dire au noyau, à l'écran, qu'il a été atteint.
+- **Jalons du noyau** (`kernel/src/marks.rs`, `basalte_boot_info::handoff`) : le chargeur (Galet 0.4.2) projette désormais le tampon d'image dans les tables du noyau (bit 4 de `BootInfo::flags`, `BOOT_INFO_SCREEN_MAPPED`, fenêtre à `SCREEN_WINDOW_BASE` = `0xFFFF_FFFE_8000_0000`) et laisse cinq pavés de couleur en bas à droite de l'écran. Le noyau peint les siens à la suite, par cette fenêtre, sans rien projeter : **cyan** à l'entrée de `_start`, avant `trap::load` ; **vert** une fois GDT, TSS et IDT chargés ; **bleu** après l'ouverture de l'écran par la console, en démarrage de diagnostic seulement. Le dernier pavé visible situe un gel.
+- **`start: handoff marks: <n> of 7 visible`** : après la bannière, le noyau relit à l'écran le point central des sept premiers pavés et le dit au journal.
+- **Contrat de démarrage** : ajout compatible, version 11 inchangée. Un noyau plus ancien ignore le bit ; sans le bit, ce noyau ne peint ni ne relit rien. La console garde sa propre fenêtre (`window::map_large`).
+- **Chargeur épinglé : Galet 0.4.2** (`galet.rev`), au lieu d'une révision d'avant son menu graphique. Les scénarios éprouvent enfin le chargeur réellement livré (sortie des services de démarrage par Galet, région du journal préservé, diagnostic). Un seul ajustement, côté Galet : la carte tronquée de `selftest-truncate` porte 8 régions au lieu de 4.
+- **Banc de test** : scénario `handoff-marks` (vu rouge avant le code, `7 of 7 visible` après) ; scénario `screen-high` (tampon annoncé à 256 Gio : écran projeté à `0x4000000000`, pas de faute, `init` atteint). 84 scénarios, tous verts ; 57 variantes.
+- **Non prouvé** : rien de ceci n'a été vu sur matériel réel ; la cause du gel reste inconnue. Constat de l'enquête : avec une image de démarrage dont `init` ne se met jamais au repos (un bureau), un démarrage de diagnostic réussi ne redémarre pas la machine — un écran figé sans redémarrage ne prouve donc pas que le noyau est arrêté.
+
 ## 0.7.10 — 2026-12-13 · « Le bloc de départ liste les capacités »
 
 Demande B-4 de l'assemblage du premier bureau : les poignées d'un service

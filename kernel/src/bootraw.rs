@@ -7,8 +7,8 @@
 use core::sync::atomic::{AtomicU64, Ordering};
 
 use basalte_boot_info::{
-    BOOT_INFO_DIAGNOSTIC, BootInfo, MemoryRegion, are_valid_regions, is_boot_info_address,
-    is_valid_header,
+    BOOT_INFO_DIAGNOSTIC, BOOT_INFO_SCREEN_MAPPED, BootInfo, MemoryRegion, are_valid_regions,
+    is_boot_info_address, is_valid_header,
 };
 
 use crate::{physmap, takeover};
@@ -62,6 +62,15 @@ pub fn framebuffer() -> Option<(u64, u32, u32, u32, u32)> {
             (&raw const (*fb).format).cast::<u32>().read(),
         ))
     }
+}
+
+/// Vrai si le chargeur a projeté le tampon d'image dans les tables du
+/// noyau (`BOOT_INFO_SCREEN_MAPPED`) ; faux sans contrat lisible.
+pub fn screen_is_mapped() -> bool {
+    checked().is_some_and(|ptr| {
+        // SAFETY: voir `checked` ; lecture brute d'un entier.
+        unsafe { (&raw const (*ptr).flags).read() & BOOT_INFO_SCREEN_MAPPED != 0 }
+    })
 }
 
 /// Vrai si le contrat gardé demande un démarrage de diagnostic.

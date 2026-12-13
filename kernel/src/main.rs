@@ -30,6 +30,7 @@ mod features;
 mod frames;
 mod heap;
 mod layout;
+mod marks;
 mod objects;
 mod pcid;
 mod physmap;
@@ -52,6 +53,7 @@ use core::panic::PanicInfo;
 use core::sync::atomic::{AtomicU32, Ordering};
 
 use basalte_apic::{CHECK_HZ, CHECKED_TICKS, TICK_HZ};
+use basalte_boot_info::handoff::{MARK_KERNEL_ENTERED, MARK_KERNEL_SCREEN, MARK_KERNEL_TRAPS};
 use basalte_boot_info::{
     BootInfo, MemoryRegion, NonRamCheck, are_valid_regions, has_overlapping_usable,
     is_boot_info_address, is_valid_header, is_valid_phys_offset, is_valid_pixel_format,
@@ -65,8 +67,12 @@ const BYTES_PER_MIB: u64 = 1024 * 1024;
 /// (adresse de retour nulle empilée, comme après un `call`), interruptions
 /// coupées et NX actif.
 ///
-/// Bavard au plus tôt, pour une machine sans port série : les tables du
-/// noyau d'abord (GDT, TSS, IDT — dès lors toute exception est décrite
+/// Bavard au plus tôt, pour une machine sans port série : un pavé de
+/// couleur à l'écran dès l'entrée, par la fenêtre du tampon d'image que
+/// le chargeur a posée (module `marks` : rien à projeter), un autre une
+/// fois les tables chargées, un dernier après l'ouverture de l'écran en
+/// démarrage de diagnostic ; les
+/// tables du noyau d'abord (GDT, TSS, IDT — dès lors toute exception est décrite
 /// par une panique, au lieu de tomber dans les gestionnaires du
 /// micrologiciel, qui figent la machine sans un mot), puis la bannière,
 /// l'écran et la région du journal préservé, ouverts par lecture brute du
@@ -85,6 +91,9 @@ pub extern "sysv64" fn _start(boot_info: *const BootInfo) -> ! {
     // processeur refusé, y cherchera l'écran, la région du journal et le
     // mode de diagnostic.
     bootraw::remember(boot_info);
+    // Première marque à l'écran, par la fenêtre que le chargeur a posée :
+    // le noyau est entré.
+    marks::paint(MARK_KERNEL_ENTERED);
     #[cfg(any(
         feature = "selftest-bad-pixel-format",
         feature = "selftest-no-framebuffer",
@@ -92,8 +101,15 @@ pub extern "sysv64" fn _start(boot_info: *const BootInfo) -> ! {
     ))]
     selftest::spoil_boot_info(boot_info);
     trap::load();
+    marks::paint(MARK_KERNEL_TRAPS);
     println!("silex {}", env!("CARGO_PKG_VERSION"));
+    marks::report();
     console::open_screen_early();
+    // Peint après le texte, en diagnostic seulement (il recouvre un coin
+    // du texte) : seul ce pavé reste, en bas à droite.
+    if bootraw::is_diagnostic() {
+        marks::paint(MARK_KERNEL_SCREEN);
+    }
     // La région du journal préservé, si le chargeur en a réservé une,
     // reçoit ce qui a déjà été dit : sans allocateur, donc dès maintenant.
     #[cfg(not(feature = "selftest-dmesg"))]

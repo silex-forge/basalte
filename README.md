@@ -22,7 +22,7 @@ bureau, réseau) sont décrites dans le dépôt Silex, `docs/design/`. Le
 système démarré reste nommé Silex : menu de démarrage, dossier `\silex\`
 de la partition EFI, bannière du noyau sur le port série.
 
-**État : 0.7.10 — supervision, premiers pilotes, autres cœurs démarrés.** Le noyau démarre sous UEFI,
+**État : 0.7.11 — supervision, premiers pilotes, autres cœurs démarrés.** Le noyau démarre sous UEFI,
 isole les processus, borne leurs ressources et livre messages, capacités
 et interruptions. Le premier processus, `init`, lit un manifeste compilé,
 lance les services et les surveille. Un service peut tomber puis repartir
@@ -183,9 +183,17 @@ faudra le remappage des interruptions (IOMMU), prévu avec les pilotes.
   active préemptible de 2 ms au plus par demande.
 - **Vérification automatique** : `cargo xtask check` enchaîne formatage,
   clippy, tests sur l'hôte, vérification du manuel, Miri et
-  82 scénarios QEMU qui démarrent réellement le noyau et lisent sa sortie
+  84 scénarios QEMU qui démarrent réellement le noyau et lisent sa sortie
   série ; quatre capturent aussi l'écran et le relisent avec la police du
-  noyau. Le chargeur Galet est épinglé par `galet.rev`.
+  noyau. Le chargeur Galet est épinglé par `galet.rev` (0.4.2).
+- **Jalons du passage de relais** (0.7.11) : le chargeur projette le
+  tampon d'image dans les tables du noyau et laisse cinq pavés de couleur
+  en bas à droite de l'écran ; le noyau peint les siens à la suite dès sa
+  première instruction (cyan : entré ; vert : GDT et IDT en place ; bleu,
+  en diagnostic : écran ouvert), sans rien projeter. Sur une machine sans
+  port série dont l'écran reste figé, le dernier pavé dit où. **Jamais vu
+  sur matériel réel** : le gel observé sur un portable après la dernière
+  ligne du chargeur n'est ni reproduit ni expliqué.
 - **Archive de la partition de démarrage** (`cargo xtask dist`),
   reproductible octet pour octet.
 
@@ -225,7 +233,8 @@ cargo xtask dist     # archive de la partition EFI dans target/dist/
 
 `cargo xtask run` affiche la sortie série dans le terminal. Voici la sortie
 réelle du scénario `boot` sous KVM (machine virtuelle neuve, sans autre
-système, donc sans le menu de Galet ; le nombre de Mio dépend de la version d'OVMF,
+système : le menu graphique de Galet, à l'écran, démarre Silex à la fin de son
+compte à rebours ; le nombre de Mio dépend de la version d'OVMF,
 les lignes `cpu:` et `spec:` du processeur) : deux lignes du
 micrologiciel, la ligne du chargeur qui annonce un noyau de test, les
 lignes du noyau, dont la bannière du système, puis `init: started`, les
@@ -235,10 +244,21 @@ passed` quand elles ont fini avec le code 0, et les bilans du noyau :
 ```text
 BdsDxe: loading Boot0002 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
 BdsDxe: starting Boot0002 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
+dmesg: no previous kernel log
+Démarrage de Silex...
+boot: screen: 1280x800 BGR at 0x80000000
+boot: reading \silex\kernel.elf
 boot: test kernel
-silex 0.7.10
+boot: loading the kernel (470816 bytes)
+boot: reading \silex\boot.img
+boot: mapping memory
+boot: memory map: 124 entries, 6 RAM ranges (limit 256)
+boot: measuring the clock
+boot: leaving the firmware, starting the kernel
+silex 0.7.11
+start: handoff marks: 7 of 7 visible
 screen: 1280x800, 106 columns by 50 rows, kernel lines until init starts (buffer at 0x80000000)
-dmesg: not preserved (no region from the loader)
+dmesg: preserved in a 64 KiB region kept by the loader
 start: dropping the firmware's lower half
 start: checking the processor
 start: reading the boot contract

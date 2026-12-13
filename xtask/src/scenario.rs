@@ -2693,6 +2693,66 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
             wall: None,
         },
         Scenario {
+            name: "handoff-marks",
+            purpose: "jalons du passage de relais : le chargeur a projeté le tampon d'image dans les tables du noyau et y a peint ses cinq pavés, le noyau peint les deux siens par cette fenêtre dès son entrée, avant d'avoir projeté quoi que ce soit, puis relit les sept à l'écran",
+            kernel_features: &[],
+            boot_features: &[],
+            kernel_image: KernelImage::Built,
+            expects: vec![
+                contains(&format!("silex {version}")),
+                contains("start: handoff marks: 7 of 7 visible"),
+                Expect::AllOf(vec!["screen: ".to_string(), "(buffer at 0x".to_string()]),
+                contains("init: all checks passed"),
+            ],
+            exit_code: Some(EXIT_SUCCESS),
+            forbids_before_input: &[],
+            forbids: vec!["panic:", "FAILED", "screen: none"],
+            input: vec![],
+            max_count: &[],
+            memory_mib: MEMORY_MIB,
+            cpu_flags: &[],
+            smp: "",
+            devices: &[],
+            slow: false,
+            serial: false,
+            timeout: None,
+            screen: None,
+            wall: None,
+        },
+        Scenario {
+            name: "screen-high",
+            purpose: "tampon d'image annoncé à 256 Gio, au-dessus de toute la mémoire vive, comme celui d'un processeur graphique intégré (QEMU n'y a rien : les points se perdent) : le noyau projette l'écran à cette adresse, ne faute pas et démarre jusqu'à init ; aucun jalon n'est relu, et la sonde de l'écran cédé ne relit pas son point",
+            kernel_features: &[],
+            boot_features: &["selftest-high-framebuffer"],
+            kernel_image: KernelImage::Built,
+            expects: vec![
+                contains("start: handoff marks: 0 of 7 visible"),
+                Expect::AllOf(vec![
+                    "screen: ".to_string(),
+                    "(buffer at 0x4000000000)".to_string(),
+                ]),
+                contains("paging: lower half unmapped"),
+                contains("user: init entered"),
+                // Rien derrière l'adresse : la sonde qui relit un point
+                // écrit par le tampon cédé le dit, et elle seule.
+                contains("framebuffer-rw: FAILED (pixel)"),
+            ],
+            exit_code: None,
+            forbids_before_input: &[],
+            forbids: vec!["panic:", "screen: none"],
+            input: vec![],
+            max_count: &[],
+            memory_mib: MEMORY_MIB,
+            cpu_flags: &[],
+            smp: "",
+            devices: &[],
+            slow: false,
+            serial: false,
+            timeout: None,
+            screen: None,
+            wall: None,
+        },
+        Scenario {
             name: "screen-fault",
             purpose: "tampon d'écran dont la première écriture faute (fenêtre projetée en lecture seule) : la faute est décrite par une panique écrite au journal avant de toucher l'écran, la seconde faute, pendant le dessin de la panique, fait abandonner l'écran, et le noyau s'arrête au lieu de se figer",
             kernel_features: &["selftest-screen-fault"],
@@ -4343,7 +4403,7 @@ mod tests {
         let all = variants(&scenarios("1.2.3"));
         let count = |package| all.iter().filter(|v| v.package == package).count();
         assert_eq!(count(Package::Kernel), 48);
-        assert_eq!(count(Package::Boot), 6);
+        assert_eq!(count(Package::Boot), 7);
     }
 
     #[test]
@@ -4399,6 +4459,8 @@ mod tests {
                 "bad-pixel-format",
                 "no-framebuffer",
                 "early-trace",
+                "handoff-marks",
+                "screen-high",
                 "screen-fault",
                 "no-tick",
                 "diag-panic",
@@ -4730,6 +4792,7 @@ mod tests {
                 "acpi-reserved" => &["selftest-acpi-reserved"],
                 "bootimg-over-bootinfo" => &["selftest-bootimg-over-bootinfo"],
                 "bootimg-over-tables" => &["selftest-bootimg-over-tables"],
+                "screen-high" => &["selftest-high-framebuffer"],
                 _ => &[],
             };
             assert_eq!(s.boot_features, expected, "{}", s.name);

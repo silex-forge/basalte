@@ -5,6 +5,9 @@
 use basalte_arch::PAGE_SIZE;
 
 pub mod dmesg;
+pub mod handoff;
+
+pub use handoff::BOOT_INFO_SCREEN_MAPPED;
 
 /// Signature de `BootInfo` : « SILEX_BI ».
 pub const BOOT_INFO_MAGIC: u64 = 0x5349_4C45_585F_4249;
@@ -15,7 +18,9 @@ pub const BOOT_INFO_MAGIC: u64 = 0x5349_4C45_585F_4249;
 /// de démarrage, heure UTC et TSC du même instant. 11 (0.6.15) : journal du
 /// noyau préservé — région `MemoryKind::PreservedLog` (format : module
 /// [`dmesg`]) et drapeau [`BOOT_INFO_DIAGNOSTIC`] ; disposition de
-/// `BootInfo` inchangée.
+/// `BootInfo` inchangée. Ajout sans changement de version (0.7.11) :
+/// drapeau [`BOOT_INFO_SCREEN_MAPPED`], qu'un noyau plus ancien ignore et
+/// qu'un chargeur plus ancien ne pose pas.
 pub const BOOT_INFO_VERSION: u32 = 11;
 /// Bit 0 de `BootInfo::flags` : la carte du firmware avait plus d'entrées
 /// que la place réservée, ou le rognage des régions `Usable` a perdu une
@@ -34,8 +39,11 @@ pub const BOOT_INFO_UNMAPPED_RESERVED: u32 = 1 << 1;
 /// automatique.
 pub const BOOT_INFO_DIAGNOSTIC: u32 = 1 << 3;
 /// Bits définis de `BootInfo::flags` ; les autres sont à zéro.
-pub const BOOT_INFO_FLAGS: u32 =
-    BOOT_INFO_TRUNCATED | BOOT_INFO_UNMAPPED_RESERVED | BOOT_INFO_UTC | BOOT_INFO_DIAGNOSTIC;
+pub const BOOT_INFO_FLAGS: u32 = BOOT_INFO_TRUNCATED
+    | BOOT_INFO_UNMAPPED_RESERVED
+    | BOOT_INFO_UTC
+    | BOOT_INFO_DIAGNOSTIC
+    | BOOT_INFO_SCREEN_MAPPED;
 /// Adresse virtuelle de base du noyau.
 pub const KERNEL_BASE: u64 = 0xFFFF_FFFF_8000_0000;
 /// Début de la projection de la mémoire vive : l'adresse physique `p` d'une
@@ -1157,7 +1165,7 @@ mod tests {
     #[test]
     fn the_diagnostic_flag_is_bit_three_and_set_by_the_loader_alone() {
         assert_eq!(BOOT_INFO_DIAGNOSTIC, 8);
-        assert_eq!(BOOT_INFO_FLAGS, 0b1111);
+        assert_eq!(BOOT_INFO_FLAGS, 0b1_1111);
         let mut bi = info(BOOT_INFO_MAGIC, BOOT_INFO_VERSION);
         assert!(!bi.is_diagnostic());
         bi.flags = boot_flags(true, true) | BOOT_INFO_UTC;
