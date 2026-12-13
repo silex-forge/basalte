@@ -239,7 +239,46 @@ fn lines() {
         b"unmasked after close",
     );
     check(handle_close(reserve(1)).is_ok(), b"reuse keyboard");
+    raised_before_bind();
     say(b"irq-line: IRQ 1 and 12 released\n");
+}
+
+/// Une ligne déjà levée au moment de la liaison : une touche arrive quand
+/// personne ne tient IRQ 1 (broche masquée), son octet attend dans le
+/// contrôleur, qui garde la ligne levée. Le pilote se lie ensuite. Deux
+/// issues, dites chacune par sa ligne : la liaison signale aussitôt
+/// (ligne de niveau, ou front gardé par le contrôleur d'interruptions),
+/// ou rien ne vient tant que le contrôleur n'est pas vidé — pas même pour
+/// l'octet du relâchement, qui ne produit aucun front nouveau. Dans les
+/// deux cas, un pilote qui vide son périphérique après s'être lié reçoit
+/// la suite ; c'est la règle écrite au manuel.
+fn raised_before_bind() {
+    say(b"irq-line: unbound, a key is expected\n");
+    until(OUTPUT_FULL, OUTPUT_FULL);
+    let line = reserve(1);
+    let n = notification_create().unwrap_or_else(|_| fail(b"notification"));
+    check(interrupt_bind(line, n, 8).is_ok(), b"bind");
+    // Plus long que l'appui (150 ms) : le relâchement est parti aussi.
+    match wait(n, now() + 400_000_000) {
+        Ok(8) => {
+            check(read() == 0x2E, b"scan code of the early key");
+            ack(line);
+            say(b"irq-line: raised before bind, signalled at bind\n");
+        }
+        Err(Error::TimedOut) => {
+            check(read() == 0x2E, b"scan code of the early key");
+            say(b"irq-line: raised before bind, silent until drained\n");
+        }
+        _ => fail(b"wait after a late bind"),
+    }
+    next(n, 0xAE);
+    ack(line);
+    say(b"irq-line: drained, waiting for the next key\n");
+    next(n, 0x20);
+    ack(line);
+    next(n, 0xA0);
+    ack(line);
+    check(handle_close(line).is_ok(), b"release keyboard again");
 }
 
 fn keyboard() {

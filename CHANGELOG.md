@@ -6,6 +6,32 @@
 > variables `SILEX_*` et l'archive `silex-<version>-esp.tar.gz`, devenues
 > `basalte-*`, `BASALTE_*` et `basalte-<version>-esp.tar.gz`.
 
+## 0.7.15 — 2026-12-13 · « Une ligne déjà levée, un écran qui se passe »
+
+- **Scénario dû : ligne ISA déjà levée à la liaison.** Les scénarios
+  `irq-line`, `irq-line-smp4` et `irq-line-level` reçoivent une troisième
+  touche quand personne ne tient IRQ 1, puis la sonde réserve la ligne et
+  se lie. Sur front : rien n'est signalé pendant 400 ms, relâchement
+  compris (`irq-line: raised before bind, silent until drained`) ; la
+  lecture de l'octet en attente fait venir l'interruption du suivant. Sur
+  niveau : la liaison signale aussitôt (`… signalled at bind`). Une
+  quatrième touche est ensuite reçue par interruption. Le noyau ne change
+  pas : c'est la règle déjà écrite au manuel (un pilote vide son
+  périphérique après s'être lié), désormais éprouvée, sous KVM et en
+  émulation. Mutation vue rouge : sans la remise à neuf de la porte à la
+  liaison.
+- **Le tampon d'écran se passe par message** (demande QB-15) : la poignée
+  de l'indice 4 d'`init` porte `TRANSFER` en plus de `READ`, `WRITE`, `MAP`
+  et `DUPLICATE`, et le service qui déclare `framebuffer` la reçoit avec.
+  Un pilote d'écran peut la donner à un compositeur ; qui tient le tampon
+  décide de qui le reçoit. Essai de `basalte-cap` : un double part dans
+  une réponse, le receveur le projette et l'écrit, l'émetteur ne le tient
+  plus (vu rouge sans le droit). Sous QEMU : `framebuffer-rw` (scénario
+  `boot`) et `caps-probe` (scénario `start-caps`) exigent le droit ;
+  mutation vue rouge. Le voyage lui-même sous QEMU n'est éprouvé que pour
+  la mémoire ordinaire (`transfer:`, `surface:`), pas pour le tampon
+  d'écran.
+
 ## 0.7.14 — 2026-12-13 · « Éteindre et redémarrer, avec la capacité »
 
 - **Appel `system_power` (76)** : un service qui tient la capacité d'arrêt

@@ -22,7 +22,7 @@ bureau, réseau) sont décrites dans le dépôt Silex, `docs/design/`. Le
 système démarré reste nommé Silex : menu de démarrage, dossier `\silex\`
 de la partition EFI, bannière du noyau sur le port série.
 
-**État : 0.7.14 — supervision, premiers pilotes, autres cœurs démarrés.** Le noyau démarre sous UEFI,
+**État : 0.7.15 — supervision, premiers pilotes, autres cœurs démarrés.** Le noyau démarre sous UEFI,
 isole les processus, borne leurs ressources et livre messages, capacités
 et interruptions. Le premier processus, `init`, lit un manifeste compilé,
 lance les services et les surveille. Un service peut tomber puis repartir
@@ -151,8 +151,11 @@ faudra le remappage des interruptions (IOMMU), prévu avec les pilotes.
   l'écran, le repeint de tout ce qui a été dit et s'y écrit en rouge clair,
   même avant la lecture de la carte mémoire (projection par des tables
   statiques, sans allocateur) ; un `init` qui finit en échec rend aussi
-  l'écran au noyau. Éprouvé sous QEMU seulement : aucune de ces lignes n'a
-  encore été vue sur un ordinateur réel.
+  l'écran au noyau. Depuis 0.7.15 la poignée du tampon porte `TRANSFER` :
+  le service qui la reçoit peut la passer à un autre dans un message.
+  Éprouvé sous QEMU ; sur un ordinateur réel, l'assemblage a rapporté les
+  lignes du démarrage des versions 0.7.11 et 0.7.12 lues à l'écran d'un
+  portable, rien de plus n'y est vérifié.
 - **Mémoire du noyau** (jalon 1.2) : allocateur de trames physiques (buddy
   binaire, `basalte-frame-alloc`), projection et retrait de pages dans ses
   propres tables, tas de 16 Mio (`basalte-heap`) derrière l'allocateur
@@ -279,7 +282,7 @@ boot: mapping memory
 boot: memory map: 124 entries, 6 RAM ranges (limit 256)
 boot: measuring the clock
 boot: leaving the firmware, starting the kernel
-silex 0.7.14
+silex 0.7.15
 start: handoff marks: 7 of 7 visible
 screen: 1280x800, 106 columns by 50 rows, kernel lines until a service maps it (buffer at 0x80000000)
 dmesg: preserved in a 64 KiB region kept by the loader

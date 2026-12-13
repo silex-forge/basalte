@@ -1296,6 +1296,12 @@ pub const IRQ_LINE_MASKED: &str = "irq-line: masked until ack, ready again";
 /// Ce qu'elle dit quand un front est passé et a été retenu par la porte
 /// (ligne sur front).
 pub const IRQ_LINE_HELD: &str = "irq-line: held until ack, signalled once, ready again";
+/// Une touche arrive quand personne ne tient la ligne, puis la sonde se
+/// lie : ce qu'elle dit avant, et les deux issues.
+pub const IRQ_LINE_UNBOUND: &str = "irq-line: unbound, a key is expected";
+pub const IRQ_LINE_LATE_SIGNALLED: &str = "irq-line: raised before bind, signalled at bind";
+pub const IRQ_LINE_LATE_SILENT: &str = "irq-line: raised before bind, silent until drained";
+pub const IRQ_LINE_DRAINED: &str = "irq-line: drained, waiting for the next key";
 
 /// Les deux scénarios de la ligne du clavier : même sonde, même image,
 /// seul le noyau diffère ; chacun exige sa ligne et interdit l'autre.
@@ -1305,6 +1311,7 @@ fn irq_line_scenario(
     kernel_features: &'static [&'static str],
     said: &'static str,
     unsaid: &'static str,
+    late: &'static str,
     smp: &'static str,
 ) -> Scenario {
     let mut scenario = Scenario {
@@ -1313,6 +1320,8 @@ fn irq_line_scenario(
         input: vec![
             Input::on("irq-line: ready", "\x01csendkey a 150\r\x01c"),
             Input::on(said, "\x01csendkey b 150\r\x01c"),
+            Input::on(IRQ_LINE_UNBOUND, "\x01csendkey c 150\r\x01c"),
+            Input::on(IRQ_LINE_DRAINED, "\x01csendkey d 150\r\x01c"),
         ],
         forbids_before_input: &[("irq-line: ready again", 0), ("irq-line: IRQ 1 and 12", 1)],
         ..driver_scenario(
@@ -1323,11 +1332,19 @@ fn irq_line_scenario(
                 START_CAPS_NONE_KEPT,
                 "irq-line: ready",
                 said,
+                IRQ_LINE_UNBOUND,
+                late,
+                IRQ_LINE_DRAINED,
                 "irq-line: IRQ 1 and 12 released",
             ],
         )
     };
     scenario.forbids.push(unsaid);
+    scenario.forbids.push(if late == IRQ_LINE_LATE_SILENT {
+        IRQ_LINE_LATE_SIGNALLED
+    } else {
+        IRQ_LINE_LATE_SILENT
+    });
     scenario
 }
 
@@ -3303,6 +3320,7 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
             &[],
             IRQ_LINE_HELD,
             IRQ_LINE_MASKED,
+            IRQ_LINE_LATE_SILENT,
             "",
         ),
         irq_line_scenario(
@@ -3311,6 +3329,7 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
             &[],
             IRQ_LINE_HELD,
             IRQ_LINE_MASKED,
+            IRQ_LINE_LATE_SILENT,
             "4",
         ),
         irq_line_scenario(
@@ -3319,6 +3338,7 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
             &["selftest-isa-level"],
             IRQ_LINE_MASKED,
             IRQ_LINE_HELD,
+            IRQ_LINE_LATE_SIGNALLED,
             "",
         ),
         Scenario {

@@ -526,7 +526,8 @@ impl<M: Machine> Kernel<M> {
     /// racine vers une `Memory` de genre `Device` (dérivée de la racine
     /// des périphériques, donc hors de toute mémoire vive et de toute plage
     /// exclue), est posée à l'indice `INIT_FRAMEBUFFER` avec `READ`,
-    /// `WRITE`, `MAP` et `DUPLICATE`, puis fermée. `InvalidHandle` sans
+    /// `WRITE`, `MAP`, `DUPLICATE` et, depuis 0.7.15, `TRANSFER` (un pilote
+    /// d'écran le passe au compositeur dans un message), puis fermée. `InvalidHandle` sans
     /// `h`, `InvalidArgument` pour tout autre objet (la racine des
     /// périphériques comprise), `Busy` si l'indice est déjà servi ; rien ne
     /// change alors.
@@ -538,7 +539,7 @@ impl<M: Machine> Kernel<M> {
         self.move_to_init_index(
             cap,
             INIT_FRAMEBUFFER,
-            Rights::READ | Rights::WRITE | Rights::MAP | Rights::DUPLICATE,
+            Rights::READ | Rights::WRITE | Rights::MAP | Rights::DUPLICATE | Rights::TRANSFER,
             |_| Ok(()),
         )
     }

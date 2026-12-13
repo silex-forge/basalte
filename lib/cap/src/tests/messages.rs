@@ -511,6 +511,49 @@ fn four_handles_move_with_reduced_rights_and_their_tags() {
     p.end(&mut k);
 }
 
+/// QB-15 (0.7.15) : le tampon d'écran voyage dans un message. Celui qui
+/// le tient en envoie un double avec `TRANSFER` dans une réponse ; le
+/// receveur le projette et l'écrit, l'émetteur ne tient plus ce double.
+#[test]
+fn the_framebuffer_moves_in_a_message_and_the_receiver_maps_it() {
+    let mut k = kernel_with_devices(1024);
+    let p = pair(&mut k, 64);
+    let fb = derived_framebuffer(&mut k, &p.root, 3);
+    let obj = k.lookup(&p.root, fb).unwrap().object;
+    k.install_framebuffer(fb).unwrap();
+    let four = u64::from(basalte_abi::INIT_FRAMEBUFFER);
+    let screen = Rights::READ | Rights::WRITE | Rights::MAP;
+    let double = k
+        .sys_handle_duplicate(
+            &p.root,
+            four,
+            u64::from((screen | Rights::TRANSFER).bits()),
+            0,
+            0,
+        )
+        .unwrap();
+    let (server, sbuf) = buffered(&mut k, &p.root, ME);
+    let (client, cbuf) = buffered(&mut k, &p.root, p.child_h);
+    accept(&mut k, cbuf, 1);
+    receive_blocks(&mut k, &p.root, server, p.ep, NO_DEADLINE);
+    call_blocks(&mut k, &p.child, client, p.child_ep, msg(info(0, 0), 0));
+    let (server, _) = pick_one(&mut k);
+    put_handles(&mut k, sbuf, &[double], &[screen.bits()]);
+    k.sys_reply(&p.root, 0, &server, msg(info(0, 1), 0))
+        .unwrap();
+    assert_eq!(
+        k.lookup(&p.root, double).err(),
+        Some(Error::InvalidHandle),
+        "parti de l'émetteur"
+    );
+    let got = installed(&k, cbuf)[0];
+    let cap = k.lookup(&p.child, got).unwrap();
+    assert_eq!((cap.object, cap.rights), (obj, screen));
+    assert_eq!(k.device_span(&p.child, got), Some((FB_PAGE * 4096, 3)));
+    k.sys_memory_map(&p.child, ME, got, VA, 0, 3, R | W)
+        .unwrap();
+}
+
 /// Tables de la racine et de l'enfant : (indice, objet, droits, étiquette)
 /// de chaque case pleine, et comptes.
 fn tables(k: &Kernel<TestMachine>, ps: &[&ProcessRef]) -> Vec<(u64, u64, u64, u64, Account)> {

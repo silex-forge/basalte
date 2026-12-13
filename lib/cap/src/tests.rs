@@ -7295,9 +7295,11 @@ fn the_framebuffer_is_device_memory_at_index_4() {
     let cap = k.lookup(&root, four).unwrap();
     assert_eq!(cap.object, obj);
     assert_eq!(cap.otype, ObjectType::Memory);
+    // `TRANSFER` depuis 0.7.15 (QB-15) : un pilote d'écran le passe au
+    // compositeur dans un message.
     assert_eq!(
         cap.rights,
-        Rights::READ | Rights::WRITE | Rights::MAP | Rights::DUPLICATE
+        Rights::READ | Rights::WRITE | Rights::MAP | Rights::DUPLICATE | Rights::TRANSFER
     );
     let me = u64::from(basalte_abi::INIT_SELF);
     k.sys_memory_map(&root, me, four, VA, 0, 3, R | W).unwrap();

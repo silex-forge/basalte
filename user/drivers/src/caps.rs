@@ -10,7 +10,9 @@
 #![forbid(unsafe_op_in_unsafe_fn)]
 
 use basalte_sys::start::{Cap, Grant, start_block};
-use basalte_sys::{ObjectType, debug_write, handle_info, ioports_read, process_exit};
+use basalte_sys::{
+    ObjectType, Rights, debug_write, handle_info, info_word, ioports_read, process_exit,
+};
 
 #[used]
 static TEST_BUILD: [u8; 30] = *b"BASALTE-TEST-BUILD: caps-probe";
@@ -75,6 +77,14 @@ extern "C" fn basalte_main(word: u64) -> ! {
     let screen = block.framebuffer.unwrap_or_else(|| fail(b"no geometry"));
     let fb = handle_info(port(Cap::Framebuffer), 0).unwrap_or_else(|_| fail(b"framebuffer"));
     check(screen.valid(fb.bytes), b"geometry beyond the buffer");
+    // Avec `TRANSFER` (0.7.15) : un pilote d'écran le passe au compositeur
+    // dans un message.
+    let passable =
+        Rights::READ | Rights::WRITE | Rights::MAP | Rights::DUPLICATE | Rights::TRANSFER;
+    check(
+        fb.word == info_word(ObjectType::Memory, passable, false),
+        b"framebuffer rights",
+    );
     say(b"caps: each listed handle is the capability it is listed as\n");
 
     // Rien n'est donné hors de la liste, et un genre non déclaré, ou

@@ -4392,7 +4392,7 @@ fn acpi_phase() {
 /// Sonde `framebuffer-rw` (E4, jalon 1.7) : la géométrie lue dans le bloc
 /// de départ (`size` : largeur | hauteur << 32, `layout` : pas | format <<
 /// 32, comme `init` les reçoit dans `rdx` et `r8`) décrit le tampon de l'indice 4 (`READ`, `WRITE`, `MAP`,
-/// `DUPLICATE`, assez grand) ; le premier et le dernier pixel s'écrivent
+/// `DUPLICATE`, `TRANSFER` depuis 0.7.15, assez grand) ; le premier et le dernier pixel s'écrivent
 /// et se relisent, puis reprennent leur valeur. Sans tampon : géométrie
 /// nulle et indice 4 vide.
 fn framebuffer_phase(size: u64, layout: u64) {
@@ -4406,7 +4406,7 @@ fn framebuffer_phase(size: u64, layout: u64) {
         say(b"framebuffer-rw: none\n");
         return;
     };
-    let rights = Rights::READ | Rights::WRITE | Rights::MAP | Rights::DUPLICATE;
+    let rights = Rights::READ | Rights::WRITE | Rights::MAP | Rights::DUPLICATE | Rights::TRANSFER;
     let bytes = stride * height * 4;
     if info.word != info_word(ObjectType::Memory, rights, false)
         || width == 0
