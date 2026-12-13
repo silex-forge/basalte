@@ -885,6 +885,58 @@ pub fn non_ram_check(regions: &[MemoryRegion], truncated: bool, addr: u64) -> No
     }
 }
 
+/// Ce que la carte dit de la plage du tampon d'écran annoncé par le
+/// chargeur (voir [`screen_span`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScreenSpan {
+    /// Plage `[start, end)` du tampon, arrondie à la page, entièrement hors
+    /// de toute mémoire utilisable, du noyau, du chargeur, de l'ACPI et des
+    /// services d'exécution : chaque page est hors carte, MMIO déclarée
+    /// (`Reserved`) ou mémoire réservée par le micrologiciel
+    /// (`FirmwareReserved`).
+    Device { start: u64, end: u64 },
+    /// La plage touche une région de ce genre (la première de la carte) :
+    /// le tampon n'est pas dérivable, pas même en partie.
+    Touches(MemoryKind),
+    /// Pas de tampon, adresse hors d'une frontière de page, taille nulle ou
+    /// plage qui dépasse l'espace d'adressage.
+    Invalid,
+}
+
+/// Plage du tampon d'écran `fb` (pas × hauteur × 4 octets, arrondie à la
+/// page) jugée contre la carte `regions`. Le micrologiciel désigne cette
+/// plage comme l'affichage (GOP) et le noyau y écrit déjà ses lignes : là
+/// où il la range dans de la mémoire qu'il réserve sans dire ce qu'elle
+/// est (`EfiReservedMemoryType`, la mémoire qu'un processeur graphique
+/// intégré prend à la mémoire vive), elle reste dérivable de la racine des
+/// périphériques, elle et rien autour. Tout ou rien : une seule page dans
+/// une région d'un autre genre, et la plage entière est refusée.
+pub fn screen_span(fb: &FramebufferInfo, regions: &[MemoryRegion]) -> ScreenSpan {
+    // Quatre octets par point ; u32 × u32 tient sur 64 bits, pas toujours
+    // son quadruple.
+    let bytes = (u64::from(fb.stride) * u64::from(fb.height)).checked_mul(4);
+    let start = fb.addr;
+    let end = bytes
+        .and_then(|bytes| start.checked_add(bytes))
+        .and_then(|end| end.checked_next_multiple_of(4096));
+    let Some(end) = end.filter(|&end| end > start) else {
+        return ScreenSpan::Invalid;
+    };
+    if start == 0 || fb.width == 0 || !start.is_multiple_of(4096) {
+        return ScreenSpan::Invalid;
+    }
+    let touched = regions.iter().find(|r| {
+        let region_end = r.start.saturating_add(r.page_count.saturating_mul(4096));
+        !matches!(r.kind, MemoryKind::Reserved | MemoryKind::FirmwareReserved)
+            && r.start < end
+            && start < region_end
+    });
+    match touched {
+        Some(r) => ScreenSpan::Touches(r.kind),
+        None => ScreenSpan::Device { start, end },
+    }
+}
+
 /// Marque d'un binaire de test (`BASALTE-TEST-BUILD: `) gardée à l'envers :
 /// le chargeur qui la cherche ne la porte pas lui-même (`cargo xtask dist`
 /// la refuse dans le chargeur comme dans le noyau).
@@ -2007,5 +2059,206 @@ mod tests {
         for raw in [2, 3, 7, 0x100, 0x1_0000, u32::MAX] {
             assert!(!is_valid_pixel_format(raw), "{raw:#x}");
         }
+    }
+
+    fn screen(addr: u64, stride: u32, height: u32) -> FramebufferInfo {
+        FramebufferInfo {
+            addr,
+            width: stride,
+            height,
+            stride,
+            format: PixelFormat::Bgr,
+        }
+    }
+
+    /// 800 × 600 points de 4 octets : 1 920 000 octets, 469 pages.
+    const SCREEN_PAGES: u64 = 469;
+    const SCREEN_AT: u64 = 0x7080_0000;
+    const SCREEN_END: u64 = SCREEN_AT + SCREEN_PAGES * 4096;
+
+    fn device(start: u64, end: u64) -> ScreenSpan {
+        ScreenSpan::Device { start, end }
+    }
+
+    #[test]
+    fn a_screen_outside_the_map_is_a_device_range_rounded_to_the_page() {
+        let regions = [region(0x10_0000, 0x1000, Usable)];
+        assert_eq!(
+            screen_span(&screen(SCREEN_AT, 800, 600), &regions),
+            device(SCREEN_AT, SCREEN_END)
+        );
+        assert_eq!(
+            screen_span(&screen(SCREEN_AT, 800, 600), &[]),
+            device(SCREEN_AT, SCREEN_END)
+        );
+        // 469 pages tout juste, puis un point de plus : une page de plus.
+        assert_eq!(
+            screen_span(&screen(SCREEN_AT, 1, 480_256), &[]),
+            device(SCREEN_AT, SCREEN_END)
+        );
+        assert_eq!(
+            screen_span(&screen(SCREEN_AT, 1, 480_257), &[]),
+            device(SCREEN_AT, SCREEN_END + 4096)
+        );
+        // Un seul point : une page.
+        assert_eq!(
+            screen_span(&screen(SCREEN_AT, 1, 1), &[]),
+            device(SCREEN_AT, SCREEN_AT + 4096)
+        );
+    }
+
+    #[test]
+    fn a_screen_inside_reserved_firmware_memory_is_exactly_its_own_pages() {
+        // Mémoire prise par un processeur graphique intégré : 64 Mio
+        // réservés, le tampon au début.
+        let regions = [
+            region(0x10_0000, 0x7000, Usable),
+            region(SCREEN_AT, 0x4000, FirmwareReserved),
+        ];
+        assert_eq!(
+            screen_span(&screen(SCREEN_AT, 800, 600), &regions),
+            device(SCREEN_AT, SCREEN_END)
+        );
+        // Au milieu et à la fin de la région.
+        let fb = screen(SCREEN_AT + 0x10_0000, 800, 600);
+        assert_eq!(
+            screen_span(&fb, &regions),
+            device(SCREEN_AT + 0x10_0000, SCREEN_END + 0x10_0000)
+        );
+        let last = SCREEN_AT + (0x4000 - SCREEN_PAGES) * 4096;
+        assert_eq!(
+            screen_span(&screen(last, 800, 600), &regions),
+            device(last, SCREEN_AT + 0x4000 * 4096)
+        );
+        // MMIO déclarée : dérivable de toute façon.
+        let regions = [region(SCREEN_AT, 0x4000, Reserved)];
+        assert_eq!(
+            screen_span(&screen(SCREEN_AT, 800, 600), &regions),
+            device(SCREEN_AT, SCREEN_END)
+        );
+    }
+
+    #[test]
+    fn a_screen_across_reserved_memory_and_a_hole_is_a_device_range() {
+        // Réservé puis trou, trou puis réservé, deux régions réservées.
+        for regions in [
+            [region(SCREEN_AT, 100, FirmwareReserved), empty()],
+            [
+                region(SCREEN_AT + 100 * 4096, 0x1000, FirmwareReserved),
+                empty(),
+            ],
+            [
+                region(SCREEN_AT, 100, FirmwareReserved),
+                region(SCREEN_AT + 100 * 4096, 0x1000, Reserved),
+            ],
+        ] {
+            assert_eq!(
+                screen_span(&screen(SCREEN_AT, 800, 600), &regions),
+                device(SCREEN_AT, SCREEN_END),
+                "{regions:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_screen_that_touches_anything_else_is_refused_with_its_kind() {
+        for kind in [
+            Usable,
+            AcpiReclaimable,
+            AcpiNvs,
+            Loader,
+            Kernel,
+            Firmware,
+            PreservedLog,
+        ] {
+            // Région qui contient le tampon, qui le recouvre d'une page au
+            // début, d'une page à la fin, ou qui est tout entière dedans.
+            for (start, pages) in [
+                (SCREEN_AT - 0x10_0000, 0x1000),
+                (SCREEN_AT - 4096, 2),
+                (SCREEN_END - 4096, 2),
+                (SCREEN_AT + 10 * 4096, 1),
+            ] {
+                let regions = [
+                    region(SCREEN_AT, 5, FirmwareReserved),
+                    region(start, pages, kind),
+                ];
+                assert_eq!(
+                    screen_span(&screen(SCREEN_AT, 800, 600), &regions),
+                    ScreenSpan::Touches(kind),
+                    "{kind:?} at {start:#x}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_rounded_last_page_counts_as_touched() {
+        // Un seul point : toute sa page compte.
+        let fb = screen(SCREEN_AT, 1, 1);
+        let regions = [region(SCREEN_AT, 1, Usable)];
+        assert_eq!(screen_span(&fb, &regions), ScreenSpan::Touches(Usable));
+        // 469 pages et un point : la 470e page est prise ; sans ce point,
+        // elle ne l'est pas.
+        let regions = [region(SCREEN_END, 1, Usable)];
+        let fb = screen(SCREEN_AT, 1, 480_257);
+        assert_eq!(screen_span(&fb, &regions), ScreenSpan::Touches(Usable));
+        let fb = screen(SCREEN_AT, 1, 480_256);
+        assert_eq!(screen_span(&fb, &regions), device(SCREEN_AT, SCREEN_END));
+    }
+
+    #[test]
+    fn a_neighbouring_region_is_not_touched() {
+        let regions = [
+            region(SCREEN_AT - 0x10_0000, 0x100, Usable),
+            region(SCREEN_END, 0x100, Usable),
+            region(SCREEN_AT, SCREEN_PAGES, FirmwareReserved),
+            // Régions vides aux deux bords : rien n'est touché.
+            region(SCREEN_AT, 0, Kernel),
+            region(SCREEN_END, 0, Kernel),
+        ];
+        assert_eq!(
+            screen_span(&screen(SCREEN_AT, 800, 600), &regions),
+            device(SCREEN_AT, SCREEN_END)
+        );
+        // Une région vide posée dans le tampon le fait refuser : une carte
+        // normalisée n'en porte pas, le doute va au refus.
+        let regions = [region(SCREEN_AT + 4096, 0, Kernel)];
+        assert_eq!(
+            screen_span(&screen(SCREEN_AT, 800, 600), &regions),
+            ScreenSpan::Touches(Kernel)
+        );
+    }
+
+    #[test]
+    fn an_empty_unaligned_or_overflowing_screen_is_invalid() {
+        let regions = [region(SCREEN_AT, 0x4000, FirmwareReserved)];
+        for fb in [
+            screen(0, 800, 600),
+            screen(SCREEN_AT, 0, 600),
+            screen(SCREEN_AT, 800, 0),
+            screen(SCREEN_AT + 1, 800, 600),
+            screen(SCREEN_AT + 0x800, 800, 600),
+            // La fin dépasse 2^64, ou s'y arrête après l'arrondi.
+            screen(!0xFFF, 800, 600),
+            screen(!0xFFF, 1, 1),
+            screen(0u64.wrapping_sub(SCREEN_PAGES * 4096), 800, 600),
+            screen(0xFFFF_FFFF_0000_0000, u32::MAX, u32::MAX),
+            // Taille de 2^64 + 2^33 octets : ni nulle, ni repliée à 8 Gio.
+            screen(SCREEN_AT, 1 << 31, 1 << 31),
+            screen(SCREEN_AT, 1 << 31, (1 << 31) + 1),
+        ] {
+            assert_eq!(screen_span(&fb, &regions), ScreenSpan::Invalid, "{fb:?}");
+        }
+        // Largeur nulle mais pas ≥ 1 : seul le pas compte pour la taille.
+        let mut fb = screen(SCREEN_AT, 800, 600);
+        fb.width = 0;
+        assert_eq!(screen_span(&fb, &regions), ScreenSpan::Invalid);
+        // Une région qui déborde est saturée, pas repliée.
+        let regions = [region(!0xFFF, 16, Usable)];
+        assert_eq!(
+            screen_span(&screen(SCREEN_AT, 800, 600), &regions),
+            device(SCREEN_AT, SCREEN_END)
+        );
     }
 }

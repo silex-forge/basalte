@@ -22,7 +22,7 @@ bureau, réseau) sont décrites dans le dépôt Silex, `docs/design/`. Le
 système démarré reste nommé Silex : menu de démarrage, dossier `\silex\`
 de la partition EFI, bannière du noyau sur le port série.
 
-**État : 0.7.11 — supervision, premiers pilotes, autres cœurs démarrés.** Le noyau démarre sous UEFI,
+**État : 0.7.12 — supervision, premiers pilotes, autres cœurs démarrés.** Le noyau démarre sous UEFI,
 isole les processus, borne leurs ressources et livre messages, capacités
 et interruptions. Le premier processus, `init`, lit un manifeste compilé,
 lance les services et les surveille. Un service peut tomber puis repartir
@@ -183,9 +183,19 @@ faudra le remappage des interruptions (IOMMU), prévu avec les pilotes.
   active préemptible de 2 ms au plus par demande.
 - **Vérification automatique** : `cargo xtask check` enchaîne formatage,
   clippy, tests sur l'hôte, vérification du manuel, Miri et
-  84 scénarios QEMU qui démarrent réellement le noyau et lisent sa sortie
+  85 scénarios QEMU qui démarrent réellement le noyau et lisent sa sortie
   série ; quatre capturent aussi l'écran et le relisent avec la police du
-  noyau. Le chargeur Galet est épinglé par `galet.rev` (0.4.2).
+  noyau. Le chargeur Galet est épinglé par `galet.rev` (0.4.6).
+- **Tampon d'écran en mémoire réservée** (0.7.12) : sur du matériel
+  réel le micrologiciel range le tampon du GOP dans une plage
+  `EfiReservedMemoryType` (mémoire prise par le processeur graphique
+  intégré) ; le noyau le refusait (`framebuffer: none (not derivable,
+  AccessDenied)`) et le bureau n'avait pas d'écran. La plage du tampon
+  annoncé par le chargeur, elle seule, arrondie à la page, est désormais
+  dérivable si aucune de ses pages n'est dans de la mémoire utilisable,
+  du noyau, du chargeur, de l'ACPI ou des services d'exécution
+  (`basalte_boot_info::screen_span`, scénario `screen-reserved`). Vu
+  sous QEMU seulement.
 - **Jalons du passage de relais** (0.7.11) : le chargeur projette le
   tampon d'image dans les tables du noyau et laisse cinq pavés de couleur
   en bas à droite de l'écran ; le noyau peint les siens à la suite dès sa
@@ -255,7 +265,7 @@ boot: mapping memory
 boot: memory map: 124 entries, 6 RAM ranges (limit 256)
 boot: measuring the clock
 boot: leaving the firmware, starting the kernel
-silex 0.7.11
+silex 0.7.12
 start: handoff marks: 7 of 7 visible
 screen: 1280x800, 106 columns by 50 rows, kernel lines until init starts (buffer at 0x80000000)
 dmesg: preserved in a 64 KiB region kept by the loader

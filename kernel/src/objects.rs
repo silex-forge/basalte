@@ -7,7 +7,9 @@
 use core::sync::atomic::{AtomicU64, Ordering};
 
 use basalte_acpi::{AcpiTables, MAX_ECAMS};
-use basalte_boot_info::{FramebufferInfo, MemoryKind, MemoryRegion, PHYS_OFFSET, PixelFormat};
+use basalte_boot_info::{
+    FramebufferInfo, MemoryKind, MemoryRegion, PHYS_OFFSET, PixelFormat, ScreenSpan, screen_span,
+};
 use basalte_cap::{FrameSource, IndexClamp, Kernel, Machine, PhysMem, ProcessRef};
 use basalte_memobj::without;
 use basalte_paging::{PhysAddr, VirtAddr};
@@ -257,6 +259,13 @@ static DERIVABLE: SpinLock<Probes> = SpinLock::new(Probes {
     count: 0,
 });
 
+/// Fenêtres ECAM que la MCFG désigne, où qu'elles soient dans la carte :
+/// l'autotest dit de chacune si la racine la donne, sans rien exiger.
+static ECAM_WINDOWS: SpinLock<Probes> = SpinLock::new(Probes {
+    list: [NO_PROBE; MAX_PROBES],
+    count: 0,
+});
+
 /// Le noyau des objets ; `None` avant [`init`].
 pub static KERNEL: SpinLock<Option<Kernel<KernelMachine>>> = SpinLock::kernel(None);
 
@@ -294,6 +303,8 @@ pub fn init(
     // Chemin rapide des messages (4.3, 6.3) : équivalent au chemin lent
     // (test différentiel de `basalte-cap`).
     kernel.set_fast_path(true);
+    // Plage du tampon d'écran annoncé, jugée contre la carte.
+    let screen = screen_span(&framebuffer, regions);
     if !map_complete {
         println!("devices: none, memory map incomplete");
     } else if madt.ioapics_dropped {
@@ -301,8 +312,11 @@ pub fn init(
         println!("devices: none, too many IOAPICs");
     } else {
         // Espaces de configuration PCI Express désignés par la MCFG, sans
-        // ambiguïté (`Ecam::window`) : seule partie de la mémoire réservée
-        // par le micrologiciel qui reste dérivable.
+        // ambiguïté (`Ecam::window`), et tampon d'écran désigné par le
+        // chargeur (`screen_span` : aucune page dans de la mémoire vive, du
+        // noyau, du chargeur, de l'ACPI ou des services d'exécution) :
+        // seules parties de la mémoire réservée par le micrologiciel qui
+        // restent dérivables, chacune exactement sur sa plage.
         let mut ecam = [(0, 0); MAX_ECAMS];
         let mut ecams = 0;
         for w in acpi.mcfg.ecams().iter().filter_map(|e| e.window()) {
@@ -310,6 +324,12 @@ pub fn init(
             ecams += 1;
         }
         let ecam = &ecam[..ecams];
+        let mut holes = [(0, 0); MAX_ECAMS + 1];
+        holes[..ecams].copy_from_slice(ecam);
+        if let ScreenSpan::Device { start, end } = screen {
+            holes[ecams] = (start, end);
+        }
+        let holes = &holes[..=ecams];
         let span = |r: &MemoryRegion| {
             (
                 r.start,
@@ -318,6 +338,7 @@ pub fn init(
         };
         let mut probes = PROBES.lock();
         let mut derivable = DERIVABLE.lock();
+        let mut screen_reserved = false;
         for io in madt.ioapics() {
             let page = io.address & !0xFFF;
             probes.add("IOAPIC", page, page + 4096);
@@ -327,19 +348,60 @@ pub fn init(
             .filter(|r| r.kind == MemoryKind::FirmwareReserved)
         {
             let (start, end) = span(r);
-            for (s, e) in without(start, end, ecam) {
+            for (s, e) in without(start, end, holes) {
                 probes.add(RESERVED_CLASS, s, e);
             }
             for &(ws, we) in ecam {
                 derivable.add("ECAM", start.max(ws), end.min(we));
             }
+            if let ScreenSpan::Device { start: ss, end: se } = screen
+                && start < se
+                && ss < end
+            {
+                screen_reserved = true;
+            }
         }
-        drop((probes, derivable));
+        // Rien autour du tampon : la page d'avant et celle d'après, si la
+        // mémoire réservée les tient (et qu'aucune ECAM ne les prend),
+        // sont essayées. Calcul refait ici sur le tampon annoncé, sans
+        // passer par la plage percée ci-dessus.
+        if screen_reserved {
+            let bytes = u64::from(framebuffer.stride)
+                .saturating_mul(u64::from(framebuffer.height))
+                .saturating_mul(4);
+            let after = framebuffer
+                .addr
+                .saturating_add(bytes.div_ceil(4096).saturating_mul(4096));
+            let before = (framebuffer.addr & !0xFFF).saturating_sub(4096);
+            for (class, page) in [
+                ("page before the screen", before),
+                ("page after the screen", after),
+            ] {
+                let reserved = regions.iter().any(|r| {
+                    let (start, end) = span(r);
+                    r.kind == MemoryKind::FirmwareReserved && start <= page && page < end
+                });
+                if reserved && !ecam.iter().any(|&(ws, we)| ws <= page && page < we) {
+                    probes.add(class, page, page.saturating_add(4096));
+                }
+            }
+        }
+        let mut windows = ECAM_WINDOWS.lock();
+        for &(ws, we) in ecam {
+            windows.add("ECAM", ws, we);
+        }
+        drop((probes, derivable, windows));
+        if let (true, ScreenSpan::Device { start, end }) = (screen_reserved, screen) {
+            println!(
+                "devices: screen {start:#x}-{end:#x} derivable inside reserved firmware memory"
+            );
+        }
         *REGIONS.lock() = regions;
         let lapic = apic::base_address();
         // Liste positive : seule la MMIO déclarée (`Reserved`), l'ECAM que
-        // la MCFG désigne dans la mémoire réservée par le micrologiciel et
-        // les trous de la carte restent dérivables ; tout autre genre est
+        // la MCFG désigne et le tampon d'écran que le chargeur désigne dans
+        // la mémoire réservée par le micrologiciel, et les trous de la
+        // carte restent dérivables ; tout autre genre est
         // exclu, ainsi que les pages de l'APIC local, des IOAPIC et des
         // tables ACPI lues. L'arène DMA et tout ce que le noyau prend
         // (image, pile, tables de pages, tas, dalle, métadonnées de
@@ -351,7 +413,7 @@ pub fn init(
             .flat_map(|r| {
                 let (start, end) = span(r);
                 let holes = if r.kind == MemoryKind::FirmwareReserved {
-                    ecam
+                    holes
                 } else {
                     &[]
                 };
@@ -402,7 +464,7 @@ pub fn init(
         .unwrap_or_else(|e| panic!("caps: boot image not installed ({e:?})"));
     install_acpi_copy(&mut kernel);
     install_kernel_log(&mut kernel);
-    install_framebuffer(&mut kernel, &framebuffer);
+    install_framebuffer(&mut kernel, &framebuffer, screen);
     *KERNEL.lock() = Some(kernel);
 }
 
@@ -417,11 +479,14 @@ pub fn framebuffer_geometry() -> (u64, u64) {
 }
 
 /// Tampon GOP pour `init` (E4, jalon 1.7) : dérivé de la racine des
-/// périphériques (donc jamais de la mémoire vive ni une plage exclue),
+/// périphériques (donc jamais de la mémoire vive ni une plage exclue ;
+/// `screen` est sa plage jugée contre la carte, voir `screen_span`),
 /// écriture combinée, posé à l'indice `INIT_FRAMEBUFFER`. Ligne
 /// `framebuffer: <l>x<h>, stride <p>, <rgb|bgr> at index 4`, ou
-/// `framebuffer: none (<raison>)` : l'indice reste vide.
-fn install_framebuffer(k: &mut Kernel<KernelMachine>, fb: &FramebufferInfo) {
+/// `framebuffer: none (<raison>)` : l'indice reste vide. Une plage qui
+/// touche une région d'un genre exclu la nomme (`not derivable, inside a
+/// <genre> region`).
+fn install_framebuffer(k: &mut Kernel<KernelMachine>, fb: &FramebufferInfo, screen: ScreenSpan) {
     let why = if fb.addr == 0 || fb.width == 0 || fb.height == 0 {
         Some("no framebuffer")
     } else if fb.stride < fb.width {
@@ -435,9 +500,22 @@ fn install_framebuffer(k: &mut Kernel<KernelMachine>, fb: &FramebufferInfo) {
         println!("framebuffer: none ({why})");
         return;
     }
-    // Quatre octets par pixel (GOP RGB ou BGR 32 bits) ; produit sur 64
-    // bits, jamais de débordement (u32 × u32 × 4).
-    let bytes = u64::from(fb.stride) * u64::from(fb.height) * 4;
+    // Quatre octets par pixel (GOP RGB ou BGR 32 bits) : plage calculée
+    // par `screen_span`, arrondie à la page, sans débordement.
+    let (start, end) = match screen {
+        ScreenSpan::Device { start, end } => (start, end),
+        ScreenSpan::Touches(kind) => {
+            println!(
+                "framebuffer: none (not derivable, inside a {})",
+                kind_name(kind)
+            );
+            return;
+        }
+        ScreenSpan::Invalid => {
+            println!("framebuffer: none (range out of bounds)");
+            return;
+        }
+    };
     let root = k.root();
     let rights = basalte_abi::Rights::READ
         | basalte_abi::Rights::WRITE
@@ -446,8 +524,8 @@ fn install_framebuffer(k: &mut Kernel<KernelMachine>, fb: &FramebufferInfo) {
     let derived = k.sys_memory_derive(
         &root,
         u64::from(basalte_abi::INIT_DEVICE_ROOT),
-        fb.addr / 4096,
-        bytes.div_ceil(4096),
+        start / 4096,
+        (end - start) / 4096,
         u64::from(rights.bits()),
         basalte_abi::CACHE_WRITE_COMBINING,
     );
@@ -879,6 +957,27 @@ fn devices(k: &mut Kernel<KernelMachine>, root: &ProcessRef) {
             ),
         }
         drop(derivable);
+        // Chaque fenêtre que la MCFG désigne, où qu'elle soit (trou de la
+        // carte, MMIO déclarée ou mémoire réservée) : dite, jamais exigée.
+        let windows = ECAM_WINDOWS.lock();
+        for w in &windows.list[..windows.count] {
+            let given = [w.start / 4096, (w.end - 1) / 4096]
+                .into_iter()
+                .all(|page| {
+                    k.sys_memory_derive(root, device_root, page, 1, read, 0)
+                        .is_ok_and(|h| k.sys_handle_close(root, h).is_ok())
+                });
+            println!(
+                "devices: MCFG ECAM {:#x}-{:#x} {}",
+                w.start,
+                w.end,
+                if given { "derivable" } else { "refused" },
+            );
+        }
+        if windows.count == 0 {
+            println!("devices: MCFG names no ECAM");
+        }
+        drop(windows);
         let page = frames::alloc_zeroed(0).map_or(0, |f| f.as_u64());
         expect(
             k.sys_memory_derive(root, device_root, page / 4096, 1, read, 0)

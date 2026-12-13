@@ -2753,6 +2753,46 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
             wall: None,
         },
         Scenario {
+            name: "screen-reserved",
+            purpose: "tampon d'image rangé par le micrologiciel dans de la mémoire qu'il réserve (`FirmwareReserved`, le tampon, seize pages avant lui et seize pages après), comme la mémoire prise par un processeur graphique intégré sur du matériel réel : la capacité du tampon d'écran est posée pour init, exactement sur la plage du tampon, les pages qui le précèdent et le suivent restent refusées à la racine des périphériques, et le démarrage va au bout",
+            kernel_features: &[],
+            boot_features: &["selftest-reserved-framebuffer"],
+            kernel_image: KernelImage::Built,
+            expects: vec![
+                contains(&format!("silex {version}")),
+                Expect::AllOf(vec![
+                    "devices: screen 0x".to_string(),
+                    " derivable inside reserved firmware memory".to_string(),
+                ]),
+                Expect::AllOf(vec!["framebuffer: ".to_string(), " at index 4".to_string()]),
+                Expect::AllOf(vec![
+                    "devices: MCFG ECAM 0x".to_string(),
+                    " derivable".to_string(),
+                ]),
+                contains("init: all checks passed"),
+            ],
+            exit_code: Some(EXIT_SUCCESS),
+            forbids_before_input: &[],
+            forbids: vec![
+                "panic:",
+                "FAILED",
+                "screen: none",
+                "framebuffer: none",
+                "framebuffer-rw: none",
+            ],
+            input: vec![],
+            max_count: &[],
+            memory_mib: MEMORY_MIB,
+            cpu_flags: &[],
+            smp: "",
+            devices: &[],
+            slow: false,
+            serial: false,
+            timeout: None,
+            screen: None,
+            wall: None,
+        },
+        Scenario {
             name: "screen-fault",
             purpose: "tampon d'écran dont la première écriture faute (fenêtre projetée en lecture seule) : la faute est décrite par une panique écrite au journal avant de toucher l'écran, la seconde faute, pendant le dessin de la panique, fait abandonner l'écran, et le noyau s'arrête au lieu de se figer",
             kernel_features: &["selftest-screen-fault"],
@@ -4403,7 +4443,7 @@ mod tests {
         let all = variants(&scenarios("1.2.3"));
         let count = |package| all.iter().filter(|v| v.package == package).count();
         assert_eq!(count(Package::Kernel), 48);
-        assert_eq!(count(Package::Boot), 7);
+        assert_eq!(count(Package::Boot), 8);
     }
 
     #[test]
@@ -4461,6 +4501,7 @@ mod tests {
                 "early-trace",
                 "handoff-marks",
                 "screen-high",
+                "screen-reserved",
                 "screen-fault",
                 "no-tick",
                 "diag-panic",
@@ -4793,6 +4834,7 @@ mod tests {
                 "bootimg-over-bootinfo" => &["selftest-bootimg-over-bootinfo"],
                 "bootimg-over-tables" => &["selftest-bootimg-over-tables"],
                 "screen-high" => &["selftest-high-framebuffer"],
+                "screen-reserved" => &["selftest-reserved-framebuffer"],
                 _ => &[],
             };
             assert_eq!(s.boot_features, expected, "{}", s.name);
