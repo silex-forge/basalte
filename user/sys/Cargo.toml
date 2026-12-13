@@ -15,7 +15,11 @@ workspace = true
 # Tas du processus (`heap::ProcessHeap`, un `GlobalAlloc` borné qui grandit
 # par tranches demandées au noyau).
 alloc = ["dep:basalte-heap"]
+# Bloc de départ d'un service lancé par `init` (`start::start_block`) :
+# géométrie du tampon d'écran, capacités reçues et leurs poignées.
+start = ["dep:basalte-manifest"]
 
 [dependencies]
 basalte-abi = { path = "../../lib/abi" }
 basalte-heap = { path = "../../lib/heap", optional = true }
+basalte-manifest = { path = "../../lib/manifest", optional = true }

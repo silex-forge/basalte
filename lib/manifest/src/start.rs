@@ -13,14 +13,31 @@
 //! octets) : `BSLTSTRT`, version `u32`, longueur `u32`, puis la géométrie
 //! du tampon d'écran (E4) : largeur, hauteur, pas (en pixels) et format
 //! (0 : RGB, 1 : BGR), quatre `u32`, tous nuls pour un service qui ne
-//! déclare pas `framebuffer` ou quand il n'y a pas de tampon.
+//! déclare pas `framebuffer` ou quand il n'y a pas de tampon. Depuis la
+//! version 2 : le nombre de capacités (`u32`), 4 octets nuls, puis
+//! [`MAX_CAPS`] entrées de [`GRANT_BYTES`] octets, nulles au-delà du
+//! nombre : la capacité comme dans le manifeste (genre, cible, 2 octets
+//! nuls, argument `u32`), sa poignée chez le service (`u32`, 0 : déclarée
+//! mais absente de cette machine) et 4 octets nuls. Le service y cherche
+//! ses poignées ([`StartBlock::handle`]) au lieu de supposer leur ordre.
+
+use crate::{Cap, MAX_CAPS};
 
 /// Signature du bloc de départ.
 pub const START_MAGIC: [u8; 8] = *b"BSLTSTRT";
 /// Version du format.
-pub const START_VERSION: u32 = 1;
+pub const START_VERSION: u32 = 2;
+/// Taille d'une capacité dans le bloc.
+pub const GRANT_BYTES: usize = 16;
 /// Taille du bloc.
-pub const START_BYTES: usize = 32;
+pub const START_BYTES: usize = GRANTS_AT + MAX_CAPS * GRANT_BYTES;
+
+/// Position du nombre de capacités, puis de la première.
+const COUNT_AT: usize = 32;
+const GRANTS_AT: usize = 40;
+/// Première poignée qu'un service peut recevoir : 0 est nulle, 1 le
+/// désigne lui-même.
+const FIRST_HANDLE: u32 = 2;
 
 const PAGE: u64 = 4096;
 /// Pages de la pile d'un service (`basalte_uspace::INIT_STACK_PAGES`).
@@ -94,6 +111,36 @@ pub enum StartError {
     BadVersion,
     BadLength,
     BadGeometry,
+    /// Liste des capacités : nombre, genre, poignée ou bourrage faux.
+    BadCapabilities,
+}
+
+/// Capacité reçue par un service, et où.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Grant {
+    /// Ce que le manifeste déclare (genre et argument).
+    pub cap: Cap,
+    /// Poignée chez le service ; `None` : déclarée, mais cette machine ne
+    /// l'a pas (pas de tampon d'écran, pas d'arène DMA).
+    pub handle: Option<u32>,
+}
+
+impl Grant {
+    /// `cap`, donnée à la poignée `handle`.
+    pub const fn at(cap: Cap, handle: u32) -> Self {
+        Self {
+            cap,
+            handle: Some(handle),
+        }
+    }
+
+    /// `cap`, déclarée mais absente.
+    pub const fn absent(cap: Cap) -> Self {
+        Self { cap, handle: None }
+    }
+
+    /// Entrée inutilisée de la table d'un bloc.
+    const UNUSED: Self = Self::absent(Cap::Receive);
 }
 
 /// Bloc de départ d'un service.
@@ -102,9 +149,63 @@ pub struct StartBlock {
     /// Géométrie du tampon d'écran que le service reçoit, s'il en reçoit
     /// un.
     pub framebuffer: Option<Geometry>,
+    /// Capacités reçues ; [`Grant::UNUSED`] au-delà de `count`.
+    grants: [Grant; MAX_CAPS],
+    count: usize,
 }
 
 impl StartBlock {
+    /// Bloc d'un service sans capacité.
+    pub const fn new(framebuffer: Option<Geometry>) -> Self {
+        Self {
+            framebuffer,
+            grants: [Grant::UNUSED; MAX_CAPS],
+            count: 0,
+        }
+    }
+
+    /// Bloc d'un service qui reçoit `grants`, dans cet ordre. `None` pour
+    /// une liste impossible : plus de [`MAX_CAPS`] capacités, une poignée
+    /// sous 2, ou la même poignée deux fois.
+    pub fn with_grants(
+        framebuffer: Option<Geometry>,
+        grants: impl IntoIterator<Item = Grant>,
+    ) -> Option<Self> {
+        let mut block = Self::new(framebuffer);
+        for grant in grants {
+            *block.grants.get_mut(block.count)? = grant;
+            block.count += 1;
+        }
+        block.sound().then_some(block)
+    }
+
+    /// Aucune poignée sous 2, aucune en double.
+    fn sound(&self) -> bool {
+        let handles = || self.grants().iter().filter_map(|g| g.handle);
+        handles().all(|h| h >= FIRST_HANDLE)
+            && handles()
+                .enumerate()
+                .all(|(i, h)| handles().skip(i + 1).all(|other| other != h))
+    }
+
+    /// Capacités reçues, dans l'ordre des poignées données par `init`.
+    pub fn grants(&self) -> &[Grant] {
+        &self.grants[..self.count]
+    }
+
+    /// Poignée de la capacité `cap`, genre et argument exacts ; `None` si
+    /// le manifeste ne la déclare pas ou si la machine ne l'a pas.
+    pub fn handle(&self, cap: Cap) -> Option<u32> {
+        self.find(|c| *c == cap)?.handle
+    }
+
+    /// Première capacité que `wanted` reconnaît : pour un genre dont le
+    /// service ne connaît pas l'argument (`endpoint:nom`, dont l'argument
+    /// est l'indice du serveur).
+    pub fn find(&self, wanted: impl Fn(&Cap) -> bool) -> Option<Grant> {
+        self.grants().iter().copied().find(|g| wanted(&g.cap))
+    }
+
     /// Écrit le bloc au début de `out` ; rend sa taille. `None` si `out`
     /// est trop court ou la géométrie incohérente (rien n'est alors
     /// écrit).
@@ -117,11 +218,18 @@ impl StartBlock {
             None => [0; 4],
         };
         let out = out.get_mut(..START_BYTES)?;
+        out.fill(0);
         out[..8].copy_from_slice(&START_MAGIC);
         out[8..12].copy_from_slice(&START_VERSION.to_le_bytes());
         out[12..16].copy_from_slice(&(START_BYTES as u32).to_le_bytes());
         for (i, v) in g.iter().enumerate() {
             out[16 + 4 * i..20 + 4 * i].copy_from_slice(&v.to_le_bytes());
+        }
+        out[COUNT_AT..COUNT_AT + 4].copy_from_slice(&(self.count as u32).to_le_bytes());
+        for (i, grant) in self.grants().iter().enumerate() {
+            let at = GRANTS_AT + i * GRANT_BYTES;
+            out[at..at + 8].copy_from_slice(&grant.cap.encode());
+            out[at + 8..at + 12].copy_from_slice(&grant.handle.unwrap_or(0).to_le_bytes());
         }
         Some(START_BYTES)
     }
@@ -145,14 +253,34 @@ impl StartBlock {
             stride: word(24),
             format: word(28),
         };
-        if b[16..32].iter().all(|v| *v == 0) {
-            return Ok(Self { framebuffer: None });
-        }
-        if g.bytes().is_none() {
+        let framebuffer = if b[16..32].iter().all(|v| *v == 0) {
+            None
+        } else if g.bytes().is_none() {
             return Err(StartError::BadGeometry);
+        } else {
+            Some(g)
+        };
+        let mut block = Self::new(framebuffer);
+        block.count = word(COUNT_AT) as usize;
+        let used = GRANTS_AT + block.count.min(MAX_CAPS) * GRANT_BYTES;
+        if block.count > MAX_CAPS || word(COUNT_AT + 4) != 0 || b[used..].iter().any(|v| *v != 0) {
+            return Err(StartError::BadCapabilities);
         }
-        Ok(Self {
-            framebuffer: Some(g),
-        })
+        for (i, grant) in block.grants[..block.count].iter_mut().enumerate() {
+            let at = GRANTS_AT + i * GRANT_BYTES;
+            let cap = Cap::decode(&b[at..at + 8]).ok_or(StartError::BadCapabilities)?;
+            if word(at + 12) != 0 {
+                return Err(StartError::BadCapabilities);
+            }
+            let handle = word(at + 8);
+            *grant = Grant {
+                cap,
+                handle: (handle != 0).then_some(handle),
+            };
+        }
+        if !block.sound() {
+            return Err(StartError::BadCapabilities);
+        }
+        Ok(block)
     }
 }

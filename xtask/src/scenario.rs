@@ -3230,6 +3230,16 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
                 "heap: two threads, 1200000 rounds each, no block given twice",
             ],
         ),
+        driver_scenario(
+            "start-caps",
+            "le bloc de départ liste les capacités d'un service (genre, argument, poignée) : receive en tête quel que soit l'ordre du manifeste, chaque poignée listée est l'objet annoncé et sert, rien n'est donné hors de la liste",
+            KernelImage::CapsProbe,
+            &[
+                "caps: 6 capabilities listed, receive first whatever the manifest order",
+                "caps: each listed handle is the capability it is listed as",
+                "caps: nothing beyond the list, no handle for an undeclared capability",
+            ],
+        ),
         Scenario {
             name: "dist-checks",
             purpose: "noyau de dist, service status fini en code 0 après ses vérifications : aucun repos annoncé pendant son attente à échéance",
@@ -4418,6 +4428,7 @@ mod tests {
                 "virtio-probe",
                 "image-outside",
                 "heap-probe",
+                "start-caps",
                 "dist-checks",
                 "boot-smp4",
                 "boot-smp8",

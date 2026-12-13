@@ -6,6 +6,35 @@
 > variables `SILEX_*` et l'archive `silex-<version>-esp.tar.gz`, devenues
 > `basalte-*`, `BASALTE_*` et `basalte-<version>-esp.tar.gz`.
 
+## 0.7.10 — 2026-12-13 · « Le bloc de départ liste les capacités »
+
+Demande B-4 de l'assemblage du premier bureau : les poignées d'un service
+suivaient l'ordre de `caps` (2, 3, …, `receive` d'abord) sans que rien
+vérifie l'accord entre le manifeste et le programme.
+
+- **Bloc de départ, version 2** (`basalte_manifest::start`, 168 octets) :
+  après la géométrie du tampon d'écran, la liste des capacités données —
+  genre et argument comme dans le manifeste, poignée chez le service, ou
+  aucune quand la machine n'a pas la ressource (`Grant`).
+  `StartBlock::handle(cap)`, `find`, `grants()` ; une liste fausse est
+  refusée à la lecture (`StartError::BadCapabilities` : nombre, genre,
+  poignée sous 2 ou en double, bourrage). **Rupture de format** : un
+  service construit contre la version 1 refuse ce bloc (`BadVersion`) ;
+  `init` et les services se prennent à la même révision. Les indices des
+  poignées, eux, ne changent pas.
+- **`init`** écrit le bloc après avoir donné les capacités, avec ce qu'il
+  a réellement donné.
+- **`basalte_sys::start`** (fonctionnalité `start`) : `start_block(mot)`
+  relit et valide le bloc ; `Cap`, `Grant`, `StartBlock`, `StartWord`
+  réexportés, une seule dépendance pour un service.
+- **Scénario `start-caps`** (82 scénarios) : un service dont le manifeste
+  écrit `receive` en dernier lit ses six poignées dans le bloc, vérifie le
+  type de chaque objet, lit un port par la poignée listée pour lui, et
+  constate qu'aucune poignée n'existe hors de la liste. Mutations d'`init`
+  vues rouges : poignée décalée, présence inversée, liste écourtée.
+- Trois tests de plus pour `basalte-manifest` ; manuel (« Écrire un
+  service », crates, scénarios), README.
+
 ## 0.7.9 — 2026-12-13 · « Un tas pour les processus »
 
 Demande B-2 de l'assemblage du premier bureau : `basalte-sys` ne donnait

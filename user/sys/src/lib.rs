@@ -14,11 +14,15 @@
 //! `r8` : géométrie du tampon GOP, E4), le quatrième (`rcx`) valant 0.
 //!
 //! Fonctionnalité `alloc` : le module [`heap`], un tas borné prêt à
-//! déclarer `#[global_allocator]`.
+//! déclarer `#[global_allocator]`. Fonctionnalité `start` : le module
+//! [`start`], le bloc de départ d'un service (capacités reçues et leurs
+//! poignées).
 #![no_std]
 
 #[cfg(feature = "alloc")]
 pub mod heap;
+#[cfg(feature = "start")]
+pub mod start;
 
 use core::arch::{asm, global_asm};
 use core::sync::atomic::AtomicU32;

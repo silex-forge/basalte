@@ -22,7 +22,7 @@ bureau, réseau) sont décrites dans le dépôt Silex, `docs/design/`. Le
 système démarré reste nommé Silex : menu de démarrage, dossier `\silex\`
 de la partition EFI, bannière du noyau sur le port série.
 
-**État : 0.7.9 — supervision, premiers pilotes, autres cœurs démarrés.** Le noyau démarre sous UEFI,
+**État : 0.7.10 — supervision, premiers pilotes, autres cœurs démarrés.** Le noyau démarre sous UEFI,
 isole les processus, borne leurs ressources et livre messages, capacités
 et interruptions. Le premier processus, `init`, lit un manifeste compilé,
 lance les services et les surveille. Un service peut tomber puis repartir
@@ -183,7 +183,7 @@ faudra le remappage des interruptions (IOMMU), prévu avec les pilotes.
   active préemptible de 2 ms au plus par demande.
 - **Vérification automatique** : `cargo xtask check` enchaîne formatage,
   clippy, tests sur l'hôte, vérification du manuel, Miri et
-  81 scénarios QEMU qui démarrent réellement le noyau et lisent sa sortie
+  82 scénarios QEMU qui démarrent réellement le noyau et lisent sa sortie
   série ; quatre capturent aussi l'écran et le relisent avec la police du
   noyau. Le chargeur Galet est épinglé par `galet.rev`.
 - **Archive de la partition de démarrage** (`cargo xtask dist`),
@@ -236,7 +236,7 @@ passed` quand elles ont fini avec le code 0, et les bilans du noyau :
 BdsDxe: loading Boot0002 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
 BdsDxe: starting Boot0002 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
 boot: test kernel
-silex 0.7.9
+silex 0.7.10
 screen: 1280x800, 106 columns by 50 rows, kernel lines until init starts (buffer at 0x80000000)
 dmesg: not preserved (no region from the loader)
 start: dropping the firmware's lower half
@@ -345,7 +345,7 @@ soit, et affichent toutes les erreurs ensemble.
 | `lib/heap/` | `basalte-heap` | Tas par classes de taille sur une région virtuelle bornée : celui du noyau (16 Mio), et, dimensionné par sa table et servi par tranches, celui d'un processus. |
 | `lib/memobj/` | `basalte-memobj` | Objets `Memory` : genres, dérivation, modes de cache, arbre des pages. |
 | `lib/screen/` | `basalte-screen` | Console de texte sur un tampon d'écran : géométrie validée, police 5x7 embarquée, grille bornée, défilement, relecture d'une capture. |
-| `lib/manifest/` | `basalte-manifest` | Manifeste d'`init` : lecture du texte (à la construction), validation à erreurs nommées, format binaire revalidé à la lecture, fenêtre glissante de relance, mot de départ, capacités de départ à garder (V2) (0.6.9). |
+| `lib/manifest/` | `basalte-manifest` | Manifeste d'`init` : lecture du texte (à la construction), validation à erreurs nommées, format binaire revalidé à la lecture, fenêtre glissante de relance, mot de départ, capacités de départ à garder (V2) (0.6.9), bloc de départ qui liste les capacités reçues et leurs poignées (0.7.10). |
 | `lib/interleave/` | `basalte-interleave` | Explorateur exhaustif d'entrelacements de modèles en pas atomiques, cohérence séquentielle et x86-TSO (tests seulement). |
 | `lib/smp/` | `basalte-smp` | Démarrage des autres processeurs sans matériel : choix des cœurs de la MADT et des frères SMT, mot de l'`ICR`, pages basses et paramètres du code d'entrée, écart du TSC, verrou à tickets et leurs modèles. |
 | `lib/msg/` | `basalte-msg` | Messages sans matériel : mot `info`, tampon, files d'une `Endpoint`, emplacement de réponse, transfert de poignées, portes des vecteurs d'interruption et leurs modèles. |
@@ -358,7 +358,7 @@ soit, et affichent toutes les erreurs ensemble.
 | `lib/uart16550/` | `basalte-uart16550` | Pilote du port série UART 16550. |
 | `lib/uspace/` | `basalte-uspace` | Bornes de l'espace utilisateur, validation des plages venues d'un processus, cache de PCID. |
 | `user/drivers/` | `basalte-drivers` | Service de test du clavier i8042, des interruptions ISA et des ports. |
-| `user/sys/` | `basalte-sys` | Bibliothèque des programmes : `_start`, appels système, panique vers `process_exit` ; avec la fonctionnalité `alloc`, un tas de processus borné prêt à déclarer `#[global_allocator]` (`heap::ProcessHeap`, 0.7.9). |
+| `user/sys/` | `basalte-sys` | Bibliothèque des programmes : `_start`, appels système, panique vers `process_exit` ; avec la fonctionnalité `alloc`, un tas de processus borné prêt à déclarer `#[global_allocator]` (`heap::ProcessHeap`, 0.7.9) ; avec `start`, le bloc de départ du service (`start::start_block` : capacités reçues et leurs poignées, 0.7.10). |
 | `user/init/` | `basalte-init` | `init` (jalon 1.7) : lit le manifeste compilé de l'image de démarrage (`user/init/manifests/`), charge et lance les services avec les capacités déclarées. |
 | `user/probes/` | `basalte-probes` | Sondes : l'`init` de test des jalons 1.5 et 1.6, devenu un service que lance `init` ; éprouve le noyau depuis l'anneau 3 ; jamais livré. |
 | `user/status/` | `basalte-status` | Service de l'archive qui reçoit uniquement l'écran, y dessine son état, puis attend sans fin. |

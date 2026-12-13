@@ -4,37 +4,37 @@ version = 4
 
 [[package]]
 name = "basalte-abi"
-version = "0.7.9"
+version = "0.7.10"
 
 [[package]]
 name = "basalte-acpi"
-version = "0.7.9"
+version = "0.7.10"
 dependencies = [
  "basalte-arch",
 ]
 
 [[package]]
 name = "basalte-apic"
-version = "0.7.9"
+version = "0.7.10"
 
 [[package]]
 name = "basalte-arch"
-version = "0.7.9"
+version = "0.7.10"
 
 [[package]]
 name = "basalte-boot-info"
-version = "0.7.9"
+version = "0.7.10"
 dependencies = [
  "basalte-arch",
 ]
 
 [[package]]
 name = "basalte-bootimg"
-version = "0.7.9"
+version = "0.7.10"
 
 [[package]]
 name = "basalte-cap"
-version = "0.7.9"
+version = "0.7.10"
 dependencies = [
  "basalte-abi",
  "basalte-apic",
@@ -49,11 +49,11 @@ dependencies = [
 
 [[package]]
 name = "basalte-cpufeat"
-version = "0.7.9"
+version = "0.7.10"
 
 [[package]]
 name = "basalte-drivers"
-version = "0.7.9"
+version = "0.7.10"
 dependencies = [
  "basalte-acpi",
  "basalte-sys",
@@ -61,14 +61,14 @@ dependencies = [
 
 [[package]]
 name = "basalte-elf"
-version = "0.7.9"
+version = "0.7.10"
 dependencies = [
  "basalte-arch",
 ]
 
 [[package]]
 name = "basalte-frame-alloc"
-version = "0.7.9"
+version = "0.7.10"
 dependencies = [
  "basalte-arch",
  "basalte-paging",
@@ -76,14 +76,14 @@ dependencies = [
 
 [[package]]
 name = "basalte-heap"
-version = "0.7.9"
+version = "0.7.10"
 dependencies = [
  "basalte-arch",
 ]
 
 [[package]]
 name = "basalte-image"
-version = "0.7.9"
+version = "0.7.10"
 dependencies = [
  "basalte-boot-info",
  "basalte-bootimg",
@@ -93,7 +93,7 @@ dependencies = [
 
 [[package]]
 name = "basalte-init"
-version = "0.7.9"
+version = "0.7.10"
 dependencies = [
  "basalte-bootimg",
  "basalte-elf",
@@ -104,11 +104,11 @@ dependencies = [
 
 [[package]]
 name = "basalte-interleave"
-version = "0.7.9"
+version = "0.7.10"
 
 [[package]]
 name = "basalte-kernel"
-version = "0.7.9"
+version = "0.7.10"
 dependencies = [
  "basalte-abi",
  "basalte-acpi",
@@ -136,11 +136,11 @@ dependencies = [
 
 [[package]]
 name = "basalte-manifest"
-version = "0.7.9"
+version = "0.7.10"
 
 [[package]]
 name = "basalte-memobj"
-version = "0.7.9"
+version = "0.7.10"
 dependencies = [
  "basalte-abi",
  "basalte-slab",
@@ -148,7 +148,7 @@ dependencies = [
 
 [[package]]
 name = "basalte-msg"
-version = "0.7.9"
+version = "0.7.10"
 dependencies = [
  "basalte-abi",
  "basalte-interleave",
@@ -156,7 +156,7 @@ dependencies = [
 
 [[package]]
 name = "basalte-paging"
-version = "0.7.9"
+version = "0.7.10"
 dependencies = [
  "basalte-arch",
  "basalte-boot-info",
@@ -164,7 +164,7 @@ dependencies = [
 
 [[package]]
 name = "basalte-pingpong"
-version = "0.7.9"
+version = "0.7.10"
 dependencies = [
  "basalte-manifest",
  "basalte-sys",
@@ -172,7 +172,7 @@ dependencies = [
 
 [[package]]
 name = "basalte-probes"
-version = "0.7.9"
+version = "0.7.10"
 dependencies = [
  "basalte-acpi",
  "basalte-boot-info",
@@ -182,22 +182,22 @@ dependencies = [
 
 [[package]]
 name = "basalte-quota"
-version = "0.7.9"
+version = "0.7.10"
 dependencies = [
  "basalte-abi",
 ]
 
 [[package]]
 name = "basalte-sched"
-version = "0.7.9"
+version = "0.7.10"
 
 [[package]]
 name = "basalte-screen"
-version = "0.7.9"
+version = "0.7.10"
 
 [[package]]
 name = "basalte-slab"
-version = "0.7.9"
+version = "0.7.10"
 dependencies = [
  "basalte-abi",
  "basalte-quota",
@@ -205,7 +205,7 @@ dependencies = [
 
 [[package]]
 name = "basalte-smp"
-version = "0.7.9"
+version = "0.7.10"
 dependencies = [
  "basalte-boot-info",
  "basalte-interleave",
@@ -213,7 +213,7 @@ dependencies = [
 
 [[package]]
 name = "basalte-status"
-version = "0.7.9"
+version = "0.7.10"
 dependencies = [
  "basalte-manifest",
  "basalte-screen",
@@ -222,34 +222,35 @@ dependencies = [
 
 [[package]]
 name = "basalte-sys"
-version = "0.7.9"
+version = "0.7.10"
 dependencies = [
  "basalte-abi",
  "basalte-heap",
+ "basalte-manifest",
 ]
 
 [[package]]
 name = "basalte-trap"
-version = "0.7.9"
+version = "0.7.10"
 
 [[package]]
 name = "basalte-tsc"
-version = "0.7.9"
+version = "0.7.10"
 
 [[package]]
 name = "basalte-uart16550"
-version = "0.7.9"
+version = "0.7.10"
 
 [[package]]
 name = "basalte-uspace"
-version = "0.7.9"
+version = "0.7.10"
 dependencies = [
  "basalte-abi",
 ]
 
 [[package]]
 name = "xtask"
-version = "0.7.9"
+version = "0.7.10"
 dependencies = [
  "basalte-apic",
  "basalte-arch",

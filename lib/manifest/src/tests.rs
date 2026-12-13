@@ -585,8 +585,9 @@ fn a_binary_with_more_caps_than_slots_is_refused() {
 
 mod start {
     use crate::start::{
-        Geometry, START_BYTES, START_MAGIC, StartBlock, StartError, start_block_address,
+        Geometry, Grant, START_BYTES, START_MAGIC, StartBlock, StartError, start_block_address,
     };
+    use crate::{Cap, MAX_CAPS};
 
     const Q35: Geometry = Geometry {
         width: 1280,
@@ -659,13 +660,8 @@ mod start {
     /// Le bloc fait l'aller-retour, avec ou sans tampon.
     #[test]
     fn a_start_block_round_trips() {
-        for block in [
-            StartBlock { framebuffer: None },
-            StartBlock {
-                framebuffer: Some(Q35),
-            },
-        ] {
-            let mut page = [0xAAu8; 64];
+        for block in [StartBlock::new(None), StartBlock::new(Some(Q35))] {
+            let mut page = [0xAAu8; START_BYTES + 32];
             assert_eq!(block.write(&mut page), Some(START_BYTES));
             assert_eq!(&page[..8], &START_MAGIC);
             // Rien d'écrit au-delà du bloc.
@@ -674,25 +670,16 @@ mod start {
         }
         // Trop court pour l'écrire ; une géométrie incohérente ne s'écrit
         // pas.
-        assert_eq!(
-            StartBlock { framebuffer: None }.write(&mut [0; START_BYTES - 1]),
-            None
-        );
-        let bad = StartBlock {
-            framebuffer: Some(Geometry { width: 0, ..Q35 }),
-        };
-        assert_eq!(bad.write(&mut [0; 64]), None);
+        assert_eq!(StartBlock::new(None).write(&mut [0; START_BYTES - 1]), None);
+        let bad = StartBlock::new(Some(Geometry { width: 0, ..Q35 }));
+        assert_eq!(bad.write(&mut [0; START_BYTES]), None);
     }
 
     /// Chaque champ faux est refusé avec son erreur, jamais une panique.
     #[test]
     fn a_wrong_start_block_is_refused_by_name() {
         let mut page = [0u8; START_BYTES];
-        StartBlock {
-            framebuffer: Some(Q35),
-        }
-        .write(&mut page)
-        .unwrap();
+        StartBlock::new(Some(Q35)).write(&mut page).unwrap();
         let with = |at: usize, v: u8| {
             let mut p = page;
             p[at] = v;
@@ -703,8 +690,8 @@ mod start {
             Err(StartError::Truncated)
         );
         assert_eq!(with(0, b'X'), Err(StartError::BadMagic));
-        assert_eq!(with(8, 2), Err(StartError::BadVersion));
-        assert_eq!(with(12, 31), Err(StartError::BadLength));
+        assert_eq!(with(8, 1), Err(StartError::BadVersion));
+        assert_eq!(with(12, 32), Err(StartError::BadLength));
         // Format inconnu, pas sous la largeur.
         assert_eq!(with(28, 2), Err(StartError::BadGeometry));
         assert_eq!(with(25, 0), Err(StartError::BadGeometry));
@@ -715,6 +702,113 @@ mod start {
         // Tout octet changé : lu ou refusé, sans panique.
         for at in 0..START_BYTES {
             for v in [0u8, 1, 0x7F, 0xFF] {
+                let _ = with(at, v);
+            }
+        }
+    }
+
+    /// Capacités d'un pilote d'entrées, telles qu'`init` les donne :
+    /// `receive` en tête quoi que dise l'ordre du texte, le tampon d'écran
+    /// absent (indice mort).
+    fn driver_grants() -> [Grant; 5] {
+        [
+            Grant::at(Cap::Receive, 2),
+            Grant::at(Cap::Ports(0x60, 1), 3),
+            Grant::at(Cap::Ports(0x64, 1), 4),
+            Grant::at(Cap::Irq(1), 5),
+            Grant::absent(Cap::Framebuffer),
+        ]
+    }
+
+    /// Le bloc liste les capacités reçues : genre, argument, poignée. Le
+    /// service retrouve sa poignée par le genre, sans supposer l'ordre.
+    #[test]
+    fn a_start_block_lists_each_capability_with_its_handle() {
+        let block = StartBlock::with_grants(None, driver_grants()).unwrap();
+        let mut page = [0xAAu8; START_BYTES + 32];
+        assert_eq!(block.write(&mut page), Some(START_BYTES));
+        assert!(page[START_BYTES..].iter().all(|b| *b == 0xAA));
+        let read = StartBlock::read(&page).unwrap();
+        assert_eq!(read, block);
+        assert_eq!(read.grants(), &driver_grants());
+        assert_eq!(read.handle(Cap::Receive), Some(2));
+        assert_eq!(read.handle(Cap::Ports(0x64, 1)), Some(4));
+        assert_eq!(read.handle(Cap::Irq(1)), Some(5));
+        // Déclarée mais absente de la machine : listée, sans poignée.
+        assert_eq!(read.grants()[4].handle, None);
+        assert_eq!(read.handle(Cap::Framebuffer), None);
+        // Jamais déclarée, ou un autre argument : pas de poignée.
+        assert_eq!(read.handle(Cap::Dma), None);
+        assert_eq!(read.handle(Cap::Irq(12)), None);
+        assert_eq!(read.handle(Cap::Ports(0x60, 2)), None);
+        // Par genre, quand le service ne connaît pas l'argument (l'indice
+        // du serveur d'une `endpoint:nom`).
+        let client = StartBlock::with_grants(None, [Grant::at(Cap::Endpoint(7), 2)]).unwrap();
+        assert_eq!(
+            client.find(|c| matches!(c, Cap::Endpoint(_))),
+            Some(Grant::at(Cap::Endpoint(7), 2))
+        );
+        assert_eq!(client.find(|c| matches!(c, Cap::Irq(_))), None);
+        // Sans capacité : liste vide.
+        assert_eq!(StartBlock::new(Some(Q35)).grants(), &[]);
+    }
+
+    /// Ce qu'`init` ne peut pas avoir donné ne s'écrit pas.
+    #[test]
+    fn a_start_block_refuses_an_impossible_list() {
+        let many = [Grant::absent(Cap::Dma); MAX_CAPS + 1];
+        assert_eq!(StartBlock::with_grants(None, many), None);
+        // Poignées 0 et 1 : nulle, et le processus lui-même.
+        for handle in [0, 1] {
+            assert_eq!(
+                StartBlock::with_grants(None, [Grant::at(Cap::Dma, handle)]),
+                None
+            );
+        }
+        // Deux capacités à la même poignée.
+        let twice = [Grant::at(Cap::Dma, 2), Grant::at(Cap::Acpi, 2)];
+        assert_eq!(StartBlock::with_grants(None, twice), None);
+        // `MAX_CAPS` capacités passent.
+        let full = core::array::from_fn::<_, MAX_CAPS, _>(|i| {
+            Grant::at(Cap::Irq(1 + i as u8), 2 + i as u32)
+        });
+        let block = StartBlock::with_grants(Some(Q35), full).unwrap();
+        let mut page = [0u8; START_BYTES];
+        block.write(&mut page).unwrap();
+        assert_eq!(StartBlock::read(&page), Ok(block));
+    }
+
+    /// Une liste fausse est refusée à la lecture, par son erreur.
+    #[test]
+    fn a_wrong_capability_list_is_refused_by_name() {
+        let mut page = [0u8; START_BYTES];
+        StartBlock::with_grants(None, driver_grants())
+            .unwrap()
+            .write(&mut page)
+            .unwrap();
+        let with = |at: usize, v: u8| {
+            let mut p = page;
+            p[at] = v;
+            StartBlock::read(&p)
+        };
+        let bad = Err(StartError::BadCapabilities);
+        // Nombre au-delà du maximum ; octets réservés non nuls.
+        assert_eq!(with(32, MAX_CAPS as u8 + 1), bad);
+        assert_eq!(with(36, 1), bad);
+        // Genre inconnu, poignée 1, bourrage non nul, dans la première
+        // entrée (octets 40 à 55).
+        assert_eq!(with(40, 0xEE), bad);
+        assert_eq!(with(48, 1), bad);
+        assert_eq!(with(52, 1), bad);
+        // Deux fois la même poignée (la deuxième entrée prend 2).
+        assert_eq!(with(56 + 8, 2), bad);
+        // Une entrée au-delà du nombre annoncé doit être nulle.
+        assert_eq!(with(40 + 16 * 5, 1), bad);
+        assert_eq!(with(START_BYTES - 1, 1), bad);
+        // Un nombre plus petit laisse une entrée non nulle derrière lui.
+        assert_eq!(with(32, 4), bad);
+        for at in 32..START_BYTES {
+            for v in [0u8, 1, 2, 0x7F, 0xFF] {
                 let _ = with(at, v);
             }
         }

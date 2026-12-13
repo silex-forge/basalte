@@ -18,7 +18,7 @@
 
 use basalte_bootimg::Image;
 use basalte_elf::pie::Pie;
-use basalte_manifest::start::{Geometry, StartBlock, start_block_address};
+use basalte_manifest::start::{Geometry, Grant, StartBlock, start_block_address};
 use basalte_manifest::{
     Cap, EXIT_DEFINITIVE, MAX_CAPS, MAX_SERVICES, Manifest, Quota, Restart, RestartWindow, Service,
     StartWord,
@@ -470,17 +470,19 @@ impl Init {
         let stack = give(child, INIT_STACK_PAGES, bottom)?;
         let _ = handle_close(stack);
         // Bloc de départ : écrit par `init`, lu seulement par le service.
-        let block = StartBlock {
-            framebuffer: s
-                .caps()
-                .contains(&Cap::Framebuffer)
-                .then_some(self.framebuffer)
-                .flatten(),
-        };
+        // Il liste les capacités telles qu'elles viennent d'être données :
+        // le service y lit ses poignées au lieu de supposer leur ordre.
+        let (grants, count) = self.grant_all(i, s, child)?;
+        let framebuffer = s
+            .caps()
+            .contains(&Cap::Framebuffer)
+            .then_some(self.framebuffer)
+            .flatten();
+        let block = StartBlock::with_grants(framebuffer, grants.into_iter().take(count))
+            .ok_or(b"start block grants".as_slice())?;
         give_read_only(child, start_block_address(layout.messages()), |page| {
             block.write(page).map(|_| ())
         })?;
-        self.grant_all(i, s, child)?;
         let messages = give(child, 1, layout.messages())?;
         let word = StartWord {
             restarts: self.slots[i].restarts,
@@ -513,8 +515,18 @@ impl Init {
     /// (arène DMA sur une carte réduite, tampon d'écran fermé) laisse son
     /// indice mort : `init` y donne une `Notification` jetable, détruite
     /// après le dernier don, pour que les suivantes gardent leur indice.
-    fn grant_all(&self, i: usize, s: &Service, child: u64) -> Result<(), Why> {
+    ///
+    /// Rend ce qui a été donné, pour le bloc de départ : chaque capacité et
+    /// sa poignée chez le service, sans poignée pour un indice mort.
+    fn grant_all(
+        &self,
+        i: usize,
+        s: &Service,
+        child: u64,
+    ) -> Result<([Grant; MAX_CAPS], usize), Why> {
         let mut dead = [0u64; MAX_CAPS];
+        let mut grants = [Grant::absent(Cap::Receive); MAX_CAPS];
+        let mut count = 0;
         let mut result = Ok(());
         for (n, (cap, index)) in s.indices().enumerate() {
             let got = match self.grant(i, child, cap) {
@@ -528,7 +540,15 @@ impl Init {
                 Err(why) => Err(why),
             };
             result = match got {
-                Ok(at) if at == u64::from(index) => continue,
+                Ok(at) if at == u64::from(index) => {
+                    grants[n] = if dead[n] == 0 {
+                        Grant::at(cap, index)
+                    } else {
+                        Grant::absent(cap)
+                    };
+                    count = n + 1;
+                    continue;
+                }
                 Ok(_) => Err(b"capability index".as_slice()),
                 Err(why) => Err(why),
             };
@@ -539,7 +559,7 @@ impl Init {
                 result = result.and(Err(b"placeholder destroy".as_slice()));
             }
         }
-        result
+        result.map(|()| (grants, count))
     }
 
     /// Donne à `child` la capacité `cap` du service `i` ; rend son indice

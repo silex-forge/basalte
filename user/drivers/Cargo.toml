@@ -5,7 +5,7 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
-description = "Sondes en espace utilisateur des ports, des lignes ISA, d'un périphérique virtio (ECAM, DMA, MSI-X) et du tas de processus de Basalte"
+description = "Sondes en espace utilisateur des ports, des lignes ISA, d'un périphérique virtio (ECAM, DMA, MSI-X), du tas de processus et du bloc de départ de Basalte"
 publish = false
 
 [lints]
@@ -29,7 +29,14 @@ path = "src/heap.rs"
 test = false
 bench = false
 
+[[bin]]
+name = "caps-probe"
+path = "src/caps.rs"
+test = false
+bench = false
+
 [dependencies]
 basalte-acpi = { path = "../../lib/acpi" }
-# `alloc` : le tas de processus qu'éprouve `heap-probe`.
-basalte-sys = { path = "../sys", features = ["alloc"] }
+# `alloc` : le tas de processus qu'éprouve `heap-probe` ; `start` : le bloc
+# de départ que lit `caps-probe`.
+basalte-sys = { path = "../sys", features = ["alloc", "start"] }

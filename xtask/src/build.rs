@@ -581,6 +581,15 @@ impl KernelImage {
                 ),
                 false,
             ),
+            Self::CapsProbe => service_image(
+                &[("basalte-drivers", "caps-probe", "caps-probe")],
+                &[],
+                (
+                    "caps-probe",
+                    include_str!("../../user/init/manifests/caps-probe.silex"),
+                ),
+                false,
+            ),
             Self::Dist => build_dist_boot_image(false),
             Self::DistChecks => build_dist_checks_image(false),
             Self::Services => service_image(PAIR, &[], SERVICES_MANIFEST, false),
@@ -811,6 +820,8 @@ pub enum KernelImage {
     Outside,
     /// `init` et la sonde du tas de processus (scénario `heap-probe`).
     HeapProbe,
+    /// `init` et la sonde du bloc de départ (scénario `start-caps`).
+    CapsProbe,
     /// Le noyau de `dist` (sans appel de développement), tel quel, avec
     /// l'image de démarrage de `dist` (`build_dist_boot_image`) : ce que
     /// démarre l'archive (scénario `dist-boot`).

@@ -1,0 +1,13 @@
+# Scénario `start-caps` : le service lit ses poignées dans son bloc de
+# départ. `receive` est écrite en dernier et pourtant donnée en premier
+# (poignée 2) ; les deux plages de ports ne se suivent pas.
+[system]
+reserve = 1M
+
+[caps-probe]
+source = boot:caps-probe
+caps = [ports:0x60+1, irq:1, framebuffer, ports:0x64+1, kernel-log, receive]
+quota = 1M
+priority = service
+restart = never
+role = check

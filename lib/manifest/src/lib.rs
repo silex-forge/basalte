@@ -199,7 +199,7 @@ impl Cap {
         self.start_index().is_some()
     }
 
-    fn encode(&self) -> [u8; 8] {
+    pub(crate) fn encode(&self) -> [u8; 8] {
         let (kind, target, arg) = match *self {
             Self::Receive => (1, 0, 0),
             Self::Endpoint(t) => (2, t, 0),
@@ -221,7 +221,7 @@ impl Cap {
         b
     }
 
-    fn decode(b: &[u8]) -> Option<Self> {
+    pub(crate) fn decode(b: &[u8]) -> Option<Self> {
         let (target, arg) = (b[1], u32_at(b, 4));
         let plain = target == 0 && arg == 0 && b[2] == 0 && b[3] == 0;
         Some(match b[0] {
