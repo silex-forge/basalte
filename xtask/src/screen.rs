@@ -9,8 +9,8 @@ use basalte_screen::{CELL_HEIGHT, Console, Geometry, MAX_COLS, NoPixels, read_ce
 
 use crate::scenario::KERNEL_BANNER;
 
-/// Ligne du noyau quand il rend l'écran à `init`.
-pub const SCREEN_HANDED: &str = "screen: handed to init";
+/// Ligne du noyau quand un service projette le tampon d'écran.
+pub const SCREEN_HANDED: &str = "screen: handed to a service";
 /// Résultat de la commande `print /d 6*7*10101` que l'hôte fait suivre à
 /// `screendump` sur le moniteur de QEMU : la capture est écrite quand il
 /// apparaît. L'écho de la commande ne le contient pas.
@@ -29,6 +29,10 @@ pub enum ScreenKind {
     /// noyau dessine avant la ligne de capture) ; à partir de la rangée
     /// de `panic:`, en couleur d'alerte.
     Panic(&'static str),
+    /// Toutes les lignes, de la bannière à celle-ci, en blanc : l'écran
+    /// n'a pas été pris, le noyau y écrit aussi les lignes d'`init` et des
+    /// services (0.7.13).
+    Lines(&'static str),
 }
 
 /// Capture et vérification de l'écran d'un scénario.
@@ -140,7 +144,7 @@ pub fn check_screen(ppm: &[u8], output: &str, check: &ScreenCheck) -> Result<(),
         .ok_or("écran : bannière du noyau absente de la sortie série")?;
     let last_text = match check.kind {
         ScreenKind::BootThenStatus(_) => SCREEN_HANDED,
-        ScreenKind::Panic(last) => last,
+        ScreenKind::Panic(last) | ScreenKind::Lines(last) => last,
     };
     let last = lines[first..]
         .iter()
@@ -153,7 +157,7 @@ pub fn check_screen(ppm: &[u8], output: &str, check: &ScreenCheck) -> Result<(),
         expected[rows - 1] = status.to_string();
     }
     let alert_from = match check.kind {
-        ScreenKind::BootThenStatus(_) => expected.len(),
+        ScreenKind::BootThenStatus(_) | ScreenKind::Lines(_) => expected.len(),
         ScreenKind::Panic(_) => expected
             .iter()
             .position(|row| row.starts_with("panic:"))
@@ -341,7 +345,7 @@ mod tests {
             .status("status: checks passed, system at rest");
         let err = check_screen(&short.ppm(), &output, &check).unwrap_err();
         assert!(
-            err.contains("rangée 3 : «  » au lieu de « screen: handed to init »"),
+            err.contains("rangée 3 : «  » au lieu de « screen: handed to a service »"),
             "{err}"
         );
         let mut other = Shot::new(1280, 800);
@@ -379,6 +383,42 @@ mod tests {
         assert!(check_screen(&shot.ppm(), "loader\n", &check).is_err());
         let err = check_screen(&shot.ppm(), &serial(&BOOT[..3]), &check).unwrap_err();
         assert!(err.contains(SCREEN_HANDED), "{err}");
+    }
+
+    /// 0.7.13 : écran jamais pris, tout ce que dit le journal y est, les
+    /// lignes d'`init` et des services comprises, en blanc.
+    #[test]
+    fn a_screen_nobody_took_shows_every_line_to_the_last_expected() {
+        let check = ScreenCheck {
+            after: "kernel: idle",
+            kind: ScreenKind::Lines("kernel: idle"),
+            release: "",
+        };
+        let lines = [
+            "silex 1.2.3",
+            "user: init entered at 41 ms",
+            "init: started",
+            "log-probe: ready",
+            "kernel: idle",
+        ];
+        let mut output = serial(&lines);
+        output.push_str("(qemu) screendump x.ppm\n");
+        let mut shot = Shot::new(1280, 800);
+        shot.draw(&lines, &[]);
+        assert_eq!(check_screen(&shot.ppm(), &output, &check), Ok(()));
+        // La ligne d'un service manque à l'écran.
+        let mut short = Shot::new(1280, 800);
+        short.draw(&[lines[0], lines[1], lines[2], lines[4]], &[]);
+        let err = check_screen(&short.ppm(), &output, &check).unwrap_err();
+        assert!(
+            err.contains("rangée 3 : « kernel: idle » au lieu de « log-probe: ready »"),
+            "{err}"
+        );
+        // Aucune rangée n'est en encre d'alerte.
+        let mut alert = Shot::new(1280, 800);
+        alert.draw(&lines[..4], &lines[4..]);
+        let err = check_screen(&alert.ppm(), &output, &check).unwrap_err();
+        assert!(err.contains("encre attendue"), "{err}");
     }
 
     #[test]

@@ -176,6 +176,10 @@ pub enum Cap {
     Ports(u16, u16),
     /// Ligne ISA, réservée par `init` à partir de la racine (5).
     Irq(u8),
+    /// Journal du service (0.7.13) : `WRITE` sur un journal au nom du
+    /// service, créé par `init` à partir de la racine (10). Ses lignes
+    /// entrent dans le journal du noyau, dans tout noyau.
+    Log,
 }
 
 impl Cap {
@@ -190,13 +194,16 @@ impl Cap {
             Self::Acpi => 7,
             Self::KernelLog => 8,
             Self::Ports(..) => 9,
+            Self::Log => 10,
             _ => return None,
         })
     }
 
     /// Genre refusé à un service de la bande `app`.
     pub fn privileged(&self) -> bool {
-        self.start_index().is_some()
+        // Le journal vient d'une racine, mais n'ouvre rien d'autre qu'une
+        // ligne bornée sous le nom du service.
+        self.start_index().is_some() && *self != Self::Log
     }
 
     pub(crate) fn encode(&self) -> [u8; 8] {
@@ -213,6 +220,7 @@ impl Cap {
             Self::KernelLog => (10, 0, 0),
             Self::Ports(first, count) => (11, 0, u32::from(first) | u32::from(count) << 16),
             Self::Irq(irq) => (12, irq, 0),
+            Self::Log => (13, 0, 0),
         };
         let mut b = [0; 8];
         b[0] = kind;
@@ -237,6 +245,7 @@ impl Cap {
             10 if plain => Self::KernelLog,
             11 if b[1..4] == [0; 3] => Self::Ports(arg as u16, (arg >> 16) as u16),
             12 if b[2..4] == [0; 2] && arg == 0 => Self::Irq(target),
+            13 if plain => Self::Log,
             _ => return None,
         })
     }

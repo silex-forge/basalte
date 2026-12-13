@@ -62,8 +62,8 @@ struct Console {
     screen: basalte_screen::Console,
     /// Tampon d'écran projeté, ou [`Surface::NONE`].
     surface: Surface,
-    /// Vrai tant que le noyau dessine : de l'ouverture de l'écran à
-    /// l'entrée d'`init`, puis dans la panique. Sinon la grille avance
+    /// Vrai tant que le noyau dessine : de l'ouverture de l'écran à sa
+    /// projection par un service, puis dans la panique. Sinon la grille avance
     /// sans rien dessiner.
     drawing: bool,
     /// L'attache de la région préservée a été tentée (une seule fois).
@@ -401,7 +401,7 @@ pub fn preserve_early() {
 /// Ouvre l'écran du noyau sur le tampon décrit par le chargeur (champs
 /// bruts, validés ici) : les lignes déjà dites y sont peintes, les
 /// suivantes s'y ajoutent jusqu'à [`hand_screen_over`]. Ligne `screen:
-/// <l>x<h>, <c> columns by <r> rows, kernel lines until init starts
+/// <l>x<h>, <c> columns by <r> rows, kernel lines until a service maps it
 /// (buffer at <adresse>)` ou `screen: none (<raison>), buffer at
 /// <adresse>, <l>x<h>, stride <pas>, format <code>` : la raison et ce que
 /// le chargeur a décrit restent au journal.
@@ -415,7 +415,7 @@ fn open_screen(addr: u64, width: u32, height: u32, stride: u32, format: u32) {
     }
     match opened {
         Ok((geometry, _)) => println!(
-            "screen: {}x{}, {} columns by {} rows, kernel lines until init starts (buffer at {addr:#x})",
+            "screen: {}x{}, {} columns by {} rows, kernel lines until a service maps it (buffer at {addr:#x})",
             geometry.width(),
             geometry.height(),
             geometry.cols(),
@@ -439,11 +439,25 @@ pub fn take_screen_back() {
     }
 }
 
-/// Le tampon d'écran revient à `init` : le noyau le dit sur l'écran, avec
-/// le temps qu'il a passé à y dessiner (`screen: handed to init after <n>
-/// us of drawing`, `tsc_hz` cycles du TSC par seconde), puis n'y dessine
-/// plus (un seul propriétaire). Sa grille de texte continue d'avancer,
-/// pour l'écran de panique. Sans effet sans écran.
+/// Vrai tant que le noyau dessine sur l'écran.
+pub fn drawing() -> bool {
+    CONSOLE.lock().drawing
+}
+
+/// Vrai quand un écran est ouvert et qu'un service l'a pris.
+#[cfg(feature = "selftest-panic-after-init")]
+pub fn screen_handed() -> bool {
+    let console = CONSOLE.lock();
+    console.surface.is_some() && !console.drawing
+}
+
+/// Un service projette le tampon d'écran : le noyau le dit sur l'écran,
+/// avec le temps qu'il a passé à y dessiner (`screen: handed to a service
+/// after <n> us of drawing`, `tsc_hz` cycles du TSC par seconde), puis n'y
+/// dessine plus (un seul propriétaire). Jusque-là il y écrit chaque ligne
+/// du journal, celles d'`init` et des services comprises (0.7.13 ; avant,
+/// il s'arrêtait à l'entrée d'`init`). Sa grille de texte continue
+/// d'avancer, pour l'écran de panique. Sans effet sans écran.
 pub fn hand_screen_over(tsc_hz: u64) {
     let cycles = {
         let console = CONSOLE.lock();
@@ -453,6 +467,6 @@ pub fn hand_screen_over(tsc_hz: u64) {
         console.draw_cycles
     };
     let us = u128::from(cycles) * 1_000_000 / u128::from(tsc_hz.max(1));
-    println!("screen: handed to init after {us} us of drawing");
+    println!("screen: handed to a service after {us} us of drawing");
     CONSOLE.lock().drawing = false;
 }

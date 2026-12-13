@@ -5,7 +5,7 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
-description = "Sondes en espace utilisateur des ports, des lignes ISA, d'un périphérique virtio (ECAM, DMA, MSI-X), du tas de processus et du bloc de départ de Basalte"
+description = "Sondes en espace utilisateur des ports, des lignes ISA, d'un périphérique virtio (ECAM, DMA, MSI-X), du tas de processus, du bloc de départ et du journal de service de Basalte"
 publish = false
 
 [lints]
@@ -32,6 +32,12 @@ bench = false
 [[bin]]
 name = "caps-probe"
 path = "src/caps.rs"
+test = false
+bench = false
+
+[[bin]]
+name = "log-probe"
+path = "src/log.rs"
 test = false
 bench = false
 

@@ -37,6 +37,7 @@ mod budget;
 pub mod futex;
 mod interrupt;
 mod ioports;
+mod log;
 pub use interrupt::{FIRST_DEVICE_VECTOR, LAST_DEVICE_VECTOR};
 mod maps;
 mod memory;
@@ -48,6 +49,7 @@ mod thread;
 
 pub use aspace::Status;
 pub use futex::FutexWake;
+pub use log::LogLine;
 pub use message::{Message, Received};
 pub use notify::{Blocker, NO_DEADLINE, SIGNAL_SKIP, WAKE_STEP, Waited};
 pub use process::{DESTROY_STEP, End, REAP_STEP, START_STEP};
@@ -305,6 +307,15 @@ pub mod layout {
     pub const IO_SIZE: u64 = 64;
     pub const KIND_IOPORTS_ROOT: u64 = 1;
 
+    // `Log` : nom du service (16 octets, complétés de zéros), puis l'état
+    // du débit dans un mot : octets disponibles (bits 0 à 15), lignes
+    // refusées depuis la dernière acceptée (16 à 31, saturé), instant du
+    // dernier regarnissage en millisecondes (32 à 63, modulo 2³²).
+    pub const L_NAME: u64 = 40;
+    pub const L_STATE: u64 = 56;
+    pub const L_SIZE: u64 = 64;
+    pub const KIND_LOG_ROOT: u64 = 1;
+
     // `Interrupt` : vecteur (bits 0 à 7) et cœur (bits 8 et au-delà) d'un
     // vecteur, dans un mot (l'objet tient dans 64 octets) ; genre de la
     // racine.
@@ -462,7 +473,7 @@ use layout::*;
 
 /// Dernier indice figé de la table racine (`INIT_SELF` à
 /// `INIT_ACPI_TABLES`) : ces cases ne servent qu'à leur capacité.
-const LAST_BOOT_INDEX: u64 = basalte_abi::INIT_IOPORTS_ROOT as u64;
+const LAST_BOOT_INDEX: u64 = basalte_abi::INIT_LOG_ROOT as u64;
 
 /// Quota minimal d'un processus : répertoire de sa table, première page de
 /// poignées, racine de son espace d'adressage (l'objet lui-même est payé

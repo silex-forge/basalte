@@ -53,6 +53,8 @@ fn system_call_numbers_are_the_frozen_table() {
         (71, "system_stats"),
         (72, "debug_write"),
         (73, "interrupt_trigger"),
+        (74, "log_create"),
+        (75, "log_write"),
     ];
     assert_eq!(Syscall::ALL.len(), table.len());
     for (call, (number, name)) in Syscall::ALL.iter().zip(table) {
@@ -69,7 +71,7 @@ fn system_call_numbers_are_the_frozen_table() {
     assert_eq!(Syscall::from_number(u64::MAX), None);
     // Les appels de développement restent séparés.
     let development = Syscall::ALL.iter().filter(|c| c.development_only()).count();
-    assert_eq!((Syscall::ALL.len() - development, development), (44, 2));
+    assert_eq!((Syscall::ALL.len() - development, development), (46, 2));
 }
 
 #[test]
@@ -102,7 +104,7 @@ fn error_codes_are_the_frozen_table() {
 }
 
 #[test]
-fn object_types_are_numbered_one_to_seven() {
+fn object_types_are_numbered_one_to_eight() {
     let all = [
         ObjectType::Process,
         ObjectType::Thread,
@@ -111,13 +113,14 @@ fn object_types_are_numbered_one_to_seven() {
         ObjectType::Notification,
         ObjectType::Interrupt,
         ObjectType::IoPorts,
+        ObjectType::Log,
     ];
     for (i, ty) in all.iter().enumerate() {
         assert_eq!(*ty as u8, i as u8 + 1);
         assert_eq!(ObjectType::from_u8(i as u8 + 1), Some(*ty));
     }
     assert_eq!(ObjectType::from_u8(0), None);
-    assert_eq!(ObjectType::from_u8(8), None);
+    assert_eq!(ObjectType::from_u8(9), None);
 }
 
 #[test]
@@ -294,9 +297,10 @@ fn init_capability_indices_and_exit_codes_are_frozen() {
         INIT_ACPI_TABLES,
         INIT_KERNEL_LOG,
         INIT_IOPORTS_ROOT,
+        INIT_LOG_ROOT,
     ]
     .to_vec();
-    assert_eq!(indices, [1, 2, 3, 4, 5, 6, 7, 8, 9]);
+    assert_eq!(indices, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
     assert_eq!(
         [
             EXIT_SUCCESS,

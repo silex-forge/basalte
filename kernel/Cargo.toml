@@ -127,7 +127,8 @@ selftest-no-tick = ["test-build"]
 # un octet sur le port série (dix secondes au plus) avant d'arrêter QEMU,
 # le temps que l'hôte capture l'écran.
 selftest-panic-hold = ["test-build"]
-# Scénario `screen-panic-late` : panique à la première ligne qu'`init` écrit.
+# Scénario `screen-panic-late` : panique à la première ligne écrite par
+# `debug_write` une fois l'écran pris par un service (sa projection).
 selftest-panic-after-init = ["test-build"]
 # Scénarios `diag-*` : le noyau de test lève le bit de diagnostic du
 # `BootInfo` reçu, avant toute vérification.

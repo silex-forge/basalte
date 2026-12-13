@@ -1,0 +1,159 @@
+use super::*;
+
+use basalte_abi::{LOG_BURST_BYTES, LOG_BYTES_PER_SECOND, LOG_LINE_COST, LOG_LINE_MAX};
+
+const LOG_ROOT: u64 = basalte_abi::INIT_LOG_ROOT as u64;
+const SECOND: u64 = 1_000_000_000;
+
+fn with_root() -> (Kernel<TestMachine>, ProcessRef) {
+    let mut k = kernel(256);
+    let root = k.root();
+    k.install_log_root().unwrap();
+    (k, root)
+}
+
+/// La racine ne s'écrit pas ; un journal porte le nom donné à sa création,
+/// et seul un nom de service (minuscules, chiffres, tirets, 15 octets au
+/// plus) est accepté : aucun nom ne peut imiter une autre ligne.
+#[test]
+fn a_log_is_created_from_the_root_with_a_service_name() {
+    let (mut k, root) = with_root();
+    assert_eq!(k.install_log_root(), Err(Error::Busy));
+    assert_eq!(
+        k.sys_log_write(&root, LOG_ROOT, 10, 0).map(|_| ()),
+        Err(Error::AccessDenied)
+    );
+    let account = k.account(&root);
+    for bad in [
+        b"".as_slice(),
+        b"sixteen-bytes-ab",
+        b"Bureau",
+        b"a b",
+        b"a:b",
+        b"a\nb",
+        b"-a",
+    ] {
+        assert_eq!(
+            k.sys_log_create(&root, LOG_ROOT, bad),
+            Err(Error::InvalidArgument),
+            "{bad:?}"
+        );
+    }
+    assert_eq!(k.sys_log_create(&root, 1, b"bureau"), Err(Error::WrongType));
+    assert_eq!(k.account(&root), account);
+    let log = k.sys_log_create(&root, LOG_ROOT, b"bureau").unwrap();
+    let line = k.sys_log_write(&root, log, 10, 0).unwrap();
+    assert_eq!(line.name(), b"bureau");
+    assert_eq!(line.dropped, 0);
+    // Un journal n'en crée pas d'autre.
+    assert_eq!(
+        k.sys_log_create(&root, log, b"other"),
+        Err(Error::AccessDenied)
+    );
+    let long = k
+        .sys_log_create(&root, LOG_ROOT, b"fifteen-bytes-1")
+        .unwrap();
+    assert_eq!(
+        k.sys_log_write(&root, long, 1, 0).unwrap().name(),
+        b"fifteen-bytes-1"
+    );
+    k.sys_handle_close(&root, log).unwrap();
+    k.sys_handle_close(&root, long).unwrap();
+    assert_eq!(k.account(&root), account);
+    check(&k, &[&root]);
+}
+
+/// Écrire demande `WRITE` ; une ligne vide ou trop longue est refusée sans
+/// rien débiter.
+#[test]
+fn a_line_needs_the_write_right_and_a_bounded_length() {
+    let (mut k, root) = with_root();
+    let log = k.sys_log_create(&root, LOG_ROOT, b"bureau").unwrap();
+    for len in [0, LOG_LINE_MAX + 1, u64::MAX] {
+        assert_eq!(
+            k.sys_log_write(&root, log, len, 0).map(|_| ()),
+            Err(Error::InvalidArgument)
+        );
+    }
+    let mute = k
+        .sys_handle_duplicate(&root, log, u64::from(Rights::DUPLICATE.bits()), 0, 0)
+        .unwrap();
+    assert_eq!(
+        k.sys_log_write(&root, mute, 10, 0).map(|_| ()),
+        Err(Error::AccessDenied)
+    );
+    assert_eq!(
+        k.sys_log_write(&root, 1, 10, 0).map(|_| ()),
+        Err(Error::WrongType)
+    );
+    assert!(k.sys_log_write(&root, log, LOG_LINE_MAX, 0).is_ok());
+}
+
+/// Débit borné : une rafale de `LOG_BURST_BYTES`, puis
+/// `LOG_BYTES_PER_SECOND` ; chaque ligne coûte sa longueur et
+/// `LOG_LINE_COST`. Une ligne refusée est comptée, et la suivante acceptée
+/// dit combien l'ont été.
+#[test]
+fn a_log_is_bounded_in_rate_and_says_how_many_lines_it_dropped() {
+    let (mut k, root) = with_root();
+    let log = k.sys_log_create(&root, LOG_ROOT, b"bureau").unwrap();
+    let start = 5 * SECOND;
+    let cost = 100 + LOG_LINE_COST;
+    let burst = LOG_BURST_BYTES / cost;
+    for _ in 0..burst {
+        assert_eq!(k.sys_log_write(&root, log, 100, start).unwrap().dropped, 0);
+    }
+    for _ in 0..3 {
+        assert_eq!(
+            k.sys_log_write(&root, log, 100, start).map(|_| ()),
+            Err(Error::Busy)
+        );
+    }
+    // Une seconde plus tard : le débit d'une seconde, pas la rafale.
+    let later = start + SECOND;
+    let line = k.sys_log_write(&root, log, 100, later).unwrap();
+    assert_eq!(line.dropped, 3);
+    let per_second = (LOG_BURST_BYTES % cost + LOG_BYTES_PER_SECOND) / cost;
+    for _ in 1..per_second {
+        assert_eq!(k.sys_log_write(&root, log, 100, later).unwrap().dropped, 0);
+    }
+    assert_eq!(
+        k.sys_log_write(&root, log, 100, later).map(|_| ()),
+        Err(Error::Busy)
+    );
+    // Un long silence ne donne jamais plus que la rafale.
+    let much_later = later + 3600 * SECOND;
+    assert_eq!(
+        k.sys_log_write(&root, log, 100, much_later)
+            .unwrap()
+            .dropped,
+        1
+    );
+    for _ in 1..burst {
+        assert!(k.sys_log_write(&root, log, 100, much_later).is_ok());
+    }
+    assert_eq!(
+        k.sys_log_write(&root, log, 100, much_later).map(|_| ()),
+        Err(Error::Busy)
+    );
+}
+
+/// Le débit est celui du journal, pas de la poignée : un double n'y gagne
+/// rien, et un autre journal n'en souffre pas.
+#[test]
+fn the_rate_belongs_to_the_log_not_to_the_handle() {
+    let (mut k, root) = with_root();
+    let log = k.sys_log_create(&root, LOG_ROOT, b"noisy").unwrap();
+    let quiet = k.sys_log_create(&root, LOG_ROOT, b"quiet").unwrap();
+    let rights = u64::from((Rights::WRITE | Rights::DUPLICATE).bits());
+    let twin = k.sys_handle_duplicate(&root, log, rights, 0, 0).unwrap();
+    while k.sys_log_write(&root, log, LOG_LINE_MAX, 0).is_ok() {}
+    assert_eq!(
+        k.sys_log_write(&root, twin, LOG_LINE_MAX, 0).map(|_| ()),
+        Err(Error::Busy)
+    );
+    assert_eq!(
+        k.sys_log_write(&root, quiet, 10, 0).unwrap().name(),
+        b"quiet"
+    );
+}

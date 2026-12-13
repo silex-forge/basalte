@@ -26,12 +26,12 @@ use basalte_manifest::{
 use basalte_sys::{
     ACCESS_EXECUTE, ACCESS_READ, ACCESS_WRITE, BUFFER_ACCEPT, CAUSE_EXITED, CAUSE_FAULT,
     DUPLICATE_SET_TAG, EXIT_FAILURE, Error, INIT_BOOT_IMAGE, INIT_DEVICE_ROOT, INIT_FRAMEBUFFER,
-    INIT_INTERRUPT_ROOT, INIT_IOPORTS_ROOT, INIT_SELF, MAX_MAP_PAGES, PROCESS_DEAD, Rights,
-    THREAD_SPEC_VERSION, ThreadSpec, clock_now, cycle_counter, debug_write, endpoint_create,
-    handle_close, handle_duplicate, handle_info, hardware_random, interrupt_create_line,
-    ioports_derive, memory_create_for, memory_map, memory_unmap, notification_create,
-    object_destroy, process_create, process_exit, process_fault, process_grant, process_set_budget,
-    process_start, process_status, thread_create, wait,
+    INIT_INTERRUPT_ROOT, INIT_IOPORTS_ROOT, INIT_LOG_ROOT, INIT_SELF, LOG_LINE_MAX, MAX_MAP_PAGES,
+    PROCESS_DEAD, Rights, THREAD_SPEC_VERSION, ThreadSpec, clock_now, cycle_counter, debug_write,
+    endpoint_create, handle_close, handle_duplicate, handle_info, hardware_random,
+    interrupt_create_line, ioports_derive, log_create, log_write, memory_create_for, memory_map,
+    memory_unmap, notification_create, object_destroy, process_create, process_exit, process_fault,
+    process_grant, process_set_budget, process_start, process_status, thread_create, wait,
 };
 use basalte_uspace::{INIT_STACK_PAGES, init_layout};
 
@@ -46,15 +46,27 @@ const BOOT_IMAGE: u64 = INIT_BOOT_IMAGE as u64;
 const FRAMEBUFFER: u64 = INIT_FRAMEBUFFER as u64;
 /// Première et dernière capacités de départ qu'`init` peut fermer (V2).
 const FIRST_START_CAP: u64 = INIT_DEVICE_ROOT as u64;
-const LAST_START_CAP: u64 = INIT_IOPORTS_ROOT as u64;
+const LAST_START_CAP: u64 = INIT_LOG_ROOT as u64;
 const RW: u64 = ACCESS_READ | ACCESS_WRITE;
 
 /// Raison d'un échec, écrite telle quelle.
 type Why = &'static [u8];
 
-/// Écrit `parts` puis une fin de ligne sur la console (appel de
-/// développement ; sans effet sur un noyau qui ne l'a pas).
+/// Journal d'`init` (0.7.13), ouvert au premier besoin : 0 tant qu'il ne
+/// l'est pas. `init` n'a qu'un fil.
+static OWN_LOG: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+
+/// Préfixe des lignes d'`init` : le journal de service l'écrit lui-même.
+const PREFIX: &[u8] = b"init: ";
+
+/// Écrit `parts` puis une fin de ligne sur la console. Un noyau de
+/// développement a `debug_write` ; un noyau livré le refuse, et la ligne
+/// passe alors par le journal de service d'`init`, tiré de la racine à sa
+/// première ligne (le noyau écrit `init: ` devant). Une ligne refusée
+/// (débit épuisé, racine déjà fermée) est perdue : `init` ne s'arrête pas
+/// pour une ligne.
 fn say(parts: &[&[u8]]) {
+    use core::sync::atomic::Ordering::Relaxed;
     let mut line = [0u8; 160];
     let mut n = 0;
     for p in parts {
@@ -63,7 +75,19 @@ fn say(parts: &[&[u8]]) {
         n += k;
     }
     line[n] = b'\n';
-    let _ = debug_write(&line[..=n]);
+    if debug_write(&line[..=n]).is_ok() {
+        return;
+    }
+    if OWN_LOG.load(Relaxed) == 0 {
+        match log_create(u64::from(INIT_LOG_ROOT), b"init") {
+            Ok(h) => OWN_LOG.store(h, Relaxed),
+            Err(_) => return,
+        }
+    }
+    let text = &line[..n];
+    let text = text.strip_prefix(PREFIX).unwrap_or(text);
+    let text = &text[..text.len().min(LOG_LINE_MAX as usize)];
+    let _ = log_write(OWN_LOG.load(Relaxed), text);
 }
 
 /// Fin d'`init` sur une erreur : une ligne, puis le code d'échec (le
@@ -600,6 +624,14 @@ impl Init {
                 let h = interrupt_create_line(u64::from(INIT_INTERRUPT_ROOT), u64::from(irq))
                     .map_err(|_| b"IRQ line".as_slice())?;
                 give(h, Rights::RECEIVE)
+            }
+            Cap::Log => {
+                // Le nom du journal est celui du service : le noyau
+                // l'écrit devant chaque ligne.
+                let name = self.manifest.services()[i].name();
+                let h = log_create(u64::from(INIT_LOG_ROOT), name.as_bytes())
+                    .map_err(|_| b"log".as_slice())?;
+                give(h, Rights::WRITE)
             }
             Cap::Receive => process_grant(child, self.slots[i].endpoint, bits(Rights::RECEIVE))
                 .map(Some)

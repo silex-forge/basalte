@@ -592,7 +592,16 @@ fn syscall(f: &mut TrapFrame) -> ! {
         },
         Some(Syscall::MemoryMap) => k
             .sys_memory_map(&caller, f.rdi, f.rsi, f.rdx, f.r10, f.r8, f.r9)
-            .map(|()| 0),
+            .map(|()| {
+                // Le tampon d'écran vient d'être projeté : il a un
+                // propriétaire, le noyau le dit et n'y dessine plus. La
+                // ligne est écrite avant le retour de l'appel, donc avant
+                // le premier point du service.
+                if crate::console::drawing() && crate::objects::is_screen(k, &caller, f.rsi) {
+                    crate::console::hand_screen_over(wallclock::tsc_hz());
+                }
+                0
+            }),
         Some(Syscall::ClockNow) => clock_now(f.rdi),
         Some(Syscall::SystemStats) => {
             k.sys_system_stats(&caller, f.rdi, f.rsi, f.rdx).map(|()| {
@@ -712,6 +721,8 @@ fn syscall(f: &mut TrapFrame) -> ! {
         Some(Syscall::MemoryPhysical) => k.sys_memory_physical(&caller, f.rdi),
         Some(Syscall::EndpointCreate) => k.sys_endpoint_create(&caller),
         Some(Syscall::IoPortsDerive) => k.sys_ioports_derive(&caller, f.rdi, f.rsi, f.rdx),
+        Some(Syscall::LogCreate) => log_create(k, &caller, f.rdi, f.rsi, f.rdx),
+        Some(Syscall::LogWrite) => log_write(k, &caller, f.rdi, f.rsi, f.rdx),
         Some(Syscall::IoPortsRead) => k.sys_ioports_read(&caller, f.rdi, f.rsi).map(u64::from),
         Some(Syscall::IoPortsWrite) => k
             .sys_ioports_write(&caller, f.rdi, f.rsi, f.rdx)
@@ -895,6 +906,65 @@ fn clock_now(kind: u64) -> Result<u64, Error> {
     }
 }
 
+/// `log_create(racine, nom, longueur)` (74) : le nom est copié, puis
+/// validé par `basalte-cap`.
+fn log_create(
+    k: &mut Kernel<KernelMachine>,
+    caller: &ProcessRef,
+    root: u64,
+    src: u64,
+    len: u64,
+) -> Result<u64, Error> {
+    if len > basalte_abi::LOG_NAME_MAX {
+        return Err(Error::InvalidArgument);
+    }
+    let mut name = [0u8; basalte_abi::LOG_NAME_MAX as usize];
+    let name = &mut name[..len as usize];
+    usercopy::copy_from_user(name, src, &mut pager(k, caller))?;
+    k.sys_log_create(caller, root, name)
+}
+
+/// `log_write(journal, texte, longueur)` (75) : une ligne du journal du
+/// noyau, `nom: texte`, dans tout noyau. Le texte est copié d'abord ; le
+/// journal du service décide ensuite (droit, débit), et rien n'est écrit
+/// s'il refuse. Tout octet hors de l'ASCII imprimable devient `?`, fin de
+/// ligne comprise (une seule, en fin de texte, est retirée) : un appel
+/// écrit une ligne, sous le nom du journal, et ne peut en imiter aucune
+/// autre. Si des lignes ont été refusées depuis la précédente, leur nombre
+/// est dit avant.
+fn log_write(
+    k: &mut Kernel<KernelMachine>,
+    caller: &ProcessRef,
+    h: u64,
+    src: u64,
+    len: u64,
+) -> Result<u64, Error> {
+    if !(1..=basalte_abi::LOG_LINE_MAX).contains(&len) {
+        return Err(Error::InvalidArgument);
+    }
+    let mut text = [0u8; basalte_abi::LOG_LINE_MAX as usize];
+    let mut text = &mut text[..len as usize];
+    usercopy::copy_from_user(text, src, &mut pager(k, caller))?;
+    if let [body @ .., b'\n'] = text {
+        text = body;
+    }
+    for b in text.iter_mut() {
+        if !(b.is_ascii_graphic() || *b == b' ') {
+            *b = b'?';
+        }
+    }
+    let line = k.sys_log_write(caller, h, len, wallclock::monotonic_ns())?;
+    // Que de l'ASCII des deux côtés : la conversion ne peut pas échouer.
+    let name = core::str::from_utf8(line.name()).unwrap_or("?");
+    let text = core::str::from_utf8(text).unwrap_or("?");
+    if line.dropped > 0 {
+        let dropped = line.dropped;
+        crate::console::print(format_args!("{name}: {dropped} lines dropped\n"));
+    }
+    crate::console::print(format_args!("{name}: {text}\n"));
+    Ok(0)
+}
+
 /// Plus long texte accepté par un `debug_write` : borne le travail d'un
 /// appel.
 #[cfg(feature = "debug-syscalls")]
@@ -927,8 +997,11 @@ fn debug_write(
         // Que de l'ASCII : la conversion ne peut pas échouer.
         let text = core::str::from_utf8(&chunk[..n]).unwrap_or("?");
         crate::console::print(format_args!("{text}"));
+        // Première ligne écrite une fois l'écran pris par un service.
         #[cfg(feature = "selftest-panic-after-init")]
-        panic!("selftest after init");
+        if crate::console::screen_handed() {
+            panic!("selftest after init");
+        }
         done += n as u64;
     }
     Ok(0)

@@ -590,6 +590,15 @@ impl KernelImage {
                 ),
                 false,
             ),
+            Self::ServiceLog => service_image(
+                &[("basalte-drivers", "log-probe", "log-probe")],
+                &[],
+                (
+                    "log-probe",
+                    include_str!("../../user/init/manifests/log-probe.silex"),
+                ),
+                false,
+            ),
             Self::Dist => build_dist_boot_image(false),
             Self::DistChecks => build_dist_checks_image(false),
             Self::Services => service_image(PAIR, &[], SERVICES_MANIFEST, false),
@@ -830,6 +839,20 @@ pub enum KernelImage {
     /// (service `status` fini après ses vérifications, scénario
     /// `dist-checks`).
     DistChecks,
+    /// Le noyau de `dist`, avec `init` et la sonde du journal de service
+    /// (scénario `service-log`).
+    ServiceLog,
+}
+
+impl KernelImage {
+    /// Noyau qui démarre cette image : celui de `dist`, sans appel de
+    /// développement, pour les images livrées ; sinon le noyau ordinaire.
+    pub fn kernel_package(self) -> Package {
+        match self {
+            Self::Dist | Self::DistChecks | Self::ServiceLog => Package::DistKernel,
+            _ => Package::Kernel,
+        }
+    }
 }
 
 /// Assemble l'ESP `<esp_dir>` : `EFI/BOOT/BOOTX64.EFI`, `silex/kernel.elf`

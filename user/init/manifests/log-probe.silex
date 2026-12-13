@@ -1,0 +1,14 @@
+# Scénario `service-log` : sur un noyau livré (sans appel de
+# développement), le service écrit ses lignes par son journal, seule
+# capacité qu'il reçoit ; elles entrent dans le journal du noyau et à
+# l'écran sous son nom.
+[system]
+reserve = 1M
+
+[log-probe]
+source = boot:log-probe
+caps = [log]
+quota = 1M
+priority = service
+restart = never
+role = check

@@ -7131,6 +7131,7 @@ fn interleave_seeds(seeds: &[u64], steps: usize, crowd: bool) -> Exercised {
 mod fastpath;
 mod interrupts;
 mod ioports;
+mod log;
 mod messages;
 mod review17;
 mod revoke;
@@ -7243,6 +7244,35 @@ fn derived_framebuffer(k: &mut Kernel<TestMachine>, root: &ProcessRef, pages: u6
         basalte_abi::CACHE_WRITE_COMBINING,
     )
     .unwrap()
+}
+
+/// 0.7.13 : le noyau cesse de dessiner quand le tampon d'écran est
+/// projeté. Il le reconnaît à la plage physique de la mémoire projetée,
+/// que seule une mémoire de périphérique annonce.
+#[test]
+fn a_device_memory_tells_its_physical_span_and_no_other_does() {
+    let mut k = kernel_with_devices(256);
+    let root = k.root();
+    let fb = derived_framebuffer(&mut k, &root, 3);
+    assert_eq!(k.device_span(&root, fb), Some((FB_PAGE * 4096, 3)));
+    k.install_framebuffer(fb).unwrap();
+    let four = u64::from(basalte_abi::INIT_FRAMEBUFFER);
+    assert_eq!(k.device_span(&root, four), Some((FB_PAGE * 4096, 3)));
+    // Une poignée donnée à un enfant désigne la même plage.
+    let child = k.sys_process_create(&root, 64, 1, 0, 0).unwrap();
+    let bits = u64::from((Rights::READ | Rights::WRITE | Rights::MAP).bits());
+    let granted = k.sys_process_grant(&root, child, four, bits).unwrap();
+    let child_ref = k.process_of(&root, child).unwrap();
+    assert_eq!(
+        k.device_span(&child_ref, granted),
+        Some((FB_PAGE * 4096, 3))
+    );
+    k.put(child_ref);
+    // Mémoire vive, autre objet, poignée absente : rien.
+    let ram = k.sys_memory_create(&root, 2, 0, 0).unwrap();
+    assert_eq!(k.device_span(&root, ram), None);
+    assert_eq!(k.device_span(&root, child), None);
+    assert_eq!(k.device_span(&root, 0x7FFF), None);
 }
 
 #[test]

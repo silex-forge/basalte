@@ -824,6 +824,34 @@ mod start {
     }
 }
 
+/// `log` : le journal du service. `init` garde la racine (10) pour
+/// relancer ; ce n'est pas un privilège, une application peut l'avoir.
+#[test]
+fn a_service_log_is_declared_kept_for_restarts_and_open_to_applications() {
+    let text = "\
+[system]
+reserve = 64M
+[bureau]
+source = boot:app
+caps = [log]
+quota = 4M
+priority = app
+restart = 3/1m
+";
+    let m = build(text).unwrap();
+    assert_eq!(m.services()[0].caps(), &[Cap::Log]);
+    assert_eq!(Cap::Log.start_index(), Some(10));
+    assert!(!Cap::Log.privileged());
+    assert_eq!(m.start_caps_needed(m.restartable()), 1 << 10 | 1 << 6);
+    let mut b = [0u8; MAX_BYTES];
+    let n = m.write(&mut b).unwrap();
+    assert_eq!(Manifest::read(&b[..n]), Ok(m));
+    // Un argument n'a pas de sens.
+    let at = HEADER_BYTES + 96 + 4;
+    b[at] = 1;
+    assert_eq!(Manifest::read(&b[..n]), Err(BuildError::Malformed));
+}
+
 #[test]
 fn drivers_receive_bounded_ports_and_lines_in_the_declared_order() {
     let with = |s| {

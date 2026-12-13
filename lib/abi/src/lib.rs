@@ -200,6 +200,8 @@ syscalls! {
     SystemStats = 71, "system_stats", false;
     DebugWrite = 72, "debug_write", true;
     InterruptTrigger = 73, "interrupt_trigger", true;
+    LogCreate = 74, "log_create", false;
+    LogWrite = 75, "log_write", false;
 }
 
 /// Type d'un objet du noyau (les six de la conception, 4.2).
@@ -213,6 +215,9 @@ pub enum ObjectType {
     Notification = 5,
     Interrupt = 6,
     IoPorts = 7,
+    /// Journal d'un service (0.7.13) : des lignes écrites dans le journal
+    /// du noyau sous un nom fixé à la création.
+    Log = 8,
 }
 
 impl ObjectType {
@@ -226,6 +231,7 @@ impl ObjectType {
             5 => Self::Notification,
             6 => Self::Interrupt,
             7 => Self::IoPorts,
+            8 => Self::Log,
             _ => return None,
         })
     }
@@ -308,6 +314,7 @@ impl Rights {
                     }
                     ObjectType::Interrupt => Self::READ.0 | Self::RECEIVE.0,
                     ObjectType::IoPorts => Self::READ.0 | Self::WRITE.0,
+                    ObjectType::Log => Self::WRITE.0,
                 },
         )
     }
@@ -587,6 +594,21 @@ pub const INIT_ACPI_TABLES: u32 = 7;
 pub const INIT_KERNEL_LOG: u32 = 8;
 /// Racine des ports d'E/S, réservée à la dérivation de plages bornées.
 pub const INIT_IOPORTS_ROOT: u32 = 9;
+/// Racine des journaux de service (0.7.13), `MANAGE` seul : `log_create`
+/// en tire un journal au nom d'un service ; elle-même ne s'écrit pas.
+pub const INIT_LOG_ROOT: u32 = 10;
+
+/// Plus long nom d'un journal de service (minuscules, chiffres, tirets ;
+/// premier octet hors tiret) : celui d'un service du manifeste.
+pub const LOG_NAME_MAX: u64 = 15;
+/// Plus longue ligne d'un `log_write`, en octets.
+pub const LOG_LINE_MAX: u64 = 120;
+/// Débit d'un journal de service : chaque ligne coûte sa longueur plus
+/// [`LOG_LINE_COST`] ; le journal dispose d'une rafale de
+/// [`LOG_BURST_BYTES`], regarnie de [`LOG_BYTES_PER_SECOND`] par seconde.
+pub const LOG_LINE_COST: u64 = 32;
+pub const LOG_BURST_BYTES: u64 = 4096;
+pub const LOG_BYTES_PER_SECOND: u64 = 2048;
 
 /// Codes de sortie réservés d'un processus.
 pub const EXIT_SUCCESS: u64 = 0;

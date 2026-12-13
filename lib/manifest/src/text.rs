@@ -306,6 +306,7 @@ fn cap(
         "framebuffer" => Cap::Framebuffer,
         "boot-image" => Cap::BootImage,
         "kernel-log" => Cap::KernelLog,
+        "log" => Cap::Log,
         _ => return Err(BuildError::UnknownCap { line }),
     })
 }

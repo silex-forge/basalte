@@ -457,6 +457,7 @@ pub fn init(
     kernel
         .install_ioports_root(acpi.reset.map(|reset| reset.port))
         .expect("caps: I/O port root");
+    kernel.install_log_root().expect("caps: log root");
     kernel.install_isa_lines(lines).expect("caps: ISA lines");
     let (image, pages) = crate::bootimg::frames();
     kernel
@@ -476,6 +477,19 @@ static FB_GEOMETRY: SpinLock<(u64, u64)> = SpinLock::new((0, 0));
 /// Registres de géométrie du tampon GOP pour `init` (E4).
 pub fn framebuffer_geometry() -> (u64, u64) {
     *FB_GEOMETRY.lock()
+}
+
+/// Plage physique `[début, fin)` du tampon d'écran posé chez `init` ;
+/// (0, 0) sans tampon.
+static FB_SPAN: SpinLock<(u64, u64)> = SpinLock::new((0, 0));
+
+/// Vrai si la poignée `h` de `caller` désigne une mémoire de périphérique
+/// qui recouvre le tampon d'écran : la projeter, c'est prendre l'écran
+/// (0.7.13 ; le noyau cesse alors d'y dessiner).
+pub fn is_screen(k: &Kernel<KernelMachine>, caller: &ProcessRef, h: u64) -> bool {
+    let (start, end) = *FB_SPAN.lock();
+    k.device_span(caller, h)
+        .is_some_and(|(base, pages)| base < end && start < base.saturating_add(pages * 4096))
 }
 
 /// Tampon GOP pour `init` (E4, jalon 1.7) : dérivé de la racine des
@@ -547,6 +561,7 @@ fn install_framebuffer(k: &mut Kernel<KernelMachine>, fb: &FramebufferInfo, scre
         u64::from(fb.width) | u64::from(fb.height) << 32,
         u64::from(fb.stride) | format << 32,
     );
+    *FB_SPAN.lock() = (start, end);
     println!(
         "framebuffer: {}x{}, stride {}, {name} at index 4",
         fb.width, fb.height, fb.stride
@@ -629,7 +644,7 @@ pub fn self_test() {
     // Indices figés réservés : un objet créé ne s'y pose jamais, et l'arène
     // absente (carte réduite) laisse son indice vide.
     expect(
-        test & 0x7FFF > u64::from(basalte_abi::INIT_IOPORTS_ROOT),
+        test & 0x7FFF > u64::from(basalte_abi::INIT_LOG_ROOT),
         "object created at a boot index",
     );
     expect(

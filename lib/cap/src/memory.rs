@@ -507,6 +507,21 @@ impl<M: Machine> Kernel<M> {
         )
     }
 
+    /// Plage physique (adresse de base, pages) de la mémoire de
+    /// périphérique que désigne `h` chez `caller` ; `None` pour toute autre
+    /// poignée. Le noyau y reconnaît le tampon d'écran au moment où un
+    /// processus le projette (0.7.13), quelle que soit la poignée par
+    /// laquelle il l'a reçu.
+    pub fn device_span(&self, caller: &ProcessRef, h: u64) -> Option<(u64, u64)> {
+        let cap = self.find(self.live(caller).ok()?, h).ok()?;
+        if cap.otype != ObjectType::Memory
+            || Kind::from_u64(self.kind(cap.object)) != Some(Kind::Device)
+        {
+            return None;
+        }
+        Some((self.r(cap.object + M_BASE), self.r(cap.object + M_PAGES)))
+    }
+
     /// Donne à `init` le tampon GOP (E4, jalon 1.7) : `h`, poignée de la
     /// racine vers une `Memory` de genre `Device` (dérivée de la racine
     /// des périphériques, donc hors de toute mémoire vive et de toute plage

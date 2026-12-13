@@ -32,9 +32,11 @@ pub use basalte_abi::{
     CACHE_WRITE_COMBINING, CAUSE_EXITED, CAUSE_FAULT, CAUSE_KILLED, DUPLICATE_SET_TAG,
     EXIT_FAILURE, EXIT_KILLED, EXIT_PANIC, Error, FUTEX_AGAIN, FUTEX_STEP, INFO_NOTIFICATION,
     INIT_ACPI_TABLES, INIT_BOOT_IMAGE, INIT_DEVICE_ROOT, INIT_DMA_ARENA, INIT_FRAMEBUFFER,
-    INIT_INTERRUPT_ROOT, INIT_IOPORTS_ROOT, INIT_KERNEL_LOG, INIT_SELF, MAX_MAP_PAGES, ObjectType,
-    PROCESS_CREATED, PROCESS_DEAD, PROCESS_DYING, PROCESS_RUNNING, PROCESS_SUPERVISOR, Rights,
-    Syscall, THREAD_SPEC_VERSION, ThreadSpec, USER_END, info_word, message_info,
+    INIT_INTERRUPT_ROOT, INIT_IOPORTS_ROOT, INIT_KERNEL_LOG, INIT_LOG_ROOT, INIT_SELF,
+    LOG_BURST_BYTES, LOG_BYTES_PER_SECOND, LOG_LINE_COST, LOG_LINE_MAX, LOG_NAME_MAX,
+    MAX_MAP_PAGES, ObjectType, PROCESS_CREATED, PROCESS_DEAD, PROCESS_DYING, PROCESS_RUNNING,
+    PROCESS_SUPERVISOR, Rights, Syscall, THREAD_SPEC_VERSION, ThreadSpec, USER_END, info_word,
+    message_info,
 };
 
 global_asm!(
@@ -540,6 +542,34 @@ pub fn endpoint_create() -> Result<u64, Error> {
 /// Dérive de la racine une plage contiguë de `count` ports à partir de `first`.
 pub fn ioports_derive(root: u64, first: u64, count: u64) -> Result<u64, Error> {
     syscall(Syscall::IoPortsDerive, [root, first, count, 0, 0, 0]).result()
+}
+
+/// `log_create(racine, nom)` : journal de service au nom `name` (15 octets
+/// au plus : minuscules, chiffres, tirets), tiré de la racine
+/// (`INIT_LOG_ROOT`, `MANAGE`). C'est `init` qui s'en sert, pour la
+/// capacité `log` d'un manifeste.
+pub fn log_create(root: u64, name: &[u8]) -> Result<u64, Error> {
+    syscall(
+        Syscall::LogCreate,
+        [root, name.as_ptr() as u64, name.len() as u64, 0, 0, 0],
+    )
+    .result()
+}
+
+/// `log_write(journal, texte)` : une ligne du journal du noyau, écrite
+/// `nom: texte`, dans tout noyau (`WRITE`). `LOG_LINE_MAX` octets au plus,
+/// sans fin de ligne (une seule en fin de texte est retirée ; tout autre
+/// octet hors de l'ASCII imprimable devient `?`). `Busy` quand le débit du
+/// journal est épuisé (`LOG_BURST_BYTES`, puis `LOG_BYTES_PER_SECOND`) :
+/// la ligne est perdue, et la prochaine acceptée est précédée de
+/// `nom: N lines dropped`.
+pub fn log_write(log: u64, text: &[u8]) -> Result<(), Error> {
+    syscall(
+        Syscall::LogWrite,
+        [log, text.as_ptr() as u64, text.len() as u64, 0, 0, 0],
+    )
+    .result()
+    .map(|_| ())
 }
 
 /// Lit un octet du port absolu `port` (`READ`).

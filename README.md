@@ -22,7 +22,7 @@ bureau, réseau) sont décrites dans le dépôt Silex, `docs/design/`. Le
 système démarré reste nommé Silex : menu de démarrage, dossier `\silex\`
 de la partition EFI, bannière du noyau sur le port série.
 
-**État : 0.7.12 — supervision, premiers pilotes, autres cœurs démarrés.** Le noyau démarre sous UEFI,
+**État : 0.7.13 — supervision, premiers pilotes, autres cœurs démarrés.** Le noyau démarre sous UEFI,
 isole les processus, borne leurs ressources et livre messages, capacités
 et interruptions. Le premier processus, `init`, lit un manifeste compilé,
 lance les services et les surveille. Un service peut tomber puis repartir
@@ -127,12 +127,19 @@ faudra le remappage des interruptions (IOMMU), prévu avec les pilotes.
   machine réelle, et le chargeur épinglé ne pose pas encore ce bit (les
   scénarios `diag-panic`, `diag-panic-early` et `diag-rest` le lèvent
   dans un noyau de test).
+- **Journal de service** (0.7.13) : un service dont le manifeste déclare
+  `log` reçoit un journal à son nom (`log_write`, une ligne de 120 octets
+  au plus, écrite `nom: texte` par le noyau, débit borné, lignes refusées
+  comptées). C'est la voie d'`init` et des services vers le journal du
+  noyau, le port série et l'écran dans un noyau livré, sans appel de
+  développement.
 - **Écran** (0.6.19) : pendant le démarrage le noyau écrit ses lignes sur
   le tampon d'écran laissé par le chargeur, en texte seul, avec une police
   de 5 points sur 7 embarquée (`basalte-screen`, aucune dépendance) :
   largeur, hauteur, pas et format des points sont validés par le noyau,
-  rien n'est écrit sans écran. Il s'arrête à l'entrée d'`init`, à qui le
-  tampon revient, et dit `screen: handed to init` ; le service `status` de l'archive
+  rien n'est écrit sans écran. Depuis 0.7.13 il y écrit aussi les lignes
+  d'`init` et des services, et s'arrête quand un service projette le
+  tampon (`screen: handed to a service`) ; le service `status` de l'archive
   dessine sa ligne d'état sur la dernière rangée. Une panique reprend
   l'écran, le repeint de tout ce qui a été dit et s'y écrit en rouge clair,
   même avant la lecture de la carte mémoire (projection par des tables
@@ -183,7 +190,7 @@ faudra le remappage des interruptions (IOMMU), prévu avec les pilotes.
   active préemptible de 2 ms au plus par demande.
 - **Vérification automatique** : `cargo xtask check` enchaîne formatage,
   clippy, tests sur l'hôte, vérification du manuel, Miri et
-  85 scénarios QEMU qui démarrent réellement le noyau et lisent sa sortie
+  86 scénarios QEMU qui démarrent réellement le noyau et lisent sa sortie
   série ; quatre capturent aussi l'écran et le relisent avec la police du
   noyau. Le chargeur Galet est épinglé par `galet.rev` (0.4.6).
 - **Tampon d'écran en mémoire réservée** (0.7.12) : sur du matériel
@@ -265,9 +272,9 @@ boot: mapping memory
 boot: memory map: 124 entries, 6 RAM ranges (limit 256)
 boot: measuring the clock
 boot: leaving the firmware, starting the kernel
-silex 0.7.12
+silex 0.7.13
 start: handoff marks: 7 of 7 visible
-screen: 1280x800, 106 columns by 50 rows, kernel lines until init starts (buffer at 0x80000000)
+screen: 1280x800, 106 columns by 50 rows, kernel lines until a service maps it (buffer at 0x80000000)
 dmesg: preserved in a 64 KiB region kept by the loader
 start: dropping the firmware's lower half
 start: checking the processor
@@ -299,9 +306,8 @@ spec: v2 eibrs, ibpb on, stale immune, ret ok, bhi hw, ssb exposed, its immune, 
 entry: ok
 pcid: reused slot kept, reload after an inactive unmap flushed, alias seal and unseal flushed the other spaces (6 kernel, 0 user flushes)
 user: init entered at 56 ms
-screen: handed to init after 1840 us of drawing
 init: started
-init: kept 0 start capabilities, closed 8
+init: kept 0 start capabilities, closed 9
 …
 init: all checks passed
 pcid: 1 reloads after an inactive unmap, all flushed

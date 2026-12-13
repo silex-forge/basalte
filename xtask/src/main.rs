@@ -486,12 +486,10 @@ fn run_scenario(
     let firmware =
         firmware(settings, scenario_vars_file(&target, scenario)).map_err(|e| e.to_string())?;
     let boot = artifacts.get(Package::Boot, scenario.boot_features)?;
-    let kernel = match scenario.kernel_image {
-        KernelImage::Dist | KernelImage::DistChecks => {
-            artifacts.get(Package::DistKernel, scenario.kernel_features)?
-        }
-        _ => artifacts.get(Package::Kernel, scenario.kernel_features)?,
-    };
+    let kernel = artifacts.get(
+        scenario.kernel_image.kernel_package(),
+        scenario.kernel_features,
+    )?;
     let (_, image) = artifacts
         .images
         .iter()
@@ -595,7 +593,7 @@ const MEASURE_PREFIXES: [&str; 8] = [
     // Temps du démarrage jusqu'à `init`, et temps passé à dessiner à
     // l'écran (0.6.19) : sous chaque scénario réussi.
     "user: init entered at ",
-    "screen: handed to init",
+    "screen: handed to a service",
 ];
 
 /// Lignes de mesure de la sortie `output`, dans leur ordre.
