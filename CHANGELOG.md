@@ -6,6 +6,53 @@
 > variables `SILEX_*` et l'archive `silex-<version>-esp.tar.gz`, devenues
 > `basalte-*`, `BASALTE_*` et `basalte-<version>-esp.tar.gz`.
 
+## 0.7.8 — 2026-12-13 · « Assembler une image de démarrage hors du dépôt »
+
+Demande B-1 de l'assemblage du premier bureau, qui rejoint QB-14 de Quartz :
+la composition d'une image était enfermée dans le binaire `xtask`.
+
+- **Bibliothèque `basalte-image`** (`lib/image/`, hôte, sans `unsafe`,
+  aucune dépendance tierce) : `boot_image(programmes, texte du manifeste)`
+  vérifie chaque programme comme le noyau le fera, compile le manifeste
+  contre eux, le relit comme `init` le relira et le range en dernière
+  entrée (`MANIFEST_ENTRY`) ; `compile_manifest`, `program_pages`, `pack`
+  (entrées rangées telles quelles, image relue) ; erreurs nommées
+  `ImageError` et `ManifestError`. Drapeaux de construction exportés :
+  `TARGET`, `USER_RUSTFLAGS`, `KERNEL_RUSTFLAGS`, et `encoded_rustflags`
+  qui les place après les drapeaux hérités, au format de
+  `CARGO_ENCODED_RUSTFLAGS`. Partition : `esp_files(chargeur, noyau,
+  image)`. Onze tests, sur un exécutable minimal fabriqué à la main.
+- **`xtask` s'en sert, sans double** : `build.rs` et `manifest.rs` perdent
+  leur copie de la composition, des drapeaux et des chemins de l'ESP. Un
+  programme qui n'est pas un exécutable accepté est maintenant refusé par
+  son nom (`<nom> refusé : …`) avant la compilation du manifeste, et une
+  image dont la première entrée n'est pas `init` est refusée à l'écriture.
+- **Commandes** `cargo xtask image --manifest <fichier.silex> --program
+  <nom>=<elf>… --out <boot.img>` (compile `init` et le range en tête, sauf
+  `--program init=…`) et `cargo xtask esp --loader <efi> --image <boot.img>
+  --out <dossier> [--debug-syscalls]` (compile le noyau, pose les trois
+  fichiers, ne vide pas le dossier). Arguments lus strictement, erreurs
+  nommées suivies de l'usage.
+- **`CARGO_TARGET_DIR` respecté** par toutes les commandes : dossier cible
+  de chaque compilation, clone de Galet, partitions et captures des
+  scénarios. Rien n'est alors écrit dans le dépôt (vérifié : aucun fichier
+  du clone modifié par `image` puis `esp`). Sans la variable, `target/`
+  comme avant.
+- **Scénario `image-outside`** (80 scénarios) : un programme
+  (`xtask/fixtures/outside/`) copié hors de l'espace de travail, compilé
+  par son propre cargo avec `USER_RUSTFLAGS`, rangé avec `init` par la
+  commande `image`, démarre et dit sa ligne.
+- Intégration continue : étape `miri-image`. Manuel : référence des deux
+  commandes, guide du développeur (« Consommer l'interface depuis un autre
+  dépôt », crate, `compose.rs`, scénario), README.
+- **Scénario `panic-smp4-other` rendu déterministe** : le cœur 2
+  paniquait dès que le cœur 0 le libérait, pendant que celui-ci écrivait
+  `smp: 4 cpus online` ; selon l'avance d'un cœur sur l'autre, la NMI
+  d'arrêt coupait la ligne (`s` puis `panic:`), et le scénario, vert en
+  0.7.5 à 0.7.7, est devenu rouge sept fois sur sept sur cet arbre. Le
+  cœur 2 attend maintenant que la ligne soit écrite (drapeau posé
+  seulement avec `selftest-panic-other` ; noyau livré inchangé).
+
 ## 0.7.7 — 2026-12-13 · « Une surface partagée entre deux processus, prouvée »
 
 - **Ligne `surface:` des sondes** : `ping` crée une page, la projette en

@@ -3211,6 +3211,12 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
                 ],
             )
         },
+        driver_scenario(
+            "image-outside",
+            "une image assemblée comme le ferait un autre dépôt démarre : un programme copié hors de l'espace de travail, compilé seul avec les drapeaux de basalte-image, rangé avec init par la commande image, lancé d'après son manifeste",
+            KernelImage::Outside,
+            &["outside: started from an image composed out of the tree"],
+        ),
         Scenario {
             name: "dist-checks",
             purpose: "noyau de dist, service status fini en code 0 après ses vérifications : aucun repos annoncé pendant son attente à échéance",
@@ -4397,6 +4403,7 @@ mod tests {
                 "irq-line-level",
                 "keyboard-probe",
                 "virtio-probe",
+                "image-outside",
                 "dist-checks",
                 "boot-smp4",
                 "boot-smp8",

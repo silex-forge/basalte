@@ -1,0 +1,11 @@
+# Scénario `image-outside` : un programme compilé hors de l'espace de
+# travail, assemblé par `cargo xtask image`, lancé par `init`.
+[system]
+reserve = 1M
+
+[outside]
+source = boot:outside
+quota = 1M
+priority = service
+restart = never
+role = check

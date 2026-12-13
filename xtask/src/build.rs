@@ -5,25 +5,17 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use basalte_boot_info::{BOOT_IMAGE_PATH, KERNEL_PATH};
-
 use crate::check::{root_command, workspace_root};
 use crate::env;
 
-const KERNEL_TARGET: &str = "x86_64-unknown-none";
+// Cible du noyau et des programmes, drapeaux, fichiers de l'ESP : ce que
+// `basalte-image` offre à qui assemble un système hors de ce dépôt.
+use basalte_image::{
+    KERNEL_RUSTFLAGS, TARGET as KERNEL_TARGET, USER_RUSTFLAGS,
+    encoded_rustflags as with_inherited_rustflags, esp_files,
+};
+
 const BOOT_TARGET: &str = "x86_64-unknown-uefi";
-
-/// Chemin UEFI du chargeur de repli, où l'ESP reçoit Galet
-/// (`galet_bootmenu::FALLBACK_LOADER_PATH`).
-pub const FALLBACK_LOADER_PATH: &str = "\\EFI\\BOOT\\BOOTX64.EFI";
-
-/// Chemin relatif à la racine de l'ESP (séparateur `/`) d'un chemin UEFI
-/// (depuis la racine du volume, séparateur `\`) : les chemins de l'ESP
-/// n'ont ainsi qu'une définition, celle que lisent le chargeur et le
-/// micrologiciel.
-fn esp_path(uefi_path: &str) -> String {
-    uefi_path.trim_start_matches('\\').replace('\\', "/")
-}
 
 /// Échoue clairement si le dossier `<dir>/Cargo.toml` est absent de `root`.
 fn require_crate(root: &Path, dir: &str) -> io::Result<()> {
@@ -38,17 +30,14 @@ fn require_crate(root: &Path, dir: &str) -> io::Result<()> {
 }
 
 /// Séparateur des arguments de `CARGO_ENCODED_RUSTFLAGS`.
+#[cfg(test)]
 const ENCODED_SEPARATOR: char = '\x1f';
 
 /// Drapeaux du compilateur pour le noyau, au format de
 /// `CARGO_ENCODED_RUSTFLAGS` : ceux hérités de l'environnement, pris
-/// exactement comme cargo les prend, suivis de `-C relocation-model=static`.
-/// `encoded` est la valeur de `CARGO_ENCODED_RUSTFLAGS`, `plain` celle de
-/// `RUSTFLAGS` (`None` : variable absente). Ordre de cargo : si
-/// `CARGO_ENCODED_RUSTFLAGS` est définie, elle seule compte, même vide
-/// (vide : aucun drapeau ; sinon coupée sur `0x1F`) ; sinon, si `RUSTFLAGS`
-/// est définie, elle est coupée sur l'espace, chaque morceau débarrassé
-/// des blancs à ses extrémités, les morceaux vides écartés ; sinon, aucun.
+/// exactement comme cargo les prend (`basalte_image::encoded_rustflags`),
+/// suivis de `-C relocation-model=static`
+/// (`basalte_image::KERNEL_RUSTFLAGS`).
 ///
 /// Pourquoi : le réglage de `.cargo/config.toml`
 /// (`[target.x86_64-unknown-none] rustflags`) est ignoré dès que
@@ -65,24 +54,7 @@ const ENCODED_SEPARATOR: char = '\x1f';
 /// passer des drapeaux au noyau construit par `xtask`, il faut passer par
 /// `RUSTFLAGS` ou `CARGO_ENCODED_RUSTFLAGS`.
 fn kernel_rustflags(encoded: Option<&str>, plain: Option<&str>) -> String {
-    with_inherited_rustflags(encoded, plain, &["-C", "relocation-model=static"])
-}
-
-/// Drapeaux hérités (voir `kernel_rustflags`), suivis de `extra`, au format
-/// de `CARGO_ENCODED_RUSTFLAGS`.
-fn with_inherited_rustflags(encoded: Option<&str>, plain: Option<&str>, extra: &[&str]) -> String {
-    let mut flags: Vec<&str> = match (encoded, plain) {
-        (Some(""), _) => Vec::new(),
-        (Some(encoded), _) => encoded.split(ENCODED_SEPARATOR).collect(),
-        (None, Some(plain)) => plain
-            .split(' ')
-            .map(str::trim)
-            .filter(|flag| !flag.is_empty())
-            .collect(),
-        (None, None) => Vec::new(),
-    };
-    flags.extend(extra);
-    flags.join(&ENCODED_SEPARATOR.to_string())
+    with_inherited_rustflags(encoded, plain, KERNEL_RUSTFLAGS)
 }
 
 /// Drapeaux du compilateur pour le chargeur : ceux hérités (comme pour le
@@ -195,12 +167,30 @@ pub fn verify_not_test_build(name: &str, binary: &[u8]) -> io::Result<()> {
 }
 
 /// Dossier cible de cargo pour toutes les compilations lancées par `xtask`,
-/// et d'où il lit les artefacts : `<racine>/target`. Passé explicitement à
-/// cargo (`--target-dir`), il ne dépend ni de `CARGO_TARGET_DIR` ni d'une
-/// configuration de cargo : `xtask` lit toujours ce que cargo vient
-/// d'écrire, jamais un binaire périmé laissé ailleurs.
+/// et d'où il lit les artefacts : celui que nomme `CARGO_TARGET_DIR`, sinon
+/// `<racine>/target`. Passé explicitement à cargo (`--target-dir`), il ne
+/// dépend pas d'une configuration de cargo : `xtask` lit toujours ce que
+/// cargo vient d'écrire, jamais un binaire périmé laissé ailleurs. Avec
+/// `CARGO_TARGET_DIR`, rien n'est écrit dans le dépôt (clone de Galet,
+/// partitions et captures des scénarios compris) : c'est ainsi qu'un autre
+/// dépôt construit Basalte sans le salir.
 pub fn target_dir() -> PathBuf {
-    workspace_root().join("target")
+    let cwd = std::env::current_dir().unwrap_or_else(|_| workspace_root());
+    target_dir_from(
+        std::env::var_os("CARGO_TARGET_DIR").as_deref(),
+        &cwd,
+        &workspace_root(),
+    )
+}
+
+/// Dossier cible d'après la valeur `var` de `CARGO_TARGET_DIR` (absente ou
+/// vide : `<root>/target`) ; un chemin relatif part de `cwd`, comme pour
+/// cargo.
+pub fn target_dir_from(var: Option<&std::ffi::OsStr>, cwd: &Path, root: &Path) -> PathBuf {
+    match var {
+        Some(dir) if !dir.is_empty() => cwd.join(dir),
+        _ => root.join("target"),
+    }
 }
 
 /// Paquet compilé pour les scénarios.
@@ -449,22 +439,10 @@ pub const BOOT_MANIFEST: (&str, &str) = (
     include_str!("../../user/init/manifests/probes.silex"),
 );
 
-/// Drapeaux des programmes : exécutables statiques indépendants de la
-/// position (`x86_64-unknown-none` les lie ainsi dès que le modèle de
-/// relogement est `pie`), chaque segment au début d'une page
-/// (`-z separate-loadable-segments` de `ld.lld`) comme l'exige
-/// `basalte_elf::pie`.
+/// Drapeaux des programmes : les drapeaux hérités, puis
+/// `basalte_image::USER_RUSTFLAGS`.
 fn user_rustflags(encoded: Option<&str>, plain: Option<&str>) -> String {
-    with_inherited_rustflags(
-        encoded,
-        plain,
-        &[
-            "-C",
-            "relocation-model=pie",
-            "-C",
-            "link-arg=-zseparate-loadable-segments",
-        ],
-    )
+    with_inherited_rustflags(encoded, plain, USER_RUSTFLAGS)
 }
 
 /// Image de démarrage des scénarios, de `run` et de `build` : les
@@ -499,9 +477,87 @@ fn service_image(
     manifest: (&str, &str),
     shown: bool,
 ) -> io::Result<Vec<u8>> {
-    let mut built = build_programs(&[(USER_PROGRAMS[0].0, "init", "init")], &[], shown)?;
+    let mut built = vec![("init", build_init(shown)?)];
     built.extend(build_programs(services, features, shown)?);
     crate::manifest::image_with(&built, manifest.0, manifest.1)
+}
+
+/// `init`, compilé avec les options ordinaires : celui de toutes les
+/// images, et de la commande `image`.
+pub fn build_init(shown: bool) -> io::Result<Vec<u8>> {
+    let mut built = build_programs(&[(USER_PROGRAMS[0].0, "init", "init")], &[], shown)?;
+    Ok(built.remove(0).1)
+}
+
+/// Sources du programme extérieur du scénario `image-outside`.
+const OUTSIDE_MAIN: &str = include_str!("../fixtures/outside/main.rs");
+const OUTSIDE_MANIFEST: &str = include_str!("../fixtures/outside/outside.silex");
+
+/// `Cargo.toml` du programme extérieur : un paquet seul, racine de son
+/// propre espace de travail, qui ne connaît de Basalte que `basalte-sys`
+/// (à `sys`, chemin absolu).
+fn outside_cargo_toml(sys: &Path) -> String {
+    format!(
+        "[package]\nname = \"outside\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n\
+         [workspace]\n\n\
+         [[bin]]\nname = \"outside\"\npath = \"main.rs\"\ntest = false\nbench = false\n\n\
+         [dependencies]\nbasalte-sys = {{ path = \"{}\" }}\n\n\
+         [profile.release]\npanic = \"abort\"\n",
+        sys.display()
+    )
+}
+
+/// Image du scénario `image-outside`, faite comme la ferait un autre
+/// dépôt : le programme est copié hors de l'espace de travail
+/// (`<cible>/outside/src`), compilé là par son propre cargo avec les
+/// drapeaux de `basalte-image`, puis assemblé avec `init` par la commande
+/// `image` (`compose::write_image`), dont on relit le fichier.
+fn outside_image() -> io::Result<Vec<u8>> {
+    let dir = target_dir().join("outside");
+    let (src, out) = (dir.join("src"), dir.join("target"));
+    fs::create_dir_all(&src)?;
+    let files = [
+        (
+            "Cargo.toml",
+            outside_cargo_toml(&workspace_root().join("user/sys")),
+        ),
+        ("main.rs", OUTSIDE_MAIN.to_string()),
+        ("outside.silex", OUTSIDE_MANIFEST.to_string()),
+    ];
+    for (name, content) in &files {
+        // Récrit seulement s'il change : cargo ne recompile pas pour rien.
+        let path = src.join(name);
+        if fs::read_to_string(&path).ok().as_ref() != Some(content) {
+            fs::write(path, content)?;
+        }
+    }
+    let encoded = env::var("CARGO_ENCODED_RUSTFLAGS").map_err(io::Error::other)?;
+    let plain = env::var("RUSTFLAGS").map_err(io::Error::other)?;
+    let rustflags = user_rustflags(encoded.as_deref(), plain.as_deref());
+    let built = Command::new("cargo")
+        .current_dir(&src)
+        .args(["build", "--release", "--target", KERNEL_TARGET])
+        .arg("--target-dir")
+        .arg(&out)
+        .env("CARGO_ENCODED_RUSTFLAGS", &rustflags)
+        .stdin(Stdio::null())
+        .output()?;
+    if !built.status.success() {
+        return Err(io::Error::other(format!(
+            "la compilation du programme extérieur a échoué\n--- sortie de cargo ---\n{}--- fin ---",
+            String::from_utf8_lossy(&built.stderr)
+        )));
+    }
+    let request = crate::compose::ImageRequest {
+        manifest: src.join("outside.silex"),
+        programs: vec![(
+            "outside".to_string(),
+            artifact_path(&out, KERNEL_TARGET, "outside"),
+        )],
+        out: dir.join("boot.img"),
+    };
+    crate::compose::write_image(&request, false).map_err(io::Error::other)?;
+    fs::read(&request.out)
 }
 
 const PAIR: &[(&str, &str, &str)] = &[(PINGPONG, "ping", "ping"), (PINGPONG, "pong", "pong")];
@@ -515,6 +571,7 @@ impl KernelImage {
         match self {
             Self::Built => build_boot_image(false),
             Self::CorruptBootImage | Self::InvalidInit => Ok(Vec::new()),
+            Self::Outside => outside_image(),
             Self::Dist => build_dist_boot_image(false),
             Self::DistChecks => build_dist_checks_image(false),
             Self::Services => service_image(PAIR, &[], SERVICES_MANIFEST, false),
@@ -640,22 +697,13 @@ fn build_programs(
                 "la compilation de {package} a échoué"
             )));
         }
-        let bytes = fs::read(artifact_path(&target_dir, KERNEL_TARGET, binary))?;
-        basalte_elf::pie::Pie::parse(&bytes)
-            .map_err(|e| io::Error::other(format!("{binary} refusé : {e}")))?;
-        built.push((name, bytes));
+        // Vérifié à la composition de l'image (`basalte_image::boot_image`).
+        built.push((
+            name,
+            fs::read(artifact_path(&target_dir, KERNEL_TARGET, binary))?,
+        ));
     }
     Ok(built)
-}
-
-/// Image de démarrage des programmes `programs` (nom, octets).
-pub fn boot_image(programs: &[(&str, Vec<u8>)]) -> io::Result<Vec<u8>> {
-    let entries: Vec<(&str, &[u8])> = programs.iter().map(|(n, b)| (*n, b.as_slice())).collect();
-    let lens: Vec<usize> = entries.iter().map(|e| e.1.len()).collect();
-    let mut image = vec![0u8; basalte_bootimg::image_len(&lens)];
-    basalte_bootimg::write(&entries, &mut image)
-        .map_err(|e| io::Error::other(format!("image de démarrage : {e}")))?;
-    Ok(image)
 }
 
 /// Compile Galet (`galet`, avec ses fonctionnalités) à la révision de
@@ -711,7 +759,7 @@ fn remove_dir_if_present(dir: &Path) -> io::Result<()> {
 }
 
 /// Vide `esp_dir` puis y écrit `files` (chemin relatif, contenu).
-fn write_esp(esp_dir: &Path, files: &[(&str, &[u8])]) -> io::Result<PathBuf> {
+fn write_esp(esp_dir: &Path, files: &[(String, &[u8])]) -> io::Result<PathBuf> {
     remove_dir_if_present(esp_dir)?;
     for (path, content) in files {
         let path = esp_dir.join(path);
@@ -749,6 +797,9 @@ pub enum KernelImage {
     KeyboardProbe,
     /// `init` et la sonde virtio-rng (ECAM, BAR, arène DMA, MSI-X).
     VirtioProbe,
+    /// `init` et un programme compilé hors de l'espace de travail,
+    /// assemblés par la commande `image` (scénario `image-outside`).
+    Outside,
     /// Le noyau de `dist` (sans appel de développement), tel quel, avec
     /// l'image de démarrage de `dist` (`build_dist_boot_image`) : ce que
     /// démarre l'archive (scénario `dist-boot`).
@@ -768,25 +819,17 @@ pub fn assemble_esp(
     image: KernelImage,
     boot_image: &[u8],
 ) -> io::Result<PathBuf> {
-    let (boot_path, kernel_path) = (esp_path(FALLBACK_LOADER_PATH), esp_path(KERNEL_PATH));
-    let image_path = esp_path(BOOT_IMAGE_PATH);
     let invalid_init;
     let boot_image = match image {
         KernelImage::CorruptBootImage => &[0xAA; 64][..],
         KernelImage::InvalidInit => {
-            invalid_init = self::boot_image(&[("init", vec![0xAA; 64])])?;
+            invalid_init =
+                basalte_image::pack(&[("init", &[0xAA; 64])]).map_err(io::Error::other)?;
             invalid_init.as_slice()
         }
         _ => boot_image,
     };
-    write_esp(
-        esp_dir,
-        &[
-            (boot_path.as_str(), boot),
-            (kernel_path.as_str(), kernel),
-            (image_path.as_str(), boot_image),
-        ],
-    )
+    write_esp(esp_dir, &esp_files(boot, kernel, boot_image))
 }
 
 /// Fichiers (chemins relatifs, séparateur `/`, triés) sous `dir`.
@@ -817,11 +860,7 @@ pub fn verify_plain_esp(
     kernel: &[u8],
     boot_image: &[u8],
 ) -> io::Result<()> {
-    let expected = [
-        (esp_path(FALLBACK_LOADER_PATH), boot),
-        (esp_path(KERNEL_PATH), kernel),
-        (esp_path(BOOT_IMAGE_PATH), boot_image),
-    ];
+    let expected = esp_files(boot, kernel, boot_image);
     for file in files_under(esp_dir)? {
         match expected.iter().find(|(path, _)| *path == file) {
             Some((_, content)) if fs::read(esp_dir.join(&file))? == *content => {}
@@ -1141,12 +1180,6 @@ mod tests {
     }
 
     #[test]
-    fn esp_paths_come_from_the_uefi_paths() {
-        assert_eq!(esp_path(FALLBACK_LOADER_PATH), "EFI/BOOT/BOOTX64.EFI");
-        assert_eq!(esp_path(KERNEL_PATH), "silex/kernel.elf");
-    }
-
-    #[test]
     fn missing_crate_error_names_the_crate() {
         let err = require_crate(Path::new("/nonexistent-root"), "kernel").unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::NotFound);
@@ -1264,7 +1297,32 @@ mod tests {
             artifact_path(Path::new("/w/target"), BOOT_TARGET, "basalte-boot.efi"),
             Path::new("/w/target/x86_64-unknown-uefi/release/basalte-boot.efi")
         );
-        assert_eq!(target_dir(), workspace_root().join("target"));
+        let (cwd, root) = (Path::new("/elsewhere"), Path::new("/w"));
+        assert_eq!(target_dir_from(None, cwd, root), Path::new("/w/target"));
+        let empty = std::ffi::OsStr::new("");
+        assert_eq!(
+            target_dir_from(Some(empty), cwd, root),
+            Path::new("/w/target")
+        );
+        // `CARGO_TARGET_DIR` : rien n'est écrit dans le dépôt.
+        let out = std::ffi::OsStr::new("/out/basalte");
+        assert_eq!(
+            target_dir_from(Some(out), cwd, root),
+            Path::new("/out/basalte")
+        );
+        let relative = std::ffi::OsStr::new("out");
+        assert_eq!(
+            target_dir_from(Some(relative), cwd, root),
+            Path::new("/elsewhere/out")
+        );
+        assert_eq!(
+            target_dir(),
+            target_dir_from(
+                std::env::var_os("CARGO_TARGET_DIR").as_deref(),
+                &std::env::current_dir().unwrap(),
+                &workspace_root()
+            )
+        );
     }
 
     #[test]
@@ -1548,7 +1606,7 @@ mod tests {
             err.to_string().contains(&dir.display().to_string()),
             "{err}"
         );
-        let err = write_esp(&dir, &[("a", b"x")]).unwrap_err();
+        let err = write_esp(&dir, &[("a".to_string(), b"x")]).unwrap_err();
         assert!(
             err.to_string().contains(&dir.display().to_string()),
             "{err}"

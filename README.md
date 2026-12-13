@@ -22,7 +22,7 @@ bureau, réseau) sont décrites dans le dépôt Silex, `docs/design/`. Le
 système démarré reste nommé Silex : menu de démarrage, dossier `\silex\`
 de la partition EFI, bannière du noyau sur le port série.
 
-**État : 0.7.7 — supervision, premiers pilotes, autres cœurs démarrés.** Le noyau démarre sous UEFI,
+**État : 0.7.8 — supervision, premiers pilotes, autres cœurs démarrés.** Le noyau démarre sous UEFI,
 isole les processus, borne leurs ressources et livre messages, capacités
 et interruptions. Le premier processus, `init`, lit un manifeste compilé,
 lance les services et les surveille. Un service peut tomber puis repartir
@@ -183,7 +183,7 @@ faudra le remappage des interruptions (IOMMU), prévu avec les pilotes.
   active préemptible de 2 ms au plus par demande.
 - **Vérification automatique** : `cargo xtask check` enchaîne formatage,
   clippy, tests sur l'hôte, vérification du manuel, Miri et
-  79 scénarios QEMU qui démarrent réellement le noyau et lisent sa sortie
+  80 scénarios QEMU qui démarrent réellement le noyau et lisent sa sortie
   série ; quatre capturent aussi l'écran et le relisent avec la police du
   noyau. Le chargeur Galet est épinglé par `galet.rev`.
 - **Archive de la partition de démarrage** (`cargo xtask dist`),
@@ -236,7 +236,7 @@ passed` quand elles ont fini avec le code 0, et les bilans du noyau :
 BdsDxe: loading Boot0002 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
 BdsDxe: starting Boot0002 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
 boot: test kernel
-silex 0.7.7
+silex 0.7.8
 screen: 1280x800, 106 columns by 50 rows, kernel lines until init starts (buffer at 0x80000000)
 dmesg: not preserved (no region from the loader)
 start: dropping the firmware's lower half
@@ -301,6 +301,8 @@ retard est refusé au lieu d'être récrit en silence.
 | `cargo xtask test --list` | Chaque scénario, `normal` ou `lent`, et ce qu'il prouve. |
 | `cargo xtask dist` | Crée `target/dist/basalte-<version>-esp.tar.gz` (partition, licences et `NOTICE`, `README.md`, `CHANGELOG.md`, `docs/dependencies.md`, fichiers suivis du manuel, de la conception et des plans), reproductible ; refuse un arbre de travail modifié. |
 | `cargo xtask kernel <dossier>` | Écrit `<dossier>/kernel.elf` et `<dossier>/boot.img`, le noyau et l'image de démarrage que démarrent les scénarios : ce que prend le banc d'un chargeur (Galet) pour démarrer le vrai noyau à une révision donnée. |
+| `cargo xtask image --manifest <fichier.silex> --program <nom>=<elf>… --out <boot.img>` | Compose une image de démarrage à partir de programmes construits ailleurs : `init` est compilé ici et rangé en tête (sauf `--program init=…`), chaque programme vérifié, le manifeste compilé contre eux. |
+| `cargo xtask esp --loader <efi> --image <boot.img> --out <dossier> [--debug-syscalls]` | Compile le noyau (celui de l'archive, ou avec les appels de développement) et pose chargeur, noyau et image à leurs chemins sous `<dossier>`. Avec `CARGO_TARGET_DIR`, ces deux commandes, comme toutes les autres, n'écrivent rien dans le dépôt. |
 | `cargo xtask docs` | Vérifie le manuel HTML. |
 | `cargo xtask no-c` | Contrôle « aucun C » : ni `cc`, `cmake`, `bindgen`, `pkg-config`, ni crate `*-sys` venue d'ailleurs que du dépôt dans `cargo tree` (hôte et cible du noyau), ni source C suivie. |
 | `cargo xtask bump <X.Y.Z>` | Écrit la version partout où elle figure, sauf `CHANGELOG.md`. |
@@ -335,6 +337,7 @@ soit, et affichent toutes les erreurs ensemble.
 | `lib/arch/` | `basalte-arch` | Constantes de la machine et du périphérique `isa-debug-exit` de QEMU. |
 | `lib/boot-info/` | `basalte-boot-info` | Contrat entre le chargeur et le noyau : `BootInfo`, régions mémoire, et format du journal du noyau préservé d'un démarrage à l'autre (`dmesg`, version 11 du contrat). |
 | `lib/bootimg/` | `basalte-bootimg` | Format de l'image de démarrage `\silex\boot.img` : lecture validée par le noyau, écriture par `xtask`. |
+| `lib/image/` | `basalte-image` | Composition d'une image de démarrage sur l'hôte, pour `xtask` et pour qui assemble un système hors de ce dépôt : programmes vérifiés, manifeste compilé contre eux, drapeaux de construction du noyau et des programmes, fichiers de la partition de démarrage (0.7.8). |
 | `lib/cap/` | `basalte-cap` | Objets du noyau et capacités : tables de poignées, droits, étiquettes, fonctions d'appel système. |
 | `lib/cpufeat/` | `basalte-cpufeat` | Décodage de `CPUID` : protections exigées, `XCR0`, tables du noyau isolées, protections spéculatives. |
 | `lib/elf/` | `basalte-elf` | Lecture validée d'un exécutable ELF64 x86-64 (noyau et programmes indépendants de la position). |

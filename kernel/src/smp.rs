@@ -20,6 +20,9 @@ static IDS: [AtomicU32; MAX_CPUS] = [const { AtomicU32::new(0) }; MAX_CPUS];
 static ONLINE: AtomicU64 = AtomicU64::new(1);
 static ANNOUNCED: AtomicU64 = AtomicU64::new(1);
 static READY: AtomicBool = AtomicBool::new(false);
+/// Scénario `panic-smp4-other` seulement : le cœur 0 a écrit sa ligne
+/// `smp: … cpus online`.
+static SAID_ONLINE: AtomicBool = AtomicBool::new(false);
 static TICK_COUNT: AtomicU32 = AtomicU32::new(0);
 static ROUND: AtomicU32 = AtomicU32::new(0);
 static REPLY: [AtomicU32; MAX_CPUS] = [const { AtomicU32::new(0) }; MAX_CPUS];
@@ -379,6 +382,9 @@ pub fn start(plan: Plan, hz: u64, count: u32) {
     } else {
         println!("smp: {n} cpus online, tsc skew < {skew} us");
     }
+    if cfg!(feature = "selftest-panic-other") {
+        SAID_ONLINE.store(true, Ordering::Release);
+    }
 }
 
 /// Contrôle du démarrage (`trap::check_other_cores`) avec le premier
@@ -493,7 +499,13 @@ extern "sysv64" fn secondary(slot: usize) -> ! {
     timer::arm_secondary(count);
     // Scénario `panic-smp4-other` : la panique d'un autre cœur que le
     // cœur 0, pendant que celui-ci poursuit le démarrage.
+    // Elle attend la ligne `smp: … cpus online` du cœur 0 : partie dès
+    // `READY`, elle la coupait au premier caractère (NMI d'arrêt reçue
+    // pendant l'écriture) selon l'avance d'un cœur sur l'autre.
     if cfg!(feature = "selftest-panic-other") && slot == 2 {
+        while !SAID_ONLINE.load(Ordering::Acquire) {
+            spin_loop();
+        }
         panic!("selftest on cpu {slot}");
     }
     loop {

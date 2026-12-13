@@ -5,64 +5,47 @@
 //! l'image (`build::build_boot_image`). `init` ne contient aucun lecteur
 //! de texte.
 
+//!
+//! La composition elle-même est dans `basalte-image`, que prend aussi qui
+//! assemble un système hors de ce dépôt ; ce module n'y ajoute que le nom
+//! du manifeste dans les erreurs.
+
 use std::io;
 
-use basalte_manifest::{MAX_BYTES, Manifest, text};
+use basalte_image::ImageError;
 
 /// Nom de l'entrée du manifeste dans l'image de démarrage.
-pub const ENTRY: &str = "manifest";
-
-/// Pages qu'occupe en mémoire le programme `bytes` (étendue de ses
-/// segments, `basalte_elf::pie`) ; `None` s'il n'est pas un exécutable
-/// indépendant de la position accepté.
-pub fn program_pages(bytes: &[u8]) -> Option<u64> {
-    basalte_elf::pie::Pie::parse(bytes)
-        .ok()
-        .map(|pie| pie.span().div_ceil(4096))
-}
+#[cfg(test)]
+pub use basalte_image::MANIFEST_ENTRY as ENTRY;
 
 /// Compile le manifeste `text` (nommé `name` dans les erreurs) contre les
-/// sources que connaît `source_pages` (pages de chaque programme, `None`
-/// s'il est absent de l'image) : texte lu, validé, écrit, puis relu comme
-/// `init` le fera. Erreur `manifeste <nom> : <erreur nommée>`.
+/// sources que connaît `source_pages` (`basalte_image::compile_manifest`).
+/// Erreur `manifeste <nom> : <erreur nommée>`.
+#[cfg(test)]
 pub fn compile(
     name: &str,
     text: &str,
     source_pages: &dyn Fn(&str) -> Option<u64>,
 ) -> Result<Vec<u8>, String> {
-    let named = |e: basalte_manifest::BuildError| format!("manifeste {name} : {e}");
-    let manifest = text::parse(text).map_err(named)?;
-    manifest.validate(Some(source_pages)).map_err(named)?;
-    let mut out = vec![0u8; MAX_BYTES];
-    let len = manifest
-        .write(&mut out)
-        .ok_or_else(|| format!("manifeste {name} : trop long"))?;
-    out.truncate(len);
-    // Ce qu'`init` relira : la même table, ou la construction s'arrête.
-    if Manifest::read(&out).as_ref() != Ok(&manifest) {
-        return Err(format!("manifeste {name} : relecture différente"));
-    }
-    Ok(out)
+    basalte_image::compile_manifest(text, source_pages)
+        .map_err(|e| format!("manifeste {name} : {e}"))
 }
 
 /// Image de démarrage des programmes `programs` (nom, octets ; `init`
-/// d'abord) avec le manifeste `text` compilé contre eux en entrée
-/// [`ENTRY`].
+/// d'abord) avec le manifeste `text` (nommé `name` dans les erreurs)
+/// compilé contre eux (`basalte_image::boot_image`).
 pub fn image_with(programs: &[(&str, Vec<u8>)], name: &str, text: &str) -> io::Result<Vec<u8>> {
-    let pages = |source: &str| {
-        programs
-            .iter()
-            .find(|(n, _)| *n == source)
-            .and_then(|(_, b)| program_pages(b))
-    };
-    let table = compile(name, text, &pages).map_err(io::Error::other)?;
-    let mut entries: Vec<(&str, Vec<u8>)> = programs.iter().map(|(n, b)| (*n, b.clone())).collect();
-    entries.push((ENTRY, table));
-    crate::build::boot_image(&entries)
+    let entries: Vec<(&str, &[u8])> = programs.iter().map(|(n, b)| (*n, b.as_slice())).collect();
+    basalte_image::boot_image(&entries, text).map_err(|e| match e {
+        ImageError::Manifest(e) => io::Error::other(format!("manifeste {name} : {e}")),
+        other => io::Error::other(other),
+    })
 }
 
 #[cfg(test)]
 mod tests {
+    use basalte_manifest::Manifest;
+
     use super::*;
 
     const BOOT: &str = "\
@@ -199,10 +182,9 @@ role = check
     }
 
     #[test]
-    fn a_program_that_is_not_a_pie_counts_as_absent() {
-        assert_eq!(program_pages(&[0xAA; 64]), None);
+    fn a_program_that_is_not_a_pie_stops_the_build_by_its_name() {
         let programs = [("pong", vec![0xAA; 64]), ("ping", vec![0xAA; 64])];
         let err = image_with(&programs, "boot", BOOT).unwrap_err().to_string();
-        assert!(err.contains("source absent from the boot image"), "{err}");
+        assert!(err.starts_with("pong refusé : "), "{err}");
     }
 }

@@ -1,0 +1,19 @@
+[package]
+name = "basalte-image"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "Composition, sur l'hôte, d'une image de démarrage de Basalte : programmes vérifiés, manifeste compilé contre eux, drapeaux de construction, fichiers de l'ESP"
+publish = false
+
+[dependencies]
+# Bibliothèques de l'espace de travail (pas des dépendances tierces).
+basalte-boot-info = { path = "../boot-info" }
+basalte-bootimg = { path = "../bootimg" }
+basalte-elf = { path = "../elf" }
+basalte-manifest = { path = "../manifest" }
+
+[lints]
+workspace = true

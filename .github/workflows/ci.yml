@@ -141,6 +141,8 @@ jobs:
             command: 'cargo +$MIRI_TOOLCHAIN miri test --locked --target-dir target -p basalte-frame-alloc'
           - name: miri-heap
             command: 'cargo +$MIRI_TOOLCHAIN miri test --locked --target-dir target -p basalte-heap'
+          - name: miri-image
+            command: 'cargo +$MIRI_TOOLCHAIN miri test --locked --target-dir target -p basalte-image'
           - name: miri-interleave
             command: 'cargo +$MIRI_TOOLCHAIN miri test --locked --target-dir target -p basalte-interleave'
           - name: miri-manifest

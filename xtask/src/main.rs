@@ -4,6 +4,7 @@
 mod build;
 mod changed;
 mod check;
+mod compose;
 mod docs;
 mod env;
 mod galet;
@@ -36,7 +37,7 @@ use scenario::{
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const DEFAULT_TIMEOUT_SECS: u64 = 60;
-const USAGE: &str = "usage : cargo xtask <check [--changed [<git-ref>]]|build|run|test [--jobs <n>] [--slow|--list|<scénario>…]|dist|kernel <dossier>|docs|no-c|bump <X.Y.Z>>";
+const USAGE: &str = "usage : cargo xtask <check [--changed [<git-ref>]]|build|run|test [--jobs <n>] [--slow|--list|<scénario>…]|dist|kernel <dossier>|image …|esp …|docs|no-c|bump <X.Y.Z>>";
 
 /// Code de sortie d'une commande dont l'erreur est un texte, affiché.
 fn report(result: Result<(), String>) -> ExitCode {
@@ -68,6 +69,28 @@ fn main() -> ExitCode {
             [dir] => kernel_files(Path::new(dir)),
             _ => Err(io::Error::other("usage : cargo xtask kernel <dossier>")),
         },
+        Some("image") => {
+            return report(
+                compose::image_request(&args[1..])
+                    .map_err(|e| format!("{e}\n{}", compose::IMAGE_USAGE))
+                    .and_then(|request| {
+                        compose::write_image(&request, true)?;
+                        println!("image de démarrage écrite : {}", request.out.display());
+                        Ok(())
+                    }),
+            );
+        }
+        Some("esp") => {
+            return report(
+                compose::esp_request(&args[1..])
+                    .map_err(|e| format!("{e}\n{}", compose::ESP_USAGE))
+                    .and_then(|request| {
+                        compose::write_esp(&request)?;
+                        println!("ESP assemblée : {}", request.out.display());
+                        Ok(())
+                    }),
+            );
+        }
         Some("docs") => {
             return report(docs::run(&check::workspace_root()));
         }
