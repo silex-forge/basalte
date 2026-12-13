@@ -1,7 +1,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::vec::Vec;
 
-use crate::{CLASSES, Heap, HeapMemory, MAX_PAGES, PAGE, Size, size_class};
+use crate::{
+    CLASSES, ChunkMemory, Chunked, Heap, HeapMemory, MAX_PAGES, PAGE, Size, SizedHeap, size_class,
+};
 
 const BASE: u64 = 0xFFFF_FFFF_D000_0000;
 
@@ -222,6 +224,134 @@ fn an_impossible_request_is_refused_without_side_effect() {
 #[should_panic]
 fn a_heap_larger_than_the_page_map_is_refused() {
     let _ = Heap::new(BASE, MAX_PAGES + 1);
+}
+
+/// Un tas dimensionné par sa table va au-delà des 16 Mio de [`Heap`] : un
+/// bloc de 20 Mio d'un seul tenant dans une région de 32 Mio.
+#[test]
+fn a_sized_heap_holds_a_block_larger_than_sixteen_mebibytes() {
+    let pages = 2 * MAX_PAGES;
+    let mut mem = FakeMemory::new(pages);
+    let mut heap = SizedHeap::<128>::new(BASE, pages);
+    let size = 20 << 20;
+    let block = heap.allocate(&mut mem, size, PAGE).unwrap();
+    assert_eq!(block, BASE);
+    assert_eq!(heap.mapped_pages(), size / PAGE);
+    // La région borne toujours : 20 Mio de plus n'y tiennent pas.
+    assert_eq!(heap.allocate(&mut mem, size, PAGE), None);
+    heap.deallocate(&mut mem, block, size, PAGE);
+    assert_eq!(heap.mapped_pages(), 0);
+}
+
+#[test]
+#[should_panic]
+fn a_sized_heap_larger_than_its_page_map_is_refused() {
+    let _ = SizedHeap::<128>::new(BASE, 128 * 64 + 1);
+}
+
+/// Double de test d'une mémoire par tranches : tranches accordées dans
+/// l'ordre des demandes, budget de tranches, liens écrits.
+struct FakeChunks {
+    granted: Vec<(u64, usize)>,
+    budget: usize,
+    links: BTreeMap<u64, u64>,
+}
+
+impl FakeChunks {
+    fn new(budget: usize) -> Self {
+        Self {
+            granted: Vec::new(),
+            budget,
+            links: BTreeMap::new(),
+        }
+    }
+
+    fn covers(&self, addr: u64) -> bool {
+        self.granted
+            .iter()
+            .any(|&(at, pages)| addr >= at && addr < at + (pages * PAGE) as u64)
+    }
+}
+
+impl ChunkMemory for FakeChunks {
+    fn map_chunk(&mut self, addr: u64, pages: usize) -> bool {
+        assert!(!self.covers(addr), "tranche {addr:#x} projetée deux fois");
+        if self.budget == 0 {
+            return false;
+        }
+        self.budget -= 1;
+        self.granted.push((addr, pages));
+        true
+    }
+
+    fn read_link(&mut self, addr: u64) -> u64 {
+        assert!(self.covers(addr), "lecture hors tranche");
+        *self.links.get(&addr).expect("lien jamais écrit")
+    }
+
+    fn write_link(&mut self, addr: u64, value: u64) {
+        assert!(self.covers(addr), "écriture hors tranche");
+        self.links.insert(addr, value);
+    }
+}
+
+/// Tranche des essais : 16 pages.
+const CHUNK: usize = 16;
+const CHUNK_BYTES: u64 = (CHUNK * PAGE) as u64;
+
+#[test]
+fn chunks_are_mapped_once_and_in_order_as_the_heap_grows() {
+    let mut mem = Chunked::new(BASE, CHUNK, FakeChunks::new(8));
+    let mut heap = Heap::new(BASE, 8 * CHUNK);
+    assert_eq!(mem.chunks(), 0);
+    // Premier petit bloc : une tranche, pas une page.
+    heap.allocate(&mut mem, 64, 8).unwrap();
+    assert_eq!(mem.memory().granted, [(BASE, CHUNK)]);
+    // Les quinze pages suivantes sont déjà là.
+    let block = heap.allocate(&mut mem, 15 * PAGE, PAGE).unwrap();
+    assert_eq!(mem.chunks(), 1);
+    // Un bloc à cheval sur trois tranches les obtient dans l'ordre.
+    let wide = heap.allocate(&mut mem, 40 * PAGE, PAGE).unwrap();
+    assert_eq!(wide, BASE + CHUNK_BYTES);
+    assert_eq!(
+        mem.memory().granted,
+        [
+            (BASE, CHUNK),
+            (BASE + CHUNK_BYTES, CHUNK),
+            (BASE + 2 * CHUNK_BYTES, CHUNK),
+            (BASE + 3 * CHUNK_BYTES, CHUNK),
+        ]
+    );
+    // Rendues, les pages restent projetées et resservent sans tranche de plus.
+    heap.deallocate(&mut mem, wide, 40 * PAGE, PAGE);
+    heap.deallocate(&mut mem, block, 15 * PAGE, PAGE);
+    assert_eq!(
+        heap.allocate(&mut mem, 40 * PAGE, PAGE),
+        Some(BASE + PAGE as u64)
+    );
+    assert_eq!(mem.chunks(), 4);
+}
+
+#[test]
+fn a_refused_chunk_refuses_the_allocation_and_keeps_the_heap_usable() {
+    // Deux tranches accordées, pas une de plus (le compte du processus).
+    let mut mem = Chunked::new(BASE, CHUNK, FakeChunks::new(2));
+    let mut heap = Heap::new(BASE, 8 * CHUNK);
+    assert_eq!(heap.allocate(&mut mem, 40 * PAGE, PAGE), None);
+    // Rien n'est réservé par la tentative ; les tranches obtenues restent.
+    assert_eq!(heap.mapped_pages(), 0);
+    assert_eq!(mem.chunks(), 2);
+    // Ce qui tient dans les tranches obtenues est servi.
+    assert_eq!(heap.allocate(&mut mem, 32 * PAGE, PAGE), Some(BASE));
+    assert_eq!(heap.allocate(&mut mem, 16, 8), None);
+    assert_eq!(mem.chunks(), 2);
+}
+
+#[test]
+fn an_address_below_the_region_is_never_mapped() {
+    let mut mem = Chunked::new(BASE, CHUNK, FakeChunks::new(1));
+    assert!(!mem.map_page(BASE - PAGE as u64));
+    assert_eq!(mem.chunks(), 0);
 }
 
 /// Générateur pseudo-aléatoire déterministe (xorshift64).

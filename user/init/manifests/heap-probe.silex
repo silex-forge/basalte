@@ -1,0 +1,11 @@
+# Scénario `heap-probe` : un service dont le tas est borné à 64 Mio par
+# sa déclaration et à 32 Mio par son compte.
+[system]
+reserve = 48M
+
+[heap-probe]
+source = boot:heap-probe
+quota = 32M
+priority = service
+restart = never
+role = check

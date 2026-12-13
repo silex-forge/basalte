@@ -5,11 +5,17 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
-description = "Bibliothèque minimale des programmes lancés par Basalte : point d'entrée _start, enveloppes des appels système, panique vers process_exit (no_std)"
+description = "Bibliothèque minimale des programmes lancés par Basalte : point d'entrée _start, enveloppes des appels système, panique vers process_exit, tas de processus borné en option (no_std)"
 publish = false
 
 [lints]
 workspace = true
 
+[features]
+# Tas du processus (`heap::ProcessHeap`, un `GlobalAlloc` borné qui grandit
+# par tranches demandées au noyau).
+alloc = ["dep:basalte-heap"]
+
 [dependencies]
 basalte-abi = { path = "../../lib/abi" }
+basalte-heap = { path = "../../lib/heap", optional = true }

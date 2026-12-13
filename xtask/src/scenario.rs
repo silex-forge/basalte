@@ -3217,6 +3217,19 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
             KernelImage::Outside,
             &["outside: started from an image composed out of the tree"],
         ),
+        driver_scenario(
+            "heap-probe",
+            "le tas d'un processus (basalte-sys, fonctionnalité alloc) : rien de pris avant la première allocation, croissance par tranches de 2 Mio, 17 Mio d'un seul tenant, refus par la borne déclarée sans rien prendre, refus par le compte sans casser le tas, bloc rendu réemployé, deux fils sur le même tas",
+            KernelImage::HeapProbe,
+            &[
+                "heap: first block in the region, 2 MiB reserved of 64 declared",
+                "heap: 17 MiB in one block, written, 18 MiB reserved",
+                "heap: refused beyond the declared bound, nothing reserved",
+                "heap: 24 MiB refused by the quota at ",
+                "heap: freed block reused, nothing more reserved",
+                "heap: two threads, 1200000 rounds each, no block given twice",
+            ],
+        ),
         Scenario {
             name: "dist-checks",
             purpose: "noyau de dist, service status fini en code 0 après ses vérifications : aucun repos annoncé pendant son attente à échéance",
@@ -4404,6 +4417,7 @@ mod tests {
                 "keyboard-probe",
                 "virtio-probe",
                 "image-outside",
+                "heap-probe",
                 "dist-checks",
                 "boot-smp4",
                 "boot-smp8",

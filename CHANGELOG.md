@@ -6,6 +6,40 @@
 > variables `SILEX_*` et l'archive `silex-<version>-esp.tar.gz`, devenues
 > `basalte-*`, `BASALTE_*` et `basalte-<version>-esp.tar.gz`.
 
+## 0.7.9 — 2026-12-13 · « Un tas pour les processus »
+
+Demande B-2 de l'assemblage du premier bureau : `basalte-sys` ne donnait
+aucun tas, et `basalte-heap` s'arrêtait à 16 Mio.
+
+- **`basalte_sys::heap::ProcessHeap`** (fonctionnalité `alloc`) : un
+  `GlobalAlloc` prêt, dont le programme déclare la borne —
+  `static HEAP: ProcessHeap<{ heap_words(64 << 20) }> = ProcessHeap::new();`
+  sous `#[global_allocator]`. Borne en tranches de 2 Mio, 4 Gio au plus,
+  vérifiée à la compilation. Région à `HEAP_BASE` (512 Gio). Rien n'est
+  pris avant la première allocation ; chaque tranche est une `Memory`
+  créée par `memory_create`, donc débitée au compte du processus, puis
+  projetée, sa poignée refermée. Un refus (borne ou compte) rend nul et
+  laisse le tas utilisable ; les tranches ne sont jamais rendues, un bloc
+  libéré ressert. Verrou entre fils (le fil qui attend cède le cœur).
+  `reserved_bytes()`, `used_bytes()`. Tout l'`unsafe` du tas est dans
+  `user/sys/src/heap.rs` : lecture et écriture d'un lien, accès à l'état
+  sous le verrou, engagement de `GlobalAlloc`, chacun justifié.
+- **`basalte-heap`** : `SizedHeap<WORDS>`, le même tas dimensionné par sa
+  table (64 pages par mot ; `Heap`, celui du noyau, en est l'alias à
+  16 Mio, inchangé), et `Chunked`, mémoire servie par tranches sur le
+  trait `ChunkMemory`. Cinq tests de plus sur l'hôte et sous Miri (bloc de
+  20 Mio, tranches dans l'ordre, refus sans dégât, adresse sous la
+  région).
+- **Scénario `heap-probe`** (81 scénarios) : un service au tas déclaré à
+  64 Mio et au compte de 32 Mio — premier bloc dans la région et 2 Mio
+  pris, 17 Mio d'un seul tenant écrits page par page, refus par la borne
+  sans rien prendre, refus par le compte puis service continu, bloc rendu
+  réemployé, deux fils sur le même tas. Mutations vues rouges : refus du
+  compte ignoré (`heap: FAILED beyond the quota granted`), verrou retiré
+  (`heap: FAILED corrupted block`, six fois sur six).
+- Manuel : « Écrire un service », crates `basalte-heap` et `basalte-sys`,
+  tableau des scénarios ; README.
+
 ## 0.7.8 — 2026-12-13 · « Assembler une image de démarrage hors du dépôt »
 
 Demande B-1 de l'assemblage du premier bureau, qui rejoint QB-14 de Quartz :

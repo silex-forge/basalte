@@ -12,7 +12,13 @@
 //! d'`init`, 0 ailleurs), appelé par `_start` avec les mots reçus du
 //! noyau ; `init` peut déclarer aussi les troisième et cinquième (`rdx`,
 //! `r8` : géométrie du tampon GOP, E4), le quatrième (`rcx`) valant 0.
+//!
+//! Fonctionnalité `alloc` : le module [`heap`], un tas borné prêt à
+//! déclarer `#[global_allocator]`.
 #![no_std]
+
+#[cfg(feature = "alloc")]
+pub mod heap;
 
 use core::arch::{asm, global_asm};
 use core::sync::atomic::AtomicU32;

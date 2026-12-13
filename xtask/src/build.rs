@@ -572,6 +572,15 @@ impl KernelImage {
             Self::Built => build_boot_image(false),
             Self::CorruptBootImage | Self::InvalidInit => Ok(Vec::new()),
             Self::Outside => outside_image(),
+            Self::HeapProbe => service_image(
+                &[("basalte-drivers", "heap-probe", "heap-probe")],
+                &[],
+                (
+                    "heap-probe",
+                    include_str!("../../user/init/manifests/heap-probe.silex"),
+                ),
+                false,
+            ),
             Self::Dist => build_dist_boot_image(false),
             Self::DistChecks => build_dist_checks_image(false),
             Self::Services => service_image(PAIR, &[], SERVICES_MANIFEST, false),
@@ -800,6 +809,8 @@ pub enum KernelImage {
     /// `init` et un programme compilé hors de l'espace de travail,
     /// assemblés par la commande `image` (scénario `image-outside`).
     Outside,
+    /// `init` et la sonde du tas de processus (scénario `heap-probe`).
+    HeapProbe,
     /// Le noyau de `dist` (sans appel de développement), tel quel, avec
     /// l'image de démarrage de `dist` (`build_dist_boot_image`) : ce que
     /// démarre l'archive (scénario `dist-boot`).

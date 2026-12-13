@@ -85,25 +85,32 @@ const fn block_size(class: usize) -> usize {
     MIN_BLOCK << class
 }
 
-/// État du tas : pages occupées de la région, listes libres des classes.
-pub struct Heap {
+/// Le tas du noyau : au plus [`MAX_PAGES`] pages.
+pub type Heap = SizedHeap<{ MAX_PAGES / WORD_BITS }>;
+
+/// État d'un tas : pages occupées de la région, listes libres des classes.
+/// `WORDS` dimensionne la table des pages occupées : `64 × WORDS` pages au
+/// plus (256 Kio de région par mot), choisies par qui déclare le tas — le
+/// noyau ([`Heap`], 16 Mio), ou un processus qui déclare la borne du sien.
+pub struct SizedHeap<const WORDS: usize> {
     base: u64,
     pages: usize,
     /// Un bit par page de la région : projetée (pour une classe ou un bloc
     /// de pages) ou non.
-    used: [u64; MAX_PAGES / WORD_BITS],
+    used: [u64; WORDS],
     /// Premier bloc libre de chaque classe (`END` : aucun).
     heads: [u64; CLASSES],
     /// Pages projetées.
     mapped: usize,
 }
 
-impl Heap {
+impl<const WORDS: usize> SizedHeap<WORDS> {
     /// Tas vide sur la région de `pages` pages qui commence à `base`.
     /// Panique (à la compilation pour une constante) si `pages` dépasse
-    /// `MAX_PAGES` ou si `base` n'est pas aligné sur une page.
+    /// ce que la table décrit (`64 × WORDS`, [`MAX_PAGES`] pour [`Heap`])
+    /// ou si `base` n'est pas aligné sur une page.
     pub const fn new(base: u64, pages: usize) -> Self {
-        assert!(pages <= MAX_PAGES, "heap larger than MAX_PAGES");
+        assert!(pages <= WORDS * WORD_BITS, "heap larger than its page map");
         assert!(
             base.is_multiple_of(PAGE as u64),
             "heap base not page-aligned"
@@ -111,7 +118,7 @@ impl Heap {
         Self {
             base,
             pages,
-            used: [0; MAX_PAGES / WORD_BITS],
+            used: [0; WORDS],
             heads: [END; CLASSES],
             mapped: 0,
         }
@@ -239,6 +246,87 @@ impl Heap {
         } else {
             self.used[page / WORD_BITS] &= !bit;
         }
+    }
+}
+
+/// La mémoire d'un tas obtenue par tranches : celle d'un processus, qui ne
+/// reçoit pas ses pages une à une mais par objets `Memory` entiers, payés
+/// à leur création.
+pub trait ChunkMemory {
+    /// Obtient `pages` pages neuves et les projette, inscriptibles, à
+    /// `addr` ; faux si c'est refusé (compte épuisé), rien n'étant alors
+    /// projeté.
+    fn map_chunk(&mut self, addr: u64, pages: usize) -> bool;
+    /// Lit le lien de 8 octets à `addr` (bloc libre d'une tranche projetée).
+    fn read_link(&mut self, addr: u64) -> u64;
+    /// Écrit le lien de 8 octets `value` à `addr` (bloc libre d'une tranche
+    /// projetée).
+    fn write_link(&mut self, addr: u64, value: u64);
+}
+
+/// [`HeapMemory`] par tranches de `chunk_pages` pages sur la région qui
+/// commence à `base` : la première page demandée dans une tranche fait
+/// projeter toutes les tranches jusqu'à elle, dans l'ordre des adresses
+/// (les tranches projetées forment toujours le début de la région) ; une
+/// page rendue reste projetée et ressert telle quelle, son contenu non
+/// remis à zéro. La région d'un tas ainsi servi doit être un nombre
+/// entier de tranches.
+pub struct Chunked<M> {
+    base: u64,
+    chunk_pages: usize,
+    chunks: usize,
+    mem: M,
+}
+
+impl<M> Chunked<M> {
+    /// Aucune tranche projetée. Panique (à la compilation pour une
+    /// constante) si `chunk_pages` est nul.
+    pub const fn new(base: u64, chunk_pages: usize, mem: M) -> Self {
+        assert!(chunk_pages != 0, "empty heap chunk");
+        Self {
+            base,
+            chunk_pages,
+            chunks: 0,
+            mem,
+        }
+    }
+
+    /// Tranches projetées.
+    pub const fn chunks(&self) -> usize {
+        self.chunks
+    }
+
+    /// La mémoire sous-jacente.
+    pub const fn memory(&self) -> &M {
+        &self.mem
+    }
+}
+
+impl<M: ChunkMemory> HeapMemory for Chunked<M> {
+    fn map_page(&mut self, addr: u64) -> bool {
+        let chunk_bytes = (self.chunk_pages * PAGE) as u64;
+        let Some(offset) = addr.checked_sub(self.base) else {
+            return false;
+        };
+        let needed = offset / chunk_bytes + 1;
+        while (self.chunks as u64) < needed {
+            let at = self.base + self.chunks as u64 * chunk_bytes;
+            if !self.mem.map_chunk(at, self.chunk_pages) {
+                return false;
+            }
+            self.chunks += 1;
+        }
+        true
+    }
+
+    fn unmap_page(&mut self, _addr: u64) {}
+
+    fn read_link(&mut self, addr: u64) -> u64 {
+        self.mem.read_link(addr)
+    }
+
+    fn write_link(&mut self, addr: u64, value: u64) {
+        self.mem.write_link(addr, value);
     }
 }
 
