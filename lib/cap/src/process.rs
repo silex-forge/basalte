@@ -1,8 +1,9 @@
 //! Cycle de vie des processus (jalon 1.5) : états `Created` → `Running`
 //! (`process_start`) → `Dying` (sortie, mort tuée, faute : plus aucun fil
 //! élu) → `Dead` (démontage fini, quota revenu au parent, notification de
-//! fin signalée). Arbre des processus (`process_kill` tue le sous-arbre,
-//! les enfants d'un mort passent à son parent), `process_grant`,
+//! fin signalée). Arbre des processus (`process_kill` et la mort d'un
+//! superviseur tuent le sous-arbre, les autres enfants passent au
+//! grand-parent), `process_grant`,
 //! `process_status`.
 //!
 //! **Démontage incrémental.** Le noyau n'est pas préemptible : un
@@ -12,7 +13,7 @@
 //! file ou de son attente et fini, une case de la table de poignées
 //! examinée, une page de la table rendue, une projection retirée, une
 //! entrée d'une table de pages examinée (et sa table rendue), un enfant
-//! rattaché (et tué, si le mourant a été tué par `process_kill`). Étapes,
+//! rattaché (et tué, pour un superviseur ou un `process_kill`). Étapes,
 //! dans l'ordre : enfants, fils, poignées, pages de la table, projections,
 //! tables de pages. Les enfants d'abord : la descente de `process_kill`
 //! dans le sous-arbre se fait ainsi au rythme du démontage, sans attendre
@@ -399,8 +400,9 @@ impl<M: Machine> Kernel<M> {
         (PHASE_TABLES, c + 1)
     }
 
-    /// Premier enfant de `p` rattaché au parent de `p` ; tué d'abord si `p`
-    /// l'a été par `process_kill`. Un mourant n'a plus d'enfant neuf : une
+    /// Premier enfant de `p` rattaché au parent de `p`. Si `p` supervise
+    /// ou a été tué par `process_kill`, il transmet la mort et la règle
+    /// de descente avant ce rattachement. Un mourant n'a plus d'enfant neuf : une
     /// fois la liste vide, elle le reste.
     fn reap_child(&mut self, p: u64) -> (u64, u64) {
         let c = self.r(p + P_CHILD);

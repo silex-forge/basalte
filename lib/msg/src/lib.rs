@@ -513,6 +513,12 @@ impl Served {
         self.0[usize::from(v / 64)].fetch_or(1 << (v % 64), Ordering::AcqRel);
     }
 
+    /// Le vecteur n'a plus de destinataire. Une livraison différée de
+    /// l'ancienne liaison ne doit pas atteindre la suivante.
+    pub fn discard(&self, v: u8) {
+        self.0[usize::from(v / 64)].fetch_and(!(1 << (v % 64)), Ordering::AcqRel);
+    }
+
     /// Les vecteurs à servir, retirés du masque.
     pub fn take(&self) -> [u64; 4] {
         self.0.each_ref().map(|w| w.swap(0, Ordering::AcqRel))

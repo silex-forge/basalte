@@ -21,7 +21,8 @@ use basalte_tsc::{TscFrequency, choose_tsc_hz, tsc_cycles};
 use crate::{apic, cpu};
 
 /// Battements servis depuis le dernier armement.
-static TICKS: AtomicU64 = AtomicU64::new(0);
+static TICKS: [AtomicU64; basalte_smp::MAX_CPUS] =
+    [const { AtomicU64::new(0) }; basalte_smp::MAX_CPUS];
 /// Numéro du battement dont le TSC est relevé (0 : aucun).
 static WATCHED_TICK: AtomicU64 = AtomicU64::new(0);
 /// TSC lu par le gestionnaire au battement [`WATCHED_TICK`].
@@ -30,18 +31,21 @@ static WATCHED_TSC: AtomicU64 = AtomicU64::new(0);
 /// Gestionnaire du vecteur de la minuterie : compte le battement, relève
 /// le TSC s'il est guetté, signale la fin de l'interruption.
 pub fn tick() {
-    let n = TICKS.fetch_add(1, Ordering::SeqCst) + 1;
-    if n == WATCHED_TICK.load(Ordering::SeqCst) {
+    let slot = crate::entry::current_cpu();
+    let n = TICKS[slot].fetch_add(1, Ordering::SeqCst) + 1;
+    if slot == 0 && n == WATCHED_TICK.load(Ordering::SeqCst) {
         WATCHED_TSC.store(cpu::rdtsc(), Ordering::SeqCst);
     }
     apic::end_of_interrupt();
     // Démarrage de diagnostic : dix secondes après le repos, redémarrage.
-    crate::diagnostic::on_tick(n);
+    if slot == 0 {
+        crate::diagnostic::on_tick(n);
+    }
 }
 
 /// Battements servis depuis le dernier armement.
 pub fn ticks() -> u64 {
-    TICKS.load(Ordering::SeqCst)
+    TICKS[crate::entry::current_cpu()].load(Ordering::SeqCst)
 }
 
 /// Fréquence du TSC, d'après la mesure du chargeur (`BootInfo::tsc_hz`)
@@ -108,7 +112,7 @@ impl TickTimer for ApicTimer {
     fn prepare(&mut self) {
         apic::write(reg::INITIAL_COUNT, 0);
         cpu::serve_pending_interrupts();
-        TICKS.store(0, Ordering::SeqCst);
+        TICKS[0].store(0, Ordering::SeqCst);
         WATCHED_TSC.store(0, Ordering::SeqCst);
         WATCHED_TICK.store(CHECKED_TICKS, Ordering::SeqCst);
         let lvt = lvt_timer_periodic(TIMER_VECTOR);
@@ -158,6 +162,13 @@ pub fn check(count: u32, tsc_hz: u64) -> u64 {
             "timer: no tick after {us} us ({served} of {CHECKED_TICKS} served at {CHECK_HZ} Hz)"
         ),
     }
+}
+
+/// Même diviseur et même compte que le cœur de démarrage.
+pub fn arm_secondary(count: u32) {
+    apic::write(reg::DIVIDE_CONFIG, DIVIDE_BY_16);
+    apic::write(reg::LVT_TIMER, lvt_timer_periodic(TIMER_VECTOR));
+    apic::write(reg::INITIAL_COUNT, count);
 }
 
 /// Réarme la minuterie périodique au compte `count` (celui de `TICK_HZ`),

@@ -276,6 +276,17 @@ fn cap(
     line: usize,
     index_of: &dyn Fn(&str, usize) -> Result<usize, BuildError>,
 ) -> Result<Cap, BuildError> {
+    let bad = BuildError::BadValue { line };
+    if let Some(range) = word.strip_prefix("ports:") {
+        let (first, count) = range.split_once('+').ok_or(bad)?;
+        let port = |s: &str| number(s).and_then(|n| u16::try_from(n).ok()).ok_or(bad);
+        return Ok(Cap::Ports(port(first)?, port(count)?));
+    }
+    if let Some(irq) = word.strip_prefix("irq:") {
+        return Ok(Cap::Irq(
+            number(irq).and_then(|n| u8::try_from(n).ok()).ok_or(bad)?,
+        ));
+    }
     if let Some(name) = word.strip_prefix("endpoint:") {
         return Ok(Cap::Endpoint(index_of(name, line)? as u8));
     }

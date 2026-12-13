@@ -3,10 +3,12 @@
 //! hors de la projection de la mémoire vive) ; adresse vérifiée contre la
 //! MADT ; PIC 8259 hérité masqué ; vecteur parasite 255.
 
-use core::sync::atomic::{AtomicU8, Ordering};
+use core::sync::atomic::{AtomicU8, AtomicU16, AtomicU64, Ordering};
 
 use basalte_acpi::enumerate::{self, COPY_ENTRY, COPY_HEADER, TableList};
-use basalte_acpi::{AcpiTables, Madt, PageByPage, PageWindow, PhysicalMemory, TableRange};
+use basalte_acpi::{
+    AcpiTables, ISA_LINES, MAX_IOAPICS, Madt, PageByPage, PageWindow, PhysicalMemory, TableRange,
+};
 use basalte_apic::ioapic;
 use basalte_apic::{
     ApicMode, IA32_APIC_BASE, IA32_PAT, LVT_MASKED, PAT_UC, PAT_WC, Register, UNCACHED_PAT_INDEX,
@@ -244,7 +246,7 @@ const IOAPIC_WINDOW_FLAGS: PageFlags = PageFlags {
     uncached: true,
 };
 
-/// Registres d'un IOAPIC dont la page est projetée à `IOAPIC_WINDOW` ;
+/// Registres d'un IOAPIC dans sa fenêtre permanente.
 /// `base` : adresse virtuelle d'`IOREGSEL`.
 struct MappedIoApic {
     base: u64,
@@ -252,8 +254,8 @@ struct MappedIoApic {
 
 impl ioapic::Registers for MappedIoApic {
     fn read(&mut self, index: u8) -> u32 {
-        // SAFETY: `base` est dans la page projetée à `IOAPIC_WINDOW`
-        // (inscriptible, non cachable) tant que `mask_ioapics` la garde ;
+        // SAFETY: `base` est dans une des pages projetées à partir de
+        // `IOAPIC_WINDOW` (inscriptibles, non cachables, jamais retirées).
         // `IOREGSEL` (+0) et `IOWIN` (+0x10) y tiennent tous deux
         // (`basalte-acpi` refuse un IOAPIC dont les registres franchiraient
         // la page) ; accès par mots de 32 bits alignés, comme l'exige la
@@ -279,31 +281,77 @@ pub struct IoApicSummary {
     pub ioapics: usize,
     pub pins: u32,
     pub were_unmasked: u32,
+    pub lines: [Option<ioapic::Line>; ISA_LINES],
 }
 
-/// Masque toutes les broches de chaque IOAPIC de la MADT : Basalte n'en
-/// reçoit jamais rien (MSI seulement). Chaque page de registres est
-/// projetée dans sa fenêtre le temps du masquage, puis retirée. Panique
-/// décrite si un IOAPIC est annoncé dans la mémoire vive (y écrire la
-/// corromprait), a plus de broches qu'`IOREGSEL` n'en atteint, ou garde
-/// une broche non masquée.
+/// Chaque contrôleur garde sa fenêtre. Les adresses sont écrites une
+/// fois au démarrage puis uniquement lues. Un vecteur de ligne garde
+/// l'indice du contrôleur plus un et le numéro de broche, jamais une
+/// adresse de l'objet que le pilote pourrait fermer.
+static CONTROLLERS: [AtomicU64; MAX_IOAPICS] = [const { AtomicU64::new(0) }; MAX_IOAPICS];
+static PINS: [AtomicU16; 256] = [const { AtomicU16::new(0) }; 256];
+
+fn registers(index: u8) -> Option<MappedIoApic> {
+    let base = CONTROLLERS.get(usize::from(index))?.load(Ordering::Acquire);
+    (base != 0).then_some(MappedIoApic { base })
+}
+
+/// Sous le verrou du noyau, interruptions masquées. La porte reste
+/// fermée et l'entrée masquée jusqu'à interrupt_bind.
+pub fn prepare_line(line: ioapic::Line, vector: u8, destination: u32) -> bool {
+    let Some(mut regs) = registers(line.controller) else {
+        return false;
+    };
+    if !line.program(&mut regs, vector, destination) {
+        return false;
+    }
+    let pin = u16::from_be_bytes([line.controller + 1, line.pin]);
+    PINS[usize::from(vector)].store(pin, Ordering::Release);
+    true
+}
+
+/// Sur le cœur de démarrage, interruptions masquées : le choix du
+/// registre (IOREGSEL) et l'accès à IOWIN ne peuvent pas être séparés
+/// par le choix d'un autre registre. Ni verrou ni allocation dans le
+/// gestionnaire. Pour un MSI, une seule lecture et rien à faire.
+pub fn mask_line(vector: u8, masked: bool) {
+    let route = PINS[usize::from(vector)].load(Ordering::Acquire);
+    if route != 0 {
+        let [controller, pin] = route.to_be_bytes();
+        let mut io = registers(controller - 1).expect("ioapic: missing controller");
+        if !ioapic::set_mask(&mut io, pin, masked) {
+            panic!("ioapic: pin {pin} did not take mask {masked}");
+        }
+    }
+}
+
+pub fn free_line(vector: u8) {
+    mask_line(vector, true);
+    PINS[usize::from(vector)].store(0, Ordering::Release);
+}
+
+/// Conserve chaque page de registres pour le masquage au fil des
+/// interruptions. Le noyau ne distribue que les broches identifiées
+/// sans ambiguïté par les tables et le matériel.
 pub fn mask_ioapics(madt: &Madt, regions: &[MemoryRegion]) -> IoApicSummary {
     let mut summary = IoApicSummary {
         ioapics: 0,
         pins: 0,
         were_unmasked: 0,
+        lines: [None; ISA_LINES],
     };
-    let virt =
-        VirtAddr::new(IOAPIC_WINDOW).unwrap_or_else(|_| panic!("ioapic: non-canonical window"));
-    for io in madt.ioapics() {
+    let mut counts = [0; MAX_IOAPICS];
+    for (i, io) in madt.ioapics().iter().enumerate() {
         let page = io.address & !(PAGE_SIZE - 1);
         if is_ram_like_at(regions, page) {
             panic!("ioapic: registers at {:#x} lie in RAM", io.address);
         }
+        let window = IOAPIC_WINDOW + i as u64 * PAGE_SIZE;
+        let virt = VirtAddr::new(window).expect("ioapic: non-canonical window");
         vmm::map(virt, PhysAddr::new(page), IOAPIC_WINDOW_FLAGS)
             .unwrap_or_else(|e| panic!("ioapic: cannot map {:#x}: {e}", io.address));
         let mut regs = MappedIoApic {
-            base: IOAPIC_WINDOW + io.address % PAGE_SIZE,
+            base: window + io.address % PAGE_SIZE,
         };
         #[cfg(feature = "selftest-ioapic-unmasked")]
         if summary.ioapics == 0 {
@@ -311,12 +359,21 @@ pub fn mask_ioapics(madt: &Madt, regions: &[MemoryRegion]) -> IoApicSummary {
         }
         let report = ioapic::mask_all(&mut regs)
             .unwrap_or_else(|e| panic!("ioapic: {e:?} at {:#x}", io.address));
-        // La page n'appartient pas au noyau : elle n'est pas rendue.
-        vmm::unmap(virt).unwrap_or_else(|e| panic!("ioapic: cannot unmap the window: {e}"));
+        CONTROLLERS[i].store(regs.base, Ordering::Release);
+        counts[i] = report.pins;
         summary.ioapics += 1;
         summary.pins += report.pins;
         summary.were_unmasked += report.were_unmasked;
     }
+    summary.lines = madt.isa.map(|route| {
+        let (index, pin) = madt.ioapic_pin(route.gsi, &counts[..summary.ioapics])?;
+        Some(ioapic::Line {
+            controller: index as u8,
+            pin,
+            active_low: route.active_low,
+            level: route.level,
+        })
+    });
     summary
 }
 
@@ -329,12 +386,9 @@ pub fn mask_pic() {
     ports.write(0xA1, 0xFF);
 }
 
-/// Configure l'APIC local : tables ACPI parcourues depuis la RSDP `rsdp`
-/// (panique `acpi: <erreur>` sinon), mode choisi par CPUID, adresse de la
-/// MADT comparée à `IA32_APIC_BASE`, x2APIC activé ou page xAPIC
-/// projetée ; puis priorité 0, LINT0 masquée, APIC activé avec le vecteur
-/// parasite. Rend le mode retenu et les tables lues (MADT, MCFG).
-pub fn init(rsdp: u64) -> (ApicMode, AcpiTables) {
+/// Lecture de la MADT avant la construction des pages d'entrée de
+/// tous les processeurs, sans activer les interruptions.
+pub fn tables(rsdp: u64) -> AcpiTables {
     let tables: AcpiTables = basalte_acpi::walk(&mut PageByPage(TableWindow), rsdp)
         .unwrap_or_else(|e| panic!("acpi: {e}"));
     *TABLE_RANGES.lock() = Some(tables.ranges);
@@ -342,6 +396,11 @@ pub fn init(rsdp: u64) -> (ApicMode, AcpiTables) {
     if physmap::is_mapped(takeover::active_root(), ACPI_WINDOW, PAGE_SIZE) {
         panic!("acpi: table window left mapped");
     }
+    tables
+}
+
+/// Vérifie la base annoncée par la MADT et active l'APIC du cœur 0.
+pub fn init(tables: &AcpiTables) -> ApicMode {
     let leaf1 = cpu::cpuid(1);
     let mode = choose_mode(leaf1.ecx, leaf1.edx).unwrap_or_else(|| panic!("apic: no local APIC"));
     // SAFETY: `IA32_APIC_BASE` existe dès que CPUID annonce un APIC local
@@ -371,6 +430,28 @@ pub fn init(rsdp: u64) -> (ApicMode, AcpiTables) {
             MODE.store(MODE_XAPIC, Ordering::SeqCst);
         }
     }
+    configure();
+    mode
+}
+
+/// Le BSP a déjà projeté la page xAPIC commune, si nécessaire.
+pub fn init_secondary() {
+    // SAFETY: processeur admis, APIC local présent comme sur le BSP.
+    let base = unsafe { cpu::rdmsr(IA32_APIC_BASE) };
+    if !apic_enabled(base) || cpu::cpuid(1).edx & (1 << 9) == 0 {
+        panic!("smp: local APIC unavailable");
+    }
+    if x2apic() {
+        if cpu::cpuid(1).ecx & (1 << 21) == 0 {
+            panic!("smp: x2APIC unavailable");
+        }
+        // SAFETY: même transition permise que sur le BSP.
+        unsafe { cpu::wrmsr(IA32_APIC_BASE, with_x2apic(base)) };
+    }
+    configure();
+}
+
+fn configure() {
     write(reg::TPR, 0);
     // Toute entrée de la LVT que le micrologiciel a pu laisser active est
     // masquée (minuterie comprise, réarmée par `timer`) : aucune
@@ -400,7 +481,6 @@ pub fn init(rsdp: u64) -> (ApicMode, AcpiTables) {
     if svr != spurious_register(SPURIOUS_VECTOR) {
         panic!("apic: spurious vector register reads {svr:#x}");
     }
-    (mode, tables)
 }
 
 /// Projette la page des registres xAPIC, à l'adresse physique `phys`, à
@@ -493,6 +573,39 @@ pub fn write(register: Register, value: u32) {
             ((XAPIC_BASE + u64::from(register.offset())) as *mut u32).write_volatile(value);
         },
         _ => panic!("apic: not initialised"),
+    }
+}
+
+fn x2apic() -> bool {
+    MODE.load(Ordering::Relaxed) == MODE_X2APIC
+}
+
+/// IPI physique. En xAPIC le mot bas lance l'envoi. Les interruptions
+/// sont masquées, donc aucun autre envoi ne s'intercale entre les mots.
+pub fn send(destination: u32, ipi: basalte_smp::Ipi) {
+    let x2 = x2apic();
+    let command = ipi.icr(destination, x2).expect("apic: invalid IPI");
+    // Les écritures x2APIC ne sont pas sérialisantes. La boîte aux
+    // lettres doit être visible avant l'interruption.
+    // SAFETY: barrières disponibles en mode long, sans accès à la pile.
+    unsafe { core::arch::asm!("mfence", "lfence", options(nostack, preserves_flags)) };
+    if x2 {
+        // SAFETY: APIC activé dans ce mode, ICR encodé ci-dessus.
+        unsafe { cpu::wrmsr(reg::ICR.msr(), command) };
+    } else {
+        for _ in 0..1_000_000 {
+            if read(reg::ICR) & (1 << 12) == 0 {
+                // SAFETY: moitié haute de l'ICR xAPIC, adresse alignée
+                // dans la page non cachable, jamais utilisée en x2APIC.
+                unsafe {
+                    ((XAPIC_BASE + 0x310) as *mut u32).write_volatile((command >> 32) as u32)
+                };
+                write(reg::ICR, command as u32);
+                return;
+            }
+            core::hint::spin_loop();
+        }
+        panic!("apic: ICR busy");
     }
 }
 

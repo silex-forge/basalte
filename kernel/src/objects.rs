@@ -111,8 +111,24 @@ impl Machine for KernelMachine {
         context::forget_area(area);
     }
 
+    fn read_port(&mut self, port: u16) -> u8 {
+        use basalte_uart16550::PortIo;
+        crate::port::X86Ports.read(port)
+    }
+
+    fn write_port(&mut self, port: u16, value: u8) {
+        use basalte_uart16550::PortIo;
+        crate::port::X86Ports.write(port, value);
+    }
+
+    fn prepare_line(&mut self, line: basalte_apic::ioapic::Line, vector: u8, apic_id: u32) -> bool {
+        apic::prepare_line(line, vector, apic_id)
+    }
+
     fn free_vector(&mut self, vector: u8) {
+        apic::free_line(vector);
         crate::trap::GATES.free(vector);
+        crate::trap::SERVED.discard(vector);
     }
 
     fn user_view_top(&self) -> Option<u64> {
@@ -242,7 +258,7 @@ static DERIVABLE: SpinLock<Probes> = SpinLock::new(Probes {
 });
 
 /// Le noyau des objets ; `None` avant [`init`].
-pub static KERNEL: SpinLock<Option<Kernel<KernelMachine>>> = SpinLock::new(None);
+pub static KERNEL: SpinLock<Option<Kernel<KernelMachine>>> = SpinLock::kernel(None);
 
 /// Crée le processus racine : son compte reçoit les trames libres moins
 /// la réserve du noyau (une page par tranche de 2 Mio de mémoire vive,
@@ -255,6 +271,7 @@ pub static KERNEL: SpinLock<Option<Kernel<KernelMachine>>> = SpinLock::new(None)
 pub fn init(
     regions: &'static [MemoryRegion],
     acpi: &AcpiTables,
+    lines: [Option<basalte_apic::ioapic::Line>; basalte_acpi::ISA_LINES],
     map_complete: bool,
     framebuffer: FramebufferInfo,
 ) {
@@ -375,6 +392,10 @@ pub fn init(
     kernel
         .install_interrupt_root(FIRST_FREE_VECTOR, LAST_MSI_VECTOR, apic::local_id())
         .unwrap_or_else(|e| panic!("caps: interrupt root not installed ({e:?})"));
+    kernel
+        .install_ioports_root(acpi.reset.map(|reset| reset.port))
+        .expect("caps: I/O port root");
+    kernel.install_isa_lines(lines).expect("caps: ISA lines");
     let (image, pages) = crate::bootimg::frames();
     kernel
         .install_boot_image(image, pages)
@@ -530,7 +551,7 @@ pub fn self_test() {
     // Indices figés réservés : un objet créé ne s'y pose jamais, et l'arène
     // absente (carte réduite) laisse son indice vide.
     expect(
-        test & 0x7FFF > u64::from(basalte_abi::INIT_KERNEL_LOG),
+        test & 0x7FFF > u64::from(basalte_abi::INIT_IOPORTS_ROOT),
         "object created at a boot index",
     );
     expect(

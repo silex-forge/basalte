@@ -182,23 +182,42 @@ fn kvm_enabled(settings: &QemuSettings) -> bool {
     qemu::use_kvm(settings.tcg_forced, kvm_usable)
 }
 
-/// Commande QEMU démarrant `esp` avec `firmware`, `memory_mib` Mio de
-/// mémoire et les propriétés `cpu_flags` du processeur ; KVM s'il est utilisable et que `BASALTE_NO_KVM` ne l'écarte pas
+/// Machine virtuelle demandée à QEMU : mémoire en Mio (`-m`), propriétés
+/// ajoutées au modèle de processeur (`-cpu`) et processeurs (`-smp`,
+/// vide : un seul).
+#[derive(Clone, Copy)]
+struct Machine {
+    memory_mib: u32,
+    cpu_flags: &'static [&'static str],
+    smp: &'static str,
+}
+
+impl Machine {
+    /// La machine de `build` et `run` : mémoire commune, un processeur.
+    const PLAIN: Self = Self {
+        memory_mib: qemu::MEMORY_MIB,
+        cpu_flags: &[],
+        smp: "",
+    };
+}
+
+/// Commande QEMU démarrant `esp` avec `firmware` sur la machine `machine` ;
+/// KVM s'il est utilisable et que `BASALTE_NO_KVM` ne l'écarte pas
 /// (`kvm_enabled`).
 fn qemu_command(
     settings: &QemuSettings,
     firmware: &Firmware,
     esp: &Path,
     headless: bool,
-    memory_mib: u32,
-    cpu_flags: &'static [&'static str],
+    machine: Machine,
     monitor: bool,
 ) -> Command {
     let qemu = QemuCommand::new(&firmware.code, &firmware.vars, esp)
         .headless(headless)
         .kvm(kvm_enabled(settings))
-        .memory_mib(memory_mib)
-        .cpu_flags(cpu_flags)
+        .memory_mib(machine.memory_mib)
+        .cpu_flags(machine.cpu_flags)
+        .smp(machine.smp)
         .monitor(monitor);
     let mut cmd = check::root_command("qemu-system-x86_64");
     cmd.args(qemu.args());
@@ -252,16 +271,7 @@ fn run_window() -> io::Result<()> {
     let target = build::target_dir();
     let esp = build_scenario_esp(&boot_scenario(), &interactive_esp_dir(&target), &boot)?;
     let firmware = firmware(&settings, interactive_vars_file(&target))?;
-    let status = qemu_command(
-        &settings,
-        &firmware,
-        &esp,
-        false,
-        qemu::MEMORY_MIB,
-        &[],
-        false,
-    )
-    .status()?;
+    let status = qemu_command(&settings, &firmware, &esp, false, Machine::PLAIN, false).status()?;
     println!("QEMU terminé ({status})");
     Ok(())
 }
@@ -369,15 +379,8 @@ fn list_lines(all: &[Scenario]) -> Vec<String> {
 /// qu'aucun ne démarre (`build_variants`).
 struct Artifacts {
     built: Vec<(Variant, Vec<u8>)>,
-    /// Image de démarrage, la même pour tous les scénarios sauf `dist-boot`.
-    image: Vec<u8>,
-    /// Image de démarrage de `dist` (`KernelImage::Dist`).
-    dist_image: Vec<u8>,
-    /// Image de démarrage de `dist-checks` (`KernelImage::DistChecks`).
-    dist_checks_image: Vec<u8>,
-    /// Images des scénarios `services` et `restart-limit`.
-    services_image: Vec<u8>,
-    restart_limit_image: Vec<u8>,
+    /// Une seule compilation de chaque image de démarrage demandée.
+    images: Vec<(KernelImage, Vec<u8>)>,
 }
 
 impl Artifacts {
@@ -392,23 +395,23 @@ impl Artifacts {
     }
 }
 
-/// Compile les variantes `variants` sans rien afficher : celles qui
+/// Compile les variantes des scénarios `selected` sans rien afficher : celles qui
 /// partagent un dossier cible l'une après l'autre, les dossiers en même
 /// temps (`build::build_chains`) ; puis une ligne de bilan avec la durée.
 /// En cas d'échec, chaque erreur avec toute la sortie de cargo.
-fn build_variants(variants: &[Variant]) -> Result<Artifacts, Vec<String>> {
+fn build_variants(selected: &[Scenario]) -> Result<Artifacts, Vec<String>> {
     let start = Instant::now();
-    let image =
-        build::build_boot_image(false).map_err(|e| vec![format!("image de démarrage : {e}")])?;
-    let dist_image = build::build_dist_boot_image(false)
-        .map_err(|e| vec![format!("image de démarrage de dist : {e}")])?;
-    let dist_checks_image = build::build_dist_checks_image(false)
-        .map_err(|e| vec![format!("image de démarrage de dist-checks : {e}")])?;
-    let services_image = build::build_services_image(false)
-        .map_err(|e| vec![format!("image de démarrage de services : {e}")])?;
-    let restart_limit_image = build::build_restart_limit_image(false)
-        .map_err(|e| vec![format!("image de démarrage de restart-limit : {e}")])?;
-    let chains = build::build_chains(&build::target_dir(), variants);
+    let variants = scenario::variants(selected);
+    let mut images = Vec::new();
+    for kind in selected.iter().map(|s| s.kernel_image) {
+        if !images.iter().any(|(k, _)| *k == kind) {
+            let image = kind
+                .build_image()
+                .map_err(|e| vec![format!("image de démarrage {kind:?} : {e}")])?;
+            images.push((kind, image));
+        }
+    }
+    let chains = build::build_chains(&build::target_dir(), &variants);
     let flags = vec![(false, false); chains.len()];
     let build_chain = |chain: &Vec<Variant>| {
         chain
@@ -441,14 +444,7 @@ fn build_variants(variants: &[Variant]) -> Result<Artifacts, Vec<String>> {
         variants.len(),
         timing::seconds(start.elapsed())
     );
-    Ok(Artifacts {
-        built,
-        image,
-        dist_image,
-        dist_checks_image,
-        services_image,
-        restart_limit_image,
-    })
+    Ok(Artifacts { built, images })
 }
 
 /// Exécute un scénario et rend son verdict (avec la sortie en cas d'échec).
@@ -470,13 +466,11 @@ fn run_scenario(
         }
         _ => artifacts.get(Package::Kernel, scenario.kernel_features)?,
     };
-    let image = match scenario.kernel_image {
-        KernelImage::Dist => &artifacts.dist_image,
-        KernelImage::DistChecks => &artifacts.dist_checks_image,
-        KernelImage::Services => &artifacts.services_image,
-        KernelImage::RestartLimit => &artifacts.restart_limit_image,
-        _ => &artifacts.image,
-    };
+    let (_, image) = artifacts
+        .images
+        .iter()
+        .find(|(kind, _)| *kind == scenario.kernel_image)
+        .ok_or_else(|| format!("image absente : {:?}", scenario.kernel_image))?;
     let esp_dir = scenario_esp_dir(&target, scenario);
     let esp = build::assemble_esp(&esp_dir, boot, kernel, scenario.kernel_image, image)
         .map_err(|e| e.to_string())?;
@@ -485,8 +479,11 @@ fn run_scenario(
         &firmware,
         &esp,
         true,
-        scenario.memory_mib,
-        scenario.cpu_flags,
+        Machine {
+            memory_mib: scenario.memory_mib,
+            cpu_flags: scenario.cpu_flags,
+            smp: scenario.smp,
+        },
         scenario.uses_monitor(),
     );
     let timeout = scenario.timeout.map_or(timeout, |own| own.max(timeout));
@@ -561,7 +558,8 @@ fn scenario_line(name: &str, result: &Result<Vec<String>, String>, elapsed: Dura
 /// Débuts des lignes de mesure qu'un scénario réussi montre sous sa ligne :
 /// coût des primitives, mesures d'`init`, décomposition du noyau,
 /// aller-retour des messages, tempête d'une ligne coincée (0.6.6).
-const MEASURE_PREFIXES: [&str; 7] = [
+const MEASURE_PREFIXES: [&str; 8] = [
+    "ioports: 1 ms delay, best ",
     "spec: cost ",
     "bench: ",
     "trace: ",
@@ -609,7 +607,7 @@ fn test_scenarios(selected: &[Scenario], jobs: Option<usize>) -> ExitCode {
     }
     // Toutes les variantes d'abord, en même temps : aucun scénario ne
     // compile, et une compilation en échec arrête tout avant QEMU.
-    let artifacts = match build_variants(&scenario::variants(selected)) {
+    let artifacts = match build_variants(selected) {
         Ok(artifacts) => artifacts,
         Err(errors) => {
             for err in &errors {
@@ -766,6 +764,33 @@ mod tests {
         let read = basalte_manifest::Manifest::read(table).unwrap();
         assert_eq!(read.services()[0].source(), "probes");
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn dist_runs_the_same_init_with_only_the_screen_service() {
+        let dist = build::build_dist_boot_image(false).unwrap();
+        let probes = build::build_boot_image(false).unwrap();
+        let image = basalte_bootimg::Image::parse(&dist).unwrap();
+        let debug = basalte_bootimg::Image::parse(&probes).unwrap();
+        assert_eq!(image.len(), 3);
+        assert_eq!(
+            image.bytes(&image.entry(0).unwrap()),
+            debug.bytes(&debug.entry(0).unwrap())
+        );
+        assert!(image.find("status").is_some());
+        let manifest =
+            basalte_manifest::Manifest::read(image.bytes(&image.find(manifest::ENTRY).unwrap()))
+                .unwrap();
+        let [status] = manifest.services() else {
+            panic!("seul status est livré")
+        };
+        assert_eq!(status.source(), "status");
+        assert_eq!(status.caps(), &[basalte_manifest::Cap::Framebuffer]);
+        assert!(status.check);
+        assert_eq!(manifest.restartable(), 0);
+        build::verify_not_test_build("boot.img", &dist).unwrap();
+        let checks = build::build_dist_checks_image(false).unwrap();
+        assert!(build::verify_not_test_build("boot.img", &checks).is_err());
     }
 
     #[test]
@@ -1270,8 +1295,10 @@ mod tests {
             &firmware,
             Path::new("/esp"),
             true,
-            512,
-            &[],
+            Machine {
+                memory_mib: 512,
+                ..Machine::PLAIN
+            },
             false,
         );
         assert!(cmd.get_args().any(|a| a == "max,la57=off"), "{cmd:?}");

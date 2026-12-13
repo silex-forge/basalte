@@ -27,6 +27,8 @@ bench = false
 # Scénario `restart-limit` : `pong` plante à chaque démarrage, `ping`
 # attend `PeerClosed` de son appel.
 restart-limit = []
+# Un descendant de `pong` tient la ligne 12 jusqu'à sa mort.
+supervisor-death = []
 
 [dependencies]
 basalte-manifest = { path = "../../lib/manifest" }

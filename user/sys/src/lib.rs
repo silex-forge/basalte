@@ -22,9 +22,9 @@ pub use basalte_abi::{
     CACHE_WRITE_COMBINING, CAUSE_EXITED, CAUSE_FAULT, CAUSE_KILLED, DUPLICATE_SET_TAG,
     EXIT_FAILURE, EXIT_KILLED, EXIT_PANIC, Error, FUTEX_AGAIN, FUTEX_STEP, INFO_NOTIFICATION,
     INIT_ACPI_TABLES, INIT_BOOT_IMAGE, INIT_DEVICE_ROOT, INIT_DMA_ARENA, INIT_FRAMEBUFFER,
-    INIT_INTERRUPT_ROOT, INIT_KERNEL_LOG, INIT_SELF, MAX_MAP_PAGES, ObjectType, PROCESS_CREATED,
-    PROCESS_DEAD, PROCESS_DYING, PROCESS_RUNNING, Rights, Syscall, THREAD_SPEC_VERSION, ThreadSpec,
-    USER_END, info_word, message_info,
+    INIT_INTERRUPT_ROOT, INIT_IOPORTS_ROOT, INIT_KERNEL_LOG, INIT_SELF, MAX_MAP_PAGES, ObjectType,
+    PROCESS_CREATED, PROCESS_DEAD, PROCESS_DYING, PROCESS_RUNNING, PROCESS_SUPERVISOR, Rights,
+    Syscall, THREAD_SPEC_VERSION, ThreadSpec, USER_END, info_word, message_info,
 };
 
 global_asm!(
@@ -187,7 +187,8 @@ pub fn cycle_counter() -> u64 {
 
 /// `process_create(quota, bande, notification, bits)` : rend la poignée
 /// de l'enfant (état `Created`) ; la notification (0 : aucune) reçoit
-/// `bits` à sa mort.
+/// `bits` à sa mort. Ajouter [`PROCESS_SUPERVISOR`] à la bande pour
+/// que sa mort, même spontanée, entraîne celle de ses descendants.
 pub fn process_create(quota: u64, band: u64, notification: u64, bits: u64) -> Result<u64, Error> {
     syscall(
         Syscall::ProcessCreate,
@@ -314,6 +315,26 @@ pub fn thread_exit() -> ! {
 /// `clock_now(genre)` : 0 `Monotonic`, 1 `Utc` ; nanosecondes.
 pub fn clock_now(kind: u64) -> Result<u64, Error> {
     syscall(Syscall::ClockNow, [kind, 0, 0, 0, 0, 0]).result()
+}
+
+/// Durée maximale d'un appel à [`spin_delay`], en nanosecondes.
+pub const MAX_SPIN_NS: u64 = 2_000_000;
+
+/// Attend au moins `ns` nanosecondes à l'horloge monotone. Pour les
+/// délais courts d'un contrôleur seulement : le fil reste préemptible
+/// et consomme son budget, une préemption peut prolonger l'attente.
+/// Au-delà de 2 ms, rend `InvalidArgument` sans attendre.
+pub fn spin_delay(ns: u64) -> Result<(), Error> {
+    if ns > MAX_SPIN_NS {
+        return Err(Error::InvalidArgument);
+    }
+    let deadline = clock_now(0)?
+        .checked_add(ns)
+        .ok_or(Error::InvalidArgument)?;
+    while clock_now(0)? < deadline {
+        core::hint::spin_loop();
+    }
+    Ok(())
 }
 
 /// `notification_create()` : rend la poignée (tous les droits).
@@ -506,9 +527,37 @@ pub fn endpoint_create() -> Result<u64, Error> {
     syscall(Syscall::EndpointCreate, [0; 6]).result()
 }
 
+/// Dérive de la racine une plage contiguë de `count` ports à partir de `first`.
+pub fn ioports_derive(root: u64, first: u64, count: u64) -> Result<u64, Error> {
+    syscall(Syscall::IoPortsDerive, [root, first, count, 0, 0, 0]).result()
+}
+
+/// Lit un octet du port absolu `port` (`READ`).
+pub fn ioports_read(ports: u64, port: u64) -> Result<u8, Error> {
+    syscall(Syscall::IoPortsRead, [ports, port, 0, 0, 0, 0])
+        .result()
+        .map(|value| value as u8)
+}
+
+/// Écrit un octet sur le port absolu `port` (`WRITE`).
+pub fn ioports_write(ports: u64, port: u64, value: u8) -> Result<(), Error> {
+    syscall(
+        Syscall::IoPortsWrite,
+        [ports, port, u64::from(value), 0, 0, 0],
+    )
+    .result()
+    .map(|_| ())
+}
+
 /// `interrupt_create(racine, cœur)` → poignée.
 pub fn interrupt_create(root: u64, cpu: u64) -> Result<u64, Error> {
     syscall(Syscall::InterruptCreate, [root, cpu, 0, 0, 0, 0]).result()
+}
+
+/// Réserve une interruption ISA. La broche reste masquée jusqu'à
+/// [`interrupt_bind`], puis de chaque livraison à [`interrupt_ack`].
+pub fn interrupt_create_line(root: u64, irq: u64) -> Result<u64, Error> {
+    syscall(Syscall::InterruptCreateLine, [root, irq, 0, 0, 0, 0]).result()
 }
 
 /// `interrupt_bind(irq, notif, bits)` : chaque interruption du vecteur

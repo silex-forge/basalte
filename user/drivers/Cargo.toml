@@ -1,0 +1,21 @@
+[package]
+name = "basalte-drivers"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "Sondes en espace utilisateur des ports et des lignes ISA de Basalte"
+publish = false
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "i8042"
+path = "src/main.rs"
+test = false
+bench = false
+
+[dependencies]
+basalte-sys = { path = "../sys" }

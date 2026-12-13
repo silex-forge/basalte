@@ -3,7 +3,9 @@
 //! des registres telles quelles ; chacune vide la liste d'attente avant de
 //! rendre. Registres et droits exigés : conception d'ensemble, 4.4.
 
-use basalte_abi::{BAND_APPLICATIONS, CAUSE_KILLED, EXIT_KILLED, ObjectType, Rights};
+use basalte_abi::{
+    BAND_APPLICATIONS, CAUSE_KILLED, EXIT_KILLED, ObjectType, PROCESS_SUPERVISOR, Rights,
+};
 
 use crate::layout::*;
 use crate::{Error, Kernel, Machine, ProcessRef, SET_TAG, checked_rights, info_of};
@@ -157,6 +159,8 @@ impl<M: Machine> Kernel<M> {
     /// nul), ou une `Notification` avec `SEND` et des bits non nuls, tenue
     /// par l'enfant et signalée à sa mort (`PROCESS_DEAD`). L'enfant naît
     /// à l'état `Created`, sous l'appelant dans l'arbre des processus.
+    /// Le bit `PROCESS_SUPERVISOR` du mot de bande place le sous-arbre
+    /// de l'enfant sous sa responsabilité jusqu'à sa propre mort.
     pub fn sys_process_create(
         &mut self,
         caller: &ProcessRef,
@@ -166,6 +170,8 @@ impl<M: Machine> Kernel<M> {
         bits: u64,
     ) -> Result<u64, Error> {
         let caller = self.live(caller)?;
+        let supervisor = band & PROCESS_SUPERVISOR != 0;
+        let band = band & !PROCESS_SUPERVISOR;
         if (notification == 0) != (bits == 0) || band > BAND_APPLICATIONS {
             return Err(Error::InvalidArgument);
         }
@@ -194,6 +200,7 @@ impl<M: Machine> Kernel<M> {
             }
         };
         self.w(child + P_LIMIT, quota);
+        self.w(child + P_KILL_TREE, u64::from(supervisor));
         // Le groupe de budget du créateur (N13).
         self.w(child + P_GROUP, self.r(caller + P_GROUP));
         // Une référence le temps de la construction : un échec fait mourir

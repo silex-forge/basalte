@@ -622,3 +622,52 @@ fn ioapic_register_indices_follow_the_82093aa_datasheet() {
     assert_eq!(ioapic::IOREGSEL, 0x00);
     assert_eq!(ioapic::IOWIN, 0x10);
 }
+
+#[test]
+fn isa_redirection_is_fixed_physical_and_masked_until_bound() {
+    for (level, active_low, bits) in [
+        (false, false, 0),
+        (false, true, 0x2000),
+        (true, false, 0x8000),
+        (true, true, 0xa000),
+    ] {
+        let line = ioapic::Line {
+            controller: 2,
+            pin: 12,
+            level,
+            active_low,
+        };
+        let mut io = FakeIoApic::new(24);
+        io.regs[0x28] = 0x0721;
+        io.regs[0x29] = u32::MAX;
+        assert!(line.program(&mut io, 0x93, 7));
+        assert_eq!(io.regs[0x29], 7 << 24);
+        assert_eq!(io.regs[0x28], 0x10093 | bits);
+        assert!(ioapic::set_mask(&mut io, 12, false));
+        assert_eq!(io.regs[0x28], 0x93 | bits);
+        assert!(ioapic::set_mask(&mut io, 12, true));
+        assert_eq!(io.regs[0x28], 0x10093 | bits);
+        assert_eq!((io.regs[0x27], io.regs[0x2a]), (0, 0));
+    }
+}
+
+#[test]
+fn isa_redirection_refuses_inaccessible_pins_and_broadcast() {
+    let line = ioapic::Line {
+        controller: 0,
+        pin: 1,
+        level: false,
+        active_low: false,
+    };
+    let mut io = FakeIoApic::new(24);
+    for pin in [24, 120, 255] {
+        assert!(!(ioapic::Line { pin, ..line }).program(&mut io, 33, 0));
+    }
+    for (vector, id) in [(31, 0), (255, 0), (33, 255), (34, 256)] {
+        assert!(!line.program(&mut io, vector, id));
+    }
+    assert_eq!(io.writes, 0);
+    io.stuck = Some(1);
+    assert!(!line.program(&mut io, 33, 0));
+    assert_eq!(io.regs[0x12], 0);
+}

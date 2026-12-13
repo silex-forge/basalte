@@ -1,23 +1,24 @@
 [package]
-name = "basalte-dist-init"
+name = "basalte-status"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
-description = "init de l'archive dist de Basalte : vérifie l'horloge et les notifications sans rien écrire, puis attend sans fin, le cœur au repos"
+description = "Service d'état de Basalte qui vérifie l'horloge et les notifications, dessine sa ligne puis attend au repos"
 publish = false
 
 [lints]
 workspace = true
 
 [[bin]]
-name = "dist-init"
+name = "status"
 path = "src/main.rs"
 test = false
 bench = false
 
 [dependencies]
+basalte-manifest = { path = "../../lib/manifest" }
 basalte-screen = { path = "../../lib/screen" }
 basalte-sys = { path = "../sys" }
 

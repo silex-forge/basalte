@@ -1,13 +1,7 @@
-//! `init` de l'archive `dist` de Basalte : premier processus du noyau livré,
-//! qui n'a pas les appels de développement (`debug_write`). Il vérifie
-//! sans rien écrire ce qu'il peut vérifier à ce jalon (horloge monotone,
-//! notification : bits rendus puis effacés, échéance jamais en avance),
-//! puis attend sans fin et sans échéance une notification que personne ne
-//! signale : le cœur se repose et le noyau l'annonce (`kernel: idle, every
-//! thread waiting without deadline`). Un échec termine le processus avec
-//! un code non nul, que le noyau écrit (`kernel: init exited (code …)`).
-//! Distinct de l'`init` de test (`user/init`), qui ne doit jamais entrer
-//! dans l'archive.
+//! Service d'état de l'archive. Le manifeste ne lui confie que l'écran.
+//! Après avoir vérifié l'horloge et les notifications, il dessine une
+//! ligne puis attend sans échéance. Toute erreur est signalée à `init`
+//! par un code de sortie non nul (rôle `check`).
 //!
 //! Fonctionnalité `exit-after-checks` (scénario `dist-checks`, jamais dans
 //! l'archive : le programme porte alors la marque de test) : fin en code 0
@@ -21,22 +15,28 @@
 /// variante n'entre jamais dans l'archive.
 #[cfg(feature = "exit-after-checks")]
 #[used]
-static TEST_BUILD: [u8; 37] = *b"BASALTE-TEST-BUILD: dist init (exits)";
+static TEST_BUILD: [u8; 34] = *b"BASALTE-TEST-BUILD: status (exits)";
 
+use basalte_manifest::StartWord;
+use basalte_manifest::start::{START_BYTES, StartBlock, start_block_address};
 use basalte_screen::{Geometry, Pixels, Style, draw_row, row_pixels};
 use basalte_sys::{
-    ACCESS_READ, ACCESS_WRITE, Error, INIT_FRAMEBUFFER, INIT_SELF, MAX_MAP_PAGES, clock_now,
-    handle_info, memory_map, notification_create, notify, process_exit, wait,
+    ACCESS_READ, ACCESS_WRITE, Error, INIT_SELF, MAX_MAP_PAGES, clock_now, handle_close,
+    handle_info, memory_map, memory_unmap, notification_create, notify, process_exit, wait,
 };
 
-/// Codes de sortie d'un échec, un par vérification (jamais 0 : un `init`
-/// fini en code 0 arrête la machine comme un succès).
+/// Codes de sortie d'un échec, un par vérification.
 const FAILED_CLOCK: u64 = 0xD157_0001;
 const FAILED_CREATE: u64 = 0xD157_0002;
 const FAILED_BITS: u64 = 0xD157_0003;
 const FAILED_EMPTY: u64 = 0xD157_0004;
 const FAILED_DEADLINE: u64 = 0xD157_0005;
 const FAILED_FOREVER: u64 = 0xD157_0006;
+const FAILED_BLOCK: u64 = 0xD157_0007;
+const FAILED_SCREEN: u64 = 0xD157_0008;
+
+/// Seule capacité du manifeste, juste après la poignée du processus.
+const FRAMEBUFFER: u64 = 2;
 
 /// Horloge monotone (`clock_now`, genre 0).
 const MONOTONIC: u64 = 0;
@@ -74,8 +74,8 @@ fn checks() -> Result<u64, u64> {
 
 /// Ligne d'état dessinée sur la dernière rangée de l'écran quand les
 /// vérifications ont réussi.
-const STATUS: &[u8] = b"init: checks passed, system at rest";
-/// Adresse où `init` projette les pages de l'écran qu'il dessine.
+const STATUS: &[u8] = b"status: checks passed, system at rest";
+/// Adresse où le service projette les pages de l'écran qu'il dessine.
 const SCREEN_VA: u64 = 344 << 30;
 
 /// Pages projetées de l'écran : seuls leurs points s'écrivent.
@@ -99,25 +99,18 @@ impl Pixels for Rows {
     }
 }
 
-/// Dessine `text` sur la dernière rangée de texte de l'écran, par le
-/// tampon reçu à l'indice 4 et la géométrie reçue du noyau (`size` :
-/// largeur | hauteur << 32 ; `layout` : pas | format << 32). Le noyau a
-/// cessé d'y écrire à l'entrée d'`init`. Seules les pages de cette rangée
-/// sont projetées. Sans écran, ou si quoi que ce soit ne convient pas,
-/// rien n'est dessiné : l'état d'`init` ne dépend pas de l'écran.
-fn status_line(size: u64, layout: u64, text: &[u8]) {
-    let Ok(geometry) = Geometry::of(
-        size as u32,
-        (size >> 32) as u32,
-        layout as u32,
-        (layout >> 32) as u32,
-    ) else {
-        return;
+/// Sans écran, les contrôles de l'horloge et des notifications restent
+/// utiles. Sinon, seule la dernière rangée est projetée, puis retirée.
+fn status_line(block: StartBlock) -> Result<(), u64> {
+    let Some(g) = block.framebuffer else {
+        return Ok(());
     };
-    let fb = u64::from(INIT_FRAMEBUFFER);
-    match handle_info(fb, 0) {
-        Ok(info) if info.bytes >= geometry.bytes() as u64 => {}
-        _ => return,
+    let geometry =
+        Geometry::of(g.width, g.height, g.stride, g.format).map_err(|_| FAILED_SCREEN)?;
+    let fb = FRAMEBUFFER;
+    let info = handle_info(fb, 0).map_err(|_| FAILED_SCREEN)?;
+    if !g.valid(info.bytes) {
+        return Err(FAILED_SCREEN);
     }
     let row = geometry.rows() - 1;
     let (first, end) = row_pixels(&geometry, row);
@@ -136,7 +129,7 @@ fn status_line(size: u64, layout: u64, text: &[u8]) {
         )
         .is_err()
         {
-            return;
+            return Err(FAILED_SCREEN);
         }
         done += n;
     }
@@ -144,22 +137,33 @@ fn status_line(size: u64, layout: u64, text: &[u8]) {
         first: first_page as usize * 1024,
         len: pages as usize * 1024,
     };
-    draw_row(&geometry, row, text, Style::Plain, &mut rows);
+    draw_row(&geometry, row, STATUS, Style::Plain, &mut rows);
+    let mut removed = 0;
+    while removed < pages {
+        let n = memory_unmap(
+            u64::from(INIT_SELF),
+            SCREEN_VA + removed * 4096,
+            pages - removed,
+        )
+        .map_err(|_| FAILED_SCREEN)?;
+        if n == 0 || n > pages - removed {
+            return Err(FAILED_SCREEN);
+        }
+        removed += n;
+    }
+    handle_close(fb).map_err(|_| FAILED_SCREEN)
 }
 
-/// Point d'entrée, appelé par `_start` (`basalte-sys`) : `fb_size` et
-/// `fb_layout` décrivent le tampon d'écran de l'indice 4 (nuls sans
-/// écran).
 #[unsafe(no_mangle)]
-extern "C" fn basalte_main(
-    _arg: u64,
-    _messages: u64,
-    fb_size: u64,
-    _rcx: u64,
-    fb_layout: u64,
-) -> ! {
+extern "C" fn basalte_main(word: u64) -> ! {
+    let messages = StartWord::decode(word).messages;
+    let address = start_block_address(messages);
+    // SAFETY: `init` a projeté la page en lecture seule à l'adresse
+    // convenue, avant de démarrer ce seul fil. On en lit l'en-tête.
+    let bytes = unsafe { core::slice::from_raw_parts(address as *const u8, START_BYTES) };
+    let block = StartBlock::read(bytes).unwrap_or_else(|_| process_exit(FAILED_BLOCK));
     let n = checks().unwrap_or_else(|code| process_exit(code));
-    status_line(fb_size, fb_layout, STATUS);
+    status_line(block).unwrap_or_else(|code| process_exit(code));
     if cfg!(feature = "exit-after-checks") {
         process_exit(0);
     }

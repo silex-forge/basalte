@@ -6,6 +6,99 @@
 > variables `SILEX_*` et l'archive `silex-<version>-esp.tar.gz`, devenues
 > `basalte-*`, `BASALTE_*` et `basalte-<version>-esp.tar.gz`.
 
+## 0.7.2 — 2026-12-13 · Les autres cœurs démarrent, jalon 1.8 (tâches 1 et 2)
+
+- Le noyau démarre tous les processeurs annoncés par la MADT (64 au
+  plus) : INIT à chacun, une seule attente de 10 ms, deux SIPI espacés
+  de 200 µs, puis 100 ms au plus pour leur annonce. Le code d'entrée
+  tient dans une page de mémoire basse, en lecture seule une fois
+  écrite ; quatre autres pages portent l'identité temporaire. Les cinq
+  sont remises à zéro quand tous les cœurs se sont annoncés.
+- Chaque cœur charge sa GDT et son TSS, prend sa page d'entrée, sa pile
+  et ses piles de secours, règle ses MSR, son APIC local et sa
+  minuterie, puis se met au repos. **Aucun fil n'y tourne encore** :
+  l'ordonnancement sur plusieurs cœurs est la tâche 4 du jalon.
+- Le noyau contrôle l'écart du TSC de chaque cœur en cinq allers-retours
+  (`panic: smp: tsc skew <n> us on cpu <i>` au-delà de 100 µs) et écrit
+  `smp: <n> cpus online, tsc skew < <k> us`, ou `smp: 1 cpu online`.
+  Un cœur qui ne s'annonce pas est nommé (`smp: cpu <id> did not
+  start`) et laissé de côté. Sans page basse libre : `smp: no low
+  memory for the trampoline, staying on 1 cpu`.
+- Un cœur dont le verdict sur l'exécution spéculative diffère de celui
+  du cœur 0 arrête le démarrage (`panic: smp: cpu <i> differs in
+  speculation features`). Les frères SMT ne sont pas démarrés sur un
+  processeur concerné par MDS ou L1TF, ni sans `STIBP` hors IBRS
+  amélioré : `(smt off: <mds|l1tf|stibp>)`. Quand des frères sont en
+  service, `STIBP` est levé ; la ligne `spec:` finit par `, stibp
+  <on|off|eibrs>`.
+- `KERNEL` devient un verrou à tickets, servi dans l'ordre d'arrivée.
+  Le temps passé à l'attendre est compté dès qu'un second cœur est en
+  service.
+- Nouvelle bibliothèque `basalte-smp`, sans `unsafe`, testée sur l'hôte :
+  choix des processeurs (doublons, diffusion, frères), mot de l'`ICR` en
+  xAPIC et x2APIC, choix des pages basses, page des paramètres du code
+  d'entrée, écart du TSC, tickets. Deux modèles, chacun avec sa variante
+  fausse que l'explorateur rejette : tickets, annonce des cœurs.
+  `basalte-acpi` donne les identifiants APIC des entrées de types 0 et 9.
+- `xtask` : `Scenario::smp` passe `-smp` à QEMU. Trois scénarios portent
+  la suite à 73 : `boot-smp4` et `boot-smp8` exigent tout ce qu'exige
+  `boot` et le compte des cœurs ; `no-trampoline` exige le refus dit et
+  un seul cœur. `boot` exige désormais `smp: 1 cpu online`. Passés avec
+  et sans KVM, quinze fois de suite sur 4 et 8 cœurs.
+- Deux mutations tuées : un cœur privé de SIPI fait échouer `boot-smp4`
+  (`did not start`), la fonctionnalité `selftest-no-low-memory` ignorée
+  fait échouer `no-trampoline` (`4 cpus online`).
+- Pas fait, dit : les contraintes d'ordre de `xtask` (sans objet tant
+  que les autres cœurs n'exécutent aucun fil), l'arrêt des autres cœurs
+  sur panique (tâche 3), l'invalidation des TLB entre cœurs (tâche 5),
+  les scénarios `smt-off` et `smt-on` (tâche 5).
+
+## 0.7.1 — 2026-12-13 · Premiers pilotes en espace utilisateur, jalon 1.9
+
+- `interrupt_create_line` réserve une broche de l'IOAPIC pour une IRQ ISA.
+  Le noyau traite les redirections de la MADT, refuse les alias occupés et
+  garde la minuterie et la cascade. Il masque la broche avant la fin
+  d'interruption et la démasque à l'acquittement.
+- `IoPorts` est le type 7. La racine de départ d'indice 9 ne donne aucun
+  accès direct. `ioports_derive`, `ioports_read` et `ioports_write`
+  contrôlent les plages, les droits et la largeur des arguments avant
+  toute instruction d'entrée-sortie. `init` traduit `ports:0x60+1` et
+  `irq:1` en droits limités. Aucun numéro existant de l'ABI ne change.
+- `spin_delay` attend à l'horloge monotone, en espace utilisateur, pour
+  les délais de contrôleur allant jusqu'à 2 ms. Le fil reste préemptible
+  et le temps de calcul est débité de son budget.
+- Chaque service lancé par `init` est un superviseur. Sa mort entraîne
+  le démontage de ses descendants, même après une faute ou une sortie
+  volontaire. Les processus ordinaires gardent la règle de rattachement.
+- Quatre essais portent la suite à 70 scénarios. `ioports` vérifie les
+  accès et mesure le délai. `irq-line` compte les interruptions reçues
+  pendant que le service retarde l'acquittement. `keyboard-probe` lit
+  les deux codes de la touche injectée. Dans `supervisor-death`, chaque
+  relance reprend l'IRQ qu'un enfant en calcul conservait auparavant.
+
+## 0.7.0 — 2026-12-13 · Supervision des services, jalon 1.7
+
+- Le même `init` démarre les scénarios et l'archive. Le manifeste
+  `dist.silex` confie au seul service `status` l'écran à l'indice 2. Une
+  fois les contrôles et le dessin terminés, il retire la projection,
+  ferme sa poignée et se met au repos. Les sondes restent hors de l'archive.
+- Une préparation, un démarrage ou une relance impossibles ferment le
+  point de réception après la remise des poignées aux clients. Dans
+  `start-failed`, `pong` demande 512 Mio sur 256. Avant la correction
+  `ping` restait bloqué. Il reçoit à présent `PeerClosed`. Une vérification
+  terminée ferme aussi son point de réception.
+- `init` retire la projection de l'image après la dernière relance
+  possible. Un service de vérification ne lui fait conserver aucune
+  capacité de départ. La fenêtre de copie est libérée même si le
+  remplissage échoue. Le journal ne donne un décalage d'instruction que
+  dans les limites du binaire.
+- La sonde de lecture à zéro exige l'adresse exacte de l'instruction
+  fautive. Elle vérifie aussi le refus de trois pages inconnues de
+  `process_status`, dont une qui ne tient pas sur 32 bits.
+- `xtask` construit une seule fois les images de démarrage des scénarios
+  demandés. Le manuel et la conception décrivent le lancement, la
+  relance et la distribution.
+
 ## 0.6.33 — 2026-12-12 · « où le service a fauté »
 
 Dernière exigence du réalignement du jalon 1.7 (K4, demande de Pyrite) :

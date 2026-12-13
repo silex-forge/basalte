@@ -1,0 +1,11 @@
+# La sonde de réservation lit aussi les compteurs d'interruptions.
+[system]
+reserve = 1M
+
+[irq-line]
+source = boot:i8042
+caps = [ports:0x60+1, ports:0x64+1, irq-root]
+quota = 1M
+priority = service
+restart = never
+role = check

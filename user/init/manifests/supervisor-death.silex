@@ -1,0 +1,20 @@
+# À chaque relance, le superviseur reprend la ligne du pilote qu'il
+# avait lancé avant de mourir. Un pilote orphelin la garderait.
+[system]
+reserve = 4M
+
+[pong]
+source = boot:pong
+caps = [receive, irq-root]
+quota = 1M
+priority = service
+restart = 5/30s
+
+[ping]
+source = boot:ping
+after = [pong]
+caps = [endpoint:pong]
+quota = 1M
+priority = service
+restart = never
+role = check

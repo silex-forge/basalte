@@ -172,19 +172,24 @@ pub enum Cap {
     BootImage,
     /// Journal du noyau en lecture seule (8, 0.6.21).
     KernelLog,
+    /// Plage contiguë de ports (premier, nombre), dérivée de la racine (9).
+    Ports(u16, u16),
+    /// Ligne ISA, réservée par `init` à partir de la racine (5).
+    Irq(u8),
 }
 
 impl Cap {
-    /// Indice de la capacité de départ d'`init` que donne ce genre.
+    /// Indice de la capacité de départ nécessaire à ce don ou à cette dérivation.
     pub fn start_index(&self) -> Option<u32> {
         Some(match self {
             Self::DeviceRoot => 2,
             Self::Dma => 3,
             Self::Framebuffer => 4,
-            Self::IrqRoot => 5,
+            Self::IrqRoot | Self::Irq(_) => 5,
             Self::BootImage => 6,
             Self::Acpi => 7,
             Self::KernelLog => 8,
+            Self::Ports(..) => 9,
             _ => return None,
         })
     }
@@ -206,6 +211,8 @@ impl Cap {
             Self::Framebuffer => (8, 0, 0),
             Self::BootImage => (9, 0, 0),
             Self::KernelLog => (10, 0, 0),
+            Self::Ports(first, count) => (11, 0, u32::from(first) | u32::from(count) << 16),
+            Self::Irq(irq) => (12, irq, 0),
         };
         let mut b = [0; 8];
         b[0] = kind;
@@ -228,6 +235,8 @@ impl Cap {
             8 if plain => Self::Framebuffer,
             9 if plain => Self::BootImage,
             10 if plain => Self::KernelLog,
+            11 if b[1..4] == [0; 3] => Self::Ports(arg as u16, (arg >> 16) as u16),
+            12 if b[2..4] == [0; 2] && arg == 0 => Self::Irq(target),
             _ => return None,
         })
     }
@@ -502,10 +511,14 @@ impl Manifest {
 
     /// Masque des services qu'une politique permet de relancer.
     pub fn restartable(&self) -> u64 {
-        mask(self.services().iter().map(|s| s.restart != Restart::Never))
+        mask(
+            self.services()
+                .iter()
+                .map(|s| !s.check && s.restart != Restart::Never),
+        )
     }
 
-    /// Capacités de départ (masque des indices 2 à 8) qu'`init` doit
+    /// Capacités de départ (masque des indices 2 à 9) qu'`init` doit
     /// garder pour relancer les services de `alive` (V2) : celles qu'ils
     /// déclarent, et l'image de démarrage (6), d'où il recharge leur
     /// binaire, tant qu'il y en a un.
@@ -575,6 +588,15 @@ impl Manifest {
             for (i, c) in caps.iter().enumerate() {
                 if caps[..i].contains(c) {
                     return Err(BuildError::TooManyCaps { index });
+                }
+                match *c {
+                    Cap::Ports(first, count)
+                        if count == 0 || first.checked_add(count - 1).is_none() =>
+                    {
+                        return Err(BuildError::Malformed);
+                    }
+                    Cap::Irq(0 | 2 | 16..) => return Err(BuildError::Malformed),
+                    _ => {}
                 }
                 if s.band == Band::App && c.privileged() {
                     return Err(BuildError::PrivilegedForApp { index });

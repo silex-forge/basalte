@@ -36,6 +36,7 @@ mod aspace;
 mod budget;
 pub mod futex;
 mod interrupt;
+mod ioports;
 pub use interrupt::{FIRST_DEVICE_VECTOR, LAST_DEVICE_VECTOR};
 mod maps;
 mod memory;
@@ -76,6 +77,14 @@ pub trait Machine: PhysMem + FrameSource + IndexClamp {
     /// fil (le sien, son démontage, son élection alors que son processus
     /// meurt).
     fn forget_thread_state(&mut self, area: u64);
+
+    /// Accès d'un octet, après contrôle des droits et des bornes.
+    fn read_port(&mut self, port: u16) -> u8;
+    fn write_port(&mut self, port: u16, value: u8);
+
+    /// Programme une broche masquée. En cas d'échec, la machine ne
+    /// conserve aucune association et la broche reste masquée.
+    fn prepare_line(&mut self, line: basalte_apic::ioapic::Line, vector: u8, apic_id: u32) -> bool;
 
     /// Le vecteur `vector` revient à la réserve (fin de son `Interrupt`) :
     /// ses interruptions suivantes sont parasites, jamais signalées, jusqu'à
@@ -210,8 +219,8 @@ pub mod layout {
     pub const P_REAP_NEXT: u64 = P_THREADS + 96;
     pub const P_REAP_PHASE: u64 = P_THREADS + 104;
     pub const P_REAP_CURSOR: u64 = P_THREADS + 112;
-    /// Tué par `process_kill` (`P_KILL_TREE`) : son démontage tue ses
-    /// enfants au lieu de seulement les rattacher.
+    /// Superviseur ou cible de `process_kill` : son démontage tue ses
+    /// enfants avant de les rattacher, quelle que soit sa cause de fin.
     pub const P_KILL_TREE: u64 = P_THREADS + 120;
     /// Groupe de budget (N13) : le processus qui le porte (lui-même s'il
     /// le porte ; 0 : groupe racine, illimité). Hérité du créateur.
@@ -289,6 +298,13 @@ pub mod layout {
     pub const MAP_ACCESS: u64 = 56;
     pub const MAP_SIZE: u64 = 64;
 
+    // IoPorts : bornes incluses. Dans la racine, IO_FIRST est le port
+    // de réinitialisation de la FADT, ou u64::MAX en son absence.
+    pub const IO_FIRST: u64 = 40;
+    pub const IO_LAST: u64 = 48;
+    pub const IO_SIZE: u64 = 64;
+    pub const KIND_IOPORTS_ROOT: u64 = 1;
+
     // `Interrupt` : vecteur (bits 0 à 7) et cœur (bits 8 et au-delà) d'un
     // vecteur, dans un mot (l'objet tient dans 64 octets) ; genre de la
     // racine.
@@ -299,6 +315,8 @@ pub mod layout {
     pub const I_BITS: u64 = 56;
     pub const I_SIZE: u64 = 64;
     pub const KIND_INTERRUPT_ROOT: u64 = 1;
+    /// Ligne ISA, numéro d'IRQ aux bits 16 à 23 de I_VECTOR.
+    pub const KIND_INTERRUPT_LINE: u64 = 2;
 
     // `Endpoint` : nombre de détenteurs de `RECEIVE` (jalon 1.6).
     pub const E_RECEIVERS: u64 = 40;
@@ -444,7 +462,7 @@ use layout::*;
 
 /// Dernier indice figé de la table racine (`INIT_SELF` à
 /// `INIT_ACPI_TABLES`) : ces cases ne servent qu'à leur capacité.
-const LAST_BOOT_INDEX: u64 = basalte_abi::INIT_KERNEL_LOG as u64;
+const LAST_BOOT_INDEX: u64 = basalte_abi::INIT_IOPORTS_ROOT as u64;
 
 /// Quota minimal d'un processus : répertoire de sa table, première page de
 /// poignées, racine de son espace d'adressage (l'objet lui-même est payé
@@ -507,6 +525,9 @@ pub struct Kernel<M> {
     /// Objet `Interrupt` lié de chaque vecteur (`interrupt_bind`), 0 sinon :
     /// la livraison différée d'un vecteur servi le trouve sans parcours.
     pub(crate) bound_vectors: [u64; 256],
+    /// Une seule allocation par broche physique, alias ISA compris.
+    pub(crate) isa_lines: [Option<basalte_apic::ioapic::Line>; 16],
+    pub(crate) allocated_lines: u16,
     /// Identifiant APIC du cœur 0 (les autres cœurs : jalon 1.8).
     pub(crate) apic_id: u32,
     /// Objet `Arena` racine (0 : pas d'arène) : une dérivation depuis lui
@@ -609,6 +630,8 @@ impl<M: Machine> Kernel<M> {
             vector_range: (1, 0),
             next_vector: 0,
             bound_vectors: [0; 256],
+            isa_lines: [None; 16],
+            allocated_lines: 0,
             apic_id: 0,
             arena: 0,
             outstanding: 0,

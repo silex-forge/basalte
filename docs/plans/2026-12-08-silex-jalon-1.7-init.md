@@ -23,6 +23,26 @@ indépendante.
 lui-même vise moins de 1 200 lignes (la conception d'ensemble, V2, en
 permet 1 500), sa logique pure étant dans `basalte-manifest`.
 
+## Clôture en 0.7.0
+
+Les six tâches sont faites. La séquence complète est `services`, tandis
+que `boot` continue à exercer les sondes. `start-failed` couvre un quota
+valide sur le papier et impossible à servir sur la machine. Les clients
+sont câblés avant la fermeture du point de réception et reçoivent
+`PeerClosed`, même si le serveur ne tourne jamais. `init` retire la
+projection de l'image quand il ferme sa poignée. Les services de
+vérification ne justifient aucune autorité de relance.
+
+L'archive emploie le même binaire `init`, avec le manifeste `dist.silex`.
+Le service `status` reçoit le seul écran et le ferme après le dessin.
+`dist-boot` contrôle l'écran et le repos, `dist-checks` la fin des
+vérifications. Pour K4, la sonde de lecture à zéro exige l'adresse exacte
+de l'instruction et le refus des pages inconnues de `process_status`.
+
+Les prévisions ci-dessous restent pour l'historique. Les écarts consignés
+et la [conception mise à jour](../design/2026-12-07-silex-os-design.md)
+font foi pour le comportement livré.
+
 ## Réalignement sur l'état réel (0.6.7)
 
 Ce plan date de 0.3.7 ; le noyau a changé depuis (jalons 1.5 et 1.6,

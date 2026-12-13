@@ -23,6 +23,7 @@ members = [
     "lib/uspace",
     "lib/bootimg",
     "lib/sched",
+    "lib/smp",
     "lib/msg",
     "lib/interleave",
     "lib/manifest",
@@ -31,12 +32,13 @@ members = [
     "user/init",
     "user/probes",
     "user/pingpong",
-    "user/dist-init",
+    "user/status",
+    "user/drivers",
 ]
-default-members = ["xtask", "lib/arch", "lib/elf", "lib/boot-info", "lib/paging", "lib/uart16550", "lib/frame-alloc", "lib/heap", "lib/trap", "lib/acpi", "lib/tsc", "lib/apic", "lib/abi", "lib/quota", "lib/slab", "lib/cap", "lib/memobj", "lib/cpufeat", "lib/uspace", "lib/bootimg", "lib/sched", "lib/msg", "lib/interleave", "lib/manifest", "lib/screen"]
+default-members = ["xtask", "lib/arch", "lib/elf", "lib/boot-info", "lib/paging", "lib/uart16550", "lib/frame-alloc", "lib/heap", "lib/trap", "lib/acpi", "lib/tsc", "lib/apic", "lib/abi", "lib/quota", "lib/slab", "lib/cap", "lib/memobj", "lib/cpufeat", "lib/uspace", "lib/bootimg", "lib/sched", "lib/smp", "lib/msg", "lib/interleave", "lib/manifest", "lib/screen"]
 
 [workspace.package]
-version = "0.6.33"
+version = "0.7.2"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/silex-forge/basalte"

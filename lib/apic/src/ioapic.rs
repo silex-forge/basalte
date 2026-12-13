@@ -1,6 +1,5 @@
-//! IOAPIC : registres et masquage de toutes les broches. Basalte ne reçoit
-//! jamais d'interruption par un IOAPIC (MSI seulement, conception 4.2) :
-//! chaque broche est masquée au démarrage, qu'elle serve ou non.
+//! IOAPIC : masquage au démarrage puis programmation des seules broches
+//! confiées à un pilote par une Interrupt de ligne ISA.
 //!
 //! Référence : fiche technique de l'Intel 82093AA (290566-001), 3.0
 //! (accès indirect par `IOREGSEL` et `IOWIN`, tableau 3.1), 3.2.2
@@ -78,4 +77,65 @@ pub fn mask_all(io: &mut impl Registers) -> Result<MaskReport, MaskError> {
         pins,
         were_unmasked,
     })
+}
+
+/// Broche désignée par la MADT après résolution de l'entrée globale.
+/// L'indice du contrôleur est celui de la table, pas son identifiant APIC.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Line {
+    pub controller: u8,
+    pub pin: u8,
+    pub active_low: bool,
+    pub level: bool,
+}
+
+impl Line {
+    /// Deux numéros ISA peuvent désigner une même entrée de redirection.
+    pub fn same_pin(self, other: Self) -> bool {
+        (self.controller, self.pin) == (other.controller, other.pin)
+    }
+
+    /// Livraison fixe, destination physique. L'entrée reste masquée
+    /// jusqu'à la liaison à une notification. Refus de la diffusion.
+    pub fn program(self, io: &mut impl Registers, vector: u8, destination: u32) -> bool {
+        if destination >= 255
+            || vector < 32
+            || vector == 255
+            || u32::from(self.pin) >= MAX_PINS.min(pins(io.read(VERSION)))
+        {
+            return false;
+        }
+        let low = redirection_low(self.pin);
+        let word = MASKED
+            | u32::from(vector)
+            | (u32::from(self.active_low) << 13)
+            | (u32::from(self.level) << 15);
+        // Masquer l'ancienne destination avant de changer l'un ou l'autre
+        // mot. Les bits 12 et 14 sont tenus par le matériel, en lecture seule.
+        if !set_mask(io, self.pin, true) {
+            return false;
+        }
+        io.write(low + 1, destination << 24);
+        io.write(low, word);
+        io.read(low) & 0x1_AFFF == word && io.read(low + 1) >> 24 == destination
+    }
+}
+
+/// Ne change que le masque de la broche. La relecture termine l'écriture
+/// avant la fin d'interruption de l'APIC local.
+pub fn set_mask(io: &mut impl Registers, pin: u8, masked: bool) -> bool {
+    if u32::from(pin) >= MAX_PINS {
+        return false;
+    }
+    let low = redirection_low(pin);
+    let value = io.read(low);
+    let new = if masked {
+        value | MASKED
+    } else {
+        value & !MASKED
+    };
+    if new != value {
+        io.write(low, new);
+    }
+    (io.read(low) & MASKED != 0) == masked
 }

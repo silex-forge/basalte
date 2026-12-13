@@ -1,0 +1,11 @@
+# Le pilote ne possède aucune racine.
+[system]
+reserve = 1M
+
+[keyboard-probe]
+source = boot:i8042
+caps = [ports:0x60+1, ports:0x64+1, irq:1]
+quota = 1M
+priority = service
+restart = never
+role = check

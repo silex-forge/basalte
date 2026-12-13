@@ -1,105 +1,61 @@
 # Jalon 1.9 — ce que les premiers pilotes exigent du noyau
 
-**Objectif :** qu'un processus pilote d'écran, puis un processus pilote de
-clavier, tournent sur Basalte hors du noyau. But fixé par l'utilisateur :
-un bureau fonctionnel. Source des exigences : Quartz,
-`docs/design/exigences-basalte.md` (QB-1 à QB-12, lues à Basalte 0.6.23) ;
-décisions du contrôleur du 2026-12-12 : QB-1 et QB-2 acceptées, QB-12 à
-faire tôt.
+**Terminé en 0.7.1**, après le jalon 1.7 et avant le jalon 1.8.
+Le service d'état de l'archive utilise l'écran. Les services de test
+pilotent le clavier i8042 de QEMU en espace utilisateur. Le bureau et les
+pilotes de distribution relèvent de Quartz.
 
-Ce document est un plan, pas un état : rien de ce qu'il décrit n'existe
-tant que la table des tâches ne le dit pas.
+## Exigences de Quartz
 
-## Où en est chaque exigence
-
-| N° | Exigence | État dans Basalte | Où |
-|---|---|---|---|
-| QB-12 | `basalte-abi` et `basalte-sys` consommables par un autre dépôt | **fait (0.6.26)** : dépendance git épinglée, `ABI_REVISION`, règle de compatibilité | manuel du développeur, « Consommer l'interface depuis un autre dépôt » |
-| QB-3 | géométrie du tampon d'écran en espace utilisateur | **déjà offert** : `rdx` et `r8` d'`init` depuis 0.6.10, bloc de départ d'un service qui déclare `framebuffer` depuis 0.6.25 | plan du jalon 1.7 |
-| QB-4 | cession de l'écran par la console du noyau | **déjà offert (0.6.19)** : le noyau cesse de dessiner à l'entrée d'`init` (`screen: handed to init…`), ne reprend l'écran que pour une panique ou à la fin d'`init` ; scénarios `dist-boot`, `screen-panic-late` | manuel du développeur, « Écran du noyau » |
-| QB-5 | fin du jalon 1.7 | tâche 3 faite (0.6.25 : un service déclaré reçoit ses capacités) ; tâches 4 à 6 à faire (surveillance, relance) | plan du jalon 1.7 |
-| QB-2 | interruptions héritées (IRQ 1 et 12) livrées par notification | **à faire, ce jalon** | ci-dessous |
-| QB-1 | objet de ports d'entrée-sortie borné | **à faire, ce jalon** | ci-dessous |
-| QB-10 | attente courte sous le battement | à faire, ce jalon s'il reste court ; sinon le pilote attend un battement (10 ms) et le dit | ci-dessous |
-| QB-9 | mort d'un superviseur = mort de ses descendants | à vérifier par un scénario (le démontage en chaîne existe depuis 1.5) | tâche 5 |
-| QB-6, QB-7, QB-8, QB-11 | plusieurs cœurs et affinité, IOMMU, révocation des projections, banc `irq-latency` | hors de ce jalon (1.8 et étape 2) | — |
-
-## Ordre
-
-Le pilote d'écran n'attend plus rien du noyau que la fin du jalon 1.7 :
-un service qui déclare `framebuffer` reçoit déjà le tampon et sa
-géométrie. Le clavier attend QB-2 puis QB-1. D'où l'ordre : finir 1.7
-(tâches 4 à 6), puis ce jalon, **avant** le jalon 1.8 (plusieurs cœurs),
-qui n'est sur le chemin d'aucun des deux pilotes.
-
-## Décisions proposées (à relire avant d'écrire le code)
-
-### Interruptions héritées (QB-2)
-
-- Nouvel appel `interrupt_create_line(racine, irq)` : `racine` est la
-  racine des interruptions (indice 5), `irq` une ligne ISA de 0 à 15. Le
-  noyau applique la redirection du MADT (ligne → entrée globale,
-  polarité, déclenchement), choisit un vecteur dans sa plage, écrit
-  l'entrée de l'IOAPIC **masquée**. Une seule `Interrupt` par entrée
-  globale (`Busy` sinon) ; les lignes que le noyau garde (minuterie
-  héritée, cascade) sont refusées.
-- `interrupt_bind` démasque ; à chaque interruption le noyau masque
-  l'entrée, signale la notification, clôt l'interruption ;
-  `interrupt_ack` démasque. C'est le masquage déjà en place pour les
-  vecteurs MSI (0.6.13), appliqué à l'entrée de l'IOAPIC.
-- Destruction de l'objet : entrée masquée, vecteur rendu.
-
-### Ports d'entrée-sortie (QB-1)
-
-- Nouveau type d'objet `IoPorts` (numéro de type 7 : un ajout, pas une
-  rupture) : une plage contiguë `[premier, premier + nombre)` fixée à la
-  création, jamais étendue.
-- Autorité : une capacité de départ d'`init`, la **racine des ports**
-  (indice 9), d'où `ioports_derive(racine, premier, nombre)` tire un
-  objet borné. Le noyau refuse toute plage qui touche un port qu'il
-  emploie lui-même (PIC, PIT, port série du journal, `0xCF9`, ports de
-  QEMU des noyaux de test). Une dérivée ne se dérive pas en plus large.
-- `ioports_read(objet, port)` et `ioports_write(objet, port, octet)` :
-  un octet, `port` dans la plage, sinon `InvalidArgument` ; droits `READ`
-  et `WRITE` distincts. Jamais d'accès général : pas de bitmap d'E/S
-  dans le TSS, pas d'IOPL.
-- Manifeste : capacité `ports:<premier>+<nombre>`, refusée à la bande
-  `app`. L'i8042 en déclare deux (`0x60`, `0x64`).
-
-### Attente courte (QB-10)
-
-À décider à la tâche 4 après mesure : une échéance de `wait` plus fine
-que le battement (minuterie à un coup) ou une attente active bornée par
-le budget du fil. Tant que ce n'est pas fait, un pilote attend un
-battement.
-
-## Preuves prévues
-
-| Scénario | Ce qu'il prouve | Comment une mise en œuvre fausse échoue |
+| Demande | Réponse de Basalte | Vérification |
 |---|---|---|
-| `irq-line` | un service lié à l'IRQ 1 reçoit une notification par touche injectée (moniteur de QEMU, `sendkey`), et aucune sans acquittement | entrée jamais démasquée : délai ; non masquée à la livraison : tempête comptée |
-| `ioports` | lecture de `0x64` et de `0x60` par l'objet borné ; port hors plage, plage qui touche un port du noyau, élargissement : refusés | accès hors plage accepté : ligne `FAILED` |
-| `keyboard-probe` | un service de test lit le code de la touche injectée (IRQ 1 + ports) | code faux ou absent |
-| `supervisor-death` (QB-9) | la mort d'un superviseur tue ses descendants | descendant encore en vie : ligne `FAILED` |
+| QB-12, interface pour les autres dépôts | `basalte-abi`, `basalte-sys`, `ABI_REVISION` depuis 0.6.26. Les ajouts conservent les numéros existants. | table figée des appels et des droits |
+| QB-3, QB-4, écran | Le service reçoit la géométrie du tampon dans son bloc de départ. Le noyau ne reprend l'écran qu'en cas de panique ou à la fin d'`init`. | `dist-boot`, `screen-panic-late` |
+| QB-5, supervision | Le même `init` démarre l'archive et les scénarios depuis 0.7.0. | `services`, `restart-limit`, `start-failed` |
+| QB-2, IRQ 1 et 12 | Les redirections ISA, la polarité et le déclenchement viennent de la MADT. La broche est réservée masquée, démasquée à la liaison puis masquée entre la livraison et l'acquittement. | `irq-line` et tests des bibliothèques ACPI, APIC et capacités |
+| QB-1, ports bornés | Objet 7 `IoPorts`, racine d'indice 9, dérivation de plages et accès par octet. | `ioports`, `keyboard-probe` |
+| QB-10, attente courte | `basalte_sys::spin_delay(ns)` est préemptible et consomme le budget du fil. La demande est limitée à 2 ms. | `ioports` mesure huit attentes de 1 ms et exige que la meilleure reste sous un battement de 10 ms. |
+| QB-9, mort des descendants | `init` crée chaque service avec le bit `PROCESS_SUPERVISOR`. Une sortie, une faute ou la fin du dernier fil entraîne la mort des descendants. Les autres processus gardent le rattachement au grand-parent. | `supervisor-death` et tests du démontage |
+| QB-13, format de l'écran | Le noyau n'accepte que RGB et BGR. Une géométrie de format inconnu ne donne aucune poignée d'écran. | `bad-pixel-format` |
 
-Tests de l'hôte et Miri pour `basalte-cap` (objet, dérivation, bornes,
-destruction) et `basalte-apic` (entrée de redirection, redirections du
-MADT).
+Le placement des fils et des interruptions (QB-6) relève de 1.8.
+Le remappage DMA (QB-7), la révocation de projections d'un client
+(QB-8) et la mesure d'une chaîne d'interruption complète (QB-11)
+relèvent des travaux ultérieurs sur les pilotes.
 
-## Tâches
+## Autorité
 
-1. `basalte-acpi` : redirections de source d'interruption du MADT
-   (ligne ISA → entrée globale, polarité, déclenchement).
-2. `interrupt_create_line`, masquage à la livraison, `interrupt_ack` ;
-   scénario `irq-line`.
-3. Objet `IoPorts`, racine des ports, appels de lecture et d'écriture ;
-   capacité `ports:` du manifeste ; scénario `ioports`.
-4. Attente courte (QB-10), après mesure.
-5. Scénarios `keyboard-probe` et `supervisor-death` ; manuel, README.
+La racine des ports n'a que le droit `MANAGE`. Seule la racine permet
+de dériver. PIC, PIT et commande de sa voie 2, sortie de QEMU, COM1,
+configuration PCI autour de 0xCF9 et registre de réinitialisation de la
+FADT sont réservés. La liste exacte figure dans `lib/cap/src/ioports.rs`.
+Il n'y a ni bitmap d'accès direct ni élévation de l'IOPL.
 
-## Non décidé
+```text
+caps = [ports:0x60+1, ports:0x64+1, irq:1]
+```
 
-- La liste exacte des ports que le noyau garde (à écrire d'après le code,
-  pas de mémoire).
-- La souris (IRQ 12) sur un matériel sans contrôleur i8042 : hors du
-  noyau, à Quartz de le dire.
+Le service reçoit seulement les deux plages en lecture et écriture et
+le droit de réception sur la ligne. Les deux genres sont refusés à la
+bande `app`. Le service de vérification des réservations déclare
+`irq-root` pour lire les compteurs. Le pilote de clavier s'en passe.
+
+## Épreuves
+
+```sh
+cargo xtask test ioports irq-line keyboard-probe supervisor-death
+```
+
+- Sans masquage de l'entrée avant la fin d'interruption, le relâchement
+  incrémente le compteur matériel pendant que le pilote diffère
+  l'acquittement. La sonde écrit `i8042: FAILED not masked`.
+- Sans démasquage à la liaison, le service ne reçoit pas l'appui dans le
+  délai de deux secondes. L'appui et le relâchement de la touche x doivent
+  donner 0x2D et 0xAD.
+- Si une plage qui chevauche COM1 est autorisée, le premier service du
+  manifeste `ioports.silex` démarre à tort. La suite exige son refus et
+  vérifie aussi la lecture et l'écriture hors plage et la fermeture.
+- Avant la correction de la supervision, le pilote fils de `pong`
+  continuait de calculer en tenant la ligne 12 après la faute de son
+  parent. Le quota ne revenait pas et la relance restait bloquée.
+  La sonde exige maintenant deux récupérations successives de la ligne.

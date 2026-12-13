@@ -22,52 +22,33 @@ bureau, réseau) sont décrites dans le dépôt Silex, `docs/design/`. Le
 système démarré reste nommé Silex : menu de démarrage, dossier `\silex\`
 de la partition EFI, bannière du noyau sur le port série.
 
-**État : 0.6.33 — jalon 1.7 (`init`) en cours.** Les six premiers jalons du noyau sont
-faits : démarrage (1.1), mémoire du noyau (1.2), exceptions, interruptions
-et minuterie (1.3), objets et capacités (1.4), processus et ordonnanceur
-(1.5), relus à la version 0.5.4, et **messages** (1.6, clos en 0.6.0 ; ses
-tâches 1 à 4 ont été relues, et la relecture finale indépendante du jalon
-a été faite : ses constats sont corrigés de 0.6.2 à 0.6.6, première
-version publiée sous tag depuis 0.1.0). Concrètement, sous QEMU, des processus isolés en anneau 3
-s'appellent par une `Endpoint`, se passent données et poignées, servent à
-plusieurs fils, survivent à la mort de l'autre bout (`PeerClosed`),
-révoquent leurs clients par étiquette (poignées et appels en cours), et un serveur est réveillé par une
-interruption sans qu'aucune ne se perde sous une rafale de 10 000. Un
-aller-retour coûte **1 502 ns** sous KVM avec toutes les protections
-contre Spectre actives (cible de 1 µs manquée et assumée : IBPB est
-gardé, la sécurité passe avant la performance). Il n'y a encore ni
-bureau, ni fichiers : `init` lance un seul service, les sondes
-(`probes`), qui éprouvent le noyau, puis il arrête la machine. Le dépôt `silex-forge/basalte`
-est public depuis la version 0.5.23 ; versions publiées sous tag : 0.1.0
-(dans le dépôt Silex, avant la séparation) et 0.6.6 (fin de la relecture
-du jalon 1.6). Le jalon 1.7 fait d'`init` un vrai premier processus
-(manifeste, lancement des services, relance) ; ses dettes héritées du
-jalon 1.6 sont soldées en 0.6.7 (refus d'une poignée dans une réponse
-prouvé sous QEMU, contrôle « aucun C » dans la porte de qualité) ; en
-0.6.8, `init` reçoit une copie scellée de toutes les tables ACPI (N10) ; en
-0.6.9, `basalte-manifest` décrit ses services (lecture du texte à la
-construction, format binaire revalidé par `init`, fenêtre de relance,
-capacités à garder) ; en 0.6.10, le tampon GOP est posé à l'indice 4
-d'`init`, sa géométrie dans `rdx` et `r8` (E4) ; en 0.6.25, le vrai
-`init` remplace l'`init` de test : il lit le manifeste compilé de l'image
-de démarrage, charge chaque service en espace utilisateur au compte de ce
-service et lui donne exactement les capacités déclarées ; l'ancien `init`
-de test est devenu le service `probes`, et les 59 scénarios d'alors
-passent par lui ; en 0.6.28, `init` surveille ses services : relance sans
-recâblage selon la politique du manifeste (`restart = n/durée`), abandon
-qui ferme l'`Endpoint` (les appelants reçoivent `PeerClosed`), et la
-suite de démarrage de la conception tourne (`ping`, `pong`, scénarios
-`services` et `restart-limit`).
+**État : 0.7.2 — supervision, premiers pilotes, autres cœurs démarrés.** Le noyau démarre sous UEFI,
+isole les processus, borne leurs ressources et livre messages, capacités
+et interruptions. Le premier processus, `init`, lit un manifeste compilé,
+lance les services et les surveille. Un service peut tomber puis repartir
+sans que ses clients changent de poignée. Si son démarrage échoue ou si
+`init` l'abandonne, les clients reçoivent `PeerClosed`.
 
-**Pourquoi y jeter un œil.** Chaque comportement visible a son scénario
-QEMU (50), chaque règle ses tests sur l'hôte et sous Miri, et les
-mutations des tests sont tuées une à une ; la livraison des interruptions
-est prouvée par un explorateur exhaustif d'entrelacements, en cohérence
-séquentielle et dans le modèle mémoire x86-TSO, qui a d'ailleurs refusé
-le premier plan (il perdait une interruption). Le noyau ne dépend
-d'aucune crate extérieure, et son manuel HTML
-([`docs/manual/`](docs/manual/index.html)) dit, chiffres à l'appui, ce
-qui marche et ce qui ne marche pas encore.
+Un pilote en espace utilisateur peut demander deux ports et une ligne
+d'interruption sans recevoir la racine qui les distribue. Lancez
+`cargo xtask test ioports irq-line keyboard-probe` pour voir le clavier
+de QEMU livrer les codes d'appui et de relâchement d'une touche.
+
+Pour voir la supervision en action, lancez
+`cargo xtask test services restart-limit start-failed supervisor-death`. L'image de test
+ordinaire lance le service de sondes `probes`, puis arrête QEMU.
+L'archive de distribution utilise le même `init` avec un seul service
+`status`, qui vérifie l'horloge et les notifications, dessine une ligne
+en bas de l'écran puis se met au repos. Les fichiers, le réseau et le
+bureau relèvent des étapes suivantes de Silex.
+
+Les bibliothèques du noyau sont écrites en Rust sans dépendance tierce.
+Les règles de livraison des interruptions sont testées sous Miri et
+par un explorateur d'entrelacements en cohérence séquentielle et x86-TSO.
+Le [manuel HTML](docs/manual/index.html) décrit les mesures, les
+scénarios QEMU et les limites de chaque version. Les dernières versions
+publiées sous tag sont 0.1.0 (dans Silex) et 0.6.6. Voir les correctifs
+ci-dessous avant toute utilisation d'une ancienne version.
 
 ## Sécurité
 
@@ -149,7 +130,7 @@ faudra le remappage des interruptions (IOMMU), prévu avec les pilotes.
   de 5 points sur 7 embarquée (`basalte-screen`, aucune dépendance) :
   largeur, hauteur, pas et format des points sont validés par le noyau,
   rien n'est écrit sans écran. Il s'arrête à l'entrée d'`init`, à qui le
-  tampon revient, et dit `screen: handed to init` ; l'`init` de l'archive
+  tampon revient, et dit `screen: handed to init` ; le service `status` de l'archive
   dessine sa ligne d'état sur la dernière rangée. Une panique reprend
   l'écran, le repeint de tout ce qui a été dit et s'y écrit en rouge clair,
   même avant la lecture de la carte mémoire (projection par des tables
@@ -190,12 +171,18 @@ faudra le remappage des interruptions (IOMMU), prévu avec les pilotes.
   noyau, deux interruptions par battement au plus, et un vecteur étranger
   est compté sans panique) ; révocation par étiquette bornée et reprenable ; banc
   `ipc-bench` (1 502 ns par aller-retour, 6 ns par poignée révoquée).
+- **Supervision** (jalon 1.7) et **pilotes** (jalon 1.9) : manifeste
+  contrôlé au montage de l'image puis relu au démarrage, relances
+  bornées, fin des descendants quand le service meurt. Le noyau applique
+  les redirections ISA de la MADT, masque la broche de l'IOAPIC à chaque
+  livraison et la démasque à l'acquittement. Les objets `IoPorts` bornent
+  tout accès aux ports. La bibliothèque `basalte-sys` propose une attente
+  active préemptible de 2 ms au plus par demande.
 - **Vérification automatique** : `cargo xtask check` enchaîne formatage,
   clippy, tests sur l'hôte, vérification du manuel, Miri et
-  65 scénarios QEMU qui démarrent réellement le noyau et lisent sa sortie
+  73 scénarios QEMU qui démarrent réellement le noyau et lisent sa sortie
   série ; quatre capturent aussi l'écran et le relisent avec la police du
-  noyau
-  série, avec le chargeur Galet à la révision de `galet.rev`.
+  noyau. Le chargeur Galet est épinglé par `galet.rev`.
 - **Archive de la partition de démarrage** (`cargo xtask dist`),
   reproductible octet pour octet.
 
@@ -246,7 +233,7 @@ passed` quand elles ont fini avec le code 0, et les bilans du noyau :
 BdsDxe: loading Boot0002 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
 BdsDxe: starting Boot0002 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
 boot: test kernel
-silex 0.6.33
+silex 0.7.2
 screen: 1280x800, 106 columns by 50 rows, kernel lines until init starts (buffer at 0x80000000)
 dmesg: not preserved (no region from the loader)
 start: dropping the firmware's lower half
@@ -267,18 +254,21 @@ ioapic: 24 pins masked (1 IOAPIC, 0 found unmasked)
 tsc: 3687 MHz, measured
 apic: x2apic, timer 100 Hz
 timer: 10 ticks at 1000 Hz in 10142 us
+smp: 1 cpu online
 acpi: 9 tables copied for init (9464 bytes)
+dmesg: readable by init at index 8 (64 KiB)
 framebuffer: 1280x800, stride 1280, bgr at index 4
 devices: ECAM 0xe0000000-0xf0000000 derivable (1 range), 2 reserved firmware ranges refused
 caps: ok
 cpu: smep smap umip, xsave 832 bytes
 cpu: kpti off (rdcl_no)
-spec: v2 eibrs, ibpb on, stale immune, ret ok, bhi hw, ssb exposed, its immune
+spec: v2 eibrs, ibpb on, stale immune, ret ok, bhi hw, ssb exposed, its immune, stibp eibrs
 entry: ok
 pcid: reused slot kept, reload after an inactive unmap flushed, alias seal and unseal flushed the other spaces (6 kernel, 0 user flushes)
 user: init entered at 56 ms
 screen: handed to init after 1840 us of drawing
 init: started
+init: kept 0 start capabilities, closed 8
 …
 init: all checks passed
 pcid: 1 reloads after an inactive unmap, all flushed
@@ -351,6 +341,7 @@ soit, et affichent toutes les erreurs ensemble.
 | `lib/screen/` | `basalte-screen` | Console de texte sur un tampon d'écran : géométrie validée, police 5x7 embarquée, grille bornée, défilement, relecture d'une capture. |
 | `lib/manifest/` | `basalte-manifest` | Manifeste d'`init` : lecture du texte (à la construction), validation à erreurs nommées, format binaire revalidé à la lecture, fenêtre glissante de relance, mot de départ, capacités de départ à garder (V2) (0.6.9). |
 | `lib/interleave/` | `basalte-interleave` | Explorateur exhaustif d'entrelacements de modèles en pas atomiques, cohérence séquentielle et x86-TSO (tests seulement). |
+| `lib/smp/` | `basalte-smp` | Démarrage des autres processeurs sans matériel : choix des cœurs de la MADT et des frères SMT, mot de l'`ICR`, pages basses et paramètres du code d'entrée, écart du TSC, verrou à tickets et leurs modèles. |
 | `lib/msg/` | `basalte-msg` | Messages sans matériel : mot `info`, tampon, files d'une `Endpoint`, emplacement de réponse, transfert de poignées, portes des vecteurs d'interruption et leurs modèles. |
 | `lib/paging/` | `basalte-paging` | Adresses typées, tables de pages à 4 niveaux, projection de la mémoire physique. |
 | `lib/quota/` | `basalte-quota` | Comptes de pages : limite, pages débitées, réserves. |
@@ -360,10 +351,12 @@ soit, et affichent toutes les erreurs ensemble.
 | `lib/tsc/` | `basalte-tsc` | Fréquence du TSC et base de temps. |
 | `lib/uart16550/` | `basalte-uart16550` | Pilote du port série UART 16550. |
 | `lib/uspace/` | `basalte-uspace` | Bornes de l'espace utilisateur, validation des plages venues d'un processus, cache de PCID. |
+| `user/drivers/` | `basalte-drivers` | Service de test du clavier i8042, des interruptions ISA et des ports. |
 | `user/sys/` | `basalte-sys` | Bibliothèque des programmes : `_start`, appels système, panique vers `process_exit`. |
 | `user/init/` | `basalte-init` | `init` (jalon 1.7) : lit le manifeste compilé de l'image de démarrage (`user/init/manifests/`), charge et lance les services avec les capacités déclarées. |
 | `user/probes/` | `basalte-probes` | Sondes : l'`init` de test des jalons 1.5 et 1.6, devenu un service que lance `init` ; éprouve le noyau depuis l'anneau 3 ; jamais livré. |
-| `user/dist-init/` | `basalte-dist-init` | `init` de l'archive `dist` : vérifie l'horloge et les notifications, puis attend sans fin. |
+| `user/status/` | `basalte-status` | Service de l'archive qui reçoit uniquement l'écran, y dessine son état, puis attend sans fin. |
+| `user/pingpong/` | `basalte-pingpong` | Client et serveur de test de la relance et de l'abandon. |
 | `xtask/` | `xtask` | Construction (Galet compris, depuis son clone épinglé), partition EFI, QEMU, scénarios, `check`, `dist`, `docs`, `bump`. |
 | `galet.rev` | — | Révision épinglée de Galet, le chargeur que construisent les scénarios et `dist`. |
 
@@ -411,8 +404,8 @@ référencent ainsi :
 
 ## Jalons
 
-L'étape 1 de Silex, le noyau, est découpée en huit jalons ; le jalon 1.N
-donne la version 0.N.0. Les ajouts au noyau demandés par les étapes 2 à 4
+L'étape 1 de Silex compte neuf jalons. Le jalon 1.9 a été ajouté pour
+les pilotes de Quartz et précède le 1.8 dans l'ordre de réalisation. Les ajouts au noyau demandés par les étapes 2 à 4
 (N1 à N19, voir la [conception](docs/design/2026-12-07-silex-os-design.md),
 6.2) y sont répartis.
 
@@ -424,22 +417,21 @@ donne la version 0.N.0. Les ajouts au noyau demandés par les étapes 2 à 4
 | 1.4 | Objets du noyau, capacités, quotas (N1–N3, N7, N9, N11, N12) | clos (0.4.0), relu |
 | 1.5 | Mode utilisateur, appels système, processus, ordonnanceur, notifications ; isolation des tables du noyau, protections spéculatives (N5, N8, N11, N13, N16–N18) | clos (0.5.0), relu à 0.5.4 |
 | 1.6 | Messages, notifications liées, interruptions livrées ; échéances, `PeerClosed`, révocation par étiquette, plusieurs fils en réception (N4, N6, N15, N19) | clos (0.6.0) ; tâches 1 à 4 relues, relecture finale faite, constats corrigés de 0.6.2 à 0.6.6 |
-| 1.7 | `init`, manifeste, surveillance et relance ; tables ACPI pour `init` (N10) | en cours (0.6.28 : `init` réel, sondes en service, surveillance et relance ; reste la tâche 6 et les dettes) |
-| 1.8 | Plusieurs cœurs (SMP) ; affinité, interruptions dirigées (N3, N14) | plan écrit, à faire |
-| 1.9 | Ce que les premiers pilotes exigent (Quartz) : interruptions héritées, objet de ports d'entrée-sortie borné | plan écrit (`docs/plans/2026-12-12-basalte-jalon-1.9-pilotes.md`), à faire après 1.7, avant 1.8 |
+| 1.7 | `init`, manifeste, surveillance et relance ; tables ACPI pour `init` (N10) | clos (0.7.0), y compris dans l'archive |
+| 1.8 | Plusieurs cœurs (SMP) ; affinité, interruptions dirigées (N3, N14) | en cours : tâches 1 et 2 faites (0.7.2), les autres cœurs démarrent et restent au repos |
+| 1.9 | Ce que les premiers pilotes exigent (Quartz) : interruptions héritées, objet de ports d'entrée-sortie borné | clos (0.7.1), avant 1.8 |
 
 ## Limites connues
 
-- Validé sous QEMU et OVMF seulement ; jamais démarré sur un ordinateur
-  réel. Le chargeur, Galet, n'est pas signé et ne démarre donc pas sur une
-  machine où Secure Boot est activé ; ses autres limites (menu, systèmes
-  chiffrés) sont dans son README.
-- Port série seulement : après le passage au noyau, rien n'est dessiné à
-  l'écran et aucune touche n'est lue.
-- Un seul cœur est utilisé (plusieurs : jalon 1.8) ; `init` ne lance
-  encore que les sondes des scénarios (`probes`), sans surveillance ni
-  relance (tâche 4 du jalon 1.7), et l'archive `dist` garde son propre
-  `init`, qui ne lance rien.
+- Vérifié sous QEMU et OVMF. Sur une première machine réelle, le
+  démarrage s'est arrêté après la dernière ligne du chargeur. Le noyau
+  écrit désormais des traces plus tôt. La cause reste à établir. Galet
+  n'est pas signé, ce qui exclut le démarrage avec Secure Boot activé.
+- Un seul cœur exécute des fils. Depuis 0.7.2 les autres démarrent
+  (`smp: <n> cpus online`), puis restent au repos : ni ordonnancement,
+  ni arrêt sur panique, ni invalidation des TLB entre cœurs encore.
+  Le noyau dessine sa console de démarrage,
+  puis cède l'écran à `init`. L'archive ne contient aucun pilote de clavier.
 - Pagination à 5 niveaux et processeur sans NX refusés par Galet
   (`boot: error: unsupported paging mode`, `boot: error: unsupported CPU:
   no NX`).
@@ -477,7 +469,8 @@ donne la version 0.N.0. Les ajouts au noyau demandés par les étapes 2 à 4
   [1.5](docs/plans/2026-12-08-silex-jalon-1.5-processus-ordonnanceur.md),
   [1.6](docs/plans/2026-12-08-silex-jalon-1.6-messages.md),
   [1.7](docs/plans/2026-12-08-silex-jalon-1.7-init.md),
-  [1.8](docs/plans/2026-12-08-silex-jalon-1.8-plusieurs-coeurs.md).
+  [1.8](docs/plans/2026-12-08-silex-jalon-1.8-plusieurs-coeurs.md),
+  [1.9](docs/plans/2026-12-12-basalte-jalon-1.9-pilotes.md).
 - [Journal des versions](CHANGELOG.md).
 
 ## Licence

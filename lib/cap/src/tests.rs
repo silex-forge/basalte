@@ -51,6 +51,9 @@ enum Event {
     Invalidate(u64, u64),
     /// Vecteur rendu à la réserve.
     VectorFreed(u8),
+    ReadPort(u16),
+    WritePort(u16, u8),
+    Line(basalte_apic::ioapic::Line, u8, u32),
 }
 
 impl core::ops::Deref for TestMachine {
@@ -113,6 +116,20 @@ impl Machine for TestMachine {
     }
     fn forget_thread_state(&mut self, area: u64) {
         self.events.push(Event::ThreadState(area));
+    }
+    fn read_port(&mut self, port: u16) -> u8 {
+        self.events.push(Event::ReadPort(port));
+        0xFA
+    }
+    fn write_port(&mut self, port: u16, value: u8) {
+        self.events.push(Event::WritePort(port, value));
+    }
+    fn prepare_line(&mut self, line: basalte_apic::ioapic::Line, vector: u8, apic_id: u32) -> bool {
+        if line.controller == u8::MAX {
+            return false;
+        }
+        self.events.push(Event::Line(line, vector, apic_id));
+        true
     }
     fn free_vector(&mut self, vector: u8) {
         self.events.push(Event::VectorFreed(vector));
@@ -1039,7 +1056,8 @@ fn the_table_is_full_at_32767_handles() {
     let root = k.root();
     let e = k.sys_endpoint_create(&root).unwrap();
     let mut last = Ok(0);
-    let mut n = 9; // indice 1 : soi ; 2 à 8 : réservés ; indice 9 : `e`.
+    let mut n = LAST_BOOT_INDEX + 1; // soi, indices réservés, puis `e`.
+    assert_eq!(e, n);
     while last.is_ok() {
         last = k.sys_handle_duplicate(&root, e, SEND, 0, 0);
         n += 1;
@@ -1072,6 +1090,7 @@ fn random_handle_operations_keep_every_list_consistent() {
         // fil au jalon 1.5) : vivant ou mort, il reste appelant et
         // destination.
         let mut procs = Vec::from([k.root()]);
+        let mut last_memory = Vec::from([0]);
         let mut owned: Vec<u64> = Vec::new();
         let mut seen = [0u32; 12];
         // Fautes de page, tirées à part (la suite des opérations reste).
@@ -1102,7 +1121,7 @@ fn random_handle_operations_keep_every_list_consistent() {
             let mut op = (rng.next() % 12) as usize;
             // Les capacités de départ de la racine restent (sinon plus
             // aucun vecteur ni plage de l'arène après quelques pas).
-            if i == 0 && any & 0x7FFF <= 7 && (op == 2 || op == 3) {
+            if i == 0 && any & 0x7FFF <= LAST_BOOT_INDEX && (op == 2 || op == 3) {
                 op = 0;
             }
             let ok = match op {
@@ -1124,7 +1143,10 @@ fn random_handle_operations_keep_every_list_consistent() {
                     }
                     Err(_) => false,
                 },
-                6 => k.sys_memory_create(p, 1 + rng.next() % 6, 0, 0).is_ok(),
+                6 => k
+                    .sys_memory_create(p, 1 + rng.next() % 6, 0, 0)
+                    .inspect(|&h| last_memory[i] = h)
+                    .is_ok(),
                 7 => {
                     let off = rng.next() % 4;
                     k.sys_memory_derive(p, any, off, pages, rights, rng.next() % 2)
@@ -1136,7 +1158,16 @@ fn random_handle_operations_keep_every_list_consistent() {
                     } else {
                         handle(&k, &mut rng)
                     };
-                    k.sys_memory_map(p, target, any, va, 0, pages, access)
+                    // Une fois sur deux, essayer la dernière mémoire
+                    // créée ici (qui peut avoir été fermée entre-temps).
+                    // Une table riche en autres objets laisse sinon des
+                    // graines sans aucune projection, ni faute servie.
+                    let source = if step % 2 == 0 && last_memory[i] != 0 {
+                        last_memory[i]
+                    } else {
+                        any
+                    };
+                    k.sys_memory_map(p, target, source, va, 0, pages, access)
                         .is_ok()
                 }
                 9 => {
@@ -1183,6 +1214,9 @@ fn random_handle_operations_keep_every_list_consistent() {
             };
             let want = R | (r.next() & (W | X));
             faults.1 += u32::from(k.user_fault(p, at, want).is_ok());
+            if born.is_some() {
+                last_memory.push(0);
+            }
             procs.extend(born);
             // Sous Miri, qui y cherche les comportements indéfinis, les
             // invariants sont vérifiés tous les dix pas et au dernier (le
@@ -1203,7 +1237,7 @@ fn random_handle_operations_keep_every_list_consistent() {
         for h in owned {
             let _ = k.sys_object_destroy(&root, h);
         }
-        for index in 8..k.r(root.0 + P_NEXT_INDEX) {
+        for index in LAST_BOOT_INDEX + 1..k.r(root.0 + P_NEXT_INDEX) {
             let slot = k.slot_of(root.0, index).unwrap();
             if k.r(slot + S_OBJECT) != 0 {
                 k.remove_slot(slot);
@@ -2202,8 +2236,7 @@ fn too_many_exclusions_install_no_device_root() {
     assert_eq!(k.install_device_root(12, []), Err(Error::InvalidArgument));
 }
 
-/// Défaut de 0.4.0 : les indices figés 2 à 8 de la racine (8 : journal
-/// du noyau, 0.6.21) sont réservés. Une capacité absente (arène, racine des périphériques)
+/// Défaut de 0.4.0 : les indices figés 2 à 9 de la racine sont réservés. Une capacité absente (arène, racine des périphériques)
 /// laisse son indice vide pour toujours ; un objet créé ensuite ne s'y
 /// pose jamais ; une capacité se pose à son indice dans n'importe quel
 /// ordre ; une poignée de départ fermée ne rend pas son indice.
@@ -2216,10 +2249,14 @@ fn the_boot_indices_are_reserved_whatever_is_absent_or_closed() {
     let mut made = Vec::new();
     for _ in 0..8 {
         let h = k.sys_endpoint_create(&root).unwrap();
-        assert!(index(h) > 8, "objet dynamique à l'indice {}", index(h));
+        assert!(
+            index(h) > LAST_BOOT_INDEX,
+            "objet dynamique à l'indice {}",
+            index(h)
+        );
         made.push(h);
     }
-    for i in [2, 3, 4, 6, 7, 8] {
+    for i in [2, 3, 4, 6, 7, 8, 9] {
         assert_eq!(k.lookup(&root, i).map(|_| ()), Err(Error::InvalidHandle));
     }
     // Hors d'ordre : la racine des périphériques et l'arène après 5, puis
@@ -2243,15 +2280,21 @@ fn the_boot_indices_are_reserved_whatever_is_absent_or_closed() {
         Err(Error::Busy)
     );
     assert_eq!(
-        k.insert_at(root.0, 9, obj, ObjectType::Endpoint, Rights::SEND)
-            .map(|_| ()),
+        k.insert_at(
+            root.0,
+            LAST_BOOT_INDEX + 1,
+            obj,
+            ObjectType::Endpoint,
+            Rights::SEND
+        )
+        .map(|_| ()),
         Err(Error::InvalidArgument)
     );
     // Fermée, la racine des interruptions ne rend pas son indice.
     k.sys_handle_close(&root, IRQ_ROOT).unwrap();
     for _ in 0..4 {
         let h = k.sys_endpoint_create(&root).unwrap();
-        assert!(index(h) > 7, "indice {} resservi", index(h));
+        assert!(index(h) > LAST_BOOT_INDEX, "indice {} resservi", index(h));
     }
     check(&k, &[&root]);
 }
@@ -4999,6 +5042,82 @@ fn process_kill_takes_the_subtree_and_orphans_go_to_the_grandparent() {
     k.put(root);
 }
 
+/// La règle porte sur le sous-arbre entier et s'applique aussi à la fin
+/// naturelle du dernier fil. Un frère du superviseur reste vivant.
+#[test]
+fn the_death_of_a_supervisor_releases_descendants_before_its_notification() {
+    use basalte_abi::PROCESS_SUPERVISOR;
+    for end in [
+        None,
+        Some(End::Exited(7)),
+        Some(End::Fault {
+            vector: 14,
+            error: 6,
+            address: 0,
+            rip: VA,
+        }),
+    ] {
+        let mut k = kernel(512);
+        let root = k.root();
+        let start = (k.account(&root), k.machine.free_frames());
+        let done = k.sys_notification_create(&root).unwrap();
+        let sibling = k.sys_process_create(&root, 16, 1, 0, 0).unwrap();
+        let a = k
+            .sys_process_create(&root, 200, PROCESS_SUPERVISOR | 1, done, 8)
+            .unwrap();
+        let ap = k.process_of(&root, a).unwrap();
+        assert_eq!(k.r(ap.0 + P_BAND), 1);
+        assert_eq!(
+            k.sys_process_create(&ap, 16, PROCESS_SUPERVISOR, 0, 0),
+            Err(Error::AccessDenied)
+        );
+        assert_eq!(
+            k.sys_process_create(&ap, 16, PROCESS_SUPERVISOR | 4, 0, 0),
+            Err(Error::InvalidArgument)
+        );
+        let b = k.sys_process_create(&ap, 96, 1, 0, 0).unwrap();
+        let bp = k.process_of(&ap, b).unwrap();
+        let c = k.sys_process_create(&bp, 32, 1, 0, 0).unwrap();
+        let cp = k.process_of(&bp, c).unwrap();
+        let entry = spec(VA, VA + 16 * PAGE);
+        let (_, t) = k.sys_thread_create(&root, a, &entry, 64).unwrap();
+        k.sys_process_start(&root, 0, a).unwrap();
+        for (creator, child) in [(&ap, b), (&bp, c)] {
+            let (_, ct) = k.sys_thread_create(creator, child, &entry, 64).unwrap();
+            k.thread_ready(0, ct);
+            k.sys_process_start(creator, 0, child).unwrap();
+        }
+        if let Some(reason) = end {
+            k.thread_process_ends(&t, reason);
+        }
+        assert!(k.thread_finished(t));
+        assert_eq!(k.state(ap.0), PROCESS_DYING);
+        assert_eq!(k.state(bp.0), PROCESS_RUNNING);
+        k.reap(0, 1);
+        assert_eq!(k.state(bp.0), PROCESS_DYING);
+        assert_eq!(k.state(cp.0), PROCESS_RUNNING);
+        settle(&mut k);
+        assert_eq!(k.state(cp.0), PROCESS_DEAD);
+        assert_eq!(k.r(cp.0 + P_CAUSE), CAUSE_KILLED);
+        assert_eq!(k.r(bp.0 + P_CAUSE), CAUSE_KILLED);
+        assert_eq!(k.sys_wait(&root, done, 0), Err(Error::WouldBlock));
+        for proc in [cp, bp, ap] {
+            k.put(proc);
+        }
+        settle(&mut k);
+        assert_eq!(k.sys_wait(&root, done, 0), Ok(Waited::Bits(8)));
+        assert_eq!(status(&mut k, &root, a).0, PROCESS_DEAD);
+        assert_eq!(status(&mut k, &root, sibling).0, PROCESS_CREATED);
+        for h in [sibling, a, done] {
+            k.sys_handle_close(&root, h).unwrap();
+        }
+        settle(&mut k);
+        assert_eq!((k.account(&root), k.machine.free_frames()), start);
+        check(&k, &[&root]);
+        k.put(root);
+    }
+}
+
 /// `process_kill` ne marque que le processus visé : la descente dans le
 /// sous-arbre est faite par son démontage, un enfant par unité, et un
 /// descendant déjà mourant tue encore les siens.
@@ -7011,6 +7130,7 @@ fn interleave_seeds(seeds: &[u64], steps: usize, crowd: bool) -> Exercised {
 
 mod fastpath;
 mod interrupts;
+mod ioports;
 mod messages;
 mod review17;
 mod revoke;

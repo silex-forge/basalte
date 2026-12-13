@@ -79,8 +79,11 @@ pub fn invpcid() -> bool {
 const MSR_ARCH_CAPABILITIES: u32 = 0x10A;
 
 /// Ce que le démarrage a décidé du processeur.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Cpu {
+    pub xcr0: u64,
+    pub stibp: bool,
+    pub l1tf: bool,
     /// Taille de la zone XSAVE pour `xcr0` (`CPUID.(0DH,0):EBX`).
     pub xsave_size: u32,
     /// `CR4.UMIP` levé.
@@ -180,7 +183,7 @@ fn read_cpuid() -> Cpuid {
 /// (`XCR0`) et écrit le gabarit XSAVE. Au tout début du noyau, un cœur,
 /// interruptions masquées, avant la création du premier espace
 /// d'adressage.
-pub fn init() {
+pub fn init(slot: usize) {
     let cpuid = read_cpuid();
     let features = Features::from_cpuid(&cpuid);
     if let Err(refusal) = accept(&features) {
@@ -205,9 +208,11 @@ pub fn init() {
     }
     let kpti = kpti(&cpuid, cr4 & CR4_PCIDE != 0, FORCED);
     let spec = spec(&cpuid);
-    KPTI.store(kpti.on, Ordering::Relaxed);
-    PCID.store(cr4 & CR4_PCIDE != 0, Ordering::Relaxed);
-    INVPCID.store(features.invpcid, Ordering::Relaxed);
+    if slot == 0 {
+        KPTI.store(kpti.on, Ordering::Relaxed);
+        PCID.store(cr4 & CR4_PCIDE != 0, Ordering::Relaxed);
+        INVPCID.store(features.invpcid, Ordering::Relaxed);
+    }
     if spec.spec_ctrl_always() != 0 {
         // SAFETY: `SPEC_CTRL` existe (IBRS amélioré ou `BHI_CTRL` annoncés,
         // `basalte-cpufeat`) ; ses bits ne changent que la spéculation.
@@ -231,6 +236,26 @@ pub fn init() {
     if xsave_class(xsave_size).is_none() {
         panic!("cpu: XSAVE area of {xsave_size} bytes, more than 2048");
     }
+    let actual = Cpu {
+        xcr0,
+        stibp: cpuid.leaf7_edx & (1 << 27) != 0
+            || matches!(cpuid.vendor, Vendor::Amd | Vendor::Hygon)
+                && cpuid.ext8_ebx & (1 << 15) != 0,
+        l1tf: cpuid.vendor == Vendor::Intel && cpuid.arch_capabilities & 1 == 0,
+        xsave_size,
+        umip: features.umip,
+        rdrand: features.rdrand,
+        xsaveopt: features.xsaveopt,
+        kpti,
+        spec,
+    };
+    if slot != 0 {
+        if actual != get() || pcid_on() != (cr4 & CR4_PCIDE != 0) || invpcid() != features.invpcid {
+            panic!("smp: cpu {slot} differs in speculation features");
+        }
+        apply_stibp();
+        return;
+    }
     let mxcsr: u32 = 0x1F80;
     let area = TEMPLATE.0.get().cast::<u8>();
     // SAFETY: `fninit` remet l'unité x87 dans son état initial ;
@@ -251,14 +276,23 @@ pub fn init() {
             options(nostack),
         );
     }
-    *CPU.lock() = Some(Cpu {
-        xsave_size,
-        umip: features.umip,
-        rdrand: features.rdrand,
-        xsaveopt: features.xsaveopt,
-        kpti,
-        spec,
-    });
+    *CPU.lock() = Some(actual);
+}
+
+/// STIBP doit rester levé aussi en anneau 3, y compris si IBRS
+/// classique change à chaque entrée et sortie.
+pub fn apply_stibp() {
+    if crate::smp::stibp() != 0 {
+        let c = get();
+        assert!(c.stibp);
+        // SAFETY: STIBP annoncé, autres bits issus du même verdict.
+        unsafe {
+            cpu::wrmsr(
+                MSR_SPEC_CTRL,
+                c.spec.spec_ctrl_always() | crate::smp::stibp(),
+            )
+        };
+    }
 }
 
 /// Gabarit de la zone XSAVE d'un nouveau fil (`Cpu::xsave_size` octets
@@ -274,7 +308,7 @@ pub fn report() {
     let umip = if c.umip { " umip" } else { "" };
     println!("cpu: smep smap{umip}, xsave {} bytes", c.xsave_size);
     println!("cpu: {}", c.kpti);
-    println!("spec: {}", c.spec);
+    println!("spec: {}, stibp {}", c.spec, crate::smp::stibp_status());
     if c.kpti.on {
         println!(
             "kpti: user view holds {} kernel pages, all in the entry area",

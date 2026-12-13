@@ -337,6 +337,14 @@ du noyau, toujours dans l'ordre.
 
 ## Tâches
 
+**État (0.7.2) :** tâches 1 et 2 faites, sauf les contraintes d'ordre
+de `xtask`, reportées à la tâche 4 : tant que les autres cœurs
+n'exécutent aucun fil, l'ordre des lignes reste total. Écarts au plan :
+le jalon 1.9 ayant pris 0.7.1, les tâches 1 et 2 sont livrées ensemble
+en 0.7.2 ; les frères SMT sont aussi laissés éteints sans `STIBP` hors
+IBRS amélioré (`smt off: stibp`) ; le cœur de démarrage garde sa pile
+de départ. Tâches 3 à 8 à faire.
+
 1. `basalte-smp`, `basalte-acpi` (processeurs) ; `KERNEL` en verrou à
    tickets ; modèles du verrou.
 2. Code d'entrée en mémoire basse, séquence INIT-SIPI-SIPI parallèle,

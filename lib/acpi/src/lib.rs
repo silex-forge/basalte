@@ -142,6 +142,51 @@ pub struct TableRange {
     pub len: u64,
 }
 
+/// Lignes du bus ISA. La MADT ne redirige que ces sources (ACPI 6.5,
+/// §5.2.12.5, tables 5.25 et 5.26).
+pub const ISA_LINES: usize = 16;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct IsaRoute {
+    pub gsi: u32,
+    pub active_low: bool,
+    pub level: bool,
+}
+
+impl IsaRoute {
+    /// Sans indication contraire, la ligne ISA n arrive sur GSI n,
+    /// active au niveau haut et déclenchée sur front.
+    fn identity(irq: usize) -> Self {
+        Self {
+            gsi: irq as u32,
+            active_low: false,
+            level: false,
+        }
+    }
+
+    fn from_entry(entry: [u8; 10]) -> Option<(usize, Self)> {
+        let source = usize::from(entry[3]);
+        let flags = u16::from_le_bytes([entry[8], entry[9]]);
+        let polarity = flags & 3;
+        let trigger = flags >> 2 & 3;
+        if entry[2] != 0 || source >= ISA_LINES || flags & !15 != 0 || polarity == 2 || trigger == 2
+        {
+            return None;
+        }
+        Some((
+            source,
+            Self {
+                gsi: u32_at(&entry, 4),
+                active_low: polarity == 3,
+                level: trigger == 3,
+            },
+        ))
+    }
+}
+
+/// Un bit par cœur dans un masque de placement.
+pub const MAX_PROCESSORS: usize = 64;
+
 /// Ce que le noyau tire de la MADT.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Madt {
@@ -157,6 +202,11 @@ pub struct Madt {
     /// par les deux structures compte deux fois : la réserve du noyau
     /// qu'on en tire n'est que plus large.
     pub processors: u32,
+    /// Identifiants physiques distincts des processeurs démarrables.
+    /// Les entrées tronquées comptent pour la réserve, jamais pour un IPI.
+    apic_ids: [u32; MAX_PROCESSORS],
+    apic_count: usize,
+    pub excess_processors: u32,
     /// IOAPIC déclarés (structures de type 1), dans l'ordre de la table ;
     /// seuls les `ioapic_count` premiers comptent.
     pub ioapic_list: [IoApic; MAX_IOAPICS],
@@ -164,9 +214,57 @@ pub struct Madt {
     /// Vrai si la MADT déclarait plus de [`MAX_IOAPICS`] IOAPIC : les
     /// suivants ne sont ni connus ni masqués.
     pub ioapics_dropped: bool,
+    /// Correspondance ISA → entrée globale, compte tenu des structures
+    /// de type 2 (Interrupt Source Override).
+    pub isa: [IsaRoute; ISA_LINES],
 }
 
 impl Madt {
+    /// Identifiants APIC, dans l'ordre de la MADT. Les destinations de
+    /// diffusion ne désignent jamais un processeur.
+    pub fn apic_ids(&self) -> &[u32] {
+        &self.apic_ids[..self.apic_count]
+    }
+
+    fn add_processor(&mut self, id: u32) {
+        if id == u32::MAX || self.apic_ids().contains(&id) {
+            return;
+        }
+        if self.apic_count < MAX_PROCESSORS {
+            self.apic_ids[self.apic_count] = id;
+            self.apic_count += 1;
+        } else {
+            self.excess_processors = self.excess_processors.saturating_add(1);
+        }
+    }
+
+    /// Contrôleur et broche d'une entrée globale. Les nombres de broches
+    /// se lisent sur le matériel, dans l'ordre des IOAPIC de la MADT.
+    /// Une table incomplète ou ambiguë ne permet aucune attribution.
+    pub fn ioapic_pin(&self, gsi: u32, pins: &[u32]) -> Option<(usize, u8)> {
+        if self.ioapics_dropped || pins.len() != self.ioapic_count {
+            return None;
+        }
+        let mut found = None;
+        for (i, (io, &count)) in self.ioapics().iter().zip(pins).enumerate() {
+            if self.ioapics()[..i]
+                .iter()
+                .any(|other| other.address == io.address)
+            {
+                return None;
+            }
+            if let Some(pin) = gsi.checked_sub(io.gsi_base)
+                && pin < count
+            {
+                if found.is_some() {
+                    return None;
+                }
+                found = Some((i, u8::try_from(pin).ok()?));
+            }
+        }
+        found
+    }
+
     /// IOAPIC déclarés.
     pub fn ioapics(&self) -> &[IoApic] {
         &self.ioapic_list[..self.ioapic_count]
@@ -508,10 +606,15 @@ fn read_madt(mem: &mut impl PhysicalMemory, addr: u64, len: u64) -> Result<Madt,
         local_apic_address: u64::from(u32_at(&fixed, 0)),
         pcat_compat: u32_at(&fixed, 4) & 1 != 0,
         processors: 0,
+        apic_ids: [0; MAX_PROCESSORS],
+        apic_count: 0,
+        excess_processors: 0,
         ioapic_list: [IoApic::default(); MAX_IOAPICS],
         ioapic_count: 0,
         ioapics_dropped: false,
+        isa: core::array::from_fn(IsaRoute::identity),
     };
+    let mut sources = 0u16;
     let mut overridden = false;
     let mut offset = MADT_FIXED_LENGTH;
     while offset < len {
@@ -532,6 +635,18 @@ fn read_madt(mem: &mut impl PhysicalMemory, addr: u64, len: u64) -> Result<Madt,
             madt.local_apic_address = u64_at(&entry, 4);
             overridden = true;
         }
+        if kind == 2 {
+            if entry_len != 10 {
+                return Err(bad);
+            }
+            let entry = read_array(mem, addr + offset)?;
+            let (source, route) = IsaRoute::from_entry(entry).ok_or(bad)?;
+            if sources & (1 << source) != 0 {
+                return Err(bad);
+            }
+            sources |= 1 << source;
+            madt.isa[source] = route;
+        }
         if kind == IO_APIC {
             // Plus courte que ses champs : refusée (un IOAPIC qu'on ne sait
             // pas lire ne peut pas être masqué). Plus longue : ses champs
@@ -542,7 +657,8 @@ fn read_madt(mem: &mut impl PhysicalMemory, addr: u64, len: u64) -> Result<Madt,
             }
             let entry: [u8; IO_APIC_LENGTH as usize] = read_array(mem, addr + offset)?;
             let address = u64::from(u32_at(&entry, 4));
-            if address % PAGE_SIZE + IO_APIC_REGISTERS_END > PAGE_SIZE {
+            if !address.is_multiple_of(4) || address % PAGE_SIZE + IO_APIC_REGISTERS_END > PAGE_SIZE
+            {
                 return Err(bad);
             }
             if madt.ioapic_count < MAX_IOAPICS {
@@ -571,6 +687,21 @@ fn read_madt(mem: &mut impl PhysicalMemory, addr: u64, len: u64) -> Result<Madt,
                 };
                 if present {
                     madt.processors = madt.processors.saturating_add(1);
+                    match (kind, entry_len) {
+                        (0, 8..) => {
+                            let [id] = read_array(mem, addr + offset + 3)?;
+                            if id != u8::MAX {
+                                madt.add_processor(u32::from(id));
+                            }
+                        }
+                        (9, 16..) => {
+                            madt.add_processor(u32::from_le_bytes(read_array(
+                                mem,
+                                addr + offset + 4,
+                            )?));
+                        }
+                        _ => {}
+                    }
                 }
             }
         }

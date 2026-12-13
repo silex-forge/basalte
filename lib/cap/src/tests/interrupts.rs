@@ -496,3 +496,93 @@ fn a_vector_outside_the_reserve_is_never_bound() {
         assert_eq!(k.sys_interrupt_bind(&root, irq, n, 1), Ok(honest as u8));
     }
 }
+
+#[test]
+fn isa_lines_are_exclusive_by_pin_and_released_by_the_last_handle() {
+    use basalte_apic::ioapic::Line;
+    let mut k = kernel(256);
+    let root = k.root();
+    k.install_interrupt_root(33, 35, 7).unwrap();
+    let mut lines = core::array::from_fn(|irq| {
+        Some(Line {
+            controller: 0,
+            pin: irq as u8,
+            active_low: false,
+            level: false,
+        })
+    });
+    lines[0] = lines[2];
+    lines[7] = lines[0];
+    lines[3] = Some(Line {
+        active_low: true,
+        ..lines[1].unwrap()
+    });
+    lines[4] = None;
+    lines[5] = Some(Line {
+        controller: u8::MAX,
+        ..lines[1].unwrap()
+    });
+    k.install_isa_lines(lines).unwrap();
+    let read = k.sys_handle_duplicate(&root, IRQ_ROOT, READ, 0, 0).unwrap();
+    assert_eq!(
+        k.sys_interrupt_create_line(&root, read, 1),
+        Err(Error::AccessDenied)
+    );
+    for (irq, error) in [
+        (16, Error::InvalidArgument),
+        (u64::MAX, Error::InvalidArgument),
+        (0, Error::AccessDenied),
+        (2, Error::AccessDenied),
+        (7, Error::AccessDenied),
+        (4, Error::NotSupported),
+        (5, Error::NotSupported),
+    ] {
+        assert_eq!(
+            k.sys_interrupt_create_line(&root, IRQ_ROOT, irq),
+            Err(error)
+        );
+    }
+    let h = k.sys_interrupt_create_line(&root, IRQ_ROOT, 1).unwrap();
+    assert!(
+        k.machine
+            .events
+            .contains(&Event::Line(lines[1].unwrap(), 33, 7))
+    );
+    assert_eq!(k.install_isa_lines(lines), Err(Error::Busy));
+    assert_eq!(
+        k.sys_interrupt_msi_message(&root, h),
+        Err(Error::InvalidArgument)
+    );
+    assert_eq!(
+        k.sys_interrupt_create_line(&root, h, 12),
+        Err(Error::InvalidArgument)
+    );
+    assert_eq!(k.sys_interrupt_ack(&root, h), Err(Error::BadState));
+    let n = k.sys_notification_create(&root).unwrap();
+    let copy = k.sys_handle_duplicate(&root, h, RECEIVE, 0, 0).unwrap();
+    assert_eq!(k.sys_interrupt_bind(&root, copy, n, 8), Ok(33));
+    k.sys_handle_close(&root, h).unwrap();
+    for alias in [1, 3] {
+        assert_eq!(
+            k.sys_interrupt_create_line(&root, IRQ_ROOT, alias),
+            Err(Error::Busy)
+        );
+    }
+    k.interrupt_fired(0, 33);
+    assert_eq!(k.sys_wait(&root, n, 0), Ok(Waited::Bits(8)));
+    assert_eq!(k.sys_interrupt_ack(&root, copy), Ok(33));
+    let mouse = k.sys_interrupt_create_line(&root, IRQ_ROOT, 12).unwrap();
+    assert_eq!(k.allocated_lines, (1 << 1) | (1 << 12));
+    k.sys_handle_close(&root, copy).unwrap();
+    assert!(k.machine.events.contains(&Event::VectorFreed(33)));
+    k.interrupt_fired(0, 33);
+    assert_eq!(k.sys_wait(&root, n, 0), Err(Error::WouldBlock));
+    let again = k.sys_interrupt_create_line(&root, IRQ_ROOT, 3).unwrap();
+    k.sys_object_destroy(&root, again).unwrap();
+    for h in [mouse, read, n] {
+        k.sys_handle_close(&root, h).unwrap();
+    }
+    settle(&mut k);
+    assert_eq!(k.allocated_lines, 0);
+    check(&k, &[&root]);
+}

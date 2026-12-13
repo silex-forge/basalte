@@ -19,6 +19,10 @@ bench = false
 # Noyau de test : impliquée par chaque fonctionnalité ci-dessous ; pose la
 # marque `BASALTE-TEST-BUILD` que `cargo xtask dist` refuse.
 test-build = []
+# Scénarios de démarrage des autres cœurs et de choix des frères SMT.
+selftest-no-low-memory = ["test-build"]
+test-spec-affected = ["test-build"]
+test-spec-immune = ["test-build"]
 # Panique volontaire juste après la bannière (scénario de test `panic`).
 selftest-panic = ["test-build"]
 # Lecture volontaire à l'adresse 0x1000 après le retrait de la moitié basse
@@ -170,6 +174,7 @@ basalte-memobj = { path = "../lib/memobj" }
 basalte-paging = { path = "../lib/paging" }
 basalte-quota = { path = "../lib/quota" }
 basalte-sched = { path = "../lib/sched" }
+basalte-smp = { path = "../lib/smp" }
 basalte-trap = { path = "../lib/trap" }
 basalte-uspace = { path = "../lib/uspace" }
 basalte-tsc = { path = "../lib/tsc" }

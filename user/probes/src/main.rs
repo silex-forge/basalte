@@ -31,9 +31,9 @@ use basalte_sys::{
     interrupt_trigger_at_rest, interrupt_trigger_stuck, interrupt_trigger_vector, memory_create,
     memory_derive, memory_map, memory_physical, memory_protect, memory_unmap, message_info,
     notification_bind, notification_create, notify, object_destroy, process_create, process_exit,
-    process_grant, process_kill, process_set_budget, process_start, process_status, reply, syscall,
-    system_direct_switches, system_interrupt_counts, system_interrupt_strays, system_stats,
-    thread_create, thread_exit, thread_set_tls, thread_yield, wait,
+    process_fault, process_grant, process_kill, process_set_budget, process_start, process_status,
+    reply, syscall, system_direct_switches, system_interrupt_counts, system_interrupt_strays,
+    system_stats, thread_create, thread_exit, thread_set_tls, thread_yield, wait,
 };
 use basalte_sys::{call, receive, reply_receive};
 
@@ -417,6 +417,8 @@ global_asm!(
     ".globl basalte_probe_null",
     "basalte_probe_null:",
     "xor eax, eax",
+    ".globl basalte_faulting_load",
+    "basalte_faulting_load:",
     "mov rax, [rax]",
     "ud2",
     // Pile qui déborde : empile sans fin jusqu'à la page sous la pile.
@@ -485,6 +487,7 @@ unsafe extern "C" {
     static basalte_probes_start: u8;
     static basalte_probes_end: u8;
     fn basalte_probe_null();
+    static basalte_faulting_load: u8;
     fn basalte_probe_overflow();
     fn basalte_probe_kernel();
     fn basalte_probe_ac();
@@ -1584,6 +1587,24 @@ fn run_probe(code: u64, entry: u64) -> (u64, u64) {
     let deadline = clock_now(0).unwrap_or(0) + 2_000_000_000;
     if wait(ended, deadline) != Ok(PROBE_END) {
         fail(b"fault: FAILED (probe never ended)\n");
+    }
+    if entry == basalte_probe_null as *const () as u64 {
+        // K4 : un accès à zéro par une instruction d'adresse connue.
+        // Intervertir l'adresse de la faute et celle du code doit se voir.
+        let offset = core::ptr::addr_of!(basalte_faulting_load) as u64
+            - core::ptr::addr_of!(basalte_probes_start) as u64;
+        let f = process_fault(child).unwrap_or_else(|_| fail(b"fault: FAILED (page 1)\n"));
+        if (f.state, f.address, f.rip) != (page_fault(4), 0, PROBE_CODE_VA + offset) {
+            fail(b"fault: FAILED (faulting instruction)\n");
+        }
+        for page in [2, 1 << 32, u64::MAX] {
+            if syscall(Syscall::ProcessStatus, [child, page, 0, 0, 0, 0]).result()
+                != Err(Error::InvalidArgument)
+            {
+                fail(b"fault: FAILED (unknown status page)\n");
+            }
+        }
+        say(b"fault: exact instruction checked, unknown status pages refused\n");
     }
     end_probe(child, stack, ended)
 }

@@ -36,6 +36,7 @@ mod physmap;
 mod port;
 mod screen;
 mod selftest;
+mod smp;
 mod sync;
 mod takeover;
 mod timer;
@@ -105,7 +106,7 @@ pub extern "sysv64" fn _start(boot_info: *const BootInfo) -> ! {
     if cfg!(feature = "selftest-panic") {
         panic!("selftest");
     }
-    features::init();
+    features::init(0);
     println!("start: reading the boot contract");
     let boot_info = validated_boot_info(boot_info);
     diagnostic::init(boot_info.is_diagnostic());
@@ -183,7 +184,9 @@ pub extern "sysv64" fn _start(boot_info: *const BootInfo) -> ! {
     #[cfg(feature = "selftest-heap-guard")]
     selftest::heap_guard();
     trap::init_ist_stacks();
-    entry::init();
+    let acpi = apic::tables(boot_info.rsdp);
+    let plan = smp::plan(&acpi.madt, regions);
+    entry::init(plan.cpus());
     trap::self_test();
     println!("traps: ok");
     #[cfg(feature = "selftest-page-fault")]
@@ -195,7 +198,7 @@ pub extern "sysv64" fn _start(boot_info: *const BootInfo) -> ! {
     #[cfg(feature = "selftest-early-vector-32")]
     selftest::early_vector_32();
     apic::mask_pic();
-    let (mode, acpi) = apic::init(boot_info.rsdp);
+    let mode = apic::init(&acpi);
     apic::check_tables_kept(regions);
     apic::enumerate_tables(boot_info.rsdp, regions);
     let io = apic::mask_ioapics(&acpi.madt, regions);
@@ -222,8 +225,15 @@ pub extern "sysv64" fn _start(boot_info: *const BootInfo) -> ! {
     #[cfg(feature = "selftest-tick-wall")]
     selftest::tick_wall();
     apic::enable_write_combining();
+    smp::start(plan, tsc_hz, tick_count);
     let map_complete = !boot_info.is_truncated() && !boot_info.unmapped_regions_reserved();
-    objects::init(regions, &acpi, map_complete, boot_info.framebuffer);
+    objects::init(
+        regions,
+        &acpi,
+        io.lines,
+        map_complete,
+        boot_info.framebuffer,
+    );
     objects::self_test();
     objects::seal_self_test();
     println!("caps: ok");

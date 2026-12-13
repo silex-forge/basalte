@@ -7,7 +7,7 @@
 //! que ses décisions. Conception d'ensemble, 4.2 et 4.4.
 
 use basalte_abi::{INIT_INTERRUPT_ROOT, ObjectType, Rights, SYSTEM_STATS_SCHED};
-use basalte_apic::{msi_address, msi_data};
+use basalte_apic::{ioapic::Line, msi_address, msi_data};
 
 use crate::layout::*;
 use crate::{Error, Kernel, Machine, ProcessRef};
@@ -78,14 +78,85 @@ impl<M: Machine> Kernel<M> {
         if self.kind(cap.object) != KIND_INTERRUPT_ROOT || cpu != 0 {
             return Err(Error::InvalidArgument);
         }
+        self.allocate_interrupt(caller, cpu, None)
+    }
+
+    /// Correspondance immuable de la MADT et des versions des IOAPIC.
+    pub fn install_isa_lines(&mut self, lines: [Option<Line>; 16]) -> Result<(), Error> {
+        if self.allocated_lines != 0 {
+            return Err(Error::Busy);
+        }
+        self.isa_lines = lines;
+        Ok(())
+    }
+
+    /// `interrupt_create_line(racine, irq)` (64). Réserve la broche et
+    /// son vecteur ensemble. Ni la minuterie ni la cascade des PIC ne
+    /// sont attribuables, même par un autre numéro ISA.
+    pub fn sys_interrupt_create_line(
+        &mut self,
+        caller: &ProcessRef,
+        root: u64,
+        irq: u64,
+    ) -> Result<u64, Error> {
+        let caller = self.live(caller)?;
+        let cap = self.find_as(caller, root, ObjectType::Interrupt, Rights::MANAGE)?;
+        if self.kind(cap.object) != KIND_INTERRUPT_ROOT {
+            return Err(Error::InvalidArgument);
+        }
+        let irq = self
+            .machine
+            .clamp(irq as usize, self.isa_lines.len())
+            .ok_or(Error::InvalidArgument)?;
+        if matches!(irq, 0 | 2) {
+            return Err(Error::AccessDenied);
+        }
+        let line = self.isa_lines[irq].ok_or(Error::NotSupported)?;
+        for (i, alias) in self.isa_lines.iter().enumerate() {
+            if alias.is_some_and(|other| other.same_pin(line)) {
+                if matches!(i, 0 | 2) {
+                    return Err(Error::AccessDenied);
+                }
+                if self.allocated_lines & (1 << i) != 0 {
+                    return Err(Error::Busy);
+                }
+            }
+        }
+        if self.apic_id >= 255 {
+            return Err(Error::NotSupported);
+        }
+        self.allocate_interrupt(caller, 0, Some((irq, line)))
+    }
+
+    fn allocate_interrupt(
+        &mut self,
+        caller: u64,
+        cpu: u64,
+        line: Option<(usize, Line)>,
+    ) -> Result<u64, Error> {
         let v = (0..=255u8)
             .map(|i| self.next_vector.wrapping_add(i))
             .find(|&v| self.vectors[usize::from(v / 64)] & 1 << (v % 64) == 0)
             .ok_or(Error::Exhausted)?;
-        let obj = self.new_object(caller, I_SIZE, ObjectType::Interrupt, 0)?;
+        let kind = if line.is_some() {
+            KIND_INTERRUPT_LINE
+        } else {
+            0
+        };
+        let obj = self.new_object(caller, I_SIZE, ObjectType::Interrupt, kind)?;
+        let mut word = u64::from(v) | cpu << 8;
+        if let Some((irq, route)) = line {
+            if !self.machine.prepare_line(route, v, self.apic_id) {
+                self.free_record(obj);
+                return Err(Error::NotSupported);
+            }
+            self.allocated_lines |= 1 << irq;
+            word |= (irq as u64) << 16;
+        }
         self.vectors[usize::from(v / 64)] |= 1 << (v % 64);
         self.next_vector = v.wrapping_add(1);
-        self.w(obj + I_VECTOR, u64::from(v) | cpu << 8);
+        self.w(obj + I_VECTOR, word);
+        // Une table pleine passe par end_interrupt, qui rend aussi la broche.
         self.handle_for(caller, obj, ObjectType::Interrupt)
     }
 
@@ -123,7 +194,7 @@ impl<M: Machine> Kernel<M> {
     ) -> Result<(u64, u64), Error> {
         let caller = self.live(caller)?;
         let cap = self.find_as(caller, irq, ObjectType::Interrupt, Rights::MANAGE)?;
-        if self.kind(cap.object) == KIND_INTERRUPT_ROOT {
+        if self.kind(cap.object) != 0 {
             return Err(Error::InvalidArgument);
         }
         let address = msi_address(self.apic_id).ok_or(Error::NotSupported)?;
@@ -194,7 +265,7 @@ impl<M: Machine> Kernel<M> {
         let i = self
             .find_as(caller, irq, ObjectType::Interrupt, Rights::MANAGE)?
             .object;
-        if self.kind(i) == KIND_INTERRUPT_ROOT {
+        if self.kind(i) != 0 {
             return Err(Error::InvalidArgument);
         }
         Ok(self.r(i + I_VECTOR) as u8)
@@ -219,7 +290,11 @@ impl<M: Machine> Kernel<M> {
     pub(crate) fn end_interrupt(&mut self, obj: u64) {
         let n = self.r(obj + I_NOTIF);
         if self.kind(obj) != KIND_INTERRUPT_ROOT {
-            let v = self.r(obj + I_VECTOR) & 0xFF;
+            let word = self.r(obj + I_VECTOR);
+            let v = word & 0xFF;
+            if self.kind(obj) == KIND_INTERRUPT_LINE {
+                self.allocated_lines &= !(1 << ((word >> 16) & 15));
+            }
             self.vectors[(v / 64) as usize] &= !(1 << (v % 64));
             if self.bound_vectors[(v % 256) as usize] == obj {
                 self.bound_vectors[(v % 256) as usize] = 0;

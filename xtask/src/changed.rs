@@ -15,19 +15,22 @@ pub const USER_INIT: &str = "basalte-init";
 pub const USER_PROBES: &str = "basalte-probes";
 /// Services `ping` et `pong` (scénarios `services` et `restart-limit`).
 pub const USER_PINGPONG: &str = "basalte-pingpong";
-/// `init` de l'archive `dist`, dans son image de démarrage.
-pub const USER_DIST_INIT: &str = "basalte-dist-init";
+/// Sondes des ports et du clavier.
+pub const USER_DRIVERS: &str = "basalte-drivers";
+/// Service d'état de l'archive `dist`.
+pub const USER_STATUS: &str = "basalte-status";
 /// Paquet de l'outillage (le banc de test QEMU compris).
 pub const XTASK: &str = "xtask";
 
 /// Dossiers des crates de l'espace de travail hors `lib/*`.
-const BINARY_DIRS: [&str; 7] = [
+const BINARY_DIRS: [&str; 8] = [
     "kernel",
     "user/sys",
     "user/init",
     "user/probes",
     "user/pingpong",
-    "user/dist-init",
+    "user/status",
+    "user/drivers",
     "xtask",
 ];
 
@@ -211,7 +214,8 @@ pub fn plan(changed: &[String], members: &[Member]) -> Plan {
             USER_INIT,
             USER_PROBES,
             USER_PINGPONG,
-            USER_DIST_INIT,
+            USER_STATUS,
+            USER_DRIVERS,
         ]
         .iter()
         .any(|n| is_touched(n)),
@@ -224,7 +228,8 @@ pub fn plan(changed: &[String], members: &[Member]) -> Plan {
                 USER_INIT,
                 USER_PROBES,
                 USER_PINGPONG,
-                USER_DIST_INIT,
+                USER_STATUS,
+                USER_DRIVERS,
                 XTASK,
             ]
             .iter()

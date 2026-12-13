@@ -591,7 +591,9 @@ fn processors_enabled_or_online_capable_are_counted() {
             ),
         ),
     );
-    assert_eq!(walk(&mut mem, RSDP_ADDR).unwrap().madt.processors, 3);
+    let m = walk(&mut mem, RSDP_ADDR).unwrap().madt;
+    assert_eq!(m.processors, 3);
+    assert_eq!(m.apic_ids(), &[0, 2, 300]);
 }
 
 /// Défaut de 0.4.0 : une structure de processeur d'une longueur
@@ -620,7 +622,9 @@ fn a_processor_structure_of_a_non_standard_length_is_skipped_by_its_length() {
             ),
         ),
     );
-    assert_eq!(walk(&mut mem, RSDP_ADDR).unwrap().madt.processors, 3);
+    let m = walk(&mut mem, RSDP_ADDR).unwrap().madt;
+    assert_eq!(m.processors, 3);
+    assert_eq!(m.apic_ids(), &[0]);
 }
 
 /// Structure « I/O APIC » (type 1, 12 octets ; ACPI 6.5, table 5.24).
@@ -1382,4 +1386,85 @@ fn a_reset_register_that_cannot_be_used_is_none_never_an_error() {
     let mut mem = machine();
     replace(&mut mem, XSDT_ADDR, xsdt(&[MADT_ADDR]));
     assert_eq!(walk(&mut mem, RSDP_ADDR).unwrap().reset, None);
+}
+
+fn iso(source: u8, gsi: u32, flags: u16) -> [u8; 10] {
+    let mut entry = [2, 10, 0, source, 0, 0, 0, 0, 0, 0];
+    entry[4..8].copy_from_slice(&gsi.to_le_bytes());
+    entry[8..].copy_from_slice(&flags.to_le_bytes());
+    entry
+}
+
+#[test]
+fn isa_overrides_preserve_defaults_and_resolve_the_right_controller() {
+    let a = io_apic(0, 0xfec0_0000, 0);
+    let b = io_apic(1, 0xfec0_1000, 24);
+    let mut mem = with_madt_entries(&[&iso(0, 2, 0), &a, &iso(1, 25, 15), &b, &iso(12, 12, 5)]);
+    let m = walk(&mut mem, RSDP_ADDR).unwrap().madt;
+    for (irq, route) in m.isa.iter().enumerate() {
+        let gsi = match irq {
+            0 => 2,
+            1 => 25,
+            _ => irq as u32,
+        };
+        assert_eq!(
+            *route,
+            IsaRoute {
+                gsi,
+                active_low: irq == 1,
+                level: irq == 1
+            }
+        );
+    }
+    assert_eq!(m.ioapic_pin(m.isa[1].gsi, &[24, 8]), Some((1, 1)));
+    assert_eq!(m.ioapic_pin(23, &[24, 8]), Some((0, 23)));
+    assert_eq!(m.ioapic_pin(32, &[24, 8]), None);
+    assert_eq!(m.ioapic_pin(24, &[25, 8]), None);
+    assert_eq!(m.ioapic_pin(20, &[24]), None);
+    let mut mem = with_madt_entries(&[&a, &a]);
+    let m = walk(&mut mem, RSDP_ADDR).unwrap().madt;
+    assert_eq!(m.ioapic_pin(2, &[24, 24]), None);
+}
+
+#[test]
+fn isa_overrides_reject_ambiguous_sources_reserved_flags_and_bad_sizes() {
+    let bad = |entries: &[&[u8]], offset| {
+        assert_eq!(
+            walk(&mut with_madt_entries(entries), RSDP_ADDR),
+            Err(AcpiError::BadMadtEntry { offset })
+        );
+    };
+    let mut bus = iso(1, 25, 0);
+    bus[2] = 1;
+    bad(&[&bus], 44);
+    bad(&[&iso(16, 0, 0)], 44);
+    bad(&[&[2, 2]], 44);
+    bad(&[&iso(1, 25, 0), &iso(1, 26, 0)], 54);
+    bad(&[&io_apic(0, 0xfec0_0001, 0)], 44);
+    for f in [2, 8, 10, 16, 0x8000] {
+        bad(&[&iso(12, 12, f)], 44);
+    }
+    for flags in [0, 1, 3, 4, 5, 7, 12, 13, 15] {
+        let mut mem = with_madt_entries(&[&iso(1, u32::MAX, flags)]);
+        let route = walk(&mut mem, RSDP_ADDR).unwrap().madt.isa[1];
+        assert_eq!(route.active_low, flags & 3 == 3);
+        assert_eq!(route.level, flags & 12 == 12);
+        assert_eq!(route.gsi, u32::MAX);
+    }
+}
+
+#[test]
+fn the_smp_list_deduplicates_both_kinds_and_never_uses_a_broadcast_address() {
+    let broadcast = [0u8, 8, 1, 255, 1, 0, 0, 0];
+    let entries: Vec<Vec<u8>> = (0..67).map(|id| local_x2apic(id, 1)).collect();
+    let mut list = vec![LOCAL_APIC.as_slice(), &broadcast];
+    let all = local_x2apic(u32::MAX, 1);
+    list.push(&all);
+    list.extend(entries.iter().map(Vec::as_slice));
+    let mut mem = with_madt_entries(&list);
+    let m = walk(&mut mem, RSDP_ADDR).unwrap().madt;
+    assert_eq!(m.apic_ids().len(), MAX_PROCESSORS);
+    assert!(m.apic_ids().iter().copied().eq(0..64));
+    assert_eq!(m.excess_processors, 3);
+    assert_eq!(m.processors, 70);
 }

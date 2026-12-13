@@ -246,6 +246,8 @@ fn privileged_kinds_are_refused_to_the_app_band() {
         "framebuffer",
         "boot-image",
         "kernel-log",
+        "ports:0x60+1",
+        "irq:1",
     ] {
         let text = boot_with(
             "caps = [receive]",
@@ -339,6 +341,11 @@ restart = 3/1m
 ";
     let m = build(text).unwrap();
     assert_eq!(m.start_caps_needed(m.restartable()), 1 << 8 | 1 << 6);
+    // Le rôle de vérification impose de finir dès le premier échec.
+    let m = build(&format!("{text}role = check\n")).unwrap();
+    assert_eq!(m.checks(), 1);
+    assert_eq!(m.restartable(), 0);
+    assert_eq!(m.start_caps_needed(m.restartable()), 0);
 }
 
 #[test]
@@ -720,5 +727,58 @@ mod start {
         let messages = 0x10_0000_0000;
         let stack_top = messages + (2 + 64) * 4096;
         assert_eq!(start_block_address(messages), stack_top + 4096);
+    }
+}
+
+#[test]
+fn drivers_receive_bounded_ports_and_lines_in_the_declared_order() {
+    let with = |s| {
+        build(&boot_with(
+            "caps = [receive]",
+            &format!("caps = [receive, {s}]"),
+        ))
+    };
+    let m = with("ports:0x60+1, ports:100+0x1, irq:1, irq:12, ports:65535+1").unwrap();
+    assert_eq!(
+        m.services()[0].caps(),
+        &[
+            Cap::Receive,
+            Cap::Ports(96, 1),
+            Cap::Ports(100, 1),
+            Cap::Irq(1),
+            Cap::Irq(12),
+            Cap::Ports(65535, 1)
+        ]
+    );
+    assert_eq!(
+        m.start_caps_needed(m.restartable()),
+        1 << 5 | 1 << 6 | 1 << 9
+    );
+    let mut b = [0; MAX_BYTES];
+    let len = m.write(&mut b).unwrap();
+    assert_eq!(Manifest::read(&b[..len]), Ok(m));
+    let ports = HEADER_BYTES + 96 + 8;
+    let irq = ports + 16;
+    for (offset, value) in [(ports + 1, 1), (ports + 6, 0), (irq + 1, 2), (irq + 4, 1)] {
+        let mut bad = b;
+        bad[offset] = value;
+        assert_eq!(Manifest::read(&bad[..len]), Err(BuildError::Malformed));
+    }
+    for bad in [
+        "irq:0",
+        "irq:2",
+        "irq:16",
+        "irq:257",
+        "irq:-1",
+        "ports:0x60",
+        "ports:0+0",
+        "ports:65535+2",
+        "ports:65536+1",
+        "ports:1+65536",
+        "ports:1+2+3",
+        "ports:+1",
+        "ports:96+1, ports:0x60+1",
+    ] {
+        assert!(with(bad).is_err(), "{bad}");
     }
 }

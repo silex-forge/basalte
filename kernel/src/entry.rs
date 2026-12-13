@@ -75,9 +75,11 @@ pub const B_KERNEL_STACK: u64 = 32;
 const B_SCRATCH: u64 = 40;
 /// Sommet de la pile d'entrée (`TSS.RSP0`).
 const B_ENTRY_TOP: u64 = 48;
+/// Indice logique du cœur, écrit une seule fois.
+const B_CPU: u64 = 56;
 /// Taille du bloc ; la pile d'entrée occupe le reste de la page.
 const BLOCK_SIZE: u64 = 64;
-const _: () = assert!(BLOCK_SIZE.is_multiple_of(16) && B_ENTRY_TOP + 8 <= BLOCK_SIZE);
+const _: () = assert!(BLOCK_SIZE.is_multiple_of(16) && B_CPU + 8 <= BLOCK_SIZE);
 
 /// Bloc d'entrée du cœur `cpu` (base de `GS` dans le noyau, sommet de sa
 /// pile d'entrée) : les `BLOCK_SIZE` derniers octets de sa page d'entrée.
@@ -967,17 +969,41 @@ pub fn kernel_stack() -> u64 {
     block_read(B_KERNEL_STACK)
 }
 
+/// Avant l'installation de GS, le BSP est seul. Chaque AP pose sa base
+/// avant d'employer le moindre service qui lit l'indice du cœur.
+static GS_READY: AtomicBool = AtomicBool::new(false);
+
+#[inline]
+pub fn current_cpu() -> usize {
+    if !GS_READY.load(Ordering::Relaxed) {
+        return 0;
+    }
+    let slot: usize;
+    // SAFETY: dans le noyau, après SWAPGS en provenance de l'anneau 3,
+    // GS désigne la page d'entrée de ce cœur. Le chemin NMI n'en dépend pas.
+    unsafe {
+        core::arch::asm!("mov {}, qword ptr gs:[{}]", out(reg) slot, const B_CPU,
+        options(readonly, nostack, preserves_flags))
+    };
+    slot
+}
+
 fn block_write(offset: u64, value: u64) {
-    // SAFETY: la page d'entrée du cœur 0 est projetée inscriptible dès
+    // SAFETY: la page d'entrée du cœur est projetée inscriptible dès
     // `init` (appelé avant toute entrée), et ce mot du bloc n'est lu que
     // par les chemins d'entrée et de sortie, qui ne s'exécutent pas pendant
-    // l'écriture (un seul cœur, interruptions masquées dans le noyau).
-    unsafe { core::ptr::write_volatile((block_base(0) + offset) as *mut u64, value) }
+    // l'écriture (interruptions masquées, page propre au cœur).
+    unsafe {
+        core::ptr::write_volatile(
+            (block_base(current_cpu() as u64) + offset) as *mut u64,
+            value,
+        )
+    }
 }
 
 fn block_read(offset: u64) -> u64 {
     // SAFETY: comme `block_write`, en lecture.
-    unsafe { core::ptr::read_volatile((block_base(0) + offset) as *const u64) }
+    unsafe { core::ptr::read_volatile((block_base(current_cpu() as u64) + offset) as *const u64) }
 }
 
 /// Entrée 511 de la vue utilisateur de chaque espace (arbre commun), 0
@@ -1070,7 +1096,7 @@ pub fn prepare_views() {
 /// hors du texte d'entrée, arbre commun de la vue utilisateur construit et
 /// contrôlé. Après l'allocateur de trames et les piles de secours ; un
 /// cœur, interruptions masquées.
-pub fn init() {
+pub fn init(cpus: usize) {
     let cpu = features::get();
     let kpti = cpu.kpti.on;
     let spec = cpu.spec;
@@ -1089,8 +1115,8 @@ pub fn init() {
         (P_IBRS, u64::from(spec.ibrs_entry())),
         (P_IBPB_ENTRY, u64::from(spec.ibpb_entry())),
         (P_BHB, u64::from(spec.bhb_loop())),
-        (P_SPEC_ENTRY, spec.spec_ctrl_entry()),
-        (P_SPEC_EXIT, spec.spec_ctrl_exit()),
+        (P_SPEC_ENTRY, spec.spec_ctrl_entry() | crate::smp::stibp()),
+        (P_SPEC_EXIT, spec.spec_ctrl_exit() | crate::smp::stibp()),
         (P_NOFLUSH, noflush),
         (
             P_VERW_SELECTOR,
@@ -1104,19 +1130,52 @@ pub fn init() {
         unsafe { core::ptr::write_volatile((alias(params_frame) + offset) as *mut u64, value) };
     }
     map(ENTRY_PARAMS, params_frame, false);
-    let entry = page();
-    map(entry_page(0), entry, true);
-    let base = block_base(0);
-    let top = base;
-    block_write(B_ENTRY_TOP, top);
-    block_write(B_KERNEL_STACK, KERNEL_STACK_TOP);
-    const _: () = assert!(BLOCK_SIZE <= 128);
-    trap::set_rsp0(top);
-    let gdt = page();
     let idt = page();
-    map(cpu_entry(0), gdt, false);
     map(ENTRY_IDT, idt, false);
-    trap::relocate(cpu_entry(0), alias(gdt), ENTRY_IDT, alias(idt));
+    for slot in 0..cpus as u64 {
+        let gdt = page();
+        map(cpu_entry(slot), gdt, false);
+        map(entry_page(slot), page(), true);
+        let top = block_base(slot);
+        let stack = if slot == 0 {
+            KERNEL_STACK_TOP
+        } else {
+            let top = crate::layout::stack_top(slot);
+            for p in 1..=4 {
+                map(top - p * PAGE_SIZE, page(), true);
+            }
+            top
+        };
+        for (offset, value) in [(B_CPU, slot), (B_ENTRY_TOP, top), (B_KERNEL_STACK, stack)] {
+            // SAFETY: chaque page d'entrée est neuve, inscriptible et
+            // encore privée du BSP. Le bloc tient dans ses 64 derniers octets.
+            unsafe { ((top + offset) as *mut u64).write_volatile(value) };
+        }
+        if slot == 0 {
+            trap::set_rsp0(top);
+            trap::relocate(cpu_entry(0), alias(gdt), ENTRY_IDT, alias(idt));
+            activate(0);
+            GS_READY.store(true, Ordering::Release);
+        } else {
+            trap::prepare_secondary(slot, alias(gdt), top);
+        }
+    }
+    if kpti {
+        isolate(cpus, idt, params_frame);
+    }
+    // Plus aucune écriture : l'alias de la page des paramètres passe en
+    // lecture seule, comme une page scellée ; un défaut d'écriture du
+    // noyau ne peut plus couper les protections (re-relecture du jalon
+    // 1.5, remarque). Contrôlé sur les tables actives.
+    vmm::seal_kernel_frame(PhysAddr::new(params_frame));
+    if crate::physmap::is_writable(takeover::active_root(), alias(params_frame), 8) {
+        panic!("entry: parameters alias still writable");
+    }
+}
+
+/// MSR privés du cœur. La GDT et le TSS ont déjà été chargés.
+pub fn activate(slot: usize) {
+    let base = block_base(slot as u64);
     let star = basalte_trap::star();
     // SAFETY: MSR architecturaux de tout processeur 64 bits (SDM vol. 4,
     // tableau 2-2) ; `LSTAR` désigne le point d'entrée de `syscall`, dans
@@ -1132,16 +1191,10 @@ pub fn init() {
         cpu::wrmsr(MSR_KERNEL_GS_BASE, 0);
         cpu::wrmsr(MSR_EFER, cpu::rdmsr(MSR_EFER) | EFER_SCE);
     }
-    if kpti {
-        isolate(gdt, idt, params_frame, entry);
-    }
-    // Plus aucune écriture : l'alias de la page des paramètres passe en
-    // lecture seule, comme une page scellée ; un défaut d'écriture du
-    // noyau ne peut plus couper les protections (re-relecture du jalon
-    // 1.5, remarque). Contrôlé sur les tables actives.
-    vmm::seal_kernel_frame(PhysAddr::new(params_frame));
-    if crate::physmap::is_writable(takeover::active_root(), alias(params_frame), 8) {
-        panic!("entry: parameters alias still writable");
+    if cpu::cpuid(0x8000_0000).eax >= 0x8000_0001 && cpu::cpuid(0x8000_0001).edx & (1 << 27) != 0 {
+        // SAFETY: RDTSCP annoncé. Seuls les 32 bits bas de TSC_AUX
+        // sont écrits et le noyau ne les modifie plus.
+        unsafe { cpu::wrmsr(0xC000_0103, slot as u64) };
     }
 }
 
@@ -1149,7 +1202,7 @@ pub fn init() {
 /// 8 Kio (le bit 12 de `CR3` distingue les vues, même au repos), pages du
 /// noyau rendues non globales hors du texte d'entrée, arbre commun de la
 /// vue utilisateur construit puis contrôlé.
-fn isolate(gdt: u64, idt: u64, params: u64, entry: u64) {
+fn isolate(cpus: usize, idt: u64, params: u64) {
     let (text_start, text_end) = entry_text();
     let pair = frames::alloc_zeroed(1).unwrap_or_else(|| panic!("kpti: no frame"));
     let old = takeover::active_root();
@@ -1181,12 +1234,6 @@ fn isolate(gdt: u64, idt: u64, params: u64, entry: u64) {
     if let Some(va) = vmm::global_outside(text_start..text_end) {
         panic!("kpti: global kernel page at {va:#x}");
     }
-    let pages = [
-        (ENTRY_PARAMS, params, false),
-        (ENTRY_IDT, idt, false),
-        (cpu_entry(0), gdt, false),
-        (entry_page(0), entry, true),
-    ];
     let scratch = page();
     let tree = PhysAddr::new(scratch);
     let put = |va: u64, frame: u64, writable: bool, executable: bool| {
@@ -1207,49 +1254,43 @@ fn isolate(gdt: u64, idt: u64, params: u64, entry: u64) {
         put(va, frame, false, true);
         va += PAGE_SIZE;
     }
-    for (va, frame, writable) in pages {
-        put(va, frame, writable, false);
-    }
-    for i in 0..basalte_trap::IST_STACKS as u64 {
-        let guard = IST_REGION_BASE + i * IST_STRIDE;
-        for p in 1..=IST_STACK_PAGES {
-            let va = guard + p * PAGE_SIZE;
-            let frame = vmm::physical(va).unwrap_or_else(|| panic!("kpti: IST stack unmapped"));
-            put(va, frame, true, false);
-        }
-    }
-    let regions = [
+    put(ENTRY_PARAMS, params, false, false);
+    put(ENTRY_IDT, idt, false, false);
+    let mut regions = alloc::vec![
         ViewRegion {
             start: text_start,
             end: text_end,
             writable: false,
-            executable: true,
+            executable: true
         },
         ViewRegion {
             start: ENTRY_PARAMS,
             end: ENTRY_IDT + PAGE_SIZE,
             writable: false,
-            executable: false,
-        },
-        ViewRegion {
-            start: cpu_entry(0),
-            end: cpu_entry(0) + PAGE_SIZE,
-            writable: false,
-            executable: false,
-        },
-        ViewRegion {
-            start: entry_page(0),
-            end: entry_page(0) + PAGE_SIZE,
-            writable: true,
-            executable: false,
-        },
-        ViewRegion {
-            start: IST_REGION_BASE,
-            end: IST_REGION_BASE + basalte_trap::IST_STACKS as u64 * IST_STRIDE,
-            writable: true,
-            executable: false,
+            executable: false
         },
     ];
+    let mut add = |start, pages, writable| {
+        let end = start + pages * PAGE_SIZE;
+        for va in (start..end).step_by(PAGE_SIZE as usize) {
+            let frame = vmm::physical(va).expect("kpti: private entry page unmapped");
+            put(va, frame, writable, false);
+        }
+        regions.push(ViewRegion {
+            start,
+            end,
+            writable,
+            executable: false,
+        });
+    };
+    for slot in 0..cpus as u64 {
+        add(cpu_entry(slot), 1, false);
+        add(entry_page(slot), 1, true);
+        for i in 0..basalte_trap::IST_STACKS as u64 {
+            let guard = IST_REGION_BASE + (slot * basalte_trap::IST_STACKS as u64 + i) * IST_STRIDE;
+            add(guard + PAGE_SIZE, IST_STACK_PAGES, true);
+        }
+    }
     let count = vmm::check_view(tree, &regions);
     let top = vmm::root_entry(tree, 511);
     USER_VIEW_PAGES.store(count, Ordering::Relaxed);

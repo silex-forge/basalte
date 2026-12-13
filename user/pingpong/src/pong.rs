@@ -11,6 +11,9 @@
 #![no_std]
 #![no_main]
 
+#[cfg(feature = "supervisor-death")]
+mod supervisor;
+
 use basalte_manifest::{EXIT_DEFINITIVE, StartWord};
 use basalte_sys::{debug_write, message_info, process_exit, receive, reply};
 
@@ -93,6 +96,11 @@ extern "C" fn basalte_main(word: u64) -> ! {
     }
     if cfg!(feature = "restart-limit") {
         crash()
+    }
+    #[cfg(feature = "supervisor-death")]
+    if supervisor::probe(start.restarts).is_err() {
+        say(b"supervisor: FAILED (child or IRQ)\n");
+        process_exit(1);
     }
     let mut served = 0u64;
     loop {

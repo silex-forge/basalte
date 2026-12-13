@@ -1,0 +1,13 @@
+# L'archive démarre le même init que les scénarios, sans les sondes.
+# Le seul service ne reçoit que l'écran et s'endort après ses contrôles.
+# Une fin en erreur arrête le système, comme toute vérification échouée.
+[system]
+reserve = 1M
+
+[status]
+source = boot:status
+caps = [framebuffer]
+quota = 1M
+priority = service
+restart = never
+role = check

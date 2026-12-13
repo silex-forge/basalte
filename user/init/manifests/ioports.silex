@@ -1,0 +1,19 @@
+# La dernière adresse de la plage de « reserved » est le premier port
+# de COM1. Le refus doit survenir avant de lancer son programme.
+[system]
+reserve = 2M
+
+[reserved]
+source = boot:i8042
+caps = [ports:0x3f7+2]
+quota = 1M
+priority = service
+restart = never
+
+[ioports]
+source = boot:i8042
+caps = [ports:0x60+1, ports:0x64+1]
+quota = 1M
+priority = service
+restart = never
+role = check

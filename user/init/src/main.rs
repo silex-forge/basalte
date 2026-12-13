@@ -26,11 +26,12 @@ use basalte_manifest::{
 use basalte_sys::{
     ACCESS_EXECUTE, ACCESS_READ, ACCESS_WRITE, BUFFER_ACCEPT, CAUSE_EXITED, CAUSE_FAULT,
     DUPLICATE_SET_TAG, EXIT_FAILURE, Error, INIT_BOOT_IMAGE, INIT_DEVICE_ROOT, INIT_FRAMEBUFFER,
-    INIT_KERNEL_LOG, INIT_SELF, MAX_MAP_PAGES, PROCESS_DEAD, Rights, THREAD_SPEC_VERSION,
-    ThreadSpec, clock_now, cycle_counter, debug_write, endpoint_create, handle_close,
-    handle_duplicate, handle_info, hardware_random, memory_create_for, memory_map, memory_unmap,
-    notification_create, object_destroy, process_create, process_exit, process_fault,
-    process_grant, process_set_budget, process_start, process_status, thread_create, wait,
+    INIT_INTERRUPT_ROOT, INIT_IOPORTS_ROOT, INIT_SELF, MAX_MAP_PAGES, PROCESS_DEAD, Rights,
+    THREAD_SPEC_VERSION, ThreadSpec, clock_now, cycle_counter, debug_write, endpoint_create,
+    handle_close, handle_duplicate, handle_info, hardware_random, interrupt_create_line,
+    ioports_derive, memory_create_for, memory_map, memory_unmap, notification_create,
+    object_destroy, process_create, process_exit, process_fault, process_grant, process_set_budget,
+    process_start, process_status, thread_create, wait,
 };
 use basalte_uspace::{INIT_STACK_PAGES, init_layout};
 
@@ -45,7 +46,7 @@ const BOOT_IMAGE: u64 = INIT_BOOT_IMAGE as u64;
 const FRAMEBUFFER: u64 = INIT_FRAMEBUFFER as u64;
 /// Première et dernière capacités de départ qu'`init` peut fermer (V2).
 const FIRST_START_CAP: u64 = INIT_DEVICE_ROOT as u64;
-const LAST_START_CAP: u64 = INIT_KERNEL_LOG as u64;
+const LAST_START_CAP: u64 = INIT_IOPORTS_ROOT as u64;
 const RW: u64 = ACCESS_READ | ACCESS_WRITE;
 
 /// Raison d'un échec, écrite telle quelle.
@@ -152,19 +153,38 @@ fn map_read(mem: u64, va: u64, pages: u64) -> bool {
     true
 }
 
-/// Projette l'image de démarrage (capacité 6) en lecture et la valide.
-fn map_boot_image() -> Image<'static> {
-    let bytes = handle_info(BOOT_IMAGE, 0)
-        .map(|i| i.bytes)
-        .unwrap_or_else(|_| stop(b"boot image"));
-    if !map_read(BOOT_IMAGE, IMAGE_VA, bytes / PAGE) {
-        stop(b"boot image map");
+/// Projection de l'image de démarrage. La fermer interdit aussi de
+/// consulter les octets déjà projetés, même si d'autres processus
+/// gardent une poignée de l'image.
+struct BootMapping {
+    pages: u64,
+}
+
+impl BootMapping {
+    fn open() -> Self {
+        let pages = handle_info(BOOT_IMAGE, 0)
+            .map(|i| i.bytes / PAGE)
+            .unwrap_or_else(|_| stop(b"boot image"));
+        if !map_read(BOOT_IMAGE, IMAGE_VA, pages) {
+            stop(b"boot image map");
+        }
+        Self { pages }
     }
-    // SAFETY: `bytes` octets projetés en lecture à `IMAGE_VA` à l'instant
-    // et jamais retirés (`init` garde l'image pour relancer) ; personne ne
-    // les écrit (mémoire `ReadOnlyRam`).
-    let image = unsafe { core::slice::from_raw_parts(IMAGE_VA as *const u8, bytes as usize) };
-    Image::parse(image).unwrap_or_else(|_| stop(b"boot image parse"))
+
+    fn image(&self) -> Image<'_> {
+        // SAFETY: ces pages de mémoire ReadOnlyRam sont projetées par
+        // open. L'emprunt interdit close tant que l'image sert.
+        let bytes = unsafe {
+            core::slice::from_raw_parts(IMAGE_VA as *const u8, (self.pages * PAGE) as usize)
+        };
+        Image::parse(bytes).unwrap_or_else(|_| stop(b"boot image parse"))
+    }
+
+    fn close(self) {
+        if !unmap_all(IMAGE_VA, self.pages) {
+            stop(b"boot image unmap");
+        }
+    }
 }
 
 /// Ce qu'`init` tient d'un service.
@@ -176,6 +196,8 @@ struct Slot {
     endpoint: u64,
     /// Adresse de chargement de son binaire (tirée à chaque lancement).
     base: u64,
+    /// Étendue en mémoire de l'exécutable.
+    span: u64,
     /// Relances déjà faites.
     restarts: u64,
     /// Relances récentes, pour la politique `restart = n/durée`.
@@ -185,7 +207,7 @@ struct Slot {
 /// État d'`init`.
 struct Init {
     manifest: Manifest,
-    image: Image<'static>,
+    boot: Option<BootMapping>,
     slots: [Slot; MAX_SERVICES],
     /// Notification de fin : le bit `i` à la mort du service `i`.
     ends: u64,
@@ -211,7 +233,8 @@ extern "C" fn basalte_main(word: u64, messages: u64, fb_size: u64, _rcx: u64, fb
     say(&[b"init: started"]);
     check_start(messages);
     let framebuffer = framebuffer(fb_size, fb_layout);
-    let image = map_boot_image();
+    let boot = BootMapping::open();
+    let image = boot.image();
     let manifest = image
         .find("manifest")
         .and_then(|e| Manifest::read(image.bytes(&e)).ok())
@@ -223,11 +246,12 @@ extern "C" fn basalte_main(word: u64, messages: u64, fb_size: u64, _rcx: u64, fb
     let mut init = Init {
         rest: manifest.rest_pages(account),
         manifest,
-        image,
+        boot: Some(boot),
         slots: [Slot {
             process: 0,
             endpoint: 0,
             base: 0,
+            span: 0,
             restarts: 0,
             window: RestartWindow::EMPTY,
         }; MAX_SERVICES],
@@ -269,7 +293,10 @@ impl Init {
     fn prepare(&mut self, i: usize) {
         let s = self.manifest.services()[i];
         match self.spawn(i, &s) {
-            Ok((process, base)) => (self.slots[i].process, self.slots[i].base) = (process, base),
+            Ok((process, base, span)) => {
+                let slot = &mut self.slots[i];
+                (slot.process, slot.base, slot.span) = (process, base, span);
+            }
             Err(why) => self.not_started(i, &s, why),
         }
     }
@@ -277,11 +304,16 @@ impl Init {
     /// Démarre le processus construit du service `i`, s'il y en a un.
     fn start(&mut self, i: usize) {
         let process = self.slots[i].process;
-        if process != 0 && process_start(process).is_err() {
+        // Même si la préparation a échoué, attendre que tous les
+        // clients aient reçu leurs poignées avant de fermer le serveur.
+        if process == 0 {
+            self.abandon(i);
+        } else if process_start(process).is_err() {
             let _ = handle_close(process);
             self.slots[i].process = 0;
             let s = self.manifest.services()[i];
             self.not_started(i, &s, b"start");
+            self.abandon(i);
         }
     }
 
@@ -309,7 +341,15 @@ impl Init {
             if self.start_caps & bit == 0 || keep & bit != 0 {
                 continue;
             }
-            if handle_close(index).is_err() || handle_info(index, 0).is_ok() {
+            if index == BOOT_IMAGE {
+                self.boot
+                    .take()
+                    .unwrap_or_else(|| stop(b"boot image"))
+                    .close();
+            }
+            if handle_close(index).is_err()
+                || !matches!(handle_info(index, 0), Err(Error::InvalidHandle))
+            {
                 stop(b"start capability");
             }
             self.start_caps &= !bit;
@@ -343,12 +383,14 @@ impl Init {
             let mut digits = [0u8; 20];
             let code = decimal(code, &mut digits);
             say(&[b"init: ", name, b" exited (", code, b"), restarting"]);
-        } else if rip != 0 {
+        } else if let Some(offset) = rip.checked_sub(self.slots[i].base)
+            && offset < self.slots[i].span
+        {
             // Par rapport à l'adresse de chargement, tirée à chaque
             // lancement : la même faute donne la même ligne, et l'adresse
             // tirée n'entre pas dans le journal.
             let mut digits = [0u8; 16];
-            let at = hex(rip.wrapping_sub(self.slots[i].base), &mut digits);
+            let at = hex(offset, &mut digits);
             say(&[b"init: ", name, b" crashed at 0x", at, b", restarting"]);
         } else {
             say(&[b"init: ", name, b" crashed, restarting"]);
@@ -366,8 +408,8 @@ impl Init {
         self.gone |= 1 << i;
         self.trim_start_caps(false);
         let endpoint = core::mem::take(&mut self.slots[i].endpoint);
-        if endpoint != 0 {
-            let _ = handle_close(endpoint);
+        if endpoint != 0 && handle_close(endpoint).is_err() {
+            stop(b"endpoint close");
         }
     }
 
@@ -379,20 +421,28 @@ impl Init {
     /// Processus neuf du service `i`, construit, pas encore démarré ; un échec
     /// ferme sa poignée, ce qui le détruit avec tout ce qui lui a été
     /// débité.
-    fn spawn(&self, i: usize, s: &Service) -> Result<(u64, u64), Why> {
-        let entry = self.image.find(s.source()).ok_or(b"source".as_slice())?;
-        let pie = Pie::parse(self.image.bytes(&entry)).map_err(|_| b"elf".as_slice())?;
+    fn spawn(&self, i: usize, s: &Service) -> Result<(u64, u64, u64), Why> {
+        let image = self.boot.as_ref().ok_or(b"boot image".as_slice())?.image();
+        let entry = image.find(s.source()).ok_or(b"source".as_slice())?;
+        let pie = Pie::parse(image.bytes(&entry)).map_err(|_| b"elf".as_slice())?;
         let quota = match s.quota {
             Quota::Pages(p) => p,
             Quota::Rest(_) => self.rest[i],
         };
-        let child = process_create(quota, s.band as u64, self.ends, 1 << i)
-            .map_err(|_| b"process".as_slice())?;
+        // Aucun descendant du service ne doit survivre à sa relance
+        // avec l'ancienne ligne d'interruption ou ses autres ressources.
+        let child = process_create(
+            quota,
+            s.band as u64 | basalte_sys::PROCESS_SUPERVISOR,
+            self.ends,
+            1 << i,
+        )
+        .map_err(|_| b"process".as_slice())?;
         let built = self.build(i, s, &pie, child);
         if built.is_err() {
             let _ = handle_close(child);
         }
-        built.map(|base| (child, base))
+        built.map(|base| (child, base, pie.span()))
     }
 
     /// Espace, capacités et fil initial de `child`, processus `Created`
@@ -509,7 +559,28 @@ impl Init {
             let _ = handle_close(dup);
             got.map(Some).map_err(|_| b"grant".as_slice())
         };
+        // Un pilote ne reçoit aucune des deux racines pour les demandes
+        // bornées. Même si le don échoue, `init` ferme sa propre poignée.
+        let give = |h: u64, rights| -> Result<Option<u64>, Why> {
+            let got = process_grant(child, h, bits(rights));
+            handle_close(h).map_err(|_| b"derived handle".as_slice())?;
+            got.map(Some).map_err(|_| b"grant".as_slice())
+        };
         match cap {
+            Cap::Ports(first, count) => {
+                let h = ioports_derive(
+                    u64::from(INIT_IOPORTS_ROOT),
+                    u64::from(first),
+                    u64::from(count),
+                )
+                .map_err(|_| b"I/O ports".as_slice())?;
+                give(h, Rights::READ | Rights::WRITE)
+            }
+            Cap::Irq(irq) => {
+                let h = interrupt_create_line(u64::from(INIT_INTERRUPT_ROOT), u64::from(irq))
+                    .map_err(|_| b"IRQ line".as_slice())?;
+                give(h, Rights::RECEIVE)
+            }
             Cap::Receive => process_grant(child, self.slots[i].endpoint, bits(Rights::RECEIVE))
                 .map(Some)
                 .map_err(|_| b"grant".as_slice()),
@@ -576,6 +647,7 @@ impl Init {
                 let clean = exited && status.code == 0;
                 if s.check {
                     if clean {
+                        self.abandon(i);
                         passed |= 1 << i;
                     } else {
                         self.check_failed(&s);
@@ -676,9 +748,8 @@ fn give_read_only(
 /// aussitôt. `None` de `fill` : rien n'est gardé.
 fn written(child: u64, pages: u64, fill: impl FnOnce(&mut [u8]) -> Option<()>) -> Result<u64, Why> {
     let mem = memory_create_for(pages, child).map_err(|_| b"memory".as_slice())?;
-    let filled = memory_map(ME, mem, SCRATCH_VA, 0, pages, RW)
-        .ok()
-        .and_then(|()| {
+    if memory_map(ME, mem, SCRATCH_VA, 0, pages, RW).is_ok() {
+        let filled = {
             // SAFETY: `pages` pages neuves (à zéro) projetées en lecture et
             // écriture à `SCRATCH_VA` à l'instant, à `init` seul (un seul
             // fil, et l'enfant ne les a pas encore), retirées juste après.
@@ -686,9 +757,15 @@ fn written(child: u64, pages: u64, fill: impl FnOnce(&mut [u8]) -> Option<()>) -
                 core::slice::from_raw_parts_mut(SCRATCH_VA as *mut u8, (pages * PAGE) as usize)
             };
             fill(bytes)
-        });
-    if filled.is_some() && unmap_all(SCRATCH_VA, pages) {
-        return Ok(mem);
+        };
+        // Même en cas d'erreur, la fenêtre doit être libre pour le
+        // service suivant. Sinon il ne serait plus possible de relancer.
+        if !unmap_all(SCRATCH_VA, pages) {
+            stop(b"scratch unmap");
+        }
+        if filled.is_some() {
+            return Ok(mem);
+        }
     }
     let _ = handle_close(mem);
     Err(b"memory fill")

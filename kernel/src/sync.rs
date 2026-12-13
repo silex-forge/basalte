@@ -2,8 +2,9 @@
 //! tenu. Chaque structure partagée a le sien : la console, l'allocateur de
 //! trames, les tables du noyau et le tas.
 //!
-//! Un seul cœur tourne jusqu'au jalon 1.8 : le verrou n'est encore jamais
-//! disputé. Depuis le jalon 1.3, les interruptions sont permises dans la
+//! Les tickets sont servis dans l'ordre. Pendant l'attente de KERNEL,
+//! chaque cœur traite les demandes de son détenteur (en particulier
+//! les invalidations de la TLB). Les interruptions sont permises dans la
 //! boucle d'attente du noyau. Règle : prendre un verrou enregistre
 //! le drapeau d'interruption (`RFLAGS.IF`) puis masque les interruptions ;
 //! le rendre libère le verrou puis remet le drapeau tel qu'il était. Un
@@ -16,13 +17,13 @@
 //! que fait la portée des variables en Rust) : le premier pris remet le
 //! drapeau en dernier.
 //!
-//! Ordre de prise, pour qu'aucun chemin ne s'attende lui-même : tas, puis
+//! Ordre de prise, pour qu'aucun chemin ne s'attende lui-même : KERNEL, tas, puis
 //! tables du noyau (`vmm`), puis trames ; la console n'est jamais prise en
 //! tenant l'un d'eux.
 
+use basalte_smp::Tickets;
 use core::cell::UnsafeCell;
 use core::ops::{Deref, DerefMut};
-use core::sync::atomic::{AtomicBool, Ordering};
 
 use basalte_trap::TIMER_VECTOR;
 use basalte_tsc::tsc_cycles;
@@ -30,22 +31,32 @@ use basalte_tsc::tsc_cycles;
 use crate::cpu::{self, disable_interrupts, enable_interrupts, interrupts_enabled};
 use crate::{apic, timer};
 
-/// Verrou tournant minimal : un drapeau atomique protège la valeur ; les
-/// interruptions sont masquées tant que le garde existe.
+/// Verrou à tickets, interruptions masquées tant que le garde existe.
 pub struct SpinLock<T> {
-    locked: AtomicBool,
+    tickets: Tickets,
+    kernel: bool,
     value: UnsafeCell<T>,
 }
 
 // SAFETY: l'accès à `value` ne passe que par `SpinLockGuard`, dont une seule
-// instance peut exister à la fois (garantie par `locked`) ; partager le verrou
+// instance peut exister à la fois (garantie par `tickets`) ; partager le verrou
 // entre fils revient donc à transférer `T`, d'où la borne `T: Send`.
 unsafe impl<T: Send> Sync for SpinLock<T> {}
 
 impl<T> SpinLock<T> {
     pub const fn new(value: T) -> Self {
         Self {
-            locked: AtomicBool::new(false),
+            tickets: Tickets::new(),
+            kernel: false,
+            value: UnsafeCell::new(value),
+        }
+    }
+
+    /// Seul le verrou extérieur doit servir les boîtes aux lettres.
+    pub const fn kernel(value: T) -> Self {
+        Self {
+            tickets: Tickets::new(),
+            kernel: true,
             value: UnsafeCell::new(value),
         }
     }
@@ -55,15 +66,22 @@ impl<T> SpinLock<T> {
     pub fn lock(&self) -> SpinLockGuard<'_, T> {
         let interrupts_were_enabled = interrupts_enabled();
         disable_interrupts();
-        while self
-            .locked
-            .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)
-            .is_err()
-        {
+        let measured = self.kernel && crate::smp::active();
+        let start = if measured { cpu::rdtsc_unordered() } else { 0 };
+        let ticket = self.tickets.take();
+        while !self.tickets.ready(ticket) {
+            if self.kernel {
+                crate::smp::poll();
+            }
             core::hint::spin_loop();
+        }
+        if measured {
+            crate::smp::waited(cpu::rdtsc_unordered().wrapping_sub(start));
         }
         SpinLockGuard {
             lock: self,
+            ticket,
+            local: core::marker::PhantomData,
             interrupts_were_enabled,
         }
     }
@@ -88,6 +106,9 @@ impl<T> SpinLock<T> {
 /// remet le drapeau d'interruption tel qu'il était à la prise.
 pub struct SpinLockGuard<'a, T> {
     lock: &'a SpinLock<T>,
+    ticket: u32,
+    // Le drapeau IF doit être rétabli sur le même processeur.
+    local: core::marker::PhantomData<*mut ()>,
     interrupts_were_enabled: bool,
 }
 
@@ -111,7 +132,7 @@ impl<T> DerefMut for SpinLockGuard<'_, T> {
 
 impl<T> Drop for SpinLockGuard<'_, T> {
     fn drop(&mut self) {
-        self.lock.locked.store(false, Ordering::Release);
+        self.lock.tickets.release(self.ticket);
         if self.interrupts_were_enabled {
             enable_interrupts();
         }

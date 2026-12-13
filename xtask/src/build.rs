@@ -467,11 +467,6 @@ fn user_rustflags(encoded: Option<&str>, plain: Option<&str>) -> String {
     )
 }
 
-/// `init` de l'archive `dist` : (paquet, binaire), placé dans l'image sous
-/// le nom `init`. Sans appel de développement : il ne fait que vérifier
-/// sans écrire, puis attendre.
-pub const DIST_INIT: (&str, &str) = ("basalte-dist-init", "dist-init");
-
 /// Image de démarrage des scénarios, de `run` et de `build` : les
 /// programmes de [`USER_PROGRAMS`], chacun sous le nom de son binaire, et
 /// le manifeste [`BOOT_MANIFEST`] compilé contre eux.
@@ -496,64 +491,106 @@ pub const RESTART_LIMIT_MANIFEST: (&str, &str) = (
 /// Fonctionnalité de `ping` et `pong` pour le scénario `restart-limit`.
 pub const RESTART_LIMIT_FEATURE: &str = "restart-limit";
 
-/// Image de démarrage d'`init`, `ping` et `pong` (ces deux-là compilés
-/// avec `features`) et du manifeste `manifest` compilé contre eux.
-fn build_pingpong_image(
+/// Compile `init` avec les options ordinaires, puis les services avec
+/// leurs propres fonctionnalités et le manifeste qui les sélectionne.
+fn service_image(
+    services: &[(&str, &str, &'static str)],
     features: &[&str],
     manifest: (&str, &str),
     shown: bool,
 ) -> io::Result<Vec<u8>> {
     let mut built = build_programs(&[(USER_PROGRAMS[0].0, "init", "init")], &[], shown)?;
-    built.extend(build_programs(
-        &[(PINGPONG, "ping", "ping"), (PINGPONG, "pong", "pong")],
-        features,
-        shown,
-    )?);
+    built.extend(build_programs(services, features, shown)?);
     crate::manifest::image_with(&built, manifest.0, manifest.1)
 }
 
-/// Image du scénario `services` : la suite de démarrage de la conception.
-pub fn build_services_image(shown: bool) -> io::Result<Vec<u8>> {
-    build_pingpong_image(&[], SERVICES_MANIFEST, shown)
+const PAIR: &[(&str, &str, &str)] = &[(PINGPONG, "ping", "ping"), (PINGPONG, "pong", "pong")];
+const I8042: &[(&str, &str, &str)] = &[("basalte-drivers", "i8042", "i8042")];
+
+/// Ne compile que les images dont un scénario a besoin. Les images
+/// invalides sont fabriquées au moment d'assembler leur partition.
+impl KernelImage {
+    pub fn build_image(self) -> io::Result<Vec<u8>> {
+        match self {
+            Self::Built => build_boot_image(false),
+            Self::CorruptBootImage | Self::InvalidInit => Ok(Vec::new()),
+            Self::Dist => build_dist_boot_image(false),
+            Self::DistChecks => build_dist_checks_image(false),
+            Self::Services => service_image(PAIR, &[], SERVICES_MANIFEST, false),
+            Self::RestartLimit => service_image(
+                PAIR,
+                &[RESTART_LIMIT_FEATURE],
+                RESTART_LIMIT_MANIFEST,
+                false,
+            ),
+            Self::IoPorts => service_image(
+                I8042,
+                &[],
+                (
+                    "ioports",
+                    include_str!("../../user/init/manifests/ioports.silex"),
+                ),
+                false,
+            ),
+            Self::IrqLine => service_image(
+                I8042,
+                &[],
+                (
+                    "irq-line",
+                    include_str!("../../user/init/manifests/irq-line.silex"),
+                ),
+                false,
+            ),
+            Self::KeyboardProbe => service_image(
+                I8042,
+                &[],
+                (
+                    "keyboard-probe",
+                    include_str!("../../user/init/manifests/keyboard-probe.silex"),
+                ),
+                false,
+            ),
+            Self::SupervisorDeath => service_image(
+                PAIR,
+                &["supervisor-death"],
+                (
+                    "supervisor-death",
+                    include_str!("../../user/init/manifests/supervisor-death.silex"),
+                ),
+                false,
+            ),
+            Self::StartFailed => service_image(
+                PAIR,
+                &[RESTART_LIMIT_FEATURE],
+                (
+                    "start-failed",
+                    include_str!("../../user/init/manifests/start-failed.silex"),
+                ),
+                false,
+            ),
+        }
+    }
 }
 
-/// Image du scénario `restart-limit` : `pong` plante à chaque démarrage.
-pub fn build_restart_limit_image(shown: bool) -> io::Result<Vec<u8>> {
-    build_pingpong_image(&[RESTART_LIMIT_FEATURE], RESTART_LIMIT_MANIFEST, shown)
-}
-
-/// Image de démarrage de `dist` (et du scénario `dist-boot`) : le seul
-/// [`DIST_INIT`], sous le nom `init`.
+/// Image livrée : le même `init` qu'en développement et le seul service
+/// d'état, sans sonde ni appel de développement requis.
 pub fn build_dist_boot_image(shown: bool) -> io::Result<Vec<u8>> {
-    build_image(&[(DIST_INIT.0, DIST_INIT.1, "init")], &[], shown)
+    status_image(&[], shown)
 }
 
-/// Fonctionnalité de [`DIST_INIT`] qui le fait finir en code 0 juste après
-/// ses vérifications (scénario `dist-checks`) ; elle lui donne la marque de
-/// test ([`TEST_BUILD_MARKER`]).
-pub const DIST_INIT_EXIT: &str = "exit-after-checks";
-
-/// Image de démarrage du scénario `dist-checks` : [`DIST_INIT`] avec
-/// [`DIST_INIT_EXIT`], sous le nom `init`. Jamais dans l'archive.
+/// Le service se termine au lieu d'attendre, pour vérifier la fin
+/// d'`init` et le silence du noyau tant qu'une échéance court.
 pub fn build_dist_checks_image(shown: bool) -> io::Result<Vec<u8>> {
-    build_image(
-        &[(DIST_INIT.0, DIST_INIT.1, "init")],
-        &[DIST_INIT_EXIT],
+    status_image(&["exit-after-checks"], shown)
+}
+
+fn status_image(features: &[&str], shown: bool) -> io::Result<Vec<u8>> {
+    service_image(
+        &[("basalte-status", "status", "status")],
+        features,
+        ("dist", include_str!("../../user/init/manifests/dist.silex")),
         shown,
     )
-}
-
-/// Compile les programmes `programs` (paquet, binaire, nom dans l'image ;
-/// avec `features` ; dans `target/user` : leurs drapeaux diffèrent de ceux
-/// du noyau), vérifie chacun comme le noyau le fera
-/// (`basalte_elf::pie::Pie::parse`) et rend l'image de démarrage
-/// (`basalte-bootimg`), sans manifeste.
-fn build_image(
-    programs: &[(&str, &str, &'static str)],
-    features: &[&str],
-    shown: bool,
-) -> io::Result<Vec<u8>> {
-    boot_image(&build_programs(programs, features, shown)?)
 }
 
 /// Les programmes `programs` compilés et vérifiés : (nom dans l'image,
@@ -688,17 +725,24 @@ pub enum KernelImage {
     /// octets `0xAA` (pas un ELF), pour éprouver la vérification d'`init`.
     InvalidInit,
     /// Le noyau compilé, avec l'image d'`init`, `ping` et `pong`
-    /// (`build_services_image` : scénario `services`).
+    /// (scénario `services`).
     Services,
-    /// Le noyau compilé, avec l'image de `build_restart_limit_image`
-    /// (scénario `restart-limit`).
+    /// Trois relances, puis abandon.
     RestartLimit,
+    /// Quota impossible au lancement du serveur.
+    StartFailed,
+    /// Faute puis sortie du superviseur dont un enfant détient une ligne.
+    SupervisorDeath,
+    /// Sondes des ports, du masquage d'une ligne et d'un clavier limité à l'IRQ 1.
+    IoPorts,
+    IrqLine,
+    KeyboardProbe,
     /// Le noyau de `dist` (sans appel de développement), tel quel, avec
     /// l'image de démarrage de `dist` (`build_dist_boot_image`) : ce que
     /// démarre l'archive (scénario `dist-boot`).
     Dist,
     /// Le noyau de `dist`, avec l'image de `build_dist_checks_image`
-    /// (`init` de `dist` fini après ses vérifications : scénario
+    /// (service `status` fini après ses vérifications, scénario
     /// `dist-checks`).
     DistChecks,
 }

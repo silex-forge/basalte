@@ -711,7 +711,13 @@ fn syscall(f: &mut TrapFrame) -> ! {
         }
         Some(Syscall::MemoryPhysical) => k.sys_memory_physical(&caller, f.rdi),
         Some(Syscall::EndpointCreate) => k.sys_endpoint_create(&caller),
+        Some(Syscall::IoPortsDerive) => k.sys_ioports_derive(&caller, f.rdi, f.rsi, f.rdx),
+        Some(Syscall::IoPortsRead) => k.sys_ioports_read(&caller, f.rdi, f.rsi).map(u64::from),
+        Some(Syscall::IoPortsWrite) => k
+            .sys_ioports_write(&caller, f.rdi, f.rsi, f.rdx)
+            .map(|()| 0),
         Some(Syscall::InterruptCreate) => k.sys_interrupt_create(&caller, f.rdi, f.rsi),
+        Some(Syscall::InterruptCreateLine) => k.sys_interrupt_create_line(&caller, f.rdi, f.rsi),
         Some(Syscall::InterruptMsiMessage) => {
             k.sys_interrupt_msi_message(&caller, f.rdi)
                 .map(|(address, data)| {

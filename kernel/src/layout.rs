@@ -59,10 +59,8 @@ pub const ACPI_WINDOW: u64 = XAPIC_BASE + PAGE_SIZE;
 
 const _: () = assert!(ACPI_WINDOW.is_multiple_of(PAGE_SIZE));
 
-/// Fenêtre d'une page où le noyau projette, le temps de masquer ses
-/// broches, la page des registres d'un IOAPIC : inscriptible, non
-/// exécutable, non cachable, non globale, retirée aussitôt
-/// (`apic::mask_ioapics`).
+/// Une page de registres par IOAPIC, inscriptible, non exécutable,
+/// non cachable et réservée au noyau.
 pub const IOAPIC_WINDOW: u64 = ACPI_WINDOW + PAGE_SIZE;
 
 const _: () = assert!(IOAPIC_WINDOW.is_multiple_of(PAGE_SIZE));
@@ -99,3 +97,16 @@ const _: () =
     assert!(CPU_ENTRY_BASE >= IST_REGION_BASE + basalte_trap::IST_STACKS as u64 * IST_STRIDE);
 // Zones de 256 cœurs au plus, sous la page de l'APIC local.
 const _: () = assert!(cpu_entry(256) <= XAPIC_BASE);
+
+/// Les AP emploient chacun une garde non projetée puis quatre pages.
+/// Le BSP conserve sa pile de démarrage.
+const CPU_STACKS_BASE: u64 = 0xFFFF_FFFF_E800_0000;
+pub const fn stack_top(slot: u64) -> u64 {
+    CPU_STACKS_BASE + slot * 5 * PAGE_SIZE
+}
+const _: () = assert!(cpu_entry(basalte_smp::MAX_CPUS as u64) <= CPU_STACKS_BASE);
+const _: () = assert!(stack_top(basalte_smp::MAX_CPUS as u64) <= XAPIC_BASE);
+const _: () = assert!(
+    IST_REGION_BASE + basalte_smp::MAX_CPUS as u64 * basalte_trap::IST_STACKS as u64 * IST_STRIDE
+        <= CPU_ENTRY_BASE
+);

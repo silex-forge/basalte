@@ -45,6 +45,10 @@ fn system_call_numbers_are_the_frozen_table() {
         (61, "interrupt_bind"),
         (62, "interrupt_ack"),
         (63, "interrupt_msi_message"),
+        (64, "interrupt_create_line"),
+        (65, "ioports_derive"),
+        (66, "ioports_read"),
+        (67, "ioports_write"),
         (70, "clock_now"),
         (71, "system_stats"),
         (72, "debug_write"),
@@ -63,9 +67,9 @@ fn system_call_numbers_are_the_frozen_table() {
         }
     }
     assert_eq!(Syscall::from_number(u64::MAX), None);
-    // Quarante appels, plus les deux de développement.
+    // Les appels de développement restent séparés.
     let development = Syscall::ALL.iter().filter(|c| c.development_only()).count();
-    assert_eq!((Syscall::ALL.len() - development, development), (40, 2));
+    assert_eq!((Syscall::ALL.len() - development, development), (44, 2));
 }
 
 #[test]
@@ -98,7 +102,7 @@ fn error_codes_are_the_frozen_table() {
 }
 
 #[test]
-fn object_types_are_numbered_one_to_six() {
+fn object_types_are_numbered_one_to_seven() {
     let all = [
         ObjectType::Process,
         ObjectType::Thread,
@@ -106,13 +110,14 @@ fn object_types_are_numbered_one_to_six() {
         ObjectType::Endpoint,
         ObjectType::Notification,
         ObjectType::Interrupt,
+        ObjectType::IoPorts,
     ];
     for (i, ty) in all.iter().enumerate() {
         assert_eq!(*ty as u8, i as u8 + 1);
         assert_eq!(ObjectType::from_u8(i as u8 + 1), Some(*ty));
     }
     assert_eq!(ObjectType::from_u8(0), None);
-    assert_eq!(ObjectType::from_u8(7), None);
+    assert_eq!(ObjectType::from_u8(8), None);
 }
 
 #[test]
@@ -169,8 +174,20 @@ fn each_type_accepts_only_the_rights_that_mean_something_for_it() {
         Rights::valid_for(Interrupt),
         common | Rights::READ | Rights::RECEIVE
     );
+    assert_eq!(
+        Rights::valid_for(IoPorts),
+        common | Rights::READ | Rights::WRITE
+    );
     // Le créateur reçoit tout ce qui a un sens, sauf `DMA` (arène seule).
-    for ty in [Process, Thread, Memory, Endpoint, Notification, Interrupt] {
+    for ty in [
+        Process,
+        Thread,
+        Memory,
+        Endpoint,
+        Notification,
+        Interrupt,
+        IoPorts,
+    ] {
         assert!(!Rights::for_creator(ty).contains(Rights::DMA));
         assert!(Rights::for_creator(ty).is_subset_of(Rights::valid_for(ty)));
         assert_eq!(
@@ -262,6 +279,7 @@ fn message_layout_is_frozen() {
 #[test]
 fn the_abi_revision_changes_only_with_a_break() {
     assert_eq!(ABI_REVISION, 1);
+    assert_eq!(PROCESS_SUPERVISOR, 0x100);
 }
 
 #[test]
@@ -275,9 +293,10 @@ fn init_capability_indices_and_exit_codes_are_frozen() {
         INIT_BOOT_IMAGE,
         INIT_ACPI_TABLES,
         INIT_KERNEL_LOG,
+        INIT_IOPORTS_ROOT,
     ]
     .to_vec();
-    assert_eq!(indices, [1, 2, 3, 4, 5, 6, 7, 8]);
+    assert_eq!(indices, [1, 2, 3, 4, 5, 6, 7, 8, 9]);
     assert_eq!(
         [
             EXIT_SUCCESS,

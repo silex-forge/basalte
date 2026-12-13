@@ -1,0 +1,21 @@
+# La machine du scénario a 256 Mio. Le manifeste est valide mais le
+# quota de pong ne tient pas dans le compte d'init : aucun serveur ne
+# démarrera. Ping doit quand même recevoir sa poignée et lire PeerClosed.
+[system]
+reserve = 513M
+
+[pong]
+source = boot:pong
+caps = [receive]
+quota = 512M
+priority = service
+restart = 3/30s
+
+[ping]
+source = boot:ping
+after = [pong]
+caps = [endpoint:pong]
+quota = 1M
+priority = service
+restart = never
+role = check

@@ -43,6 +43,7 @@ pub struct QemuCommand {
     kvm: bool,
     memory_mib: u32,
     cpu_flags: &'static [&'static str],
+    smp: &'static str,
     monitor: bool,
 }
 
@@ -56,6 +57,7 @@ impl QemuCommand {
             kvm: false,
             memory_mib: MEMORY_MIB,
             cpu_flags: &[],
+            smp: "",
             monitor: false,
         }
     }
@@ -78,6 +80,13 @@ impl QemuCommand {
     /// `la57=off` : `x2apic=off` pour le scénario `no-x2apic`.
     pub fn cpu_flags(mut self, flags: &'static [&'static str]) -> Self {
         self.cpu_flags = flags;
+        self
+    }
+
+    /// Processeurs de la machine (`-smp`) : `4`, `4,threads=2`. Vide :
+    /// l'option n'est pas donnée, un seul processeur.
+    pub fn smp(mut self, smp: &'static str) -> Self {
+        self.smp = smp;
         self
     }
 
@@ -136,6 +145,9 @@ impl QemuCommand {
             "-device".to_string(),
             "e1000e,netdev=net0,romfile=".to_string(),
         ]);
+        if !self.smp.is_empty() {
+            args.extend(["-smp", self.smp].map(String::from));
+        }
         if self.headless {
             args.extend(["-display", "none"].map(String::from));
         }
@@ -203,6 +215,13 @@ mod tests {
         // parfois au démarrage du micrologiciel (voir `args`). Une seule
         // carte : la carte par défaut n'est pas ajoutée en plus.
         assert!(!a.contains("-nic"), "{a}");
+    }
+
+    #[test]
+    fn processors_are_announced_only_when_asked() {
+        assert!(!cmd().args().contains(&"-smp".to_string()));
+        let a = cmd().smp("4,threads=2").args().join(" ");
+        assert!(a.contains("-smp 4,threads=2"), "{a}");
     }
 
     #[test]

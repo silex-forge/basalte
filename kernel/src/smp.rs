@@ -1,0 +1,411 @@
+//! Démarrage parallèle des processeurs et échanges sans verrou.
+//!
+//! Les indices du noyau sont denses au départ, avec le cœur de démarrage
+//! en 0. Une absence au démarrage laisse un trou dans le masque en service.
+//! Seule la traduction vers l'APIC utilise les identifiants physiques.
+
+use core::arch::global_asm;
+use core::hint::spin_loop;
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+
+use basalte_acpi::Madt;
+use basalte_boot_info::{MemoryRegion, PHYS_OFFSET};
+use basalte_cpufeat::{STALE_MDS, V2};
+use basalte_smp::{Ipi, LowPages, MAX_CPUS, Topology, trampoline};
+use basalte_tsc::tsc_cycles;
+
+use crate::{apic, cpu, entry, features, layout, println, takeover, timer, trap, vmm};
+
+static IDS: [AtomicU32; MAX_CPUS] = [const { AtomicU32::new(0) }; MAX_CPUS];
+static ONLINE: AtomicU64 = AtomicU64::new(1);
+static ANNOUNCED: AtomicU64 = AtomicU64::new(1);
+static READY: AtomicBool = AtomicBool::new(false);
+static TICK_COUNT: AtomicU32 = AtomicU32::new(0);
+static ROUND: AtomicU32 = AtomicU32::new(0);
+static REPLY: [AtomicU32; MAX_CPUS] = [const { AtomicU32::new(0) }; MAX_CPUS];
+static SAMPLE: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(0) }; MAX_CPUS];
+static STIBP: AtomicBool = AtomicBool::new(false);
+static WAIT: AtomicU64 = AtomicU64::new(0);
+
+pub fn active() -> bool {
+    online() != 1
+}
+
+pub fn online() -> u64 {
+    ONLINE.load(Ordering::Acquire)
+}
+
+pub fn waited(ticks: u64) {
+    WAIT.fetch_add(ticks, Ordering::Relaxed);
+}
+
+pub fn poll() {}
+
+pub fn stibp() -> u64 {
+    u64::from(STIBP.load(Ordering::Relaxed)) << 1
+}
+
+pub fn stibp_status() -> &'static str {
+    if stibp() != 0 {
+        "on"
+    } else if features::get().spec.v2 == V2::Eibrs {
+        "eibrs"
+    } else {
+        "off"
+    }
+}
+
+pub struct Plan {
+    topology: Topology,
+    leaf: u32,
+    low: Option<LowPages>,
+    reason: &'static str,
+}
+
+impl Plan {
+    pub fn cpus(&self) -> usize {
+        if self.low.is_some() {
+            self.topology.ids().len()
+        } else {
+            1
+        }
+    }
+}
+
+fn cpu_id() -> (u32, u32, u32) {
+    let last = cpu::cpuid(0).eax;
+    for leaf in [0x1F, 0xB] {
+        if leaf <= last {
+            let r = cpu::cpuid_sub(leaf, 0);
+            if let Some(shift) = basalte_smp::smt_shift(r.eax, r.ebx, r.ecx) {
+                return (leaf, r.edx, shift);
+            }
+        }
+    }
+    let one = cpu::cpuid(1);
+    // Quand la topologie manque, borner la fratrie par le nombre de
+    // processeurs logiques du boîtier. Ne jamais supposer deux cœurs
+    // indépendants au seul motif qu'ils ont des identifiants distincts.
+    let logical = (one.ebx >> 16) & 255;
+    let shift = if one.edx & (1 << 28) == 0 {
+        0
+    } else {
+        logical.next_power_of_two().trailing_zeros()
+    };
+    (1, one.ebx >> 24, shift)
+}
+
+pub fn plan(madt: &Madt, regions: &[MemoryRegion]) -> Plan {
+    let (leaf, bsp, shift) = cpu_id();
+    let x2 = cpu::cpuid(1).ecx & (1 << 21) != 0;
+    let c = features::get();
+    let stale = c.spec.stale;
+    let immune = cfg!(feature = "test-spec-immune");
+    let reason = if cfg!(feature = "test-spec-affected")
+        || !immune && (stale.exposed | stale.cleared) & STALE_MDS != 0
+    {
+        "mds"
+    } else if !immune && c.l1tf {
+        "l1tf"
+    } else if !c.stibp && c.spec.v2 != V2::Eibrs {
+        "stibp"
+    } else {
+        ""
+    };
+    let topology = Topology::select(bsp, madt.apic_ids(), x2, shift, reason.is_empty());
+    if madt.excess_processors != 0 {
+        println!("smp: {} cpus beyond 64 ignored", madt.excess_processors);
+    }
+    let low = if cfg!(feature = "selftest-no-low-memory") || topology.ids().len() == 1 {
+        None
+    } else {
+        LowPages::find(regions)
+    };
+    if low.is_some() && topology.siblings && c.spec.v2 != V2::Eibrs {
+        STIBP.store(true, Ordering::Relaxed);
+        features::apply_stibp();
+    }
+    Plan {
+        topology,
+        leaf,
+        low,
+        reason,
+    }
+}
+
+// Cette section ne porte aucune adresse à reloger. Les seules adresses
+// absolues sont dans la table écrite par le cœur 0. Jusqu'au choix de la
+// pile, aucune écriture en mémoire (descripteurs déjà marqués accédés).
+global_asm!(
+    r#"
+    .pushsection .rodata.basalte_ap,"a",@progbits
+    .code16
+    .globl basalte_ap_start
+basalte_ap_start:
+2:
+    cli
+    cld
+    mov ax, cs
+    mov ds, ax
+    .byte 0x0f, 0x01, 0x16
+    .short {gdtr}
+    mov eax, cr4
+    or eax, 0x620
+    mov cr4, eax
+    mov eax, dword ptr [{temp}]
+    mov cr3, eax
+    mov ecx, 0xc0000080
+    rdmsr
+    or eax, 0x900
+    wrmsr
+    mov eax, cr0
+    and eax, 0x9ffffff3
+    or eax, 0x80010023
+    mov cr0, eax
+    .byte 0x66, 0xff, 0x2e
+    .short {jump}
+    .org 2b + {long}
+    .code64
+    mov ax, 16
+    mov ds, ax
+    mov es, ax
+    mov ss, ax
+    lea rsi, [rip + 2b]
+    mov eax, [rsi + {leaf}]
+    mov r8d, eax
+    xor ecx, ecx
+    cpuid
+    cmp r8d, 1
+    jne 3f
+    mov edx, ebx
+    shr edx, 24
+3:
+    mov edi, 1
+4:
+    cmp edi, [rsi + {count}]
+    jae 5f
+    cmp edx, [rsi + rdi*4 + {ids}]
+    je 6f
+    inc edi
+    jmp 4b
+5:
+    hlt
+    jmp 5b
+6:
+    mov rsp, [rsi + rdi*8 + {stacks}]
+    mov r8, [rsi + {root}]
+    jmp qword ptr [rsi + {entry}]
+    .globl basalte_ap_end
+basalte_ap_end:
+    .popsection
+    .pushsection .text.basalte_ap,"ax",@progbits
+    .globl basalte_ap_high
+basalte_ap_high:
+    mov cr3, r8
+    xor ebp, ebp
+    call {secondary}
+    ud2
+    .popsection
+    "#,
+    gdtr = const trampoline::GDTR, temp = const trampoline::TEMP,
+    jump = const trampoline::JUMP, long = const trampoline::LONG,
+    leaf = const trampoline::LEAF, count = const trampoline::COUNT,
+    ids = const trampoline::IDS, stacks = const trampoline::STACKS,
+    root = const trampoline::ROOT, entry = const trampoline::ENTRY,
+    secondary = sym secondary,
+);
+
+unsafe extern "C" {
+    static basalte_ap_start: u8;
+    static basalte_ap_end: u8;
+    fn basalte_ap_high();
+}
+
+fn prepare(low: LowPages, ids: &[u32], leaf: u32) {
+    let root = takeover::active_root();
+    let start = &raw const basalte_ap_start;
+    let len = (&raw const basalte_ap_end as usize) - start as usize;
+    assert!(len <= trampoline::ROOT);
+    // SAFETY: cinq pages Usable entières, projetées et réservées sous
+    // 1 Mio, distinctes. Aucun secondaire n'a encore été sollicité.
+    // Les symboles délimitent le code contigu ci-dessus.
+    unsafe {
+        let page = (PHYS_OFFSET + low.code) as *mut [u8; 4096];
+        page.write_bytes(0, 1);
+        start.copy_to_nonoverlapping(page.cast(), len);
+        trampoline::prepare(
+            &mut *page,
+            low,
+            root.as_u64(),
+            basalte_ap_high as *const () as u64,
+            leaf,
+            ids,
+            |slot| layout::stack_top(slot as u64),
+        );
+        for table in low.tables {
+            ((PHYS_OFFSET + table) as *mut u8).write_bytes(0, 4096);
+        }
+    }
+    assert!(vmm::set_alias_writable(low.code, false));
+    // SAFETY: mêmes tables réservées. Les seuls chemins publiés sont
+    // ceux du noyau et celui de l'identité, désormais en lecture seule.
+    unsafe {
+        let table = (PHYS_OFFSET + low.tables[0]) as *mut u64;
+        for i in 256..512 {
+            table.add(i).write_volatile(vmm::root_entry(root, i));
+        }
+        for (addr, value) in low.identity() {
+            ((PHYS_OFFSET + addr) as *mut u64).write_volatile(value);
+        }
+    }
+}
+
+fn clear(low: LowPages) {
+    // SAFETY: tous les cœurs ont quitté les tables de transition avant
+    // de s'annoncer. L'identité exécutable disparaît en premier.
+    unsafe {
+        for table in low.tables {
+            ((PHYS_OFFSET + table) as *mut u8).write_bytes(0, 4096);
+        }
+    }
+    assert!(vmm::set_alias_writable(low.code, true));
+    // SAFETY: même page réservée, rendue inscriptible ci-dessus.
+    unsafe { ((PHYS_OFFSET + low.code) as *mut u8).write_bytes(0, 4096) };
+}
+
+fn delay(hz: u64, us: u64) {
+    let end = cpu::rdtsc() + tsc_cycles(hz, us);
+    while cpu::rdtsc() < end {
+        spin_loop();
+    }
+}
+
+fn measure(hz: u64, mut mask: u64) -> (u64, u64) {
+    let mut best = [u64::MAX; MAX_CPUS];
+    for round in 1..=5 {
+        let before = cpu::rdtsc();
+        ROUND.store(round, Ordering::Release);
+        let deadline = before + tsc_cycles(hz, 100_000);
+        for slot in 1..MAX_CPUS {
+            if mask & (1 << slot) == 0 {
+                continue;
+            }
+            while REPLY[slot].load(Ordering::Acquire) != round && cpu::rdtsc() < deadline {
+                spin_loop();
+            }
+            if REPLY[slot].load(Ordering::Acquire) != round {
+                mask &= !(1 << slot);
+                continue;
+            }
+            let after = cpu::rdtsc();
+            let remote = SAMPLE[slot].load(Ordering::Relaxed);
+            let skew = basalte_smp::skew(before, remote, after);
+            if skew > tsc_cycles(hz, 100) {
+                panic!("smp: tsc skew {} us on cpu {slot}", skew / (hz / 1_000_000));
+            }
+            best[slot] = best[slot].min(remote.abs_diff(before).max(remote.abs_diff(after)));
+        }
+    }
+    let maximum = best
+        .iter()
+        .copied()
+        .filter(|&t| t != u64::MAX)
+        .max()
+        .unwrap_or(0);
+    (mask, 1 + maximum / (hz / 1_000_000))
+}
+
+pub fn start(plan: Plan, hz: u64, count: u32) {
+    let ids = plan.topology.ids();
+    assert_eq!(apic::local_id(), ids[0]);
+    for (slot, &id) in ids.iter().enumerate() {
+        IDS[slot].store(id, Ordering::Relaxed);
+    }
+    let mut skew = 0;
+    if let Some(low) = plan.low {
+        prepare(low, ids, plan.leaf);
+        TICK_COUNT.store(count, Ordering::Release);
+        for &id in &ids[1..] {
+            apic::send(id, Ipi::Init);
+        }
+        delay(hz, 10_000);
+        for pass in 0..2 {
+            if pass != 0 {
+                delay(hz, 200);
+            }
+            for (slot, &id) in ids.iter().enumerate().skip(1) {
+                if ANNOUNCED.load(Ordering::Acquire) & (1 << slot) == 0 {
+                    apic::send(id, Ipi::Startup((low.code / 4096) as u8));
+                }
+            }
+        }
+        let expected = u64::MAX >> (MAX_CPUS - ids.len());
+        let end = cpu::rdtsc() + tsc_cycles(hz, 100_000);
+        while ANNOUNCED.load(Ordering::Acquire) != expected && cpu::rdtsc() < end {
+            spin_loop();
+        }
+        let arrived = ANNOUNCED.load(Ordering::Acquire);
+        let (mask, us) = measure(hz, arrived);
+        skew = us;
+        for (slot, &id) in ids.iter().enumerate() {
+            if mask & (1 << slot) == 0 {
+                println!("smp: cpu {id} did not start");
+            }
+        }
+        // Un retardataire peut encore lire les cinq pages. Les garder
+        // dans ce cas, sans jamais l'admettre dans l'ordonnanceur.
+        if arrived == expected {
+            clear(low);
+        }
+        ONLINE.store(mask, Ordering::Release);
+        READY.store(true, Ordering::Release);
+    } else if ids.len() > 1 {
+        println!("smp: no low memory for the trampoline, staying on 1 cpu");
+    }
+    let n = online().count_ones();
+    if plan.topology.skipped_smt != 0 {
+        println!(
+            "smp: {n} cpu{} online (smt off: {}), tsc skew < {skew} us",
+            if n == 1 { "" } else { "s" },
+            plan.reason
+        );
+    } else if n == 1 {
+        println!("smp: 1 cpu online");
+    } else {
+        println!("smp: {n} cpus online, tsc skew < {skew} us");
+    }
+}
+
+extern "sysv64" fn secondary(slot: usize) -> ! {
+    let count = TICK_COUNT.load(Ordering::Acquire);
+    trap::load_secondary(slot);
+    entry::activate(slot);
+    features::init(slot);
+    apic::init_secondary();
+    apic::enable_write_combining();
+    assert_eq!(apic::local_id(), IDS[slot].load(Ordering::Relaxed));
+    ANNOUNCED.fetch_or(1 << slot, Ordering::AcqRel);
+    let mut last = 0;
+    while !READY.load(Ordering::Acquire) {
+        let round = ROUND.load(Ordering::Acquire);
+        if last != round {
+            SAMPLE[slot].store(cpu::rdtsc(), Ordering::Relaxed);
+            REPLY[slot].store(round, Ordering::Release);
+            last = round;
+        }
+        spin_loop();
+    }
+    if online() & (1 << slot) == 0 {
+        halt();
+    }
+    takeover::flush_tlb();
+    timer::arm_secondary(count);
+    loop {
+        cpu::wait_for_interrupt();
+    }
+}
+
+fn halt() -> ! {
+    // SAFETY: abandon définitif du cœur, sans verrou à rendre.
+    unsafe { core::arch::asm!("cli", "2: hlt", "jmp 2b", options(noreturn, nostack)) }
+}

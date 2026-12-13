@@ -169,9 +169,23 @@ fn load_idt() {
 /// portes de la double faute, de la NMI et de l'erreur machine. Après
 /// l'allocateur de trames et `vmm` ; interruptions masquées.
 pub fn init_ist_stacks() {
+    let tops = ist_stacks(0);
+    // SAFETY: interruptions masquées, un seul cœur : la seule lecture
+    // concurrente possible est celle du processeur, sur une NMI ou une
+    // exception ; aucune porte ne désigne encore une pile de secours, le
+    // processeur ne lit donc pas les champs IST pendant leur écriture.
+    // `write_volatile` : l'écriture n'est pas supprimée, rien en Rust ne
+    // relisant le TSS.
+    unsafe { tss_ptr().write_volatile(Tss::new(tops)) };
+    for vector in [DOUBLE_FAULT, NMI, MACHINE_CHECK] {
+        set_ist(vector, ist_index(vector));
+    }
+}
+
+fn ist_stacks(slot: u64) -> [u64; 7] {
     let mut tops = [0u64; 7];
     for (i, top) in tops.iter_mut().enumerate().take(IST_STACKS) {
-        let guard = IST_REGION_BASE + i as u64 * IST_STRIDE;
+        let guard = IST_REGION_BASE + (slot * IST_STACKS as u64 + i as u64) * IST_STRIDE;
         for page in 1..=IST_STACK_PAGES {
             let frame = frames::alloc_zeroed(0)
                 .unwrap_or_else(|| panic!("traps: no frame for the IST stacks"));
@@ -185,16 +199,35 @@ pub fn init_ist_stacks() {
         }
         *top = guard + IST_STRIDE;
     }
-    // SAFETY: interruptions masquées, un seul cœur : la seule lecture
-    // concurrente possible est celle du processeur, sur une NMI ou une
-    // exception ; aucune porte ne désigne encore une pile de secours, le
-    // processeur ne lit donc pas les champs IST pendant leur écriture.
-    // `write_volatile` : l'écriture n'est pas supprimée, rien en Rust ne
-    // relisant le TSS.
-    unsafe { tss_ptr().write_volatile(Tss::new(tops)) };
-    for vector in [DOUBLE_FAULT, NMI, MACHINE_CHECK] {
-        set_ist(vector, ist_index(vector));
+    tops
+}
+
+/// Le BSP prépare toutes les piles, GDT et TSS avant les SIPI.
+pub fn prepare_secondary(slot: u64, alias: u64, top: u64) {
+    let tss = crate::layout::cpu_entry(slot) + TSS_OFFSET;
+    let mut state = Tss::new(ist_stacks(slot));
+    state.rsp[0] = top;
+    // SAFETY: l'alias de la page GDT de ce cœur vient d'être attribué.
+    // Les deux structures y tiennent sans se chevaucher et le cœur
+    // n'est pas encore parti.
+    unsafe {
+        (alias as *mut [u64; GDT_ENTRIES]).write_volatile(gdt(tss));
+        ((alias + TSS_OFFSET) as *mut Tss).write_volatile(state);
     }
+    SECONDARY_GDT[slot as usize].store(alias, Ordering::Release);
+}
+
+static SECONDARY_GDT: [AtomicU64; basalte_smp::MAX_CPUS] =
+    [const { AtomicU64::new(0) }; basalte_smp::MAX_CPUS];
+
+pub fn load_secondary(slot: usize) {
+    let alias = SECONDARY_GDT[slot].load(Ordering::Acquire);
+    assert_ne!(alias, 0);
+    load_tables(
+        crate::layout::cpu_entry(slot as u64),
+        alias,
+        crate::layout::ENTRY_IDT,
+    );
 }
 
 /// Alias inscriptible (projection physique) de la page de la GDT et du
@@ -225,6 +258,18 @@ pub fn relocate(gdt_page: u64, gdt_alias: u64, idt_page: u64, idt_alias: u64) {
         (gdt_alias as *mut [u64; GDT_ENTRIES]).write_volatile(gdt(tss));
         ((gdt_alias + TSS_OFFSET) as *mut Tss).write_volatile(TSS.as_ptr().read_volatile());
         (idt_alias as *mut [[u64; 2]; VECTORS]).write_volatile(IDT.as_ptr().read_volatile());
+    }
+    load_tables(gdt_page, gdt_alias, idt_page);
+    TSS_ALIAS.store(gdt_alias + TSS_OFFSET, Ordering::SeqCst);
+    IDT_ALIAS.store(idt_alias, Ordering::SeqCst);
+}
+
+fn load_tables(gdt_page: u64, gdt_alias: u64, idt_page: u64) {
+    // SAFETY: les trois tables du cœur sont prêtes et projetées. LTR
+    // écrit le bit occupé par l'alias, puis GDTR et IDTR ne désignent
+    // que les pages en lecture seule. La paire 8/16 du code d'entrée
+    // a les mêmes sélecteurs que celle du noyau.
+    unsafe {
         let writable = DescriptorTablePointer {
             limit: (GDT_ENTRIES * 8 - 1) as u16,
             base: gdt_alias,
@@ -251,8 +296,6 @@ pub fn relocate(gdt_page: u64, gdt_alias: u64, idt_page: u64, idt_alias: u64) {
             options(nostack, preserves_flags),
         );
     }
-    TSS_ALIAS.store(gdt_alias + TSS_OFFSET, Ordering::SeqCst);
-    IDT_ALIAS.store(idt_alias, Ordering::SeqCst);
 }
 
 /// TSS et IDT en service : leurs alias inscriptibles après [`relocate`],
@@ -430,6 +473,7 @@ pub fn unthrottle_all() {
 pub fn gate_reset(v: u8) {
     GATES.reset(v);
     unthrottle(v);
+    apic::mask_line(v, false);
 }
 
 /// `interrupt_ack` du vecteur `v` : porte réarmée, vecteur plus étranglé
@@ -438,6 +482,9 @@ pub fn gate_reset(v: u8) {
 pub fn gate_ack(v: u8) -> bool {
     let signal = GATES.ack(v);
     unthrottle(v);
+    if !signal {
+        apic::mask_line(v, false);
+    }
     signal
 }
 
@@ -519,6 +566,9 @@ pub fn interrupt(vector: u8, kind: VectorKind) -> bool {
         }
         VectorKind::Device => {
             DEVICE.fetch_add(1, Ordering::Relaxed);
+            // Avant l'EOI : une source de niveau encore active doit
+            // rester silencieuse tant que le pilote ne l'acquitte pas.
+            apic::mask_line(vector, true);
             match GATES.fire(vector) {
                 basalte_msg::Fired::Signal => SERVED.mark(vector),
                 // Relevé sans acquittement : la source est masquée jusqu'à

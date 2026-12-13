@@ -192,6 +192,10 @@ syscalls! {
     InterruptBind = 61, "interrupt_bind", false;
     InterruptAck = 62, "interrupt_ack", false;
     InterruptMsiMessage = 63, "interrupt_msi_message", false;
+    InterruptCreateLine = 64, "interrupt_create_line", false;
+    IoPortsDerive = 65, "ioports_derive", false;
+    IoPortsRead = 66, "ioports_read", false;
+    IoPortsWrite = 67, "ioports_write", false;
     ClockNow = 70, "clock_now", false;
     SystemStats = 71, "system_stats", false;
     DebugWrite = 72, "debug_write", true;
@@ -208,6 +212,7 @@ pub enum ObjectType {
     Endpoint = 4,
     Notification = 5,
     Interrupt = 6,
+    IoPorts = 7,
 }
 
 impl ObjectType {
@@ -220,6 +225,7 @@ impl ObjectType {
             4 => Self::Endpoint,
             5 => Self::Notification,
             6 => Self::Interrupt,
+            7 => Self::IoPorts,
             _ => return None,
         })
     }
@@ -301,6 +307,7 @@ impl Rights {
                         Self::SEND.0 | Self::RECEIVE.0
                     }
                     ObjectType::Interrupt => Self::READ.0 | Self::RECEIVE.0,
+                    ObjectType::IoPorts => Self::READ.0 | Self::WRITE.0,
                 },
         )
     }
@@ -444,6 +451,10 @@ pub const BAND_KERNEL: u64 = 0;
 pub const BAND_SERVICES: u64 = 1;
 pub const BAND_SESSION: u64 = 2;
 pub const BAND_APPLICATIONS: u64 = 3;
+/// Option du mot de bande de `process_create` : à toute fin de l'enfant
+/// (sortie, faute, dernier fil ou mise à mort), ses descendants sont tués
+/// par le démontage. Sans cette option, seul `process_kill` l'impose.
+pub const PROCESS_SUPERVISOR: u64 = 1 << 8;
 
 /// Valeur rendue par `futex_wait` dont le parcours des clés n'est pas fini
 /// (au plus [`FUTEX_STEP`] par appel) : le fil n'attend pas, l'appel est à
@@ -574,6 +585,8 @@ pub const INIT_ACPI_TABLES: u32 = 7;
 /// et `DUPLICATE` ; absent si le noyau n'a pas trouvé seize trames
 /// contiguës.
 pub const INIT_KERNEL_LOG: u32 = 8;
+/// Racine des ports d'E/S, réservée à la dérivation de plages bornées.
+pub const INIT_IOPORTS_ROOT: u32 = 9;
 
 /// Codes de sortie réservés d'un processus.
 pub const EXIT_SUCCESS: u64 = 0;

@@ -284,7 +284,7 @@ mod tests {
     fn boot_check() -> ScreenCheck {
         ScreenCheck {
             after: "kernel: idle",
-            kind: ScreenKind::BootThenStatus("init: checks passed, system at rest"),
+            kind: ScreenKind::BootThenStatus("status: checks passed, system at rest"),
             release: "",
         }
     }
@@ -324,21 +324,21 @@ mod tests {
         output.push_str("init: started\nkernel: idle, every thread waiting without deadline\n");
         let mut shot = Shot::new(1280, 800);
         shot.draw(&BOOT, &[])
-            .status("init: checks passed, system at rest");
+            .status("status: checks passed, system at rest");
         assert_eq!(check_screen(&shot.ppm(), &output, &check), Ok(()));
         // Sans la ligne d'état.
         let mut none = Shot::new(1280, 800);
         none.draw(&BOOT, &[]);
         let err = check_screen(&none.ppm(), &output, &check).unwrap_err();
         assert!(
-            err.contains("rangée 49") && err.contains("au lieu de « init: checks"),
+            err.contains("rangée 49") && err.contains("au lieu de « status: checks"),
             "{err}"
         );
         // Une ligne du noyau manque à l'écran, ou diffère.
         let mut short = Shot::new(1280, 800);
         short
             .draw(&BOOT[..3], &[])
-            .status("init: checks passed, system at rest");
+            .status("status: checks passed, system at rest");
         let err = check_screen(&short.ppm(), &output, &check).unwrap_err();
         assert!(
             err.contains("rangée 3 : «  » au lieu de « screen: handed to init »"),
@@ -350,7 +350,7 @@ mod tests {
                 &["silex 1.2.3", "memory: 245 MiB usable", BOOT[2], BOOT[3]],
                 &[],
             )
-            .status("init: checks passed, system at rest");
+            .status("status: checks passed, system at rest");
         let err = check_screen(&other.ppm(), &output, &check).unwrap_err();
         assert!(
             err.contains("rangée 1 : « memory: 245 MiB usable »"),
@@ -359,7 +359,7 @@ mod tests {
         // Une ligne de trop à l'écran (le noyau a continué d'y écrire).
         let mut more = Shot::new(1280, 800);
         more.draw(&[BOOT[0], BOOT[1], BOOT[2], BOOT[3], "init: started"], &[])
-            .status("init: checks passed, system at rest");
+            .status("status: checks passed, system at rest");
         let err = check_screen(&more.ppm(), &output, &check).unwrap_err();
         assert!(
             err.contains("rangée 4 : « init: started » au lieu de «  »"),
@@ -371,7 +371,7 @@ mod tests {
         let mut noise = Shot::new(1280, 800);
         noise
             .draw(&BOOT, &[])
-            .status("init: checks passed, system at rest");
+            .status("status: checks passed, system at rest");
         noise.pixels[3 * 1280 + 1] ^= 0x00FF_FFFF;
         let err = check_screen(&noise.ppm(), &output, &check).unwrap_err();
         assert!(err.contains("rangée 0 : « \u{fffd}ilex 1.2.3 »"), "{err}");
@@ -392,7 +392,7 @@ mod tests {
         let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
         let mut shot = Shot::new(640, 480);
         shot.draw(&lines, &[])
-            .status("init: checks passed, system at rest");
+            .status("status: checks passed, system at rest");
         assert_eq!(
             check_screen(&shot.ppm(), &serial(&lines), &boot_check()),
             Ok(())
@@ -451,7 +451,7 @@ mod tests {
         // 1280x805 : 50 rangées de 16 points, 5 lignes de points en trop.
         let mut shot = Shot::new(1280, 805);
         shot.draw(&BOOT, &[])
-            .status("init: checks passed, system at rest");
+            .status("status: checks passed, system at rest");
         let output = serial(&BOOT);
         assert_eq!(check_screen(&shot.ppm(), &output, &boot_check()), Ok(()));
         shot.pixels[802 * 1280 + 7] = 0x00FF_FFFF;
