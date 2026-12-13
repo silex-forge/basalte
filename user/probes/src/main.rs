@@ -2314,7 +2314,96 @@ extern "C" fn ping_main(ep: u64) -> ! {
         fail(b"transfer: FAILED (reply handle)\n");
     }
     say(b"transfer: 4 handles refused, then moved, rights reduced; a fifth refused, accept spent; reply handle refused, then moved\n");
+    surface_sender(ep);
     process_exit(0)
+}
+
+/// Surface d'une fenêtre, côté client : une page créée et projetée en
+/// écriture, dont un double sans `WRITE` part dans un message. Le client
+/// garde sa poignée et sa projection ; ce qu'il écrit ensuite est lu par
+/// le receveur sans nouvel échange de mémoire.
+const SURFACE_VA: u64 = 342 << 30;
+const SURFACE_PEER_VA: u64 = 343 << 30;
+const SURFACE_FIRST: u64 = 0x5157_FACE;
+const SURFACE_SECOND: u64 = 0x00C0_FFEE;
+
+fn surface_sender(ep: u64) {
+    let bad = || -> ! { fail(b"surface: FAILED (sender)\n") };
+    let bits = |r: Rights| r.bits();
+    let me = u64::from(INIT_SELF);
+    let surface = memory_create(1).unwrap_or_else(|_| bad());
+    if memory_map(me, surface, SURFACE_VA, 0, 1, ACCESS_READ | ACCESS_WRITE).is_err() {
+        bad();
+    }
+    let pixel = SURFACE_VA as *mut u64;
+    // SAFETY: page projetée en lecture et en écriture à `SURFACE_VA`
+    // juste au-dessus, jusqu'à la fin du processus.
+    unsafe { pixel.write_volatile(SURFACE_FIRST) };
+    let shared = bits(Rights::READ | Rights::MAP);
+    let double = handle_duplicate(surface, u64::from(shared | bits(Rights::TRANSFER)), 0, 0)
+        .unwrap_or_else(|_| bad());
+    buffer_write(256, &(double as u32).to_le_bytes());
+    buffer_write(272, &shared.to_le_bytes());
+    match call(ep, msg_info(0, 1), [8, SURFACE_FIRST, 0, 0]) {
+        Ok(m) if m.words[0] == 8 => {}
+        _ => fail(b"surface: FAILED (first read by the receiver)\n"),
+    }
+    if handle_info(double, 0) != Err(Error::InvalidHandle) || handle_info(surface, 0).is_err() {
+        fail(b"surface: FAILED (handles after the transfer)\n");
+    }
+    // SAFETY: comme plus haut.
+    unsafe { pixel.write_volatile(SURFACE_SECOND) };
+    match call(ep, msg_info(0, 0), [9, SURFACE_SECOND, 0, 0]) {
+        Ok(m) if m.words[0] == 9 => {}
+        _ => fail(b"surface: FAILED (second read by the receiver)\n"),
+    }
+    say(b"surface: one page shared by handle, read-only for the receiver, written by one and read live by the other\n");
+}
+
+/// Surface d'une fenêtre, côté compositeur : la poignée reçue n'a que
+/// `READ` et `MAP`, la projection en écriture est refusée, la page lue
+/// porte ce que le client y a écrit avant chaque appel.
+fn surface_receiver(ep: u64) {
+    let bad = |why: &[u8]| -> ! {
+        say(b"surface: FAILED ");
+        fail(why)
+    };
+    let m = receive(ep, u64::MAX).unwrap_or_else(|_| bad(b"(receive)\n"));
+    let b = buffer_bytes(256, 4);
+    let surface = u64::from(u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+    let me = u64::from(INIT_SELF);
+    let rights = info_word(ObjectType::Memory, Rights::READ | Rights::MAP, false);
+    if m.words[0] != 8
+        || m.info != msg_info(0, 1)
+        || handle_info(surface, 0).map(|i| i.word) != Ok(rights)
+    {
+        bad(b"(received handle)\n");
+    }
+    if memory_map(
+        me,
+        surface,
+        SURFACE_PEER_VA,
+        0,
+        1,
+        ACCESS_READ | ACCESS_WRITE,
+    ) != Err(Error::AccessDenied)
+        || memory_map(me, surface, SURFACE_PEER_VA, 0, 1, ACCESS_READ).is_err()
+    {
+        bad(b"(mapping)\n");
+    }
+    // SAFETY: page projetée en lecture à `SURFACE_PEER_VA` juste
+    // au-dessus, jusqu'à la fin du processus.
+    let seen = || unsafe { (SURFACE_PEER_VA as *const u64).read_volatile() };
+    if seen() != m.words[1] {
+        bad(b"(first content)\n");
+    }
+    let m = reply_receive(ep, msg_info(0, 0), [8, 0, 0, 0]).unwrap_or_else(|_| bad(b"(reply)\n"));
+    if m.words[0] != 9 || seen() != m.words[1] {
+        bad(b"(content not live)\n");
+    }
+    if reply(msg_info(0, 0), [9, 0, 0, 0]).is_err() {
+        bad(b"(last reply)\n");
+    }
 }
 
 /// `pong` : reçoit l'appel de `ping`, répond 2 (« pong »), puis reçoit
@@ -2376,12 +2465,15 @@ extern "C" fn pong_main(ep: u64) -> ! {
     let m = reply_receive(ep, msg_info(0, 0), [5, 0, 0, 0])
         .unwrap_or_else(|_| fail(b"transfer: FAILED (reply)\n"));
     buffer_write(256, &(got[3] as u32).to_le_bytes());
+    // Une poignée acceptée pour le message suivant : la surface.
+    buffer_write(BUFFER_ACCEPT, &1u64.to_le_bytes());
     if m.words[0] != 6
         || reply(msg_info(0, 1), [6, 0, 0, 0]).is_err()
         || handle_info(got[3], 0) != Err(Error::InvalidHandle)
     {
         fail(b"transfer: FAILED (reply handle kept)\n");
     }
+    surface_receiver(ep);
     process_exit(0)
 }
 

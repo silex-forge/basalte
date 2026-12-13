@@ -22,7 +22,7 @@ bureau, réseau) sont décrites dans le dépôt Silex, `docs/design/`. Le
 système démarré reste nommé Silex : menu de démarrage, dossier `\silex\`
 de la partition EFI, bannière du noyau sur le port série.
 
-**État : 0.7.6 — supervision, premiers pilotes, autres cœurs démarrés.** Le noyau démarre sous UEFI,
+**État : 0.7.7 — supervision, premiers pilotes, autres cœurs démarrés.** Le noyau démarre sous UEFI,
 isole les processus, borne leurs ressources et livre messages, capacités
 et interruptions. Le premier processus, `init`, lit un manifeste compilé,
 lance les services et les surveille. Un service peut tomber puis repartir
@@ -236,7 +236,7 @@ passed` quand elles ont fini avec le code 0, et les bilans du noyau :
 BdsDxe: loading Boot0002 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
 BdsDxe: starting Boot0002 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
 boot: test kernel
-silex 0.7.6
+silex 0.7.7
 screen: 1280x800, 106 columns by 50 rows, kernel lines until init starts (buffer at 0x80000000)
 dmesg: not preserved (no region from the loader)
 start: dropping the firmware's lower half

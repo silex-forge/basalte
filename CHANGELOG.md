@@ -6,6 +6,21 @@
 > variables `SILEX_*` et l'archive `silex-<version>-esp.tar.gz`, devenues
 > `basalte-*`, `BASALTE_*` et `basalte-<version>-esp.tar.gz`.
 
+## 0.7.7 — 2026-12-13 · « Une surface partagée entre deux processus, prouvée »
+
+- **Ligne `surface:` des sondes** : `ping` crée une page, la projette en
+  écriture, en envoie un double `READ | MAP` à `pong` dans un message et
+  garde sa poignée ; `pong` vérifie les droits reçus, se voit refuser la
+  projection en écriture, projette en lecture seule et lit ce que `ping` a
+  écrit avant l'appel, puis ce qu'il a écrit après, sans nouvel échange.
+  C'est le chemin des surfaces de fenêtres entre une application et le
+  compositeur ; le noyau n'a pas changé.
+- Vue rouge avant d'être écrite (ligne attendue absente), puis une
+  mutation tuée : le double envoyé avec `WRITE` donne `surface: FAILED
+  (received handle)`.
+- Manuel : paragraphe « Mémoire partagée entre deux processus » du guide du
+  développeur, ligne ajoutée à la référence.
+
 ## 0.7.6 — 2026-12-13 · « Un pilote virtio de bout en bout en espace utilisateur »
 
 - **Scénario `virtio-probe`** : la machine reçoit un `virtio-rng-pci`
