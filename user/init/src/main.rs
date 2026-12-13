@@ -26,9 +26,9 @@ use basalte_manifest::{
 use basalte_sys::{
     ACCESS_EXECUTE, ACCESS_READ, ACCESS_WRITE, BUFFER_ACCEPT, CAUSE_EXITED, CAUSE_FAULT,
     DUPLICATE_SET_TAG, EXIT_FAILURE, Error, INIT_BOOT_IMAGE, INIT_DEVICE_ROOT, INIT_FRAMEBUFFER,
-    INIT_INTERRUPT_ROOT, INIT_IOPORTS_ROOT, INIT_LOG_ROOT, INIT_SELF, LOG_LINE_MAX, MAX_MAP_PAGES,
-    PROCESS_DEAD, Rights, THREAD_SPEC_VERSION, ThreadSpec, clock_now, cycle_counter, debug_write,
-    endpoint_create, handle_close, handle_duplicate, handle_info, hardware_random,
+    INIT_INTERRUPT_ROOT, INIT_IOPORTS_ROOT, INIT_LOG_ROOT, INIT_POWER, INIT_SELF, LOG_LINE_MAX,
+    MAX_MAP_PAGES, PROCESS_DEAD, Rights, THREAD_SPEC_VERSION, ThreadSpec, clock_now, cycle_counter,
+    debug_write, endpoint_create, handle_close, handle_duplicate, handle_info, hardware_random,
     interrupt_create_line, ioports_derive, log_create, log_write, memory_create_for, memory_map,
     memory_unmap, notification_create, object_destroy, process_create, process_exit, process_fault,
     process_grant, process_set_budget, process_start, process_status, thread_create, wait,
@@ -46,7 +46,7 @@ const BOOT_IMAGE: u64 = INIT_BOOT_IMAGE as u64;
 const FRAMEBUFFER: u64 = INIT_FRAMEBUFFER as u64;
 /// Première et dernière capacités de départ qu'`init` peut fermer (V2).
 const FIRST_START_CAP: u64 = INIT_DEVICE_ROOT as u64;
-const LAST_START_CAP: u64 = INIT_LOG_ROOT as u64;
+const LAST_START_CAP: u64 = INIT_POWER as u64;
 const RW: u64 = ACCESS_READ | ACCESS_WRITE;
 
 /// Raison d'un échec, écrite telle quelle.
@@ -646,11 +646,15 @@ impl Init {
                     return Ok(None);
                 };
                 // Les droits tenus (mot de `handle_info`, bits 8 à 23),
-                // moins `DUPLICATE` pour l'image et les tables : le
-                // service les lit, il ne les redonne pas. Les capacités
-                // matérielles gardent les leurs (`devmgr` en dérive).
+                // moins `DUPLICATE` pour l'image, les tables et l'arrêt de
+                // la machine : le service s'en sert, il ne les redonne
+                // pas. Les capacités matérielles gardent les leurs
+                // (`devmgr` en dérive).
                 let mut rights = Rights::from_bits(held.word >> 8 & 0xFFFF).unwrap_or(Rights::NONE);
-                if matches!(start, Cap::BootImage | Cap::Acpi | Cap::KernelLog) {
+                if matches!(
+                    start,
+                    Cap::BootImage | Cap::Acpi | Cap::KernelLog | Cap::Power
+                ) {
                     rights = rights.without(Rights::DUPLICATE);
                 }
                 process_grant(child, h, bits(rights))

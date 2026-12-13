@@ -1468,3 +1468,231 @@ fn the_smp_list_deduplicates_both_kinds_and_never_uses_a_broadcast_address() {
     assert_eq!(m.excess_processors, 3);
     assert_eq!(m.processors, 70);
 }
+
+// ---- Arrêt de la machine : S5 par la FADT et la DSDT (0.7.14) ----
+
+use crate::power::{AcpiEnable, NoPowerOff, PowerOff, s5_types};
+
+/// `Name (_S5, Package (n) { a, b, 0, 0 })` en AML, `a` et `b` encodés
+/// comme un compilateur ASL le fait (0 et 1 : `ZeroOp`, `OneOp` ; sinon
+/// `BytePrefix`).
+fn s5_aml(a: u8, b: u8) -> Vec<u8> {
+    let small = |v: u8| match v {
+        0 => vec![0x00],
+        1 => vec![0x01],
+        v => vec![0x0A, v],
+    };
+    let mut elements = small(a);
+    elements.extend(small(b));
+    elements.extend([0x00, 0x00]);
+    let mut aml = vec![0x08, b'_', b'S', b'5', b'_', 0x12];
+    aml.push(u8::try_from(elements.len() + 2).unwrap());
+    aml.push(4);
+    aml.extend(elements);
+    aml
+}
+
+/// FADT de 244 octets : DSDT, port et valeur d'activation de l'ACPI,
+/// blocs de contrôle PM1a et PM1b (champs de 32 bits), drapeaux.
+fn power_fadt(dsdt: u32, smi: (u32, u8), pm1a: u32, pm1b: u32, flags: u32) -> Vec<u8> {
+    let mut body = vec![0u8; 244 - 36];
+    let at = |field: usize| field - 36;
+    body[at(40)..at(44)].copy_from_slice(&dsdt.to_le_bytes());
+    body[at(48)..at(52)].copy_from_slice(&smi.0.to_le_bytes());
+    body[at(52)] = smi.1;
+    body[at(64)..at(68)].copy_from_slice(&pm1a.to_le_bytes());
+    body[at(68)..at(72)].copy_from_slice(&pm1b.to_le_bytes());
+    body[at(89)] = 2;
+    body[at(112)..at(116)].copy_from_slice(&flags.to_le_bytes());
+    table(b"FACP", &body)
+}
+
+fn power_machine(fadt: Vec<u8>, dsdt_body: &[u8]) -> FakeMemory {
+    let mut mem = machine();
+    replace(&mut mem, FACP_ADDR, fadt);
+    mem.put(DSDT_ADDR, table(b"DSDT", dsdt_body));
+    mem
+}
+
+fn power_of(fadt: Vec<u8>, dsdt_body: &[u8]) -> Result<PowerOff, NoPowerOff> {
+    walk(&mut power_machine(fadt, dsdt_body), RSDP_ADDR)
+        .unwrap()
+        .power_off
+}
+
+#[test]
+fn the_s5_package_is_read_whatever_the_encoding_of_its_values() {
+    assert_eq!(s5_types(&s5_aml(0, 0)), Some((0, 0)));
+    assert_eq!(s5_types(&s5_aml(5, 5)), Some((5, 5)));
+    assert_eq!(s5_types(&s5_aml(7, 1)), Some((7, 1)));
+    // Nom précédé de la racine, valeurs en mots, longueur de paquet sur
+    // deux octets.
+    let rooted = [
+        0x08, b'\\', b'_', b'S', b'5', b'_', 0x12, 0x4A, 0x00, 0x02, 0x0B, 0x05, 0x00, 0x0C, 0x06,
+        0x00, 0x00, 0x00,
+    ];
+    assert_eq!(s5_types(&rooted), Some((5, 6)));
+    // Noyé dans d'autre code.
+    let mut around = vec![0x5B; 700];
+    around.extend(s5_aml(5, 0));
+    around.extend([0x5B; 90]);
+    assert_eq!(s5_types(&around), Some((5, 0)));
+}
+
+#[test]
+fn anything_that_is_not_a_plain_s5_package_is_refused() {
+    assert_eq!(s5_types(&[]), None);
+    assert_eq!(s5_types(b"_S5_"), None);
+    // Référence au nom sans `NameOp` devant (appel, portée).
+    let mut call = s5_aml(5, 5);
+    call[0] = 0x70;
+    assert_eq!(s5_types(&call), None);
+    // `_S5` défini autrement qu'un paquet (méthode, tampon).
+    let mut method = s5_aml(5, 5);
+    method[5] = 0x14;
+    assert_eq!(s5_types(&method), None);
+    // Un seul élément, valeur hors du champ de trois bits, élément qui
+    // n'est pas un entier écrit, paquet coupé par la fin de la table.
+    let one = [0x08, b'_', b'S', b'5', b'_', 0x12, 0x04, 0x01, 0x0A, 0x05];
+    assert_eq!(s5_types(&one), None);
+    assert_eq!(s5_types(&s5_aml(8, 0)), None);
+    let named = [
+        0x08, b'_', b'S', b'5', b'_', 0x12, 0x06, 0x02, b'A', b'B', b'C', b'D',
+    ];
+    assert_eq!(s5_types(&named), None);
+    let whole = s5_aml(5, 5);
+    for cut in 5..whole.len() - 2 {
+        assert_eq!(s5_types(&whole[..cut]), None, "{cut}");
+    }
+    // D'autres états de sommeil ne sont pas pris pour S5.
+    let mut s4 = s5_aml(6, 6);
+    s4[3] = b'4';
+    assert_eq!(s5_types(&s4), None);
+    // Un premier `_S5_` qui n'en est pas un n'empêche pas de trouver le vrai.
+    let mut both = call.clone();
+    both.extend(s5_aml(3, 2));
+    assert_eq!(s5_types(&both), Some((3, 2)));
+}
+
+#[test]
+fn the_power_off_of_q35_is_read_from_the_fadt_and_the_dsdt() {
+    // QEMU q35 : PM1a_CNT au port 0x604, SMI au port 0xB2 (valeur 2),
+    // `_S5` = { 0, 0, 0, 0 } loin dans la DSDT.
+    let mut dsdt = vec![0x5B; 5000];
+    dsdt.extend(s5_aml(0, 0));
+    dsdt.extend([0x5B; 33]);
+    let fadt = power_fadt(DSDT_ADDR as u32, (0xB2, 2), 0x604, 0, 1 << 10);
+    assert_eq!(
+        power_of(fadt, &dsdt),
+        Ok(PowerOff {
+            pm1a: 0x604,
+            pm1b: None,
+            type_a: 0,
+            type_b: 0,
+            enable: Some(AcpiEnable {
+                port: 0xB2,
+                value: 2
+            }),
+        })
+    );
+    // Deux blocs de contrôle, pas de port SMI (ACPI toujours actif).
+    let fadt = power_fadt(DSDT_ADDR as u32, (0, 0), 0x1804, 0x1904, 0);
+    assert_eq!(
+        power_of(fadt, &s5_aml(7, 6)),
+        Ok(PowerOff {
+            pm1a: 0x1804,
+            pm1b: Some(0x1904),
+            type_a: 7,
+            type_b: 6,
+            enable: None,
+        })
+    );
+}
+
+/// Le paquet `_S5` est trouvé où qu'il tombe par rapport aux morceaux lus.
+#[test]
+fn the_s5_package_is_found_across_every_chunk_boundary() {
+    for before in 0..1200 {
+        let mut dsdt = vec![0x5B; before];
+        dsdt.extend(s5_aml(5, 2));
+        dsdt.extend([0x5B; 7]);
+        let fadt = power_fadt(DSDT_ADDR as u32, (0, 0), 0x404, 0, 0);
+        let power = power_of(fadt, &dsdt).unwrap_or_else(|e| panic!("{before}: {e:?}"));
+        assert_eq!((power.type_a, power.type_b), (5, 2), "{before}");
+    }
+}
+
+#[test]
+fn a_machine_without_a_usable_s5_says_why() {
+    let ok = || power_fadt(DSDT_ADDR as u32, (0xB2, 2), 0x604, 0, 0);
+    // Pas de FADT du tout, ou trop courte pour ses blocs de contrôle.
+    let mut mem = machine();
+    replace(&mut mem, XSDT_ADDR, xsdt(&[MADT_ADDR]));
+    assert_eq!(
+        walk(&mut mem, RSDP_ADDR).unwrap().power_off,
+        Err(NoPowerOff::NoFadt)
+    );
+    assert_eq!(
+        walk(&mut machine(), RSDP_ADDR).unwrap().power_off,
+        Err(NoPowerOff::NoFadt)
+    );
+    // ACPI réduit au matériel : pas de bloc PM1.
+    let reduced = power_fadt(DSDT_ADDR as u32, (0, 0), 0x604, 0, 1 << 20);
+    assert_eq!(
+        power_of(reduced, &s5_aml(5, 5)),
+        Err(NoPowerOff::HardwareReduced)
+    );
+    // Bloc de contrôle absent ou hors des ports.
+    let none = power_fadt(DSDT_ADDR as u32, (0, 0), 0, 0, 0);
+    assert_eq!(
+        power_of(none, &s5_aml(5, 5)),
+        Err(NoPowerOff::NoControlBlock)
+    );
+    let far = power_fadt(DSDT_ADDR as u32, (0, 0), 0x1_0000, 0, 0);
+    assert_eq!(
+        power_of(far, &s5_aml(5, 5)),
+        Err(NoPowerOff::NoControlBlock)
+    );
+    let far_b = power_fadt(DSDT_ADDR as u32, (0, 0), 0x604, 0x1_0000, 0);
+    assert_eq!(
+        power_of(far_b, &s5_aml(5, 5)),
+        Err(NoPowerOff::NoControlBlock)
+    );
+    // DSDT absente, illisible, de somme fausse, sans `_S5`.
+    let no_dsdt = power_fadt(0, (0, 0), 0x604, 0, 0);
+    assert_eq!(power_of(no_dsdt, &s5_aml(5, 5)), Err(NoPowerOff::NoDsdt));
+    let mut mem = power_machine(ok(), &s5_aml(5, 5));
+    let mut bad = table(b"DSDT", &s5_aml(5, 5));
+    bad[40] ^= 1;
+    replace(&mut mem, DSDT_ADDR, bad);
+    assert_eq!(
+        walk(&mut mem, RSDP_ADDR).unwrap().power_off,
+        Err(NoPowerOff::NoDsdt)
+    );
+    assert_eq!(power_of(ok(), &[0x5B; 400]), Err(NoPowerOff::NoS5));
+    // Port SMI hors des ports : pas d'activation possible, donc pas d'arrêt
+    // promis.
+    let smi = power_fadt(DSDT_ADDR as u32, (0x1_0000, 2), 0x604, 0, 0);
+    assert_eq!(
+        power_of(smi, &s5_aml(5, 5)),
+        Err(NoPowerOff::NoControlBlock)
+    );
+    // La 64 bits l'emporte quand elle est là.
+    let mut long = power_fadt(0x1234_5000, (0, 0), 0x604, 0, 0);
+    long[140..148].copy_from_slice(&DSDT_ADDR.to_le_bytes());
+    fix_checksum(&mut long, 9);
+    assert_eq!(power_of(long, &s5_aml(5, 5)).map(|p| p.type_a), Ok(5));
+}
+
+/// Le mot écrit dans un bloc de contrôle : le type de S5 et `SLP_EN`, les
+/// autres bits gardés (`SCI_EN`), l'ancien type effacé.
+#[test]
+fn the_control_word_sets_the_sleep_type_and_the_enable_bit_and_keeps_the_rest() {
+    assert_eq!(PowerOff::control_word(0, 0), 0x2000);
+    assert_eq!(PowerOff::control_word(0x0001, 5), 0x2000 | 5 << 10 | 1);
+    assert_eq!(PowerOff::control_word(0x1C01, 0), 0x2001);
+    assert_eq!(PowerOff::control_word(0x1C01, 2), 0x2000 | 2 << 10 | 1);
+    assert_eq!(PowerOff::control_word(0xFFFF, 7), 0xFFFF);
+    // Un type hors du champ ne déborde pas sur `SLP_EN` ni au-delà.
+    assert_eq!(PowerOff::control_word(0, 0xFF), 0x2000 | 7 << 10);
+}

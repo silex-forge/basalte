@@ -723,6 +723,13 @@ fn syscall(f: &mut TrapFrame) -> ! {
         Some(Syscall::IoPortsDerive) => k.sys_ioports_derive(&caller, f.rdi, f.rsi, f.rdx),
         Some(Syscall::LogCreate) => log_create(k, &caller, f.rdi, f.rsi, f.rdx),
         Some(Syscall::LogWrite) => log_write(k, &caller, f.rdi, f.rsi, f.rdx),
+        // L'autorisation d'abord (`basalte-cap`) : sans la capacité
+        // d'arrêt, rien n'est écrit nulle part.
+        Some(Syscall::SystemPower) => match k.sys_system_power(&caller, f.rdi, f.rsi) {
+            Ok(basalte_cap::PowerRequest::Off) => Err(crate::power::off()),
+            Ok(basalte_cap::PowerRequest::Reboot) => crate::power::reboot(),
+            Err(e) => Err(e),
+        },
         Some(Syscall::IoPortsRead) => k.sys_ioports_read(&caller, f.rdi, f.rsi).map(u64::from),
         Some(Syscall::IoPortsWrite) => k
             .sys_ioports_write(&caller, f.rdi, f.rsi, f.rdx)

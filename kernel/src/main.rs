@@ -35,6 +35,7 @@ mod objects;
 mod pcid;
 mod physmap;
 mod port;
+mod power;
 mod screen;
 mod selftest;
 mod smp;

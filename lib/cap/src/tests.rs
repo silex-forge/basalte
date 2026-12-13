@@ -7133,6 +7133,7 @@ mod interrupts;
 mod ioports;
 mod log;
 mod messages;
+mod power;
 mod review17;
 mod revoke;
 mod window;

@@ -599,6 +599,8 @@ impl KernelImage {
                 ),
                 false,
             ),
+            Self::PowerOff => power_image(&[]),
+            Self::PowerReboot => power_image(&["power-reboot"]),
             Self::Dist => build_dist_boot_image(false),
             Self::DistChecks => build_dist_checks_image(false),
             Self::Services => service_image(PAIR, &[], SERVICES_MANIFEST, false),
@@ -664,6 +666,20 @@ impl KernelImage {
             ),
         }
     }
+}
+
+/// `init` et la sonde de l'arrêt, lancée deux fois par son manifeste ;
+/// `features` choisit ce qu'elle demande.
+fn power_image(features: &[&str]) -> io::Result<Vec<u8>> {
+    service_image(
+        &[("basalte-drivers", "power-probe", "power-probe")],
+        features,
+        (
+            "power-probe",
+            include_str!("../../user/init/manifests/power-probe.silex"),
+        ),
+        false,
+    )
 }
 
 /// Image livrée : le même `init` qu'en développement et le seul service
@@ -842,6 +858,11 @@ pub enum KernelImage {
     /// Le noyau de `dist`, avec `init` et la sonde du journal de service
     /// (scénario `service-log`).
     ServiceLog,
+    /// Le noyau de `dist`, avec `init` et la sonde de l'arrêt (scénarios
+    /// `power-off` et `power-off-stuck`), ou du redémarrage (scénarios
+    /// `power-reboot` et `power-reboot-fallback`).
+    PowerOff,
+    PowerReboot,
 }
 
 impl KernelImage {
@@ -849,7 +870,11 @@ impl KernelImage {
     /// développement, pour les images livrées ; sinon le noyau ordinaire.
     pub fn kernel_package(self) -> Package {
         match self {
-            Self::Dist | Self::DistChecks | Self::ServiceLog => Package::DistKernel,
+            Self::Dist
+            | Self::DistChecks
+            | Self::ServiceLog
+            | Self::PowerOff
+            | Self::PowerReboot => Package::DistKernel,
             _ => Package::Kernel,
         }
     }

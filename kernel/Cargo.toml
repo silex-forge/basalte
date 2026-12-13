@@ -130,6 +130,12 @@ selftest-panic-hold = ["test-build"]
 # Scénario `screen-panic-late` : panique à la première ligne écrite par
 # `debug_write` une fois l'écran pris par un service (sa projection).
 selftest-panic-after-init = ["test-build"]
+# Scénario `power-reboot-fallback` : le redémarrage saute le registre de
+# l'ACPI et le port 0xCF9, pour éprouver la triple faute.
+selftest-reboot-fallback = ["test-build"]
+# Scénario `power-off-stuck` : la machine ignore l'arrêt (rien n'est
+# écrit), l'appel rend `TimedOut` et le système continue.
+selftest-power-stuck = ["test-build"]
 # Scénarios `diag-*` : le noyau de test lève le bit de diagnostic du
 # `BootInfo` reçu, avant toute vérification.
 selftest-diagnostic = ["test-build"]

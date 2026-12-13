@@ -1,0 +1,22 @@
+# Scénarios `power-off`, `power-reboot`, `power-reboot-fallback` et
+# `power-off-stuck`, sur un noyau livré : le même programme deux fois.
+# `bystander` n'a pas la capacité d'arrêt : rien de ce qu'il tient n'arrête
+# la machine. `power-probe` l'a : il demande l'arrêt (ou le redémarrage).
+[system]
+reserve = 2M
+
+[bystander]
+source = boot:power-probe
+caps = [log]
+quota = 1M
+priority = service
+restart = never
+role = check
+
+[power-probe]
+source = boot:power-probe
+caps = [log, power]
+quota = 1M
+priority = service
+restart = never
+role = check

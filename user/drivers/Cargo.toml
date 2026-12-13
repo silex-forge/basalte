@@ -5,7 +5,7 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
-description = "Sondes en espace utilisateur des ports, des lignes ISA, d'un périphérique virtio (ECAM, DMA, MSI-X), du tas de processus, du bloc de départ et du journal de service de Basalte"
+description = "Sondes en espace utilisateur des ports, des lignes ISA, d'un périphérique virtio (ECAM, DMA, MSI-X), du tas de processus, du bloc de départ, du journal de service et de l'arrêt de la machine de Basalte"
 publish = false
 
 [lints]
@@ -40,6 +40,16 @@ name = "log-probe"
 path = "src/log.rs"
 test = false
 bench = false
+
+[[bin]]
+name = "power-probe"
+path = "src/power.rs"
+test = false
+bench = false
+
+[features]
+# `power-probe` demande le redémarrage au lieu de l'arrêt.
+power-reboot = []
 
 [dependencies]
 basalte-acpi = { path = "../../lib/acpi" }

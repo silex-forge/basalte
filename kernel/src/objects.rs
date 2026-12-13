@@ -458,6 +458,14 @@ pub fn init(
         .install_ioports_root(acpi.reset.map(|reset| reset.port))
         .expect("caps: I/O port root");
     kernel.install_log_root().expect("caps: log root");
+    // Arrêt et redémarrage : la capacité, et les ports qui éteignent la
+    // machine retirés de ce qu'un pilote peut demander.
+    kernel.install_power().expect("caps: power");
+    let (ports, count) = crate::power::reserved_ports();
+    kernel
+        .reserve_power_ports(&ports[..count])
+        .expect("caps: power ports");
+    crate::power::report();
     kernel.install_isa_lines(lines).expect("caps: ISA lines");
     let (image, pages) = crate::bootimg::frames();
     kernel
@@ -644,7 +652,7 @@ pub fn self_test() {
     // Indices figés réservés : un objet créé ne s'y pose jamais, et l'arène
     // absente (carte réduite) laisse son indice vide.
     expect(
-        test & 0x7FFF > u64::from(basalte_abi::INIT_LOG_ROOT),
+        test & 0x7FFF > u64::from(basalte_abi::INIT_POWER),
         "object created at a boot index",
     );
     expect(

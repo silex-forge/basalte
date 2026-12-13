@@ -32,11 +32,11 @@ pub use basalte_abi::{
     CACHE_WRITE_COMBINING, CAUSE_EXITED, CAUSE_FAULT, CAUSE_KILLED, DUPLICATE_SET_TAG,
     EXIT_FAILURE, EXIT_KILLED, EXIT_PANIC, Error, FUTEX_AGAIN, FUTEX_STEP, INFO_NOTIFICATION,
     INIT_ACPI_TABLES, INIT_BOOT_IMAGE, INIT_DEVICE_ROOT, INIT_DMA_ARENA, INIT_FRAMEBUFFER,
-    INIT_INTERRUPT_ROOT, INIT_IOPORTS_ROOT, INIT_KERNEL_LOG, INIT_LOG_ROOT, INIT_SELF,
+    INIT_INTERRUPT_ROOT, INIT_IOPORTS_ROOT, INIT_KERNEL_LOG, INIT_LOG_ROOT, INIT_POWER, INIT_SELF,
     LOG_BURST_BYTES, LOG_BYTES_PER_SECOND, LOG_LINE_COST, LOG_LINE_MAX, LOG_NAME_MAX,
-    MAX_MAP_PAGES, ObjectType, PROCESS_CREATED, PROCESS_DEAD, PROCESS_DYING, PROCESS_RUNNING,
-    PROCESS_SUPERVISOR, Rights, Syscall, THREAD_SPEC_VERSION, ThreadSpec, USER_END, info_word,
-    message_info,
+    MAX_MAP_PAGES, ObjectType, POWER_OFF, POWER_REBOOT, PROCESS_CREATED, PROCESS_DEAD,
+    PROCESS_DYING, PROCESS_RUNNING, PROCESS_SUPERVISOR, Rights, Syscall, THREAD_SPEC_VERSION,
+    ThreadSpec, USER_END, info_word, message_info,
 };
 
 global_asm!(
@@ -542,6 +542,22 @@ pub fn endpoint_create() -> Result<u64, Error> {
 /// Dérive de la racine une plage contiguë de `count` ports à partir de `first`.
 pub fn ioports_derive(root: u64, first: u64, count: u64) -> Result<u64, Error> {
     syscall(Syscall::IoPortsDerive, [root, first, count, 0, 0, 0]).result()
+}
+
+/// `system_power(capacité, demande)` : éteint (`POWER_OFF`) ou redémarre
+/// (`POWER_REBOOT`) la machine. `power` est la capacité d'arrêt (`MANAGE`),
+/// que le manifeste donne par `caps = [power]` ; sans elle, `InvalidHandle`,
+/// `WrongType` ou `AccessDenied`, et rien n'est fait. Ne revient pas si la
+/// machine s'éteint ou redémarre. Revient avec `NotSupported` si la machine
+/// ne décrit pas d'arrêt par l'ACPI (rien n'a été tenté) et `TimedOut` si
+/// l'arrêt écrit n'a pas eu d'effet : le système continue. Le redémarrage
+/// ne revient jamais (son dernier moyen est une triple faute).
+pub fn system_power(power: u64, request: u64) -> Error {
+    match syscall(Syscall::SystemPower, [power, request, 0, 0, 0, 0]).result() {
+        Err(e) => e,
+        // Le noyau ne rend jamais un succès : la machine est éteinte.
+        Ok(_) => Error::BadState,
+    }
 }
 
 /// `log_create(racine, nom)` : journal de service au nom `name` (15 octets

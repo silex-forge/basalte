@@ -202,6 +202,7 @@ syscalls! {
     InterruptTrigger = 73, "interrupt_trigger", true;
     LogCreate = 74, "log_create", false;
     LogWrite = 75, "log_write", false;
+    SystemPower = 76, "system_power", false;
 }
 
 /// Type d'un objet du noyau (les six de la conception, 4.2).
@@ -218,6 +219,9 @@ pub enum ObjectType {
     /// Journal d'un service (0.7.13) : des lignes écrites dans le journal
     /// du noyau sous un nom fixé à la création.
     Log = 8,
+    /// Arrêt et redémarrage de la machine (0.7.14) : un seul objet, dont
+    /// la poignée avec `MANAGE` ouvre `system_power`.
+    Power = 9,
 }
 
 impl ObjectType {
@@ -232,6 +236,7 @@ impl ObjectType {
             6 => Self::Interrupt,
             7 => Self::IoPorts,
             8 => Self::Log,
+            9 => Self::Power,
             _ => return None,
         })
     }
@@ -315,6 +320,7 @@ impl Rights {
                     ObjectType::Interrupt => Self::READ.0 | Self::RECEIVE.0,
                     ObjectType::IoPorts => Self::READ.0 | Self::WRITE.0,
                     ObjectType::Log => Self::WRITE.0,
+                    ObjectType::Power => 0,
                 },
         )
     }
@@ -597,6 +603,16 @@ pub const INIT_IOPORTS_ROOT: u32 = 9;
 /// Racine des journaux de service (0.7.13), `MANAGE` seul : `log_create`
 /// en tire un journal au nom d'un service ; elle-même ne s'écrit pas.
 pub const INIT_LOG_ROOT: u32 = 10;
+/// Arrêt et redémarrage de la machine (0.7.14) : `MANAGE` et `DUPLICATE`
+/// chez `init`, qui la donne avec `MANAGE` seul au service dont le
+/// manifeste déclare `power`. Sans elle, aucun appel n'éteint ni ne
+/// redémarre la machine.
+pub const INIT_POWER: u32 = 11;
+
+/// Demandes de `system_power(capacité, demande)` (76) : éteindre la
+/// machine (état S5 de l'ACPI), la redémarrer.
+pub const POWER_OFF: u64 = 0;
+pub const POWER_REBOOT: u64 = 1;
 
 /// Plus long nom d'un journal de service (minuscules, chiffres, tirets ;
 /// premier octet hors tiret) : celui d'un service du manifeste.

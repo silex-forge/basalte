@@ -852,6 +852,35 @@ restart = 3/1m
     assert_eq!(Manifest::read(&b[..n]), Err(BuildError::Malformed));
 }
 
+/// `power` (0.7.14) : la capacité d'arrêt, à l'indice de départ 11.
+/// `init` la garde tant qu'un service qui la déclare peut être relancé ;
+/// c'est un privilège, refusé à une application.
+#[test]
+fn the_power_capability_is_declared_kept_for_restarts_and_refused_to_applications() {
+    let text = |band: &str| {
+        format!(
+            "[system]\nreserve = 64M\n[bureau]\nsource = boot:app\ncaps = [power]\n\
+             quota = 4M\npriority = {band}\nrestart = 3/1m\n"
+        )
+    };
+    let m = build(&text("service")).unwrap();
+    assert_eq!(m.services()[0].caps(), &[Cap::Power]);
+    assert_eq!(Cap::Power.start_index(), Some(11));
+    assert!(Cap::Power.privileged());
+    assert_eq!(m.start_caps_needed(m.restartable()), 1 << 11 | 1 << 6);
+    assert_eq!(
+        build(&text("app")),
+        Err(BuildError::PrivilegedForApp { index: 0 })
+    );
+    let mut b = [0u8; MAX_BYTES];
+    let n = m.write(&mut b).unwrap();
+    assert_eq!(Manifest::read(&b[..n]), Ok(m));
+    // Un argument n'a pas de sens.
+    let at = HEADER_BYTES + 96 + 4;
+    b[at] = 1;
+    assert_eq!(Manifest::read(&b[..n]), Err(BuildError::Malformed));
+}
+
 #[test]
 fn drivers_receive_bounded_ports_and_lines_in_the_declared_order() {
     let with = |s| {

@@ -38,6 +38,7 @@ pub mod futex;
 mod interrupt;
 mod ioports;
 mod log;
+mod power;
 pub use interrupt::{FIRST_DEVICE_VECTOR, LAST_DEVICE_VECTOR};
 mod maps;
 mod memory;
@@ -52,6 +53,7 @@ pub use futex::FutexWake;
 pub use log::LogLine;
 pub use message::{Message, Received};
 pub use notify::{Blocker, NO_DEADLINE, SIGNAL_SKIP, WAKE_STEP, Waited};
+pub use power::PowerRequest;
 pub use process::{DESTROY_STEP, End, REAP_STEP, START_STEP};
 pub use thread::{AfterCall, PICK_STEP, REFILL_STEP, THREAD_FRAME_BYTES, ThreadRef};
 
@@ -316,6 +318,9 @@ pub mod layout {
     pub const L_SIZE: u64 = 64;
     pub const KIND_LOG_ROOT: u64 = 1;
 
+    // `Power` : rien que l'en-tête ; l'objet n'a pas d'état.
+    pub const PW_SIZE: u64 = 64;
+
     // `Interrupt` : vecteur (bits 0 à 7) et cœur (bits 8 et au-delà) d'un
     // vecteur, dans un mot (l'objet tient dans 64 octets) ; genre de la
     // racine.
@@ -473,7 +478,7 @@ use layout::*;
 
 /// Dernier indice figé de la table racine (`INIT_SELF` à
 /// `INIT_ACPI_TABLES`) : ces cases ne servent qu'à leur capacité.
-const LAST_BOOT_INDEX: u64 = basalte_abi::INIT_LOG_ROOT as u64;
+const LAST_BOOT_INDEX: u64 = basalte_abi::INIT_POWER as u64;
 
 /// Quota minimal d'un processus : répertoire de sa table, première page de
 /// poignées, racine de son espace d'adressage (l'objet lui-même est payé
@@ -541,6 +546,9 @@ pub struct Kernel<M> {
     pub(crate) allocated_lines: u16,
     /// Identifiant APIC du cœur 0 (les autres cœurs : jalon 1.8).
     pub(crate) apic_id: u32,
+    /// Plages de ports réservées à l'arrêt de la machine
+    /// ([`Kernel::reserve_power_ports`]), refusées à `ioports_derive`.
+    pub(crate) power_ports: [(u16, u16); power::POWER_PORT_RANGES],
     /// Objet `Arena` racine (0 : pas d'arène) : une dérivation depuis lui
     /// met sa plage à zéro.
     pub(crate) arena: u64,
@@ -644,6 +652,7 @@ impl<M: Machine> Kernel<M> {
             isa_lines: [None; 16],
             allocated_lines: 0,
             apic_id: 0,
+            power_ports: [power::NO_PORTS; power::POWER_PORT_RANGES],
             arena: 0,
             outstanding: 0,
             queues: [const { basalte_sched::RunQueues::new() }; CPUS],

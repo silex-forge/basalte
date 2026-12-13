@@ -307,7 +307,7 @@ pub fn enumerate(
 /// Adresse de la DSDT que désigne la FADT `fadt` (déjà vérifiée) :
 /// `X_DSDT` s'il est présent et non nul, sinon `DSDT` ; `None` sans l'un
 /// ni l'autre.
-fn dsdt_address(mem: &mut impl PhysicalMemory, fadt: &Table) -> Option<u64> {
+pub(crate) fn dsdt_address(mem: &mut impl PhysicalMemory, fadt: &Table) -> Option<u64> {
     if fadt.len >= (FADT_X_DSDT + 8) as u64 {
         let x: [u8; 8] = read_array(mem, fadt.addr + FADT_X_DSDT as u64).ok()?;
         let x = u64_at(&x, 0);

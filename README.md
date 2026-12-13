@@ -22,7 +22,7 @@ bureau, réseau) sont décrites dans le dépôt Silex, `docs/design/`. Le
 système démarré reste nommé Silex : menu de démarrage, dossier `\silex\`
 de la partition EFI, bannière du noyau sur le port série.
 
-**État : 0.7.13 — supervision, premiers pilotes, autres cœurs démarrés.** Le noyau démarre sous UEFI,
+**État : 0.7.14 — supervision, premiers pilotes, autres cœurs démarrés.** Le noyau démarre sous UEFI,
 isole les processus, borne leurs ressources et livre messages, capacités
 et interruptions. Le premier processus, `init`, lit un manifeste compilé,
 lance les services et les surveille. Un service peut tomber puis repartir
@@ -133,6 +133,13 @@ faudra le remappage des interruptions (IOMMU), prévu avec les pilotes.
   comptées). C'est la voie d'`init` et des services vers le journal du
   noyau, le port série et l'écran dans un noyau livré, sans appel de
   développement.
+- **Arrêt et redémarrage** (0.7.14) : un service dont le manifeste
+  déclare `power` peut éteindre la machine (`system_power`, état S5 de
+  l'ACPI lu dans la FADT et le paquet `_S5` de la DSDT, sans interpréteur
+  AML) ou la redémarrer (registre de réinitialisation de l'ACPI, port
+  `0xCF9`, puis triple faute). Sans cette capacité, aucun appel ne le
+  permet, et les ports qui éteignent la machine ne se donnent à aucun
+  pilote. Une machine sans S5 lisible rend `NotSupported` et continue.
 - **Écran** (0.6.19) : pendant le démarrage le noyau écrit ses lignes sur
   le tampon d'écran laissé par le chargeur, en texte seul, avec une police
   de 5 points sur 7 embarquée (`basalte-screen`, aucune dépendance) :
@@ -190,7 +197,7 @@ faudra le remappage des interruptions (IOMMU), prévu avec les pilotes.
   active préemptible de 2 ms au plus par demande.
 - **Vérification automatique** : `cargo xtask check` enchaîne formatage,
   clippy, tests sur l'hôte, vérification du manuel, Miri et
-  86 scénarios QEMU qui démarrent réellement le noyau et lisent sa sortie
+  90 scénarios QEMU qui démarrent réellement le noyau et lisent sa sortie
   série ; quatre capturent aussi l'écran et le relisent avec la police du
   noyau. Le chargeur Galet est épinglé par `galet.rev` (0.4.6).
 - **Tampon d'écran en mémoire réservée** (0.7.12) : sur du matériel
@@ -272,7 +279,7 @@ boot: mapping memory
 boot: memory map: 124 entries, 6 RAM ranges (limit 256)
 boot: measuring the clock
 boot: leaving the firmware, starting the kernel
-silex 0.7.13
+silex 0.7.14
 start: handoff marks: 7 of 7 visible
 screen: 1280x800, 106 columns by 50 rows, kernel lines until a service maps it (buffer at 0x80000000)
 dmesg: preserved in a 64 KiB region kept by the loader
@@ -295,6 +302,7 @@ tsc: 3687 MHz, measured
 apic: x2apic, timer 100 Hz
 timer: 10 ticks at 1000 Hz in 10142 us
 smp: 1 cpu online
+power: off by ACPI S5 (PM1a 0x604 type 0), reboot by the ACPI reset register, port 0xcf9, triple fault
 acpi: 9 tables copied for init (9464 bytes)
 dmesg: readable by init at index 8 (64 KiB)
 framebuffer: 1280x800, stride 1280, bgr at index 4
@@ -307,7 +315,7 @@ entry: ok
 pcid: reused slot kept, reload after an inactive unmap flushed, alias seal and unseal flushed the other spaces (6 kernel, 0 user flushes)
 user: init entered at 56 ms
 init: started
-init: kept 0 start capabilities, closed 9
+init: kept 0 start capabilities, closed 10
 …
 init: all checks passed
 pcid: 1 reloads after an inactive unmap, all flushed

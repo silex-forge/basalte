@@ -416,7 +416,7 @@ pub fn tables(rsdp: u64) -> AcpiTables {
     let tables: AcpiTables = basalte_acpi::walk(&mut PageByPage(TableWindow), rsdp)
         .unwrap_or_else(|e| panic!("acpi: {e}"));
     *TABLE_RANGES.lock() = Some(tables.ranges);
-    crate::diagnostic::set_acpi_reset(tables.reset);
+    crate::power::init(&tables);
     if physmap::is_mapped(takeover::active_root(), ACPI_WINDOW, PAGE_SIZE) {
         panic!("acpi: table window left mapped");
     }

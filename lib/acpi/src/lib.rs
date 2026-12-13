@@ -296,6 +296,9 @@ pub struct AcpiTables {
     /// Registre de réinitialisation de la FADT, s'il est annoncé et dans
     /// l'espace des ports.
     pub reset: Option<ResetRegister>,
+    /// Ce qu'il faut pour éteindre la machine (état S5), ou pourquoi elle
+    /// ne peut pas l'être par l'ACPI (0.7.14).
+    pub power_off: Result<power::PowerOff, power::NoPowerOff>,
 }
 
 /// Registre de réinitialisation de la FADT (ACPI 6.5, 4.8.4.6 et tableau
@@ -731,14 +734,15 @@ pub fn walk(mem: &mut impl PhysicalMemory, rsdp: u64) -> Result<AcpiTables, Acpi
         }
         None => (Mcfg::EMPTY, TableRange { addr: 0, len: 0 }),
     };
-    let reset = match find_table(mem, xsdt, xsdt_len, b"FACP")? {
-        Some(addr) => read_reset(mem, addr),
-        None => None,
+    let (reset, power_off) = match find_table(mem, xsdt, xsdt_len, b"FACP")? {
+        Some(addr) => (read_reset(mem, addr), power::read(mem, addr)),
+        None => (None, Err(power::NoPowerOff::NoFadt)),
     };
     Ok(AcpiTables {
         madt,
         mcfg,
         reset,
+        power_off,
         ranges: [
             TableRange {
                 addr: rsdp,
@@ -758,6 +762,7 @@ pub fn walk(mem: &mut impl PhysicalMemory, rsdp: u64) -> Result<AcpiTables, Acpi
 }
 
 pub mod enumerate;
+pub mod power;
 
 #[cfg(test)]
 extern crate std;

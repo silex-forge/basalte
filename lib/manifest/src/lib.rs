@@ -180,6 +180,9 @@ pub enum Cap {
     /// service, créé par `init` à partir de la racine (10). Ses lignes
     /// entrent dans le journal du noyau, dans tout noyau.
     Log,
+    /// Arrêt et redémarrage de la machine (0.7.14) : la capacité de
+    /// départ d'indice 11, donnée avec `MANAGE` seul.
+    Power,
 }
 
 impl Cap {
@@ -195,6 +198,7 @@ impl Cap {
             Self::KernelLog => 8,
             Self::Ports(..) => 9,
             Self::Log => 10,
+            Self::Power => 11,
             _ => return None,
         })
     }
@@ -221,6 +225,7 @@ impl Cap {
             Self::Ports(first, count) => (11, 0, u32::from(first) | u32::from(count) << 16),
             Self::Irq(irq) => (12, irq, 0),
             Self::Log => (13, 0, 0),
+            Self::Power => (14, 0, 0),
         };
         let mut b = [0; 8];
         b[0] = kind;
@@ -246,6 +251,7 @@ impl Cap {
             11 if b[1..4] == [0; 3] => Self::Ports(arg as u16, (arg >> 16) as u16),
             12 if b[2..4] == [0; 2] && arg == 0 => Self::Irq(target),
             13 if plain => Self::Log,
+            14 if plain => Self::Power,
             _ => return None,
         })
     }

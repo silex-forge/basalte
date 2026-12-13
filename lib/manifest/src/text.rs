@@ -307,6 +307,7 @@ fn cap(
         "boot-image" => Cap::BootImage,
         "kernel-log" => Cap::KernelLog,
         "log" => Cap::Log,
+        "power" => Cap::Power,
         _ => return Err(BuildError::UnknownCap { line }),
     })
 }

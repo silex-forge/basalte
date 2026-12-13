@@ -6,6 +6,63 @@
 > variables `SILEX_*` et l'archive `silex-<version>-esp.tar.gz`, devenues
 > `basalte-*`, `BASALTE_*` et `basalte-<version>-esp.tar.gz`.
 
+## 0.7.14 — 2026-12-13 · « Éteindre et redémarrer, avec la capacité »
+
+- **Appel `system_power` (76)** : un service qui tient la capacité d'arrêt
+  éteint la machine (demande 0) ou la redémarre (demande 1). Dans tout
+  noyau, livré compris.
+- **Capacité d'arrêt** : objet `Power` (type 9), un seul, à l'indice 11
+  d'`init` (`INIT_POWER`) avec `MANAGE` et `DUPLICATE`. Le manifeste la
+  demande par `caps = [power]`, refusé à la bande `app` ; `init` la donne
+  avec `MANAGE` seul : le service demande, il ne la redonne pas.
+  L'autorisation est vérifiée avant la demande ; sans elle, rien n'est
+  écrit nulle part.
+- **Arrêt par l'état S5 de l'ACPI**, sans interpréteur AML : `basalte-acpi`
+  lit dans la FADT les blocs de contrôle PM1a et PM1b, le port et la valeur
+  d'activation de l'ACPI, et dans la DSDT les deux types de sommeil du
+  paquet `\_S5` (`Name (_S5, Package () { a, b, … })`, cherché par
+  morceaux de 512 octets, DSDT d'1 Mio au plus). Le noyau active le mode
+  ACPI si `SCI_EN` est nul (1 s au plus), puis écrit type et `SLP_EN`, les
+  autres bits gardés.
+- **Repli documenté** : sans FADT assez longue, en ACPI réduit au matériel,
+  avec un bloc de contrôle hors des ports, sans DSDT lisible ou sans paquet
+  `_S5` de cette forme, le noyau n'écrit rien et rend `NotSupported` ;
+  la raison est au journal dès le démarrage. Une écriture sans effet rend
+  `TimedOut` après 2 s. Dans les deux cas le système continue.
+- **Redémarrage par trois moyens**, chacun annoncé : registre de
+  réinitialisation de la FADT, port `0xCF9`, puis triple faute. Le
+  redémarrage de diagnostic emploie les mêmes écritures (`kernel/src/power.rs`),
+  dans son ordre à lui (à chaud d'abord).
+- **Les ports qui éteignent la machine ne se donnent plus** : blocs de
+  contrôle PM1 et port SMI de la FADT s'ajoutent à ce que la racine des
+  ports refuse de dériver.
+- **Lignes** : `power: off by ACPI S5 (PM1a <port> type <n>), reboot by
+  <moyens>` ou `power: no ACPI power off (<raison>), reboot by <moyens>` au
+  démarrage, après `smp:` ; `power: off requested, entering ACPI S5`,
+  `power: the machine did not power off`, `power: reboot requested`,
+  `power: reset by …` à la demande.
+- **Ce qu'`init` et les services voient changer** : une capacité de départ
+  de plus (`init: kept 0 start capabilities, closed 10`), `Cap::Power`
+  dans le bloc de départ (genre 14), `basalte_sys::system_power`,
+  `POWER_OFF`, `POWER_REBOOT`, `INIT_POWER`.
+- **Scénarios** (90, 60 variantes) : `power-off` (un service sans la
+  capacité présente 64 poignées pour les deux demandes, toutes refusées ;
+  le détenteur éteint, QEMU finit de lui-même), `power-off-stuck` (arrêt
+  sans effet, `TimedOut`, le système continue), `power-reboot` (registre
+  de l'ACPI), `power-reboot-fallback` (triple faute). Mutations vues
+  rouges : autorisation retirée, écriture retirée, `SLP_EN` oublié, triple
+  faute retirée.
+- **Limites** : rien sur matériel réel. `\_PTS` n'est pas appelée, `_S5`
+  dans une SSDT ou calculé par une méthode n'est pas lu, l'ACPI réduit au
+  matériel (registres de sommeil) n'est pas pris en charge, aucun service
+  du micrologiciel n'est appelé. Sous QEMU `q35` le registre de l'ACPI est
+  le port `0xCF9` : son écriture à 0x02 puis 0x06 n'est éprouvée que par
+  les scénarios `diag-*`. Le noyau ne prévient aucun service avant
+  d'éteindre.
+- **Méthode** : les tests de `basalte-acpi` et de `basalte-cap` de cette
+  version ont été écrits avec le code et vus verts d'emblée ; leur valeur
+  tient aux quatre mutations ci-dessus.
+
 ## 0.7.13 — 2026-12-13 · « Le journal des services dans un noyau livré »
 
 - **Besoin** (demande B-3 de l'assemblage) : `debug_write` n'existe que dans un noyau `debug-syscalls`. Dans un noyau livré, `init` et les services étaient muets, et la clé d'essai embarquait donc un noyau de développement.

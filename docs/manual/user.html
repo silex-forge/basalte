@@ -15,7 +15,7 @@
     <p class="brand">
       <a href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><path class="logo-stone" d="M5 22 10 9.5 20 6.5 26.5 14.5 23.5 25.5 11.5 27.5Z"/><path class="logo-spark" d="M25 1.5l1.3 3.4 3.4 1.3-3.4 1.3L25 10.9l-1.3-3.4-3.4-1.3 3.4-1.3z"/></svg>Basalte</a>
       <span class="sub">Manuel</span>
-      <span class="version">0.7.13</span>
+      <span class="version">0.7.14</span>
     </p>
     <nav class="site-nav" aria-label="Pages du manuel">
       <ul>
@@ -180,6 +180,7 @@ tsc: &lt;n&gt; MHz, measured
 apic: x2apic, timer 100 Hz
 timer: 10 ticks at 1000 Hz in &lt;n&gt; us
 smp: 1 cpu online
+power: off by ACPI S5 (PM1a &lt;port&gt; type &lt;n&gt;), reboot by &lt;moyens&gt;
 acpi: 9 tables copied for init (9464 bytes)
 dmesg: readable by init at index 8 (64 KiB)
 framebuffer: 1280x800, stride 1280, bgr at index 4
@@ -192,7 +193,7 @@ entry: ok
 pcid: reused slot kept, reload after an inactive unmap flushed, alias seal and unseal flushed the other spaces (&lt;n&gt; kernel, &lt;n&gt; user flushes)
 user: init entered at &lt;n&gt; ms
 init: started
-init: kept 0 start capabilities, closed 9
+init: kept 0 start capabilities, closed 10
 <var>… lignes des sondes (sched:, wait:, futex:, lazy:, tree:, fault: probe killed …, vm:, abi: …)</var>
 init: all checks passed
 pcid: &lt;n&gt; reloads after an inactive unmap, all flushed
@@ -227,6 +228,7 @@ physmap: &lt;n&gt; large pages split by seals, &lt;n&gt; kernel frames</samp></p
               <tr><td><samp>acpi: 9 tables copied for init (9464 bytes)</samp></td><td>Le noyau a recopié les tables ACPI du micrologiciel (la description du matériel) pour le premier programme, <code>init</code>, qui pourra les lire sans jamais les modifier. Une table abîmée serait laissée de côté et signalée par une ligne <samp>acpi: table at … skipped (…)</samp>, sans arrêter le démarrage.</td></tr>
               <tr><td><samp>framebuffer: 1280x800, stride 1280, bgr at index 4</samp></td><td>Le noyau a confié l'écran graphique (sa mémoire d'affichage) au premier programme, <code>init</code>, qui le donnera plus tard au service d'affichage. <samp>framebuffer: none (…)</samp> : pas d'écran graphique utilisable ; le système démarre quand même.</td></tr>
               <tr><td><samp>devices: ECAM 0xe0000000-0xf0000000 derivable (1 range), 2 reserved firmware ranges refused</samp></td><td>Le noyau a vérifié ce que les futurs pilotes pourront atteindre : l'espace de configuration des périphériques PCI Express (l'« ECAM », 256 Mio à l'adresse <code>0xE0000000</code> sous QEMU), que le micrologiciel décrit dans ses tables ACPI, leur est accessible ; la mémoire que le micrologiciel garde pour lui sans dire ce qu'elle est (deux zones sous QEMU, dont de la mémoire vive) leur est refusée. Le nombre de zones refusées dépend de la version d'OVMF.</td></tr>
+              <tr><td><samp>power: off by ACPI S5 (…), reboot by …</samp><br><samp>power: no ACPI power off (&lt;raison&gt;), reboot by …</samp></td><td>Depuis 0.7.14. Le noyau dit comment il éteindra et redémarrera la machine si un service autorisé le demande (le bouton d'arrêt d'un bureau, par exemple). La seconde forme : cette machine ne décrit pas d'arrêt que le noyau sache lire ; l'arrêt demandé sera refusé et il faudra tenir le bouton d'alimentation. Le redémarrage, lui, a toujours un dernier moyen.</td></tr>
               <tr><td><samp>caps: ok</samp></td><td>Les objets du noyau et les capacités marchent : un processus de test (sans programme) a créé, dupliqué, fermé et détruit des poignées ; tout a été rendu.</td></tr>
               <tr><td><samp>cpu: smep smap umip, xsave &lt;n&gt; bytes</samp></td><td>Le noyau a activé les protections du processeur qui l'empêchent d'exécuter ou de lire par mégarde la mémoire des programmes, et réservé, pour chaque fil, la place de l'état des calculs flottants et vectoriels.</td></tr>
               <tr><td><samp>cpu: kpti …</samp>, <samp>spec: …</samp></td><td>Les défenses contre les failles du processeur (Meltdown, Spectre et leurs suites) choisies pour ce processeur, et ce qui reste exposé. Leur lecture est détaillée dans le <a href="admin.html#securite">manuel d'administration</a> ; elles varient d'une machine à l'autre.</td></tr>

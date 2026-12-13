@@ -56,7 +56,11 @@ impl<M: Machine> Kernel<M> {
             .and_then(|offset| first.checked_add(offset))
             .filter(|&end| end <= u64::from(u16::MAX))
             .ok_or(Error::InvalidArgument)?;
-        if RESERVED.iter().any(|&(a, b)| first <= b && last >= a)
+        let power = self.power_ports.map(|(a, b)| (u64::from(a), u64::from(b)));
+        if RESERVED
+            .iter()
+            .chain(&power)
+            .any(|&(a, b)| first <= b && last >= a)
             || (first..=last).contains(&self.r(cap.object + IO_FIRST))
         {
             return Err(Error::AccessDenied);
