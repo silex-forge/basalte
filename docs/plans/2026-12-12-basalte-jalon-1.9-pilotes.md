@@ -95,7 +95,7 @@ bande `app`. Le service de vérification des réservations déclare
 ## Épreuves
 
 ```sh
-cargo xtask test ioports irq-line irq-line-level irq-line-smp4 keyboard-probe supervisor-death
+cargo xtask test ioports irq-line irq-line-level irq-line-smp4 keyboard-probe supervisor-death virtio-probe
 ```
 
 - Ligne de niveau (`irq-line-level`, noyau `selftest-isa-level`) : sans

@@ -6,6 +6,30 @@
 > variables `SILEX_*` et l'archive `silex-<version>-esp.tar.gz`, devenues
 > `basalte-*`, `BASALTE_*` et `basalte-<version>-esp.tar.gz`.
 
+## 0.7.6 — 2026-12-13 · « Un pilote virtio de bout en bout en espace utilisateur »
+
+- **Scénario `virtio-probe`** : la machine reçoit un `virtio-rng-pci`
+  moderne et un service lancé par `init` avec `caps = [acpi, device-root,
+  dma, irq-root]` le pilote sans rien d'autre. Il lit la MCFG dans la copie
+  des tables ACPI, dérive de la racine des périphériques les pages de la
+  fenêtre ECAM, trouve la fonction (`virtio: rng found at 00:03.0`), lit ses
+  capacités PCI, projette les registres de ses BAR, range une file de 8
+  descripteurs dans une page de l'arène DMA dont `memory_physical` donne
+  l'adresse, écrit dans la table MSI-X le message d'un vecteur lié à une
+  notification, puis reçoit 64 octets d'aléa sur cette interruption. Le
+  noyau n'a pas changé : c'est la preuve que les exigences QB-3, QB-4, QB-5
+  et QB-9 de Quartz tiennent ensemble sur un périphérique réel, sous KVM
+  comme sous TCG.
+- **Deux mutations de la sonde tuées** : MSI-X jamais activé (`virtio:
+  FAILED (no interrupt)`) ; adresse virtuelle donnée au périphérique à la
+  place de l'adresse physique (`virtio: FAILED (used index)`).
+- **`xtask`** : un scénario peut ajouter des périphériques à la machine
+  (`devices`, un `-device` chacun) ; image `VirtioProbe`, deuxième binaire
+  `virtio-rng` du paquet `basalte-drivers`, manifeste
+  `user/init/manifests/virtio-probe.silex`. 79 scénarios.
+- README, manuel (administrateur : le manifeste ; développeur : le
+  scénario) et plan du jalon 1.9 à jour.
+
 ## 0.7.5 — 2026-12-13 · « Une panique arrête les autres cœurs, jalon 1.8 (tâche 3) »
 
 - Le cœur qui panique arrête les autres avant d'écrire : il envoie une

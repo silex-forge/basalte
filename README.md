@@ -22,7 +22,7 @@ bureau, réseau) sont décrites dans le dépôt Silex, `docs/design/`. Le
 système démarré reste nommé Silex : menu de démarrage, dossier `\silex\`
 de la partition EFI, bannière du noyau sur le port série.
 
-**État : 0.7.5 — supervision, premiers pilotes, autres cœurs démarrés.** Le noyau démarre sous UEFI,
+**État : 0.7.6 — supervision, premiers pilotes, autres cœurs démarrés.** Le noyau démarre sous UEFI,
 isole les processus, borne leurs ressources et livre messages, capacités
 et interruptions. Le premier processus, `init`, lit un manifeste compilé,
 lance les services et les surveille. Un service peut tomber puis repartir
@@ -31,6 +31,8 @@ sans que ses clients changent de poignée. Si son démarrage échoue ou si
 
 Un pilote en espace utilisateur peut demander deux ports et une ligne
 d'interruption sans recevoir la racine qui les distribue. Lancez
+`cargo xtask test virtio-probe` pour voir un pilote virtio complet en espace
+utilisateur (ECAM, BAR, file en mémoire DMA, MSI-X), et
 `cargo xtask test ioports irq-line keyboard-probe` pour voir le clavier
 de QEMU livrer les codes d'appui et de relâchement d'une touche.
 
@@ -181,7 +183,7 @@ faudra le remappage des interruptions (IOMMU), prévu avec les pilotes.
   active préemptible de 2 ms au plus par demande.
 - **Vérification automatique** : `cargo xtask check` enchaîne formatage,
   clippy, tests sur l'hôte, vérification du manuel, Miri et
-  78 scénarios QEMU qui démarrent réellement le noyau et lisent sa sortie
+  79 scénarios QEMU qui démarrent réellement le noyau et lisent sa sortie
   série ; quatre capturent aussi l'écran et le relisent avec la police du
   noyau. Le chargeur Galet est épinglé par `galet.rev`.
 - **Archive de la partition de démarrage** (`cargo xtask dist`),
@@ -234,7 +236,7 @@ passed` quand elles ont fini avec le code 0, et les bilans du noyau :
 BdsDxe: loading Boot0002 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
 BdsDxe: starting Boot0002 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
 boot: test kernel
-silex 0.7.5
+silex 0.7.6
 screen: 1280x800, 106 columns by 50 rows, kernel lines until init starts (buffer at 0x80000000)
 dmesg: not preserved (no region from the loader)
 start: dropping the firmware's lower half

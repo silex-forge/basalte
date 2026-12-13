@@ -190,6 +190,7 @@ struct Machine {
     memory_mib: u32,
     cpu_flags: &'static [&'static str],
     smp: &'static str,
+    devices: &'static [&'static str],
 }
 
 impl Machine {
@@ -198,6 +199,7 @@ impl Machine {
         memory_mib: qemu::MEMORY_MIB,
         cpu_flags: &[],
         smp: "",
+        devices: &[],
     };
 }
 
@@ -218,6 +220,7 @@ fn qemu_command(
         .memory_mib(machine.memory_mib)
         .cpu_flags(machine.cpu_flags)
         .smp(machine.smp)
+        .devices(machine.devices)
         .monitor(monitor);
     let mut cmd = check::root_command("qemu-system-x86_64");
     cmd.args(qemu.args());
@@ -483,6 +486,7 @@ fn run_scenario(
             memory_mib: scenario.memory_mib,
             cpu_flags: scenario.cpu_flags,
             smp: scenario.smp,
+            devices: scenario.devices,
         },
         scenario.uses_monitor(),
     );

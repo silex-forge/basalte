@@ -1,0 +1,12 @@
+# Scénario `virtio-probe` : un pilote virtio en espace utilisateur, avec
+# les seules capacités d'un gestionnaire de périphériques.
+[system]
+reserve = 1M
+
+[virtio-probe]
+source = boot:virtio-rng
+caps = [acpi, device-root, dma, irq-root]
+quota = 1M
+priority = service
+restart = never
+role = check

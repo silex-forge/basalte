@@ -15,7 +15,7 @@
     <p class="brand">
       <a href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><path class="logo-stone" d="M5 22 10 9.5 20 6.5 26.5 14.5 23.5 25.5 11.5 27.5Z"/><path class="logo-spark" d="M25 1.5l1.3 3.4 3.4 1.3-3.4 1.3L25 10.9l-1.3-3.4-3.4-1.3 3.4-1.3z"/></svg>Basalte</a>
       <span class="sub">Manuel</span>
-      <span class="version">0.7.5</span>
+      <span class="version">0.7.6</span>
     </p>
     <nav class="site-nav" aria-label="Pages du manuel">
       <ul>
@@ -293,7 +293,7 @@ archive : /chemin/du/dépôt/target/dist/basalte-&lt;version&gt;-esp.tar.gz</cod
         <p>L'étape <code>docs</code> peut aussi se lancer seule, après une modification du manuel : <code>cargo xtask docs</code> affiche <samp>manuel vérifié : &lt;n&gt; fichiers, version &lt;X.Y.Z&gt;</samp>, ou chaque problème sur sa ligne (<samp>docs/manual/&lt;page&gt; : …</samp>) puis <samp>erreur : &lt;n&gt; problème(s) dans le manuel</samp>, code 1.</p>
         <p>Les scénarios QEMU seuls se lancent par :</p>
 <pre><code><span class="prompt">$ </span>cargo xtask test
-78 scénarios, 32 à la fois au plus
+79 scénarios, 32 à la fois au plus
 56 variantes compilées (0,2 s)
 scénario boot ... ok (0,8 s)
 scénario panic ... ok (0,8 s)
@@ -449,6 +449,7 @@ role = check</code></pre>
         <pre><code>caps = [ports:0x60+1, ports:0x64+1, irq:1]</code></pre>
         <p>Dans <code>ports:&lt;premier&gt;+&lt;nombre&gt;</code> le nombre compte les ports, à partir du premier inclus. Les nombres sont décimaux ou hexadécimaux avec le préfixe <code>0x</code>. La plage doit tenir entre 0 et 65 535 et contenir au moins un port. Ici, une seule plage de cinq ports engloberait aussi le port 0x61 réservé au système. Une plage interdite empêche le démarrage du service.</p>
         <p><code>irq:&lt;ligne&gt;</code> désigne une ligne ISA entre 1 et 15, sauf la cascade 2. La minuterie 0 est également réservée. Si deux numéros désignent la même broche, un seul peut la réserver. Le pilote reçoit <code>RECEIVE</code> sur l'interruption et <code>READ</code> et <code>WRITE</code> sur chaque plage. Les racines restent chez <code>init</code> tant qu'une relance les exige. Ne donnez <code>irq-root</code> qu'à un gestionnaire chargé de distribuer les interruptions.</p>
+        <p>Le manifeste <code>virtio-probe.silex</code> donne à un service ce qu'il faut pour piloter un périphérique PCI : <code>caps = [acpi, device-root, dma, irq-root]</code>, reçus aux indices 2 à 5 dans cet ordre. <code>cargo xtask test virtio-probe</code> ajoute un <code>virtio-rng-pci</code> à la machine ; le service le trouve par la fenêtre ECAM, lui donne une file dans une page de l'arène DMA et reçoit son interruption MSI-X. Sortie attendue : <samp>virtio: 64 random bytes received on an interrupt</samp>.</p>
         <p>Pour essayer ce manifeste sous QEMU, lancez <code>cargo xtask test keyboard-probe</code>. Le moniteur de QEMU envoie la touche <kbd>x</kbd> après la liaison de la ligne. La sortie attendue est <samp>keyboard: x pressed 2d released ad</samp>.</p>
         <h3 id="relance">Relance</h3>
         <p>La mort d'un service met fin à tous ses descendants. La relance attend la fin du démontage. Ainsi, dans <code>supervisor-death</code>, un enfant qui calcule sans fin rend son IRQ à la mort de son superviseur et la nouvelle instance peut la reprendre.</p>

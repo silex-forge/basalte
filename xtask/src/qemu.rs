@@ -44,6 +44,7 @@ pub struct QemuCommand {
     memory_mib: u32,
     cpu_flags: &'static [&'static str],
     smp: &'static str,
+    devices: &'static [&'static str],
     monitor: bool,
 }
 
@@ -58,6 +59,7 @@ impl QemuCommand {
             memory_mib: MEMORY_MIB,
             cpu_flags: &[],
             smp: "",
+            devices: &[],
             monitor: false,
         }
     }
@@ -87,6 +89,13 @@ impl QemuCommand {
     /// l'option n'est pas donnée, un seul processeur.
     pub fn smp(mut self, smp: &'static str) -> Self {
         self.smp = smp;
+        self
+    }
+
+    /// Périphériques ajoutés (`-device` chacun), après ceux de toute
+    /// machine.
+    pub fn devices(mut self, devices: &'static [&'static str]) -> Self {
+        self.devices = devices;
         self
     }
 
@@ -147,6 +156,9 @@ impl QemuCommand {
         ]);
         if !self.smp.is_empty() {
             args.extend(["-smp", self.smp].map(String::from));
+        }
+        for device in self.devices {
+            args.extend(["-device", device].map(String::from));
         }
         if self.headless {
             args.extend(["-display", "none"].map(String::from));
@@ -220,6 +232,13 @@ mod tests {
     #[test]
     fn processors_are_announced_only_when_asked() {
         assert!(!cmd().args().contains(&"-smp".to_string()));
+        let a = cmd().devices(&["virtio-rng-pci,disable-legacy=on"]).args();
+        let at = a.iter().rposition(|x| x == "-device").unwrap();
+        assert_eq!(a[at + 1], "virtio-rng-pci,disable-legacy=on");
+        assert_eq!(
+            cmd().args().iter().filter(|x| *x == "-device").count() + 1,
+            a.iter().filter(|x| *x == "-device").count()
+        );
         let a = cmd().smp("4,threads=2").args().join(" ");
         assert!(a.contains("-smp 4,threads=2"), "{a}");
     }

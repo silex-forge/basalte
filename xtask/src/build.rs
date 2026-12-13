@@ -506,6 +506,7 @@ fn service_image(
 
 const PAIR: &[(&str, &str, &str)] = &[(PINGPONG, "ping", "ping"), (PINGPONG, "pong", "pong")];
 const I8042: &[(&str, &str, &str)] = &[("basalte-drivers", "i8042", "i8042")];
+const VIRTIO_RNG: &[(&str, &str, &str)] = &[("basalte-drivers", "virtio-rng", "virtio-rng")];
 
 /// Ne compile que les images dont un scénario a besoin. Les images
 /// invalides sont fabriquées au moment d'assembler leur partition.
@@ -538,6 +539,15 @@ impl KernelImage {
                 (
                     "irq-line",
                     include_str!("../../user/init/manifests/irq-line.silex"),
+                ),
+                false,
+            ),
+            Self::VirtioProbe => service_image(
+                VIRTIO_RNG,
+                &[],
+                (
+                    "virtio-probe",
+                    include_str!("../../user/init/manifests/virtio-probe.silex"),
                 ),
                 false,
             ),
@@ -737,6 +747,8 @@ pub enum KernelImage {
     IoPorts,
     IrqLine,
     KeyboardProbe,
+    /// `init` et la sonde virtio-rng (ECAM, BAR, arène DMA, MSI-X).
+    VirtioProbe,
     /// Le noyau de `dist` (sans appel de développement), tel quel, avec
     /// l'image de démarrage de `dist` (`build_dist_boot_image`) : ce que
     /// démarre l'archive (scénario `dist-boot`).

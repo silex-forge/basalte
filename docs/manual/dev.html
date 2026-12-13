@@ -15,7 +15,7 @@
     <p class="brand">
       <a href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><path class="logo-stone" d="M5 22 10 9.5 20 6.5 26.5 14.5 23.5 25.5 11.5 27.5Z"/><path class="logo-spark" d="M25 1.5l1.3 3.4 3.4 1.3-3.4 1.3L25 10.9l-1.3-3.4-3.4-1.3 3.4-1.3z"/></svg>Basalte</a>
       <span class="sub">Manuel</span>
-      <span class="version">0.7.5</span>
+      <span class="version">0.7.6</span>
     </p>
     <nav class="site-nav" aria-label="Pages du manuel">
       <ul>
@@ -1128,6 +1128,7 @@ if status &amp; 1 != 0 {
               <tr><td><code>panic-smp4</code></td><td>noyau compilé avec <code>selftest-panic-smp</code>, 4 processeurs : le cœur 0 panique une fois les autres en service</td><td>dans l'ordre : <samp>smp: 4 cpus online</samp>, <samp>panic: selftest on cpu 0</samp>, <samp>smp: 3 of 3 other cpus stopped</samp>, code 35 ; une seule ligne <samp>panic: </samp> ; interdit : <samp>panic: nested, screen given up</samp></td></tr>
               <tr><td><code>panic-smp4-other</code></td><td>noyau compilé avec <code>selftest-panic-other</code>, 4 processeurs : le cœur 2 panique pendant que le cœur 0 poursuit le démarrage</td><td>les mêmes lignes avec <samp>panic: selftest on cpu 2</samp> : le cœur 0 s'arrête comme les autres</td></tr>
               <tr><td><code>boot-smp4-kpti</code></td><td>comme <code>boot-smp4</code>, noyau compilé avec <code>test-kpti-on</code></td><td>les attentes de <code>boot-smp4</code> ; interdit : <samp>cpu: kpti off</samp></td></tr>
+              <tr><td><code>virtio-probe</code></td><td>machine avec un <code>virtio-rng-pci</code> moderne ; un service qui ne tient que la copie des tables, la racine des périphériques, l'arène DMA et la racine des interruptions : MCFG, fenêtre ECAM, BAR projetés, file dans une page DMA (<code>memory_physical</code>), MSI-X lié à une notification</td><td><samp>virtio: rng found at 00:03.0</samp>, <samp>virtio: queue of 8 ready, msi-x bound</samp>, <samp>virtio: 64 random bytes received on an interrupt</samp></td></tr>
               <tr><td><code>keyboard-probe</code></td><td>un service sans racine, touche <kbd>x</kbd></td><td><samp>keyboard: x pressed 2d released ad</samp></td></tr>
               <tr><td><code>supervisor-death</code></td><td><code>pong</code> lance un enfant qui garde l'IRQ 12 en calculant sans fin</td><td>après sa faute puis sa sortie volontaire, la nouvelle instance de <code>pong</code> reprend la ligne</td></tr>
               <tr><td><code>restart-limit</code></td><td>noyau ordinaire ; <code>ping</code> et <code>pong</code> compilés avec <code>restart-limit</code>, manifeste <code>restart-limit.silex</code> (<code>restart = 3/30s</code>)</td><td><samp>init: pong crashed at 0x…, restarting</samp> (trois fois au plus), <samp>pong: started (restart 3)</samp>, <samp>init: pong failed, giving up</samp> (une fois), <samp>init: kept 0 start capabilities, closed 1</samp> (depuis 0.6.32), <samp>ping: peer closed</samp>, <samp>init: all checks passed</samp> ; interdits : <samp>pong: started (restart 4)</samp>, <samp>pong: received</samp>, <samp>FAILED</samp></td><td>depuis 0.6.28 : relances bornées par la fenêtre, puis abandon qui ferme l'<code>Endpoint</code> : l'appel en attente de <code>ping</code> finit en <code>PeerClosed</code> au lieu d'attendre toujours</td></tr>
