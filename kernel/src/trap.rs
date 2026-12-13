@@ -678,6 +678,11 @@ pub fn kind_of(vector: u8) -> VectorKind {
 /// succès ; sans, décrite et reprise (la sonde n'était pas sur le cœur) ;
 /// venue de l'anneau 0, ignorée.
 pub extern "sysv64" fn ist_trap(frame: &mut TrapFrame) {
+    // Arrêt sur panique d'un autre cœur : avant tout le reste, sans rien
+    // écrire (le cœur qui panique tient la console).
+    if frame.vector == u64::from(NMI) {
+        crate::smp::stop_on_nmi();
+    }
     #[cfg(feature = "selftest-nmi")]
     if frame.vector == 2 && frame.cs & 3 == 3 {
         // `AC` de l'interrompu, lu dans le cadre ; celui du gestionnaire

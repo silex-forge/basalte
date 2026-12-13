@@ -343,7 +343,13 @@ n'exécutent aucun fil, l'ordre des lignes reste total. Écarts au plan :
 le jalon 1.9 ayant pris 0.7.1, les tâches 1 et 2 sont livrées ensemble
 en 0.7.2 ; les frères SMT sont aussi laissés éteints sans `STIBP` hors
 IBRS amélioré (`smt off: stibp`) ; le cœur de démarrage garde sa pile
-de départ. Tâches 3 à 8 à faire.
+de départ.
+
+**État (0.7.5) :** tâche 3 faite. La NMI est envoyée cœur par cœur aux
+seuls cœurs annoncés, et non par le raccourci « tous sauf soi » prévu :
+un cœur encore dans son code d'entrée la prendrait sans IDT et
+réinitialiserait la machine. Scénarios `panic-smp4` et
+`panic-smp4-other`. Tâches 4 à 8 à faire.
 
 1. `basalte-smp`, `basalte-acpi` (processeurs) ; `KERNEL` en verrou à
    tickets ; modèles du verrou.

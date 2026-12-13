@@ -1252,6 +1252,9 @@ fn driver_scenario(
 
 /// Ce que dit la sonde quand la broche n'a rien laissé passer avant
 /// l'acquittement (ligne de niveau).
+/// Écrit par la panique sur plusieurs cœurs, tous les autres arrêtés.
+pub const SMP_OTHERS_STOPPED: &str = "smp: 3 of 3 other cpus stopped";
+
 pub const IRQ_LINE_MASKED: &str = "irq-line: masked until ack, ready again";
 /// Ce qu'elle dit quand un front est passé et a été retenu par la porte
 /// (ligne sur front).
@@ -1829,6 +1832,60 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
             memory_mib: MEMORY_MIB,
             cpu_flags: &[],
             smp: "",
+            slow: false,
+            serial: false,
+            timeout: None,
+            screen: None,
+            wall: None,
+        },
+        Scenario {
+            name: "panic-smp4",
+            purpose: "panique du cœur 0 sur 4 processeurs : les trois autres s'arrêtent sur la NMI qu'il leur envoie avant qu'il n'écrive, une seule panique est décrite",
+            kernel_features: &["selftest-panic-smp"],
+            boot_features: &[],
+            kernel_image: KernelImage::Built,
+            expects: vec![
+                contains("smp: 4 cpus online"),
+                contains("panic: selftest on cpu 0"),
+                contains(SMP_OTHERS_STOPPED),
+            ],
+            exit_code: Some(EXIT_FAILURE),
+            forbids_before_input: &[],
+            // Un cœur non arrêté décrirait la NMI comme une trappe fatale :
+            // seconde panique, écran abandonné.
+            forbids: vec!["FAILED", SCREEN_GIVEN_UP],
+            input: vec![],
+            max_count: &[("panic: ", 1)],
+            memory_mib: MEMORY_MIB,
+            cpu_flags: &[],
+            smp: "4",
+            slow: false,
+            serial: false,
+            timeout: None,
+            screen: None,
+            wall: None,
+        },
+        Scenario {
+            name: "panic-smp4-other",
+            purpose: "panique d'un autre cœur que le cœur 0 pendant que celui-ci poursuit le démarrage : les trois autres, cœur 0 compris, s'arrêtent, une seule panique est décrite",
+            kernel_features: &["selftest-panic-other"],
+            boot_features: &[],
+            kernel_image: KernelImage::Built,
+            expects: vec![
+                contains("smp: 4 cpus online"),
+                contains("panic: selftest on cpu 2"),
+                contains(SMP_OTHERS_STOPPED),
+            ],
+            exit_code: Some(EXIT_FAILURE),
+            forbids_before_input: &[],
+            // Un cœur non arrêté décrirait la NMI comme une trappe fatale :
+            // seconde panique, écran abandonné.
+            forbids: vec!["FAILED", SCREEN_GIVEN_UP],
+            input: vec![],
+            max_count: &[("panic: ", 1)],
+            memory_mib: MEMORY_MIB,
+            cpu_flags: &[],
+            smp: "4",
             slow: false,
             serial: false,
             timeout: None,
@@ -4189,7 +4246,7 @@ mod tests {
     fn the_whole_suite_builds_each_distinct_variant_once() {
         let all = variants(&scenarios("1.2.3"));
         let count = |package| all.iter().filter(|v| v.package == package).count();
-        assert_eq!(count(Package::Kernel), 46);
+        assert_eq!(count(Package::Kernel), 48);
         assert_eq!(count(Package::Boot), 6);
     }
 
@@ -4201,6 +4258,8 @@ mod tests {
             [
                 "boot",
                 "panic",
+                "panic-smp4",
+                "panic-smp4-other",
                 "lowhalf",
                 "truncate",
                 "unmapped",

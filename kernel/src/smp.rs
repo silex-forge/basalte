@@ -26,6 +26,11 @@ static REPLY: [AtomicU32; MAX_CPUS] = [const { AtomicU32::new(0) }; MAX_CPUS];
 static SAMPLE: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(0) }; MAX_CPUS];
 static STIBP: AtomicBool = AtomicBool::new(false);
 static WAIT: AtomicU64 = AtomicU64::new(0);
+/// Identifiant APIC, plus un, du cœur qui panique (0 : aucun). Le premier
+/// qui l'écrit décrit sa panique ; tout autre cœur s'arrête.
+static PANICKING: AtomicU64 = AtomicU64::new(0);
+/// Cœurs arrêtés par la NMI d'une panique.
+static STOPPED: AtomicU32 = AtomicU32::new(0);
 
 pub fn active() -> bool {
     online() != 1
@@ -413,6 +418,55 @@ pub fn check(hz: u64) {
     );
 }
 
+/// Début d'une panique, interruptions masquées : arrête les autres
+/// cœurs. Rend (arrêtés, autres) si d'autres cœurs sont entrés dans le
+/// noyau, `None` sinon ou si ce cœur paniquait déjà (panique imbriquée).
+/// Ne rend pas si un autre cœur panique déjà : la première panique est
+/// la seule décrite.
+///
+/// Une NMI passe interruptions masquées ; elle est envoyée cœur par
+/// cœur, aux seuls cœurs annoncés, qui ont chargé leur IDT : un cœur
+/// encore dans son code d'entrée la prendrait sans table et réinitialiserait
+/// la machine. L'attente des arrêts est bornée : la panique finit toujours.
+pub fn stop_others() -> Option<(u32, u32)> {
+    let announced = ANNOUNCED.load(Ordering::Acquire);
+    if announced == 1 {
+        return None;
+    }
+    // Par CPUID : lisible sur un cœur qui n'a pas encore activé son APIC.
+    let me = cpu_id().1;
+    match PANICKING.compare_exchange(0, u64::from(me) + 1, Ordering::AcqRel, Ordering::Acquire) {
+        Ok(_) => {}
+        Err(owner) if owner == u64::from(me) + 1 => return None,
+        Err(_) => halt(),
+    }
+    let mut others = 0;
+    for (slot, id) in IDS.iter().enumerate() {
+        let id = id.load(Ordering::Relaxed);
+        if announced & (1 << slot) != 0 && id != me {
+            others += 1;
+            apic::send(id, Ipi::Nmi);
+        }
+    }
+    for _ in 0..20_000_000u32 {
+        if STOPPED.load(Ordering::Acquire) >= others {
+            break;
+        }
+        spin_loop();
+    }
+    Some((STOPPED.load(Ordering::Acquire).min(others), others))
+}
+
+/// NMI reçue (pile de secours, sans `GS`) : si un cœur panique, ce cœur
+/// le dit par un compteur et s'arrête pour toujours, sans rien écrire.
+/// Rend la main si aucune panique n'est en cours.
+pub fn stop_on_nmi() {
+    if PANICKING.load(Ordering::Acquire) != 0 {
+        STOPPED.fetch_add(1, Ordering::AcqRel);
+        halt();
+    }
+}
+
 extern "sysv64" fn secondary(slot: usize) -> ! {
     let count = TICK_COUNT.load(Ordering::Acquire);
     trap::load_secondary(slot);
@@ -437,6 +491,11 @@ extern "sysv64" fn secondary(slot: usize) -> ! {
     }
     takeover::flush_tlb();
     timer::arm_secondary(count);
+    // Scénario `panic-smp4-other` : la panique d'un autre cœur que le
+    // cœur 0, pendant que celui-ci poursuit le démarrage.
+    if cfg!(feature = "selftest-panic-other") && slot == 2 {
+        panic!("selftest on cpu {slot}");
+    }
     loop {
         cpu::wait_for_interrupt();
     }

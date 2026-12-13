@@ -226,6 +226,9 @@ pub extern "sysv64" fn _start(boot_info: *const BootInfo) -> ! {
     apic::enable_write_combining();
     smp::start(plan, tsc_hz, tick_count);
     smp::check(tsc_hz);
+    if cfg!(feature = "selftest-panic-smp") {
+        panic!("selftest on cpu 0");
+    }
     let map_complete = !boot_info.is_truncated() && !boot_info.unmapped_regions_reserved();
     objects::init(
         regions,
@@ -368,6 +371,9 @@ fn panic(info: &PanicInfo) -> ! {
     // (et sa région préservée, drapeau de panique levé) et sort sur le
     // port série, dont l'attente est bornée : la panique finit toujours.
     cpu::disable_interrupts();
+    // Les autres cœurs s'arrêtent avant que rien ne soit écrit : la
+    // console et l'écran ne sont plus qu'à ce cœur.
+    let stopped = smp::stop_others();
     // Panique pendant l'écriture d'une panique : la deuxième renonce à
     // l'écran (sa projection ou son dessin est peut-être la cause) et
     // s'écrit au journal et sur le port série ; la troisième n'écrit plus
@@ -389,6 +395,11 @@ fn panic(info: &PanicInfo) -> ! {
             location.line()
         )),
         None => console::panic_print(format_args!("panic: {}\n", info.message())),
+    }
+    if let Some((stopped, others)) = stopped {
+        console::panic_print(format_args!(
+            "smp: {stopped} of {others} other cpus stopped\n"
+        ));
     }
     #[cfg(feature = "selftest-dmesg-panic")]
     selftest::dmesg_after_panic();

@@ -26,6 +26,11 @@ selftest-no-low-memory = ["test-build"]
 # que son octet n'est pas lu : le chemin des lignes de niveau (masquage
 # de la livraison à l'acquittement) est ainsi exercé par le clavier.
 selftest-isa-level = ["test-build"]
+# Scénarios `panic-smp4` et `panic-smp4-other` : panique du cœur 0 une
+# fois les autres en service, ou du cœur 2 pendant que le cœur 0
+# poursuit le démarrage. Les autres cœurs doivent s'arrêter.
+selftest-panic-smp = ["test-build"]
+selftest-panic-other = ["test-build"]
 test-spec-affected = ["test-build"]
 test-spec-immune = ["test-build"]
 # Panique volontaire juste après la bannière (scénario de test `panic`).

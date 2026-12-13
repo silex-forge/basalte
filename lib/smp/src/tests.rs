@@ -29,6 +29,12 @@ fn directed_ipis_encode_physical_ids_in_the_correct_half() {
     assert_eq!(Ipi::Startup(0x87).icr(300, true), Some(300 << 32 | 0x4687));
     assert_eq!(Ipi::Fixed(252).icr(2, true), Some(2 << 32 | 0x40FC));
     assert_eq!(Ipi::StopOthers.icr(42, true), Some(0xC4400));
+    // NMI dirigée : mode de livraison 4, destination physique, ni
+    // raccourci ni diffusion.
+    assert_eq!(Ipi::Nmi.icr(3, true), Some(3 << 32 | 0x4400));
+    assert_eq!(Ipi::Nmi.icr(3, false), Some(0x0300_0000_0000_4400));
+    assert_eq!(Ipi::Nmi.icr(u32::MAX, true), None);
+    assert_eq!(Ipi::Nmi.icr(255, false), None);
     for cmd in [
         Ipi::Startup(0),
         Ipi::Startup(0x9F),

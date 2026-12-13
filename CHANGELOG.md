@@ -6,6 +6,35 @@
 > variables `SILEX_*` et l'archive `silex-<version>-esp.tar.gz`, devenues
 > `basalte-*`, `BASALTE_*` et `basalte-<version>-esp.tar.gz`.
 
+## 0.7.5 — 2026-12-13 · « Une panique arrête les autres cœurs, jalon 1.8 (tâche 3) »
+
+- Le cœur qui panique arrête les autres avant d'écrire : il envoie une
+  NMI à chaque cœur entré dans le noyau, attend leur arrêt (attente
+  bornée), puis écrit sa panique et `smp: <n> of <m> other cpus
+  stopped`. Jusque-là les autres cœurs continuaient de tourner, et de
+  servir leur minuterie, pendant et après l'écriture.
+- Le gestionnaire de NMI, sur sa pile de secours et sans `GS`, compte
+  son arrêt et reste dans `cli; hlt` sans rien écrire. Sans panique en
+  cours, une NMI est décrite comme avant.
+- Deux paniques en même temps : la première inscrite est seule décrite,
+  l'autre cœur s'arrête. Une panique imbriquée sur le même cœur
+  n'envoie rien de plus.
+- Écart au plan : la NMI part cœur par cœur (`basalte_smp::Ipi::Nmi`),
+  aux seuls cœurs annoncés, et non par le raccourci « tous sauf soi ».
+  Un cœur encore dans son code d'entrée la prendrait sans IDT et
+  réinitialiserait la machine, panique perdue.
+- Deux scénarios, 78 en tout : `panic-smp4` (le cœur 0 panique, trois
+  cœurs arrêtés) et `panic-smp4-other` (le cœur 2 panique pendant que
+  le cœur 0 démarre les services ; le cœur 0 s'arrête aussi). Chacun
+  exige une seule ligne `panic: `.
+- Mutation tuée : sans l'arrêt dans le gestionnaire de NMI,
+  `panic-smp4` lit `smp: 0 of 3 other cpus stopped`.
+- Sur un seul cœur rien ne change : aucune ligne `smp:` après la
+  panique.
+- Plan du jalon 1.9 : ce qui reste des exigences de Quartz (QB-6, QB-8,
+  QB-11) et le coût de l'IOMMU (QB-7), placé en jalon 1.10 après la
+  clôture de 1.8.
+
 ## 0.7.4 — 2026-12-13 · « Relecture de 0.7.0 à 0.7.3 : fronts perdus, étranglement sur plusieurs cœurs »
 
 Relecture critique des versions 0.7.0 à 0.7.3, écrites par une autre

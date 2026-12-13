@@ -70,6 +70,9 @@ pub enum Ipi {
     Init,
     Startup(u8),
     Fixed(u8),
+    /// NMI à un seul cœur : arrêt sur panique, cœur par cœur (un cœur
+    /// encore dans son code d'entrée, sans IDT, ne doit pas en recevoir).
+    Nmi,
     StopOthers,
 }
 
@@ -81,6 +84,7 @@ impl Ipi {
             Self::Init => 0x4500,
             Self::Startup(page @ 1..=0x9E) => 0x4600 | u64::from(page),
             Self::Fixed(vector @ 33..=254) => 0x4000 | u64::from(vector),
+            Self::Nmi => 0x4400,
             Self::StopOthers => return Some(0x000C_4400),
             _ => return None,
         };

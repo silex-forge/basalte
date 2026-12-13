@@ -19,9 +19,61 @@ pilotes de distribution relèvent de Quartz.
 | QB-13, format de l'écran | Le noyau n'accepte que RGB et BGR. Une géométrie de format inconnu ne donne aucune poignée d'écran. | `bad-pixel-format` |
 
 Le placement des fils et des interruptions (QB-6) relève de 1.8.
-Le remappage DMA (QB-7), la révocation de projections d'un client
-(QB-8) et la mesure d'une chaîne d'interruption complète (QB-11)
-relèvent des travaux ultérieurs sur les pilotes.
+
+## Ce qui reste des exigences de Quartz (relu le 2026-12-13, 0.7.5)
+
+Dans cet ordre, après les tâches 4 à 6 du jalon 1.8 :
+
+| Demande | État | Ce qu'il faut |
+|---|---|---|
+| QB-6, plusieurs cœurs, interruptions dirigées, affinité | cœurs démarrés et arrêtés sur panique ; aucun fil n'y tourne | tâches 4 (ordonnancement), 5 (TLB) et 6 (affinité par processus, `interrupt_create(racine, cœur)` avec un cœur non nul, registres des IOAPIC sous verrou) du jalon 1.8. L'affinité par fil demandée par Quartz n'est pas au plan : masque par processus seulement, à trancher. |
+| QB-11, banc `irq-latency` | absent | un scénario de banc : ligne ou vecteur déclenché par `interrupt_trigger`, temps du déclenchement au retour de `wait` dans le pilote, médiane sur 10 000 passes, avec et sans isolation des tables. Une version, sans changement d'interface. |
+| QB-8, révocation des projections | absent : `object_destroy` révoque les poignées, les projections déjà faites gardent l'objet | un appel `memory_revoke(mémoire)` (`MANAGE`) qui retire, par pas bornés, toutes les projections de l'objet et de ses dérivées dans tous les espaces, puis invalide les TLB (tâche 5 de 1.8 sur plusieurs cœurs). Ajout d'un numéro d'appel, aucun numéro existant ne change. Deux versions : la liste des projections par objet, puis l'appel et son scénario (client qui relit un anneau après la relance du pilote : faute de page). |
+| QB-7, IOMMU | absent | voir ci-dessous. |
+
+### QB-7 : ce que coûte l'IOMMU
+
+Sans IOMMU, un pilote qui programme un périphérique capable de DMA lit
+et écrit toute la mémoire physique, noyau compris, et dirige ses
+messages MSI vers n'importe quel cœur et n'importe quel vecteur. Les
+bornes posées par le noyau (arène DMA, droit `DMA`, adresse physique
+rendue au seul détenteur) ne valent que pour un pilote honnête.
+
+Le premier bureau n'en dépend pas : le tampon d'écran et le contrôleur
+i8042 ne font aucun DMA. Tout pilote de disque, de réseau ou d'USB en
+dépend.
+
+Travail, pour Intel VT-d d'abord (QEMU l'émule : `-device
+intel-iommu,intremap=on` avec `kernel-irqchip=split`) :
+
+1. Table DMAR dans `basalte-acpi` (unités DRHD, régions RMRR à laisser
+   projetées à l'identité) : une version.
+2. Bibliothèque `basalte-iommu` sans `unsafe`, testée sur l'hôte et par
+   modèle : tables racine et de contexte, tables de second niveau par
+   domaine, invalidation, lecture des fautes. Deux versions.
+3. Noyau : registres de l'unité, activation de la traduction avec tout
+   périphérique bloqué par défaut, journal des fautes DMA. Une version.
+4. Capacités : un objet qui désigne une fonction PCI (segment, bus,
+   périphérique, fonction), dérivé de la racine des périphériques, et
+   un appel `dma_attach(fonction, arène)` qui projette l'arène dans le
+   domaine de la fonction. Deux numéros d'appel ajoutés, `ABI_REVISION`
+   inchangée. Deux versions.
+5. Remappage des interruptions : table des entrées, messages MSI et
+   entrées des IOAPIC au format remappable ; `interrupt_msi_message`
+   rend alors un message que le périphérique ne peut plus détourner.
+   Deux versions.
+6. Scénarios : un périphérique virtio piloté par une sonde qui tente un
+   DMA hors de son arène (faute journalisée, mémoire intacte) et un MSI
+   vers un vecteur qui n'est pas le sien (refusé). Une version.
+
+Soit neuf versions environ et de l'ordre de 4 000 à 5 000 lignes, tests
+compris. AMD-Vi (table IVRS, autre format de tables et de commandes)
+demande à peu près la moitié de plus et ne se prouve bien que sur
+matériel réel : l'émulation de QEMU est moins complète.
+
+Place : un jalon 1.10 de Basalte, après la clôture de 1.8, avant que les
+jalons Q.6 à Q.8 de Quartz (virtio-blk, puis les pilotes DMA) quittent
+le banc d'essai. Il ne retarde pas le premier bureau.
 
 ## Autorité
 
