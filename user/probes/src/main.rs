@@ -293,7 +293,8 @@ global_asm!(
     "jmp basalte_kid_yield",
     // Parent de `orphan_phase` (mots 8 à 14 de la page partagée : 8
     // mémoire du code, 9 page partagée, 10 poignée `MANAGE` de soi-même,
-    // 11 « prêt » (1) ou « échec » (2), 12 poignée de soi chez l'enfant ;
+    // 11 « prêt à démarrer l'enfant » (1) ou « échec » (2), 12 poignée de
+    // soi chez l'enfant ;
     // octet 1024 : `ThreadSpec` du fil de l'enfant) : crée un enfant, y
     // projette code et page, lui donne sa propre poignée, y crée un fil,
     // le démarre, puis tourne.
@@ -343,6 +344,11 @@ global_asm!(
     "syscall",
     "test rax, rax",
     "jnz 9f",
+    // « Prêt » est écrit AVANT le démarrage : l'enfant tue ce parent dès
+    // qu'il tourne, et rien ne garantit que le parent reprenne entre le
+    // retour de `process_start` et une écriture (0.8.1 : vu sous charge,
+    // « parent ready 0 » alors que tout avait réussi).
+    "mov qword ptr [rbx + 88], 1",
     "5:",
     "mov rdi, r12",
     "mov eax, {start}",
@@ -351,7 +357,6 @@ global_asm!(
     "je 5b",
     "test rax, rax",
     "jnz 9f",
-    "mov qword ptr [rbx + 88], 1",
     "6:",
     "pause",
     "jmp 6b",
@@ -1368,11 +1373,17 @@ fn orphan_phase(code: u64, page: u64) {
         Ok(s) if s.state == killed && s.used == 0 => {}
         _ => fail(b"orphan: FAILED (status)\n"),
     }
-    if kid(11).load(Ordering::SeqCst) != 1
-        || kid(13).load(Ordering::SeqCst) != 1
-        || kid(14).load(Ordering::SeqCst) != 1
-    {
-        fail(b"orphan: FAILED (setup or kill)\n");
+    let words = [11, 13, 14].map(|i| kid(i).load(Ordering::SeqCst));
+    if words != [1, 1, 1] {
+        say_numbers(
+            &[
+                (b"orphan: FAILED (setup or kill: parent ready ", words[0]),
+                (b", child loaded ", words[1]),
+                (b", kill result plus one ", words[2]),
+            ],
+            b")",
+        );
+        process_exit(EXIT_PANIC);
     }
     say(b"orphan: a computing grandchild killed its parent, its loaded state forgotten at its end\n");
 }
@@ -3873,10 +3884,13 @@ fn irq_storm_phase() -> ! {
     let mut signals = 0u64;
     // Un signal : attendu avant l'échéance, aucun autre avant
     // l'acquittement.
-    let mut serve = |deadline: u64| -> bool {
+    // `owed` : un signal est dû avant l'échéance, son absence est une
+    // interruption perdue ; sinon l'attente peut finir sans signal.
+    let mut serve = |deadline: u64, owed: bool| -> bool {
         match wait(n, deadline) {
             Ok(1) => {}
             Err(Error::WouldBlock) if deadline == 0 => return false,
+            Err(Error::TimedOut) if !owed => return false,
             _ => bad(b"(interrupt lost)"),
         }
         if wait(n, 0) != Err(Error::WouldBlock) {
@@ -3888,19 +3902,30 @@ fn irq_storm_phase() -> ! {
         }
         true
     };
-    let soon = || clock_now(0).unwrap_or(0) + 5_000_000_000;
-    loop {
-        let done = STORM_DONE.load(Ordering::Acquire) == 1;
-        serve(soon());
-        if done {
-            break;
+    let after = |ns: u64| clock_now(0).unwrap_or(0) + ns;
+    let soon = || after(5_000_000_000);
+    // Tant que le fil déclenche, aucun signal n'est dû à un instant donné :
+    // son dernier déclenchement peut être servi et acquitté avant qu'il
+    // n'ait écrit `STORM_DONE`, et plus rien ne vient ensuite. Jusqu'à
+    // 0.8.0 la boucle exigeait un signal de plus après avoir lu la fin et
+    // annonçait à tort une interruption perdue (vu sans KVM sous
+    // surcharge ; rejoué à coup sûr en retardant le dernier déclenchement).
+    // Une interruption vraiment perdue laisse la porte fermée : le
+    // déclenchement d'après le repos, lui, est dû et n'arriverait pas.
+    let mut quiet_until = soon();
+    while STORM_DONE.load(Ordering::Acquire) != 1 {
+        if serve(after(10_000_000), false) {
+            quiet_until = soon();
+        } else if clock_now(0).unwrap_or(u64::MAX) > quiet_until {
+            // Ni signal ni fin pendant cinq secondes.
+            bad(b"(storm stalled)");
         }
     }
-    // Plus aucun déclenchement : l'acquittement a pu livrer une dernière
-    // interruption en attente, pas davantage.
-    while serve(0) {}
+    // Plus aucun déclenchement : ce qui reste arrive sans attendre —
+    // l'acquittement a pu livrer une dernière interruption en attente.
+    while serve(0, false) {}
     STORM_IDLE.store(1, Ordering::Release);
-    serve(soon());
+    serve(soon(), true);
     while STORM_LAST.load(Ordering::Acquire) == 0 {
         thread_yield();
     }

@@ -6,6 +6,37 @@
 > variables `SILEX_*` et l'archive `silex-<version>-esp.tar.gz`, devenues
 > `basalte-*`, `BASALTE_*` et `basalte-<version>-esp.tar.gz`.
 
+## 0.8.1 — 2026-12-15 · « Deux sondes qui accusaient le noyau à tort »
+
+Les deux échecs vus une fois sous surcharge en 0.7.17 (suite sans KVM,
+12 à la fois sur 3 cœurs) sont des défauts de sonde. Noyau inchangé.
+
+- **`irq-storm: (interrupt lost) FAILED`.** Le fil principal lisait
+  `STORM_DONE`, puis exigeait un signal de plus dans les cinq secondes.
+  Or le dernier déclenchement peut être servi et acquitté avant que le
+  fil déclencheur n'ait écrit `STORM_DONE` : plus rien n'est dû ensuite.
+  **Rejoué à coup sûr** sous KVM en faisant céder huit fois le fil
+  déclencheur avant son dernier déclenchement : même ligne, cinq secondes
+  plus tard. Aucune interruption n'était perdue. La sonde n'exige plus de
+  signal tant que le fil déclenche (attentes de 10 ms, `(storm stalled)`
+  après cinq secondes sans signal ni fin) ; le déclenchement d'après le
+  repos reste dû. Même entrelacement forcé : vert. Contre-épreuve : un
+  noyau dont l'acquittement ne livre plus l'interruption en attente est
+  toujours rouge sur `(interrupt lost)`.
+- **`orphan: FAILED (setup or kill)`.** La ligne dit désormais ses trois
+  mots ; reprise sous la même surcharge (une fois en 6 passages, scénario
+  `heap-guard`, un seul cœur) : `parent ready 0, child loaded 1, kill
+  result plus one 1`. Tout avait réussi ; l'enfant avait tué son parent
+  avant que celui-ci n'écrive « prêt », qu'il écrivait après le retour de
+  `process_start`. **Rejoué à coup sûr** en retardant cette écriture :
+  même ligne. Le parent écrit « prêt » avant de démarrer l'enfant ; même
+  retard forcé : vert ; un démarrage qui échoue reste rouge
+  (`orphan: FAILED (end)`).
+- **Non prouvé** : que les deux échecs de 0.7.17 (`boot-smp8`,
+  `irq-storm`) étaient bien ces entrelacements — ils portaient les mêmes
+  lignes, et celui d'`orphan:` a été repris avec ses mots ; celui
+  d'`irq-storm` n'a pas été revu naturellement.
+
 ## 0.8.0 — 2026-12-15 · « La mémoire de la machine, lue sans capacité »
 
 - **Ajout d'ABI : `system_info(page)` (77).** Page 0
