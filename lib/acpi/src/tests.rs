@@ -1050,7 +1050,12 @@ impl PhysicalMemory for BigTables {
     }
 }
 
+// Cinq tables d'un Mio dont chaque octet est lu et sommé : une dizaine de
+// minutes sous Miri, presque toute la durée de `miri-acpi`. La crate
+// interdit `unsafe` et la limite tient à `MAX_TABLE_LENGTH`, qu'on ne
+// réduit pas pour un essai : il est joué sur l'hôte seulement.
 #[test]
+#[cfg_attr(miri, ignore = "5 Mio lus octet par octet, sans unsafe à vérifier")]
 fn tables_past_4_mib_in_all_are_skipped_for_the_copy_limit() {
     let mut small = FakeMemory::default();
     let addrs: Vec<u64> = (0..5)

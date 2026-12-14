@@ -6,6 +6,36 @@
 > variables `SILEX_*` et l'archive `silex-<version>-esp.tar.gz`, devenues
 > `basalte-*`, `BASALTE_*` et `basalte-<version>-esp.tar.gz`.
 
+## 0.7.17 — 2026-12-14 · « Deux inexpliqués de la 0.7.16, expliqués »
+
+- **`peer: FAILED` en émulation pure** (`screen-reserved`, une fois sur
+  trois passages de la suite en 0.7.16). Reproduit sous plus de charge
+  (suite sans KVM, 12 à la fois sur 3 cœurs) : 5 scénarios rouges en
+  3 passages, tous sur cette ligne. La sonde, instrumentée, dit ce qu'est
+  devenu le serveur : `state 259 code 2`, mort de lui-même. Il avait reçu
+  l'autre appel en premier — celui qui ne portait pas la poignée de
+  synchronisation — et son appel à `init` échouait. **Défaut d'ordre de
+  la sonde**, pas l'échéance de 2 s ni le noyau : elle supposait le fil 0
+  en file avant le fil 1, ce que rien ne garantit (un battement qui
+  suspend le fil 0 avant son appel est l'explication probable ; non
+  observé directement). Les deux appelants offrent désormais chacun une
+  poignée, le serveur prend celle de l'appel qu'il tient. Même charge
+  ensuite : aucun `peer: FAILED` en 3 passages. Chaque point d'échec de
+  `peer:` a sa ligne.
+- **`miri-acpi` lent** : chronométré par essai, 1 212 s tiennent à un
+  seul, `tables_past_4_mib_in_all_are_skipped_for_the_copy_limit` (5 Mio
+  lus et sommés octet par octet), les 61 autres à une cinquantaine de
+  secondes. L'essai date du jalon 1.7 : `miri-acpi` a toujours duré de 730
+  à 1 575 s. **Le « 41 s avant 0.7.14 » écrit en 0.7.16 était faux**, et
+  il n'y avait pas d'« autre essai lent de 0.7.14 ». La crate interdit
+  `unsafe` : l'essai est ignoré sous Miri, joué sur l'hôte. `miri-acpi`
+  mesuré ensuite : 30 s.
+- **Vu sous la même surcharge, non étudié** : au troisième passage avec
+  la sonde corrigée, `boot-smp8` (`orphan: FAILED (setup or kill)`) et
+  `irq-storm` (`irq-storm: (interrupt lost) FAILED`), une fois chacun.
+  Jamais vus à 6 à la fois sur 6 cœurs (8 passages sans KVM) ni à
+  l'intégration continue.
+
 ## 0.7.16 — 2026-12-14 · « Des battements perdus ne sont pas une minuterie lente »
 
 - **Dette reproduite** : `panic: timer: 10 ticks at 1000 Hz took … us at
