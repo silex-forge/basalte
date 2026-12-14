@@ -6,6 +6,31 @@
 > variables `SILEX_*` et l'archive `silex-<version>-esp.tar.gz`, devenues
 > `basalte-*`, `BASALTE_*` et `basalte-<version>-esp.tar.gz`.
 
+## 0.8.0 — 2026-12-15 · « La mémoire de la machine, lue sans capacité »
+
+- **Ajout d'ABI : `system_info(page)` (77).** Page 0
+  (`SYSTEM_INFO_MEMORY`) : `rdi` = octets utilisables (ce que le noyau
+  distribue, la ligne `memory: <n> MiB usable`), `rsi` = octets de mémoire
+  vive de la carte du micrologiciel (utilisable, noyau, chargeur, journal
+  préservé, réserves de l'ACPI). L'appel ne prend aucune poignée : tout
+  processus le fait, sans capacité. Il ne rend que des faits figés au
+  démarrage — rien qui varie dans le temps (pas de mémoire libre), aucune
+  adresse. Page inconnue : `InvalidArgument`.
+- **Limite dite** : le second nombre est inférieur à la mémoire
+  installée — les zones gardées par le micrologiciel et la mémoire vive
+  hors de la projection physique n'y sont pas.
+- `basalte_boot_info::ram_bytes` (essais sur l'hôte),
+  `basalte_sys::system_memory()` et `system_info`.
+- **Preuve** : dans les quatre scénarios `power-*` (noyau livré), le
+  service `bystander`, qui ne tient que son journal, écrit
+  `bystander: memory <n> MiB usable of <m> MiB, read without a capability`
+  (bornes : 128 à 256 Mio) après avoir vérifié `n <= m`, des multiples de
+  page, deux lectures égales et trois pages inconnues refusées. Mutations
+  vues rouges : nombres échangés, page 2 acceptée. Le banc ne compare pas
+  ce nombre à la ligne `memory:` du noyau (249 Mio sous QEMU) : les deux
+  viennent de la même variable.
+- Rien sur matériel réel.
+
 ## 0.7.17 — 2026-12-14 · « Deux inexpliqués de la 0.7.16, expliqués »
 
 - **`peer: FAILED` en émulation pure** (`screen-reserved`, une fois sur

@@ -725,6 +725,15 @@ fn syscall(f: &mut TrapFrame) -> ! {
         Some(Syscall::LogWrite) => log_write(k, &caller, f.rdi, f.rsi, f.rdx),
         // L'autorisation d'abord (`basalte-cap`) : sans la capacité
         // d'arrêt, rien n'est écrit nulle part.
+        // Sans poignée ni processus regardé : des faits figés au démarrage.
+        Some(Syscall::SystemInfo) => match f.rdi {
+            basalte_abi::SYSTEM_INFO_MEMORY => {
+                let (usable, ram) = crate::sysinfo::memory();
+                f.rsi = ram;
+                Ok(usable)
+            }
+            _ => Err(Error::InvalidArgument),
+        },
         Some(Syscall::SystemPower) => match k.sys_system_power(&caller, f.rdi, f.rsi) {
             Ok(basalte_cap::PowerRequest::Off) => Err(crate::power::off()),
             Ok(basalte_cap::PowerRequest::Reboot) => crate::power::reboot(),

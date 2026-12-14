@@ -497,6 +497,19 @@ pub fn usable_bytes(regions: &[MemoryRegion]) -> u64 {
         .fold(0u64, |acc, r| acc.saturating_add(r.len_bytes()))
 }
 
+/// Octets de mémoire vive que décrit `regions` : ce que le noyau distribue
+/// (`Usable`), ce qu'il occupe ou garde (`Loader`, `Kernel`, journal
+/// préservé) et les deux réserves de l'ACPI. Ni les zones du micrologiciel
+/// ni les périphériques : c'est moins que la mémoire installée, et la
+/// mémoire vive hors de la projection physique (rendue `Reserved` par le
+/// chargeur) n'y est pas. Sature au lieu de déborder.
+pub fn ram_bytes(regions: &[MemoryRegion]) -> u64 {
+    regions
+        .iter()
+        .filter(|r| r.kind.is_ram_like() || r.kind == MemoryKind::PreservedLog)
+        .fold(0u64, |acc, r| acc.saturating_add(r.len_bytes()))
+}
+
 /// Normalise une carte mémoire (typiquement fournie par le firmware) :
 /// supprime les entrées vides (`page_count == 0`), trie par
 /// `(start, kind)`, puis fusionne les régions exactement adjacentes et de
@@ -1017,6 +1030,30 @@ mod tests {
             region(0x14000, 240, Usable),
         ];
         assert_eq!(usable_bytes(&r), 256 * 4096);
+    }
+
+    #[test]
+    fn ram_bytes_counts_every_kind_of_ram_and_nothing_else() {
+        let r = [
+            region(0, 16, Usable),
+            region(0x10000, 4, Reserved),
+            region(0x14000, 2, Loader),
+            region(0x16000, 3, Kernel),
+            region(0x19000, 5, AcpiReclaimable),
+            region(0x1E000, 7, AcpiNvs),
+            region(0x25000, 11, MemoryKind::PreservedLog),
+            region(0x30000, 13, MemoryKind::Firmware),
+            region(0x40000, 17, MemoryKind::FirmwareReserved),
+        ];
+        assert_eq!(ram_bytes(&r), (16 + 2 + 3 + 5 + 7 + 11) * 4096);
+        assert!(usable_bytes(&r) <= ram_bytes(&r));
+        assert_eq!(ram_bytes(&[]), 0);
+    }
+
+    #[test]
+    fn ram_bytes_saturates_instead_of_overflowing() {
+        let r = [region(0, u64::MAX, Kernel), region(0x1000, 1, Usable)];
+        assert_eq!(ram_bytes(&r), u64::MAX);
     }
 
     #[test]

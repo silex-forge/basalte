@@ -203,6 +203,7 @@ syscalls! {
     LogCreate = 74, "log_create", false;
     LogWrite = 75, "log_write", false;
     SystemPower = 76, "system_power", false;
+    SystemInfo = 77, "system_info", false;
 }
 
 /// Type d'un objet du noyau (les six de la conception, 4.2).
@@ -608,6 +609,16 @@ pub const INIT_LOG_ROOT: u32 = 10;
 /// manifeste déclare `power`. Sans elle, aucun appel n'éteint ni ne
 /// redémarre la machine.
 pub const INIT_POWER: u32 = 11;
+
+/// Page de `system_info(page)` (77, depuis 0.8.0) : la mémoire de la
+/// machine. `rdi` = octets utilisables (ce que le noyau distribue), `rsi` =
+/// octets de mémoire vive de la carte du micrologiciel (utilisable, noyau,
+/// chargeur, réserves de l'ACPI ; ni les zones du micrologiciel ni les
+/// périphériques : moins que la mémoire installée). Aucune capacité n'est
+/// demandée : l'appel ne prend aucune poignée et ne rend que des faits
+/// figés au démarrage — rien qui varie dans le temps (pas de mémoire
+/// libre), aucune adresse. Toute autre page : `InvalidArgument`.
+pub const SYSTEM_INFO_MEMORY: u64 = 0;
 
 /// Demandes de `system_power(capacité, demande)` (76) : éteindre la
 /// machine (état S5 de l'ACPI), la redémarrer.

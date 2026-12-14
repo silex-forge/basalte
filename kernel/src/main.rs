@@ -40,6 +40,7 @@ mod screen;
 mod selftest;
 mod smp;
 mod sync;
+mod sysinfo;
 mod takeover;
 mod timer;
 mod trap;
@@ -133,6 +134,7 @@ pub extern "sysv64" fn _start(boot_info: *const BootInfo) -> ! {
         panic!("memory: overlapping regions");
     }
     let usable = usable_bytes(regions);
+    sysinfo::set_memory(usable, basalte_boot_info::ram_bytes(regions));
     println!("memory: {} MiB usable", usable / BYTES_PER_MIB);
     if boot_info.is_truncated() {
         println!("memory: map truncated");

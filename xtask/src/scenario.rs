@@ -1239,6 +1239,13 @@ fn supervisor_fault_scenario(
 /// Ligne du service sans la capacité d'arrêt.
 pub const POWER_BYSTANDER: &str =
     "bystander: 128 requests refused without the capability, still running";
+/// Ligne du même service, qui ne tient que son journal : la mémoire de la
+/// machine lue par `system_info` (0.8.0), dans les bornes du scénario
+/// `boot` — au plus la mémoire de la machine virtuelle.
+pub const POWER_BYSTANDER_MEMORY: Expect = Expect::NumbersIn(&[
+    ("bystander: memory ", 128, MEMORY_MIB as u64),
+    (" MiB usable of ", 128, MEMORY_MIB as u64),
+]);
 /// Ligne du noyau quand l'arrêt écrit n'a pas éteint la machine.
 pub const POWER_STUCK: &str = "power: the machine did not power off";
 /// Code de sortie de QEMU quand la machine s'éteint (état S5).
@@ -1255,7 +1262,14 @@ fn power_scenario(
     forbids: &[&'static str],
     exit_code: i32,
 ) -> Scenario {
-    let expects = steps.iter().map(|s| contains(s)).collect();
+    // Le service sans capacité dit la mémoire juste avant sa ligne.
+    let mut expects = Vec::new();
+    for step in steps {
+        if *step == POWER_BYSTANDER {
+            expects.push(POWER_BYSTANDER_MEMORY);
+        }
+        expects.push(contains(step));
+    }
     let mut all_forbids = vec!["panic:", "FAILED", "init: check", INIT_EXITED];
     all_forbids.extend(forbids);
     Scenario {

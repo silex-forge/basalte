@@ -16,7 +16,8 @@
 use basalte_sys::start::{Cap, start_block};
 use basalte_sys::{
     Error, ObjectType, POWER_OFF, POWER_REBOOT, Rights, clock_now, handle_duplicate, handle_info,
-    info_word, log_write, notification_create, process_exit, system_power, wait,
+    info_word, log_write, notification_create, process_exit, system_info, system_memory,
+    system_power, wait,
 };
 
 #[used]
@@ -43,8 +44,65 @@ fn fail(log: u64, why: &[u8]) -> ! {
     process_exit(1)
 }
 
+/// Écrit `n` en décimal à partir de `at` ; rend la position suivante.
+fn decimal(line: &mut [u8], at: usize, n: u64) -> usize {
+    let mut digits = [0u8; 20];
+    let (mut len, mut rest) = (0, n);
+    loop {
+        digits[len] = b'0' + (rest % 10) as u8;
+        (len, rest) = (len + 1, rest / 10);
+        if rest == 0 {
+            break;
+        }
+    }
+    for (i, digit) in digits[..len].iter().rev().enumerate() {
+        line[at + i] = *digit;
+    }
+    at + len
+}
+
+/// La mémoire de la machine, lue par `system_info` (0.8.0) : aucune
+/// capacité n'est demandée, ce service ne tient que son journal. Des faits
+/// figés : deux lectures rendent la même chose ; une page inconnue est
+/// refusée.
+fn memory(log: u64) {
+    const MIB: u64 = 1 << 20;
+    let Ok(info) = system_memory() else {
+        fail(log, b"memory not read")
+    };
+    if info.usable == 0 || info.usable > info.ram || info.usable % 4096 != 0 || info.ram % 4096 != 0
+    {
+        fail(log, b"memory figures");
+    }
+    if system_memory() != Ok(info) {
+        fail(log, b"memory changed");
+    }
+    for page in [1, 2, u64::MAX] {
+        if system_info(page).result() != Err(Error::InvalidArgument) {
+            fail(log, b"unknown page not refused");
+        }
+    }
+    let mut line = [0u8; 96];
+    let mut at = 0;
+    for (text, n) in [
+        (&b"memory "[..], Some(info.usable / MIB)),
+        (b" MiB usable of ", Some(info.ram / MIB)),
+        (b" MiB, read without a capability", None),
+    ] {
+        line[at..at + text.len()].copy_from_slice(text);
+        at += text.len();
+        if let Some(n) = n {
+            at = decimal(&mut line, at, n);
+        }
+    }
+    if log_write(log, &line[..at]).is_err() {
+        process_exit(4);
+    }
+}
+
 /// Sans la capacité : rien de ce que tient le service n'arrête la machine.
 fn bystander(log: u64) -> ! {
+    memory(log);
     for h in 0..HANDLES {
         for request in [POWER_OFF, POWER_REBOOT] {
             match system_power(h, request) {

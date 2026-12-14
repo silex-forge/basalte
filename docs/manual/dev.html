@@ -15,7 +15,7 @@
     <p class="brand">
       <a href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><path class="logo-stone" d="M5 22 10 9.5 20 6.5 26.5 14.5 23.5 25.5 11.5 27.5Z"/><path class="logo-spark" d="M25 1.5l1.3 3.4 3.4 1.3-3.4 1.3L25 10.9l-1.3-3.4-3.4-1.3 3.4-1.3z"/></svg>Basalte</a>
       <span class="sub">Manuel</span>
-      <span class="version">0.7.17</span>
+      <span class="version">0.8.0</span>
     </p>
     <nav class="site-nav" aria-label="Pages du manuel">
       <ul>
@@ -163,7 +163,7 @@
               <tr><th scope="row">Attente par adresse</th><td><code>futex_wait</code> (55), <code>futex_wake</code> (56)</td><td>1.5</td><td><span class="state done">servis depuis 0.4.50</span></td></tr>
               <tr><th scope="row">Interruptions</th><td><code>interrupt_create</code> (60), <code>interrupt_msi_message</code> (63) ; <code>interrupt_bind</code> (61), <code>interrupt_ack</code> (62)</td><td>1.4 ; 1.6</td><td><span class="state done"><code>interrupt_create</code>, <code>interrupt_msi_message</code> servis depuis 0.4.51 ; liaison et acquittement depuis 0.5.25</span></td></tr>
               <tr><th scope="row">Pilotes ISA</th><td><code>interrupt_create_line</code> (64), <code>ioports_derive</code> (65), <code>ioports_read</code> (66), <code>ioports_write</code> (67)</td><td>1.9</td><td><span class="state done">fait</span></td></tr>
-              <tr><th scope="row">Divers</th><td><code>clock_now</code> (70), <code>system_stats</code> (71) ; <code>log_create</code> (74), <code>log_write</code> (75), <code>system_power</code> (76) ; développement seulement : <code>debug_write</code> (72), <code>interrupt_trigger</code> (73)</td><td>1.5 ; 1.6 pour 73</td><td><span class="state done">70, 71, 72 servis (<code>system_stats</code> depuis 0.4.38) ; 73 depuis 0.5.25 ; 74 et 75 depuis 0.7.13 ; 76 depuis 0.7.14</span></td></tr>
+              <tr><th scope="row">Divers</th><td><code>clock_now</code> (70), <code>system_stats</code> (71) ; <code>log_create</code> (74), <code>log_write</code> (75), <code>system_power</code> (76), <code>system_info</code> (77, 0.8.0 : mémoire de la machine, sans capacité) ; développement seulement : <code>debug_write</code> (72), <code>interrupt_trigger</code> (73)</td><td>1.5 ; 1.6 pour 73</td><td><span class="state done">70, 71, 72 servis (<code>system_stats</code> depuis 0.4.38) ; 73 depuis 0.5.25 ; 74 et 75 depuis 0.7.13 ; 76 depuis 0.7.14</span></td></tr>
             </tbody>
           </table>
         </div>

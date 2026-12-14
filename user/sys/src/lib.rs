@@ -544,6 +544,31 @@ pub fn ioports_derive(root: u64, first: u64, count: u64) -> Result<u64, Error> {
     syscall(Syscall::IoPortsDerive, [root, first, count, 0, 0, 0]).result()
 }
 
+/// Mémoire de la machine, figée au démarrage (`system_info`, page
+/// `SYSTEM_INFO_MEMORY`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MemoryInfo {
+    /// Octets que le noyau distribue.
+    pub usable: u64,
+    /// Octets de mémoire vive de la carte du micrologiciel (`usable`
+    /// compris) ; moins que la mémoire installée.
+    pub ram: u64,
+}
+
+/// `system_info(SYSTEM_INFO_MEMORY)` : aucune capacité n'est demandée.
+pub fn system_memory() -> Result<MemoryInfo, Error> {
+    let raw = system_info(basalte_abi::SYSTEM_INFO_MEMORY);
+    raw.result().map(|usable| MemoryInfo {
+        usable,
+        ram: raw.more[0],
+    })
+}
+
+/// `system_info(page)` brut : `InvalidArgument` hors des pages connues.
+pub fn system_info(page: u64) -> Raw {
+    syscall(Syscall::SystemInfo, [page, 0, 0, 0, 0, 0])
+}
+
 /// `system_power(capacité, demande)` : éteint (`POWER_OFF`) ou redémarre
 /// (`POWER_REBOOT`) la machine. `power` est la capacité d'arrêt (`MANAGE`),
 /// que le manifeste donne par `caps = [power]` ; sans elle, `InvalidHandle`,

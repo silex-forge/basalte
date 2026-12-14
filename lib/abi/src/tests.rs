@@ -56,6 +56,7 @@ fn system_call_numbers_are_the_frozen_table() {
         (74, "log_create"),
         (75, "log_write"),
         (76, "system_power"),
+        (77, "system_info"),
     ];
     assert_eq!(Syscall::ALL.len(), table.len());
     for (call, (number, name)) in Syscall::ALL.iter().zip(table) {
@@ -72,7 +73,7 @@ fn system_call_numbers_are_the_frozen_table() {
     assert_eq!(Syscall::from_number(u64::MAX), None);
     // Les appels de développement restent séparés.
     let development = Syscall::ALL.iter().filter(|c| c.development_only()).count();
-    assert_eq!((Syscall::ALL.len() - development, development), (47, 2));
+    assert_eq!((Syscall::ALL.len() - development, development), (48, 2));
 }
 
 #[test]
