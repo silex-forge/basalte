@@ -362,3 +362,42 @@ fn the_mask_is_all_ones_below_and_zero_at_or_above() {
     assert_eq!(mask(usize::MAX, 4), 0);
     assert_eq!(mask(0, 0), 0);
 }
+
+/// Mutations de la clôture de 0.7.16 : la borne d'une poignée passée dans
+/// un registre, les droits d'une poignée étiquetée, la lecture d'une
+/// description de fil.
+#[test]
+fn a_register_holds_a_handle_up_to_32_bits_inclusive() {
+    let top = Handle::from_register(u64::from(u32::MAX));
+    assert!(top.is_some());
+    assert_eq!(top, Handle::from_raw(u32::MAX));
+    assert_eq!(Handle::from_register(1 << 32), None);
+}
+
+#[test]
+fn a_tagged_handle_keeps_send_duplicate_and_transfer() {
+    assert_eq!(Rights::TAGGED.bits(), 0x10 | 0x40 | 0x80);
+    assert_eq!(Rights::SELF_PROCESS.bits(), 0x01 | 0x08);
+}
+
+#[test]
+fn a_thread_spec_is_read_from_eight_little_endian_words() {
+    let mut bytes = [0u8; ThreadSpec::BYTES];
+    for (i, chunk) in bytes.chunks_mut(8).enumerate() {
+        chunk.copy_from_slice(&(0x1111_0000_0000_0001u64 * (i as u64 + 1)).to_le_bytes());
+    }
+    let word = |i: u64| 0x1111_0000_0000_0001u64 * i;
+    assert_eq!(
+        ThreadSpec::from_bytes(&bytes),
+        ThreadSpec {
+            version: word(1),
+            entry: word(2),
+            stack: word(3),
+            fs_base: word(4),
+            arg: word(5),
+            handles: word(6),
+            message_page: word(7),
+            end_bits: word(8),
+        }
+    );
+}

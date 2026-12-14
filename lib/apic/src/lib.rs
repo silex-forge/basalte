@@ -396,6 +396,12 @@ pub const WALL_CHECK_TICKS: u64 = 200;
 /// démarrage. Au pire 20 fenêtres de 15 ms et plus, 300 ms ; d'ordinaire
 /// la première conclut.
 pub const TICK_CHECK_ATTEMPTS: u32 = 20;
+/// Écart toléré entre deux battements du contrôle, en µs : la part d'un
+/// battement dans la plus longue fenêtre tolérée. Si toutes les fenêtres
+/// sont trop longues mais que deux battements se sont suivis à cet écart
+/// au plus, la minuterie n'est pas lente : des battements ont été perdus
+/// ([`TickVerdict::Loaded`]).
+pub const MAX_TICK_GAP_US: u64 = MAX_CHECKED_US / CHECKED_TICKS;
 /// Attente maximale du dernier battement d'une fenêtre, en µs du TSC : 1 s,
 /// soixante fois la plus longue fenêtre tolérée. Passé ce délai la
 /// minuterie est tenue pour muette (interruption jamais livrée, LVT
@@ -414,6 +420,18 @@ pub enum TickVerdict {
     /// Plus de [`MAX_CHECKED_US`] : minuterie trop lente, ou battements
     /// perdus pendant que la machine virtuelle n'avait pas le processeur.
     TooSlow(u64),
+    /// Toutes les fenêtres ont duré plus de [`MAX_CHECKED_US`] (`us` : la
+    /// plus courte), mais deux battements au moins se sont suivis à
+    /// `gap_us` µs, [`MAX_TICK_GAP_US`] au plus : la minuterie bat à son
+    /// rythme et des battements se perdent, parce qu'un hôte chargé ne
+    /// laisse pas le processeur à la machine virtuelle. Le démarrage
+    /// continue. Depuis 0.7.16.
+    Loaded {
+        /// Durée de la plus courte fenêtre, en µs.
+        us: u64,
+        /// Plus petit écart vu entre deux battements, en µs.
+        gap_us: u64,
+    },
     /// Le dernier battement n'est pas arrivé en [`TICK_DEADLINE_US`] :
     /// `served` battements servis sur [`CHECKED_TICKS`], `us` attendues.
     NoTick {
@@ -428,7 +446,11 @@ impl TickVerdict {
     /// Durée de la fenêtre, en µs.
     pub fn us(self) -> u64 {
         match self {
-            Self::Ok(us) | Self::TooFast(us) | Self::TooSlow(us) | Self::NoTick { us, .. } => us,
+            Self::Ok(us)
+            | Self::TooFast(us)
+            | Self::TooSlow(us)
+            | Self::Loaded { us, .. }
+            | Self::NoTick { us, .. } => us,
         }
     }
 }
@@ -491,30 +513,58 @@ pub enum TickWait {
 /// première fenêtre dans les bornes conclut ; si aucune ne l'est, le
 /// verdict est celui de la plus courte, la moins touchée par l'hôte.
 ///
+/// Une minuterie lente et des battements perdus allongent tous deux la
+/// fenêtre ; l'écart entre deux battements les départage. Une minuterie
+/// lente n'en donne que de longs. Une machine virtuelle privée du
+/// processeur perd des battements (ceux qui échoient en son absence n'en
+/// font qu'un), mais dès qu'elle tourne plus d'une période elle en voit
+/// deux se suivre à leur rythme. Si toutes les fenêtres sont trop longues
+/// et que le plus petit écart vu est d'au plus [`MAX_TICK_GAP_US`], le
+/// verdict est [`TickVerdict::Loaded`], pas [`TickVerdict::TooSlow`]. Les
+/// écarts sont relevés par l'attente elle-même, au TSC, à chaque battement
+/// qu'elle voit servi ; plusieurs battements vus d'un coup comptent pour
+/// leur écart moyen, qui ne peut que majorer le plus petit. Limite : une
+/// minuterie lente sur un hôte chargé peut montrer un écart court (un
+/// battement en retard suivi d'un battement à l'heure) et passer pour
+/// chargée ; sans vol de processeur, le contrôle reste exact. Trop rapide
+/// n'est jamais excusé : le vol ne raccourcit rien.
+///
 /// L'attente du dernier battement est active et bornée par le TSC
 /// ([`TICK_DEADLINE_US`]) : une minuterie muette rend
 /// [`TickVerdict::NoTick`] dès la première fenêtre, sans autre essai — dans
 /// `hlt`, un processeur que rien ne réveille ne pourrait pas regarder
 /// l'heure.
 pub fn check_ticks(timer: &mut impl TickTimer, count: u32, tsc_hz: u64) -> TickVerdict {
+    let cycles = |us: u64| {
+        u64::try_from(u128::from(tsc_hz) * u128::from(us) / 1_000_000).unwrap_or(u64::MAX)
+    };
     let mut shortest: Option<TickVerdict> = None;
-    let deadline = u64::try_from(u128::from(tsc_hz) * u128::from(TICK_DEADLINE_US) / 1_000_000)
-        .unwrap_or(u64::MAX);
+    let mut shortest_gap = u64::MAX;
+    let deadline = cycles(TICK_DEADLINE_US);
     for _ in 0..TICK_CHECK_ATTEMPTS {
         timer.prepare();
         let armed = timer.rdtsc();
         timer.start(count);
+        // Dernier battement vu servi, et quand.
+        let (mut seen, mut seen_at) = (0, armed);
         let last = loop {
-            match timer.poll() {
-                TickWait::Last(tsc) => break tsc,
-                TickWait::Served(served) => {
-                    if timer.rdtsc().wrapping_sub(armed) >= deadline {
-                        return TickVerdict::NoTick {
-                            us: TICK_DEADLINE_US,
-                            served,
-                        };
-                    }
-                }
+            let (served, now) = match timer.poll() {
+                TickWait::Last(tsc) => (CHECKED_TICKS, tsc),
+                TickWait::Served(served) => (served, timer.rdtsc()),
+            };
+            if served > seen {
+                let gap = now.wrapping_sub(seen_at) / (served - seen);
+                shortest_gap = shortest_gap.min(gap);
+                (seen, seen_at) = (served, now);
+            }
+            if served >= CHECKED_TICKS {
+                break now;
+            }
+            if timer.rdtsc().wrapping_sub(armed) >= deadline {
+                return TickVerdict::NoTick {
+                    us: TICK_DEADLINE_US,
+                    served,
+                };
             }
         };
         let elapsed = last.wrapping_sub(armed);
@@ -526,7 +576,16 @@ pub fn check_ticks(timer: &mut impl TickTimer, count: u32, tsc_hz: u64) -> TickV
             shortest = Some(verdict);
         }
     }
-    shortest.unwrap_or(TickVerdict::TooSlow(u64::MAX))
+    match shortest {
+        Some(TickVerdict::TooSlow(us)) if shortest_gap <= cycles(MAX_TICK_GAP_US) => {
+            let gap_us =
+                u64::try_from(u128::from(shortest_gap) * 1_000_000 / u128::from(tsc_hz.max(1)))
+                    .unwrap_or(u64::MAX);
+            TickVerdict::Loaded { us, gap_us }
+        }
+        Some(verdict) => verdict,
+        None => TickVerdict::TooSlow(u64::MAX),
+    }
 }
 
 #[cfg(test)]

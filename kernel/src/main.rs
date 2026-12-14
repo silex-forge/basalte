@@ -53,7 +53,7 @@ mod window;
 use core::panic::PanicInfo;
 use core::sync::atomic::{AtomicU32, Ordering};
 
-use basalte_apic::{CHECK_HZ, CHECKED_TICKS, TICK_HZ};
+use basalte_apic::{CHECK_HZ, TICK_HZ};
 use basalte_boot_info::handoff::{MARK_KERNEL_ENTERED, MARK_KERNEL_SCREEN, MARK_KERNEL_TRAPS};
 use basalte_boot_info::{
     BootInfo, MemoryRegion, NonRamCheck, are_valid_regions, has_overlapping_usable,
@@ -233,8 +233,7 @@ pub extern "sysv64" fn _start(boot_info: *const BootInfo) -> ! {
     let timer_hz = timer::calibrate(tsc_hz);
     let tick_count = timer::tick_count(timer_hz, TICK_HZ);
     println!("apic: {mode}, timer {TICK_HZ} Hz");
-    let us = timer::check(timer::tick_count(timer_hz, CHECK_HZ), tsc_hz);
-    println!("timer: {CHECKED_TICKS} ticks at {CHECK_HZ} Hz in {us} us");
+    timer::check(timer::tick_count(timer_hz, CHECK_HZ), tsc_hz);
     timer::arm(tick_count);
     trap::check_device_interrupt();
     sync::check_interrupts_with_timer(tsc_hz);

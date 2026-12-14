@@ -18,6 +18,7 @@ use basalte_boot_info::BootInfo;
 use basalte_trap::TIMER_VECTOR;
 use basalte_tsc::{TscFrequency, choose_tsc_hz, tsc_cycles};
 
+use crate::println;
 use crate::{apic, cpu};
 
 /// Battements servis depuis le dernier armement.
@@ -111,7 +112,38 @@ pub fn tick_count(timer_hz: u64, hz: u64) -> u32 {
 }
 
 /// La minuterie de l'APIC local vue par le contrôle des battements.
-struct ApicTimer;
+struct ApicTimer {
+    /// Scénario `tick-stolen` : cycles du TSC par milliseconde, et TSC du
+    /// dernier retour du processeur.
+    #[cfg(feature = "selftest-tick-stolen")]
+    stolen: (u64, u64),
+}
+
+impl ApicTimer {
+    fn new(tsc_hz: u64) -> Self {
+        let _ = tsc_hz;
+        Self {
+            #[cfg(feature = "selftest-tick-stolen")]
+            stolen: (tsc_hz / 1000, cpu::rdtsc()),
+        }
+    }
+
+    /// Scénario `tick-stolen` : un hôte qui ne laisse à la machine que
+    /// 3 ms sur 12. Pendant les 9 ms d'absence les interruptions restent
+    /// masquées : les battements échus n'en font qu'un, servi au retour,
+    /// comme pour une machine virtuelle privée du processeur.
+    #[cfg(feature = "selftest-tick-stolen")]
+    fn steal(&mut self) {
+        let (ms, resumed) = self.stolen;
+        if cpu::rdtsc().wrapping_sub(resumed) >= 3 * ms {
+            let gone = cpu::rdtsc();
+            while cpu::rdtsc().wrapping_sub(gone) < 9 * ms {
+                core::hint::spin_loop();
+            }
+            self.stolen.1 = cpu::rdtsc();
+        }
+    }
+}
 
 impl TickTimer for ApicTimer {
     fn prepare(&mut self) {
@@ -138,6 +170,8 @@ impl TickTimer for ApicTimer {
     fn poll(&mut self) -> TickWait {
         // Pas de `hlt` : si aucun battement ne vient, rien ne réveillerait
         // le processeur pour constater que le délai est passé.
+        #[cfg(feature = "selftest-tick-stolen")]
+        self.steal();
         cpu::serve_pending_interrupts();
         let served = ticks();
         if served < CHECKED_TICKS {
@@ -151,15 +185,21 @@ impl TickTimer for ApicTimer {
 /// Contrôle de démarrage : la minuterie, armée au compte `count` (celui
 /// de `CHECK_HZ`), bat `CHECKED_TICKS` fois en `MIN_CHECKED_US` à
 /// `MAX_CHECKED_US` µs du TSC (règle des fenêtres :
-/// `basalte_apic::check_ticks`) ; rend la durée de la fenêtre retenue, en µs.
+/// `basalte_apic::check_ticks`) et le dit par sa ligne `timer:` ; un hôte
+/// chargé qui fait perdre des battements est dit aussi, sans panique.
 /// Les battements sont attendus en boucle active, interruptions permises
 /// une instruction à la fois, et l'attente est bornée par le TSC : une
 /// minuterie muette finit en panique lisible au bout de
 /// `TICK_DEADLINE_US`, jamais en gel. La minuterie reste armée, à réarmer
 /// au compte du battement ([`arm`]).
-pub fn check(count: u32, tsc_hz: u64) -> u64 {
-    match check_ticks(&mut ApicTimer, count, tsc_hz) {
-        TickVerdict::Ok(us) => us,
+pub fn check(count: u32, tsc_hz: u64) {
+    match check_ticks(&mut ApicTimer::new(tsc_hz), count, tsc_hz) {
+        TickVerdict::Ok(us) => println!("timer: {CHECKED_TICKS} ticks at {CHECK_HZ} Hz in {us} us"),
+        // Hôte chargé : la minuterie bat à son rythme, des battements se
+        // perdent. Ce n'est pas une minuterie fausse ; on le dit.
+        TickVerdict::Loaded { us, gap_us } => println!(
+            "timer: {CHECKED_TICKS} ticks at {CHECK_HZ} Hz in {us} us at best in {TICK_CHECK_ATTEMPTS} windows, ticks lost to a busy host (shortest gap {gap_us} us)"
+        ),
         TickVerdict::TooFast(us) | TickVerdict::TooSlow(us) => panic!(
             "timer: {CHECKED_TICKS} ticks at {CHECK_HZ} Hz took {us} us at best in {TICK_CHECK_ATTEMPTS} windows (expected {MIN_CHECKED_US} to {MAX_CHECKED_US})"
         ),

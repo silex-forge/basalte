@@ -474,6 +474,224 @@ fn a_wrong_timer_fails_on_its_shortest_window_after_every_attempt() {
     );
 }
 
+/// Hôte qui vole le processeur (dette de 0.7.6 : des dizaines de QEMU sur
+/// peu de cœurs) : la machine tourne `run_us`, puis perd le processeur
+/// `away_us`. Les battements échus pendant l'absence n'en font qu'un,
+/// servi au retour ; le suivant arrive à sa phase.
+struct StolenTimer {
+    clock: u64,
+    period_us: u64,
+    run_us: u64,
+    away_us: u64,
+    resumed_at: u64,
+    started_at: u64,
+    phase: u64,
+    served: u64,
+    windows: u32,
+}
+
+impl StolenTimer {
+    fn new(period_us: u64, run_us: u64, away_us: u64) -> Self {
+        Self {
+            clock: 1_000_000 * US,
+            period_us,
+            run_us,
+            away_us,
+            resumed_at: 1_000_000 * US,
+            started_at: 0,
+            phase: 0,
+            served: 0,
+            windows: 0,
+        }
+    }
+}
+
+impl TickTimer for StolenTimer {
+    fn prepare(&mut self) {
+        self.clock += 100 * US;
+        self.served = 0;
+        self.windows += 1;
+    }
+
+    fn rdtsc(&mut self) -> u64 {
+        self.clock
+    }
+
+    fn start(&mut self, _count: u32) {
+        self.started_at = self.clock;
+        self.phase = 0;
+    }
+
+    fn poll(&mut self) -> TickWait {
+        self.clock += 100 * US;
+        if self.clock - self.resumed_at >= self.run_us * US {
+            self.clock += self.away_us * US;
+            self.resumed_at = self.clock;
+        }
+        let phase = (self.clock - self.started_at) / (self.period_us * US);
+        if phase > self.phase {
+            self.phase = phase;
+            self.served += 1;
+        }
+        if self.served >= CHECKED_TICKS {
+            TickWait::Last(self.clock)
+        } else {
+            TickWait::Served(self.served)
+        }
+    }
+}
+
+/// Dette de 0.7.6 : sur un hôte qui ne donne à la machine qu'un quart du
+/// processeur, toutes les fenêtres perdent des battements et durent plus
+/// de 15 ms. Ce n'est pas une minuterie fausse : entre deux battements
+/// servis sans absence, l'écart est bien d'une période. Le contrôle le
+/// voit et conclut, en le disant, au lieu de faire paniquer le démarrage.
+#[test]
+fn ticks_lost_to_a_busy_host_are_not_a_slow_timer() {
+    let mut timer = StolenTimer::new(1000, 3000, 9000);
+    let verdict = check_ticks(&mut timer, 1, FAKE_HZ);
+    let TickVerdict::Loaded { us, gap_us } = verdict else {
+        panic!("{verdict:?}");
+    };
+    assert!(us > MAX_CHECKED_US, "{us} µs");
+    assert!(gap_us <= MAX_TICK_GAP_US, "{gap_us} µs");
+    assert_eq!(timer.windows, TICK_CHECK_ATTEMPTS);
+    assert_eq!(verdict.us(), us);
+    // Un hôte encore plus chargé (un seizième du processeur).
+    let mut timer = StolenTimer::new(1000, 3000, 45_000);
+    assert!(matches!(
+        check_ticks(&mut timer, 1, FAKE_HZ),
+        TickVerdict::Loaded { .. }
+    ));
+}
+
+/// Une minuterie vraiment lente reste une panique, même volée : tous ses
+/// écarts dépassent la période tolérée quand la machine ne tourne pas
+/// assez longtemps pour en voir deux de suite, et sans vol tous sont longs.
+#[test]
+fn a_slow_timer_is_still_slow_whatever_the_host_does() {
+    // 500 Hz, sans vol : écarts de 2 ms.
+    let mut timer = StolenTimer::new(2000, u64::MAX / US, 0);
+    assert_eq!(
+        check_ticks(&mut timer, 1, FAKE_HZ),
+        TickVerdict::TooSlow(20_000)
+    );
+    // 100 Hz, volée : écarts de 10 ms au moins.
+    let mut timer = StolenTimer::new(10_000, 3000, 9000);
+    assert!(matches!(
+        check_ticks(&mut timer, 1, FAKE_HZ),
+        TickVerdict::TooSlow(_)
+    ));
+    // Trop rapide, volée ou non : le vol ne raccourcit rien.
+    let mut timer = StolenTimer::new(500, u64::MAX / US, 0);
+    assert_eq!(
+        check_ticks(&mut timer, 1, FAKE_HZ),
+        TickVerdict::TooFast(5000)
+    );
+}
+
+/// Minuterie dont l'attente voit les battements deux par deux : la
+/// première paire `first_us` après l'armement, les suivantes toutes les
+/// `pair_us`.
+struct PairedTimer {
+    clock: u64,
+    started_at: u64,
+    first_us: u64,
+    pair_us: u64,
+}
+
+impl TickTimer for PairedTimer {
+    fn prepare(&mut self) {
+        self.clock += 1000 * US;
+    }
+
+    fn rdtsc(&mut self) -> u64 {
+        self.clock
+    }
+
+    fn start(&mut self, _count: u32) {
+        self.started_at = self.clock;
+    }
+
+    fn poll(&mut self) -> TickWait {
+        self.clock += 100 * US;
+        let since = (self.clock - self.started_at) / US;
+        let pairs = if since < self.first_us {
+            0
+        } else {
+            1 + (since - self.first_us) / self.pair_us
+        };
+        if 2 * pairs >= CHECKED_TICKS {
+            TickWait::Last(self.clock)
+        } else {
+            TickWait::Served(2 * pairs)
+        }
+    }
+}
+
+/// Plusieurs battements vus d'un coup comptent pour leur écart moyen, et
+/// l'écart rendu est en µs : deux battements toutes les 3 ms font 1 500 µs
+/// d'écart, la borne exacte ; toutes les 3,2 ms, la minuterie est lente.
+#[test]
+fn ticks_seen_together_count_for_their_mean_gap_in_microseconds() {
+    let paired = |pair_us| PairedTimer {
+        clock: 1_000_000 * US,
+        started_at: 0,
+        first_us: 6000,
+        pair_us,
+    };
+    assert_eq!(
+        check_ticks(&mut paired(3000), 1, FAKE_HZ),
+        TickVerdict::Loaded {
+            us: 18_000,
+            gap_us: 1500
+        }
+    );
+    assert_eq!(
+        check_ticks(&mut paired(3200), 1, FAKE_HZ),
+        TickVerdict::TooSlow(18_800)
+    );
+}
+
+/// L'étalonnage retient l'échantillon le mieux encadré (somme des deux
+/// encadrements), mesure du milieu d'un encadrement au milieu de l'autre,
+/// et refuse un compte qui n'a pas décru.
+#[test]
+fn calibration_measures_between_midpoints_of_the_tightest_sample() {
+    let reading = |tsc_before, count, tsc_after| Reading {
+        tsc_before,
+        count,
+        tsc_after,
+    };
+    // Milieux à 50 et 1 100 : 1 000 décomptes en 1 050 cycles.
+    let tight = CalibrationSample {
+        start: reading(0, 2000, 100),
+        end: reading(1000, 1000, 1200),
+    };
+    assert_eq!(timer_hz(&[tight], 1_050_000), Some(1_000_000));
+    // Encadrements de 500 et 450 : somme 950 contre 300, différence 50
+    // contre 100 ; c'est la somme qui compte.
+    let loose = CalibrationSample {
+        start: reading(0, 2000, 500),
+        end: reading(1000, 1500, 1450),
+    };
+    assert_eq!(timer_hz(&[loose, tight], 1_050_000), Some(1_000_000));
+    assert_eq!(timer_hz(&[tight, loose], 1_050_000), Some(1_000_000));
+    // Compte immobile : aucun échantillon.
+    let still = CalibrationSample {
+        start: reading(0, 2000, 100),
+        end: reading(1000, 2000, 1200),
+    };
+    assert_eq!(timer_hz(&[still], 1_050_000), None);
+}
+
+/// L'écart toléré entre deux battements est la part d'un battement dans
+/// la plus longue fenêtre tolérée.
+#[test]
+fn the_tolerated_gap_is_one_tick_of_the_longest_window() {
+    assert_eq!(MAX_TICK_GAP_US, MAX_CHECKED_US / CHECKED_TICKS);
+}
+
 #[test]
 fn a_self_interrupt_is_fixed_asserted_and_sent_to_self() {
     // SDM vol. 3A, figure 13-12 : vecteur bits 0 à 7, mode fixe (000),

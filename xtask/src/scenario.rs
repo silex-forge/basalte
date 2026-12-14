@@ -340,7 +340,18 @@ impl Scenario {
             // `Input` porte des textes statiques ; celui-ci dépend du
             // dossier de construction : il est gardé jusqu'à la fin du
             // processus, une fois par scénario exécuté.
-            inputs.push(Input::on(check.after, Box::leak(text.into_boxed_str())));
+            // Un écran plein défile à chaque ligne, celle de `after`
+            // comprise, et le noyau écrit sur le port série avant de
+            // dessiner : sur un hôte lent (émulation pure), la capture
+            // prise aussitôt tombe au milieu du défilement. Le noyau est
+            // alors au repos : on lui laisse le temps de finir.
+            let settle = match check.kind {
+                ScreenKind::Lines(_) => FULL_SCREEN_SETTLE,
+                _ => Duration::ZERO,
+            };
+            inputs.push(
+                Input::on(check.after, Box::leak(text.into_boxed_str())).after_waiting(settle),
+            );
         }
         inputs
     }
@@ -497,6 +508,11 @@ pub const START_CONTRACT: &str = "start: reading the boot contract";
 pub const SCREEN_GIVEN_UP: &str = "panic: nested, screen given up";
 /// Panique du contrôle de démarrage quand la minuterie ne bat pas (scénario
 /// `no-tick`) : attente bornée à une seconde du TSC, aucun battement servi.
+/// Attente avant de capturer un écran plein, qui défile encore quand sa
+/// dernière ligne paraît sur le port série.
+pub const FULL_SCREEN_SETTLE: Duration = Duration::from_secs(2);
+/// Ligne du contrôle des battements sur un hôte chargé (0.7.16).
+pub const TICKS_LOST: &str = "windows, ticks lost to a busy host (shortest gap ";
 pub const NO_TICK: &str = "panic: timer: no tick after 1000000 us (0 of 10 served at 1000 Hz)";
 /// Ligne du noyau de test `selftest-panic-hold` : la panique est écrite,
 /// il attend un octet sur le port série avant d'arrêter QEMU.
@@ -2871,6 +2887,33 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
             wall: None,
         },
         Scenario {
+            name: "tick-stolen",
+            purpose: "hôte chargé (noyau de test qui se prive du processeur 9 ms sur 12 pendant le contrôle des battements, interruptions masquées) : toutes les fenêtres perdent des battements, mais deux battements se suivent à leur rythme ; le noyau le dit et démarre au lieu de paniquer sur une minuterie lente",
+            kernel_features: &["selftest-tick-stolen"],
+            boot_features: &[],
+            kernel_image: KernelImage::Built,
+            expects: vec![
+                contains("apic: "),
+                contains(TICKS_LOST),
+                contains(CAPS_OK),
+                contains(ALL_PASSED),
+            ],
+            exit_code: Some(EXIT_SUCCESS),
+            forbids_before_input: &[],
+            forbids: vec!["FAILED", "panic:", "Hz took"],
+            input: vec![],
+            max_count: &[],
+            memory_mib: MEMORY_MIB,
+            cpu_flags: &[],
+            smp: "",
+            devices: &[],
+            slow: false,
+            serial: false,
+            timeout: None,
+            screen: None,
+            wall: None,
+        },
+        Scenario {
             name: "no-tick",
             purpose: "minuterie de l'APIC local muette (entrée masquée par le noyau de test) : l'attente des battements du contrôle de démarrage est bornée par le TSC et finit en panique lisible au bout d'une seconde, au lieu de figer le noyau dans hlt",
             kernel_features: &["selftest-no-tick"],
@@ -4632,7 +4675,7 @@ mod tests {
     fn the_whole_suite_builds_each_distinct_variant_once() {
         let all = variants(&scenarios("1.2.3"));
         let count = |package| all.iter().filter(|v| v.package == package).count();
-        assert_eq!(count(Package::Kernel), 48);
+        assert_eq!(count(Package::Kernel), 49);
         assert_eq!(count(Package::Boot), 8);
     }
 
@@ -4693,6 +4736,7 @@ mod tests {
                 "screen-high",
                 "screen-reserved",
                 "screen-fault",
+                "tick-stolen",
                 "no-tick",
                 "diag-panic",
                 "diag-panic-early",

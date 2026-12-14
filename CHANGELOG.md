@@ -6,6 +6,83 @@
 > variables `SILEX_*` et l'archive `silex-<version>-esp.tar.gz`, devenues
 > `basalte-*`, `BASALTE_*` et `basalte-<version>-esp.tar.gz`.
 
+## 0.7.16 — 2026-12-14 · « Des battements perdus ne sont pas une minuterie lente »
+
+- **Dette reproduite** : `panic: timer: 10 ticks at 1000 Hz took … us at
+  best in 20 windows`, vue de temps en temps pendant la suite. La suite
+  lancée à 32 scénarios à la fois sur 2 cœurs la produit à volonté : 36
+  scénarios rouges sur 90, dont 29 arrêtés par une panique ; la ligne de
+  celle-ci paraît 49 fois au journal (plus courte fenêtre de 17 562 à
+  80 135 µs). Cause : une machine virtuelle privée du
+  processeur perd des battements (ceux qui échoient en son absence n'en
+  font qu'un) ; toutes les fenêtres s'allongent, et le contrôle concluait
+  à une minuterie lente.
+- **Correctif** (`basalte_apic::check_ticks`) : l'attente relève l'écart
+  entre deux battements servis. Si aucune fenêtre n'est dans les bornes,
+  que la plus courte est trop longue et que le plus petit écart vu tient
+  en 1 500 µs (`MAX_TICK_GAP_US`), le verdict est `TickVerdict::Loaded` :
+  le noyau écrit `timer: 10 ticks at 1000 Hz in <n> us at best in 20
+  windows, ticks lost to a busy host (shortest gap <g> us)` et démarre.
+  Une minuterie dont tous les écarts sont longs, ou trop rapide, reste une
+  panique. Même charge après le correctif : aucune panique de la
+  minuterie sur 91 démarrages.
+- **Limite dite** : une minuterie réellement lente sur un hôte chargé peut
+  montrer un écart court et passer pour chargée. Sans vol de processeur
+  (machine réelle, hôte calme) le contrôle reste exact.
+- **Scénario `tick-stolen`** : noyau de test qui se prive du processeur
+  9 ms sur 12 pendant le contrôle, interruptions masquées ; il exige la
+  ligne nouvelle et un démarrage complet. Mutation vue rouge : sans le
+  verdict `Loaded`, panique (`took 26000 us at best in 20 windows`).
+  91 scénarios, 61 variantes.
+- **`service-log` rouge en émulation pure** (intégration continue de
+  0.7.15, sans KVM : `log-probe: FAILED burst size`). Reproduit quatre
+  fois sur quatre avec `BASALTE_NO_KVM=1`. Deux causes, aucune dans le
+  noyau. (1) La sonde bornait la rafale à 26 lignes plus 4 sans compter ce
+  que le journal regagne pendant qu'elle dure : en émulation elle dure
+  435 à 569 ms et le noyau accepte 31 à 33 lignes, soit exactement 26
+  plus les 5 à 7 regagnées au débit prévu — le compte du noyau est juste.
+  La borne haute ajoute désormais ce regain, calculé sur la durée
+  mesurée ; la sonde écrit sa mesure (`log-probe: burst of <n> lines in
+  <d> ms, <r> refilled`). Mutation vue rouge : regain un million de fois
+  trop rapide. (2) Une fois la sonde passée, la capture de l'écran tombait
+  au milieu du défilement de la dernière ligne (le noyau écrit sur le port
+  série avant de dessiner, et un écran plein défile à chaque ligne) : la
+  capture d'un écran plein attend 2 s, le noyau étant au repos (20 fois ce
+  qui suffit ici : vert dès 100 ms). Dix-sept passages verts sur dix-sept
+  du scénario seul en émulation pure, et trois passages de la suite
+  entière (91 scénarios, 6 à la fois) où il est vert. La même sonde échouait aussi sous KVM sur un hôte
+  saturé (suite à 32 sur 2 cœurs).
+- **Reste, non expliqué** : sur ces trois passages de la suite en
+  émulation pure, `screen-reserved` a été rouge une fois (`peer: FAILED`,
+  7,2 s au lieu de 5,3 s) ; vert six fois sur six lancé seul. Cause non
+  établie — l'échéance de 2 s de la sonde `peer:` est soupçonnée, pas
+  prouvée ; l'intégration continue ne l'a pas montré sur 0.7.15.
+- **Manque de la porte** : les portes rapides de 0.7.13 à 0.7.15 n'ont
+  jamais lancé `service-log` sans KVM ; l'intégration continue l'a vu
+  avant moi.
+- `timer::check` écrit lui-même sa ligne ; rien d'autre ne change dans le
+  noyau livré quand l'hôte n'est pas chargé.
+- **Porte complète** : l'essai des 1 200 décalages de `_S5` (0.7.14)
+  faisait passer `miri-acpi` de 41 s à 1 575 s ; sous Miri, lui et son
+  jumeau de la plus longue forme ne gardent que les décalages qui coupent
+  le paquet à une frontière de morceau. Sur l'hôte, toujours les 1 200.
+  Mesuré ensuite : 648 s, pas les 41 s d'avant — un autre essai lent de
+  0.7.14 reste à trouver.
+- **Mutations de clôture** (`cargo mutants` sur les fichiers de
+  bibliothèque touchés depuis 0.7.13 : `basalte-abi`, `basalte-acpi`
+  (`power.rs`), `basalte-apic`, `basalte-cap` (`log.rs`, `power.rs`),
+  `basalte-manifest`) : essais ajoutés pour chaque mutant survivant qui
+  changeait un comportement — recouvrement des morceaux de la DSDT sur la
+  plus longue forme de `_S5`, écart moyen de battements vus ensemble,
+  étalonnage entre milieux d'encadrement, trois plages de ports réservées,
+  octets égarés d'un enregistrement de capacité, bornes des noms, des
+  sources, des relances et des budgets, 63 services, dépendances
+  remises dans l'ordre de lancement, poignée de 32 bits dans un registre,
+  lecture d'une description de fil. Restent des mutants équivalents
+  (`|` contre `^` sur des champs disjoints, tampon plus grand, égalité
+  entre deux fenêtres). `sys_log_write` : l'instant du dernier
+  regarnissage suit simplement l'horloge (condition sans effet retirée).
+
 ## 0.7.15 — 2026-12-13 · « Une ligne déjà levée, un écran qui se passe »
 
 - **Scénario dû : ligne ISA déjà levée à la liaison.** Les scénarios

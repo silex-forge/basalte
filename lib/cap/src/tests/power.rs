@@ -134,6 +134,15 @@ fn the_power_ports_cannot_be_derived_from_the_port_root() {
     assert!(k.sys_ioports_derive(&root, ports, 0x600, 4).is_ok());
     assert!(k.sys_ioports_derive(&root, ports, 0x606, 2).is_ok());
     assert!(k.sys_ioports_derive(&root, ports, 0xB3, 1).is_ok());
+    // Trois plages (deux blocs de contrôle et le port SMI) : permis, et
+    // la réserve précédente est remplacée.
+    k.reserve_power_ports(&[(0x1804, 0x1805), (0x1904, 0x1905), (0xB2, 0xB2)])
+        .unwrap();
+    assert_eq!(
+        k.sys_ioports_derive(&root, ports, 0x1904, 2),
+        Err(Error::AccessDenied)
+    );
+    assert!(k.sys_ioports_derive(&root, ports, 0x604, 2).is_ok());
     // Trois plages au plus, bornes dans l'ordre.
     assert_eq!(
         k.reserve_power_ports(&[(1, 1), (2, 2), (3, 3), (4, 4)]),

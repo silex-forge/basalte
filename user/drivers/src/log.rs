@@ -10,9 +10,9 @@
 
 use basalte_sys::start::{Cap, start_block};
 use basalte_sys::{
-    Error, INIT_LOG_ROOT, LOG_BURST_BYTES, LOG_LINE_COST, LOG_LINE_MAX, ObjectType, Rights,
-    clock_now, debug_write, handle_duplicate, handle_info, info_word, log_create, log_write,
-    notification_create, process_exit, wait,
+    Error, INIT_LOG_ROOT, LOG_BURST_BYTES, LOG_BYTES_PER_SECOND, LOG_LINE_COST, LOG_LINE_MAX,
+    ObjectType, Rights, clock_now, debug_write, handle_duplicate, handle_info, info_word,
+    log_create, log_write, notification_create, process_exit, wait,
 };
 
 #[used]
@@ -113,6 +113,7 @@ extern "C" fn basalte_main(word: u64) -> ! {
     // boucle s'arrête d'elle-même et la sonde échoue.
     let line = [b'='; LOG_LINE_MAX as usize];
     let (mut accepted, mut refused) = (0u64, 0u64);
+    let started = clock_now(0).unwrap_or_else(|_| fail(log, b"clock"));
     while refused < REFUSED {
         match log_write(log, &line) {
             Ok(()) => (accepted, refused) = (accepted + 1, 0),
@@ -126,9 +127,12 @@ extern "C" fn basalte_main(word: u64) -> ! {
         }
     }
     // Les lignes d'avant ont entamé la rafale : au plus `BURST_LINES`,
-    // et pas beaucoup moins.
+    // et pas beaucoup moins. Le journal se regarnit pendant la rafale :
+    // sur un hôte chargé, où elle dure, ce débit s'ajoute à la borne.
+    let lasted = clock_now(0).unwrap_or_else(|_| fail(log, b"clock")) - started;
+    let refilled = lasted * LOG_BYTES_PER_SECOND / 1_000_000_000 / (LOG_LINE_MAX + LOG_LINE_COST);
     check(
-        (BURST_LINES - 4..=BURST_LINES + 4).contains(&accepted),
+        (BURST_LINES - 4..=BURST_LINES + 4 + refilled).contains(&accepted),
         b"burst size",
     );
     // Après un silence, le journal reprend et dit ce qu'il a refusé.
@@ -137,6 +141,19 @@ extern "C" fn basalte_main(word: u64) -> ! {
         log_write(log, b"flood over, writing again").is_ok(),
         b"line after the flood",
     );
+    // Ce que la rafale a mesuré, pour lire un échec sur un hôte lent.
+    let mut line = *b"burst of 0000 lines in 000000 ms, 0000 refilled";
+    for (at, digits, mut value) in [
+        (12, 4, accepted),
+        (28, 6, lasted / 1_000_000),
+        (37, 4, refilled),
+    ] {
+        for digit in line[at - digits + 1..=at].iter_mut().rev() {
+            *digit = b'0' + (value % 10) as u8;
+            value /= 10;
+        }
+    }
+    check(log_write(log, &line).is_ok(), b"measure line");
     check(log_write(log, b"at rest").is_ok(), b"last line");
     let n = notification_create().unwrap_or_else(|_| fail(log, b"notification"));
     loop {

@@ -140,7 +140,7 @@ pub(crate) fn read(mem: &mut impl PhysicalMemory, fadt: u64) -> Result<PowerOff,
 /// [`s5_types`] (deux octets devant le nom, le nom, l'opérateur du paquet,
 /// sa longueur sur quatre octets, le nombre d'éléments, deux entiers de
 /// cinq octets) moins un.
-const OVERLAP: usize = 2 + 4 + 1 + 4 + 1 + 10 - 1;
+pub(crate) const OVERLAP: usize = 2 + 4 + 1 + 4 + 1 + 10 - 1;
 const CHUNK: usize = 512;
 
 /// Cherche `_S5` dans les `len` octets d'AML à `addr`, par morceaux qui se

@@ -933,3 +933,167 @@ fn drivers_receive_bounded_ports_and_lines_in_the_declared_order() {
         assert!(with(bad).is_err(), "{bad}");
     }
 }
+
+// Clôture de 0.7.16 : bornes et refus que les mutations de la crate
+// laissaient passer.
+
+/// Chaque genre refuse les octets qu'il n'emploie pas : un enregistrement
+/// qui en porte n'est pas lu comme la capacité voisine.
+#[test]
+fn a_capability_record_with_stray_bytes_is_refused() {
+    for kind in 1..=14u8 {
+        let mut clean = [0u8; 8];
+        clean[0] = kind;
+        if kind == 11 {
+            // Une plage de ports a un argument : 0x60, un port.
+            clean[4..8].copy_from_slice(&(0x60u32 | 1 << 16).to_le_bytes());
+        }
+        assert!(Cap::decode(&clean).is_some(), "genre {kind}");
+        // Octets permis : la cible (1) des genres 2, 3 et 12, l'argument
+        // (4 à 7) des genres 3 et 11.
+        for at in 1..8 {
+            let allowed = match kind {
+                2 | 12 => at == 1,
+                3 => at == 1 || at >= 4,
+                11 => at >= 4,
+                _ => false,
+            };
+            let mut b = clean;
+            b[at] ^= 0x80;
+            assert_eq!(
+                Cap::decode(&b).is_some(),
+                allowed,
+                "genre {kind}, octet {at}"
+            );
+        }
+    }
+    assert_eq!(Cap::decode(&[0; 8]), None);
+    assert_eq!(Cap::decode(&[15, 0, 0, 0, 0, 0, 0, 0]), None);
+}
+
+#[test]
+fn bands_names_and_sources_have_exact_bounds() {
+    assert_eq!(MAX_BYTES, 32 + 63 * 160);
+    let bands = [Band::Kernel, Band::Service, Band::Session, Band::App];
+    for (i, band) in bands.into_iter().enumerate() {
+        assert_eq!(Band::from_u8(i as u8), Some(band));
+    }
+    assert_eq!(Band::from_u8(4), None);
+    for good in ["a", "a-1", "abcdefghijklmno", "z9-"] {
+        assert!(valid_name(good), "{good}");
+    }
+    for bad in [
+        "",
+        "1a",
+        "-a",
+        "aB",
+        "a_b",
+        "a b",
+        "abcdefghijklmnop",
+        "system",
+    ] {
+        assert!(!valid_name(bad), "{bad}");
+    }
+    assert!(valid_source("a"));
+    assert!(valid_source(&"x".repeat(32)));
+    for bad in [String::new(), "x".repeat(33), "a b".into(), "a\n".into()] {
+        assert!(!valid_source(&bad), "{bad:?}");
+    }
+}
+
+#[test]
+fn start_capabilities_follow_each_live_service_whatever_its_place() {
+    let text = "[system]\nreserve = 8M\n\
+        [a]\nsource = boot:probes\nquota = 1M\ncaps = [dma]\nrestart = 5/30s\n\
+        [b]\nsource = boot:probes\nquota = 1M\ncaps = [dma, acpi]\nrestart = 5/30s\n";
+    let m = build(text).unwrap();
+    let dma = Cap::Dma.start_index().unwrap();
+    let acpi = Cap::Acpi.start_index().unwrap();
+    // Le second seul, le premier seul, les deux : l'image et chaque
+    // capacité une fois, jamais retirées par un second service.
+    assert_eq!(m.start_caps_needed(0b10), 1 << 6 | 1 << dma | 1 << acpi);
+    assert_eq!(m.start_caps_needed(0b01), 1 << 6 | 1 << dma);
+    assert_eq!(m.start_caps_needed(0b11), 1 << 6 | 1 << dma | 1 << acpi);
+}
+
+#[test]
+fn sixty_three_services_are_the_limit_and_read_back() {
+    let mut text = String::from("[system]\nreserve = 1G\n");
+    for i in 0..63 {
+        text.push_str(&format!(
+            "[s{i}]\nsource = boot:probes\nquota = rest:1%\nrestart = never\n"
+        ));
+    }
+    let m = build(&text).unwrap();
+    assert_eq!(m.services().len(), MAX_SERVICES);
+    let mut b = [0u8; MAX_BYTES];
+    let n = m.write(&mut b).unwrap();
+    assert_eq!(n, MAX_BYTES);
+    assert_eq!(Manifest::read(&b[..n]), Ok(m));
+}
+
+#[test]
+fn restart_and_budget_bounds_are_inclusive() {
+    let with = |line: &str| build(&boot_with("restart = 5/30s", line));
+    assert!(with("restart = 16/30s").is_ok());
+    assert_eq!(
+        with("restart = 17/30s"),
+        Err(BuildError::BadRestart { index: 0 })
+    );
+    // Budget : 10 ms au moins, 64 périodes au plus, bornes comprises.
+    for good in ["10ms/100ms", "6400ms/100ms", "50ms/100ms"] {
+        assert!(
+            with(&format!("restart = 5/30s\nbudget = {good}")).is_ok(),
+            "{good}"
+        );
+    }
+    for bad in ["9ms/100ms", "6401ms/100ms"] {
+        assert_eq!(
+            with(&format!("restart = 5/30s\nbudget = {bad}")),
+            Err(BuildError::BadBudget { index: 0 }),
+            "{bad}"
+        );
+    }
+}
+
+#[test]
+fn a_rest_quota_below_100_and_a_never_restart_read_back_strictly() {
+    let m = build(&boot_with("quota = rest:100%", "quota = rest:50%")).unwrap();
+    let mut b = [0u8; MAX_BYTES];
+    let n = m.write(&mut b).unwrap();
+    assert_eq!(Manifest::read(&b[..n]), Ok(m));
+    // `restart = never` : les octets de la fenêtre doivent être nuls.
+    let never = (0..m.services().len())
+        .find(|&i| m.services()[i].restart == Restart::Never)
+        .unwrap();
+    b[HEADER_BYTES + never * RECORD_BYTES + 70] = 1;
+    assert_eq!(Manifest::read(&b[..n]), Err(BuildError::Malformed));
+}
+
+#[test]
+fn a_dependency_named_twice_or_on_a_later_section_is_kept() {
+    let m = build(&boot_with("after = [pong]", "after = [pong, pong]")).unwrap();
+    let ping = m.find("ping").unwrap();
+    let pong = m.find("pong").unwrap();
+    assert!(pong < ping);
+    assert_eq!(m.services()[ping].after, 1 << pong);
+    // Une chaîne écrite à l'envers : chaque service garde celui qu'il
+    // suit, à sa place dans l'ordre de lancement.
+    let chain = "[system]\nreserve = 8M\n\
+        [c]\nsource = boot:probes\nquota = 1M\nafter = [b]\nrestart = never\n\
+        [b]\nsource = boot:probes\nquota = 1M\nafter = [a]\nrestart = never\n\
+        [a]\nsource = boot:probes\nquota = 1M\nrestart = never\n";
+    let m = build(chain).unwrap();
+    let names: vec::Vec<_> = m.services().iter().map(|s| s.name()).collect();
+    assert_eq!(names, ["a", "b", "c"]);
+    let after: vec::Vec<_> = m.services().iter().map(|s| s.after).collect();
+    assert_eq!(after, [0, 0b01, 0b10]);
+    // Une fenêtre qui a compté une relance n'est plus vide.
+    let mut w = RestartWindow::default();
+    let policy = Restart::Window {
+        count: 3,
+        window_ns: 30,
+    };
+    assert!(w.allow(policy, 0));
+    assert!(!w.is_empty());
+}

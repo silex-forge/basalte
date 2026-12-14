@@ -1609,16 +1609,53 @@ fn the_power_off_of_q35_is_read_from_the_fadt_and_the_dsdt() {
     );
 }
 
+/// Octets placés devant le paquet `_S5` : tous les décalages sur plus de
+/// deux morceaux. Sous Miri (des milliers de fois plus lent : 26 minutes
+/// pour la série entière), seulement ceux qui coupent le paquet à la
+/// première frontière, et un à la seconde.
+fn offsets_before_s5() -> Vec<usize> {
+    if cfg!(miri) {
+        (488..=514).chain([1010]).collect()
+    } else {
+        (0..1200).collect()
+    }
+}
+
 /// Le paquet `_S5` est trouvé où qu'il tombe par rapport aux morceaux lus.
 #[test]
 fn the_s5_package_is_found_across_every_chunk_boundary() {
-    for before in 0..1200 {
+    for before in offsets_before_s5() {
         let mut dsdt = vec![0x5B; before];
         dsdt.extend(s5_aml(5, 2));
         dsdt.extend([0x5B; 7]);
         let fadt = power_fadt(DSDT_ADDR as u32, (0, 0), 0x404, 0, 0);
         let power = power_of(fadt, &dsdt).unwrap_or_else(|e| panic!("{before}: {e:?}"));
         assert_eq!((power.type_a, power.type_b), (5, 2), "{before}");
+    }
+}
+
+/// La plus longue forme lue : racine devant le nom, longueur du paquet
+/// sur quatre octets, deux entiers en double mot.
+fn longest_s5(a: u8, b: u8) -> Vec<u8> {
+    let mut aml = vec![0x08, b'\\'];
+    aml.extend(b"_S5_");
+    aml.extend([0x12, 0xC0, 0x01, 0x00, 0x00, 0x04]);
+    aml.extend([0x0C, a, 0, 0, 0, 0x0C, b, 0, 0, 0]);
+    aml
+}
+
+/// Le recouvrement entre deux morceaux est la plus longue forme moins un
+/// octet : coupée où que ce soit, elle est relue entière au tour suivant.
+#[test]
+fn the_longest_s5_form_is_found_across_every_chunk_boundary() {
+    assert_eq!(crate::power::OVERLAP, longest_s5(0, 0).len() - 1);
+    assert_eq!(s5_types(&longest_s5(6, 3)), Some((6, 3)));
+    for before in offsets_before_s5() {
+        let mut dsdt = vec![0x5B; before];
+        dsdt.extend(longest_s5(6, 3));
+        let fadt = power_fadt(DSDT_ADDR as u32, (0, 0), 0x404, 0, 0);
+        let power = power_of(fadt, &dsdt).unwrap_or_else(|e| panic!("{before}: {e:?}"));
+        assert_eq!((power.type_a, power.type_b), (6, 3), "{before}");
     }
 }
 

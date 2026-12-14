@@ -123,6 +123,10 @@ selftest-screen-fault = ["test-build"]
 # l'APIC local pendant le contrôle de démarrage : aucun battement n'est
 # livré, l'attente bornée du contrôle finit en panique.
 selftest-no-tick = ["test-build"]
+# Scénario `tick-stolen` : pendant le contrôle des battements, le noyau se
+# prive du processeur 9 ms sur 12, interruptions masquées, comme une
+# machine virtuelle sur un hôte chargé.
+selftest-tick-stolen = ["test-build"]
 # Scénarios à capture d'écran : après une panique, le noyau de test attend
 # un octet sur le port série (dix secondes au plus) avant d'arrêter QEMU,
 # le temps que l'hôte capture l'écran.

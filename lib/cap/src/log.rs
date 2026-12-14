@@ -111,9 +111,9 @@ impl<M: Machine> Kernel<M> {
         let now = (now_ns / 1_000_000) & 0xFFFF_FFFF;
         let elapsed = now.wrapping_sub(last) & 0xFFFF_FFFF;
         let gained = elapsed.saturating_mul(LOG_BYTES_PER_SECOND) / 1000;
-        // L'instant n'avance que si l'écart a rapporté : sinon des appels
-        // rapprochés perdraient chacun leur fraction.
-        let last = if gained > 0 { now } else { last };
+        // À la milliseconde : un écart nul ne rapporte rien et ne déplace
+        // pas l'instant.
+        let last = now;
         tokens = (tokens + gained).min(LOG_BURST_BYTES);
         let cost = len + LOG_LINE_COST;
         let accepted = tokens >= cost;
