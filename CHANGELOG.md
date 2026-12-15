@@ -6,6 +6,27 @@
 > variables `SILEX_*` et l'archive `silex-<version>-esp.tar.gz`, devenues
 > `basalte-*`, `BASALTE_*` et `basalte-<version>-esp.tar.gz`.
 
+## 0.8.2 — 2026-12-15 · « Le point d'entrée SMBIOS au contrat de démarrage »
+
+La forme seulement : le noyau ne lit pas encore ce champ (0.9.0).
+
+- **Contrat de démarrage, version 11 conservée.** Drapeau
+  `BOOT_INFO_SMBIOS` (bit 5 de `BootInfo::flags`) et suite
+  `BootInfoSmbios { entry: u64 }` placée juste après le `BootInfo`
+  (décalage `BOOT_INFO_SMBIOS_OFFSET`, la taille du `BootInfo`) :
+  l'adresse physique du point d'entrée SMBIOS lue dans la table de
+  configuration de l'UEFI (GUID SMBIOS 3 d'abord, sinon SMBIOS). Le
+  `BootInfo` ne change ni de taille ni de champs. Sans le bit, rien n'est
+  lu au-delà : un chargeur plus ancien démarre comme avant ; un noyau plus
+  ancien ignore le bit. Type d'aide pour le chargeur :
+  `BootInfoWithSmbios { info, smbios }`.
+- `basalte_boot_info::in_firmware_data` : une plage tient-elle entière
+  dans une seule région que le micrologiciel garde pour ses données.
+- `basalte_acpi::smbios::locate` : point d'entrée `_SM3_` ou `_SM_`
+  vérifié (ancre, longueur, sommes de contrôle), table bornée à 64 Kio
+  avec la copie, rien de lu que la carte mémoire n'ait permis. Essais sur
+  l'hôte seulement ; aucun scénario QEMU, rien n'appelle encore ce code.
+
 ## 0.8.1 — 2026-12-15 · « Deux sondes qui accusaient le noyau à tort »
 
 Les deux échecs vus une fois sous surcharge en 0.7.17 (suite sans KVM,

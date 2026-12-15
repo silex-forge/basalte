@@ -43,7 +43,65 @@ pub const BOOT_INFO_FLAGS: u32 = BOOT_INFO_TRUNCATED
     | BOOT_INFO_UNMAPPED_RESERVED
     | BOOT_INFO_UTC
     | BOOT_INFO_DIAGNOSTIC
-    | BOOT_INFO_SCREEN_MAPPED;
+    | BOOT_INFO_SCREEN_MAPPED
+    | BOOT_INFO_SMBIOS;
+/// Bit 5 de `BootInfo::flags` (version 11, depuis Basalte 0.8.2) : le
+/// chargeur a trouvé un point d'entrée SMBIOS dans la table de
+/// configuration de l'UEFI et l'a écrit dans [`BootInfoSmbios`], placé
+/// juste après le `BootInfo` (décalage [`BOOT_INFO_SMBIOS_OFFSET`]). Sans
+/// ce bit, le noyau ne lit aucun octet au-delà du `BootInfo` : un chargeur
+/// plus ancien, qui n'écrit pas cette suite, démarre comme avant ; un
+/// noyau plus ancien ignore le bit.
+pub const BOOT_INFO_SMBIOS: u32 = 1 << 5;
+/// Décalage de [`BootInfoSmbios`] depuis le début du `BootInfo`.
+pub const BOOT_INFO_SMBIOS_OFFSET: usize = core::mem::size_of::<BootInfo>();
+
+/// Suite du `BootInfo`, lue seulement si [`BOOT_INFO_SMBIOS`] est posé.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BootInfoSmbios {
+    /// Adresse physique du point d'entrée SMBIOS : celle que donne la
+    /// table de configuration de l'UEFI pour le GUID SMBIOS 3
+    /// (`F2FD1544-9794-4A2C-992E-E5BBCF20E394`, ancre `_SM3_`), à défaut
+    /// pour le GUID SMBIOS (`EB9D2D31-2D88-11D3-9A16-0090273FC14D`, ancre
+    /// `_SM_`). Jamais 0 quand le bit est posé. Le chargeur ne vérifie
+    /// rien et ne copie rien : le noyau valide l'adresse contre la carte
+    /// mémoire, puis le point d'entrée et sa table.
+    pub entry: u64,
+}
+
+/// Ce que le chargeur alloue et remplit quand il transmet le point
+/// d'entrée SMBIOS : le `BootInfo`, dont il passe l'adresse au noyau comme
+/// avant, suivi de sa suite.
+#[repr(C)]
+pub struct BootInfoWithSmbios {
+    pub info: BootInfo,
+    pub smbios: BootInfoSmbios,
+}
+
+/// Vrai si la plage physique `[start, start + len)`, non vide, tient
+/// entière dans UNE région de `regions` que le micrologiciel garde pour ses
+/// données (`Firmware`, `FirmwareReserved`, `AcpiReclaimable`, `AcpiNvs`) :
+/// de la mémoire que le noyau n'a pas distribuée et qui n'est pas un
+/// périphérique. Une plage dans la mémoire distribuable, dans une zone
+/// `Reserved` (registres possibles), hors de la carte ou à cheval sur deux
+/// régions n'est pas lue.
+pub fn in_firmware_data(regions: &[MemoryRegion], start: u64, len: u64) -> bool {
+    let Some(end) = start.checked_add(len) else {
+        return false;
+    };
+    len != 0
+        && regions.iter().any(|r| {
+            matches!(
+                r.kind,
+                MemoryKind::Firmware
+                    | MemoryKind::FirmwareReserved
+                    | MemoryKind::AcpiReclaimable
+                    | MemoryKind::AcpiNvs
+            ) && r.start <= start
+                && end <= r.end()
+        })
+}
 /// Adresse virtuelle de base du noyau.
 pub const KERNEL_BASE: u64 = 0xFFFF_FFFF_8000_0000;
 /// Début de la projection de la mémoire vive : l'adresse physique `p` d'une
@@ -1252,9 +1310,74 @@ mod tests {
     }
 
     #[test]
+    fn the_smbios_entry_follows_the_boot_info_and_only_its_flag_announces_it() {
+        assert_eq!(BOOT_INFO_SMBIOS, 0x20);
+        assert_eq!(BOOT_INFO_SMBIOS_OFFSET, core::mem::size_of::<BootInfo>());
+        assert_eq!(BOOT_INFO_SMBIOS_OFFSET % 8, 0);
+        assert_eq!(
+            core::mem::offset_of!(BootInfoWithSmbios, smbios),
+            BOOT_INFO_SMBIOS_OFFSET
+        );
+        assert_eq!(core::mem::offset_of!(BootInfoWithSmbios, info), 0);
+        assert_eq!(core::mem::size_of::<BootInfoSmbios>(), 8);
+        // Aucun autre drapeau ne le pose.
+        assert_eq!(boot_flags(true, true) & BOOT_INFO_SMBIOS, 0);
+        assert_eq!(
+            (BOOT_INFO_UTC | BOOT_INFO_DIAGNOSTIC | BOOT_INFO_SCREEN_MAPPED) & BOOT_INFO_SMBIOS,
+            0
+        );
+    }
+
+    #[test]
+    fn firmware_data_is_one_whole_region_the_firmware_keeps() {
+        let r = [
+            region(0x1000, 4, Usable),
+            region(0x5000, 2, MemoryKind::Firmware),
+            region(0x7000, 2, MemoryKind::FirmwareReserved),
+            region(0x9000, 1, AcpiReclaimable),
+            region(0xA000, 1, AcpiNvs),
+            region(0xB000, 1, Reserved),
+            region(0xC000, 1, Loader),
+            region(0xD000, 1, Kernel),
+            region(0xE000, 1, MemoryKind::PreservedLog),
+        ];
+        for (start, len) in [
+            (0x5000, 0x2000),
+            (0x5000, 1),
+            (0x6FFF, 1),
+            (0x7000, 0x2000),
+            (0x9000, 0x1000),
+            (0xA000, 0x1000),
+        ] {
+            assert!(in_firmware_data(&r, start, len), "{start:#x}+{len:#x}");
+        }
+        for (start, len) in [
+            // Vide, distribuable, périphérique, chargeur, noyau, journal.
+            (0x5000, 0),
+            (0x1000, 0x1000),
+            (0xB000, 0x10),
+            (0xC000, 0x10),
+            (0xD000, 0x10),
+            (0xE000, 0x10),
+            // Un octet avant, un octet après, à cheval sur deux régions.
+            (0x4FFF, 2),
+            (0x5000, 0x2001),
+            (0x6FFF, 2),
+            (0x8FFF, 2),
+            // Hors de la carte, débordement.
+            (0x10_0000, 0x10),
+            (u64::MAX, 2),
+            (0x5000, u64::MAX),
+        ] {
+            assert!(!in_firmware_data(&r, start, len), "{start:#x}+{len:#x}");
+        }
+        assert!(!in_firmware_data(&[], 0x5000, 1));
+    }
+
+    #[test]
     fn the_diagnostic_flag_is_bit_three_and_set_by_the_loader_alone() {
         assert_eq!(BOOT_INFO_DIAGNOSTIC, 8);
-        assert_eq!(BOOT_INFO_FLAGS, 0b1_1111);
+        assert_eq!(BOOT_INFO_FLAGS, 0b11_1111);
         let mut bi = info(BOOT_INFO_MAGIC, BOOT_INFO_VERSION);
         assert!(!bi.is_diagnostic());
         bi.flags = boot_flags(true, true) | BOOT_INFO_UTC;

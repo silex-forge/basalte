@@ -763,6 +763,7 @@ pub fn walk(mem: &mut impl PhysicalMemory, rsdp: u64) -> Result<AcpiTables, Acpi
 
 pub mod enumerate;
 pub mod power;
+pub mod smbios;
 
 #[cfg(test)]
 extern crate std;
