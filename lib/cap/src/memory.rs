@@ -4,7 +4,7 @@
 
 use basalte_abi::{
     INIT_ACPI_TABLES, INIT_BOOT_IMAGE, INIT_DEVICE_ROOT, INIT_DMA_ARENA, INIT_FRAMEBUFFER,
-    INIT_KERNEL_LOG, ObjectType, Rights,
+    INIT_KERNEL_LOG, INIT_SMBIOS_TABLES, ObjectType, Rights,
 };
 use basalte_memobj::{self as memobj, Cache, DEVICE_RIGHTS, DEVICE_ROOT_RIGHTS, Exclusions, Kind};
 
@@ -487,6 +487,17 @@ impl<M: Machine> Kernel<M> {
     /// servi ; rien ne change alors. Une erreur du sceau (`OutOfMemory`)
     /// laisse `h` à l'appelant, sceau commencé.
     pub fn install_acpi_tables(&mut self, h: u64) -> Result<(), Error> {
+        self.install_sealed_copy(h, INIT_ACPI_TABLES)
+    }
+
+    /// Donne à `init` la copie des tables SMBIOS (0.9.0), à l'indice
+    /// `INIT_SMBIOS_TABLES` : mêmes conditions, mêmes droits et mêmes
+    /// erreurs que [`Self::install_acpi_tables`].
+    pub fn install_smbios_tables(&mut self, h: u64) -> Result<(), Error> {
+        self.install_sealed_copy(h, INIT_SMBIOS_TABLES)
+    }
+
+    fn install_sealed_copy(&mut self, h: u64, index: u32) -> Result<(), Error> {
         let root = self.root;
         let cap = self.find(root, h)?;
         let obj = cap.object;
@@ -498,7 +509,7 @@ impl<M: Machine> Kernel<M> {
         }
         self.move_to_init_index(
             cap,
-            INIT_ACPI_TABLES,
+            index,
             Rights::READ | Rights::MAP | Rights::DUPLICATE,
             |k| {
                 let mut budget = k.r(obj + M_PAGES);

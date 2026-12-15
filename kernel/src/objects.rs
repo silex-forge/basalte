@@ -472,6 +472,7 @@ pub fn init(
         .install_boot_image(image, pages)
         .unwrap_or_else(|e| panic!("caps: boot image not installed ({e:?})"));
     install_acpi_copy(&mut kernel);
+    install_smbios_copy(&mut kernel);
     install_kernel_log(&mut kernel);
     install_framebuffer(&mut kernel, &framebuffer, screen);
     *KERNEL.lock() = Some(kernel);
@@ -593,6 +594,35 @@ fn install_acpi_copy(k: &mut Kernel<KernelMachine>) {
     println!("acpi: {count} tables copied for init ({len} bytes)");
 }
 
+/// Copie des tables SMBIOS (0.9.0), si le chargeur en a transmis le point
+/// d'entrée et que tout a été vérifié (`smbios::init`) : `Memory` anonyme
+/// remplie, scellée et posée à l'indice `INIT_SMBIOS_TABLES` (`smbios:
+/// copied for init (<octets> bytes)`). Une table qui ne se relit plus :
+/// la copie incomplète est détruite, l'indice reste vide.
+fn install_smbios_copy(k: &mut Kernel<KernelMachine>) {
+    let Some(len) = crate::smbios::copy_len() else {
+        return;
+    };
+    let root = k.root();
+    let mem = k
+        .sys_memory_create(&root, len.div_ceil(4096), 0, 0)
+        .unwrap_or_else(|e| panic!("caps: SMBIOS copy not created ({e:?})"));
+    let whole = crate::smbios::copy(|offset, bytes| {
+        crate::userinit::write_bytes(k, &root, mem, offset, bytes)
+    });
+    if !whole {
+        k.sys_handle_close(&root, mem)
+            .unwrap_or_else(|e| panic!("caps: SMBIOS copy not dropped ({e:?})"));
+        k.put(root);
+        println!("smbios: refused (structure table unreadable), nothing handed");
+        return;
+    }
+    k.put(root);
+    k.install_smbios_tables(mem)
+        .unwrap_or_else(|e| panic!("caps: SMBIOS copy not installed ({e:?})"));
+    println!("smbios: copied for init ({len} bytes)");
+}
+
 /// Journal du noyau pour `init` (0.6.21) : seize trames contiguës, gardées
 /// pour toujours, reçoivent le journal au format de
 /// `basalte_boot_info::dmesg` et chaque ligne ensuite ; `init` les reçoit
@@ -652,7 +682,7 @@ pub fn self_test() {
     // Indices figés réservés : un objet créé ne s'y pose jamais, et l'arène
     // absente (carte réduite) laisse son indice vide.
     expect(
-        test & 0x7FFF > u64::from(basalte_abi::INIT_POWER),
+        test & 0x7FFF > u64::from(basalte_abi::INIT_SMBIOS_TABLES),
         "object created at a boot index",
     );
     expect(

@@ -7195,6 +7195,53 @@ fn the_acpi_copy_is_sealed_read_only_memory_at_index_7() {
 }
 
 #[test]
+fn the_smbios_copy_is_sealed_read_only_memory_at_index_12() {
+    // 0.9.0 : comme la copie des tables ACPI, à son propre indice. Elle
+    // porte des numéros de série : lecture seule, et rien ne la pose
+    // ailleurs.
+    let mut k = kernel(256);
+    let root = k.root();
+    let mem = k.sys_memory_create(&root, 2, 0, 0).unwrap();
+    k.back_page(&root, mem, 0).unwrap();
+    let obj = k.lookup(&root, mem).unwrap().object;
+    let twelve = u64::from(basalte_abi::INIT_SMBIOS_TABLES);
+    assert_eq!(twelve, 12);
+    // Un objet créé avant ne s'est pas posé à l'indice réservé.
+    assert_eq!(k.lookup(&root, twelve), Err(Error::InvalidHandle));
+    assert!(mem > twelve);
+    k.install_smbios_tables(mem).unwrap();
+    assert_eq!(k.lookup(&root, mem), Err(Error::InvalidHandle));
+    let cap = k.lookup(&root, twelve).unwrap();
+    assert_eq!(cap.object, obj);
+    assert_eq!(cap.otype, ObjectType::Memory);
+    assert_eq!(cap.rights, Rights::READ | Rights::MAP | Rights::DUPLICATE);
+    assert_ne!(k.flags(obj) & FLAG_SEALED, 0, "scellée");
+    // L'indice des tables ACPI n'est pas servi par elle.
+    let seven = u64::from(basalte_abi::INIT_ACPI_TABLES);
+    assert_eq!(k.lookup(&root, seven), Err(Error::InvalidHandle));
+    let me = u64::from(basalte_abi::INIT_SELF);
+    assert_eq!(
+        k.sys_memory_map(&root, me, twelve, VA, 0, 2, R | W),
+        Err(Error::AccessDenied)
+    );
+    k.sys_memory_map(&root, me, twelve, VA, 0, 2, R).unwrap();
+    assert_eq!(
+        k.sys_memory_protect(&root, me, VA, 2, R | W),
+        Err(Error::AccessDenied)
+    );
+    // Une seconde copie ne remplace pas la première.
+    let again = k.sys_memory_create(&root, 1, 0, 0).unwrap();
+    assert_eq!(k.install_smbios_tables(again), Err(Error::Busy));
+    assert!(k.lookup(&root, again).is_ok());
+    // Les mêmes refus que pour la copie ACPI.
+    let n = k.sys_notification_create(&root).unwrap();
+    assert_eq!(k.install_smbios_tables(n), Err(Error::InvalidArgument));
+    assert_eq!(k.install_smbios_tables(0x7FFF), Err(Error::InvalidHandle));
+    k.sys_memory_unmap(&root, me, VA, 2).unwrap();
+    k.put(root);
+}
+
+#[test]
 fn only_a_fresh_anonymous_memory_of_the_root_becomes_the_acpi_copy() {
     let mut k = kernel(256);
     let root = k.root();

@@ -62,7 +62,7 @@ const ACPI_WINDOW_FLAGS: PageFlags = PageFlags {
 /// la page y est, sinon par la fenêtre `ACPI_WINDOW`, projetée le temps de
 /// la copie puis retirée (RSDP dans la zone du BIOS, table en mémoire
 /// réservée).
-struct TableWindow;
+pub(crate) struct TableWindow;
 
 /// Une seule lecture par la fenêtre à la fois.
 static WINDOW: SpinLock<()> = SpinLock::new(());

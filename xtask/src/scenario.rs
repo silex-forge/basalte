@@ -294,6 +294,9 @@ pub struct Scenario {
     pub cpu_flags: &'static [&'static str],
     /// Processeurs de la machine (`-smp` de QEMU) ; vide : un seul.
     pub smp: &'static str,
+    /// Options de machine ajoutées à `-machine q35` (`,` puis ce texte) ;
+    /// vide : aucune.
+    pub machine: &'static str,
     /// Périphériques ajoutés à la machine (`-device` de QEMU) : aucun
     /// partout, sauf `virtio-probe`.
     pub devices: &'static [&'static str],
@@ -1282,6 +1285,33 @@ fn power_scenario(
     }
 }
 
+/// Ligne du service sans la capacité `smbios`.
+pub const SMBIOS_BYSTANDER: &str = "bystander: no memory handle without the capability";
+/// Ligne du service qui déclare `smbios` quand rien ne lui est remis.
+pub const SMBIOS_NOT_HANDED: &str = "smbios-probe: no SMBIOS copy handed";
+
+/// Sonde de la copie des tables SMBIOS sur un noyau livré : lignes du
+/// noyau (avant `init`), puis lignes des deux services, puis la fin
+/// d'`init`.
+fn smbios_scenario(
+    name: &'static str,
+    purpose: &'static str,
+    kernel_features: &'static [&'static str],
+    kernel: &[Expect],
+    services: &[Expect],
+    forbids: &[&'static str],
+) -> Scenario {
+    let mut s = driver_scenario(name, purpose, KernelImage::SmbiosProbe, &[]);
+    let mut expects = kernel.to_vec();
+    expects.push(contains(INIT_ENTERED));
+    expects.extend(services.iter().cloned());
+    expects.push(contains(ALL_PASSED));
+    s.kernel_features = kernel_features;
+    s.expects = expects;
+    s.forbids.extend(forbids);
+    s
+}
+
 /// Sonde lancée seule par `init`. Les deux essais du clavier passent
 /// par le moniteur de QEMU, après que le service a lié sa notification.
 fn driver_scenario(
@@ -1308,6 +1338,7 @@ fn driver_scenario(
         memory_mib: MEMORY_MIB,
         cpu_flags: &[],
         smp: "",
+        machine: "",
         devices: &[],
         slow: false,
         serial: false,
@@ -1347,6 +1378,7 @@ fn irq_line_scenario(
     let mut scenario = Scenario {
         kernel_features,
         smp,
+        machine: "",
         input: vec![
             Input::on("irq-line: ready", "\x01csendkey a 150\r\x01c"),
             Input::on(said, "\x01csendkey b 150\r\x01c"),
@@ -1401,6 +1433,7 @@ fn fault_scenario(
         memory_mib: MEMORY_MIB,
         cpu_flags: &[],
         smp: "",
+        machine: "",
         devices: &[],
         slow: false,
         serial: false,
@@ -1437,6 +1470,7 @@ fn cpu_refusal(
         memory_mib: MEMORY_MIB,
         cpu_flags: flag,
         smp: "",
+        machine: "",
         devices: &[],
         slow: false,
         serial: false,
@@ -1481,6 +1515,7 @@ fn bootimg_over(name: &'static str, what: &str, version: &str) -> Scenario {
         memory_mib: MEMORY_MIB,
         cpu_flags: &[],
         smp: "",
+        machine: "",
         devices: &[],
         slow: false,
         serial: false,
@@ -1542,6 +1577,7 @@ fn kpti_scenario(
         memory_mib: MEMORY_MIB,
         cpu_flags: flags,
         smp: "",
+        machine: "",
         devices: &[],
         slow: false,
         serial: false,
@@ -1575,6 +1611,7 @@ fn budget_scenario(
         memory_mib: MEMORY_MIB,
         cpu_flags: &[],
         smp: "",
+        machine: "",
         devices: &[],
         slow: false,
         serial: true,
@@ -1738,6 +1775,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
         purpose: "processeur privé d'ARCH_CAPABILITIES et de BHI_CTRL : IBRS classique, purge de l'historique, verw exécutés à chaque passage",
         cpu_flags: CLASSIC_MITIGATIONS,
         smp: "",
+        machine: "",
         devices: &[],
         ..all[0].clone()
     };
@@ -1753,6 +1791,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
         purpose: "processeur privé d'ARCH_CAPABILITIES, BHI_CTRL gardé : IBRS classique sans IBPB d'entrée ni boucle de purge",
         cpu_flags: IBRS_WITHOUT_LOOP,
         smp: "",
+        machine: "",
         devices: &[],
         ..spec_ibrs.clone()
     };
@@ -1777,6 +1816,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
             name,
             purpose,
             smp,
+            machine: "",
             ..all[0].clone()
         };
         for e in &mut s.expects {
@@ -1794,6 +1834,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
         purpose: "démarrage complet sur 4 processeurs avec l'isolation des tables forcée : la vue utilisateur porte les pages d'entrée de chaque processeur et passe son contrôle",
         kernel_features: &["test-kpti-on"],
         smp: "4",
+        machine: "",
         devices: &[],
         ..all[0].clone()
     };
@@ -1818,6 +1859,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
         ],
         forbids: vec!["panic:", "FAILED", "cpus online", SMP_NOT_STARTED],
         smp: "4",
+        machine: "",
         devices: &[],
         ..all[0].clone()
     });
@@ -1904,6 +1946,7 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
             memory_mib: MEMORY_MIB,
             cpu_flags: &[],
             smp: "",
+            machine: "",
             devices: &[],
             slow: false,
             serial: false,
@@ -1926,6 +1969,7 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
             memory_mib: MEMORY_MIB,
             cpu_flags: &[],
             smp: "",
+            machine: "",
             devices: &[],
             slow: false,
             serial: false,
@@ -1954,6 +1998,7 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
             memory_mib: MEMORY_MIB,
             cpu_flags: &[],
             smp: "4",
+            machine: "",
             devices: &[],
             slow: false,
             serial: false,
@@ -1982,6 +2027,7 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
             memory_mib: MEMORY_MIB,
             cpu_flags: &[],
             smp: "4",
+            machine: "",
             devices: &[],
             slow: false,
             serial: false,
@@ -2011,6 +2057,7 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
             memory_mib: MEMORY_MIB,
             cpu_flags: &[],
             smp: "",
+            machine: "",
             devices: &[],
             slow: false,
             serial: false,
@@ -2057,6 +2104,7 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
             memory_mib: MEMORY_MIB,
             cpu_flags: &[],
             smp: "",
+            machine: "",
             devices: &[],
             slow: false,
             serial: false,
@@ -2108,6 +2156,7 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
             memory_mib: MEMORY_MIB,
             cpu_flags: &[],
             smp: "",
+            machine: "",
             devices: &[],
             slow: false,
             serial: false,
@@ -2145,6 +2194,7 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
             memory_mib: MEMORY_MIB,
             cpu_flags: &[],
             smp: "",
+            machine: "",
             devices: &[],
             slow: false,
             serial: false,
@@ -2179,6 +2229,7 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
             memory_mib: MEMORY_MIB,
             cpu_flags: &[],
             smp: "",
+            machine: "",
             devices: &[],
             slow: false,
             serial: false,
@@ -2210,6 +2261,7 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
             memory_mib: MEMORY_MIB,
             cpu_flags: &[],
             smp: "",
+            machine: "",
             devices: &[],
             slow: false,
             serial: false,
@@ -2274,6 +2326,7 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
             memory_mib: MEMORY_MIB,
             cpu_flags: &[],
             smp: "",
+            machine: "",
             devices: &[],
             slow: false,
             serial: false,
@@ -2312,6 +2365,7 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
             memory_mib: MEMORY_MIB,
             cpu_flags: &[],
             smp: "",
+            machine: "",
             devices: &[],
             slow: false,
             serial: false,
@@ -2341,6 +2395,7 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
             memory_mib: MEMORY_MIB,
             cpu_flags: &["x2apic=off"],
             smp: "",
+            machine: "",
             devices: &[],
             slow: false,
             serial: false,
@@ -2368,6 +2423,7 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
             memory_mib: MEMORY_MIB,
             cpu_flags: &[],
             smp: "",
+            machine: "",
             devices: &[],
             slow: false,
             serial: false,
@@ -2393,6 +2449,7 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
             memory_mib: MEMORY_MIB,
             cpu_flags: &[],
             smp: "",
+            machine: "",
             devices: &[],
             slow: false,
             serial: false,
@@ -2483,6 +2540,7 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
             memory_mib: MEMORY_MIB,
             cpu_flags: &[],
             smp: "",
+            machine: "",
             devices: &[],
             slow: false,
             serial: false,
@@ -2512,6 +2570,7 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
             memory_mib: MEMORY_MIB,
             cpu_flags: &[],
             smp: "",
+            machine: "",
             devices: &[],
             slow: false,
             serial: false,
@@ -2540,6 +2599,7 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
             memory_mib: MEMORY_MIB,
             cpu_flags: &[],
             smp: "",
+            machine: "",
             devices: &[],
             slow: false,
             serial: false,
@@ -2569,6 +2629,7 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
             memory_mib: MEMORY_MIB,
             cpu_flags: &[],
             smp: "",
+            machine: "",
             devices: &[],
             slow: false,
             serial: false,
@@ -2600,6 +2661,7 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
         Scenario {
             cpu_flags: CLASSIC_MITIGATIONS,
             smp: "",
+            machine: "",
             devices: &[],
             ..nmi_scenario("nmi-user-ibrs", &["selftest-nmi"], KPTI_LINE)
         },
@@ -2626,6 +2688,7 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
             memory_mib: MEMORY_MIB,
             cpu_flags: &[],
             smp: "",
+            machine: "",
             devices: &[],
             slow: false,
             serial: false,
@@ -2653,6 +2716,7 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
             memory_mib: MEMORY_MIB,
             cpu_flags: &[],
             smp: "",
+            machine: "",
             devices: &[],
             slow: false,
             serial: false,
@@ -2679,6 +2743,7 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
             memory_mib: MEMORY_MIB,
             cpu_flags: &[],
             smp: "",
+            machine: "",
             devices: &[],
             slow: false,
             serial: false,
@@ -2706,6 +2771,7 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
             memory_mib: MEMORY_MIB,
             cpu_flags: &[],
             smp: "",
+            machine: "",
             devices: &[],
             slow: false,
             serial: false,
@@ -2733,6 +2799,7 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
             memory_mib: MEMORY_MIB,
             cpu_flags: &[],
             smp: "",
+            machine: "",
             devices: &[],
             slow: false,
             serial: false,
@@ -2764,6 +2831,7 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
             memory_mib: MEMORY_MIB,
             cpu_flags: &[],
             smp: "",
+            machine: "",
             devices: &[],
             slow: false,
             serial: false,
@@ -2791,6 +2859,7 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
             memory_mib: MEMORY_MIB,
             cpu_flags: &[],
             smp: "",
+            machine: "",
             devices: &[],
             slow: false,
             serial: false,
@@ -2827,6 +2896,7 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
             memory_mib: MEMORY_MIB,
             cpu_flags: &[],
             smp: "",
+            machine: "",
             devices: &[],
             slow: false,
             serial: false,
@@ -2867,6 +2937,7 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
             memory_mib: MEMORY_MIB,
             cpu_flags: &[],
             smp: "",
+            machine: "",
             devices: &[],
             slow: false,
             serial: false,
@@ -2893,6 +2964,7 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
             memory_mib: MEMORY_MIB,
             cpu_flags: &[],
             smp: "",
+            machine: "",
             devices: &[],
             slow: false,
             serial: false,
@@ -2920,6 +2992,7 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
             memory_mib: MEMORY_MIB,
             cpu_flags: &[],
             smp: "",
+            machine: "",
             devices: &[],
             slow: false,
             serial: false,
@@ -2942,6 +3015,7 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
             memory_mib: MEMORY_MIB,
             cpu_flags: &[],
             smp: "",
+            machine: "",
             devices: &[],
             slow: false,
             serial: false,
@@ -2972,6 +3046,7 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
             memory_mib: MEMORY_MIB,
             cpu_flags: &[],
             smp: "",
+            machine: "",
             devices: &[],
             slow: false,
             serial: false,
@@ -2996,6 +3071,7 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
             memory_mib: MEMORY_MIB,
             cpu_flags: &[],
             smp: "",
+            machine: "",
             devices: &[],
             slow: false,
             serial: false,
@@ -3024,6 +3100,7 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
             memory_mib: MEMORY_MIB,
             cpu_flags: &[],
             smp: "",
+            machine: "",
             devices: &[],
             slow: false,
             serial: false,
@@ -3057,6 +3134,7 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
             memory_mib: MEMORY_MIB,
             cpu_flags: &[],
             smp: "",
+            machine: "",
             devices: &[],
             slow: false,
             serial: false,
@@ -3084,6 +3162,7 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
             memory_mib: MEMORY_MIB,
             cpu_flags: &[],
             smp: "",
+            machine: "",
             devices: &[],
             slow: false,
             serial: false,
@@ -3166,6 +3245,7 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
             memory_mib: BIG_MEMORY_MIB,
             cpu_flags: &[],
             smp: "",
+            machine: "",
             devices: &[],
             slow: false,
             serial: false,
@@ -3212,6 +3292,7 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
             memory_mib: MEMORY_MIB,
             cpu_flags: &[],
             smp: "",
+            machine: "",
             devices: &[],
             slow: false,
             serial: false,
@@ -3260,6 +3341,7 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
             memory_mib: MEMORY_MIB,
             cpu_flags: &[],
             smp: "",
+            machine: "",
             devices: &[],
             slow: false,
             serial: false,
@@ -3302,6 +3384,7 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
             memory_mib: MEMORY_MIB,
             cpu_flags: &[],
             smp: "",
+            machine: "",
             devices: &[],
             slow: false,
             serial: false,
@@ -3336,6 +3419,7 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
             memory_mib: MEMORY_MIB,
             cpu_flags: &[],
             smp: "",
+            machine: "",
             devices: &[],
             slow: false,
             serial: false,
@@ -3494,6 +3578,7 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
             memory_mib: MEMORY_MIB,
             cpu_flags: &[],
             smp: "",
+            machine: "",
             devices: &[],
             slow: false,
             serial: false,
@@ -3578,6 +3663,67 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
             ],
             EXIT_TRIPLE_FAULT,
         ),
+        smbios_scenario(
+            "smbios",
+            "copie des tables SMBIOS remise au seul service qui déclare smbios (noyau de test : il joue le chargeur et cherche lui-même le point d'entrée, que le chargeur épinglé ne transmet pas encore) : point d'entrée et table vérifiés contre la carte mémoire, copie scellée en lecture seule, relue par le service qui dit le fabricant et la version du micrologiciel ; un service sans la capacité ne tient aucune mémoire",
+            &["selftest-smbios"],
+            &[
+                contains("smbios: selftest: the kernel plays the loader"),
+                Expect::NumbersIn(&[("smbios: version ", 2, 3), (", ", 64, 65472)]),
+                Expect::NumbersIn(&[("smbios: copied for init (", 128, 65536)]),
+            ],
+            &[
+                contains(SMBIOS_BYSTANDER),
+                Expect::NumbersIn(&[("smbios-probe: SMBIOS ", 2, 3), (", ", 2, 4096)]),
+                contains("smbios-probe: firmware vendor \""),
+            ],
+            &[
+                "smbios: refused",
+                "smbios: not given",
+                "no SMBIOS copy handed",
+            ],
+        ),
+        Scenario {
+            machine: "smbios-entry-point-type=64",
+            ..smbios_scenario(
+                "smbios-v3",
+                "le même, la machine offrant un point d'entrée SMBIOS 3 (ancre _SM3_, adresse de table sur 64 bits) : le noyau de test le préfère à l'ancien, la copie porte la version 3",
+                &["selftest-smbios"],
+                &[
+                    contains("smbios: selftest: the kernel plays the loader"),
+                    Expect::NumbersIn(&[("smbios: version 3.", 0, 99), (", ", 64, 65472)]),
+                    Expect::NumbersIn(&[("smbios: copied for init (", 128, 65536)]),
+                ],
+                &[
+                    contains(SMBIOS_BYSTANDER),
+                    Expect::NumbersIn(&[("smbios-probe: SMBIOS 3.", 0, 99), (", ", 2, 4096)]),
+                    contains("smbios-probe: firmware vendor \""),
+                ],
+                &[
+                    "smbios: refused",
+                    "smbios: not given",
+                    "no SMBIOS copy handed",
+                ],
+            )
+        },
+        smbios_scenario(
+            "smbios-absent",
+            "chargeur qui ne transmet pas de point d'entrée SMBIOS (bloc de démarrage sans le drapeau BOOT_INFO_SMBIOS, celui du chargeur épinglé) : le noyau ne lit rien au-delà du bloc et démarre comme avant, aucune copie n'est remise, le service qui déclare smbios le constate",
+            &[],
+            &[contains("smbios: not given by the loader")],
+            &[contains(SMBIOS_BYSTANDER), contains(SMBIOS_NOT_HANDED)],
+            &["smbios: version", "smbios: copied", "smbios: refused"],
+        ),
+        smbios_scenario(
+            "smbios-refused",
+            "point d'entrée SMBIOS annoncé dans la mémoire distribuable (noyau de test) : la carte mémoire l'interdit, le noyau ne lit pas un octet à cette adresse, le dit et ne remet rien",
+            &["selftest-smbios-refused"],
+            &[contains(
+                "smbios: refused (entry point outside readable firmware memory), nothing handed",
+            )],
+            &[contains(SMBIOS_BYSTANDER), contains(SMBIOS_NOT_HANDED)],
+            &["smbios: version", "smbios: copied", "smbios: not given"],
+        ),
         Scenario {
             name: "dist-checks",
             purpose: "noyau de dist, service status fini en code 0 après ses vérifications : aucun repos annoncé pendant son attente à échéance",
@@ -3609,6 +3755,7 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
             memory_mib: MEMORY_MIB,
             cpu_flags: &[],
             smp: "",
+            machine: "",
             devices: &[],
             slow: false,
             serial: false,
@@ -4785,6 +4932,10 @@ mod tests {
                 "power-off-stuck",
                 "power-reboot",
                 "power-reboot-fallback",
+                "smbios",
+                "smbios-v3",
+                "smbios-absent",
+                "smbios-refused",
                 "dist-checks",
                 "boot-smp4",
                 "boot-smp8",

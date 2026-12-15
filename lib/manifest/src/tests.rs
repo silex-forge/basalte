@@ -856,6 +856,54 @@ restart = 3/1m
 /// `init` la garde tant qu'un service qui la déclare peut être relancé ;
 /// c'est un privilège, refusé à une application.
 #[test]
+fn the_smbios_capability_goes_to_one_service_only_and_never_to_an_application() {
+    // 0.9.0 : la copie porte des numéros de série ; un seul service la
+    // reçoit, et pas une application.
+    let text = |band: &str, second: &str| {
+        format!(
+            "[system]\nreserve = 64M\n[inventory]\nsource = boot:app\ncaps = [smbios]\n\
+             quota = 4M\npriority = {band}\nrestart = 3/1m\n\
+             [other]\nsource = boot:app\ncaps = [{second}]\nquota = 4M\n\
+             priority = service\nrestart = never\n"
+        )
+    };
+    let m = build(&text("service", "log")).unwrap();
+    assert_eq!(m.services()[0].caps(), &[Cap::Smbios]);
+    assert_eq!(Cap::Smbios.start_index(), Some(12));
+    assert!(Cap::Smbios.privileged());
+    assert_eq!(m.start_caps_needed(1), 1 << 12 | 1 << 6);
+    assert_eq!(
+        build(&text("app", "log")),
+        Err(BuildError::PrivilegedForApp { index: 0 })
+    );
+    assert_eq!(
+        build(&text("service", "smbios")),
+        Err(BuildError::SmbiosShared { index: 1 })
+    );
+    assert_eq!(
+        format!("{}", BuildError::SmbiosShared { index: 1 }),
+        "service 1: smbios already given to another service"
+    );
+    // Aller-retour binaire ; le genre 15 ne porte ni cible ni argument, et
+    // un manifeste binaire qui le donne deux fois est refusé aussi.
+    let mut b = [0u8; MAX_BYTES];
+    let n = m.write(&mut b).unwrap();
+    assert_eq!(Manifest::read(&b[..n]), Ok(m));
+    let first = HEADER_BYTES + 96;
+    assert_eq!(b[first], 15);
+    let second = HEADER_BYTES + RECORD_BYTES + 96;
+    let log = b[second];
+    b[second] = 15;
+    assert_eq!(
+        Manifest::read(&b[..n]),
+        Err(BuildError::SmbiosShared { index: 1 })
+    );
+    b[second] = log;
+    b[first + 4] = 1;
+    assert_eq!(Manifest::read(&b[..n]), Err(BuildError::Malformed));
+}
+
+#[test]
 fn the_power_capability_is_declared_kept_for_restarts_and_refused_to_applications() {
     let text = |band: &str| {
         format!(
@@ -941,7 +989,7 @@ fn drivers_receive_bounded_ports_and_lines_in_the_declared_order() {
 /// qui en porte n'est pas lu comme la capacité voisine.
 #[test]
 fn a_capability_record_with_stray_bytes_is_refused() {
-    for kind in 1..=14u8 {
+    for kind in 1..=15u8 {
         let mut clean = [0u8; 8];
         clean[0] = kind;
         if kind == 11 {
@@ -968,7 +1016,7 @@ fn a_capability_record_with_stray_bytes_is_refused() {
         }
     }
     assert_eq!(Cap::decode(&[0; 8]), None);
-    assert_eq!(Cap::decode(&[15, 0, 0, 0, 0, 0, 0, 0]), None);
+    assert_eq!(Cap::decode(&[16, 0, 0, 0, 0, 0, 0, 0]), None);
 }
 
 #[test]

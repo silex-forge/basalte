@@ -302,9 +302,10 @@ fn init_capability_indices_and_exit_codes_are_frozen() {
         INIT_IOPORTS_ROOT,
         INIT_LOG_ROOT,
         INIT_POWER,
+        INIT_SMBIOS_TABLES,
     ]
     .to_vec();
-    assert_eq!(indices, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
+    assert_eq!(indices, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
     // 0.7.14 : les deux demandes de `system_power`, et le seul droit qui
     // les ouvre.
     assert_eq!((POWER_OFF, POWER_REBOOT), (0, 1));

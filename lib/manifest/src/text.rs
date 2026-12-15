@@ -308,6 +308,7 @@ fn cap(
         "kernel-log" => Cap::KernelLog,
         "log" => Cap::Log,
         "power" => Cap::Power,
+        "smbios" => Cap::Smbios,
         _ => return Err(BuildError::UnknownCap { line }),
     })
 }

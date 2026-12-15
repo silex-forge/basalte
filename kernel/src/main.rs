@@ -38,6 +38,7 @@ mod port;
 mod power;
 mod screen;
 mod selftest;
+mod smbios;
 mod smp;
 mod sync;
 mod sysinfo;
@@ -219,6 +220,7 @@ pub extern "sysv64" fn _start(boot_info: *const BootInfo) -> ! {
     let mode = apic::init(&acpi);
     apic::check_tables_kept(regions);
     apic::enumerate_tables(boot_info.rsdp, regions);
+    smbios::init(boot_info, regions);
     let io = apic::mask_ioapics(&acpi.madt, regions);
     println!(
         "ioapic: {} pins masked ({} IOAPIC{}, {} found unmasked)",

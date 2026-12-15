@@ -22,7 +22,7 @@ bureau, réseau) sont décrites dans le dépôt Silex, `docs/design/`. Le
 système démarré reste nommé Silex : menu de démarrage, dossier `\silex\`
 de la partition EFI, bannière du noyau sur le port série.
 
-**État : 0.8.2 — supervision, premiers pilotes, autres cœurs démarrés.** Le noyau démarre sous UEFI,
+**État : 0.9.0 — supervision, premiers pilotes, autres cœurs démarrés.** Le noyau démarre sous UEFI,
 isole les processus, borne leurs ressources et livre messages, capacités
 et interruptions. Le premier processus, `init`, lit un manifeste compilé,
 lance les services et les surveille. Un service peut tomber puis repartir
@@ -142,6 +142,16 @@ faudra le remappage des interruptions (IOMMU), prévu avec les pilotes.
   pilote. Une machine sans S5 lisible rend `NotSupported` et continue.
   L'arrêt a éteint un portable réel avec le noyau 0.7.16 (constat de
   l'assemblage, pas de ce dépôt) ; le redémarrage n'y a pas été essayé.
+- **Tables SMBIOS** (0.9.0) : si le chargeur transmet leur point
+  d'entrée (drapeau `BOOT_INFO_SMBIOS`, contrat version 11 conservé : un
+  chargeur plus ancien démarre comme avant), le noyau le vérifie contre la
+  carte mémoire, avec ses sommes de contrôle et les bornes de sa table,
+  puis en remet une copie scellée, en lecture seule, au seul service dont
+  le manifeste déclare `smbios`. Rien n'est remis si une vérification
+  échoue. Ces tables portent des numéros de série : le service n'en expose
+  que le fabricant et la version du micrologiciel. Le chargeur épinglé ne
+  transmet pas encore ce point d'entrée : sous QEMU, un noyau de test joue
+  son rôle ; rien sur matériel réel.
 - **Mémoire de la machine** (0.8.0) : `system_info` rend à tout
   processus, sans capacité, les octets utilisables et les octets de
   mémoire vive de la carte du micrologiciel — des faits figés au
@@ -206,7 +216,7 @@ faudra le remappage des interruptions (IOMMU), prévu avec les pilotes.
   active préemptible de 2 ms au plus par demande.
 - **Vérification automatique** : `cargo xtask check` enchaîne formatage,
   clippy, tests sur l'hôte, vérification du manuel, Miri et
-  91 scénarios QEMU qui démarrent réellement le noyau et lisent sa sortie
+  95 scénarios QEMU qui démarrent réellement le noyau et lisent sa sortie
   série ; quatre capturent aussi l'écran et le relisent avec la police du
   noyau. Le chargeur Galet est épinglé par `galet.rev` (0.4.6).
 - **Tampon d'écran en mémoire réservée** (0.7.12) : sur du matériel
@@ -288,7 +298,7 @@ boot: mapping memory
 boot: memory map: 124 entries, 6 RAM ranges (limit 256)
 boot: measuring the clock
 boot: leaving the firmware, starting the kernel
-silex 0.8.2
+silex 0.9.0
 start: handoff marks: 7 of 7 visible
 screen: 1280x800, 106 columns by 50 rows, kernel lines until a service maps it (buffer at 0x80000000)
 dmesg: preserved in a 64 KiB region kept by the loader

@@ -1,0 +1,23 @@
+# Scénarios `smbios`, `smbios-absent` et `smbios-refused`, sur un noyau
+# livré : le même programme deux fois. `bystander` n'a pas la capacité
+# `smbios` : rien de ce qu'il tient n'est la copie des tables.
+# `smbios-probe` l'a : si la machine en a une, il la reçoit en lecture
+# seule. Un seul service peut la déclarer.
+[system]
+reserve = 2M
+
+[bystander]
+source = boot:smbios-probe
+caps = [log]
+quota = 1M
+priority = service
+restart = never
+role = check
+
+[smbios-probe]
+source = boot:smbios-probe
+caps = [log, smbios]
+quota = 1M
+priority = service
+restart = never
+role = check

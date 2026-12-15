@@ -609,6 +609,13 @@ pub const INIT_LOG_ROOT: u32 = 10;
 /// manifeste déclare `power`. Sans elle, aucun appel n'éteint ni ne
 /// redémarre la machine.
 pub const INIT_POWER: u32 = 11;
+/// Copie des tables SMBIOS (0.9.0) : `READ`, `MAP` et `DUPLICATE` chez
+/// `init`, qui la donne en lecture seule au seul service dont le manifeste
+/// déclare `smbios`. Format : `basalte_acpi::smbios` (en-tête de 32
+/// octets, point d'entrée, table de structures ; 64 Kio au plus). Absente
+/// si le chargeur n'a pas transmis de point d'entrée ou si une
+/// vérification du noyau a échoué. Elle porte des numéros de série.
+pub const INIT_SMBIOS_TABLES: u32 = 12;
 
 /// Page de `system_info(page)` (77, depuis 0.8.0) : la mémoire de la
 /// machine. `rdi` = octets utilisables (ce que le noyau distribue), `rsi` =

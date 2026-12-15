@@ -601,6 +601,15 @@ impl KernelImage {
             ),
             Self::PowerOff => power_image(&[]),
             Self::PowerReboot => power_image(&["power-reboot"]),
+            Self::SmbiosProbe => service_image(
+                &[("basalte-drivers", "smbios-probe", "smbios-probe")],
+                &[],
+                (
+                    "smbios-probe",
+                    include_str!("../../user/init/manifests/smbios-probe.silex"),
+                ),
+                false,
+            ),
             Self::Dist => build_dist_boot_image(false),
             Self::DistChecks => build_dist_checks_image(false),
             Self::Services => service_image(PAIR, &[], SERVICES_MANIFEST, false),
@@ -863,6 +872,9 @@ pub enum KernelImage {
     /// `power-reboot` et `power-reboot-fallback`).
     PowerOff,
     PowerReboot,
+    /// Le noyau de `dist`, avec `init` et la sonde de la copie des tables
+    /// SMBIOS (scénarios `smbios`, `smbios-absent`, `smbios-refused`).
+    SmbiosProbe,
 }
 
 impl KernelImage {
@@ -874,7 +886,8 @@ impl KernelImage {
             | Self::DistChecks
             | Self::ServiceLog
             | Self::PowerOff
-            | Self::PowerReboot => Package::DistKernel,
+            | Self::PowerReboot
+            | Self::SmbiosProbe => Package::DistKernel,
             _ => Package::Kernel,
         }
     }

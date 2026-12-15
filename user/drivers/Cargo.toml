@@ -47,6 +47,12 @@ path = "src/power.rs"
 test = false
 bench = false
 
+[[bin]]
+name = "smbios-probe"
+path = "src/smbios.rs"
+test = false
+bench = false
+
 [features]
 # `power-probe` demande le redémarrage au lieu de l'arrêt.
 power-reboot = []

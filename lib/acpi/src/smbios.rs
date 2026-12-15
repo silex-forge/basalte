@@ -314,6 +314,9 @@ mod tests {
         assert_eq!(s.version(), (3, 4));
         assert_eq!((s.table_addr(), s.table_len()), (TABLE, 700));
         assert_eq!(s.copy_len(), 64 + 700);
+        // Le format de la copie, que le service lit, est figé.
+        assert_eq!((COPY_HEADER, COPY_ENTRY, COPY_TABLE), (32, 32, 64));
+        assert_eq!((MAX_COPY_BYTES, MAX_TABLE_BYTES), (65_536, 65_472));
         let h = s.header();
         assert_eq!(&h[..4], b"SMB1");
         assert_eq!((h[4], h[5], h[6], h[7]), (0x18, 3, 4, 0));

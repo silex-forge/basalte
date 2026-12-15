@@ -333,6 +333,16 @@ pub fn is_boot_info_address(addr: u64) -> bool {
         && in_physmap_half(addr, size_of::<BootInfo>() as u64)
 }
 
+/// Adresse de la suite [`BootInfoSmbios`] du `BootInfo` d'adresse `info`
+/// (déjà acceptée par [`is_boot_info_address`]), si ses 8 octets tiennent
+/// eux aussi dans la moitié de la projection physique. Le noyau ne
+/// l'appelle que si [`BOOT_INFO_SMBIOS`] est posé, et vérifie encore que la
+/// page est projetée avant de lire.
+pub fn boot_info_smbios_address(info: u64) -> Option<u64> {
+    let at = info.checked_add(BOOT_INFO_SMBIOS_OFFSET as u64)?;
+    in_physmap_half(at, size_of::<BootInfoSmbios>() as u64).then_some(at)
+}
+
 /// Vrai si `len` régions à partir de `ptr` (champs `regions_ptr` et
 /// `regions_len` du `BootInfo`) forment une tranche que le noyau peut
 /// construire : aucune région (adresse alors indifférente), ou `ptr`
@@ -1320,6 +1330,21 @@ mod tests {
         );
         assert_eq!(core::mem::offset_of!(BootInfoWithSmbios, info), 0);
         assert_eq!(core::mem::size_of::<BootInfoSmbios>(), 8);
+        // La suite est à son décalage, dans la projection physique ou pas
+        // du tout.
+        let size = BOOT_INFO_SMBIOS_OFFSET as u64;
+        assert_eq!(
+            boot_info_smbios_address(PHYS_OFFSET + 0x1000),
+            Some(PHYS_OFFSET + 0x1000 + size)
+        );
+        assert_eq!(
+            boot_info_smbios_address(KERNEL_BASE - size - 8),
+            Some(KERNEL_BASE - 8)
+        );
+        assert_eq!(boot_info_smbios_address(KERNEL_BASE - size - 7), None);
+        assert_eq!(boot_info_smbios_address(KERNEL_BASE - size), None);
+        assert_eq!(boot_info_smbios_address(u64::MAX - 8), None);
+        assert_eq!(boot_info_smbios_address(0x1000), None);
         // Aucun autre drapeau ne le pose.
         assert_eq!(boot_flags(true, true) & BOOT_INFO_SMBIOS, 0);
         assert_eq!(

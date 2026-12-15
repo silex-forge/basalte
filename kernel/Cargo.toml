@@ -140,6 +140,11 @@ selftest-reboot-fallback = ["test-build"]
 # Scénario `power-off-stuck` : la machine ignore l'arrêt (rien n'est
 # écrit), l'appel rend `TimedOut` et le système continue.
 selftest-power-stuck = ["test-build"]
+# Scénario `smbios` : le noyau joue le chargeur et cherche lui-même le
+# point d'entrée SMBIOS (le chargeur épinglé ne le transmet pas encore).
+selftest-smbios = ["test-build"]
+# Scénario `smbios-refused` : une adresse de la mémoire distribuable.
+selftest-smbios-refused = ["test-build"]
 # Scénarios `diag-*` : le noyau de test lève le bit de diagnostic du
 # `BootInfo` reçu, avant toute vérification.
 selftest-diagnostic = ["test-build"]

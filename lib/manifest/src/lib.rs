@@ -183,6 +183,9 @@ pub enum Cap {
     /// Arrêt et redémarrage de la machine (0.7.14) : la capacité de
     /// départ d'indice 11, donnée avec `MANAGE` seul.
     Power,
+    /// Copie en lecture seule des tables SMBIOS (0.9.0), pour un seul
+    /// service du manifeste : elle porte des numéros de série.
+    Smbios,
 }
 
 impl Cap {
@@ -199,6 +202,7 @@ impl Cap {
             Self::Ports(..) => 9,
             Self::Log => 10,
             Self::Power => 11,
+            Self::Smbios => 12,
             _ => return None,
         })
     }
@@ -226,6 +230,7 @@ impl Cap {
             Self::Irq(irq) => (12, irq, 0),
             Self::Log => (13, 0, 0),
             Self::Power => (14, 0, 0),
+            Self::Smbios => (15, 0, 0),
         };
         let mut b = [0; 8];
         b[0] = kind;
@@ -252,6 +257,7 @@ impl Cap {
             12 if b[2..4] == [0; 2] && arg == 0 => Self::Irq(target),
             13 if plain => Self::Log,
             14 if plain => Self::Power,
+            15 if plain => Self::Smbios,
             _ => return None,
         })
     }
@@ -432,6 +438,8 @@ pub enum BuildError {
     RestOver100,
     /// Capacité matérielle, image ou tables pour la bande `app`.
     PrivilegedForApp { index: usize },
+    /// `smbios` déclarée par un second service : un seul la reçoit.
+    SmbiosShared { index: usize },
     /// `endpoint:` vers un service qui ne reçoit pas (`receive`), ou vers
     /// soi-même.
     NotAServer { index: usize },
@@ -474,6 +482,12 @@ impl fmt::Display for BuildError {
             Self::RestOver100 => f.write_str("rest quotas exceed 100%"),
             Self::PrivilegedForApp { index } => {
                 write!(f, "service {index}: privileged capability for the app band")
+            }
+            Self::SmbiosShared { index } => {
+                write!(
+                    f,
+                    "service {index}: smbios already given to another service"
+                )
             }
             Self::NotAServer { index } => write!(
                 f,
@@ -588,6 +602,7 @@ impl Manifest {
         }
         let mut fixed = 0u64;
         let mut rest = 0u32;
+        let mut smbios_given = false;
         for (index, s) in self.services().iter().enumerate() {
             if !valid_name(s.name()) || self.find(s.name()) != Some(index) {
                 return Err(BuildError::Malformed);
@@ -615,6 +630,9 @@ impl Manifest {
                 }
                 if s.band == Band::App && c.privileged() {
                     return Err(BuildError::PrivilegedForApp { index });
+                }
+                if *c == Cap::Smbios && core::mem::replace(&mut smbios_given, true) {
+                    return Err(BuildError::SmbiosShared { index });
                 }
                 if let Cap::Endpoint(t) | Cap::Registry(t, _) = *c {
                     let t = usize::from(t);

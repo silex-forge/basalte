@@ -44,6 +44,7 @@ pub struct QemuCommand {
     memory_mib: u32,
     cpu_flags: &'static [&'static str],
     smp: &'static str,
+    machine: &'static str,
     devices: &'static [&'static str],
     monitor: bool,
 }
@@ -59,6 +60,7 @@ impl QemuCommand {
             memory_mib: MEMORY_MIB,
             cpu_flags: &[],
             smp: "",
+            machine: "",
             devices: &[],
             monitor: false,
         }
@@ -89,6 +91,13 @@ impl QemuCommand {
     /// l'option n'est pas donnée, un seul processeur.
     pub fn smp(mut self, smp: &'static str) -> Self {
         self.smp = smp;
+        self
+    }
+
+    /// Options ajoutées à la machine `q35` (`smbios-entry-point-type=64`).
+    /// Vide : aucune.
+    pub fn machine(mut self, machine: &'static str) -> Self {
+        self.machine = machine;
         self
     }
 
@@ -124,7 +133,12 @@ impl QemuCommand {
     /// (débloquée par la seule connexion au moniteur : la boucle principale
     /// de QEMU attend), alors qu'avec ce réseau aucun gel en vingt essais.
     pub fn args(&self) -> Vec<String> {
-        let mut args = vec!["-machine".to_string(), "q35".to_string()];
+        let machine = if self.machine.is_empty() {
+            "q35".to_string()
+        } else {
+            format!("q35,{}", self.machine)
+        };
+        let mut args = vec!["-machine".to_string(), machine];
         let model = if self.kvm { "host" } else { "max" };
         let mut cpu = format!("{model},la57=off");
         for flag in self.cpu_flags {
@@ -239,6 +253,12 @@ mod tests {
             cmd().args().iter().filter(|x| *x == "-device").count() + 1,
             a.iter().filter(|x| *x == "-device").count()
         );
+        let a = cmd().machine("smbios-entry-point-type=64").args().join(" ");
+        assert!(
+            a.starts_with("-machine q35,smbios-entry-point-type=64 "),
+            "{a}"
+        );
+        assert!(cmd().args().join(" ").starts_with("-machine q35 "));
         let a = cmd().smp("4,threads=2").args().join(" ");
         assert!(a.contains("-smp 4,threads=2"), "{a}");
     }

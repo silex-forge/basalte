@@ -6,6 +6,49 @@
 > variables `SILEX_*` et l'archive `silex-<version>-esp.tar.gz`, devenues
 > `basalte-*`, `BASALTE_*` et `basalte-<version>-esp.tar.gz`.
 
+## 0.9.0 — 2026-12-15 · « Les tables SMBIOS, pour un seul service »
+
+- **Ajout d'ABI : capacité `smbios`, indice 12 d'`init`
+  (`INIT_SMBIOS_TABLES`).** Une copie scellée, en lecture seule, du point
+  d'entrée SMBIOS et de sa table de structures (64 Kio au plus ; format :
+  en-tête `SMB1` de 32 octets, point d'entrée sur 32, table à l'octet 64).
+  `init` la donne avec `READ` et `MAP` seuls au service dont le manifeste
+  déclare `smbios`. **Un seul service** par manifeste : un second est
+  refusé à la construction (`SmbiosShared`), texte comme binaire ; jamais
+  une application.
+- **Le noyau lit le champ du contrat de 0.8.2** (`BOOT_INFO_SMBIOS`,
+  version 11 conservée). Sans le drapeau il ne lit rien au-delà du
+  `BootInfo` et dit `smbios: not given by the loader`. Avec : l'adresse
+  transmise, puis la table, doivent tenir chacune dans une seule région
+  que la carte mémoire donne au micrologiciel pour ses données, avant
+  toute lecture ; ancre, longueur, sommes de contrôle, table non vide et
+  bornée. Un échec : `smbios: refused (<raison>), nothing handed`, indice
+  12 vide, le service reçoit sa capacité « déclarée, non remise ».
+- **Numéros de série.** Ces tables en portent ; le noyau ne les analyse
+  pas. La référence et le guide du développeur disent que le service ne
+  doit exposer que le fabricant et la version du micrologiciel.
+- **Scénarios** (noyau livré, sonde `smbios-probe` lancée deux fois) :
+  `smbios-absent` — le bloc du chargeur épinglé, sans drapeau : démarrage
+  comme avant, rien de remis ; `smbios` et `smbios-v3` — avec : la copie
+  est remise, le service la relit et dit `SMBIOS 2.8, 9 structures` puis
+  `firmware vendor "EDK II" version "unknown"` (sous QEMU), le service
+  sans la capacité ne tient aucune mémoire ; `smbios-refused` — adresse
+  dans la mémoire distribuable : refusée sans lecture. 95 scénarios.
+- **Limite de la preuve** : le chargeur épinglé ne transmet pas encore le
+  point d'entrée. Dans `smbios`, `smbios-v3` et `smbios-refused`, un noyau
+  de test (`selftest-smbios*`) joue le chargeur — il cherche lui-même
+  l'ancre dans les régions du micrologiciel, ou fabrique une mauvaise
+  adresse. La lecture du champ écrit par un vrai chargeur n'est donc
+  prouvée par aucun scénario ; une mutation montre seulement qu'un champ
+  lu à tort est refusé par la carte. À rejouer quand Galet le remplira.
+  Rien sur matériel réel.
+- **Mutations vues rouges** : carte mémoire ignorée, `DUPLICATE` laissé
+  à la copie, drapeau lu à l'envers. `cargo mutants` sur
+  `basalte_acpi::smbios` (47 tués, 4 non viables) et sur les trois aides
+  de `basalte-boot-info` (15 tués).
+- **Banc** : champ `machine` des scénarios (options ajoutées à
+  `-machine q35`), pour demander à QEMU un point d'entrée SMBIOS 3.
+
 ## 0.8.2 — 2026-12-15 · « Le point d'entrée SMBIOS au contrat de démarrage »
 
 La forme seulement : le noyau ne lit pas encore ce champ (0.9.0).
