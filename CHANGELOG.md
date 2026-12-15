@@ -6,6 +6,22 @@
 > variables `SILEX_*` et l'archive `silex-<version>-esp.tar.gz`, devenues
 > `basalte-*`, `BASALTE_*` et `basalte-<version>-esp.tar.gz`.
 
+## 0.10.0 — 2026-12-15 · « Le noyau dit sa variante »
+
+- **Ligne de démarrage `kernel: …`** (demande B-8 de l'assemblage), juste
+  après la bannière : `kernel: shipped (no development system calls)`
+  pour un noyau sans `debug-syscalls`, `kernel: development (debug system
+  calls present)` sinon. Elle vient de `dispatch::DEVELOPMENT`, la
+  condition de compilation des bras de développement de la table des
+  appels : elle ne peut pas dire autre chose que ce qui est compilé.
+- **Scénarios** : `boot` exige `development` ; `dist-boot`, `dist-checks`
+  et `service-log` exigent `shipped` et interdisent `development`. Dans
+  `service-log`, le même démarrage montre aussi un service à qui
+  `debug_write` est refusé. Mutation vue rouge : condition inversée.
+- Pour l'assemblage : exiger `kernel: shipped` dans le scénario du bureau
+  suffit à prouver que l'image ne porte pas le noyau de développement.
+  La ligne arrive aussi dans le journal préservé et à l'écran.
+
 ## 0.9.1 — 2026-12-15 · « Deux services, aucun ordre promis »
 
 - **Correctif de banc, noyau inchangé.** Le passage sans KVM de 0.9.0 a

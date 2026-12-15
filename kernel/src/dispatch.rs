@@ -37,6 +37,11 @@ use crate::{
 /// Taille de la table des appels : tout numéro venu de `rax` est ramené
 /// dans `[0, SYSCALL_SLOTS)` avant l'aiguillage.
 pub const SYSCALL_SLOTS: usize = 80;
+/// Vrai si les appels de développement (`debug_write`, `debug_exit`,
+/// `interrupt_trigger`…) sont compilés dans ce noyau : la condition même
+/// des bras de [`dispatch`]. Le noyau le dit au démarrage (`kernel:
+/// development` ou `kernel: shipped`).
+pub const DEVELOPMENT: bool = cfg!(feature = "debug-syscalls");
 const _: () = assert!((Syscall::ALL[Syscall::ALL.len() - 1] as usize) < SYSCALL_SLOTS);
 
 /// Vecteur de la faute de page.

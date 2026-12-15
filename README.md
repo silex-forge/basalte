@@ -22,7 +22,7 @@ bureau, réseau) sont décrites dans le dépôt Silex, `docs/design/`. Le
 système démarré reste nommé Silex : menu de démarrage, dossier `\silex\`
 de la partition EFI, bannière du noyau sur le port série.
 
-**État : 0.9.1 — supervision, premiers pilotes, autres cœurs démarrés.** Le noyau démarre sous UEFI,
+**État : 0.10.0 — supervision, premiers pilotes, autres cœurs démarrés.** Le noyau démarre sous UEFI,
 isole les processus, borne leurs ressources et livre messages, capacités
 et interruptions. Le premier processus, `init`, lit un manifeste compilé,
 lance les services et les surveille. Un service peut tomber puis repartir
@@ -142,6 +142,11 @@ faudra le remappage des interruptions (IOMMU), prévu avec les pilotes.
   pilote. Une machine sans S5 lisible rend `NotSupported` et continue.
   L'arrêt a éteint un portable réel avec le noyau 0.7.16 (constat de
   l'assemblage, pas de ce dépôt) ; le redémarrage n'y a pas été essayé.
+- **Variante du noyau dite au démarrage** (0.10.0) : la ligne qui suit la
+  bannière est `kernel: shipped (no development system calls)` ou
+  `kernel: development (debug system calls present)`, tirée de la
+  condition qui compile ou non les appels de développement. Une image à
+  livrer se vérifie en exigeant la première.
 - **Tables SMBIOS** (0.9.0) : si le chargeur transmet leur point
   d'entrée (drapeau `BOOT_INFO_SMBIOS`, contrat version 11 conservé : un
   chargeur plus ancien démarre comme avant), le noyau le vérifie contre la
@@ -298,7 +303,7 @@ boot: mapping memory
 boot: memory map: 124 entries, 6 RAM ranges (limit 256)
 boot: measuring the clock
 boot: leaving the firmware, starting the kernel
-silex 0.9.1
+silex 0.10.0
 start: handoff marks: 7 of 7 visible
 screen: 1280x800, 106 columns by 50 rows, kernel lines until a service maps it (buffer at 0x80000000)
 dmesg: preserved in a 64 KiB region kept by the loader

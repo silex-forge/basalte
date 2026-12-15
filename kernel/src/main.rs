@@ -106,6 +106,16 @@ pub extern "sysv64" fn _start(boot_info: *const BootInfo) -> ! {
     trap::load();
     marks::paint(MARK_KERNEL_TRAPS);
     println!("silex {}", env!("CARGO_PKG_VERSION"));
+    // La variante, dite par la condition même qui compile ou non les
+    // appels de développement dans la table des appels (`dispatch`).
+    println!(
+        "kernel: {}",
+        if dispatch::DEVELOPMENT {
+            "development (debug system calls present)"
+        } else {
+            "shipped (no development system calls)"
+        }
+    );
     marks::report();
     console::open_screen_early();
     // Peint après le texte, en diagnostic seulement (il recouvre un coin

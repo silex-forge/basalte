@@ -1346,6 +1346,13 @@ fn power_scenario(
     }
 }
 
+/// Ligne du noyau, juste après la bannière : sa variante. `shipped` : les
+/// appels de développement (`debug_write`, `debug_exit`…) n'y sont pas
+/// compilés ; `development` : ils y sont. La même condition de
+/// compilation que la table des appels.
+pub const KERNEL_SHIPPED: &str = "kernel: shipped (no development system calls)";
+pub const KERNEL_DEVELOPMENT: &str = "kernel: development (debug system calls present)";
+
 /// Ligne du service sans la capacité `smbios`.
 pub const SMBIOS_BYSTANDER: &str = "bystander: no memory handle without the capability";
 /// Ligne du service qui déclare `smbios` quand rien ne lui est remis.
@@ -1944,6 +1951,7 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
                     // `dist`.
                     contains(TEST_KERNEL_LINE),
                     contains(&format!("silex {version}")),
+                    contains(KERNEL_DEVELOPMENT),
                     // Au plus la mémoire de la machine virtuelle.
                     Expect::UsableMib {
                         min: 128,
@@ -3323,6 +3331,7 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
             kernel_image: KernelImage::Dist,
             expects: vec![
                 contains(&format!("silex {version}")),
+                contains(KERNEL_SHIPPED),
                 contains(DMESG_READABLE),
                 contains(CAPS_OK),
                 contains(ENTRY_OK),
@@ -3342,6 +3351,7 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
             // « diagnostic: » : sans le bit du contrat, jamais de
             // redémarrage automatique ni d'annonce.
             forbids: vec![
+                KERNEL_DEVELOPMENT,
                 TEST_KERNEL_LINE,
                 INIT_EXITED,
                 "panic:",
@@ -3609,6 +3619,7 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
             kernel_image: KernelImage::ServiceLog,
             expects: vec![
                 contains(&format!("silex {version}")),
+                contains(KERNEL_SHIPPED),
                 contains(INIT_ENTERED),
                 contains("init: started"),
                 contains(START_CAPS_NONE_KEPT),
@@ -3627,6 +3638,7 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
             // « \nkernel: forged » : une ligne à part, écrite au nom du
             // noyau par un service.
             forbids: vec![
+                KERNEL_DEVELOPMENT,
                 TEST_KERNEL_LINE,
                 INIT_EXITED,
                 "panic:",
@@ -3800,6 +3812,7 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
             kernel_image: KernelImage::DistChecks,
             expects: vec![
                 contains(&format!("silex {version}")),
+                contains(KERNEL_SHIPPED),
                 contains(ENTRY_OK),
                 contains(INIT_ENTERED),
                 contains("init: started"),
@@ -3811,6 +3824,7 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
             exit_code: Some(EXIT_SUCCESS),
             forbids_before_input: &[],
             forbids: vec![
+                KERNEL_DEVELOPMENT,
                 TEST_KERNEL_LINE,
                 INIT_EXITED,
                 KERNEL_IDLE,
@@ -4642,6 +4656,23 @@ mod tests {
     }
 
     #[test]
+    fn the_kernel_variant_line_is_required_and_the_wrong_one_forbidden() {
+        // `boot` : noyau de développement, la ligne suit la bannière.
+        let boot = named("boot");
+        assert!(matches!(&boot.expects[2], Expect::Contains(t) if t == KERNEL_DEVELOPMENT));
+        // Les scénarios du noyau livré exigent l'autre et interdisent
+        // celle-ci, où qu'elle soit.
+        for name in ["dist-boot", "dist-checks", "service-log"] {
+            let s = named(name);
+            assert!(
+                matches!(&s.expects[1], Expect::Contains(t) if t == KERNEL_SHIPPED),
+                "{name}"
+            );
+            assert!(s.forbids.contains(&KERNEL_DEVELOPMENT), "{name}");
+        }
+    }
+
+    #[test]
     fn check_output_names_the_missing_expectation() {
         let err = check_output("a\n", &[contains("a"), contains("introuvable")]).unwrap_err();
         assert!(err.contains("introuvable"), "{err}");
@@ -4712,7 +4743,7 @@ mod tests {
     #[test]
     fn verdict_requires_the_expected_exit_code() {
         let boot = &scenarios("1.2.3")[0];
-        let out = "boot: test kernel\nsilex 1.2.3\nmemory: 200 MiB usable\npaging: lower half unmapped\npaging: physmap aliases checked (21 pages)\npaging: physmap excludes non-RAM (0xa0000 unmapped)\npaging: usable regions mapped\nbootimg: 1 file, init 10256 bytes\ntime: utc 1796722784\nframes: 61000 free of 61000\ndma: 16 MiB at 0x1000000\nheap: ok\ntraps: ok\nioapic: 24 pins masked (1 IOAPIC, 0 found unmasked)\ntsc: 3687 MHz, measured\napic: x2apic, timer 100 Hz\ntimer: 10 ticks\nsmp: 1 cpu online\nacpi: 9 tables copied for init (9464 bytes)\ndmesg: readable by init at index 8 (64 KiB)\nframebuffer: 1280x800, stride 1280, bgr at index 4\ndevices: ECAM 0xe0000000-0xf0000000 derivable (1 range), 2 reserved firmware ranges refused\ncaps: ok\ncpu: smep smap umip, xsave 832 bytes\ncpu: kpti off (rdcl_no)\nspec: v2 eibrs, ibpb on, stale immune, ret ok, bhi hw, ssb exposed, its immune\nentry: ok\npcid: off\nuser: init entered at 120 ms\ninit: started\ninit: kept 0 start capabilities, closed 10\npcid: page removed while inactive unreadable after reload\nfault: faulty child killed alone, dead with vector 14 at its address\nsched: alternated 3 times\ntls: ok\nfpu: ok\nclock: utc 1796722784\nwait: deadline never early, waiters woken in order, thread ends notified\nidle: timer interrupts taken while the core rested\nfutex: 2 woken by one wake, refusals and deadline checked\nlazy: 640 pages mapped in one call, taken on demand, protected and unmapped in pieces\nbig: 600-page seal resumed on WouldBlock, its death served in bounded steps\nresched: a lower band woke init, which ran before the caller resumed\ntree: kill took the subtree, granted handles used, a self-kill never resumed\norphan: a computing grandchild killed its parent, its loaded state forgotten at its end\nreap: a killed child died while another computed alone\ncalls: handles duplicated, described, destroyed; memory derived; DMA address; endpoint tag; MSI message; each refused\nping: sending 1\npong: received 1, replying 2\nping: received 2\ntransfer: 4 handles refused, then moved, rights reduced; a fifth refused, accept spent; reply handle refused, then moved\nsurface: one page shared by handle, read-only for the receiver, written by one and read live by the other\ndeath: server died holding 1 call (peer closed), 2 queued calls kept\ndestroy: 2 queued callers closed, 2 queued receivers refused\nmulti: 3 receivers served 30 calls\nnotify: interrupt woke server\ntimeout: ok\npeer: closed ok\nrevoke: 4 handles closed (1 queued), 1 queued call cancelled\nfast: 398 of 400 switches direct\nfast: 400 of 400 switches direct while a teardown had 23 steps left\nwindow: buffer outside its window refused\nuaf: last endpoint handle moved to a dying receiver, record held by the waiting caller\nfault: exact instruction checked, unknown status pages refused\nfault: probe killed (page fault at 0x0)\nfault: probe killed (stack overflow at 0x503ffffff8)\nfault: probe killed (kernel read at 0xffffffff80000000, protection)\nfault: probe killed (invalid opcode with ac set), ac and non-canonical rsp spins interrupted\nvm: 100 MiB mapped, first and last page touched\nabi: hostile arguments refused\nacpi-ro: 9 tables copied, MADT local APIC at 0xfee00000, writable map refused\ndmesg-ro: 4000 bytes of kernel log read at index 8, live, writable map refused\nframebuffer-rw: 1280x800, first and last pixels written and read back\ninit: all checks passed\npcid: 1 reloads after an inactive unmap, all flushed\nphysmap: 2 large pages split by seals, 2 kernel frames\n";
+        let out = "boot: test kernel\nsilex 1.2.3\nkernel: development (debug system calls present)\nmemory: 200 MiB usable\npaging: lower half unmapped\npaging: physmap aliases checked (21 pages)\npaging: physmap excludes non-RAM (0xa0000 unmapped)\npaging: usable regions mapped\nbootimg: 1 file, init 10256 bytes\ntime: utc 1796722784\nframes: 61000 free of 61000\ndma: 16 MiB at 0x1000000\nheap: ok\ntraps: ok\nioapic: 24 pins masked (1 IOAPIC, 0 found unmasked)\ntsc: 3687 MHz, measured\napic: x2apic, timer 100 Hz\ntimer: 10 ticks\nsmp: 1 cpu online\nacpi: 9 tables copied for init (9464 bytes)\ndmesg: readable by init at index 8 (64 KiB)\nframebuffer: 1280x800, stride 1280, bgr at index 4\ndevices: ECAM 0xe0000000-0xf0000000 derivable (1 range), 2 reserved firmware ranges refused\ncaps: ok\ncpu: smep smap umip, xsave 832 bytes\ncpu: kpti off (rdcl_no)\nspec: v2 eibrs, ibpb on, stale immune, ret ok, bhi hw, ssb exposed, its immune\nentry: ok\npcid: off\nuser: init entered at 120 ms\ninit: started\ninit: kept 0 start capabilities, closed 10\npcid: page removed while inactive unreadable after reload\nfault: faulty child killed alone, dead with vector 14 at its address\nsched: alternated 3 times\ntls: ok\nfpu: ok\nclock: utc 1796722784\nwait: deadline never early, waiters woken in order, thread ends notified\nidle: timer interrupts taken while the core rested\nfutex: 2 woken by one wake, refusals and deadline checked\nlazy: 640 pages mapped in one call, taken on demand, protected and unmapped in pieces\nbig: 600-page seal resumed on WouldBlock, its death served in bounded steps\nresched: a lower band woke init, which ran before the caller resumed\ntree: kill took the subtree, granted handles used, a self-kill never resumed\norphan: a computing grandchild killed its parent, its loaded state forgotten at its end\nreap: a killed child died while another computed alone\ncalls: handles duplicated, described, destroyed; memory derived; DMA address; endpoint tag; MSI message; each refused\nping: sending 1\npong: received 1, replying 2\nping: received 2\ntransfer: 4 handles refused, then moved, rights reduced; a fifth refused, accept spent; reply handle refused, then moved\nsurface: one page shared by handle, read-only for the receiver, written by one and read live by the other\ndeath: server died holding 1 call (peer closed), 2 queued calls kept\ndestroy: 2 queued callers closed, 2 queued receivers refused\nmulti: 3 receivers served 30 calls\nnotify: interrupt woke server\ntimeout: ok\npeer: closed ok\nrevoke: 4 handles closed (1 queued), 1 queued call cancelled\nfast: 398 of 400 switches direct\nfast: 400 of 400 switches direct while a teardown had 23 steps left\nwindow: buffer outside its window refused\nuaf: last endpoint handle moved to a dying receiver, record held by the waiting caller\nfault: exact instruction checked, unknown status pages refused\nfault: probe killed (page fault at 0x0)\nfault: probe killed (stack overflow at 0x503ffffff8)\nfault: probe killed (kernel read at 0xffffffff80000000, protection)\nfault: probe killed (invalid opcode with ac set), ac and non-canonical rsp spins interrupted\nvm: 100 MiB mapped, first and last page touched\nabi: hostile arguments refused\nacpi-ro: 9 tables copied, MADT local APIC at 0xfee00000, writable map refused\ndmesg-ro: 4000 bytes of kernel log read at index 8, live, writable map refused\nframebuffer-rw: 1280x800, first and last pixels written and read back\ninit: all checks passed\npcid: 1 reloads after an inactive unmap, all flushed\nphysmap: 2 large pages split by seals, 2 kernel frames\n";
         assert!(verdict(boot, out, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_ok());
         assert!(verdict(boot, out, &RunEnd::Exited(EXIT_FAILURE), &[]).is_err());
         assert!(verdict(boot, out, &RunEnd::TimedOut, &[]).is_err());
@@ -4786,7 +4817,7 @@ mod tests {
             variants(std::slice::from_ref(&s)).contains(&Variant::new(Package::DistKernel, &[]))
         );
         assert!(!variants(std::slice::from_ref(&s)).contains(&Variant::new(Package::Kernel, &[])));
-        let ok = "silex 1.2.3\ndmesg: readable by init at index 8 (64 KiB)\ncaps: ok\n\
+        let ok = "silex 1.2.3\nkernel: shipped (no development system calls)\ndmesg: readable by init at index 8 (64 KiB)\ncaps: ok\n\
                   entry: ok\nuser: init entered at 80 ms\ninit: started\n\
                   screen: handed to a service\n\
                   kernel: idle, every thread waiting without deadline\n\
@@ -4855,7 +4886,7 @@ mod tests {
             variants(std::slice::from_ref(&s)),
             variants(std::slice::from_ref(&named("dist-boot")))
         );
-        let ok = "silex 1.2.3\ncaps: ok\nentry: ok\nuser: init entered at 80 ms\n\
+        let ok = "silex 1.2.3\nkernel: shipped (no development system calls)\ncaps: ok\nentry: ok\nuser: init entered at 80 ms\n\
                   init: started\ninit: all checks passed\n";
         assert!(verdict(&s, ok, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_ok());
         // 0.7.13 : un `init` muet dans un noyau livré est un échec.
@@ -5208,7 +5239,7 @@ mod tests {
     fn max_count_limits_how_often_a_text_appears() {
         let mut s = named("boot");
         s.max_count = &[("zz", 2)];
-        let ok = "boot: test kernel\nsilex 1.2.3\nmemory: 200 MiB usable\npaging: lower half unmapped\npaging: physmap aliases checked (21 pages)\npaging: physmap excludes non-RAM (0xa0000 unmapped)\npaging: usable regions mapped\nbootimg: 1 file, init 10256 bytes\ntime: utc 1796722784\nframes: 61000 free of 61000\ndma: 16 MiB at 0x1000000\nheap: ok\ntraps: ok\nioapic: 24 pins masked (1 IOAPIC, 0 found unmasked)\ntsc: 3687 MHz, measured\napic: x2apic, timer 100 Hz\ntimer: 10 ticks\nsmp: 1 cpu online\nacpi: 9 tables copied for init (9464 bytes)\ndmesg: readable by init at index 8 (64 KiB)\nframebuffer: 1280x800, stride 1280, bgr at index 4\ndevices: ECAM 0xe0000000-0xf0000000 derivable (1 range), 2 reserved firmware ranges refused\ncaps: ok\ncpu: smep smap umip, xsave 832 bytes\ncpu: kpti off (rdcl_no)\nspec: v2 eibrs, ibpb on, stale immune, ret ok, bhi hw, ssb exposed, its immune\nentry: ok\npcid: off\nuser: init entered at 120 ms\ninit: started\ninit: kept 0 start capabilities, closed 10\npcid: page removed while inactive unreadable after reload\nfault: faulty child killed alone, dead with vector 14 at its address\nsched: alternated 3 times\ntls: ok\nfpu: ok\nclock: utc 1796722784\nwait: deadline never early, waiters woken in order, thread ends notified\nidle: timer interrupts taken while the core rested\nfutex: 2 woken by one wake, refusals and deadline checked\nlazy: 640 pages mapped in one call, taken on demand, protected and unmapped in pieces\nbig: 600-page seal resumed on WouldBlock, its death served in bounded steps\nresched: a lower band woke init, which ran before the caller resumed\ntree: kill took the subtree, granted handles used, a self-kill never resumed\norphan: a computing grandchild killed its parent, its loaded state forgotten at its end\nreap: a killed child died while another computed alone\ncalls: handles duplicated, described, destroyed; memory derived; DMA address; endpoint tag; MSI message; each refused\nping: sending 1\npong: received 1, replying 2\nping: received 2\ntransfer: 4 handles refused, then moved, rights reduced; a fifth refused, accept spent; reply handle refused, then moved\nsurface: one page shared by handle, read-only for the receiver, written by one and read live by the other\ndeath: server died holding 1 call (peer closed), 2 queued calls kept\ndestroy: 2 queued callers closed, 2 queued receivers refused\nmulti: 3 receivers served 30 calls\nnotify: interrupt woke server\ntimeout: ok\npeer: closed ok\nrevoke: 4 handles closed (1 queued), 1 queued call cancelled\nfast: 398 of 400 switches direct\nfast: 400 of 400 switches direct while a teardown had 23 steps left\nwindow: buffer outside its window refused\nuaf: last endpoint handle moved to a dying receiver, record held by the waiting caller\nfault: exact instruction checked, unknown status pages refused\nfault: probe killed (page fault at 0x0)\nfault: probe killed (stack overflow at 0x503ffffff8)\nfault: probe killed (kernel read at 0xffffffff80000000, protection)\nfault: probe killed (invalid opcode with ac set), ac and non-canonical rsp spins interrupted\nvm: 100 MiB mapped, first and last page touched\nabi: hostile arguments refused\nacpi-ro: 9 tables copied, MADT local APIC at 0xfee00000, writable map refused\ndmesg-ro: 4000 bytes of kernel log read at index 8, live, writable map refused\nframebuffer-rw: 1280x800, first and last pixels written and read back\ninit: all checks passed\npcid: 1 reloads after an inactive unmap, all flushed\nphysmap: 2 large pages split by seals, 2 kernel frames\nzz\nzz\n";
+        let ok = "boot: test kernel\nsilex 1.2.3\nkernel: development (debug system calls present)\nmemory: 200 MiB usable\npaging: lower half unmapped\npaging: physmap aliases checked (21 pages)\npaging: physmap excludes non-RAM (0xa0000 unmapped)\npaging: usable regions mapped\nbootimg: 1 file, init 10256 bytes\ntime: utc 1796722784\nframes: 61000 free of 61000\ndma: 16 MiB at 0x1000000\nheap: ok\ntraps: ok\nioapic: 24 pins masked (1 IOAPIC, 0 found unmasked)\ntsc: 3687 MHz, measured\napic: x2apic, timer 100 Hz\ntimer: 10 ticks\nsmp: 1 cpu online\nacpi: 9 tables copied for init (9464 bytes)\ndmesg: readable by init at index 8 (64 KiB)\nframebuffer: 1280x800, stride 1280, bgr at index 4\ndevices: ECAM 0xe0000000-0xf0000000 derivable (1 range), 2 reserved firmware ranges refused\ncaps: ok\ncpu: smep smap umip, xsave 832 bytes\ncpu: kpti off (rdcl_no)\nspec: v2 eibrs, ibpb on, stale immune, ret ok, bhi hw, ssb exposed, its immune\nentry: ok\npcid: off\nuser: init entered at 120 ms\ninit: started\ninit: kept 0 start capabilities, closed 10\npcid: page removed while inactive unreadable after reload\nfault: faulty child killed alone, dead with vector 14 at its address\nsched: alternated 3 times\ntls: ok\nfpu: ok\nclock: utc 1796722784\nwait: deadline never early, waiters woken in order, thread ends notified\nidle: timer interrupts taken while the core rested\nfutex: 2 woken by one wake, refusals and deadline checked\nlazy: 640 pages mapped in one call, taken on demand, protected and unmapped in pieces\nbig: 600-page seal resumed on WouldBlock, its death served in bounded steps\nresched: a lower band woke init, which ran before the caller resumed\ntree: kill took the subtree, granted handles used, a self-kill never resumed\norphan: a computing grandchild killed its parent, its loaded state forgotten at its end\nreap: a killed child died while another computed alone\ncalls: handles duplicated, described, destroyed; memory derived; DMA address; endpoint tag; MSI message; each refused\nping: sending 1\npong: received 1, replying 2\nping: received 2\ntransfer: 4 handles refused, then moved, rights reduced; a fifth refused, accept spent; reply handle refused, then moved\nsurface: one page shared by handle, read-only for the receiver, written by one and read live by the other\ndeath: server died holding 1 call (peer closed), 2 queued calls kept\ndestroy: 2 queued callers closed, 2 queued receivers refused\nmulti: 3 receivers served 30 calls\nnotify: interrupt woke server\ntimeout: ok\npeer: closed ok\nrevoke: 4 handles closed (1 queued), 1 queued call cancelled\nfast: 398 of 400 switches direct\nfast: 400 of 400 switches direct while a teardown had 23 steps left\nwindow: buffer outside its window refused\nuaf: last endpoint handle moved to a dying receiver, record held by the waiting caller\nfault: exact instruction checked, unknown status pages refused\nfault: probe killed (page fault at 0x0)\nfault: probe killed (stack overflow at 0x503ffffff8)\nfault: probe killed (kernel read at 0xffffffff80000000, protection)\nfault: probe killed (invalid opcode with ac set), ac and non-canonical rsp spins interrupted\nvm: 100 MiB mapped, first and last page touched\nabi: hostile arguments refused\nacpi-ro: 9 tables copied, MADT local APIC at 0xfee00000, writable map refused\ndmesg-ro: 4000 bytes of kernel log read at index 8, live, writable map refused\nframebuffer-rw: 1280x800, first and last pixels written and read back\ninit: all checks passed\npcid: 1 reloads after an inactive unmap, all flushed\nphysmap: 2 large pages split by seals, 2 kernel frames\nzz\nzz\n";
         assert!(verdict(&s, ok, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_ok());
         let three = ok.replace("zz\n", "zz\nzz\n");
         let err = verdict(&s, &three, &RunEnd::Exited(EXIT_SUCCESS), &[]).unwrap_err();
@@ -5252,14 +5283,14 @@ mod tests {
     #[test]
     fn boot_scenario_forbids_a_truncated_memory_map() {
         let boot = named("boot");
-        let out = "boot: test kernel\nsilex 1.2.3\nmemory: 200 MiB usable\nmemory: map truncated\n\
+        let out = "boot: test kernel\nsilex 1.2.3\nkernel: development (debug system calls present)\nmemory: 200 MiB usable\nmemory: map truncated\n\
                    paging: lower half unmapped\npaging: physmap aliases checked (21 pages)\ninit: all checks passed\n";
         let err = verdict(&boot, out, &RunEnd::Exited(EXIT_SUCCESS), &[]).unwrap_err();
         assert!(err.contains("memory: map truncated"), "{err}");
     }
 
     /// Sortie complète d'un démarrage normal.
-    const BOOT_OUT: &str = "boot: test kernel\nsilex 1.2.3\nmemory: 200 MiB usable\n\
+    const BOOT_OUT: &str = "boot: test kernel\nsilex 1.2.3\nkernel: development (debug system calls present)\nmemory: 200 MiB usable\n\
                             paging: lower half unmapped\npaging: physmap aliases checked (21 pages)\n\
                             paging: physmap excludes non-RAM (0xa0000 unmapped)\n\
                             paging: usable regions mapped\nbootimg: 1 file, init 10256 bytes\ntime: utc 1796722784\nframes: 61000 free of 61000\ndma: 16 MiB at 0x1000000\nheap: ok\ntraps: ok\nioapic: 24 pins masked (1 IOAPIC, 0 found unmasked)\ntsc: 3687 MHz, measured\napic: x2apic, timer 100 Hz\ntimer: 10 ticks\nsmp: 1 cpu online\nacpi: 9 tables copied for init (9464 bytes)\ndmesg: readable by init at index 8 (64 KiB)\nframebuffer: 1280x800, stride 1280, bgr at index 4\ndevices: ECAM 0xe0000000-0xf0000000 derivable (1 range), 2 reserved firmware ranges refused\ncaps: ok\ncpu: smep smap umip, xsave 832 bytes\ncpu: kpti off (rdcl_no)\nspec: v2 eibrs, ibpb on, stale immune, ret ok, bhi hw, ssb exposed, its immune\nentry: ok\npcid: off\nuser: init entered at 120 ms\ninit: started\ninit: kept 0 start capabilities, closed 10\npcid: page removed while inactive unreadable after reload\nfault: faulty child killed alone, dead with vector 14 at its address\nsched: alternated 3 times\ntls: ok\nfpu: ok\nclock: utc 1796722784\nwait: deadline never early, waiters woken in order, thread ends notified\nidle: timer interrupts taken while the core rested\nfutex: 2 woken by one wake, refusals and deadline checked\nlazy: 640 pages mapped in one call, taken on demand, protected and unmapped in pieces\nbig: 600-page seal resumed on WouldBlock, its death served in bounded steps\nresched: a lower band woke init, which ran before the caller resumed\ntree: kill took the subtree, granted handles used, a self-kill never resumed\norphan: a computing grandchild killed its parent, its loaded state forgotten at its end\nreap: a killed child died while another computed alone\ncalls: handles duplicated, described, destroyed; memory derived; DMA address; endpoint tag; MSI message; each refused\nping: sending 1\npong: received 1, replying 2\nping: received 2\ntransfer: 4 handles refused, then moved, rights reduced; a fifth refused, accept spent; reply handle refused, then moved\nsurface: one page shared by handle, read-only for the receiver, written by one and read live by the other\ndeath: server died holding 1 call (peer closed), 2 queued calls kept\ndestroy: 2 queued callers closed, 2 queued receivers refused\nmulti: 3 receivers served 30 calls\nnotify: interrupt woke server\ntimeout: ok\npeer: closed ok\nrevoke: 4 handles closed (1 queued), 1 queued call cancelled\nfast: 398 of 400 switches direct\nfast: 400 of 400 switches direct while a teardown had 23 steps left\nwindow: buffer outside its window refused\nuaf: last endpoint handle moved to a dying receiver, record held by the waiting caller\nfault: exact instruction checked, unknown status pages refused\nfault: probe killed (page fault at 0x0)\nfault: probe killed (stack overflow at 0x503ffffff8)\nfault: probe killed (kernel read at 0xffffffff80000000, protection)\nfault: probe killed (invalid opcode with ac set), ac and non-canonical rsp spins interrupted\nvm: 100 MiB mapped, first and last page touched\nabi: hostile arguments refused\nacpi-ro: 9 tables copied, MADT local APIC at 0xfee00000, writable map refused\ndmesg-ro: 4000 bytes of kernel log read at index 8, live, writable map refused\nframebuffer-rw: 1280x800, first and last pixels written and read back\ninit: all checks passed\npcid: 1 reloads after an inactive unmap, all flushed\nphysmap: 2 large pages split by seals, 2 kernel frames\n";
@@ -5329,8 +5360,7 @@ mod tests {
     #[test]
     fn boot_scenario_requires_the_lower_half_to_be_unmapped() {
         let boot = named("boot");
-        let out =
-            "boot: test kernel\nsilex 1.2.3\nmemory: 200 MiB usable\ninit: all checks passed\n";
+        let out = "boot: test kernel\nsilex 1.2.3\nkernel: development (debug system calls present)\nmemory: 200 MiB usable\ninit: all checks passed\n";
         let err = verdict(&boot, out, &RunEnd::Exited(EXIT_SUCCESS), &[]).unwrap_err();
         assert!(err.contains("paging: lower half unmapped"), "{err}");
     }
@@ -5358,7 +5388,7 @@ mod tests {
         assert_eq!(s.kernel_image, KernelImage::Built);
         assert!(s.kernel_features.is_empty());
         assert_eq!(s.exit_code, Some(EXIT_SUCCESS));
-        let out = "boot: test kernel\nsilex 1.2.3\nmemory: 3 MiB usable\nmemory: map truncated\n\
+        let out = "boot: test kernel\nsilex 1.2.3\nkernel: development (debug system calls present)\nmemory: 3 MiB usable\nmemory: map truncated\n\
                    paging: lower half unmapped\npaging: physmap aliases checked (21 pages)\n\
                    paging: physmap non-RAM check skipped (map truncated)\n\
                    paging: usable regions mapped\nbootimg: 1 file, init 10256 bytes\ntime: utc 1796722784\nframes: 700 free of 700\ndma: none, no 16 MiB contiguous region\nheap: ok\ntraps: ok\nioapic: 24 pins masked (1 IOAPIC, 0 found unmasked)\ntsc: 3687 MHz, measured\napic: x2apic, timer 100 Hz\ntimer: 10 ticks\nsmp: 1 cpu online\ndevices: none, memory map incomplete\ncaps: ok\ncpu: smep smap umip, xsave 832 bytes\ncpu: kpti off (rdcl_no)\nspec: v2 eibrs, ibpb on, stale immune, ret ok, bhi hw, ssb exposed, its immune\nentry: ok\npcid: off\nuser: init entered at 120 ms\ninit: started\ninit: kept 0 start capabilities, closed 10\npcid: page removed while inactive unreadable after reload\nfault: faulty child killed alone, dead with vector 14 at its address\nsched: alternated 3 times\ntls: ok\nfpu: ok\nclock: utc 1796722784\nwait: deadline never early, waiters woken in order, thread ends notified\nidle: timer interrupts taken while the core rested\nfutex: 2 woken by one wake, refusals and deadline checked\nlazy: 640 pages mapped in one call, taken on demand, protected and unmapped in pieces\nbig: 600-page seal resumed on WouldBlock, its death served in bounded steps\nresched: a lower band woke init, which ran before the caller resumed\ntree: kill took the subtree, granted handles used, a self-kill never resumed\norphan: a computing grandchild killed its parent, its loaded state forgotten at its end\nreap: a killed child died while another computed alone\ncalls: handles duplicated, described, destroyed; memory derived; DMA address; endpoint tag; MSI message; each refused\nping: sending 1\npong: received 1, replying 2\nping: received 2\ntransfer: 4 handles refused, then moved, rights reduced; a fifth refused, accept spent; reply handle refused, then moved\nsurface: one page shared by handle, read-only for the receiver, written by one and read live by the other\ndeath: server died holding 1 call (peer closed), 2 queued calls kept\ndestroy: 2 queued callers closed, 2 queued receivers refused\nmulti: 3 receivers served 30 calls\nnotify: interrupt woke server\ntimeout: ok\npeer: closed ok\nrevoke: 4 handles closed (1 queued), 1 queued call cancelled\nfast: 398 of 400 switches direct\nfast: 400 of 400 switches direct while a teardown had 23 steps left\nwindow: buffer outside its window refused\nuaf: last endpoint handle moved to a dying receiver, record held by the waiting caller\nfault: exact instruction checked, unknown status pages refused\nfault: probe killed (page fault at 0x0)\nfault: probe killed (stack overflow at 0x503ffffff8)\nfault: probe killed (kernel read at 0xffffffff80000000, protection)\nfault: probe killed (invalid opcode with ac set), ac and non-canonical rsp spins interrupted\nvm: 100 MiB mapped, first and last page touched\nabi: hostile arguments refused\nacpi-ro: 9 tables copied, MADT local APIC at 0xfee00000, writable map refused\ndmesg-ro: 4000 bytes of kernel log read at index 8, live, writable map refused\nframebuffer-rw: 1280x800, first and last pixels written and read back\ninit: all checks passed\npcid: 1 reloads after an inactive unmap, all flushed\nphysmap: 2 large pages split by seals, 2 kernel frames\n";
@@ -5377,8 +5407,7 @@ mod tests {
         let whole = out.replace("memory: map truncated\n", "");
         assert!(verdict(&s, &whole, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_err());
         // La troncature ne doit pas empêcher le démarrage.
-        let stopped =
-            "boot: test kernel\nsilex 1.2.3\nmemory: 3 MiB usable\nmemory: map truncated\n";
+        let stopped = "boot: test kernel\nsilex 1.2.3\nkernel: development (debug system calls present)\nmemory: 3 MiB usable\nmemory: map truncated\n";
         assert!(verdict(&s, stopped, &RunEnd::Exited(EXIT_FAILURE), &[]).is_err());
         // Bornes propres : la mémoire décrite est réduite aux premières régions.
         let normal = out.replace("3 MiB", "249 MiB");
@@ -5658,7 +5687,7 @@ mod tests {
         );
         // Code de sortie attendu : on attend la fin de QEMU.
         let boot = named("boot");
-        let out = "boot: test kernel\nsilex 1.2.3\nmemory: 200 MiB usable\npaging: lower half unmapped\n\
+        let out = "boot: test kernel\nsilex 1.2.3\nkernel: development (debug system calls present)\nmemory: 200 MiB usable\npaging: lower half unmapped\n\
                    paging: physmap aliases checked (21 pages)\n\
                    paging: physmap excludes non-RAM (0xa0000 unmapped)\ninit: all checks passed\n";
         assert!(watched(&boot, out).iter().all(|w| *w == Watch::Continue));
@@ -5714,7 +5743,7 @@ mod tests {
     #[test]
     fn boot_scenario_requires_the_physmap_aliases_to_be_checked() {
         let boot = named("boot");
-        let out = "boot: test kernel\nsilex 1.2.3\nmemory: 200 MiB usable\npaging: lower half unmapped\ninit: all checks passed\n";
+        let out = "boot: test kernel\nsilex 1.2.3\nkernel: development (debug system calls present)\nmemory: 200 MiB usable\npaging: lower half unmapped\ninit: all checks passed\n";
         let err = verdict(&boot, out, &RunEnd::Exited(EXIT_SUCCESS), &[]).unwrap_err();
         assert!(err.contains("paging: physmap aliases checked"), "{err}");
     }
@@ -5754,13 +5783,13 @@ mod tests {
     }
 
     /// Sortie complète du scénario `truncate`.
-    const TRUNCATE_OUT: &str = "boot: test kernel\nsilex 1.2.3\nmemory: 3 MiB usable\nmemory: map truncated\n\
+    const TRUNCATE_OUT: &str = "boot: test kernel\nsilex 1.2.3\nkernel: development (debug system calls present)\nmemory: 3 MiB usable\nmemory: map truncated\n\
                                 paging: lower half unmapped\npaging: physmap aliases checked (21 pages)\n\
                                 paging: physmap non-RAM check skipped (map truncated)\n\
                                 paging: usable regions mapped\nbootimg: 1 file, init 10256 bytes\ntime: utc 1796722784\nframes: 700 free of 700\ndma: none, no 16 MiB contiguous region\nheap: ok\ntraps: ok\nioapic: 24 pins masked (1 IOAPIC, 0 found unmasked)\ntsc: 3687 MHz, measured\napic: x2apic, timer 100 Hz\ntimer: 10 ticks\nsmp: 1 cpu online\ndevices: none, memory map incomplete\ncaps: ok\ncpu: smep smap umip, xsave 832 bytes\ncpu: kpti off (rdcl_no)\nspec: v2 eibrs, ibpb on, stale immune, ret ok, bhi hw, ssb exposed, its immune\nentry: ok\npcid: off\nuser: init entered at 120 ms\ninit: started\npcid: page removed while inactive unreadable after reload\nfault: faulty child killed alone, dead with vector 14 at its address\nsched: alternated 3 times\ntls: ok\nfpu: ok\nclock: utc 1796722784\nwait: deadline never early, waiters woken in order, thread ends notified\nidle: timer interrupts taken while the core rested\nfutex: 2 woken by one wake, refusals and deadline checked\nlazy: 640 pages mapped in one call, taken on demand, protected and unmapped in pieces\nbig: 600-page seal resumed on WouldBlock, its death served in bounded steps\nresched: a lower band woke init, which ran before the caller resumed\ntree: kill took the subtree, granted handles used, a self-kill never resumed\norphan: a computing grandchild killed its parent, its loaded state forgotten at its end\nreap: a killed child died while another computed alone\ncalls: handles duplicated, described, destroyed; memory derived; DMA address; endpoint tag; MSI message; each refused\nping: sending 1\npong: received 1, replying 2\nping: received 2\ntransfer: 4 handles refused, then moved, rights reduced; a fifth refused, accept spent; reply handle refused, then moved\nsurface: one page shared by handle, read-only for the receiver, written by one and read live by the other\ndeath: server died holding 1 call (peer closed), 2 queued calls kept\ndestroy: 2 queued callers closed, 2 queued receivers refused\nmulti: 3 receivers served 30 calls\nnotify: interrupt woke server\ntimeout: ok\npeer: closed ok\nrevoke: 4 handles closed (1 queued), 1 queued call cancelled\nfast: 398 of 400 switches direct\nfast: 400 of 400 switches direct while a teardown had 23 steps left\nwindow: buffer outside its window refused\nuaf: last endpoint handle moved to a dying receiver, record held by the waiting caller\nfault: exact instruction checked, unknown status pages refused\nfault: probe killed (page fault at 0x0)\nfault: probe killed (stack overflow at 0x503ffffff8)\nfault: probe killed (kernel read at 0xffffffff80000000, protection)\nfault: probe killed (invalid opcode with ac set), ac and non-canonical rsp spins interrupted\nvm: 100 MiB mapped, first and last page touched\nabi: hostile arguments refused\nacpi-ro: 9 tables copied, MADT local APIC at 0xfee00000, writable map refused\ndmesg-ro: 4000 bytes of kernel log read at index 8, live, writable map refused\nframebuffer-rw: 1280x800, first and last pixels written and read back\ninit: all checks passed\npcid: 1 reloads after an inactive unmap, all flushed\nphysmap: 2 large pages split by seals, 2 kernel frames\n";
 
     /// Sortie complète du scénario `unmapped`.
-    const UNMAPPED_OUT: &str = "boot: test kernel\nsilex 1.2.3\nmemory: 100 MiB usable\nmemory: unmapped regions reserved\n\
+    const UNMAPPED_OUT: &str = "boot: test kernel\nsilex 1.2.3\nkernel: development (debug system calls present)\nmemory: 100 MiB usable\nmemory: unmapped regions reserved\n\
                                 paging: lower half unmapped\npaging: physmap aliases checked (21 pages)\n\
                                 paging: physmap excludes non-RAM (0xa0000 unmapped)\n\
                                 paging: usable regions mapped\nbootimg: 1 file, init 10256 bytes\ntime: utc 1796722784\nframes: 25000 free of 25000\ndma: none, no 16 MiB contiguous region\nheap: ok\ntraps: ok\nioapic: 24 pins masked (1 IOAPIC, 0 found unmasked)\ntsc: 3687 MHz, measured\napic: x2apic, timer 100 Hz\ntimer: 10 ticks\nsmp: 1 cpu online\ndevices: none, memory map incomplete\ncaps: ok\ncpu: smep smap umip, xsave 832 bytes\ncpu: kpti off (rdcl_no)\nspec: v2 eibrs, ibpb on, stale immune, ret ok, bhi hw, ssb exposed, its immune\nentry: ok\npcid: off\nuser: init entered at 120 ms\ninit: started\npcid: page removed while inactive unreadable after reload\nfault: faulty child killed alone, dead with vector 14 at its address\nsched: alternated 3 times\ntls: ok\nfpu: ok\nclock: utc 1796722784\nwait: deadline never early, waiters woken in order, thread ends notified\nidle: timer interrupts taken while the core rested\nfutex: 2 woken by one wake, refusals and deadline checked\nlazy: 640 pages mapped in one call, taken on demand, protected and unmapped in pieces\nbig: 600-page seal resumed on WouldBlock, its death served in bounded steps\nresched: a lower band woke init, which ran before the caller resumed\ntree: kill took the subtree, granted handles used, a self-kill never resumed\norphan: a computing grandchild killed its parent, its loaded state forgotten at its end\nreap: a killed child died while another computed alone\ncalls: handles duplicated, described, destroyed; memory derived; DMA address; endpoint tag; MSI message; each refused\nping: sending 1\npong: received 1, replying 2\nping: received 2\ntransfer: 4 handles refused, then moved, rights reduced; a fifth refused, accept spent; reply handle refused, then moved\nsurface: one page shared by handle, read-only for the receiver, written by one and read live by the other\ndeath: server died holding 1 call (peer closed), 2 queued calls kept\ndestroy: 2 queued callers closed, 2 queued receivers refused\nmulti: 3 receivers served 30 calls\nnotify: interrupt woke server\ntimeout: ok\npeer: closed ok\nrevoke: 4 handles closed (1 queued), 1 queued call cancelled\nfast: 398 of 400 switches direct\nfast: 400 of 400 switches direct while a teardown had 23 steps left\nwindow: buffer outside its window refused\nuaf: last endpoint handle moved to a dying receiver, record held by the waiting caller\nfault: exact instruction checked, unknown status pages refused\nfault: probe killed (page fault at 0x0)\nfault: probe killed (stack overflow at 0x503ffffff8)\nfault: probe killed (kernel read at 0xffffffff80000000, protection)\nfault: probe killed (invalid opcode with ac set), ac and non-canonical rsp spins interrupted\nvm: 100 MiB mapped, first and last page touched\nabi: hostile arguments refused\nacpi-ro: 9 tables copied, MADT local APIC at 0xfee00000, writable map refused\ndmesg-ro: 4000 bytes of kernel log read at index 8, live, writable map refused\nframebuffer-rw: 1280x800, first and last pixels written and read back\ninit: all checks passed\npcid: 1 reloads after an inactive unmap, all flushed\nphysmap: 2 large pages split by seals, 2 kernel frames\n";
@@ -5768,7 +5797,7 @@ mod tests {
     #[test]
     fn boot_scenario_requires_non_ram_to_be_left_out_of_the_physmap() {
         let boot = named("boot");
-        let out = "boot: test kernel\nsilex 1.2.3\nmemory: 200 MiB usable\npaging: lower half unmapped\n\
+        let out = "boot: test kernel\nsilex 1.2.3\nkernel: development (debug system calls present)\nmemory: 200 MiB usable\npaging: lower half unmapped\n\
                    paging: physmap aliases checked (21 pages)\ninit: all checks passed\n";
         let err = verdict(&boot, out, &RunEnd::Exited(EXIT_SUCCESS), &[]).unwrap_err();
         assert!(err.contains(NON_RAM_UNMAPPED), "{err}");
