@@ -15,7 +15,7 @@
     <p class="brand">
       <a href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><path class="logo-stone" d="M5 22 10 9.5 20 6.5 26.5 14.5 23.5 25.5 11.5 27.5Z"/><path class="logo-spark" d="M25 1.5l1.3 3.4 3.4 1.3-3.4 1.3L25 10.9l-1.3-3.4-3.4-1.3 3.4-1.3z"/></svg>Basalte</a>
       <span class="sub">Manuel</span>
-      <span class="version">0.10.0</span>
+      <span class="version">0.10.1</span>
     </p>
     <nav class="site-nav" aria-label="Pages du manuel">
       <ul>
@@ -602,7 +602,7 @@
           <li><strong>Grille.</strong> Une case fait 6 points sur 8 fois l'échelle (un par tranche de 640 points de large, de 1 à 4) ; 128 colonnes sur 64 rangées au plus. À l'ouverture, la grille reçoit le journal déjà écrit puis l'écran est peint d'un coup. Le défilement ne redessine que les cases qui changent.</li>
           <li><strong>Un seul propriétaire.</strong> Le noyau dessine jusqu'à ce qu'un processus projette le tampon d'écran (0.7.13 ; avant, jusqu'à l'entrée d'<code>init</code>) : les lignes d'<code>init</code> et des services se lisent donc à l'écran avant le bureau. Au retour réussi d'un <code>memory_map</code>, <code>dispatch</code> demande à <code>objects::is_screen</code> si la poignée projetée désigne une mémoire de périphérique qui recouvre le tampon (<code>basalte_cap::Kernel::device_span</code> : plage physique d'une <code>Memory</code> de genre <code>Device</code>) ; si oui, <code>console::hand_screen_over</code> écrit <samp>screen: handed to a service</samp> puis cesse de dessiner ; la grille continue d'avancer. Coût : chaque ligne d'un service est dessinée dans son appel tant que l'écran n'est pas pris. <code>console::take_screen_back</code> (fin d'<code>init</code> en échec) et la panique repeignent l'écran de la grille avant d'y écrire ; la panique écrit en rouge clair.</li>
           <li><strong>Vérification.</strong> Les scénarios à écran envoient <code>screendump</code> au moniteur de QEMU ; <code>xtask/src/screen.rs</code> relit la capture case par case avec la police du noyau et la compare aux lignes du port série, encre comprise. Un noyau de test <code>selftest-panic-hold</code> écrit <samp>panic-hold: waiting</samp> (dessinée), puis <samp>panic-hold: capture</samp> sur le port série seul — le noyau écrit chaque ligne sur le port série avant de la dessiner, la capture part donc sur une ligne qui n'a pas à être à l'écran — et attend un octet sur le port série avant d'arrêter QEMU.</li>
-          <li><strong>Limites.</strong> Jamais vu sur du matériel. Sur un écran en mémoire non cachée, peindre l'écran coûte un point par écriture. Le noyau suppose 32 bits par point, ce que le contrat de démarrage garantit.</li>
+          <li><strong>Limites.</strong> Jamais vu sur du matériel par ce dépôt (l'assemblage rapporte un démarrage jusqu'au bureau sur un portable avec le noyau 0.7.16). Sur un écran en mémoire non cachée, peindre l'écran coûte un point par écriture. Le noyau suppose 32 bits par point, ce que le contrat de démarrage garantit.</li>
         </ul>
 
         <h3 id="tas">Tas du noyau</h3>

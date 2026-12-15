@@ -6,6 +6,32 @@
 > variables `SILEX_*` et l'archive `silex-<version>-esp.tar.gz`, devenues
 > `basalte-*`, `BASALTE_*` et `basalte-<version>-esp.tar.gz`.
 
+## 0.10.1 — 2026-12-15 · « Le README relu contre ce qui est livré »
+
+- **Version documentaire, code inchangé.** Chaque affirmation du README
+  a été confrontée au dépôt ; celles qui ne tenaient plus sont
+  corrigées :
+  - versions publiées : les tags `v*` (0.8.1), et non plus « 0.1.0 et
+    0.6.6 » ;
+  - journal préservé : le chargeur épinglé réserve bien la région (le
+    noyau dit `dmesg: preserved…` sous QEMU) ; le README disait le
+    contraire. Dit aussi : aucun scénario d'ici ne joue deux démarrages
+    de suite ;
+  - démarrage de diagnostic : le bit est levé par un noyau de test,
+    l'entrée de diagnostic du chargeur n'est jouée par aucun scénario
+    d'ici ;
+  - autres cœurs : une panique les arrête depuis 0.7.5 ; la liste des
+    limites disait encore que non ;
+  - matériel réel : ce que l'assemblage rapporte (bureau et arrêt sur un
+    portable avec le noyau 0.7.16) est distingué de ce que ce dépôt
+    vérifie (rien hors QEMU) ; rien de postérieur à 0.7.16 n'y a tourné ;
+  - banc `ipc-bench` : la plage vue (1,3 à 1,6 µs), au lieu d'un nombre
+    daté ; le coût par poignée révoquée, non revérifié, est retiré ;
+  - sortie d'exemple du scénario `boot` : reprise d'une exécution réelle
+    de cette version (lignes `kernel:` et `smbios:`).
+- Guide de l'utilisateur : les trois lignes `smbios:` du noyau sont
+  expliquées.
+
 ## 0.10.0 — 2026-12-15 · « Le noyau dit sa variante »
 
 - **Ligne de démarrage `kernel: …`** (demande B-8 de l'assemblage), juste

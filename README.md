@@ -22,7 +22,7 @@ bureau, réseau) sont décrites dans le dépôt Silex, `docs/design/`. Le
 système démarré reste nommé Silex : menu de démarrage, dossier `\silex\`
 de la partition EFI, bannière du noyau sur le port série.
 
-**État : 0.10.0 — supervision, premiers pilotes, autres cœurs démarrés.** Le noyau démarre sous UEFI,
+**État : 0.10.1 — supervision, premiers pilotes, autres cœurs démarrés.** Le noyau démarre sous UEFI,
 isole les processus, borne leurs ressources et livre messages, capacités
 et interruptions. Le premier processus, `init`, lit un manifeste compilé,
 lance les services et les surveille. Un service peut tomber puis repartir
@@ -48,9 +48,10 @@ Les bibliothèques du noyau sont écrites en Rust sans dépendance tierce.
 Les règles de livraison des interruptions sont testées sous Miri et
 par un explorateur d'entrelacements en cohérence séquentielle et x86-TSO.
 Le [manuel HTML](docs/manual/index.html) décrit les mesures, les
-scénarios QEMU et les limites de chaque version. Les dernières versions
-publiées sous tag sont 0.1.0 (dans Silex) et 0.6.6. Voir les correctifs
-ci-dessous avant toute utilisation d'une ancienne version.
+scénarios QEMU et les limites de chaque version. Les versions publiées
+sont celles des tags `v*` du dépôt (0.8.1 à l'écriture de ces lignes).
+Voir les correctifs ci-dessous avant toute utilisation d'une ancienne
+version.
 
 ## Sécurité
 
@@ -100,9 +101,11 @@ faudra le remappage des interruptions (IOMMU), prévu avec les pilotes.
   un seul délai borné) ; la région préservée du contrat de démarrage
   version 11 en est une autre, tenue à jour ligne par ligne, panique
   comprise, pour que le chargeur l'écrive dans `\silex\dmesg.log` au
-  démarrage suivant. Le chargeur épinglé ne réserve pas encore cette
-  région : sous QEMU le noyau dit `dmesg: not preserved`, et les scénarios
-  `dmesg` et `dmesg-panic` éprouvent le chemin avec une région de test.
+  démarrage suivant. Le chargeur épinglé réserve cette région : sous QEMU
+  le noyau dit `dmesg: preserved in a 64 KiB region kept by the loader`.
+  Les scénarios `dmesg` et `dmesg-panic` relisent une région de test ;
+  aucun scénario de ce dépôt ne joue deux démarrages de suite pour voir
+  le fichier écrit.
   Depuis 0.6.20 la région est prise dès la lecture de la carte mémoire
   (fenêtre à tables statiques, sans allocateur), et une panique plus
   précoce encore la cherche elle-même. Depuis 0.6.21 `init` reçoit le
@@ -124,9 +127,9 @@ faudra le remappage des interruptions (IOMMU), prévu avec les pilotes.
   FADT s'il est dans l'espace des ports ; aucun appel au micrologiciel.
   Sans ce bit, jamais de redémarrage automatique. Au mieux : rien ne
   garantit que la mémoire vive survive à la réinitialisation d'une
-  machine réelle, et le chargeur épinglé ne pose pas encore ce bit (les
-  scénarios `diag-panic`, `diag-panic-early` et `diag-rest` le lèvent
-  dans un noyau de test).
+  machine réelle. Les scénarios `diag-panic`, `diag-panic-early` et
+  `diag-rest` lèvent ce bit dans un noyau de test : l'entrée de
+  diagnostic du chargeur elle-même n'est jouée par aucun scénario d'ici.
 - **Journal de service** (0.7.13) : un service dont le manifeste déclare
   `log` reçoit un journal à son nom (`log_write`, une ligne de 120 octets
   au plus, écrite `nom: texte` par le noyau, débit borné, lignes refusées
@@ -174,9 +177,9 @@ faudra le remappage des interruptions (IOMMU), prévu avec les pilotes.
   statiques, sans allocateur) ; un `init` qui finit en échec rend aussi
   l'écran au noyau. Depuis 0.7.15 la poignée du tampon porte `TRANSFER` :
   le service qui la reçoit peut la passer à un autre dans un message.
-  Éprouvé sous QEMU ; sur un ordinateur réel, l'assemblage a rapporté les
-  lignes du démarrage des versions 0.7.11 et 0.7.12 lues à l'écran d'un
-  portable, rien de plus n'y est vérifié.
+  Éprouvé sous QEMU. Sur un ordinateur réel, rien n'est vérifié par ce
+  dépôt : l'assemblage (dépôt Silex) rapporte un démarrage jusqu'au
+  bureau sur un portable, seule machine essayée, avec le noyau 0.7.16.
 - **Mémoire du noyau** (jalon 1.2) : allocateur de trames physiques (buddy
   binaire, `basalte-frame-alloc`), projection et retrait de pages dans ses
   propres tables, tas de 16 Mio (`basalte-heap`) derrière l'allocateur
@@ -210,7 +213,8 @@ faudra le remappage des interruptions (IOMMU), prévu avec les pilotes.
   le gestionnaire ; un vecteur relevé sans acquittement est masqué par le
   noyau, deux interruptions par battement au plus, et un vecteur étranger
   est compté sans panique) ; révocation par étiquette bornée et reprenable ; banc
-  `ipc-bench` (1 502 ns par aller-retour, 6 ns par poignée révoquée).
+  `ipc-bench` (un aller-retour mesuré entre 1,3 et 1,6 µs sous KVM sur la
+  machine de développement, selon le passage).
 - **Supervision** (jalon 1.7) et **pilotes** (jalon 1.9) : manifeste
   contrôlé au montage de l'image puis relu au démarrage, relances
   bornées, fin des descendants quand le service meurt. Le noyau applique
@@ -222,8 +226,8 @@ faudra le remappage des interruptions (IOMMU), prévu avec les pilotes.
 - **Vérification automatique** : `cargo xtask check` enchaîne formatage,
   clippy, tests sur l'hôte, vérification du manuel, Miri et
   95 scénarios QEMU qui démarrent réellement le noyau et lisent sa sortie
-  série ; quatre capturent aussi l'écran et le relisent avec la police du
-  noyau. Le chargeur Galet est épinglé par `galet.rev` (0.4.6).
+  série ; quelques-uns capturent aussi l'écran et le relisent avec la
+  police du noyau. Le chargeur Galet est épinglé par `galet.rev` (0.4.6).
 - **Tampon d'écran en mémoire réservée** (0.7.12) : sur du matériel
   réel le micrologiciel range le tampon du GOP dans une plage
   `EfiReservedMemoryType` (mémoire prise par le processeur graphique
@@ -233,15 +237,16 @@ faudra le remappage des interruptions (IOMMU), prévu avec les pilotes.
   dérivable si aucune de ses pages n'est dans de la mémoire utilisable,
   du noyau, du chargeur, de l'ACPI ou des services d'exécution
   (`basalte_boot_info::screen_span`, scénario `screen-reserved`). Vu
-  sous QEMU seulement.
+  sous QEMU seulement dans ce dépôt.
 - **Jalons du passage de relais** (0.7.11) : le chargeur projette le
   tampon d'image dans les tables du noyau et laisse cinq pavés de couleur
   en bas à droite de l'écran ; le noyau peint les siens à la suite dès sa
   première instruction (cyan : entré ; vert : GDT et IDT en place ; bleu,
   en diagnostic : écran ouvert), sans rien projeter. Sur une machine sans
   port série dont l'écran reste figé, le dernier pavé dit où. **Jamais vu
-  sur matériel réel** : le gel observé sur un portable après la dernière
-  ligne du chargeur n'est ni reproduit ni expliqué.
+  sur matériel réel par ce dépôt** : la cause du gel observé sur un
+  portable avec une version antérieure, après la dernière ligne du
+  chargeur, n'a pas été établie ici.
 - **Archive de la partition de démarrage** (`cargo xtask dist`),
   reproductible octet pour octet.
 
@@ -297,47 +302,50 @@ Démarrage de Silex...
 boot: screen: 1280x800 BGR at 0x80000000
 boot: reading \silex\kernel.elf
 boot: test kernel
-boot: loading the kernel (470816 bytes)
+boot: loading the kernel (491224 bytes)
 boot: reading \silex\boot.img
 boot: mapping memory
-boot: memory map: 124 entries, 6 RAM ranges (limit 256)
+boot: memory map: 119 entries, 6 RAM ranges (limit 256)
 boot: measuring the clock
 boot: leaving the firmware, starting the kernel
-silex 0.10.0
+silex 0.10.1
+kernel: development (debug system calls present)
 start: handoff marks: 7 of 7 visible
 screen: 1280x800, 106 columns by 50 rows, kernel lines until a service maps it (buffer at 0x80000000)
 dmesg: preserved in a 64 KiB region kept by the loader
 start: dropping the firmware's lower half
 start: checking the processor
 start: reading the boot contract
-memory: 249 MiB usable
+memory: 248 MiB usable
 paging: lower half unmapped
-paging: physmap aliases checked (93 pages)
+paging: physmap aliases checked (137 pages)
 paging: physmap excludes non-RAM (0xa0000 unmapped)
 paging: usable regions mapped
-bootimg: 3 files, init 53712 bytes
-time: utc 1797032995
-frames: 59345 free of 59345
+bootimg: 3 files, init 71664 bytes
+time: utc 1797325258
+frames: 59269 free of 59269
 dma: 16 MiB at 0xa00000
 heap: ok
 traps: ok
+smbios: not given by the loader
 ioapic: 24 pins masked (1 IOAPIC, 0 found unmasked)
 tsc: 3687 MHz, measured
 apic: x2apic, timer 100 Hz
-timer: 10 ticks at 1000 Hz in 10142 us
+timer: 10 ticks at 1000 Hz in 10001 us
 smp: 1 cpu online
 power: off by ACPI S5 (PM1a 0x604 type 0), reboot by the ACPI reset register, port 0xcf9, triple fault
 acpi: 9 tables copied for init (9464 bytes)
 dmesg: readable by init at index 8 (64 KiB)
 framebuffer: 1280x800, stride 1280, bgr at index 4
 devices: ECAM 0xe0000000-0xf0000000 derivable (1 range), 2 reserved firmware ranges refused
+devices: MCFG ECAM 0xe0000000-0xf0000000 derivable
 caps: ok
 cpu: smep smap umip, xsave 832 bytes
 cpu: kpti off (rdcl_no)
 spec: v2 eibrs, ibpb on, stale immune, ret ok, bhi hw, ssb exposed, its immune, stibp eibrs
 entry: ok
 pcid: reused slot kept, reload after an inactive unmap flushed, alias seal and unseal flushed the other spaces (6 kernel, 0 user flushes)
-user: init entered at 56 ms
+user: init entered at 60 ms
 init: started
 init: kept 0 start capabilities, closed 10
 …
@@ -497,13 +505,18 @@ les pilotes de Quartz et précède le 1.8 dans l'ordre de réalisation. Les ajou
 
 ## Limites connues
 
-- Vérifié sous QEMU et OVMF. Sur une première machine réelle, le
-  démarrage s'est arrêté après la dernière ligne du chargeur. Le noyau
-  écrit désormais des traces plus tôt. La cause reste à établir. Galet
-  n'est pas signé, ce qui exclut le démarrage avec Secure Boot activé.
+- Vérifié sous QEMU et OVMF seulement dans ce dépôt. Sur un portable,
+  seule machine réelle essayée, un premier démarrage s'était arrêté après
+  la dernière ligne du chargeur, cause non établie ici ; depuis,
+  l'assemblage rapporte le démarrage jusqu'au bureau et l'arrêt par
+  `system_power` avec le noyau 0.7.16. Rien de plus récent n'y a tourné :
+  ni le redémarrage, ni `system_info`, ni la copie des tables SMBIOS.
+  Galet n'est pas signé, ce qui exclut le démarrage avec Secure Boot
+  activé.
 - Un seul cœur exécute des fils. Depuis 0.7.2 les autres démarrent
-  (`smp: <n> cpus online`), puis restent au repos : ni ordonnancement,
-  ni arrêt sur panique, ni invalidation des TLB entre cœurs encore.
+  (`smp: <n> cpus online`), puis restent au repos : ni ordonnancement
+  ni invalidation des TLB entre cœurs encore ; une panique les arrête
+  (0.7.5, `smp: <n> of <n> other cpus stopped`).
   Le noyau dessine sa console de démarrage,
   puis cède l'écran à `init`. L'archive ne contient aucun pilote de clavier.
 - Pagination à 5 niveaux et processeur sans NX refusés par Galet
