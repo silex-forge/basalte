@@ -49,6 +49,11 @@ pub enum Expect {
     /// Une ligne où chaque texte est suivi immédiatement d'un nombre de sa
     /// plage `[min, max]`.
     NumbersIn(&'static [(&'static str, u64, u64)]),
+    /// Chacune de ces attentes, sur des lignes distinctes, dans un ordre
+    /// quelconque : les lignes de processus indépendants, entre lesquels
+    /// rien n'est promis. La suite des attentes ne reprend qu'après la
+    /// dernière.
+    AnyOrder(Vec<Expect>),
 }
 
 impl Expect {
@@ -71,6 +76,7 @@ impl Expect {
             Self::NumbersIn(parts) => parts.iter().all(|(text, min, max)| {
                 number_after(line, text).is_some_and(|n| (*min..=*max).contains(&n))
             }),
+            Self::AnyOrder(group) => group.iter().any(|e| e.matches(line)),
         }
     }
 
@@ -101,6 +107,10 @@ impl Expect {
                     .map(|(text, min, max)| format!("« {text}<n> » avec {min} <= n <= {max}"))
                     .collect();
                 format!("une ligne avec {}", parts.join(" et "))
+            }
+            Self::AnyOrder(group) => {
+                let group: Vec<String> = group.iter().map(Self::describe).collect();
+                format!("dans un ordre quelconque : {}", group.join(", "))
             }
         }
     }
@@ -373,18 +383,66 @@ pub struct WallCheck {
 
 /// Vérifie que les attentes sont satisfaites dans l'ordre, ligne par ligne.
 pub fn check_output(output: &str, expects: &[Expect]) -> Result<(), String> {
-    let mut remaining = expects.iter().peekable();
+    let mut progress = Progress::default();
     for line in output.lines() {
-        if remaining.peek().is_some_and(|e| e.matches(line)) {
-            remaining.next();
-        }
+        progress.line(expects, line);
     }
-    match remaining.next() {
+    match progress.missing(expects) {
         None => Ok(()),
-        Some(missing) => Err(format!(
-            "attente non satisfaite (dans l'ordre) : {}",
-            missing.describe()
-        )),
+        Some(missing) => Err(format!("attente non satisfaite (dans l'ordre) : {missing}")),
+    }
+}
+
+/// Avancement dans les attentes d'un scénario, ligne après ligne : la
+/// seule règle, pour [`check_output`] comme pour [`Monitor`].
+#[derive(Default)]
+struct Progress {
+    /// Attentes déjà satisfaites.
+    met: usize,
+    /// Membres déjà vus de l'attente courante, si elle est un groupe
+    /// [`Expect::AnyOrder`].
+    seen: Vec<bool>,
+}
+
+impl Progress {
+    /// Présente `line` à l'attente courante ; vrai si elle vient d'être
+    /// satisfaite.
+    fn line(&mut self, expects: &[Expect], line: &str) -> bool {
+        let done = match expects.get(self.met) {
+            None => return false,
+            Some(Expect::AnyOrder(group)) => {
+                self.seen.resize(group.len(), false);
+                // Une ligne ne sert qu'un membre : le premier pas encore vu.
+                if let Some(i) = (0..group.len()).find(|&i| !self.seen[i] && group[i].matches(line))
+                {
+                    self.seen[i] = true;
+                }
+                self.seen.iter().all(|seen| *seen)
+            }
+            Some(e) => e.matches(line),
+        };
+        if done {
+            self.met += 1;
+            self.seen.clear();
+        }
+        done
+    }
+
+    /// Première attente non satisfaite, décrite ; d'un groupe, seulement
+    /// ses membres jamais vus.
+    fn missing(&self, expects: &[Expect]) -> Option<String> {
+        match expects.get(self.met)? {
+            Expect::AnyOrder(group) => {
+                let unseen: Vec<String> = group
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, _)| !self.seen.get(*i).copied().unwrap_or(false))
+                    .map(|(_, e)| e.describe())
+                    .collect();
+                Some(unseen.join(", "))
+            }
+            e => Some(e.describe()),
+        }
     }
 }
 
@@ -557,13 +615,16 @@ pub const MENU_TITLE: &str = "Silex boot menu";
 /// sortie complète.
 pub struct Monitor<'a> {
     scenario: &'a Scenario,
-    /// Attentes déjà satisfaites (même règle que [`check_output`]).
-    met: usize,
+    /// Avancement dans les attentes (même règle que [`check_output`]).
+    progress: Progress,
 }
 
 impl<'a> Monitor<'a> {
     pub fn new(scenario: &'a Scenario) -> Self {
-        Self { scenario, met: 0 }
+        Self {
+            scenario,
+            progress: Progress::default(),
+        }
     }
 
     /// Décision après la ligne `line`.
@@ -572,11 +633,11 @@ impl<'a> Monitor<'a> {
             return Watch::Stop;
         }
         let expects = &self.scenario.expects;
-        if expects.get(self.met).is_some_and(|e| e.matches(line)) {
-            self.met += 1;
-            if self.met == expects.len() && self.scenario.exit_code.is_none() {
-                return Watch::StopAfter(GRACE);
-            }
+        if self.progress.line(expects, line)
+            && self.progress.met == expects.len()
+            && self.scenario.exit_code.is_none()
+        {
+            return Watch::StopAfter(GRACE);
         }
         Watch::Continue
     }
@@ -1291,7 +1352,8 @@ pub const SMBIOS_BYSTANDER: &str = "bystander: no memory handle without the capa
 pub const SMBIOS_NOT_HANDED: &str = "smbios-probe: no SMBIOS copy handed";
 
 /// Sonde de la copie des tables SMBIOS sur un noyau livré : lignes du
-/// noyau (avant `init`), puis lignes des deux services, puis la fin
+/// noyau (avant `init`), puis lignes des deux services — indépendants,
+/// donc dans un ordre quelconque ([`Expect::AnyOrder`]) —, puis la fin
 /// d'`init`.
 fn smbios_scenario(
     name: &'static str,
@@ -3672,11 +3734,11 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
                 Expect::NumbersIn(&[("smbios: version ", 2, 3), (", ", 64, 65472)]),
                 Expect::NumbersIn(&[("smbios: copied for init (", 128, 65536)]),
             ],
-            &[
+            &[Expect::AnyOrder(vec![
                 contains(SMBIOS_BYSTANDER),
                 Expect::NumbersIn(&[("smbios-probe: SMBIOS ", 2, 3), (", ", 2, 4096)]),
                 contains("smbios-probe: firmware vendor \""),
-            ],
+            ])],
             &[
                 "smbios: refused",
                 "smbios: not given",
@@ -3694,11 +3756,11 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
                     Expect::NumbersIn(&[("smbios: version 3.", 0, 99), (", ", 64, 65472)]),
                     Expect::NumbersIn(&[("smbios: copied for init (", 128, 65536)]),
                 ],
-                &[
+                &[Expect::AnyOrder(vec![
                     contains(SMBIOS_BYSTANDER),
                     Expect::NumbersIn(&[("smbios-probe: SMBIOS 3.", 0, 99), (", ", 2, 4096)]),
                     contains("smbios-probe: firmware vendor \""),
-                ],
+                ])],
                 &[
                     "smbios: refused",
                     "smbios: not given",
@@ -3711,7 +3773,10 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
             "chargeur qui ne transmet pas de point d'entrée SMBIOS (bloc de démarrage sans le drapeau BOOT_INFO_SMBIOS, celui du chargeur épinglé) : le noyau ne lit rien au-delà du bloc et démarre comme avant, aucune copie n'est remise, le service qui déclare smbios le constate",
             &[],
             &[contains("smbios: not given by the loader")],
-            &[contains(SMBIOS_BYSTANDER), contains(SMBIOS_NOT_HANDED)],
+            &[Expect::AnyOrder(vec![
+                contains(SMBIOS_BYSTANDER),
+                contains(SMBIOS_NOT_HANDED),
+            ])],
             &["smbios: version", "smbios: copied", "smbios: refused"],
         ),
         smbios_scenario(
@@ -3721,7 +3786,10 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
             &[contains(
                 "smbios: refused (entry point outside readable firmware memory), nothing handed",
             )],
-            &[contains(SMBIOS_BYSTANDER), contains(SMBIOS_NOT_HANDED)],
+            &[Expect::AnyOrder(vec![
+                contains(SMBIOS_BYSTANDER),
+                contains(SMBIOS_NOT_HANDED),
+            ])],
             &["smbios: version", "smbios: copied", "smbios: not given"],
         ),
         Scenario {
@@ -4532,6 +4600,45 @@ mod tests {
         let e = [contains("a"), contains("b")];
         assert!(check_output("a\nb\n", &e).is_ok());
         assert!(check_output("b\na\n", &e).is_err());
+    }
+
+    #[test]
+    fn a_group_in_any_order_takes_its_lines_as_they_come() {
+        let e = [
+            contains("start"),
+            Expect::AnyOrder(vec![contains("a"), contains("b")]),
+            contains("end"),
+        ];
+        assert!(check_output("start\na\nb\nend\n", &e).is_ok());
+        assert!(check_output("start\nb\nx\na\nend\n", &e).is_ok());
+        // Le groupe ne commence qu'après ce qui le précède, et la suite
+        // n'est cherchée qu'après son dernier membre.
+        assert!(check_output("a\nstart\nb\nend\n", &e).is_err());
+        assert!(check_output("start\na\nend\nb\n", &e).is_err());
+        // Un membre manquant est nommé, lui seul.
+        let err = check_output("start\nb\nend\n", &e).unwrap_err();
+        assert!(err.contains("« a »") && !err.contains("« b »"), "{err}");
+        // Une ligne ne satisfait qu'un membre : deux attentes pareilles
+        // veulent deux lignes.
+        let twice = [Expect::AnyOrder(vec![contains("a"), contains("a")])];
+        assert!(check_output("a\n", &twice).is_err());
+        assert!(check_output("a\na\n", &twice).is_ok());
+    }
+
+    #[test]
+    fn the_monitor_follows_a_group_in_any_order() {
+        let mut s = scenarios("1.2.3").remove(0);
+        s.expects = vec![
+            Expect::AnyOrder(vec![contains("a"), contains("b")]),
+            contains("end"),
+        ];
+        s.forbids = vec![];
+        s.exit_code = None;
+        let mut monitor = Monitor::new(&s);
+        for line in ["b", "end", "a"] {
+            assert_eq!(monitor.line(line), Watch::Continue, "{line}");
+        }
+        assert_eq!(monitor.line("end"), Watch::StopAfter(GRACE));
     }
 
     #[test]

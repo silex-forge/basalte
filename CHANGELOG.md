@@ -6,6 +6,22 @@
 > variables `SILEX_*` et l'archive `silex-<version>-esp.tar.gz`, devenues
 > `basalte-*`, `BASALTE_*` et `basalte-<version>-esp.tar.gz`.
 
+## 0.9.1 — 2026-12-15 · « Deux services, aucun ordre promis »
+
+- **Correctif de banc, noyau inchangé.** Le passage sans KVM de 0.9.0 a
+  vu `smbios-refused` rouge une fois sur 95 scénarios : la ligne du
+  service `smbios-probe` est sortie avant celle de `bystander`, et le
+  scénario les exigeait dans l'ordre du manifeste. Les deux services sont
+  indépendants ; rien dans le noyau ni dans `init` ne promet cet ordre.
+- **`Expect::AnyOrder`** : un groupe d'attentes satisfaites sur des lignes
+  distinctes, dans un ordre quelconque ; la suite ne reprend qu'après la
+  dernière, un membre manquant est nommé seul. Une seule règle
+  d'avancement (`Progress`) pour le verdict et pour le suivi en direct.
+  Les quatre scénarios `smbios*` s'en servent pour les lignes des deux
+  services.
+- **Vu** : les quatre scénarios `smbios*` cinq fois de suite sans KVM
+  (20 verts) et une fois sous KVM.
+
 ## 0.9.0 — 2026-12-15 · « Les tables SMBIOS, pour un seul service »
 
 - **Ajout d'ABI : capacité `smbios`, indice 12 d'`init`
