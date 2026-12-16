@@ -2527,6 +2527,7 @@ fn messages_phase() {
     fast_check(image, ended);
     window_check(image, ended);
     uaf_check(image, ended);
+    lend_check(image, ended);
     for s in image.iter().filter(|s| s.mem != 0) {
         let _ = handle_close(s.mem);
     }
@@ -3159,6 +3160,224 @@ fn uaf_check(image: &[Segment], ended: u64) {
         return;
     }
     bad(b"(never reached a dying receiver)\n")
+}
+
+// ---- Fin d'un prêteur (0.10.2) ----
+
+/// Bit de fin du prêteur de `lend:`.
+const END_LENDER: u64 = 1 << 12;
+/// Mémoire prêtée, côté prêteur et côté emprunteur (`init`).
+const LEND_VA: u64 = 345 << 30;
+const LEND_PEER_VA: u64 = 346 << 30;
+/// Projection refusée après la mort du prêteur (jamais faite).
+const LEND_LATE_VA: u64 = 347 << 30;
+const LEND_PAGES: u64 = 4;
+const LEND_PATTERN: u64 = 0x1E4D_0000_7777_0001;
+/// Mot `mr0` de l'appel qui prête.
+const LEND_WORD: u64 = 0x1E4D;
+
+/// Marque de la page `i` de la mémoire prêtée.
+const fn lend_mark(i: u64) -> u64 {
+    LEND_PATTERN ^ i
+}
+
+/// Prêteur : crée et marque une mémoire de [`LEND_PAGES`] pages, en confie
+/// un double (`READ`, `MAP`, `DUPLICATE`) à `init` par un appel sur `ep`,
+/// et rend la main quand `init` l'a projetée et a répondu. Il garde sa
+/// poignée et sa projection : il meurt en les tenant.
+fn lend(ep: u64) {
+    let me = u64::from(INIT_SELF);
+    let mem = memory_create(LEND_PAGES).unwrap_or_else(|_| process_exit(1));
+    let rw = ACCESS_READ | ACCESS_WRITE;
+    if memory_map(me, mem, LEND_VA, 0, LEND_PAGES, rw).is_err() {
+        process_exit(2)
+    }
+    for i in 0..LEND_PAGES {
+        // SAFETY: `LEND_PAGES` pages projetées RW à `LEND_VA` juste
+        // au-dessus, jusqu'à la fin du processus.
+        unsafe { ((LEND_VA + i * 4096) as *mut u64).write_volatile(lend_mark(i)) };
+    }
+    let lent = Rights::READ | Rights::MAP | Rights::DUPLICATE;
+    let double = handle_duplicate(mem, u64::from((lent | Rights::TRANSFER).bits()), 0, 0)
+        .unwrap_or_else(|_| process_exit(3));
+    buffer_write(256, &(double as u32).to_le_bytes());
+    buffer_write(272, &lent.bits().to_le_bytes());
+    match call(ep, msg_info(0, 1), [LEND_WORD, 0, 0, 0]) {
+        Ok(m) if m.words[0] == LEND_WORD => {}
+        _ => process_exit(4),
+    }
+}
+
+/// Prêteur qui sort normalement (code 0).
+extern "C" fn lender_exits(ep: u64) -> ! {
+    lend(ep & 0xFFFF_FFFF);
+    process_exit(0)
+}
+
+/// Prêteur qui panique (gestionnaire de `basalte-sys` : `EXIT_PANIC`).
+extern "C" fn lender_panics(ep: u64) -> ! {
+    lend(ep & 0xFFFF_FFFF);
+    panic!()
+}
+
+/// Prêteur qui épuise son quota, puis meurt de ce refus comme un service
+/// dont l'allocation échoue (panique).
+extern "C" fn lender_over_quota(ep: u64) -> ! {
+    lend(ep & 0xFFFF_FFFF);
+    loop {
+        if memory_create(1).is_err() {
+            panic!()
+        }
+    }
+}
+
+/// Trames libres du système.
+fn free_frames() -> u64 {
+    match system_stats(u64::from(INIT_INTERRUPT_ROOT), 0) {
+        Ok(s) => s.free,
+        Err(_) => fail(b"lend: FAILED (stats)\n"),
+    }
+}
+
+/// Trames libres une fois achevées les morts des sondes précédentes : la
+/// liste de travail avance à chaque élection, le compte doit rester le
+/// même sur [`QUIET_YIELDS`] cessions de suite (2 s au plus).
+fn quiet_frames() -> u64 {
+    let deadline = clock_now(0).unwrap_or(0) + 2_000_000_000;
+    let (mut last, mut same) = (free_frames(), 0);
+    while same < QUIET_YIELDS && clock_now(0).unwrap_or(u64::MAX) < deadline {
+        thread_yield();
+        let now = free_frames();
+        same = if now == last { same + 1 } else { 0 };
+        last = now;
+    }
+    last
+}
+
+/// Cessions sans changement des trames libres qui font le calme.
+const QUIET_YIELDS: u32 = 50;
+
+/// Un tour de `lend:` : un enfant prête une mémoire à `init`, qui la
+/// projette, puis meurt par `entry`. Sa fin doit arriver aussitôt (avec le
+/// code `code`) alors qu'`init` tient encore la mémoire ; `init` survit,
+/// sa projection garde les pages marquées, et tout nouvel usage de la
+/// poignée prêtée est refusé (`PeerClosed`). Une fois tout fermé, chaque
+/// trame est revenue.
+fn lend_round(image: &[Segment], ended: u64, entry: extern "C" fn(u64) -> !, code: u64) {
+    let bad = |why: &[u8]| -> ! {
+        say(b"lend: FAILED ");
+        fail(why)
+    };
+    let me = u64::from(INIT_SELF);
+    let messages = MESSAGES.load(Ordering::SeqCst);
+    let before = quiet_frames();
+    let ep = endpoint_create().unwrap_or_else(|_| bad(b"(endpoint)\n"));
+    let run = ChildRun {
+        entry,
+        band: 0,
+        ep,
+        rights: Rights::SEND,
+        threads: 1,
+    };
+    let (lender, owned) = message_child(image, ended, END_LENDER, run);
+    // SAFETY: tampon de messages du fil initial d'`init` (une page
+    // inscriptible projetée par le noyau), mot `BUFFER_ACCEPT` aligné.
+    unsafe { ((messages + BUFFER_ACCEPT) as *mut u64).write_volatile(1) };
+    let deadline = clock_now(0).unwrap_or(0) + 2_000_000_000;
+    let m = receive(ep, deadline).unwrap_or_else(|_| bad(b"(receive)\n"));
+    // SAFETY: même page ; première poignée reçue, mot aligné.
+    let lent = u64::from(unsafe { ((messages + 256) as *const u32).read_volatile() });
+    if m.words[0] != LEND_WORD
+        || m.info != msg_info(0, 1)
+        || memory_map(me, lent, LEND_PEER_VA, 0, LEND_PAGES, ACCESS_READ).is_err()
+    {
+        bad(b"(lent memory)\n");
+    }
+    let marked = || {
+        (0..LEND_PAGES).all(|i| {
+            // SAFETY: `LEND_PAGES` pages projetées en lecture à
+            // `LEND_PEER_VA` juste au-dessus, jusqu'au `unmap_all` plus bas.
+            let seen = unsafe { ((LEND_PEER_VA + i * 4096) as *const u64).read_volatile() };
+            seen == lend_mark(i)
+        })
+    };
+    if !marked() || reply(msg_info(0, 0), [LEND_WORD, 0, 0, 0]).is_err() {
+        bad(b"(first read)\n");
+    }
+    // La fin du prêteur, alors qu'`init` tient sa mémoire et sa projection.
+    let deadline = clock_now(0).unwrap_or(0) + 2_000_000_000;
+    loop {
+        match wait(ended, deadline) {
+            Ok(bits) if bits & END_LENDER != 0 => break,
+            Ok(_) => {}
+            Err(_) => bad(b"(the lender's end was never reported while its memory was held)\n"),
+        }
+    }
+    match process_status(lender) {
+        Ok(s) if s.state == PROCESS_DEAD | CAUSE_EXITED << 8 && s.code == code => {}
+        _ => bad(b"(lender status)\n"),
+    }
+    // L'emprunteur survit : sa projection garde les pages, intactes même
+    // après une mémoire neuve écrite (aucune trame rendue ni réutilisée)…
+    let fresh = memory_create(LEND_PAGES).unwrap_or_else(|_| bad(b"(fresh memory)\n"));
+    if memory_map(
+        me,
+        fresh,
+        LEND_LATE_VA,
+        0,
+        LEND_PAGES,
+        ACCESS_READ | ACCESS_WRITE,
+    )
+    .is_err()
+    {
+        bad(b"(fresh map)\n");
+    }
+    for i in 0..LEND_PAGES {
+        // SAFETY: `LEND_PAGES` pages projetées RW à `LEND_LATE_VA` juste
+        // au-dessus.
+        unsafe { ((LEND_LATE_VA + i * 4096) as *mut u64).write_volatile(!lend_mark(i)) };
+    }
+    unmap_all(LEND_LATE_VA, LEND_PAGES, b"lend: FAILED (fresh unmap)\n");
+    if handle_close(fresh).is_err() || !marked() {
+        bad(b"(lent pages changed after the lender's end)\n");
+    }
+    // … et tout nouvel usage de la poignée prêtée est refusé.
+    let read = u64::from(Rights::READ.bits());
+    if memory_map(me, lent, LEND_LATE_VA, 0, 1, ACCESS_READ) != Err(Error::PeerClosed)
+        || handle_duplicate(lent, read, 0, 0) != Err(Error::PeerClosed)
+        || memory_derive(lent, 0, 1, read, 0) != Err(Error::PeerClosed)
+    {
+        bad(b"(lent handle still usable after the lender's end)\n");
+    }
+    close_owned(&owned);
+    unmap_all(LEND_PEER_VA, LEND_PAGES, b"lend: FAILED (unmap)\n");
+    if handle_close(lent).is_err() || handle_close(ep).is_err() {
+        bad(b"(close)\n");
+    }
+    // Chaque trame revient (la mort d'une mémoire est servie par pas).
+    let deadline = clock_now(0).unwrap_or(0) + 2_000_000_000;
+    while free_frames() != before {
+        if clock_now(0).unwrap_or(u64::MAX) > deadline {
+            say_numbers(
+                &[
+                    (b"lend: FAILED (frames: ", before),
+                    (b" free before, ", free_frames()),
+                ],
+                b" after)",
+            );
+            process_exit(EXIT_PANIC)
+        }
+        thread_yield();
+    }
+}
+
+/// `lend:` : la fin d'un prêteur dont la mémoire est tenue ailleurs, par
+/// sortie, par panique et après un quota épuisé.
+fn lend_check(image: &[Segment], ended: u64) {
+    lend_round(image, ended, lender_exits, 0);
+    lend_round(image, ended, lender_panics, EXIT_PANIC);
+    lend_round(image, ended, lender_over_quota, EXIT_PANIC);
+    say(b"lend: a lender's end reported at once (exit, panic, quota exhausted), lent handle refused with PeerClosed, borrower's mapping kept, every frame back\n");
 }
 
 /// Ferme les poignées rendues par [`message_child`] (0 : aucune).

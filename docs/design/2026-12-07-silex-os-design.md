@@ -362,6 +362,27 @@ l'enfant avec le quota de l'enfant). Les pages d'une `Memory` ordinaire
 sont **débitées à la création** et prises à la première utilisation :
 jamais de surréservation, et l'invariant global « trames libres ≥ pages
 promises non prises » garantit qu'une faute de page n'en manque jamais.
+
+**Fin d'un prêteur (0.10.2).** Un objet reste débité à son créateur tant
+qu'un autre le tient (poignée ou projection) : une mémoire confiée à un
+service (la « fenêtre » d'un client du disque), une `Endpoint`, l'enregistrement
+d'un enfant encore vivant. Avant 0.10.2, un processus mort ne passait
+`Dead` qu'à compte vide : la mort d'un prêteur dont la mémoire était
+tenue n'était jamais signalée, et son superviseur ne le relançait pas.
+Désormais un mourant passe `Dead` dès son démontage fini et les fins
+qu'il entraîne menées par le noyau seul (ses mémoires anonymes en
+libération, ses enfants tués : compteur `P_ENDING`) ; la notification
+suit. Ce que d'autres tiennent encore lui reste débité : sa limite est
+réduite à ce reste (débité + réservé), le surplus rendu aussitôt à la
+réserve de son créateur, et chaque page rendue plus tard remonte de même
+(en chaîne jusqu'au premier ancêtre vivant) ; son enregistrement n'est
+rendu que compte vide et plus tenu. Les pages prêtées ne sont ni rendues
+ni réutilisées tant qu'une projection les montre ; aucun tiers ne les
+reçoit : toute opération neuve sur une `Memory` dont le payeur (ou celui
+de la source d'une fenêtre) est mourant ou mort est refusée par
+`PeerClosed` — projection, tampon de messages, dérivation, double,
+`process_grant`, envoi dans un message, adresse physique. La décrire, la
+fermer et retirer ses projections restent permis.
 Le quota, le budget, la bande et le masque d'un processus se fixent avant
 son démarrage et ne changent plus : un nouveau réglage vaut au lancement
 suivant. La bande « noyau » (0) est réservée à `init` et à ce qu'il y
@@ -610,7 +631,7 @@ appel : manuel, référence, « Appels système ».
 | 6 | `QuotaExceeded` | le compte n'a plus de pages |
 | 7 | `OutOfMemory` | le noyau manque de trames malgré le quota (ne devrait pas arriver : invariant global du jalon 1.4) |
 | 8 | `TimedOut` | échéance atteinte |
-| 9 | `PeerClosed` | l'appel ne recevra jamais de réponse |
+| 9 | `PeerClosed` | l'appel ne recevra jamais de réponse ; depuis 0.10.2, aussi : la `Memory` vient d'un processus mourant ou mort (prêteur fini) |
 | 10 | `WouldBlock` | échéance 0 et rien à rendre ; `futex_wait` dont le mot a changé |
 | 11 | `BadState` | processus déjà démarré, `reply` sans appel, `wait` sur une notification liée, fil sans tampon de messages |
 | 12 | `TableFull` | 32 767 poignées atteintes |
@@ -2843,7 +2864,7 @@ client avant 1.6.
 | 19 | 6.1 donne la sortie exacte de fin d'étape ; les jalons ajoutent des lignes du noyau | 6.1 gagne `dma:`, `caps: ok`, `cpu:`, `user: init entered at <n> ms`, `smp:` ; `boot: ok` disparaît en 1.5 | aucun ; le compte des lignes de 6.1 est à refaire |
 | 24 | pile du noyau par fil ou par cœur : non dit | une pile par cœur, noyau à événements, contexte dans l'objet `Thread` | aucun appel ne peut attendre au milieu de son travail (déjà la règle de 6.3) |
 | 31 | fin d'`init` : non dite | fin du système ; code 0 → QEMU s'arrête en succès (mode vérification de 1.7), sinon `kernel: init exited (<cause>)` et échec | aucun |
-| 33 | moment de la notification de fin d'un processus : non dit | à la fin du démontage, quand le quota est revenu au parent | une relance attend la fin du démontage (borné par pas de 64 unités) |
+| 33 | moment de la notification de fin d'un processus : non dit | à la fin du démontage, quand le quota est revenu au parent ; depuis 0.10.2 : à la fin du démontage et des fins qu'il entraîne (ses mémoires rendues, ses enfants tués morts), même si un autre tient encore une ressource qu'il a payée — ce reste lui demeure débité et réservé chez son créateur, le reste de sa limite revenu avant la notification | une relance attend la fin du démontage (borné par pas de 64 unités) ; tant qu'un emprunteur tient une mémoire prêtée, sa part de quota ne revient pas au superviseur |
 | 35 | « cible de 1 µs sur un même cœur » sans méthode | `ipc-bench` en 1.6 (KVM, `-smp 1`, médiane de 100 000 appels, `rdtsc` en mode utilisateur), dans les deux modes d'isolation, avec le prix de chaque primitive (`spec: cost`) ; refait en 1.8 sur 4 cœurs ; jugement : décision 47 | `rdtsc` permis aux processus (canal de temps accepté) |
 | 38 | 6.3 : « un verrou unique » en 1.8 ; 4.7 : « multi-fil partout » | verrou unique pour l'état des objets (séquentiel par choix : attribution des capacités) ; tout le reste par cœur ; attente du verrou mesurée | si l'attente domine sous charge, verrouillage plus fin (amendement sur mesure) |
 | 39 | format de l'image des binaires (6.4, « laissé au plan ») | `\silex\boot.img` : en-tête, 64 entrées de 64 octets, données alignées sur 4 Kio ; l'entrée 0 est `init` | aucun |

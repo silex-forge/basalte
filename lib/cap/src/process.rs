@@ -126,6 +126,8 @@ impl<M: Machine> Kernel<M> {
             return false;
         }
         self.w(p + P_STATE, PROCESS_DYING);
+        let owner = self.r(p + OWNER);
+        self.w(owner + P_ENDING, self.r(owner + P_ENDING) + 1);
         self.w(p + P_CAUSE, cause);
         self.w(p + P_CODE, code);
         let space = self.r(p + P_ASPACE);
@@ -420,25 +422,47 @@ impl<M: Machine> Kernel<M> {
         (PHASE_CHILDREN, 0)
     }
 
-    /// `p` démonté, compte vide : sa fin est due (liste d'attente).
+    /// Compte de `p` vidé, ou libération finie d'une de ses mémoires :
+    /// mourant et démonté, sa fin est due (liste d'attente) ; mort, ce que
+    /// rien ne tient plus de sa limite revient aussitôt ([`Kernel::shed`]),
+    /// et son enregistrement, compte vide, peut être rendu.
     pub(crate) fn maybe_done(&mut self, p: u64) {
-        if self.torn_down_and_empty(p) {
-            self.schedule(p);
+        match self.state(p) {
+            PROCESS_DYING if self.torn_down(p) => self.schedule(p),
+            PROCESS_DEAD => {
+                self.shed(p);
+                if self.emptied(p) {
+                    self.schedule(p);
+                }
+            }
+            _ => {}
         }
     }
 
-    /// `p` mourant, démontage fini (sorti de la liste de travail), compte
-    /// vide.
-    fn torn_down_and_empty(&self, p: u64) -> bool {
+    /// `p` mourant, démontage fini (sorti de la liste de travail), aucune
+    /// fin en cours de ce qu'il a payé (mémoire en libération, enfant
+    /// mourant) : il peut mourir. Son compte
+    /// n'est pas forcément vide : ce qu'un autre tient encore (une mémoire
+    /// prêtée, l'enregistrement d'un enfant vivant) lui reste débité
+    /// (0.10.2 ; avant, sa fin attendait le compte vide, et la mort d'un
+    /// prêteur dont la mémoire était tenue n'était jamais signalée).
+    fn torn_down(&self, p: u64) -> bool {
         self.state(p) == PROCESS_DYING
             && self.r(p + P_REAP_PHASE) == PHASE_DONE
-            && self.account_of(p).used == 0
+            && self.r(p + P_ENDING) == 0
+    }
+
+    /// Plus rien n'est débité ni réservé au compte de `p`.
+    fn emptied(&self, p: u64) -> bool {
+        let a = self.account_of(p);
+        a.used == 0 && a.reserved == 0
     }
 
     /// Fin due d'un processus (liste d'attente) : vivant et sans poignée ni
     /// référence, ou pas encore démarré et sans poignée, il meurt tué ;
-    /// démonté et compte vide, il passe à `Dead` ; mort et plus tenu, son
-    /// enregistrement est rendu.
+    /// démonté, il passe à `Dead` ; mort, plus tenu et compte vide, son
+    /// enregistrement est rendu (les objets qu'il a payés vivent dans son
+    /// slab).
     pub(crate) fn end_process(&mut self, p: u64, unreachable: bool) {
         if self.kind(p) == KIND_ROOT {
             return;
@@ -448,30 +472,64 @@ impl<M: Machine> Kernel<M> {
             self.start_dying(p, CAUSE_KILLED, EXIT_KILLED);
             return;
         }
-        if self.torn_down_and_empty(p) {
+        if self.torn_down(p) {
             self.become_dead(p);
         }
-        if unreachable && self.state(p) == PROCESS_DEAD {
+        if unreachable && self.state(p) == PROCESS_DEAD && self.emptied(p) {
             self.unlink_child(p);
             self.free_record(p);
         }
     }
 
-    /// `Dead` : la limite de `p` revient au compte qui l'a réservée, puis
-    /// sa notification de fin est signalée (un superviseur qui relance
+    /// `Dead` : la part de la limite de `p` que rien ne tient revient au
+    /// compte qui l'a réservée (toute, s'il ne reste rien), puis sa
+    /// notification de fin est signalée (un superviseur qui relance
     /// aussitôt trouve son quota).
     fn become_dead(&mut self, p: u64) {
         self.w(p + P_STATE, PROCESS_DEAD);
-        let owner = self.r(p + OWNER);
-        let mut a = self.account_of(owner);
-        a.release_child(self.r(p + P_LIMIT));
-        self.w(owner + P_RESERVED, a.reserved);
+        self.shed(p);
         let n = self.r(p + P_END_NOTIF);
         if n != 0 {
             self.w(p + P_END_NOTIF, 0);
             // Le fil réveillé entre dans la file du cœur 0 (un seul cœur).
             self.signal(0, n, self.r(p + P_END_BITS));
             self.release(n);
+        }
+        // Une fin de moins en cours chez son créateur, qui peut mourir à
+        // son tour.
+        let owner = self.r(p + OWNER);
+        self.w(owner + P_ENDING, self.r(owner + P_ENDING) - 1);
+        self.maybe_done(owner);
+    }
+
+    /// `p` mort : sa limite est réduite à ce qu'il tient encore (débité et
+    /// réservé), le surplus rendu à la réserve du compte qui l'a créé ; si
+    /// ce compte est mort lui aussi, son propre surplus remonte de même,
+    /// jusqu'au premier vivant (boucle, jamais de récursion). Un ancêtre
+    /// mort dont le compte se vide est mis en attente : son enregistrement
+    /// sera rendu s'il n'est plus tenu. `p` lui-même n'y est pas mis : son
+    /// appelant en décide.
+    fn shed(&mut self, p: u64) {
+        let mut p = p;
+        loop {
+            let a = self.account_of(p);
+            let held = a.used + a.reserved;
+            let surplus = a.limit - held;
+            if surplus == 0 {
+                return;
+            }
+            self.w(p + P_LIMIT, held);
+            let owner = self.r(p + OWNER);
+            let mut o = self.account_of(owner);
+            o.release_child(surplus);
+            self.w(owner + P_RESERVED, o.reserved);
+            if self.state(owner) != PROCESS_DEAD {
+                return;
+            }
+            if self.emptied(owner) {
+                self.schedule(owner);
+            }
+            p = owner;
         }
     }
 
@@ -568,7 +626,7 @@ impl<M: Machine> Kernel<M> {
         if self.state(p) != PROCESS_CREATED {
             return Err(Error::BadState);
         }
-        let cap: Cap = self.find(caller, h)?;
+        let cap: Cap = self.usable(self.find(caller, h)?)?;
         let rights = crate::checked_rights(cap, rights)?;
         // Un `Created` ne tient jamais un autre `Created` : deux tels
         // processus qui se tiendraient l'un l'autre ne seraient jamais

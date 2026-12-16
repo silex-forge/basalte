@@ -56,7 +56,9 @@ pub enum Error {
     OutOfMemory = 7,
     /// Échéance atteinte.
     TimedOut = 8,
-    /// L'appel ne recevra jamais de réponse.
+    /// L'appel ne recevra jamais de réponse ; ou (depuis 0.10.2) la
+    /// `Memory` vient d'un processus mourant ou mort : rien de neuf ne
+    /// l'atteint (projection, dérivation, double, envoi).
     PeerClosed = 9,
     /// Échéance nulle et rien à rendre ; `futex_wait` dont le mot a changé.
     WouldBlock = 10,

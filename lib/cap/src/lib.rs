@@ -255,7 +255,14 @@ pub mod layout {
     pub const P_FUTEX: u64 = P_THROTTLED_TAIL + 8 * basalte_sched::BANDS as u64;
     /// Adresse de l'instruction qui a fauté (K4 ; 0 sans faute).
     pub const P_FAULT_RIP: u64 = P_FUTEX + 8;
-    pub const P_SIZE: u64 = P_FAULT_RIP + 8;
+    /// Fins en cours de ce que ce compte a payé, menées par le noyau seul :
+    /// mémoires anonymes en libération (liste de travail des mémoires
+    /// mortes) et enfants mourants. Tant qu'il en reste, un mourant démonté
+    /// n'est pas encore mort (0.10.2) : sa notification suit la fin de son
+    /// sous-arbre tué et sa limite revient entière quand rien d'autre ne
+    /// tient ce qu'il a payé.
+    pub const P_ENDING: u64 = P_FAULT_RIP + 8;
+    pub const P_SIZE: u64 = P_ENDING + 8;
     /// Pages de la table triée des projections : `MAX_MAPPINGS` / 512.
     pub const MAP_INDEX_PAGES: u64 = basalte_uspace::MAX_MAPPINGS / MAP_INDEX_ENTRIES;
     /// Enregistrements par page de la table triée.
@@ -1102,6 +1109,17 @@ impl<M: Machine> Kernel<M> {
         if !cap.rights.contains(needed) {
             return Err(Error::AccessDenied);
         }
+        self.usable(cap)
+    }
+
+    /// `cap` encore utilisable : une `Memory` prêtée par un processus
+    /// mourant ou mort ([`Kernel::lender_gone`]) ne sert plus à rien de
+    /// neuf (`PeerClosed`) ; la décrire, la fermer et retirer ses
+    /// projections restent permis.
+    pub(crate) fn usable(&self, cap: Cap) -> Result<Cap, Error> {
+        if cap.otype == ObjectType::Memory && self.lender_gone(cap.object) {
+            return Err(Error::PeerClosed);
+        }
         Ok(cap)
     }
 
@@ -1390,7 +1408,7 @@ impl<M: Machine> Kernel<M> {
         rights: u64,
     ) -> Result<Handle, Error> {
         let (from, to) = (self.live(from)?, self.live(to)?);
-        let cap = self.find(from, raw)?;
+        let cap = self.usable(self.find(from, raw)?)?;
         let rights = checked_rights(cap, rights)?;
         self.insert(to, cap.object, cap.otype, rights, cap.tag)
     }

@@ -22,7 +22,7 @@ bureau, réseau) sont décrites dans le dépôt Silex, `docs/design/`. Le
 système démarré reste nommé Silex : menu de démarrage, dossier `\silex\`
 de la partition EFI, bannière du noyau sur le port série.
 
-**État : 0.10.1 — supervision, premiers pilotes, autres cœurs démarrés.** Le noyau démarre sous UEFI,
+**État : 0.10.2 — supervision, premiers pilotes, autres cœurs démarrés.** Le noyau démarre sous UEFI,
 isole les processus, borne leurs ressources et livre messages, capacités
 et interruptions. Le premier processus, `init`, lit un manifeste compilé,
 lance les services et les surveille. Un service peut tomber puis repartir
@@ -223,6 +223,16 @@ faudra le remappage des interruptions (IOMMU), prévu avec les pilotes.
   front reçu entre-temps est retenu puis signalé à l'acquittement. Les objets `IoPorts` bornent
   tout accès aux ports. La bibliothèque `basalte-sys` propose une attente
   active préemptible de 2 ms au plus par demande.
+- **Fin d'un prêteur** (0.10.2) : un processus qui finit (sortie,
+  panique, faute, mort) alors qu'un autre tient encore une mémoire qu'il
+  lui a confiée est signalé mort aussitôt ; avant, `init` n'apprenait
+  jamais sa fin et ne le relançait pas. Les pages prêtées restent débitées
+  au mort, ni rendues ni réutilisées tant que l'emprunteur les projette,
+  et le reste de sa limite revient à son superviseur avant la
+  notification. Tout nouvel usage de la poignée prêtée (projection,
+  dérivation, double, envoi) rend `PeerClosed` ; l'emprunteur la ferme et
+  retire sa projection, et les dernières pages reviennent alors. Sonde
+  `lend:` du scénario `boot`.
 - **Vérification automatique** : `cargo xtask check` enchaîne formatage,
   clippy, tests sur l'hôte, vérification du manuel, Miri et
   95 scénarios QEMU qui démarrent réellement le noyau et lisent sa sortie
@@ -308,7 +318,7 @@ boot: mapping memory
 boot: memory map: 119 entries, 6 RAM ranges (limit 256)
 boot: measuring the clock
 boot: leaving the firmware, starting the kernel
-silex 0.10.1
+silex 0.10.2
 kernel: development (debug system calls present)
 start: handoff marks: 7 of 7 visible
 screen: 1280x800, 106 columns by 50 rows, kernel lines until a service maps it (buffer at 0x80000000)
@@ -519,6 +529,11 @@ les pilotes de Quartz et précède le 1.8 dans l'ordre de réalisation. Les ajou
   (0.7.5, `smp: <n> of <n> other cpus stopped`).
   Le noyau dessine sa console de démarrage,
   puis cède l'écran à `init`. L'archive ne contient aucun pilote de clavier.
+- Mémoire prêtée par un processus mort (0.10.2) : sa part de quota ne
+  revient au superviseur qu'une fois l'emprunteur dessaisi (poignée
+  fermée, projection retirée). Un emprunteur qui garde la poignée sans
+  s'en servir la garde débitée au mort ; rien ne l'en prévient avant son
+  prochain appel sur elle.
 - Pagination à 5 niveaux et processeur sans NX refusés par Galet
   (`boot: error: unsupported paging mode`, `boot: error: unsupported CPU:
   no NX`).

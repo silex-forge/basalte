@@ -915,7 +915,7 @@ impl<M: Machine> Kernel<M> {
     /// nombre de poignées (le déplacement l'insère chez `dst` avant de la
     /// retirer chez `src`).
     fn message_source(&self, src: u64, dst: u64, h: u32) -> Result<Source, Error> {
-        let cap = self.find(src, u64::from(h))?;
+        let cap = self.usable(self.find(src, u64::from(h))?)?;
         if cap.otype == ObjectType::Process
             && cap.object != dst
             && self.state(cap.object) == PROCESS_CREATED

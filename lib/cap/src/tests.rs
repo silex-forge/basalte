@@ -786,9 +786,12 @@ fn an_object_held_elsewhere_keeps_its_dead_creator_account_alive() {
     let c = child_p.0;
     k.put(child_p);
     settle(&mut k);
-    assert_eq!(k.state(c), PROCESS_DYING, "démonté, compte non vide");
+    // Mort aussitôt (0.10.2) : seule la page de l'`Endpoint` lui reste
+    // débitée, et réservée chez la racine ; le reste de sa limite est rendu.
+    assert_eq!(k.state(c), PROCESS_DEAD, "démonté, compte non vide");
     assert_eq!(k.account_of(c).used, 1, "la page de l'Endpoint");
-    assert_eq!(k.account(&root).reserved, 8);
+    assert_eq!(k.account_of(c).limit, 1);
+    assert_eq!(k.account(&root).reserved, 1);
     // La dernière poignée fermée : tout revient.
     k.sys_handle_close(&root, u64::from(here.raw())).unwrap();
     assert_eq!((k.account(&root), k.machine.free_frames()), start);
@@ -5016,8 +5019,11 @@ fn process_kill_takes_the_subtree_and_orphans_go_to_the_grandparent() {
     assert_eq!(k.r(xp.0 + P_PARENT), dp.0, "X rattaché à D");
     assert_eq!(k.r(ip.0 + P_CHILD), 0);
     assert_eq!(k.state(xp.0), PROCESS_RUNNING);
-    // Le compte de I porte encore X : I n'est pas encore `Dead`.
-    assert_eq!(k.state(ip.0), PROCESS_DYING);
+    // Le compte de I porte encore X (son enregistrement et sa réserve) :
+    // I est `Dead` quand même (0.10.2), sa limite réduite à ce reste.
+    assert_eq!(k.state(ip.0), PROCESS_DEAD);
+    let left = k.account_of(ip.0);
+    assert_eq!((left.reserved, left.limit), (32, left.used + 32));
     assert_eq!((k.r(ip.0 + P_CAUSE), k.r(ip.0 + P_CODE)), (CAUSE_EXITED, 3));
     // Tuer D tue X (au démontage de D), pas S.
     k.sys_process_kill(&root, d).unwrap();
@@ -5025,10 +5031,11 @@ fn process_kill_takes_the_subtree_and_orphans_go_to_the_grandparent() {
     settle(&mut k);
     assert_eq!(status(&mut k, &root, s).0, PROCESS_CREATED);
     // X est mort ; I et D gardent l'enregistrement de leur enfant (payé
-    // par eux, tenu ici) : pas encore `Dead`.
+    // par eux, tenu ici) : morts quand même, ce reste débité.
     assert_eq!(k.state(xp.0), PROCESS_DEAD);
-    assert_eq!(k.state(ip.0), PROCESS_DYING);
-    assert_eq!(k.state(dp.0), PROCESS_DYING);
+    assert_eq!(k.state(ip.0), PROCESS_DEAD);
+    assert_eq!(k.state(dp.0), PROCESS_DEAD);
+    assert!(k.account_of(dp.0).used > 0);
     for p in [dp, ip, xp] {
         k.put(p);
     }
@@ -5100,12 +5107,16 @@ fn the_death_of_a_supervisor_releases_descendants_before_its_notification() {
         assert_eq!(k.state(cp.0), PROCESS_DEAD);
         assert_eq!(k.r(cp.0 + P_CAUSE), CAUSE_KILLED);
         assert_eq!(k.r(bp.0 + P_CAUSE), CAUSE_KILLED);
-        assert_eq!(k.sys_wait(&root, done, 0), Err(Error::WouldBlock));
+        // Descendants morts, A notifié (0.10.2) même si leurs
+        // enregistrements, tenus ici, restent débités à A et B.
+        assert_eq!(k.sys_wait(&root, done, 0), Ok(Waited::Bits(8)));
+        assert_eq!(k.state(ap.0), PROCESS_DEAD);
+        assert!(k.account(&root).reserved > 16, "le reste de A, réservé");
         for proc in [cp, bp, ap] {
             k.put(proc);
         }
         settle(&mut k);
-        assert_eq!(k.sys_wait(&root, done, 0), Ok(Waited::Bits(8)));
+        assert_eq!(k.sys_wait(&root, done, 0), Err(Error::WouldBlock));
         assert_eq!(status(&mut k, &root, a).0, PROCESS_DEAD);
         assert_eq!(status(&mut k, &root, sibling).0, PROCESS_CREATED);
         for h in [sibling, a, done] {
@@ -7131,6 +7142,7 @@ fn interleave_seeds(seeds: &[u64], steps: usize, crowd: bool) -> Exercised {
 mod fastpath;
 mod interrupts;
 mod ioports;
+mod lend;
 mod log;
 mod messages;
 mod power;

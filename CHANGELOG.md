@@ -6,6 +6,54 @@
 > variables `SILEX_*` et l'archive `silex-<version>-esp.tar.gz`, devenues
 > `basalte-*`, `BASALTE_*` et `basalte-<version>-esp.tar.gz`.
 
+## 0.10.2 — 2026-12-16 · « La fin d'un prêteur »
+
+- **Défaut corrigé** (constat d'Ardoise 0.13.0, vu sous QEMU) : un
+  processus qui finissait alors qu'un autre tenait encore une mémoire
+  qu'il lui avait confiée (la « fenêtre » d'un client du relais de disque
+  de Quartz) n'était jamais vu fini : `init` n'écrivait aucune ligne de
+  sortie et ne le relançait pas. Cause : `Dying → Dead` exigeait un compte
+  vide, or un objet reste débité à son créateur tant qu'un autre le tient
+  (poignée ou projection). Même défaut pour une `Endpoint` tenue ailleurs
+  ou un parent sorti avant son enfant vivant.
+- **Désormais** un mourant passe `Dead`, et sa notification de fin est
+  signalée, dès son démontage fini et les fins qu'il entraîne menées par
+  le noyau seul (ses mémoires en libération, ses enfants tués morts :
+  compteur `P_ENDING`, dernier mot libre de l'enregistrement). Ce qu'un
+  autre tient encore lui reste débité : sa limite est réduite à ce reste,
+  le surplus rendu à la réserve de son créateur avant la notification,
+  chaque page rendue plus tard remonte de même (jusqu'au premier ancêtre
+  vivant) ; son enregistrement est rendu compte vide et plus tenu. Sans
+  rien de prêté, l'ordre d'avant est gardé : limite entière revenue, puis
+  notification.
+- **Sécurité gardée** : les pages prêtées ne sont ni rendues ni
+  réutilisées tant qu'une projection les montre, et aucun tiers ne les
+  reçoit : toute opération neuve sur une `Memory` dont le payeur (ou
+  celui de la source d'une fenêtre) est mourant ou mort rend `PeerClosed`
+  — projection, tampon de messages, dérivation, double, copie,
+  `process_grant`, envoi dans un message, adresse physique. La décrire, la
+  fermer et retirer ses projections restent permis. Aucun numéro d'ABI
+  ajouté ni retiré : `PeerClosed` existait, ce cas est documenté.
+- `process_status` d'un mort : la limite rendue est celle qu'il tient
+  encore (0 une fois tout rendu).
+- **Preuves.** Sonde `lend:` du scénario `boot` : un enfant confie quatre
+  pages marquées à `init`, qui les projette, puis meurt par sortie, par
+  panique, par panique après avoir épuisé son quota ; vue rouge pour
+  chacune avant le correctif (fin jamais signalée en 2 s), verte après :
+  fin signalée, projection intacte même après une mémoire neuve écrite,
+  `PeerClosed` sur projection, double et dérivation, toutes les trames
+  libres revenues. Six essais de l'hôte (`basalte-cap`, `tests/lend.rs`)
+  vus rouges puis verts (tuée, sortie, panique, quota épuisé, faute ;
+  fenêtre tirée de la mémoire prêtée ; envoi refusé ; limite entière avant
+  la notification quand rien n'est prêté ; enfant tué fini avant son
+  créateur) ; trois mutations tuées. Trois essais anciens réécrits à la
+  nouvelle règle (objet tenu ailleurs, parent sorti avant son enfant,
+  superviseur dont les descendants sont tenus).
+- Pour Quartz et Ardoise : `ext4d` n'a plus besoin de reprendre sa
+  fenêtre avant de finir pour être relancé ; le relais de disque peut
+  traiter `PeerClosed` sur la fenêtre d'un client fini comme « client
+  parti » et la fermer.
+
 ## 0.10.1 — 2026-12-15 · « Le README relu contre ce qui est livré »
 
 - **Version documentaire, code inchangé.** Chaque affirmation du README

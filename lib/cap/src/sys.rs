@@ -34,7 +34,7 @@ impl<M: Machine> Kernel<M> {
         flags: u64,
     ) -> Result<u64, Error> {
         let caller = self.live(caller)?;
-        let cap = self.find(caller, h)?;
+        let cap = self.usable(self.find(caller, h)?)?;
         if flags & !SET_TAG != 0 || (flags & SET_TAG == 0 && tag != 0) {
             return Err(Error::InvalidArgument);
         }

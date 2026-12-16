@@ -4,7 +4,7 @@
 
 use basalte_abi::{
     INIT_ACPI_TABLES, INIT_BOOT_IMAGE, INIT_DEVICE_ROOT, INIT_DMA_ARENA, INIT_FRAMEBUFFER,
-    INIT_KERNEL_LOG, INIT_SMBIOS_TABLES, ObjectType, Rights,
+    INIT_KERNEL_LOG, INIT_SMBIOS_TABLES, ObjectType, PROCESS_DYING, Rights,
 };
 use basalte_memobj::{self as memobj, Cache, DEVICE_RIGHTS, DEVICE_ROOT_RIGHTS, Exclusions, Kind};
 
@@ -93,6 +93,7 @@ impl<M: Machine> Kernel<M> {
         if cap.otype != ObjectType::Memory {
             return Err(Error::WrongType);
         }
+        let cap = self.usable(cap)?;
         let src = cap.object;
         let kind = self.mem_kind(src);
         let rights = if kind == Kind::DeviceRoot {
@@ -251,6 +252,15 @@ impl<M: Machine> Kernel<M> {
         }
     }
 
+    /// Vrai si `mem` vient d'un processus mourant ou mort : elle-même, ou
+    /// la source d'une fenêtre, payée par un compte qui ne vit plus. Ses
+    /// trames restent débitées au mort, et une projection déjà faite les
+    /// garde ; rien de neuf ne les atteint (0.10.2).
+    pub(crate) fn lender_gone(&self, mem: u64) -> bool {
+        let gone = |obj: u64| self.state(self.r(obj + OWNER)) >= PROCESS_DYING;
+        gone(mem) || gone(self.source_of(mem))
+    }
+
     /// Vrai si `mem` peut être projetée en écriture : ni `ReadOnlyRam` (en
     /// lecture seule par son genre), ni scellée (sur sa source).
     pub(crate) fn writable(&self, mem: u64) -> bool {
@@ -314,6 +324,8 @@ impl<M: Machine> Kernel<M> {
     pub(crate) fn end_memory(&mut self, obj: u64) {
         match self.mem_kind(obj) {
             Kind::Anonymous => {
+                let owner = self.r(obj + OWNER);
+                self.w(owner + P_ENDING, self.r(owner + P_ENDING) + 1);
                 self.w(obj + M_DYING_CURSOR, 0);
                 self.w(obj + M_DYING_NEXT, 0);
                 let tail = self.dying_tail[0];
@@ -360,6 +372,7 @@ impl<M: Machine> Kernel<M> {
         }
         let pages = self.r(obj + M_PAGES);
         let owner = self.r(obj + OWNER);
+        self.w(owner + P_ENDING, self.r(owner + P_ENDING) - 1);
         self.free_record(obj);
         self.refund(owner, pages + memobj::nodes_for(pages));
         true
