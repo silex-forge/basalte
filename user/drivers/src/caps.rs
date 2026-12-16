@@ -11,7 +11,8 @@
 
 use basalte_sys::start::{Cap, Grant, start_block};
 use basalte_sys::{
-    ObjectType, Rights, debug_write, handle_info, info_word, ioports_read, process_exit,
+    DUPLICATE_SET_TAG, Error, ObjectType, Rights, SERVER_TAG, debug_write, handle_duplicate,
+    handle_info, info_word, ioports_read, process_exit,
 };
 
 #[used]
@@ -99,5 +100,23 @@ extern "C" fn basalte_main(word: u64) -> ! {
         b"find by kind",
     );
     say(b"caps: nothing beyond the list, no handle for an undeclared capability\n");
+
+    // `receive` sans `+tag` (0.14.0) : `RECEIVE` seul, rien à étiqueter.
+    let recv = port(Cap::Receive);
+    check(
+        handle_info(recv, 0)
+            .is_ok_and(|i| i.word == info_word(ObjectType::Endpoint, Rights::RECEIVE, true)),
+        b"receive rights",
+    );
+    check(
+        handle_duplicate(
+            recv,
+            u64::from(Rights::SEND.bits()),
+            SERVER_TAG | 1,
+            DUPLICATE_SET_TAG,
+        ) == Err(Error::AccessDenied),
+        b"tagged without +tag",
+    );
+    say(b"caps: receive without +tag cannot tag a handle\n");
     process_exit(0)
 }

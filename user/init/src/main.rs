@@ -30,9 +30,9 @@ use basalte_sys::{
     INIT_LOG_ROOT, INIT_SELF, INIT_SMBIOS_TABLES, LOG_LINE_MAX, MAX_MAP_PAGES, PROCESS_DEAD,
     Rights, THREAD_SPEC_VERSION, ThreadSpec, clock_now, cycle_counter, debug_write,
     endpoint_create, handle_close, handle_duplicate, handle_info, hardware_random,
-    interrupt_create_line, ioports_derive, log_create, log_write, memory_map, notification_create,
-    object_destroy, process_create, process_exit, process_fault, process_grant, process_set_budget,
-    process_start, process_status, thread_create, wait,
+    interrupt_create_line, ioports_derive, log_create, log_create_rate, log_write, memory_map,
+    notification_create, object_destroy, process_create, process_exit, process_fault,
+    process_grant, process_set_budget, process_start, process_status, thread_create, wait,
 };
 
 const PAGE: u64 = 4096;
@@ -632,13 +632,26 @@ impl Init {
                 // Le nom du journal est celui du service : le noyau
                 // l'écrit devant chaque ligne.
                 let name = self.manifest.services()[i].name();
-                let h = log_create(u64::from(INIT_LOG_ROOT), name.as_bytes())
+                // Débit accordé par le manifeste (`log:rate=…`, A23) ; 0 :
+                // le défaut du noyau.
+                let rate = self.manifest.services()[i].log_rate();
+                let h = log_create_rate(u64::from(INIT_LOG_ROOT), name.as_bytes(), rate)
                     .map_err(|_| b"log".as_slice())?;
                 give(h, Rights::WRITE | give_on)
             }
-            Cap::Receive => process_grant(child, self.slots[i].endpoint, bits(Rights::RECEIVE))
-                .map(Some)
-                .map_err(|_| b"grant".as_slice()),
+            Cap::Receive => {
+                // `receive+tag` (0.14.0) : de quoi étiqueter, donner et
+                // révoquer (espace `SERVER_TAG`) des poignées sur son
+                // propre point de réception ; jamais `MANAGE`.
+                let rights = if self.manifest.services()[i].tags() {
+                    Rights::RECEIVE | Rights::TAGGED
+                } else {
+                    Rights::RECEIVE
+                };
+                process_grant(child, self.slots[i].endpoint, bits(rights))
+                    .map(Some)
+                    .map_err(|_| b"grant".as_slice())
+            }
             Cap::Endpoint(t) => tagged(self.slots[usize::from(t)].endpoint, i as u64),
             Cap::Registry(t, classes) => {
                 tagged(self.slots[usize::from(t)].endpoint, u64::from(classes))

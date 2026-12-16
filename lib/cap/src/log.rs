@@ -6,7 +6,7 @@
 
 use basalte_abi::{
     INIT_LOG_ROOT, LOG_BURST_BYTES, LOG_BYTES_PER_SECOND, LOG_LINE_COST, LOG_LINE_MAX,
-    LOG_NAME_MAX, ObjectType, Rights,
+    LOG_NAME_MAX, LOG_RATE_MAX, ObjectType, Rights,
 };
 
 use crate::layout::*;
@@ -39,6 +39,16 @@ fn valid_name(name: &[u8]) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-')
 }
 
+/// Rafale d'un journal au débit `rate` : deux secondes de débit
+/// ([`LOG_BURST_BYTES`] au défaut) ; tient dans les 16 bits de l'état
+/// jusqu'à [`LOG_RATE_MAX`].
+const fn burst(rate: u64) -> u64 {
+    2 * rate
+}
+
+const _: () = assert!(burst(LOG_BYTES_PER_SECOND) == LOG_BURST_BYTES);
+const _: () = assert!(burst(LOG_RATE_MAX) <= 0xFFFF);
+
 impl<M: Machine> Kernel<M> {
     /// Pose la racine des journaux à son indice de départ, `MANAGE` seul.
     pub fn install_log_root(&mut self) -> Result<(), Error> {
@@ -62,6 +72,25 @@ impl<M: Machine> Kernel<M> {
         root: u64,
         name: &[u8],
     ) -> Result<u64, Error> {
+        self.sys_log_create_rate(caller, root, name, 0)
+    }
+
+    /// `log_create(racine, nom, longueur, débit)` (74, 0.14.0, A23) :
+    /// comme [`Kernel::sys_log_create`], au débit `rate` octets par seconde
+    /// (0 : [`LOG_BYTES_PER_SECOND`]), de ce défaut à [`LOG_RATE_MAX`]
+    /// (`InvalidArgument` hors de là) ; rafale de deux secondes de débit.
+    pub fn sys_log_create_rate(
+        &mut self,
+        caller: &ProcessRef,
+        root: u64,
+        name: &[u8],
+        rate: u64,
+    ) -> Result<u64, Error> {
+        let rate = match rate {
+            0 => LOG_BYTES_PER_SECOND,
+            r if (LOG_BYTES_PER_SECOND..=LOG_RATE_MAX).contains(&r) => r,
+            _ => return Err(Error::InvalidArgument),
+        };
         let caller = self.live(caller)?;
         let cap = self.find_as(caller, root, ObjectType::Log, Rights::MANAGE)?;
         if self.kind(cap.object) != KIND_LOG_ROOT {
@@ -80,7 +109,8 @@ impl<M: Machine> Kernel<M> {
         let obj = self.new_object(caller, L_SIZE, ObjectType::Log, 0)?;
         self.w(obj + L_NAME, word(0));
         self.w(obj + L_NAME + 8, word(8));
-        self.w(obj + L_STATE, LOG_BURST_BYTES);
+        self.w(obj + L_RATE, rate);
+        self.w(obj + L_STATE, burst(rate));
         self.handle_for(caller, obj, ObjectType::Log)
     }
 
@@ -110,11 +140,12 @@ impl<M: Machine> Kernel<M> {
         // sous 49 jours ; au-delà il est sous-estimé, jamais surestimé.
         let now = (now_ns / 1_000_000) & 0xFFFF_FFFF;
         let elapsed = now.wrapping_sub(last) & 0xFFFF_FFFF;
-        let gained = elapsed.saturating_mul(LOG_BYTES_PER_SECOND) / 1000;
+        let rate = self.r(obj + L_RATE);
+        let gained = elapsed.saturating_mul(rate) / 1000;
         // À la milliseconde : un écart nul ne rapporte rien et ne déplace
         // pas l'instant.
         let last = now;
-        tokens = (tokens + gained).min(LOG_BURST_BYTES);
+        tokens = (tokens + gained).min(burst(rate));
         let cost = len + LOG_LINE_COST;
         let accepted = tokens >= cost;
         let reported = dropped;

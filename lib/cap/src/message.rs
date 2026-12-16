@@ -259,7 +259,8 @@ impl<M: Machine> Kernel<M> {
         }
     }
 
-    /// `endpoint_revoke(ep, masque, valeur)` (41, `MANAGE`) : coupe de
+    /// `endpoint_revoke(ep, masque, valeur)` (41, `MANAGE` ; depuis 0.14.0,
+    /// aussi `RECEIVE` quand masque et valeur portent `SERVER_TAG`) : coupe de
     /// l'`Endpoint` tout client dont la poignée porte `SEND` sans `RECEIVE`
     /// ni `MANAGE` et `étiquette & masque == valeur`
     /// (`basalte_msg::revoked`) : ses poignées, dans toutes les tables, sont
@@ -290,7 +291,16 @@ impl<M: Machine> Kernel<M> {
         value: u64,
     ) -> Result<(u64, bool), Error> {
         let caller = self.live(caller)?;
-        let cap = self.find_as(caller, ep, ObjectType::Endpoint, Rights::MANAGE)?;
+        // `MANAGE`, ou (0.14.0) `RECEIVE` avec un filtre confiné aux
+        // étiquettes du serveur : le bit `SERVER_TAG` dans le masque et
+        // dans la valeur, qu'`init` ne pose jamais.
+        let confined = mask & value & basalte_abi::SERVER_TAG != 0;
+        let cap = match self.find_as(caller, ep, ObjectType::Endpoint, Rights::MANAGE) {
+            Err(Error::AccessDenied) if confined => {
+                self.find_as(caller, ep, ObjectType::Endpoint, Rights::RECEIVE)?
+            }
+            found => found?,
+        };
         let obj = cap.object;
         let mine = if self.flags(obj) & FLAG_REVOKE_TAG != 0 {
             (self.r(obj + E_REVOKE_MASK), self.r(obj + E_REVOKE_VALUE)) == (mask, value)

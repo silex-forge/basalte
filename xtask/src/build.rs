@@ -590,6 +590,24 @@ impl KernelImage {
                 ),
                 false,
             ),
+            Self::RateProbe => service_image(
+                &[("basalte-drivers", "rate-probe", "rate-probe")],
+                &[],
+                (
+                    "rate-probe",
+                    include_str!("../../user/init/manifests/rate-probe.silex"),
+                ),
+                false,
+            ),
+            Self::TagProbe => service_image(
+                &[("basalte-drivers", "tag-probe", "tag-probe")],
+                &[],
+                (
+                    "tag-probe",
+                    include_str!("../../user/init/manifests/tag-probe.silex"),
+                ),
+                false,
+            ),
             Self::Spawn => service_image(
                 &[
                     ("basalte-drivers", "spawner", "spawner"),
@@ -871,6 +889,12 @@ pub enum KernelImage {
     /// `init`, le lanceur `spawner` et son enfant `spawned` (scénario
     /// `spawn`, 0.12.0).
     Spawn,
+    /// `init` et la sonde du point de réception étiquetable (scénario
+    /// `receive-tag`, 0.14.0).
+    TagProbe,
+    /// `init` et la sonde du débit accordé à un journal (scénario
+    /// `log-rate`, 0.14.0).
+    RateProbe,
     /// Le noyau de `dist` (sans appel de développement), tel quel, avec
     /// l'image de démarrage de `dist` (`build_dist_boot_image`) : ce que
     /// démarre l'archive (scénario `dist-boot`).

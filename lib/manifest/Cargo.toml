@@ -11,10 +11,12 @@ publish = false
 # Dépendance de `std` (exigence A8 de Pyrite) : `core` vient alors de
 # l'espace de travail de `library/`, comme pour toute dépendance de `std`.
 [features]
-rustc-dep-of-std = ["dep:core"]
+rustc-dep-of-std = ["dep:core", "basalte-abi/rustc-dep-of-std"]
 
 [dependencies]
 core = { version = "1.0.0", optional = true, package = "rustc-std-workspace-core" }
+# Bornes du débit d'un journal (`log:rate=`, 0.14.0) : celles du noyau.
+basalte-abi = { path = "../abi" }
 
 [lints]
 workspace = true

@@ -38,9 +38,9 @@ pub use basalte_abi::{
     INIT_ACPI_TABLES, INIT_BOOT_IMAGE, INIT_DEVICE_ROOT, INIT_DMA_ARENA, INIT_FRAMEBUFFER,
     INIT_INTERRUPT_ROOT, INIT_IOPORTS_ROOT, INIT_KERNEL_LOG, INIT_LOG_ROOT, INIT_POWER, INIT_SELF,
     INIT_SMBIOS_TABLES, LOG_BURST_BYTES, LOG_BYTES_PER_SECOND, LOG_LINE_COST, LOG_LINE_MAX,
-    LOG_NAME_MAX, MAX_MAP_PAGES, ObjectType, POWER_OFF, POWER_REBOOT, PROCESS_CREATED,
-    PROCESS_DEAD, PROCESS_DYING, PROCESS_RUNNING, PROCESS_SUPERVISOR, Rights, Syscall,
-    THREAD_SPEC_VERSION, ThreadSpec, USER_END, info_word, message_info,
+    LOG_NAME_MAX, LOG_RATE_MAX, MAX_MAP_PAGES, ObjectType, POWER_OFF, POWER_REBOOT,
+    PROCESS_CREATED, PROCESS_DEAD, PROCESS_DYING, PROCESS_RUNNING, PROCESS_SUPERVISOR, Rights,
+    SERVER_TAG, Syscall, THREAD_SPEC_VERSION, ThreadSpec, USER_END, info_word, message_info,
 };
 
 #[cfg(not(feature = "rustc-dep-of-std"))]
@@ -625,9 +625,17 @@ pub fn system_power(power: u64, request: u64) -> Error {
 /// (`INIT_LOG_ROOT`, `MANAGE`). C'est `init` qui s'en sert, pour la
 /// capacité `log` d'un manifeste.
 pub fn log_create(root: u64, name: &[u8]) -> Result<u64, Error> {
+    log_create_rate(root, name, 0)
+}
+
+/// `log_create(racine, nom, débit)` (0.14.0, A23) : journal au débit
+/// `rate` octets par seconde, de `LOG_BYTES_PER_SECOND` (0 : ce défaut) à
+/// `LOG_RATE_MAX` ; `InvalidArgument` hors de là. Pour la capacité
+/// `log:rate=…` d'un manifeste.
+pub fn log_create_rate(root: u64, name: &[u8], rate: u64) -> Result<u64, Error> {
     syscall(
         Syscall::LogCreate,
-        [root, name.as_ptr() as u64, name.len() as u64, 0, 0, 0],
+        [root, name.as_ptr() as u64, name.len() as u64, rate, 0, 0],
     )
     .result()
 }

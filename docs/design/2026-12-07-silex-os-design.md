@@ -605,7 +605,7 @@ laisse son numéro vide.
 | 31 | `thread_yield` | — | — | — | 1.5 |
 | 32 | `thread_set_fault_handler` | entrée, pile (0, 0 : retiré) | — | fil courant ; adresses utilisateur, pile ≥ 16 ; pris une fois (0.12.0) | 4.4 |
 | 40 | `endpoint_create` | — | `rdi` h | — | 1.4 |
-| 41 | `endpoint_revoke` | ep, masque, valeur | `rdi` nombre fermé ; `rsi` = 1 : à reprendre (64 cases par appel) | `MANAGE` | 1.6 |
+| 41 | `endpoint_revoke` | ep, masque, valeur | `rdi` nombre fermé ; `rsi` = 1 : à reprendre (64 cases par appel) | `MANAGE` ; ou `RECEIVE` si masque et valeur portent `SERVER_TAG` (0.14.0) | 1.6 |
 | 42 | `call` | ep, info, mr0, mr1, mr2, mr3 | `rsi` info ; `rdx`, `r10`, `r8`, `r9` mr0–mr3 | `SEND` | 1.6 |
 | 43 | `receive` | ep, échéance (ns) | `rdi` étiquette ; `rsi` info ; `rdx`…`r9` mr0–mr3 | `RECEIVE` | 1.6 |
 | 44 | `reply` | info, mr0, mr1, mr2, mr3 | — | appel en attente de réponse sur ce fil | 1.6 |
@@ -810,6 +810,62 @@ réservé ; la version 1 désigne cette disposition.
   n'est qu'une convention entre lanceur et enfant : la règle de sécurité
   reste la capacité — sans `DUPLICATE` sur ses poignées d'entrée,
   l'enfant ne peut rien redonner, drapeau ou non.
+  **Point de réception étiquetable (0.14.0, `receive+tag`, proposé par
+  Ardoise).** Un service qui fait des poignées bornées (Ardoise : un
+  sous-arbre par poignée) doit les étiqueter sur son point de réception :
+  `handle_duplicate(…, DUPLICATE_SET_TAG)` exige `DUPLICATE`, et des
+  droits produits inclus dans ceux de la source. `init` ne donnait que
+  `RECEIVE` : Ardoise 0.16.0 servait donc sur un second point de
+  réception à lui, derrière un relais (un aller-retour de plus par
+  demande). Le manifeste peut désormais écrire `receive+tag` (drapeau
+  bit 1 de la capacité, `receive` seulement, jamais par défaut) : `init`
+  donne alors, sur le **propre** point de réception du service, `RECEIVE`
+  et `SEND`, `DUPLICATE`, `TRANSFER` (étiqueter, copier, passer dans un
+  message), **jamais `MANAGE`** — qui permettrait de détruire le point de
+  réception (poignée d'`init` comprise, plus de relance) et de couper les
+  clients qu'`init` a donnés. Pour révoquer ses dérivées sans `MANAGE`,
+  `endpoint_revoke` admet un détenteur de `RECEIVE` quand le filtre est
+  confiné à l'**espace des étiquettes du serveur** : le bit 63
+  (`SERVER_TAG`) dans le masque et dans la valeur. `init` n'étiquette
+  jamais dans cet espace (indice du client, inférieur à 63, ou masque de
+  classes sur 32 bits) : ses clients échappent à toute révocation du
+  serveur. Un service sans `+tag` qui tient `RECEIVE` peut appeler la même
+  révocation, sans effet : personne d'autre que lui (ni `init`) ne pose
+  d'étiquette dans cet espace sur son point de réception.
+  **Débit d'un journal accordé par le manifeste (A23, 0.14.0).** Le
+  débit d'un journal de service (2 Kio/s, rafale de 4 Kio) protège le
+  noyau d'un service qui déraille : chaque ligne passe par la ligne série
+  et l'écran, sous le verrou du noyau. Il est trop bas pour un exécuteur
+  d'essais, dont toute la sortie est le résultat. Deux formes étaient
+  possibles : un débit accordé, ou un canal de sortie réservé aux essais.
+  Le débit accordé est retenu : aucun nouveau genre de capacité ni chemin
+  de sortie, la même borne de travail par ligne, et le choix reste à
+  l'administrateur, au manifeste (`log:rate=<n>K`). `log_create` prend le
+  débit (0 : le défaut, que gardent tous les appelants existants), refusé
+  au-dessus de `LOG_RATE_MAX` = 8 Kio/s : sous ce qu'écrit la ligne série
+  à 115 200 bauds (environ 11 Kio/s), le noyau ne prend donc jamais de
+  retard, quel que soit le manifeste. La rafale vaut deux secondes de
+  débit (4 Kio au défaut, inchangée). Rien n'est réservé au rôle `check` :
+  un débit plus haut ne donne aucune autorité, seulement plus de lignes.
+  **Mort du client d'un client (constat d'Ardoise).** Aucun signal du
+  noyau ne dit à un serveur que la dernière copie d'une poignée qu'il a
+  dérivée est fermée (enfant mort, poignée lâchée). `PeerClosed` va dans
+  l'autre sens : aux appelants, quand plus personne ne tient `RECEIVE`. Ce
+  qu'un serveur a aujourd'hui : un appel en cours d'un enfant mort est
+  annulé (sa réponse rend `BadState`) ; le lanceur, qui apprend la fin de
+  l'enfant par sa notification de fin (`process_create`), renonce
+  lui-même à la dérivée (protocole d'Ardoise, `release`) ; à défaut, le
+  serveur borne ses dérivées (Ardoise : 16 par origine, 64 vivantes) et
+  les révoque à la fin de la session de l'origine. Ce qu'il faudrait pour
+  le savoir du noyau : une veille par étiquette sur une `Endpoint`
+  (`RECEIVE` exigé, espace `SERVER_TAG`), avec une notification et des
+  bits, signalée quand le nombre de poignées vivantes portant cette
+  étiquette tombe à zéro ; le compte tenu à chaque création et fermeture
+  de poignée (temps constant), la table des veilles bornée et débitée au
+  serveur. Pas fait en 0.14.0 : le contournement par le lanceur suffit à
+  Ardoise et à Pyrite, et un compte par étiquette touche le chemin de
+  chaque fermeture de poignée ; à faire si un service en a besoin sans
+  lanceur coopérant.
   **`basalte-bootimg` sous `std` (A21, 0.13.0)** : fonctionnalité
   `rustc-dep-of-std`, construite par `cargo xtask std-dep`, pour que `std`
   trouve dans l'image de démarrage le programme à lancer.

@@ -326,7 +326,10 @@ pub mod layout {
     // dernier regarnissage en millisecondes (32 à 63, modulo 2³²).
     pub const L_NAME: u64 = 40;
     pub const L_STATE: u64 = 56;
-    pub const L_SIZE: u64 = 64;
+    // Débit accordé, en octets par seconde (0.14.0) ; la rafale vaut deux
+    // secondes de débit.
+    pub const L_RATE: u64 = 64;
+    pub const L_SIZE: u64 = 72;
     pub const KIND_LOG_ROOT: u64 = 1;
 
     // `Power` : rien que l'en-tête ; l'objet n'a pas d'état.

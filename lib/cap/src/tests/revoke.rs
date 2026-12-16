@@ -94,6 +94,74 @@ fn revoke_needs_manage_and_closes_only_matching_send_handles() {
     check(&k, &[&root]);
 }
 
+/// 0.14.0 (`receive+tag`, demande d'Ardoise) : un détenteur de `RECEIVE`
+/// sans `MANAGE` révoque les seules étiquettes du serveur
+/// (`SERVER_TAG`, bit 63, dans le masque et dans la valeur) ; celles
+/// qu'`init` pose (indices, masques de classes) lui échappent toujours.
+#[test]
+fn a_receiver_revokes_only_its_own_tag_space() {
+    use basalte_abi::SERVER_TAG;
+    let mut k = kernel(256);
+    let root = k.root();
+    let start = k.account(&root);
+    let (ep, _) = endpoint(&mut k, &root);
+    let server = k
+        .sys_handle_duplicate(
+            &root,
+            ep,
+            RECEIVE | SEND | DUP | Rights::TRANSFER.bits() as u64,
+            0,
+            0,
+        )
+        .unwrap();
+    let derived = tagged(&mut k, &root, server, SEND | DUP, SERVER_TAG | 7);
+    let other = tagged(&mut k, &root, server, SEND, SERVER_TAG | 8);
+    let from_init = tagged(&mut k, &root, ep, SEND, 3);
+    let wide = tagged(&mut k, &root, ep, SEND, SERVER_TAG | 3);
+    // Hors de l'espace du serveur : refusé sans rien couper.
+    for (mask, value) in [
+        (0, 0),
+        (0xFF, 3),
+        (SERVER_TAG, 0),
+        (0, SERVER_TAG),
+        (u64::MAX >> 1, 3),
+    ] {
+        assert_eq!(
+            k.sys_endpoint_revoke(&root, server, mask, value),
+            Err(Error::AccessDenied),
+            "{mask:#x} {value:#x}"
+        );
+    }
+    let send_dup = tagged(&mut k, &root, ep, SEND | DUP, 0x40);
+    assert_eq!(
+        k.sys_endpoint_revoke(&root, send_dup, SERVER_TAG, SERVER_TAG),
+        Err(Error::AccessDenied),
+        "SEND seul : jamais"
+    );
+    for h in [derived, other, from_init, wide] {
+        assert!(alive(&k, &root, h));
+    }
+    // Une dérivée exacte.
+    assert_eq!(
+        k.sys_endpoint_revoke(&root, server, u64::MAX, SERVER_TAG | 7),
+        Ok((1, false))
+    );
+    assert!(!alive(&k, &root, derived) && alive(&k, &root, other));
+    // Tout l'espace du serveur : `other` et `wide`, jamais `from_init`.
+    assert_eq!(
+        k.sys_endpoint_revoke(&root, server, SERVER_TAG, SERVER_TAG),
+        Ok((2, false))
+    );
+    assert!(!alive(&k, &root, other) && !alive(&k, &root, wide));
+    assert!(alive(&k, &root, from_init) && alive(&k, &root, send_dup));
+    for h in [ep, server, from_init, send_dup] {
+        k.sys_handle_close(&root, h).unwrap();
+    }
+    settle(&mut k);
+    assert_eq!(k.account(&root), start);
+    check(&k, &[&root]);
+}
+
 #[test]
 fn revoke_reaches_every_table_and_the_handles_a_queued_call_carries() {
     let mut k = kernel(1024);

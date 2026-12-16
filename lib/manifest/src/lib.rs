@@ -23,8 +23,13 @@
 //! relance (0 : jamais, 1 : fenêtre), nombre de relances (`u32`), fenêtre
 //! (`u64`, ns), budget (temps et période, `u64` ns, 0 : aucun), puis
 //! [`MAX_CAPS`] capacités de 8 octets (genre, cible, drapeaux, 1 octet
-//! nul, argument `u32`). Drapeaux (0.13.0) : bit 0 [`CAP_GIVE`], permis
-//! pour `log` et `endpoint:` seulement ; tout autre bit est refusé.
+//! nul, argument `u32`). Drapeaux : bit 0 [`CAP_GIVE`] (0.13.0), permis
+//! pour `log` et `endpoint:` seulement ; bit 1 [`CAP_TAG`] (0.14.0), pour
+//! `receive` seulement ; tout autre bit, ou un bit sur un autre genre, est
+//! refusé. Pour `log`, l'argument `u32` est le débit accordé (0.14.0,
+//! `log:rate=…`), en octets par seconde : 0 (le défaut du noyau), ou de
+//! `LOG_BYTES_PER_SECOND` à `LOG_RATE_MAX` ; aucun autre genre ne le
+//! porte.
 #![no_std]
 #![forbid(unsafe_code)]
 
@@ -49,6 +54,13 @@ pub const MAX_CAPS: usize = 8;
 /// enfants (`process_grant`). Écrit `log+give` ou `endpoint:<service>+give`
 /// ; jamais par défaut.
 pub const CAP_GIVE: u8 = 1;
+/// Drapeau d'une capacité du manifeste (0.14.0, proposition d'Ardoise) :
+/// `receive+tag`. `init` donne au service, sur son **propre** point de
+/// réception, `SEND`, `DUPLICATE` et `TRANSFER` en plus de `RECEIVE` :
+/// il peut y étiqueter des poignées (`handle_duplicate` avec
+/// `DUPLICATE_SET_TAG`), les donner, et les révoquer dans l'espace
+/// `SERVER_TAG` (`endpoint_revoke`). Jamais `MANAGE`, jamais par défaut.
+pub const CAP_TAG: u8 = 2;
 /// Longueur maximale d'un nom de service.
 pub const NAME_BYTES: usize = 15;
 /// Longueur maximale d'une source (un nom d'entrée de l'image).
@@ -242,7 +254,7 @@ impl Cap {
             Self::KernelLog => (10, 0, 0),
             Self::Ports(first, count) => (11, 0, u32::from(first) | u32::from(count) << 16),
             Self::Irq(irq) => (12, irq, 0),
-            Self::Log => (13, 0, 0),
+            Self::Log => (LOG_KIND, 0, 0),
             Self::Power => (14, 0, 0),
             Self::Smbios => (15, 0, 0),
         };
@@ -277,6 +289,9 @@ impl Cap {
     }
 }
 
+/// Genre `log` dans la forme binaire.
+const LOG_KIND: u8 = 13;
+
 /// Politique de relance.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Restart {
@@ -297,8 +312,10 @@ pub struct Service {
     pub after: u64,
     caps: [Cap; MAX_CAPS],
     cap_count: u8,
-    /// Capacités transmissibles : bit `j` pour `caps[j]` ([`CAP_GIVE`]).
-    give: u8,
+    /// Drapeaux de `caps[j]` ([`CAP_GIVE`], [`CAP_TAG`]).
+    flags: [u8; MAX_CAPS],
+    /// Débit accordé à son journal, octets par seconde (0 : le défaut).
+    log_rate: u32,
     pub quota: Quota,
     pub band: Band,
     /// (temps, période) en ns.
@@ -317,7 +334,8 @@ impl Service {
         after: 0,
         caps: [Cap::Receive; MAX_CAPS],
         cap_count: 0,
-        give: 0,
+        flags: [0; MAX_CAPS],
+        log_rate: 0,
         quota: Quota::Pages(0),
         band: Band::Service,
         budget: None,
@@ -343,10 +361,27 @@ impl Service {
     /// Vrai si le manifeste rend `cap` transmissible (`+give`) : `init` la
     /// donne alors avec `DUPLICATE`.
     pub fn gives(&self, cap: Cap) -> bool {
+        self.flags_of(cap) & CAP_GIVE != 0
+    }
+
+    /// Vrai si le manifeste déclare `receive+tag` : `init` donne alors
+    /// au service de quoi étiqueter des poignées sur son point de
+    /// réception ([`CAP_TAG`]).
+    pub fn tags(&self) -> bool {
+        self.flags_of(Cap::Receive) & CAP_TAG != 0
+    }
+
+    /// Débit accordé au journal du service (`log:rate=…`, 0.14.0, A23), en
+    /// octets par seconde ; 0 : le défaut du noyau (`LOG_BYTES_PER_SECOND`).
+    pub fn log_rate(&self) -> u64 {
+        u64::from(self.log_rate)
+    }
+
+    fn flags_of(&self, cap: Cap) -> u8 {
         self.caps()
             .iter()
             .position(|c| *c == cap)
-            .is_some_and(|j| self.give >> j & 1 == 1)
+            .map_or(0, |j| self.flags[j])
     }
 
     /// Vrai si le service reçoit sur sa propre `Endpoint`.
@@ -396,18 +431,34 @@ impl Service {
         true
     }
 
-    /// Ajoute `cap`, transmissible si `give` ; `false` si le genre ne peut
-    /// pas l'être (seuls `log` et `endpoint:` le peuvent) ou si la liste
-    /// est pleine.
-    fn push_cap_flags(&mut self, cap: Cap, give: bool) -> bool {
-        if give && !cap.transmissible() {
+    /// Débit du journal : 0, ou de `LOG_BYTES_PER_SECOND` à
+    /// `LOG_RATE_MAX` ; `false` hors de là.
+    fn set_log_rate(&mut self, rate: u64) -> bool {
+        let ok = rate == 0
+            || (basalte_abi::LOG_BYTES_PER_SECOND..=basalte_abi::LOG_RATE_MAX).contains(&rate);
+        if ok {
+            self.log_rate = rate as u32;
+        }
+        ok
+    }
+
+    /// Ajoute `cap` avec ses drapeaux ; `false` pour un drapeau inconnu ou
+    /// refusé à ce genre (`+give` : `log` et `endpoint:` ; `+tag` :
+    /// `receive`), ou si la liste est pleine.
+    fn push_cap_flags(&mut self, cap: Cap, flags: u8) -> bool {
+        let allowed = match cap {
+            Cap::Log | Cap::Endpoint(_) => CAP_GIVE,
+            Cap::Receive => CAP_TAG,
+            _ => 0,
+        };
+        if flags & !allowed != 0 {
             return false;
         }
-        let j = self.cap_count;
+        let j = usize::from(self.cap_count);
         if !self.push_cap(cap) {
             return false;
         }
-        self.give |= u8::from(give) << j;
+        self.flags[j] = flags;
         true
     }
 }
@@ -760,7 +811,10 @@ impl Manifest {
             r[88..96].copy_from_slice(&period.to_le_bytes());
             for (j, c) in s.caps().iter().enumerate() {
                 let mut b = c.encode();
-                b[2] = s.give >> j & 1;
+                b[2] = s.flags[j];
+                if *c == Cap::Log {
+                    b[4..8].copy_from_slice(&s.log_rate.to_le_bytes());
+                }
                 r[96 + 8 * j..104 + 8 * j].copy_from_slice(&b);
             }
         }
@@ -832,8 +886,16 @@ impl Manifest {
                     let mut plain = [0; 8];
                     plain.copy_from_slice(c);
                     plain[2] = 0;
+                    let rate = if plain[0] == LOG_KIND {
+                        plain[4..8].fill(0);
+                        u32_at(c, 4)
+                    } else {
+                        0
+                    };
                     let cap = Cap::decode(&plain).ok_or(bad)?;
-                    if flags & !CAP_GIVE != 0 || !s.push_cap_flags(cap, flags == CAP_GIVE) {
+                    if !s.push_cap_flags(cap, flags)
+                        || (cap == Cap::Log && !s.set_log_rate(u64::from(rate)))
+                    {
                         return Err(bad);
                     }
                 } else if c != [0; 8] {

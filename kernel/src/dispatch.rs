@@ -762,7 +762,7 @@ fn syscall(f: &mut TrapFrame) -> ! {
         Some(Syscall::MemoryPhysical) => k.sys_memory_physical(&caller, f.rdi),
         Some(Syscall::EndpointCreate) => k.sys_endpoint_create(&caller),
         Some(Syscall::IoPortsDerive) => k.sys_ioports_derive(&caller, f.rdi, f.rsi, f.rdx),
-        Some(Syscall::LogCreate) => log_create(k, &caller, f.rdi, f.rsi, f.rdx),
+        Some(Syscall::LogCreate) => log_create(k, &caller, f.rdi, f.rsi, f.rdx, f.r10),
         Some(Syscall::LogWrite) => log_write(k, &caller, f.rdi, f.rsi, f.rdx),
         // L'autorisation d'abord (`basalte-cap`) : sans la capacité
         // d'arrêt, rien n'est écrit nulle part.
@@ -966,14 +966,16 @@ fn clock_now(kind: u64) -> Result<u64, Error> {
     }
 }
 
-/// `log_create(racine, nom, longueur)` (74) : le nom est copié, puis
-/// validé par `basalte-cap`.
+/// `log_create(racine, nom, longueur, débit)` (74 ; débit depuis 0.14.0,
+/// 0 : le défaut) : le nom est copié, puis validé avec le débit par
+/// `basalte-cap`.
 fn log_create(
     k: &mut Kernel<KernelMachine>,
     caller: &ProcessRef,
     root: u64,
     src: u64,
     len: u64,
+    rate: u64,
 ) -> Result<u64, Error> {
     if len > basalte_abi::LOG_NAME_MAX {
         return Err(Error::InvalidArgument);
@@ -981,7 +983,7 @@ fn log_create(
     let mut name = [0u8; basalte_abi::LOG_NAME_MAX as usize];
     let name = &mut name[..len as usize];
     usercopy::copy_from_user(name, src, &mut pager(k, caller))?;
-    k.sys_log_create(caller, root, name)
+    k.sys_log_create_rate(caller, root, name, rate)
 }
 
 /// `log_write(journal, texte, longueur)` (75) : une ligne du journal du

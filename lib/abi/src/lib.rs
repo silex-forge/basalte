@@ -635,6 +635,14 @@ pub const INIT_SMBIOS_TABLES: u32 = 12;
 /// figés au démarrage — rien qui varie dans le temps (pas de mémoire
 /// libre), aucune adresse. Toute autre page : `InvalidArgument`.
 pub const SYSTEM_INFO_MEMORY: u64 = 0;
+/// Espace des étiquettes d'un serveur (0.14.0) : une étiquette dont le
+/// bit 63 est posé n'est jamais donnée par `init` (indices de clients,
+/// masques de classes sur 32 bits). Un détenteur de `RECEIVE` sans
+/// `MANAGE` peut révoquer par `endpoint_revoke` les poignées de son
+/// `Endpoint` dont l'étiquette est dans cet espace : masque et valeur
+/// doivent porter ce bit.
+pub const SERVER_TAG: u64 = 1 << 63;
+
 /// Page de `system_info` (depuis 0.12.0, exigence A18 de Pyrite) : `rax`
 /// le nombre de cœurs qui servent des fils (celui de `system_stats`,
 /// sans capacité) : ce que vaut `available_parallelism`. Les autres cœurs
@@ -657,6 +665,13 @@ pub const LOG_LINE_MAX: u64 = 120;
 pub const LOG_LINE_COST: u64 = 32;
 pub const LOG_BURST_BYTES: u64 = 4096;
 pub const LOG_BYTES_PER_SECOND: u64 = 2048;
+/// Plus haut débit qu'un journal peut recevoir à sa création (0.14.0,
+/// demande A23 de Pyrite) : `log_create` prend un débit, de
+/// [`LOG_BYTES_PER_SECOND`] (0 : ce défaut) à ce plafond, et sa rafale
+/// vaut deux secondes de débit. 8 Kio/s restent sous ce que la ligne
+/// série du noyau écrit (115 200 bauds, environ 11 Kio/s) : le noyau ne
+/// prend jamais de retard sur un journal, quel que soit le manifeste.
+pub const LOG_RATE_MAX: u64 = 8192;
 
 /// Codes de sortie réservés d'un processus.
 pub const EXIT_SUCCESS: u64 = 0;

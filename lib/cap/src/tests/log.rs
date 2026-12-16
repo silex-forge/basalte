@@ -157,3 +157,48 @@ fn the_rate_belongs_to_the_log_not_to_the_handle() {
         b"quiet"
     );
 }
+
+/// A23 (0.14.0) : un débit accordé à la création, entre le défaut et
+/// `LOG_RATE_MAX` ; la rafale suit (deux secondes de débit). 0 vaut le
+/// défaut ; au-dessus du plafond ou sous le défaut : refusé, rien de pris.
+#[test]
+fn a_log_rate_is_granted_at_creation_within_the_kernel_ceiling() {
+    use basalte_abi::LOG_RATE_MAX;
+    let (mut k, root) = with_root();
+    let before = k.account(&root);
+    for rate in [LOG_RATE_MAX + 1, LOG_BYTES_PER_SECOND - 1, 1, u64::MAX] {
+        assert_eq!(
+            k.sys_log_create_rate(&root, LOG_ROOT, b"essais", rate),
+            Err(Error::InvalidArgument),
+            "{rate}"
+        );
+    }
+    assert_eq!(k.account(&root), before);
+    let fast = k
+        .sys_log_create_rate(&root, LOG_ROOT, b"essais", LOG_RATE_MAX)
+        .unwrap();
+    let default = k.sys_log_create_rate(&root, LOG_ROOT, b"autre", 0).unwrap();
+    let start = 5 * SECOND;
+    let cost = 100 + LOG_LINE_COST;
+    let count = |k: &mut Kernel<TestMachine>, log: u64, at: u64| {
+        let mut n = 0;
+        while k.sys_log_write(&root, log, 100, at).is_ok() {
+            n += 1;
+        }
+        n
+    };
+    assert_eq!(count(&mut k, fast, start), 2 * LOG_RATE_MAX / cost);
+    assert_eq!(count(&mut k, default, start), LOG_BURST_BYTES / cost);
+    // Une seconde plus tard : le débit accordé, et le défaut ailleurs.
+    let later = start + SECOND;
+    let fast_left = 2 * LOG_RATE_MAX % cost;
+    assert_eq!(
+        count(&mut k, fast, later),
+        (fast_left + LOG_RATE_MAX) / cost
+    );
+    let default_left = LOG_BURST_BYTES % cost;
+    assert_eq!(
+        count(&mut k, default, later),
+        (default_left + LOG_BYTES_PER_SECOND) / cost
+    );
+}

@@ -3620,6 +3620,23 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
                 "caps: 6 capabilities listed, receive first whatever the manifest order",
                 "caps: each listed handle is the capability it is listed as",
                 "caps: nothing beyond the list, no handle for an undeclared capability",
+                "caps: receive without +tag cannot tag a handle",
+            ],
+        ),
+        driver_scenario(
+            "log-rate",
+            "débit de journal accordé par le manifeste (0.14.0, A23) : rate-probe déclare log:rate=8K ; sa rafale vaut deux secondes à 8 Kio/s (quatre fois celle du défaut), une seconde de silence rend 8 Kio ; au-delà, Busy ; le défaut des autres journaux est vérifié par service-log",
+            KernelImage::RateProbe,
+            &["rate-probe: granted 8 KiB/s: burst of "],
+        ),
+        driver_scenario(
+            "receive-tag",
+            "receive+tag (0.14.0) : le service reçoit RECEIVE, SEND, DUPLICATE et TRANSFER sur son propre point de réception, jamais MANAGE ; il y étiquette une poignée dans l'espace SERVER_TAG, la copie avec son étiquette, la révoque avec sa copie ; révoquer hors de cet espace et détruire le point de réception sont refusés (sans +tag : scénario start-caps)",
+            KernelImage::TagProbe,
+            &[
+                "tag: receive+tag gives RECEIVE, SEND, DUPLICATE, TRANSFER, never MANAGE",
+                "tag: a handle tagged on its own endpoint, copied with its tag",
+                "tag: its own tags revoked, never beyond them, the endpoint not destroyable",
             ],
         ),
         driver_scenario(
@@ -5093,6 +5110,8 @@ mod tests {
                 "image-outside",
                 "heap-probe",
                 "start-caps",
+                "log-rate",
+                "receive-tag",
                 "spawn",
                 "service-log",
                 "power-off",

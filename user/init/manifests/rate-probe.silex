@@ -1,0 +1,14 @@
+# Scénario `log-rate` (0.14.0, A23) : `rate-probe` déclare
+# `log:rate=8K`, quatre fois le débit par défaut d'un journal, sous le
+# plafond du noyau (`LOG_RATE_MAX`). Le défaut des autres services ne
+# change pas (scénario `service-log`).
+[system]
+reserve = 1M
+
+[rate-probe]
+source = boot:rate-probe
+caps = [log:rate=8K]
+quota = 1M
+priority = service
+restart = never
+role = check

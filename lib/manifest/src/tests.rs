@@ -643,6 +643,103 @@ fn give_is_declared_only_for_log_and_endpoints() {
     assert!(matches!(parse(&twice), Err(BuildError::TooManyCaps { .. })));
 }
 
+/// 0.14.0 : `receive+tag`, pour `receive` seulement, jamais par défaut ;
+/// le drapeau survit à la forme binaire, et `+tag` ailleurs (ou `+give`
+/// sur `receive`) est refusé.
+#[test]
+fn tag_is_declared_only_for_receive() {
+    let text = BOOT.replace("caps = [receive]", "caps = [receive+tag]");
+    let m = build(&text).unwrap();
+    let pong = m.services().iter().find(|s| s.name() == "pong").unwrap();
+    assert!(pong.tags());
+    assert!(!pong.gives(Cap::Receive));
+    assert!(build(BOOT).unwrap().services().iter().all(|s| !s.tags()));
+    let mut b = [0u8; MAX_BYTES];
+    let n = m.write(&mut b).unwrap();
+    assert_eq!(b[HEADER_BYTES + 96 + 2], CAP_TAG);
+    assert_eq!(Manifest::read(&b[..n]), Ok(m));
+    for v in [CAP_GIVE, CAP_GIVE | CAP_TAG, 4] {
+        let mut bad = b;
+        bad[HEADER_BYTES + 96 + 2] = v;
+        assert_eq!(Manifest::read(&bad[..n]), Err(BuildError::Malformed), "{v}");
+    }
+    for (from, to) in [
+        ("caps = [endpoint:pong]", "caps = [endpoint:pong+tag]"),
+        ("caps = [endpoint:pong]", "caps = [log+tag]"),
+        ("caps = [endpoint:pong]", "caps = [boot-image+tag]"),
+        ("caps = [receive]", "caps = [receive+give]"),
+        ("caps = [receive]", "caps = [receive+tag+give]"),
+    ] {
+        assert!(parse(&BOOT.replace(from, to)).is_err(), "{to}");
+    }
+}
+
+/// A23 (0.14.0) : `log:rate=…` accorde un débit au journal, du défaut au
+/// plafond du noyau ; ailleurs, le défaut ; gardé par la forme binaire, où
+/// un débit hors bornes, ou sur un autre genre, est refusé.
+#[test]
+fn a_log_rate_is_granted_by_the_manifest_within_the_ceiling() {
+    use basalte_abi::{LOG_BYTES_PER_SECOND, LOG_RATE_MAX};
+    let text = BOOT.replace(
+        "caps = [endpoint:pong]",
+        "caps = [log:rate=8K+give, endpoint:pong]",
+    );
+    let m = build(&text).unwrap();
+    let ping = m.services().iter().find(|s| s.name() == "ping").unwrap();
+    assert_eq!(ping.log_rate(), 8192);
+    assert!(ping.gives(Cap::Log) && ping.caps().contains(&Cap::Log));
+    let pong = m.services().iter().find(|s| s.name() == "pong").unwrap();
+    assert_eq!(pong.log_rate(), 0, "défaut ailleurs");
+    let plain = BOOT.replace("caps = [endpoint:pong]", "caps = [log]");
+    assert_eq!(build(&plain).unwrap().services()[1].log_rate(), 0);
+    assert_eq!(
+        parse(&BOOT.replace("caps = [endpoint:pong]", "caps = [log:rate=2048]"))
+            .unwrap()
+            .services()[1]
+            .log_rate(),
+        LOG_BYTES_PER_SECOND
+    );
+    for word in [
+        "log:rate=0",
+        "log:rate=0K",
+        "log:rate=9K",
+        "log:rate=1",
+        "log:rate=2047",
+        "log:rate=K",
+        "log:rate=8M",
+        "log:rate=-1",
+        "log:rate=99999999999999999999K",
+    ] {
+        let t = BOOT.replace("caps = [endpoint:pong]", &format!("caps = [{word}]"));
+        assert!(parse(&t).is_err(), "{word}");
+    }
+    let mut b = [0u8; MAX_BYTES];
+    let n = m.write(&mut b).unwrap();
+    assert_eq!(Manifest::read(&b[..n]), Ok(m));
+    let log_at = HEADER_BYTES + RECORD_BYTES + 96;
+    assert_eq!(b[log_at], 13);
+    assert_eq!(u32_at(&b, log_at + 4), 8192);
+    for rate in [LOG_RATE_MAX as u32 + 1, 1, u32::MAX] {
+        let mut bad = b;
+        bad[log_at + 4..log_at + 8].copy_from_slice(&rate.to_le_bytes());
+        assert_eq!(
+            Manifest::read(&bad[..n]),
+            Err(BuildError::Malformed),
+            "{rate}"
+        );
+    }
+    // Un débit sur une autre capacité (`endpoint:pong`, la suivante).
+    let mut bad = b;
+    bad[log_at + 8 + 4] = 1;
+    assert_eq!(Manifest::read(&bad[..n]), Err(BuildError::Malformed));
+    // L'ordre ne fait rien perdre : le débit reste après une autre capacité.
+    let after = BOOT.replace(
+        "caps = [endpoint:pong]",
+        "caps = [log:rate=4K, endpoint:pong]",
+    );
+    assert_eq!(build(&after).unwrap().services()[1].log_rate(), 4096);
+}
+
 mod start {
     use crate::start::{
         Geometry, Grant, START_BYTES, START_MAGIC, StartBlock, StartError, start_block_address,

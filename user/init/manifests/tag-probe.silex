@@ -1,0 +1,14 @@
+# Scénario `receive-tag` (0.14.0) : `tag-probe` déclare `receive+tag` et
+# étiquette, copie et révoque des poignées sur son propre point de
+# réception, sans jamais pouvoir le détruire ni couper hors de l'espace
+# des étiquettes du serveur.
+[system]
+reserve = 1M
+
+[tag-probe]
+source = boot:tag-probe
+caps = [receive+tag]
+quota = 1M
+priority = service
+restart = never
+role = check

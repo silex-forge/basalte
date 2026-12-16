@@ -30,7 +30,11 @@
 //! `framebuffer`, `boot-image`, `kernel-log`, `log`, `power`, `smbios`,
 //! `ports:<premier>+<nombre>`, `irq:<ligne>`. Suffixe `+give` (0.13.0),
 //! pour `log` et `endpoint:<service>` seulement : capacité transmissible
-//! (`init` la donne avec `DUPLICATE`). Les services sont rangés dans l'ordre de
+//! (`init` la donne avec `DUPLICATE`). Suffixe `+tag` (0.14.0), pour
+//! `receive` seulement : le service étiquette des poignées sur son point
+//! de réception (`init` y ajoute `SEND`, `DUPLICATE`, `TRANSFER`).
+//! `log:rate=<n>K` (0.14.0) : journal au débit de `n` Kio par seconde, du
+//! défaut du noyau à son plafond (`LOG_RATE_MAX`). Les services sont rangés dans l'ordre de
 //! lancement : chacun après ceux qu'il suit (`after`), sinon dans l'ordre
 //! écrit.
 
@@ -160,15 +164,23 @@ pub fn parse(text: &str) -> Result<Manifest, BuildError> {
                     }
                     "caps" => {
                         for word in list(value).ok_or(bad)? {
-                            let (word, give) = match word.strip_suffix("+give") {
-                                Some(w) => (w, true),
-                                None => (word, false),
+                            let (word, flags) = if let Some(w) = word.strip_suffix("+give") {
+                                (w, crate::CAP_GIVE)
+                            } else if let Some(w) = word.strip_suffix("+tag") {
+                                (w, crate::CAP_TAG)
+                            } else {
+                                (word, 0)
                             };
-                            let cap = cap(word, line, &index_of)?;
+                            let (cap, rate) = match word.strip_prefix("log:rate=") {
+                                Some(r) => (Cap::Log, log_rate(r).ok_or(bad)?),
+                                None => (cap(word, line, &index_of)?, 0),
+                            };
                             if s.caps().contains(&cap) || s.caps().len() == MAX_CAPS {
                                 return Err(BuildError::TooManyCaps { index: i });
                             }
-                            if !s.push_cap_flags(cap, give) {
+                            if !s.push_cap_flags(cap, flags)
+                                || (cap == Cap::Log && !s.set_log_rate(rate))
+                            {
                                 return Err(bad);
                             }
                         }
@@ -320,6 +332,17 @@ fn cap(
         "smbios" => Cap::Smbios,
         _ => return Err(BuildError::UnknownCap { line }),
     })
+}
+
+/// Débit d'un journal : `<n>K` (Kio par seconde) ou un nombre d'octets par
+/// seconde ; la borne est vérifiée par `set_log_rate`. 0 est refusé ici :
+/// le défaut s'écrit `log`.
+fn log_rate(s: &str) -> Option<u64> {
+    let rate = match s.strip_suffix('K') {
+        Some(k) => k.parse::<u64>().ok()?.checked_mul(1024)?,
+        None => s.parse().ok()?,
+    };
+    (rate != 0).then_some(rate)
 }
 
 /// Entier décimal ou `0x…`.

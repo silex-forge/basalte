@@ -6,6 +6,51 @@
 > variables `SILEX_*` et l'archive `silex-<version>-esp.tar.gz`, devenues
 > `basalte-*`, `BASALTE_*` et `basalte-<version>-esp.tar.gz`.
 
+## 0.14.0 — 2026-12-16 · « Un point de réception qui étiquette, un journal plus rapide »
+
+Proposition d'Ardoise 0.16.0 : son service de fichiers étiquetait ses
+poignées bornées à un sous-arbre sur un second point de réception, derrière
+un relais (un aller-retour de plus par demande), faute de droits sur celui
+qu'`init` lui donne. Et la demande A23 de Pyrite : un débit de journal
+suffisant pour son exécuteur d'essais. Deux règles du noyau s'élargissent,
+rien n'est retiré.
+
+- **`receive+tag`** au manifeste (drapeau `CAP_TAG`, bit 1 de la
+  capacité, `receive` seulement, jamais par défaut ; `Service::tags`) :
+  `init` donne au service, sur son propre point de réception, `RECEIVE`
+  et `SEND`, `DUPLICATE`, `TRANSFER` — de quoi étiqueter
+  (`DUPLICATE_SET_TAG`), copier et passer ses poignées. Jamais `MANAGE` :
+  le service ne peut ni détruire son point de réception ni couper les
+  clients qu'`init` lui a donnés. `+tag` ailleurs, ou avec `+give`, est
+  refusé (texte et forme binaire).
+- **`endpoint_revoke` par le serveur** : un détenteur de `RECEIVE` sans
+  `MANAGE` peut révoquer quand masque et valeur portent `SERVER_TAG`
+  (bit 63, nouvelle constante de `basalte-abi`) ; `init` n'étiquette
+  jamais dans cet espace. Hors de lui : `AccessDenied`, comme avant.
+- **Débit de journal accordé** (A23 de Pyrite) : `log:rate=<n>K` au
+  manifeste (`Service::log_rate`, argument de la capacité `log` dans la
+  forme binaire) ; `log_create` prend le débit en quatrième argument
+  (0 : le défaut, que gardent les appelants existants ;
+  `basalte_sys::log_create_rate`), du défaut (2 Kio/s) à `LOG_RATE_MAX`
+  = 8 Kio/s, sous ce qu'écrit la ligne série ; au-delà, `InvalidArgument`
+  et manifeste refusé. La rafale vaut deux secondes de débit (4 Kio au
+  défaut, inchangée).
+- **Conception** : la forme, ses raisons, et ce qu'un serveur peut savoir
+  de la mort d'un enfant de son client — aucun signal du noyau
+  aujourd'hui (`PeerClosed` ne va qu'aux appelants) ; le lanceur renonce
+  à la dérivée à la fin de l'enfant ; ce qu'il faudrait (une veille par
+  étiquette signalée quand sa dernière poignée se ferme), non fait.
+- **Scénarios** (98) : `log-rate` (`log:rate=8K` : rafale et
+  regarnissage au débit accordé, avec et sans KVM ; rouge si `init`
+  ignore le débit ; le défaut reste vérifié par `service-log`) ;
+  `receive-tag` (étiqueter, copier, révoquer ses
+  propres étiquettes ; révoquer hors de son espace et détruire refusés) ;
+  `start-caps` : `receive` sans `+tag` ne peut rien étiqueter. Mutations
+  vues rouges : `+tag` ignoré par `init`, filtre non confiné, révocation
+  refusée à `RECEIVE`. Essais de l'hôte vus rouges avant le code :
+  `a_receiver_revokes_only_its_own_tag_space`,
+  `a_log_rate_is_granted_at_creation_within_the_kernel_ceiling`.
+
 ## 0.13.0 — 2026-12-16 · « Transmettre, nommer les chemins »
 
 Trois demandes de Pyrite 0.5.0 : A21, A22 et A4. Rien n'est retiré : le
