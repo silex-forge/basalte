@@ -169,3 +169,26 @@ fn the_choice_is_written_on_one_line() {
         "implausible TSC frequency 7 Hz"
     );
 }
+
+/// Le TSC invariant n'est cru que sur une feuille annoncée.
+#[test]
+fn an_invariant_tsc_is_read_only_from_an_announced_leaf() {
+    let cpu = |max: u32, edx: u32| {
+        move |leaf: u32| match leaf {
+            0x8000_0000 => [max, 0, 0, 0],
+            0x8000_0007 => [0, 0, 0, edx],
+            _ => panic!("feuille {leaf:#x} lue"),
+        }
+    };
+    assert!(invariant_tsc_with_cpuid(cpu(0x8000_0008, 1 << 8)));
+    assert!(invariant_tsc_with_cpuid(cpu(0x8000_0007, u32::MAX)));
+    assert!(!invariant_tsc_with_cpuid(cpu(0x8000_0008, !(1 << 8))));
+    // Feuille non annoncée : jamais lue (sa valeur serait celle d'une
+    // autre feuille).
+    let mut read = std::vec::Vec::new();
+    assert!(!invariant_tsc_with_cpuid(|leaf| {
+        read.push(leaf);
+        [0x8000_0006, 0, 0, u32::MAX]
+    }));
+    assert_eq!(read, [0x8000_0000]);
+}

@@ -38,6 +38,15 @@ pub fn tsc_hz_with_cpuid(mut cpuid: impl FnMut(u32) -> [u32; 4]) -> Option<u64> 
     tsc_hz_from_cpuid(max_leaf, (eax, ebx, ecx))
 }
 
+/// Vrai si `CPUID` annonce un TSC invariant (feuille 0x8000_0007, `EDX`
+/// bit 8 : fréquence constante, compté dans tous les états), lu par
+/// `cpuid(feuille)` ; la feuille n'est lue que si 0x8000_0000 l'annonce.
+/// Renseignement publié dans la page de l'horloge (0.15.0).
+pub fn invariant_tsc_with_cpuid(mut cpuid: impl FnMut(u32) -> [u32; 4]) -> bool {
+    let [max_extended, ..] = cpuid(0x8000_0000);
+    max_extended >= 0x8000_0007 && cpuid(0x8000_0007)[3] & (1 << 8) != 0
+}
+
 /// Plus petite fréquence du TSC vraisemblable : 100 MHz (une fenêtre
 /// d'étalonnage de 5 ms compte encore 500 000 cycles).
 pub const MIN_TSC_HZ: u64 = 100_000_000;

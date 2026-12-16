@@ -590,6 +590,15 @@ impl KernelImage {
                 ),
                 false,
             ),
+            Self::ClockProbe => service_image(
+                &[("basalte-drivers", "clock-probe", "clock-probe")],
+                &[],
+                (
+                    "clock-probe",
+                    include_str!("../../user/init/manifests/clock-probe.silex"),
+                ),
+                false,
+            ),
             Self::RateProbe => service_image(
                 &[("basalte-drivers", "rate-probe", "rate-probe")],
                 &[],
@@ -895,6 +904,9 @@ pub enum KernelImage {
     /// `init` et la sonde du débit accordé à un journal (scénario
     /// `log-rate`, 0.14.0).
     RateProbe,
+    /// `init` et la sonde de l'horloge sans appel (scénario `clock-page`,
+    /// 0.15.0).
+    ClockProbe,
     /// Le noyau de `dist` (sans appel de développement), tel quel, avec
     /// l'image de démarrage de `dist` (`build_dist_boot_image`) : ce que
     /// démarre l'archive (scénario `dist-boot`).

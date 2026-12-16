@@ -34,6 +34,7 @@ use basalte_abi::{
 
 mod aspace;
 mod budget;
+mod clock;
 pub mod futex;
 mod interrupt;
 mod ioports;
@@ -630,6 +631,9 @@ pub struct Kernel<M> {
     pub(crate) fast_path: bool,
     /// Dernier identifiant de processus donné (`P_ID`, 0.12.0).
     pub(crate) last_process_id: u64,
+    /// Trame de la page de l'horloge (0.15.0, A24 ; 0 : pas encore posée),
+    /// gardée par le noyau pour toujours.
+    pub(crate) clock_frame: u64,
     /// Fil désigné, par cœur, pour le passage direct qui suit l'appel en
     /// cours (0 : aucun) ; sa référence est tenue ici jusqu'à
     /// [`Kernel::thread_direct`].
@@ -695,6 +699,7 @@ impl<M: Machine> Kernel<M> {
             finish_refusals: 0,
             fast_path: false,
             last_process_id: 0,
+            clock_frame: 0,
             direct: [0; CPUS],
             present: [0; CPUS],
         };

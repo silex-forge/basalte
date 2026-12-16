@@ -26,16 +26,37 @@ fn fail(log: u64, why: &[u8]) -> ! {
     process_exit(1)
 }
 
-/// Lignes acceptées d'affilée jusqu'au premier `Busy`.
-fn flood(log: u64) -> u64 {
+/// Plus longue écriture d'affilée : sous une émulation chargée, une
+/// ligne (série et écran) peut prendre plus que ce que le débit accordé
+/// met à la regarnir, et `Busy` ne venir jamais.
+const FLOOD_MS: u64 = 8_000;
+
+/// Lignes acceptées d'affilée jusqu'au premier `Busy` (vrai) ou jusqu'à
+/// [`FLOOD_MS`] (faux), et millisecondes passées.
+fn flood(log: u64) -> (u64, bool, u64) {
+    let ms = || clock_now(0).unwrap_or(0) / 1_000_000;
+    let start = ms();
     let mut n = 0;
     loop {
+        if ms() - start >= FLOOD_MS {
+            return (n, false, ms() - start);
+        }
         match log_write(log, LINE) {
             Ok(()) => n += 1,
-            Err(Error::Busy) => return n,
+            Err(Error::Busy) => return (n, true, ms() - start),
             Err(_) => fail(log, b"write"),
         }
     }
+}
+
+/// Plus d'octets acceptés en `spent` ms que le défaut n'en permettrait
+/// jamais (sa rafale pleine, plus son débit), et pas plus que le débit
+/// accordé depuis `available` octets.
+fn granted_not_default(lines: u64, spent: u64, available: u64) -> bool {
+    let bytes = lines * COST;
+    let default_most = LOG_BURST_BYTES + (spent + 1) * LOG_BYTES_PER_SECOND / 1000 + COST;
+    let granted_most = available + (spent + 1) * LOG_RATE_MAX / 1000 + COST;
+    bytes > default_most && bytes <= granted_most
 }
 
 fn number(n: u64, out: &mut [u8; 20]) -> &[u8] {
@@ -74,30 +95,23 @@ extern "C" fn basalte_main(word: u64) -> ! {
     let notif = notification_create().unwrap_or_else(|_| fail(log, b"notification"));
     // Rafale : deux secondes de débit accordé (124 lignes à 8 Kio/s),
     // bien au-delà de celle du défaut (31). Écrire prend du temps (chaque
-    // ligne passe aussi à l'écran), qui regarnit le journal : la borne
-    // haute en tient compte, au débit accordé ; au débit du défaut, il
-    // faudrait six secondes d'écriture pour atteindre la borne basse.
-    let ms = || clock_now(0).unwrap_or(0) / 1_000_000;
-    let t0 = ms();
-    let burst = flood(log);
-    let spent = ms() - t0;
+    // ligne passe aussi à l'écran), qui regarnit le journal : les bornes
+    // tiennent compte du temps passé, au débit accordé comme au défaut.
     let default = LOG_BURST_BYTES / COST;
     let granted = 2 * LOG_RATE_MAX / COST;
-    let most = (2 * LOG_RATE_MAX + (spent + 1) * LOG_RATE_MAX / 1000) / COST + 1;
-    let default_most = (LOG_BURST_BYTES + (spent + 1) * LOG_BYTES_PER_SECOND / 1000) / COST + 1;
-    if burst < granted || burst > most || burst <= default_most {
+    let (burst, busy, spent) = flood(log);
+    if !granted_not_default(burst, spent, 2 * LOG_RATE_MAX) || (busy && burst < granted) {
         let mut a = [0; 20];
         say(log, &[b"burst of ", number(burst, &mut a)]);
         fail(log, b"burst is not the granted one");
     }
-    // Une seconde de silence : au moins le débit d'une seconde accordée,
-    // plus que le défaut ne rendrait (sa rafale au plus).
+    // Une seconde de silence : le débit accordé regarnit le journal, plus
+    // que le défaut ne le ferait.
     let _ = wait(notif, clock_now(0).unwrap_or(0) + SECOND);
-    let t1 = ms();
-    let second = flood(log);
-    let spent = ms() - t1;
-    let default_most = (LOG_BURST_BYTES + (spent + 1) * LOG_BYTES_PER_SECOND / 1000) / COST + 1;
-    if second < (LOG_RATE_MAX - COST) / COST || second <= default_most {
+    let (second, busy, spent) = flood(log);
+    if !granted_not_default(second, spent, 2 * LOG_RATE_MAX)
+        || (busy && second < (LOG_RATE_MAX - COST) / COST)
+    {
         let mut a = [0; 20];
         say(log, &[b"refill of ", number(second, &mut a)]);
         fail(log, b"refill is not the granted one");

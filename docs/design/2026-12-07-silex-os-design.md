@@ -629,6 +629,51 @@ laisse son numéro vide.
 | 72 | `debug_write` | pointeur, longueur (≤ 4 096) | — | fonctionnalité `debug-syscalls` | 1.5 |
 | 73 | `interrupt_trigger` | irq, quand (0 aussitôt, 1 au prochain repos du cœur) | — | `MANAGE` ; fonctionnalité `debug-syscalls` | 1.6 |
 
+**Horloge sans appel (A24, 0.15.0).** `clock_now(0)` coûte un appel :
+0,18 µs sous KVM sans KPTI, près de 8 µs sous émulation avec KPTI sans
+PCID (mesures de Pyrite). Le noyau publie donc l'horloge dans une page,
+à la manière du vDSO :
+
+- **Emplacement.** `CLOCK_PAGE` = `USER_END`, la dernière page sous le
+  trou canonique. Elle est hors de ce qu'un processus projette :
+  `memory_map`, `memory_protect` et `memory_unmap` ne l'atteignent pas.
+  Elle se projette à la première lecture (`user_fault`), en lecture
+  seule et jamais exécutable. La raison qui tenait cette page hors des
+  projections (un `sysret` vers l'adresse non canonique suivante) ne
+  vaut que pour du code qui s'y exécute.
+- **Ce qui est payé.** Aucun enregistrement : seules les tables qui y
+  mènent sont débitées au processus, et elles reviennent avec les
+  autres à son démontage. La trame est gardée par le noyau à vie.
+- **Contenu.** Une séquence (paire quand la page est stable), des
+  drapeaux, le TSC à l'entrée du noyau, et les trois mots de la
+  conversion `TscScale` (dans `basalte-abi` depuis 0.15.0).
+  `basalte_abi::clock_read` en tire exactement `clock_now(0)` au même
+  TSC ; `basalte_sys::clock_monotonic` l'emploie. La page est écrite une
+  fois, avant le premier processus ; la séquence est la règle pour un
+  futur réétalonnage.
+- **Repli.** `CLOCK_TSC` dit que la page donne l'horloge. Sans lui, ou
+  si la séquence reste impaire après `CLOCK_TRIES` lectures, la lecture
+  passe par `clock_now(0)`. Le repli ne dépend **pas** de l'invariance
+  du TSC : `clock_now` lit le même TSC, se replier n'améliorerait rien,
+  et l'émulation (TCG), là où l'appel coûte le plus, n'annonce jamais un
+  TSC invariant. `CLOCK_INVARIANT` est publié comme renseignement
+  (`CPUID` 0x8000_0007, `EDX` bit 8).
+- **Sécurité.** Aucune donnée propre à un processus : la même trame est
+  projetée partout, avec une origine et une échelle que `clock_now` et
+  `rdtsc` donnent déjà. `CR4.TSD` reste nul (`basalte_cpufeat::cr4` le
+  construit de rien et l'interdit) : `rdtsc` était déjà permis en
+  anneau 3, la page n'ouvre aucun compteur plus précis. Le poser
+  rendrait la page inutile sans rien fermer que `clock_now` n'ouvre.
+- **Entre cœurs.** Aujourd'hui, le cœur 0 sert seul les fils des
+  processus (`basalte_cap::CPUS`). L'accord entre cœurs repose sur la
+  synchronisation des TSC que le noyau mesure en démarrant les autres
+  (`smp: … tsc skew < …`), comme `clock_now`. Il sera à éprouver quand
+  les fils seront répartis.
+- **Exigence.** Un noyau 0.15.0 ou plus : avant, l'adresse n'est pas
+  projetée et la lire est une faute.
+
+Scénario `clock-page`.
+
 **Échéances** : nanosecondes absolues de `clock_now(Monotonic)` ;
 0 = ne pas attendre (`WouldBlock`), `u64::MAX` = pas d'échéance ; servies
 au premier battement qui les atteint (jamais en avance ; au plus 10 ms de

@@ -29,18 +29,19 @@ pub mod start;
 use core::arch::asm;
 #[cfg(not(feature = "rustc-dep-of-std"))]
 use core::arch::global_asm;
-use core::sync::atomic::AtomicU32;
+use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 pub use basalte_abi::{
     ABI_REVISION, ACCESS_EXECUTE, ACCESS_READ, ACCESS_WRITE, BUFFER_ACCEPT, CACHE_UNCACHED,
-    CACHE_WRITE_COMBINING, CAUSE_EXITED, CAUSE_FAULT, CAUSE_KILLED, DUPLICATE_SET_TAG,
-    EXIT_FAILURE, EXIT_KILLED, EXIT_PANIC, Error, FUTEX_AGAIN, FUTEX_STEP, INFO_NOTIFICATION,
-    INIT_ACPI_TABLES, INIT_BOOT_IMAGE, INIT_DEVICE_ROOT, INIT_DMA_ARENA, INIT_FRAMEBUFFER,
-    INIT_INTERRUPT_ROOT, INIT_IOPORTS_ROOT, INIT_KERNEL_LOG, INIT_LOG_ROOT, INIT_POWER, INIT_SELF,
-    INIT_SMBIOS_TABLES, LOG_BURST_BYTES, LOG_BYTES_PER_SECOND, LOG_LINE_COST, LOG_LINE_MAX,
-    LOG_NAME_MAX, LOG_RATE_MAX, MAX_MAP_PAGES, ObjectType, POWER_OFF, POWER_REBOOT,
-    PROCESS_CREATED, PROCESS_DEAD, PROCESS_DYING, PROCESS_RUNNING, PROCESS_SUPERVISOR, Rights,
-    SERVER_TAG, Syscall, THREAD_SPEC_VERSION, ThreadSpec, USER_END, info_word, message_info,
+    CACHE_WRITE_COMBINING, CAUSE_EXITED, CAUSE_FAULT, CAUSE_KILLED, CLOCK_INVARIANT, CLOCK_PAGE,
+    CLOCK_TSC, CLOCK_WORDS, DUPLICATE_SET_TAG, EXIT_FAILURE, EXIT_KILLED, EXIT_PANIC, Error,
+    FUTEX_AGAIN, FUTEX_STEP, INFO_NOTIFICATION, INIT_ACPI_TABLES, INIT_BOOT_IMAGE,
+    INIT_DEVICE_ROOT, INIT_DMA_ARENA, INIT_FRAMEBUFFER, INIT_INTERRUPT_ROOT, INIT_IOPORTS_ROOT,
+    INIT_KERNEL_LOG, INIT_LOG_ROOT, INIT_POWER, INIT_SELF, INIT_SMBIOS_TABLES, LOG_BURST_BYTES,
+    LOG_BYTES_PER_SECOND, LOG_LINE_COST, LOG_LINE_MAX, LOG_NAME_MAX, LOG_RATE_MAX, MAX_MAP_PAGES,
+    ObjectType, POWER_OFF, POWER_REBOOT, PROCESS_CREATED, PROCESS_DEAD, PROCESS_DYING,
+    PROCESS_RUNNING, PROCESS_SUPERVISOR, Rights, SERVER_TAG, Syscall, THREAD_SPEC_VERSION,
+    ThreadSpec, USER_END, info_word, message_info,
 };
 
 #[cfg(not(feature = "rustc-dep-of-std"))]
@@ -356,6 +357,39 @@ pub fn thread_exit() -> ! {
 /// `clock_now(genre)` : 0 `Monotonic`, 1 `Utc` ; nanosecondes.
 pub fn clock_now(kind: u64) -> Result<u64, Error> {
     syscall(Syscall::ClockNow, [kind, 0, 0, 0, 0, 0]).result()
+}
+
+/// Horloge monotone lue sans appel au noyau (0.15.0, demande A24) : la
+/// page de l'horloge (`CLOCK_PAGE`), projetée en lecture seule par le
+/// noyau à sa première lecture, donne exactement `clock_now(0)` au même
+/// instant (même origine, même conversion du TSC). Si la page ne la donne
+/// pas (`CLOCK_TSC` absent), l'appel `clock_now(0)` ; 0 s'il échoue
+/// aussi. Exige un noyau 0.15.0 ou plus : avant, l'adresse n'est pas
+/// projetée et sa lecture est une faute.
+pub fn clock_monotonic() -> u64 {
+    let page = CLOCK_PAGE as *const AtomicU64;
+    let word = |i: usize| {
+        debug_assert!(i < CLOCK_WORDS);
+        // SAFETY: depuis 0.15.0, le noyau projette dans tout espace la page
+        // de l'horloge en lecture seule, à sa première lecture, et ne la
+        // retire jamais ; `i` < `CLOCK_WORDS` (six mots alignés de la
+        // page). Le noyau seul y écrit (séquence, `basalte_abi::clock_read`).
+        unsafe { (*page.add(i)).load(Ordering::Acquire) }
+    };
+    basalte_abi::clock_read(word, ordered_cycle_counter)
+        .unwrap_or_else(|| clock_now(0).unwrap_or(0))
+}
+
+/// `lfence; rdtsc` : le compteur lu après les chargements qui précèdent,
+/// comme le noyau pour `clock_now`.
+fn ordered_cycle_counter() -> u64 {
+    let (lo, hi): (u32, u32);
+    // SAFETY: `lfence` et `rdtsc` ne touchent que `eax` et `edx` ; le noyau
+    // laisse `rdtsc` à l'anneau 3 (`CR4.TSD` à 0).
+    unsafe {
+        asm!("lfence", "rdtsc", out("eax") lo, out("edx") hi, options(nomem, nostack));
+    }
+    u64::from(hi) << 32 | u64::from(lo)
 }
 
 /// Durée maximale d'un appel à [`spin_delay`], en nanosecondes.

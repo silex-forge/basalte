@@ -3623,6 +3623,26 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
                 "caps: receive without +tag cannot tag a handle",
             ],
         ),
+        {
+            let mut s = driver_scenario(
+                "clock-page",
+                "horloge monotone sans appel au noyau (0.15.0, A24) : le noyau publie l'origine et la conversion du TSC dans une page projetée en lecture seule à la première lecture ; clock-probe la lit par basalte_sys::clock_monotonic, encadrée par deux clock_now à chaque essai, sur quatre fils préemptés qui ne la voient jamais reculer, moins chère que l'appel ; quatre processeurs",
+                KernelImage::ClockProbe,
+                &[
+                    "clock: the page agrees with clock_now over 10000 reads",
+                    "clock: 800000 reads on 4 threads, never backwards",
+                    "clock: read in ",
+                ],
+            );
+            s.expects.insert(
+                0,
+                contains(
+                    "clock: readable without a system call at 0x7ffffffff000 (invariant TSC: ",
+                ),
+            );
+            s.smp = "4";
+            s
+        },
         driver_scenario(
             "log-rate",
             "débit de journal accordé par le manifeste (0.14.0, A23) : rate-probe déclare log:rate=8K ; sa rafale vaut deux secondes à 8 Kio/s (quatre fois celle du défaut), une seconde de silence rend 8 Kio ; au-delà, Busy ; le défaut des autres journaux est vérifié par service-log",
@@ -5110,6 +5130,7 @@ mod tests {
                 "image-outside",
                 "heap-probe",
                 "start-caps",
+                "clock-page",
                 "log-rate",
                 "receive-tag",
                 "spawn",

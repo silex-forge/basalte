@@ -6,6 +6,60 @@
 > variables `SILEX_*` et l'archive `silex-<version>-esp.tar.gz`, devenues
 > `basalte-*`, `BASALTE_*` et `basalte-<version>-esp.tar.gz`.
 
+## 0.15.0 — 2026-12-16 · « L'heure sans appel »
+
+Demande A24 de Pyrite : `Instant::now()` coûtait un appel au noyau
+(`clock_now`), de 0,18 µs sous KVM à près de 8 µs sous émulation avec
+KPTI sans PCID. L'interface s'enrichit, rien n'est retiré.
+
+- **Page de l'horloge** à `CLOCK_PAGE` (`USER_END`, la dernière page sous
+  le trou canonique, hors de ce que `memory_map` projette) : projetée en
+  lecture seule, jamais exécutable, dans chaque processus à sa première
+  lecture (`user_fault`, aucun enregistrement ; tables débitées au
+  processus et rendues à son démontage ; trame gardée par le noyau à
+  vie). Le noyau y écrit au démarrage, avant le premier processus, une
+  séquence, des drapeaux (`CLOCK_TSC`, `CLOCK_INVARIANT`), le TSC de son
+  entrée et la conversion `TscScale` ; il écrit
+  `clock: readable without a system call at 0x7ffffffff000 (invariant
+  TSC: yes|no)`.
+- **`basalte_sys::clock_monotonic`** : `lfence; rdtsc` et la conversion de
+  `basalte_abi::clock_read`, exactement `clock_now(0)` au même instant ;
+  repli sur l'appel sans `CLOCK_TSC` ou si la séquence reste impaire
+  (`CLOCK_TRIES` lectures). Exige un noyau 0.15.0 ou plus.
+- **`TscScale`** passe de `basalte-sched` (qui la réexporte) à
+  `basalte-abi`, pour que chaque processus refasse la conversion du noyau
+  à l'identique. `basalte_tsc::invariant_tsc_with_cpuid` lit l'invariance
+  (feuille 0x8000_0007, seulement si elle est annoncée).
+- **Décisions** (conception) : le repli ne dépend pas de l'invariance du
+  TSC (`clock_now` lit le même TSC, et l'émulation n'annonce jamais un TSC
+  invariant) ; `CR4.TSD` reste nul (`rdtsc` déjà permis en anneau 3, la
+  page n'ajoute qu'une origine et une échelle, les mêmes pour tous, aucune
+  donnée d'un processus) ; entre cœurs, l'accord repose sur la
+  synchronisation des TSC mesurée au démarrage, le cœur 0 servant seul
+  les fils aujourd'hui.
+- **Essais de l'hôte** : lecture identique au calcul du noyau, relecture
+  sur séquence impaire ou changée, jamais un état mêlé avec un écrivain
+  concurrent (Miri), page posée une fois, projetée en lecture seule à la
+  première lecture, refusée en écriture et en exécution, hors de
+  `memory_map`, `memory_protect` et `memory_unmap`, tables rendues à la
+  mort du lecteur et trame jamais ; invariance lue d'une feuille annoncée
+  seulement. Mutations vues rouges : faute de l'horloge ignorée, séquence
+  non relue.
+- **Scénario** (99) : `clock-page`, sur quatre processeurs — accord avec
+  `clock_now` sur 10 000 lectures encadrées, 800 000 lectures sur quatre
+  fils préemptés sans recul, coût mesuré : 34 ns contre 428 ns pour
+  l'appel sous KVM, 130 ns contre 1 039 ns sans KVM ; rouge si le noyau
+  publie une origine décalée.
+- **Scénario `log-rate` corrigé** : sans KVM, avec quatre scénarios à la
+  fois, il dépassait son délai. Une ligne (série et écran) y prenait plus
+  que ce que 8 Kio/s mettent à la regarnir, et `Busy` ne venait jamais.
+  Chaque rafale s'arrête désormais au premier `Busy` ou après 8 s. Les
+  bornes comptent le temps passé : plus d'octets que le défaut n'en
+  permettrait jamais, pas plus que le débit accordé. Le scénario reste
+  rouge si `init` ignore le débit.
+- README, conception et manuel (référence, développeur, administrateur)
+  à jour.
+
 ## 0.14.0 — 2026-12-16 · « Un point de réception qui étiquette, un journal plus rapide »
 
 Proposition d'Ardoise 0.16.0 : son service de fichiers étiquetait ses

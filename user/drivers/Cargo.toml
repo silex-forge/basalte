@@ -54,6 +54,12 @@ test = false
 bench = false
 
 [[bin]]
+name = "clock-probe"
+path = "src/clock.rs"
+test = false
+bench = false
+
+[[bin]]
 name = "rate-probe"
 path = "src/rate.rs"
 test = false

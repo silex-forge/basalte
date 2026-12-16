@@ -282,15 +282,30 @@ fn check(k: &Kernel<TestMachine>, processes: &[&ProcessRef]) {
         // moitié basse, rien d'autre que l'arbre commun en haut.
         assert!(k.user_view_ok(&ProcessRef(p)), "vue utilisateur de {p:#x}");
         // Chaque page présente de la moitié basse est une trame prise (ou
-        // de l'arène), et il y en a autant que de pages projetées.
-        let leaves = lower_leaves(k, p);
+        // de l'arène), et il y en a autant que de pages projetées. La page
+        // de l'horloge (0.15.0) est à part : la trame du noyau, en lecture
+        // seule, jamais exécutable.
+        let clock = basalte_abi::CLOCK_PAGE;
+        if let Some(e) = k.entry(p, clock) {
+            assert_eq!(e & PTE_ADDRESS, k.clock_frame(), "trame de l'horloge");
+            assert_eq!(e & 2, 0, "horloge inscriptible");
+            assert_ne!(e & (1 << 63), 0, "horloge exécutable");
+        }
+        let leaves: Vec<u64> = lower_entries(k, p)
+            .into_iter()
+            .filter(|&(va, _)| va != clock)
+            .map(|(_, e)| e & PTE_ADDRESS)
+            .collect();
         for &f in &leaves {
             assert!(
                 k.machine.is_taken(f) || (ARENA..ARENA + ARENA_PAGES * PAGE).contains(&f),
                 "trame {f:#x} projetée sans être prise"
             );
         }
-        let entries: BTreeMap<u64, u64> = lower_entries(k, p).into_iter().collect();
+        let entries: BTreeMap<u64, u64> = lower_entries(k, p)
+            .into_iter()
+            .filter(|&(va, _)| va != clock)
+            .collect();
         let mut present = 0;
         let mut previous_end = 0;
         let n = k.map_count(p);
@@ -397,13 +412,6 @@ fn page_frame(k: &Kernel<TestMachine>, mem: u64, j: u64) -> Option<u64> {
         }
         _ => Some(k.r(mem + M_BASE) + j * PAGE),
     }
-}
-
-fn lower_leaves(k: &Kernel<TestMachine>, p: u64) -> Vec<u64> {
-    lower_entries(k, p)
-        .into_iter()
-        .map(|(_, e)| e & PTE_ADDRESS)
-        .collect()
 }
 
 /// Adresse et entrée de chaque page présente de la moitié basse de `p`.
@@ -7139,6 +7147,7 @@ fn interleave_seeds(seeds: &[u64], steps: usize, crowd: bool) -> Exercised {
     all
 }
 
+mod clock;
 mod fastpath;
 mod interrupts;
 mod ioports;

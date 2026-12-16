@@ -709,5 +709,11 @@ impl IndexClamp for Arithmetic {
     }
 }
 
+mod clock;
+pub use clock::{
+    CLOCK_FLAGS, CLOCK_INVARIANT, CLOCK_PAGE, CLOCK_SCALE, CLOCK_SEQUENCE, CLOCK_START_TSC,
+    CLOCK_TRIES, CLOCK_TSC, CLOCK_WORDS, TscScale, clock_read, clock_words,
+};
+
 #[cfg(test)]
 mod tests;

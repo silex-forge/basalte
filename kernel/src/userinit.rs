@@ -75,6 +75,27 @@ const RDRAND_TRIES: usize = 10;
 
 const _: () = assert!(size_of::<TrapFrame>() as u64 == basalte_cap::THREAD_FRAME_BYTES);
 
+/// Page de l'horloge (0.15.0, A24) : une trame gardée pour toujours où
+/// le noyau publie l'origine et la conversion de `clock_now(0)`, lisible
+/// par chaque processus à `CLOCK_PAGE` sans appel ; avant le premier
+/// processus. `CR4.TSD` reste nul (`basalte_cpufeat::cr4`) : `rdtsc` est
+/// déjà permis en anneau 3, la page n'y ajoute qu'une origine et une
+/// échelle, les mêmes pour tous.
+fn install_clock(k: &mut Kernel<objects::KernelMachine>, start_tsc: u64, tsc_hz: u64) {
+    let frame = crate::frames::alloc_zeroed(0).unwrap_or_else(|| panic!("clock: no frame"));
+    let invariant = basalte_tsc::invariant_tsc_with_cpuid(|leaf| {
+        let r = crate::cpu::cpuid(leaf);
+        [r.eax, r.ebx, r.ecx, r.edx]
+    });
+    k.install_clock(frame.as_u64(), start_tsc, tsc_hz, invariant)
+        .unwrap_or_else(|e| panic!("clock: page not installed ({e:?})"));
+    println!(
+        "clock: readable without a system call at {:#x} (invariant TSC: {})",
+        basalte_abi::CLOCK_PAGE,
+        if invariant { "yes" } else { "no" }
+    );
+}
+
 /// Charge `init`, écrit `user: init entered at <n> ms` (TSC depuis
 /// `start_tsc`, l'entrée du noyau), le lance et rend sa fin. Après
 /// `entry::init` et `objects::init` ; interruptions permises ou non.
@@ -98,6 +119,7 @@ pub fn run(start_tsc: u64, tsc_hz: u64) -> Exit {
         .unwrap_or_else(|| panic!("init: image too large ({} bytes)", pie.span()));
     let mut guard = objects::KERNEL.lock();
     let k = guard.as_mut().expect("init: kernel not initialised");
+    install_clock(k, start_tsc, tsc_hz);
     let root = k.root();
     for segment in pie.segments() {
         load_segment(k, &root, &pie, &segment, layout.base);

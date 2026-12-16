@@ -404,3 +404,116 @@ fn a_thread_spec_is_read_from_eight_little_endian_words() {
         }
     );
 }
+
+/// A24 (0.15.0) : la page de l'horloge donne exactement ce que calcule le
+/// noyau (`TscScale::ns` depuis l'origine), rien sans `CLOCK_TSC`.
+#[test]
+fn the_clock_page_reads_what_the_kernel_computes() {
+    let hz = 2_400_000_000;
+    let page = clock_words(2, 1_000, hz, true);
+    assert_eq!(page[1], CLOCK_TSC | CLOCK_INVARIANT);
+    for now in [1_000, 1_001, 2_400_001_000, u64::MAX] {
+        assert_eq!(
+            clock_read(|i| page[i], || now),
+            Some(TscScale::new(hz).ns(now - 1_000)),
+            "{now}"
+        );
+    }
+    // Un TSC sous l'origine ne fait pas reculer : zéro.
+    assert_eq!(clock_read(|i| page[i], || 999), Some(0));
+    assert_eq!(clock_words(2, 1_000, hz, false)[1], CLOCK_TSC);
+    // Sans fréquence : la page ne donne rien, l'appel prend le relais.
+    let none = clock_words(2, 1_000, 0, true);
+    assert_eq!(none[1] & CLOCK_TSC, 0);
+    assert_eq!(clock_read(|i| none[i], || 5_000), None);
+    // La page du noyau qui n'a rien publié (nulle) : rien.
+    assert_eq!(clock_read(|_| 0, || 5_000), None);
+}
+
+/// Une écriture en cours (séquence impaire) ou finie pendant la lecture
+/// (séquence changée) fait relire ; jamais de mélange de deux états.
+/// Toujours impaire : `None` après `CLOCK_TRIES` lectures, pas de boucle
+/// sans fin.
+#[test]
+fn the_clock_page_is_read_consistently() {
+    use core::cell::Cell;
+    let old = clock_words(2, 0, 1_000_000_000, false);
+    let new = clock_words(4, 500, 2_000_000_000, false);
+    // Première lecture : séquence 2, puis le noyau écrit (4) avant la
+    // relecture de la séquence ; la seconde voit `new` en entier.
+    let reads = Cell::new(0);
+    let got = clock_read(
+        |i| {
+            let n = reads.get();
+            reads.set(n + 1);
+            // Les six premiers mots viennent de `old`, le septième (la
+            // séquence relue) et la suite de `new`.
+            if n < CLOCK_WORDS { old[i] } else { new[i] }
+        },
+        || 10_500,
+    );
+    assert_eq!(got, Some(5_000));
+    let odd = Cell::new(0);
+    assert_eq!(
+        clock_read(
+            |i| {
+                odd.set(odd.get() + 1);
+                if i == 0 { 3 } else { old[i] }
+            },
+            || 1
+        ),
+        None
+    );
+    assert_eq!(odd.get(), CLOCK_TRIES);
+}
+
+/// Un écrivain qui republie sans cesse, un lecteur sur un autre fil : la
+/// valeur lue est toujours celle d'un état entier (ici, `ns` égal à
+/// l'origine choisie : le TSC lu vaut le double de l'origine, à 1 GHz).
+#[test]
+fn a_concurrent_writer_never_shows_a_torn_page() {
+    use core::cell::Cell;
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+    let page: [AtomicU64; CLOCK_WORDS] = core::array::from_fn(|_| AtomicU64::new(0));
+    let start = |n: u64| 1_000 + n;
+    for (w, v) in page
+        .iter()
+        .zip(clock_words(0, start(0), 1_000_000_000, false))
+    {
+        w.store(v, Ordering::Relaxed);
+    }
+    let done = AtomicBool::new(false);
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            for n in 1..200u64 {
+                let seq = page[0].load(Ordering::Relaxed);
+                page[0].store(seq + 1, Ordering::Release);
+                core::sync::atomic::fence(Ordering::Release);
+                let words = clock_words(seq + 2, start(n), 1_000_000_000, false);
+                for (w, v) in page.iter().zip(words).skip(1) {
+                    w.store(v, Ordering::Release);
+                }
+                page[0].store(seq + 2, Ordering::Release);
+            }
+            done.store(true, Ordering::Release);
+        });
+        let mut seen = 0;
+        while !done.load(Ordering::Acquire) || seen == 0 {
+            let origin = Cell::new(0);
+            let got = clock_read(
+                |i| {
+                    let v = page[i].load(Ordering::Acquire);
+                    if i == 2 {
+                        origin.set(v);
+                    }
+                    v
+                },
+                || 2 * origin.get(),
+            );
+            if let Some(ns) = got {
+                assert_eq!(ns, origin.get());
+                seen += 1;
+            }
+        }
+    });
+}

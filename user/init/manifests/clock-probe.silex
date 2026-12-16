@@ -1,0 +1,12 @@
+# Scénario `clock-page` (0.15.0, A24) : `clock-probe` lit l'horloge
+# dans la page que le noyau projette en lecture seule, sans appel, et la
+# compare à `clock_now`.
+[system]
+reserve = 1M
+
+[clock-probe]
+source = boot:clock-probe
+quota = 1M
+priority = service
+restart = never
+role = check

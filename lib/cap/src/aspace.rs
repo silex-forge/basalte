@@ -78,7 +78,7 @@ impl<M: Machine> Kernel<M> {
 
     /// Comme [`Kernel::leaf_slot`], les tables manquantes prises et
     /// débitées à `p`.
-    fn ensure_leaf_slot(&mut self, p: u64, va: u64) -> Result<u64, Error> {
+    pub(crate) fn ensure_leaf_slot(&mut self, p: u64, va: u64) -> Result<u64, Error> {
         let root = self.r(p + P_ASPACE);
         let mut table = root;
         for level in [4, 3, 2] {
@@ -243,7 +243,9 @@ impl<M: Machine> Kernel<M> {
     /// d'une projection d'une mémoire anonyme (ou d'une fenêtre) dont
     /// l'accès le permet est prise (trame de la mémoire, mise à zéro à sa
     /// première prise, tables manquantes débitées à `p`) et projetée avec
-    /// l'accès de la projection. Hors de toute projection : `BadAddress` ;
+    /// l'accès de la projection. La page de l'horloge (`CLOCK_PAGE`, 0.15.0)
+    /// se projette en lecture seule à sa première lecture
+    /// ([`Kernel::install_clock`]). Hors de toute projection : `BadAddress` ;
     /// accès refusé ou page déjà présente (violation de droits) :
     /// `AccessDenied` ; sans quota pour une table : `QuotaExceeded`. Le
     /// répartiteur fait mourir le processus sur toute erreur.
@@ -256,6 +258,12 @@ impl<M: Machine> Kernel<M> {
     /// l'autre PCID.
     pub fn user_fault(&mut self, p: &ProcessRef, va: u64, access: u64) -> Result<(), Error> {
         let p = self.live(p)?;
+        if self.r(p + P_ASPACE) != 0
+            && va & !(PAGE - 1) == basalte_abi::CLOCK_PAGE
+            && self.clock_frame != 0
+        {
+            return self.clock_fault(p, access);
+        }
         if self.r(p + P_ASPACE) == 0 || !(USER_START..USER_END).contains(&va) {
             return Err(Error::BadAddress);
         }
