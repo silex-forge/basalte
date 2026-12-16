@@ -53,6 +53,18 @@ path = "src/smbios.rs"
 test = false
 bench = false
 
+[[bin]]
+name = "spawner"
+path = "src/spawner.rs"
+test = false
+bench = false
+
+[[bin]]
+name = "spawned"
+path = "src/spawned.rs"
+test = false
+bench = false
+
 [features]
 # `power-probe` demande le redémarrage au lieu de l'arrêt.
 power-reboot = []
@@ -60,5 +72,6 @@ power-reboot = []
 [dependencies]
 basalte-acpi = { path = "../../lib/acpi" }
 # `alloc` : le tas de processus qu'éprouve `heap-probe` ; `start` : le bloc
-# de départ que lit `caps-probe`.
-basalte-sys = { path = "../sys", features = ["alloc", "start"] }
+# de départ que lit `caps-probe` ; `spawn` : le chargeur de `spawner`.
+basalte-bootimg = { path = "../../lib/bootimg" }
+basalte-sys = { path = "../sys", features = ["alloc", "start", "spawn"] }

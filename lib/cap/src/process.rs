@@ -69,7 +69,17 @@ const ENTRIES: u64 = 512;
 
 impl<M: Machine> Kernel<M> {
     pub(crate) fn state(&self, p: u64) -> u64 {
-        self.r(p + P_STATE)
+        self.r(p + P_STATE) & 0xFF
+    }
+
+    /// `p` passe à l'état `state`, son identifiant gardé.
+    pub(crate) fn set_state(&mut self, p: u64, state: u64) {
+        self.w(p + P_STATE, self.r(p + P_STATE) & !0xFF | state);
+    }
+
+    /// Identifiant du processus `p` (0.12.0).
+    pub(crate) fn process_id(&self, p: u64) -> u64 {
+        self.r(p + P_STATE) >> 8
     }
 
     /// `p` devient l'enfant `c` de l'arbre (en tête de ses enfants).
@@ -125,7 +135,7 @@ impl<M: Machine> Kernel<M> {
         if self.kind(p) == KIND_ROOT || self.state(p) >= PROCESS_DYING {
             return false;
         }
-        self.w(p + P_STATE, PROCESS_DYING);
+        self.set_state(p, PROCESS_DYING);
         let owner = self.r(p + OWNER);
         self.w(owner + P_ENDING, self.r(owner + P_ENDING) + 1);
         self.w(p + P_CAUSE, cause);
@@ -486,7 +496,7 @@ impl<M: Machine> Kernel<M> {
     /// notification de fin est signalée (un superviseur qui relance
     /// aussitôt trouve son quota).
     fn become_dead(&mut self, p: u64) {
-        self.w(p + P_STATE, PROCESS_DEAD);
+        self.set_state(p, PROCESS_DEAD);
         self.shed(p);
         let n = self.r(p + P_END_NOTIF);
         if n != 0 {
@@ -592,7 +602,7 @@ impl<M: Machine> Kernel<M> {
             PROCESS_RUNNING if self.r(p + P_REAP_CURSOR) != 0 => self.r(p + P_REAP_CURSOR),
             _ => return Err(Error::BadState),
         };
-        self.w(p + P_STATE, PROCESS_RUNNING);
+        self.set_state(p, PROCESS_RUNNING);
         let mut left = START_STEP;
         while t != 0 && left > 0 {
             let next = self.r(t + T_PROC_NEXT);
@@ -680,6 +690,7 @@ impl<M: Machine> Kernel<M> {
             cpu_cycles: self.r(p + P_CPU),
             budget_waits: self.r(p + P_BUDGET_WAITS),
             fault_rip: self.r(p + P_FAULT_RIP),
+            id: self.process_id(p),
         })
     }
 }

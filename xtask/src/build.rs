@@ -590,6 +590,18 @@ impl KernelImage {
                 ),
                 false,
             ),
+            Self::Spawn => service_image(
+                &[
+                    ("basalte-drivers", "spawner", "spawner"),
+                    ("basalte-drivers", "spawned", "spawned"),
+                ],
+                &[],
+                (
+                    "spawn",
+                    include_str!("../../user/init/manifests/spawn.silex"),
+                ),
+                false,
+            ),
             Self::ServiceLog => service_image(
                 &[("basalte-drivers", "log-probe", "log-probe")],
                 &[],
@@ -856,6 +868,9 @@ pub enum KernelImage {
     HeapProbe,
     /// `init` et la sonde du bloc de départ (scénario `start-caps`).
     CapsProbe,
+    /// `init`, le lanceur `spawner` et son enfant `spawned` (scénario
+    /// `spawn`, 0.12.0).
+    Spawn,
     /// Le noyau de `dist` (sans appel de développement), tel quel, avec
     /// l'image de démarrage de `dist` (`build_dist_boot_image`) : ce que
     /// démarre l'archive (scénario `dist-boot`).

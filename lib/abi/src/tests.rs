@@ -29,6 +29,7 @@ fn system_call_numbers_are_the_frozen_table() {
         (29, "thread_set_tls"),
         (30, "thread_exit"),
         (31, "thread_yield"),
+        (32, "thread_set_fault_handler"),
         (40, "endpoint_create"),
         (41, "endpoint_revoke"),
         (42, "call"),
@@ -73,7 +74,7 @@ fn system_call_numbers_are_the_frozen_table() {
     assert_eq!(Syscall::from_number(u64::MAX), None);
     // Les appels de développement restent séparés.
     let development = Syscall::ALL.iter().filter(|c| c.development_only()).count();
-    assert_eq!((Syscall::ALL.len() - development, development), (48, 2));
+    assert_eq!((Syscall::ALL.len() - development, development), (49, 2));
 }
 
 #[test]

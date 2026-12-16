@@ -21,5 +21,5 @@ bench = false
 basalte-bootimg = { path = "../../lib/bootimg" }
 basalte-elf = { path = "../../lib/elf" }
 basalte-manifest = { path = "../../lib/manifest" }
-basalte-sys = { path = "../sys" }
+basalte-sys = { path = "../sys", features = ["spawn"] }
 basalte-uspace = { path = "../../lib/uspace" }

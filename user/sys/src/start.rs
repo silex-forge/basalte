@@ -41,3 +41,32 @@ pub unsafe fn start_block(word: u64) -> Result<StartBlock, StartError> {
     let bytes = unsafe { core::slice::from_raw_parts(address as *const u8, START_BYTES) };
     StartBlock::read(bytes)
 }
+
+pub use basalte_manifest::launch::{Launch, LaunchError, launch_block_address};
+
+/// Bloc de lancement du programme (0.12.0) : arguments, environnement,
+/// dossier courant, poignées nommées. [`Launch::EMPTY`] si le lanceur
+/// n'en a pas posé (service d'`init`).
+///
+/// # Safety
+///
+/// Comme [`start_block`] : `word` est le mot de départ reçu par
+/// `basalte_main`, et le lanceur (`init` ou `basalte_sys::spawn`) a projeté
+/// le bloc de départ et, si sa marque le dit, le bloc de lancement, en
+/// lecture seule pour toute la vie du processus.
+pub unsafe fn launch_block(word: u64) -> Result<Launch<'static>, LaunchError> {
+    let messages = StartWord::decode(word).messages;
+    // SAFETY: page entière du bloc de départ, par le contrat ; la marque
+    // est dans cette page.
+    let page =
+        unsafe { core::slice::from_raw_parts(start_block_address(messages) as *const u8, 4096) };
+    let Some(len) = basalte_manifest::launch::read_mark(page)? else {
+        return Ok(Launch::EMPTY);
+    };
+    // SAFETY: le lanceur a projeté au moins `len` octets (bornés par
+    // `MAX_LAUNCH_BYTES`) à cette adresse, en lecture seule, pour toute la
+    // vie du processus ; `read` valide les octets.
+    let bytes =
+        unsafe { core::slice::from_raw_parts(launch_block_address(messages) as *const u8, len) };
+    Launch::read(bytes)
+}

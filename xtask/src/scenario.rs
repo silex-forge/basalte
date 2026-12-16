@@ -3622,6 +3622,19 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
                 "caps: nothing beyond the list, no handle for an undeclared capability",
             ],
         ),
+        driver_scenario(
+            "spawn",
+            "lancer depuis un processus (0.12.0) : un service qui ne tient que l'image de démarrage lance un enfant sur son propre quota avec basalte_sys::spawn ; l'enfant reçoit arguments, environnement, dossier et une poignée nommée, lit son identifiant au noyau (le parent le retrouve) et le nombre de cœurs sans capacité ; un enfant déborde de sa pile et l'apprend lui-même par son relais de faute ; un enfant meurt d'une faute que le parent lit (cause, adresse, instruction) ; une poignée que le lanceur n'a pas et un quota au-delà du sien sont refusés ; le quota revient",
+            KernelImage::Spawn,
+            &[
+                "spawned: args spawned|args|un|deux trois, env SILEX=1 LANG=fr, cwd /data, handle note; cpu count and own id read without capability",
+                "spawner: child got its arguments, environment, directory and named handle; its id came from the kernel",
+                "spawned: thread 'main' has overflowed its stack (fault in the guard page, reported to the process itself)",
+                "spawner: child fault seen by its parent (page fault at 0x10, instruction in its image)",
+                "spawner: a handle it does not hold and a quota beyond its own refused",
+                "spawner: quota back after its children",
+            ],
+        ),
         Scenario {
             name: "service-log",
             purpose: "noyau de dist, sans appel de développement : init et un service écrivent leurs lignes par un journal de service (capacité log du manifeste), sous leur nom, au journal du noyau et à l'écran tant qu'aucun service ne l'a pris ; une ligne ne peut pas en imiter une autre, le débit est borné et les lignes refusées sont comptées",
@@ -5076,6 +5089,7 @@ mod tests {
                 "image-outside",
                 "heap-probe",
                 "start-caps",
+                "spawn",
                 "service-log",
                 "power-off",
                 "power-off-stuck",

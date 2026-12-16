@@ -7142,6 +7142,7 @@ fn interleave_seeds(seeds: &[u64], steps: usize, crowd: bool) -> Exercised {
 mod fastpath;
 mod interrupts;
 mod ioports;
+mod launch;
 mod lend;
 mod log;
 mod messages;

@@ -8,7 +8,13 @@ rust-version.workspace = true
 description = "Lecture d'exécutables ELF64 (no_std), utilisée par le chargeur UEFI"
 publish = false
 
+[features]
+# Dépendance de `std` (exigence A8 de Pyrite, 0.12.0 pour le chargeur de
+# `basalte-sys::spawn`).
+rustc-dep-of-std = ["dep:core", "basalte-arch/rustc-dep-of-std"]
+
 [dependencies]
+core = { version = "1.0.0", optional = true, package = "rustc-std-workspace-core" }
 # Constantes de la machine (`PAGE_SIZE`…) : bibliothèque de l'espace de travail.
 basalte-arch = { path = "../arch" }
 

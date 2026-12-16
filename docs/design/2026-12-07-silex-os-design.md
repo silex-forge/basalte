@@ -383,6 +383,26 @@ de la source d'une fenêtre) est mourant ou mort est refusée par
 `PeerClosed` — projection, tampon de messages, dérivation, double,
 `process_grant`, envoi dans un message, adresse physique. La décrire, la
 fermer et retirer ses projections restent permis.
+
+**Restitution progressive au quota (0.12.0, constat A20 de Pyrite).** La
+mémoire d'un objet détruit ne revient pas au compte à l'instant de la
+destruction. Une `Memory` anonyme morte entre dans la liste de travail du
+cœur ; chaque pas du démontage rend une page (remise à zéro et, si elle
+était scellée, inscriptible de nouveau). Le cœur sert
+`REAP_STEP` = 64 unités par battement de 10 ms quand il a des fils à
+élire, sans borne quand il se repose. Le compte n'est remboursé qu'à la
+fin d'une mémoire : ses pages et ses nœuds d'un coup, avec son
+enregistrement. Un processus qui crée et détruit vite (200 fils de
+264 Kio, pile et bloc local, en rafale) peut donc voir `QuotaExceeded` un
+moment alors que sa consommation vivante est faible : jusqu'à environ
+6 400 pages, soit 25 Mio, sont rendues par seconde sur un cœur occupé.
+Rendre au quota avant que les trames soient libres ferait promettre au
+compte plus de mémoire physique que sa limite, et rendre tout d'un coup
+sous le verrou du noyau casserait la borne du travail par appel : la
+restitution reste progressive. À un programme de s'y prendre : garder
+la projection d'un fil fini pour le suivant (ce que fait `std` de
+Pyrite), ou attendre et recommencer sur `QuotaExceeded` ; `process_status`
+dit le débité courant.
 Le quota, le budget, la bande et le masque d'un processus se fixent avant
 son démarrage et ne changent plus : un nouveau réglage vaut au lancement
 suivant. La bande « noyau » (0) est réservée à `init` et à ce qu'il y
@@ -583,6 +603,7 @@ laisse son numéro vide.
 | 29 | `thread_set_tls` | base | — | — | 1.5 |
 | 30 | `thread_exit` | — | (ne revient pas) | — | 1.5 |
 | 31 | `thread_yield` | — | — | — | 1.5 |
+| 32 | `thread_set_fault_handler` | entrée, pile (0, 0 : retiré) | — | fil courant ; adresses utilisateur, pile ≥ 16 ; pris une fois (0.12.0) | 4.4 |
 | 40 | `endpoint_create` | — | `rdi` h | — | 1.4 |
 | 41 | `endpoint_revoke` | ep, masque, valeur | `rdi` nombre fermé ; `rsi` = 1 : à reprendre (64 cases par appel) | `MANAGE` | 1.6 |
 | 42 | `call` | ep, info, mr0, mr1, mr2, mr3 | `rsi` info ; `rdx`, `r10`, `r8`, `r9` mr0–mr3 | `SEND` | 1.6 |
@@ -714,6 +735,46 @@ réservé ; la version 1 désigne cette disposition.
   `#[panic_handler]` : `std` a les siens. `cargo xtask std-dep` (étape
   `std-dep` de la porte) le vérifie en construisant ces crates comme le
   fait `std`.
+  Lancer un programme depuis un processus (0.12.0, pour
+  `std::process::Command`) : le noyau offrait déjà tout à n'importe quel
+  processus (`process_create` sur son propre quota, `memory_create` vers
+  le compte de l'enfant, `memory_map` chez lui, `thread_create`,
+  `process_grant` de ses seules poignées, `process_start`) ; ce qui
+  manquait était un chargeur réutilisable. `basalte_sys::spawn`
+  (fonctionnalité `spawn`) est celui d'`init`, rendu commun : image
+  placée au hasard, segments, bloc des variables locales, relro, pile,
+  tampon de messages, bloc de départ, **bloc de lancement** (arguments,
+  environnement, dossier courant, poignées nommées ;
+  `basalte-manifest::launch`, bornes et validation de tout ce qui est
+  lu), fil initial, démarrage. L'enfant ne reçoit que les poignées que le
+  lanceur nomme, aux droits qu'il choisit ; son quota est pris sur celui
+  du lanceur et lui revient à sa fin. Son **identifiant**, lui, vient du
+  noyau (`process_status`, page `PROCESS_STATUS_ID` : croissant, jamais
+  nul ni réutilisé), qu'il lit par sa poignée sur lui-même : un lanceur
+  ne peut pas le forger. Une variable d'environnement ne porte aucune
+  autorité.
+  **Tuyaux** : aucun objet de plus. Un tuyau est un anneau d'octets dans
+  une `Memory` partagée (payée par l'écrivain) et une `Notification` par
+  sens d'attente (« données » signalée par l'écrivain, « place » par le
+  lecteur), données à l'enfant comme poignées nommées (`stdin`,
+  `stdout`, `stderr`). Fin de fichier : l'écrivain qui ferme pose un
+  drapeau dans l'en-tête de l'anneau et signale ; s'il meurt sans fermer,
+  le parent qui lit la sortie d'un enfant prend pour notification de fin
+  de l'enfant (`process_create`) la notification « données » du tuyau,
+  avec un autre bit : il apprend la fin dans la même attente. Un enfant
+  qui lit l'entrée d'un parent mort voit `PeerClosed` à son prochain
+  usage neuf de la mémoire de l'anneau (règle du prêteur, 0.10.2), ou
+  meurt avec lui si le parent est superviseur.
+  **Faute vue par le processus (A19)** : `thread_set_fault_handler(entrée,
+  pile)` (appel 32) fait reprendre une fois le fil fautif à `entrée` sur
+  sa pile de secours, la faute en arguments (adresse, instruction,
+  vecteur, code d'erreur), au lieu de tuer le processus ; une faute dans
+  le relais le tue comme avant. `std` y reconnaît la page de garde d'une
+  pile et écrit « has overflowed its stack ». Le parent, lui, lit la
+  faute par `process_status` (cause `FAULT`, vecteur ; page
+  `PROCESS_STATUS_FAULT` : adresse et instruction). Le nombre de cœurs qui
+  servent des fils se lit sans capacité (`system_info`, page `SYSTEM_INFO_CPUS`,
+  A18).
 - **Bibliothèque standard** (`std`, étape 4) : cible `x86_64-unknown-silex`,
   posée sur `rt` ; réseau en `Unsupported` jusqu'à l'étape 7.
 - **Espace de noms par processus** : une table préfixe → capacité,

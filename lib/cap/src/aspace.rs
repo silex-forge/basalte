@@ -38,6 +38,9 @@ pub struct Status {
     /// Adresse de l'instruction qui a fauté (0 sans faute) : rendue par
     /// le mode `PROCESS_STATUS_FAULT` de l'appel.
     pub fault_rip: u64,
+    /// Identifiant du processus (0.12.0) : rendu par le mode
+    /// `PROCESS_STATUS_ID`.
+    pub id: u64,
 }
 
 /// Indice, dans la table de niveau `level` (4 = racine), de l'entrée qui

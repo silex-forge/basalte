@@ -23,18 +23,17 @@ use basalte_manifest::{
     Cap, EXIT_DEFINITIVE, MAX_CAPS, MAX_SERVICES, Manifest, Quota, Restart, RestartWindow, Service,
     StartWord,
 };
+use basalte_sys::spawn::{Loader, SCRATCH_STUCK, give, unmap_all};
 use basalte_sys::{
-    ACCESS_EXECUTE, ACCESS_READ, ACCESS_WRITE, BUFFER_ACCEPT, CAUSE_EXITED, CAUSE_FAULT,
-    DUPLICATE_SET_TAG, EXIT_FAILURE, Error, INIT_BOOT_IMAGE, INIT_DEVICE_ROOT, INIT_FRAMEBUFFER,
-    INIT_INTERRUPT_ROOT, INIT_IOPORTS_ROOT, INIT_LOG_ROOT, INIT_SELF, INIT_SMBIOS_TABLES,
-    LOG_LINE_MAX, MAX_MAP_PAGES, PROCESS_DEAD, Rights, THREAD_SPEC_VERSION, ThreadSpec, clock_now,
-    cycle_counter, debug_write, endpoint_create, handle_close, handle_duplicate, handle_info,
-    hardware_random, interrupt_create_line, ioports_derive, log_create, log_write,
-    memory_create_for, memory_map, memory_unmap, notification_create, object_destroy,
-    process_create, process_exit, process_fault, process_grant, process_set_budget, process_start,
-    process_status, thread_create, wait,
+    ACCESS_READ, BUFFER_ACCEPT, CAUSE_EXITED, CAUSE_FAULT, DUPLICATE_SET_TAG, EXIT_FAILURE, Error,
+    INIT_BOOT_IMAGE, INIT_DEVICE_ROOT, INIT_FRAMEBUFFER, INIT_INTERRUPT_ROOT, INIT_IOPORTS_ROOT,
+    INIT_LOG_ROOT, INIT_SELF, INIT_SMBIOS_TABLES, LOG_LINE_MAX, MAX_MAP_PAGES, PROCESS_DEAD,
+    Rights, THREAD_SPEC_VERSION, ThreadSpec, clock_now, cycle_counter, debug_write,
+    endpoint_create, handle_close, handle_duplicate, handle_info, hardware_random,
+    interrupt_create_line, ioports_derive, log_create, log_write, memory_map, notification_create,
+    object_destroy, process_create, process_exit, process_fault, process_grant, process_set_budget,
+    process_start, process_status, thread_create, wait,
 };
-use basalte_uspace::{INIT_STACK_PAGES, init_layout};
 
 const PAGE: u64 = 4096;
 /// Projection de l'image de démarrage dans l'espace d'`init`.
@@ -48,7 +47,6 @@ const FRAMEBUFFER: u64 = INIT_FRAMEBUFFER as u64;
 /// Première et dernière capacités de départ qu'`init` peut fermer (V2).
 const FIRST_START_CAP: u64 = INIT_DEVICE_ROOT as u64;
 const LAST_START_CAP: u64 = INIT_SMBIOS_TABLES as u64;
-const RW: u64 = ACCESS_READ | ACCESS_WRITE;
 
 /// Raison d'un échec, écrite telle quelle.
 type Why = &'static [u8];
@@ -464,6 +462,11 @@ impl Init {
         )
         .map_err(|_| b"process".as_slice())?;
         let built = self.build(i, s, &pie, child);
+        // Fenêtre restée projetée : plus aucun lancement ne pourrait
+        // passer par elle.
+        if built == Err(SCRATCH_STUCK) {
+            stop(SCRATCH_STUCK);
+        }
         if built.is_err() {
             let _ = handle_close(child);
         }
@@ -479,35 +482,11 @@ impl Init {
         if let Some((time, period)) = s.budget {
             process_set_budget(child, time, period).map_err(|_| b"budget".as_slice())?;
         }
-        // Bloc des variables locales du fil initial (0.11.0) : une page de
-        // garde après l'image, puis ses pages.
-        let tls_pages = pie.tls().map_or(0, |t| t.block_size().div_ceil(PAGE));
-        let tls_room = if tls_pages > 0 {
-            (1 + tls_pages) * PAGE
-        } else {
-            0
-        };
-        let layout =
-            init_layout(random(), random(), pie.span() + tls_room).ok_or(b"span".as_slice())?;
-        for seg in pie.segments() {
-            load_segment(child, pie, &seg, layout.base)?;
-        }
-        let fs_base = if tls_pages > 0 {
-            load_tls(child, pie, tls_pages, layout.base)?
-        } else {
-            0
-        };
-        if let Some((start, end)) = pie.relro() {
-            // Règle de glibc (`_dl_protect_relro`), comme le noyau pour
-            // `init` : début et fin arrondis à la page inférieure.
-            let (from, to) = (start & !(PAGE - 1), end & !(PAGE - 1));
-            if to > from && !protect_read(child, layout.base + from, (to - from) / PAGE) {
-                return Err(b"relro");
-            }
-        }
-        let bottom = layout.stack_top - INIT_STACK_PAGES * PAGE;
-        let stack = give(child, INIT_STACK_PAGES, bottom)?;
-        let _ = handle_close(stack);
+        // Image, variables locales du fil initial, relro et pile : le
+        // chargeur commun (`basalte_sys::spawn`, 0.12.0).
+        let mut loader = loader();
+        let loaded = loader.load(child, pie, [random(), random()])?;
+        let (layout, fs_base) = (loaded.layout, loaded.fs_base);
         // Bloc de départ : écrit par `init`, lu seulement par le service.
         // Il liste les capacités telles qu'elles viennent d'être données :
         // le service y lit ses poignées au lieu de supposer leur ordre.
@@ -519,7 +498,7 @@ impl Init {
             .flatten();
         let block = StartBlock::with_grants(framebuffer, grants.into_iter().take(count))
             .ok_or(b"start block grants".as_slice())?;
-        give_read_only(child, start_block_address(layout.messages()), |page| {
+        loader.give_read_only(child, start_block_address(layout.messages()), 1, |page| {
             block.write(page).map(|_| ())
         })?;
         let messages = give(child, 1, layout.messages())?;
@@ -784,152 +763,10 @@ fn decimal(mut n: u64, digits: &mut [u8; 20]) -> &[u8] {
     }
 }
 
-/// `Memory` neuve (à zéro) de `pages` pages au compte de `child`,
-/// projetée chez lui à `va` en lecture et écriture. Rend la poignée
-/// d'`init`, à fermer.
-fn give(child: u64, pages: u64, va: u64) -> Result<u64, Why> {
-    let mem = memory_create_for(pages, child).map_err(|_| b"memory".as_slice())?;
-    if memory_map(child, mem, va, 0, pages, RW).is_err() {
-        let _ = handle_close(mem);
-        return Err(b"map");
-    }
-    Ok(mem)
-}
-
-/// Page au compte de `child`, écrite par `fill`, puis projetée chez lui à
-/// `va` par une poignée **sans `WRITE`** : le service la lit et ne peut
-/// pas la rendre inscriptible (`memory_protect` borne l'accès aux droits
-/// de la poignée projetée). `init` n'en garde rien.
-fn give_read_only(
-    child: u64,
-    va: u64,
-    fill: impl FnOnce(&mut [u8]) -> Option<()>,
-) -> Result<(), Why> {
-    let mem = written(child, 1, fill)?;
-    let rights = u64::from((Rights::READ | Rights::MAP).bits());
-    let reader = handle_duplicate(mem, rights, 0, 0);
-    let _ = handle_close(mem);
-    let reader = reader.map_err(|_| b"start block".as_slice())?;
-    let mapped = memory_map(child, reader, va, 0, 1, ACCESS_READ);
-    let _ = handle_close(reader);
-    mapped.map_err(|_| b"start block map".as_slice())
-}
-
-/// `Memory` neuve de `pages` pages au compte de `child`, écrite par
-/// `fill` à travers une projection d'`init` à [`SCRATCH_VA`], retirée
-/// aussitôt. `None` de `fill` : rien n'est gardé.
-fn written(child: u64, pages: u64, fill: impl FnOnce(&mut [u8]) -> Option<()>) -> Result<u64, Why> {
-    let mem = memory_create_for(pages, child).map_err(|_| b"memory".as_slice())?;
-    if memory_map(ME, mem, SCRATCH_VA, 0, pages, RW).is_ok() {
-        let filled = {
-            // SAFETY: `pages` pages neuves (à zéro) projetées en lecture et
-            // écriture à `SCRATCH_VA` à l'instant, à `init` seul (un seul
-            // fil, et l'enfant ne les a pas encore), retirées juste après.
-            let bytes = unsafe {
-                core::slice::from_raw_parts_mut(SCRATCH_VA as *mut u8, (pages * PAGE) as usize)
-            };
-            fill(bytes)
-        };
-        // Même en cas d'erreur, la fenêtre doit être libre pour le
-        // service suivant. Sinon il ne serait plus possible de relancer.
-        if !unmap_all(SCRATCH_VA, pages) {
-            stop(b"scratch unmap");
-        }
-        if filled.is_some() {
-            return Ok(mem);
-        }
-    }
-    let _ = handle_close(mem);
-    Err(b"memory fill")
-}
-
-/// Copie le segment `seg` dans une `Memory` neuve au compte de `child`,
-/// relocations appliquées, puis la projette chez lui à `base` + son
-/// adresse avec ses droits ; une projection exécutable la scelle.
-fn load_segment(
-    child: u64,
-    pie: &Pie<'_>,
-    seg: &basalte_elf::Segment<'_>,
-    base: u64,
-) -> Result<(), Why> {
-    let pages = seg.mem_size.div_ceil(PAGE);
-    let (start, end) = (seg.virt_addr, seg.virt_addr + seg.mem_size);
-    let mem = written(child, pages, |bytes| {
-        bytes.get_mut(..seg.data.len())?.copy_from_slice(seg.data);
-        for r in pie
-            .relocations()
-            .filter(|r| (start..end).contains(&r.offset))
-        {
-            let at = (r.offset - start) as usize;
-            let value = base.wrapping_add(r.addend).to_le_bytes();
-            bytes
-                .get_mut(at..at.checked_add(8)?)?
-                .copy_from_slice(&value);
-        }
-        Some(())
-    })
-    .map_err(|_| b"segment".as_slice())?;
-    let mut access = ACCESS_READ;
-    if seg.flags.write {
-        access |= ACCESS_WRITE;
-    }
-    if seg.flags.execute {
-        access |= ACCESS_EXECUTE;
-    }
-    let mapped = map_resumed(child, mem, base + seg.virt_addr, pages, access);
-    let _ = handle_close(mem);
-    if mapped { Ok(()) } else { Err(b"segment map") }
-}
-
-/// Bloc des variables locales du fil initial de `child` (`pages` pages,
-/// voir [`Pie::write_tls_block`]) dans une `Memory` neuve à son compte,
-/// projetée en lecture et écriture une page après son image chargée à
-/// `base` ; rend la valeur de `FS`.
-fn load_tls(child: u64, pie: &Pie<'_>, pages: u64, base: u64) -> Result<u64, Why> {
-    let va = base + pie.span() + PAGE;
-    let mut fs = 0;
-    let mem = written(child, pages, |bytes| {
-        fs = pie.write_tls_block(bytes, va, base)?;
-        Some(())
-    })
-    .map_err(|_| b"tls".as_slice())?;
-    let mapped = memory_map(child, mem, va, 0, pages, RW);
-    let _ = handle_close(mem);
-    mapped.map(|()| fs).map_err(|_| b"tls map".as_slice())
-}
-
-/// Retire `pages` pages à `va` de chez `init`, par morceaux.
-fn unmap_all(va: u64, pages: u64) -> bool {
-    let mut done = 0;
-    while done < pages {
-        match memory_unmap(ME, va + done * PAGE, pages - done) {
-            Ok(n) if n > 0 => done += n,
-            _ => return false,
-        }
-    }
-    true
-}
-
-/// Remet en lecture seule `pages` pages de `child` à `va`, par morceaux.
-fn protect_read(child: u64, va: u64, pages: u64) -> bool {
-    let mut done = 0;
-    while done < pages {
-        match basalte_sys::memory_protect(child, va + done * PAGE, pages - done, ACCESS_READ) {
-            Ok(n) if n > 0 => done += n,
-            _ => return false,
-        }
-    }
-    true
-}
-
-/// Projection reprise tant que le sceau d'une projection exécutable
-/// n'est pas fini (`WouldBlock`, travail borné du noyau).
-fn map_resumed(child: u64, mem: u64, va: u64, pages: u64, access: u64) -> bool {
-    loop {
-        match memory_map(child, mem, va, 0, pages, access) {
-            Ok(()) => return true,
-            Err(Error::WouldBlock) => {}
-            Err(_) => return false,
-        }
-    }
+/// Chargeur commun, sur la fenêtre [`SCRATCH_VA`].
+fn loader() -> Loader {
+    // SAFETY: `SCRATCH_VA` (2 Tio) n'est projetée que par le chargeur, loin
+    // de l'image de démarrage (1 Tio) ; `init` n'a qu'un fil et ne garde
+    // aucun chargeur d'un lancement à l'autre.
+    unsafe { Loader::new(SCRATCH_VA) }
 }

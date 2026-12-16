@@ -22,7 +22,7 @@ bureau, réseau) sont décrites dans le dépôt Silex, `docs/design/`. Le
 système démarré reste nommé Silex : menu de démarrage, dossier `\silex\`
 de la partition EFI, bannière du noyau sur le port série.
 
-**État : 0.11.0 — supervision, premiers pilotes, autres cœurs démarrés.** Le noyau démarre sous UEFI,
+**État : 0.12.0 — supervision, premiers pilotes, autres cœurs démarrés.** Le noyau démarre sous UEFI,
 isole les processus, borne leurs ressources et livre messages, capacités
 et interruptions. Le premier processus, `init`, lit un manifeste compilé,
 lance les services et les surveille. Un service peut tomber puis repartir
@@ -247,10 +247,22 @@ faudra le remappage des interruptions (IOMMU), prévu avec les pilotes.
   la fonctionnalité `rustc-dep-of-std` ; sous elle, `basalte-sys` ne
   définit ni `_start` ni gestionnaire de panique. `cargo xtask std-dep`
   les construit comme le fait `std` (Pyrite, la `std` de Silex).
+- **Lancer depuis un processus** (0.12.0) : `basalte_sys::spawn`
+  (fonctionnalité `spawn`) est le chargeur d'`init` rendu commun ; tout
+  processus lance un programme sur son propre quota, ne lui donne que les
+  poignées qu'il nomme, et lui passe arguments, environnement, dossier
+  courant et poignées nommées par un bloc de lancement borné et validé
+  (`basalte-manifest::launch`, lu par `basalte_sys::start::launch_block`).
+  L'identifiant d'un processus vient du noyau (`process_status`, page
+  `PROCESS_STATUS_ID`). Un fil peut apprendre sa propre faute
+  (`thread_set_fault_handler`, appel 32, sur une pile de secours : « has
+  overflowed its stack ») ; le parent lit cause, adresse et instruction.
+  Le nombre de cœurs se lit sans capacité (`system_info`, page
+  `SYSTEM_INFO_CPUS`). Scénario `spawn`.
 - **Vérification automatique** : `cargo xtask check` enchaîne formatage,
   clippy, tests sur l'hôte, vérification du manuel, construction des
   crates de l'exécution comme dépendances de `std`, Miri et
-  95 scénarios QEMU qui démarrent réellement le noyau et lisent sa sortie
+  96 scénarios QEMU qui démarrent réellement le noyau et lisent sa sortie
   série ; quelques-uns capturent aussi l'écran et le relisent avec la
   police du noyau. Le chargeur Galet est épinglé par `galet.rev` (0.4.6).
 - **Tampon d'écran en mémoire réservée** (0.7.12) : sur du matériel
@@ -334,7 +346,7 @@ boot: mapping memory
 boot: memory map: 119 entries, 6 RAM ranges (limit 256)
 boot: measuring the clock
 boot: leaving the firmware, starting the kernel
-silex 0.11.0
+silex 0.12.0
 kernel: development (debug system calls present)
 start: handoff marks: 7 of 7 visible
 screen: 1280x800, 106 columns by 50 rows, kernel lines until a service maps it (buffer at 0x80000000)
@@ -536,6 +548,12 @@ les pilotes de Quartz et précède le 1.8 dans l'ordre de réalisation. Les ajou
   son bloc d'`init` ; les autres le reçoivent de leur bibliothèque
   d'exécution (`thread_set_tls`). Le noyau ne prépare aucun bloc pour
   `init` et refuse un `init` à `PT_TLS`.
+- La mémoire rendue revient au quota par pas (une mémoire à la fois, sa
+  fin servie au battement suivant) : un processus qui crée et détruit
+  vite peut voir `QuotaExceeded` un moment (conception, « Restitution
+  progressive au quota »).
+- Tuyaux : aucun objet du noyau ; une `std` les fait d'un anneau en
+  mémoire partagée et de notifications (conception).
 - Vérifié sous QEMU et OVMF seulement dans ce dépôt. Sur un portable,
   seule machine réelle essayée, un premier démarrage s'était arrêté après
   la dernière ligne du chargeur, cause non établie ici ; depuis,

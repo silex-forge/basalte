@@ -6,6 +6,70 @@
 > variables `SILEX_*` et l'archive `silex-<version>-esp.tar.gz`, devenues
 > `basalte-*`, `BASALTE_*` et `basalte-<version>-esp.tar.gz`.
 
+## 0.12.0 — 2026-12-16 · « Lancer, nommer, apprendre sa faute »
+
+Ce qu'il faut à Pyrite pour son jalon 4.4 (processus, tuyaux,
+`std::os::silex`) : A18, A19, A20, le bloc de démarrage et le lancement
+depuis un processus. L'ABI s'enrichit, rien n'est retiré
+(`ABI_REVISION` reste 1).
+
+- **Nombre de cœurs sans capacité** (A18) : `system_info`, page
+  `SYSTEM_INFO_CPUS` = 1, rend en `rax` le nombre de cœurs qui servent
+  des fils (celui de `system_stats` ; les autres cœurs démarrés n'en
+  servent pas et ne comptent pas, scénarios `boot-smp4` et `boot-smp8`) ;
+  `basalte_sys::cpu_count()`.
+- **Identifiant d'un processus** : donné par le noyau à la création,
+  croissant, jamais nul ni réutilisé ; `process_status(proc,
+  PROCESS_STATUS_ID = 2)` le rend en `rsi`, `basalte_sys::process_id`. Un
+  processus lit le sien par sa poignée sur lui-même : aucun lanceur ne
+  peut le forger. Il est rangé dans les bits hauts du mot d'état
+  (l'enregistrement du processus est plein).
+- **Faute apprise par le processus** (A19) : appel 32
+  `thread_set_fault_handler(entrée, pile)` (`basalte_sys::
+  thread_set_fault_handler`). La prochaine faute du fil courant le fait
+  reprendre une fois à `entrée` sur la pile de secours (alignée sur 16
+  moins 8), avec l'adresse, l'instruction, le vecteur et le code d'erreur
+  en `rdi`, `rsi`, `rdx`, `rcx` ; le relais est alors retiré, une faute
+  dedans finit le processus. Adresses hors de l'espace utilisateur ou
+  pile inférieure à 16 : `InvalidArgument` ; entrée 0 : relais retiré.
+  Le parent voyait déjà la faute (`process_status` : cause `FAULT`,
+  vecteur ; page 1 : adresse et instruction).
+- **Bloc de lancement** (`basalte-manifest::launch`) : arguments,
+  environnement, dossier courant et poignées nommées, deux pages au-dessus
+  du bloc de départ, annoncés par une marque `BSLTLNCH` à l'octet 2048 de
+  la page du bloc de départ (les lecteurs de la version 2 ne la voient
+  pas). Bornes : 256 arguments et 64 Kio, 1 024 variables et 64 Kio,
+  dossier de 4 Kio, 32 poignées nommées ; tout est validé à la lecture
+  (UTF-8, clés sans `=` ni NUL, poignées et noms distincts, longueurs,
+  octets de trop). Lecture : `basalte_sys::start::launch_block(mot)`
+  (`Launch::EMPTY` sans marque).
+- **Lancer depuis un processus** : `basalte_sys::spawn` (fonctionnalité
+  `spawn`) est le chargeur d'`init` rendu commun (`Loader`, sur une
+  fenêtre de travail à contrat) ; `Loader::spawn(&Command)` crée l'enfant
+  sur le quota du lanceur, charge l'image, ne lui donne que les poignées
+  nommées (aux droits choisis, inclus dans les siens), écrit blocs de
+  départ et de lancement, crée le fil et démarre ; tout échec ferme
+  l'enfant commencé. `init` s'en sert, sans changement de comportement.
+  `basalte-elf` et `basalte-uspace` gagnent `rustc-dep-of-std`, et
+  `cargo xtask std-dep` construit `basalte-sys` avec `spawn`.
+- **Conception** : tuyaux faits par la `std` sur une mémoire partagée et
+  deux notifications, sans objet de plus ; restitution progressive de la
+  mémoire au quota (A20) décrite, gardée progressive (la rendre avant les
+  trames ferait promettre plus que la limite).
+- **Scénario `spawn`** (96 en tout) : `spawner`, qui ne tient que
+  l'image de démarrage, lance `spawned` trois fois : l'enfant reçoit ses
+  arguments, son environnement, son dossier et une poignée nommée qu'il
+  signale, lit son identifiant et le nombre de cœurs, sort avec son
+  identifiant que le parent compare ; un enfant déborde de sa pile et
+  l'écrit lui-même depuis son relais ; un enfant meurt d'une faute à
+  0x10 que le parent lit ; une poignée que le lanceur n'a pas et un quota
+  au-delà du sien sont refusés ; le quota revient. Couper le relais du
+  noyau ou la marque du bloc fait échouer le scénario. Scénario `boot` :
+  page 2 de `process_status` et nombre de cœurs sans capacité vérifiés.
+- Essais de l'hôte : identifiant jamais réutilisé, relais pris une fois
+  et refusé hors de l'espace utilisateur, bloc de lancement (aller-retour,
+  refus de l'écrivain, blocs hostiles et toutes leurs troncatures).
+
 ## 0.11.0 — 2026-12-16 · « Pour la std de Silex »
 
 Deux exigences de Pyrite, la `std` de Silex : A3 (variables locales aux

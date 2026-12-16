@@ -38,7 +38,7 @@ pub fn manifest(root: &Path, library: &Path) -> String {
          \n\
          [dependencies]\n\
          core = {{ version = \"1.0.0\", package = \"rustc-std-workspace-core\" }}\n\
-         basalte-sys = {{ path = \"{}\", features = [\"rustc-dep-of-std\", \"alloc\", \"start\"] }}\n\
+         basalte-sys = {{ path = \"{}\", features = [\"rustc-dep-of-std\", \"alloc\", \"start\", \"spawn\"] }}\n\
          \n\
          [patch.crates-io]\n\
          rustc-std-workspace-core = {{ path = \"{}\" }}\n\
@@ -127,7 +127,7 @@ mod tests {
             "rustc-std-workspace-core = { path = \"/s/library/rustc-std-workspace-core\" }"
         ));
         assert!(m.contains(
-            "basalte-sys = { path = \"/r/user/sys\", features = [\"rustc-dep-of-std\", \"alloc\", \"start\"] }"
+            "basalte-sys = { path = \"/r/user/sys\", features = [\"rustc-dep-of-std\", \"alloc\", \"start\", \"spawn\"] }"
         ));
         assert!(
             m.contains("[workspace]"),

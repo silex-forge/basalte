@@ -233,6 +233,42 @@ impl<M: Machine> Kernel<M> {
         Ok(())
     }
 
+    /// `thread_set_fault_handler(entrée, pile)` (0.12.0, A19) sur le fil
+    /// courant `t` : à sa prochaine exception venue de l'anneau 3, le fil
+    /// reprend une fois à `entry`, pile `stack`, au lieu que son
+    /// processus meure (voir [`Kernel::thread_take_fault_handler`]).
+    /// `entry` nul retire le relais. Adresses hors de la moitié basse
+    /// canonique, ou pile sous 16 : `InvalidArgument`, rien n'est posé.
+    pub fn thread_set_fault_handler(
+        &mut self,
+        t: &ThreadRef,
+        entry: u64,
+        stack: u64,
+    ) -> Result<(), Error> {
+        // Une pile sous 16 octets donnerait au relais un `rsp` hors de la
+        // moitié basse.
+        if entry >= CANONICAL_USER_END || stack >= CANONICAL_USER_END || entry != 0 && stack < 16 {
+            return Err(Error::InvalidArgument);
+        }
+        let stack = if entry == 0 { 0 } else { stack };
+        self.w(t.0 + T_FAULT_ENTRY, entry);
+        self.w(t.0 + T_FAULT_STACK, stack);
+        Ok(())
+    }
+
+    /// Relais de faute du fil `t` (entrée, pile), retiré : il ne sert
+    /// qu'une fois, une faute dans le relais tue le processus comme avant.
+    pub fn thread_take_fault_handler(&mut self, t: &ThreadRef) -> Option<(u64, u64)> {
+        let entry = self.r(t.0 + T_FAULT_ENTRY);
+        if entry == 0 {
+            return None;
+        }
+        let stack = self.r(t.0 + T_FAULT_STACK);
+        self.w(t.0 + T_FAULT_ENTRY, 0);
+        self.w(t.0 + T_FAULT_STACK, 0);
+        Some((entry, stack))
+    }
+
     /// Bande du fil `t` : celle de son processus.
     pub(crate) fn band_of(&self, t: u64) -> Band {
         let band = self.r(self.r(t + T_PROCESS) + P_BAND);

@@ -178,6 +178,7 @@ syscalls! {
     ThreadSetTls = 29, "thread_set_tls", false;
     ThreadExit = 30, "thread_exit", false;
     ThreadYield = 31, "thread_yield", false;
+    ThreadSetFaultHandler = 32, "thread_set_fault_handler", false;
     EndpointCreate = 40, "endpoint_create", false;
     EndpointRevoke = 41, "endpoint_revoke", false;
     Call = 42, "call", false;
@@ -448,6 +449,12 @@ pub const PROCESS_STATUS_ACCOUNT: u64 = 0;
 /// l'instruction fautive (0 si le processus n'est pas mort d'une faute).
 /// Toute autre valeur : `InvalidArgument`.
 pub const PROCESS_STATUS_FAULT: u64 = 1;
+/// Second argument de `process_status` (depuis 0.12.0) : l'identifiant du
+/// processus — `rdi` l'état, `rsi` l'identifiant, donné par le noyau à la
+/// création, croissant, jamais nul ni réutilisé. Un processus lit le
+/// sien par sa poignée sur lui-même ([`INIT_SELF`]) : un lanceur ne peut
+/// pas le lui forger.
+pub const PROCESS_STATUS_ID: u64 = 2;
 
 /// Accès d'une projection (`memory_map`, `memory_protect`).
 /// Pages au plus d'un `memory_map`, `memory_unmap` ou `memory_protect`
@@ -628,6 +635,11 @@ pub const INIT_SMBIOS_TABLES: u32 = 12;
 /// figés au démarrage — rien qui varie dans le temps (pas de mémoire
 /// libre), aucune adresse. Toute autre page : `InvalidArgument`.
 pub const SYSTEM_INFO_MEMORY: u64 = 0;
+/// Page de `system_info` (depuis 0.12.0, exigence A18 de Pyrite) : `rax`
+/// le nombre de cœurs qui servent des fils (celui de `system_stats`,
+/// sans capacité) : ce que vaut `available_parallelism`. Les autres cœurs
+/// démarrés n'élisent aucun fil et ne sont pas comptés.
+pub const SYSTEM_INFO_CPUS: u64 = 1;
 
 /// Demandes de `system_power(capacité, demande)` (76) : éteindre la
 /// machine (état S5 de l'ACPI), la redémarrer.

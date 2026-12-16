@@ -77,7 +77,11 @@ fn memory(log: u64) {
     if system_memory() != Ok(info) {
         fail(log, b"memory changed");
     }
-    for page in [1, 2, u64::MAX] {
+    // Page 1 (0.12.0) : le nombre de cœurs ; les suivantes, inconnues.
+    if !basalte_sys::cpu_count().is_ok_and(|n| n >= 1) {
+        fail(log, b"cpu count");
+    }
+    for page in [2, 3, u64::MAX] {
         if system_info(page).result() != Err(Error::InvalidArgument) {
             fail(log, b"unknown page not refused");
         }

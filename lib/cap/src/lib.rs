@@ -196,7 +196,11 @@ pub mod layout {
     /// Fils vivants (créés, pas encore finis) : la fin du dernier finit le
     /// processus.
     pub const P_THREADS: u64 = P_MAP_INDEX + 8 * MAP_INDEX_PAGES;
-    /// État (`PROCESS_CREATED` à `PROCESS_DEAD` de `basalte-abi`).
+    /// État (`PROCESS_CREATED` à `PROCESS_DEAD` de `basalte-abi`, bits 0
+    /// à 7) et identifiant du processus (bits 8 à 63, 0.12.0 : donné par
+    /// le noyau à la création, croissant, jamais nul ni réutilisé ; 1 pour
+    /// la racine). L'enregistrement est plein (512 octets) : l'identifiant
+    /// partage le mot de l'état.
     pub const P_STATE: u64 = P_THREADS + 8;
     /// Cause de la fin (bits 0 à 7) et vecteur d'une faute (8 à 15).
     pub const P_CAUSE: u64 = P_THREADS + 16;
@@ -431,7 +435,11 @@ pub mod layout {
     /// réponse.
     pub const T_REPLY_EP: u64 = T_NEXT + 184;
     pub const T_CALL_RIGHTS: u64 = T_NEXT + 192;
-    pub const T_SIZE: u64 = T_NEXT + 200;
+    /// Relais de faute du fil (0.12.0, `thread_set_fault_handler`) :
+    /// entrée (0 : aucun) et sommet de la pile de secours, pris une fois.
+    pub const T_FAULT_ENTRY: u64 = T_NEXT + 200;
+    pub const T_FAULT_STACK: u64 = T_NEXT + 208;
+    pub const T_SIZE: u64 = T_NEXT + 216;
     /// Décalages dans la `TrapFrame` (ordre de `basalte_trap::TrapFrame`,
     /// vérifié par un test) des registres d'un message.
     pub const FRAME_R10: u64 = 40;
@@ -617,6 +625,8 @@ pub struct Kernel<M> {
     pub(crate) finish_refusals: u64,
     /// Chemin rapide permis ([`Kernel::set_fast_path`]).
     pub(crate) fast_path: bool,
+    /// Dernier identifiant de processus donné (`P_ID`, 0.12.0).
+    pub(crate) last_process_id: u64,
     /// Fil désigné, par cœur, pour le passage direct qui suit l'appel en
     /// cours (0 : aucun) ; sa référence est tenue ici jusqu'à
     /// [`Kernel::thread_direct`].
@@ -681,6 +691,7 @@ impl<M: Machine> Kernel<M> {
             direct_switches: [0; CPUS],
             finish_refusals: 0,
             fast_path: false,
+            last_process_id: 0,
             direct: [0; CPUS],
             present: [0; CPUS],
         };
@@ -688,7 +699,7 @@ impl<M: Machine> Kernel<M> {
             root + META,
             (ObjectType::Process as u64) << 32 | KIND_ROOT << 40,
         );
-        k.w(root + P_STATE, PROCESS_RUNNING);
+        k.set_state(root, PROCESS_RUNNING);
         k.set_account(root, Account::new(limit));
         k.init_process(root, 0)?;
         // Indices figés des capacités de départ : servis tout de suite,
@@ -1013,6 +1024,8 @@ impl<M: Machine> Kernel<M> {
     /// Table, poignée de soi et racine de l'espace d'adressage d'un
     /// processus dont le compte est posé.
     fn init_process(&mut self, p: u64, band: u64) -> Result<(), Error> {
+        self.last_process_id += 1;
+        self.w(p + P_STATE, self.last_process_id << 8 | self.state(p));
         let dir = self.take_frame(p)?;
         self.w(p + P_DIR, dir);
         let aspace = self.take_root(p)?;

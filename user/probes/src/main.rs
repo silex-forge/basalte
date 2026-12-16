@@ -891,6 +891,11 @@ fn wait_phase() {
     if system_stats(root, 1).is_ok() || system_stats(u64::from(INIT_SELF), 0).is_ok() {
         fail(b"stats: FAILED (refusals)\n");
     }
+    // A18 (0.12.0) : le nombre de cœurs, sans capacité, est celui que la
+    // racine lit.
+    if system_stats(root, 0).map(|s| s.cpus) != basalte_sys::cpu_count() {
+        fail(b"stats: FAILED (cpu count without capability)\n");
+    }
 }
 /// Adresse utilisateur jamais projetée (`futex_wait` y rend `BadAddress`).
 const FUTEX_UNMAPPED_VA: u64 = 310 << 30;
@@ -1608,7 +1613,13 @@ fn run_probe(code: u64, entry: u64) -> (u64, u64) {
         if (f.state, f.address, f.rip) != (page_fault(4), 0, PROBE_CODE_VA + offset) {
             fail(b"fault: FAILED (faulting instruction)\n");
         }
-        for page in [2, 1 << 32, u64::MAX] {
+        // Page 2 (0.12.0) : l'identifiant, jamais nul, plus grand pour
+        // l'enfant créé après `init` ; les autres pages restent refusées.
+        let me = basalte_sys::process_id(u64::from(INIT_SELF)).unwrap_or(0);
+        if me == 0 || !basalte_sys::process_id(child).is_ok_and(|id| id > me) {
+            fail(b"fault: FAILED (process id page)\n");
+        }
+        for page in [3, 1 << 32, u64::MAX] {
             if syscall(Syscall::ProcessStatus, [child, page, 0, 0, 0, 0]).result()
                 != Err(Error::InvalidArgument)
             {

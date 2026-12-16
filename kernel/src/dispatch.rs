@@ -140,6 +140,9 @@ pub fn user_entry(frame: *mut TrapFrame) -> ! {
         if f.vector == PAGE_FAULT && page_taken(address, f.error_code) {
             resume(f)
         }
+        if let Some((entry, stack)) = fault_handler() {
+            relay_fault(f, address, entry, stack)
+        }
         process_ends(Exit::Fault {
             vector: f.vector,
             error: f.error_code,
@@ -151,6 +154,31 @@ pub fn user_entry(frame: *mut TrapFrame) -> ! {
     // (`int n` d'un vecteur du noyau faute en `#GP`, portes de niveau 0) :
     // un vecteur que personne ne sert est un défaut du noyau.
     panic!("entry: unexpected vector {} from ring 3", f.vector);
+}
+
+/// Relais de faute du fil courant (0.12.0, A19), retiré : il ne sert
+/// qu'une fois.
+fn fault_handler() -> Option<(u64, u64)> {
+    let mut guard = objects::KERNEL.lock();
+    let k = guard.as_mut().expect("entry: kernel not initialised");
+    let current = CURRENT.lock();
+    let t = current.as_ref().expect("entry: no current thread");
+    k.thread_take_fault_handler(t)
+}
+
+/// Le fil courant reprend à `entry` sur la pile `stack` (alignée comme à
+/// l'entrée d'une fonction appelée), avec la faute en arguments : `rdi`
+/// l'adresse, `rsi` l'instruction fautive, `rdx` le vecteur, `rcx` le code
+/// d'erreur. Ses autres registres restent ceux de la faute ; `DF` et `TF`
+/// sont effacés (convention d'appel, aucun pas à pas hérité).
+fn relay_fault(f: &mut TrapFrame, address: u64, entry: u64, stack: u64) -> ! {
+    const TF: u64 = 1 << 8;
+    const DF: u64 = 1 << 10;
+    (f.rdi, f.rsi, f.rdx, f.rcx) = (address, f.rip, f.vector, f.error_code);
+    f.rip = entry;
+    f.rsp = (stack & !15).wrapping_sub(8);
+    f.rflags &= !(TF | DF);
+    resume(f)
 }
 
 /// Bits du code d'erreur d'une faute de page (SDM vol. 3A, 4.7) :
@@ -570,6 +598,9 @@ fn syscall(f: &mut TrapFrame) -> ! {
             context::set_fs_base(f.rdi);
             0
         }),
+        Some(Syscall::ThreadSetFaultHandler) => {
+            k.thread_set_fault_handler(t, f.rdi, f.rsi).map(|()| 0)
+        }
         Some(Syscall::ThreadCreate) => thread_create(k, &caller, f.rdi, f.rsi),
         Some(Syscall::MemoryCreate) => k.sys_memory_create(&caller, f.rdi, f.rsi, f.rdx),
         Some(Syscall::MemoryUnmap) => k.sys_memory_unmap(&caller, f.rdi, f.rsi, f.rdx),
@@ -591,6 +622,11 @@ fn syscall(f: &mut TrapFrame) -> ! {
             // Page de la faute (K4) : adresse de la faute, instruction.
             basalte_abi::PROCESS_STATUS_FAULT => k.sys_process_status(&caller, f.rdi).map(|s| {
                 (f.rsi, f.rdx, f.r10, f.r8, f.r9) = (s.code, s.fault_rip, 0, 0, 0);
+                s.state
+            }),
+            // Identifiant du processus (0.12.0).
+            basalte_abi::PROCESS_STATUS_ID => k.sys_process_status(&caller, f.rdi).map(|s| {
+                (f.rsi, f.rdx, f.r10, f.r8, f.r9) = (s.id, 0, 0, 0, 0);
                 s.state
             }),
             _ => Err(Error::InvalidArgument),
@@ -737,6 +773,9 @@ fn syscall(f: &mut TrapFrame) -> ! {
                 f.rsi = ram;
                 Ok(usable)
             }
+            // Les cœurs qui servent des fils, comme `system_stats` : ceux
+            // que `smp` démarre sans les admettre ne comptent pas.
+            basalte_abi::SYSTEM_INFO_CPUS => Ok(basalte_cap::CPUS as u64),
             _ => Err(Error::InvalidArgument),
         },
         Some(Syscall::SystemPower) => match k.sys_system_power(&caller, f.rdi, f.rsi) {

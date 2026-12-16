@@ -21,6 +21,8 @@
 
 #[cfg(feature = "alloc")]
 pub mod heap;
+#[cfg(feature = "spawn")]
+pub mod spawn;
 #[cfg(feature = "start")]
 pub mod start;
 
@@ -301,10 +303,34 @@ pub fn process_fault(proc: u64) -> Result<Fault, Error> {
     })
 }
 
+/// `process_status(proc, PROCESS_STATUS_ID)` : l'identifiant du processus
+/// (depuis 0.12.0), donné par le noyau, jamais réutilisé. `proc` =
+/// [`INIT_SELF`] : le sien, qu'aucun lanceur ne peut forger.
+pub fn process_id(proc: u64) -> Result<u64, Error> {
+    let page = basalte_abi::PROCESS_STATUS_ID;
+    let raw = syscall(Syscall::ProcessStatus, [proc, page, 0, 0, 0, 0]);
+    raw.result().map(|_| raw.more[0])
+}
+
 /// `thread_create(proc, spec)` : rend la poignée du fil.
 pub fn thread_create(proc: u64, spec: &ThreadSpec) -> Result<u64, Error> {
     let at = core::ptr::from_ref(spec) as u64;
     syscall(Syscall::ThreadCreate, [proc, at, 0, 0, 0, 0]).result()
+}
+
+/// `thread_set_fault_handler(entrée, pile)` (depuis 0.12.0) : à sa
+/// prochaine exception (faute de page, `#GP`, `#UD`…), le fil appelant
+/// reprend une fois à `entry` sur la pile `stack` au lieu que son processus
+/// meure, avec `rdi` l'adresse fautive (`CR2`, ou l'instruction), `rsi`
+/// l'instruction fautive, `rdx` le vecteur, `rcx` le code d'erreur :
+/// `extern "C" fn(adresse, rip, vecteur, code) -> !`. Le relais ne sert
+/// qu'une fois (une faute dans le relais tue le processus) ; `entry` nul
+/// le retire. C'est ce dont `std` a besoin pour écrire « has overflowed
+/// its stack » (pile de secours propre à chaque fil).
+pub fn thread_set_fault_handler(entry: u64, stack: u64) -> Result<(), Error> {
+    syscall(Syscall::ThreadSetFaultHandler, [entry, stack, 0, 0, 0, 0])
+        .result()
+        .map(|_| ())
 }
 
 /// `thread_set_tls(base)` : base de `FS` du fil appelant.
@@ -565,6 +591,12 @@ pub fn system_memory() -> Result<MemoryInfo, Error> {
         usable,
         ram: raw.more[0],
     })
+}
+
+/// `system_info(SYSTEM_INFO_CPUS)` (depuis 0.12.0) : cœurs qui servent des fils,
+/// sans capacité.
+pub fn cpu_count() -> Result<u64, Error> {
+    system_info(basalte_abi::SYSTEM_INFO_CPUS).result()
 }
 
 /// `system_info(page)` brut : `InvalidArgument` hors des pages connues.
