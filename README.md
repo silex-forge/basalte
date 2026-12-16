@@ -22,7 +22,7 @@ bureau, réseau) sont décrites dans le dépôt Silex, `docs/design/`. Le
 système démarré reste nommé Silex : menu de démarrage, dossier `\silex\`
 de la partition EFI, bannière du noyau sur le port série.
 
-**État : 0.10.2 — supervision, premiers pilotes, autres cœurs démarrés.** Le noyau démarre sous UEFI,
+**État : 0.11.0 — supervision, premiers pilotes, autres cœurs démarrés.** Le noyau démarre sous UEFI,
 isole les processus, borne leurs ressources et livre messages, capacités
 et interruptions. Le premier processus, `init`, lit un manifeste compilé,
 lance les services et les surveille. Un service peut tomber puis repartir
@@ -233,8 +233,23 @@ faudra le remappage des interruptions (IOMMU), prévu avec les pilotes.
   dérivation, double, envoi) rend `PeerClosed` ; l'emprunteur la ferme et
   retire sa projection, et les dernières pages reviennent alors. Sonde
   `lend:` du scénario `boot`.
+- **Variables locales aux fils** (0.11.0) : un programme indépendant de
+  la position peut avoir un `PT_TLS` (alignement d'au plus 4 Kio, au plus
+  1 Mio, `.tdata` dans un segment chargé ; un segment hostile est refusé
+  par `ElfError::ThreadLocal`). `init` prépare le bloc du fil initial de
+  chaque service qui en a un (variante II d'x86-64 : `.tdata` relogée,
+  `.tbss` à zéro, `fs:0` qui pointe sur lui-même, `fs:8` et `fs:16`
+  l'adresse et la taille de `.eh_frame_hdr`) et pose `FS`. Le service
+  `ping` du scénario `services` lit et écrit ses variables par
+  `fs:[x@tpoff]`, comme `#[thread_local]`.
+- **Crates de l'exécution sous `std`** (0.11.0) : `basalte-abi`,
+  `basalte-arch`, `basalte-heap`, `basalte-manifest` et `basalte-sys` ont
+  la fonctionnalité `rustc-dep-of-std` ; sous elle, `basalte-sys` ne
+  définit ni `_start` ni gestionnaire de panique. `cargo xtask std-dep`
+  les construit comme le fait `std` (Pyrite, la `std` de Silex).
 - **Vérification automatique** : `cargo xtask check` enchaîne formatage,
-  clippy, tests sur l'hôte, vérification du manuel, Miri et
+  clippy, tests sur l'hôte, vérification du manuel, construction des
+  crates de l'exécution comme dépendances de `std`, Miri et
   95 scénarios QEMU qui démarrent réellement le noyau et lisent sa sortie
   série ; quelques-uns capturent aussi l'écran et le relisent avec la
   police du noyau. Le chargeur Galet est épinglé par `galet.rev` (0.4.6).
@@ -278,8 +293,9 @@ avec le QEMU 8.2 d'Ubuntu 24.04, ils échouent avant de démarrer.
 
 La chaîne Rust est figée dans `rust-toolchain.toml` (stable 1.96.0, avec
 `rustfmt`, `clippy` et les cibles `x86_64-unknown-none` et
-`x86_64-unknown-uefi`) ; `rustup` l'installe à la première commande. Miri,
-utilisé seulement par `cargo xtask check`, demande un nightly figé :
+`x86_64-unknown-uefi`) ; `rustup` l'installe à la première commande. Miri
+et `std-dep`, utilisés seulement par `cargo xtask check`, demandent un
+nightly figé et ses sources :
 
 ```sh
 rustup toolchain install nightly-2026-12-06 --profile minimal --component miri,rust-src
@@ -318,7 +334,7 @@ boot: mapping memory
 boot: memory map: 119 entries, 6 RAM ranges (limit 256)
 boot: measuring the clock
 boot: leaving the firmware, starting the kernel
-silex 0.10.2
+silex 0.11.0
 kernel: development (debug system calls present)
 start: handoff marks: 7 of 7 visible
 screen: 1280x800, 106 columns by 50 rows, kernel lines until a service maps it (buffer at 0x80000000)
@@ -377,7 +393,7 @@ retard est refusé au lieu d'être récrit en silence.
 
 | Commande | Effet |
 |---|---|
-| `cargo xtask check` | Toute la suite : `fmt`, `no-c`, `clippy-host`, `test-host`, `docs`, `clippy-kernel`, `qemu-test` dans l'ordre et, à côté, une fois les scénarios finis (les bancs se mesurent seuls), une étape Miri par bibliothèque (`miri-<dossier>`, plus quelques étapes pour les plus longs tests de `basalte-paging` et `basalte-cap`) ; la première étape en échec arrête les suivantes ; se termine par le tableau `==> durées`. Exigée avant chaque commit. |
+| `cargo xtask check` | Toute la suite : `fmt`, `no-c`, `clippy-host`, `test-host`, `docs`, `std-dep`, `clippy-kernel`, `qemu-test` dans l'ordre et, à côté, une fois les scénarios finis (les bancs se mesurent seuls), une étape Miri par bibliothèque (`miri-<dossier>`, plus quelques étapes pour les plus longs tests de `basalte-paging` et `basalte-cap`) ; la première étape en échec arrête les suivantes ; se termine par le tableau `==> durées`. Exigée avant chaque commit. |
 | `cargo xtask check --changed [<git-ref>]` | Boucle rapide : seulement ce que les fichiers modifiés depuis `<git-ref>` (par défaut `HEAD`) peuvent toucher. |
 | `cargo xtask build` | Compile le chargeur (Galet, à la révision de `galet.rev`) et le noyau et assemble la partition EFI dans `target/run/esp`. |
 | `cargo xtask run` | Comme `build`, puis démarre QEMU avec une fenêtre. |
@@ -390,6 +406,7 @@ retard est refusé au lieu d'être récrit en silence.
 | `cargo xtask image --manifest <fichier.silex> --program <nom>=<elf>… --out <boot.img>` | Compose une image de démarrage à partir de programmes construits ailleurs : `init` est compilé ici et rangé en tête (sauf `--program init=…`), chaque programme vérifié, le manifeste compilé contre eux. |
 | `cargo xtask esp --loader <efi> --image <boot.img> --out <dossier> [--debug-syscalls]` | Compile le noyau (celui de l'archive, ou avec les appels de développement) et pose chargeur, noyau et image à leurs chemins sous `<dossier>`. Avec `CARGO_TARGET_DIR`, ces deux commandes, comme toutes les autres, n'écrivent rien dans le dépôt. |
 | `cargo xtask docs` | Vérifie le manuel HTML. |
+| `cargo xtask std-dep` | Construit `basalte-sys` et ses dépendances du dépôt comme dépendances de `std` (fonctionnalité `rustc-dep-of-std`, `core` compilé depuis les sources du nightly de Miri), avec un programme qui a son propre `_start` et son propre gestionnaire de panique. |
 | `cargo xtask no-c` | Contrôle « aucun C » : ni `cc`, `cmake`, `bindgen`, `pkg-config`, ni crate `*-sys` venue d'ailleurs que du dépôt dans `cargo tree` (hôte et cible du noyau), ni source C suivie. |
 | `cargo xtask bump <X.Y.Z>` | Écrit la version partout où elle figure, sauf `CHANGELOG.md`. |
 
@@ -426,7 +443,7 @@ soit, et affichent toutes les erreurs ensemble.
 | `lib/image/` | `basalte-image` | Composition d'une image de démarrage sur l'hôte, pour `xtask` et pour qui assemble un système hors de ce dépôt : programmes vérifiés, manifeste compilé contre eux, drapeaux de construction du noyau et des programmes, fichiers de la partition de démarrage (0.7.8). |
 | `lib/cap/` | `basalte-cap` | Objets du noyau et capacités : tables de poignées, droits, étiquettes, fonctions d'appel système. |
 | `lib/cpufeat/` | `basalte-cpufeat` | Décodage de `CPUID` : protections exigées, `XCR0`, tables du noyau isolées, protections spéculatives. |
-| `lib/elf/` | `basalte-elf` | Lecture validée d'un exécutable ELF64 x86-64 (noyau et programmes indépendants de la position). |
+| `lib/elf/` | `basalte-elf` | Lecture validée d'un exécutable ELF64 x86-64 (noyau et programmes indépendants de la position) ; bloc des variables locales du fil initial (`PT_TLS`, 0.11.0). |
 | `lib/frame-alloc/` | `basalte-frame-alloc` | Allocateur de trames physiques par compagnons (buddy). |
 | `lib/heap/` | `basalte-heap` | Tas par classes de taille sur une région virtuelle bornée : celui du noyau (16 Mio), et, dimensionné par sa table et servi par tranches, celui d'un processus. |
 | `lib/memobj/` | `basalte-memobj` | Objets `Memory` : genres, dérivation, modes de cache, arbre des pages. |
@@ -515,6 +532,10 @@ les pilotes de Quartz et précède le 1.8 dans l'ordre de réalisation. Les ajou
 
 ## Limites connues
 
+- Variables locales aux fils : seul le fil initial d'un service reçoit
+  son bloc d'`init` ; les autres le reçoivent de leur bibliothèque
+  d'exécution (`thread_set_tls`). Le noyau ne prépare aucun bloc pour
+  `init` et refuse un `init` à `PT_TLS`.
 - Vérifié sous QEMU et OVMF seulement dans ce dépôt. Sur un portable,
   seule machine réelle essayée, un premier démarrage s'était arrêté après
   la dernière ligne du chargeur, cause non établie ici ; depuis,

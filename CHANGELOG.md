@@ -6,6 +6,66 @@
 > variables `SILEX_*` et l'archive `silex-<version>-esp.tar.gz`, devenues
 > `basalte-*`, `BASALTE_*` et `basalte-<version>-esp.tar.gz`.
 
+## 0.11.0 — 2026-12-16 · « Pour la std de Silex »
+
+Deux exigences de Pyrite, la `std` de Silex : A3 (variables locales aux
+fils) et A8 (crates de l'exécution sous `std`). L'ABI s'enrichit, rien
+n'est retiré.
+
+- **`PT_TLS` accepté** (A3) par `basalte-elf::pie` : un segment au plus,
+  alignement puissance de deux d'au plus 4 Kio (0 vaut 1), `p_memsz ≥
+  p_filesz`, au plus 1 Mio (`MAX_TLS_SIZE`), `.tdata` entière dans les
+  octets du fichier d'un segment `PT_LOAD`, aucune relocation à cheval sur
+  elle. Tout segment hostile rend `ElfError::ThreadLocal`, dont le sens
+  s'élargit (« invalid thread-local storage segment ») : aucune variante
+  ajoutée, les `match` des autres dépôts restent justes. Nouveaux :
+  `Tls`, `Pie::tls`, `Pie::eh_frame`, `Pie::write_tls_block`,
+  `MAX_TLS_SIZE`, `MAX_TLS_ALIGN`, `TCB_SIZE`.
+- **Bloc du fil initial** : variante II d'x86-64. `.tdata` est copiée puis
+  relogée (les `R_X86_64_RELATIVE` qui y tombent), `.tbss` est mise à zéro
+  sous le pointeur de fil. Le pointeur est aligné sur l'alignement du
+  segment (16 au moins), avec `tp − décalage ≡ p_vaddr` modulo cet
+  alignement (règle de musl). Au pointeur, un bloc de contrôle de 32
+  octets : `fs:0` le pointeur lui-même, `fs:8` l'adresse de
+  `.eh_frame_hdr` (`PT_GNU_EH_FRAME`, désormais vérifié dans un segment
+  chargé), `fs:16` sa taille, `fs:24` zéro.
+- **`init` prépare ce bloc** pour chaque service à `PT_TLS` : une `Memory`
+  au compte du service, projetée en lecture et écriture une page de garde
+  après l'image, et `FS` posé au premier fil (`ThreadSpec.fs_base`). Un
+  service sans `PT_TLS` est chargé comme avant, sans page de plus. Le
+  noyau refuse toujours un `init` à `PT_TLS`, par une panique nommée.
+- **Fonctionnalité `rustc-dep-of-std`** (A8) sur `basalte-abi`,
+  `basalte-arch`, `basalte-heap`, `basalte-manifest` et `basalte-sys`,
+  avec la dépendance facultative `core = { package =
+  "rustc-std-workspace-core" }`. Sous elle, `basalte-sys` ne définit ni
+  `_start` ni `#[panic_handler]`. C'est le correctif que Pyrite
+  appliquait à sa copie de Basalte (`toolchain/amont/`), qu'il peut
+  retirer. `Cargo.lock` nomme `rustc-std-workspace-core` 1.0.1, qui n'est
+  jamais téléchargé ni compilé hors de la fonctionnalité : la construction
+  de `std` le remplace par ses propres sources (`docs/dependencies.md`).
+- **`cargo xtask std-dep`**, nouvelle étape `std-dep` de la porte et de
+  l'intégration continue. Elle construit ces crates comme le fait `std` :
+  espace jetable, `rustc-std-workspace-core` des sources du nightly de
+  Miri, programme qui a son propre `_start` et son propre gestionnaire de
+  panique. Une construction `-Zbuild-std=core` dans l'espace du dépôt
+  échoue (E0464, deux `core`), d'où cet espace à part.
+- **Preuves** :
+  - essais de l'hôte de `basalte-elf` écrits d'abord, rouges (API
+    absente), puis verts ; ils couvrent le bloc relogé, `.tbss`, le bloc
+    de contrôle, `.eh_frame_hdr`, les alignements de 1 à 4096 et douze
+    segments hostiles ; Miri vert ;
+  - scénario `services` : `ping` a un vrai `PT_TLS` (`.tdata` avec une
+    marque et un pointeur absolu relogé, `.tbss`), qu'il lit et écrit par
+    `fs:[x@tpoff]` (le modèle de `#[thread_local]`, instable sur la chaîne
+    stable). Rouge avec l'`init` de 0.10.2 (`init: check ping failed`),
+    vert avec le chargeur ;
+  - `std-dep` : un `_start` laissé sous la fonctionnalité fait échouer
+    l'édition des liens (« duplicate symbol: _start »), un gestionnaire de
+    panique laissé fait échouer la compilation (E0152) : les deux
+    mutations sont tuées.
+- README, conception (binaires, bibliothèque d'exécution), dépendances et
+  manuel du développeur à jour.
+
 ## 0.10.2 — 2026-12-16 · « La fin d'un prêteur »
 
 - **Défaut corrigé** (constat d'Ardoise 0.13.0, vu sous QEMU) : un

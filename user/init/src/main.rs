@@ -479,10 +479,24 @@ impl Init {
         if let Some((time, period)) = s.budget {
             process_set_budget(child, time, period).map_err(|_| b"budget".as_slice())?;
         }
-        let layout = init_layout(random(), random(), pie.span()).ok_or(b"span".as_slice())?;
+        // Bloc des variables locales du fil initial (0.11.0) : une page de
+        // garde après l'image, puis ses pages.
+        let tls_pages = pie.tls().map_or(0, |t| t.block_size().div_ceil(PAGE));
+        let tls_room = if tls_pages > 0 {
+            (1 + tls_pages) * PAGE
+        } else {
+            0
+        };
+        let layout =
+            init_layout(random(), random(), pie.span() + tls_room).ok_or(b"span".as_slice())?;
         for seg in pie.segments() {
             load_segment(child, pie, &seg, layout.base)?;
         }
+        let fs_base = if tls_pages > 0 {
+            load_tls(child, pie, tls_pages, layout.base)?
+        } else {
+            0
+        };
         if let Some((start, end)) = pie.relro() {
             // Règle de glibc (`_dl_protect_relro`), comme le noyau pour
             // `init` : début et fin arrondis à la page inférieure.
@@ -524,6 +538,7 @@ impl Init {
                     stack: layout.stack_top,
                     arg,
                     handles: messages,
+                    fs_base,
                     ..ThreadSpec::default()
                 };
                 thread_create(child, &spec).map_err(|_| b"thread".as_slice())
@@ -864,6 +879,23 @@ fn load_segment(
     let mapped = map_resumed(child, mem, base + seg.virt_addr, pages, access);
     let _ = handle_close(mem);
     if mapped { Ok(()) } else { Err(b"segment map") }
+}
+
+/// Bloc des variables locales du fil initial de `child` (`pages` pages,
+/// voir [`Pie::write_tls_block`]) dans une `Memory` neuve à son compte,
+/// projetée en lecture et écriture une page après son image chargée à
+/// `base` ; rend la valeur de `FS`.
+fn load_tls(child: u64, pie: &Pie<'_>, pages: u64, base: u64) -> Result<u64, Why> {
+    let va = base + pie.span() + PAGE;
+    let mut fs = 0;
+    let mem = written(child, pages, |bytes| {
+        fs = pie.write_tls_block(bytes, va, base)?;
+        Some(())
+    })
+    .map_err(|_| b"tls".as_slice())?;
+    let mapped = memory_map(child, mem, va, 0, pages, RW);
+    let _ = handle_close(mem);
+    mapped.map(|()| fs).map_err(|_| b"tls map".as_slice())
 }
 
 /// Retire `pages` pages à `va` de chez `init`, par morceaux.

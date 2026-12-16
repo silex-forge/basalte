@@ -18,8 +18,18 @@ alloc = ["dep:basalte-heap"]
 # Bloc de départ d'un service lancé par `init` (`start::start_block`) :
 # géométrie du tampon d'écran, capacités reçues et leurs poignées.
 start = ["dep:basalte-manifest"]
+# Dépendance de `std` (exigence A8 de Pyrite) : `core` vient de l'espace de
+# travail de `library/`, et ni `_start` ni le gestionnaire de panique ne
+# sont définis (`std` a les siens).
+rustc-dep-of-std = [
+    "dep:core",
+    "basalte-abi/rustc-dep-of-std",
+    "basalte-heap?/rustc-dep-of-std",
+    "basalte-manifest?/rustc-dep-of-std",
+]
 
 [dependencies]
 basalte-abi = { path = "../../lib/abi" }
 basalte-heap = { path = "../../lib/heap", optional = true }
 basalte-manifest = { path = "../../lib/manifest", optional = true }
+core = { version = "1.0.0", optional = true, package = "rustc-std-workspace-core" }

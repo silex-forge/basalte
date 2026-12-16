@@ -24,7 +24,9 @@ pub mod heap;
 #[cfg(feature = "start")]
 pub mod start;
 
-use core::arch::{asm, global_asm};
+use core::arch::asm;
+#[cfg(not(feature = "rustc-dep-of-std"))]
+use core::arch::global_asm;
 use core::sync::atomic::AtomicU32;
 
 pub use basalte_abi::{
@@ -39,6 +41,7 @@ pub use basalte_abi::{
     THREAD_SPEC_VERSION, ThreadSpec, USER_END, info_word, message_info,
 };
 
+#[cfg(not(feature = "rustc-dep-of-std"))]
 global_asm!(
     ".pushsection .text._start,\"ax\",@progbits",
     ".globl _start",
@@ -757,7 +760,7 @@ pub fn reply_receive(ep: u64, info: u64, words: [u64; 4]) -> Result<Message, Err
     Message::from_raw(syscall(Syscall::ReplyReceive, [ep, info, w0, w1, w2, w3]))
 }
 
-#[cfg(not(test))]
+#[cfg(not(any(test, feature = "rustc-dep-of-std")))]
 #[panic_handler]
 fn panic(_: &core::panic::PanicInfo) -> ! {
     process_exit(EXIT_PANIC)

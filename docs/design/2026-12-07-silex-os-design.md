@@ -676,6 +676,24 @@ réservé ; la version 1 désigne cette disposition.
 - **Binaires** : ELF 64 bits, statiques, à position indépendante. Pas
   d'édition de liens dynamique, à une exception près : le chargeur
   `rt::dl`, réservé aux macros procédurales du compilateur (étape 5).
+  Variables locales aux fils (0.11.0, exigence A3 de Pyrite) : un
+  `PT_TLS` au plus (alignement puissance de deux d'au plus 4 Kio,
+  `p_memsz ≥ p_filesz`, au plus 1 Mio, `.tdata` dans les octets d'un
+  segment chargé, aucune relocation à cheval sur elle ; sinon
+  `ElfError::ThreadLocal`). `init` prépare le bloc du fil initial d'un
+  service, variante II d'x86-64 : `.tdata` relogée puis `.tbss` à zéro
+  sous le pointeur de fil, aligné sur l'alignement du segment (16 au
+  moins), avec `tp − décalage ≡ p_vaddr` modulo cet alignement (règle de
+  musl) ; au pointeur, un bloc de contrôle de 32 octets : `fs:0` le
+  pointeur lui-même, `fs:8` l'adresse de `.eh_frame_hdr`
+  (`PT_GNU_EH_FRAME`, 0 sans lui), `fs:16` sa taille, `fs:24` zéro
+  (réservé). Le bloc est une `Memory` au compte du service, projetée en
+  lecture et écriture une page de garde après l'image ; `FS` vaut le
+  pointeur au premier fil (`ThreadSpec.fs_base`). Sans `PT_TLS`, rien ne
+  change. Le noyau, qui charge `init`, refuse toujours un `init` à
+  `PT_TLS`. Les fils suivants reçoivent leur bloc de leur bibliothèque
+  d'exécution (`thread_set_tls`), qui relit le modèle dans ses en-têtes de
+  programme.
 - **Interfaces entre services** : décrites en Rust (un trait par interface) ;
   une macro génère le client et le squelette serveur. Format des messages à
   disposition fixe, sans allocation.
@@ -687,6 +705,15 @@ réservé ; la version 1 désigne cette disposition.
   parallélisme vient des fils, les enchaînements longs s'écrivent en
   machines à états. Une application peut employer son propre exécuteur
   `async` au-dessus de `std`.
+  Crates de l'exécution sous `std` (0.11.0, exigence A8 de Pyrite) :
+  `basalte-abi`, `basalte-arch`, `basalte-heap`, `basalte-manifest` et
+  `basalte-sys` ont la fonctionnalité `rustc-dep-of-std` (dépendance
+  facultative `core` = `rustc-std-workspace-core`, que la construction de
+  `std` remplace par le `core` de ses sources ; aucune dépendance tierce
+  compilée). Sous elle, `basalte-sys` ne définit ni `_start` ni
+  `#[panic_handler]` : `std` a les siens. `cargo xtask std-dep` (étape
+  `std-dep` de la porte) le vérifie en construisant ces crates comme le
+  fait `std`.
 - **Bibliothèque standard** (`std`, étape 4) : cible `x86_64-unknown-silex`,
   posée sur `rt` ; réseau en `Unsupported` jusqu'à l'étape 7.
 - **Espace de noms par processus** : une table préfixe → capacité,

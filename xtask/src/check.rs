@@ -158,6 +158,18 @@ fn docs_step(target_dir: &Path) -> Step {
     }
 }
 
+/// `cargo xtask std-dep` : les crates de l'exécution construites comme
+/// dépendances de `std` (exigence A8 de Pyrite, 0.11.0).
+fn std_dep_step(target_dir: &Path) -> Step {
+    Step {
+        needs_libs: true,
+        ..plain_step(
+            "std-dep",
+            cargo_args(&["run"], target_dir, &["-p", "xtask", "--", "std-dep"]),
+        )
+    }
+}
+
 /// Test assez long sous Miri pour avoir sa propre étape : `dir` est le
 /// dossier de sa bibliothèque dans `lib/`, `test` son chemin complet pour
 /// libtest (`<module>::tests::<nom>`, dans `src/<module>.rs`), `label` le
@@ -361,6 +373,7 @@ pub fn steps(lib_dirs: &[String], binaries: Binaries, target_dir: &Path) -> Vec<
         clippy_host_step(&[], target_dir),
         test_host_step(&[], target_dir),
         docs_step(target_dir),
+        std_dep_step(target_dir),
     ];
     steps.extend(miri_steps(&libs, target_dir));
     if binaries.kernel {
@@ -999,6 +1012,7 @@ mod tests {
                     "clippy-host",
                     "test-host",
                     "docs",
+                    "std-dep",
                     "clippy-kernel",
                     "qemu-test"
                 ],
@@ -1307,7 +1321,15 @@ mod tests {
         let names = names(NONE);
         assert_eq!(
             names,
-            ["fmt", "no-c", "clippy-host", "test-host", "docs", "miri"]
+            [
+                "fmt",
+                "no-c",
+                "clippy-host",
+                "test-host",
+                "docs",
+                "std-dep",
+                "miri"
+            ]
         );
     }
 
@@ -1322,6 +1344,7 @@ mod tests {
                 "clippy-host",
                 "test-host",
                 "docs",
+                "std-dep",
                 "miri",
                 "clippy-kernel",
                 "qemu-test"

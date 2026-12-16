@@ -37,6 +37,8 @@ fn put(bytes: &mut Vec<u8>, at: usize, value: &[u8]) {
 /// 1, avec la table dynamique et les relocations), `.bss` en plus.
 struct Builder {
     phdrs: Vec<Phdr>,
+    /// `p_align` de `PT_TLS` (les autres segments : 4 Kio).
+    tls_align: u64,
     dynamic: Vec<(i64, u64)>,
     relocs: Vec<(u64, u64, i64)>,
     entry: u64,
@@ -92,6 +94,7 @@ impl Builder {
                     memsz: 0
                 },
             ],
+            tls_align: 16,
             dynamic: std::vec![(7, RELA_AT), (8, 48), (9, 24), (0x6fff_fff9, 2)],
             relocs,
             entry: 0x100,
@@ -118,6 +121,12 @@ impl Builder {
             put(&mut b, at + 16, &p.vaddr.to_le_bytes());
             put(&mut b, at + 32, &p.filesz.to_le_bytes());
             put(&mut b, at + 40, &p.memsz.to_le_bytes());
+            let align = if p.p_type == PT_TLS {
+                self.tls_align
+            } else {
+                0x1000
+            };
+            put(&mut b, at + 48, &align.to_le_bytes());
         }
         let mut at = DYN_AT as usize;
         for &(tag, val) in self.dynamic.iter().chain([(0, 0)].iter()) {
@@ -196,17 +205,7 @@ fn the_stack_must_be_declared_and_not_executable() {
 }
 
 #[test]
-fn thread_local_storage_and_an_interpreter_are_refused() {
-    let mut b = Builder::new();
-    b.phdrs.push(Phdr {
-        p_type: PT_TLS,
-        flags: R,
-        offset: 0x1000,
-        vaddr: DATA,
-        filesz: 0,
-        memsz: 8,
-    });
-    assert_eq!(Pie::parse(&b.build()).unwrap_err(), ElfError::ThreadLocal);
+fn an_interpreter_is_refused() {
     let mut b = Builder::new();
     b.phdrs.push(Phdr {
         p_type: PT_INTERP,
@@ -337,4 +336,200 @@ fn relro_must_lie_inside_a_writable_load_segment() {
     );
     b.phdrs[3].memsz = 0x3000;
     assert!(Pie::parse(&b.build()).is_ok());
+}
+
+// Variables locales aux fils (0.11.0, exigence A3 de Pyrite).
+
+const PT_GNU_EH_FRAME: u32 = 0x6474_E550;
+/// `.tdata` : les deux mots relogés du constructeur, puis une marque.
+const TDATA: u64 = DATA + 0x800;
+const MARK: u64 = 0xABCD_0123_4567_89EF;
+const BASE: u64 = 0x40_0000_0000;
+const BLOCK_VA: u64 = 0x70_0000_0000;
+
+fn tls(vaddr: u64, filesz: u64, memsz: u64) -> Phdr {
+    Phdr {
+        p_type: PT_TLS,
+        flags: R,
+        offset: vaddr,
+        vaddr,
+        filesz,
+        memsz,
+    }
+}
+
+fn with_tls(phdr: Phdr) -> Vec<u8> {
+    let mut b = Builder::new();
+    b.phdrs.push(phdr);
+    let mut bytes = b.build();
+    put(&mut bytes, (TDATA + 0x10) as usize, &MARK.to_le_bytes());
+    bytes
+}
+
+fn word(block: &[u8], at: u64) -> u64 {
+    let at = at as usize;
+    u64::from_le_bytes(block[at..at + 8].try_into().unwrap())
+}
+
+#[test]
+fn a_pie_without_tls_has_no_block() {
+    let bytes = Builder::new().build();
+    let pie = Pie::parse(&bytes).unwrap();
+    assert_eq!(pie.tls(), None);
+    assert_eq!(pie.eh_frame(), None);
+    assert_eq!(pie.write_tls_block(&mut [0; 4096], BLOCK_VA, BASE), None);
+}
+
+#[test]
+fn the_initial_block_copies_tdata_relocated_zeroes_tbss_and_points_to_itself() {
+    let bytes = with_tls(tls(TDATA, 0x18, 0x40));
+    let pie = Pie::parse(&bytes).unwrap();
+    let t = pie.tls().unwrap();
+    assert_eq!(
+        t,
+        Tls {
+            vaddr: TDATA,
+            file_size: 0x18,
+            mem_size: 0x40,
+            align: 16
+        }
+    );
+    assert_eq!(t.offset(), 0x40);
+    assert_eq!(t.thread_pointer(), 0x40);
+    assert_eq!(t.block_size(), 0x40 + TCB_SIZE);
+    let mut block = std::vec![0xAAu8; t.block_size() as usize + 8];
+    let tp = pie.write_tls_block(&mut block, BLOCK_VA, BASE).unwrap();
+    assert_eq!(tp, BLOCK_VA + 0x40);
+    // `.tdata` relogée (les relocations y tombent), puis la marque.
+    assert_eq!(word(&block, 0), BASE + 0x10);
+    assert_eq!(word(&block, 8), BASE + 0x1010);
+    assert_eq!(word(&block, 16), MARK);
+    // `.tbss` à zéro.
+    assert!(block[0x18..0x40].iter().all(|b| *b == 0));
+    // TCB : `fs:0` pointe sur lui-même, pas de `PT_GNU_EH_FRAME`.
+    assert_eq!(word(&block, 0x40), tp);
+    assert_eq!(
+        [word(&block, 0x48), word(&block, 0x50), word(&block, 0x58)],
+        [0; 3]
+    );
+    // Rien d'écrit au-delà du bloc.
+    assert!(block[0x60..].iter().all(|b| *b == 0xAA));
+    // Bloc trop court : refusé, rien d'écrit.
+    let mut short = std::vec![0xAAu8; t.block_size() as usize - 1];
+    assert_eq!(pie.write_tls_block(&mut short, BLOCK_VA, BASE), None);
+    assert!(short.iter().all(|b| *b == 0xAA));
+}
+
+#[test]
+fn variant_two_puts_each_variable_at_its_alignment_below_an_aligned_thread_pointer() {
+    // `tp - offset ≡ vaddr (mod align)`, `tp` aligné : ce que suppose
+    // l'éditeur de liens pour `x@tpoff` (variante II, règle de musl).
+    for align in [0u64, 1, 2, 8, 16, 64, 4096] {
+        for (vaddr, memsz) in [
+            (TDATA, 0x40),
+            (TDATA + 8, 0x30),
+            (TDATA + 3, 1),
+            (TDATA, 0x1000),
+        ] {
+            let mut b = Builder::new();
+            b.tls_align = align;
+            b.phdrs.push(tls(vaddr, 0, memsz));
+            let bytes = b.build();
+            let pie = Pie::parse(&bytes).unwrap();
+            let t = pie.tls().unwrap();
+            let a = align.max(1);
+            assert_eq!(t.align, a);
+            assert!(t.offset() >= memsz && t.offset() < memsz + a);
+            assert!(t.thread_pointer() >= t.offset());
+            let mut block = std::vec![0xAAu8; t.block_size() as usize];
+            let tp = pie.write_tls_block(&mut block, BLOCK_VA, BASE).unwrap();
+            assert_eq!(tp % a, 0, "align {align}");
+            assert_eq!(
+                (tp - t.offset()) % a,
+                vaddr % a,
+                "align {align}, vaddr {vaddr:#x}"
+            );
+            assert_eq!(tp % 16, 0);
+            let start = (tp - BLOCK_VA - t.offset()) as usize;
+            assert!(block[start..start + memsz as usize].iter().all(|b| *b == 0));
+        }
+    }
+}
+
+#[test]
+fn hostile_tls_segments_are_refused() {
+    let refused = |phdr: Phdr, align: u64| {
+        let mut b = Builder::new();
+        b.tls_align = align;
+        b.phdrs.push(phdr);
+        Pie::parse(&b.build()).unwrap_err()
+    };
+    // Alignement qui n'est pas une puissance de deux, ou au-delà de 4 Kio.
+    assert_eq!(refused(tls(TDATA, 0, 8), 3), ElfError::ThreadLocal);
+    assert_eq!(refused(tls(TDATA, 0, 8), 8192), ElfError::ThreadLocal);
+    assert_eq!(refused(tls(TDATA, 0, 8), 1 << 63), ElfError::ThreadLocal);
+    // `p_memsz < p_filesz`.
+    assert_eq!(refused(tls(TDATA, 0x10, 8), 8), ElfError::ThreadLocal);
+    // Taille au-delà du plafond.
+    assert_eq!(
+        refused(tls(TDATA, 0, MAX_TLS_SIZE + 1), 8),
+        ElfError::ThreadLocal
+    );
+    assert_eq!(refused(tls(TDATA, 0, u64::MAX), 8), ElfError::ThreadLocal);
+    // `.tdata` hors des octets d'un segment chargé : après la fin du
+    // fichier du segment de données (sa `.bss`), avant le texte, à cheval.
+    assert_eq!(refused(tls(DATA + 0x1000, 8, 8), 8), ElfError::ThreadLocal);
+    assert_eq!(refused(tls(DATA + 0xFFC, 8, 8), 8), ElfError::ThreadLocal);
+    assert_eq!(refused(tls(u64::MAX - 4, 8, 8), 8), ElfError::ThreadLocal);
+    assert_eq!(refused(tls(0x9000, 8, 8), 8), ElfError::ThreadLocal);
+    // Deux `PT_TLS`.
+    let mut b = Builder::new();
+    b.phdrs.push(tls(TDATA, 0, 8));
+    b.phdrs.push(tls(TDATA, 0, 8));
+    assert_eq!(Pie::parse(&b.build()).unwrap_err(), ElfError::ThreadLocal);
+    // Relocation à cheval sur la fin de `.tdata`.
+    assert_eq!(refused(tls(TDATA, 0xC, 0x40), 8), ElfError::ThreadLocal);
+    // Au plafond : accepté.
+    let mut b = Builder::new();
+    b.phdrs.push(tls(TDATA, 0x18, MAX_TLS_SIZE));
+    assert!(Pie::parse(&b.build()).is_ok());
+}
+
+#[test]
+fn eh_frame_hdr_is_noted_in_the_control_block() {
+    let mut b = Builder::new();
+    b.phdrs.push(Phdr {
+        p_type: PT_GNU_EH_FRAME,
+        flags: R,
+        offset: 0x200,
+        vaddr: 0x200,
+        filesz: 0x40,
+        memsz: 0x40,
+    });
+    b.phdrs.push(tls(TDATA, 0, 8));
+    let bytes = b.build();
+    let pie = Pie::parse(&bytes).unwrap();
+    assert_eq!(pie.eh_frame(), Some((0x200, 0x40)));
+    let t = pie.tls().unwrap();
+    let mut block = std::vec![0u8; t.block_size() as usize];
+    let tp = pie.write_tls_block(&mut block, BLOCK_VA, BASE).unwrap();
+    let tcb = tp - BLOCK_VA;
+    assert_eq!(word(&block, tcb), tp);
+    assert_eq!(word(&block, tcb + 8), BASE + 0x200);
+    assert_eq!(word(&block, tcb + 16), 0x40);
+    assert_eq!(word(&block, tcb + 24), 0);
+    // Hors de tout segment chargé : refusé.
+    let mut b = Builder::new();
+    b.phdrs.push(Phdr {
+        p_type: PT_GNU_EH_FRAME,
+        flags: R,
+        offset: 0,
+        vaddr: 0x3FF0,
+        filesz: 0x20,
+        memsz: 0x20,
+    });
+    assert_eq!(
+        Pie::parse(&b.build()).unwrap_err(),
+        ElfError::SegmentOutOfBounds
+    );
 }

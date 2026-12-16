@@ -751,6 +751,10 @@ pub const FB_RW_LINE: &str = ", first and last pixels written and read back";
 /// l'enregistrement tenu par l'appelant en attente.
 pub const UAF_LINE: &str =
     "uaf: last endpoint handle moved to a dying receiver, record held by the waiting caller";
+/// Ligne de `ping` (scénario `services`, 0.11.0) : son bloc de variables
+/// locales au fil, préparé par `init` d'après son `PT_TLS`, est juste.
+pub const PING_TLS_LINE: &str =
+    "ping: thread-local storage: .tdata copied and relocated, .tbss zeroed, fs:0 points to itself";
 /// Sonde `lend:` (0.10.2) : la fin d'un prêteur dont la mémoire est tenue
 /// par `init` est signalée aussitôt (sortie, panique, quota épuisé) ; la
 /// poignée prêtée est refusée (`PeerClosed`), la projection gardée, chaque
@@ -3394,6 +3398,7 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
                 contains(INIT_ENTERED),
                 contains("init: started"),
                 contains(START_CAPS_IMAGE_KEPT),
+                contains(PING_TLS_LINE),
                 contains("ping: sending 1"),
                 contains("pong: received 1, replying 2"),
                 contains("ping: received 2"),

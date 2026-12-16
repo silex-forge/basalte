@@ -11,6 +11,11 @@ publish = false
 [dependencies]
 # Constantes de la machine (`PAGE_SIZE`).
 basalte-arch = { path = "../arch" }
+core = { version = "1.0.0", optional = true, package = "rustc-std-workspace-core" }
+
+# Dépendance de `std` (exigence A8 de Pyrite).
+[features]
+rustc-dep-of-std = ["dep:core", "basalte-arch/rustc-dep-of-std"]
 
 [lints]
 workspace = true

@@ -17,6 +17,7 @@ mod results;
 mod runner;
 mod scenario;
 mod screen;
+mod stddep;
 mod timing;
 mod version;
 
@@ -37,7 +38,7 @@ use scenario::{
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const DEFAULT_TIMEOUT_SECS: u64 = 60;
-const USAGE: &str = "usage : cargo xtask <check [--changed [<git-ref>]]|build|run|test [--jobs <n>] [--slow|--list|<scénario>…]|dist|kernel <dossier>|image …|esp …|docs|no-c|bump <X.Y.Z>>";
+const USAGE: &str = "usage : cargo xtask <check [--changed [<git-ref>]]|build|run|test [--jobs <n>] [--slow|--list|<scénario>…]|dist|kernel <dossier>|image …|esp …|docs|no-c|std-dep|bump <X.Y.Z>>";
 
 /// Code de sortie d'une commande dont l'erreur est un texte, affiché.
 fn report(result: Result<(), String>) -> ExitCode {
@@ -95,6 +96,10 @@ fn main() -> ExitCode {
             return report(docs::run(&check::workspace_root()));
         }
         Some("no-c") => return report(noc::run()),
+        Some("std-dep") => {
+            let root = check::workspace_root();
+            return report(stddep::run(&root, &build::target_dir()));
+        }
         Some("bump") => {
             return report(match &args[1..] {
                 [version] => version::bump(&check::workspace_root(), version).map(|written| {

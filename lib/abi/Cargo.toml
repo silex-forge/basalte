@@ -8,5 +8,13 @@ rust-version.workspace = true
 description = "Interface binaire figée entre le noyau Basalte et l'espace utilisateur : numéros d'appel, erreurs, types d'objets, droits, poignées, messages (no_std)"
 publish = false
 
+# Dépendance de `std` (exigence A8 de Pyrite) : `core` vient alors de
+# l'espace de travail de `library/`, comme pour toute dépendance de `std`.
+[features]
+rustc-dep-of-std = ["dep:core"]
+
+[dependencies]
+core = { version = "1.0.0", optional = true, package = "rustc-std-workspace-core" }
+
 [lints]
 workspace = true

@@ -3,7 +3,8 @@
 ## Dépendances tierces
 
 Toute dépendance tierce est listée ici avec sa raison. Le noyau, les
-bibliothèques et `xtask` n'en ont aucune : la seule, `uefi`, est celle du
+bibliothèques et `xtask` n'en ont aucune (hors le nom de `core` sous
+`rustc-dep-of-std`, ci-dessous) : la seule, `uefi`, est celle du
 chargeur, Galet, parti dans son propre dépôt (voir son
 `docs/dependencies.md`).
 
@@ -16,6 +17,20 @@ chargeur, Galet, parti dans son propre dépôt (voir son
   git. Ce n'est pas une dépendance de Cargo de ce dépôt : ni `Cargo.toml`
   ni `Cargo.lock` ne la nomment ; le `Cargo.lock` de Galet fige ses
   propres dépendances (dont `uefi`).
+
+### `rustc-std-workspace-core` — fonctionnalité `rustc-dep-of-std` seulement
+
+- **Raison :** exigence A8 de Pyrite (0.11.0) : `basalte-abi`,
+  `basalte-arch`, `basalte-heap`, `basalte-manifest` et `basalte-sys`
+  deviennent des dépendances de `std`. Le mécanisme de Rust pour cela est
+  une dépendance facultative `core = { package =
+  "rustc-std-workspace-core" }` sous la fonctionnalité
+  `rustc-dep-of-std`, que la construction de `std` remplace
+  (`[patch.crates-io]` de `library/Cargo.toml`) par le `core` de ses
+  propres sources. Ce n'est pas du code tiers : la crate de crates.io
+  (1.0.1, nommée dans `Cargo.lock`) n'est jamais téléchargée ni compilée
+  hors de cette fonctionnalité, et sous elle c'est la version des sources
+  de la chaîne qui est prise. `cargo xtask std-dep` le vérifie.
 
 ## Ressources tierces
 

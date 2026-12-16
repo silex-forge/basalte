@@ -88,6 +88,11 @@ pub fn run(start_tsc: u64, tsc_hz: u64) -> Exit {
         .unwrap_or_else(|| panic!("boot image: no init"));
     let bytes = image.bytes(&file);
     let pie = Pie::parse(bytes).unwrap_or_else(|e| panic!("boot image: init: {e}"));
+    // `init` n'a pas de variables locales aux fils : le noyau ne lui
+    // prépare aucun bloc (ce que fait `init` pour ses services, 0.11.0).
+    if pie.tls().is_some() {
+        panic!("boot image: init: thread-local storage");
+    }
     let (r_image, r_stack) = entropy();
     let layout = init_layout(r_image, r_stack, pie.span())
         .unwrap_or_else(|| panic!("init: image too large ({} bytes)", pie.span()));

@@ -57,7 +57,9 @@ pub enum ElfError {
     WritableAndExecutable,
     /// Pile exécutable, ou `PT_GNU_STACK` absent.
     ExecutableStack,
-    /// Variables locales aux fils (`PT_TLS`), refusées.
+    /// Variables locales aux fils (`PT_TLS`) malformées : alignement,
+    /// tailles, `.tdata` hors d'un segment chargé, deux `PT_TLS`
+    /// (refusées toutes jusqu'à 0.10.x).
     ThreadLocal,
     /// Interpréteur (`PT_INTERP`) ou bibliothèque partagée demandés.
     Dynamic,
@@ -90,7 +92,7 @@ impl fmt::Display for ElfError {
             Self::NotPositionIndependent => "not a position-independent executable",
             Self::WritableAndExecutable => "segment both writable and executable",
             Self::ExecutableStack => "executable or undeclared stack",
-            Self::ThreadLocal => "thread-local storage refused",
+            Self::ThreadLocal => "invalid thread-local storage segment",
             Self::Dynamic => "interpreter or shared library requested",
             Self::UnsupportedRelocation => "unsupported relocation",
             Self::RelocationOutOfBounds => "relocation outside writable segments",
@@ -253,6 +255,16 @@ impl<'a> ElfFile<'a> {
             read_u64(self.bytes, field(32)?)?,
             read_u64(self.bytes, field(40)?)?,
         ])
+    }
+
+    /// `p_align` de l'en-tête de segment `index`.
+    fn align_at(&self, index: usize) -> Result<u64, ElfError> {
+        let at = index
+            .checked_mul(self.phentsize)
+            .and_then(|rel| self.phoff.checked_add(rel))
+            .and_then(|at| at.checked_add(48))
+            .ok_or(ElfError::TooShort)?;
+        read_u64(self.bytes, at)
     }
 
     /// Lit le segment `index` ; `None` s'il n'est pas de type `PT_LOAD`.

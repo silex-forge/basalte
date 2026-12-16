@@ -12,6 +12,8 @@
 
 use basalte_sys::{Error, call, debug_write, message_info, process_exit};
 
+mod tls;
+
 /// Marque d'un programme de test (`xtask`, `TEST_BUILD_MARKER`).
 #[used]
 static TEST_BUILD: [u8; 24] = *b"BASALTE-TEST-BUILD: ping";
@@ -47,6 +49,13 @@ extern "C" fn basalte_main(_word: u64) -> ! {
         }
         process_exit(0)
     }
+    // Variables locales au fil (0.11.0) : bloc préparé par `init`.
+    if let Some(why) = tls::check() {
+        say(b"ping: FAILED (thread-local storage: ");
+        say(why);
+        fail(b")\n");
+    }
+    say(b"ping: thread-local storage: .tdata copied and relocated, .tbss zeroed, fs:0 points to itself\n");
     say(b"ping: sending 1\n");
     if ask(1) != Ok(2) {
         fail(b"ping: FAILED (first call)\n");
