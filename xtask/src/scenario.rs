@@ -3624,7 +3624,7 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
         ),
         driver_scenario(
             "spawn",
-            "lancer depuis un processus (0.12.0) : un service qui ne tient que l'image de démarrage lance un enfant sur son propre quota avec basalte_sys::spawn ; l'enfant reçoit arguments, environnement, dossier et une poignée nommée, lit son identifiant au noyau (le parent le retrouve) et le nombre de cœurs sans capacité ; un enfant déborde de sa pile et l'apprend lui-même par son relais de faute ; un enfant meurt d'une faute que le parent lit (cause, adresse, instruction) ; une poignée que le lanceur n'a pas et un quota au-delà du sien sont refusés ; le quota revient",
+            "lancer depuis un processus (0.12.0) : un service qui ne tient que l'image de démarrage lance un enfant sur son propre quota avec basalte_sys::spawn ; l'enfant reçoit arguments, environnement, dossier et une poignée nommée, lit son identifiant au noyau (le parent le retrouve) et le nombre de cœurs sans capacité ; un enfant déborde de sa pile et l'apprend lui-même par son relais de faute ; un enfant meurt d'une faute que le parent lit (cause, adresse, instruction) ; une poignée que le lanceur n'a pas et un quota au-delà du sien sont refusés ; le journal déclaré log+give passe à un enfant, qui y écrit sous le nom du parent et relit son espace de noms héritable (0.13.0) ; le quota revient (journal sans +give : scénario service-log)",
             KernelImage::Spawn,
             &[
                 "spawned: args spawned|args|un|deux trois, env SILEX=1 LANG=fr, cwd /data, handle note; cpu count and own id read without capability",
@@ -3632,6 +3632,9 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
                 "spawned: thread 'main' has overflowed its stack (fault in the guard page, reported to the process itself)",
                 "spawner: child fault seen by its parent (page fault at 0x10, instruction in its image)",
                 "spawner: a handle it does not hold and a quota beyond its own refused",
+                "spawner: child of spawner, writing through the log it was given",
+                "spawned: namespace /data and / read, inheritable",
+                "spawner: its log given to a child (log+give), namespace passed",
                 "spawner: quota back after its children",
             ],
         ),
@@ -3648,6 +3651,7 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
                 contains("init: started"),
                 contains(START_CAPS_NONE_KEPT),
                 contains("log-probe: ready, no debug_write in this kernel"),
+                contains("log-probe: log without +give, not given to a child"),
                 contains("log-probe: one line?kernel: forged"),
                 contains("log-probe: 5 lines dropped"),
                 contains("log-probe: flood over, writing again"),

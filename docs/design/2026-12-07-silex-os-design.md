@@ -775,6 +775,44 @@ réservé ; la version 1 désigne cette disposition.
   `PROCESS_STATUS_FAULT` : adresse et instruction). Le nombre de cœurs qui
   servent des fils se lit sans capacité (`system_info`, page `SYSTEM_INFO_CPUS`,
   A18).
+  **Capacités transmissibles (A22, 0.13.0).** `process_grant` exige
+  `DUPLICATE` sur la poignée donnée. `init` ne le donne **jamais par
+  défaut** : un service qui tient son journal ou un accès à un autre
+  service sans ce droit ne peut pas les passer à ses enfants. Le
+  manifeste le dit capacité par capacité, `log+give` ou
+  `endpoint:<service>+give` (octet de drapeaux de la capacité dans la
+  forme binaire, bit 0) ; `init` ajoute alors `DUPLICATE`, et rien
+  d'autre (pas `TRANSFER` : la poignée ne part pas dans un message). Seuls
+  ces deux genres l'acceptent : une capacité matérielle (ports, ligne,
+  racines, arène, tampon d'écran), une copie de tables ou l'arrêt de la
+  machine reste au service qui la reçoit, et `+give` sur eux est une
+  erreur du manifeste. Ce qu'un enfant reçoit porte ce que le service
+  porte : un journal transmis écrit sous le nom du service et partage son
+  débit ; un `endpoint:` transmis garde l'étiquette du service, l'enfant
+  parle au serveur en son nom. C'est une délégation voulue par
+  l'administrateur ; un serveur qui doit distinguer les enfants les
+  enregistre lui-même.
+  **Espace de noms (A4, 0.13.0).** Le noyau ne connaît aucun chemin. Ce
+  qui revient à Basalte est la **forme** dans le bloc de lancement : un
+  bloc de version 2 porte, après les poignées nommées, un drapeau
+  « héritable » et des entrées (préfixe, poignée), préfixes absolus
+  normalisés (ni composant vide, ni `.`, ni `..`), 32 au plus, validées à
+  la lecture comme le reste (`basalte-manifest::launch::Namespace`,
+  `Launch::namespace`, `Launch::inherits`, `basalte_sys::spawn::Loader::
+  spawn_in` avec des `Mount`). Un bloc sans espace de noms reste en
+  version 1, identique à l'octet : les lecteurs de 0.12.0 le lisent. Le
+  reste n'est pas du ressort du noyau : ce qu'ouvre une poignée d'entrée
+  (un `SEND` vers le service de fichiers, borné au sous-arbre, qui ne
+  laisse pas remonter au-dessus de son préfixe) est le protocole
+  d'**Ardoise** ; la résolution d'un chemin (préfixe le plus long) et la
+  règle d'héritage de `Command` (« par défaut, tout l'espace de noms du
+  parent si héritable, jamais plus ») sont de **Pyrite**. Le drapeau
+  n'est qu'une convention entre lanceur et enfant : la règle de sécurité
+  reste la capacité — sans `DUPLICATE` sur ses poignées d'entrée,
+  l'enfant ne peut rien redonner, drapeau ou non.
+  **`basalte-bootimg` sous `std` (A21, 0.13.0)** : fonctionnalité
+  `rustc-dep-of-std`, construite par `cargo xtask std-dep`, pour que `std`
+  trouve dans l'image de démarrage le programme à lancer.
 - **Bibliothèque standard** (`std`, étape 4) : cible `x86_64-unknown-silex`,
   posée sur `rt` ; réseau en `Unsupported` jusqu'à l'étape 7.
 - **Espace de noms par processus** : une table préfixe → capacité,

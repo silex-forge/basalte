@@ -42,7 +42,7 @@ pub unsafe fn start_block(word: u64) -> Result<StartBlock, StartError> {
     StartBlock::read(bytes)
 }
 
-pub use basalte_manifest::launch::{Launch, LaunchError, launch_block_address};
+pub use basalte_manifest::launch::{Launch, LaunchError, NAMESPACE_INHERIT, launch_block_address};
 
 /// Bloc de lancement du programme (0.12.0) : arguments, environnement,
 /// dossier courant, poignées nommées. [`Launch::EMPTY`] si le lanceur

@@ -23,7 +23,8 @@ use basalte_elf::Segment;
 use basalte_elf::pie::Pie;
 use basalte_manifest::StartWord;
 use basalte_manifest::launch::{
-    LaunchSpec, MAX_LAUNCH_BYTES, MAX_NAMED, launch_block_address, write_mark,
+    LaunchSpec, MAX_LAUNCH_BYTES, MAX_NAMED, MAX_NAMESPACE, Namespace, launch_block_address,
+    write_mark,
 };
 use basalte_manifest::start::{StartBlock, start_block_address};
 use basalte_uspace::{INIT_STACK_PAGES, InitLayout, init_layout};
@@ -244,10 +245,19 @@ impl Loader {
     /// poignée de l'enfant, ce qui le détruit avec tout ce qui lui a été
     /// débité ; le quota revient au lanceur.
     pub fn spawn(&mut self, cmd: &Command<'_>) -> Result<Child, Why> {
+        self.spawn_in(cmd, &Mounts::NONE)
+    }
+
+    /// Comme [`Loader::spawn`], avec un espace de noms (0.13.0, A4) : chaque
+    /// entrée est une poignée du lanceur donnée à l'enfant et écrite sous
+    /// son préfixe dans le bloc de lancement (version 2). Les droits sont
+    /// ceux que le lanceur choisit : pour que l'enfant puisse transmettre
+    /// son espace de noms (`inherit`), il lui faut `DUPLICATE`.
+    pub fn spawn_in(&mut self, cmd: &Command<'_>, mounts: &Mounts<'_>) -> Result<Child, Why> {
         let pie = Pie::parse(cmd.image).map_err(|_| b"elf".as_slice())?;
         let child = process_create(cmd.quota, cmd.band, cmd.end_notification, cmd.end_bits)
             .map_err(|_| b"process".as_slice())?;
-        match self.build(cmd, &pie, child) {
+        match self.build(cmd, mounts, &pie, child) {
             Ok(base) => Ok(Child {
                 process: child,
                 base,
@@ -259,8 +269,14 @@ impl Loader {
         }
     }
 
-    fn build(&mut self, cmd: &Command<'_>, pie: &Pie<'_>, child: u64) -> Result<u64, Why> {
-        if cmd.grants.len() > MAX_NAMED {
+    fn build(
+        &mut self,
+        cmd: &Command<'_>,
+        mounts: &Mounts<'_>,
+        pie: &Pie<'_>,
+        child: u64,
+    ) -> Result<u64, Why> {
+        if cmd.grants.len() > MAX_NAMED || mounts.entries.len() > MAX_NAMESPACE {
             return Err(b"grants");
         }
         let loaded = self.load(child, pie, cmd.random)?;
@@ -276,13 +292,26 @@ impl Loader {
                 u32::try_from(index).map_err(|_| b"grant".as_slice())?,
             );
         }
+        let mut entries: [(&str, u32); MAX_NAMESPACE] = [("", 0); MAX_NAMESPACE];
+        for (slot, mount) in entries.iter_mut().zip(mounts.entries) {
+            let index = process_grant(child, mount.handle, mount.rights)
+                .map_err(|_| b"namespace grant".as_slice())?;
+            *slot = (
+                mount.prefix,
+                u32::try_from(index).map_err(|_| b"namespace grant".as_slice())?,
+            );
+        }
         let spec = LaunchSpec {
             args: cmd.args,
             env: cmd.env,
             cwd: cmd.cwd,
             named: &named[..cmd.grants.len()],
         };
-        let size = spec.size().map_err(|_| b"launch block".as_slice())?;
+        let ns = Namespace {
+            inherit: mounts.inherit,
+            entries: &entries[..mounts.entries.len()],
+        };
+        let size = spec.size_in(&ns).map_err(|_| b"launch block".as_slice())?;
         let pages = (size as u64).div_ceil(PAGE);
         debug_assert!(size <= MAX_LAUNCH_BYTES);
         self.give_read_only(child, start_block_address(messages_va), 1, |page| {
@@ -290,7 +319,7 @@ impl Loader {
             write_mark(page, size)
         })?;
         self.give_read_only(child, launch_block_address(messages_va), pages, |out| {
-            spec.write(out).ok().map(|_| ())
+            spec.write_in(&ns, out).ok().map(|_| ())
         })?;
         let messages = give(child, 1, messages_va)?;
         let word = StartWord {
@@ -335,6 +364,34 @@ pub struct Grant<'a> {
     pub handle: u64,
     /// Droits donnés (au plus ceux de la poignée).
     pub rights: u64,
+}
+
+/// Entrée d'espace de noms donnée à l'enfant (0.13.0, A4).
+#[derive(Debug, Clone, Copy)]
+pub struct Mount<'a> {
+    /// Chemin absolu normalisé (`basalte_manifest::launch`).
+    pub prefix: &'a str,
+    /// Poignée du lanceur (pour Ardoise : un `SEND` borné au sous-arbre).
+    pub handle: u64,
+    /// Droits donnés (au plus ceux de la poignée ; `DUPLICATE` pour que
+    /// l'enfant puisse la redonner).
+    pub rights: u64,
+}
+
+/// Espace de noms donné à l'enfant.
+#[derive(Debug, Clone, Copy)]
+pub struct Mounts<'a> {
+    /// L'enfant peut, par défaut, transmettre cet espace de noms aux siens.
+    pub inherit: bool,
+    pub entries: &'a [Mount<'a>],
+}
+
+impl Mounts<'_> {
+    /// Aucun espace de noms : bloc de lancement de version 1.
+    pub const NONE: Mounts<'static> = Mounts {
+        inherit: false,
+        entries: &[],
+    };
 }
 
 /// Ce qu'un lanceur demande.

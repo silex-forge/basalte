@@ -1,15 +1,17 @@
 # Scénario `spawn` (0.12.0) : `spawner`, qui ne reçoit que l'image de
-# démarrage, lance `spawned` (absent du manifeste) trois fois sur son
+# démarrage et son journal, lance `spawned` (absent du manifeste) quatre fois sur son
 # propre quota avec `basalte_sys::spawn` : arguments, environnement,
 # dossier, poignée nommée et identifiant ; débordement de pile vu par
-# l'enfant lui-même ; faute de l'enfant vue par le parent.
+# l'enfant lui-même ; faute de l'enfant vue par le parent ; journal
+# transmis (`log+give`, A22) et espace de noms (A4).
 [system]
 reserve = 4M
 
 [spawner]
 source = boot:spawner
-caps = [boot-image]
+caps = [boot-image, log+give]
 quota = 2M
 priority = service
 restart = never
 role = check
+

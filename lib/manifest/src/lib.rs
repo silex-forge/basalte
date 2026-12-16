@@ -22,8 +22,9 @@
 //! pourcentage), bande, rôle (1 : vérification), nombre de capacités,
 //! relance (0 : jamais, 1 : fenêtre), nombre de relances (`u32`), fenêtre
 //! (`u64`, ns), budget (temps et période, `u64` ns, 0 : aucun), puis
-//! [`MAX_CAPS`] capacités de 8 octets (genre, cible, 2 octets nuls,
-//! argument `u32`).
+//! [`MAX_CAPS`] capacités de 8 octets (genre, cible, drapeaux, 1 octet
+//! nul, argument `u32`). Drapeaux (0.13.0) : bit 0 [`CAP_GIVE`], permis
+//! pour `log` et `endpoint:` seulement ; tout autre bit est refusé.
 #![no_std]
 #![forbid(unsafe_code)]
 
@@ -43,6 +44,11 @@ mod tests;
 pub const MAX_SERVICES: usize = 63;
 /// Capacités déclarées au plus par service.
 pub const MAX_CAPS: usize = 8;
+/// Drapeau d'une capacité du manifeste (0.13.0, demande A22 de Pyrite) :
+/// `init` la donne avec `DUPLICATE`, et le service peut la redonner à ses
+/// enfants (`process_grant`). Écrit `log+give` ou `endpoint:<service>+give`
+/// ; jamais par défaut.
+pub const CAP_GIVE: u8 = 1;
 /// Longueur maximale d'un nom de service.
 pub const NAME_BYTES: usize = 15;
 /// Longueur maximale d'une source (un nom d'entrée de l'image).
@@ -208,6 +214,13 @@ impl Cap {
         })
     }
 
+    /// Genre qu'un manifeste peut rendre transmissible (`+give`) : un
+    /// journal ou un `SEND` vers un service. Les capacités matérielles, les
+    /// racines et les copies de tables ne le sont jamais.
+    pub fn transmissible(&self) -> bool {
+        matches!(self, Self::Log | Self::Endpoint(_))
+    }
+
     /// Genre refusé à un service de la bande `app`.
     pub fn privileged(&self) -> bool {
         // Le journal vient d'une racine, mais n'ouvre rien d'autre qu'une
@@ -284,6 +297,8 @@ pub struct Service {
     pub after: u64,
     caps: [Cap; MAX_CAPS],
     cap_count: u8,
+    /// Capacités transmissibles : bit `j` pour `caps[j]` ([`CAP_GIVE`]).
+    give: u8,
     pub quota: Quota,
     pub band: Band,
     /// (temps, période) en ns.
@@ -302,6 +317,7 @@ impl Service {
         after: 0,
         caps: [Cap::Receive; MAX_CAPS],
         cap_count: 0,
+        give: 0,
         quota: Quota::Pages(0),
         band: Band::Service,
         budget: None,
@@ -322,6 +338,15 @@ impl Service {
     /// Capacités déclarées, dans l'ordre écrit.
     pub fn caps(&self) -> &[Cap] {
         &self.caps[..self.cap_count as usize]
+    }
+
+    /// Vrai si le manifeste rend `cap` transmissible (`+give`) : `init` la
+    /// donne alors avec `DUPLICATE`.
+    pub fn gives(&self, cap: Cap) -> bool {
+        self.caps()
+            .iter()
+            .position(|c| *c == cap)
+            .is_some_and(|j| self.give >> j & 1 == 1)
     }
 
     /// Vrai si le service reçoit sur sa propre `Endpoint`.
@@ -368,6 +393,21 @@ impl Service {
         }
         self.caps[self.cap_count as usize] = cap;
         self.cap_count += 1;
+        true
+    }
+
+    /// Ajoute `cap`, transmissible si `give` ; `false` si le genre ne peut
+    /// pas l'être (seuls `log` et `endpoint:` le peuvent) ou si la liste
+    /// est pleine.
+    fn push_cap_flags(&mut self, cap: Cap, give: bool) -> bool {
+        if give && !cap.transmissible() {
+            return false;
+        }
+        let j = self.cap_count;
+        if !self.push_cap(cap) {
+            return false;
+        }
+        self.give |= u8::from(give) << j;
         true
     }
 }
@@ -719,7 +759,9 @@ impl Manifest {
             r[80..88].copy_from_slice(&time.to_le_bytes());
             r[88..96].copy_from_slice(&period.to_le_bytes());
             for (j, c) in s.caps().iter().enumerate() {
-                r[96 + 8 * j..104 + 8 * j].copy_from_slice(&c.encode());
+                let mut b = c.encode();
+                b[2] = s.give >> j & 1;
+                r[96 + 8 * j..104 + 8 * j].copy_from_slice(&b);
             }
         }
         Some(len)
@@ -786,7 +828,14 @@ impl Manifest {
             for j in 0..MAX_CAPS {
                 let c = &r[96 + 8 * j..104 + 8 * j];
                 if j < caps {
-                    s.push_cap(Cap::decode(c).ok_or(bad)?);
+                    let flags = c[2];
+                    let mut plain = [0; 8];
+                    plain.copy_from_slice(c);
+                    plain[2] = 0;
+                    let cap = Cap::decode(&plain).ok_or(bad)?;
+                    if flags & !CAP_GIVE != 0 || !s.push_cap_flags(cap, flags == CAP_GIVE) {
+                        return Err(bad);
+                    }
                 } else if c != [0; 8] {
                     return Err(bad);
                 }

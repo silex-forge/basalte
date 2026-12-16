@@ -11,8 +11,9 @@
 use basalte_sys::start::{Cap, start_block};
 use basalte_sys::{
     Error, INIT_LOG_ROOT, LOG_BURST_BYTES, LOG_BYTES_PER_SECOND, LOG_LINE_COST, LOG_LINE_MAX,
-    ObjectType, Rights, clock_now, debug_write, handle_duplicate, handle_info, info_word,
-    log_create, log_write, notification_create, process_exit, wait,
+    ObjectType, Rights, clock_now, debug_write, handle_close, handle_duplicate, handle_info,
+    info_word, log_create, log_write, notification_create, process_create, process_exit,
+    process_grant, wait,
 };
 
 #[used]
@@ -91,6 +92,19 @@ extern "C" fn basalte_main(word: u64) -> ! {
         )
         .is_err(),
         b"rights gained",
+    );
+    // A22 (0.13.0) : déclaré `log` sans `+give`, le journal ne passe à
+    // aucun enfant (`process_grant` exige `DUPLICATE`).
+    let child = process_create(16, 1, 0, 0).unwrap_or_else(|_| fail(log, b"child"));
+    let given = process_grant(child, log, u64::from(Rights::WRITE.bits()));
+    let _ = handle_close(child);
+    check(
+        given == Err(Error::AccessDenied),
+        b"log given without +give",
+    );
+    check(
+        log_write(log, b"log without +give, not given to a child").is_ok(),
+        b"give line",
     );
     // Bornes d'une ligne.
     check(

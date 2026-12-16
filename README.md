@@ -22,7 +22,7 @@ bureau, réseau) sont décrites dans le dépôt Silex, `docs/design/`. Le
 système démarré reste nommé Silex : menu de démarrage, dossier `\silex\`
 de la partition EFI, bannière du noyau sur le port série.
 
-**État : 0.12.0 — supervision, premiers pilotes, autres cœurs démarrés.** Le noyau démarre sous UEFI,
+**État : 0.13.0 — supervision, premiers pilotes, autres cœurs démarrés.** Le noyau démarre sous UEFI,
 isole les processus, borne leurs ressources et livre messages, capacités
 et interruptions. Le premier processus, `init`, lit un manifeste compilé,
 lance les services et les surveille. Un service peut tomber puis repartir
@@ -244,7 +244,8 @@ faudra le remappage des interruptions (IOMMU), prévu avec les pilotes.
   `fs:[x@tpoff]`, comme `#[thread_local]`.
 - **Crates de l'exécution sous `std`** (0.11.0) : `basalte-abi`,
   `basalte-arch`, `basalte-heap`, `basalte-manifest` et `basalte-sys` ont
-  la fonctionnalité `rustc-dep-of-std` ; sous elle, `basalte-sys` ne
+  la fonctionnalité `rustc-dep-of-std` (`basalte-elf` et `basalte-uspace`
+  depuis 0.12.0, `basalte-bootimg` depuis 0.13.0) ; sous elle, `basalte-sys` ne
   définit ni `_start` ni gestionnaire de panique. `cargo xtask std-dep`
   les construit comme le fait `std` (Pyrite, la `std` de Silex).
 - **Lancer depuis un processus** (0.12.0) : `basalte_sys::spawn`
@@ -259,6 +260,14 @@ faudra le remappage des interruptions (IOMMU), prévu avec les pilotes.
   overflowed its stack ») ; le parent lit cause, adresse et instruction.
   Le nombre de cœurs se lit sans capacité (`system_info`, page
   `SYSTEM_INFO_CPUS`). Scénario `spawn`.
+- **Capacités transmissibles et espace de noms** (0.13.0) : `log+give` et
+  `endpoint:<service>+give` au manifeste font donner ces capacités avec
+  `DUPLICATE`, et seulement elles : un service peut alors passer son
+  journal ou ses fichiers à ses enfants ; jamais par défaut. Le bloc de
+  lancement porte un espace de noms (préfixes et poignées, drapeau
+  héritable, version 2 seulement s'il y en a un) ; son sens est celui
+  d'Ardoise (fichiers) et de Pyrite (`Command`). `basalte-bootimg` a
+  `rustc-dep-of-std`.
 - **Vérification automatique** : `cargo xtask check` enchaîne formatage,
   clippy, tests sur l'hôte, vérification du manuel, construction des
   crates de l'exécution comme dépendances de `std`, Miri et
@@ -346,7 +355,7 @@ boot: mapping memory
 boot: memory map: 119 entries, 6 RAM ranges (limit 256)
 boot: measuring the clock
 boot: leaving the firmware, starting the kernel
-silex 0.12.0
+silex 0.13.0
 kernel: development (debug system calls present)
 start: handoff marks: 7 of 7 visible
 screen: 1280x800, 106 columns by 50 rows, kernel lines until a service maps it (buffer at 0x80000000)

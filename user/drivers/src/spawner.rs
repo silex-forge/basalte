@@ -11,7 +11,7 @@
 #![forbid(unsafe_op_in_unsafe_fn)]
 
 use basalte_bootimg::Image;
-use basalte_sys::spawn::{Child, Command, Grant, Loader};
+use basalte_sys::spawn::{Child, Command, Grant, Loader, Mount, Mounts};
 use basalte_sys::start::{Cap, start_block};
 use basalte_sys::{
     ACCESS_READ, CAUSE_EXITED, CAUSE_FAULT, INIT_SELF, MAX_MAP_PAGES, PROCESS_DEAD, Rights,
@@ -111,8 +111,19 @@ fn wait_end(notif: u64) -> u64 {
     bits
 }
 
+/// Le journal du service et s'il le tient avec `DUPLICATE` (`log+give`
+/// au manifeste, A22 : `init` le donne alors avec ce droit).
+fn own_log(word: u64) -> (u64, bool) {
+    // SAFETY: comme dans `boot_image`.
+    let block = unsafe { start_block(word) }.unwrap_or_else(|_| fail(b"start block"));
+    let log = u64::from(block.handle(Cap::Log).unwrap_or_else(|| fail(b"no log")));
+    let rights = handle_info(log, 0).map_or(0, |i| i.word >> 8 & 0xFFFF);
+    (log, rights & u64::from(Rights::DUPLICATE.bits()) != 0)
+}
+
 #[unsafe(no_mangle)]
 extern "C" fn basalte_main(word: u64) -> ! {
+    let (log, gives) = own_log(word);
     let image = boot_image(word);
     let spawned = image.find("spawned").unwrap_or_else(|| fail(b"no spawned"));
     let program = image.bytes(&spawned);
@@ -121,6 +132,7 @@ extern "C" fn basalte_main(word: u64) -> ! {
     // processus (l'image est à 1 Tio, 1 Gio au plus) ; un seul fil, un seul
     // chargeur.
     let mut loader = unsafe { Loader::new(SCRATCH_VA) };
+    check(gives, b"log without DUPLICATE despite log+give");
     let before = process_status(ME).unwrap_or_else(|_| fail(b"own status"));
     let mut random = cycle_counter();
     let mut command = |args, grants| {
@@ -209,7 +221,45 @@ extern "C" fn basalte_main(word: u64) -> ! {
     );
     say(&[b"spawner: a handle it does not hold and a quota beyond its own refused\n"]);
 
-    // 5. Le quota des enfants revient au lanceur (démontage par pas).
+    // 5. Journal transmis (`log+give`, A22) et espace de noms (A4) :
+    // l'enfant écrit une ligne au journal de son parent et relit son
+    // espace de noms, héritable.
+    let grants = [Grant {
+        name: "log",
+        handle: log,
+        rights: u64::from(Rights::WRITE.bits()),
+    }];
+    let mounts = [
+        Mount {
+            prefix: "/data",
+            handle: notif,
+            rights: u64::from((Rights::SEND | Rights::DUPLICATE).bits()),
+        },
+        Mount {
+            prefix: "/",
+            handle: log,
+            rights: u64::from(Rights::WRITE.bits()),
+        },
+    ];
+    let child = loader
+        .spawn_in(
+            &command(&["spawned", "log"], &grants),
+            &Mounts {
+                inherit: true,
+                entries: &mounts,
+            },
+        )
+        .unwrap_or_else(|why| fail(why));
+    wait_end(notif);
+    let s = process_status(child.process).unwrap_or_else(|_| fail(b"status"));
+    check(
+        s.state >> 8 & 0xFF == CAUSE_EXITED && s.code == 0,
+        b"log child failed",
+    );
+    close(child);
+    say(&[b"spawner: its log given to a child (log+give), namespace passed\n"]);
+
+    // 6. Le quota des enfants revient au lanceur (démontage par pas).
     let deadline = clock_now(0).unwrap_or(0) + 2 * SECOND;
     loop {
         let now = process_status(ME).unwrap_or_else(|_| fail(b"own status"));

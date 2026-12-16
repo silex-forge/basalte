@@ -583,6 +583,66 @@ fn a_binary_with_more_caps_than_slots_is_refused() {
     assert_eq!(Manifest::read(&b[..n]), Err(BuildError::Malformed));
 }
 
+/// A22 (0.13.0) : `+give` rend `log` ou `endpoint:` transmissible, et
+/// rien d'autre ; jamais par défaut ; le drapeau survit à la forme binaire
+/// et un drapeau inconnu ou mal placé y est refusé.
+#[test]
+fn give_is_declared_only_for_log_and_endpoints() {
+    let text = BOOT.replace(
+        "caps = [endpoint:pong]",
+        "caps = [endpoint:pong+give, log+give, boot-image]",
+    );
+    let m = build(&text).unwrap();
+    let ping = m.services().iter().find(|s| s.name() == "ping").unwrap();
+    assert!(ping.gives(Cap::Endpoint(0)), "pong est lancé en premier");
+    assert!(ping.gives(Cap::Log));
+    assert!(!ping.gives(Cap::BootImage));
+    let pong = m.services().iter().find(|s| s.name() == "pong").unwrap();
+    assert!(!pong.gives(Cap::Receive), "jamais par défaut");
+    let plain = build(BOOT).unwrap();
+    assert!(
+        plain
+            .services()
+            .iter()
+            .all(|s| s.caps().iter().all(|c| !s.gives(*c)))
+    );
+
+    let mut b = [0u8; MAX_BYTES];
+    let n = m.write(&mut b).unwrap();
+    assert_eq!(Manifest::read(&b[..n]), Ok(m));
+    // `ping` est lancé en second ; sa troisième capacité est `boot-image`.
+    let ping_at = HEADER_BYTES + RECORD_BYTES;
+    let flag = |j: usize| ping_at + 96 + 8 * j + 2;
+    assert_eq!(
+        (b[flag(0)], b[flag(1)], b[flag(2)]),
+        (CAP_GIVE, CAP_GIVE, 0)
+    );
+    for (j, v) in [(2, CAP_GIVE), (0, 2), (0, 0x81)] {
+        let mut bad = b;
+        bad[flag(j)] = v;
+        assert_eq!(
+            Manifest::read(&bad[..n]),
+            Err(BuildError::Malformed),
+            "{j} {v}"
+        );
+    }
+
+    for word in [
+        "receive+give",
+        "boot-image+give",
+        "irq:1+give",
+        "ports:0x60+give",
+        "registry:1+give",
+        "kernel-log+give",
+        "power+give",
+    ] {
+        let text = BOOT.replace("caps = [receive]", &format!("caps = [receive, {word}]"));
+        assert!(parse(&text).is_err(), "{word}");
+    }
+    let twice = BOOT.replace("caps = [endpoint:pong]", "caps = [log, log+give]");
+    assert!(matches!(parse(&twice), Err(BuildError::TooManyCaps { .. })));
+}
+
 mod start {
     use crate::start::{
         Geometry, Grant, START_BYTES, START_MAGIC, StartBlock, StartError, start_block_address,

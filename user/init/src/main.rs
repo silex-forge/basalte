@@ -585,8 +585,16 @@ impl Init {
     /// chez lui, `None` pour une capacité de départ qu'`init` n'a pas.
     fn grant(&self, i: usize, child: u64, cap: Cap) -> Result<Option<u64>, Why> {
         let bits = |r: Rights| u64::from(r.bits());
+        // `+give` au manifeste (A22, 0.13.0) : `log` et `endpoint:` donnés
+        // avec `DUPLICATE`, que le service peut redonner à ses enfants
+        // (`process_grant`) ; sinon jamais.
+        let give_on = if self.manifest.services()[i].gives(cap) {
+            Rights::DUPLICATE
+        } else {
+            Rights::NONE
+        };
         // `SEND` étiqueté vers l'`Endpoint` `ep` : une poignée étiquetée
-        // d'`init`, donnée sans `DUPLICATE`, puis fermée.
+        // d'`init`, donnée sans `DUPLICATE` sauf `+give`, puis fermée.
         let tagged = |ep: u64, tag: u64| -> Result<Option<u64>, Why> {
             if ep == 0 {
                 return Err(b"server without endpoint");
@@ -594,7 +602,7 @@ impl Init {
             let rights = bits(Rights::SEND | Rights::DUPLICATE);
             let dup = handle_duplicate(ep, rights, tag, DUPLICATE_SET_TAG)
                 .map_err(|_| b"duplicate".as_slice())?;
-            let got = process_grant(child, dup, bits(Rights::SEND));
+            let got = process_grant(child, dup, bits(Rights::SEND | give_on));
             let _ = handle_close(dup);
             got.map(Some).map_err(|_| b"grant".as_slice())
         };
@@ -626,7 +634,7 @@ impl Init {
                 let name = self.manifest.services()[i].name();
                 let h = log_create(u64::from(INIT_LOG_ROOT), name.as_bytes())
                     .map_err(|_| b"log".as_slice())?;
-                give(h, Rights::WRITE)
+                give(h, Rights::WRITE | give_on)
             }
             Cap::Receive => process_grant(child, self.slots[i].endpoint, bits(Rights::RECEIVE))
                 .map(Some)

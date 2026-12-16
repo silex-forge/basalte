@@ -39,6 +39,7 @@ pub fn manifest(root: &Path, library: &Path) -> String {
          [dependencies]\n\
          core = {{ version = \"1.0.0\", package = \"rustc-std-workspace-core\" }}\n\
          basalte-sys = {{ path = \"{}\", features = [\"rustc-dep-of-std\", \"alloc\", \"start\", \"spawn\"] }}\n\
+         basalte-bootimg = {{ path = \"{}\", features = [\"rustc-dep-of-std\"] }}\n\
          \n\
          [patch.crates-io]\n\
          rustc-std-workspace-core = {{ path = \"{}\" }}\n\
@@ -48,6 +49,7 @@ pub fn manifest(root: &Path, library: &Path) -> String {
          \n\
          [workspace]\n",
         sys.display(),
+        root.join("lib/bootimg").display(),
         core.display()
     )
 }
@@ -111,7 +113,7 @@ pub fn run(root: &Path, target_dir: &Path) -> Result<(), String> {
         return Err("crates de l'exécution non construites comme dépendances de std".into());
     }
     println!(
-        "std-dep: basalte-sys, basalte-abi, basalte-arch, basalte-heap, basalte-manifest built as dependencies of std"
+        "std-dep: basalte-sys, basalte-abi, basalte-arch, basalte-heap, basalte-manifest, basalte-elf, basalte-uspace, basalte-bootimg built as dependencies of std"
     );
     Ok(())
 }
@@ -128,6 +130,10 @@ mod tests {
         ));
         assert!(m.contains(
             "basalte-sys = { path = \"/r/user/sys\", features = [\"rustc-dep-of-std\", \"alloc\", \"start\", \"spawn\"] }"
+        ));
+        // A21 (0.13.0) : `std` lit l'image de démarrage.
+        assert!(m.contains(
+            "basalte-bootimg = { path = \"/r/lib/bootimg\", features = [\"rustc-dep-of-std\"] }"
         ));
         assert!(
             m.contains("[workspace]"),

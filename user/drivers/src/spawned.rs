@@ -19,8 +19,8 @@ use core::sync::atomic::{AtomicU64, Ordering};
 
 use basalte_sys::start::{StartWord, launch_block, start_block};
 use basalte_sys::{
-    ACCESS_READ, ACCESS_WRITE, INIT_SELF, cpu_count, debug_write, memory_create, memory_map,
-    notify, process_exit, process_id, thread_set_fault_handler,
+    ACCESS_READ, ACCESS_WRITE, INIT_SELF, cpu_count, debug_write, log_write, memory_create,
+    memory_map, notify, process_exit, process_id, thread_set_fault_handler,
 };
 
 #[used]
@@ -98,6 +98,30 @@ extern "C" fn basalte_main(word: u64) -> ! {
             let id = process_id(ME).unwrap_or_else(|_| fail(b"own id"));
             say(&[b"spawned: args spawned|args|un|deux trois, env SILEX=1 LANG=fr, cwd /data, handle note; cpu count and own id read without capability\n"]);
             process_exit(id)
+        }
+        Some("log") => {
+            // Journal du parent (`log+give`) et espace de noms héritable.
+            let log = launch.handle("log").unwrap_or_else(|| fail(b"no log"));
+            let mut ns = launch.namespace();
+            check(
+                [
+                    ns.next().map(|e| e.0),
+                    ns.next().map(|e| e.0),
+                    ns.next().map(|e| e.0),
+                ] == [Some("/data"), Some("/"), None],
+                b"namespace",
+            );
+            check(launch.inherits(), b"namespace not inheritable");
+            check(
+                log_write(
+                    u64::from(log),
+                    b"child of spawner, writing through the log it was given",
+                )
+                .is_ok(),
+                b"log write",
+            );
+            say(&[b"spawned: namespace /data and / read, inheritable\n"]);
+            process_exit(0)
         }
         Some("overflow") => overflow(word),
         Some("fault") => {

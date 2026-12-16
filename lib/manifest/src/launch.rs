@@ -32,6 +32,27 @@
 //! Une variable d'environnement ne porte aucune autorité : seules les
 //! poignées nommées en portent, et le lanceur ne peut donner que les
 //! siennes (`process_grant`).
+//!
+//! **Espace de noms (version 2, 0.13.0, demande A4 de Pyrite).** Un bloc
+//! de version [`LAUNCH_VERSION_NAMESPACE`] porte en plus, après les
+//! poignées nommées : un mot de drapeaux `u32` ([`NAMESPACE_INHERIT`],
+//! tout autre bit refusé), le nombre d'entrées `u32`, puis chaque entrée
+//! (longueur du préfixe `u16`, préfixe UTF-8, poignée `u32`). Un préfixe
+//! est un chemin absolu normalisé : `/` seul, ou `/a/b` sans `/` final,
+//! sans composant vide, `.` ni `..`, sans octet nul, au plus
+//! [`MAX_PREFIX_BYTES`] octets ; au plus [`MAX_NAMESPACE`] entrées,
+//! préfixes et poignées distincts, poignées d'au moins 2. Le lanceur
+//! n'écrit la version 2 que s'il donne un espace de noms : un bloc sans
+//! espace de noms reste en version 1, que les lecteurs de 0.12.0 lisent.
+//!
+//! Basalte ne donne au bloc que sa forme : ce qu'une poignée d'entrée
+//! ouvre (un `SEND` vers le service de fichiers, borné au sous-arbre) est
+//! l'affaire de ce service (Ardoise), la résolution d'un chemin (préfixe
+//! le plus long) et la règle d'héritage appliquée par `Command` celle de
+//! la bibliothèque d'exécution (Pyrite). [`NAMESPACE_INHERIT`] dit à
+//! l'enfant qu'il peut, par défaut, transmettre tout son espace de noms à
+//! ses propres enfants ; c'est une convention : seule la capacité décide
+//! (sans `DUPLICATE` sur ses poignées, l'enfant ne peut rien redonner).
 
 use crate::start::start_block_address;
 
@@ -39,8 +60,16 @@ use crate::start::start_block_address;
 pub const LAUNCH_MAGIC: [u8; 8] = *b"BSLTLNCH";
 /// Signature du bloc.
 pub const ARGS_MAGIC: [u8; 8] = *b"BSLTARGS";
-/// Version de la marque et du bloc.
+/// Version de la marque, et du bloc sans espace de noms.
 pub const LAUNCH_VERSION: u32 = 1;
+/// Version d'un bloc qui porte un espace de noms (0.13.0).
+pub const LAUNCH_VERSION_NAMESPACE: u32 = 2;
+/// Drapeau de l'espace de noms : héritable par les enfants de l'enfant.
+pub const NAMESPACE_INHERIT: u32 = 1;
+/// Entrées d'espace de noms au plus.
+pub const MAX_NAMESPACE: usize = 32;
+/// Longueur d'un préfixe au plus.
+pub const MAX_PREFIX_BYTES: usize = 1024;
 /// Position de la marque dans la page du bloc de départ (au-delà de
 /// `START_BYTES`).
 pub const LAUNCH_MARK_AT: usize = 2048;
@@ -63,7 +92,9 @@ pub const MAX_LAUNCH_BYTES: usize = (HEADER_BYTES
     + MAX_VARS * 8
     + MAX_ENV_BYTES
     + MAX_CWD_BYTES
-    + MAX_NAMED * (1 + NAME_MAX + 4))
+    + MAX_NAMED * (1 + NAME_MAX + 4)
+    + 8
+    + MAX_NAMESPACE * (2 + MAX_PREFIX_BYTES + 4))
     .next_multiple_of(4096);
 
 const PAGE: u64 = 4096;
@@ -89,6 +120,9 @@ pub enum LaunchError {
     BadVar,
     BadCwd,
     BadNamed,
+    /// Espace de noms invalide (drapeau inconnu, préfixe, poignée,
+    /// doublon, nombre).
+    BadNamespace,
     /// Octets après la dernière entrée.
     Trailing,
 }
@@ -103,11 +137,61 @@ pub struct LaunchSpec<'a> {
     pub named: &'a [(&'a str, u32)],
 }
 
+/// Espace de noms donné à l'enfant (côté écriture) : (préfixe, poignée
+/// chez l'enfant), et s'il est héritable.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Namespace<'a> {
+    pub inherit: bool,
+    pub entries: &'a [(&'a str, u32)],
+}
+
+impl Namespace<'_> {
+    /// Aucun espace de noms : bloc de version 1.
+    pub const NONE: Namespace<'static> = Namespace {
+        inherit: false,
+        entries: &[],
+    };
+
+    fn is_none(&self) -> bool {
+        !self.inherit && self.entries.is_empty()
+    }
+
+    fn check(&self) -> Result<(), LaunchError> {
+        let e = self.entries;
+        let ok = e.len() <= MAX_NAMESPACE
+            && e.iter()
+                .all(|(p, h)| prefix_ok(p.as_bytes()) && *h >= FIRST_HANDLE)
+            && e.iter()
+                .enumerate()
+                .all(|(i, (p, h))| e[i + 1..].iter().all(|(q, g)| q != p && g != h));
+        ok.then_some(()).ok_or(LaunchError::BadNamespace)
+    }
+
+    fn size(&self) -> usize {
+        if self.is_none() {
+            return 0;
+        }
+        8 + self
+            .entries
+            .iter()
+            .map(|(p, _)| 2 + p.len() + 4)
+            .sum::<usize>()
+    }
+}
+
 impl LaunchSpec<'_> {
     /// Taille du bloc ; `Err` si une borne ou une règle est violée.
     pub fn size(&self) -> Result<usize, LaunchError> {
+        self.size_in(&Namespace::NONE)
+    }
+
+    /// Taille du bloc avec l'espace de noms `ns` (version 2 s'il n'est pas
+    /// vide).
+    pub fn size_in(&self, ns: &Namespace<'_>) -> Result<usize, LaunchError> {
         self.check()?;
-        Ok(HEADER_BYTES
+        ns.check()?;
+        Ok(ns.size()
+            + HEADER_BYTES
             + self.args.iter().map(|a| 4 + a.len()).sum::<usize>()
             + self
                 .env
@@ -157,11 +241,20 @@ impl LaunchSpec<'_> {
     /// Écrit le bloc au début de `out` ; rend sa taille. Rien n'est écrit
     /// si une règle est violée ou si `out` est trop court.
     pub fn write(&self, out: &mut [u8]) -> Result<usize, LaunchError> {
-        let size = self.size()?;
+        self.write_in(&Namespace::NONE, out)
+    }
+
+    /// Comme [`LaunchSpec::write`], avec l'espace de noms `ns`.
+    pub fn write_in(&self, ns: &Namespace<'_>, out: &mut [u8]) -> Result<usize, LaunchError> {
+        let size = self.size_in(ns)?;
         let out = out.get_mut(..size).ok_or(LaunchError::Truncated)?;
         let mut w = Writer { out, at: 0 };
         w.bytes(&ARGS_MAGIC);
-        w.u32(LAUNCH_VERSION);
+        w.u32(if ns.is_none() {
+            LAUNCH_VERSION
+        } else {
+            LAUNCH_VERSION_NAMESPACE
+        });
         for n in [
             size,
             self.args.len(),
@@ -186,6 +279,15 @@ impl LaunchSpec<'_> {
             w.bytes(&[n.len() as u8]);
             w.bytes(n.as_bytes());
             w.u32(*h);
+        }
+        if !ns.is_none() {
+            w.u32(u32::from(ns.inherit) * NAMESPACE_INHERIT);
+            w.u32(ns.entries.len() as u32);
+            for (p, h) in ns.entries {
+                w.bytes(&(p.len() as u16).to_le_bytes());
+                w.bytes(p.as_bytes());
+                w.u32(*h);
+            }
         }
         Ok(size)
     }
@@ -212,6 +314,20 @@ fn key_ok(k: &[u8]) -> bool {
 
 fn name_ok(n: &[u8]) -> bool {
     (1..=NAME_MAX).contains(&n.len()) && n.iter().all(u8::is_ascii_graphic)
+}
+
+/// Chemin absolu normalisé : `/`, ou `/a/b` sans composant vide, `.` ni
+/// `..`, sans `/` final ni octet nul.
+fn prefix_ok(p: &[u8]) -> bool {
+    if p == b"/" {
+        return true;
+    }
+    p.len() <= MAX_PREFIX_BYTES
+        && p.first() == Some(&b'/')
+        && !p.contains(&0)
+        && p[1..]
+            .split(|b| *b == b'/')
+            .all(|c| !c.is_empty() && c != b"." && c != b"..")
 }
 
 /// Écrit la marque dans `page` (la page du bloc de départ) pour un bloc de
@@ -283,6 +399,10 @@ pub struct Launch<'a> {
     /// Début des variables, des poignées nommées.
     env_at: usize,
     named_at: usize,
+    /// Espace de noms (version 2) : début des entrées, nombre, héritable.
+    ns_at: usize,
+    nsc: usize,
+    inherit: bool,
 }
 
 impl<'a> Launch<'a> {
@@ -295,6 +415,9 @@ impl<'a> Launch<'a> {
         cwd: "",
         env_at: 0,
         named_at: 0,
+        ns_at: 0,
+        nsc: 0,
+        inherit: false,
     };
 
     /// Lit et valide le bloc au début de `bytes`.
@@ -303,7 +426,8 @@ impl<'a> Launch<'a> {
         if r.take(8)? != ARGS_MAGIC {
             return Err(LaunchError::BadMagic);
         }
-        if r.u32()? != LAUNCH_VERSION as usize {
+        let version = r.u32()?;
+        if version != LAUNCH_VERSION as usize && version != LAUNCH_VERSION_NAMESPACE as usize {
             return Err(LaunchError::BadVersion);
         }
         let size = r.u32()?;
@@ -357,7 +481,7 @@ impl<'a> Launch<'a> {
             return Err(LaunchError::BadNamed);
         }
         let named_at = r.at;
-        let launch = Self {
+        let mut launch = Self {
             bytes: &bytes[..size],
             argc,
             envc,
@@ -365,6 +489,9 @@ impl<'a> Launch<'a> {
             cwd,
             env_at,
             named_at,
+            ns_at: 0,
+            nsc: 0,
+            inherit: false,
         };
         let mut handles = [0u32; MAX_NAMED];
         for i in 0..namedc {
@@ -378,6 +505,31 @@ impl<'a> Launch<'a> {
                 return Err(LaunchError::BadNamed);
             }
             handles[i] = h;
+        }
+        if version == LAUNCH_VERSION_NAMESPACE as usize {
+            let bad = |_| LaunchError::BadNamespace;
+            let flags = r.u32().map_err(bad)?;
+            let nsc = r.u32().map_err(bad)?;
+            if flags & !(NAMESPACE_INHERIT as usize) != 0 || nsc > MAX_NAMESPACE {
+                return Err(LaunchError::BadNamespace);
+            }
+            launch.inherit = flags != 0;
+            launch.ns_at = r.at;
+            launch.nsc = nsc;
+            let mut handles = [0u32; MAX_NAMESPACE];
+            for i in 0..nsc {
+                let n = r.take(2).map_err(bad)?;
+                let n = usize::from(u16::from_le_bytes([n[0], n[1]]));
+                let prefix = r.text(n, LaunchError::BadNamespace)?;
+                let h = r.u32().map_err(bad)? as u32;
+                if !prefix_ok(prefix.as_bytes()) || h < FIRST_HANDLE || handles[..i].contains(&h) {
+                    return Err(LaunchError::BadNamespace);
+                }
+                if launch.namespace().take(i).any(|(p, _)| p == prefix) {
+                    return Err(LaunchError::BadNamespace);
+                }
+                handles[i] = h;
+            }
         }
         if r.at != size {
             return Err(LaunchError::Trailing);
@@ -437,6 +589,26 @@ impl<'a> Launch<'a> {
     /// Poignée nommée `name`.
     pub fn handle(&self, name: &str) -> Option<u32> {
         self.named().find(|(n, _)| *n == name).map(|(_, h)| h)
+    }
+
+    /// Espace de noms (préfixe, poignée), dans l'ordre ; vide en version 1.
+    pub fn namespace(&self) -> impl Iterator<Item = (&'a str, u32)> + 'a {
+        let mut r = Reader {
+            b: self.bytes,
+            at: self.ns_at,
+        };
+        (0..self.nsc).map_while(move |_| {
+            let n = r.take(2).ok()?;
+            let n = usize::from(u16::from_le_bytes([n[0], n[1]]));
+            let prefix = r.text(n, LaunchError::BadNamespace).ok()?;
+            Some((prefix, r.u32().ok()? as u32))
+        })
+    }
+
+    /// Vrai si le lanceur a rendu l'espace de noms héritable
+    /// ([`NAMESPACE_INHERIT`]).
+    pub fn inherits(&self) -> bool {
+        self.inherit
     }
 
     /// Nombre d'arguments, de variables, de poignées nommées.

@@ -8,5 +8,13 @@ rust-version.workspace = true
 description = "Format de l'image de démarrage de Silex (\\silex\\boot.img) : lecture validée par le noyau, écriture par xtask (no_std)"
 publish = false
 
+[features]
+# Dépendance de `std` (exigence A21 de Pyrite, 0.13.0) : `std` lit l'image
+# de démarrage pour y trouver le programme à lancer.
+rustc-dep-of-std = ["dep:core"]
+
+[dependencies]
+core = { version = "1.0.0", optional = true, package = "rustc-std-workspace-core" }
+
 [lints]
 workspace = true

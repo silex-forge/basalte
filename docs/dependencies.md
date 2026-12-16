@@ -22,7 +22,8 @@ chargeur, Galet, parti dans son propre dépôt (voir son
 
 - **Raison :** exigence A8 de Pyrite (0.11.0) : `basalte-abi`,
   `basalte-arch`, `basalte-heap`, `basalte-manifest` et `basalte-sys`
-  deviennent des dépendances de `std`. Le mécanisme de Rust pour cela est
+  deviennent des dépendances de `std` (puis `basalte-elf` et
+  `basalte-uspace` en 0.12.0, `basalte-bootimg` en 0.13.0, A21). Le mécanisme de Rust pour cela est
   une dépendance facultative `core = { package =
   "rustc-std-workspace-core" }` sous la fonctionnalité
   `rustc-dep-of-std`, que la construction de `std` remplace

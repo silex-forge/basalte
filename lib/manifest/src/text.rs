@@ -27,7 +27,10 @@
 //! `<n>ns`, `us`, `ms`, `s`, `m`. Genres de capacités : `receive`,
 //! `endpoint:<service>`, `registry:<classes>` (vers `devmgr`, masque
 //! décimal ou `0x…`), `acpi`, `device-root`, `dma`, `irq-root`,
-//! `framebuffer`, `boot-image`. Les services sont rangés dans l'ordre de
+//! `framebuffer`, `boot-image`, `kernel-log`, `log`, `power`, `smbios`,
+//! `ports:<premier>+<nombre>`, `irq:<ligne>`. Suffixe `+give` (0.13.0),
+//! pour `log` et `endpoint:<service>` seulement : capacité transmissible
+//! (`init` la donne avec `DUPLICATE`). Les services sont rangés dans l'ordre de
 //! lancement : chacun après ceux qu'il suit (`after`), sinon dans l'ordre
 //! écrit.
 
@@ -157,11 +160,17 @@ pub fn parse(text: &str) -> Result<Manifest, BuildError> {
                     }
                     "caps" => {
                         for word in list(value).ok_or(bad)? {
+                            let (word, give) = match word.strip_suffix("+give") {
+                                Some(w) => (w, true),
+                                None => (word, false),
+                            };
                             let cap = cap(word, line, &index_of)?;
                             if s.caps().contains(&cap) || s.caps().len() == MAX_CAPS {
                                 return Err(BuildError::TooManyCaps { index: i });
                             }
-                            s.push_cap(cap);
+                            if !s.push_cap_flags(cap, give) {
+                                return Err(bad);
+                            }
                         }
                     }
                     "quota" => s.quota = quota(value).ok_or(bad)?,

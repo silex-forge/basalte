@@ -6,6 +6,46 @@
 > variables `SILEX_*` et l'archive `silex-<version>-esp.tar.gz`, devenues
 > `basalte-*`, `BASALTE_*` et `basalte-<version>-esp.tar.gz`.
 
+## 0.13.0 — 2026-12-16 · « Transmettre, nommer les chemins »
+
+Trois demandes de Pyrite 0.5.0 : A21, A22 et A4. Rien n'est retiré : le
+format du manifeste et celui du bloc de lancement s'enrichissent, et
+leurs anciennes formes restent lues et écrites à l'identique.
+
+- **Capacités transmissibles** (A22) : au manifeste, `log+give` et
+  `endpoint:<service>+give` font donner la capacité avec `DUPLICATE` ;
+  le service peut alors la redonner à ses enfants (`process_grant`).
+  Jamais par défaut, et seulement ces deux genres : `+give` ailleurs est
+  une erreur de valeur. Forme binaire : octet de drapeaux de la
+  capacité (bit 0, `CAP_GIVE`), tout autre bit refusé.
+  `Service::gives`, `Cap::transmissible`. Un journal transmis écrit sous
+  le nom du service ; un `endpoint:` transmis garde son étiquette.
+- **Espace de noms** (A4) : le bloc de lancement de version 2 porte un
+  drapeau héritable (`NAMESPACE_INHERIT`) et jusqu'à 32 entrées (préfixe
+  absolu normalisé, poignée), toutes validées à la lecture
+  (`LaunchError::BadNamespace`). `Namespace`, `LaunchSpec::size_in`,
+  `write_in`, `Launch::namespace`, `Launch::inherits` ;
+  `basalte_sys::spawn::Loader::spawn_in` avec `Mounts` et `Mount`
+  (`Command` ne change pas). Sans espace de noms, le bloc reste en
+  version 1, identique à l'octet. Le sens des entrées est d'Ardoise
+  (sous-arbre servi) et de Pyrite (résolution, règle d'héritage), écrit
+  dans la conception ; le drapeau n'est qu'une convention, la capacité
+  décide.
+- **`basalte-bootimg` sous `std`** (A21) : fonctionnalité
+  `rustc-dep-of-std` ; `cargo xtask std-dep` la construit (vue rouge
+  avant l'ajout).
+- **Scénarios** : `spawn` (déclaré `log+give`) donne son journal à un
+  enfant qui y écrit une ligne, sous le nom du parent, et relit son
+  espace de noms héritable ; `service-log` vérifie qu'un journal déclaré
+  sans `+give` ne passe à aucun enfant (`AccessDenied`). Mutations vues
+  rouges : `+give` ignoré par `init` (`spawn`), `DUPLICATE` toujours
+  donné (`service-log`).
+- Essais de l'hôte : `+give` permis pour `log` et `endpoint:` seulement,
+  drapeau gardé par la forme binaire, drapeaux inconnus ou mal placés
+  refusés ; espace de noms écrit et relu, préfixes refusés (relatif, `/`
+  final, composant vide, `.`, `..`, octet nul, trop long), doublons,
+  nombre, drapeau inconnu, toutes les troncatures.
+
 ## 0.12.0 — 2026-12-16 · « Lancer, nommer, apprendre sa faute »
 
 Ce qu'il faut à Pyrite pour son jalon 4.4 (processus, tuyaux,

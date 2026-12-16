@@ -274,3 +274,151 @@ fn the_mark_sits_in_the_start_page_beyond_what_version_2_readers_see() {
         start_block_address(0x1000_0000) + 8192
     );
 }
+
+const NS: Namespace<'static> = Namespace {
+    inherit: true,
+    entries: &[("/data", 6), ("/", 7), ("/src/silex é", 8)],
+};
+
+fn written_in(s: &LaunchSpec<'_>, ns: &Namespace<'_>) -> Vec<u8> {
+    let mut out = vec![0xAA; s.size_in(ns).unwrap() + 16];
+    let n = s.write_in(ns, &mut out).unwrap();
+    assert!(out[n..].iter().all(|b| *b == 0xAA), "rien au-delà");
+    out.truncate(n);
+    out
+}
+
+/// A4 (0.13.0) : l'espace de noms fait un bloc de version 2 ; sans lui le
+/// bloc reste en version 1, octet pour octet celui de 0.12.0.
+#[test]
+fn a_namespace_makes_a_version_2_block_and_reads_back() {
+    let b = written_in(&spec(), &NS);
+    assert_eq!(b[8..12], LAUNCH_VERSION_NAMESPACE.to_le_bytes());
+    let l = Launch::read(&b).unwrap();
+    assert_eq!(l.namespace().collect::<Vec<_>>(), NS.entries);
+    assert!(l.inherits());
+    assert_eq!(l.args().count(), 4);
+    assert_eq!(l.handle("fs"), Some(5));
+    let closed = written_in(
+        &spec(),
+        &Namespace {
+            inherit: false,
+            ..NS
+        },
+    );
+    assert!(!Launch::read(&closed).unwrap().inherits());
+    // Héritable sans entrée : version 2 aussi.
+    let only_flag = written_in(
+        &spec(),
+        &Namespace {
+            inherit: true,
+            entries: &[],
+        },
+    );
+    assert!(Launch::read(&only_flag).unwrap().inherits());
+    let v1 = written_in(&spec(), &Namespace::NONE);
+    assert_eq!(v1, written(&spec()));
+    assert_eq!(v1[8..12], LAUNCH_VERSION.to_le_bytes());
+    let l = Launch::read(&v1).unwrap();
+    assert_eq!((l.namespace().count(), l.inherits()), (0, false));
+}
+
+#[test]
+fn the_writer_refuses_a_bad_namespace() {
+    for entries in [
+        &[("data", 6)][..],
+        &[("/data/", 6)],
+        &[("//data", 6)],
+        &[("/a/./b", 6)],
+        &[("/a/../b", 6)],
+        &[("/a\0", 6)],
+        &[("", 6)],
+        &[("/data", 1)],
+        &[("/data", 6), ("/data", 7)],
+        &[("/data", 6), ("/src", 6)],
+    ] {
+        let ns = Namespace {
+            inherit: false,
+            entries,
+        };
+        assert_eq!(
+            spec().size_in(&ns),
+            Err(LaunchError::BadNamespace),
+            "{entries:?}"
+        );
+        let mut out = vec![0xAA; 4096];
+        assert_eq!(
+            spec().write_in(&ns, &mut out),
+            Err(LaunchError::BadNamespace)
+        );
+        assert!(out.iter().all(|b| *b == 0xAA), "rien d'écrit");
+    }
+    let long = std::format!("/{}", "p".repeat(MAX_PREFIX_BYTES));
+    let entries = [(long.as_str(), 6)];
+    let ns = Namespace {
+        inherit: false,
+        entries: &entries,
+    };
+    assert_eq!(spec().size_in(&ns), Err(LaunchError::BadNamespace));
+    let many: Vec<(std::string::String, u32)> = (0..=MAX_NAMESPACE)
+        .map(|i| (std::format!("/n{i}"), 2 + i as u32))
+        .collect();
+    let refs: Vec<(&str, u32)> = many.iter().map(|(p, h)| (p.as_str(), *h)).collect();
+    let ns = Namespace {
+        inherit: false,
+        entries: &refs,
+    };
+    assert_eq!(spec().size_in(&ns), Err(LaunchError::BadNamespace));
+    let ns = Namespace {
+        inherit: false,
+        entries: &refs[..MAX_NAMESPACE],
+    };
+    let b = written_in(&spec(), &ns);
+    assert!(b.len() <= MAX_LAUNCH_BYTES);
+    assert_eq!(Launch::read(&b).unwrap().namespace().count(), MAX_NAMESPACE);
+}
+
+#[test]
+fn a_hostile_namespace_is_refused_without_panic() {
+    let good = written_in(&spec(), &NS);
+    let v1_len = written(&spec()).len();
+    // Drapeau inconnu, nombre au-delà de la borne.
+    for (at, v) in [
+        (v1_len, 2),
+        (v1_len, 0x8000_0001),
+        (v1_len + 4, MAX_NAMESPACE as u32 + 1),
+    ] {
+        let mut b = good.clone();
+        set_u32(&mut b, at, v);
+        assert_eq!(Launch::read(&b), Err(LaunchError::BadNamespace), "{at} {v}");
+    }
+    // Préfixe « /data » (le dernier : le dossier courant est le même) →
+    // « /d.ta » permis, « /dat/ » refusé, « .data » refusé.
+    let p = good.windows(5).rposition(|w| w == b"/data").unwrap();
+    let poke = |at: usize, v: u8| {
+        let mut b = good.clone();
+        b[at] = v;
+        Launch::read(&b).map(|_| ())
+    };
+    assert_eq!(poke(p + 2, b'.'), Ok(()));
+    assert_eq!(poke(p + 4, b'/'), Err(LaunchError::BadNamespace));
+    assert_eq!(poke(p, b'.'), Err(LaunchError::BadNamespace));
+    assert_eq!(poke(p + 1, 0xFF), Err(LaunchError::BadNamespace));
+    // Dernière poignée : 1, puis celle d'une autre entrée.
+    let n = good.len();
+    for h in [1, 6] {
+        let mut b = good.clone();
+        set_u32(&mut b, n - 4, h);
+        assert_eq!(Launch::read(&b), Err(LaunchError::BadNamespace), "{h}");
+    }
+    // Un bloc de version 1 avec une section d'espace de noms : octets de trop.
+    let mut b = good.clone();
+    set_u32(&mut b, 8, LAUNCH_VERSION);
+    assert_eq!(Launch::read(&b), Err(LaunchError::Trailing));
+    // Toutes les troncatures de la section.
+    for cut in v1_len..good.len() {
+        let mut b = good[..cut].to_vec();
+        set_u32(&mut b, 12, cut as u32);
+        assert!(Launch::read(&b).is_err(), "{cut}");
+    }
+}
