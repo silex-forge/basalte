@@ -5,6 +5,7 @@ mod build;
 mod changed;
 mod check;
 mod compose;
+mod cores;
 mod docs;
 mod env;
 mod galet;
@@ -490,6 +491,9 @@ fn run_scenario(
     artifacts: &Artifacts,
     timeout: Duration,
 ) -> Result<Vec<String>, String> {
+    // L'accélération n'est exigée que si l'hôte peut la donner (0.17.1).
+    let (scenario, speedup_note) = scenario_for_host(scenario, kvm_enabled(settings));
+    let scenario = &scenario;
     let target = build::target_dir();
     let firmware =
         firmware(settings, scenario_vars_file(&target, scenario)).map_err(|e| e.to_string())?;
@@ -550,8 +554,51 @@ fn run_scenario(
         .and_then(|()| check_costs(scenario, &output, kvm_enabled(settings)))
         .and_then(|()| check_bench(scenario, &output, kvm_enabled(settings), host_is_virtual()))
         .and_then(|()| check_ipc_bench(scenario, &output, kvm_enabled(settings), host_is_virtual()))
-        .map(|()| measure_lines(&output))
+        .map(|()| {
+            let mut measures = measure_lines(&output);
+            measures.extend(speedup_note);
+            measures
+        })
         .map_err(|reason| failure_report(&reason, end, &output, timeout))
+}
+
+/// `scenario` tel qu'il sera vérifié ici (`scenario::with_speedup`), et la
+/// ligne à afficher sous lui si l'accélération qu'il exige ne l'est plus.
+/// Les cœurs libres ne sont mesurés (un quart de seconde) que sous KVM et
+/// pour un scénario qui exige l'accélération.
+fn scenario_for_host(scenario: &Scenario, kvm: bool) -> (Scenario, Option<String>) {
+    if !scenario::demands_speedup(scenario) {
+        return (scenario.clone(), None);
+    }
+    let cpus = scenario::simulated_cpus(scenario);
+    let free = if kvm { free_physical_cores() } else { 0 };
+    let required = cores::speedup_required(kvm, free, cpus);
+    let note = (!required).then(|| cores::speedup_note(kvm, free, cpus));
+    (scenario::with_speedup(scenario.clone(), required), note)
+}
+
+/// Cœurs physiques libres pour ce processus : processeurs permis
+/// (`/proc/self/status`), inactifs à 80 % au moins pendant un quart de
+/// seconde (`/proc/stat`), groupés par cœur (`thread_siblings_list`).
+/// Une lecture impossible : aucun.
+fn free_physical_cores() -> usize {
+    let read = |path: &str| fs::read_to_string(path).ok();
+    let Some(allowed) = read("/proc/self/status").and_then(|s| cores::allowed_cpus(&s)) else {
+        return 0;
+    };
+    let Some(before) = read("/proc/stat") else {
+        return 0;
+    };
+    std::thread::sleep(Duration::from_millis(250));
+    let Some(after) = read("/proc/stat") else {
+        return 0;
+    };
+    let idle = cores::idle_cpus(&cores::cpu_times(&before), &cores::cpu_times(&after));
+    cores::free_physical_cores(&allowed, &idle, |cpu| {
+        read(&format!(
+            "/sys/devices/system/cpu/cpu{cpu}/topology/thread_siblings_list"
+        ))
+    })
 }
 
 /// `test <args>` : liste les scénarios, ou exécute ceux que désignent les

@@ -22,7 +22,7 @@ bureau, réseau) sont décrites dans le dépôt Silex, `docs/design/`. Le
 système démarré reste nommé Silex : menu de démarrage, dossier `\silex\`
 de la partition EFI, bannière du noyau sur le port série.
 
-**État : 0.17.0 — supervision, premiers pilotes, fils sur tous les cœurs, image partagée en lecture seule.** Le noyau démarre sous UEFI,
+**État : 0.17.1 — supervision, premiers pilotes, fils sur tous les cœurs, image partagée en lecture seule.** Le noyau démarre sous UEFI,
 isole les processus, borne leurs ressources et livre messages, capacités
 et interruptions. Le premier processus, `init`, lit un manifeste compilé,
 lance les services et les surveille. Un service peut tomber puis repartir
@@ -387,7 +387,7 @@ boot: mapping memory
 boot: memory map: 119 entries, 6 RAM ranges (limit 256)
 boot: measuring the clock
 boot: leaving the firmware, starting the kernel
-silex 0.17.0
+silex 0.17.1
 kernel: development (debug system calls present)
 start: handoff marks: 7 of 7 visible
 screen: 1280x800, 106 columns by 50 rows, kernel lines until a service maps it (buffer at 0x80000000)
@@ -476,7 +476,7 @@ plus le nightly de Miri.
 | `BASALTE_NO_KVM` | `1` : émulation (TCG) imposée même si KVM est utilisable ; `0` ou vide : KVM s'il est utilisable. Toute autre valeur est refusée. | KVM si utilisable |
 | `BASALTE_TEST_TIMEOUT` | Délai de chaque exécution de QEMU, en secondes (entier supérieur à zéro). | `60` |
 | `BASALTE_TEST_JOBS` | Nombre de scénarios exécutés en même temps quand `--jobs` n'est pas donné (entier supérieur à zéro). | deux par cœur, au plus une machine par 384 Mio de `MemAvailable`, au plus 32 |
-| `BASALTE_TEST_SMP` | `cargo xtask test` seulement : chaque scénario qui ne fixe pas son nombre de processeurs passe sur `<n>` (1 à 16) ; sa ligne `smp:` et ses sondes `smp:` attendent alors `<n>` cœurs en service (l'accélération n'est exigée que par `boot-smp*` : des machines lancées ensemble se partagent l'hôte). | aucun (`-smp` du scénario) |
+| `BASALTE_TEST_SMP` | `cargo xtask test` seulement : chaque scénario qui ne fixe pas son nombre de processeurs passe sur `<n>` (1 à 16) ; sa ligne `smp:` et ses sondes `smp:` attendent alors `<n>` cœurs en service (l'accélération n'est exigée que par `boot-smp*`, et depuis 0.17.1 seulement sous KVM avec au moins autant de cœurs physiques libres que de processeurs simulés : sinon elle est affichée sans seuil). | aucun (`-smp` du scénario) |
 | `BASALTE_GALET_SOURCE` | Dépôt git (chemin ou URL) d'où cloner Galet, le chargeur, à la révision de `galet.rev`. | le dépôt frère `../galet` s'il existe, sinon `https://github.com/silex-forge/galet.git` |
 
 `run`, `test` et `check` (pour son étape `qemu-test`) lisent et valident

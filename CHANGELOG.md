@@ -6,6 +6,42 @@
 > variables `SILEX_*` et l'archive `silex-<version>-esp.tar.gz`, devenues
 > `basalte-*`, `BASALTE_*` et `basalte-<version>-esp.tar.gz`.
 
+## 0.17.1 — 2026-12-17 · « L'accélération exigée seulement là où l'hôte la donne »
+
+La CI déclenchée par le tag v0.16.0 a échoué sur `boot-smp8` (sans KVM,
+exécuteur GitHub partagé) : « threads ran a computation <n> avec 130 <= n ».
+Le seuil d'accélération ne tient pas sur une machine dont on ne maîtrise
+ni les cœurs réels ni la charge : test instable, pas une régression.
+
+- `xtask` : l'accélération d'au moins 130 centièmes de `boot-smp2`,
+  `boot-smp4`, `boot-smp8` et `boot-smp4-kpti` n'est exigée que sous KVM
+  et si l'hôte a au moins autant de cœurs physiques libres que de
+  processeurs simulés. Les cœurs libres : processeurs permis
+  (`Cpus_allowed_list`), inactifs à 80 % au moins sur un quart de seconde
+  (`/proc/stat`), comptés une fois par cœur (`thread_siblings_list`) —
+  nouveau module `xtask/src/cores.rs`, `scenario::with_speedup`. Sinon la
+  mesure est affichée sous le scénario, sans seuil, avec
+  « accélération non exigée : sans KVM » ou « … : <f> cœurs physiques
+  libres pour <n> processeurs simulés ». Les lignes qui prouvent la
+  correction (tous les cœurs servent, course sous verrou sans perte,
+  horloge, retrait de page, mort pendant le calcul) restent exigées.
+- En local sous KVM (cœurs 12-15) : `boot-smp2` et `boot-smp4` gardent
+  le seuil ; `boot-smp8` (8 processeurs pour 4 cœurs) l'affiche. Mutation
+  du seuil à 300 : `boot-smp4` rouge sous KVM, vert sans KVM.
+- Sonde `fast:` (`probes`) : la seconde série suppose la liste de travail
+  encore pleine à sa fin ; sous charge, un cœur pas encore occupé la
+  vidait avant (vu une fois sur dix, `boot-smp8` sans KVM :
+  « 0 teardown steps left FAILED »). La série est refaite avec un nouvel
+  objet, cinq fois au plus.
+- Preuve : dix passes de `boot-smp2/4/8` sans KVM, délai de la CI
+  (300 s), deux boucles de calcul sur les quatre cœurs : 30 sur 30, avec
+  des accélérations de 0,38 à 3 fois (beaucoup sous 1,3, refusées avant).
+- Limite vue, non corrigée ici : `boot-smp8` sans KVM avec quatre
+  boucles sur quatre cœurs (trois fils de l'hôte par cœur) ne finit pas
+  en 1 500 s, toujours juste après `init: started`, et finit quand la
+  charge est levée : engorgement du verrou à tickets du noyau quand
+  l'hôte désordonnance les processeurs simulés, pas un interblocage.
+
 ## 0.17.0 — 2026-12-17 · « Une image partagée, jamais inscriptible »
 
 Demande A1 de Pyrite : lancer `rustc` sous Silex relisait puis copiait

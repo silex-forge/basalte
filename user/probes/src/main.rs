@@ -2748,6 +2748,11 @@ const FAST_LEAST: u64 = 2 * FAST_ROUNDS * 3 / 4;
 /// du cœur, d'un pas de 64 par battement — une trentaine de battements,
 /// bien plus que la série.
 const FAST_HANDLES: u64 = 2000;
+/// Essais de la seconde série (0.17.1) : un cœur pas encore occupé par
+/// [`occupy_other_cores`] (hôte chargé, vu sous TCG en `boot-smp8`) peut
+/// vider la liste avant la fin de la série ; elle ne prouve alors rien et
+/// est refaite avec un nouvel objet.
+const FAST_TRIES: u32 = 5;
 
 /// `fast:` : `init` appelle `FAST_ROUNDS` fois un serveur enfant de même
 /// bande en `reply_receive` ; le compteur de passages directs du noyau
@@ -2763,7 +2768,8 @@ const FAST_HANDLES: u64 = 2000;
 /// 0.6.11 une liste non vide coupait le chemin rapide de tout le cœur
 /// (aucune bascule directe) ; elle n'y change plus rien. La liste est
 /// encore au travail après la série : les pas du démontage comptés
-/// ensuite le prouvent.
+/// ensuite le prouvent ; sinon la série est refaite, [`FAST_TRIES`] fois
+/// au plus (0.17.1).
 fn fast_check(image: &[Segment], ended: u64) {
     let bad = |what: &[u8]| -> ! {
         say(b"fast: ");
@@ -2799,33 +2805,39 @@ fn fast_check(image: &[Segment], ended: u64) {
         all_direct_switches(root).unwrap_or_else(|_| bad(b"(stats)")) - before
     };
     let direct = series();
-    // Un objet à 2 000 poignées, détruit : sa révocation reste à la liste
-    // de travail.
-    let victim = notification_create().unwrap_or_else(|_| bad(b"(victim)"));
-    let all = handle_info(victim, 0)
-        .unwrap_or_else(|_| bad(b"(victim)"))
-        .word
-        >> 8
-        & 0xFFFF;
-    for _ in 1..FAST_HANDLES {
-        if handle_duplicate(victim, all, 0, 0).is_err() {
-            bad(b"(victim handles)");
-        }
-    }
-    if object_destroy(victim).is_err() {
-        bad(b"(destroy)");
-    }
-    let busy = series();
     let steps = || match system_stats(root, 0) {
         Ok(stats) => stats.reap_steps,
         Err(_) => bad(b"(stats)"),
     };
-    let left = steps();
-    // Chaque cession donne un pas à la liste : elle se vide.
-    for _ in 0..FAST_HANDLES / 64 + 8 {
-        thread_yield();
+    let (mut busy, mut pending) = (0, 0);
+    for _ in 0..FAST_TRIES {
+        // Un objet à 2 000 poignées, détruit : sa révocation reste à la
+        // liste de travail.
+        let victim = notification_create().unwrap_or_else(|_| bad(b"(victim)"));
+        let all = handle_info(victim, 0)
+            .unwrap_or_else(|_| bad(b"(victim)"))
+            .word
+            >> 8
+            & 0xFFFF;
+        for _ in 1..FAST_HANDLES {
+            if handle_duplicate(victim, all, 0, 0).is_err() {
+                bad(b"(victim handles)");
+            }
+        }
+        if object_destroy(victim).is_err() {
+            bad(b"(destroy)");
+        }
+        busy = series();
+        let left = steps();
+        // Chaque cession donne un pas à la liste : elle se vide.
+        for _ in 0..FAST_HANDLES / 64 + 8 {
+            thread_yield();
+        }
+        pending = steps() - left;
+        if pending > 0 {
+            break;
+        }
     }
-    let pending = steps() - left;
     if process_kill(server).is_err() {
         bad(b"(kill)");
     }

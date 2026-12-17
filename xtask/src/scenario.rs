@@ -779,8 +779,10 @@ pub const SMP_ONE: &str = "smp: 1 cpu online";
 pub const SMP_SERVE_ONE: &str = "smp: 1 cpus serve threads";
 pub const SPEEDUP_ANY: Expect = Expect::NumbersIn(&[(" threads ran a computation ", 0, u64::MAX)]);
 /// Accélération exigée sur plusieurs cœurs : 1,3 fois au moins, quel que
-/// soit leur nombre (la machine hôte en prête parfois moins que l'invité
-/// n'en voit).
+/// soit leur nombre. Exigée seulement sous KVM et si l'hôte a au moins
+/// autant de cœurs physiques libres que de processeurs simulés
+/// ([`with_speedup`], 0.17.1) : un exécuteur de CI partagé, sans KVM, a
+/// fait échouer `boot-smp8` en dessous.
 pub const SPEEDUP_LEAST: u64 = 130;
 pub const SPEEDUP_SMP: Expect =
     Expect::NumbersIn(&[(" threads ran a computation ", SPEEDUP_LEAST, u64::MAX)]);
@@ -814,7 +816,8 @@ fn smp_lines(serve: &str, speedup: Expect) -> [Expect; 6] {
 /// `BASALTE_TEST_SMP` ne l'exige pas : plusieurs machines de plusieurs
 /// processeurs à la fois se partagent les cœurs de l'hôte, et le calcul
 /// n'y va pas plus vite (vu : 2 tâches de 4 processeurs sur 4 cœurs).
-/// Les scénarios `boot-smp*`, eux, l'exigent.
+/// Les scénarios `boot-smp*`, eux, l'exigent, si l'hôte peut la donner
+/// ([`with_speedup`]).
 fn smp_on(expects: &mut [Expect], cpus: &str, speedup: bool) {
     for e in expects {
         if *e == contains(SMP_SERVE_ONE) {
@@ -823,6 +826,38 @@ fn smp_on(expects: &mut [Expect], cpus: &str, speedup: bool) {
             *e = SPEEDUP_SMP;
         }
     }
+}
+
+/// Processeurs simulés d'un scénario (`-smp`, un seul sans).
+pub fn simulated_cpus(scenario: &Scenario) -> usize {
+    scenario
+        .smp
+        .split(',')
+        .next()
+        .and_then(|n| n.parse().ok())
+        .unwrap_or(1)
+}
+
+/// Vrai si le scénario exige une accélération ([`SPEEDUP_SMP`]).
+pub fn demands_speedup(scenario: &Scenario) -> bool {
+    scenario.expects.contains(&SPEEDUP_SMP)
+}
+
+/// Le scénario tel qu'il sera vérifié sur cet hôte (0.17.1) : sans
+/// `required` (pas de KVM, ou moins de cœurs physiques libres que de
+/// processeurs simulés, voir `cores::speedup_required`), l'accélération
+/// est seulement attendue et affichée, sans seuil ; les lignes qui
+/// prouvent la correction (tous les cœurs servent, aucun calcul perdu)
+/// restent exigées.
+pub fn with_speedup(mut scenario: Scenario, required: bool) -> Scenario {
+    if !required {
+        for e in &mut scenario.expects {
+            if *e == SPEEDUP_SMP {
+                *e = SPEEDUP_ANY;
+            }
+        }
+    }
+    scenario
 }
 /// Un processeur annoncé par la MADT qui ne s'est pas présenté : le noyau
 /// continue sans lui, les scénarios à plusieurs processeurs l'interdisent.
@@ -4110,6 +4145,32 @@ mod tests {
             .clone();
         let same = super::on_cpus(fixed.clone(), "8");
         assert_eq!((same.smp, same.expects), (fixed.smp, fixed.expects));
+    }
+
+    /// 0.17.1 : l'accélération exigée par `boot-smp*` n'est vérifiée que si
+    /// l'hôte la permet ; sinon la ligne est seulement attendue, toutes les
+    /// autres lignes `smp:` (correction) le restent.
+    #[test]
+    fn the_required_speedup_is_dropped_when_the_host_cannot_give_it() {
+        let all = super::scenarios("0.0.0");
+        let smp8 = all.iter().find(|s| s.name == "boot-smp8").unwrap().clone();
+        assert_eq!(super::simulated_cpus(&smp8), 8);
+        assert!(super::demands_speedup(&smp8));
+        let kept = super::with_speedup(smp8.clone(), true);
+        assert_eq!(kept.expects, smp8.expects);
+        let relaxed = super::with_speedup(smp8.clone(), false);
+        assert!(!super::demands_speedup(&relaxed));
+        assert!(relaxed.expects.contains(&super::SPEEDUP_ANY));
+        assert_eq!(relaxed.expects.len(), smp8.expects.len());
+        assert!(
+            relaxed
+                .expects
+                .contains(&super::contains("smp: 8 cpus serve threads"))
+        );
+        assert!(relaxed.expects.contains(&super::SMP_RACE_LINE));
+        let boot = all.iter().find(|s| s.name == "boot").unwrap();
+        assert_eq!(super::simulated_cpus(boot), 1);
+        assert!(!super::demands_speedup(boot));
     }
 
     use super::*;
