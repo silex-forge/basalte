@@ -38,6 +38,12 @@ struct TestMachine {
     /// Mot écrit dans la moitié haute de la vue utilisateur de chaque
     /// paire servie (paire salie : `None` pour une paire propre).
     dirty_pair: Option<u64>,
+    /// Cœurs en service, au repos, cœur de l'appel, réveils demandés
+    /// (0.16.0).
+    online: u64,
+    idle: u64,
+    here: usize,
+    kicks: Vec<(usize, u8)>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -116,6 +122,18 @@ impl Machine for TestMachine {
     }
     fn forget_thread_state(&mut self, area: u64) {
         self.events.push(Event::ThreadState(area));
+    }
+    fn cpus_online(&self) -> u64 {
+        self.online
+    }
+    fn cpus_idle(&self) -> u64 {
+        self.idle
+    }
+    fn kick(&mut self, cpu: usize, band: u8) {
+        self.kicks.push((cpu, band));
+    }
+    fn current_cpu(&self) -> usize {
+        self.here
     }
     fn read_port(&mut self, port: u16) -> u8 {
         self.events.push(Event::ReadPort(port));
@@ -212,6 +230,10 @@ fn kernel_with_view(frames: usize, view: Option<u64>) -> Kernel<TestMachine> {
         reads: core::cell::RefCell::new(None),
         clamps: core::cell::RefCell::new(Vec::new()),
         dirty_pair: None,
+        online: 1,
+        idle: 0,
+        here: 0,
+        kicks: Vec::new(),
     };
     Kernel::new(m, 4, kernel_root, |m| m.free_frames() as u64).unwrap()
 }
@@ -224,9 +246,9 @@ impl Kernel<TestMachine> {
     /// test ne peut donc pas enchaîner un appel et son attente sans le
     /// `put` qui les sépare dans le noyau (relecture de 0.6.2 à 0.6.9,
     /// C1 : c'est ce raccourci qui cachait l'usage après libération).
-    fn thread_block(&mut self, cpu: usize, t: ThreadRef, b: Blocker) {
+    fn thread_block(&mut self, _cpu: usize, t: ThreadRef, b: Blocker) {
         let caller = self.thread_process(&t);
-        self.block_current(cpu, caller, t, b);
+        self.block_current(caller, t, b);
     }
 }
 
@@ -696,7 +718,7 @@ fn object_destroy_empties_at_most_a_step_of_handles_and_the_work_list_the_rest()
         }
         let total = extra + 1;
         assert_eq!(k.count(obj), total);
-        let steps_before = k.reap_steps(0);
+        let steps_before = k.reap_steps();
         k.sys_object_destroy(&root, e).unwrap();
         // Travail borné : au plus `DESTROY_STEP` poignées vidées par l'appel.
         assert_eq!(k.count(obj), total - DESTROY_STEP);
@@ -726,7 +748,7 @@ fn object_destroy_empties_at_most_a_step_of_handles_and_the_work_list_the_rest()
             check(&k, &[&root, &child_p]);
         }
         assert!(steps >= 1, "vidé en plusieurs pas");
-        assert!(k.reap_steps(0) > steps_before);
+        assert!(k.reap_steps() > steps_before);
         if !kill_holder {
             k.sys_handle_close(&root, child).unwrap();
         }
@@ -2640,8 +2662,12 @@ fn a_lazy_mapping_writes_no_entry_until_a_fault_takes_its_page() {
     assert_eq!(e & PTE_ADDRESS, k.back_frame(mo, pages - 1).unwrap());
     assert_eq!(e & 0b111, 0b111, "présente, inscriptible, utilisateur");
     assert_ne!(e & (1 << 63), 0, "jamais exécutable");
-    // Déjà présente : une faute sur elle est une violation de droits.
-    assert_eq!(k.user_fault(&root, last, R | W), Err(Error::AccessDenied));
+    // Déjà présente avec les droits demandés : faute d'un fil qu'un autre
+    // cœur a devancé (0.16.0), le fil reprend sans rien prendre de plus.
+    let used = k.machine.free_frames();
+    k.user_fault(&root, last, R | W).unwrap();
+    assert_eq!(k.translate(&root, last), Some(e));
+    assert_eq!(k.machine.free_frames(), used);
     // Exécution : la projection ne la permet pas, rien n'est pris.
     assert_eq!(k.user_fault(&root, VA, R | X), Err(Error::AccessDenied));
     assert_eq!(k.translate(&root, VA), None);
@@ -2658,6 +2684,15 @@ fn a_lazy_mapping_writes_no_entry_until_a_fault_takes_its_page() {
         Err(Error::AccessDenied)
     );
     k.user_fault(&root, 0x10_0000, R).unwrap();
+    // Présente sans le droit demandé : violation, quel que soit le cœur.
+    assert_eq!(
+        k.user_fault(&root, 0x10_0000, R | W),
+        Err(Error::AccessDenied)
+    );
+    assert_eq!(
+        k.user_fault(&root, 0x10_0000, R | X),
+        Err(Error::AccessDenied)
+    );
     let mo2 = k.lookup(&root, m2).unwrap().object;
     let e = k.translate(&root, 0x10_0000).unwrap();
     assert_eq!(e & PTE_ADDRESS, k.back_frame(mo2, 1).unwrap());
@@ -3754,7 +3789,7 @@ fn a_dying_memory_returns_its_frames_by_bounded_steps() {
             .unwrap();
     }
     let mut calls = 0;
-    let steps = k.reap_steps(0);
+    let steps = k.reap_steps();
     loop {
         let free = k.machine.free_frames();
         let more = k.reap(0, REAP_STEP);
@@ -3768,9 +3803,9 @@ fn a_dying_memory_returns_its_frames_by_bounded_steps() {
     assert!(calls > pages / REAP_STEP, "{calls} services");
     // Chaque pas qui a servi une unité est compté (`system_stats`) ; un
     // service sans travail ne l'est pas.
-    assert_eq!(k.reap_steps(0) - steps, calls);
+    assert_eq!(k.reap_steps() - steps, calls);
     assert!(!k.reap(0, REAP_STEP));
-    assert_eq!(k.reap_steps(0) - steps, calls);
+    assert_eq!(k.reap_steps() - steps, calls);
     assert_eq!((k.account(&root), k.machine.free_frames()), start);
     check(&k, &[&root]);
 }
@@ -4293,23 +4328,23 @@ fn deadlines_armed_tells_whether_a_wheel_of_the_core_holds_a_deadline() {
     let mut k = kernel(256);
     let root = k.root();
     let n = k.sys_notification_create(&root).unwrap();
-    assert!(!k.deadlines_armed(0));
+    assert!(!k.deadlines_armed());
     let mut threads = three_threads(&mut k, &root);
     let (_, forever) = threads.remove(0);
     let Ok(Waited::Block(b)) = k.sys_wait(&root, n, NO_DEADLINE) else {
         panic!("attente attendue");
     };
     k.thread_block(0, forever, b);
-    assert!(!k.deadlines_armed(0), "aucune échéance inscrite");
+    assert!(!k.deadlines_armed(), "aucune échéance inscrite");
     let (_, timed) = threads.remove(0);
     let Ok(Waited::Block(b)) = k.sys_wait(&root, n, 2 * basalte_sched::TICK_NS) else {
         panic!("attente attendue");
     };
     k.thread_block(0, timed, b);
-    assert!(k.deadlines_armed(0));
+    assert!(k.deadlines_armed());
     k.thread_tick(0, 2);
     let timed = k.thread_pick(0).unwrap();
-    assert!(!k.deadlines_armed(0), "échéance servie");
+    assert!(!k.deadlines_armed(), "échéance servie");
     k.sys_notify(&root, 0, n, 1).unwrap();
     let forever = k.thread_pick(0).unwrap();
     for t in [timed, forever] {
@@ -5256,7 +5291,7 @@ fn a_fault_is_kept_with_its_vector_and_address() {
     let (th, t) = k
         .sys_thread_create(&root, child, &spec(VA, VA + 16 * PAGE), 64)
         .unwrap();
-    k.thread_charge(0, &t, 1234, 0);
+    k.thread_charge(&t, 1234, 0);
     k.thread_process_ends(
         &t,
         End::Fault {
@@ -5295,8 +5330,7 @@ fn budgeted(
 ) -> (u64, ProcessRef, u64) {
     let h = k.sys_process_create(root, 64, band, 0, 0).unwrap();
     if time != 0 {
-        k.sys_process_set_budget(root, 0, h, time, 100 * MS)
-            .unwrap();
+        k.sys_process_set_budget(root, h, time, 100 * MS).unwrap();
     }
     k.sys_process_start(root, 0, h).unwrap();
     let (th, t) = k
@@ -5314,7 +5348,7 @@ fn process_set_budget_needs_manage_a_created_process_bounds_and_an_unlimited_cal
     let me = u64::from(basalte_abi::INIT_SELF);
     let c = k.sys_process_create(&root, 128, 1, 0, 0).unwrap();
     let set = |k: &mut Kernel<TestMachine>, caller: &ProcessRef, h: u64, time: u64, period: u64| {
-        k.sys_process_set_budget(caller, 0, h, time, period)
+        k.sys_process_set_budget(caller, h, time, period)
     };
     assert_eq!(set(&mut k, &root, c, 20 * MS, 100 * MS), Ok(()));
     // Encore `Created` : un nouveau réglage remplace le précédent.
@@ -5396,10 +5430,10 @@ fn an_exhausted_group_leaves_the_queues_until_its_next_period() {
     let (h, p, th) = budgeted(&mut k, &root, 3, 20 * MS);
     // Période : battements 1 à 10 ; 20 ms.
     let t = k.thread_pick(0).unwrap();
-    k.thread_charge(0, &t, 7, 10 * MS);
+    k.thread_charge(&t, 7, 10 * MS);
     assert!(!k.thread_preempt_at_tick(0, &t));
     assert_eq!(k.thread_after_call(0, &t), AfterCall::Resume);
-    k.thread_charge(0, &t, 7, 10 * MS);
+    k.thread_charge(&t, 7, 10 * MS);
     assert!(k.thread_preempt_at_tick(0, &t));
     assert_eq!(k.thread_after_call(0, &t), AfterCall::Yield);
     let at = t.0;
@@ -5445,14 +5479,14 @@ fn a_group_spans_its_descendants_and_queued_threads_are_set_aside_when_picked() 
     let t = k.thread_pick(0).unwrap();
     // Le fil de l'enfant épuise le groupe : celui du petit-enfant, déjà
     // en file, est mis de côté à son élection ; le fil libre tourne.
-    k.thread_charge(0, &t, 1, 10 * MS);
+    k.thread_charge(&t, 1, 10 * MS);
     k.thread_ready(0, t);
     let next = k.thread_pick(0).unwrap();
     assert_eq!(k.r(next.0 + T_PROCESS), fp.0);
     assert_eq!(k.sys_process_status(&p, g).unwrap().budget_waits, 1);
     assert_eq!(k.sys_process_status(&root, h).unwrap().budget_waits, 1);
     // La recharge du groupe est une échéance du cœur.
-    assert!(k.deadlines_armed(0));
+    assert!(k.deadlines_armed());
     // Période suivante : les deux reviennent, bande 2 d'abord.
     k.thread_tick(0, 11);
     let first = k.thread_pick(0).unwrap();
@@ -5483,7 +5517,7 @@ fn a_set_aside_thread_dies_with_its_process_and_leaves_no_trace() {
     k.thread_tick(0, 1);
     let (h, p, th) = budgeted(&mut k, &root, 3, 10 * MS);
     let t = k.thread_pick(0).unwrap();
-    k.thread_charge(0, &t, 1, 10 * MS);
+    k.thread_charge(&t, 1, 10 * MS);
     k.thread_ready(0, t);
     assert_eq!(k.r(p.0 + P_GROUP_DEADLINE), 11, "groupe dans la roue");
     k.sys_process_kill(&root, h).unwrap();
@@ -5508,7 +5542,7 @@ fn a_refill_moves_a_bounded_number_of_threads_per_tick() {
     let root = k.root();
     k.thread_tick(0, 1);
     let h = k.sys_process_create(&root, 1024, 3, 0, 0).unwrap();
-    k.sys_process_set_budget(&root, 0, h, 10 * MS, 100 * MS)
+    k.sys_process_set_budget(&root, h, 10 * MS, 100 * MS)
         .unwrap();
     k.sys_process_start(&root, 0, h).unwrap();
     let p = k.process_of(&root, h).unwrap();
@@ -5522,7 +5556,7 @@ fn a_refill_moves_a_bounded_number_of_threads_per_tick() {
         k.thread_ready(0, t);
     }
     let t = k.thread_pick(0).unwrap();
-    k.thread_charge(0, &t, 1, 10 * MS);
+    k.thread_charge(&t, 1, 10 * MS);
     k.thread_ready(0, t);
     // Deux élections : chacune saute au plus `PICK_STEP` fils.
     assert_eq!(k.thread_pick(0), None);
@@ -5628,7 +5662,7 @@ fn budgets_read_the_served_tick_even_when_the_wheel_stops_early() {
     let root = k.root();
     k.thread_tick(0, 1);
     let h = k.sys_process_create(&root, 1024, 3, 0, 0).unwrap();
-    k.sys_process_set_budget(&root, 0, h, 10 * MS, 100 * MS)
+    k.sys_process_set_budget(&root, h, 10 * MS, 100 * MS)
         .unwrap();
     k.sys_process_start(&root, 0, h).unwrap();
     let (th, t) = k
@@ -5636,8 +5670,8 @@ fn budgets_read_the_served_tick_even_when_the_wheel_stops_early() {
         .unwrap();
     k.thread_ready(0, t);
     let t = k.thread_pick(0).unwrap();
-    k.thread_charge(0, &t, 1, 10 * MS);
-    assert!(k.thread_exhausted(0, t.0));
+    k.thread_charge(&t, 1, 10 * MS);
+    assert!(k.thread_exhausted(t.0));
     // Période de 10 battements, de 1 à 11 : finie au battement 11, où la
     // roue s'arrête avant sa case (plus de `WAKE_STEP` échus).
     let n = k.sys_notification_create(&root).unwrap();
@@ -5649,7 +5683,7 @@ fn budgets_read_the_served_tick_even_when_the_wheel_stops_early() {
         11 * basalte_sched::TICK_NS,
     );
     k.thread_tick(0, 11);
-    assert!(!k.thread_exhausted(0, t.0), "période suivante");
+    assert!(!k.thread_exhausted(t.0), "période suivante");
     k.thread_ready(0, t);
     while let Some(t) = k.thread_pick(0) {
         k.thread_finished(t);
@@ -5675,7 +5709,7 @@ fn refills_rotate_between_groups_due_at_the_same_tick() {
     let mut groups = Vec::new();
     for _ in 0..2 {
         let h = k.sys_process_create(&root, 1024, 3, 0, 0).unwrap();
-        k.sys_process_set_budget(&root, 0, h, 10 * MS, 100 * MS)
+        k.sys_process_set_budget(&root, h, 10 * MS, 100 * MS)
             .unwrap();
         k.sys_process_start(&root, 0, h).unwrap();
         for _ in 0..n {
@@ -5694,7 +5728,7 @@ fn refills_rotate_between_groups_due_at_the_same_tick() {
                 break t;
             }
         };
-        k.thread_charge(0, &t, 1, 10 * MS);
+        k.thread_charge(&t, 1, 10 * MS);
         k.thread_ready(0, t);
     }
     while k.thread_pick(0).is_none() && k.thread_queued(0) {}
@@ -5741,7 +5775,7 @@ fn a_group_still_in_debt_after_its_period_keeps_its_threads_aside() {
     let (h, p, th) = budgeted(&mut k, &root, 3, 20 * MS);
     let t = k.thread_pick(0).unwrap();
     // Un battement perdu : 40 ms comptés pour 20 permis.
-    k.thread_charge(0, &t, 1, 40 * MS);
+    k.thread_charge(&t, 1, 40 * MS);
     k.thread_ready(0, t);
     k.thread_tick(0, 11);
     assert_eq!(k.thread_pick(0), None, "dette : encore une période de côté");
@@ -5835,7 +5869,7 @@ fn no_member_of_a_budget_group_outlives_its_holder() {
                     if let Some(h) = handle_to(&k, parent, p) {
                         let caller = k.reference(parent);
                         let time = (10 + rng.next() % 40) * MS;
-                        let set = k.sys_process_set_budget(&caller, 0, h, time, 100 * MS);
+                        let set = k.sys_process_set_budget(&caller, h, time, 100 * MS);
                         if set.is_ok() {
                             assert_eq!(k.r(p + P_GROUP), p);
                         }
@@ -5878,7 +5912,7 @@ fn no_member_of_a_budget_group_outlives_its_holder() {
                         k.thread_finished(t);
                     }
                     Some(t) => {
-                        k.thread_charge(0, &t, 1, (rng.next() % 30) * MS);
+                        k.thread_charge(&t, 1, (rng.next() % 30) * MS);
                         if rng.next().is_multiple_of(4) {
                             k.thread_finished(t);
                         } else {
@@ -5961,7 +5995,7 @@ fn an_election_skips_at_most_pick_step_threads_and_counts_late_set_asides() {
     let root = k.root();
     k.thread_tick(0, 1);
     let h = k.sys_process_create(&root, 1024, 3, 0, 0).unwrap();
-    k.sys_process_set_budget(&root, 0, h, 10 * MS, 100 * MS)
+    k.sys_process_set_budget(&root, h, 10 * MS, 100 * MS)
         .unwrap();
     k.sys_process_start(&root, 0, h).unwrap();
     let p = k.process_of(&root, h).unwrap();
@@ -5976,7 +6010,7 @@ fn an_election_skips_at_most_pick_step_threads_and_counts_late_set_asides() {
     }
     let (free, fp, _) = budgeted(&mut k, &root, 3, 0);
     let t = k.thread_pick(0).unwrap();
-    k.thread_charge(0, &t, 1, 10 * MS);
+    k.thread_charge(&t, 1, 10 * MS);
     // Mis de côté en cédant : pas à une élection.
     k.thread_ready(0, t);
     assert_eq!(k.thread_late_set_asides(0), 0);
@@ -6579,7 +6613,7 @@ struct Actor {
 /// Fils de la roue du cœur 0, case par case : chaque fil y attend, dans la
 /// case de son échéance, liens cohérents, échéance encore à venir.
 fn wheel_threads(k: &Kernel<TestMachine>) -> Vec<u64> {
-    let wheel = &k.wheels[0];
+    let wheel = &k.wheel;
     let mut found = Vec::new();
     for slot in 0..basalte_sched::WHEEL_SLOTS {
         let (mut t, mut prev) = (wheel.head(slot), 0);
@@ -7158,6 +7192,7 @@ mod messages;
 mod power;
 mod review17;
 mod revoke;
+mod smp;
 mod window;
 
 #[test]

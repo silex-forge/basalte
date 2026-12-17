@@ -57,6 +57,8 @@ impl FrameSource for KernelMachine {
     }
 
     fn free_frame(&mut self, frame: u64) {
+        // Aucun autre cœur ne garde de traduction vers la trame (0.16.0).
+        crate::smp::tlb_complete();
         context::check_not_loaded_in(frame);
         frames::free(PhysAddr::new(frame), 0);
     }
@@ -73,6 +75,11 @@ impl IndexClamp for KernelMachine {
 /// meurt (posée par [`init`]).
 static KERNEL_ROOT: AtomicU64 = AtomicU64::new(0);
 
+/// Racine des tables du noyau (après [`init`]).
+pub fn kernel_root() -> PhysAddr {
+    PhysAddr::new(KERNEL_ROOT.load(Ordering::Relaxed))
+}
+
 impl Machine for KernelMachine {
     fn invalidate(&mut self, root: u64, va: u64) {
         if takeover::active_root().as_u64() == root {
@@ -87,23 +94,29 @@ impl Machine for KernelMachine {
             // prend une case neuve, sans `NOFLUSH` (vide la vue du noyau,
             // SDM vol. 3A, 4.10.4.1), et la sortie qui suit vide la vue
             // utilisateur (`pcid`). Ses pages utilisateur ne sont jamais
-            // globales. Sans PCID, tout chargement vide déjà. Avec plusieurs
-            // cœurs (jalon 1.8), une demande aux cœurs où il est actif ou
-            // en cache.
+            // globales. Sans PCID, tout chargement vide déjà.
             pcid::lost_translation(root);
         }
+        // Les autres cœurs (0.16.0) : l'espace peut y tourner (un autre fil
+        // du processus) ou rester en cache ; une demande, envoyée avant la
+        // prochaine trame rendue ou la fin de la tenue du verrou.
+        crate::smp::tlb_dirty();
     }
 
     fn retire_space(&mut self, root: u64) {
         // L'espace qui meurt est actif : le cœur revient à la racine du
         // noyau (PCID 0). Actif ou non, sa case est évincée : sa racine peut
         // resservir à un autre espace, qui prendra une case neuve, vidée
-        // (voir `invalidate`). Un seul cœur jusqu'au jalon 1.8.
+        // (voir `invalidate`), dans le cache de chaque cœur ; un autre cœur
+        // qui l'a encore dans `CR3` (aucun de ses fils n'y tourne : le
+        // démontage les a attendus, mais un cœur au repos garde le dernier
+        // espace) revient à la racine du noyau, et chaque autre cœur vide
+        // sa TLB, avant que la moindre table ne soit rendue (0.16.0).
         if takeover::active_root().as_u64() == root {
-            let kernel = KERNEL_ROOT.load(Ordering::Relaxed);
-            takeover::load_root(PhysAddr::new(kernel));
+            takeover::load_root(kernel_root());
         }
         pcid::evict(root);
+        crate::smp::tlb_retire(root);
         // Une sortie vers cette racine sera un changement d'espace (IBPB,
         // RSB).
         entry::forget_space(root);
@@ -111,6 +124,22 @@ impl Machine for KernelMachine {
 
     fn forget_thread_state(&mut self, area: u64) {
         context::forget_area(area);
+    }
+
+    fn cpus_online(&self) -> u64 {
+        crate::dispatch::serving()
+    }
+
+    fn cpus_idle(&self) -> u64 {
+        crate::dispatch::idle_cpus()
+    }
+
+    fn kick(&mut self, cpu: usize, _band: u8) {
+        crate::dispatch::kick(cpu);
+    }
+
+    fn current_cpu(&self) -> usize {
+        entry::current_cpu()
     }
 
     fn read_port(&mut self, port: u16) -> u8 {
@@ -143,10 +172,14 @@ impl Machine for KernelMachine {
     }
 
     fn free_pair(&mut self, first: u64) {
+        crate::smp::tlb_complete();
         frames::free(PhysAddr::new(first), 1);
     }
 
     fn zero_frame(&mut self, frame: u64) {
+        // Une page de l'arène passe à un autre détenteur : aucun cœur ne
+        // garde de traduction de l'ancien (0.16.0).
+        crate::smp::tlb_complete();
         // SAFETY: `basalte-cap` ne met à zéro que des pages de l'arène
         // (mémoire vive `Usable` retirée de l'allocateur, projetée
         // inscriptible à `PHYS_OFFSET + frame`) et les trames d'une mémoire
@@ -162,8 +195,10 @@ impl Machine for KernelMachine {
 
     fn seal_frames_done(&mut self) {
         // Une éviction des PCID pour tout le pas de sceau, avant la sortie
-        // de l'appel (un seul cœur jusqu'au jalon 1.8).
+        // de l'appel ; les autres cœurs vident leur TLB avant que le verrou
+        // ne soit rendu (0.16.0).
         pcid::kernel_mapping_changed();
+        crate::smp::tlb_dirty();
     }
 
     fn unseal_frame(&mut self, frame: u64) {
@@ -171,6 +206,14 @@ impl Machine for KernelMachine {
         if !vmm::set_alias_writable(frame, true) {
             panic!("seal: alias of {frame:#x} not restored");
         }
+        // Un droit rendu doit aussi être perdu partout (0.16.0) : une TLB
+        // qui garde l'alias en lecture seule (autre cœur, ou autre PCID de
+        // ce cœur) fait fauter l'écriture suivante au lieu de relire les
+        // tables (SDM vol. 3A, 4.10.4.3). Vu sous quatre cœurs : la trame
+        // rendue, reprise ailleurs, mise à zéro par `zero_frame` → faute de
+        // protection en écriture dans la projection physique, panique.
+        pcid::kernel_mapping_changed();
+        crate::smp::tlb_dirty();
     }
 }
 
@@ -892,6 +935,9 @@ fn active_space(k: &mut Kernel<KernelMachine>, root: &ProcessRef) {
         k.sys_object_destroy(root, h).is_ok(),
         "destroy of the active space",
     );
+    // L'espace est retiré par le démontage, une fois ses fils finis
+    // (0.16.0 : pas avant, un fil d'un autre cœur pourrait y tourner).
+    while k.reap(0, basalte_cap::REAP_STEP) {}
     expect(takeover::active_root() == kernel, "dead space still active");
     k.put(p);
 }

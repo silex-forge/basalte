@@ -6,6 +6,85 @@
 > variables `SILEX_*` et l'archive `silex-<version>-esp.tar.gz`, devenues
 > `basalte-*`, `BASALTE_*` et `basalte-<version>-esp.tar.gz`.
 
+## 0.16.0 — 2026-12-17 · « Les fils sur tous les cœurs »
+
+Jalon 1.8, tâches 4 et 5 : jusqu'ici le cœur 0 servait seul les fils des
+processus, les autres démarraient puis restaient au repos. Désormais
+chaque cœur démarré sert les fils ; le noyau reste sérialisé par son
+verrou unique `KERNEL`. L'interface ne change pas : `cpu_count()` rend
+simplement le vrai nombre de cœurs.
+
+- **Ordonnanceur sur plusieurs cœurs** (`basalte-cap`) : une file par
+  cœur (`CPUS` = 16), placement d'un fil rendu prêt (son dernier cœur
+  s'il se repose, sinon un cœur au repos, sinon son dernier cœur), vol
+  de la tête de la meilleure bande par un cœur sans travail, réveil d'un
+  cœur au repos par interruption entre processeurs (vecteur 251),
+  battement local sur chaque cœur. Le fil qui cède, seul en file sur son
+  cœur, y reste (le déplacer à chaque cession portait le changement de
+  fil de 0,4 à 1,7 µs sur quatre cœurs). Les fils d'`init` restent au
+  cœur 0. Aucune affinité offerte (rien ne la demande).
+- **Invalidation des TLB entre cœurs** (vecteur 252) : une traduction
+  retirée est vidée sur tous les cœurs, accusés attendus, avant qu'une
+  trame ne revienne et avant que le verrou ne soit rendu ; un espace
+  retiré l'est partout. Un cœur qui attend le verrou sert les demandes
+  (pas d'interblocage). Caches de PCID, état étendu chargé et dernier
+  espace : par cœur ; l'état étendu est rangé avant que le verrou ne
+  soit rendu.
+- **Fins en concurrence réelle** : un processus tué dont un fil tourne
+  ailleurs n'est démonté qu'une fois ce fil entré dans le noyau (cœur
+  réveillé, processus remis en fin de liste) ; son espace n'est retiré
+  qu'ensuite (sinon la vue utilisateur disparaissait sous ce fil : triple
+  faute vue sous KPTI). Un appel est vérifié vivant sous le verrou même
+  qui le sert (sinon un mourant recevait encore un message).
+- **Fautes devancées** : deux fils qui fautent ensemble sur la même page
+  paresseuse (ou la page de l'horloge) : le second reprend si l'entrée
+  posée permet l'accès (sinon `AccessDenied`, comme avant). Vu : un
+  serveur à trois receveurs mourait de cette course.
+- **Périphériques** : servis par le cœur 0 seul ; un pilote qui
+  acquitte d'un autre cœur fait recharger la priorité de tâche du cœur 0
+  (elle était écrite dans l'APIC du mauvais cœur) ; IOAPIC sous verrou.
+  Le périphérique simulé des appels de débogage, déclenché d'un autre
+  cœur, est servi sur place, l'étranglement compris.
+- **`system_stats`** : repos, passages directs et battements du cœur
+  demandé (tout cœur en service).
+- **Page de l'horloge** : l'accord entre cœurs repose sur la
+  synchronisation des TSC contrôlée au démarrage (écart > 100 µs :
+  panique), une seule origine publiée ; éprouvé.
+- **Sondes `smp:`** (`probes`) : cœurs en service, accélération d'un
+  calcul sur n fils (ligne de mesure `speedup:`, meilleure de trois
+  mesures, chacune écrite sur une ligne `smp: one thread … us, shared …
+  us`), 20 passes d'une course
+  sur un compteur sous verrou futex sans incrément perdu, page de
+  l'horloge jamais en recul sur 10 000 passages de main entre deux fils,
+  page retirée pendant qu'un autre fil la lit (faute propre à son
+  adresse, jamais une lecture de la trame réemployée), processus tué
+  pendant que ses fils calculent. Sondes existantes corrigées de leurs
+  hypothèses d'un seul cœur (`wait:`, `futex:`, `fast:`, `uaf:`,
+  `nmi-user`, `irq-storm`, `spawn`).
+- **Scénarios** (100) : `boot-smp2` ajouté ; `boot-smp2/4/8` exigent n
+  cœurs en service et une accélération d'au moins 130 centièmes.
+  `BASALTE_TEST_SMP=<n>` (1 à 16) passe toute la suite sur n cœurs
+  (sans exiger d'accélération : les machines lancées ensemble se
+  partagent l'hôte).
+- README, conception et manuel (référence, développeur, administrateur)
+  à jour.
+- **Levée d'un sceau partout** : `unseal_frame` rend l'alias physique
+  inscriptible sur tous les cœurs (`kernel_mapping_changed` puis
+  demande d'invalidation), comme le sceau. Une TLB d'un autre cœur qui
+  gardait l'alias en lecture seule faisait fauter la mise à zéro de la
+  trame reprise : panique vue une fois sur cent scénarios à quatre cœurs.
+- **Sonde `death:`/`destroy:`** sur plusieurs cœurs : les appels restants
+  sont attendus avec une échéance et les destructions attendent que
+  chaque fil d'`init` soit entré dans son attente (la sentinelle de la
+  bande 1 ne le prouve plus quand elle tourne sur un autre cœur).
+- **Délai de chaque étape de `cargo xtask check`** : `qemu-test`
+  3 600 s, `miri-*` 9 000 s, les autres 1 800 s, en horloge monotone ;
+  passé, l'étape et tous ses descendants sont tués et la porte échoue
+  (« délai de n s dépassé »). Une porte était restée figée quatorze heures :
+  la machine s'était mise en veille pendant Miri, rien n'était bloqué,
+  mais rien ne l'aurait coupée sinon. Le manuel conseille
+  `systemd-inhibit --what=sleep` pour une porte longue.
+
 ## 0.15.0 — 2026-12-16 · « L'heure sans appel »
 
 Demande A24 de Pyrite : `Instant::now()` coûtait un appel au noyau

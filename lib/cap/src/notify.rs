@@ -208,7 +208,7 @@ impl<M: Machine> Kernel<M> {
             // Un receveur sort de la file de l'`Endpoint` sans repasser les
             // bits (ils sont tenus ici).
             if r != 0 {
-                self.leave_endpoint(cpu, r);
+                self.leave_endpoint(r);
                 self.wake_with(cpu, r, SUCCESS, 0);
             } else {
                 self.end_wait(cpu, t, SUCCESS, 0);
@@ -257,9 +257,9 @@ impl<M: Machine> Kernel<M> {
     /// publique : le noyau et les tests de l'hôte partagent cette
     /// séquence, pour qu'une attente qui nomme un objet libéré par
     /// l'appel soit vue par les tests (relecture de 0.6.2 à 0.6.9, C1).
-    pub fn block_current(&mut self, cpu: usize, caller: ProcessRef, t: ThreadRef, b: Blocker) {
+    pub fn block_current(&mut self, caller: ProcessRef, t: ThreadRef, b: Blocker) {
         self.put(caller);
-        self.enter_wait(cpu, t, b);
+        self.enter_wait(t, b);
     }
 
     /// Met le fil `t` en attente selon `b`. Tout objet que nomme `b` doit
@@ -267,7 +267,7 @@ impl<M: Machine> Kernel<M> {
     /// l'appelant que l'appel n'a pas pu fermer (`Endpoint` d'un appel en
     /// file ou d'une réception, `Notification`), ou par la référence que
     /// porte l'attente (`Blocker::reply`).
-    fn enter_wait(&mut self, cpu: usize, t: ThreadRef, b: Blocker) {
+    fn enter_wait(&mut self, t: ThreadRef, b: Blocker) {
         let (t, n) = (t.0, b.notification);
         self.w(t + T_STATE, TS_WAITING);
         if b.futex != 0 {
@@ -295,9 +295,9 @@ impl<M: Machine> Kernel<M> {
             self.w(n + N_TAIL, t);
         }
         if b.tick != 0 {
-            let mut wheel = core::mem::take(&mut self.wheels[cpu]);
+            let mut wheel = core::mem::take(&mut self.wheel);
             wheel.insert(self, t, b.tick);
-            self.wheels[cpu] = wheel;
+            self.wheel = wheel;
         }
     }
 
@@ -308,8 +308,8 @@ impl<M: Machine> Kernel<M> {
     /// cœur. Vrai si une roue s'est arrêtée à sa borne : du travail échu
     /// attend encore.
     pub fn thread_tick(&mut self, cpu: usize, tick: u64) -> bool {
-        self.ticks[cpu] = self.ticks[cpu].max(tick);
-        let mut wheel = core::mem::take(&mut self.wheels[cpu]);
+        self.ticks = self.ticks.max(tick);
+        let mut wheel = core::mem::take(&mut self.wheel);
         // Fils échus chaînés par leur lien de roue, libre une fois sortis
         // (échéance effacée : `leave_wheel` ne les retire plus).
         let mut expired = 0u64;
@@ -318,7 +318,7 @@ impl<M: Machine> Kernel<M> {
             k.w(t + T_DEADLINE, 0);
             expired = t;
         });
-        self.wheels[cpu] = wheel;
+        self.wheel = wheel;
         while expired != 0 {
             let t = expired;
             expired = self.r(t + T_WHEEL_NEXT);
@@ -353,11 +353,11 @@ impl<M: Machine> Kernel<M> {
     /// [`REAP_STEP`]: crate::REAP_STEP
     pub fn serve_tick(&mut self, cpu: usize, tick: u64) -> bool {
         let ticks_left = self.thread_tick(cpu, tick);
-        if self.reap_tick[cpu] < tick {
-            self.reap_tick[cpu] = tick;
+        if self.reap_tick < tick {
+            self.reap_tick = tick;
             self.reap(cpu, crate::REAP_STEP);
         }
-        ticks_left || self.reap_pending(cpu)
+        ticks_left || self.reap_pending()
     }
 
     /// Tour du cœur `cpu` qui n'a aucun fil à élire : le battement, puis
@@ -365,7 +365,7 @@ impl<M: Machine> Kernel<M> {
     /// à la liste de travail. Vrai s'il reste du travail échu.
     pub fn serve_idle(&mut self, cpu: usize, tick: u64) -> bool {
         let ticks_left = self.thread_tick(cpu, tick);
-        self.reap_tick[cpu] = self.reap_tick[cpu].max(tick);
+        self.reap_tick = self.reap_tick.max(tick);
         let reap_left = self.reap(cpu, crate::REAP_STEP);
         ticks_left || reap_left
     }
@@ -394,7 +394,7 @@ impl<M: Machine> Kernel<M> {
             // en `wait`.
             let receiving = self.r(t + T_EP_CALLING) == 0;
             self.hold(ep);
-            self.leave_endpoint(cpu, t);
+            self.leave_endpoint(t);
             let n = self.r(ep + E_NOTIF);
             if receiving && n != 0 && self.r(n + N_BITS) != 0 {
                 self.signal(cpu, n, 0);
@@ -408,7 +408,7 @@ impl<M: Machine> Kernel<M> {
         }
         if self.r(t + T_FUTEX) != 0 {
             self.futex_unlink(t);
-            self.leave_wheel(cpu, t);
+            self.leave_wheel(t);
             return;
         }
         let n = self.r(t + T_WAIT_ON);
@@ -426,7 +426,7 @@ impl<M: Machine> Kernel<M> {
         self.w(t + T_NEXT, 0);
         self.w(t + T_WAIT_PREV, 0);
         self.w(t + T_WAIT_ON, 0);
-        self.leave_wheel(cpu, t);
+        self.leave_wheel(t);
         // Un autre fil attend encore : il tient `n`, vivante après `release`.
         if self.r(n + N_BITS) != 0 && self.r(n + N_HEAD) != 0 {
             self.signal(cpu, n, 0);
@@ -436,11 +436,11 @@ impl<M: Machine> Kernel<M> {
 
     /// Le fil `t`, sorti de son attente, quitte la roue du cœur `cpu` et
     /// redevient courant.
-    pub(crate) fn leave_wheel(&mut self, cpu: usize, t: u64) {
+    pub(crate) fn leave_wheel(&mut self, t: u64) {
         if self.r(t + T_DEADLINE) != 0 {
-            let mut wheel = core::mem::take(&mut self.wheels[cpu]);
+            let mut wheel = core::mem::take(&mut self.wheel);
             wheel.remove(self, t);
-            self.wheels[cpu] = wheel;
+            self.wheel = wheel;
             self.w(t + T_DEADLINE, 0);
         }
         self.w(t + T_STATE, TS_RUNNING);

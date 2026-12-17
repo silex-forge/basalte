@@ -22,7 +22,7 @@ bureau, réseau) sont décrites dans le dépôt Silex, `docs/design/`. Le
 système démarré reste nommé Silex : menu de démarrage, dossier `\silex\`
 de la partition EFI, bannière du noyau sur le port série.
 
-**État : 0.15.0 — supervision, premiers pilotes, autres cœurs démarrés.** Le noyau démarre sous UEFI,
+**État : 0.16.0 — supervision, premiers pilotes, fils sur tous les cœurs.** Le noyau démarre sous UEFI,
 isole les processus, borne leurs ressources et livre messages, capacités
 et interruptions. Le premier processus, `init`, lit un manifeste compilé,
 lance les services et les surveille. Un service peut tomber puis repartir
@@ -281,10 +281,19 @@ faudra le remappage des interruptions (IOMMU), prévu avec les pilotes.
   `clock_now(0)` dans une page en lecture seule projetée dans chaque
   processus à `CLOCK_PAGE` ; `basalte_sys::clock_monotonic` la lit sans
   entrer dans le noyau et rend la même valeur. Scénario `clock-page`.
+- **Fils sur tous les cœurs** (0.16.0) : chaque cœur démarré sert les
+  fils des processus, une file par cœur, vol de travail et réveil par
+  interruption entre processeurs ; invalidation des TLB sur tous les
+  cœurs avant qu'une trame ne revienne ; le noyau reste sérialisé par un
+  seul verrou. Les fils d'`init` restent au cœur 0. `cpu_count()` rend
+  les cœurs en service. Sondes `smp:` (accélération d'un calcul, course
+  sous un verrou, horloge entre cœurs, retrait d'une page lue ailleurs,
+  mort pendant le calcul) ; scénarios `boot-smp2`, `boot-smp4`,
+  `boot-smp8` et `BASALTE_TEST_SMP=<n>` pour toute la suite.
 - **Vérification automatique** : `cargo xtask check` enchaîne formatage,
   clippy, tests sur l'hôte, vérification du manuel, construction des
   crates de l'exécution comme dépendances de `std`, Miri et
-  99 scénarios QEMU qui démarrent réellement le noyau et lisent sa sortie
+  100 scénarios QEMU qui démarrent réellement le noyau et lisent sa sortie
   série ; quelques-uns capturent aussi l'écran et le relisent avec la
   police du noyau. Le chargeur Galet est épinglé par `galet.rev` (0.4.6).
 - **Tampon d'écran en mémoire réservée** (0.7.12) : sur du matériel
@@ -368,7 +377,7 @@ boot: mapping memory
 boot: memory map: 119 entries, 6 RAM ranges (limit 256)
 boot: measuring the clock
 boot: leaving the firmware, starting the kernel
-silex 0.15.0
+silex 0.16.0
 kernel: development (debug system calls present)
 start: handoff marks: 7 of 7 visible
 screen: 1280x800, 106 columns by 50 rows, kernel lines until a service maps it (buffer at 0x80000000)
@@ -457,6 +466,7 @@ plus le nightly de Miri.
 | `BASALTE_NO_KVM` | `1` : émulation (TCG) imposée même si KVM est utilisable ; `0` ou vide : KVM s'il est utilisable. Toute autre valeur est refusée. | KVM si utilisable |
 | `BASALTE_TEST_TIMEOUT` | Délai de chaque exécution de QEMU, en secondes (entier supérieur à zéro). | `60` |
 | `BASALTE_TEST_JOBS` | Nombre de scénarios exécutés en même temps quand `--jobs` n'est pas donné (entier supérieur à zéro). | deux par cœur, au plus une machine par 384 Mio de `MemAvailable`, au plus 32 |
+| `BASALTE_TEST_SMP` | `cargo xtask test` seulement : chaque scénario qui ne fixe pas son nombre de processeurs passe sur `<n>` (1 à 16) ; sa ligne `smp:` et ses sondes `smp:` attendent alors `<n>` cœurs en service (l'accélération n'est exigée que par `boot-smp*` : des machines lancées ensemble se partagent l'hôte). | aucun (`-smp` du scénario) |
 | `BASALTE_GALET_SOURCE` | Dépôt git (chemin ou URL) d'où cloner Galet, le chargeur, à la révision de `galet.rev`. | le dépôt frère `../galet` s'il existe, sinon `https://github.com/silex-forge/galet.git` |
 
 `run`, `test` et `check` (pour son étape `qemu-test`) lisent et valident
@@ -561,7 +571,7 @@ les pilotes de Quartz et précède le 1.8 dans l'ordre de réalisation. Les ajou
 | 1.5 | Mode utilisateur, appels système, processus, ordonnanceur, notifications ; isolation des tables du noyau, protections spéculatives (N5, N8, N11, N13, N16–N18) | clos (0.5.0), relu à 0.5.4 |
 | 1.6 | Messages, notifications liées, interruptions livrées ; échéances, `PeerClosed`, révocation par étiquette, plusieurs fils en réception (N4, N6, N15, N19) | clos (0.6.0) ; tâches 1 à 4 relues, relecture finale faite, constats corrigés de 0.6.2 à 0.6.6 |
 | 1.7 | `init`, manifeste, surveillance et relance ; tables ACPI pour `init` (N10) | clos (0.7.0), y compris dans l'archive |
-| 1.8 | Plusieurs cœurs (SMP) ; affinité, interruptions dirigées (N3, N14) | en cours : tâches 1 à 3 faites (0.7.5), les autres cœurs démarrent, restent au repos et s'arrêtent sur panique |
+| 1.8 | Plusieurs cœurs (SMP) ; affinité, interruptions dirigées (N3, N14) | en cours : les fils répartis sur tous les cœurs, invalidation des TLB entre cœurs (0.16.0) ; restent les interruptions dirigées vers d'autres cœurs que le 0, et l'affinité, sans demande |
 | 1.9 | Ce que les premiers pilotes exigent (Quartz) : interruptions héritées, objet de ports d'entrée-sortie borné | clos (0.7.1), avant 1.8 |
 
 ## Limites connues
@@ -584,10 +594,12 @@ les pilotes de Quartz et précède le 1.8 dans l'ordre de réalisation. Les ajou
   ni le redémarrage, ni `system_info`, ni la copie des tables SMBIOS.
   Galet n'est pas signé, ce qui exclut le démarrage avec Secure Boot
   activé.
-- Un seul cœur exécute des fils. Depuis 0.7.2 les autres démarrent
-  (`smp: <n> cpus online`), puis restent au repos : ni ordonnancement
-  ni invalidation des TLB entre cœurs encore ; une panique les arrête
-  (0.7.5, `smp: <n> of <n> other cpus stopped`).
+- Plusieurs cœurs (0.16.0) : le noyau est servi sous un verrou unique,
+  les fils d'`init` ne quittent pas le cœur 0, les interruptions de
+  périphérique vont toutes au cœur 0 et aucune affinité n'est offerte.
+  L'accord des horloges entre cœurs suppose des TSC synchronisés (écart
+  mesuré au démarrage, panique au-delà de 100 µs). Rien de cela n'a
+  tourné sur une machine réelle.
   Le noyau dessine sa console de démarrage,
   puis cède l'écran à `init`. L'archive ne contient aucun pilote de clavier.
 - Mémoire prêtée par un processus mort (0.10.2) : sa part de quota ne

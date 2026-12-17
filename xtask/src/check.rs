@@ -5,6 +5,7 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, ExitStatus, Stdio};
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -616,12 +617,21 @@ fn run_lane(
                 print_header(step);
             }
             let start = Instant::now();
+            let limit = step_limit(step.name);
             let result = if live {
-                run_live(step_command(step))
+                run_live(step_command(step), limit)
             } else {
-                run_captured(step_command(step), stop)
+                run_captured(step_command(step), stop, limit)
             };
             let (output, failure) = match result {
+                Ok(Captured::TimedOut(output)) => (
+                    output,
+                    Some(format!(
+                        "étape {} : délai de {} s dépassé, processus tués",
+                        step.name,
+                        limit.as_secs()
+                    )),
+                ),
                 Ok(Captured::Interrupted(name)) => {
                     outcomes.push(Outcome::Interrupted(name));
                     failed = Some(name);
@@ -793,6 +803,38 @@ enum Captured {
     Finished(String, ExitStatus),
     /// Interrompue parce que `stop` a reçu le nom d'une étape en échec.
     Interrupted(&'static str),
+    /// Tuée, elle et tous ses descendants, au bout de son délai ; ce
+    /// qu'elle avait écrit.
+    TimedOut(String),
+}
+
+/// Délai d'une étape (0.16.0) : passé, elle est tuée avec tous ses
+/// descendants et la porte échoue. Une porte s'était figée quatorze
+/// heures (machine mise en veille pendant Miri) sans qu'aucun délai ne la
+/// coupe ; mesuré en horloge monotone, le sommeil ne compte pas.
+/// Sur 4 cœurs, les scénarios QEMU ont pris au plus 513 s et `miri-cap`,
+/// la plus longue étape Miri, 4 465 s (0.15.0) : chaque délai en laisse
+/// au moins le double.
+pub fn step_limit(name: &str) -> Duration {
+    match name {
+        "qemu-test" => Duration::from_secs(3600),
+        _ if name.starts_with("miri") => Duration::from_secs(9000),
+        _ => Duration::from_secs(1800),
+    }
+}
+
+/// Surveille `pid` pendant `limit` : passé ce délai sans que `done` soit
+/// posé, le tue avec tous ses descendants et pose `expired`.
+fn watch_deadline(pid: u32, limit: Duration, done: &AtomicBool, expired: &AtomicBool) {
+    let start = Instant::now();
+    while !done.load(Ordering::Acquire) {
+        if start.elapsed() >= limit {
+            expired.store(true, Ordering::Release);
+            let _ = kill_tree(pid);
+            return;
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
 }
 
 /// Lance `cmd`, sorties standard et d'erreur dans un même tube (dans
@@ -838,12 +880,26 @@ fn live_sink() -> io::Sink {
     io::sink()
 }
 
-fn run_live(mut cmd: Command) -> io::Result<Captured> {
+fn run_live(mut cmd: Command, limit: Duration) -> io::Result<Captured> {
     let (reader, writer) = io::pipe()?;
     cmd.stdout(writer.try_clone()?).stderr(writer);
     let mut child = cmd.spawn().map_err(launch_error)?;
     drop(cmd);
-    match copy_live(reader, &mut live_sink()) {
+    let (done, expired) = (AtomicBool::new(false), AtomicBool::new(false));
+    let pid = child.id();
+    let copied = thread::scope(|scope| {
+        scope.spawn(|| watch_deadline(pid, limit, &done, &expired));
+        // Le tube se ferme quand tous ceux qui l'ont sont morts, tués au
+        // délai compris.
+        let copied = copy_live(reader, &mut live_sink());
+        done.store(true, Ordering::Release);
+        copied
+    });
+    match copied {
+        Ok(output) if expired.load(Ordering::Acquire) => {
+            child.wait()?;
+            Ok(Captured::TimedOut(output))
+        }
         Ok(output) => Ok(Captured::Finished(output, child.wait()?)),
         Err(err) => {
             kill_tree(child.id())?;
@@ -855,7 +911,12 @@ fn run_live(mut cmd: Command) -> io::Result<Captured> {
     }
 }
 
-fn run_captured(mut cmd: Command, stop: &OnceLock<&'static str>) -> io::Result<Captured> {
+fn run_captured(
+    mut cmd: Command,
+    stop: &OnceLock<&'static str>,
+    limit: Duration,
+) -> io::Result<Captured> {
+    let start = Instant::now();
     let (mut reader, writer) = io::pipe()?;
     cmd.stdout(writer.try_clone()?).stderr(writer);
     let mut child = cmd.spawn().map_err(launch_error)?;
@@ -873,6 +934,14 @@ fn run_captured(mut cmd: Command, stop: &OnceLock<&'static str>) -> io::Result<C
                 return Ok(Captured::Finished(
                     String::from_utf8_lossy(&output).into_owned(),
                     status,
+                ));
+            }
+            if start.elapsed() >= limit {
+                kill_tree(child.id())?;
+                child.wait()?;
+                let output = read.join().expect("lecture de la sortie")?;
+                return Ok(Captured::TimedOut(
+                    String::from_utf8_lossy(&output).into_owned(),
                 ));
             }
             if let Some(&failed) = stop.get() {
@@ -982,6 +1051,42 @@ mod tests {
             .iter()
             .map(|s| s.name)
             .collect()
+    }
+
+    /// Une étape qui dépasse son délai est tuée, elle et ses descendants,
+    /// recueillie ou affichée au fil de l'eau (0.16.0 : une porte figée
+    /// quinze heures).
+    #[test]
+    fn a_step_past_its_limit_is_killed_with_its_descendants() {
+        let marker = format!("basalte-check-limit-{}", std::process::id());
+        let script = format!("sleep 4242 & echo {marker}; sleep 4243; wait");
+        let start = Instant::now();
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", &script]);
+        let stop = OnceLock::new();
+        let captured = run_captured(cmd, &stop, Duration::from_millis(500)).unwrap();
+        assert!(matches!(&captured, Captured::TimedOut(out) if out.contains(&marker)));
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", &script]);
+        let live = run_live(cmd, Duration::from_millis(500)).unwrap();
+        assert!(matches!(live, Captured::TimedOut(_)));
+        assert!(start.elapsed() < Duration::from_secs(30));
+        // Aucun `sleep` lancé par les deux étapes ne survit.
+        let left = process_table()
+            .iter()
+            .filter(|(pid, _)| {
+                fs::read_to_string(format!("/proc/{pid}/cmdline"))
+                    .is_ok_and(|c| c.starts_with("sleep\u{0}424"))
+            })
+            .count();
+        assert_eq!(left, 0, "sleep survivants");
+    }
+
+    #[test]
+    fn every_step_has_a_limit_longer_than_its_longest_run() {
+        assert_eq!(step_limit("qemu-test"), Duration::from_secs(3600));
+        assert_eq!(step_limit("miri-cap"), Duration::from_secs(9000));
+        assert_eq!(step_limit("clippy-host"), Duration::from_secs(1800));
     }
 
     #[test]

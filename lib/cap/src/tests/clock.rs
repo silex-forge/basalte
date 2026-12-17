@@ -69,7 +69,16 @@ fn the_clock_page_is_mapped_read_only_on_first_read() {
     assert_eq!(e & 2, 0, "inscriptible");
     assert_ne!(e & 4, 0, "pas pour l'anneau 3");
     assert_ne!(e & (1 << 63), 0, "exécutable");
-    assert_eq!(k.user_fault(&cp, CLOCK_PAGE, R), Err(Error::AccessDenied));
+    // Déjà là : la faute d'un fil devancé par un autre cœur (0.16.0)
+    // reprend ; écrire ou exécuter reste refusé.
+    k.user_fault(&cp, CLOCK_PAGE, R).unwrap();
+    assert_eq!(k.translate(&cp, CLOCK_PAGE), Some(e));
+    for access in [R | W, R | X] {
+        assert_eq!(
+            k.user_fault(&cp, CLOCK_PAGE, access),
+            Err(Error::AccessDenied)
+        );
+    }
     // Le processus racine aussi, sa propre page.
     k.user_fault(&root, CLOCK_PAGE, R).unwrap();
     assert_eq!(k.translate(&root, CLOCK_PAGE).unwrap() & PTE_ADDRESS, frame);

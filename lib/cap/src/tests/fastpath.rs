@@ -165,7 +165,7 @@ fn a_receiver_of_an_exhausted_group_or_a_dying_process_is_not_switched_to() {
     let (ep, _) = endpoint(&mut k, &root);
     // Receveur d'un groupe de 10 ms par 100 ms, épuisé.
     let h = k.sys_process_create(&root, 64, 0, 0, 0).unwrap();
-    k.sys_process_set_budget(&root, 0, h, 10 * MS, 100 * MS)
+    k.sys_process_set_budget(&root, h, 10 * MS, 100 * MS)
         .unwrap();
     let sep = k.sys_process_grant(&root, h, ep, RECEIVE).unwrap();
     k.sys_process_start(&root, 0, h).unwrap();
@@ -174,7 +174,7 @@ fn a_receiver_of_an_exhausted_group_or_a_dying_process_is_not_switched_to() {
     let (client, _) = buffered(&mut k, &root, ME);
     let s = server.0;
     receive_blocks(&mut k, &child, server, sep, NO_DEADLINE);
-    k.thread_charge(0, &ThreadRef(s), 1, 10 * MS);
+    k.thread_charge(&ThreadRef(s), 1, 10 * MS);
     call_blocks(&mut k, &root, client, ep, msg(info(0, 0), 10));
     assert!(k.thread_direct(0).is_none(), "groupe épuisé");
     assert_eq!(
@@ -412,11 +412,11 @@ fn the_fast_path_waits_for_the_refills_left_by_the_refill_bound() {
         for i in 0..=REFILL_STEP {
             let band = if i == 0 { 0 } else { 2 };
             let h = k.sys_process_create(&root, 64, band, 0, 0).unwrap();
-            k.sys_process_set_budget(&root, 0, h, 10 * MS, 100 * MS)
+            k.sys_process_set_budget(&root, h, 10 * MS, 100 * MS)
                 .unwrap();
             k.sys_process_start(&root, 0, h).unwrap();
             let (t, _) = buffered(&mut k, &root, h);
-            k.thread_charge(0, &t, 1, 10 * MS);
+            k.thread_charge(&t, 1, 10 * MS);
             if i == 0 {
                 g = t.0;
             }
@@ -466,7 +466,7 @@ fn a_dying_receiver_is_refused_by_the_state_of_its_process_alone() {
     k.thread_process_ends(&other, End::Exited(0));
     k.thread_finished(other);
     assert!(!k.thread_queued(0), "file vide : la bande ne refuse rien");
-    assert!(k.reap_pending(0), "le processus mourant est dans la liste");
+    assert!(k.reap_pending(), "le processus mourant est dans la liste");
     assert!(k.tick_quiet(0), "battement servi : il ne refuse rien");
     let before = k.thread_direct_switches(0);
     call_blocks(&mut k, &root, client2, ep, msg(info(0, 0), 10));
@@ -542,22 +542,22 @@ fn a_teardown_never_turns_the_fast_path_off_for_the_other_threads() {
     k.sys_process_kill(&root, h).unwrap();
     let mut client = client;
     let mut ticks = 0;
-    let steps = k.reap_steps(0);
-    while k.reap_pending(0) {
+    let steps = k.reap_steps();
+    while k.reap_pending() {
         // Trois allers-retours par battement : aucun ne sert la liste.
         for _ in 0..rounds {
             let (c, n) = round(&mut k, client);
             client = c;
             assert_eq!(n, 2, "démontage en cours : toujours direct");
         }
-        assert_eq!(k.reap_steps(0) - steps, ticks, "un pas par battement");
+        assert_eq!(k.reap_steps() - steps, ticks, "un pas par battement");
         tick += 1;
         ticks += 1;
         k.serve_tick(0, tick);
         k.set_present(0, tick);
         // Le même battement servi de nouveau ne sert pas un second pas.
         k.serve_tick(0, tick);
-        assert_eq!(k.reap_steps(0) - steps, ticks, "un pas par battement");
+        assert_eq!(k.reap_steps() - steps, ticks, "un pas par battement");
         assert!(ticks < 64, "démontage borné");
     }
     // Mesuré : 22 battements pour 600 poignées, 15 pour 150 (le démontage
@@ -569,7 +569,7 @@ fn a_teardown_never_turns_the_fast_path_off_for_the_other_threads() {
     // servirait avant d'élire ; pas de passage direct avant lui.
     let h2 = k.sys_process_create(&root, 64, 0, 0, 0).unwrap();
     k.sys_process_kill(&root, h2).unwrap();
-    assert!(k.reap_pending(0));
+    assert!(k.reap_pending());
     tick += 1;
     k.thread_tick(0, tick);
     k.set_present(0, tick);
@@ -608,27 +608,27 @@ fn an_idle_core_serves_the_work_list_without_waiting_for_ticks() {
         k.sys_process_grant(&root, h, ep, SEND).unwrap();
     }
     k.sys_process_kill(&root, h).unwrap();
-    let steps = k.reap_steps(0);
+    let steps = k.reap_steps();
     // Élections du même battement : rien n'est servi.
     for _ in 0..5 {
         assert!(k.serve_tick(0, 1), "du travail reste");
     }
-    assert_eq!(k.reap_steps(0), steps);
+    assert_eq!(k.reap_steps(), steps);
     // Cœur au repos à un battement neuf : son pas est celui du battement,
     // une élection qui suit n'en sert pas un second.
     assert!(k.serve_idle(0, 2));
-    assert_eq!(k.reap_steps(0) - steps, 1);
+    assert_eq!(k.reap_steps() - steps, 1);
     assert!(k.serve_tick(0, 2));
-    assert_eq!(k.reap_steps(0) - steps, 1);
+    assert_eq!(k.reap_steps() - steps, 1);
     // Cœur au repos, même battement : un pas par tour, jusqu'au bout.
     let mut turns = 1;
     while k.serve_idle(0, 2) {
         turns += 1;
-        assert_eq!(k.reap_steps(0) - steps, turns);
+        assert_eq!(k.reap_steps() - steps, turns);
         assert!(turns < 64);
     }
     assert!(turns >= 2, "plusieurs pas : {turns}");
-    assert!(!k.reap_pending(0));
+    assert!(!k.reap_pending());
     k.sys_handle_close(&root, h).unwrap();
     k.sys_handle_close(&root, ep).unwrap();
     settle(&mut k);

@@ -664,11 +664,13 @@ PCID (mesures de Pyrite). Le noyau publie donc l'horloge dans une page,
   construit de rien et l'interdit) : `rdtsc` était déjà permis en
   anneau 3, la page n'ouvre aucun compteur plus précis. Le poser
   rendrait la page inutile sans rien fermer que `clock_now` n'ouvre.
-- **Entre cœurs.** Aujourd'hui, le cœur 0 sert seul les fils des
-  processus (`basalte_cap::CPUS`). L'accord entre cœurs repose sur la
-  synchronisation des TSC que le noyau mesure en démarrant les autres
-  (`smp: … tsc skew < …`), comme `clock_now`. Il sera à éprouver quand
-  les fils seront répartis.
+- **Entre cœurs.** Depuis 0.16.0, tous les cœurs démarrés servent les
+  fils. L'accord entre cœurs repose sur la synchronisation des TSC que le
+  noyau mesure en démarrant les autres (`smp: … tsc skew < …`, panique
+  au-delà de 100 µs), comme `clock_now` : une seule origine publiée, pas
+  de décalage par cœur. Éprouvé par la sonde `smp:` (10 000 passages de
+  main entre deux fils, chacun sur son cœur quand il y en a deux : jamais
+  une lecture en deçà de la précédente).
 - **Exigence.** Un noyau 0.15.0 ou plus : avant, l'adresse n'est pas
   projetée et la lire est une faute.
 
@@ -2139,6 +2141,69 @@ client avant 1.6.
   est par cœur, et l'attente du verrou est mesurée (décision 38). Un
   verrouillage plus fin n'est introduit que si les mesures le justifient. La
   cible de 1 µs vaut pour un aller-retour sur un même cœur.
+- **Les fils sur tous les cœurs (0.16.0).** Le code des processus tourne
+  en parallèle ; le noyau reste sérialisé par `KERNEL`.
+  - *Files et placement.* Une file par cœur (`basalte_cap::CPUS` = 16),
+    dans `basalte-cap`. Le fil courant d'un cœur qui cède (appel ou
+    battement) sans autre fil en file ici y reste (le déplacer coûtait
+    une interruption et un réveil par cession : 1,7 µs au lieu de 0,4 par
+    changement de fil). Sinon, un fil rendu prêt va à son dernier cœur
+    s'il se repose, sinon à un cœur au repos, sinon à son dernier cœur, sinon à un
+    cœur en service à la file vide, sinon au cœur appelant
+    (`Kernel::place`). Un cœur dont la file est vide vole la tête de la
+    meilleure bande d'un autre (`steal`, compté par cœur). Le cœur du fil
+    (`T_CPU`, plus un) est noté à la mise en file, à l'élection et au
+    passage direct. Aucune affinité offerte (rien ne la demande).
+  - *Les fils de la racine restent au cœur 0* : la fin d'`init` repasse
+    par le contexte de `run_user` du cœur 0. Jamais volés, jamais choisis
+    pour un passage direct ailleurs.
+  - *Réveil.* Un fil mis dans la file d'un autre cœur le réveille par une
+    interruption de replanification (vecteur 251) ; un cœur au repos
+    s'annonce sous le verrou (`IDLE`) avant de dormir, et n'est plus
+    compté au repos dès qu'on le réveille (deux fils prêts de suite ne
+    vont pas au même cœur).
+  - *Ce qui est global.* Roues des échéances et des groupes de budget,
+    battements comptés, listes de travail du démontage, de la révocation
+    et de la fermeture : une par noyau. Chaque battement de chaque cœur
+    sert les échéances dues ; un cœur au repos donne son temps à la liste
+    de travail.
+  - *Démontage pendant qu'un fil tourne ailleurs.* La phase des fils
+    attend un fil `TS_RUNNING` sur un autre cœur : ce cœur est réveillé,
+    le démontage rend la main sans rien défaire et le processus passe en
+    queue de liste. Le fil finit à sa prochaine entrée dans le noyau
+    (`ensure_alive`, et sous le verrou même qui sert un appel : aucune
+    fenêtre où un appel d'un mourant serait servi). L'espace n'est retiré
+    qu'à la fin de cette phase (avant 0.16.0, dès la mise à mort : sous un
+    fil qui tournait encore ailleurs, la vue utilisateur disparaissait).
+  - *Invalidation entre cœurs (vecteur 252).* Toute traduction retirée
+    ou réduite, et toute levée de sceau (un alias rendu inscriptible : une
+    entrée en lecture seule gardée ailleurs ferait fauter l'écriture,
+    SDM vol. 3A, 4.10.4.3), marque l'invalidation due ; avant de rendre une trame, et avant de
+    rendre le verrou, le cœur demande à chacun des autres de vider sa TLB
+    (`CR4.PGE` basculé deux fois : tous les PCID, entrées globales
+    comprises) et attend leurs accusés. Un espace retiré l'est aussi
+    partout : le cœur qui l'a encore dans `CR3` revient à la racine du
+    noyau. Un cœur qui attend un verrou sert les demandes qui lui
+    arrivent (pas d'interblocage entre deux demandeurs). Les caches de
+    PCID, les PCID périmés et le dernier espace chargé sont par cœur ;
+    évincer un espace le fait dans tous.
+  - *État étendu.* L'état chargé est par cœur ; il est rangé avant que
+    le verrou ne soit rendu par le cœur qui quitte le fil, pour qu'un
+    autre cœur qui l'élit ne le lise jamais périmé.
+  - *Faute devancée.* Deux fils d'un processus peuvent fauter ensemble
+    sur la même page paresseuse : le second trouve l'entrée posée et
+    reprend si elle permet l'accès (`aspace::taken_before`), sinon c'est
+    une violation de droits.
+  - *Périphériques.* Seul le cœur 0 les sert (portes, étranglement,
+    IOAPIC sous un verrou `IOAPIC`). Un pilote qui acquitte depuis un
+    autre cœur fait recharger la priorité de tâche du cœur 0 par une
+    interruption de replanification. Le périphérique simulé des appels de
+    débogage (`interrupt_trigger`), déclenché d'un autre cœur, est servi
+    sur place par le même code et livré à la sortie de l'appel ; un
+    vecteur que l'étranglement retiendrait à l'APIC du cœur 0 attend,
+    comme à l'APIC, que la priorité baisse.
+  - *`cpu_count()`* et `system_stats` disent les cœurs qui servent des
+    fils ; `system_stats` se lit par cœur.
 - **Miri** : seul outil autorisé à utiliser nightly pendant l'étape 1,
   version figée, lancé par `cargo xtask check`. Le système livré se compile
   en stable ; la règle amendée de 4.7 (étape 4) n'ajoute que la boucle

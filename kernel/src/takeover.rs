@@ -106,6 +106,28 @@ pub fn flush_tlb() {
     }
 }
 
+/// Vide toute la TLB du cœur, pour tous les PCID, globales comprises, et
+/// les caches des structures de pagination : deux bascules de `CR4.PGE`
+/// (SDM vol. 3A, 4.10.4.1 : toute écriture de `CR4` qui change `PGE`),
+/// que `PGE` soit levé ou non ; `CR4` revient à sa valeur. Demande
+/// d'invalidation d'un autre cœur (0.16.0).
+pub fn flush_all() {
+    // SAFETY: `PGE` existe sur tout processeur 64 bits ; le basculer ne
+    // change aucune traduction, seulement leur cache ; le noyau tourne
+    // dans la moitié haute, projetée dans toute racine.
+    unsafe {
+        asm!(
+            "mov {tmp}, cr4",
+            "btc {tmp}, 7",
+            "mov cr4, {tmp}",
+            "btc {tmp}, 7",
+            "mov cr4, {tmp}",
+            tmp = out(reg) _,
+            options(nostack),
+        );
+    }
+}
+
 /// Lit un octet à `LOW_PROBE_ADDR`. Ne revient que si cette adresse est
 /// encore projetée ; sinon la faute de page est décrite par une panique.
 pub fn probe_low_byte() -> u8 {

@@ -25,6 +25,7 @@ use core::arch::asm;
 use core::sync::atomic::{AtomicU64, Ordering};
 
 use basalte_boot_info::PHYS_OFFSET;
+use basalte_smp::MAX_CPUS;
 
 use crate::{cpu, features};
 
@@ -35,11 +36,19 @@ const MSR_GS_BASE: u32 = 0xC000_0101;
 /// Décalage de `XSTATE_BV` dans l'en-tête XSAVE (SDM vol. 1, 13.4.2).
 const XSTATE_BV: usize = 512;
 
-/// Zone XSAVE (adresse physique) dont l'état est dans les registres du
-/// cœur 0 (les autres cœurs : jalon 1.8) ; 0 : aucune, l'état chargé
-/// n'appartient à aucun fil vivant (démarrage, autotest de l'anneau 3, fil
-/// fini).
-static LOADED: AtomicU64 = AtomicU64::new(0);
+/// Zone XSAVE (adresse physique) dont l'état est dans les registres de
+/// chaque cœur ; 0 : aucune, l'état chargé n'appartient à aucun fil vivant
+/// (démarrage, autotest de l'anneau 3, fil fini). Un fil qui quitte son
+/// cœur pour une file ou une attente voit son état rangé avant que le
+/// verrou du noyau ne soit rendu ([`park`], par le répartiteur, 0.16.0) :
+/// un autre cœur qui l'élit ne trouve jamais son état dans les registres
+/// d'un autre.
+static LOADED: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(0) }; MAX_CPUS];
+
+/// État chargé de ce cœur.
+fn loaded() -> &'static AtomicU64 {
+    &LOADED[crate::entry::current_cpu()]
+}
 
 /// Remplit la zone XSAVE neuve `area` (adresse physique, alignée sur 64
 /// octets, `xsave_size` octets, à personne d'autre) d'après le gabarit,
@@ -63,7 +72,7 @@ pub fn init_area(area: u64) {
 /// `FS` `fs_base` (canonique). Avant la sortie vers ce fil, interruptions
 /// masquées ou non.
 pub fn switch_to(area: u64, fs_base: u64) {
-    let loaded = LOADED.load(Ordering::Relaxed);
+    let loaded = loaded().load(Ordering::Relaxed);
     if area == 0 || loaded != area {
         if loaded != 0 {
             save(loaded);
@@ -73,7 +82,7 @@ pub fn switch_to(area: u64, fs_base: u64) {
         } else {
             restore(PHYS_OFFSET + area);
         }
-        LOADED.store(area, Ordering::Relaxed);
+        self::loaded().store(area, Ordering::Relaxed);
     }
     trace_mark!(Xstate);
     clear_data_selectors();
@@ -185,13 +194,15 @@ pub fn set_fs_base(base: u64) {
 /// Le fil dont l'état est chargé est fini : son état n'est rangé nulle
 /// part, et sa zone peut être rendue.
 pub fn forget() {
-    LOADED.store(0, Ordering::Relaxed);
+    loaded().store(0, Ordering::Relaxed);
 }
 
 /// La zone XSAVE `area` (adresse physique) d'un fil fini va être rendue :
 /// si l'état chargé est le sien, il est oublié (rangé nulle part).
 pub fn forget_area(area: u64) {
-    let _ = LOADED.compare_exchange(area, 0, Ordering::Relaxed, Ordering::Relaxed);
+    for loaded in &LOADED {
+        let _ = loaded.compare_exchange(area, 0, Ordering::Relaxed, Ordering::Relaxed);
+    }
 }
 
 /// Contrôle d'une trame rendue à l'allocateur (`frame`, adresse physique
@@ -199,16 +210,18 @@ pub fn forget_area(area: u64) {
 /// `XSAVEOPT` écrirait dans une trame qui peut déjà servir ailleurs : défaut
 /// du noyau, panique.
 pub fn check_not_loaded_in(frame: u64) {
-    let loaded = LOADED.load(Ordering::Relaxed);
-    if loaded != 0 && loaded & !0xFFF == frame {
-        panic!("context: extended state of a finished thread at {loaded:#x}, frame returned");
+    for loaded in &LOADED {
+        let loaded = loaded.load(Ordering::Relaxed);
+        if loaded != 0 && loaded & !0xFFF == frame {
+            panic!("context: extended state of a finished thread at {loaded:#x}, frame returned");
+        }
     }
 }
 
 /// Range l'état chargé dans la zone de son fil, qui n'est plus chargé
 /// (repos du cœur : ce fil peut finir avant d'être repris).
 pub fn park() {
-    let loaded = LOADED.swap(0, Ordering::Relaxed);
+    let loaded = loaded().swap(0, Ordering::Relaxed);
     if loaded != 0 {
         save(loaded);
     }

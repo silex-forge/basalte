@@ -97,6 +97,11 @@ impl RunQueues {
         self.tail[b] = t;
     }
 
+    /// Premier fil de la file de la bande `band` (0 : vide).
+    pub fn head(&self, band: Band) -> u64 {
+        self.head[band.0 as usize]
+    }
+
     /// Bande la plus prioritaire dont la file n'est pas vide.
     pub fn best(&self) -> Option<Band> {
         (0..BANDS)

@@ -52,7 +52,10 @@ impl<T> SpinLock<T> {
         }
     }
 
-    /// Seul le verrou extérieur doit servir les boîtes aux lettres.
+    /// Le verrou du noyau : son attente est mesurée (`smp: lock wait`), et
+    /// sa garde envoie, avant de le rendre, les demandes d'invalidation
+    /// notées pendant sa tenue (0.16.0). Toute attente de tout verrou sert
+    /// la boîte aux lettres du cœur.
     pub const fn kernel(value: T) -> Self {
         Self {
             tickets: Tickets::new(),
@@ -70,9 +73,10 @@ impl<T> SpinLock<T> {
         let start = if measured { cpu::rdtsc_unordered() } else { 0 };
         let ticket = self.tickets.take();
         while !self.tickets.ready(ticket) {
-            if self.kernel {
-                crate::smp::poll();
-            }
+            // Tout verrou, pas seulement celui du noyau (0.16.0) : le
+            // détenteur du verrou du noyau qui attend un acquittement
+            // d'invalidation peut tenir aussi celui-ci.
+            crate::smp::poll();
             core::hint::spin_loop();
         }
         if measured {
@@ -132,6 +136,12 @@ impl<T> DerefMut for SpinLockGuard<'_, T> {
 
 impl<T> Drop for SpinLockGuard<'_, T> {
     fn drop(&mut self) {
+        // Verrou du noyau : les autres cœurs ont perdu toute traduction
+        // retirée ou réduite pendant sa tenue avant qu'il ne soit rendu
+        // (0.16.0).
+        if self.lock.kernel {
+            crate::smp::tlb_complete();
+        }
         self.lock.tickets.release(self.ticket);
         if self.interrupts_were_enabled {
             enable_interrupts();

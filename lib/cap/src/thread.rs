@@ -13,6 +13,7 @@ use basalte_abi::{
 use basalte_memobj::Kind;
 use basalte_sched::{Band, Links, WheelLinks};
 
+use crate::CPUS;
 use crate::layout::*;
 use crate::{Error, Kernel, Machine, ObjectType, ProcessRef};
 
@@ -286,15 +287,93 @@ impl<M: Machine> Kernel<M> {
             self.w(t.0 + T_STATE, TS_PARKED);
             return;
         }
-        if self.thread_exhausted(cpu, t.0) {
-            self.throttle(cpu, t.0);
+        if self.thread_exhausted(t.0) {
+            self.throttle(t.0);
             return;
         }
-        self.w(t.0 + T_STATE, TS_QUEUED);
         let band = self.band_of(t.0);
+        let target = self.place(cpu, t.0);
+        self.run_enqueue(target, t.0, band);
+        // Le cœur qui exécute l'appel élit de lui-même ; tout autre est
+        // réveillé (0.16.0).
+        if target != self.machine.current_cpu() {
+            self.machine.kick(target, band.number() as u8);
+        }
+    }
+
+    /// Le fil courant `t` du cœur `cpu` cède (`thread_yield`, battement,
+    /// réveil d'un plus prioritaire) : sans autre fil en file ici, il y
+    /// reste (0.16.0) ; sinon comme [`Kernel::thread_ready`]. Le déplacer
+    /// vers un cœur au repos coûtait une interruption et un réveil à
+    /// chaque cession (vu : 1,7 µs par changement de fil au lieu de 0,4
+    /// sur quatre cœurs) ; un cœur au repos vole s'il y a mieux à faire.
+    pub fn thread_cede(&mut self, cpu: usize, t: ThreadRef) {
+        let stays = self.queues[cpu].best().is_none()
+            && self.state(self.r(t.0 + T_PROCESS)) == PROCESS_RUNNING
+            && !self.thread_exhausted(t.0)
+            && (cpu == 0 || self.r(t.0 + T_PROCESS) != self.root);
+        if stays {
+            let band = self.band_of(t.0);
+            self.run_enqueue(cpu, t.0, band);
+        } else {
+            self.thread_ready(cpu, t);
+        }
+    }
+
+    /// Met `t` (prêt, dans aucune file) au bout de la file de sa bande sur
+    /// le cœur `cpu`, qui devient le sien.
+    pub(crate) fn run_enqueue(&mut self, cpu: usize, t: u64, band: Band) {
+        self.w(t + T_STATE, TS_QUEUED);
+        self.w(t + T_CPU, cpu as u64 + 1);
         let mut q = core::mem::take(&mut self.queues[cpu]);
-        q.push(self, t.0, band);
+        q.push(self, t, band);
         self.queues[cpu] = q;
+    }
+
+    /// Cœurs qui servent des fils (0.16.0) : ceux que le noyau dit en
+    /// service, bornés à [`CPUS`] ; le cœur 0 toujours.
+    pub fn cpus_serving(&self) -> u64 {
+        let all = if CPUS >= 64 {
+            u64::MAX
+        } else {
+            (1 << CPUS) - 1
+        };
+        (self.machine.cpus_online() & all) | 1
+    }
+
+    /// Cœur où mettre en file le fil `t`, rendu prêt par un appel servi sur
+    /// le cœur `cpu` (0.16.0) :
+    ///
+    /// - un fil de la racine (`init`) reste sur le cœur 0, où le noyau l'a
+    ///   lancé et où sa fin lui rend la main ;
+    /// - sinon, son dernier cœur s'il est au repos (caches chauds), puis
+    ///   tout cœur au repos (le travail se répartit), puis son dernier
+    ///   cœur, puis un cœur sans fil en file, puis `cpu`.
+    ///
+    /// Aucun équilibrage de plus : un cœur qui se met au repos vole
+    /// ([`Kernel::thread_pick`]).
+    pub(crate) fn place(&self, cpu: usize, t: u64) -> usize {
+        let serving = self.cpus_serving();
+        if serving == 1 || self.r(t + T_PROCESS) == self.root {
+            return 0;
+        }
+        let idle = self.machine.cpus_idle() & serving;
+        let last = match self.r(t + T_CPU) {
+            0 => None,
+            c => Some(c as usize - 1).filter(|&c| serving & (1 << c) != 0),
+        };
+        if let Some(l) = last.filter(|&l| idle & (1 << l) != 0) {
+            return l;
+        }
+        if idle != 0 {
+            return idle.trailing_zeros() as usize;
+        }
+        if let Some(l) = last {
+            return l;
+        }
+        (0..CPUS)
+            .find(|&c| serving & (1 << c) != 0 && self.queues[c].best().is_none())
+            .unwrap_or(if serving & (1 << cpu) != 0 { cpu } else { 0 })
     }
 
     /// Permet ou interdit le chemin rapide (4.3, 6.3) : passage direct d'un
@@ -326,10 +405,8 @@ impl<M: Machine> Kernel<M> {
     /// elle n'est jamais en deçà d'elles.
     pub(crate) fn tick_quiet(&self, cpu: usize) -> bool {
         let now = self.present[cpu];
-        debug_assert!(self.ticks[cpu] >= self.wheels[cpu].now());
-        self.wheels[cpu].now() >= now
-            && self.group_wheels[cpu].now() >= now
-            && self.reap_tick[cpu] >= now
+        debug_assert!(self.ticks >= self.wheel.now());
+        self.wheel.now() >= now && self.group_wheel.now() >= now && self.reap_tick >= now
     }
 
     /// Le fil `t`, sorti de son attente par un échange du fil courant du
@@ -359,19 +436,22 @@ impl<M: Machine> Kernel<M> {
     /// échange a tourné, son processus est donc démarré : `Running` ou
     /// mourant, jamais `Created`.
     pub(crate) fn wake_direct(&mut self, cpu: usize, t: u64, code: u64, value: u64) {
+        // Un fil de la racine ne tourne que sur le cœur 0 (0.16.0).
         let eligible = self.fast_path
+            && (cpu == 0 || self.r(t + T_PROCESS) != self.root)
             && self.tick_quiet(cpu)
             && self.state(self.r(t + T_PROCESS)) == PROCESS_RUNNING
-            && !self.thread_exhausted(cpu, t)
+            && !self.thread_exhausted(t)
             && basalte_sched::preempt_on_wake(self.band_of(t), self.queues[cpu].best());
         if !eligible {
             self.wake_with(cpu, t, code, value);
             return;
         }
         debug_assert_eq!(self.direct[cpu], 0, "sched: two direct switches");
-        self.leave_wheel(cpu, t);
+        self.leave_wheel(t);
         self.w(t + T_RESULT, code + 1);
         self.w(t + T_VALUE, value);
+        self.w(t + T_CPU, cpu as u64 + 1);
         self.direct[cpu] = t;
     }
 
@@ -407,15 +487,19 @@ impl<M: Machine> Kernel<M> {
             let mut q = core::mem::take(&mut self.queues[cpu]);
             let next = q.pop(self);
             self.queues[cpu] = q;
-            let (t, _) = next?;
+            let (t, _) = match next {
+                Some(next) => next,
+                None => self.steal(cpu)?,
+            };
             self.w(t + T_STATE, TS_RUNNING);
+            self.w(t + T_CPU, cpu as u64 + 1);
             if self.state(self.r(t + T_PROCESS)) >= PROCESS_DYING {
                 self.thread_finished(ThreadRef(t));
                 continue;
             }
-            if self.thread_exhausted(cpu, t) {
+            if self.thread_exhausted(t) {
                 self.late_set_asides[cpu] += 1;
-                self.throttle(cpu, t);
+                self.throttle(t);
                 continue;
             }
             return Some(ThreadRef(t));
@@ -423,17 +507,50 @@ impl<M: Machine> Kernel<M> {
         None
     }
 
+    /// Vol (0.16.0) : la file du cœur `cpu` est vide ; le premier fil de la
+    /// meilleure bande d'un autre cœur en service, pris au cœur qui en a la
+    /// plus prioritaire (à égalité, le premier). Jamais un fil de la racine
+    /// (épinglée au cœur 0). Rien à prendre : `None`.
+    fn steal(&mut self, cpu: usize) -> Option<(u64, Band)> {
+        let serving = self.cpus_serving();
+        let mut from = None;
+        for c in (0..CPUS).filter(|&c| c != cpu && serving & (1 << c) != 0) {
+            let Some(band) = self.queues[c].best() else {
+                continue;
+            };
+            let head = self.queues[c].head(band);
+            if self.r(head + T_PROCESS) == self.root {
+                continue;
+            }
+            if from.is_none_or(|(_, b)| band < b) {
+                from = Some((c, band));
+            }
+        }
+        let (c, band) = from?;
+        let t = self.queues[c].head(band);
+        let mut q = core::mem::take(&mut self.queues[c]);
+        q.remove(self, t, band);
+        self.queues[c] = q;
+        self.steals[cpu] += 1;
+        Some((t, band))
+    }
+
+    /// Fils volés par le cœur `cpu` depuis le démarrage.
+    pub fn thread_steals(&self, cpu: usize) -> u64 {
+        self.steals[cpu]
+    }
+
     /// Un fil attend-il dans une file du cœur `cpu` ?
     pub fn thread_queued(&self, cpu: usize) -> bool {
         self.queues[cpu].best().is_some()
     }
 
-    /// Une échéance est-elle inscrite sur le cœur `cpu` (attente bornée ou
+    /// Une échéance est-elle inscrite (attente bornée ou
     /// recharge d'un groupe épuisé) ? Sans fil prêt ni échéance, seule une
     /// interruption de périphérique peut encore réveiller un fil : le cœur
     /// se repose pour de bon (ligne `kernel: idle` de l'archive `dist`).
-    pub fn deadlines_armed(&self, cpu: usize) -> bool {
-        !self.wheels[cpu].is_empty() || !self.group_wheels[cpu].is_empty()
+    pub fn deadlines_armed(&self) -> bool {
+        !self.wheel.is_empty() || !self.group_wheel.is_empty()
     }
 
     /// Fils mis de côté à leur élection sur le cœur `cpu` (groupe épuisé
@@ -457,7 +574,7 @@ impl<M: Machine> Kernel<M> {
     /// pour le tourniquet.
     pub fn thread_preempt_at_tick(&self, cpu: usize, current: &ThreadRef) -> bool {
         self.thread_must_end(current)
-            || self.thread_exhausted(cpu, current.0)
+            || self.thread_exhausted(current.0)
             || self.queues[cpu].preempt_at_tick(Some(self.band_of(current.0)))
     }
 
@@ -479,7 +596,7 @@ impl<M: Machine> Kernel<M> {
     pub fn thread_after_call(&self, cpu: usize, current: &ThreadRef) -> AfterCall {
         if self.thread_must_end(current) {
             AfterCall::End
-        } else if self.thread_exhausted(cpu, current.0) || self.thread_should_yield(cpu, current) {
+        } else if self.thread_exhausted(current.0) || self.thread_should_yield(cpu, current) {
             AfterCall::Yield
         } else {
             AfterCall::Resume

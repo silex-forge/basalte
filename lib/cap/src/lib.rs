@@ -83,6 +83,29 @@ pub trait Machine: PhysMem + FrameSource + IndexClamp {
     /// meurt).
     fn forget_thread_state(&mut self, area: u64);
 
+    /// Cœurs qui servent des fils (0.16.0), bit `i` pour le cœur `i` ; le
+    /// cœur 0 en est toujours.
+    fn cpus_online(&self) -> u64 {
+        1
+    }
+
+    /// Cœurs au repos, sans fil courant (0.16.0) : un fil rendu prêt y va
+    /// d'abord ([`Kernel::place`]).
+    fn cpus_idle(&self) -> u64 {
+        0
+    }
+
+    /// Un fil de bande `band` vient d'être mis en file du cœur `cpu`, autre
+    /// que celui de l'appel (0.16.0) : le noyau le réveille (interruption
+    /// de replanification) s'il est au repos ou exécute un fil moins
+    /// prioritaire.
+    fn kick(&mut self, _cpu: usize, _band: u8) {}
+
+    /// Cœur qui exécute cet appel (0.16.0).
+    fn current_cpu(&self) -> usize {
+        0
+    }
+
     /// Accès d'un octet, après contrôle des droits et des bornes.
     fn read_port(&mut self, port: u16) -> u8;
     fn write_port(&mut self, port: u16, value: u8);
@@ -443,7 +466,11 @@ pub mod layout {
     /// entrée (0 : aucun) et sommet de la pile de secours, pris une fois.
     pub const T_FAULT_ENTRY: u64 = T_NEXT + 200;
     pub const T_FAULT_STACK: u64 = T_NEXT + 208;
-    pub const T_SIZE: u64 = T_NEXT + 216;
+    /// Cœur du fil, plus un (0 : jamais mis en file) : celui de sa file
+    /// quand il est prêt, celui qui l'exécute quand il tourne, le dernier
+    /// sinon (0.16.0, plusieurs cœurs).
+    pub const T_CPU: u64 = T_NEXT + 216;
+    pub const T_SIZE: u64 = T_NEXT + 224;
     /// Décalages dans la `TrapFrame` (ordre de `basalte_trap::TrapFrame`,
     /// vérifié par un test) des registres d'un message.
     pub const FRAME_R10: u64 = 40;
@@ -576,47 +603,50 @@ pub struct Kernel<M> {
     /// Files d'exécution de chaque cœur ; chaque fil en file y est tenu
     /// par une référence.
     pub(crate) queues: [basalte_sched::RunQueues; CPUS],
-    /// Roue des échéances de chaque cœur (fils en attente avec échéance,
-    /// tenus par la liste d'attente de leur notification ou de leur clé).
-    pub(crate) wheels: [basalte_sched::Wheel; CPUS],
-    /// Dernier battement servi de chaque cœur ([`Kernel::thread_tick`]) :
-    /// l'horloge des budgets. Celle de la roue peut rester en retard quand
-    /// elle s'arrête à sa borne (re-relecture du jalon 1.5, N2).
-    pub(crate) ticks: [u64; CPUS],
-    /// Roue des groupes de budget de chaque cœur : un groupe qui a des fils
-    /// mis de côté y attend la fin de sa période (`P_GROUP_*`).
-    pub(crate) group_wheels: [basalte_sched::Wheel; CPUS],
+    /// Roue des échéances (fils en attente avec échéance, tenus par la
+    /// liste d'attente de leur notification ou de leur clé). Une pour tous
+    /// les cœurs depuis 0.16.0 : un fil peut attendre sur un cœur et être
+    /// réveillé par un autre ; chaque cœur la fait avancer à son battement,
+    /// sous le verrou du noyau.
+    pub(crate) wheel: basalte_sched::Wheel,
+    /// Dernier battement servi ([`Kernel::thread_tick`]) : l'horloge des
+    /// budgets. Celle de la roue peut rester en retard quand elle s'arrête
+    /// à sa borne (re-relecture du jalon 1.5, N2).
+    pub(crate) ticks: u64,
+    /// Roue des groupes de budget, une pour tous les cœurs : un groupe qui
+    /// a des fils mis de côté y attend la fin de sa période (`P_GROUP_*`).
+    pub(crate) group_wheel: basalte_sched::Wheel,
     /// Liste de travail du démontage de chaque cœur : processus mourants
     /// chaînés par `P_REAP_NEXT`, servis par pas ([`Kernel::reap`]).
-    pub(crate) reaping: [u64; CPUS],
+    pub(crate) reaping: u64,
     /// Mémoires anonymes mortes de chaque cœur, chaînées par
     /// `M_DYING_NEXT`, libérées par pas avec le démontage.
-    pub(crate) dying: [u64; CPUS],
+    pub(crate) dying: u64,
     /// Queues de ces deux listes (ajout en queue : servies dans l'ordre
     /// d'arrivée, relecture du jalon 1.5, processus, M2).
-    pub(crate) reaping_tail: [u64; CPUS],
-    pub(crate) dying_tail: [u64; CPUS],
+    pub(crate) reaping_tail: u64,
+    pub(crate) dying_tail: u64,
     /// Objets détruits dont des poignées restent à vider (`FLAG_REVOKING`),
     /// chaînés par `PENDING`, révoqués par pas avec le démontage ; et leur
     /// queue.
-    pub(crate) revoking: [u64; CPUS],
-    pub(crate) revoking_tail: [u64; CPUS],
+    pub(crate) revoking: u64,
+    pub(crate) revoking_tail: u64,
     /// `Endpoint` sans détenteur de `RECEIVE` dont des appelants attendent
     /// en file, chaînées par `E_CLOSE_NEXT` (chacune tenue par la liste),
     /// congédiés par pas avec le démontage ; et leur queue.
-    pub(crate) closing: [u64; CPUS],
-    pub(crate) closing_tail: [u64; CPUS],
+    pub(crate) closing: u64,
+    pub(crate) closing_tail: u64,
     /// Genre servi par le prochain pas du démontage du cœur : 0 mémoire
     /// morte, 1 processus mourant, 2 révocation, 3 congé ; tour à tour, un
     /// genre vide passé.
-    pub(crate) reap_turn: [u8; CPUS],
+    pub(crate) reap_turn: u8,
     /// Pas de la liste de travail servis par chaque cœur (appels de
     /// [`Kernel::reap`] qui ont servi au moins une unité), lus par
     /// `system_stats`.
-    pub(crate) reap_steps: [u64; CPUS],
+    pub(crate) reap_steps: u64,
     /// Dernier battement dont le pas du démontage a été servi, par cœur
     /// ([`Kernel::serve_tick`] : un pas par battement).
-    pub(crate) reap_tick: [u64; CPUS],
+    pub(crate) reap_tick: u64,
     /// Fils mis de côté à leur élection, par cœur
     /// ([`Kernel::thread_late_set_asides`]).
     pub(crate) late_set_asides: [u64; CPUS],
@@ -629,6 +659,8 @@ pub struct Kernel<M> {
     pub(crate) finish_refusals: u64,
     /// Chemin rapide permis ([`Kernel::set_fast_path`]).
     pub(crate) fast_path: bool,
+    /// Fils volés par chaque cœur ([`Kernel::thread_steals`], 0.16.0).
+    pub(crate) steals: [u64; CPUS],
     /// Dernier identifiant de processus donné (`P_ID`, 0.12.0).
     pub(crate) last_process_id: u64,
     /// Trame de la page de l'horloge (0.15.0, A24 ; 0 : pas encore posée),
@@ -647,7 +679,7 @@ pub struct Kernel<M> {
 
 /// Cœurs servis (un seul jusqu'au jalon 1.8, qui l'élève sans autre
 /// changement : chaque appel désigne son cœur).
-pub const CPUS: usize = 1;
+pub const CPUS: usize = 16;
 
 impl<M: Machine> Kernel<M> {
     /// Noyau neuf : le processus racine (dans une trame à lui, hors compte)
@@ -680,25 +712,26 @@ impl<M: Machine> Kernel<M> {
             arena: 0,
             outstanding: 0,
             queues: [const { basalte_sched::RunQueues::new() }; CPUS],
-            wheels: [const { basalte_sched::Wheel::new() }; CPUS],
-            ticks: [0; CPUS],
-            group_wheels: [const { basalte_sched::Wheel::new() }; CPUS],
-            reaping: [0; CPUS],
-            dying: [0; CPUS],
-            reaping_tail: [0; CPUS],
-            dying_tail: [0; CPUS],
-            revoking: [0; CPUS],
-            revoking_tail: [0; CPUS],
-            closing: [0; CPUS],
-            closing_tail: [0; CPUS],
-            reap_turn: [0; CPUS],
-            reap_steps: [0; CPUS],
-            reap_tick: [0; CPUS],
+            wheel: basalte_sched::Wheel::new(),
+            ticks: 0,
+            group_wheel: basalte_sched::Wheel::new(),
+            reaping: 0,
+            dying: 0,
+            reaping_tail: 0,
+            dying_tail: 0,
+            revoking: 0,
+            revoking_tail: 0,
+            closing: 0,
+            closing_tail: 0,
+            reap_turn: 0,
+            reap_steps: 0,
+            reap_tick: 0,
             late_set_asides: [0; CPUS],
             direct_switches: [0; CPUS],
             finish_refusals: 0,
             fast_path: false,
             last_process_id: 0,
+            steals: [0; CPUS],
             clock_frame: 0,
             direct: [0; CPUS],
             present: [0; CPUS],
@@ -1380,13 +1413,13 @@ impl<M: Machine> Kernel<M> {
         self.set_flag(obj, FLAG_REVOKING, true);
         if !self.revoke_step(obj, crate::DESTROY_STEP) {
             self.w(obj + PENDING, 0);
-            let tail = self.revoking_tail[0];
+            let tail = self.revoking_tail;
             if tail == 0 {
-                self.revoking[0] = obj;
+                self.revoking = obj;
             } else {
                 self.w(tail + PENDING, obj);
             }
-            self.revoking_tail[0] = obj;
+            self.revoking_tail = obj;
         }
     }
 

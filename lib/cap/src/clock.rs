@@ -50,8 +50,11 @@ impl<M: Machine> Kernel<M> {
     /// trame en lecture seule, jamais exécutable ; toute écriture ou
     /// exécution, ou une page déjà là, est `AccessDenied`.
     pub(crate) fn clock_fault(&mut self, p: u64, access: u64) -> Result<(), Error> {
-        if access & (ACCESS_WRITE | ACCESS_EXECUTE) != 0 || self.entry(p, CLOCK_PAGE).is_some() {
+        if access & (ACCESS_WRITE | ACCESS_EXECUTE) != 0 {
             return Err(Error::AccessDenied);
+        }
+        if let Some(entry) = self.entry(p, CLOCK_PAGE) {
+            return crate::aspace::taken_before(entry, access);
         }
         let slot = self.ensure_leaf_slot(p, CLOCK_PAGE)?;
         self.w(slot, pte(self.clock_frame, 0, Cache::WriteBack));

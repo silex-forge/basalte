@@ -14,7 +14,7 @@
 #![no_main]
 
 use core::arch::{asm, global_asm};
-use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 use basalte_acpi::enumerate::{CopyView, RSDP_SIGNATURE};
 use basalte_manifest::StartWord;
@@ -36,6 +36,8 @@ use basalte_sys::{
     system_stats, thread_create, thread_exit, thread_set_tls, thread_yield, wait,
 };
 use basalte_sys::{call, receive, reply_receive};
+
+mod smp;
 
 /// Marque d'un programme de test (`xtask`, `TEST_BUILD_MARKER`) :
 /// `cargo xtask dist` refuse une image de démarrage qui la porte (les
@@ -753,9 +755,13 @@ fn child_phase() {
 /// Bit de la notification de fin de l'enfant.
 const CHILD_END: u64 = 1 << 3;
 
+/// Fils en attente arrivés au seuil de leur `wait` (bit 0 ou 1).
+static WAIT_ARRIVED: AtomicU64 = AtomicU64::new(0);
+
 /// Fil en attente (`arg` : 0 ou 1) : `wait` sans échéance, puis note ses
 /// bits et son rang de réveil.
 extern "C" fn waiter(arg: u64) -> ! {
+    WAIT_ARRIVED.fetch_or(1 << arg, Ordering::SeqCst);
     let bits = wait(WAIT_ON.load(Ordering::SeqCst), u64::MAX).unwrap_or(0);
     let rank = WAKE_RANK.fetch_add(1, Ordering::SeqCst) + 1;
     WOKEN[arg as usize & 1].store(bits | rank << 32, Ordering::SeqCst);
@@ -845,6 +851,7 @@ fn wait_phase() {
     WAIT_ON.store(n, Ordering::SeqCst);
     // Fin de chaque fil signalée par sa notification de fin (bit 0 ou 1).
     let done = notification_create().unwrap_or_else(|_| fail(b"wait: create FAILED\n"));
+    let pause = notification_create().unwrap_or_else(|_| fail(b"wait: create FAILED\n"));
     // La pile du second fil (fini) sert aux deux : 8 pages chacun.
     for i in 0..2 {
         let spec = ThreadSpec {
@@ -859,17 +866,27 @@ fn wait_phase() {
         if thread_create(u64::from(INIT_SELF), &spec).is_err() {
             fail(b"wait: thread FAILED\n");
         }
+        // Le fil `i` attend avant que le suivant ne naisse : au seuil de
+        // son `wait`, puis le temps d'y entrer (sur un seul cœur, le
+        // tourniquet l'y mène ; sur plusieurs, il tourne ailleurs).
+        while WAIT_ARRIVED.load(Ordering::SeqCst) & 1 << i == 0 {
+            thread_yield();
+        }
+        if wait(pause, clock_now(0).unwrap_or(0) + 20_000_000) != Err(Error::TimedOut) {
+            fail(b"wait: pause FAILED\n");
+        }
     }
-    // Chacun attend à son tour (même bande, tourniquet).
-    for _ in 0..4 {
-        thread_yield();
-    }
-    if notify(n, 1).is_err() || notify(n, 2).is_err() {
-        fail(b"wait: notify FAILED\n");
-    }
+    let _ = handle_close(pause);
     let mut ended = 0;
-    while ended != 0b11 {
-        ended |= wait(done, u64::MAX).unwrap_or_else(|_| fail(b"wait: end FAILED\n"));
+    // Un réveil, puis sa fin, puis l'autre : les rangs ne se croisent pas
+    // quand les deux fils tournent sur deux cœurs.
+    for (bits, end) in [(1, 0b01), (2, 0b10)] {
+        if notify(n, bits).is_err() {
+            fail(b"wait: notify FAILED\n");
+        }
+        while ended & end == 0 {
+            ended |= wait(done, u64::MAX).unwrap_or_else(|_| fail(b"wait: end FAILED\n"));
+        }
     }
     if WOKEN[0].load(Ordering::SeqCst) != 1 | 1 << 32
         || WOKEN[1].load(Ordering::SeqCst) != 2 | 2 << 32
@@ -880,7 +897,7 @@ fn wait_phase() {
     // Le cœur s'est reposé pendant l'échéance, réveillé par la minuterie.
     let root = u64::from(INIT_INTERRUPT_ROOT);
     match system_stats(root, 0) {
-        Ok(s) if s.free > 0 && s.free <= s.total && s.idle_ns > 0 && s.cpus == 1 => {
+        Ok(s) if s.free > 0 && s.free <= s.total && s.idle_ns > 0 && s.cpus >= 1 => {
             if s.idle_timer_wakes == 0 {
                 fail(b"idle: FAILED (no timer interrupt taken while resting)\n");
             }
@@ -888,7 +905,10 @@ fn wait_phase() {
         _ => fail(b"stats: FAILED\n"),
     }
     say(b"idle: timer interrupts taken while the core rested\n");
-    if system_stats(root, 1).is_ok() || system_stats(u64::from(INIT_SELF), 0).is_ok() {
+    // Un cœur au-delà de ceux qui servent des fils (0.16.0 : tous les cœurs
+    // en service) est refusé.
+    let cpus = basalte_sys::cpu_count().unwrap_or(1);
+    if system_stats(root, cpus).is_ok() || system_stats(u64::from(INIT_SELF), 0).is_ok() {
         fail(b"stats: FAILED (refusals)\n");
     }
     // A18 (0.12.0) : le nombre de cœurs, sans capacité, est celui que la
@@ -905,8 +925,12 @@ static FUTEX_WORD: AtomicU32 = AtomicU32::new(0);
 /// Fils de `futex_phase` réveillés avec le mot à 1.
 static FUTEX_WOKEN: AtomicU64 = AtomicU64::new(0);
 
+/// Fils de `futex_phase` arrivés au seuil de leur `futex_wait`.
+static FUTEX_ARRIVED: AtomicU64 = AtomicU64::new(0);
+
 /// Fil de `futex_phase` : attend tant que le mot vaut 0.
 extern "C" fn futex_sleeper(_: u64) -> ! {
+    FUTEX_ARRIVED.fetch_add(1, Ordering::SeqCst);
     if futex_wait(&FUTEX_WORD, 0, u64::MAX).is_ok() && FUTEX_WORD.load(Ordering::SeqCst) == 1 {
         FUTEX_WOKEN.fetch_add(1, Ordering::SeqCst);
     }
@@ -950,8 +974,14 @@ fn futex_phase() {
             fail(b"futex: thread FAILED\n");
         }
     }
-    // Chacun s'endort à son tour (même bande, tourniquet).
-    for _ in 0..4 {
+    // Chacun s'endort : au seuil de son attente (sur un seul cœur, le
+    // tourniquet l'y mène ; sur plusieurs, il tourne ailleurs), puis le
+    // temps d'y entrer.
+    while FUTEX_ARRIVED.load(Ordering::SeqCst) != 2 {
+        thread_yield();
+    }
+    let deadline = clock_now(0).unwrap_or(0) + 20_000_000;
+    while clock_now(0).unwrap_or(u64::MAX) < deadline {
         thread_yield();
     }
     FUTEX_WORD.store(1, Ordering::SeqCst);
@@ -1246,10 +1276,21 @@ fn tree_phase() -> (u64, u64) {
     kid(0).store(granted, Ordering::SeqCst);
     start_kid(low);
     let deadline = clock_now(0).unwrap_or(0) + 2_000_000_000;
-    if wait(woken, deadline) != Ok(1) || kid(1).load(Ordering::SeqCst) != 0 {
-        fail(b"resched: FAILED (the woken thread waited for the caller)\n");
+    let woke = wait(woken, deadline) == Ok(1);
+    // Sur un cœur, `init` passe avant que l'appelant ne reprenne ; sur
+    // plusieurs (0.16.0), l'enfant tourne sur un autre cœur, et `init` est
+    // élu sur le sien pendant que l'appelant continue.
+    if basalte_sys::cpu_count() == Ok(1) {
+        if !woke || kid(1).load(Ordering::SeqCst) != 0 {
+            fail(b"resched: FAILED (the woken thread waited for the caller)\n");
+        }
+        say(b"resched: a lower band woke init, which ran before the caller resumed\n");
+    } else {
+        if !woke {
+            fail(b"resched: FAILED (init not woken)\n");
+        }
+        say(b"resched: a lower band woke init, which ran on its own core\n");
     }
-    say(b"resched: a lower band woke init, which ran before the caller resumed\n");
     if process_kill(low).is_err() {
         fail(b"tree: FAILED (kill)\n");
     }
@@ -1754,17 +1795,24 @@ fn fault_phase() {
 /// Argument d'`init` du scénario `nmi-user` (noyau `selftest-nmi`).
 const ARG_NMI: u64 = 3;
 
-/// Scénario `nmi-user` : une sonde tourne à l'anneau 3 avec `AC` levé ;
-/// l'hôte, sur la ligne `nmi: probe spinning with ac set`, envoie une NMI
-/// par le moniteur de QEMU ; le noyau la décrit (`nmi: taken in ring 3 …`)
-/// et arrête QEMU en succès. Sans NMI pendant 10 s, échec.
+/// Scénario `nmi-user` : une sonde par cœur tourne à l'anneau 3 avec `AC`
+/// levé ; l'hôte, sur la ligne `nmi: probe spinning with ac set`, envoie
+/// une NMI par le moniteur de QEMU (qui ne la donne qu'à un cœur) ; le
+/// noyau la décrit (`nmi: taken in ring 3 …`) et arrête QEMU en succès.
+/// Sans NMI pendant 10 s, échec.
 fn nmi_phase() -> ! {
     let code = code_page(
         core::ptr::addr_of!(basalte_probes_start) as u64,
         core::ptr::addr_of!(basalte_probes_end) as u64,
         PROBE_CODE_VA,
     );
-    let (_child, _stack, ended) = start_probe(code, basalte_probe_ac_spin as *const () as u64);
+    // Une sonde par cœur (0.16.0) : la NMI de l'hôte trouve la sienne en
+    // anneau 3 sur le cœur qui la reçoit, quel qu'il soit.
+    let entry = basalte_probe_ac_spin as *const () as u64;
+    let (_child, _stack, ended) = start_probe(code, entry);
+    for _ in 1..basalte_sys::cpu_count().unwrap_or(1) {
+        let _ = start_probe(code, entry);
+    }
     say(b"nmi: probe spinning with ac set\n");
     let deadline = clock_now(0).unwrap_or(0) + 10_000_000_000;
     let _ = wait(ended, deadline);
@@ -2539,6 +2587,7 @@ fn messages_phase() {
     window_check(image, ended);
     uaf_check(image, ended);
     lend_check(image, ended);
+    smp::smp_check(image, ended);
     for s in image.iter().filter(|s| s.mem != 0) {
         let _ = handle_close(s.mem);
     }
@@ -2677,6 +2726,13 @@ fn notify_check(image: &[Segment], ended: u64) {
     say(b"notify: interrupt woke server\n");
 }
 
+/// Passages directs de tous les cœurs qui servent des fils (0.16.0 : un
+/// appel et sa réponse passent sur le cœur de l'appelant, quel qu'il soit).
+fn all_direct_switches(root: u64) -> Result<u64, Error> {
+    let cpus = basalte_sys::cpu_count().unwrap_or(1);
+    (0..cpus).try_fold(0, |sum, cpu| Ok(sum + system_direct_switches(root, cpu)?))
+}
+
 // ---- Chemin rapide compté (relecture finale du jalon 1.6, I3) ----
 
 /// Bit de fin du serveur de `fast:`.
@@ -2715,6 +2771,9 @@ fn fast_check(image: &[Segment], ended: u64) {
         fail(b" FAILED\n")
     };
     let root = u64::from(INIT_INTERRUPT_ROOT);
+    // Les autres cœurs occupés : aucun ne vide la liste de travail pendant
+    // la série en s'y reposant.
+    let busy_cores = occupy_other_cores(image, ended);
     let ep = endpoint_create().unwrap_or_else(|_| bad(b"(setup)"));
     let run = ChildRun {
         entry: bench_server,
@@ -2733,11 +2792,11 @@ fn fast_check(image: &[Segment], ended: u64) {
     // encore.
     round();
     let mut series = || {
-        let before = system_direct_switches(root, 0).unwrap_or_else(|_| bad(b"(stats)"));
+        let before = all_direct_switches(root).unwrap_or_else(|_| bad(b"(stats)"));
         for _ in 0..FAST_ROUNDS {
             round();
         }
-        system_direct_switches(root, 0).unwrap_or_else(|_| bad(b"(stats)")) - before
+        all_direct_switches(root).unwrap_or_else(|_| bad(b"(stats)")) - before
     };
     let direct = series();
     // Un objet à 2 000 poignées, détruit : sa révocation reste à la liste
@@ -2774,6 +2833,7 @@ fn fast_check(image: &[Segment], ended: u64) {
     while wait(ended, deadline).unwrap_or_else(|_| bad(b"(end)")) & END_FAST == 0 {}
     close_owned(&owned);
     let _ = handle_close(ep);
+    release_other_cores(ended, busy_cores, b"fast: (busy end) FAILED\n");
     if direct < FAST_LEAST || busy < FAST_LEAST || pending == 0 {
         say_numbers(
             &[
@@ -3064,19 +3124,32 @@ const END_UAF: u64 = 1 << 10;
 const UAF_TRIES: u32 = 50;
 /// Objets neufs créés après l'attaque de `uaf:`.
 const UAF_FRESH: usize = 16;
+/// Le fil 0 de l'enfant de `uaf:` arrive à sa réception (copie de
+/// l'enfant ; celle d'`init` reste nulle).
+static UAF_RECEIVING: AtomicU64 = AtomicU64::new(0);
 /// Tampon de messages du fil initial d'`init` (pour `uaf:`).
 static MESSAGES: AtomicU64 = AtomicU64::new(0);
 
 /// Enfant de `uaf:` : le fil 0 attend en `receive` et n'est jamais servi
 /// (il reste en file quand `init` tue le processus) ; le fil 1 ferme la
 /// seule poignée `RECEIVE` de l'`Endpoint`, puis cède sans fin.
+///
+/// Sur plusieurs cœurs (0.16.0), les deux fils tournent ensemble : le fil 1
+/// ne ferme qu'une fois le fil 0 arrivé à sa réception, plus 20 ms (sinon
+/// la réception, sur une poignée déjà fermée, rendrait aussitôt une
+/// erreur et le fil 0 « reprendrait »).
 extern "C" fn dying_receiver(arg: u64) -> ! {
     let (h, thread) = (arg & 0xFFFF_FFFF, arg >> 32);
     if thread == 0 {
+        UAF_RECEIVING.store(1, Ordering::SeqCst);
         let _ = receive(h, u64::MAX);
         fail(b"uaf: FAILED (the dying receiver ran again)\n");
     }
-    for _ in 0..3 {
+    while UAF_RECEIVING.load(Ordering::SeqCst) == 0 {
+        thread_yield();
+    }
+    let settle = clock_now(0).unwrap_or(0) + 20_000_000;
+    while clock_now(0).unwrap_or(u64::MAX) < settle {
         thread_yield();
     }
     let _ = handle_close(h);
@@ -3097,6 +3170,71 @@ extern "C" fn dying_receiver(arg: u64) -> ! {
 /// rend deux fois : deux objets neufs partageraient alors la même case —
 /// ici seize notifications neuves gardent chacune son seul bit.
 fn uaf_check(image: &[Segment], ended: u64) {
+    // Sur plusieurs cœurs (0.16.0), un cœur qui se repose sert la liste de
+    // travail aussitôt le receveur tué : plus de mourant en file à
+    // atteindre.
+    let busy = occupy_other_cores(image, ended);
+    uaf_tries(image, ended);
+    release_other_cores(ended, busy, b"uaf: FAILED (busy end)\n");
+}
+
+/// Bit de fin du premier enfant qui occupe les autres cœurs (le second :
+/// le bit suivant).
+const END_BUSY: u64 = 1 << 16;
+
+/// Sur plusieurs cœurs (0.16.0) : un enfant dont les fils de la bande 1
+/// occupent les autres cœurs sans jamais passer devant ceux de la bande 0
+/// (un cœur qui se repose donnerait son temps à la liste de travail).
+fn occupy_other_cores(image: &[Segment], ended: u64) -> Busy {
+    let mut others = basalte_sys::cpu_count().unwrap_or(1).saturating_sub(1);
+    let mut busy = [None; BUSY_CHILDREN];
+    for (i, b) in busy.iter_mut().enumerate() {
+        let threads = others.min(CHILD_THREADS);
+        if threads == 0 {
+            break;
+        }
+        others -= threads;
+        let ep = endpoint_create().unwrap_or_else(|_| fail(b"busy: FAILED (endpoint)\n"));
+        let run = ChildRun {
+            entry: busy_main,
+            band: 1,
+            ep,
+            rights: Rights::RECEIVE,
+            threads,
+        };
+        *b = Some(message_child(image, ended, END_BUSY << i, run));
+        let _ = handle_close(ep);
+    }
+    busy
+}
+
+/// Enfants d'[`occupy_other_cores`] : deux au plus, assez pour huit cœurs.
+const BUSY_CHILDREN: usize = 2;
+type Busy = [Option<(u64, [u64; CHILD_OWNED])>; BUSY_CHILDREN];
+
+/// Fin de l'enfant d'[`occupy_other_cores`], tué pendant que ses fils
+/// tournent sur les autres cœurs.
+fn release_other_cores(ended: u64, busy: Busy, failed: &[u8]) {
+    for (i, b) in busy.iter().enumerate() {
+        let Some((child, owned)) = b else { continue };
+        if process_kill(*child).is_err() {
+            fail(failed);
+        }
+        let deadline = clock_now(0).unwrap_or(0) + 2_000_000_000;
+        while wait(ended, deadline).unwrap_or_else(|_| fail(failed)) & END_BUSY << i == 0 {}
+        close_owned(owned);
+    }
+}
+
+/// Fil qui calcule sans fin (bande 1), jusqu'à la mort de son processus.
+extern "C" fn busy_main(_: u64) -> ! {
+    loop {
+        core::hint::spin_loop();
+    }
+}
+
+/// Essais de `uaf:` (au plus [`UAF_TRIES`]).
+fn uaf_tries(image: &[Segment], ended: u64) {
     let bad = |why: &[u8]| -> ! {
         say(b"uaf: FAILED ");
         fail(why)
@@ -3122,9 +3260,14 @@ fn uaf_check(image: &[Segment], ended: u64) {
         }
         let ep = send;
         // Même bande : chaque `thread_yield` donne un tour à chaque fil de
-        // l'enfant ; après dix, le fil 0 attend et le fil 1 a fermé.
-        for _ in 0..10 {
+        // l'enfant ; après dix, le fil 0 attend et le fil 1 a fermé. Sur
+        // plusieurs cœurs (0.16.0), ses fils tournent ailleurs : 40 ms,
+        // plus que la pause de 20 ms de son fil 1.
+        let settle = clock_now(0).unwrap_or(0) + 40_000_000;
+        let mut turns = 0;
+        while turns < 10 || clock_now(0).unwrap_or(u64::MAX) < settle {
             thread_yield();
+            turns += 1;
         }
         if process_status(child).map(|s| s.state & 0xFF) != Ok(PROCESS_RUNNING)
             || process_kill(child).is_err()
@@ -3407,6 +3550,30 @@ const WORKER_VA: u64 = 335 << 30;
 const WORKERS: usize = 8;
 static WORKER_RESULT: [AtomicU64; WORKERS] = [const { AtomicU64::new(0) }; WORKERS];
 static WORKER_WORD: [AtomicU64; WORKERS] = [const { AtomicU64::new(0) }; WORKERS];
+/// Levé par un fil de place juste avant son appel ou sa réception
+/// (0.16.0) : sur plusieurs cœurs, une sentinelle de la bande 1 ne prouve
+/// plus que les fils d'`init` attendent.
+static WORKER_STARTED: [AtomicBool; WORKERS] = [const { AtomicBool::new(false) }; WORKERS];
+
+/// Attend que les fils des places `slots` aient levé leur drapeau, puis
+/// cède encore 20 ms : chacun a eu le temps d'entrer dans son attente.
+fn workers_waiting(slots: core::ops::Range<usize>, failed: &[u8]) {
+    let start = clock_now(0).unwrap_or(0);
+    let deadline = start + 2_000_000_000;
+    while slots
+        .clone()
+        .any(|s| !WORKER_STARTED[s].load(Ordering::SeqCst))
+    {
+        if clock_now(0).unwrap_or(u64::MAX) >= deadline {
+            fail(failed);
+        }
+        thread_yield();
+    }
+    let settled = clock_now(0).unwrap_or(0) + 20_000_000;
+    while clock_now(0).unwrap_or(u64::MAX) < settled {
+        thread_yield();
+    }
+}
 
 const fn worker_va(slot: usize) -> u64 {
     WORKER_VA + slot as u64 * 0x10_0000
@@ -3429,12 +3596,14 @@ fn worker_done(slot: usize, r: Result<Message, Error>) -> ! {
 /// place en `mr0`.
 extern "C" fn calling_worker(arg: u64) -> ! {
     let (ep, slot) = (arg & 0xFFFF_FFFF, (arg >> 32) as usize);
+    WORKER_STARTED[slot].store(true, Ordering::SeqCst);
     worker_done(slot, call(ep, msg_info(0, 0), [slot as u64, 0, 0, 0]))
 }
 
 /// Comme [`calling_worker`], en réception sans échéance.
 extern "C" fn receiving_worker(arg: u64) -> ! {
     let (ep, slot) = (arg & 0xFFFF_FFFF, (arg >> 32) as usize);
+    WORKER_STARTED[slot].store(true, Ordering::SeqCst);
     worker_done(slot, receive(ep, u64::MAX))
 }
 
@@ -3444,6 +3613,7 @@ fn worker(slot: usize, entry: extern "C" fn(u64) -> !, ep: u64) -> [u64; 2] {
     let bad = || -> ! { fail(b"worker: FAILED (setup)\n") };
     WORKER_RESULT[slot].store(0, Ordering::SeqCst);
     WORKER_WORD[slot].store(0, Ordering::SeqCst);
+    WORKER_STARTED[slot].store(false, Ordering::SeqCst);
     let (me, rw) = (u64::from(INIT_SELF), ACCESS_READ | ACCESS_WRITE);
     let buffer = memory_create(1).unwrap_or_else(|_| bad());
     let stack = memory_create(MSG_STACK_PAGES).unwrap_or_else(|_| bad());
@@ -3515,9 +3685,12 @@ fn child_end(ended: u64, bit: u64, child: u64, owned: &[u64], failed: &[u8]) {
     close_owned(owned);
 }
 
-/// Sorties d'attente sous QEMU, sans hypothèse sur les battements : les
-/// fils d'`init` (bande 0) appellent ou reçoivent avant qu'un enfant de la
-/// bande 1 ne soit élu (la bande 0 passe toujours avant).
+/// Sorties d'attente sous QEMU, sans hypothèse sur les battements : sur un
+/// cœur, les fils d'`init` (bande 0) appellent ou reçoivent avant qu'un
+/// enfant de la bande 1 ne soit élu ; sur plusieurs (0.16.0), l'enfant
+/// tourne à côté : les appels restants sont attendus avec une échéance,
+/// et la destruction attend que chaque fil soit entré dans son attente
+/// ([`workers_waiting`]).
 ///
 /// 1. Un serveur (bande 1) meurt en tenant un appel alors que deux autres
 ///    attendent en file : le plus ancien reçoit `PeerClosed`, les deux
@@ -3541,10 +3714,14 @@ fn departure_check(image: &[Segment], ended: u64) {
     );
     let callers: [[u64; 2]; 3] = core::array::from_fn(|slot| worker(slot, calling_worker, ep));
     child_end(ended, END_HOLDER, holder, &holder_owned, death);
-    // Les deux appels restés en file, servis dans leur ordre d'arrivée.
+    // Les deux autres appels, servis dans leur ordre d'arrivée. Attendus
+    // jusqu'à 2 s (0.16.0) : sur plusieurs cœurs, le serveur tourne à côté
+    // d'`init` et peut recevoir puis mourir avant que les trois appelants
+    // ne soient en file.
     let mut served = [usize::MAX; 2];
+    let deadline = clock_now(0).unwrap_or(0) + 2_000_000_000;
     for s in &mut served {
-        match receive(ep, 0) {
+        match receive(ep, deadline) {
             Ok(m) if m.words[0] < 3 => *s = m.words[0] as usize,
             _ => fail(death),
         }
@@ -3597,6 +3774,7 @@ fn departure_check(image: &[Segment], ended: u64) {
         },
     );
     child_end(ended, END_SENTINEL, sentinel, &sentinel_owned, destroy);
+    workers_waiting(3..7, destroy);
     if object_destroy(e1).is_err() || object_destroy(e2).is_err() {
         fail(destroy);
     }
@@ -4366,8 +4544,18 @@ fn stuck_line_check() {
     close_owned(&owned);
     let (s0, _, _) = strays();
     let (after, ticks_after, _) = watch(STUCK_WATCH);
+    // Les parasites sont lus après la dernière lecture de `watch` : une
+    // interruption de plus peut tomber entre les deux (vu sans KVM).
     let stray = strays().0 - s0;
-    if after > 2 * ticks_after + 2 || stray == 0 || stray > after {
+    if after > 2 * ticks_after + 2 || stray == 0 || stray > after + 1 {
+        say_numbers(
+            &[
+                (b"irq-storm: ", after),
+                (b" interrupts, ", stray),
+                (b" strays in ", ticks_after),
+            ],
+            b" ticks\n",
+        );
         bad(b"(strays per tick)");
     }
     say_numbers(
@@ -4460,7 +4648,7 @@ fn ipc_bench_phase(protections: u64) -> ! {
         round();
     }
     let irq_root = u64::from(INIT_INTERRUPT_ROOT);
-    let d0 = system_direct_switches(irq_root, 0).unwrap_or_else(|_| bad(b"(stats)"));
+    let d0 = all_direct_switches(irq_root).unwrap_or_else(|_| bad(b"(stats)"));
     let (t0, c0) = (clock_now(0).unwrap_or(0), user_rdtsc());
     for s in samples.iter_mut() {
         let a = user_rdtsc();
@@ -4468,7 +4656,7 @@ fn ipc_bench_phase(protections: u64) -> ! {
         *s = u32::try_from(user_rdtsc() - a).unwrap_or(u32::MAX);
     }
     let (c1, t1) = (user_rdtsc(), clock_now(0).unwrap_or(0));
-    let d1 = system_direct_switches(irq_root, 0).unwrap_or_else(|_| bad(b"(stats)"));
+    let d1 = all_direct_switches(irq_root).unwrap_or_else(|_| bad(b"(stats)"));
     if process_kill(server).is_err() || c1 <= c0 || t1 <= t0 {
         bad(b"(clock)");
     }

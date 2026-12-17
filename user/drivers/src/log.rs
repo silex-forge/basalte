@@ -126,15 +126,24 @@ extern "C" fn basalte_main(word: u64) -> ! {
     // Débit : la rafale passe, puis le journal refuse. Sans borne, la
     // boucle s'arrête d'elle-même et la sonde échoue.
     let line = [b'='; LOG_LINE_MAX as usize];
-    let (mut accepted, mut refused) = (0u64, 0u64);
+    let (mut accepted, mut refused, mut busy) = (0u64, 0u64, 0u64);
     let started = clock_now(0).unwrap_or_else(|_| fail(log, b"clock"));
     while refused < REFUSED {
         match log_write(log, &line) {
             Ok(()) => (accepted, refused) = (accepted + 1, 0),
-            Err(Error::Busy) => refused += 1,
+            Err(Error::Busy) => (refused, busy) = (refused + 1, busy + 1),
             Err(_) => fail(log, b"flood error"),
         }
         if accepted > 4 * BURST_LINES {
+            let mut text = *b"0000 refusals in 000000 ms";
+            let lasted = clock_now(0).unwrap_or(started) - started;
+            for (at, digits, mut value) in [(3, 4, busy), (22, 6, lasted / 1_000_000)] {
+                for digit in text[at + 1 - digits..=at].iter_mut().rev() {
+                    *digit = b'0' + (value % 10) as u8;
+                    value /= 10;
+                }
+            }
+            let _ = log_write(log, &text);
             // Le journal est regarni entre-temps : la ligne passe.
             sleep(log, 1_000_000_000);
             fail(log, b"no rate limit");

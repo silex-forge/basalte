@@ -162,7 +162,8 @@ impl<M: Machine> Kernel<M> {
 
     /// `system_stats(racine, cœur, page)` (71) : contrôle seulement (le
     /// noyau remplit les comptes) — `READ` sur une racine des interruptions
-    /// (`InvalidArgument` pour un vecteur), cœur servi et page connue
+    /// (`InvalidArgument` pour un vecteur), cœur qui sert des fils
+    /// ([`Kernel::cpus_serving`]) et page connue
     /// (`InvalidArgument` sinon) : 0, mémoire et repos ;
     /// [`SYSTEM_STATS_SCHED`], ordonnanceur (passages directs, depuis
     /// 0.6.3).
@@ -177,6 +178,7 @@ impl<M: Machine> Kernel<M> {
         let cap = self.find_as(caller, root, ObjectType::Interrupt, Rights::READ)?;
         if self.kind(cap.object) != KIND_INTERRUPT_ROOT
             || cpu >= crate::CPUS as u64
+            || self.cpus_serving() & (1 << cpu) == 0
             || page > SYSTEM_STATS_SCHED
         {
             return Err(Error::InvalidArgument);

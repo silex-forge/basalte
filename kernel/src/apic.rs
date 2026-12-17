@@ -303,6 +303,7 @@ fn registers(index: u8) -> Option<MappedIoApic> {
 /// Sous le verrou du noyau, interruptions masquées. La porte reste
 /// fermée et l'entrée masquée jusqu'à interrupt_bind.
 pub fn prepare_line(line: ioapic::Line, vector: u8, destination: u32) -> bool {
+    let _io = IOAPIC.lock();
     let Some(mut regs) = registers(line.controller) else {
         return false;
     };
@@ -337,7 +338,13 @@ pub fn hold_line(vector: u8, held: bool) {
     }
 }
 
+/// Accès aux IOAPIC (registres d'indice et de donnée) : le gestionnaire
+/// d'interruption du cœur 0 et un appel servi sur un autre cœur (0.16.0)
+/// ne s'entremêlent pas.
+static IOAPIC: crate::sync::SpinLock<()> = crate::sync::SpinLock::new(());
+
 fn set_line_mask(route: u32, masked: bool) {
+    let _io = IOAPIC.lock();
     if route != 0 {
         let [controller, pin] = (route as u16).to_be_bytes();
         let mut io = registers(controller - 1).expect("ioapic: missing controller");

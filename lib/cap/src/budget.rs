@@ -55,12 +55,11 @@ impl<M: Machine> Kernel<M> {
     /// `Created` (`BadState` sinon), période de 100 ms à 10 s et temps de
     /// 10 ms à 64 périodes (`InvalidArgument`). `proc` porte désormais un
     /// groupe neuf, dont la première période commence au dernier battement
-    /// servi du cœur `cpu` ; un nouvel appel avant le démarrage le
+    /// servi ; un nouvel appel avant le démarrage le
     /// remplace.
     pub fn sys_process_set_budget(
         &mut self,
         caller: &ProcessRef,
-        cpu: usize,
         proc: u64,
         time_ns: u64,
         period_ns: u64,
@@ -77,7 +76,7 @@ impl<M: Machine> Kernel<M> {
         if group != 0 && group != p {
             return Err(Error::AccessDenied);
         }
-        let b = Budget::new(time_ns, period_ns, self.ticks[cpu]).ok_or(Error::InvalidArgument)?;
+        let b = Budget::new(time_ns, period_ns, self.ticks).ok_or(Error::InvalidArgument)?;
         if self.state(p) != PROCESS_CREATED {
             return Err(Error::BadState);
         }
@@ -110,22 +109,22 @@ impl<M: Machine> Kernel<M> {
 
     /// Le groupe limité du fil `t` est-il épuisé au dernier battement servi
     /// du cœur `cpu` ? Faux dans le groupe racine.
-    pub(crate) fn thread_exhausted(&self, cpu: usize, t: u64) -> bool {
+    pub(crate) fn thread_exhausted(&self, t: u64) -> bool {
         let g = self.group_of(t);
         g != 0 && {
             let mut b = self.budget(g);
-            b.roll(self.ticks[cpu]);
+            b.roll(self.ticks);
             b.exhausted()
         }
     }
 
     /// Compte `ns` au groupe limité du fil `t`, ses périodes finies au
     /// dernier battement servi du cœur `cpu` passées d'abord.
-    pub(crate) fn group_charge(&mut self, cpu: usize, t: u64, ns: u64) {
+    pub(crate) fn group_charge(&mut self, t: u64, ns: u64) {
         let g = self.group_of(t);
         if g != 0 {
             let mut b = self.budget(g);
-            b.roll(self.ticks[cpu]);
+            b.roll(self.ticks);
             b.charge(ns);
             self.set_budget(g, b);
         }
@@ -151,7 +150,7 @@ impl<M: Machine> Kernel<M> {
 
     /// Met de côté le fil `t` (sa référence passe à son groupe, épuisé) ;
     /// le groupe attend sa période suivante dans la roue du cœur `cpu`.
-    pub(crate) fn throttle(&mut self, cpu: usize, t: u64) {
+    pub(crate) fn throttle(&mut self, t: u64) {
         let g = self.group_of(t);
         self.w(t + T_STATE, TS_THROTTLED);
         let p = self.r(t + T_PROCESS);
@@ -165,21 +164,21 @@ impl<M: Machine> Kernel<M> {
         self.set_throttled(g, &q);
         if self.r(g + P_GROUP_DEADLINE) == 0 {
             let mut b = self.budget(g);
-            b.roll(self.ticks[cpu]);
-            self.group_wheel_insert(cpu, g, b.end_tick);
+            b.roll(self.ticks);
+            self.group_wheel_insert(g, b.end_tick);
         }
     }
 
-    fn group_wheel_insert(&mut self, cpu: usize, g: u64, tick: u64) {
-        let mut wheel = core::mem::take(&mut self.group_wheels[cpu]);
+    fn group_wheel_insert(&mut self, g: u64, tick: u64) {
+        let mut wheel = core::mem::take(&mut self.group_wheel);
         wheel.insert(&mut GroupLinks(self), g, tick);
-        self.group_wheels[cpu] = wheel;
+        self.group_wheel = wheel;
     }
 
     /// Le fil mis de côté `t` quitte la liste de son groupe (sa référence
     /// revient à l'appelant) ; un groupe qui n'a plus de fil mis de côté
     /// sort de la roue du cœur `cpu`.
-    pub(crate) fn unthrottle(&mut self, cpu: usize, t: u64) {
+    pub(crate) fn unthrottle(&mut self, t: u64) {
         let g = self.group_of(t);
         let band = self.band_of(t);
         let mut q = self.throttled(g);
@@ -187,9 +186,9 @@ impl<M: Machine> Kernel<M> {
         self.set_throttled(g, &q);
         self.w(t + T_STATE, TS_RUNNING);
         if q.best().is_none() && self.r(g + P_GROUP_DEADLINE) != 0 {
-            let mut wheel = core::mem::take(&mut self.group_wheels[cpu]);
+            let mut wheel = core::mem::take(&mut self.group_wheel);
             wheel.remove(&mut GroupLinks(self), g);
-            self.group_wheels[cpu] = wheel;
+            self.group_wheel = wheel;
             self.w(g + P_GROUP_DEADLINE, 0);
         }
     }
@@ -201,14 +200,14 @@ impl<M: Machine> Kernel<M> {
     /// dépassement) attend la fin de sa nouvelle période. Vrai si la roue
     /// s'est arrêtée à sa borne : des groupes échus attendent encore.
     pub(crate) fn refill_groups(&mut self, cpu: usize, tick: u64) -> bool {
-        let mut wheel = core::mem::take(&mut self.group_wheels[cpu]);
+        let mut wheel = core::mem::take(&mut self.group_wheel);
         // Groupes échus chaînés par leur lien de roue, libre une fois sortis.
         let mut due = 0u64;
         let stopped = wheel.advance(&mut GroupLinks(self), tick, REFILL_STEP, |l, g| {
             l.0.w(g + P_GROUP_WHEEL_NEXT, due);
             due = g;
         });
-        self.group_wheels[cpu] = wheel;
+        self.group_wheel = wheel;
         let mut left = REFILL_STEP;
         // Groupes servis à réinscrire au battement suivant, chaînés dans
         // l'ordre, réinscrits après ceux qui n'ont rien reçu : ces derniers
@@ -229,10 +228,7 @@ impl<M: Machine> Kernel<M> {
             if !b.exhausted() {
                 while left > 0 {
                     let Some((t, band)) = q.pop(self) else { break };
-                    self.w(t + T_STATE, TS_QUEUED);
-                    let mut run = core::mem::take(&mut self.queues[cpu]);
-                    run.push(self, t, band);
-                    self.queues[cpu] = run;
+                    self.run_enqueue(cpu, t, band);
                     left -= 1;
                 }
                 self.set_throttled(g, &q);
@@ -241,9 +237,9 @@ impl<M: Machine> Kernel<M> {
                 continue;
             }
             if b.exhausted() {
-                self.group_wheel_insert(cpu, g, b.end_tick);
+                self.group_wheel_insert(g, b.end_tick);
             } else if starved {
-                self.group_wheel_insert(cpu, g, tick + 1);
+                self.group_wheel_insert(g, tick + 1);
             } else {
                 if served_tail == 0 {
                     served = g;
@@ -257,7 +253,7 @@ impl<M: Machine> Kernel<M> {
             let g = served;
             served = self.r(g + P_GROUP_WHEEL_NEXT);
             self.w(g + P_GROUP_WHEEL_NEXT, 0);
-            self.group_wheel_insert(cpu, g, tick + 1);
+            self.group_wheel_insert(g, tick + 1);
         }
         stopped
     }

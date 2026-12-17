@@ -228,7 +228,14 @@ fn a_vector_is_judged_with_the_apic_in_service_bit() {
     // la donnée MSI peut viser n'importe lequel : le noyau le compte et
     // le clôt, il n'en fait plus une faute.
     assert_eq!(classify(254, true), VectorKind::Timer);
-    for v in 33..=253 {
+    // Interruptions entre processeurs (0.16.0) : replanification et
+    // invalidation de la TLB, jamais un périphérique.
+    assert_eq!((RESCHEDULE_VECTOR, SHOOTDOWN_VECTOR), (251, 252));
+    assert_eq!(classify(251, true), VectorKind::Reschedule);
+    assert_eq!(classify(252, true), VectorKind::Shootdown);
+    assert_eq!(classify(251, false), VectorKind::Unexpected);
+    assert_eq!(classify(252, false), VectorKind::Unexpected);
+    for v in (33..=250).chain([253]) {
         assert_eq!(classify(v, true), VectorKind::Device, "vecteur {v}");
     }
     for v in (16..=32).chain([255]) {

@@ -12,6 +12,7 @@ use basalte_acpi::Madt;
 use basalte_boot_info::{MemoryRegion, PHYS_OFFSET};
 use basalte_cpufeat::{STALE_MDS, V2};
 use basalte_smp::{Ipi, LowPages, MAX_CPUS, Topology, trampoline};
+use basalte_trap::{RESCHEDULE_VECTOR, SHOOTDOWN_VECTOR};
 use basalte_tsc::tsc_cycles;
 
 use crate::{apic, cpu, entry, features, layout, println, takeover, timer, trap, vmm};
@@ -47,7 +48,138 @@ pub fn waited(ticks: u64) {
     WAIT.fetch_add(ticks, Ordering::Relaxed);
 }
 
-pub fn poll() {}
+/// Sert la boîte aux lettres d'invalidation de ce cœur (0.16.0) : appelé
+/// par toute attente d'un verrou, interruptions masquées, pour qu'un cœur
+/// qui attend ne retienne jamais le détenteur du verrou du noyau qui
+/// attend son acquittement.
+pub fn poll() {
+    serve_shootdown();
+}
+
+// --- Invalidation de la TLB entre cœurs (0.16.0) ---------------------------
+//
+// Une projection retirée ou réduite (`Machine::invalidate`), un sceau
+// (`seal_frames_done`) ou sa levée (`unseal_frame` : une entrée en lecture
+// seule gardée ailleurs ferait fauter l'écriture) : la TLB de ce cœur est traitée sur place, et une
+// demande est notée pour les autres ([`tlb_dirty`]). Elle est envoyée et
+// attendue avant que la moindre trame ne revienne à l'allocateur
+// ([`tlb_complete`], depuis `free_frame`), et avant que le verrou du noyau
+// ne soit rendu (sa garde) : aucun cœur ne garde une traduction d'une page
+// rendue ou réduite après l'appel qui l'a rendue. Un espace qui meurt
+// ([`tlb_retire`]) : chaque autre cœur qui l'a encore dans `CR3` (resté au
+// repos après son dernier fil) revient à la racine du noyau avant que ses
+// tables ne soient rendues.
+//
+// Le cœur visé vide toute sa TLB (bascule de `CR4.PGE` : toutes les
+// entrées, globales comprises, de tous les PCID, et les caches des
+// structures de pagination, SDM vol. 3A, 4.10.4.1) puis acquitte en
+// effaçant sa demande. Seul le détenteur du verrou du noyau demande : une
+// demande à la fois par cœur.
+
+/// Cœurs qui servent les demandes : le cœur 0, puis chaque autre cœur dès
+/// qu'il entre dans sa boucle (IDT chargée, minuterie armée).
+static TLB_READY: AtomicU64 = AtomicU64::new(1);
+/// Demande en cours pour chaque cœur (0 : aucune), effacée par lui.
+static REQUEST: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(0) }; MAX_CPUS];
+/// Racine qu'un cœur doit quitter avec la demande [`LEAVE`].
+static LEAVE_ROOT: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(0) }; MAX_CPUS];
+/// Une invalidation a eu lieu depuis la dernière demande envoyée.
+static PENDING: AtomicBool = AtomicBool::new(false);
+
+const FLUSH: u64 = 1;
+const LEAVE: u64 = 2;
+
+/// Une traduction a été retirée ou réduite : les autres cœurs devront la
+/// perdre avant la prochaine trame rendue ou la fin de la tenue du
+/// verrou.
+pub fn tlb_dirty() {
+    if TLB_READY.load(Ordering::Acquire) & !(1 << entry::current_cpu()) != 0 {
+        PENDING.store(true, Ordering::Relaxed);
+    }
+}
+
+/// Envoie la demande notée par [`tlb_dirty`], s'il y en a une, et attend
+/// chaque acquittement.
+pub fn tlb_complete() {
+    if PENDING.swap(false, Ordering::Relaxed) {
+        shootdown(0);
+    }
+}
+
+/// L'espace de racine `root` meurt : chaque autre cœur vide sa TLB et le
+/// quitte s'il l'a dans `CR3` ; rend après chaque acquittement.
+pub fn tlb_retire(root: u64) {
+    PENDING.store(false, Ordering::Relaxed);
+    shootdown(root);
+}
+
+fn shootdown(root: u64) {
+    let me = entry::current_cpu();
+    let targets = TLB_READY.load(Ordering::Acquire) & !(1 << me);
+    if targets == 0 {
+        return;
+    }
+    let request = if root == 0 { FLUSH } else { FLUSH | LEAVE };
+    let mut left = targets;
+    while left != 0 {
+        let c = left.trailing_zeros() as usize;
+        left &= left - 1;
+        LEAVE_ROOT[c].store(root, Ordering::Relaxed);
+        REQUEST[c].store(request, Ordering::Release);
+        // `apic::send` ordonne les écritures ci-dessus avant l'envoi.
+        apic::send(IDS[c].load(Ordering::Relaxed), Ipi::Fixed(SHOOTDOWN_VECTOR));
+    }
+    let mut left = targets;
+    while left != 0 {
+        let c = left.trailing_zeros() as usize;
+        if REQUEST[c].load(Ordering::Acquire) == 0 {
+            left &= left - 1;
+            continue;
+        }
+        serve_shootdown();
+        spin_loop();
+    }
+}
+
+/// Sert la demande de ce cœur, s'il y en a une : TLB vidée, espace quitté
+/// si demandé, acquittement. Interruptions masquées (attente d'un verrou,
+/// ou gestionnaire du vecteur [`SHOOTDOWN_VECTOR`]).
+pub fn serve_shootdown() {
+    let me = entry::current_cpu();
+    let request = REQUEST[me].load(Ordering::Acquire);
+    if request == 0 {
+        return;
+    }
+    if request & LEAVE != 0 {
+        let root = LEAVE_ROOT[me].load(Ordering::Relaxed);
+        if takeover::active_root().as_u64() == root {
+            takeover::load_root(crate::objects::kernel_root());
+        }
+        entry::forget_space(root);
+    }
+    takeover::flush_all();
+    REQUEST[me].store(0, Ordering::Release);
+}
+
+/// Vecteur de périphérique `vector` envoyé au cœur 0, seul à servir les
+/// périphériques (tempête simulée lancée d'un autre cœur, 0.16.0).
+#[cfg(feature = "debug-syscalls")]
+pub fn interrupt_first(vector: u8) {
+    apic::send(IDS[0].load(Ordering::Relaxed), Ipi::Fixed(vector));
+}
+
+/// Interruption de replanification vers le cœur `slot` (0.16.0).
+pub fn reschedule(slot: usize) {
+    apic::send(
+        IDS[slot].load(Ordering::Relaxed),
+        Ipi::Fixed(RESCHEDULE_VECTOR),
+    );
+}
+
+/// Ce cœur sert désormais les demandes d'invalidation.
+fn ready_for_shootdowns(slot: usize) {
+    TLB_READY.fetch_or(1 << slot, Ordering::AcqRel);
+}
 
 pub fn stibp() -> u64 {
     u64::from(STIBP.load(Ordering::Relaxed)) << 1
@@ -497,6 +629,7 @@ extern "sysv64" fn secondary(slot: usize) -> ! {
     }
     takeover::flush_tlb();
     timer::arm_secondary(count);
+    ready_for_shootdowns(slot);
     // Scénario `panic-smp4-other` : la panique d'un autre cœur que le
     // cœur 0, pendant que celui-ci poursuit le démarrage.
     // Elle attend la ligne `smp: … cpus online` du cœur 0 : partie dès
@@ -508,9 +641,7 @@ extern "sysv64" fn secondary(slot: usize) -> ! {
         }
         panic!("selftest on cpu {slot}");
     }
-    loop {
-        cpu::wait_for_interrupt();
-    }
+    crate::dispatch::serve_secondary()
 }
 
 fn halt() -> ! {

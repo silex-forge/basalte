@@ -832,9 +832,11 @@ unsafe fn prepare_exit(frame: *mut TrapFrame) {
     barrier_on_space_change();
 }
 
-/// Racine (vue du noyau) du dernier espace utilisateur vers lequel le cœur 0
-/// est sorti ; 0 : aucun, ou cet espace est mort (sa racine peut resservir).
-static LAST_SPACE: AtomicU64 = AtomicU64::new(0);
+/// Racine (vue du noyau) du dernier espace utilisateur vers lequel chaque
+/// cœur est sorti ; 0 : aucun, ou cet espace est mort (sa racine peut
+/// resservir).
+static LAST_SPACE: [AtomicU64; basalte_smp::MAX_CPUS] =
+    [const { AtomicU64::new(0) }; basalte_smp::MAX_CPUS];
 /// Changements d'espace vus à la sortie (contrôle du démarrage).
 static SPACE_CHANGES: AtomicU64 = AtomicU64::new(0);
 /// `IA32_PRED_CMD.IBPB` existe (`spec: … ibpb on`).
@@ -847,7 +849,7 @@ static IBPB_ON: AtomicBool = AtomicBool::new(false);
 /// l'anneau 3 passe ici.
 fn barrier_on_space_change() {
     let root = takeover::active_root().as_u64();
-    if LAST_SPACE.swap(root, Ordering::Relaxed) == root {
+    if LAST_SPACE[current_cpu()].swap(root, Ordering::Relaxed) == root {
         #[cfg(feature = "bench-trace")]
         crate::bench::trace::end(crate::bench::trace::Seg::Ibpb);
         return;
@@ -890,9 +892,11 @@ fn fill_return_buffer() {
 }
 
 /// L'espace de racine `root` meurt : une sortie vers une racine égale
-/// sera un changement d'espace.
+/// sera un changement d'espace, sur tout cœur.
 pub fn forget_space(root: u64) {
-    let _ = LAST_SPACE.compare_exchange(root, 0, Ordering::Relaxed, Ordering::Relaxed);
+    for last in &LAST_SPACE {
+        let _ = last.compare_exchange(root, 0, Ordering::Relaxed, Ordering::Relaxed);
+    }
 }
 
 /// Changements d'espace vus à la sortie depuis le démarrage.

@@ -485,23 +485,43 @@ pub fn throttled_interrupts() -> u64 {
 }
 
 /// Étrangle le vecteur `vector` (gestionnaire d'interruption).
+/// La priorité de tâche est celle du cœur 0 : depuis un autre cœur
+/// (périphérique simulé, 0.16.0), elle y est posée par une interruption
+/// de replanification.
 fn throttle(vector: u8) {
     THROTTLED.fetch_add(1, Ordering::Relaxed);
-    apic::write(basalte_apic::reg::TPR, u32::from(THROTTLE.hold(vector)));
+    let priority = THROTTLE.hold(vector);
+    if crate::entry::current_cpu() == 0 {
+        apic::write(basalte_apic::reg::TPR, u32::from(priority));
+    } else {
+        crate::smp::reschedule(0);
+    }
 }
 
 /// Le vecteur `vector` n'est plus étranglé (acquittement, liaison neuve).
+/// La priorité de tâche est celle de l'APIC du cœur 0, seul à servir les
+/// périphériques : depuis un autre cœur (0.16.0, le pilote qui acquitte y
+/// tourne), elle est posée par le cœur 0 à la réception d'une
+/// interruption de replanification.
 fn unthrottle(vector: u8) {
     if THROTTLE.held(vector) {
-        apic::write(basalte_apic::reg::TPR, u32::from(THROTTLE.release(vector)));
+        let priority = THROTTLE.release(vector);
+        if crate::entry::current_cpu() == 0 {
+            apic::write(basalte_apic::reg::TPR, u32::from(priority));
+        } else {
+            crate::smp::reschedule(0);
+        }
+        release_simulated();
     }
 }
 
-/// Plus aucun vecteur n'est étranglé (battement, fin d'un autotest).
+/// Plus aucun vecteur n'est étranglé (battement du cœur 0, fin d'un
+/// autotest). La priorité de tâche est remise à 0 même si l'ensemble
+/// était déjà vide : un autre cœur a pu le vider (0.16.0).
 pub fn unthrottle_all() {
-    if THROTTLE.clear() {
-        apic::write(basalte_apic::reg::TPR, 0);
-    }
+    THROTTLE.clear();
+    apic::write(basalte_apic::reg::TPR, 0);
+    release_simulated();
 }
 
 /// Porte du vecteur `v` remise à neuf, armée, et vecteur plus étranglé
@@ -616,29 +636,23 @@ pub fn interrupt(vector: u8, kind: VectorKind) -> bool {
         VectorKind::Spurious => {
             SPURIOUS.fetch_add(1, Ordering::Relaxed);
         }
-        VectorKind::Device => {
-            DEVICE.fetch_add(1, Ordering::Relaxed);
-            // Avant l'EOI : une source de niveau encore active doit
-            // rester silencieuse tant que le pilote ne l'acquitte pas.
-            // Une ligne sur front n'est pas masquée (un front serait
-            // perdu) : la porte retient le suivant.
-            apic::hold_line(vector, true);
-            match GATES.fire(vector) {
-                basalte_msg::Fired::Signal => SERVED.mark(vector),
-                // Relevé sans acquittement : la source est masquée jusqu'à
-                // l'acquittement de son pilote (relecture de 0.6.2 à
-                // 0.6.9, m5 : sans cela une ligne coincée interrompt à
-                // chaque retour vers l'anneau 3 et plus aucun fil
-                // n'avance, pas même celui qui tuerait le pilote).
-                basalte_msg::Fired::Held => throttle(vector),
-                // Vecteur sans objet lié : parasite (en service, il attend
-                // sa fin d'interruption comme les autres), et personne ne
-                // l'acquittera : masqué jusqu'au battement suivant.
-                basalte_msg::Fired::Stray => {
-                    STRAY.fetch_add(1, Ordering::Relaxed);
-                    throttle(vector);
-                }
+        // Entre processeurs (0.16.0) : la replanification ne fait rien de
+        // plus ici (le répartiteur élit à la sortie de l'interruption) ;
+        // l'invalidation est servie sur place, sans verrou.
+        VectorKind::Reschedule => {
+            // Cœur 0 : la priorité de tâche suit l'étranglement, qu'un autre
+            // cœur a pu réduire (acquittement d'un pilote, 0.16.0).
+            if on_first_cpu {
+                apic::write(basalte_apic::reg::TPR, u32::from(THROTTLE.priority()));
             }
+            apic::end_of_interrupt();
+        }
+        VectorKind::Shootdown => {
+            crate::smp::serve_shootdown();
+            apic::end_of_interrupt();
+        }
+        VectorKind::Device => {
+            device_fired(vector);
             #[cfg(feature = "debug-syscalls")]
             if STORM_VECTOR.load(Ordering::Relaxed) == u64::from(vector) {
                 if crate::timer::ticks() < STORM_END.load(Ordering::Relaxed) {
@@ -655,14 +669,99 @@ pub fn interrupt(vector: u8, kind: VectorKind) -> bool {
         // la donnée MSI le lève. Compté, masqué jusqu'au battement suivant
         // (sauf dans la classe de la minuterie, que rien ne retient), clos.
         VectorKind::Foreign => {
-            STRAY.fetch_add(1, Ordering::Relaxed);
-            FOREIGN.fetch_add(1, Ordering::Relaxed);
-            throttle(vector);
+            foreign_fired(vector);
             apic::end_of_interrupt();
         }
         _ => return false,
     }
     true
+}
+
+/// Interruption du périphérique au vecteur `vector`, reçue (hors fin
+/// d'interruption).
+fn device_fired(vector: u8) {
+    DEVICE.fetch_add(1, Ordering::Relaxed);
+    // Avant l'EOI : une source de niveau encore active doit rester
+    // silencieuse tant que le pilote ne l'acquitte pas. Une ligne sur
+    // front n'est pas masquée (un front serait perdu) : la porte retient
+    // le suivant.
+    apic::hold_line(vector, true);
+    match GATES.fire(vector) {
+        basalte_msg::Fired::Signal => SERVED.mark(vector),
+        // Relevé sans acquittement : la source est masquée jusqu'à
+        // l'acquittement de son pilote (relecture de 0.6.2 à 0.6.9, m5 :
+        // sans cela une ligne coincée interrompt à chaque retour vers
+        // l'anneau 3 et plus aucun fil n'avance, pas même celui qui
+        // tuerait le pilote).
+        basalte_msg::Fired::Held => throttle(vector),
+        // Vecteur sans objet lié : parasite (en service, il attend sa fin
+        // d'interruption comme les autres), et personne ne l'acquittera :
+        // masqué jusqu'au battement suivant.
+        basalte_msg::Fired::Stray => {
+            STRAY.fetch_add(1, Ordering::Relaxed);
+            throttle(vector);
+        }
+    }
+}
+
+/// Vecteur étranger `vector` reçu : compté, masqué jusqu'au battement
+/// suivant (hors fin d'interruption).
+fn foreign_fired(vector: u8) {
+    STRAY.fetch_add(1, Ordering::Relaxed);
+    FOREIGN.fetch_add(1, Ordering::Relaxed);
+    throttle(vector);
+}
+
+/// Périphérique simulé (`interrupt_trigger`, appels de débogage) depuis
+/// un autre cœur que le 0 (0.16.0) : les interruptions de périphérique ne
+/// sont servies que par le cœur 0, et une interruption envoyée à soi-même
+/// y serait perdue. Le vecteur `vector` est servi sur place comme le
+/// ferait le gestionnaire du cœur 0, sans passer par l'APIC ; l'appelant,
+/// sous le verrou du noyau, livre aussitôt les vecteurs marqués servis.
+/// Un vecteur de périphérique que l'étranglement retiendrait à l'APIC du
+/// cœur 0 y reste en attente (`SIMULATED`) et passe, comme à l'APIC, dès
+/// que la priorité de tâche le laisse passer (`release_simulated`).
+#[cfg(feature = "debug-syscalls")]
+pub fn simulate(vector: u8) {
+    match basalte_trap::classify(vector, true) {
+        VectorKind::Device if blocked(vector) => {
+            SIMULATED[usize::from(vector / 64)].fetch_or(1 << (vector % 64), Ordering::AcqRel);
+        }
+        VectorKind::Device => device_fired(vector),
+        VectorKind::Foreign => foreign_fired(vector),
+        _ => {}
+    }
+}
+
+/// Vecteurs simulés en attente, retenus par l'étranglement (un bit par
+/// vecteur, comme le registre des demandes de l'APIC).
+#[cfg(feature = "debug-syscalls")]
+static SIMULATED: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+
+/// La priorité de tâche posée par l'étranglement retiendrait-elle
+/// `vector` ? (Classe du vecteur au plus celle de la priorité.)
+#[cfg(feature = "debug-syscalls")]
+fn blocked(vector: u8) -> bool {
+    let priority = THROTTLE.priority();
+    priority != 0 && vector >> 4 <= priority >> 4
+}
+
+/// Les vecteurs simulés en attente que la priorité laisse désormais
+/// passer sont servis, comme l'APIC les livrerait à la baisse de la
+/// priorité de tâche.
+fn release_simulated() {
+    #[cfg(feature = "debug-syscalls")]
+    for (word, bits) in SIMULATED.iter().enumerate() {
+        let mut pending = bits.load(Ordering::Acquire);
+        while pending != 0 {
+            let vector = (word * 64) as u8 + pending.trailing_zeros() as u8;
+            pending &= pending - 1;
+            let bit = 1 << (vector % 64);
+            if !blocked(vector) && bits.fetch_and(!bit, Ordering::AcqRel) & bit != 0 {
+                device_fired(vector);
+            }
+        }
+    }
 }
 
 /// Genre du vecteur `vector`, d'après l'APIC local.
@@ -737,6 +836,7 @@ fn fatal(frame: &TrapFrame) -> ! {
 
 /// Interruptions parasites reçues.
 static SPURIOUS: AtomicU64 = AtomicU64::new(0);
+
 /// Armé par l'autotest juste avant `int3`, désarmé par le gestionnaire.
 static BREAKPOINT_EXPECTED: AtomicBool = AtomicBool::new(false);
 static BREAKPOINT_RIP: AtomicU64 = AtomicU64::new(0);

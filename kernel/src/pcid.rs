@@ -1,5 +1,5 @@
-//! PCID par espace (jalon 1.5) : le cache du cœur 0
-//! (`basalte_uspace::PcidCache`, 8 cases) donne à chaque espace utilisateur
+//! PCID par espace (jalon 1.5) : le cache de chaque cœur
+//! (`basalte_uspace::PcidCache`, 8 cases, un par cœur depuis 0.16.0) donne à chaque espace utilisateur
 //! chargé un PCID de 1 à 8 (vue du noyau ; vue utilisateur des tables
 //! isolées : `pcid | 0x800`). La racine du noyau garde le PCID 0, chargée
 //! sans `NOFLUSH` (`takeover::load_root`).
@@ -22,6 +22,7 @@
 
 use core::sync::atomic::{AtomicU64, Ordering};
 
+use basalte_smp::MAX_CPUS;
 use basalte_uspace::PcidCache;
 
 use crate::sync::SpinLock;
@@ -30,8 +31,14 @@ use crate::{features, takeover};
 /// `NOFLUSH` de `CR3` (bit 63 ; Linux, `X86_CR3_PCID_NOFLUSH`).
 pub const NOFLUSH: u64 = 1 << 63;
 
-/// Cache du cœur 0 (les autres cœurs : jalon 1.8, un cache chacun).
-static CACHE: SpinLock<PcidCache> = SpinLock::new(PcidCache::new());
+/// Cache de chaque cœur : un PCID ne désigne un espace que sur son cœur.
+static CACHE: [SpinLock<PcidCache>; MAX_CPUS] =
+    [const { SpinLock::new(PcidCache::new()) }; MAX_CPUS];
+
+/// Cache de ce cœur.
+fn cache() -> &'static SpinLock<PcidCache> {
+    &CACHE[crate::entry::current_cpu()]
+}
 
 /// Écritures de `CR3` sans `NOFLUSH` réellement émises par le cœur 0 vers un
 /// espace utilisateur : vue du noyau (`takeover::load_space`), vue
@@ -54,7 +61,7 @@ pub fn note_kernel_load(value: u64) {
     }
     note_kernel_pcid(value);
     let root = value & !(NOFLUSH | 0xFFF);
-    let mut stale = STALE.lock();
+    let mut stale = STALE[crate::entry::current_cpu()].lock();
     if let Some(i) = stale.iter().position(|&r| r == root) {
         if value & NOFLUSH != 0 {
             panic!(
@@ -75,8 +82,13 @@ pub fn note_kernel_load(value: u64) {
 /// `CR3` par [`kernel_mapping_changed`] (le PCID chargé a reçu `invlpg`),
 /// baissé par une écriture de `CR3` sans `NOFLUSH` de ce PCID (qui vide
 /// toutes ses entrées non globales). Une écriture avec `NOFLUSH` d'un PCID
-/// levé panique. Cœur 0 (par cœur au jalon 1.8).
-static STALE_KERNEL_PCIDS: AtomicU64 = AtomicU64::new(0);
+/// levé panique. Un par cœur (0.16.0).
+static STALE_KERNEL_PCIDS: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(0) }; MAX_CPUS];
+
+/// [`STALE_KERNEL_PCIDS`] de ce cœur.
+fn stale_kernel_pcids() -> &'static AtomicU64 {
+    &STALE_KERNEL_PCIDS[crate::entry::current_cpu()]
+}
 
 /// Contrôle et tient [`STALE_KERNEL_PCIDS`] pour la valeur `value` écrite
 /// dans `CR3` (vue du noyau d'un espace, ou racine du noyau, PCID 0).
@@ -85,9 +97,9 @@ pub fn note_kernel_pcid(value: u64) {
         return;
     }
     let bit = pcid_bit(value & 0xFFF);
-    let stale = STALE_KERNEL_PCIDS.load(Ordering::Relaxed);
+    let stale = stale_kernel_pcids().load(Ordering::Relaxed);
     if value & NOFLUSH == 0 {
-        STALE_KERNEL_PCIDS.store(stale & !bit, Ordering::Relaxed);
+        stale_kernel_pcids().store(stale & !bit, Ordering::Relaxed);
     } else if stale & bit != 0 {
         panic!(
             "pcid: a kernel mapping changed and a PCID that held it was reloaded without a flush"
@@ -114,8 +126,9 @@ pub fn note_user_load(value: u64) {
 /// Espaces qui ont perdu une traduction pendant qu'ils étaient inactifs
 /// et n'ont pas été rechargés depuis, notés à part du cache (contrôle
 /// indépendant de sa logique) ; 0 : case libre. Pleine, la plus ancienne
-/// note est perdue (le contrôle s'affaiblit, ne se trompe pas).
-static STALE: SpinLock<[u64; 16]> = SpinLock::new([0; 16]);
+/// note est perdue (le contrôle s'affaiblit, ne se trompe pas). Un par
+/// cœur (0.16.0) : un autre cœur a vidé toute sa TLB à la demande.
+static STALE: [SpinLock<[u64; 16]>; MAX_CPUS] = [const { SpinLock::new([0; 16]) }; MAX_CPUS];
 /// Rechargements d'un tel espace, tous vérifiés vidés.
 static STALE_RELOADS: AtomicU64 = AtomicU64::new(0);
 
@@ -123,11 +136,11 @@ static STALE_RELOADS: AtomicU64 = AtomicU64::new(0);
 /// et son prochain chargement devra vider (contrôlé par
 /// [`note_kernel_load`]).
 pub fn lost_translation(root: u64) {
-    evict(root);
+    cache().lock().invalidate(root);
     if !features::pcid_on() {
         return;
     }
-    let mut stale = STALE.lock();
+    let mut stale = STALE[crate::entry::current_cpu()].lock();
     if stale.contains(&root) {
         return;
     }
@@ -154,7 +167,7 @@ pub fn load_value(root: u64) -> u64 {
     if !features::pcid_on() {
         return root;
     }
-    let p = CACHE.lock().assign(root);
+    let p = cache().lock().assign(root);
     let value = root | u64::from(p.pcid);
     if p.fresh { value } else { value | NOFLUSH }
 }
@@ -165,7 +178,7 @@ pub fn user_view(root: u64) -> (u64, bool) {
     if !features::pcid_on() {
         return (0, true);
     }
-    match CACHE.lock().user_view(root) {
+    match cache().lock().user_view(root) {
         Some(p) => (u64::from(p.pcid), p.fresh),
         None => (0, true),
     }
@@ -176,23 +189,25 @@ pub fn of(root: u64) -> u64 {
     if !features::pcid_on() {
         return 0;
     }
-    CACHE.lock().pcid_of(root).map_or(0, u64::from)
+    cache().lock().pcid_of(root).map_or(0, u64::from)
 }
 
 /// Vrai si l'espace `root` a une case.
 pub fn cached(root: u64) -> bool {
-    CACHE.lock().pcid_of(root).is_some()
+    cache().lock().pcid_of(root).is_some()
 }
 
 /// La prochaine sortie vers `root` vide sa vue utilisateur.
 pub fn flush_user_view(root: u64) {
-    CACHE.lock().flush_user_view(root);
+    cache().lock().flush_user_view(root);
 }
 
-/// L'espace `root`, inactif, a perdu une traduction, ou meurt : sa
-/// prochaine reprise prend une case neuve, vidée.
+/// L'espace `root` meurt : sa racine peut resservir ; sa prochaine
+/// reprise, sur tout cœur, prend une case neuve, vidée.
 pub fn evict(root: u64) {
-    CACHE.lock().invalidate(root);
+    for cache in &CACHE {
+        cache.lock().invalidate(root);
+    }
 }
 
 /// Une projection de la moitié haute a été retirée ou réduite (l'appelant
@@ -201,11 +216,12 @@ pub fn evict(root: u64) {
 /// tables isolées), qui est évincé.
 pub fn kernel_mapping_changed() {
     let active = takeover::active_root().as_u64();
-    CACHE.lock().invalidate_all_but(active);
+    cache().lock().invalidate_all_but(active);
     if features::pcid_on() {
         // PCID lu dans `CR3` même, pas dans le cache : seul lui a reçu
-        // l'`invlpg` de l'appelant.
+        // l'`invlpg` de l'appelant. Les autres cœurs vident toute leur
+        // TLB à la demande (`smp::tlb_dirty`).
         let loaded = pcid_bit(crate::cpu::cr3() & 0xFFF);
-        STALE_KERNEL_PCIDS.store(!loaded, Ordering::Relaxed);
+        stale_kernel_pcids().store(!loaded, Ordering::Relaxed);
     }
 }

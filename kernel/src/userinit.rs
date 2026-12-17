@@ -276,6 +276,9 @@ unsafe fn run_thread(
     announce();
     let changes = entry::space_changes();
     dispatch::start_clock();
+    // Les autres cœurs entrent dans le répartiteur (0.16.0) : leurs files
+    // sont vides jusqu'au premier fil qu'`init` crée.
+    dispatch::open();
     // SAFETY: cadre écrit ci-dessus (`rip` exécutable par le contrat,
     // sélecteurs de l'anneau 3) ; l'espace de la racine est chargé ; aucun
     // autre `run_user` en cours (contrat).

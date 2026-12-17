@@ -147,7 +147,7 @@ impl<M: Machine> Kernel<M> {
             self.release(ep);
             return Err(e);
         }
-        self.leave_endpoint(cpu, r);
+        self.leave_endpoint(r);
         self.hold_call(cpu, r, t.0);
         // Dernier réveil de l'appel : l'appelant attend aussitôt après.
         self.wake_direct(cpu, r, SUCCESS, cap.tag);
@@ -366,7 +366,7 @@ impl<M: Machine> Kernel<M> {
             } else if flags & FLAG_REVOKE_CALLERS != 0 {
                 if self.call_revoked(ep, cursor) {
                     // `leave_endpoint` avance le curseur.
-                    self.leave_endpoint(0, cursor);
+                    self.leave_endpoint(cursor);
                     self.wake_with(0, cursor, Error::InvalidHandle.code(), 0);
                     cut += 1;
                 } else {
@@ -448,7 +448,7 @@ impl<M: Machine> Kernel<M> {
     /// signalée, reçoit ses bits : hors de la file, `info` = `NOTIFICATION`,
     /// mots à zéro, bits dans `rdi`, en file du cœur `cpu`.
     pub(crate) fn notify_receiver(&mut self, cpu: usize, r: u64, bits: u64) {
-        self.leave_endpoint(cpu, r);
+        self.leave_endpoint(r);
         let f = r + T_FRAME;
         self.w(f + FRAME_RSI, basalte_msg::NOTIFICATION_INFO);
         for o in [FRAME_RDX, FRAME_R10, FRAME_R8, FRAME_R9] {
@@ -487,7 +487,7 @@ impl<M: Machine> Kernel<M> {
         // en cours n'est plus livré (relecture du jalon 1.6, I1) : son
         // appelant sort avec `InvalidHandle`, la réception est à refaire.
         if self.call_revoked(ep, c) {
-            self.leave_endpoint(cpu, c);
+            self.leave_endpoint(c);
             self.wake_with(cpu, c, Error::InvalidHandle.code(), 0);
             return Ok(Received::Again);
         }
@@ -508,7 +508,7 @@ impl<M: Machine> Kernel<M> {
             let out = Outbound { info, words };
             self.deliver(c, t, out, Recipient::Current).map(|()| info)
         });
-        self.leave_endpoint(cpu, c);
+        self.leave_endpoint(c);
         match delivered {
             Ok(info) => {
                 // L'appelant attend désormais la réponse de `t`, dans la
@@ -570,7 +570,7 @@ impl<M: Machine> Kernel<M> {
     /// `rdi` = `value` (posés à son élection) : hors de la roue, en file du
     /// cœur `cpu` (ou mis de côté, ou garé, selon [`Kernel::thread_ready`]).
     pub(crate) fn wake_with(&mut self, cpu: usize, t: u64, code: u64, value: u64) {
-        self.leave_wheel(cpu, t);
+        self.leave_wheel(t);
         self.w(t + T_RESULT, code + 1);
         self.w(t + T_VALUE, value);
         self.thread_ready(cpu, ThreadRef(t));
@@ -617,7 +617,7 @@ impl<M: Machine> Kernel<M> {
 
     /// Le fil `t` sort de la file de l'`Endpoint` où il attend (relâchée),
     /// et de la roue du cœur `cpu` ; sa référence revient à l'appelant.
-    pub(crate) fn leave_endpoint(&mut self, cpu: usize, t: u64) {
+    pub(crate) fn leave_endpoint(&mut self, t: u64) {
         let ep = self.r(t + T_EP_WAIT);
         let mut q = self.queues_of(ep);
         if self.r(t + T_EP_CALLING) != 0 {
@@ -633,7 +633,7 @@ impl<M: Machine> Kernel<M> {
         self.set_queues(ep, q);
         self.w(t + T_EP_WAIT, 0);
         self.w(t + T_EP_CALLING, 0);
-        self.leave_wheel(cpu, t);
+        self.leave_wheel(t);
         self.release(ep);
     }
 
@@ -737,13 +737,13 @@ impl<M: Machine> Kernel<M> {
         }
         self.hold(ep);
         self.w(ep + E_CLOSE_NEXT, 0);
-        let tail = self.closing_tail[0];
+        let tail = self.closing_tail;
         if tail == 0 {
-            self.closing[0] = ep;
+            self.closing = ep;
         } else {
             self.w(tail + E_CLOSE_NEXT, ep);
         }
-        self.closing_tail[0] = ep;
+        self.closing_tail = ep;
     }
 
     /// Un pas du congé du cœur `cpu` : l'appelant le plus ancien de la
@@ -751,17 +751,17 @@ impl<M: Machine> Kernel<M> {
     /// de plus (ou déjà tous sortis, par la destruction), elle quitte la
     /// liste, relâchée.
     pub(crate) fn close_step(&mut self, cpu: usize) {
-        let ep = self.closing[cpu];
+        let ep = self.closing;
         let c = self.queues_of(ep).callers.head;
         if c != 0 {
-            self.leave_endpoint(cpu, c);
+            self.leave_endpoint(c);
             self.wake_with(cpu, c, Error::PeerClosed.code(), 0);
         }
         if self.queues_of(ep).callers.is_empty() {
             let next = self.r(ep + E_CLOSE_NEXT);
-            self.closing[cpu] = next;
+            self.closing = next;
             if next == 0 {
-                self.closing_tail[cpu] = 0;
+                self.closing_tail = 0;
             }
             self.w(ep + E_CLOSE_NEXT, 0);
             self.release(ep);
@@ -780,7 +780,7 @@ impl<M: Machine> Kernel<M> {
             return false;
         };
         // Révocation servie par le cœur 0 (un seul cœur jusqu'au jalon 1.8).
-        self.leave_endpoint(0, t);
+        self.leave_endpoint(t);
         self.wake_with(0, t, code, 0);
         true
     }

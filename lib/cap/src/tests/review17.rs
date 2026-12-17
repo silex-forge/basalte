@@ -68,7 +68,7 @@ fn c1_setup_with(
     }
     k.thread_process_ends(&other, End::Exited(0));
     k.thread_finished(other);
-    assert!(k.reap_pending(0), "l'enfant meurt, pas encore démonté");
+    assert!(k.reap_pending(), "l'enfant meurt, pas encore démonté");
     // L'appelant envoie, par `call`, la poignée même de l'`Endpoint` : la
     // dernière.
     put_handles(&mut k, cframe, &[ep], &[0]);
@@ -333,7 +333,7 @@ fn e2_an_unprivileged_feeder_keeps_the_fast_path_off_for_the_whole_core() {
     println!(
         "E2: {rounds} round trips under the feeder, {direct} direct switches (400 expected \
          without it); work list still pending: {}",
-        k.reap_pending(0)
+        k.reap_pending()
     );
     assert_eq!(
         direct,

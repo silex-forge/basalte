@@ -645,8 +645,8 @@ pub const SERVER_TAG: u64 = 1 << 63;
 
 /// Page de `system_info` (depuis 0.12.0, exigence A18 de Pyrite) : `rax`
 /// le nombre de cœurs qui servent des fils (celui de `system_stats`,
-/// sans capacité) : ce que vaut `available_parallelism`. Les autres cœurs
-/// démarrés n'élisent aucun fil et ne sont pas comptés.
+/// sans capacité) : ce que vaut `available_parallelism`. Depuis 0.16.0,
+/// tous les cœurs démarrés servent des fils (avant : le cœur 0 seul, 1).
 pub const SYSTEM_INFO_CPUS: u64 = 1;
 
 /// Demandes de `system_power(capacité, demande)` (76) : éteindre la

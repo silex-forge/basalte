@@ -24,7 +24,9 @@ use basalte_cap::{
     AfterCall, Blocker, End, Kernel, Message, ProcessRef, Received, ThreadRef, Waited,
 };
 use basalte_paging::PhysAddr;
-use basalte_trap::{TIMER_VECTOR, TrapFrame, USER_CODE_SELECTOR, USER_DATA_SELECTOR};
+use basalte_trap::{
+    SHOOTDOWN_VECTOR, TIMER_VECTOR, TrapFrame, USER_CODE_SELECTOR, USER_DATA_SELECTOR,
+};
 
 use crate::entry::{self, SYSCALL_VECTOR};
 use crate::objects::KernelMachine;
@@ -47,34 +49,100 @@ const _: () = assert!((Syscall::ALL[Syscall::ALL.len() - 1] as usize) < SYSCALL_
 /// Vecteur de la faute de page.
 const PAGE_FAULT: u64 = 14;
 
-/// Cœur de ce répartiteur : ses files sont celles de l'indice `CPU` de
-/// `basalte-cap`. Un seul jusqu'au jalon 1.8, qui le lira dans le bloc par
-/// cœur (sans `GS` dans l'anneau 0).
-const CPU: usize = 0;
+/// Cœurs dont `basalte-cap` tient les files (0.16.0) ; un cœur d'indice
+/// plus grand reste au repos.
+const CPUS: usize = basalte_cap::CPUS;
 
-/// Fil courant du cœur 0 (les autres cœurs : jalon 1.8) ; `None` hors
-/// d'un fil (l'autotest de l'anneau 3 n'a pas d'objet `Thread`).
-static CURRENT: SpinLock<Option<ThreadRef>> = SpinLock::new(None);
+/// Cœur qui exécute ce code : ses files sont celles de cet indice de
+/// `basalte-cap` (lu dans le bloc par cœur, sous `GS`).
+fn cpu() -> usize {
+    entry::current_cpu()
+}
 
-/// TSC du dernier point où le temps du fil courant a été compté (son
-/// élection, puis chaque entrée depuis l'anneau 3). Cœur 0 (par cœur au
-/// jalon 1.8).
-static RUN_TSC: AtomicU64 = AtomicU64::new(0);
+/// Fil courant de chaque cœur ; `None` hors d'un fil (repos, ou
+/// l'autotest de l'anneau 3, qui n'a pas d'objet `Thread`).
+static CURRENT: [SpinLock<Option<ThreadRef>>; CPUS] = [const { SpinLock::new(None) }; CPUS];
+
+/// Fil courant de ce cœur.
+fn here() -> &'static SpinLock<Option<ThreadRef>> {
+    &CURRENT[cpu()]
+}
+
+/// TSC du dernier point où le temps du fil courant de chaque cœur a été
+/// compté (son élection, puis chaque entrée depuis l'anneau 3).
+static RUN_TSC: [AtomicU64; CPUS] = [const { AtomicU64::new(0) }; CPUS];
+
+/// Cœurs qui servent des fils (0.16.0) : le cœur 0, puis chaque autre cœur
+/// en service à son entrée dans le répartiteur, une fois `init` lancé
+/// ([`open`]).
+static JOINED: AtomicU64 = AtomicU64::new(1);
+/// `init` est lancé : les autres cœurs peuvent entrer dans le répartiteur.
+static OPEN: AtomicBool = AtomicBool::new(false);
+/// Cœurs au repos, sans fil courant (bit levé sous le verrou du noyau,
+/// avant le `hlt`, baissé au réveil).
+static IDLE: AtomicU64 = AtomicU64::new(0);
+
+/// Cœurs qui servent des fils (`Machine::cpus_online`, `cpu_count`).
+pub fn serving() -> u64 {
+    JOINED.load(Ordering::Acquire)
+}
+
+/// Cœurs au repos (`Machine::cpus_idle`).
+pub fn idle_cpus() -> u64 {
+    IDLE.load(Ordering::Acquire)
+}
+
+/// Un fil vient d'entrer dans la file du cœur `target`, ou un fil qui y
+/// tourne doit finir : interruption de replanification, sauf vers ce cœur
+/// lui-même (il élit à la sortie de l'appel).
+///
+/// Le cœur réveillé n'est plus compté au repos dès maintenant : le fil
+/// suivant rendu prêt avant qu'il ne se réveille ira ailleurs (vu : deux
+/// fils de calcul mis sur le même cœur réveillé, l'autre cœur laissé
+/// libre, accélération sous 1 sur deux processeurs).
+pub fn kick(target: usize) {
+    if target != cpu() && serving() & (1 << target) != 0 {
+        IDLE.fetch_and(!(1 << target), Ordering::AcqRel);
+        crate::smp::reschedule(target);
+    }
+}
+
+/// `init` va partir : les autres cœurs entrent dans le répartiteur.
+pub fn open() {
+    OPEN.store(true, Ordering::Release);
+    for target in 1..CPUS {
+        if crate::smp::online() & (1 << target) != 0 {
+            crate::smp::reschedule(target);
+        }
+    }
+}
+
+/// Boucle d'un autre cœur que le cœur 0, après son démarrage : attend
+/// [`open`], puis sert des fils comme le cœur 0, sans jamais rendre.
+pub fn serve_secondary() -> ! {
+    let me = cpu();
+    while !OPEN.load(Ordering::Acquire) || me >= CPUS {
+        cpu::wait_for_interrupt();
+    }
+    let guard = objects::KERNEL.lock();
+    JOINED.fetch_or(1 << me, Ordering::AcqRel);
+    run_next(guard)
+}
 
 /// Compte au processus du fil courant `t` (et à son groupe de budget) le
 /// temps écoulé depuis le dernier point (anneau 3 et noyau à son service).
 fn charge(k: &mut Kernel<KernelMachine>, t: &ThreadRef) {
     let now = cpu::rdtsc();
-    let cycles = now.wrapping_sub(RUN_TSC.swap(now, Ordering::Relaxed));
+    let cycles = now.wrapping_sub(RUN_TSC[cpu()].swap(now, Ordering::Relaxed));
     let ns = wallclock::scale().ns(cycles);
-    k.thread_charge(CPU, t, cycles, ns);
+    k.thread_charge(t, cycles, ns);
 }
 
 /// Le premier fil lancé par `entry::run_user` part : son temps est compté
 /// depuis maintenant (sinon depuis la mise sous tension, ou depuis la fin
 /// du fil précédent, avec le travail du noyau entre les deux).
 pub fn start_clock() {
-    RUN_TSC.store(cpu::rdtsc(), Ordering::Relaxed);
+    RUN_TSC[cpu()].store(cpu::rdtsc(), Ordering::Relaxed);
 }
 
 /// Fin du processus racine, rendue au code qui a lancé son premier fil.
@@ -98,7 +166,7 @@ type Guard = SpinLockGuard<'static, Option<Kernel<KernelMachine>>>;
 
 /// Fait de `t` le fil courant ; rend l'ancien.
 pub fn set_current(t: Option<ThreadRef>) -> Option<ThreadRef> {
-    core::mem::replace(&mut *CURRENT.lock(), t)
+    core::mem::replace(&mut *here().lock(), t)
 }
 
 /// Fin notée du dernier fil terminé, retirée.
@@ -117,13 +185,20 @@ pub fn user_entry(frame: *mut TrapFrame) -> ! {
     crate::bench::trace::begin(f.vector == SYSCALL_VECTOR, f.rax);
     let interrupted =
         f.vector < 256 && trap::interrupt(f.vector as u8, trap::kind_of(f.vector as u8));
-    if CURRENT.lock().is_none() {
+    if here().lock().is_none() {
         usertest::entered(f, interrupted)
     }
     if interrupted {
         if f.vector == u64::from(TIMER_VECTOR) {
             tick(f)
         }
+        // Invalidation demandée par un autre cœur, déjà servie : le fil
+        // reprend sans prendre le verrou du noyau (le demandeur le tient).
+        if f.vector == u64::from(SHOOTDOWN_VECTOR) {
+            resume(f)
+        }
+        // Replanification (un fil mis dans la file de ce cœur, ou le
+        // processus du fil courant tué ailleurs) : comme un réveil.
         device(f)
     }
     ensure_alive();
@@ -161,7 +236,7 @@ pub fn user_entry(frame: *mut TrapFrame) -> ! {
 fn fault_handler() -> Option<(u64, u64)> {
     let mut guard = objects::KERNEL.lock();
     let k = guard.as_mut().expect("entry: kernel not initialised");
-    let current = CURRENT.lock();
+    let current = here().lock();
     let t = current.as_ref().expect("entry: no current thread");
     k.thread_take_fault_handler(t)
 }
@@ -205,7 +280,7 @@ fn fault_access(error: u64) -> u64 {
 fn page_taken(address: u64, error: u64) -> bool {
     let mut guard = objects::KERNEL.lock();
     let k = guard.as_mut().expect("entry: kernel not initialised");
-    let current = CURRENT.lock();
+    let current = here().lock();
     let t = current.as_ref().expect("entry: no current thread");
     let p = k.thread_process(t);
     let taken = k.user_fault(&p, address, fault_access(error)).is_ok();
@@ -220,6 +295,20 @@ fn pager<'a>(
     caller: &'a ProcessRef,
 ) -> impl FnMut(u64, u64) -> bool + 'a {
     move |va, access| k.user_fault(caller, va, access).is_ok()
+}
+
+/// Périphérique simulé qui lève le vecteur `v` (appels de débogage) :
+/// sur le cœur 0, une interruption envoyée à soi-même, reçue à la sortie
+/// de l'appel ; sur un autre (0.16.0), servie sur place et livrée aussitôt,
+/// sous le verrou (les périphériques ne sont servis que par le cœur 0).
+#[cfg(feature = "debug-syscalls")]
+fn trigger_now(k: &mut Kernel<KernelMachine>, v: u8) {
+    if cpu() == 0 {
+        crate::apic::write(basalte_apic::reg::ICR, basalte_apic::self_interrupt(v));
+    } else {
+        trap::simulate(v);
+        serve_interrupts(k);
+    }
 }
 
 /// Reprend le fil courant avec le cadre `f`.
@@ -247,7 +336,7 @@ fn serve_interrupts(k: &mut Kernel<KernelMachine>) {
         while bits != 0 {
             let v = (word * 64) as u32 + bits.trailing_zeros();
             bits &= bits - 1;
-            k.interrupt_fired(CPU, v as u8);
+            k.interrupt_fired(cpu(), v as u8);
         }
     }
 }
@@ -268,8 +357,8 @@ fn device(f: &mut TrapFrame) -> ! {
 fn continue_current(mut guard: Guard, f: &mut TrapFrame) -> ! {
     let k = guard.as_mut().expect("entry: kernel not initialised");
     let after = {
-        let current = CURRENT.lock();
-        k.thread_after_call(CPU, current.as_ref().expect("entry: no current thread"))
+        let current = here().lock();
+        k.thread_after_call(cpu(), current.as_ref().expect("entry: no current thread"))
     };
     match after {
         // Le processus de l'appelant meurt (`process_kill` ou
@@ -277,7 +366,7 @@ fn continue_current(mut guard: Guard, f: &mut TrapFrame) -> ! {
         // espace est retiré). Un ancêtre tué ne tue l'appelant qu'au fil de
         // son démontage (`thread_pick` ne l'élit plus).
         AfterCall::End => {
-            let t = CURRENT.lock().take().expect("entry: no current thread");
+            let t = here().lock().take().expect("entry: no current thread");
             context::forget();
             k.thread_finished(t);
             run_next(guard)
@@ -285,8 +374,8 @@ fn continue_current(mut guard: Guard, f: &mut TrapFrame) -> ! {
         // Un réveil a rendu prêt un fil plus prioritaire (`need_resched`) :
         // le fil courant cède, son résultat déjà dans son cadre.
         AfterCall::Yield => {
-            let t = CURRENT.lock().take().expect("entry: no current thread");
-            k.thread_ready(CPU, t);
+            let t = here().lock().take().expect("entry: no current thread");
+            k.thread_cede(cpu(), t);
             run_next(guard)
         }
         AfterCall::Resume => {
@@ -308,15 +397,15 @@ fn tick(f: &mut TrapFrame) -> ! {
     let k = guard.as_mut().expect("entry: kernel not initialised");
     // Un pas du démontage à chaque battement, même si le fil courant
     // reprend : un fil qui calcule sans appel ne l'arrête pas.
-    k.serve_tick(CPU, now_tick());
-    let t = CURRENT.lock().take().expect("entry: no current thread");
+    k.serve_tick(cpu(), now_tick());
+    let t = here().lock().take().expect("entry: no current thread");
     charge(k, &t);
-    if !k.thread_preempt_at_tick(CPU, &t) {
-        *CURRENT.lock() = Some(t);
+    if !k.thread_preempt_at_tick(cpu(), &t) {
+        *here().lock() = Some(t);
         drop(guard);
         resume(f)
     }
-    k.thread_ready(CPU, t);
+    k.thread_cede(cpu(), t);
     run_next(guard)
 }
 
@@ -327,17 +416,21 @@ fn now_tick() -> u64 {
     wallclock::monotonic_ns() / basalte_sched::TICK_NS
 }
 
-/// Temps de repos du cœur 0, en cycles du TSC (par cœur au jalon 1.8).
-static IDLE_TSC: AtomicU64 = AtomicU64::new(0);
+/// Temps de repos de chaque cœur, en cycles du TSC.
+static IDLE_TSC: [AtomicU64; CPUS] = [const { AtomicU64::new(0) }; CPUS];
 
-/// Temps de repos du cœur 0 en nanosecondes (`system_stats`).
-pub fn idle_ns() -> u64 {
-    basalte_sched::elapsed_ns(0, IDLE_TSC.load(Ordering::Relaxed), wallclock::tsc_hz())
+/// Temps de repos du cœur `cpu` en nanosecondes (`system_stats`).
+pub fn idle_ns(cpu: usize) -> u64 {
+    basalte_sched::elapsed_ns(
+        0,
+        IDLE_TSC[cpu].load(Ordering::Relaxed),
+        wallclock::tsc_hz(),
+    )
 }
 
-/// Repos du cœur 0 finis par un battement de la minuterie reçu dans
+/// Repos de chaque cœur finis par un battement de la minuterie reçu dans
 /// l'anneau 0 pendant le `hlt` (`system_stats`).
-static IDLE_TIMER_WAKES: AtomicU64 = AtomicU64::new(0);
+static IDLE_TIMER_WAKES: [AtomicU64; CPUS] = [const { AtomicU64::new(0) }; CPUS];
 
 /// Repos du cœur : l'état étendu chargé est rangé (le fil qui le tient
 /// peut finir pendant le repos), puis `hlt` interruptions permises
@@ -347,8 +440,10 @@ fn idle() {
     context::park();
     // `interrupt_trigger(irq, 1)` : l'interruption part maintenant, prise
     // par `wait_for_interrupt` dans l'anneau 0.
+    // Le cœur 0 seulement : les interruptions de périphérique ne sont
+    // servies que là (0.16.0 ; ailleurs, comptées et perdues).
     #[cfg(feature = "debug-syscalls")]
-    {
+    if cpu() == 0 {
         let armed = AT_REST.swap(0, Ordering::Relaxed);
         if armed & REST_ARMED != 0 {
             crate::apic::write(
@@ -360,9 +455,9 @@ fn idle() {
     let start = cpu::rdtsc();
     let ticks = timer::ticks();
     cpu::wait_for_interrupt();
-    IDLE_TSC.fetch_add(cpu::rdtsc().wrapping_sub(start), Ordering::Relaxed);
+    IDLE_TSC[cpu()].fetch_add(cpu::rdtsc().wrapping_sub(start), Ordering::Relaxed);
     if timer::ticks() != ticks {
-        IDLE_TIMER_WAKES.fetch_add(1, Ordering::Relaxed);
+        IDLE_TIMER_WAKES[cpu()].fetch_add(1, Ordering::Relaxed);
     }
 }
 
@@ -397,16 +492,21 @@ fn report_rest() {
 fn run_next(mut guard: Guard) -> ! {
     #[cfg(feature = "bench-trace")]
     crate::bench::trace::slow();
+    // Le fil qui vient de quitter ce cœur (en file, en attente, ou rendu
+    // prêt sur un autre cœur) : son état étendu est rangé avant que le
+    // verrou ne soit rendu, même un instant, ici ou au repos (0.16.0) ; un
+    // autre cœur peut l'élire dès lors.
+    context::park();
     let mut resting = false;
     let next = loop {
         let k = guard.as_mut().expect("entry: kernel not initialised");
         serve_interrupts(k);
         let more = if resting {
-            k.serve_idle(CPU, now_tick())
+            k.serve_idle(cpu(), now_tick())
         } else {
-            k.serve_tick(CPU, now_tick())
+            k.serve_tick(cpu(), now_tick())
         };
-        if let Some(next) = k.thread_pick(CPU) {
+        if let Some(next) = k.thread_pick(cpu()) {
             break next;
         }
         resting = true;
@@ -415,19 +515,24 @@ fn run_next(mut guard: Guard) -> ! {
         // d'interruption entre deux tours (chaque tour est borné, la
         // décision ne l'est qu'en moyenne : relecture du jalon 1.5,
         // processus, M1).
-        if more || k.thread_queued(CPU) {
+        if more || k.thread_queued(cpu()) {
             drop(guard);
             cpu::serve_pending_interrupts();
             guard = objects::KERNEL.lock();
             continue;
         }
-        let forever = !k.deadlines_armed(CPU);
+        let forever = !k.deadlines_armed();
+        // Au repos dès maintenant, sous le verrou : un fil rendu prêt par un
+        // autre cœur vient ici, qui est réveillé ([`kick`]).
+        let at_rest = IDLE.fetch_or(1 << cpu(), Ordering::AcqRel) | 1 << cpu();
         drop(guard);
-        if forever {
+        // Tous les cœurs au repos, aucune échéance : tous les fils attendent.
+        if forever && at_rest & serving() == serving() {
             report_rest();
         }
         idle();
         guard = objects::KERNEL.lock();
+        IDLE.fetch_and(!(1 << cpu()), Ordering::AcqRel);
     };
     trace_mark!(Elect);
     switch_thread(guard, next)
@@ -459,10 +564,13 @@ fn switch_thread(mut guard: Guard, next: ThreadRef) -> ! {
         .space_root(&p)
         .unwrap_or_else(|e| panic!("sched: space of an elected thread ({e:?})"));
     k.put(p);
-    if CURRENT.lock().replace(next).is_some() {
+    if here().lock().replace(next).is_some() {
         panic!("sched: a current thread was replaced");
     }
-    RUN_TSC.store(cpu::rdtsc(), Ordering::Relaxed);
+    RUN_TSC[cpu()].store(cpu::rdtsc(), Ordering::Relaxed);
+    // L'état étendu du fil qui quitte ce cœur est rangé avant que le verrou
+    // ne soit rendu : un autre cœur peut l'élire dès lors (0.16.0).
+    context::park();
     drop(guard);
     trace_mark!(Switch);
     if takeover::active_root().as_u64() != space {
@@ -483,10 +591,10 @@ fn switch_thread(mut guard: Guard, next: ThreadRef) -> ! {
 fn process_ends(exit: Exit) -> ! {
     let mut guard = objects::KERNEL.lock();
     let k = guard.as_mut().expect("entry: kernel not initialised");
-    let t = CURRENT.lock().take().expect("entry: no current thread");
+    let t = here().lock().take().expect("entry: no current thread");
     charge(k, &t);
     if k.thread_in_root(&t) {
-        *CURRENT.lock() = Some(t);
+        *here().lock() = Some(t);
         drop(guard);
         finish(exit)
     }
@@ -515,9 +623,9 @@ fn process_ends(exit: Exit) -> ! {
 /// racine rend la main (code 0) ; celui d'un autre processus le termine.
 fn thread_exit(mut guard: Guard) -> ! {
     let k = guard.as_mut().expect("entry: kernel not initialised");
-    let t = CURRENT.lock().take().expect("entry: no current thread");
+    let t = here().lock().take().expect("entry: no current thread");
     if k.thread_in_root(&t) && k.thread_live_count(&t) == 1 {
-        *CURRENT.lock() = Some(t);
+        *here().lock() = Some(t);
         drop(guard);
         finish(Exit::Code(0))
     }
@@ -534,9 +642,9 @@ fn thread_exit(mut guard: Guard) -> ! {
 fn thread_yield(f: &mut TrapFrame, mut guard: Guard) -> ! {
     (f.rax, f.rdi) = (SUCCESS, 0);
     let k = guard.as_mut().expect("entry: kernel not initialised");
-    let t = CURRENT.lock().take().expect("entry: no current thread");
-    k.thread_ready(CPU, t);
-    k.reap(CPU, basalte_cap::REAP_STEP);
+    let t = here().lock().take().expect("entry: no current thread");
+    k.thread_cede(cpu(), t);
+    k.reap(cpu(), basalte_cap::REAP_STEP);
     run_next(guard)
 }
 
@@ -554,9 +662,9 @@ fn message_in(f: &TrapFrame) -> Message {
 /// l'élu.
 fn block(mut guard: Guard, caller: ProcessRef, b: Blocker) -> ! {
     let k = guard.as_mut().expect("entry: kernel not initialised");
-    let t = CURRENT.lock().take().expect("entry: no current thread");
-    k.block_current(CPU, caller, t, b);
-    let direct = k.thread_direct(CPU);
+    let t = here().lock().take().expect("entry: no current thread");
+    k.block_current(caller, t, b);
+    let direct = k.thread_direct(cpu());
     trace_mark!(Block);
     match direct {
         Some(next) => switch_thread(guard, next),
@@ -568,9 +676,9 @@ fn block(mut guard: Guard, caller: ProcessRef, b: Blocker) -> ! {
 fn syscall(f: &mut TrapFrame) -> ! {
     let number = usercopy::Clamp.clamp(f.rax as usize, SYSCALL_SLOTS);
     let call = number.and_then(|n| Syscall::from_number(n as u64));
-    let mut guard = objects::KERNEL.lock();
+    let mut guard = alive(objects::KERNEL.lock());
     let k = guard.as_mut().expect("entry: kernel not initialised");
-    let current = CURRENT.lock();
+    let current = here().lock();
     let t = current.as_ref().expect("entry: no current thread");
     charge(k, t);
     let caller = k.thread_process(t);
@@ -607,10 +715,10 @@ fn syscall(f: &mut TrapFrame) -> ! {
         Some(Syscall::MemoryProtect) => k.sys_memory_protect(&caller, f.rdi, f.rsi, f.rdx, f.r10),
         Some(Syscall::ProcessCreate) => k.sys_process_create(&caller, f.rdi, f.rsi, f.rdx, f.r10),
         Some(Syscall::ProcessGrant) => k.sys_process_grant(&caller, f.rdi, f.rsi, f.rdx),
-        Some(Syscall::ProcessStart) => k.sys_process_start(&caller, CPU, f.rdi).map(|()| 0),
+        Some(Syscall::ProcessStart) => k.sys_process_start(&caller, cpu(), f.rdi).map(|()| 0),
         Some(Syscall::HandleClose) => k.sys_handle_close(&caller, f.rdi).map(|()| 0),
         Some(Syscall::ProcessSetBudget) => k
-            .sys_process_set_budget(&caller, CPU, f.rdi, f.rsi, f.rdx)
+            .sys_process_set_budget(&caller, f.rdi, f.rsi, f.rdx)
             .map(|()| 0),
         Some(Syscall::ProcessKill) => k.sys_process_kill(&caller, f.rdi).map(|()| 0),
         Some(Syscall::ProcessStatus) => match f.rsi {
@@ -646,28 +754,31 @@ fn syscall(f: &mut TrapFrame) -> ! {
         Some(Syscall::ClockNow) => clock_now(f.rdi),
         Some(Syscall::SystemStats) => {
             k.sys_system_stats(&caller, f.rdi, f.rsi, f.rdx).map(|()| {
+                // Le cœur `rsi`, en service (contrôlé par `basalte-cap`) :
+                // ses comptes à lui (0.16.0, un par cœur).
+                let c = f.rsi as usize;
                 if f.rdx == basalte_abi::SYSTEM_STATS_SCHED {
                     // Page de l'ordonnanceur : passages directs, puis
                     // interruptions de périphérique et battements reçus,
                     // parasites, vecteurs étrangers et mises en
                     // étranglement (0.6.13).
-                    (f.rsi, f.rdx) = (trap::device_interrupts(), crate::timer::ticks());
+                    (f.rsi, f.rdx) = (trap::device_interrupts(), crate::timer::ticks_of(c));
                     (f.r10, f.r8, f.r9) = (
                         trap::stray_interrupts(),
                         trap::foreign_interrupts(),
                         trap::throttled_interrupts(),
                     );
-                    return k.thread_direct_switches(CPU);
+                    return k.thread_direct_switches(c);
                 }
                 let (free, total) = frames::counts();
-                (f.rsi, f.rdx, f.r10) = (total, idle_ns(), basalte_cap::CPUS as u64);
-                (f.r8, f.r9) = (IDLE_TIMER_WAKES.load(Ordering::Relaxed), k.reap_steps(CPU));
+                (f.rsi, f.rdx, f.r10) = (total, idle_ns(c), u64::from(serving().count_ones()));
+                (f.r8, f.r9) = (IDLE_TIMER_WAKES[c].load(Ordering::Relaxed), k.reap_steps());
                 free
             })
         }
         Some(Syscall::NotificationCreate) => k.sys_notification_create(&caller),
-        Some(Syscall::Notify) => k.sys_notify(&caller, CPU, f.rdi, f.rsi).map(|()| 0),
-        Some(Syscall::FutexWake) => k.sys_futex_wake(&caller, CPU, f.rdi, f.rsi).map(|w| {
+        Some(Syscall::Notify) => k.sys_notify(&caller, cpu(), f.rdi, f.rsi).map(|()| 0),
+        Some(Syscall::FutexWake) => k.sys_futex_wake(&caller, cpu(), f.rdi, f.rsi).map(|w| {
             f.rsi = u64::from(w.partial);
             w.woken
         }),
@@ -696,8 +807,8 @@ fn syscall(f: &mut TrapFrame) -> ! {
         // `run_next` le servirait avant d'élire).
         Some(Syscall::Call) => {
             match k
-                .set_present(CPU, now_tick())
-                .sys_call(&caller, CPU, t, f.rdi, message_in(f))
+                .set_present(cpu(), now_tick())
+                .sys_call(&caller, cpu(), t, f.rdi, message_in(f))
             {
                 Ok(b) => {
                     trace_mark!(Service);
@@ -709,10 +820,10 @@ fn syscall(f: &mut TrapFrame) -> ! {
         }
         Some(call @ (Syscall::Receive | Syscall::ReplyReceive)) => {
             match if call == Syscall::Receive {
-                k.sys_receive(&caller, CPU, t, f.rdi, f.rsi)
+                k.sys_receive(&caller, cpu(), t, f.rdi, f.rsi)
             } else {
-                k.set_present(CPU, now_tick());
-                k.sys_reply_receive(&caller, CPU, t, f.rdi, message_in(f))
+                k.set_present(cpu(), now_tick());
+                k.sys_reply_receive(&caller, cpu(), t, f.rdi, message_in(f))
             } {
                 Ok(Received::Message { label, message }) => {
                     let [w0, w1, w2, w3] = message.words;
@@ -742,7 +853,7 @@ fn syscall(f: &mut TrapFrame) -> ! {
                 info: f.rdi,
                 words: [f.rsi, f.rdx, f.r10, f.r8],
             };
-            k.sys_reply(&caller, CPU, t, m).map(|()| 0)
+            k.sys_reply(&caller, cpu(), t, m).map(|()| 0)
         }
         #[cfg(feature = "debug-syscalls")]
         Some(Syscall::DebugWrite) => debug_write(k, &caller, f.rdi, f.rsi),
@@ -775,7 +886,7 @@ fn syscall(f: &mut TrapFrame) -> ! {
             }
             // Les cœurs qui servent des fils, comme `system_stats` : ceux
             // que `smp` démarre sans les admettre ne comptent pas.
-            basalte_abi::SYSTEM_INFO_CPUS => Ok(basalte_cap::CPUS as u64),
+            basalte_abi::SYSTEM_INFO_CPUS => Ok(u64::from(serving().count_ones())),
             _ => Err(Error::InvalidArgument),
         },
         Some(Syscall::SystemPower) => match k.sys_system_power(&caller, f.rdi, f.rsi) {
@@ -811,7 +922,7 @@ fn syscall(f: &mut TrapFrame) -> ! {
         // signalée aussitôt, sous le verrou.
         Some(Syscall::InterruptAck) => k.sys_interrupt_ack(&caller, f.rdi).map(|v| {
             if trap::gate_ack(v) {
-                k.interrupt_fired(CPU, v);
+                k.interrupt_fired(cpu(), v);
             }
             0
         }),
@@ -842,9 +953,16 @@ fn syscall(f: &mut TrapFrame) -> ! {
                 Err(Error::InvalidArgument)
             } else {
                 k.sys_interrupt_trigger(&caller, f.rdi).map(|v| {
-                    trap::STORM_END.store(crate::timer::ticks() + f.rdx, Ordering::Relaxed);
+                    // En battements du cœur 0, qui sert la tempête.
+                    trap::STORM_END.store(crate::timer::ticks_of(0) + f.rdx, Ordering::Relaxed);
                     trap::STORM_VECTOR.store(u64::from(v), Ordering::Relaxed);
-                    crate::apic::write(basalte_apic::reg::ICR, basalte_apic::self_interrupt(v));
+                    // La tempête est celle du cœur 0, qui sert les
+                    // périphériques et relance le vecteur (0.16.0).
+                    if cpu() == 0 {
+                        crate::apic::write(basalte_apic::reg::ICR, basalte_apic::self_interrupt(v));
+                    } else {
+                        crate::smp::interrupt_first(v);
+                    }
                     0
                 })
             }
@@ -858,10 +976,7 @@ fn syscall(f: &mut TrapFrame) -> ! {
                 Err(Error::InvalidArgument)
             } else {
                 k.sys_interrupt_trigger(&caller, f.rdi).map(|_| {
-                    crate::apic::write(
-                        basalte_apic::reg::ICR,
-                        basalte_apic::self_interrupt(f.rdx as u8),
-                    );
+                    trigger_now(k, f.rdx as u8);
                     0
                 })
             }
@@ -870,7 +985,7 @@ fn syscall(f: &mut TrapFrame) -> ! {
         Some(Syscall::InterruptTrigger) => match f.rsi {
             0 | 1 => k.sys_interrupt_trigger(&caller, f.rdi).map(|v| {
                 if f.rsi == 0 {
-                    crate::apic::write(basalte_apic::reg::ICR, basalte_apic::self_interrupt(v));
+                    trigger_now(k, v);
                 } else {
                     AT_REST.store(REST_ARMED | u64::from(v), Ordering::Relaxed);
                 }
@@ -907,17 +1022,30 @@ fn syscall(f: &mut TrapFrame) -> ! {
 
 /// Un fil n'entre depuis l'anneau 3 (appel, exception) que si son
 /// processus vit : un fil dont le processus meurt n'est plus jamais élu ni
-/// repris ([`AfterCall::End`]). Un seul cœur : sur plusieurs (jalon 1.8),
-/// un autre cœur pourra tuer le processus d'un fil qui tourne ici, et ce
-/// contrôle deviendra une fin du fil au lieu d'une panique.
+/// repris ([`AfterCall::End`]). Sur plusieurs cœurs (0.16.0), un autre
+/// cœur peut tuer le processus d'un fil qui tourne ici : le fil finit à
+/// son entrée (jusqu'à 0.15.0, une panique, impossible sur un cœur).
 fn ensure_alive() {
-    let guard = objects::KERNEL.lock();
-    let k = guard.as_ref().expect("entry: kernel not initialised");
-    let current = CURRENT.lock();
-    let t = current.as_ref().expect("entry: no current thread");
-    if k.thread_must_end(t) {
-        panic!("entry: a thread of a dying process ran in ring 3");
+    drop(alive(objects::KERNEL.lock()));
+}
+
+/// Comme [`ensure_alive`], sous le verrou `guard`, rendu si le fil vit :
+/// un appel le vérifie sous le verrou qui le sert, sans fenêtre où un autre
+/// cœur tuerait son processus entre la vérification et le service (0.16.0 :
+/// une réception servie aussitôt reprenait l'anneau 3 d'un mourant).
+fn alive(mut guard: Guard) -> Guard {
+    let k = guard.as_mut().expect("entry: kernel not initialised");
+    let ends = k.thread_must_end(here().lock().as_ref().expect("entry: no current thread"));
+    if !ends {
+        return guard;
     }
+    // Son processus est mort pendant qu'il tournait, tué depuis un autre
+    // cœur (0.16.0) : le fil finit ici, sans servir son entrée ; le
+    // démontage, qui l'attendait, reprend au suivant.
+    let t = here().lock().take().expect("entry: no current thread");
+    context::forget();
+    k.thread_finished(t);
+    run_next(guard)
 }
 
 /// `thread_create(proc, spec)` (28) : la `ThreadSpec` est copiée de
@@ -952,7 +1080,7 @@ fn thread_create(
         });
     }
     context::init_area(k.thread_xsave(&t));
-    k.thread_ready(CPU, t);
+    k.thread_ready(cpu(), t);
     Ok(h)
 }
 

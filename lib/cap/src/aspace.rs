@@ -279,11 +279,11 @@ impl<M: Machine> Kernel<M> {
         }
         let allowed = self.r(rec + MAP_ACCESS);
         let mem = self.r(rec + MAP_MEM);
-        if access & !allowed != 0
-            || !matches!(self.mem_kind(mem), Kind::Anonymous | Kind::Window)
-            || self.entry(p, page).is_some()
-        {
+        if access & !allowed != 0 || !matches!(self.mem_kind(mem), Kind::Anonymous | Kind::Window) {
             return Err(Error::AccessDenied);
+        }
+        if let Some(entry) = self.entry(p, page) {
+            return taken_before(entry, access);
         }
         let index = self.r(rec + MAP_OFFSET) + (page - self.r(rec + MAP_START)) / PAGE;
         let slot = self.ensure_leaf_slot(p, page)?;
@@ -723,5 +723,23 @@ impl<M: Machine> Kernel<M> {
         self.set_writable_pages(rec, 0);
         self.free_record(rec);
         self.release(mem);
+    }
+}
+
+/// Faute sur une page déjà présente d'entrée `entry` : un autre cœur l'a
+/// prise entre la faute et le verrou du noyau (0.16.0, fils sur plusieurs
+/// cœurs), le fil reprend si l'entrée permet l'accès `access` ; sinon
+/// c'est une violation de droits.
+pub(crate) fn taken_before(entry: u64, access: u64) -> Result<(), Error> {
+    const USER: u64 = 1 << 2;
+    const WRITABLE: u64 = 1 << 1;
+    const NO_EXECUTE: u64 = 1 << 63;
+    let denied = entry & USER == 0
+        || (access & ACCESS_WRITE != 0 && entry & WRITABLE == 0)
+        || (access & ACCESS_EXECUTE != 0 && entry & NO_EXECUTE != 0);
+    if denied {
+        Err(Error::AccessDenied)
+    } else {
+        Ok(())
     }
 }

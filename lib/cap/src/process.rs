@@ -140,10 +140,6 @@ impl<M: Machine> Kernel<M> {
         self.w(owner + P_ENDING, self.r(owner + P_ENDING) + 1);
         self.w(p + P_CAUSE, cause);
         self.w(p + P_CODE, code);
-        let space = self.r(p + P_ASPACE);
-        if space != 0 {
-            self.machine.retire_space(space);
-        }
         self.w(p + P_REAP_PHASE, PHASE_CHILDREN);
         self.w(p + P_REAP_CURSOR, 0);
         true
@@ -154,13 +150,13 @@ impl<M: Machine> Kernel<M> {
         // En queue de la liste : servi après les morts plus anciennes ; la
         // tête, peut-être à mi-démontage, reste en tête.
         self.w(p + P_REAP_NEXT, 0);
-        let tail = self.reaping_tail[0];
+        let tail = self.reaping_tail;
         if tail == 0 {
-            self.reaping[0] = p;
+            self.reaping = p;
         } else {
             self.w(tail + P_REAP_NEXT, p);
         }
-        self.reaping_tail[0] = p;
+        self.reaping_tail = p;
     }
 
     /// `p` et, par son démontage, tout son sous-arbre meurent tués (déjà
@@ -191,13 +187,13 @@ impl<M: Machine> Kernel<M> {
     pub fn reap(&mut self, cpu: usize, budget: u64) -> bool {
         let mut left = budget;
         while left > 0 {
-            let (mem, p, obj) = (self.dying[cpu], self.reaping[cpu], self.revoking[cpu]);
-            let present = [mem != 0, p != 0, obj != 0, self.closing[cpu] != 0];
-            let turn = usize::from(self.reap_turn[cpu]);
+            let (mem, p, obj) = (self.dying, self.reaping, self.revoking);
+            let present = [mem != 0, p != 0, obj != 0, self.closing != 0];
+            let turn = usize::from(self.reap_turn);
             let Some(kind) = (0..4).map(|i| (turn + i) % 4).find(|&k| present[k]) else {
                 break;
             };
-            self.reap_turn[cpu] = ((kind + 1) % 4) as u8;
+            self.reap_turn = ((kind + 1) % 4) as u8;
             left -= 1;
             if kind == 3 {
                 self.close_step(cpu);
@@ -208,10 +204,10 @@ impl<M: Machine> Kernel<M> {
                 // lien à zéro (et peut le reprendre pour la liste d'attente).
                 let next = self.r(obj + PENDING);
                 if self.revoke_step(obj, 1) {
-                    self.revoking[cpu] = next;
+                    self.revoking = next;
                     if next == 0 {
-                        debug_assert_eq!(self.revoking_tail[cpu], obj);
-                        self.revoking_tail[cpu] = 0;
+                        debug_assert_eq!(self.revoking_tail, obj);
+                        self.revoking_tail = 0;
                     }
                 }
                 continue;
@@ -221,52 +217,88 @@ impl<M: Machine> Kernel<M> {
                 // fin ; un pas ne fait mourir aucune autre mémoire.
                 let next = self.r(mem + M_DYING_NEXT);
                 if self.memory_death_step(mem) {
-                    self.dying[cpu] = next;
+                    self.dying = next;
                     if next == 0 {
-                        debug_assert_eq!(self.dying_tail[cpu], mem);
-                        self.dying_tail[cpu] = 0;
+                        debug_assert_eq!(self.dying_tail, mem);
+                        self.dying_tail = 0;
                     }
                 }
                 continue;
             }
-            self.teardown(p, 1);
+            if self.teardown(p, 1) == 0 {
+                // Un fil de `p` tourne ailleurs : `p` passe en queue de la
+                // liste, les autres travaux avancent pendant que son cœur
+                // le finit.
+                let next = self.r(p + P_REAP_NEXT);
+                if next != 0 {
+                    self.reaping = next;
+                    self.w(p + P_REAP_NEXT, 0);
+                    self.w(self.reaping_tail + P_REAP_NEXT, p);
+                    self.reaping_tail = p;
+                }
+                continue;
+            }
             if self.r(p + P_REAP_PHASE) == PHASE_DONE {
                 let next = self.r(p + P_REAP_NEXT);
-                self.reaping[cpu] = next;
+                self.reaping = next;
                 if next == 0 {
-                    self.reaping_tail[cpu] = 0;
+                    self.reaping_tail = 0;
                 }
                 self.w(p + P_REAP_NEXT, 0);
                 self.maybe_done(p);
             }
         }
         if left < budget {
-            self.reap_steps[cpu] += 1;
+            self.reap_steps += 1;
         }
         self.drain();
-        self.reap_pending(cpu)
+        self.reap_pending()
     }
 
-    /// Vrai si la liste de travail du cœur `cpu` n'est pas vide : mémoires
-    /// mortes, processus mourants, objets détruits ou `Endpoint` à congédier.
-    pub(crate) fn reap_pending(&self, cpu: usize) -> bool {
-        self.reaping[cpu] != 0
-            || self.dying[cpu] != 0
-            || self.revoking[cpu] != 0
-            || self.closing[cpu] != 0
+    /// Vrai si la liste de travail (une pour tous les cœurs depuis 0.16.0)
+    /// n'est pas vide : mémoires mortes, processus mourants, objets
+    /// détruits ou `Endpoint` à congédier.
+    pub(crate) fn reap_pending(&self) -> bool {
+        self.reaping != 0 || self.dying != 0 || self.revoking != 0 || self.closing != 0
     }
 
-    /// Pas de la liste de travail servis par le cœur `cpu` (au moins une
-    /// unité chacun) : preuve, sous QEMU, qu'un démontage est découpé.
-    pub fn reap_steps(&self, cpu: usize) -> u64 {
-        self.reap_steps[cpu]
+    /// Pas de la liste de travail servis, tous cœurs confondus (au moins
+    /// une unité chacun) : preuve, sous QEMU, qu'un démontage est découpé.
+    pub fn reap_steps(&self) -> u64 {
+        self.reap_steps
     }
 
-    /// Démonte `p` d'au plus `budget` unités ; rend les unités servies.
+    /// Le fil `t` (0 : aucun) tourne-t-il sur un autre cœur que celui-ci
+    /// (0.16.0) ? Il est peut-être dans l'anneau 3, dans l'espace de son
+    /// processus : le démontage l'attend avant d'aller plus loin, sinon
+    /// ses pages et ses tables seraient rendues sous lui. Son cœur est
+    /// réveillé (interruption de replanification) : à son entrée dans le
+    /// noyau, il voit son processus mourir et finit le fil
+    /// ([`Kernel::thread_must_end`]), puis le démontage reprend au
+    /// suivant. Le fil courant de ce cœur-ci, lui, est dans le noyau (il
+    /// sert cet appel) et n'en ressortira pas vers l'anneau 3 : il ne
+    /// retient rien, comme sur un seul cœur.
+    fn running_elsewhere(&mut self, t: u64) -> bool {
+        if t == 0 || self.r(t + T_STATE) != TS_RUNNING {
+            return false;
+        }
+        let cpu = (self.r(t + T_CPU) as usize).saturating_sub(1);
+        if cpu == self.machine.current_cpu() {
+            return false;
+        }
+        self.machine.kick(cpu, 0);
+        true
+    }
+
+    /// Démonte `p` d'au plus `budget` unités ; rend les unités servies,
+    /// moins si un de ses fils tourne sur un autre cœur (il est attendu).
     fn teardown(&mut self, p: u64, budget: u64) -> u64 {
         let mut used = 0;
         while used < budget {
             let cursor = self.r(p + P_REAP_CURSOR);
+            if self.r(p + P_REAP_PHASE) == PHASE_THREADS && self.running_elsewhere(cursor) {
+                return used;
+            }
             let (phase, next) = match self.r(p + P_REAP_PHASE) {
                 PHASE_CHILDREN => self.reap_child(p),
                 PHASE_THREADS => self.reap_thread(p, cursor),
@@ -285,11 +317,19 @@ impl<M: Machine> Kernel<M> {
 
     /// Le fil `t` (0 : plus aucun) : ses poignées fermées partout, sorti
     /// de sa file ou de son attente, fini. Un fil courant d'un cœur
-    /// (`TS_RUNNING`) est fini par ce cœur, qui voit son processus mourir.
+    /// (`TS_RUNNING`) est attendu : fini par son cœur, qui voit son processus mourir.
     /// Après le dernier, la page des seaux de `p` (plus aucun fil n'y
     /// attend, et un mourant n'en attend plus) est rendue.
     fn reap_thread(&mut self, p: u64, t: u64) -> (u64, u64) {
         if t == 0 {
+            // Plus aucun fil n'y tourne, sur aucun cœur : l'espace est
+            // retiré (aucune traduction en cache nulle part) avant que la
+            // moindre de ses trames ne revienne. Pas avant (0.16.0) : un fil
+            // d'un autre cœur, attendu ci-dessus, y tournait encore.
+            let space = self.r(p + P_ASPACE);
+            if space != 0 {
+                self.machine.retire_space(space);
+            }
             self.futex_release(p);
             return (PHASE_HANDLES, 1);
         }
@@ -302,9 +342,10 @@ impl<M: Machine> Kernel<M> {
         match self.r(t + T_STATE) {
             TS_QUEUED => {
                 let band = self.band_of(t);
-                let mut q = core::mem::take(&mut self.queues[0]);
+                let cpu = (self.r(t + T_CPU) as usize).saturating_sub(1);
+                let mut q = core::mem::take(&mut self.queues[cpu]);
                 q.remove(self, t, band);
-                self.queues[0] = q;
+                self.queues[cpu] = q;
                 self.thread_finished(ThreadRef(t));
             }
             TS_WAITING => {
@@ -315,7 +356,7 @@ impl<M: Machine> Kernel<M> {
                 self.thread_finished(ThreadRef(t));
             }
             TS_THROTTLED => {
-                self.unthrottle(0, t);
+                self.unthrottle(t);
                 self.thread_finished(ThreadRef(t));
             }
             _ => {}
@@ -575,10 +616,10 @@ impl<M: Machine> Kernel<M> {
     /// et `ns` (les mêmes, en nanosecondes) à son groupe de budget, dont
     /// les périodes finies au dernier battement servi du cœur `cpu` sont
     /// passées d'abord.
-    pub fn thread_charge(&mut self, cpu: usize, t: &ThreadRef, cycles: u64, ns: u64) {
+    pub fn thread_charge(&mut self, t: &ThreadRef, cycles: u64, ns: u64) {
         let p = self.r(t.0 + T_PROCESS);
         self.w(p + P_CPU, self.r(p + P_CPU).saturating_add(cycles));
-        self.group_charge(cpu, t.0, ns);
+        self.group_charge(t.0, ns);
     }
 
     /// `process_start(proc)` (22) : `MANAGE`, état `Created`, ou `Running`

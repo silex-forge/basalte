@@ -564,8 +564,44 @@ fn test(args: &[String]) -> ExitCode {
             }
             ExitCode::SUCCESS
         }
-        Ok(TestRequest::Run { selected, jobs }) => test_scenarios(&selected, jobs),
+        Ok(TestRequest::Run { selected, jobs }) => {
+            // `BASALTE_TEST_SMP=<n>` : chaque scénario sans `-smp` passe sur
+            // `n` processeurs (0.16.0, les fils répartis sur tous les cœurs).
+            let selected = match parse_test_smp(std::env::var("BASALTE_TEST_SMP").ok().as_deref()) {
+                Ok(Some(n)) => selected
+                    .into_iter()
+                    .map(|s| scenario::on_cpus(s, n))
+                    .collect(),
+                Ok(None) => selected,
+                Err(err) => {
+                    eprintln!("erreur : {err}");
+                    return ExitCode::FAILURE;
+                }
+            };
+            test_scenarios(&selected, jobs)
+        }
         Err(err) => report(Err(err)),
+    }
+}
+
+/// `BASALTE_TEST_SMP` (0.16.0) : absente ou vide, rien ; sinon un nombre
+/// de processeurs de 1 à 16 (`basalte_cap::CPUS`), écrit en chiffres
+/// seuls, rendu tel quel pour `-smp`.
+fn parse_test_smp(value: Option<&str>) -> Result<Option<&'static str>, String> {
+    const CPUS: [&str; 16] = [
+        "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16",
+    ];
+    match value {
+        None | Some("") => Ok(None),
+        Some(v) => CPUS
+            .iter()
+            .find(|&&c| c == v)
+            .map(|&c| Some(c))
+            .ok_or_else(|| {
+                format!(
+                    "BASALTE_TEST_SMP vaut « {v} » : un nombre de processeurs de 1 à 16 est attendu"
+                )
+            }),
     }
 }
 
@@ -592,7 +628,7 @@ fn scenario_line(name: &str, result: &Result<Vec<String>, String>, elapsed: Dura
 /// Débuts des lignes de mesure qu'un scénario réussi montre sous sa ligne :
 /// coût des primitives, mesures d'`init`, décomposition du noyau,
 /// aller-retour des messages, tempête d'une ligne coincée (0.6.6).
-const MEASURE_PREFIXES: [&str; 8] = [
+const MEASURE_PREFIXES: [&str; 9] = [
     "ioports: 1 ms delay, best ",
     "spec: cost ",
     "bench: ",
@@ -603,6 +639,8 @@ const MEASURE_PREFIXES: [&str; 8] = [
     // l'écran (0.6.19) : sous chaque scénario réussi.
     "user: init entered at ",
     "screen: handed to a service",
+    // Accélération d'un calcul réparti sur les cœurs (0.16.0).
+    "speedup: ",
 ];
 
 /// Lignes de mesure de la sortie `output`, dans leur ordre.
@@ -777,6 +815,18 @@ mod tests {
     use super::*;
 
     /// Compile le noyau, `init` et les sondes : lent la première fois.
+    /// `BASALTE_TEST_SMP` : 1 à 16 en chiffres seuls, sinon refusée.
+    #[test]
+    fn test_smp_takes_one_to_sixteen_processors() {
+        assert_eq!(parse_test_smp(None), Ok(None));
+        assert_eq!(parse_test_smp(Some("")), Ok(None));
+        assert_eq!(parse_test_smp(Some("1")), Ok(Some("1")));
+        assert_eq!(parse_test_smp(Some("16")), Ok(Some("16")));
+        for bad in ["0", "17", "04", "+4", "4 ", "quatre"] {
+            assert!(parse_test_smp(Some(bad)).is_err(), "{bad}");
+        }
+    }
+
     #[test]
     fn kernel_writes_the_kernel_and_the_boot_image_a_loader_bench_starts() {
         let dir = std::env::temp_dir().join(format!("basalte-xtask-kernel-{}", std::process::id()));

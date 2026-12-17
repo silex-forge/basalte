@@ -306,6 +306,13 @@ pub fn is_stack_overflow(vector: u8, cr2: u64, guard: u64) -> bool {
 /// jamais le battement, et l'ordonnanceur garde la main (relecture finale
 /// du jalon 1.6, S1 ; 32 avant 0.6.6, la classe la plus basse).
 pub const TIMER_VECTOR: u8 = 254;
+/// Interruption de replanification entre processeurs (0.16.0) : un fil
+/// vient d'entrer dans la file du cœur visé, ou un fil qui y tourne doit
+/// finir ; le cœur entre dans le noyau et élit.
+pub const RESCHEDULE_VECTOR: u8 = 251;
+/// Demande d'invalidation de la TLB entre processeurs (0.16.0) : le cœur
+/// visé vide sa TLB, quitte au besoin un espace qui meurt, et acquitte.
+pub const SHOOTDOWN_VECTOR: u8 = 252;
 /// Premier vecteur libre pour les interruptions MSI des jalons suivants.
 pub const FIRST_FREE_VECTOR: u8 = 33;
 /// Dernier vecteur libre (254 est la minuterie depuis 0.6.6).
@@ -337,7 +344,13 @@ pub enum VectorKind {
     Timer,
     /// 255 sans bit en service : interruption parasite de l'APIC local.
     Spurious,
-    /// 33 à 253, en service à l'APIC : interruption d'un périphérique
+    /// [`RESCHEDULE_VECTOR`] en service : replanification demandée par un
+    /// autre cœur.
+    Reschedule,
+    /// [`SHOOTDOWN_VECTOR`] en service : invalidation de la TLB demandée
+    /// par un autre cœur.
+    Shootdown,
+    /// 33 à 253 (hors 251 et 252), en service à l'APIC : interruption d'un périphérique
     /// (MSI ou broche d'IOAPIC programmée par le détenteur d'un
     /// périphérique). Comptée et acquittée tant que `interrupt_bind` (1.6)
     /// ne la remet à personne.
@@ -361,6 +374,8 @@ pub enum VectorKind {
 pub fn classify(vector: u8, in_service: bool) -> VectorKind {
     match (vector, in_service) {
         (TIMER_VECTOR, true) => VectorKind::Timer,
+        (RESCHEDULE_VECTOR, true) => VectorKind::Reschedule,
+        (SHOOTDOWN_VECTOR, true) => VectorKind::Shootdown,
         (SPURIOUS_VECTOR, false) => VectorKind::Spurious,
         (FIRST_FREE_VECTOR..=LAST_FREE_VECTOR, true) => VectorKind::Device,
         (v, true) if v >= FIRST_APIC_VECTOR => VectorKind::Foreign,

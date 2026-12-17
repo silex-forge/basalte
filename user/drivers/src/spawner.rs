@@ -29,6 +29,8 @@ const SCRATCH_VA: u64 = 2 << 40;
 /// Bit de fin d'un enfant, bit de sa poignée nommée `note`.
 const ENDED: u64 = 1;
 const NOTED: u64 = 2;
+/// Fin d'un enfant commencé puis défait (refus du lanceur).
+const UNMADE: u64 = 4;
 /// Quota d'un enfant : son image, sa pile de 64 pages, ses blocs, ses
 /// tables, sa pile de secours.
 const CHILD_QUOTA: u64 = 160;
@@ -209,8 +211,13 @@ extern "C" fn basalte_main(word: u64) -> ! {
         handle: 999,
         rights: u64::from(Rights::READ.bits()),
     }];
+    // L'enfant commencé puis défait signale sa fin quand son démontage
+    // finit, à un moment quelconque (sur plusieurs cœurs, 0.16.0, pendant
+    // l'étape suivante) : sur un autre bit que celui qu'elle attend.
+    let mut refused = command(&["spawned", "args"], &stolen);
+    refused.end_bits = UNMADE;
     check(
-        loader.spawn(&command(&["spawned", "args"], &stolen)) == Err(b"grant".as_slice()),
+        loader.spawn(&refused) == Err(b"grant".as_slice()),
         b"a handle it does not hold was given",
     );
     let mut big = command(&["spawned", "args"], &[]);

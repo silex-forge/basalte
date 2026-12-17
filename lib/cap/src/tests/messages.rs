@@ -1223,7 +1223,7 @@ fn a_reply_to_a_caller_of_an_exhausted_group_sets_it_aside_with_its_reply() {
     let (ep, _) = endpoint(&mut k, &root);
     // Client dans un groupe de 10 ms par 100 ms (battements 1 à 10).
     let h = k.sys_process_create(&root, 64, 2, 0, 0).unwrap();
-    k.sys_process_set_budget(&root, 0, h, 10 * MS, 100 * MS)
+    k.sys_process_set_budget(&root, h, 10 * MS, 100 * MS)
         .unwrap();
     let cep = k.sys_process_grant(&root, h, ep, SEND).unwrap();
     k.sys_process_start(&root, 0, h).unwrap();
@@ -1233,7 +1233,7 @@ fn a_reply_to_a_caller_of_an_exhausted_group_sets_it_aside_with_its_reply() {
     let c = client.0;
     receive_blocks(&mut k, &root, server, ep, NO_DEADLINE);
     // Le client épuise son budget, puis appelle.
-    k.thread_charge(0, &client, 1, 10 * MS);
+    k.thread_charge(&client, 1, 10 * MS);
     call_blocks(&mut k, &child, client, cep, msg(info(0, 0), 0));
     let (server, _) = pick_one(&mut k);
     k.sys_reply(&root, 0, &server, msg(info(0, 0), 42)).unwrap();
@@ -1598,12 +1598,12 @@ fn exchange_invariants(k: &Kernel<TestMachine>, eps: &[u64], parties: &[Party]) 
 
 /// `Endpoint` de la liste de congé du cœur 0, dans l'ordre.
 fn closing_list(k: &Kernel<TestMachine>) -> Vec<u64> {
-    let (mut ep, mut list) = (k.closing[0], Vec::new());
+    let (mut ep, mut list) = (k.closing, Vec::new());
     while ep != 0 {
         list.push(ep);
         ep = k.r(ep + E_CLOSE_NEXT);
     }
-    assert_eq!(list.last().copied().unwrap_or(0), k.closing_tail[0]);
+    assert_eq!(list.last().copied().unwrap_or(0), k.closing_tail);
     list
 }
 
@@ -1661,7 +1661,7 @@ fn exchange_child(
     // Budget serré (10 ms par 100 ms) : groupe épuisé puis rechargé par la
     // roue des recharges au fil des battements.
     if budget {
-        k.sys_process_set_budget(root, 0, h, 10 * MS, 100 * MS)
+        k.sys_process_set_budget(root, h, 10 * MS, 100 * MS)
             .unwrap();
     }
     let mut granted = [0; 2];
@@ -1845,10 +1845,10 @@ struct State {
     memory: basalte_slab::sim::Snapshot,
     queues: ([u64; basalte_sched::BANDS], [u64; basalte_sched::BANDS]),
     wheels: (basalte_sched::Wheel, basalte_sched::Wheel),
-    ticks: PerCpu,
-    reaping: (PerCpu, PerCpu, PerCpu, PerCpu),
-    revoking: (PerCpu, PerCpu, [u8; CPUS], PerCpu),
-    closing: (PerCpu, PerCpu, PerCpu),
+    ticks: u64,
+    reaping: (u64, u64, u64, u64),
+    revoking: (u64, u64, u8, u64),
+    closing: (u64, u64, PerCpu),
     outstanding: u64,
     current: Option<u64>,
     events: usize,
@@ -1859,7 +1859,7 @@ fn state(k: &Kernel<TestMachine>, current: Option<&ThreadRef>) -> State {
     State {
         memory: k.machine.sim.snapshot(),
         queues: k.queues[0].parts(),
-        wheels: (k.wheels[0].clone(), k.group_wheels[0].clone()),
+        wheels: (k.wheel.clone(), k.group_wheel.clone()),
         ticks: k.ticks,
         reaping: (k.reaping, k.reaping_tail, k.dying, k.dying_tail),
         revoking: (k.revoking, k.revoking_tail, k.reap_turn, k.reap_steps),
@@ -1945,7 +1945,7 @@ fn exchange(seed: u64, steps: usize, mode: Mode, mut sink: Option<&mut dyn FnMut
         seen.ledger.now = step as u64 + 1;
         let r = rng.next();
         let pick = (r >> 8) as usize;
-        let closing_before = k.closing_tail[0];
+        let closing_before = k.closing_tail;
         match r % 36 {
             0..=5 => {
                 if current.is_none() {
@@ -2041,7 +2041,7 @@ fn exchange(seed: u64, steps: usize, mode: Mode, mut sink: Option<&mut dyn FnMut
                     if mode.eager {
                         // Temps du fil courant jusqu'à l'appel, puis
                         // battement présent lu par le répartiteur.
-                        k.thread_charge(0, &t, 0, (pick as u64 >> 5) % 4 * MS);
+                        k.thread_charge(&t, 0, (pick as u64 >> 5) % 4 * MS);
                         k.set_present(0, tick);
                         seen.unserved_at_call += u64::from(!k.tick_quiet(0));
                     }
@@ -2107,7 +2107,7 @@ fn exchange(seed: u64, steps: usize, mode: Mode, mut sink: Option<&mut dyn FnMut
                         k.w(frame + BUFFER_DEADLINE, deadline);
                         let held = k.r(t.0 + T_REPLY) != 0;
                         if mode.eager {
-                            k.thread_charge(0, &t, 0, (pick as u64 >> 5) % 4 * MS);
+                            k.thread_charge(&t, 0, (pick as u64 >> 5) % 4 * MS);
                             k.set_present(0, tick);
                             seen.unserved_at_call += u64::from(!k.tick_quiet(0));
                         }
@@ -2360,7 +2360,7 @@ fn exchange(seed: u64, steps: usize, mode: Mode, mut sink: Option<&mut dyn FnMut
             holds.remove(&t.0);
             k.thread_finished(t);
         }
-        if k.closing_tail[0] != 0 && k.closing_tail[0] != closing_before {
+        if k.closing_tail != 0 && k.closing_tail != closing_before {
             seen.closed_queues += 1;
         }
         exchange_invariants(&k, &objs, &parties);

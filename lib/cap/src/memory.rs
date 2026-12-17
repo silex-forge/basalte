@@ -328,13 +328,13 @@ impl<M: Machine> Kernel<M> {
                 self.w(owner + P_ENDING, self.r(owner + P_ENDING) + 1);
                 self.w(obj + M_DYING_CURSOR, 0);
                 self.w(obj + M_DYING_NEXT, 0);
-                let tail = self.dying_tail[0];
+                let tail = self.dying_tail;
                 if tail == 0 {
-                    self.dying[0] = obj;
+                    self.dying = obj;
                 } else {
                     self.w(tail + M_DYING_NEXT, obj);
                 }
-                self.dying_tail[0] = obj;
+                self.dying_tail = obj;
                 return;
             }
             Kind::Window => {
