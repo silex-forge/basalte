@@ -307,6 +307,30 @@ impl<'a> Pie<'a> {
         self.file.segments()
     }
 
+    /// Page du fichier où commence `seg` (un segment de [`Pie::segments`])
+    /// s'il peut être projeté tel quel depuis le fichier, sans copie
+    /// (0.17.0, A1) : ni inscriptible (aucune relocation ne l'atteint,
+    /// [`Pie::parse`] les refuse ailleurs), au début d'une page du fichier,
+    /// et tout entier dans le fichier (aucun zéro à ajouter). `None` : à
+    /// copier. Les octets du fichier qui suivent le segment dans sa
+    /// dernière page sont projetés avec lui, en lecture seule.
+    pub fn projectable(&self, seg: &Segment<'_>) -> Option<u64> {
+        if seg.flags.write || seg.data.len() as u64 != seg.mem_size {
+            return None;
+        }
+        // `seg.data` est une tranche de `self.file.bytes` (`segment_at`) :
+        // son décalage est l'écart des deux adresses.
+        let offset = seg
+            .data
+            .as_ptr()
+            .addr()
+            .checked_sub(self.file.bytes.as_ptr().addr())?;
+        if offset > self.file.bytes.len() || !offset.is_multiple_of(4096) {
+            return None;
+        }
+        Some(offset as u64 / 4096)
+    }
+
     /// Relocations, toutes validées par [`Pie::parse`].
     pub fn relocations(&self) -> impl Iterator<Item = Relocation> + '_ {
         self.relocations_checked().filter_map(Result::ok)

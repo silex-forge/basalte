@@ -482,6 +482,21 @@ fn service_image(
     crate::manifest::image_with(&built, manifest.0, manifest.1)
 }
 
+/// Entrée de données `big` du scénario `shared-image` (0.17.0) : le mot
+/// d'indice `j` vaut le mélange `splitmix64` de `j`, comme le recalculent
+/// `sharer` et `shared` (`user/drivers/src/fixture.rs`).
+pub fn shared_fixture() -> Vec<u8> {
+    const BYTES: u64 = 64 << 20;
+    (0..BYTES / 8)
+        .flat_map(|j| {
+            let mut z = j.wrapping_add(1).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            (z ^ (z >> 31)).to_le_bytes()
+        })
+        .collect()
+}
+
 /// `init`, compilé avec les options ordinaires : celui de toutes les
 /// images, et de la commande `image`.
 pub fn build_init(shown: bool) -> io::Result<Vec<u8>> {
@@ -554,6 +569,7 @@ fn outside_image() -> io::Result<Vec<u8>> {
             "outside".to_string(),
             artifact_path(&out, KERNEL_TARGET, "outside"),
         )],
+        data: vec![],
         out: dir.join("boot.img"),
     };
     crate::compose::write_image(&request, false).map_err(io::Error::other)?;
@@ -629,6 +645,23 @@ impl KernelImage {
                 ),
                 false,
             ),
+            Self::SharedImage => {
+                let mut built = vec![("init", build_init(false)?)];
+                built.extend(build_programs(
+                    &[
+                        ("basalte-drivers", "sharer", "sharer"),
+                        ("basalte-drivers", "shared", "shared"),
+                    ],
+                    &[],
+                    false,
+                )?);
+                crate::manifest::image_with_data(
+                    &built,
+                    &[("big", shared_fixture())],
+                    "shared-image",
+                    include_str!("../../user/init/manifests/shared-image.silex"),
+                )
+            }
             Self::ServiceLog => service_image(
                 &[("basalte-drivers", "log-probe", "log-probe")],
                 &[],
@@ -901,6 +934,9 @@ pub enum KernelImage {
     /// `init` et la sonde du point de réception étiquetable (scénario
     /// `receive-tag`, 0.14.0).
     TagProbe,
+    /// `init`, `sharer`, son enfant `shared` et l'entrée de données `big`
+    /// de 64 Mio (scénario `shared-image`, 0.17.0).
+    SharedImage,
     /// `init` et la sonde du débit accordé à un journal (scénario
     /// `log-rate`, 0.14.0).
     RateProbe,

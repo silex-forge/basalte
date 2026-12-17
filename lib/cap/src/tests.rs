@@ -3273,7 +3273,12 @@ fn the_boot_image_is_read_only_memory_at_index_6() {
     assert_eq!(cap.otype, ObjectType::Memory);
     // `DUPLICATE` (jalon 1.7) : `init` la donne aux services qui la
     // déclarent (`boot-image`), qui la reçoivent sans `DUPLICATE`.
-    assert_eq!(cap.rights, Rights::READ | Rights::MAP | Rights::DUPLICATE);
+    // `EXECUTE` et `TRANSFER` (0.17.0, A1) : une fenêtre d'un programme de
+    // l'image se projette exécutable sans copie et se donne par message.
+    assert_eq!(
+        cap.rights,
+        Rights::READ | Rights::MAP | Rights::EXECUTE | Rights::DUPLICATE | Rights::TRANSFER
+    );
     let me = u64::from(basalte_abi::INIT_SELF);
     let six = u64::from(basalte_abi::INIT_BOOT_IMAGE);
     let va = 0x100_0000;
@@ -3320,6 +3325,61 @@ fn the_boot_image_is_read_only_memory_at_index_6() {
     assert_eq!(entry & PTE_ADDRESS, base + 2 * PAGE);
     assert_eq!(entry & 2, 0, "image projetée inscriptible");
     assert_eq!(k.install_boot_image(base, 0), Err(Error::InvalidArgument));
+    k.put(root);
+}
+
+/// 0.17.0 (A1 de Pyrite) : une fenêtre d'une entrée de l'image de
+/// démarrage, dérivée sans `WRITE`, est projetée exécutable par deux
+/// processus sur les mêmes trames, sans rien leur débiter que leurs
+/// tables ; ni la projection, ni une protection, ni une dérivée ne la
+/// rendent jamais inscriptible.
+#[test]
+fn a_boot_image_window_is_shared_executable_and_never_writable() {
+    let mut k = kernel(256);
+    let root = k.root();
+    let base = 0x40_0000;
+    k.install_boot_image(base, 80).unwrap();
+    let six = u64::from(basalte_abi::INIT_BOOT_IMAGE);
+    let all = READ | WRITE | MAP | DUP | TRANSFER | Rights::EXECUTE.bits() as u64;
+    assert_eq!(
+        k.sys_memory_derive(&root, six, 2, 64, all, 0),
+        Err(Error::AccessDenied),
+        "WRITE ne se déduit jamais de l'image"
+    );
+    let rx = READ | MAP | DUP | TRANSFER | Rights::EXECUTE.bits() as u64;
+    let window = k.sys_memory_derive(&root, six, 2, 64, rx, 0).unwrap();
+    let (a, b) = (
+        k.sys_process_create(&root, 64, 1, 0, 0).unwrap(),
+        k.sys_process_create(&root, 64, 1, 0, 0).unwrap(),
+    );
+    for child in [a, b] {
+        let cp = k.process_of(&root, child).unwrap();
+        let before = k.r(cp.0 + P_USED);
+        k.sys_memory_map(&root, child, window, VA, 0, 64, R | X)
+            .unwrap();
+        let debited = k.r(cp.0 + P_USED) - before;
+        assert!(
+            debited <= 8,
+            "seules des tables sont débitées, pas les 64 pages de l'image : {debited}"
+        );
+        for i in 0..64 {
+            let e = k.translate(&cp, VA + i * PAGE).unwrap();
+            assert_eq!(e & PTE_ADDRESS, base + (2 + i) * PAGE, "même trame");
+            assert_eq!(e & 2, 0, "jamais inscriptible");
+            assert_eq!(e & (1 << 63), 0, "exécutable");
+        }
+        assert_eq!(
+            k.sys_memory_protect(&root, child, VA, 64, R | W),
+            Err(Error::AccessDenied)
+        );
+        assert_eq!(
+            k.sys_memory_map(&root, child, window, VA + 128 * PAGE, 0, 1, R | W),
+            Err(Error::AccessDenied)
+        );
+        k.put(cp);
+    }
+    k.sys_object_destroy(&root, a).unwrap();
+    k.sys_object_destroy(&root, b).unwrap();
     k.put(root);
 }
 

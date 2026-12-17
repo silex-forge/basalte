@@ -6,6 +6,59 @@
 > variables `SILEX_*` et l'archive `silex-<version>-esp.tar.gz`, devenues
 > `basalte-*`, `BASALTE_*` et `basalte-<version>-esp.tar.gz`.
 
+## 0.17.0 — 2026-12-17 · « Une image partagée, jamais inscriptible »
+
+Demande A1 de Pyrite : lancer `rustc` sous Silex relisait puis copiait
+son exécutable (82,7 Mo, 17 s sous KVM, 43 % de la compilation). Un
+fichier déjà en mémoire se projette désormais chez qui le lit, en lecture
+seule (et exécutable pour du code), partagé entre processus, sans copie.
+Le noyau avait le mécanisme ; aucun appel système n'est ajouté.
+
+- **Image de démarrage exécutable et transmissible** (`basalte-cap`) :
+  la poignée d'`init` (indice 6) porte `READ`, `MAP`, `EXECUTE`,
+  `DUPLICATE` et `TRANSFER`, jamais `WRITE`. Une fenêtre (`memory_derive`)
+  d'un fichier de l'image se projette exécutable dans plusieurs
+  processus sur les mêmes trames ; ne leur sont débitées que leurs
+  tables. Aucun droit d'écriture ne s'en déduit ; une `ReadOnlyRam` reste
+  refusée en écriture par son genre, et son alias de la projection
+  physique est en lecture seule. Le journal du noyau garde `READ`, `MAP`
+  et `DUPLICATE`.
+- **`boot-image+give`** (`basalte-manifest`, `init`) : un service reçoit
+  l'image avec `READ`, `MAP` et `EXECUTE` ; avec `+give`, aussi
+  `DUPLICATE` et `TRANSFER`, pour en dériver la fenêtre d'un fichier et
+  la donner à un enfant ou par message.
+- **Chargeur qui projette** (`basalte-sys`, `basalte-elf`) :
+  `Loader::spawn_from(cmd, mounts, Shared { memory, first_page })`
+  projette chez l'enfant chaque segment que `Pie::projectable` désigne
+  (ni inscriptible, donc sans relocation, au début d'une page du fichier,
+  tout entier dans le fichier), en lecture et exécution, et ne copie que
+  les segments inscriptibles. `Loader::load_from`,
+  `Loader::project_segment` et `spawn::map_pieces` (projection par
+  morceaux de 512 pages) sont publics.
+- **Entrées de données dans l'image (A25)** (`basalte-image`, `xtask`) :
+  `cargo xtask image … --data <nom>=<fichier>` et
+  `boot_image_with_data` rangent un fichier tel quel après les
+  programmes, au début d'une page, sans le vérifier comme exécutable ;
+  `init` ne le lance jamais ; un nom déjà pris est refusé
+  (`entrée <nom> donnée deux fois`).
+- **Scénarios `shared-image` et `shared-image-smp4`** : `sharer`
+  (`boot-image+give`) projette une entrée de données de 64 Mio sans
+  copie, plus vite que la copie, en ne payant que 34 pages de tables ;
+  deux enfants `shared`, au texte projeté depuis l'image, lisent en même
+  temps les mêmes octets par la fenêtre donnée ; une écriture dans la
+  fenêtre ou dans le texte projeté faute (page présente, écriture,
+  utilisateur) ; un enfant projeté coûte moins qu'un enfant copié ; le
+  quota revient. Mesures, 64 Mio : copie 24 ms, projection 2,4 ms sous
+  KVM ; 190 à 260 ms contre 4 à 5 ms sous émulation, sur un et quatre
+  cœurs.
+- **Mutations vues rouges** : entrée de page inscriptible pour une
+  projection en lecture seule (le lecteur n'a pas fauté), dérivée de
+  l'image avec `WRITE`, chargeur qui projette un segment avec l'écriture
+  (refusé par le noyau), segment inscriptible tenu pour projetable
+  (essai de l'hôte).
+- Conception (4.4, « Image partagée en lecture seule »), manuel et README
+  à jour ; 102 scénarios.
+
 ## 0.16.0 — 2026-12-17 · « Les fils sur tous les cœurs »
 
 Jalon 1.8, tâches 4 et 5 : jusqu'ici le cœur 0 servait seul les fils des

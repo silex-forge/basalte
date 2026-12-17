@@ -22,7 +22,7 @@ bureau, réseau) sont décrites dans le dépôt Silex, `docs/design/`. Le
 système démarré reste nommé Silex : menu de démarrage, dossier `\silex\`
 de la partition EFI, bannière du noyau sur le port série.
 
-**État : 0.16.0 — supervision, premiers pilotes, fils sur tous les cœurs.** Le noyau démarre sous UEFI,
+**État : 0.17.0 — supervision, premiers pilotes, fils sur tous les cœurs, image partagée en lecture seule.** Le noyau démarre sous UEFI,
 isole les processus, borne leurs ressources et livre messages, capacités
 et interruptions. Le premier processus, `init`, lit un manifeste compilé,
 lance les services et les surveille. Un service peut tomber puis repartir
@@ -290,10 +290,20 @@ faudra le remappage des interruptions (IOMMU), prévu avec les pilotes.
   sous un verrou, horloge entre cœurs, retrait d'une page lue ailleurs,
   mort pendant le calcul) ; scénarios `boot-smp2`, `boot-smp4`,
   `boot-smp8` et `BASALTE_TEST_SMP=<n>` pour toute la suite.
+- **Image partagée en lecture seule** (0.17.0, A1 et A25 de Pyrite) :
+  l'image de démarrage porte `EXECUTE` et `TRANSFER` ; un service qui
+  déclare `boot-image+give` en dérive la fenêtre d'un fichier et la
+  donne ; chaque lecteur la projette sans copie, sur les mêmes trames,
+  sans débit que ses tables, et rien n'en devient jamais inscriptible.
+  `basalte_sys::spawn::Loader::spawn_from` projette le texte et les
+  données constantes d'un exécutable depuis l'image et ne copie que ses
+  segments inscriptibles. `cargo xtask image … --data <nom>=<fichier>`
+  range des entrées de données. 64 Mio : 24 ms copiés, 2,4 ms projetés
+  sous KVM. Scénarios `shared-image` et `shared-image-smp4`.
 - **Vérification automatique** : `cargo xtask check` enchaîne formatage,
   clippy, tests sur l'hôte, vérification du manuel, construction des
   crates de l'exécution comme dépendances de `std`, Miri et
-  100 scénarios QEMU qui démarrent réellement le noyau et lisent sa sortie
+  102 scénarios QEMU qui démarrent réellement le noyau et lisent sa sortie
   série ; quelques-uns capturent aussi l'écran et le relisent avec la
   police du noyau. Le chargeur Galet est épinglé par `galet.rev` (0.4.6).
 - **Tampon d'écran en mémoire réservée** (0.7.12) : sur du matériel
@@ -377,7 +387,7 @@ boot: mapping memory
 boot: memory map: 119 entries, 6 RAM ranges (limit 256)
 boot: measuring the clock
 boot: leaving the firmware, starting the kernel
-silex 0.16.0
+silex 0.17.0
 kernel: development (debug system calls present)
 start: handoff marks: 7 of 7 visible
 screen: 1280x800, 106 columns by 50 rows, kernel lines until a service maps it (buffer at 0x80000000)
@@ -446,7 +456,7 @@ retard est refusé au lieu d'être récrit en silence.
 | `cargo xtask test --list` | Chaque scénario, `normal` ou `lent`, et ce qu'il prouve. |
 | `cargo xtask dist` | Crée `target/dist/basalte-<version>-esp.tar.gz` (partition, licences et `NOTICE`, `README.md`, `CHANGELOG.md`, `docs/dependencies.md`, fichiers suivis du manuel, de la conception et des plans), reproductible ; refuse un arbre de travail modifié. |
 | `cargo xtask kernel <dossier>` | Écrit `<dossier>/kernel.elf` et `<dossier>/boot.img`, le noyau et l'image de démarrage que démarrent les scénarios : ce que prend le banc d'un chargeur (Galet) pour démarrer le vrai noyau à une révision donnée. |
-| `cargo xtask image --manifest <fichier.silex> --program <nom>=<elf>… --out <boot.img>` | Compose une image de démarrage à partir de programmes construits ailleurs : `init` est compilé ici et rangé en tête (sauf `--program init=…`), chaque programme vérifié, le manifeste compilé contre eux. |
+| `cargo xtask image --manifest <fichier.silex> --program <nom>=<elf>… [--data <nom>=<fichier>…] --out <boot.img>` | Compose une image de démarrage à partir de programmes construits ailleurs : `init` est compilé ici et rangé en tête (sauf `--program init=…`), chaque programme vérifié, le manifeste compilé contre eux ; les entrées de données (0.17.0) sont rangées telles quelles, au début d'une page, jamais lancées. |
 | `cargo xtask esp --loader <efi> --image <boot.img> --out <dossier> [--debug-syscalls]` | Compile le noyau (celui de l'archive, ou avec les appels de développement) et pose chargeur, noyau et image à leurs chemins sous `<dossier>`. Avec `CARGO_TARGET_DIR`, ces deux commandes, comme toutes les autres, n'écrivent rien dans le dépôt. |
 | `cargo xtask docs` | Vérifie le manuel HTML. |
 | `cargo xtask std-dep` | Construit `basalte-sys` et ses dépendances du dépôt comme dépendances de `std` (fonctionnalité `rustc-dep-of-std`, `core` compilé depuis les sources du nightly de Miri), avec un programme qui a son propre `_start` et son propre gestionnaire de panique. |

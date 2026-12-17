@@ -587,7 +587,8 @@ impl Init {
         let bits = |r: Rights| u64::from(r.bits());
         // `+give` au manifeste (A22, 0.13.0) : `log` et `endpoint:` donnés
         // avec `DUPLICATE`, que le service peut redonner à ses enfants
-        // (`process_grant`) ; sinon jamais.
+        // (`process_grant`) ; sinon jamais. `boot-image+give` (0.17.0) :
+        // l'image avec tous les droits d'`init`, ci-dessous.
         let give_on = if self.manifest.services()[i].gives(cap) {
             Rights::DUPLICATE
         } else {
@@ -662,16 +663,19 @@ impl Init {
                     return Ok(None);
                 };
                 // Les droits tenus (mot de `handle_info`, bits 8 à 23),
-                // moins `DUPLICATE` pour l'image, les tables et l'arrêt de
-                // la machine : le service s'en sert, il ne les redonne
-                // pas. Les capacités matérielles gardent les leurs
-                // (`devmgr` en dérive).
+                // moins `DUPLICATE` et `TRANSFER` pour l'image, les tables
+                // et l'arrêt de la machine : le service s'en sert, il ne
+                // les redonne pas. Sauf `boot-image+give` (0.17.0, A1) :
+                // l'image entière, pour en dériver et donner la fenêtre
+                // d'un fichier. Les capacités matérielles gardent les
+                // leurs (`devmgr` en dérive).
                 let mut rights = Rights::from_bits(held.word >> 8 & 0xFFFF).unwrap_or(Rights::NONE);
                 if matches!(
                     start,
                     Cap::BootImage | Cap::Acpi | Cap::KernelLog | Cap::Power | Cap::Smbios
-                ) {
-                    rights = rights.without(Rights::DUPLICATE);
+                ) && give_on == Rights::NONE
+                {
+                    rights = rights.without(Rights::DUPLICATE).without(Rights::TRANSFER);
                 }
                 process_grant(child, h, bits(rights))
                     .map(Some)

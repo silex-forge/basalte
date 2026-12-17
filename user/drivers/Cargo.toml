@@ -5,7 +5,7 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
-description = "Sondes en espace utilisateur des ports, des lignes ISA, d'un périphérique virtio (ECAM, DMA, MSI-X), du tas de processus, du bloc de départ, du journal de service et de l'arrêt de la machine de Basalte"
+description = "Sondes en espace utilisateur des ports, des lignes ISA, d'un périphérique virtio (ECAM, DMA, MSI-X), du tas de processus, du bloc de départ, du journal de service, de l'arrêt de la machine et de l'image partagée en lecture seule de Basalte"
 publish = false
 
 [lints]
@@ -80,6 +80,18 @@ bench = false
 [[bin]]
 name = "spawned"
 path = "src/spawned.rs"
+test = false
+bench = false
+
+[[bin]]
+name = "sharer"
+path = "src/sharer.rs"
+test = false
+bench = false
+
+[[bin]]
+name = "shared"
+path = "src/shared.rs"
 test = false
 bench = false
 

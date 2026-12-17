@@ -583,8 +583,9 @@ fn a_binary_with_more_caps_than_slots_is_refused() {
     assert_eq!(Manifest::read(&b[..n]), Err(BuildError::Malformed));
 }
 
-/// A22 (0.13.0) : `+give` rend `log` ou `endpoint:` transmissible, et
-/// rien d'autre ; jamais par défaut ; le drapeau survit à la forme binaire
+/// A22 (0.13.0) : `+give` rend `log` ou `endpoint:` transmissible (et
+/// `boot-image` depuis 0.17.0, essai suivant), rien d'autre ; jamais par
+/// défaut ; le drapeau survit à la forme binaire
 /// et un drapeau inconnu ou mal placé y est refusé.
 #[test]
 fn give_is_declared_only_for_log_and_endpoints() {
@@ -617,7 +618,7 @@ fn give_is_declared_only_for_log_and_endpoints() {
         (b[flag(0)], b[flag(1)], b[flag(2)]),
         (CAP_GIVE, CAP_GIVE, 0)
     );
-    for (j, v) in [(2, CAP_GIVE), (0, 2), (0, 0x81)] {
+    for (j, v) in [(2, CAP_TAG), (0, 2), (0, 0x81)] {
         let mut bad = b;
         bad[flag(j)] = v;
         assert_eq!(
@@ -629,7 +630,6 @@ fn give_is_declared_only_for_log_and_endpoints() {
 
     for word in [
         "receive+give",
-        "boot-image+give",
         "irq:1+give",
         "ports:0x60+give",
         "registry:1+give",
@@ -641,6 +641,31 @@ fn give_is_declared_only_for_log_and_endpoints() {
     }
     let twice = BOOT.replace("caps = [endpoint:pong]", "caps = [log, log+give]");
     assert!(matches!(parse(&twice), Err(BuildError::TooManyCaps { .. })));
+}
+
+/// A1 (0.17.0) : `boot-image+give` rend l'image de démarrage
+/// transmissible (`init` la donne avec `DUPLICATE` et `TRANSFER` : le
+/// service en dérive la fenêtre d'un fichier et la donne) ; le drapeau
+/// survit à la forme binaire ; jamais par défaut.
+#[test]
+fn give_is_declared_for_the_boot_image() {
+    let text = BOOT.replace(
+        "caps = [endpoint:pong]",
+        "caps = [boot-image+give, endpoint:pong]",
+    );
+    let m = build(&text).unwrap();
+    let ping = m.services().iter().find(|s| s.name() == "ping").unwrap();
+    assert!(ping.gives(Cap::BootImage));
+    assert!(!ping.gives(Cap::Endpoint(0)));
+    let mut b = [0u8; MAX_BYTES];
+    let n = m.write(&mut b).unwrap();
+    assert_eq!(Manifest::read(&b[..n]), Ok(m));
+    let plain = BOOT.replace("caps = [endpoint:pong]", "caps = [boot-image]");
+    let plain = build(&plain).unwrap();
+    assert!(
+        !plain.services()[1].gives(Cap::BootImage),
+        "jamais par défaut"
+    );
 }
 
 /// 0.14.0 : `receive+tag`, pour `receive` seulement, jamais par défaut ;

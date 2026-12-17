@@ -35,8 +35,20 @@ pub fn compile(
 /// d'abord) avec le manifeste `text` (nommé `name` dans les erreurs)
 /// compilé contre eux (`basalte_image::boot_image`).
 pub fn image_with(programs: &[(&str, Vec<u8>)], name: &str, text: &str) -> io::Result<Vec<u8>> {
+    image_with_data(programs, &[], name, text)
+}
+
+/// Comme [`image_with`], avec des entrées de données (A25, 0.17.0) rangées
+/// après les programmes.
+pub fn image_with_data(
+    programs: &[(&str, Vec<u8>)],
+    data: &[(&str, Vec<u8>)],
+    name: &str,
+    text: &str,
+) -> io::Result<Vec<u8>> {
     let entries: Vec<(&str, &[u8])> = programs.iter().map(|(n, b)| (*n, b.as_slice())).collect();
-    basalte_image::boot_image(&entries, text).map_err(|e| match e {
+    let data: Vec<(&str, &[u8])> = data.iter().map(|(n, b)| (*n, b.as_slice())).collect();
+    basalte_image::boot_image_with_data(&entries, &data, text).map_err(|e| match e {
         ImageError::Manifest(e) => io::Error::other(format!("manifeste {name} : {e}")),
         other => io::Error::other(other),
     })

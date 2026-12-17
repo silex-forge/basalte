@@ -120,6 +120,9 @@ pub enum ImageError {
     /// Image refusée par son format (`init` absent du premier rang, nom
     /// invalide, trop d'entrées).
     Image(basalte_bootimg::ImageError),
+    /// Une entrée de données porte le nom d'un programme, d'une autre
+    /// entrée ou du manifeste.
+    DuplicateName(String),
 }
 
 impl fmt::Display for ImageError {
@@ -131,6 +134,7 @@ impl fmt::Display for ImageError {
             }
             Self::Manifest(e) => write!(f, "manifeste : {e}"),
             Self::Image(e) => write!(f, "image de démarrage : {e}"),
+            Self::DuplicateName(name) => write!(f, "entrée {name} donnée deux fois"),
         }
     }
 }
@@ -187,6 +191,30 @@ pub fn pack(entries: &[(&str, &[u8])]) -> Result<Vec<u8>, ImageError> {
 /// absente de `programs` est une erreur) et rangé en dernière entrée,
 /// [`MANIFEST_ENTRY`].
 pub fn boot_image(programs: &[(&str, &[u8])], manifest_text: &str) -> Result<Vec<u8>, ImageError> {
+    boot_image_with_data(programs, &[], manifest_text)
+}
+
+/// Comme [`boot_image`], avec des entrées de données (0.17.0, demande A25
+/// de Pyrite) : `data` (nom, octets) rangées telles quelles après les
+/// programmes, chacune au début d'une page, sans rien vérifier de leur
+/// contenu. `init` ne les lance jamais : un service dont la `source` en
+/// nomme une est refusé (`source absent`). Un service les lit par sa
+/// capacité `boot-image` ; une entrée alignée sur la page se projette
+/// sans copie (fenêtre de l'image, `memory_derive`). Un nom déjà pris
+/// (programme, autre entrée, manifeste) est refusé.
+pub fn boot_image_with_data(
+    programs: &[(&str, &[u8])],
+    data: &[(&str, &[u8])],
+    manifest_text: &str,
+) -> Result<Vec<u8>, ImageError> {
+    for (i, &(name, _)) in data.iter().enumerate() {
+        let taken = name == MANIFEST_ENTRY
+            || programs.iter().any(|p| p.0 == name)
+            || data[..i].iter().any(|d| d.0 == name);
+        if taken {
+            return Err(ImageError::DuplicateName(name.to_string()));
+        }
+    }
     for &(name, bytes) in programs {
         if name == MANIFEST_ENTRY {
             return Err(ImageError::ReservedName);
@@ -204,6 +232,7 @@ pub fn boot_image(programs: &[(&str, &[u8])], manifest_text: &str) -> Result<Vec
     };
     let table = compile_manifest(manifest_text, &pages).map_err(ImageError::Manifest)?;
     let mut entries = programs.to_vec();
+    entries.extend_from_slice(data);
     entries.push((MANIFEST_ENTRY, &table));
     pack(&entries)
 }

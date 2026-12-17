@@ -220,8 +220,10 @@ Capacités de départ d'`init`, à indices figés : 1 lui-même (`READ`,
 (`Device`, `WC` permis ; case vide sans GOP) ; 5 racine des
 interruptions ; 6 image de démarrage, 7 copie des tables
 ACPI, 8 journal du noyau. Ces trois dernières mémoires sont en lecture
-seule avec `READ`, `MAP` et `DUPLICATE`. Les services les reçoivent sans
-`DUPLICATE`. L'indice 9 est la racine des ports, avec le seul droit
+seule avec `READ`, `MAP` et `DUPLICATE` ; l'image de démarrage porte en
+plus `EXECUTE` et `TRANSFER` depuis 0.17.0 (image partagée, 4.4). Les
+services les reçoivent sans `DUPLICATE` ni `TRANSFER`, sauf l'image
+déclarée `boot-image+give`. L'indice 9 est la racine des ports, avec le seul droit
 `MANAGE`. Les indices 2 à 9 restent réservés même après fermeture.
 
 **Espace de capacités.**
@@ -676,6 +678,69 @@ PCID (mesures de Pyrite). Le noyau publie donc l'horloge dans une page,
 
 Scénario `clock-page`.
 
+**Image partagée en lecture seule (A1 de Pyrite, 0.17.0).** Lancer
+`rustc` sous Silex relisait puis copiait son exécutable (82,7 Mo : 17 s
+sous KVM, 43 % de la compilation, mesure de Pyrite 0.11.2). Un fichier
+déjà en mémoire doit se projeter chez qui le lit, en lecture seule (et
+exécutable pour du code), partagé entre processus, sans copie. Le noyau
+avait déjà tout le mécanisme ; la décision est l'interface la plus petite,
+**aucun appel neuf** :
+
+- **Ce qui est partagé.** Une `ReadOnlyRam` : l'image de démarrage, que
+  le chargeur pose et que le noyau vérifie sans alias inscriptible dans la
+  projection physique (`boot image: writable alias`), scellée de
+  naissance. `memory_derive` en tire une fenêtre du même genre (une plage
+  de pages, un fichier de l'image) ; `memory_map` la projette chez
+  l'appelant ou chez un enfant `Created`, pages présentes dès le retour,
+  512 par appel. Chaque processus voit les mêmes trames ; ne lui sont
+  débitées que ses tables (34 pages pour 64 Mio).
+- **Droits.** L'image d'`init` porte `READ`, `MAP`, `EXECUTE`,
+  `DUPLICATE` et `TRANSFER`, jamais `WRITE`. Un service la reçoit avec
+  `READ`, `MAP` et `EXECUTE` ; `boot-image+give` au manifeste y ajoute
+  `DUPLICATE` (dériver une fenêtre, la donner à un enfant) et `TRANSFER`
+  (la donner par message, à un lanceur qui n'est pas son enfant).
+  `EXECUTE` n'ouvre rien : qui lit l'image pouvait déjà en copier le code
+  dans une mémoire à lui et la projeter exécutable.
+- **Jamais inscriptible.** Trois verrous indépendants : aucun droit
+  d'écriture ne se déduit (dérivation et duplication ne font que
+  réduire) ; une `ReadOnlyRam` est refusée en écriture par son genre,
+  quels que soient les droits (`memory_map`, `memory_protect`) ; son alias
+  dans la projection physique est en lecture seule. Le noyau ne fait
+  aucune copie sur écriture : une page partagée ne devient jamais privée
+  ni inscriptible ; un programme qui veut écrire copie lui-même.
+- **Le chargeur.** `basalte_sys::spawn::Loader::spawn_from(cmd, mounts,
+  Shared { memory, first_page })` projette chez l'enfant chaque segment
+  que `basalte_elf::pie::Pie::projectable` désigne — non inscriptible
+  (aucune relocation ne l'atteint : `Pie::parse` les refuse ailleurs), au
+  début d'une page du fichier, tout entier dans le fichier — en lecture
+  (et exécution pour le texte), depuis la page `first_page` de `memory`
+  où commence le fichier. Les segments inscriptibles sont copiés et
+  relogés comme avant. Une erreur du chargeur qui demanderait l'écriture
+  est refusée par le noyau (`shared segment map`).
+- **TLB.** Projeter n'élargit aucun droit : rien à invalider. Le retrait
+  d'une projection (mort d'un enfant fautif sur un cœur pendant qu'un
+  autre lit la même trame) passe par l'abattage de 0.16.0 ; les trames
+  d'une `ReadOnlyRam` ne sont jamais rendues à l'allocateur.
+- **Entrées de données (A25).** `cargo xtask image … --data <nom>=<fichier>`
+  (`basalte_image::boot_image_with_data`) range un fichier tel quel après
+  les programmes, au début d'une page, sans le vérifier comme exécutable ;
+  `init` ne le lance jamais (une `source` qui le nomme est refusée). Un
+  service le projette par une fenêtre de l'image.
+- **Mesures** (scénario `shared-image`, 64 Mio, un et quatre cœurs) :
+  copier dans une mémoire à soi 24 ms sous KVM et 190 à 260 ms sous
+  émulation ; projeter et toucher chaque page 2,4 ms sous KVM et 4 à 5 ms
+  sous émulation. Un enfant dont le texte est projeté coûte ses pages de
+  texte en moins.
+- **Hors du noyau.** Un fichier d'un volume Ardoise porté par l'image ne
+  se projette que si ses octets commencent au début d'une page de
+  l'image et s'y suivent ; sinon il se copie. Un fichier lu d'un disque
+  se partage par une `Memory` anonyme remplie puis scellée par sa
+  première projection exécutable (mécanisme du jalon 1.5) ; un sceau
+  explicite pour des données non exécutables n'est pas ajouté tant
+  qu'aucun service ne le demande.
+
+Scénarios `shared-image` et `shared-image-smp4`.
+
 **Échéances** : nanosecondes absolues de `clock_now(Monotonic)` ;
 0 = ne pas attendre (`WouldBlock`), `u64::MAX` = pas d'échéance ; servies
 au premier battement qui les atteint (jamais en avance ; au plus 10 ms de
@@ -830,7 +895,9 @@ réservé ; la version 1 désigne cette disposition.
   `endpoint:<service>+give` (octet de drapeaux de la capacité dans la
   forme binaire, bit 0) ; `init` ajoute alors `DUPLICATE`, et rien
   d'autre (pas `TRANSFER` : la poignée ne part pas dans un message). Seuls
-  ces deux genres l'acceptent : une capacité matérielle (ports, ligne,
+  ces deux genres l'acceptent, et depuis 0.17.0 l'image de démarrage
+  (`boot-image+give`, avec `DUPLICATE` et `TRANSFER` : image partagée,
+  4.4) : une capacité matérielle (ports, ligne,
   racines, arène, tampon d'écran), une copie de tables ou l'arrêt de la
   machine reste au service qui la reçoit, et `+give` sur eux est une
   erreur du manifeste. Ce qu'un enfant reçoit porte ce que le service

@@ -533,3 +533,51 @@ fn eh_frame_hdr_is_noted_in_the_control_block() {
         ElfError::SegmentOutOfBounds
     );
 }
+
+/// A1 (0.17.0) : un segment se projette tel quel depuis le fichier, sans
+/// copie, s'il n'est pas inscriptible (aucune relocation ne l'atteint),
+/// commence au début d'une page du fichier et y est tout entier ; sinon il
+/// est copié.
+#[test]
+fn a_read_only_segment_whole_in_the_file_is_projected_from_its_page() {
+    let bytes = Builder::new().build();
+    let pie = Pie::parse(&bytes).unwrap();
+    let segs: Vec<Segment<'_>> = pie.segments().collect();
+    assert_eq!(pie.projectable(&segs[0]), Some(0), "texte : page 0");
+    assert_eq!(pie.projectable(&segs[1]), None, "données : copiées");
+
+    // Texte en page 1 du fichier, données en page 0 : la page suit le
+    // fichier, pas l'adresse.
+    let mut b = Builder::new();
+    b.phdrs.remove(2);
+    b.phdrs[0].offset = 0x1000;
+    b.phdrs[1].offset = 0;
+    let bytes = b.build();
+    let pie = Pie::parse(&bytes).unwrap();
+    let text = pie.segments().next().unwrap();
+    assert_eq!(pie.projectable(&text), Some(1));
+
+    // Inscriptible, même tout entier dans le fichier : copié (ses
+    // relocations, et l'enfant y écrit).
+    let mut b = Builder::new();
+    b.phdrs[1].memsz = 0x1000;
+    let bytes = b.build();
+    let pie = Pie::parse(&bytes).unwrap();
+    let data = pie.segments().nth(1).unwrap();
+    assert_eq!(data.data.len() as u64, data.mem_size);
+    assert_eq!(pie.projectable(&data), None);
+
+    // Zéros au-delà du fichier : la page du fichier ne les a pas.
+    let mut b = Builder::new();
+    b.phdrs[0].filesz = 0x800;
+    let bytes = b.build();
+    let pie = Pie::parse(&bytes).unwrap();
+    assert_eq!(pie.projectable(&pie.segments().next().unwrap()), None);
+
+    // Décalage hors du début d'une page.
+    let mut b = Builder::new();
+    b.phdrs[0].offset = 0x10;
+    let bytes = b.build();
+    let pie = Pie::parse(&bytes).unwrap();
+    assert_eq!(pie.projectable(&pie.segments().next().unwrap()), None);
+}

@@ -29,8 +29,9 @@
 //! décimal ou `0x…`), `acpi`, `device-root`, `dma`, `irq-root`,
 //! `framebuffer`, `boot-image`, `kernel-log`, `log`, `power`, `smbios`,
 //! `ports:<premier>+<nombre>`, `irq:<ligne>`. Suffixe `+give` (0.13.0),
-//! pour `log` et `endpoint:<service>` seulement : capacité transmissible
-//! (`init` la donne avec `DUPLICATE`). Suffixe `+tag` (0.14.0), pour
+//! pour `log`, `endpoint:<service>` et (0.17.0) `boot-image` seulement :
+//! capacité transmissible (`init` la donne avec `DUPLICATE`, et l'image
+//! aussi avec `TRANSFER`). Suffixe `+tag` (0.14.0), pour
 //! `receive` seulement : le service étiquette des poignées sur son point
 //! de réception (`init` y ajoute `SEND`, `DUPLICATE`, `TRANSFER`).
 //! `log:rate=<n>K` (0.14.0) : journal au débit de `n` Kio par seconde, du

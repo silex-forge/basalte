@@ -3,9 +3,11 @@
 //! (un autre dépôt, qui assemble un système autour de Basalte).
 //!
 //! `cargo xtask image --manifest <fichier.silex> --program <nom>=<elf>…
-//! --out <boot.img>` : `init` est compilé ici et rangé en tête, sauf si
-//! un `--program init=…` le fournit ; chaque programme est vérifié, le
-//! manifeste compilé contre eux (`basalte_image::boot_image`).
+//! [--data <nom>=<fichier>…] --out <boot.img>` : `init` est compilé ici et
+//! rangé en tête, sauf si un `--program init=…` le fournit ; chaque
+//! programme est vérifié, le manifeste compilé contre eux ; les entrées de
+//! données (0.17.0, A25) sont rangées telles quelles après les programmes
+//! (`basalte_image::boot_image_with_data`).
 //!
 //! `cargo xtask esp --loader <efi> --image <boot.img> --out <dossier>
 //! [--debug-syscalls]` : le noyau est compilé ici (celui de l'archive,
@@ -21,8 +23,7 @@ use std::path::{Path, PathBuf};
 
 use crate::build;
 
-pub const IMAGE_USAGE: &str =
-    "usage : cargo xtask image --manifest <fichier.silex> --program <nom>=<elf>… --out <boot.img>";
+pub const IMAGE_USAGE: &str = "usage : cargo xtask image --manifest <fichier.silex> --program <nom>=<elf>… [--data <nom>=<fichier>…] --out <boot.img>";
 pub const ESP_USAGE: &str =
     "usage : cargo xtask esp --loader <efi> --image <boot.img> --out <dossier> [--debug-syscalls]";
 
@@ -35,6 +36,8 @@ pub struct ImageRequest {
     pub manifest: PathBuf,
     /// (nom dans l'image, fichier ELF), dans l'ordre donné.
     pub programs: Vec<(String, PathBuf)>,
+    /// (nom dans l'image, fichier de données), dans l'ordre donné.
+    pub data: Vec<(String, PathBuf)>,
     pub out: PathBuf,
 }
 
@@ -64,7 +67,8 @@ fn set_once(slot: &mut Option<PathBuf>, flag: &str, new: &str) -> Result<(), Str
 
 /// Lit les arguments de `image`.
 pub fn image_request(args: &[String]) -> Result<ImageRequest, String> {
-    let (mut manifest, mut out, mut programs) = (None, None, Vec::<(String, PathBuf)>::new());
+    let (mut manifest, mut out) = (None, None);
+    let (mut programs, mut data) = (Vec::<(String, PathBuf)>::new(), Vec::new());
     let mut rest = args.iter();
     while let Some(arg) = rest.next() {
         match arg.as_str() {
@@ -76,10 +80,21 @@ pub fn image_request(args: &[String]) -> Result<ImageRequest, String> {
                     .split_once('=')
                     .filter(|(name, path)| !name.is_empty() && !path.is_empty())
                     .ok_or_else(|| format!("--program {pair} : <nom>=<elf> attendu"))?;
-                if programs.iter().any(|(n, _)| n == name) {
+                if programs.iter().chain(&data).any(|(n, _)| n == name) {
                     return Err(format!("programme {name} donné deux fois"));
                 }
                 programs.push((name.to_string(), PathBuf::from(path)));
+            }
+            "--data" => {
+                let pair = value(arg, &mut rest)?;
+                let (name, path) = pair
+                    .split_once('=')
+                    .filter(|(name, path)| !name.is_empty() && !path.is_empty())
+                    .ok_or_else(|| format!("--data {pair} : <nom>=<fichier> attendu"))?;
+                if programs.iter().chain(&data).any(|(n, _)| n == name) {
+                    return Err(format!("entrée {name} donnée deux fois"));
+                }
+                data.push((name.to_string(), PathBuf::from(path)));
             }
             other => return Err(format!("argument inconnu : {other}")),
         }
@@ -87,6 +102,7 @@ pub fn image_request(args: &[String]) -> Result<ImageRequest, String> {
     Ok(ImageRequest {
         manifest: manifest.ok_or("--manifest absente")?,
         programs,
+        data,
         out: out.ok_or("--out absente")?,
     })
 }
@@ -126,12 +142,13 @@ fn write(path: &Path, bytes: &[u8]) -> Result<(), String> {
     fs::write(path, bytes).map_err(named)
 }
 
-/// Image de `request` : `programs` (nom, octets) sont ceux qu'elle nomme,
-/// déjà lus ; `init()` n'est appelé que si aucun ne s'appelle `init`, et
-/// son résultat passe en tête.
+/// Image de `request` : `programs` et `data` (nom, octets) sont ceux
+/// qu'elle nomme, déjà lus ; `init()` n'est appelé que si aucun programme
+/// ne s'appelle `init`, et son résultat passe en tête.
 pub fn compose(
     manifest_text: &str,
     programs: Vec<(String, Vec<u8>)>,
+    data: Vec<(String, Vec<u8>)>,
     init: impl FnOnce() -> Result<Vec<u8>, String>,
 ) -> Result<Vec<u8>, String> {
     let mut all = programs;
@@ -142,7 +159,11 @@ pub fn compose(
         .iter()
         .map(|(n, b)| (n.as_str(), b.as_slice()))
         .collect();
-    basalte_image::boot_image(&entries, manifest_text).map_err(|e| e.to_string())
+    let data: Vec<(&str, &[u8])> = data
+        .iter()
+        .map(|(n, b)| (n.as_str(), b.as_slice()))
+        .collect();
+    basalte_image::boot_image_with_data(&entries, &data, manifest_text).map_err(|e| e.to_string())
 }
 
 /// `image` : compose et écrit l'image demandée ; `shown` : la sortie de
@@ -154,7 +175,11 @@ pub fn write_image(request: &ImageRequest, shown: bool) -> Result<(), String> {
     for (name, path) in &request.programs {
         programs.push((name.clone(), read(path)?));
     }
-    let image = compose(&manifest, programs, || {
+    let mut data = Vec::new();
+    for (name, path) in &request.data {
+        data.push((name.clone(), read(path)?));
+    }
+    let image = compose(&manifest, programs, data, || {
         build::build_init(shown).map_err(|e| e.to_string())
     })?;
     write(&request.out, &image)
@@ -208,9 +233,50 @@ mod tests {
                     ("bureau".to_string(), "/out/bureau".into()),
                     ("i8042".to_string(), "/out/i8042".into()),
                 ],
+                data: vec![],
                 out: "/out/boot.img".into(),
             }
         );
+    }
+
+    /// A25 (0.17.0) : `--data <nom>=<fichier>`, une entrée rangée telle
+    /// quelle, jamais vérifiée comme exécutable ; un nom une seule fois,
+    /// programmes compris.
+    #[test]
+    fn image_takes_data_entries_by_name() {
+        let request = image_request(&args(&[
+            "--manifest",
+            "m.silex",
+            "--program",
+            "pyrite=/out/pyrite",
+            "--data",
+            "toolchain=/out/toolchain.vol",
+            "--out",
+            "boot.img",
+        ]))
+        .unwrap();
+        assert_eq!(
+            request.data,
+            vec![("toolchain".to_string(), "/out/toolchain.vol".into())]
+        );
+        for (words, want) in [
+            (&["--data", "x"][..], "<nom>=<fichier> attendu"),
+            (
+                &["--data", "a=x", "--data", "a=y"][..],
+                "entrée a donnée deux fois",
+            ),
+            (
+                &["--program", "a=x", "--data", "a=y"][..],
+                "entrée a donnée deux fois",
+            ),
+            (
+                &["--data", "a=y", "--program", "a=x"][..],
+                "programme a donné deux fois",
+            ),
+        ] {
+            let err = image_request(&args(words)).unwrap_err();
+            assert!(err.contains(want), "{words:?} : {err}");
+        }
     }
 
     #[test]
@@ -268,14 +334,14 @@ mod tests {
     fn init_is_built_only_when_no_program_bears_its_name() {
         // Aucun programme `init` : celui d'ici passe en tête ; ses octets
         // ne sont pas un exécutable, la composition le refuse par son nom.
-        let err = compose("", vec![], || Ok(vec![0xAA; 64])).unwrap_err();
+        let err = compose("", vec![], vec![], || Ok(vec![0xAA; 64])).unwrap_err();
         assert!(err.starts_with("init refusé : "), "{err}");
         // Un `init` fourni : rien n'est compilé.
         let given = vec![("init".to_string(), vec![0xAA; 64])];
-        let err = compose("", given, || panic!("init compilé")).unwrap_err();
+        let err = compose("", given, vec![], || panic!("init compilé")).unwrap_err();
         assert!(err.starts_with("init refusé : "), "{err}");
         // La compilation d'`init` échoue : son erreur est rendue.
-        let err = compose("", vec![], || Err("cargo".to_string())).unwrap_err();
+        let err = compose("", vec![], vec![], || Err("cargo".to_string())).unwrap_err();
         assert_eq!(err, "cargo");
     }
 
@@ -284,6 +350,7 @@ mod tests {
         let request = ImageRequest {
             manifest: "/nonexistent/m.silex".into(),
             programs: vec![],
+            data: vec![],
             out: "/nonexistent/boot.img".into(),
         };
         let err = write_image(&request, false).unwrap_err();

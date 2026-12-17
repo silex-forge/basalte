@@ -437,11 +437,18 @@ impl<M: Machine> Kernel<M> {
 
     /// Déclare l'image de démarrage (`pages` pages à l'adresse physique
     /// `base`) : une `ReadOnlyRam` payée par la racine, poignée à l'indice
-    /// `INIT_BOOT_IMAGE` avec `READ`, `MAP` et `DUPLICATE` (conception
-    /// d'ensemble, capacités de départ d'`init` ; `DUPLICATE` depuis le
-    /// jalon 1.7, pour qu'`init` la donne aux services qui la déclarent).
+    /// `INIT_BOOT_IMAGE` avec `READ`, `MAP`, `EXECUTE`, `DUPLICATE` et
+    /// `TRANSFER` (conception d'ensemble, capacités de départ d'`init` ;
+    /// `DUPLICATE` depuis le jalon 1.7, pour qu'`init` la donne aux services
+    /// qui la déclarent ; `EXECUTE` et `TRANSFER` depuis 0.17.0, A1 : une
+    /// fenêtre d'un programme de l'image se projette exécutable sans copie
+    /// et se donne par message). Jamais inscriptible : genre, sceau de
+    /// naissance, alias de la projection physique en lecture seule
+    /// (vérifié au démarrage par le noyau).
     pub fn install_boot_image(&mut self, base: u64, pages: u64) -> Result<(), Error> {
-        self.install_read_only_ram(INIT_BOOT_IMAGE, base, pages)
+        let rights =
+            Rights::READ | Rights::MAP | Rights::EXECUTE | Rights::DUPLICATE | Rights::TRANSFER;
+        self.install_read_only_ram(INIT_BOOT_IMAGE, base, pages, rights)
     }
 
     /// Donne à `init` le journal du noyau (0.6.21) : les `pages` pages à
@@ -453,12 +460,24 @@ impl<M: Machine> Kernel<M> {
     /// propre projection. `InvalidArgument` sans page, `Busy` si l'indice
     /// est déjà servi.
     pub fn install_kernel_log(&mut self, base: u64, pages: u64) -> Result<(), Error> {
-        self.install_read_only_ram(INIT_KERNEL_LOG, base, pages)
+        self.install_read_only_ram(
+            INIT_KERNEL_LOG,
+            base,
+            pages,
+            Rights::READ | Rights::MAP | Rights::DUPLICATE,
+        )
     }
 
     /// Pose à l'indice de départ `index` une `ReadOnlyRam` de `pages`
-    /// pages à `base`, avec `READ`, `MAP` et `DUPLICATE`.
-    fn install_read_only_ram(&mut self, index: u32, base: u64, pages: u64) -> Result<(), Error> {
+    /// pages à `base`, avec `rights` (jamais `WRITE`).
+    fn install_read_only_ram(
+        &mut self,
+        index: u32,
+        base: u64,
+        pages: u64,
+        rights: Rights,
+    ) -> Result<(), Error> {
+        debug_assert!(!rights.contains(Rights::WRITE));
         if pages == 0 {
             return Err(Error::InvalidArgument);
         }
@@ -477,13 +496,7 @@ impl<M: Machine> Kernel<M> {
         self.w(obj + M_BASE, base);
         self.w(obj + M_CACHE, Cache::WriteBack as u64);
         self.hold(obj);
-        let placed = self.insert_at(
-            root,
-            u64::from(index),
-            obj,
-            ObjectType::Memory,
-            Rights::READ | Rights::MAP | Rights::DUPLICATE,
-        );
+        let placed = self.insert_at(root, u64::from(index), obj, ObjectType::Memory, rights);
         self.unless_placed(obj, placed)?;
         // L'objet reste vivant par sa poignée : le noyau ne le tient pas.
         self.release(obj);

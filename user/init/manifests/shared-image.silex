@@ -1,0 +1,16 @@
+# Scénario `shared-image` (0.17.0, A1 et A25 de Pyrite) : `sharer` déclare
+# `boot-image+give` ; il projette sans copie l'entrée de données `big`
+# (64 Mio, rangée par `--data`), mesure la copie et la projection, donne
+# la fenêtre à deux enfants `shared` (absent du manifeste) qui la lisent
+# en même temps, et lance des enfants dont le texte est projeté depuis
+# l'image (`Loader::spawn_from`) ; les écritures fautent.
+[system]
+reserve = 96M
+
+[sharer]
+source = boot:sharer
+caps = [boot-image+give]
+quota = 80M
+priority = service
+restart = never
+role = check

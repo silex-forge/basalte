@@ -24,7 +24,7 @@
 //! (`u64`, ns), budget (temps et période, `u64` ns, 0 : aucun), puis
 //! [`MAX_CAPS`] capacités de 8 octets (genre, cible, drapeaux, 1 octet
 //! nul, argument `u32`). Drapeaux : bit 0 [`CAP_GIVE`] (0.13.0), permis
-//! pour `log` et `endpoint:` seulement ; bit 1 [`CAP_TAG`] (0.14.0), pour
+//! pour `log`, `endpoint:` et (0.17.0) `boot-image` seulement ; bit 1 [`CAP_TAG`] (0.14.0), pour
 //! `receive` seulement ; tout autre bit, ou un bit sur un autre genre, est
 //! refusé. Pour `log`, l'argument `u32` est le débit accordé (0.14.0,
 //! `log:rate=…`), en octets par seconde : 0 (le défaut du noyau), ou de
@@ -52,7 +52,9 @@ pub const MAX_CAPS: usize = 8;
 /// Drapeau d'une capacité du manifeste (0.13.0, demande A22 de Pyrite) :
 /// `init` la donne avec `DUPLICATE`, et le service peut la redonner à ses
 /// enfants (`process_grant`). Écrit `log+give` ou `endpoint:<service>+give`
-/// ; jamais par défaut.
+/// ; jamais par défaut. `boot-image+give` (0.17.0, A1) : l'image avec
+/// `DUPLICATE` et `TRANSFER`, pour en dériver la fenêtre d'un fichier
+/// (`memory_derive`) et la donner à un enfant ou par message.
 pub const CAP_GIVE: u8 = 1;
 /// Drapeau d'une capacité du manifeste (0.14.0, proposition d'Ardoise) :
 /// `receive+tag`. `init` donne au service, sur son **propre** point de
@@ -227,10 +229,11 @@ impl Cap {
     }
 
     /// Genre qu'un manifeste peut rendre transmissible (`+give`) : un
-    /// journal ou un `SEND` vers un service. Les capacités matérielles, les
+    /// journal, un `SEND` vers un service ou (0.17.0) l'image de démarrage,
+    /// en lecture seule par son genre. Les capacités matérielles, les
     /// racines et les copies de tables ne le sont jamais.
     pub fn transmissible(&self) -> bool {
-        matches!(self, Self::Log | Self::Endpoint(_))
+        matches!(self, Self::Log | Self::Endpoint(_) | Self::BootImage)
     }
 
     /// Genre refusé à un service de la bande `app`.
@@ -443,11 +446,11 @@ impl Service {
     }
 
     /// Ajoute `cap` avec ses drapeaux ; `false` pour un drapeau inconnu ou
-    /// refusé à ce genre (`+give` : `log` et `endpoint:` ; `+tag` :
+    /// refusé à ce genre (`+give` : `log`, `endpoint:`, `boot-image` ; `+tag` :
     /// `receive`), ou si la liste est pleine.
     fn push_cap_flags(&mut self, cap: Cap, flags: u8) -> bool {
         let allowed = match cap {
-            Cap::Log | Cap::Endpoint(_) => CAP_GIVE,
+            Cap::Log | Cap::Endpoint(_) | Cap::BootImage => CAP_GIVE,
             Cap::Receive => CAP_TAG,
             _ => 0,
         };

@@ -192,3 +192,48 @@ fn the_esp_holds_the_loader_the_kernel_and_the_image_at_their_paths() {
         ]
     );
 }
+
+/// A25 (0.17.0) : des entrées de données, rangées telles quelles après les
+/// programmes, chacune au début d'une page ; jamais vérifiées comme un
+/// exécutable, jamais source d'un service.
+#[test]
+fn data_entries_are_packed_unchecked_after_the_programs() {
+    let (init, desk) = (pie(), pie());
+    let volume = vec![0xAAu8; 5000];
+    let image = boot_image_with_data(
+        &[("init", &init), ("desk", &desk)],
+        &[("volume", &volume)],
+        DESK,
+    )
+    .unwrap();
+    let parsed = Image::parse(&image).unwrap();
+    let names: Vec<&str> = (0..4).map(|i| parsed.entry(i).unwrap().name).collect();
+    assert_eq!(names, ["init", "desk", "volume", MANIFEST_ENTRY]);
+    let entry = parsed.find("volume").unwrap();
+    assert_eq!(entry.offset % 4096, 0);
+    assert_eq!(parsed.bytes(&entry), volume.as_slice());
+    // Sans données : la même image que `boot_image`.
+    assert_eq!(
+        boot_image_with_data(&[("init", &init), ("desk", &desk)], &[], DESK).unwrap(),
+        boot_image(&[("init", &init), ("desk", &desk)], DESK).unwrap()
+    );
+}
+
+#[test]
+fn a_service_cannot_start_from_a_data_entry() {
+    let init = pie();
+    let err = boot_image_with_data(&[("init", &init)], &[("desk", &init)], DESK).unwrap_err();
+    assert_eq!(
+        err,
+        ImageError::Manifest(ManifestError::Build(BuildError::SourceAbsent { index: 0 }))
+    );
+}
+
+#[test]
+fn a_data_entry_named_like_a_program_or_the_manifest_is_refused() {
+    let init = pie();
+    for name in ["init", MANIFEST_ENTRY] {
+        let err = boot_image_with_data(&[("init", &init)], &[(name, b"x")], "").unwrap_err();
+        assert_eq!(err, ImageError::DuplicateName(name.to_string()), "{name}");
+    }
+}

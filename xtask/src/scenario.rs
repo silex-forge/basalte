@@ -1483,6 +1483,31 @@ fn driver_scenario(
     }
 }
 
+/// Scénario de l'image partagée (0.17.0) sur `smp` processeurs (vide :
+/// celui de la suite) ; 512 Mio : l'image porte 64 Mio de données, que
+/// `sharer` copie aussi pour la mesure.
+fn shared_image_scenario(name: &'static str, purpose: &'static str, smp: &'static str) -> Scenario {
+    let mut s = driver_scenario(
+        name,
+        purpose,
+        KernelImage::SharedImage,
+        &[
+            "sharer: boot-image+give gives READ, MAP, EXECUTE, DUPLICATE, TRANSFER; WRITE never derived",
+            "sharer: 64 MiB copied in ",
+            "sharer: 64 MiB projected without copy, faster than the copy",
+            "shared: 64 MiB read through the window, only tables debited, never writable",
+            "sharer: two children read the same 64 MiB through one window, as generated",
+            "sharer: a write to the shared window faults (present page, write, user)",
+            "sharer: a write to the shared text faults (present page, write, user)",
+            "sharer: a child debits ",
+            "sharer: quota back after its children",
+        ],
+    );
+    s.memory_mib = 512;
+    s.smp = smp;
+    s
+}
+
 /// Ce que dit la sonde quand la broche n'a rien laissé passer avant
 /// l'acquittement (ligne de niveau).
 /// Écrit par la panique sur plusieurs cœurs, tous les autres arrêtés.
@@ -3763,6 +3788,16 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
                 "spawner: quota back after its children",
             ],
         ),
+        shared_image_scenario(
+            "shared-image",
+            "image partagée en lecture seule (0.17.0, A1 et A25 de Pyrite) : un service boot-image+give projette sans copie une entrée de données de 64 Mio de l'image de démarrage, plus vite que la copie et sans débit que ses tables ; deux enfants lancés avec leur texte projeté depuis l'image (Loader::spawn_from) lisent en même temps les mêmes octets par la fenêtre donnée ; une écriture dans la fenêtre ou dans le texte projeté faute ; aucun droit d'écriture ne s'en déduit",
+            "",
+        ),
+        shared_image_scenario(
+            "shared-image-smp4",
+            "comme shared-image sur 4 processeurs : les deux lecteurs tournent sur des cœurs différents, la mort de l'enfant fautif retire sa projection sans troubler l'autre",
+            "4",
+        ),
         Scenario {
             name: "service-log",
             purpose: "noyau de dist, sans appel de développement : init et un service écrivent leurs lignes par un journal de service (capacité log du manifeste), sous leur nom, au journal du noyau et à l'écran tant qu'aucun service ne l'a pris ; une ligne ne peut pas en imiter une autre, le débit est borné et les lignes refusées sont comptées",
@@ -4109,10 +4144,11 @@ mod tests {
     #[test]
     fn every_scenario_but_big_memory_runs_with_the_common_memory() {
         for s in scenarios("1.2.3") {
-            let expected = if s.name == "big-memory" {
-                8192
-            } else {
-                MEMORY_MIB
+            let expected = match s.name {
+                "big-memory" => 8192,
+                // 0.17.0 : 64 Mio de données dans l'image, copiés aussi.
+                "shared-image" | "shared-image-smp4" => 512,
+                _ => MEMORY_MIB,
             };
             assert_eq!(s.memory_mib, expected, "{}", s.name);
         }
@@ -5281,6 +5317,8 @@ mod tests {
                 "log-rate",
                 "receive-tag",
                 "spawn",
+                "shared-image",
+                "shared-image-smp4",
                 "service-log",
                 "power-off",
                 "power-off-stuck",
