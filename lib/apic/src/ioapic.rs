@@ -98,8 +98,23 @@ impl Line {
     /// Livraison fixe, destination physique. L'entrée reste masquée
     /// jusqu'à la liaison à une notification. Refus de la diffusion.
     pub fn program(self, io: &mut impl Registers, vector: u8, destination: u32) -> bool {
-        if destination >= 255
-            || vector < 32
+        destination < 255 && self.write(io, vector, destination << 24, 0xFF00_0000)
+    }
+
+    /// Format remappable (VT-d, 5.1.5.1) : l'entrée désigne l'entrée
+    /// `vector` de la table de remappage des interruptions (indice aux bits
+    /// 63:49, format au bit 48) ; le vecteur reste au mot bas, pour la fin
+    /// d'interruption d'une ligne de niveau. Masquée comme [`Line::program`].
+    pub fn program_remapped(self, io: &mut impl Registers, vector: u8) -> bool {
+        self.write(io, vector, u32::from(vector) << 17 | 1 << 16, 0xFFFF_0000)
+    }
+
+    /// Écrit l'entrée masquée, `high` au mot haut ; relit les deux mots
+    /// (du mot haut, les bits de `meaningful` seuls : les autres sont
+    /// réservés). Un indice d'entrée tient sur 8 bits : le bit 11 du mot
+    /// bas (bit 15 de l'indice) reste nul.
+    fn write(self, io: &mut impl Registers, vector: u8, high: u32, meaningful: u32) -> bool {
+        if vector < 32
             || vector == 255
             || u32::from(self.pin) >= MAX_PINS.min(pins(io.read(VERSION)))
         {
@@ -115,9 +130,9 @@ impl Line {
         if !set_mask(io, self.pin, true) {
             return false;
         }
-        io.write(low + 1, destination << 24);
+        io.write(low + 1, high);
         io.write(low, word);
-        io.read(low) & 0x1_AFFF == word && io.read(low + 1) >> 24 == destination
+        io.read(low) & 0x1_AFFF == word && io.read(low + 1) & meaningful == high
     }
 }
 

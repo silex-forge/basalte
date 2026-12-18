@@ -16,10 +16,20 @@
 //! `memory_attach` réussit sans effet. Les registres des unités sont
 //! retirés de la racine des périphériques dans tous les cas.
 //!
+//! Remappage des interruptions (0.21.0) : si chaque unité le prend en
+//! charge (file d'invalidation comprise), le noyau pose une table d'une
+//! page, une entrée par vecteur de périphérique (33 à 239), toutes vers le
+//! cœur 0, et refuse le format compatible. Un message MSI désigne alors
+//! l'entrée de son vecteur (`interrupt_msi_message`), une broche d'IOAPIC
+//! aussi ; tout autre message (vecteur 240 à 255, entrée absente, format
+//! compatible) est refusé par l'unité et écrit au journal. Toutes les
+//! invalidations passent ensuite par la file.
+//!
 //! Limites : segment PCI 0 seul ; portées d'un seul pas (un chemin à
-//! travers des ponts n'est pas suivi) ; aucun remappage des
-//! interruptions ; tables d'un domaine jamais rendues (une fonction garde
-//! son domaine, tables comprises, jusqu'à l'arrêt).
+//! travers des ponts n'est pas suivi) ; source d'une interruption non
+//! vérifiée (un périphérique peut lever le vecteur d'un autre, jamais un
+//! vecteur hors de la réserve) ; tables d'un domaine jamais rendues (une
+//! fonction garde son domaine, tables comprises, jusqu'à l'arrêt).
 
 use core::sync::atomic::{AtomicBool, Ordering};
 
@@ -29,8 +39,10 @@ use basalte_acpi::dmar::{Dmar, MAX_UNITS};
 use basalte_arch::PAGE_SIZE;
 use basalte_boot_info::PHYS_OFFSET;
 use basalte_cap::{FrameSource, PhysMem};
+use basalte_iommu::ir::{self, Queue};
 use basalte_iommu::{self as vtd, Capabilities, Fault, MapError, Registers, Stuck, Tables};
 use basalte_paging::{PageFlags, PhysAddr, VirtAddr};
+use basalte_trap::{FIRST_FREE_VECTOR, LAST_MSI_VECTOR};
 
 use crate::layout::IOMMU_WINDOW;
 use crate::sync::SpinLock;
@@ -54,6 +66,8 @@ const REGISTER_FLAGS: PageFlags = PageFlags {
 
 /// La traduction est en marche sur au moins une unité.
 static ACTIVE: AtomicBool = AtomicBool::new(false);
+/// Les interruptions sont remappées par chaque unité.
+static REMAPPED: AtomicBool = AtomicBool::new(false);
 
 /// Registres projetés d'une unité, à l'adresse virtuelle `va`.
 struct Mapped {
@@ -130,6 +144,26 @@ struct Unit {
     caps: Capabilities,
     /// Traduction en marche.
     on: bool,
+    /// File d'invalidation, si elle est en marche : toute invalidation
+    /// passe alors par elle.
+    queue: Option<Queue>,
+}
+
+impl Unit {
+    /// Tampon d'écriture vidé, puis TLB (et cache des contextes si
+    /// `contexts`) invalidés, par la file si elle est en marche.
+    fn invalidate(&mut self, contexts: bool) -> Result<(), Stuck> {
+        let regs = &mut Mapped { va: self.va };
+        vtd::flush_write_buffer(regs, self.caps)?;
+        match (&mut self.queue, contexts) {
+            (Some(q), true) => q.invalidate_translations(regs, &mut KernelTables),
+            (Some(q), false) => q.invalidate_iotlb(regs, &mut KernelTables),
+            (None, true) => {
+                vtd::invalidate_contexts(regs).and_then(|()| vtd::invalidate_iotlb(regs, self.caps))
+            }
+            (None, false) => vtd::invalidate_iotlb(regs, self.caps),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Default)]
@@ -154,6 +188,10 @@ struct State {
     common_root: u64,
     domains: [Domain; MAX_DOMAINS],
     domain_count: usize,
+    /// Table de remappage des interruptions (0 : aucune) et identifiant
+    /// APIC du cœur 0, destination de chaque entrée.
+    interrupt_table: u64,
+    destination: u8,
 }
 
 static STATE: SpinLock<State> = SpinLock::new(State {
@@ -170,6 +208,8 @@ static STATE: SpinLock<State> = SpinLock::new(State {
         root: 0,
     }; MAX_DOMAINS],
     domain_count: 0,
+    interrupt_table: 0,
+    destination: 0,
 });
 
 /// Pages de registres des unités que la DMAR déclare, à retirer de la
@@ -227,6 +267,7 @@ pub fn init(acpi: &AcpiTables, arena: Option<(u64, u64)>) {
             va,
             caps,
             on: false,
+            queue: None,
         });
     }
     let caps = || state.units.iter().flatten().map(|u| u.caps);
@@ -283,6 +324,7 @@ pub fn init(acpi: &AcpiTables, arena: Option<(u64, u64)>) {
             Err(Stuck(step)) => println!("iommu: a unit is stuck ({step}), its DMA not confined"),
         }
     }
+    let remapping = remap_interrupts(&mut state);
     drop(state);
     if on > 0 {
         ACTIVE.store(true, Ordering::Release);
@@ -296,6 +338,77 @@ pub fn init(acpi: &AcpiTables, arena: Option<(u64, u64)>) {
                 "s"
             },
         );
+        match remapping {
+            Ok(()) => println!(
+                "iommu: interrupts remapped, vectors {FIRST_FREE_VECTOR} to {LAST_MSI_VECTOR} only"
+            ),
+            Err(why) => println!("iommu: interrupts not remapped, {why}"),
+        }
+    }
+}
+
+/// Met en marche la file d'invalidation puis le remappage des
+/// interruptions de chaque unité, si toutes le peuvent : table d'une page,
+/// une entrée par vecteur de la réserve des périphériques, vers le cœur 0
+/// (front ; une broche de niveau change la sienne). Sinon rien, et la
+/// raison.
+fn remap_interrupts(state: &mut State) -> Result<(), &'static str> {
+    let units = || state.units.iter().flatten();
+    if units().any(|u| !u.on) {
+        return Err("a unit is not translating");
+    }
+    if !units().all(|u| u.caps.queued_invalidation() && u.caps.interrupt_remapping()) {
+        return Err("a unit cannot");
+    }
+    let destination =
+        u8::try_from(crate::apic::local_id()).map_err(|_| "APIC identifier beyond 255")?;
+    let t = &mut KernelTables;
+    let frame = |t: &mut KernelTables| t.alloc_frame().expect("iommu: no frame for interrupts");
+    let table = frame(t);
+    for vector in FIRST_FREE_VECTOR..=LAST_MSI_VECTOR {
+        let (low, high) = ir::entry(vector, destination, false);
+        write_entry(t, table + u64::from(vector) * 16, low, high);
+    }
+    for unit in state.units.iter_mut().flatten() {
+        let mut queue = Queue::new(frame(t), frame(t));
+        let regs = &mut Mapped { va: unit.va };
+        stuck(queue.enable(regs));
+        unit.queue = Some(queue);
+        let queue = unit.queue.as_mut().expect("iommu: queue");
+        stuck(ir::enable(regs, queue, t, table));
+    }
+    state.interrupt_table = table;
+    state.destination = destination;
+    REMAPPED.store(true, Ordering::Release);
+    Ok(())
+}
+
+/// Vrai si les interruptions des périphériques passent par la table du
+/// noyau : un message doit désigner l'entrée de son vecteur.
+pub fn interrupts_remapped() -> bool {
+    REMAPPED.load(Ordering::Acquire)
+}
+
+/// L'entrée de `vector` est déclenchée par niveau (`level`) ou par front ;
+/// cache des entrées de chaque unité invalidé. Rien sans remappage, ni
+/// pour un vecteur hors de la réserve (aucune entrée n'est jamais posée
+/// pour lui).
+pub fn set_trigger(vector: u8, level: bool) {
+    // Seuls les vecteurs de la réserve ont une entrée : jamais 240 à 255.
+    if !interrupts_remapped() || !(FIRST_FREE_VECTOR..=LAST_MSI_VECTOR).contains(&vector) {
+        return;
+    }
+    let mut state = STATE.lock();
+    let t = &mut KernelTables;
+    let (low, high) = ir::entry(vector, state.destination, level);
+    write_entry(t, state.interrupt_table + u64::from(vector) * 16, low, high);
+    for unit in state.units.iter_mut().flatten() {
+        let regs = &mut Mapped { va: unit.va };
+        let queue = unit
+            .queue
+            .as_mut()
+            .expect("iommu: remapping without a queue");
+        stuck(queue.invalidate_entries(regs, t));
     }
 }
 
@@ -348,16 +461,16 @@ impl State {
 
     /// Unité qui traduit les accès de `function`, si sa traduction est en
     /// marche.
-    fn unit_of(&self, function: u16) -> Option<Unit> {
+    fn unit_of(&mut self, function: u16) -> Option<&mut Unit> {
         let index = self.dmar.as_ref()?.unit_for(0, function)?;
-        self.units[index].filter(|u| u.on)
+        self.units[index].as_mut().filter(|u| u.on)
     }
 
     /// Domaine propre de `function`, créé s'il manque : table du domaine
     /// avec les plages réservées qui la nomment, contexte de la fonction
     /// posé dans une table des contextes propre à son bus, cache des
     /// contextes et TLB de l'unité invalidés.
-    fn domain(&mut self, function: u16, unit: Unit) -> Result<Domain, Error> {
+    fn domain(&mut self, function: u16) -> Result<Domain, Error> {
         if let Some(d) = self.domains[..self.domain_count]
             .iter()
             .find(|d| d.function == function)
@@ -365,7 +478,12 @@ impl State {
             return Ok(*d);
         }
         let did = COMMON_DID + 1 + self.domain_count as u16;
-        if self.domain_count == MAX_DOMAINS || u32::from(did) >= unit.caps.domains() {
+        let domains = self
+            .unit_of(function)
+            .ok_or(Error::InvalidArgument)?
+            .caps
+            .domains();
+        if self.domain_count == MAX_DOMAINS || u32::from(did) >= domains {
             return Err(Error::Exhausted);
         }
         let t = &mut KernelTables;
@@ -394,11 +512,9 @@ impl State {
         let (low, high) = vtd::context_entry(root, levels, did);
         let at = self.bus_contexts[bus] + u64::from(function & 0xFF) * 16;
         write_entry(t, at, low, high);
-        let regs = &mut Mapped { va: unit.va };
-        let invalidated = vtd::flush_write_buffer(regs, unit.caps)
-            .and_then(|()| vtd::invalidate_contexts(regs))
-            .and_then(|()| vtd::invalidate_iotlb(regs, unit.caps));
-        stuck(invalidated);
+        if let Some(unit) = self.unit_of(function) {
+            stuck(unit.invalidate(true));
+        }
         let d = Domain { function, root };
         self.domains[self.domain_count] = d;
         self.domain_count += 1;
@@ -423,21 +539,19 @@ pub fn attach(device: u64, base: u64, pages: u64) -> Result<u64, Error> {
     let mut state = STATE.lock();
     let function = state.function_of(device).ok_or(Error::InvalidArgument)?;
     let id = u64::from(function) + 1;
-    let Some(unit) = state.unit_of(function) else {
+    if state.unit_of(function).is_none() {
         return Ok(id);
-    };
-    let domain = state.domain(function, unit)?;
+    }
+    let domain = state.domain(function)?;
     let t = &mut KernelTables;
     let end = pages
         .checked_mul(PAGE_SIZE)
         .and_then(|len| base.checked_add(len))
         .ok_or(Error::InvalidArgument)?;
     map_range(t, domain.root, state.levels, base, end)?;
-    let regs = &mut Mapped { va: unit.va };
-    stuck(
-        vtd::flush_write_buffer(regs, unit.caps)
-            .and_then(|()| vtd::invalidate_iotlb(regs, unit.caps)),
-    );
+    if let Some(unit) = state.unit_of(function) {
+        stuck(unit.invalidate(false));
+    }
     Ok(id)
 }
 
@@ -445,26 +559,29 @@ pub fn attach(device: u64, base: u64, pages: u64) -> Result<u64, Error> {
 /// pages sortent du domaine de la fonction, TLB de l'unité invalidée
 /// avant le retour (avant que les pages ne resservent).
 pub fn detach(id: u64, base: u64, pages: u64) {
-    let state = STATE.lock();
+    let mut state = STATE.lock();
     let Some(function) = id.checked_sub(1).and_then(|f| u16::try_from(f).ok()) else {
-        return;
-    };
-    let Some(unit) = state.unit_of(function) else {
         return;
     };
     let Some(domain) = state.domains[..state.domain_count]
         .iter()
         .find(|d| d.function == function)
+        .copied()
     else {
         return;
     };
-    let t = &mut KernelTables;
-    unmap_range(t, domain.root, state.levels, base, base + pages * PAGE_SIZE);
-    let regs = &mut Mapped { va: unit.va };
-    stuck(
-        vtd::flush_write_buffer(regs, unit.caps)
-            .and_then(|()| vtd::invalidate_iotlb(regs, unit.caps)),
+    let levels = state.levels;
+    let Some(unit) = state.unit_of(function) else {
+        return;
+    };
+    unmap_range(
+        &mut KernelTables,
+        domain.root,
+        levels,
+        base,
+        base + pages * PAGE_SIZE,
     );
+    stuck(unit.invalidate(false));
 }
 
 /// Relève les fautes de chaque unité et les écrit au journal (cœur 0,
@@ -487,6 +604,16 @@ pub fn report() {
         }
     }
     for f in &found[..count] {
+        if let Some(entry) = f.interrupt() {
+            println!(
+                "iommu: blocked interrupt by {:02x}:{:02x}.{} (entry {entry}, reason {:#x})",
+                f.source >> 8,
+                (f.source >> 3) & 0x1F,
+                f.source & 7,
+                f.reason
+            );
+            continue;
+        }
         println!(
             "iommu: blocked {} by {:02x}:{:02x}.{} at {:#x} (reason {})",
             if f.write { "write" } else { "read" },

@@ -307,7 +307,19 @@ pub fn prepare_line(line: ioapic::Line, vector: u8, destination: u32) -> bool {
     let Some(mut regs) = registers(line.controller) else {
         return false;
     };
-    if !line.program(&mut regs, vector, destination) {
+    // Interruptions remappées (0.21.0) : l'entrée de la table du noyau
+    // prend le déclenchement de la ligne, la broche désigne cette entrée.
+    let programmed = if crate::iommu::interrupts_remapped() {
+        crate::iommu::set_trigger(vector, line.level);
+        line.program_remapped(&mut regs, vector)
+    } else {
+        line.program(&mut regs, vector, destination)
+    };
+    if !programmed {
+        // Rien n'est gardé d'un échec : l'entrée redevient celle d'un MSI.
+        if line.level {
+            crate::iommu::set_trigger(vector, false);
+        }
         return false;
     }
     let level = if line.level { PIN_LEVEL } else { 0 };
@@ -356,7 +368,11 @@ fn set_line_mask(route: u32, masked: bool) {
 
 pub fn free_line(vector: u8) {
     mask_line(vector, true);
-    PINS[usize::from(vector)].store(0, Ordering::Release);
+    let route = PINS[usize::from(vector)].swap(0, Ordering::AcqRel);
+    // L'entrée d'une ligne de niveau redevient celle d'un MSI (front).
+    if route & PIN_LEVEL != 0 {
+        crate::iommu::set_trigger(vector, false);
+    }
 }
 
 /// Conserve chaque page de registres pour le masquage au fil des

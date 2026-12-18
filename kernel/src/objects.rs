@@ -218,6 +218,10 @@ impl Machine for KernelMachine {
         crate::iommu::detach(id, base, pages);
     }
 
+    fn interrupts_remapped(&self) -> bool {
+        crate::iommu::interrupts_remapped()
+    }
+
     fn seal_frames_done(&mut self) {
         // Une éviction des PCID pour tout le pas de sceau, avant la sortie
         // de l'appel ; les autres cœurs vident leur TLB avant que le verrou
@@ -1146,7 +1150,11 @@ fn devices(k: &mut Kernel<KernelMachine>, root: &ProcessRef) {
     expect(irq.is_ok(), "interrupt_create");
     let irq = irq.unwrap_or(0);
     let id = u64::from(apic::local_id());
-    let expected = (id <= 0xFF).then(|| (0xFEE0_0000 | id << 12, u64::from(FIRST_FREE_VECTOR)));
+    let expected = if crate::iommu::interrupts_remapped() {
+        Some((basalte_apic::msi_remapped(u16::from(FIRST_FREE_VECTOR)), 0))
+    } else {
+        (id <= 0xFF).then(|| (0xFEE0_0000 | id << 12, u64::from(FIRST_FREE_VECTOR)))
+    };
     expect(
         k.sys_interrupt_msi_message(root, irq).ok() == expected,
         "interrupt_msi_message",

@@ -13,6 +13,8 @@
 
 use basalte_slab::{FrameSource, PAGE, PhysMem};
 
+pub mod ir;
+
 /// Registres d'une unité de remappage (décalages, spécification 11.4).
 pub mod reg {
     pub const CAP: u64 = 0x08;
@@ -349,6 +351,15 @@ impl Fault {
             write: high & (1 << 62) == 0,
             reason: (high >> 32) as u8,
         }
+    }
+
+    /// Indice de l'entrée d'interruption visée si la faute est un refus
+    /// du remappage des interruptions (raisons 0x20 à 0x27 ; l'indice est
+    /// aux bits 63:48 de l'enregistrement).
+    pub fn interrupt(&self) -> Option<u16> {
+        (0x20..=0x27)
+            .contains(&self.reason)
+            .then_some((self.address >> 48) as u16)
     }
 }
 

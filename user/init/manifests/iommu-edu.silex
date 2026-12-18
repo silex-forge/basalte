@@ -1,13 +1,15 @@
 # Scénarios `iommu` et `iommu-none` (0.18.0) : un pilote d'essai fait
 # faire au périphérique `edu` de QEMU un DMA dans sa mémoire attachée,
 # puis hors d'elle ; depuis 0.19.0, un bloc DMA de 1 024 pages (4 Mio)
-# hors de l'arène, et un second refusé par le quota de 8 Mio.
+# hors de l'arène, et un second refusé par le quota de 8 Mio ; depuis
+# 0.21.0, un MSI par le message du noyau, et deux messages forgés refusés
+# quand les interruptions sont remappées.
 [system]
 reserve = 10M
 
 [iommu-edu]
 source = boot:iommu-edu
-caps = [acpi, device-root, dma]
+caps = [acpi, device-root, dma, irq-root]
 quota = 8M
 priority = service
 restart = never

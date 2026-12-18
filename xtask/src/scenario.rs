@@ -1021,6 +1021,9 @@ pub const IOMMU_NONE: &str = "iommu: none, DMA not confined";
 /// Ligne du noyau quand la traduction de l'unité de QEMU est en marche.
 pub const IOMMU_ON: &str =
     "iommu: 1 unit, translation on (4 levels), common domain: DMA arena and 0 reserved ranges";
+/// Ligne du noyau quand l'unité de QEMU remappe aussi les interruptions
+/// (0.21.0).
+pub const IOMMU_REMAPPED: &str = "iommu: interrupts remapped, vectors 33 to 239 only";
 /// Un bloc DMA de 1 024 pages pris hors de l'arène (0.19.0, W2), attaché
 /// à `edu`, qui écrit dans sa dernière page.
 const DMA_BLOCK_COPIED: &str = "edu: 64 bytes copied into the last page of a 1024-page DMA block";
@@ -1584,6 +1587,19 @@ pub const IRQ_LINE_DRAINED: &str = "irq-line: drained, waiting for the next key"
 
 /// Les deux scénarios de la ligne du clavier : même sonde, même image,
 /// seul le noyau diffère ; chacun exige sa ligne et interdit l'autre.
+/// La même machine avec l'IOMMU de QEMU, interruptions remappées
+/// (0.21.0) : la ligne du noyau qui le dit vient d'abord.
+fn remapped(scenario: Scenario) -> Scenario {
+    kernel_line_first(
+        IOMMU_REMAPPED,
+        Scenario {
+            devices: &["intel-iommu,intremap=on"],
+            machine: "kernel-irqchip=split",
+            ..scenario
+        },
+    )
+}
+
 fn irq_line_scenario(
     name: &'static str,
     purpose: &'static str,
@@ -3718,6 +3734,24 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
             IRQ_LINE_LATE_SILENT,
             "",
         ),
+        remapped(irq_line_scenario(
+            "irq-line-remapped",
+            "comme irq-line, interruptions remappées par l'IOMMU de QEMU (0.21.0) : la broche désigne l'entrée de son vecteur dans la table du noyau, le format compatible est refusé",
+            &[],
+            IRQ_LINE_HELD,
+            IRQ_LINE_MASKED,
+            IRQ_LINE_LATE_SILENT,
+            "",
+        )),
+        remapped(irq_line_scenario(
+            "irq-line-level-remapped",
+            "comme irq-line-level, interruptions remappées (0.21.0) : l'entrée d'une ligne de niveau est déclenchée par niveau, la fin d'interruption atteint l'IOAPIC et la ligne repart",
+            &["selftest-isa-level"],
+            IRQ_LINE_MASKED,
+            IRQ_LINE_HELD,
+            IRQ_LINE_LATE_SIGNALLED,
+            "",
+        )),
         irq_line_scenario(
             "irq-line-smp4",
             "comme irq-line sur 4 processeurs : le front retenu étrangle le vecteur sur le cœur 0, les battements des autres cœurs ne lèvent pas cet étranglement à sa place, et la touche suivante est reçue",
@@ -3766,25 +3800,33 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
         },
         kernel_line_first(
             IOMMU_ON,
-            Scenario {
-                devices: IOMMU_DEVICES,
-                machine: "kernel-irqchip=split",
-                ..driver_scenario(
-                    "iommu",
-                    "IOMMU Intel (VT-d) sous QEMU : le noyau lit la DMAR et active la traduction ; un pilote d'essai attache une page de l'arène au périphérique edu, qui y copie ; son écriture hors de la page est refusée et journalisée, il continue de copier, puis sa page fermée lui est retirée",
-                    KernelImage::IommuEdu,
-                    &[
-                        "edu: found at 00:",
-                        "edu: 64 bytes copied into its window and back",
-                        "iommu: blocked write by 00:",
-                        "edu: write outside its window blocked, memory unchanged",
-                        "edu: still copying into its window after that",
-                        "edu: write into its closed window blocked",
-                        DMA_BLOCK_COPIED,
-                        DMA_BLOCK_REFUSED,
-                    ],
-                )
-            },
+            kernel_line_first(
+                IOMMU_REMAPPED,
+                Scenario {
+                    devices: IOMMU_DEVICES,
+                    machine: "kernel-irqchip=split",
+                    ..driver_scenario(
+                        "iommu",
+                        "IOMMU Intel (VT-d) sous QEMU : le noyau lit la DMAR et active la traduction ; un pilote d'essai attache une page de l'arène au périphérique edu, qui y copie ; son écriture hors de la page est refusée et journalisée, il continue de copier, puis sa page fermée lui est retirée",
+                        KernelImage::IommuEdu,
+                        &[
+                            "edu: found at 00:",
+                            "edu: 64 bytes copied into its window and back",
+                            "iommu: blocked write by 00:",
+                            "edu: write outside its window blocked, memory unchanged",
+                            "edu: still copying into its window after that",
+                            "edu: write into its closed window blocked",
+                            DMA_BLOCK_COPIED,
+                            DMA_BLOCK_REFUSED,
+                            "edu: MSI delivered through the remapping table",
+                            "iommu: blocked interrupt by 00:03.0 (entry 250, reason 0x22)",
+                            "iommu: blocked interrupt by 00:03.0 (entry 300, reason 0x21)",
+                            "edu: forged MSIs refused, entry 250 absent and entry 300 beyond the table",
+                            "edu: MSI still delivered after that",
+                        ],
+                    )
+                },
+            ),
         ),
         kernel_line_first(
             IOMMU_NONE,
@@ -3801,6 +3843,7 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
                         "edu: write into its closed window landed, DMA not confined",
                         DMA_BLOCK_COPIED,
                         DMA_BLOCK_REFUSED,
+                        "edu: MSI delivered in compatibility format, interrupts not remapped",
                     ],
                 )
             },
@@ -4855,7 +4898,8 @@ mod tests {
         assert!(on.devices[1..].iter().all(|d| d.starts_with("edu,")));
         assert_eq!(on.machine, "kernel-irqchip=split");
         assert_eq!(on.expects[0], contains(IOMMU_ON));
-        assert_eq!(on.expects[1], contains(INIT_ENTERED));
+        assert_eq!(on.expects[1], contains(IOMMU_REMAPPED));
+        assert_eq!(on.expects[2], contains(INIT_ENTERED));
         assert!(
             on.expects
                 .contains(&contains("iommu: blocked write by 00:"))
@@ -5478,6 +5522,8 @@ mod tests {
                 "supervisor-death",
                 "ioports",
                 "irq-line",
+                "irq-line-remapped",
+                "irq-line-level-remapped",
                 "irq-line-smp4",
                 "irq-line-level",
                 "keyboard-probe",

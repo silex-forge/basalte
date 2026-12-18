@@ -22,7 +22,7 @@ bureau, réseau) sont décrites dans le dépôt Silex, `docs/design/`. Le
 système démarré reste nommé Silex : menu de démarrage, dossier `\silex\`
 de la partition EFI, bannière du noyau sur le port série.
 
-**État : 0.20.0 — supervision, premiers pilotes, fils sur tous les cœurs, image partagée en lecture seule, DMA confiné par l'IOMMU, blocs DMA à la demande, heure murale réglable.** Le noyau démarre sous UEFI,
+**État : 0.21.0 — supervision, premiers pilotes, fils sur tous les cœurs, image partagée en lecture seule, DMA confiné par l'IOMMU, blocs DMA à la demande, heure murale réglable, interruptions remappées.** Le noyau démarre sous UEFI,
 isole les processus, borne leurs ressources et livre messages, capacités
 et interruptions. Le premier processus, `init`, lit un manifeste compilé,
 lance les services et les surveille. Un service peut tomber puis repartir
@@ -75,9 +75,11 @@ aucun fil n'avançait, pas même celui qui aurait tué le pilote. Depuis
 0.6.13 un vecteur étranger est compté et clos, et le noyau masque le
 vecteur relevé sans acquittement (priorité de tâche de l'APIC local)
 jusqu'à l'acquittement, à défaut jusqu'au battement suivant : deux
-interruptions par battement au plus. Limite connue : les vecteurs 240 à
-255 (dont 254, la minuterie) ne peuvent pas être retenus ainsi ; il y
-faudra le remappage des interruptions (IOMMU), prévu avec les pilotes.
+interruptions par battement au plus. Les vecteurs 240 à 255 (dont 254,
+la minuterie) ne peuvent pas être retenus ainsi : depuis 0.21.0, avec une
+IOMMU Intel qui remappe les interruptions, un périphérique ne livre plus
+que les vecteurs 33 à 239 que le noyau a posés dans sa table ; sans elle,
+la limite demeure.
 
 ## Ce qui fonctionne aujourd'hui
 
@@ -322,6 +324,19 @@ faudra le remappage des interruptions (IOMMU), prévu avec les pilotes.
   (`memory_attach`) et, avec l'IOMMU, n'est atteint par le périphérique
   qu'attaché. Scénarios `iommu` et `iommu-none` : un bloc de 1 024 pages
   reçoit une copie dans sa dernière page, un second dépasse le quota.
+- **Interruptions remappées** (0.21.0, reste de la demande K1) : si
+  chaque unité VT-d le permet (file d'invalidation et remappage), le
+  noyau pose une table d'une entrée par vecteur de périphérique (33 à
+  239, vers le cœur 0) et refuse le format compatible ; ligne
+  `iommu: interrupts remapped, vectors 33 to 239 only`.
+  `interrupt_msi_message` rend alors un message au format remappable qui
+  désigne l'entrée du vecteur, et une broche d'IOAPIC désigne de même la
+  sienne (déclenchement par niveau porté par l'entrée). Un message vers
+  une entrée absente ou hors de la table est refusé par l'unité, écrit au
+  journal (`iommu: blocked interrupt by 00:03.0 (entry 250, reason
+  0x22)`), et le système continue. Toutes les invalidations passent par
+  la file. Scénarios `iommu` (MSI d'`edu` reçu, deux messages forgés
+  refusés), `irq-line-remapped` et `irq-line-level-remapped`.
 - **Heure murale** (0.20.0, demande K4) : l'heure lue au démarrage (RTC,
   par le chargeur) est publiée dans la page de l'horloge ; tout processus
   la lit sans capacité (`basalte_sys::clock_utc`, ou `clock_now(1)`). Le
@@ -337,7 +352,7 @@ faudra le remappage des interruptions (IOMMU), prévu avec les pilotes.
 - **Vérification automatique** : `cargo xtask check` enchaîne formatage,
   clippy, tests sur l'hôte, vérification du manuel, construction des
   crates de l'exécution comme dépendances de `std`, Miri et
-  105 scénarios QEMU qui démarrent réellement le noyau et lisent sa sortie
+  107 scénarios QEMU qui démarrent réellement le noyau et lisent sa sortie
   série ; quelques-uns capturent aussi l'écran et le relisent avec la
   police du noyau. Le chargeur Galet est épinglé par `galet.rev` (0.4.6).
 - **Tampon d'écran en mémoire réservée** (0.7.12) : sur du matériel
@@ -421,7 +436,7 @@ boot: mapping memory
 boot: memory map: 119 entries, 6 RAM ranges (limit 256)
 boot: measuring the clock
 boot: leaving the firmware, starting the kernel
-silex 0.20.0
+silex 0.21.0
 kernel: development (debug system calls present)
 start: handoff marks: 7 of 7 visible
 screen: 1280x800, 106 columns by 50 rows, kernel lines until a service maps it (buffer at 0x80000000)
@@ -649,8 +664,13 @@ les pilotes de Quartz et précède le 1.8 dans l'ordre de réalisation. Les ajou
   puis cède l'écran à `init`. L'archive ne contient aucun pilote de clavier.
 - IOMMU (0.18.0) : Intel VT-d seulement (rien sur AMD-Vi), segment PCI 0,
   portées d'un seul pas (un périphérique derrière un pont n'est pas
-  nommé), aucun remappage des interruptions ; une fonction jamais
-  attachée voit toute l'arène DMA ; jamais essayé sur machine réelle.
+  nommé) ; une fonction jamais attachée voit toute l'arène DMA ; jamais
+  essayé sur machine réelle.
+- Interruptions remappées (0.21.0) : source non vérifiée (un périphérique
+  peut lever le vecteur d'un autre pilote, jamais un vecteur hors de 33 à
+  239) ; toutes vers le cœur 0 ; identifiant APIC du cœur 0 sur 8 bits
+  (sinon rien n'est remappé). Le refus du format compatible n'est pas
+  prouvé sous QEMU, qui le laisse passer ; une unité réelle le refuse.
 - Blocs DMA (0.19.0) : 4 Mio contigus au plus par bloc, arrondis à la
   puissance de deux (trois pages en coûtent quatre) ; un bloc ne se
   dérive pas et se projette par tranches de 512 pages ; la mémoire

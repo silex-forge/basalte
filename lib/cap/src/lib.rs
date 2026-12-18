@@ -162,6 +162,11 @@ pub trait Machine: PhysMem + FrameSource + IndexClamp {
     /// finies avant le retour (avant que les pages ne resservent).
     fn dma_detach(&mut self, id: u64, base: u64, pages: u64);
 
+    /// Interruptions remappées par l'IOMMU (0.21.0) : un message MSI doit
+    /// désigner l'entrée de son vecteur dans la table du noyau, le format
+    /// compatible est refusé par l'unité.
+    fn interrupts_remapped(&self) -> bool;
+
     /// `2^order` trames contiguës (`order` ≤ 10), alignées sur leur
     /// taille et mises à zéro, pour un bloc DMA (0.19.0) ; `None` sans bloc
     /// libre assez grand.

@@ -271,6 +271,14 @@ pub fn msi_address(apic_id: u32) -> Option<u64> {
     (apic_id <= 0xFF).then(|| 0xFEE0_0000 | u64::from(apic_id) << 12)
 }
 
+/// Adresse d'un message MSI au format remappable (VT-d, 5.1.5.2) qui
+/// désigne l'entrée `index` de la table de remappage des interruptions :
+/// indice 14:0 en bits 19 à 5, bit 15 en bit 2, format remappable en bit
+/// 4, `SHV` nul (la donnée n'ajoute rien : 0).
+pub fn msi_remapped(index: u16) -> u64 {
+    0xFEE0_0000 | u64::from(index & 0x7FFF) << 5 | 1 << 4 | u64::from(index >> 15) << 2
+}
+
 /// Donnée d'un message MSI (13.11.2, figure 13-25) : le vecteur en bits 7
 /// à 0, livraison fixe (bits 10 à 8 à 0), front montant (bit 15 à 0).
 pub fn msi_data(vector: u8) -> u64 {

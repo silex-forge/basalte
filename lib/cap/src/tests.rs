@@ -46,6 +46,8 @@ struct TestMachine {
     kicks: Vec<(usize, u8)>,
     /// Refus que rend la prochaine `dma_attach` (0.18.0).
     attach_error: Option<Error>,
+    /// Interruptions remappées par l'IOMMU (0.21.0).
+    remapped: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -193,6 +195,9 @@ impl Machine for TestMachine {
     fn dma_detach(&mut self, id: u64, base: u64, pages: u64) {
         self.events.push(Event::Detach(id, base, pages));
     }
+    fn interrupts_remapped(&self) -> bool {
+        self.remapped
+    }
     fn unseal_frame(&mut self, frame: u64) {
         assert!(self.sealed.remove(&frame), "trame {frame:#x} non scellée");
     }
@@ -271,6 +276,7 @@ fn reference_machine(sim: SimMachine) -> TestMachine {
         here: 0,
         kicks: Vec::new(),
         attach_error: None,
+        remapped: false,
     }
 }
 
@@ -2420,6 +2426,20 @@ fn interrupt_create_exhausts_the_reserve_and_destruction_returns_the_vector() {
         k.sys_handle_close(&root, h).unwrap();
     }
     assert_eq!(k.account(&root), start);
+}
+
+#[test]
+fn a_remapped_vector_gets_a_message_naming_its_entry() {
+    let mut k = kernel(256);
+    k.install_interrupt_root(33, 239, 300).unwrap();
+    k.machine.remapped = true;
+    let root = k.root();
+    let v = k.sys_interrupt_create(&root, IRQ_ROOT, 0).unwrap();
+    // Format remappable, entrée 33 : l'identifiant APIC n'y est plus.
+    assert_eq!(
+        k.sys_interrupt_msi_message(&root, v),
+        Ok((0xFEE0_0000 | 33 << 5 | 1 << 4, 0))
+    );
 }
 
 #[test]

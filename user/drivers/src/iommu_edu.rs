@@ -8,9 +8,16 @@
 //! Depuis 0.19.0 (demande W2), un bloc DMA de 1 024 pages pris hors de
 //! l'arène est attaché et reçoit une copie dans sa dernière page ; un
 //! second bloc dépasse le quota du manifeste.
+//! Depuis 0.21.0 (remappage des interruptions), `edu` lève un MSI avec le
+//! message que donne le noyau, reçu par notification ; si ce message est
+//! au format remappable, la sonde forge deux messages (entrée 250, absente
+//! de la table, puis entrée 300, au-delà) : l'unité les refuse, le noyau
+//! l'écrit au journal, et le vrai message passe encore. Un message au
+//! format compatible n'est pas essayé : QEMU le laisse passer (il ne
+//! modélise pas `GSTS.CFIS`), une unité réelle le refuse.
 //!
 //! Poignées, dans l'ordre du manifeste : copie des tables (2), racine des
-//! périphériques (3), arène DMA (4).
+//! périphériques (3), arène DMA (4), racine des interruptions (5).
 #![no_std]
 #![no_main]
 #![forbid(unsafe_op_in_unsafe_fn)]
@@ -19,9 +26,9 @@ use basalte_acpi::PhysicalMemory;
 use basalte_acpi::enumerate::CopyView;
 use basalte_sys::{
     ACCESS_READ, ACCESS_WRITE, CACHE_UNCACHED, DMA_BLOCK_PAGES_MAX, Error, INIT_SELF, Rights,
-    clock_now, debug_write, handle_close, handle_info, memory_attach, memory_create_dma,
-    memory_derive, memory_map, memory_physical, memory_unmap, notification_create, process_exit,
-    wait,
+    clock_now, debug_write, handle_close, handle_info, interrupt_ack, interrupt_bind,
+    interrupt_create, interrupt_msi_message, memory_attach, memory_create_dma, memory_derive,
+    memory_map, memory_physical, memory_unmap, notification_create, process_exit, wait,
 };
 
 #[used]
@@ -30,6 +37,7 @@ static TEST_BUILD: [u8; 29] = *b"BASALTE-TEST-BUILD: iommu-edu";
 const TABLES: u64 = 2;
 const DEVICE_ROOT: u64 = 3;
 const ARENA: u64 = 4;
+const IRQ_ROOT: u64 = 5;
 
 const PAGE: u64 = 4096;
 const TABLES_VA: u64 = 64 << 30;
@@ -61,6 +69,18 @@ const INTERNAL: u64 = 0x4_0000;
 const BYTES: u64 = 64;
 
 const TIMEOUT: u64 = 5_000_000_000;
+
+/// Registres d'interruption de `edu` (BAR 0, accès de 32 bits) : écrire
+/// lève l'interruption (MSI si activé), acquitter l'efface.
+const IRQ_RAISE: u64 = 0x60;
+const IRQ_ACK: u64 = 0x64;
+/// Capacité MSI (identifiant 5) ; `edu` la déclare sur 64 bits.
+const CAP_MSI: u8 = 5;
+/// Bit 4 de l'adresse : format remappable.
+const REMAPPABLE: u64 = 1 << 4;
+/// Messages forgés : l'entrée 250 (vecteur de la classe de la minuterie,
+/// absente de la table), puis l'entrée 300 (au-delà de ses 256 entrées).
+const FORGED_ENTRIES: [u64; 2] = [250, 300];
 
 fn say(text: &[u8]) {
     if debug_write(text).is_err() {
@@ -120,6 +140,12 @@ impl Page {
         check(offset < PAGE && offset.is_multiple_of(4), b"(offset)");
         // SAFETY: mot de 32 bits aligné dans la page projetée par `map`.
         unsafe { ((self.va + offset) as *const u32).read_volatile() }
+    }
+
+    fn write32(&self, offset: u64, value: u32) {
+        check(offset < PAGE && offset.is_multiple_of(4), b"(offset)");
+        // SAFETY: mot de 32 bits aligné dans la page projetée en écriture.
+        unsafe { ((self.va + offset) as *mut u32).write_volatile(value) }
     }
 
     fn write16(&self, offset: u64, value: u16) {
@@ -226,6 +252,73 @@ fn pattern(i: u64) -> u64 {
 /// Vrai si les `BYTES` octets à `offset` de `page` sont nuls.
 fn untouched(page: &Page, offset: u64) -> bool {
     (0..BYTES / 8).all(|i| page.read(offset + 8 * i) == 0)
+}
+
+/// Décalage de la capacité MSI dans l'espace de configuration.
+fn msi_capability(config: &Page) -> u64 {
+    let mut at = u64::from(config.read32(0x34) & 0xFC);
+    while at != 0 {
+        let head = config.read32(at);
+        if head as u8 == CAP_MSI {
+            return at;
+        }
+        at = u64::from((head >> 8) & 0xFC);
+    }
+    fail(b"(no MSI capability)")
+}
+
+/// Écrit le message MSI (capacité de 64 bits) et l'active.
+fn set_message(config: &Page, msi: u64, (address, data): (u64, u64)) {
+    config.write32(msi + 4, address as u32);
+    config.write32(msi + 8, (address >> 32) as u32);
+    config.write32(msi + 12, data as u32);
+    let control = (config.read32(msi) >> 16) as u16;
+    check(control & 0x80 != 0, b"(MSI without 64-bit addresses)");
+    config.write16(msi + 2, control | 1);
+}
+
+/// Lève l'interruption de `edu` ; vrai si elle arrive sur `signal` avant
+/// `limit` ns (acquittée au périphérique et au noyau).
+fn raise(regs: &Page, irq: u64, signal: u64, limit: u64) -> bool {
+    regs.write32(IRQ_RAISE, 1);
+    let got = wait(signal, now() + limit) == Ok(1);
+    regs.write32(IRQ_ACK, 1);
+    if got {
+        check(interrupt_ack(irq).is_ok(), b"(interrupt_ack)");
+    }
+    got
+}
+
+/// MSI de `edu` (0.21.0) : le message du noyau, puis, interruptions
+/// remappées, deux messages forgés refusés par l'unité.
+fn interrupts(config: &Page, regs: &Page) {
+    let signal = notification_create().unwrap_or_else(|_| fail(b"(signal)"));
+    let irq = interrupt_create(IRQ_ROOT, 0).unwrap_or_else(|_| fail(b"(interrupt_create)"));
+    check(interrupt_bind(irq, signal, 1).is_ok(), b"(interrupt_bind)");
+    let message = interrupt_msi_message(irq).unwrap_or_else(|_| fail(b"(MSI message)"));
+    let msi = msi_capability(config);
+    set_message(config, msi, message);
+    check(raise(regs, irq, signal, TIMEOUT), b"(no MSI)");
+    if message.0 & REMAPPABLE == 0 {
+        say(b"edu: MSI delivered in compatibility format, interrupts not remapped\n");
+        return;
+    }
+    say(b"edu: MSI delivered through the remapping table\n");
+    for entry in FORGED_ENTRIES {
+        set_message(config, msi, (0xFEE0_0000 | entry << 5 | REMAPPABLE, 0));
+        // Le noyau relève la faute avant le repos de ce cœur.
+        check(
+            !raise(regs, irq, signal, 50_000_000),
+            b"(forged MSI delivered)",
+        );
+    }
+    say(b"edu: forged MSIs refused, entry 250 absent and entry 300 beyond the table\n");
+    set_message(config, msi, message);
+    check(
+        raise(regs, irq, signal, TIMEOUT),
+        b"(no MSI after the forged ones)",
+    );
+    say(b"edu: MSI still delivered after that\n");
 }
 
 #[unsafe(no_mangle)]
@@ -340,6 +433,8 @@ extern "C" fn basalte_main(_: u64) -> ! {
         b"(second block not refused by the quota)",
     );
     say(b"edu: a second 1024-page block refused by its quota\n");
+
+    interrupts(&config, &regs);
 
     // Le périphérique ne fait plus de DMA : maîtrise du bus coupée.
     config.write16(4, command & !0x4);

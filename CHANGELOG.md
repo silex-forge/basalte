@@ -6,6 +6,45 @@
 > variables `SILEX_*` et l'archive `silex-<version>-esp.tar.gz`, devenues
 > `basalte-*`, `BASALTE_*` et `basalte-<version>-esp.tar.gz`.
 
+## 0.21.0 — 2026-12-19 · « Les interruptions passent par l'IOMMU »
+
+Reste de la demande K1 : le remappage des interruptions VT-d. Il ferme
+aussi la limite connue depuis 0.6.13 (les vecteurs 240 à 255, que la
+priorité de tâche ne peut pas retenir).
+
+- **File d'invalidation** (`basalte_iommu::ir::Queue`) : une page de
+  descripteurs, chaque soumission close par une attente que l'unité
+  écrit en mémoire ; descripteur refusé (`IQE`) ou attente sans réponse :
+  unité bloquée. Une file laissée en marche par le micrologiciel est
+  d'abord éteinte. Une fois en marche, toute invalidation (contextes,
+  TLB, entrées d'interruption) passe par elle.
+- **Remappage** : si chaque unité prend en charge la file et le
+  remappage, table d'une page, l'indice d'une entrée est son vecteur ;
+  33 à 239 posés vers le cœur 0, format compatible refusé ; ligne
+  `iommu: interrupts remapped, vectors 33 to 239 only`, sinon
+  `iommu: interrupts not remapped, <raison>`.
+- `interrupt_msi_message` (63) rend alors le message au format
+  remappable qui désigne l'entrée du vecteur (`basalte_apic::msi_remapped`,
+  `Machine::interrupts_remapped`) ; une broche d'IOAPIC est programmée au
+  format remappable (`Line::program_remapped`), et son entrée prend le
+  déclenchement par niveau quand la ligne en est une, rendu au front à sa
+  fin.
+- Fautes : `iommu: blocked interrupt by <bdf> (entry <n>, reason 0x<r>)`
+  (`Fault::interrupt`).
+- **Preuve sous QEMU** (`intel-iommu,intremap=on`,
+  `kernel-irqchip=split`) : scénario `iommu` étendu, `edu` lève un MSI
+  avec le message du noyau, reçu par notification ; deux messages forgés
+  (entrée 250, absente ; entrée 300, au-delà de la table) sont refusés
+  et journalisés, le vrai passe encore. `iommu-none` : le MSI arrive au
+  format compatible. Nouveaux `irq-line-remapped` et
+  `irq-line-level-remapped` : une ligne ISA, sur front et sur niveau, à
+  travers la table. Le refus du format compatible n'est pas prouvé :
+  QEMU le laisse passer.
+- Limites : source non vérifiée, tout vers le cœur 0, identifiant APIC
+  sur 8 bits.
+- README, manuel (référence, développeur, administrateur) et conception à
+  jour.
+
 ## 0.20.0 — 2026-12-19 · « L'heure murale, lue par tous, réglée par un seul »
 
 Demande K4 : la vérification des certificats TLS et le journal ont besoin

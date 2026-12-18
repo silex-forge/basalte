@@ -889,3 +889,29 @@ fn isa_redirection_refuses_inaccessible_pins_and_broadcast() {
     assert!(!line.program(&mut io, 33, 0));
     assert_eq!(io.regs[0x12], 0);
 }
+
+#[test]
+fn a_remapped_message_names_its_entry() {
+    // Format remappable (bit 4), indice 14:0 aux bits 19:5, bit 15 au bit 2.
+    assert_eq!(msi_remapped(0x41), 0xFEE0_0000 | 0x41 << 5 | 1 << 4);
+    assert_eq!(msi_remapped(0x8001), 0xFEE0_0000 | 1 << 5 | 1 << 4 | 1 << 2);
+}
+
+#[test]
+fn a_remapped_redirection_names_the_entry_of_its_vector() {
+    let line = ioapic::Line {
+        controller: 0,
+        pin: 12,
+        level: true,
+        active_low: false,
+    };
+    let mut io = FakeIoApic::new(24);
+    assert!(line.program_remapped(&mut io, 0x93));
+    // Entrée 0x93 aux bits 63:49, format remappable au bit 48 ; le vecteur
+    // reste au mot bas (fin d'interruption des lignes de niveau).
+    assert_eq!(io.regs[0x29], 0x93 << 17 | 1 << 16);
+    assert_eq!(io.regs[0x28], 0x18093);
+    for vector in [31, 255] {
+        assert!(!line.program_remapped(&mut io, vector));
+    }
+}

@@ -7,7 +7,7 @@
 //! que ses décisions. Conception d'ensemble, 4.2 et 4.4.
 
 use basalte_abi::{INIT_INTERRUPT_ROOT, ObjectType, Rights, SYSTEM_STATS_SCHED};
-use basalte_apic::{ioapic::Line, msi_address, msi_data};
+use basalte_apic::{ioapic::Line, msi_address, msi_data, msi_remapped};
 
 use crate::layout::*;
 use crate::{Error, Kernel, Machine, ProcessRef};
@@ -187,8 +187,10 @@ impl<M: Machine> Kernel<M> {
     }
 
     /// `interrupt_msi_message(irq)` (63) → (adresse, donnée). `MANAGE` sur
-    /// un vecteur (une racine : `InvalidArgument`) ; cœur d'identifiant
-    /// APIC au-delà de 255 : `NotSupported`.
+    /// un vecteur (une racine : `InvalidArgument`). Interruptions remappées
+    /// (0.21.0) : format remappable, l'entrée du vecteur, donnée nulle.
+    /// Sinon format compatible ; cœur d'identifiant APIC au-delà de 255 :
+    /// `NotSupported`.
     pub fn sys_interrupt_msi_message(
         &mut self,
         caller: &ProcessRef,
@@ -199,8 +201,12 @@ impl<M: Machine> Kernel<M> {
         if self.kind(cap.object) != 0 {
             return Err(Error::InvalidArgument);
         }
+        let vector = self.r(cap.object + I_VECTOR) as u8;
+        if self.machine.interrupts_remapped() {
+            return Ok((msi_remapped(u16::from(vector)), 0));
+        }
         let address = msi_address(self.apic_id).ok_or(Error::NotSupported)?;
-        Ok((address, msi_data(self.r(cap.object + I_VECTOR) as u8)))
+        Ok((address, msi_data(vector)))
     }
 
     /// `interrupt_bind(irq, notif, bits)` (61) : `RECEIVE` sur un vecteur

@@ -1175,9 +1175,21 @@ numérotation est commune à tous les tableaux de ce type dans ce document.
   mémoire la retire du domaine, TLB invalidé avant que ses pages ne
   resservent. Tout autre accès est refusé par l'unité, écrit au journal par
   le cœur 0, et le système continue. Sans unité, le comportement d'avant,
-  dit au journal. Pas encore : remappage des interruptions, segments PCI
-  autres que 0, portées à travers des ponts, AMD-Vi ; une fonction jamais
-  attachée voit encore toute l'arène.
+  dit au journal. Pas encore : segments PCI autres que 0, portées à
+  travers des ponts, AMD-Vi ; une fonction jamais attachée voit encore
+  toute l'arène.
+- **Interruptions remappées (0.21.0, reste de K1)** : décision : une
+  table statique d'une page, l'indice d'une entrée est son vecteur, les
+  vecteurs 33 à 239 posés vers le cœur 0 au démarrage (front ; une broche
+  de niveau change la sienne quand elle est programmée, et la remet à sa
+  fin) ; format compatible refusé (`CFIS` nul). `interrupt_msi_message`
+  rend le message remappable, une broche d'IOAPIC désigne son entrée de
+  même. Ainsi un périphérique n'atteint jamais 240 à 255 ni un vecteur
+  non posé. Remappage exige la file d'invalidation (le cache des entrées
+  ne s'invalide que par elle) : une fois en marche, toute invalidation
+  passe par elle, chaque soumission close par une attente. Pas de
+  vérification de la source (l'association vecteur-fonction n'est pas
+  connue du noyau) : un périphérique peut lever le vecteur d'un autre.
 - **Blocs DMA à la demande (0.19.0, demande W2)** : l'arène fixe ne
   suffit plus aux files d'une carte réseau. `memory_create_dma(arène,
   pages)` prend un bloc contigu du buddy (1 024 pages au plus, l'ordre

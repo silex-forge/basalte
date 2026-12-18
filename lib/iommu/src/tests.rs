@@ -298,3 +298,13 @@ fn a_blocked_write_is_read_and_cleared() {
     u.fsts = 0;
     assert_eq!(take_faults(&mut u, caps, &mut out), (0, false));
 }
+
+#[test]
+fn an_interrupt_fault_gives_its_entry() {
+    // Raison 0x25 (format compatible refusé), entrée 0x31 aux bits 63:48.
+    let f = Fault::decode(0x31 << 48, BUSY | 0x25 << 32 | 0x18);
+    assert_eq!(f.interrupt(), Some(0x31));
+    assert_eq!(f.source, 0x18);
+    let dma = Fault::decode(0x1000, BUSY | 0x5 << 32);
+    assert_eq!(dma.interrupt(), None);
+}
