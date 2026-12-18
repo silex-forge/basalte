@@ -17,11 +17,12 @@ fn kinds_are_numbered() {
         (Kind::Device, 3),
         (Kind::ReadOnlyRam, 4),
         (Kind::DeviceRoot, 5),
+        (Kind::Pinned, 6),
     ] {
         assert_eq!(k as u64, n);
         assert_eq!(Kind::from_u64(n), Some(k));
     }
-    assert_eq!(Kind::from_u64(6), None);
+    assert_eq!(Kind::from_u64(7), None);
 }
 
 #[test]
@@ -61,6 +62,7 @@ fn write_combining_is_for_device_memory_only() {
         Kind::Anonymous,
         Kind::Window,
         Kind::Arena,
+        Kind::Pinned,
         Kind::ReadOnlyRam,
     ] {
         assert_eq!(cache_for(kind, 0), Ok(Cache::WriteBack), "{kind:?}");

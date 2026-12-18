@@ -248,3 +248,35 @@ fn the_snapshot_sees_frame_words_free_order_and_declared_ranges() {
     n.free_frame(b);
     assert!(m.snapshot() == n.snapshot());
 }
+
+#[test]
+fn the_simulated_machine_gives_aligned_zeroed_blocks_of_free_frames() {
+    use super::FrameSource;
+    let mut m = SimMachine::new(64);
+    // Une trame prise et salie au milieu de la première zone de 16 pages.
+    let mut taken = Vec::new();
+    while let Some(f) = m.alloc_frame() {
+        taken.push(f);
+        if f == super::sim::FIRST_FRAME + 5 * PAGE {
+            break;
+        }
+    }
+    for f in taken {
+        if f != super::sim::FIRST_FRAME + 5 * PAGE {
+            m.write(f, 7);
+            m.free_frame(f);
+        }
+    }
+    let free = m.free_frames();
+    let block = m.alloc_block(4).unwrap();
+    assert_eq!(block % (16 * PAGE), 0);
+    assert_eq!(block, super::sim::FIRST_FRAME + 16 * PAGE);
+    assert_eq!(m.free_frames(), free - 16);
+    for i in 0..16 {
+        assert!(m.is_taken(block + i * PAGE));
+        assert_eq!(m.read(block + i * PAGE), 0);
+    }
+    // Plus de 64 pages : aucun bloc.
+    assert_eq!(m.alloc_block(7), None);
+    assert_eq!(m.free_frames(), free - 16);
+}

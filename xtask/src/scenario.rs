@@ -1021,6 +1021,11 @@ pub const IOMMU_NONE: &str = "iommu: none, DMA not confined";
 /// Ligne du noyau quand la traduction de l'unité de QEMU est en marche.
 pub const IOMMU_ON: &str =
     "iommu: 1 unit, translation on (4 levels), common domain: DMA arena and 0 reserved ranges";
+/// Un bloc DMA de 1 024 pages pris hors de l'arène (0.19.0, W2), attaché
+/// à `edu`, qui écrit dans sa dernière page.
+const DMA_BLOCK_COPIED: &str = "edu: 64 bytes copied into the last page of a 1024-page DMA block";
+/// Un second bloc refusé par le quota du pilote.
+const DMA_BLOCK_REFUSED: &str = "edu: a second 1024-page block refused by its quota";
 /// Le périphérique `edu` de QEMU, sans masque DMA (28 bits par défaut).
 const EDU_DEVICE: &str = "edu,dma_mask=0xffffffffffffffff";
 /// L'IOMMU de QEMU (créée avant tout autre périphérique PCI, qui sinon
@@ -3775,6 +3780,8 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
                         "edu: write outside its window blocked, memory unchanged",
                         "edu: still copying into its window after that",
                         "edu: write into its closed window blocked",
+                        DMA_BLOCK_COPIED,
+                        DMA_BLOCK_REFUSED,
                     ],
                 )
             },
@@ -3792,6 +3799,8 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
                         "edu: 64 bytes copied into its window and back",
                         "edu: write outside its window landed, DMA not confined",
                         "edu: write into its closed window landed, DMA not confined",
+                        DMA_BLOCK_COPIED,
+                        DMA_BLOCK_REFUSED,
                     ],
                 )
             },
@@ -4846,6 +4855,11 @@ mod tests {
         assert!(none.expects.contains(&contains(
             "edu: write outside its window landed, DMA not confined"
         )));
+        // Blocs DMA hors de l'arène (0.19.0, W2), avec et sans IOMMU.
+        for s in [&on, &none] {
+            assert!(s.expects.contains(&contains(DMA_BLOCK_COPIED)));
+            assert!(s.expects.contains(&contains(DMA_BLOCK_REFUSED)));
+        }
         // Un DMA hors de la page qui arrive en mémoire fait échouer `iommu`.
         let out = format!(
             "{IOMMU_ON}\nuser: init entered at 1 ms\nedu: found at 00:03.0, one page of the arena attached\n\

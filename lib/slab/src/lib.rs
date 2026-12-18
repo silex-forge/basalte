@@ -277,6 +277,26 @@ pub mod sim {
             Some(first)
         }
 
+        /// `2^order` trames libres contiguës, alignées sur leur taille, la
+        /// plus basse d'abord, mises à zéro (le bloc du buddy du noyau) ;
+        /// `None` s'il n'y en a pas.
+        pub fn alloc_block(&mut self, order: u32) -> Option<u64> {
+            let count = 1usize << order;
+            let align = (count as u64) * PAGE;
+            let first = (0..self.taken.len())
+                .filter(|&i| (FIRST_FRAME + i as u64 * PAGE).is_multiple_of(align))
+                .find(|&i| {
+                    i + count <= self.taken.len() && !self.taken[i..i + count].contains(&true)
+                })?;
+            let base = FIRST_FRAME + first as u64 * PAGE;
+            let end = base + align;
+            self.free.retain(|&f| f < base || f >= end);
+            self.taken[first..first + count].fill(true);
+            let words = PAGE as usize / 8;
+            self.frames[first * words..(first + count) * words].fill(0);
+            Some(base)
+        }
+
         /// Photographie de l'état visible : contenu de chaque trame prise,
         /// ordre des trames libres, mots des plages déclarées. Deux machines
         /// menées par les mêmes opérations ont la même ; une écriture de

@@ -6,6 +6,39 @@
 > variables `SILEX_*` et l'archive `silex-<version>-esp.tar.gz`, devenues
 > `basalte-*`, `BASALTE_*` et `basalte-<version>-esp.tar.gz`.
 
+## 0.19.0 — 2026-12-19 · « Des blocs DMA à la demande »
+
+Demande W2 du pilote Wi-Fi de Quartz : une file de réception rtw89 prend
+environ 6 Mio, au-delà des 512 pages d'une réclamation et du tiers de
+l'arène fixe de 16 Mio.
+
+- **`memory_create_dma(autorité, pages)` (appel 17)** : un bloc contigu de
+  mémoire vive pris hors de l'arène, aligné sur sa taille et mis à zéro,
+  de 1 à `DMA_BLOCK_PAGES_MAX` (1 024) pages (4 Mio, l'ordre maximal de
+  l'allocateur), arrondies à la puissance de deux supérieure. Autorité :
+  une poignée de l'arène (ou d'une dérivée) avec `DMA` ; quota : le compte
+  de l'appelant, débité du bloc entier et remboursé à sa fin, autant de
+  blocs que ce quota le permet. `QuotaExceeded` au-delà ; `OutOfMemory`
+  sans bloc libre assez grand, rien de pris ni de débité.
+- Nouveau genre `Pinned` (`basalte-memobj`, 6) : droits lecture,
+  écriture, projection, `DUPLICATE`, `TRANSFER`, `DMA`, jamais
+  exécutable ; `memory_physical` et `memory_attach` l'acceptent ;
+  `memory_derive` le refuse. Sa fin le retire de son domaine de l'IOMMU
+  avant de rendre le bloc (TLB vidées de tous les cœurs). Avec l'IOMMU, un
+  bloc n'est atteint que par la fonction à laquelle il est attaché.
+- `Machine::alloc_block` et `free_block` (`basalte-cap`), bloc du buddy
+  dans le noyau ; `SimMachine::alloc_block` (`basalte-slab`) pour les
+  essais : contigu, aligné, quota, refus sans bloc, attache et retrait
+  avant le retour des trames, projection, mort du processus.
+- `basalte_sys::memory_create_dma` ; `DMA_BLOCK_PAGES_MAX` exporté.
+- **Preuve sous QEMU** : le service `iommu-edu` (quota porté à 8 Mio)
+  prend un bloc de 1 024 pages, l'attache à `edu`, qui copie 64 octets
+  dans sa dernière page ; un second bloc est refusé par le quota.
+  Scénarios `iommu` et `iommu-none`, sous KVM et sans KVM.
+- README, CHANGELOG, manuel (référence : appel 17 ; développeur :
+  « Pilotes PCI », scénarios ; administrateur : quota et DMA) et
+  conception à jour.
+
 ## 0.18.0 — 2026-12-18 · « Un périphérique ne touche plus que sa mémoire »
 
 Demandes W1, W3 et W4 du pilote Wi-Fi de Quartz (RTL8851BE) : sans

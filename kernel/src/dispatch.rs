@@ -877,6 +877,7 @@ fn syscall(f: &mut TrapFrame) -> ! {
         }
         Some(Syscall::MemoryPhysical) => k.sys_memory_physical(&caller, f.rdi),
         Some(Syscall::MemoryAttach) => k.sys_memory_attach(&caller, f.rdi, f.rsi).map(|()| 0),
+        Some(Syscall::MemoryCreateDma) => k.sys_memory_create_dma(&caller, f.rdi, f.rsi),
         Some(Syscall::EndpointCreate) => k.sys_endpoint_create(&caller),
         Some(Syscall::IoPortsDerive) => k.sys_ioports_derive(&caller, f.rdi, f.rsi, f.rdx),
         Some(Syscall::LogCreate) => log_create(k, &caller, f.rdi, f.rsi, f.rdx, f.r10),

@@ -5,6 +5,9 @@
 //! atteint : l'écriture au-dehors est refusée (le noyau l'écrit au
 //! journal) et le périphérique continue de servir ; la page fermée, une
 //! écriture là aussi est refusée. Sans IOMMU, la sonde le constate.
+//! Depuis 0.19.0 (demande W2), un bloc DMA de 1 024 pages pris hors de
+//! l'arène est attaché et reçoit une copie dans sa dernière page ; un
+//! second bloc dépasse le quota du manifeste.
 //!
 //! Poignées, dans l'ordre du manifeste : copie des tables (2), racine des
 //! périphériques (3), arène DMA (4).
@@ -15,9 +18,10 @@
 use basalte_acpi::PhysicalMemory;
 use basalte_acpi::enumerate::CopyView;
 use basalte_sys::{
-    ACCESS_READ, ACCESS_WRITE, CACHE_UNCACHED, INIT_SELF, Rights, clock_now, debug_write,
-    handle_close, handle_info, memory_attach, memory_derive, memory_map, memory_physical,
-    memory_unmap, notification_create, process_exit, wait,
+    ACCESS_READ, ACCESS_WRITE, CACHE_UNCACHED, DMA_BLOCK_PAGES_MAX, Error, INIT_SELF, Rights,
+    clock_now, debug_write, handle_close, handle_info, memory_attach, memory_create_dma,
+    memory_derive, memory_map, memory_physical, memory_unmap, notification_create, process_exit,
+    wait,
 };
 
 #[used]
@@ -34,6 +38,10 @@ const BAR_VA: u64 = 66 << 30;
 const WINDOW_VA: u64 = 67 << 30;
 const OUTSIDE_VA: u64 = 68 << 30;
 const VIEW_VA: u64 = 69 << 30;
+const BLOCK_VA: u64 = 70 << 30;
+/// Pages d'un bloc DMA (0.19.0) : au-delà des 512 d'une réclamation de
+/// Quartz, le plus grand bloc permis.
+const BLOCK_PAGES: u64 = DMA_BLOCK_PAGES_MAX;
 
 /// Identité PCI du périphérique `edu` de QEMU (`hw/misc/edu.c`).
 const VENDOR_QEMU: u16 = 0x1234;
@@ -300,6 +308,39 @@ extern "C" fn basalte_main(_: u64) -> ! {
     } else {
         say(b"edu: write into its closed window landed, DMA not confined\n");
     }
+    // Un bloc DMA de 1 024 pages pris hors de l'arène (0.19.0, W2),
+    // attaché à `edu`, qui écrit dans sa dernière page ; un second bloc
+    // dépasse le quota du manifeste (8 Mio).
+    let block = memory_create_dma(ARENA, BLOCK_PAGES).unwrap_or_else(|_| fail(b"(DMA block)"));
+    let base = memory_physical(block).unwrap_or_else(|_| fail(b"(block address)"));
+    check(memory_attach(block, config_h).is_ok(), b"(block attach)");
+    let last = (BLOCK_PAGES - 1) * PAGE;
+    check(
+        memory_map(
+            u64::from(INIT_SELF),
+            block,
+            BLOCK_VA,
+            BLOCK_PAGES - 1,
+            1,
+            ACCESS_READ,
+        )
+        .is_ok(),
+        b"(block map)",
+    );
+    let b = Page { va: BLOCK_VA };
+    check(untouched(&b, 0x100), b"(block not zeroed)");
+    dma(&regs, pause, INTERNAL, base + last + 0x100, DMA_TO_MEMORY);
+    check(
+        (0..BYTES / 8).all(|i| b.read(0x100 + 8 * i) == pattern(i)),
+        b"(copy into the block)",
+    );
+    say(b"edu: 64 bytes copied into the last page of a 1024-page DMA block\n");
+    check(
+        memory_create_dma(ARENA, BLOCK_PAGES) == Err(Error::QuotaExceeded),
+        b"(second block not refused by the quota)",
+    );
+    say(b"edu: a second 1024-page block refused by its quota\n");
+
     // Le périphérique ne fait plus de DMA : maîtrise du bus coupée.
     config.write16(4, command & !0x4);
     process_exit(0)

@@ -3,8 +3,8 @@
 //! d'ensemble, 4.2 (genres, N1, N2) et 4.4.
 
 use basalte_abi::{
-    INIT_ACPI_TABLES, INIT_BOOT_IMAGE, INIT_DEVICE_ROOT, INIT_DMA_ARENA, INIT_FRAMEBUFFER,
-    INIT_KERNEL_LOG, INIT_SMBIOS_TABLES, ObjectType, PROCESS_DYING, Rights,
+    DMA_BLOCK_PAGES_MAX, INIT_ACPI_TABLES, INIT_BOOT_IMAGE, INIT_DEVICE_ROOT, INIT_DMA_ARENA,
+    INIT_FRAMEBUFFER, INIT_KERNEL_LOG, INIT_SMBIOS_TABLES, ObjectType, PROCESS_DYING, Rights,
 };
 use basalte_memobj::{self as memobj, Cache, DEVICE_RIGHTS, DEVICE_ROOT_RIGHTS, Exclusions, Kind};
 
@@ -56,6 +56,57 @@ impl<M: Machine> Kernel<M> {
         self.handle_for(caller, obj, ObjectType::Memory)
     }
 
+    /// `memory_create_dma(autorité, pages)` (17, 0.19.0, demande W2) →
+    /// poignée vers un bloc DMA contigu pris à la demande hors de l'arène.
+    /// `autorité` : une poignée de l'arène ou d'une de ses dérivées avec
+    /// `DMA` (`AccessDenied` sans `DMA`, `InvalidArgument` pour une autre
+    /// mémoire). `pages` de 1 à [`DMA_BLOCK_PAGES_MAX`], arrondies à la
+    /// puissance de deux supérieure : le bloc entier est débité au compte
+    /// de l'appelant (`QuotaExceeded`), qui paie aussi l'objet, et rendu à
+    /// sa fin. Sans bloc libre assez grand : `OutOfMemory`, rien de pris
+    /// ni de débité. Droits : lire, écrire, projeter, dupliquer, donner,
+    /// `DMA` ; jamais exécuter ; pas de dérivée.
+    pub fn sys_memory_create_dma(
+        &mut self,
+        caller: &ProcessRef,
+        authority: u64,
+        pages: u64,
+    ) -> Result<u64, Error> {
+        let caller = self.live(caller)?;
+        let auth = self.find_as(caller, authority, ObjectType::Memory, Rights::DMA)?;
+        if self.mem_kind(self.usable(auth)?.object) != Kind::Arena {
+            return Err(Error::InvalidArgument);
+        }
+        if pages == 0 || pages > DMA_BLOCK_PAGES_MAX {
+            return Err(Error::InvalidArgument);
+        }
+        let order = pages.next_power_of_two().trailing_zeros();
+        let pages = 1u64 << order;
+        self.charge(caller, pages)?;
+        let Some(base) = self.machine.alloc_block(order) else {
+            self.refund(caller, pages);
+            return Err(Error::OutOfMemory);
+        };
+        let obj = match self.new_object(caller, M_SIZE, ObjectType::Memory, Kind::Pinned as u64) {
+            Ok(obj) => obj,
+            Err(e) => {
+                self.machine.free_block(base, order);
+                self.refund(caller, pages);
+                return Err(e);
+            }
+        };
+        self.w(obj + M_PAGES, pages);
+        self.w(obj + M_BASE, base);
+        self.w(obj + M_CACHE, Cache::WriteBack as u64);
+        let rights = Rights::READ
+            | Rights::WRITE
+            | Rights::MAP
+            | Rights::DUPLICATE
+            | Rights::TRANSFER
+            | Rights::DMA;
+        self.insert_new(caller, obj, rights)
+    }
+
     /// Adresse physique de la plage `[start, start + pages)` d'une mémoire
     /// de périphérique, si elle ne touche aucune exclusion (`AccessDenied`
     /// sinon). Seul lieu de ce contrôle : toute dérivation d'un `Device` ou
@@ -96,6 +147,10 @@ impl<M: Machine> Kernel<M> {
         let cap = self.usable(cap)?;
         let src = cap.object;
         let kind = self.mem_kind(src);
+        if kind == Kind::Pinned {
+            // Un bloc DMA ne se découpe pas : il se donne entier.
+            return Err(Error::InvalidArgument);
+        }
         let rights = if kind == Kind::DeviceRoot {
             device_root_rights(cap.rights, rights)?
         } else {
@@ -115,6 +170,7 @@ impl<M: Machine> Kernel<M> {
                 (Kind::Device, start, None)
             }
             Kind::Arena | Kind::ReadOnlyRam => (kind, self.r(src + M_BASE) + offset * PAGE, None),
+            Kind::Pinned => return Err(Error::InvalidArgument),
         };
         if let Some(src) = held {
             return self.new_window(caller, src, offset, pages, rights);
@@ -171,18 +227,19 @@ impl<M: Machine> Kernel<M> {
     }
 
     /// `memory_physical(h)` (15) → adresse physique de base. `DMA` exigé :
-    /// seule l'arène et ses dérivées le portent.
+    /// seuls l'arène, ses dérivées et les blocs DMA le portent.
     pub fn sys_memory_physical(&mut self, caller: &ProcessRef, h: u64) -> Result<u64, Error> {
         let caller = self.live(caller)?;
         let cap = self.find_as(caller, h, ObjectType::Memory, Rights::DMA)?;
         match self.mem_kind(cap.object) {
-            Kind::Arena => Ok(self.r(cap.object + M_BASE)),
+            Kind::Arena | Kind::Pinned => Ok(self.r(cap.object + M_BASE)),
             _ => Err(Error::AccessDenied),
         }
     }
 
     /// `memory_attach(mémoire, périphérique)` (16, 0.18.0) : ouvre la
-    /// mémoire DMA `mem` (`DMA` exigé : l'arène et ses dérivées) à la seule
+    /// mémoire DMA `mem` (`DMA` exigé : l'arène, ses dérivées, un bloc DMA
+    /// depuis 0.19.0) à la seule
     /// fonction PCI dont `device` est la page de configuration (`WRITE`
     /// exigé ; une mémoire de périphérique d'une page, `InvalidArgument`
     /// sinon), dans son domaine de l'IOMMU ([`Machine::dma_attach`]). Une
@@ -198,7 +255,7 @@ impl<M: Machine> Kernel<M> {
         let m = self.find_as(caller, mem, ObjectType::Memory, Rights::DMA)?;
         let d = self.find_as(caller, device, ObjectType::Memory, Rights::WRITE)?;
         let (m, d) = (self.usable(m)?.object, self.usable(d)?.object);
-        if self.mem_kind(m) != Kind::Arena
+        if !matches!(self.mem_kind(m), Kind::Arena | Kind::Pinned)
             || self.mem_kind(d) != Kind::Device
             || self.r(d + M_PAGES) != 1
         {
@@ -382,6 +439,21 @@ impl<M: Machine> Kernel<M> {
                     let (base, pages) = (self.r(obj + M_BASE), self.r(obj + M_PAGES));
                     self.machine.dma_detach(id, base, pages);
                 }
+            }
+            Kind::Pinned => {
+                // Retiré de son domaine, puis rendu à l'allocateur et au
+                // compte de son créateur, après son enregistrement (le
+                // remboursement peut finir un processus démonté).
+                let (base, pages) = (self.r(obj + M_BASE), self.r(obj + M_PAGES));
+                let id = self.r(obj + M_ATTACHED);
+                if id != 0 {
+                    self.machine.dma_detach(id, base, pages);
+                }
+                self.machine.free_block(base, pages.trailing_zeros());
+                let owner = self.r(obj + OWNER);
+                self.free_record(obj);
+                self.refund(owner, pages);
+                return;
             }
             Kind::Device | Kind::DeviceRoot | Kind::ReadOnlyRam => {}
         }

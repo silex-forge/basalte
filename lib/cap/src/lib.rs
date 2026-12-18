@@ -162,6 +162,16 @@ pub trait Machine: PhysMem + FrameSource + IndexClamp {
     /// finies avant le retour (avant que les pages ne resservent).
     fn dma_detach(&mut self, id: u64, base: u64, pages: u64);
 
+    /// `2^order` trames contiguës (`order` ≤ 10), alignées sur leur
+    /// taille et mises à zéro, pour un bloc DMA (0.19.0) ; `None` sans bloc
+    /// libre assez grand.
+    fn alloc_block(&mut self, order: u32) -> Option<u64>;
+
+    /// Rend un bloc pris par [`Machine::alloc_block`], sorti de tout
+    /// domaine de l'IOMMU et de toute projection : aucun cœur n'en garde
+    /// de traduction avant qu'il ne resserve.
+    fn free_block(&mut self, base: u64, order: u32);
+
     /// Met à zéro la trame `frame` (4 Kio). Par défaut mot à mot ; le
     /// noyau le fait d'un bloc.
     fn zero_frame(&mut self, frame: u64) {

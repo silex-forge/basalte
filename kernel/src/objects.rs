@@ -176,6 +176,18 @@ impl Machine for KernelMachine {
         frames::free(PhysAddr::new(first), 1);
     }
 
+    fn alloc_block(&mut self, order: u32) -> Option<u64> {
+        // Bloc du buddy, mis à zéro, aligné sur sa taille (0.19.0).
+        frames::alloc_zeroed(order as usize).map(|f| f.as_u64())
+    }
+
+    fn free_block(&mut self, base: u64, order: u32) {
+        // Plus aucune projection ne l'atteint : aucun cœur n'en garde de
+        // traduction avant qu'il ne resserve.
+        crate::smp::tlb_complete();
+        frames::free(PhysAddr::new(base), order as usize);
+    }
+
     fn zero_frame(&mut self, frame: u64) {
         // Une page de l'arène passe à un autre détenteur : aucun cœur ne
         // garde de traduction de l'ancien (0.16.0).

@@ -1178,6 +1178,17 @@ numérotation est commune à tous les tableaux de ce type dans ce document.
   dit au journal. Pas encore : remappage des interruptions, segments PCI
   autres que 0, portées à travers des ponts, AMD-Vi ; une fonction jamais
   attachée voit encore toute l'arène.
+- **Blocs DMA à la demande (0.19.0, demande W2)** : l'arène fixe ne
+  suffit plus aux files d'une carte réseau. `memory_create_dma(arène,
+  pages)` prend un bloc contigu du buddy (1 024 pages au plus, l'ordre
+  maximal de l'allocateur), genre `Pinned` : l'arène avec `DMA` est
+  l'autorité, le compte de l'appelant le quota (le bloc entier, arrondi à
+  la puissance de deux, y est débité). Décision : pas de quota DMA à part
+  ni de pages dispersées dans un même objet ; le quota du processus borne
+  déjà toute sa mémoire, et un bloc contigu garde `memory_physical` et
+  `memory_attach` tels quels. Un bloc ne se dérive pas (aucune vie
+  partagée à suivre) ; avec l'IOMMU il n'est visible que de la fonction à
+  laquelle il est attaché.
 
 ### 4.7 Qualité
 

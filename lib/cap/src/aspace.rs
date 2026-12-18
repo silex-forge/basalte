@@ -389,7 +389,9 @@ impl<M: Machine> Kernel<M> {
             Kind::Anonymous | Kind::Window => self.back_frame(mem, index),
             Kind::Device => self.device_range(self.r(mem + M_BASE) + index * PAGE, 1),
             Kind::DeviceRoot => Err(Error::AccessDenied),
-            Kind::Arena | Kind::ReadOnlyRam => Ok(self.r(mem + M_BASE) + index * PAGE),
+            Kind::Arena | Kind::ReadOnlyRam | Kind::Pinned => {
+                Ok(self.r(mem + M_BASE) + index * PAGE)
+            }
         }
     }
 

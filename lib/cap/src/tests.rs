@@ -212,6 +212,15 @@ impl Machine for TestMachine {
             self.sim.free_frame(frame);
         }
     }
+    fn alloc_block(&mut self, order: u32) -> Option<u64> {
+        self.sim.alloc_block(order)
+    }
+    fn free_block(&mut self, base: u64, order: u32) {
+        for i in 0..1u64 << order {
+            self.events.push(Event::Free(base + i * PAGE));
+            self.sim.free_frame(base + i * PAGE);
+        }
+    }
 }
 
 /// Adresse d'un processus, pour lire ses champs dans les tests.
@@ -7298,6 +7307,7 @@ fn interleave_seeds(seeds: &[u64], steps: usize, crowd: bool) -> Exercised {
 
 mod attach;
 mod clock;
+mod dma;
 mod fastpath;
 mod interrupts;
 mod ioports;

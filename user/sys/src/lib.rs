@@ -34,14 +34,14 @@ use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 pub use basalte_abi::{
     ABI_REVISION, ACCESS_EXECUTE, ACCESS_READ, ACCESS_WRITE, BUFFER_ACCEPT, CACHE_UNCACHED,
     CACHE_WRITE_COMBINING, CAUSE_EXITED, CAUSE_FAULT, CAUSE_KILLED, CLOCK_INVARIANT, CLOCK_PAGE,
-    CLOCK_TSC, CLOCK_WORDS, DUPLICATE_SET_TAG, EXIT_FAILURE, EXIT_KILLED, EXIT_PANIC, Error,
-    FUTEX_AGAIN, FUTEX_STEP, INFO_NOTIFICATION, INIT_ACPI_TABLES, INIT_BOOT_IMAGE,
-    INIT_DEVICE_ROOT, INIT_DMA_ARENA, INIT_FRAMEBUFFER, INIT_INTERRUPT_ROOT, INIT_IOPORTS_ROOT,
-    INIT_KERNEL_LOG, INIT_LOG_ROOT, INIT_POWER, INIT_SELF, INIT_SMBIOS_TABLES, LOG_BURST_BYTES,
-    LOG_BYTES_PER_SECOND, LOG_LINE_COST, LOG_LINE_MAX, LOG_NAME_MAX, LOG_RATE_MAX, MAX_MAP_PAGES,
-    ObjectType, POWER_OFF, POWER_REBOOT, PROCESS_CREATED, PROCESS_DEAD, PROCESS_DYING,
-    PROCESS_RUNNING, PROCESS_SUPERVISOR, Rights, SERVER_TAG, Syscall, THREAD_SPEC_VERSION,
-    ThreadSpec, USER_END, info_word, message_info,
+    CLOCK_TSC, CLOCK_WORDS, DMA_BLOCK_PAGES_MAX, DUPLICATE_SET_TAG, EXIT_FAILURE, EXIT_KILLED,
+    EXIT_PANIC, Error, FUTEX_AGAIN, FUTEX_STEP, INFO_NOTIFICATION, INIT_ACPI_TABLES,
+    INIT_BOOT_IMAGE, INIT_DEVICE_ROOT, INIT_DMA_ARENA, INIT_FRAMEBUFFER, INIT_INTERRUPT_ROOT,
+    INIT_IOPORTS_ROOT, INIT_KERNEL_LOG, INIT_LOG_ROOT, INIT_POWER, INIT_SELF, INIT_SMBIOS_TABLES,
+    LOG_BURST_BYTES, LOG_BYTES_PER_SECOND, LOG_LINE_COST, LOG_LINE_MAX, LOG_NAME_MAX, LOG_RATE_MAX,
+    MAX_MAP_PAGES, ObjectType, POWER_OFF, POWER_REBOOT, PROCESS_CREATED, PROCESS_DEAD,
+    PROCESS_DYING, PROCESS_RUNNING, PROCESS_SUPERVISOR, Rights, SERVER_TAG, Syscall,
+    THREAD_SPEC_VERSION, ThreadSpec, USER_END, info_word, message_info,
 };
 
 #[cfg(not(feature = "rustc-dep-of-std"))]
@@ -605,6 +605,15 @@ pub fn memory_attach(h: u64, device: u64) -> Result<(), Error> {
     syscall(Syscall::MemoryAttach, [h, device, 0, 0, 0, 0])
         .result()
         .map(|_| ())
+}
+
+/// `memory_create_dma(autorité, pages)` (0.19.0) → poignée vers un bloc
+/// DMA contigu, aligné et mis à zéro, pris hors de l'arène : `autorité`
+/// est une poignée de l'arène avec `DMA` ; `pages` de 1 à
+/// `DMA_BLOCK_PAGES_MAX`, arrondies à la puissance de deux supérieure et
+/// débitées au compte de l'appelant.
+pub fn memory_create_dma(authority: u64, pages: u64) -> Result<u64, Error> {
+    syscall(Syscall::MemoryCreateDma, [authority, pages, 0, 0, 0, 0]).result()
 }
 
 /// `endpoint_create()` → poignée.

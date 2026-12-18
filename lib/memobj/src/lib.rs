@@ -37,6 +37,10 @@ pub enum Kind {
     /// exclusions. Elle ne se projette jamais ; elle ne sert qu'à dériver
     /// des `Device` (voir [`DEVICE_ROOT_RIGHTS`]).
     DeviceRoot = 5,
+    /// Bloc DMA contigu pris à la demande hors de l'arène
+    /// (`memory_create_dma`, 0.19.0) : débité au compte de son créateur,
+    /// rendu à sa fin ; ne se dérive pas.
+    Pinned = 6,
 }
 
 /// Droits de la poignée de la racine des périphériques : dériver et
@@ -50,7 +54,7 @@ pub const DEVICE_ROOT_RIGHTS: Rights = Rights::DUPLICATE
 /// Droits que peut recevoir une dérivée de la racine des périphériques :
 /// une plage sûre (contrôlée contre les exclusions) se lit, s'écrit et se
 /// projette ; jamais `EXECUTE` (un registre n'est pas du code), jamais
-/// `DMA` (réservé à l'arène).
+/// `DMA` (réservé à l'arène et aux blocs DMA).
 pub const DEVICE_RIGHTS: Rights = Rights::READ
     .union(Rights::WRITE)
     .union(Rights::MAP)
@@ -66,6 +70,7 @@ impl Kind {
             3 => Self::Device,
             4 => Self::ReadOnlyRam,
             5 => Self::DeviceRoot,
+            6 => Self::Pinned,
             _ => return None,
         })
     }

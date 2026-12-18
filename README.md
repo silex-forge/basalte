@@ -22,7 +22,7 @@ bureau, réseau) sont décrites dans le dépôt Silex, `docs/design/`. Le
 système démarré reste nommé Silex : menu de démarrage, dossier `\silex\`
 de la partition EFI, bannière du noyau sur le port série.
 
-**État : 0.18.0 — supervision, premiers pilotes, fils sur tous les cœurs, image partagée en lecture seule, DMA confiné par l'IOMMU.** Le noyau démarre sous UEFI,
+**État : 0.19.0 — supervision, premiers pilotes, fils sur tous les cœurs, image partagée en lecture seule, DMA confiné par l'IOMMU, blocs DMA à la demande.** Le noyau démarre sous UEFI,
 isole les processus, borne leurs ressources et livre messages, capacités
 et interruptions. Le premier processus, `init`, lit un manifeste compilé,
 lance les services et les surveille. Un service peut tomber puis repartir
@@ -312,6 +312,16 @@ faudra le remappage des interruptions (IOMMU), prévu avec les pilotes.
   `iommu-none`. Micrologiciel (W3) : une entrée `--data` de l'image,
   donnée seule au pilote ; remise à zéro (W4) : jamais faite par le noyau
   (manuel du développeur, « Pilotes PCI »).
+- **Blocs DMA à la demande** (0.19.0, demande W2) :
+  `memory_create_dma(arène, pages)` (appel 17) prend hors de l'arène un
+  bloc contigu, aligné sur sa taille et mis à zéro, jusqu'à
+  `DMA_BLOCK_PAGES_MAX` (1 024 pages, 4 Mio), autant de fois que le quota
+  du pilote le permet : le bloc, arrondi à la puissance de deux, est
+  débité à son compte et rendu à sa fin. La poignée de l'arène avec
+  `DMA` sert d'autorité ; le bloc s'attache comme une mémoire de l'arène
+  (`memory_attach`) et, avec l'IOMMU, n'est atteint par le périphérique
+  qu'attaché. Scénarios `iommu` et `iommu-none` : un bloc de 1 024 pages
+  reçoit une copie dans sa dernière page, un second dépasse le quota.
 - **Pile de démarrage indépendante du compilateur** (0.17.2) : `Kernel`
   construit en place dans son emplacement statique ; le cœur 0 quitte tôt
   la pile du chargeur (64 Kio) pour la sienne, 256 Kio sous une page de
@@ -403,7 +413,7 @@ boot: mapping memory
 boot: memory map: 119 entries, 6 RAM ranges (limit 256)
 boot: measuring the clock
 boot: leaving the firmware, starting the kernel
-silex 0.18.0
+silex 0.19.0
 kernel: development (debug system calls present)
 start: handoff marks: 7 of 7 visible
 screen: 1280x800, 106 columns by 50 rows, kernel lines until a service maps it (buffer at 0x80000000)
@@ -633,6 +643,10 @@ les pilotes de Quartz et précède le 1.8 dans l'ordre de réalisation. Les ajou
   portées d'un seul pas (un périphérique derrière un pont n'est pas
   nommé), aucun remappage des interruptions ; une fonction jamais
   attachée voit toute l'arène DMA ; jamais essayé sur machine réelle.
+- Blocs DMA (0.19.0) : 4 Mio contigus au plus par bloc, arrondis à la
+  puissance de deux (trois pages en coûtent quatre) ; un bloc ne se
+  dérive pas et se projette par tranches de 512 pages ; la mémoire
+  fragmentée peut refuser un grand bloc (`OutOfMemory`) sous le quota.
 - Mémoire prêtée par un processus mort (0.10.2) : sa part de quota ne
   revient au superviseur qu'une fois l'emprunteur dessaisi (poignée
   fermée, projection retirée). Un emprunteur qui garde la poignée sans

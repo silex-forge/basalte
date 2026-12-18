@@ -167,6 +167,7 @@ syscalls! {
     MemoryProtect = 14, "memory_protect", false;
     MemoryPhysical = 15, "memory_physical", false;
     MemoryAttach = 16, "memory_attach", false;
+    MemoryCreateDma = 17, "memory_create_dma", false;
     ProcessCreate = 20, "process_create", false;
     ProcessGrant = 21, "process_grant", false;
     ProcessStart = 22, "process_start", false;
@@ -469,6 +470,11 @@ pub const ACCESS_EXECUTE: u64 = 4;
 /// mémoire de périphérique.
 pub const CACHE_UNCACHED: u64 = 0;
 pub const CACHE_WRITE_COMBINING: u64 = 1;
+
+/// Pages d'un bloc de `memory_create_dma` (0.19.0) au plus : 4 Mio, le
+/// plus grand bloc contigu de l'allocateur de trames. Une demande est
+/// arrondie à la puissance de deux supérieure, débitée telle quelle.
+pub const DMA_BLOCK_PAGES_MAX: u64 = 1024;
 
 /// Bandes de priorité (N16) : 0 réservée à `init` et à ce qu'il y place.
 pub const BAND_KERNEL: u64 = 0;
