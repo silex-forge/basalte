@@ -597,6 +597,16 @@ pub fn memory_physical(h: u64) -> Result<u64, Error> {
     syscall(Syscall::MemoryPhysical, [h, 0, 0, 0, 0, 0]).result()
 }
 
+/// `memory_attach(mémoire, périphérique)` (0.18.0) : ouvre la mémoire DMA
+/// `h` (droit `DMA`) à la seule fonction PCI dont `device` est la page de
+/// configuration (droit `WRITE`), dans son domaine de l'IOMMU ; sa fin
+/// l'en retire. Sans IOMMU : réussit sans effet.
+pub fn memory_attach(h: u64, device: u64) -> Result<(), Error> {
+    syscall(Syscall::MemoryAttach, [h, device, 0, 0, 0, 0])
+        .result()
+        .map(|_| ())
+}
+
 /// `endpoint_create()` → poignée.
 pub fn endpoint_create() -> Result<u64, Error> {
     syscall(Syscall::EndpointCreate, [0; 6]).result()

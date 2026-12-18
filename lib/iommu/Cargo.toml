@@ -1,0 +1,19 @@
+[package]
+name = "basalte-iommu"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "Remappage DMA Intel VT-d du noyau Basalte, sans accès au matériel : registres, tables des contextes, tables des domaines, fautes (no_std)"
+publish = false
+
+[dependencies]
+# Mémoire vue par mots et trames.
+basalte-slab = { path = "../slab" }
+
+[dev-dependencies]
+basalte-slab = { path = "../slab", features = ["sim"] }
+
+[lints]
+workspace = true

@@ -1,0 +1,300 @@
+use std::vec::Vec;
+
+use super::*;
+use basalte_slab::sim::SimMachine;
+
+/// Unité simulée : `GSTS` suit `GCMD` (commandes d'un coup retombées),
+/// `CCMD` et la TLB finissent aussitôt, sauf `stuck`.
+struct Unit {
+    cap: u64,
+    ecap: u64,
+    gsts: u32,
+    fectl: u32,
+    rtaddr: u64,
+    fsts: u32,
+    records: [(u64, u64); 4],
+    writes: Vec<(u64, u64)>,
+    stuck: Option<u64>,
+    invalidations: Vec<u64>,
+}
+
+/// `CAP` de QEMU (intel-iommu, aw-bits=48) : SAGAW 3 et 4 niveaux,
+/// MGAW 48, ND 2 (256 domaines), FRO 0x22 (× 16 = 0x220), NFR 0 (un
+/// registre) ; `ECAP` : IRO 0x20 (TLB à 0x208).
+const QEMU_CAP: u64 = (0x22 << 24) | (0x2F << 16) | (0b110 << 8) | 2;
+const QEMU_ECAP: u64 = 0x20 << 8;
+
+impl Unit {
+    fn new(cap: u64, ecap: u64) -> Self {
+        Self {
+            cap,
+            ecap,
+            gsts: 0,
+            fectl: 0,
+            rtaddr: 0,
+            fsts: 0,
+            records: [(0, 0); 4],
+            writes: Vec::new(),
+            stuck: None,
+            invalidations: Vec::new(),
+        }
+    }
+
+    fn qemu() -> Self {
+        Self::new(QEMU_CAP, QEMU_ECAP)
+    }
+
+    fn iotlb(&self) -> u64 {
+        ((self.ecap >> 8) & 0x3FF) * 16 + 8
+    }
+
+    fn record_at(&self, offset: u64) -> Option<(usize, bool)> {
+        let first = ((self.cap >> 24) & 0x3FF) * 16;
+        let i = offset.checked_sub(first)? / 16;
+        ((i as usize) < self.records.len()).then_some((i as usize, offset % 16 == 8))
+    }
+}
+
+impl Registers for Unit {
+    fn read32(&mut self, offset: u64) -> u32 {
+        match offset {
+            reg::GSTS => self.gsts,
+            reg::FSTS => self.fsts,
+            reg::FECTL => self.fectl,
+            _ => panic!("lecture 32 bits à {offset:#x}"),
+        }
+    }
+    fn write32(&mut self, offset: u64, value: u32) {
+        self.writes.push((offset, u64::from(value)));
+        match offset {
+            reg::GCMD => {
+                // Une commande d'un coup recopiée de `GSTS` serait un défaut.
+                assert_eq!(value & self.gsts & ONE_SHOT, 0);
+                if Some(reg::GCMD) == self.stuck {
+                    return;
+                }
+                let persistent = value & !(ROOT_POINTER | WRITE_BUFFER);
+                self.gsts = persistent | (value & ROOT_POINTER);
+            }
+            reg::FSTS => self.fsts &= !(value & 1),
+            reg::FECTL => self.fectl = value,
+            _ => panic!("écriture 32 bits à {offset:#x}"),
+        }
+    }
+    fn read64(&mut self, offset: u64) -> u64 {
+        match offset {
+            reg::CAP => self.cap,
+            reg::ECAP => self.ecap,
+            reg::CCMD => 0,
+            o if o == self.iotlb() => {
+                if self.stuck == Some(o) {
+                    BUSY
+                } else {
+                    0
+                }
+            }
+            o => match self.record_at(o) {
+                Some((i, true)) => self.records[i].1,
+                Some((i, false)) => self.records[i].0,
+                None => panic!("lecture 64 bits à {o:#x}"),
+            },
+        }
+    }
+    fn write64(&mut self, offset: u64, value: u64) {
+        self.writes.push((offset, value));
+        match offset {
+            reg::RTADDR => self.rtaddr = value,
+            reg::CCMD => self.invalidations.push(value),
+            o if o == self.iotlb() => self.invalidations.push(value),
+            o => match self.record_at(o) {
+                Some((i, true)) => {
+                    if value & BUSY != 0 {
+                        self.records[i].1 &= !BUSY;
+                    }
+                }
+                _ => panic!("écriture 64 bits à {o:#x}"),
+            },
+        }
+    }
+}
+
+/// Tables simulées : les vidages notés.
+struct Sim {
+    machine: SimMachine,
+    flushed: Vec<u64>,
+}
+
+impl PhysMem for Sim {
+    fn read(&self, addr: u64) -> u64 {
+        self.machine.read(addr)
+    }
+    fn write(&mut self, addr: u64, value: u64) {
+        self.machine.write(addr, value)
+    }
+}
+
+impl FrameSource for Sim {
+    fn alloc_frame(&mut self) -> Option<u64> {
+        self.machine.alloc_frame()
+    }
+    fn free_frame(&mut self, frame: u64) {
+        self.machine.free_frame(frame)
+    }
+}
+
+impl Tables for Sim {
+    fn flush(&mut self, addr: u64) {
+        self.flushed.push(addr);
+    }
+}
+
+fn sim(frames: usize) -> Sim {
+    Sim {
+        machine: SimMachine::new(frames),
+        flushed: Vec::new(),
+    }
+}
+
+#[test]
+fn the_capabilities_of_qemu_are_read() {
+    let caps = Capabilities::read(&mut Unit::qemu());
+    assert!(caps.supports(3) && caps.supports(4) && !caps.supports(5) && !caps.supports(2));
+    assert_eq!(caps.width(), 48);
+    assert_eq!(caps.domains(), 256);
+    assert_eq!(caps.fault_records(), (0x220, 1));
+    assert_eq!(caps.iotlb(), 0x208);
+    assert!(!caps.needs_write_flush());
+}
+
+#[test]
+fn levels_are_those_every_unit_supports() {
+    let four = Capabilities::read(&mut Unit::qemu());
+    let three = Capabilities {
+        cap: 0b010 << 8,
+        ecap: 0,
+    };
+    let none = Capabilities { cap: 0, ecap: 0 };
+    assert_eq!(common_levels([four].into_iter()), Some(4));
+    assert_eq!(common_levels([four, three].into_iter()), Some(3));
+    assert_eq!(common_levels([four, none].into_iter()), None);
+}
+
+#[test]
+fn entries_point_to_their_tables() {
+    assert_eq!(root_entry(0x5000), (0x5001, 0));
+    // 4 niveaux : AW = 2 ; domaine 7 aux bits 23:8.
+    assert_eq!(context_entry(0x9000, 4, 7), (0x9001, 2 | 7 << 8));
+    assert_eq!(context_entry(0x9000, 3, 1), (0x9001, 1 | 1 << 8));
+}
+
+#[test]
+fn a_mapped_page_translates_and_nothing_else_does() {
+    let mut t = sim(16);
+    let root = t.alloc_frame().unwrap();
+    let iova = 0x1234_5000;
+    map(&mut t, root, 4, iova, 0x7777_7000).unwrap();
+    assert_eq!(translate(&t, root, 4, iova + 0x10), Some(0x7777_7010));
+    assert_eq!(translate(&t, root, 4, iova + PAGE), None);
+    assert_eq!(translate(&t, root, 4, iova - PAGE), None);
+    // Trois tables prises sous la racine, chaque mot écrit vidé.
+    assert_eq!(t.machine.free_frames(), 16 - 4);
+    assert_eq!(t.flushed.len(), 4);
+    // La page voisine réemploie les tables.
+    map(&mut t, root, 4, iova + PAGE, 0x7777_8000).unwrap();
+    assert_eq!(t.machine.free_frames(), 16 - 4);
+    unmap(&mut t, root, 4, iova);
+    assert_eq!(translate(&t, root, 4, iova), None);
+    assert_eq!(translate(&t, root, 4, iova + PAGE), Some(0x7777_8000));
+    // Retirer une page jamais ouverte ne change rien.
+    unmap(&mut t, root, 4, 0x8000_0000);
+    assert_eq!(translate(&t, root, 4, iova + PAGE), Some(0x7777_8000));
+}
+
+#[test]
+fn three_levels_cover_39_bits_only() {
+    let mut t = sim(8);
+    let root = t.alloc_frame().unwrap();
+    assert_eq!(
+        map(&mut t, root, 3, 1 << 39, 0x1000),
+        Err(MapError::TooWide)
+    );
+    map(&mut t, root, 3, (1 << 39) - PAGE, 0x1000).unwrap();
+    assert_eq!(translate(&t, root, 3, (1 << 39) - PAGE), Some(0x1000));
+    assert_eq!(translate(&t, root, 4, 1 << 48), None);
+}
+
+#[test]
+fn without_frames_nothing_is_opened() {
+    let mut t = sim(2);
+    let root = t.alloc_frame().unwrap();
+    assert_eq!(map(&mut t, root, 4, 0x1000, 0x2000), Err(MapError::NoFrame));
+    assert_eq!(translate(&t, root, 4, 0x1000), None);
+}
+
+#[test]
+fn enabling_sets_the_root_table_then_invalidates_then_translates() {
+    let mut u = Unit::qemu();
+    let caps = Capabilities::read(&mut u);
+    enable(&mut u, caps, 0x8000).unwrap();
+    assert!(enabled(&mut u));
+    assert_eq!(u.rtaddr, 0x8000);
+    assert_ne!(u.fectl & FAULT_INTERRUPT_MASKED, 0);
+    // Ordre : table, pointeur posé, contextes, TLB, traduction.
+    let order: Vec<u64> = u.writes.iter().map(|w| w.0).collect();
+    let at = |o: u64| order.iter().position(|&x| x == o).unwrap();
+    assert!(at(reg::RTADDR) < at(reg::GCMD));
+    assert!(at(reg::GCMD) < at(reg::CCMD) && at(reg::CCMD) < at(0x208));
+    assert_eq!(
+        u.writes.last().unwrap(),
+        &(reg::GCMD, u64::from(TRANSLATION))
+    );
+    assert_eq!(u.invalidations, [CONTEXT_GLOBAL, IOTLB_GLOBAL]);
+}
+
+#[test]
+fn a_unit_that_never_answers_is_reported_stuck() {
+    let mut u = Unit::qemu();
+    u.stuck = Some(reg::GCMD);
+    let caps = Capabilities::read(&mut u);
+    assert_eq!(
+        enable(&mut u, caps, 0x8000),
+        Err(Stuck("root table pointer"))
+    );
+    let mut u = Unit::qemu();
+    u.stuck = Some(0x208);
+    assert_eq!(
+        invalidate_iotlb(&mut u, caps),
+        Err(Stuck("IOTLB invalidation"))
+    );
+}
+
+#[test]
+fn a_blocked_write_is_read_and_cleared() {
+    let mut u = Unit::qemu();
+    let caps = Capabilities::read(&mut u);
+    // Écriture de 00:03.0 à 0x1235000, raison 5 ; registre 0, faute en
+    // attente.
+    u.records[0] = (0x0123_5000, BUSY | 5 << 32 | 0x18);
+    u.fsts = FAULT_PENDING;
+    let mut out = [Fault::default(); 4];
+    assert_eq!(take_faults(&mut u, caps, &mut out), (1, false));
+    assert_eq!(
+        out[0],
+        Fault {
+            source: 0x18,
+            address: 0x0123_5000,
+            write: true,
+            reason: 5
+        }
+    );
+    assert_eq!(u.records[0].1 & BUSY, 0);
+    // Une lecture (bit 62), et des fautes perdues.
+    u.records[0] = (0x4000, BUSY | 1 << 62 | 6 << 32 | 0x10);
+    u.fsts = FAULT_PENDING | FAULT_OVERFLOW;
+    assert_eq!(take_faults(&mut u, caps, &mut out), (1, true));
+    assert!(!out[0].write);
+    assert_eq!(u.fsts & FAULT_OVERFLOW, 0);
+    // Rien d'enregistré : rien de lu.
+    u.fsts = 0;
+    assert_eq!(take_faults(&mut u, caps, &mut out), (0, false));
+}

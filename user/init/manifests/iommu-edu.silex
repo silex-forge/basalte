@@ -1,0 +1,13 @@
+# Scénarios `iommu` et `iommu-none` (0.18.0) : un pilote d'essai fait
+# faire au périphérique `edu` de QEMU un DMA dans sa mémoire attachée,
+# puis hors d'elle.
+[system]
+reserve = 1M
+
+[iommu-edu]
+source = boot:iommu-edu
+caps = [acpi, device-root, dma]
+quota = 1M
+priority = service
+restart = never
+role = check

@@ -105,6 +105,11 @@ pub enum AcpiError {
     /// début de la table) : dernier bus avant le premier, ou base non
     /// alignée sur 1 Mio.
     BadMcfgEntry { offset: u64 },
+    /// Structure de la DMAR invalide à `offset` (depuis le début de la
+    /// table) : longueur hors de la table ou sous ses champs, registres
+    /// d'une unité non alignés, plage réservée vide ou non alignée,
+    /// portée de longueur fausse.
+    BadDmarEntry { offset: u64 },
 }
 
 impl fmt::Display for AcpiError {
@@ -127,6 +132,7 @@ impl fmt::Display for AcpiError {
             Self::NoMadt => f.write_str("no MADT"),
             Self::BadMadtEntry { offset } => write!(f, "bad MADT entry at offset {offset}"),
             Self::BadMcfgEntry { offset } => write!(f, "bad MCFG entry at offset {offset}"),
+            Self::BadDmarEntry { offset } => write!(f, "bad DMAR entry at offset {offset}"),
         }
     }
 }
@@ -299,6 +305,10 @@ pub struct AcpiTables {
     /// Ce qu'il faut pour éteindre la machine (état S5), ou pourquoi elle
     /// ne peut pas l'être par l'ACPI (0.7.14).
     pub power_off: Result<power::PowerOff, power::NoPowerOff>,
+    /// Unités de remappage DMA (Intel VT-d, 0.18.0) : `None` sans DMAR ;
+    /// une DMAR illisible ou malformée est une erreur à part, qui
+    /// n'empêche pas le démarrage (le noyau n'active alors rien).
+    pub dmar: Option<Result<dmar::Dmar, AcpiError>>,
 }
 
 /// Registre de réinitialisation de la FADT (ACPI 6.5, 4.8.4.6 et tableau
@@ -738,11 +748,16 @@ pub fn walk(mem: &mut impl PhysicalMemory, rsdp: u64) -> Result<AcpiTables, Acpi
         Some(addr) => (read_reset(mem, addr), power::read(mem, addr)),
         None => (None, Err(power::NoPowerOff::NoFadt)),
     };
+    let dmar = find_table(mem, xsdt, xsdt_len, b"DMAR")?.map(|addr| {
+        let len = checked_table(mem, addr, b"DMAR", HEADER_LENGTH, 1)?;
+        dmar::read(mem, addr, len)
+    });
     Ok(AcpiTables {
         madt,
         mcfg,
         reset,
         power_off,
+        dmar,
         ranges: [
             TableRange {
                 addr: rsdp,
@@ -761,6 +776,7 @@ pub fn walk(mem: &mut impl PhysicalMemory, rsdp: u64) -> Result<AcpiTables, Acpi
     })
 }
 
+pub mod dmar;
 pub mod enumerate;
 pub mod power;
 pub mod smbios;

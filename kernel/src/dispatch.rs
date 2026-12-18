@@ -530,6 +530,11 @@ fn run_next(mut guard: Guard) -> ! {
         if forever && at_rest & serving() == serving() {
             report_rest();
         }
+        // Accès DMA refusés par l'IOMMU (0.18.0), au journal avant le
+        // repos du cœur 0, aucun verrou tenu.
+        if cpu() == 0 {
+            crate::iommu::report();
+        }
         idle();
         guard = objects::KERNEL.lock();
         IDLE.fetch_and(!(1 << cpu()), Ordering::AcqRel);
@@ -871,6 +876,7 @@ fn syscall(f: &mut TrapFrame) -> ! {
             k.sys_memory_derive(&caller, f.rdi, f.rsi, f.rdx, f.r10, f.r8)
         }
         Some(Syscall::MemoryPhysical) => k.sys_memory_physical(&caller, f.rdi),
+        Some(Syscall::MemoryAttach) => k.sys_memory_attach(&caller, f.rdi, f.rsi).map(|()| 0),
         Some(Syscall::EndpointCreate) => k.sys_endpoint_create(&caller),
         Some(Syscall::IoPortsDerive) => k.sys_ioports_derive(&caller, f.rdi, f.rsi, f.rdx),
         Some(Syscall::LogCreate) => log_create(k, &caller, f.rdi, f.rsi, f.rdx, f.r10),

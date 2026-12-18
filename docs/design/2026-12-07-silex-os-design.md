@@ -1165,6 +1165,19 @@ numérotation est commune à tous les tableaux de ce type dans ce document.
   considérés comme de confiance pour ce point précis, et c'est documenté.
   L'arène DMA unique (N2) en borne la portée pour le cas ordinaire, sans
   rien garantir contre un pilote compromis.
+- **Remappage DMA (0.18.0, demande W1 du pilote Wi-Fi)** : avec une unité
+  Intel (VT-d) décrite par la DMAR, le noyau active la traduction au
+  démarrage. Toute fonction PCI voit d'abord un domaine commun : l'arène
+  DMA et les plages réservées (RMRR), à l'identique, rien d'autre de la
+  mémoire vive. L'appel `memory_attach(mémoire DMA, page de configuration)`
+  confine une fonction dans son propre domaine, où n'entrent que les
+  mémoires qu'on lui attache (et ses plages réservées) ; la fin d'une
+  mémoire la retire du domaine, TLB invalidé avant que ses pages ne
+  resservent. Tout autre accès est refusé par l'unité, écrit au journal par
+  le cœur 0, et le système continue. Sans unité, le comportement d'avant,
+  dit au journal. Pas encore : remappage des interruptions, segments PCI
+  autres que 0, portées à travers des ponts, AMD-Vi ; une fonction jamais
+  attachée voit encore toute l'arène.
 
 ### 4.7 Qualité
 

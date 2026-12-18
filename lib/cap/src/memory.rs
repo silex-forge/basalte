@@ -181,6 +181,39 @@ impl<M: Machine> Kernel<M> {
         }
     }
 
+    /// `memory_attach(mémoire, périphérique)` (16, 0.18.0) : ouvre la
+    /// mémoire DMA `mem` (`DMA` exigé : l'arène et ses dérivées) à la seule
+    /// fonction PCI dont `device` est la page de configuration (`WRITE`
+    /// exigé ; une mémoire de périphérique d'une page, `InvalidArgument`
+    /// sinon), dans son domaine de l'IOMMU ([`Machine::dma_attach`]). Une
+    /// mémoire ne s'attache qu'une fois (`Busy`) ; sa fin la retire du
+    /// domaine. Une erreur de la machine ne laisse rien d'attaché.
+    pub fn sys_memory_attach(
+        &mut self,
+        caller: &ProcessRef,
+        mem: u64,
+        device: u64,
+    ) -> Result<(), Error> {
+        let caller = self.live(caller)?;
+        let m = self.find_as(caller, mem, ObjectType::Memory, Rights::DMA)?;
+        let d = self.find_as(caller, device, ObjectType::Memory, Rights::WRITE)?;
+        let (m, d) = (self.usable(m)?.object, self.usable(d)?.object);
+        if self.mem_kind(m) != Kind::Arena
+            || self.mem_kind(d) != Kind::Device
+            || self.r(d + M_PAGES) != 1
+        {
+            return Err(Error::InvalidArgument);
+        }
+        if self.r(m + M_ATTACHED) != 0 {
+            return Err(Error::Busy);
+        }
+        let id =
+            self.machine
+                .dma_attach(self.r(d + M_BASE), self.r(m + M_BASE), self.r(m + M_PAGES))?;
+        self.w(m + M_ATTACHED, id);
+        Ok(())
+    }
+
     /// Scelle la mémoire source de `mem` : posé par la première projection
     /// exécutable, accepté seulement si aucune projection inscriptible de
     /// la source n'existe (`M_WRITERS` nul) ; `memory_map` et
@@ -341,7 +374,16 @@ impl<M: Machine> Kernel<M> {
                 let src = self.r(obj + M_BASE);
                 self.release(src);
             }
-            Kind::Arena | Kind::Device | Kind::DeviceRoot | Kind::ReadOnlyRam => {}
+            Kind::Arena => {
+                // Attachée à une fonction (0.18.0) : retirée de son domaine
+                // avant que la plage ne puisse être dérivée de nouveau.
+                let id = self.r(obj + M_ATTACHED);
+                if id != 0 {
+                    let (base, pages) = (self.r(obj + M_BASE), self.r(obj + M_PAGES));
+                    self.machine.dma_detach(id, base, pages);
+                }
+            }
+            Kind::Device | Kind::DeviceRoot | Kind::ReadOnlyRam => {}
         }
         self.free_record(obj);
     }

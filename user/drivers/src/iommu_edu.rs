@@ -1,0 +1,306 @@
+//! Sonde `iommu-edu` (0.18.0, demande W1) : un pilote d'essai fait faire
+//! au périphérique `edu` de QEMU (moteur DMA d'école) des copies dans sa
+//! mémoire DMA, puis une écriture hors d'elle. Avec l'IOMMU, la page
+//! attachée par `memory_attach` est la seule que le périphérique
+//! atteint : l'écriture au-dehors est refusée (le noyau l'écrit au
+//! journal) et le périphérique continue de servir ; la page fermée, une
+//! écriture là aussi est refusée. Sans IOMMU, la sonde le constate.
+//!
+//! Poignées, dans l'ordre du manifeste : copie des tables (2), racine des
+//! périphériques (3), arène DMA (4).
+#![no_std]
+#![no_main]
+#![forbid(unsafe_op_in_unsafe_fn)]
+
+use basalte_acpi::PhysicalMemory;
+use basalte_acpi::enumerate::CopyView;
+use basalte_sys::{
+    ACCESS_READ, ACCESS_WRITE, CACHE_UNCACHED, INIT_SELF, Rights, clock_now, debug_write,
+    handle_close, handle_info, memory_attach, memory_derive, memory_map, memory_physical,
+    memory_unmap, notification_create, process_exit, wait,
+};
+
+#[used]
+static TEST_BUILD: [u8; 29] = *b"BASALTE-TEST-BUILD: iommu-edu";
+
+const TABLES: u64 = 2;
+const DEVICE_ROOT: u64 = 3;
+const ARENA: u64 = 4;
+
+const PAGE: u64 = 4096;
+const TABLES_VA: u64 = 64 << 30;
+const CONFIG_VA: u64 = 65 << 30;
+const BAR_VA: u64 = 66 << 30;
+const WINDOW_VA: u64 = 67 << 30;
+const OUTSIDE_VA: u64 = 68 << 30;
+const VIEW_VA: u64 = 69 << 30;
+
+/// Identité PCI du périphérique `edu` de QEMU (`hw/misc/edu.c`).
+const VENDOR_QEMU: u16 = 0x1234;
+const DEVICE_EDU: u16 = 0x11E8;
+
+/// Registres du moteur DMA (BAR 0) : source, destination, longueur,
+/// commande (bit 0 : en cours ; bit 1 : du tampon interne vers la
+/// mémoire).
+const DMA_SOURCE: u64 = 0x80;
+const DMA_DESTINATION: u64 = 0x88;
+const DMA_COUNT: u64 = 0x90;
+const DMA_COMMAND: u64 = 0x98;
+const DMA_RUN: u64 = 1;
+const DMA_TO_MEMORY: u64 = 2;
+/// Tampon interne du périphérique, vu à cette adresse par son moteur.
+const INTERNAL: u64 = 0x4_0000;
+const BYTES: u64 = 64;
+
+const TIMEOUT: u64 = 5_000_000_000;
+
+fn say(text: &[u8]) {
+    if debug_write(text).is_err() {
+        process_exit(1);
+    }
+}
+
+fn fail(why: &[u8]) -> ! {
+    say(b"edu: FAILED ");
+    say(why);
+    say(b"\n");
+    process_exit(1)
+}
+
+fn check(ok: bool, why: &[u8]) {
+    if !ok {
+        fail(why);
+    }
+}
+
+fn now() -> u64 {
+    clock_now(0).unwrap_or_else(|_| fail(b"(clock)"))
+}
+
+/// Une page projetée.
+#[derive(Clone, Copy)]
+struct Page {
+    va: u64,
+}
+
+impl Page {
+    fn map(h: u64, va: u64, access: u64, why: &[u8]) -> Self {
+        if memory_map(u64::from(INIT_SELF), h, va, 0, 1, access).is_err() {
+            fail(why);
+        }
+        Self { va }
+    }
+
+    fn at(&self, offset: u64) -> *mut u64 {
+        check(offset < PAGE && offset.is_multiple_of(8), b"(offset)");
+        (self.va + offset) as *mut u64
+    }
+
+    fn read(&self, offset: u64) -> u64 {
+        // SAFETY: `at` borne le mot dans la page projetée par `map`.
+        unsafe { self.at(offset).read_volatile() }
+    }
+
+    fn write(&self, offset: u64, value: u64) {
+        // SAFETY: comme `read` ; projetée en écriture quand on écrit.
+        unsafe { self.at(offset).write_volatile(value) }
+    }
+
+    /// Registre de 32 bits (espace de configuration : accès de 4 octets
+    /// au plus).
+    fn read32(&self, offset: u64) -> u32 {
+        check(offset < PAGE && offset.is_multiple_of(4), b"(offset)");
+        // SAFETY: mot de 32 bits aligné dans la page projetée par `map`.
+        unsafe { ((self.va + offset) as *const u32).read_volatile() }
+    }
+
+    fn write16(&self, offset: u64, value: u16) {
+        check(offset < PAGE && offset.is_multiple_of(2), b"(offset)");
+        // SAFETY: mot de 16 bits aligné dans la page projetée en écriture.
+        unsafe { ((self.va + offset) as *mut u16).write_volatile(value) }
+    }
+
+    fn unmap(&self) {
+        check(
+            memory_unmap(u64::from(INIT_SELF), self.va, 1) == Ok(1),
+            b"(unmap)",
+        );
+    }
+}
+
+/// Fenêtre ECAM du segment 0, lue dans la MCFG de la copie des tables.
+fn ecam() -> u64 {
+    let info = handle_info(TABLES, 0).unwrap_or_else(|_| fail(b"(no ACPI copy)"));
+    let pages = info.bytes / PAGE;
+    let me = u64::from(INIT_SELF);
+    check(
+        memory_map(me, TABLES, TABLES_VA, 0, pages, ACCESS_READ).is_ok(),
+        b"(ACPI copy not mapped)",
+    );
+    // SAFETY: `info.bytes` octets projetés en lecture à `TABLES_VA`,
+    // retirés après la dernière lecture ; la copie est scellée.
+    let copy = unsafe { core::slice::from_raw_parts(TABLES_VA as *const u8, info.bytes as usize) };
+    let mut view = CopyView::parse(copy).unwrap_or_else(|_| fail(b"(ACPI copy)"));
+    let mcfg = view.find(b"MCFG").unwrap_or_else(|| fail(b"(no MCFG)"));
+    let mut entry = [0u8; 16];
+    check(
+        mcfg.len >= 44 + 16 && view.read(mcfg.addr + 44, &mut entry),
+        b"(MCFG without a window)",
+    );
+    let base = u64::from_le_bytes(entry[..8].try_into().unwrap_or([0; 8]));
+    check(
+        entry[8] == 0 && entry[9] == 0 && entry[10] == 0,
+        b"(MCFG segment)",
+    );
+    let mut done = 0;
+    while done < pages {
+        match memory_unmap(me, TABLES_VA + done * PAGE, pages - done) {
+            Ok(n) if n >= 1 => done += n,
+            _ => fail(b"(ACPI copy not unmapped)"),
+        }
+    }
+    base
+}
+
+/// Page de configuration de `edu` sur le bus 0 : (poignée, projection,
+/// numéro).
+fn find(base: u64) -> (u64, Page, u64) {
+    let rights = u64::from((Rights::READ | Rights::WRITE | Rights::MAP).bits());
+    for slot in 0..32u64 {
+        let h = memory_derive(
+            DEVICE_ROOT,
+            (base >> 12) + (slot << 3),
+            1,
+            rights,
+            CACHE_UNCACHED,
+        )
+        .unwrap_or_else(|_| fail(b"(ECAM page)"));
+        let page = Page::map(h, CONFIG_VA, ACCESS_READ | ACCESS_WRITE, b"(ECAM map)");
+        let id = page.read32(0);
+        if id as u16 == VENDOR_QEMU && (id >> 16) as u16 == DEVICE_EDU {
+            return (h, page, slot);
+        }
+        page.unmap();
+        check(handle_close(h).is_ok(), b"(ECAM close)");
+    }
+    fail(b"(no edu on bus 0)")
+}
+
+/// Attend sans tourner (le cœur se repose : le noyau relève les fautes
+/// de l'IOMMU avant chaque repos) que le moteur ait fini.
+fn finish(regs: &Page, pause: u64) {
+    let end = now() + TIMEOUT;
+    loop {
+        let _ = wait(pause, now() + 10_000_000);
+        if regs.read(DMA_COMMAND) & DMA_RUN == 0 {
+            return;
+        }
+        check(now() < end, b"(DMA never ended)");
+    }
+}
+
+/// Copie `BYTES` octets par le moteur : de `source` vers `destination`,
+/// dans le sens `direction`.
+fn dma(regs: &Page, pause: u64, source: u64, destination: u64, direction: u64) {
+    regs.write(DMA_SOURCE, source);
+    regs.write(DMA_DESTINATION, destination);
+    regs.write(DMA_COUNT, BYTES);
+    regs.write(DMA_COMMAND, DMA_RUN | direction);
+    finish(regs, pause);
+    // Le noyau relève la faute éventuelle avant le repos qui suit.
+    let _ = wait(pause, now() + 50_000_000);
+}
+
+fn pattern(i: u64) -> u64 {
+    0xED00_0000_0000_0000 | (i * 0x0101_0101)
+}
+
+/// Vrai si les `BYTES` octets à `offset` de `page` sont nuls.
+fn untouched(page: &Page, offset: u64) -> bool {
+    (0..BYTES / 8).all(|i| page.read(offset + 8 * i) == 0)
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn basalte_main(_: u64) -> ! {
+    let pause = notification_create().unwrap_or_else(|_| fail(b"(notification)"));
+    let (config_h, config, slot) = find(ecam());
+    // Décodage de la mémoire et maîtrise du bus (commande PCI, bits 1 et 2).
+    let command = config.read32(4) as u16;
+    config.write16(4, command | 0x6);
+    let bar = u64::from(config.read32(0x10) & 0xFFFF_FFF0);
+    check(bar != 0, b"(BAR 0 not assigned)");
+    let rights = u64::from((Rights::READ | Rights::WRITE | Rights::MAP).bits());
+    let bar_h = memory_derive(DEVICE_ROOT, bar >> 12, 1, rights, CACHE_UNCACHED)
+        .unwrap_or_else(|_| fail(b"(BAR 0)"));
+    let regs = Page::map(bar_h, BAR_VA, ACCESS_READ | ACCESS_WRITE, b"(BAR 0 map)");
+
+    // Deux pages voisines de l'arène : la première attachée à `edu`, la
+    // seconde non ; une vue sans `DMA` de la première, gardée après sa fin.
+    let dma_rights = rights | u64::from(Rights::DMA.bits());
+    let duplicate = u64::from(Rights::DUPLICATE.bits());
+    let window = memory_derive(ARENA, 0, 1, dma_rights | duplicate, CACHE_UNCACHED)
+        .unwrap_or_else(|_| fail(b"(window)"));
+    let outside = memory_derive(ARENA, 1, 1, dma_rights, CACHE_UNCACHED)
+        .unwrap_or_else(|_| fail(b"(outside)"));
+    let view = memory_derive(
+        window,
+        0,
+        1,
+        u64::from((Rights::READ | Rights::MAP).bits()),
+        CACHE_UNCACHED,
+    )
+    .unwrap_or_else(|_| fail(b"(view)"));
+    let at = memory_physical(window).unwrap_or_else(|_| fail(b"(window address)"));
+    let beyond = memory_physical(outside).unwrap_or_else(|_| fail(b"(outside address)"));
+    check(memory_attach(window, config_h).is_ok(), b"(memory_attach)");
+    let mut line = *b"edu: found at 00:00.0, one page of the arena attached\n";
+    line[17] = b'0' + (slot / 10) as u8;
+    line[18] = b'0' + (slot % 10) as u8;
+    say(&line);
+
+    let w = Page::map(
+        window,
+        WINDOW_VA,
+        ACCESS_READ | ACCESS_WRITE,
+        b"(window map)",
+    );
+    let o = Page::map(outside, OUTSIDE_VA, ACCESS_READ, b"(outside map)");
+    let v = Page::map(view, VIEW_VA, ACCESS_READ, b"(view map)");
+    for i in 0..BYTES / 8 {
+        w.write(8 * i, pattern(i));
+    }
+    dma(&regs, pause, at, INTERNAL, 0);
+    dma(&regs, pause, INTERNAL, at + 0x800, DMA_TO_MEMORY);
+    check(
+        (0..BYTES / 8).all(|i| w.read(0x800 + 8 * i) == pattern(i)),
+        b"(copy through the window)",
+    );
+    say(b"edu: 64 bytes copied into its window and back\n");
+
+    dma(&regs, pause, INTERNAL, beyond, DMA_TO_MEMORY);
+    if untouched(&o, 0) {
+        say(b"edu: write outside its window blocked, memory unchanged\n");
+    } else {
+        say(b"edu: write outside its window landed, DMA not confined\n");
+    }
+    dma(&regs, pause, INTERNAL, at + 0xC00, DMA_TO_MEMORY);
+    check(
+        (0..BYTES / 8).all(|i| w.read(0xC00 + 8 * i) == pattern(i)),
+        b"(copy after the fault)",
+    );
+    say(b"edu: still copying into its window after that\n");
+
+    // La page fermée (projection retirée, poignée fermée) : elle sort du
+    // domaine ; la vue sans `DMA` la garde lisible.
+    w.unmap();
+    check(handle_close(window).is_ok(), b"(window close)");
+    dma(&regs, pause, INTERNAL, at + 0x400, DMA_TO_MEMORY);
+    if untouched(&v, 0x400) {
+        say(b"edu: write into its closed window blocked\n");
+    } else {
+        say(b"edu: write into its closed window landed, DMA not confined\n");
+    }
+    // Le périphérique ne fait plus de DMA : maîtrise du bus coupée.
+    config.write16(4, command & !0x4);
+    process_exit(0)
+}

@@ -185,6 +185,7 @@ debug-syscalls = ["test-build"]
 [dependencies]
 basalte-abi = { path = "../lib/abi" }
 basalte-acpi = { path = "../lib/acpi" }
+basalte-iommu = { path = "../lib/iommu" }
 basalte-apic = { path = "../lib/apic" }
 basalte-msg = { path = "../lib/msg" }
 basalte-arch = { path = "../lib/arch" }

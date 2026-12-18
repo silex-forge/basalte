@@ -166,6 +166,7 @@ syscalls! {
     MemoryUnmap = 13, "memory_unmap", false;
     MemoryProtect = 14, "memory_protect", false;
     MemoryPhysical = 15, "memory_physical", false;
+    MemoryAttach = 16, "memory_attach", false;
     ProcessCreate = 20, "process_create", false;
     ProcessGrant = 21, "process_grant", false;
     ProcessStart = 22, "process_start", false;

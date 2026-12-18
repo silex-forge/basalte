@@ -193,6 +193,19 @@ impl Machine for KernelMachine {
         vmm::seal_alias(frame)
     }
 
+    fn dma_attach(
+        &mut self,
+        device: u64,
+        base: u64,
+        pages: u64,
+    ) -> Result<u64, basalte_abi::Error> {
+        crate::iommu::attach(device, base, pages)
+    }
+
+    fn dma_detach(&mut self, id: u64, base: u64, pages: u64) {
+        crate::iommu::detach(id, base, pages);
+    }
+
     fn seal_frames_done(&mut self) {
         // Une éviction des PCID pour tout le pas de sceau, avant la sortie
         // de l'appel ; les autres cœurs vident leur TLB avant que le verrou
@@ -394,6 +407,9 @@ pub fn init(
             let page = io.address & !0xFFF;
             probes.add("IOAPIC", page, page + 4096);
         }
+        for (start, end) in crate::iommu::register_pages(acpi) {
+            probes.add("IOMMU", start, end);
+        }
         for r in regions
             .iter()
             .filter(|r| r.kind == MemoryKind::FirmwareReserved)
@@ -478,6 +494,10 @@ pub fn init(
                 let page = io.address & !0xFFF;
                 (page, page + 4096)
             }))
+            // Les registres des unités de remappage DMA (0.18.0) : un
+            // détenteur de la racine ne doit pas pouvoir couper la
+            // traduction ni réécrire ses tables.
+            .chain(crate::iommu::register_pages(acpi))
             // Les tables ACPI lues, si le micrologiciel les range dans une
             // région `Reserved` (scénario `acpi-reserved`), et toutes les
             // tables énumérées pour `init` (jalon 1.7) : il les lit dans

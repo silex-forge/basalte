@@ -44,6 +44,8 @@ struct TestMachine {
     idle: u64,
     here: usize,
     kicks: Vec<(usize, u8)>,
+    /// Refus que rend la prochaine `dma_attach` (0.18.0).
+    attach_error: Option<Error>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -60,6 +62,12 @@ enum Event {
     ReadPort(u16),
     WritePort(u16, u8),
     Line(basalte_apic::ioapic::Line, u8, u32),
+    /// Mémoire ouverte à une fonction PCI : (page de configuration,
+    /// base, pages).
+    Attach(u64, u64, u64),
+    /// Mémoire retirée du domaine de la fonction : (identifiant, base,
+    /// pages).
+    Detach(u64, u64, u64),
 }
 
 impl core::ops::Deref for TestMachine {
@@ -175,6 +183,16 @@ impl Machine for TestMachine {
     fn seal_frames_done(&mut self) {
         self.events.push(Event::SealDone);
     }
+    fn dma_attach(&mut self, device: u64, base: u64, pages: u64) -> Result<u64, Error> {
+        if let Some(e) = self.attach_error {
+            return Err(e);
+        }
+        self.events.push(Event::Attach(device, base, pages));
+        Ok((device >> 12) + 1)
+    }
+    fn dma_detach(&mut self, id: u64, base: u64, pages: u64) {
+        self.events.push(Event::Detach(id, base, pages));
+    }
     fn unseal_frame(&mut self, frame: u64) {
         assert!(self.sealed.remove(&frame), "trame {frame:#x} non scellée");
     }
@@ -243,6 +261,7 @@ fn reference_machine(sim: SimMachine) -> TestMachine {
         idle: 0,
         here: 0,
         kicks: Vec::new(),
+        attach_error: None,
     }
 }
 
@@ -7277,6 +7296,7 @@ fn interleave_seeds(seeds: &[u64], steps: usize, crowd: bool) -> Exercised {
     all
 }
 
+mod attach;
 mod clock;
 mod fastpath;
 mod interrupts;

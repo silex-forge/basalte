@@ -150,6 +150,18 @@ pub trait Machine: PhysMem + FrameSource + IndexClamp {
     /// rendue.
     fn unseal_frame(&mut self, frame: u64);
 
+    /// `memory_attach` (0.18.0) : ouvre les `pages` pages physiques à
+    /// `base` à la seule fonction PCI dont l'espace de configuration est
+    /// la page `device`, dans son domaine de l'IOMMU. Rend un identifiant
+    /// non nul de la fonction, redonné à [`Machine::dma_detach`]. Sans
+    /// IOMMU, rien n'est fait et l'appel réussit.
+    fn dma_attach(&mut self, device: u64, base: u64, pages: u64) -> Result<u64, Error>;
+
+    /// Une mémoire attachée par [`Machine::dma_attach`] meurt : ses pages
+    /// sortent du domaine de la fonction `id`, invalidations de l'IOMMU
+    /// finies avant le retour (avant que les pages ne resservent).
+    fn dma_detach(&mut self, id: u64, base: u64, pages: u64);
+
     /// Met à zéro la trame `frame` (4 Kio). Par défaut mot à mot ; le
     /// noyau le fait d'un bloc.
     fn zero_frame(&mut self, frame: u64) {
@@ -307,6 +319,10 @@ pub mod layout {
     pub const M_CACHE: u64 = 64;
     pub const M_BASE: u64 = 72;
     pub const M_OFFSET: u64 = 80;
+    /// Arène et ses dérivées (0.18.0) : identifiant de la fonction PCI à
+    /// laquelle la mémoire est attachée (`memory_attach`), 0 : aucune. Le
+    /// mot de la racine de l'arbre, inutile à ce genre.
+    pub const M_ATTACHED: u64 = M_ROOT;
     /// Source (anonyme, ou la `Memory` elle-même) : projections qui ont au
     /// moins une page inscriptible, dans tout processus. Le sceau exige 0.
     pub const M_WRITERS: u64 = 88;

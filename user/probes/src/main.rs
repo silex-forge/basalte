@@ -1119,14 +1119,27 @@ fn big_phase() {
     if handle_close(m).is_err() {
         fail(b"big: FAILED (close)\n");
     }
-    // Rien de prêt : le cœur finit le démontage par pas, puis se repose.
+    // Rien de prêt : les cœurs finissent le démontage par pas, puis se
+    // reposent. Attente par tranches de 20 ms jusqu'aux pas attendus, au
+    // plus `PATIENCE_NS` : sous un hôte chargé, les processeurs simulés
+    // peuvent rester suspendus plus de 20 ms (0.18.0, boot-smp8). Une mort
+    // faite d'un seul pas n'en atteint jamais assez.
     let n = notification_create().unwrap_or_else(|_| fail(b"big: FAILED (wait)\n"));
-    let deadline = clock_now(0).unwrap_or(0) + 20_000_000;
-    if wait(n, deadline) != Err(Error::TimedOut) || handle_close(n).is_err() {
-        fail(b"big: FAILED (wait)\n");
+    let end = clock_now(0).unwrap_or(0) + PATIENCE_NS;
+    loop {
+        let deadline = clock_now(0).unwrap_or(0) + 20_000_000;
+        if wait(n, deadline) != Err(Error::TimedOut) {
+            fail(b"big: FAILED (wait)\n");
+        }
+        if reap_steps() - before >= BIG_PAGES / 64 {
+            break;
+        }
+        if clock_now(0).unwrap_or(u64::MAX) >= end {
+            fail(b"big: FAILED (death not cut into steps)\n");
+        }
     }
-    if reap_steps() - before < BIG_PAGES / 64 {
-        fail(b"big: FAILED (death not cut into steps)\n");
+    if handle_close(n).is_err() {
+        fail(b"big: FAILED (wait)\n");
     }
     say(b"big: 600-page seal resumed on WouldBlock, its death served in bounded steps\n");
 }

@@ -105,3 +105,9 @@ basalte-acpi = { path = "../../lib/acpi" }
 # de départ que lit `caps-probe` ; `spawn` : le chargeur de `spawner`.
 basalte-bootimg = { path = "../../lib/bootimg" }
 basalte-sys = { path = "../sys", features = ["alloc", "start", "spawn"] }
+
+[[bin]]
+name = "iommu-edu"
+path = "src/iommu_edu.rs"
+test = false
+bench = false

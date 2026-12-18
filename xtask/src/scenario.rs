@@ -1015,6 +1015,17 @@ pub const DMA_NONE: &str = "dma: none, no 16 MiB contiguous region";
 /// Préfixe de la ligne écrite quand le noyau ne pose pas de racine des
 /// périphériques (carte incomplète, trop de plages exclues).
 pub const DEVICES_NONE: &str = "devices: none, ";
+
+/// Ligne du noyau sans unité de remappage DMA (0.18.0).
+pub const IOMMU_NONE: &str = "iommu: none, DMA not confined";
+/// Ligne du noyau quand la traduction de l'unité de QEMU est en marche.
+pub const IOMMU_ON: &str =
+    "iommu: 1 unit, translation on (4 levels), common domain: DMA arena and 0 reserved ranges";
+/// Le périphérique `edu` de QEMU, sans masque DMA (28 bits par défaut).
+const EDU_DEVICE: &str = "edu,dma_mask=0xffffffffffffffff";
+/// L'IOMMU de QEMU (créée avant tout autre périphérique PCI, qui sinon
+/// ne passerait pas par elle), puis `edu`.
+const IOMMU_DEVICES: &[&str] = &["intel-iommu,intremap=on", EDU_DEVICE];
 /// Sa raison quand la carte mémoire est incomplète (`truncate`,
 /// `unmapped`).
 pub const DEVICES_MAP_INCOMPLETE: &str = "devices: none, memory map incomplete";
@@ -1484,6 +1495,13 @@ fn smbios_scenario(
 
 /// Sonde lancée seule par `init`. Les deux essais du clavier passent
 /// par le moniteur de QEMU, après que le service a lié sa notification.
+/// `s`, avec la ligne `line` du noyau attendue avant l'entrée d'`init`
+/// (les autres attentes sont lues dans l'ordre).
+fn kernel_line_first(line: &'static str, mut s: Scenario) -> Scenario {
+    s.expects.insert(0, contains(line));
+    s
+}
+
 fn driver_scenario(
     name: &'static str,
     purpose: &'static str,
@@ -3741,6 +3759,43 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
                 ],
             )
         },
+        kernel_line_first(
+            IOMMU_ON,
+            Scenario {
+                devices: IOMMU_DEVICES,
+                machine: "kernel-irqchip=split",
+                ..driver_scenario(
+                    "iommu",
+                    "IOMMU Intel (VT-d) sous QEMU : le noyau lit la DMAR et active la traduction ; un pilote d'essai attache une page de l'arène au périphérique edu, qui y copie ; son écriture hors de la page est refusée et journalisée, il continue de copier, puis sa page fermée lui est retirée",
+                    KernelImage::IommuEdu,
+                    &[
+                        "edu: found at 00:",
+                        "edu: 64 bytes copied into its window and back",
+                        "iommu: blocked write by 00:",
+                        "edu: write outside its window blocked, memory unchanged",
+                        "edu: still copying into its window after that",
+                        "edu: write into its closed window blocked",
+                    ],
+                )
+            },
+        ),
+        kernel_line_first(
+            IOMMU_NONE,
+            Scenario {
+                devices: &[EDU_DEVICE],
+                ..driver_scenario(
+                    "iommu-none",
+                    "sans IOMMU, rien ne change et le journal le dit : memory_attach réussit sans effet, l'écriture du périphérique edu hors de sa page arrive en mémoire",
+                    KernelImage::IommuEdu,
+                    &[
+                        "edu: found at 00:",
+                        "edu: 64 bytes copied into its window and back",
+                        "edu: write outside its window landed, DMA not confined",
+                        "edu: write into its closed window landed, DMA not confined",
+                    ],
+                )
+            },
+        ),
         driver_scenario(
             "image-outside",
             "une image assemblée comme le ferait un autre dépôt démarre : un programme copié hors de l'espace de travail, compilé seul avec les drapeaux de basalte-image, rangé avec init par la commande image, lancé d'après son manifeste",
@@ -4770,6 +4825,37 @@ mod tests {
     }
 
     #[test]
+    fn iommu_scenarios_put_the_unit_first_and_need_the_kernel_line_before_init() {
+        let on = named("iommu");
+        assert!(
+            on.devices[0].starts_with("intel-iommu,"),
+            "{:?}",
+            on.devices
+        );
+        assert!(on.devices[1..].iter().all(|d| d.starts_with("edu,")));
+        assert_eq!(on.machine, "kernel-irqchip=split");
+        assert_eq!(on.expects[0], contains(IOMMU_ON));
+        assert_eq!(on.expects[1], contains(INIT_ENTERED));
+        assert!(
+            on.expects
+                .contains(&contains("iommu: blocked write by 00:"))
+        );
+        let none = named("iommu-none");
+        assert!(none.devices.iter().all(|d| !d.starts_with("intel-iommu")));
+        assert_eq!(none.expects[0], contains(IOMMU_NONE));
+        assert!(none.expects.contains(&contains(
+            "edu: write outside its window landed, DMA not confined"
+        )));
+        // Un DMA hors de la page qui arrive en mémoire fait échouer `iommu`.
+        let out = format!(
+            "{IOMMU_ON}\nuser: init entered at 1 ms\nedu: found at 00:03.0, one page of the arena attached\n\
+             edu: 64 bytes copied into its window and back\n\
+             edu: write outside its window landed, DMA not confined\n{ALL_PASSED}\n"
+        );
+        assert!(verdict(&on, &out, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_err());
+    }
+
+    #[test]
     fn boot_scenario_requires_the_dma_arena_line_after_the_frames() {
         let boot = named("boot");
         let missing = BOOT_OUT.replace("dma: 16 MiB at 0x1000000\n", "");
@@ -5371,6 +5457,8 @@ mod tests {
                 "irq-line-level",
                 "keyboard-probe",
                 "virtio-probe",
+                "iommu",
+                "iommu-none",
                 "image-outside",
                 "heap-probe",
                 "start-caps",

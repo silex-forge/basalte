@@ -6,6 +6,63 @@
 > variables `SILEX_*` et l'archive `silex-<version>-esp.tar.gz`, devenues
 > `basalte-*`, `BASALTE_*` et `basalte-<version>-esp.tar.gz`.
 
+## 0.18.0 — 2026-12-18 · « Un périphérique ne touche plus que sa mémoire »
+
+Demandes W1, W3 et W4 du pilote Wi-Fi de Quartz (RTL8851BE) : sans
+IOMMU, une carte fautive, ou son micrologiciel fermé, peut écrire toute la
+mémoire physique.
+
+- **IOMMU Intel (VT-d)**. `basalte-acpi` lit la DMAR (module `dmar` :
+  unités DRHD, `INCLUDE_PCI_ALL`, plages réservées RMRR, portées d'un pas ;
+  `BadDmarEntry` pour une structure malformée, la table portée à part dans
+  `AcpiTables::dmar`). Nouvelle crate `basalte-iommu`, sans matériel :
+  capacités, entrées racine et de contexte, tables de second niveau,
+  invalidations globales, activation, relevé des fautes ; essais sur une
+  unité simulée. Le noyau (`kernel/src/iommu.rs`) projette les registres
+  de chaque unité (retirés de la racine des périphériques dans tous les
+  cas), construit un domaine commun — l'arène DMA et les RMRR, à
+  l'identique — et met la traduction en marche :
+  `iommu: 1 unit, translation on (4 levels), common domain: DMA arena and 0 reserved ranges`.
+  Sans DMAR : `iommu: none, DMA not confined`, comme avant ; une DMAR
+  inutilisable le dit avec sa cause.
+- **`memory_attach` (appel 16)** : une mémoire DMA (droit `DMA`, arène)
+  et la page de configuration d'une fonction (droit `WRITE`) ; la
+  fonction passe dans son propre domaine, où n'entrent que ses mémoires
+  attachées et ses RMRR ; la fin de la mémoire l'en retire (TLB de
+  l'unité invalidé avant que la plage ne resserve). `Busy` pour une
+  mémoire déjà attachée, `InvalidArgument` hors de l'arène ou hors de
+  l'ECAM ; sans unité, réussit sans effet. `Machine::dma_attach` et
+  `dma_detach` dans `basalte-cap`, essais de l'ouverture, de la fermeture
+  et des refus.
+- **Fautes** : relevées par le cœur 0 avant chaque repos et écrites au
+  journal, `iommu: blocked write by 00:03.0 at 0xa01000 (reason 5)` ; le
+  périphérique n'est pas arrêté.
+- **Preuve sous QEMU** : scénario `iommu` (`intel-iommu,intremap=on`,
+  `kernel-irqchip=split`, périphérique d'école `edu` à masque DMA de
+  64 bits), service `iommu-edu` : copie par DMA dans sa page attachée et
+  retour, écriture hors de la page refusée et journalisée (page voisine
+  intacte), le périphérique copie encore, puis sa page fermée, son
+  écriture y est refusée aussi. Scénario `iommu-none` : sans IOMMU, les
+  mêmes écritures arrivent en mémoire. Vert sous KVM et sans KVM.
+- **W3, micrologiciel** : rien de neuf dans le noyau ; une entrée
+  `--data` de l'image de démarrage, dont le gestionnaire de périphériques
+  donne la seule fenêtre au pilote (0.17.0). Documenté.
+- **W4, remise à zéro** : Basalte ne remet jamais une fonction PCI à
+  zéro (ni FLR, ni bus) ; l'espace de configuration est à qui tient sa
+  page, la liste d'exceptions (`10ec:b851`) appartient au gestionnaire de
+  périphériques. Documenté.
+- Sonde `big` (scénarios `boot-*`) : la mort de la mémoire de 600 pages
+  était attendue 20 ms d'un bloc ; sous un hôte chargé, `boot-smp8` a vu
+  ses processeurs simulés suspendus plus longtemps (`big: FAILED (death
+  not cut into steps)`). Attente par tranches de 20 ms jusqu'aux pas
+  attendus, 10 s au plus ; une mort d'un seul pas échoue toujours.
+- Limites : VT-d seulement, segment 0, portées d'un pas, pas de
+  remappage des interruptions, une fonction jamais attachée voit toute
+  l'arène ; rien d'essayé sur machine réelle.
+- README, manuel (référence : appel 16, lignes `iommu:` ; développeur :
+  crates, scénarios, « Pilotes PCI » ; administrateur) et conception à
+  jour.
+
 ## 0.17.3 — 2026-12-18 · « Un verrou qui ne fait plus la queue »
 
 `boot-smp8` sans KVM ne finissait pas sous forte charge de l'hôte (limite

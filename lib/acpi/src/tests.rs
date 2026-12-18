@@ -1738,3 +1738,177 @@ fn the_control_word_sets_the_sleep_type_and_the_enable_bit_and_keeps_the_rest() 
     // Un type hors du champ ne déborde pas sur `SLP_EN` ni au-delà.
     assert_eq!(PowerOff::control_word(0, 0xFF), 0x2000 | 7 << 10);
 }
+
+// ---- DMAR (unités de remappage DMA, Intel VT-d) ----
+
+const DMAR_ADDR: u64 = 0x7fb7_6000;
+
+/// Portée d'un seul pas : type, bus, (périphérique, fonction).
+fn scope(kind: u8, bus: u8, device: u8, function: u8) -> Vec<u8> {
+    vec![kind, 8, 0, 0, 0, bus, device, function]
+}
+
+/// Unité de remappage (type 0) : drapeaux, segment, registres, portées.
+fn drhd(flags: u8, registers: u64, scopes: &[Vec<u8>]) -> Vec<u8> {
+    let body: Vec<u8> = scopes.concat();
+    let mut b = vec![0, 0];
+    b.extend_from_slice(&u16::try_from(16 + body.len()).unwrap().to_le_bytes());
+    b.extend_from_slice(&[flags, 0, 0, 0]);
+    b.extend_from_slice(&registers.to_le_bytes());
+    b.extend_from_slice(&body);
+    b
+}
+
+/// Plage réservée (type 1) : base, dernier octet, portées.
+fn rmrr(base: u64, limit: u64, scopes: &[Vec<u8>]) -> Vec<u8> {
+    let body: Vec<u8> = scopes.concat();
+    let mut b = vec![1, 0];
+    b.extend_from_slice(&u16::try_from(24 + body.len()).unwrap().to_le_bytes());
+    b.extend_from_slice(&[0; 4]);
+    b.extend_from_slice(&base.to_le_bytes());
+    b.extend_from_slice(&limit.to_le_bytes());
+    b.extend_from_slice(&body);
+    b
+}
+
+/// Machine avec une DMAR de largeur `haw` + 1 et de structures `entries`.
+fn with_dmar(haw: u8, entries: &[Vec<u8>]) -> FakeMemory {
+    let mut mem = machine();
+    replace(
+        &mut mem,
+        XSDT_ADDR,
+        xsdt(&[FACP_ADDR, MADT_ADDR, DMAR_ADDR]),
+    );
+    let mut body = vec![haw, 1];
+    body.extend_from_slice(&[0; 10]);
+    for e in entries {
+        body.extend_from_slice(e);
+    }
+    mem.put(DMAR_ADDR, table(b"DMAR", &body));
+    mem
+}
+
+#[test]
+fn no_dmar_means_no_remapping_unit() {
+    let tables = walk(&mut machine(), RSDP_ADDR).unwrap();
+    assert_eq!(tables.dmar, None);
+}
+
+#[test]
+fn the_unit_of_q35_and_a_reserved_range_are_read_from_the_dmar() {
+    // QEMU : une unité pour tout le segment 0, une portée IOAPIC.
+    let mut mem = with_dmar(
+        47,
+        &[
+            drhd(1, 0xfed9_0000, &[scope(3, 0, 0x1f, 0)]),
+            rmrr(0x7f00_0000, 0x7f0f_ffff, &[scope(1, 0, 0x14, 0)]),
+        ],
+    );
+    let dmar = walk(&mut mem, RSDP_ADDR).unwrap().dmar.unwrap().unwrap();
+    assert_eq!((dmar.width, dmar.flags, dmar.dropped), (48, 1, false));
+    let [unit] = dmar.units() else { panic!() };
+    assert_eq!(
+        (unit.segment, unit.registers, unit.all),
+        (0, 0xfed9_0000, true)
+    );
+    assert_eq!(unit.scopes.list()[0].kind, 3);
+    // Un IOAPIC n'est pas une fonction PCI.
+    assert_eq!(unit.scopes.list()[0].function(), None);
+    let [range] = dmar.reserved() else { panic!() };
+    assert_eq!((range.start, range.end), (0x7f00_0000, 0x7f10_0000));
+    assert!(range.scopes.covers(0x14 << 3));
+    assert!(!range.scopes.covers(0x14 << 3 | 1));
+    assert_eq!(dmar.unit_for(0, 0x14 << 3), Some(0));
+    assert_eq!(dmar.unit_for(1, 0x14 << 3), None);
+}
+
+#[test]
+fn a_function_named_by_a_unit_belongs_to_it_before_the_catch_all() {
+    // Machine Intel ordinaire : une unité pour l'affichage (00:02.0),
+    // une pour tout le reste.
+    let mut mem = with_dmar(
+        38,
+        &[
+            drhd(0, 0xfed9_0000, &[scope(1, 0, 2, 0)]),
+            drhd(1, 0xfed9_1000, &[]),
+        ],
+    );
+    let dmar = walk(&mut mem, RSDP_ADDR).unwrap().dmar.unwrap().unwrap();
+    assert_eq!(dmar.width, 39);
+    assert_eq!(dmar.unit_for(0, 2 << 3), Some(0));
+    assert_eq!(dmar.unit_for(0, 3 << 3), Some(1));
+    assert_eq!(dmar.unit_for(0, 2 << 3 | 1), Some(1));
+}
+
+#[test]
+fn a_scope_through_bridges_names_no_function() {
+    // Deux pas : le bus du second dépend du pont, que le noyau ne lit pas.
+    let long = vec![1, 10, 0, 0, 0, 0, 0x1c, 0, 0, 0];
+    let mut mem = with_dmar(38, &[drhd(0, 0xfed9_0000, &[long])]);
+    let dmar = walk(&mut mem, RSDP_ADDR).unwrap().dmar.unwrap().unwrap();
+    let s = dmar.units()[0].scopes.list()[0];
+    assert_eq!((s.steps, s.function()), (2, None));
+    assert_eq!(dmar.unit_for(0, 0x1c << 3), None);
+}
+
+#[test]
+fn other_structures_are_skipped_by_their_length() {
+    // ATSR (type 2) de 8 octets entre deux unités.
+    let atsr = vec![2, 0, 8, 0, 0, 0, 0, 0];
+    let mut mem = with_dmar(38, &[drhd(0, 0x1000, &[]), atsr, drhd(1, 0x2000, &[])]);
+    let dmar = walk(&mut mem, RSDP_ADDR).unwrap().dmar.unwrap().unwrap();
+    assert_eq!(dmar.units().len(), 2);
+}
+
+#[test]
+fn too_many_units_are_noted_not_kept() {
+    let units: Vec<Vec<u8>> = (0..9).map(|i| drhd(0, 0x1000 * (i + 1), &[])).collect();
+    let mut mem = with_dmar(38, &units);
+    let dmar = walk(&mut mem, RSDP_ADDR).unwrap().dmar.unwrap().unwrap();
+    assert_eq!(dmar.units().len(), dmar::MAX_UNITS);
+    assert!(dmar.dropped);
+}
+
+#[test]
+fn a_malformed_dmar_is_an_error_kept_apart_from_the_walk() {
+    let bad = |entries: &[Vec<u8>]| {
+        walk(&mut with_dmar(38, entries), RSDP_ADDR)
+            .unwrap()
+            .dmar
+            .unwrap()
+    };
+    // Registres non alignés sur une page.
+    assert_eq!(
+        bad(&[drhd(1, 0xfed9_0800, &[])]),
+        Err(AcpiError::BadDmarEntry { offset: 48 })
+    );
+    // Plage réservée vide ou non alignée.
+    assert_eq!(
+        bad(&[rmrr(0x2000, 0x1fff, &[])]),
+        Err(AcpiError::BadDmarEntry { offset: 48 })
+    );
+    assert_eq!(
+        bad(&[rmrr(0x2000, 0x2ffe, &[])]),
+        Err(AcpiError::BadDmarEntry { offset: 48 })
+    );
+    // Structure plus longue que la table.
+    let mut long = drhd(1, 0x1000, &[]);
+    long[2] = 200;
+    assert_eq!(bad(&[long]), Err(AcpiError::BadDmarEntry { offset: 48 }));
+    // Portée de longueur impaire, ou qui déborde de sa structure.
+    let mut odd = drhd(1, 0x1000, &[scope(1, 0, 2, 0)]);
+    odd[17] = 7;
+    assert_eq!(bad(&[odd]), Err(AcpiError::BadDmarEntry { offset: 64 }));
+    let mut over = drhd(1, 0x1000, &[scope(1, 0, 2, 0)]);
+    over[17] = 10;
+    assert_eq!(bad(&[over]), Err(AcpiError::BadDmarEntry { offset: 64 }));
+    // Somme de contrôle fausse : la DMAR seule est refusée.
+    let mut mem = with_dmar(38, &[drhd(1, 0x1000, &[])]);
+    let mut sum = table(b"DMAR", &[38, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+    sum[9] ^= 1;
+    replace(&mut mem, DMAR_ADDR, sum);
+    assert_eq!(
+        walk(&mut mem, RSDP_ADDR).unwrap().dmar,
+        Some(Err(AcpiError::BadChecksum { addr: DMAR_ADDR }))
+    );
+}

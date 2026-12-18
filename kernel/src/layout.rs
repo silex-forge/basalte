@@ -86,6 +86,15 @@ pub const IOAPIC_WINDOW: u64 = ACPI_WINDOW + PAGE_SIZE;
 
 const _: () = assert!(IOAPIC_WINDOW.is_multiple_of(PAGE_SIZE));
 
+/// Une page de registres par unité de remappage DMA (0.18.0), après
+/// celles des IOAPIC : inscriptible, non exécutable, non cachable,
+/// réservée au noyau (`iommu::init`).
+pub const IOMMU_WINDOW: u64 = IOAPIC_WINDOW + basalte_acpi::MAX_IOAPICS as u64 * PAGE_SIZE;
+
+const _: () = assert!(
+    IOMMU_WINDOW + basalte_acpi::dmar::MAX_UNITS as u64 * PAGE_SIZE <= 0xFFFF_FFFF_F100_0000
+);
+
 /// Zone d'entrée des cœurs (jalon 1.5) : 64 Mio au-dessus des piles de
 /// secours, dans la dernière entrée de la racine. Page 0 : paramètres
 /// d'entrée (`ENTRY_PARAMS`), en lecture seule. Cœur `i` à

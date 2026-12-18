@@ -22,7 +22,7 @@ bureau, réseau) sont décrites dans le dépôt Silex, `docs/design/`. Le
 système démarré reste nommé Silex : menu de démarrage, dossier `\silex\`
 de la partition EFI, bannière du noyau sur le port série.
 
-**État : 0.17.3 — supervision, premiers pilotes, fils sur tous les cœurs, image partagée en lecture seule.** Le noyau démarre sous UEFI,
+**État : 0.18.0 — supervision, premiers pilotes, fils sur tous les cœurs, image partagée en lecture seule, DMA confiné par l'IOMMU.** Le noyau démarre sous UEFI,
 isole les processus, borne leurs ressources et livre messages, capacités
 et interruptions. Le premier processus, `init`, lit un manifeste compilé,
 lance les services et les surveille. Un service peut tomber puis repartir
@@ -300,6 +300,18 @@ faudra le remappage des interruptions (IOMMU), prévu avec les pilotes.
   segments inscriptibles. `cargo xtask image … --data <nom>=<fichier>`
   range des entrées de données. 64 Mio : 24 ms copiés, 2,4 ms projetés
   sous KVM. Scénarios `shared-image` et `shared-image-smp4`.
+- **DMA confiné par l'IOMMU** (0.18.0, demande W1 du pilote Wi-Fi) : avec
+  une unité Intel (VT-d) décrite par la DMAR, le noyau met la traduction
+  en marche ; un périphérique n'atteint plus que l'arène DMA et les plages
+  réservées du micrologiciel, puis, sa fonction confinée par
+  `memory_attach(mémoire DMA, page de configuration)`, que les mémoires
+  que son pilote lui attache. Tout autre accès est refusé, écrit au
+  journal (`iommu: blocked write by 00:03.0 at 0x…`), et le système
+  continue. Sans unité : `iommu: none, DMA not confined`, rien ne change.
+  Scénarios `iommu` (QEMU `intel-iommu`, périphérique d'école `edu`) et
+  `iommu-none`. Micrologiciel (W3) : une entrée `--data` de l'image,
+  donnée seule au pilote ; remise à zéro (W4) : jamais faite par le noyau
+  (manuel du développeur, « Pilotes PCI »).
 - **Pile de démarrage indépendante du compilateur** (0.17.2) : `Kernel`
   construit en place dans son emplacement statique ; le cœur 0 quitte tôt
   la pile du chargeur (64 Kio) pour la sienne, 256 Kio sous une page de
@@ -307,7 +319,7 @@ faudra le remappage des interruptions (IOMMU), prévu avec les pilotes.
 - **Vérification automatique** : `cargo xtask check` enchaîne formatage,
   clippy, tests sur l'hôte, vérification du manuel, construction des
   crates de l'exécution comme dépendances de `std`, Miri et
-  102 scénarios QEMU qui démarrent réellement le noyau et lisent sa sortie
+  104 scénarios QEMU qui démarrent réellement le noyau et lisent sa sortie
   série ; quelques-uns capturent aussi l'écran et le relisent avec la
   police du noyau. Le chargeur Galet est épinglé par `galet.rev` (0.4.6).
 - **Tampon d'écran en mémoire réservée** (0.7.12) : sur du matériel
@@ -391,7 +403,7 @@ boot: mapping memory
 boot: memory map: 119 entries, 6 RAM ranges (limit 256)
 boot: measuring the clock
 boot: leaving the firmware, starting the kernel
-silex 0.17.3
+silex 0.18.0
 kernel: development (debug system calls present)
 start: handoff marks: 7 of 7 visible
 screen: 1280x800, 106 columns by 50 rows, kernel lines until a service maps it (buffer at 0x80000000)
@@ -493,7 +505,7 @@ soit, et affichent toutes les erreurs ensemble.
 |---|---|---|
 | `kernel/` | `basalte-kernel` | Noyau : processeur, exceptions, mémoire, objets, processus, messages, console série. |
 | `lib/abi/` | `basalte-abi` | Interface figée entre le noyau et l'espace utilisateur : appels, erreurs, droits, poignées, messages. |
-| `lib/acpi/` | `basalte-acpi` | Lecture vérifiée des tables ACPI (RSDP, XSDT, MADT, MCFG) ; énumération de toutes les tables et copie lue par `init` (`enumerate`, 0.6.8). |
+| `lib/acpi/` | `basalte-acpi` | Lecture vérifiée des tables ACPI (RSDP, XSDT, MADT, MCFG) ; énumération de toutes les tables et copie lue par `init` (`enumerate`, 0.6.8). ; table DMAR des unités de remappage DMA (`dmar`, 0.18.0). |
 | `lib/apic/` | `basalte-apic` | APIC local et IOAPIC sans matériel : registres, messages MSI. |
 | `lib/arch/` | `basalte-arch` | Constantes de la machine et du périphérique `isa-debug-exit` de QEMU. |
 | `lib/boot-info/` | `basalte-boot-info` | Contrat entre le chargeur et le noyau : `BootInfo`, régions mémoire, et format du journal du noyau préservé d'un démarrage à l'autre (`dmesg`, version 11 du contrat). |
@@ -507,6 +519,7 @@ soit, et affichent toutes les erreurs ensemble.
 | `lib/memobj/` | `basalte-memobj` | Objets `Memory` : genres, dérivation, modes de cache, arbre des pages. |
 | `lib/screen/` | `basalte-screen` | Console de texte sur un tampon d'écran : géométrie validée, police 5x7 embarquée, grille bornée, défilement, relecture d'une capture. |
 | `lib/manifest/` | `basalte-manifest` | Manifeste d'`init` : lecture du texte (à la construction), validation à erreurs nommées, format binaire revalidé à la lecture, fenêtre glissante de relance, mot de départ, capacités de départ à garder (V2) (0.6.9), bloc de départ qui liste les capacités reçues et leurs poignées (0.7.10). |
+| `lib/iommu/` | `basalte-iommu` | Remappage DMA Intel (VT-d) sans matériel (0.18.0) : registres, tables racine, de contexte et de second niveau, invalidations, activation, relevé des fautes ; essais sur une unité simulée. |
 | `lib/interleave/` | `basalte-interleave` | Explorateur exhaustif d'entrelacements de modèles en pas atomiques, cohérence séquentielle et x86-TSO (tests seulement). |
 | `lib/smp/` | `basalte-smp` | Démarrage des autres processeurs sans matériel : choix des cœurs de la MADT et des frères SMT, mot de l'`ICR`, pages basses et paramètres du code d'entrée, écart du TSC, verrou sans file (depuis 0.17.3 ; à tickets avant) et leurs modèles. |
 | `lib/msg/` | `basalte-msg` | Messages sans matériel : mot `info`, tampon, files d'une `Endpoint`, emplacement de réponse, transfert de poignées, portes des vecteurs d'interruption et leurs modèles. |
@@ -616,6 +629,10 @@ les pilotes de Quartz et précède le 1.8 dans l'ordre de réalisation. Les ajou
   tourné sur une machine réelle.
   Le noyau dessine sa console de démarrage,
   puis cède l'écran à `init`. L'archive ne contient aucun pilote de clavier.
+- IOMMU (0.18.0) : Intel VT-d seulement (rien sur AMD-Vi), segment PCI 0,
+  portées d'un seul pas (un périphérique derrière un pont n'est pas
+  nommé), aucun remappage des interruptions ; une fonction jamais
+  attachée voit toute l'arène DMA ; jamais essayé sur machine réelle.
 - Mémoire prêtée par un processus mort (0.10.2) : sa part de quota ne
   revient au superviseur qu'une fois l'emprunteur dessaisi (poignée
   fermée, projection retirée). Un emprunteur qui garde la poignée sans

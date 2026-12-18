@@ -152,6 +152,8 @@ jobs:
             command: 'cargo +$MIRI_TOOLCHAIN miri test --locked --target-dir target -p basalte-image'
           - name: miri-interleave
             command: 'cargo +$MIRI_TOOLCHAIN miri test --locked --target-dir target -p basalte-interleave'
+          - name: miri-iommu
+            command: 'cargo +$MIRI_TOOLCHAIN miri test --locked --target-dir target -p basalte-iommu'
           - name: miri-manifest
             command: 'cargo +$MIRI_TOOLCHAIN miri test --locked --target-dir target -p basalte-manifest'
           - name: miri-memobj

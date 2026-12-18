@@ -30,6 +30,7 @@ mod exit;
 mod features;
 mod frames;
 mod heap;
+mod iommu;
 mod layout;
 mod marks;
 mod objects;
@@ -280,6 +281,7 @@ extern "sysv64" fn boot_continued(boot_info: u64, start_tsc: u64) -> ! {
         panic!("selftest on cpu 0");
     }
     let map_complete = !boot_info.is_truncated() && !boot_info.unmapped_regions_reserved();
+    iommu::init(&acpi, frames::arena().map(|a| (a.start, a.pages)));
     objects::init(
         regions,
         &acpi,
