@@ -672,7 +672,12 @@ impl Init {
                 let mut rights = Rights::from_bits(held.word >> 8 & 0xFFFF).unwrap_or(Rights::NONE);
                 if matches!(
                     start,
-                    Cap::BootImage | Cap::Acpi | Cap::KernelLog | Cap::Power | Cap::Smbios
+                    Cap::BootImage
+                        | Cap::Acpi
+                        | Cap::KernelLog
+                        | Cap::Power
+                        | Cap::Smbios
+                        | Cap::Clock
                 ) && give_on == Rights::NONE
                 {
                     rights = rights.without(Rights::DUPLICATE).without(Rights::TRANSFER);

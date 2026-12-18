@@ -1189,6 +1189,14 @@ numérotation est commune à tous les tableaux de ce type dans ce document.
   `memory_attach` tels quels. Un bloc ne se dérive pas (aucune vie
   partagée à suivre) ; avec l'IOMMU il n'est visible que de la fonction à
   laquelle il est attaché.
+- **Heure murale (0.20.0, demande K4)** : la vérification des certificats
+  TLS et le journal en ont besoin. Décision : le noyau garde un seul mot,
+  l'origine UTC (heure murale à l'instant 0 de l'horloge monotone), prise
+  au démarrage de l'heure du chargeur (RTC) et publiée dans la page de
+  l'horloge ; la lire ne demande rien. La régler demande la capacité
+  `Clock` (type 10, indice 13 d'`init`), que le manifeste donne au seul
+  service de l'heure (`clock`), par `clock_set`. Le noyau ne lit ni
+  n'écrit la RTC et ne connaît ni fuseau ni seconde intercalaire.
 
 ### 4.7 Qualité
 

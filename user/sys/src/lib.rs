@@ -34,14 +34,14 @@ use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 pub use basalte_abi::{
     ABI_REVISION, ACCESS_EXECUTE, ACCESS_READ, ACCESS_WRITE, BUFFER_ACCEPT, CACHE_UNCACHED,
     CACHE_WRITE_COMBINING, CAUSE_EXITED, CAUSE_FAULT, CAUSE_KILLED, CLOCK_INVARIANT, CLOCK_PAGE,
-    CLOCK_TSC, CLOCK_WORDS, DMA_BLOCK_PAGES_MAX, DUPLICATE_SET_TAG, EXIT_FAILURE, EXIT_KILLED,
-    EXIT_PANIC, Error, FUTEX_AGAIN, FUTEX_STEP, INFO_NOTIFICATION, INIT_ACPI_TABLES,
-    INIT_BOOT_IMAGE, INIT_DEVICE_ROOT, INIT_DMA_ARENA, INIT_FRAMEBUFFER, INIT_INTERRUPT_ROOT,
-    INIT_IOPORTS_ROOT, INIT_KERNEL_LOG, INIT_LOG_ROOT, INIT_POWER, INIT_SELF, INIT_SMBIOS_TABLES,
-    LOG_BURST_BYTES, LOG_BYTES_PER_SECOND, LOG_LINE_COST, LOG_LINE_MAX, LOG_NAME_MAX, LOG_RATE_MAX,
-    MAX_MAP_PAGES, ObjectType, POWER_OFF, POWER_REBOOT, PROCESS_CREATED, PROCESS_DEAD,
-    PROCESS_DYING, PROCESS_RUNNING, PROCESS_SUPERVISOR, Rights, SERVER_TAG, Syscall,
-    THREAD_SPEC_VERSION, ThreadSpec, USER_END, info_word, message_info,
+    CLOCK_TSC, CLOCK_UTC, CLOCK_WORDS, DMA_BLOCK_PAGES_MAX, DUPLICATE_SET_TAG, EXIT_FAILURE,
+    EXIT_KILLED, EXIT_PANIC, Error, FUTEX_AGAIN, FUTEX_STEP, INFO_NOTIFICATION, INIT_ACPI_TABLES,
+    INIT_BOOT_IMAGE, INIT_CLOCK, INIT_DEVICE_ROOT, INIT_DMA_ARENA, INIT_FRAMEBUFFER,
+    INIT_INTERRUPT_ROOT, INIT_IOPORTS_ROOT, INIT_KERNEL_LOG, INIT_LOG_ROOT, INIT_POWER, INIT_SELF,
+    INIT_SMBIOS_TABLES, LOG_BURST_BYTES, LOG_BYTES_PER_SECOND, LOG_LINE_COST, LOG_LINE_MAX,
+    LOG_NAME_MAX, LOG_RATE_MAX, MAX_MAP_PAGES, ObjectType, POWER_OFF, POWER_REBOOT,
+    PROCESS_CREATED, PROCESS_DEAD, PROCESS_DYING, PROCESS_RUNNING, PROCESS_SUPERVISOR, Rights,
+    SERVER_TAG, Syscall, THREAD_SPEC_VERSION, ThreadSpec, USER_END, info_word, message_info,
 };
 
 #[cfg(not(feature = "rustc-dep-of-std"))]
@@ -367,17 +367,38 @@ pub fn clock_now(kind: u64) -> Result<u64, Error> {
 /// aussi. Exige un noyau 0.15.0 ou plus : avant, l'adresse n'est pas
 /// projetée et sa lecture est une faute.
 pub fn clock_monotonic() -> u64 {
-    let page = CLOCK_PAGE as *const AtomicU64;
-    let word = |i: usize| {
-        debug_assert!(i < CLOCK_WORDS);
-        // SAFETY: depuis 0.15.0, le noyau projette dans tout espace la page
-        // de l'horloge en lecture seule, à sa première lecture, et ne la
-        // retire jamais ; `i` < `CLOCK_WORDS` (six mots alignés de la
-        // page). Le noyau seul y écrit (séquence, `basalte_abi::clock_read`).
-        unsafe { (*page.add(i)).load(Ordering::Acquire) }
-    };
-    basalte_abi::clock_read(word, ordered_cycle_counter)
+    basalte_abi::clock_read(clock_word, ordered_cycle_counter)
         .unwrap_or_else(|| clock_now(0).unwrap_or(0))
+}
+
+/// Heure murale (UTC, ns depuis 1970) lue sans appel ni capacité (0.20.0,
+/// demande K4) : horloge monotone de la page plus l'origine UTC que le
+/// noyau y publie ; sans elle (`CLOCK_UTC` absent), l'appel
+/// `clock_now(1)`, qui rend `NotSupported` si le noyau n'a pas l'heure.
+pub fn clock_utc() -> Result<u64, Error> {
+    match basalte_abi::clock_read_utc(clock_word, ordered_cycle_counter) {
+        Some(ns) => Ok(ns),
+        None => clock_now(1),
+    }
+}
+
+/// `clock_set(capacité, utc_ns)` (0.20.0) : règle l'heure murale ; la
+/// capacité de l'heure avec `MANAGE` est exigée (manifeste : `clock`).
+pub fn clock_set(h: u64, utc_ns: u64) -> Result<(), Error> {
+    syscall(Syscall::ClockSet, [h, utc_ns, 0, 0, 0, 0])
+        .result()
+        .map(|_| ())
+}
+
+/// Mot `i` de la page de l'horloge.
+fn clock_word(i: usize) -> u64 {
+    debug_assert!(i < CLOCK_WORDS);
+    let page = CLOCK_PAGE as *const AtomicU64;
+    // SAFETY: depuis 0.15.0, le noyau projette dans tout espace la page de
+    // l'horloge en lecture seule, à sa première lecture, et ne la retire
+    // jamais ; `i` < `CLOCK_WORDS` (mots alignés de la page). Le noyau
+    // seul y écrit (séquence, `basalte_abi::clock_read`).
+    unsafe { (*page.add(i)).load(Ordering::Acquire) }
 }
 
 /// `lfence; rdtsc` : le compteur lu après les chargements qui précèdent,

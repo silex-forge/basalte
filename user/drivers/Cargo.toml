@@ -107,6 +107,12 @@ basalte-bootimg = { path = "../../lib/bootimg" }
 basalte-sys = { path = "../sys", features = ["alloc", "start", "spawn"] }
 
 [[bin]]
+name = "wall-clock"
+path = "src/wall_clock.rs"
+test = false
+bench = false
+
+[[bin]]
 name = "iommu-edu"
 path = "src/iommu_edu.rs"
 test = false

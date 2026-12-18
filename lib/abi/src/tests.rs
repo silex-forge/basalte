@@ -60,6 +60,7 @@ fn system_call_numbers_are_the_frozen_table() {
         (75, "log_write"),
         (76, "system_power"),
         (77, "system_info"),
+        (78, "clock_set"),
     ];
     assert_eq!(Syscall::ALL.len(), table.len());
     for (call, (number, name)) in Syscall::ALL.iter().zip(table) {
@@ -76,7 +77,7 @@ fn system_call_numbers_are_the_frozen_table() {
     assert_eq!(Syscall::from_number(u64::MAX), None);
     // Les appels de développement restent séparés.
     let development = Syscall::ALL.iter().filter(|c| c.development_only()).count();
-    assert_eq!((Syscall::ALL.len() - development, development), (51, 2));
+    assert_eq!((Syscall::ALL.len() - development, development), (52, 2));
 }
 
 #[test]
@@ -109,7 +110,7 @@ fn error_codes_are_the_frozen_table() {
 }
 
 #[test]
-fn object_types_are_numbered_one_to_nine() {
+fn object_types_are_numbered_one_to_ten() {
     let all = [
         ObjectType::Process,
         ObjectType::Thread,
@@ -120,13 +121,14 @@ fn object_types_are_numbered_one_to_nine() {
         ObjectType::IoPorts,
         ObjectType::Log,
         ObjectType::Power,
+        ObjectType::Clock,
     ];
     for (i, ty) in all.iter().enumerate() {
         assert_eq!(*ty as u8, i as u8 + 1);
         assert_eq!(ObjectType::from_u8(i as u8 + 1), Some(*ty));
     }
     assert_eq!(ObjectType::from_u8(0), None);
-    assert_eq!(ObjectType::from_u8(10), None);
+    assert_eq!(ObjectType::from_u8(11), None);
 }
 
 #[test]
@@ -306,9 +308,15 @@ fn init_capability_indices_and_exit_codes_are_frozen() {
         INIT_LOG_ROOT,
         INIT_POWER,
         INIT_SMBIOS_TABLES,
+        INIT_CLOCK,
     ]
     .to_vec();
-    assert_eq!(indices, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
+    assert_eq!(indices, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]);
+    // 0.20.0 (K4) : régler l'heure murale demande `MANAGE` sur l'horloge.
+    assert_eq!(
+        Rights::valid_for(ObjectType::Clock),
+        Rights::MANAGE | Rights::DUPLICATE | Rights::TRANSFER
+    );
     // 0.7.14 : les deux demandes de `system_power`, et le seul droit qui
     // les ouvre.
     assert_eq!((POWER_OFF, POWER_REBOOT), (0, 1));
@@ -412,7 +420,7 @@ fn a_thread_spec_is_read_from_eight_little_endian_words() {
 #[test]
 fn the_clock_page_reads_what_the_kernel_computes() {
     let hz = 2_400_000_000;
-    let page = clock_words(2, 1_000, hz, true);
+    let page = clock_words(2, 1_000, hz, true, None);
     assert_eq!(page[1], CLOCK_TSC | CLOCK_INVARIANT);
     for now in [1_000, 1_001, 2_400_001_000, u64::MAX] {
         assert_eq!(
@@ -423,13 +431,36 @@ fn the_clock_page_reads_what_the_kernel_computes() {
     }
     // Un TSC sous l'origine ne fait pas reculer : zéro.
     assert_eq!(clock_read(|i| page[i], || 999), Some(0));
-    assert_eq!(clock_words(2, 1_000, hz, false)[1], CLOCK_TSC);
+    assert_eq!(clock_words(2, 1_000, hz, false, None)[1], CLOCK_TSC);
     // Sans fréquence : la page ne donne rien, l'appel prend le relais.
-    let none = clock_words(2, 1_000, 0, true);
+    let none = clock_words(2, 1_000, 0, true, None);
     assert_eq!(none[1] & CLOCK_TSC, 0);
     assert_eq!(clock_read(|i| none[i], || 5_000), None);
     // La page du noyau qui n'a rien publié (nulle) : rien.
     assert_eq!(clock_read(|_| 0, || 5_000), None);
+}
+
+/// K4 (0.20.0) : l'heure murale de la page est l'horloge monotone plus
+/// l'origine UTC que le noyau y publie ; sans `CLOCK_UTC`, rien (l'appel
+/// `clock_now(1)` prend le relais).
+#[test]
+fn the_clock_page_gives_wall_time_when_the_kernel_publishes_it() {
+    let hz = 1_000_000_000;
+    let base = 1_893_456_000 * 1_000_000_000;
+    let page = clock_words(2, 1_000, hz, false, Some(base));
+    assert_eq!(page[1], CLOCK_TSC | CLOCK_UTC);
+    assert_eq!(page[(CLOCK_UTC_BASE / 8) as usize], base);
+    assert_eq!(clock_read_utc(|i| page[i], || 3_000), Some(base + 2_000));
+    assert_eq!(clock_read(|i| page[i], || 3_000), Some(2_000));
+    // Sans origine publiée, ou sans horloge : rien.
+    let none = clock_words(2, 1_000, hz, false, None);
+    assert_eq!(none[1] & CLOCK_UTC, 0);
+    assert_eq!(clock_read_utc(|i| none[i], || 3_000), None);
+    let no_tsc = clock_words(2, 1_000, 0, false, Some(base));
+    assert_eq!(clock_read_utc(|i| no_tsc[i], || 3_000), None);
+    // Saturée plutôt que repliée.
+    let far = clock_words(2, 0, hz, false, Some(u64::MAX - 5));
+    assert_eq!(clock_read_utc(|i| far[i], || 10), Some(u64::MAX));
 }
 
 /// Une écriture en cours (séquence impaire) ou finie pendant la lecture
@@ -439,8 +470,8 @@ fn the_clock_page_reads_what_the_kernel_computes() {
 #[test]
 fn the_clock_page_is_read_consistently() {
     use core::cell::Cell;
-    let old = clock_words(2, 0, 1_000_000_000, false);
-    let new = clock_words(4, 500, 2_000_000_000, false);
+    let old = clock_words(2, 0, 1_000_000_000, false, None);
+    let new = clock_words(4, 500, 2_000_000_000, false, None);
     // Première lecture : séquence 2, puis le noyau écrit (4) avant la
     // relecture de la séquence ; la seconde voit `new` en entier.
     let reads = Cell::new(0);
@@ -480,7 +511,7 @@ fn a_concurrent_writer_never_shows_a_torn_page() {
     let start = |n: u64| 1_000 + n;
     for (w, v) in page
         .iter()
-        .zip(clock_words(0, start(0), 1_000_000_000, false))
+        .zip(clock_words(0, start(0), 1_000_000_000, false, None))
     {
         w.store(v, Ordering::Relaxed);
     }
@@ -491,7 +522,7 @@ fn a_concurrent_writer_never_shows_a_torn_page() {
                 let seq = page[0].load(Ordering::Relaxed);
                 page[0].store(seq + 1, Ordering::Release);
                 core::sync::atomic::fence(Ordering::Release);
-                let words = clock_words(seq + 2, start(n), 1_000_000_000, false);
+                let words = clock_words(seq + 2, start(n), 1_000_000_000, false, None);
                 for (w, v) in page.iter().zip(words).skip(1) {
                     w.store(v, Ordering::Release);
                 }

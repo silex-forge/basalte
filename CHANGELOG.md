@@ -6,6 +6,39 @@
 > variables `SILEX_*` et l'archive `silex-<version>-esp.tar.gz`, devenues
 > `basalte-*`, `BASALTE_*` et `basalte-<version>-esp.tar.gz`.
 
+## 0.20.0 — 2026-12-19 · « L'heure murale, lue par tous, réglée par un seul »
+
+Demande K4 : la vérification des certificats TLS et le journal ont besoin
+de l'heure murale, lisible par un service sans privilège et réglable par
+le seul service de l'heure (NTP plus tard).
+
+- **Page de l'horloge** : septième mot `CLOCK_UTC_BASE` (octet 48),
+  l'origine UTC (heure murale en ns depuis 1970 à l'instant 0 de
+  l'horloge monotone), valide avec le drapeau `CLOCK_UTC`.
+  `basalte_abi::clock_read_utc` en tire l'heure ; `clock_words` prend
+  l'origine. Au démarrage, l'origine vient de l'heure lue par le chargeur
+  (RTC, `GetTime`).
+- **Lecture sans capacité** : `basalte_sys::clock_utc` (page, sinon
+  `clock_now(1)`), dans tout processus.
+- **Réglage** : capacité `Clock` (type 10), un seul objet à l'indice 13
+  d'`init` (`INIT_CLOCK`, `MANAGE` et `DUPLICATE`) ; appel 78
+  `clock_set(capacité, utc_ns)` : nouvelle origine republiée dans la page
+  sous sa séquence et gardée par le noyau pour `clock_now(1)` ; une heure
+  antérieure au démarrage est refusée. Manifeste : `caps = [clock]`,
+  donnée avec `MANAGE` seul, refusée à la bande `app`.
+- Le noyau n'en garde qu'un mot (`kernel/src/wallclock.rs`) ; il ne lit
+  ni n'écrit la RTC lui-même.
+- **Preuve sous QEMU** : scénario `wall-clock`, le même programme lancé
+  deux fois. Le service de l'heure lit l'heure du démarrage (page et
+  appel d'accord), la règle au 1er janvier 2030 ; une application sans
+  aucune capacité voit 2030 par la page et par l'appel, et `clock_set`
+  lui est refusé. Vert sous KVM et sans KVM.
+- Essais : page (lecture, absence, saturation), capacité (pose unique,
+  droits, refus sans `MANAGE`, don à un enfant), manifeste (genre
+  `clock`, forme binaire, bande `app`).
+- README, manuel (référence : appel 78, « Heure murale » ; développeur ;
+  administrateur : `clock`) et conception à jour.
+
 ## 0.19.0 — 2026-12-19 · « Des blocs DMA à la demande »
 
 Demande W2 du pilote Wi-Fi de Quartz : une file de réception rtw89 prend

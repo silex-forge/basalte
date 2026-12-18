@@ -757,6 +757,12 @@ fn syscall(f: &mut TrapFrame) -> ! {
                 0
             }),
         Some(Syscall::ClockNow) => clock_now(f.rdi),
+        Some(Syscall::ClockSet) => k
+            .sys_clock_set(&caller, f.rdi, f.rsi, wallclock::monotonic_ns())
+            .map(|base| {
+                wallclock::set_utc_base(base);
+                0
+            }),
         Some(Syscall::SystemStats) => {
             k.sys_system_stats(&caller, f.rdi, f.rsi, f.rdx).map(|()| {
                 // Le cœur `rsi`, en service (contrôlé par `basalte-cap`) :

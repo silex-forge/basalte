@@ -3806,6 +3806,17 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
             },
         ),
         driver_scenario(
+            "wall-clock",
+            "heure murale (0.20.0, demande K4) : l'heure lue au démarrage par le chargeur (RTC) est publiée dans la page de l'horloge ; le service qui tient la capacité clock la règle au 1er janvier 2030 ; une application sans aucune capacité voit 2030 par la page et par clock_now(1), et clock_set lui est refusé",
+            KernelImage::WallClock,
+            &[
+                "clock-set: boot wall time read from the RTC, page and call agree",
+                "clock-set: wall time set to 2030-01-01T00:00:00Z",
+                "clock-read: 2030 seen without a capability, from the page and from clock_now(1)",
+                "clock-read: clock_set refused without the capability",
+            ],
+        ),
+        driver_scenario(
             "image-outside",
             "une image assemblée comme le ferait un autre dépôt démarre : un programme copié hors de l'espace de travail, compilé seul avec les drapeaux de basalte-image, rangé avec init par la commande image, lancé d'après son manifeste",
             KernelImage::Outside,
@@ -5473,6 +5484,7 @@ mod tests {
                 "virtio-probe",
                 "iommu",
                 "iommu-none",
+                "wall-clock",
                 "image-outside",
                 "heap-probe",
                 "start-caps",

@@ -331,6 +331,7 @@ fn cap(
         "log" => Cap::Log,
         "power" => Cap::Power,
         "smbios" => Cap::Smbios,
+        "clock" => Cap::Clock,
         _ => return Err(BuildError::UnknownCap { line }),
     })
 }

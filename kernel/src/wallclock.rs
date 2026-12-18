@@ -1,6 +1,10 @@
-//! Heure UTC du démarrage (jalon 1.5) : secondes Unix et TSC du même
-//! instant, lus par le chargeur (`GetTime` juste avant la sortie des
-//! services de démarrage). Base de `clock_now(Utc)`.
+//! Heure UTC (jalon 1.5 ; 0.20.0, demande K4) : le noyau n'en garde qu'un
+//! mot, l'origine UTC — l'heure murale, en ns depuis 1970, quand
+//! l'horloge monotone valait 0. Elle vient au démarrage des secondes Unix
+//! et du TSC du même instant que lit le chargeur (`GetTime`, la RTC, juste
+//! avant la sortie des services de démarrage), puis de `clock_set`, que
+//! seul un service qui tient la capacité de l'heure appelle. Base de
+//! `clock_now(Utc)` et du mot `CLOCK_UTC_BASE` de la page de l'horloge.
 
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
@@ -9,19 +13,24 @@ use basalte_sched::TscScale;
 
 use crate::println;
 
+/// Heure lue par le chargeur : (ns depuis 1970, TSC du même instant).
+static BOOT_UTC: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(0)];
 static VALID: AtomicBool = AtomicBool::new(false);
-static SECONDS: AtomicU64 = AtomicU64::new(0);
-static NANOS: AtomicU64 = AtomicU64::new(0);
-static TSC: AtomicU64 = AtomicU64::new(0);
+/// Origine UTC, valide si `VALID` (posée par [`set_base`] ou [`set_utc_base`]).
+static UTC_BASE: AtomicU64 = AtomicU64::new(0);
 
 /// Garde l'heure transmise ; ligne `time: utc <secondes>` ou `time: utc
-/// absent`.
+/// absent`. L'origine est calculée par [`set_base`], quand la fréquence
+/// du TSC est connue.
 pub fn init(boot_info: &BootInfo) {
     if boot_info.has_utc() && boot_info.utc_nanos < 1_000_000_000 {
-        SECONDS.store(boot_info.utc_seconds, Ordering::Relaxed);
-        NANOS.store(boot_info.utc_nanos, Ordering::Relaxed);
-        TSC.store(boot_info.utc_tsc, Ordering::Relaxed);
-        VALID.store(true, Ordering::Release);
+        let ns = boot_info
+            .utc_seconds
+            .saturating_mul(1_000_000_000)
+            .saturating_add(boot_info.utc_nanos);
+        BOOT_UTC[0].store(ns, Ordering::Relaxed);
+        BOOT_UTC[1].store(boot_info.utc_tsc, Ordering::Relaxed);
+        VALID.store(true, Ordering::Relaxed);
         println!("time: utc {}", boot_info.utc_seconds);
     } else {
         println!("time: utc absent");
@@ -43,6 +52,16 @@ pub fn set_base(start_tsc: u64, tsc_hz: u64) {
     for (word, part) in SCALE.iter().zip(TscScale::new(tsc_hz).parts()) {
         word.store(part, Ordering::Relaxed);
     }
+    // Origine UTC : l'heure du chargeur, plus ce qui s'est écoulé jusqu'à
+    // l'entrée du noyau (origine de l'horloge monotone).
+    let (ns, tsc) = (
+        BOOT_UTC[0].load(Ordering::Relaxed),
+        BOOT_UTC[1].load(Ordering::Relaxed),
+    );
+    UTC_BASE.store(
+        basalte_sched::utc_ns(ns, tsc, start_tsc, tsc_hz),
+        Ordering::Release,
+    );
 }
 
 /// Conversion des cycles du TSC en ns posée par [`set_base`] (toujours 0
@@ -62,19 +81,22 @@ pub fn monotonic_ns() -> u64 {
     scale().ns(crate::cpu::rdtsc().saturating_sub(start))
 }
 
-/// Heure UTC en nanosecondes depuis 1970 ; `None` sans heure transmise.
+/// Origine UTC publiée (ns depuis 1970 à l'instant 0 de l'horloge
+/// monotone) ; `None` sans heure.
+pub fn utc_base() -> Option<u64> {
+    VALID
+        .load(Ordering::Acquire)
+        .then(|| UTC_BASE.load(Ordering::Acquire))
+}
+
+/// `clock_set` (0.20.0) : la nouvelle origine, déjà publiée dans la page
+/// par `basalte-cap`.
+pub fn set_utc_base(base: u64) {
+    UTC_BASE.store(base, Ordering::Release);
+    VALID.store(true, Ordering::Release);
+}
+
+/// Heure UTC en nanosecondes depuis 1970 ; `None` sans heure.
 pub fn utc_ns() -> Option<u64> {
-    if !VALID.load(Ordering::Acquire) {
-        return None;
-    }
-    let at = SECONDS
-        .load(Ordering::Relaxed)
-        .saturating_mul(1_000_000_000)
-        .saturating_add(NANOS.load(Ordering::Relaxed));
-    Some(basalte_sched::utc_ns(
-        at,
-        TSC.load(Ordering::Relaxed),
-        crate::cpu::rdtsc(),
-        TSC_HZ.load(Ordering::Relaxed),
-    ))
+    utc_base().map(|base| base.saturating_add(monotonic_ns()))
 }

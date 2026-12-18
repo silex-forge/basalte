@@ -22,7 +22,7 @@ bureau, réseau) sont décrites dans le dépôt Silex, `docs/design/`. Le
 système démarré reste nommé Silex : menu de démarrage, dossier `\silex\`
 de la partition EFI, bannière du noyau sur le port série.
 
-**État : 0.19.0 — supervision, premiers pilotes, fils sur tous les cœurs, image partagée en lecture seule, DMA confiné par l'IOMMU, blocs DMA à la demande.** Le noyau démarre sous UEFI,
+**État : 0.20.0 — supervision, premiers pilotes, fils sur tous les cœurs, image partagée en lecture seule, DMA confiné par l'IOMMU, blocs DMA à la demande, heure murale réglable.** Le noyau démarre sous UEFI,
 isole les processus, borne leurs ressources et livre messages, capacités
 et interruptions. Le premier processus, `init`, lit un manifeste compilé,
 lance les services et les surveille. Un service peut tomber puis repartir
@@ -322,6 +322,14 @@ faudra le remappage des interruptions (IOMMU), prévu avec les pilotes.
   (`memory_attach`) et, avec l'IOMMU, n'est atteint par le périphérique
   qu'attaché. Scénarios `iommu` et `iommu-none` : un bloc de 1 024 pages
   reçoit une copie dans sa dernière page, un second dépasse le quota.
+- **Heure murale** (0.20.0, demande K4) : l'heure lue au démarrage (RTC,
+  par le chargeur) est publiée dans la page de l'horloge ; tout processus
+  la lit sans capacité (`basalte_sys::clock_utc`, ou `clock_now(1)`). Le
+  seul service qui tient la capacité `clock` (indice 13 d'`init`) la
+  règle par `clock_set` (appel 78). Le noyau n'en garde qu'un mot,
+  l'origine UTC. Scénario `wall-clock` : le service de l'heure la règle
+  au 1er janvier 2030, une application sans capacité le voit et ne peut
+  pas la régler.
 - **Pile de démarrage indépendante du compilateur** (0.17.2) : `Kernel`
   construit en place dans son emplacement statique ; le cœur 0 quitte tôt
   la pile du chargeur (64 Kio) pour la sienne, 256 Kio sous une page de
@@ -329,7 +337,7 @@ faudra le remappage des interruptions (IOMMU), prévu avec les pilotes.
 - **Vérification automatique** : `cargo xtask check` enchaîne formatage,
   clippy, tests sur l'hôte, vérification du manuel, construction des
   crates de l'exécution comme dépendances de `std`, Miri et
-  104 scénarios QEMU qui démarrent réellement le noyau et lisent sa sortie
+  105 scénarios QEMU qui démarrent réellement le noyau et lisent sa sortie
   série ; quelques-uns capturent aussi l'écran et le relisent avec la
   police du noyau. Le chargeur Galet est épinglé par `galet.rev` (0.4.6).
 - **Tampon d'écran en mémoire réservée** (0.7.12) : sur du matériel
@@ -413,7 +421,7 @@ boot: mapping memory
 boot: memory map: 119 entries, 6 RAM ranges (limit 256)
 boot: measuring the clock
 boot: leaving the firmware, starting the kernel
-silex 0.19.0
+silex 0.20.0
 kernel: development (debug system calls present)
 start: handoff marks: 7 of 7 visible
 screen: 1280x800, 106 columns by 50 rows, kernel lines until a service maps it (buffer at 0x80000000)

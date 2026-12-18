@@ -209,6 +209,7 @@ syscalls! {
     LogWrite = 75, "log_write", false;
     SystemPower = 76, "system_power", false;
     SystemInfo = 77, "system_info", false;
+    ClockSet = 78, "clock_set", false;
 }
 
 /// Type d'un objet du noyau (les six de la conception, 4.2).
@@ -228,10 +229,13 @@ pub enum ObjectType {
     /// Arrêt et redémarrage de la machine (0.7.14) : un seul objet, dont
     /// la poignée avec `MANAGE` ouvre `system_power`.
     Power = 9,
+    /// Heure murale (0.20.0, demande K4) : un seul objet, dont la poignée
+    /// avec `MANAGE` ouvre `clock_set`. La lire ne demande rien.
+    Clock = 10,
 }
 
 impl ObjectType {
-    /// Type de numéro `value` ; `None` hors de 1 à 6.
+    /// Type de numéro `value` ; `None` hors de 1 à 10.
     pub const fn from_u8(value: u8) -> Option<Self> {
         Some(match value {
             1 => Self::Process,
@@ -243,6 +247,7 @@ impl ObjectType {
             7 => Self::IoPorts,
             8 => Self::Log,
             9 => Self::Power,
+            10 => Self::Clock,
             _ => return None,
         })
     }
@@ -326,7 +331,7 @@ impl Rights {
                     ObjectType::Interrupt => Self::READ.0 | Self::RECEIVE.0,
                     ObjectType::IoPorts => Self::READ.0 | Self::WRITE.0,
                     ObjectType::Log => Self::WRITE.0,
-                    ObjectType::Power => 0,
+                    ObjectType::Power | ObjectType::Clock => 0,
                 },
         )
     }
@@ -632,6 +637,12 @@ pub const INIT_POWER: u32 = 11;
 /// si le chargeur n'a pas transmis de point d'entrée ou si une
 /// vérification du noyau a échoué. Elle porte des numéros de série.
 pub const INIT_SMBIOS_TABLES: u32 = 12;
+/// Heure murale (0.20.0, demande K4) : `MANAGE` et `DUPLICATE` chez
+/// `init`, qui la donne avec `MANAGE` seul au service dont le manifeste
+/// déclare `clock` (le service de l'heure : NTP plus tard). Elle ne sert
+/// qu'à `clock_set` ; tout processus lit l'heure sans elle
+/// (`clock_now(1)`, page de l'horloge).
+pub const INIT_CLOCK: u32 = 13;
 
 /// Page de `system_info(page)` (77, depuis 0.8.0) : la mémoire de la
 /// machine. `rdi` = octets utilisables (ce que le noyau distribue), `rsi` =
@@ -719,7 +730,8 @@ impl IndexClamp for Arithmetic {
 mod clock;
 pub use clock::{
     CLOCK_FLAGS, CLOCK_INVARIANT, CLOCK_PAGE, CLOCK_SCALE, CLOCK_SEQUENCE, CLOCK_START_TSC,
-    CLOCK_TRIES, CLOCK_TSC, CLOCK_WORDS, TscScale, clock_read, clock_words,
+    CLOCK_TRIES, CLOCK_TSC, CLOCK_UTC, CLOCK_UTC_BASE, CLOCK_WORDS, TscScale, clock_read,
+    clock_read_utc, clock_words,
 };
 
 #[cfg(test)]

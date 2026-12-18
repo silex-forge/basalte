@@ -207,6 +207,10 @@ pub enum Cap {
     /// Copie en lecture seule des tables SMBIOS (0.9.0), pour un seul
     /// service du manifeste : elle porte des numéros de série.
     Smbios,
+    /// Réglage de l'heure murale (0.20.0, demande K4) : la capacité de
+    /// départ d'indice 13, donnée avec `MANAGE` seul. La lire ne demande
+    /// aucune capacité.
+    Clock,
 }
 
 impl Cap {
@@ -224,6 +228,7 @@ impl Cap {
             Self::Log => 10,
             Self::Power => 11,
             Self::Smbios => 12,
+            Self::Clock => 13,
             _ => return None,
         })
     }
@@ -260,6 +265,7 @@ impl Cap {
             Self::Log => (LOG_KIND, 0, 0),
             Self::Power => (14, 0, 0),
             Self::Smbios => (15, 0, 0),
+            Self::Clock => (16, 0, 0),
         };
         let mut b = [0; 8];
         b[0] = kind;
@@ -287,6 +293,7 @@ impl Cap {
             13 if plain => Self::Log,
             14 if plain => Self::Power,
             15 if plain => Self::Smbios,
+            16 if plain => Self::Clock,
             _ => return None,
         })
     }

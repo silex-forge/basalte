@@ -544,6 +544,7 @@ pub fn init(
     // Arrêt et redémarrage : la capacité, et les ports qui éteignent la
     // machine retirés de ce qu'un pilote peut demander.
     kernel.install_power().expect("caps: power");
+    kernel.install_wall_clock().expect("caps: clock");
     let (ports, count) = crate::power::reserved_ports();
     kernel
         .reserve_power_ports(&ports[..count])

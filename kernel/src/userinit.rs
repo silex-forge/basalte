@@ -87,7 +87,8 @@ fn install_clock(k: &mut Kernel<objects::KernelMachine>, start_tsc: u64, tsc_hz:
         let r = crate::cpu::cpuid(leaf);
         [r.eax, r.ebx, r.ecx, r.edx]
     });
-    k.install_clock(frame.as_u64(), start_tsc, tsc_hz, invariant)
+    let utc_base = crate::wallclock::utc_base();
+    k.install_clock(frame.as_u64(), start_tsc, tsc_hz, invariant, utc_base)
         .unwrap_or_else(|e| panic!("clock: page not installed ({e:?})"));
     println!(
         "clock: readable without a system call at {:#x} (invariant TSC: {})",

@@ -1,0 +1,21 @@
+# Scénario `wall-clock` (0.20.0, demande K4) : le service de l'heure, qui
+# tient la capacité `clock`, règle l'heure murale ; une application sans
+# aucune capacité la lit, par la page de l'horloge et par l'appel, et ne
+# peut pas la régler.
+[system]
+reserve = 2M
+
+[clock-set]
+source = boot:wall-clock
+caps = [clock]
+quota = 1M
+priority = service
+restart = never
+role = check
+
+[clock-read]
+source = boot:wall-clock
+quota = 1M
+priority = app
+restart = never
+role = check

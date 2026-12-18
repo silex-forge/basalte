@@ -1111,6 +1111,31 @@ fn the_power_capability_is_declared_kept_for_restarts_and_refused_to_application
     assert_eq!(Manifest::read(&b[..n]), Err(BuildError::Malformed));
 }
 
+/// K4 (0.20.0) : la capacité de l'heure, déclarée `clock`, à l'indice 13,
+/// refusée à une application ; elle traverse la forme binaire.
+#[test]
+fn the_clock_capability_is_declared_and_refused_to_applications() {
+    let text = |band: &str| {
+        format!(
+            "[system]\nreserve = 64M\n[heure]\nsource = boot:app\ncaps = [clock]\n\
+             quota = 1M\npriority = {band}\nrestart = 3/1m\n"
+        )
+    };
+    let m = build(&text("service")).unwrap();
+    assert_eq!(m.services()[0].caps(), &[Cap::Clock]);
+    assert_eq!(Cap::Clock.start_index(), Some(13));
+    assert!(Cap::Clock.privileged());
+    assert!(!Cap::Clock.transmissible());
+    assert_eq!(m.start_caps_needed(m.restartable()), 1 << 13 | 1 << 6);
+    assert_eq!(
+        build(&text("app")),
+        Err(BuildError::PrivilegedForApp { index: 0 })
+    );
+    let mut b = [0u8; MAX_BYTES];
+    let n = m.write(&mut b).unwrap();
+    assert_eq!(Manifest::read(&b[..n]), Ok(m));
+}
+
 #[test]
 fn drivers_receive_bounded_ports_and_lines_in_the_declared_order() {
     let with = |s| {
@@ -1171,7 +1196,7 @@ fn drivers_receive_bounded_ports_and_lines_in_the_declared_order() {
 /// qui en porte n'est pas lu comme la capacité voisine.
 #[test]
 fn a_capability_record_with_stray_bytes_is_refused() {
-    for kind in 1..=15u8 {
+    for kind in 1..=16u8 {
         let mut clean = [0u8; 8];
         clean[0] = kind;
         if kind == 11 {
@@ -1198,7 +1223,7 @@ fn a_capability_record_with_stray_bytes_is_refused() {
         }
     }
     assert_eq!(Cap::decode(&[0; 8]), None);
-    assert_eq!(Cap::decode(&[16, 0, 0, 0, 0, 0, 0, 0]), None);
+    assert_eq!(Cap::decode(&[17, 0, 0, 0, 0, 0, 0, 0]), None);
 }
 
 #[test]
