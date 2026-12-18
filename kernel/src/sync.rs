@@ -2,7 +2,9 @@
 //! tenu. Chaque structure partagée a le sien : la console, l'allocateur de
 //! trames, les tables du noyau et le tas.
 //!
-//! Les tickets sont servis dans l'ordre. Pendant l'attente de KERNEL,
+//! Verrou sans file depuis 0.17.3 (`basalte_smp::SpinFlag`) : rendu, il
+//! revient au premier cœur qui le voit libre, jamais à un suivant désigné
+//! qu'un hyperviseur peut avoir suspendu. Pendant l'attente de KERNEL,
 //! chaque cœur traite les demandes de son détenteur (en particulier
 //! les invalidations de la TLB). Les interruptions sont permises dans la
 //! boucle d'attente du noyau. Règle : prendre un verrou enregistre
@@ -21,7 +23,7 @@
 //! tables du noyau (`vmm`), puis trames ; la console n'est jamais prise en
 //! tenant l'un d'eux.
 
-use basalte_smp::Tickets;
+use basalte_smp::SpinFlag;
 use core::cell::UnsafeCell;
 use core::ops::{Deref, DerefMut};
 
@@ -31,22 +33,22 @@ use basalte_tsc::tsc_cycles;
 use crate::cpu::{self, disable_interrupts, enable_interrupts, interrupts_enabled};
 use crate::{apic, timer};
 
-/// Verrou à tickets, interruptions masquées tant que le garde existe.
+/// Verrou tournant, interruptions masquées tant que le garde existe.
 pub struct SpinLock<T> {
-    tickets: Tickets,
+    flag: SpinFlag,
     kernel: bool,
     value: UnsafeCell<T>,
 }
 
 // SAFETY: l'accès à `value` ne passe que par `SpinLockGuard`, dont une seule
-// instance peut exister à la fois (garantie par `tickets`) ; partager le verrou
+// instance peut exister à la fois (garantie par `flag`) ; partager le verrou
 // entre fils revient donc à transférer `T`, d'où la borne `T: Send`.
 unsafe impl<T: Send> Sync for SpinLock<T> {}
 
 impl<T> SpinLock<T> {
     pub const fn new(value: T) -> Self {
         Self {
-            tickets: Tickets::new(),
+            flag: SpinFlag::new(),
             kernel: false,
             value: UnsafeCell::new(value),
         }
@@ -58,7 +60,7 @@ impl<T> SpinLock<T> {
     /// la boîte aux lettres du cœur.
     pub const fn kernel(value: T) -> Self {
         Self {
-            tickets: Tickets::new(),
+            flag: SpinFlag::new(),
             kernel: true,
             value: UnsafeCell::new(value),
         }
@@ -71,8 +73,7 @@ impl<T> SpinLock<T> {
         disable_interrupts();
         let measured = self.kernel && crate::smp::active();
         let start = if measured { cpu::rdtsc_unordered() } else { 0 };
-        let ticket = self.tickets.take();
-        while !self.tickets.ready(ticket) {
+        while !(self.flag.is_free() && self.flag.try_take()) {
             // Tout verrou, pas seulement celui du noyau (0.16.0) : le
             // détenteur du verrou du noyau qui attend un acquittement
             // d'invalidation peut tenir aussi celui-ci.
@@ -84,7 +85,6 @@ impl<T> SpinLock<T> {
         }
         SpinLockGuard {
             lock: self,
-            ticket,
             local: core::marker::PhantomData,
             interrupts_were_enabled,
         }
@@ -110,7 +110,6 @@ impl<T> SpinLock<T> {
 /// remet le drapeau d'interruption tel qu'il était à la prise.
 pub struct SpinLockGuard<'a, T> {
     lock: &'a SpinLock<T>,
-    ticket: u32,
     // Le drapeau IF doit être rétabli sur le même processeur.
     local: core::marker::PhantomData<*mut ()>,
     interrupts_were_enabled: bool,
@@ -142,7 +141,7 @@ impl<T> Drop for SpinLockGuard<'_, T> {
         if self.lock.kernel {
             crate::smp::tlb_complete();
         }
-        self.lock.tickets.release(self.ticket);
+        self.lock.flag.release();
         if self.interrupts_were_enabled {
             enable_interrupts();
         }

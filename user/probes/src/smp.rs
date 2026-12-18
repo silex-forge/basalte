@@ -11,10 +11,12 @@ fn cpus() -> u64 {
     basalte_sys::cpu_count().unwrap_or_else(|_| fail(b"smp: FAILED (cpu_count)\n"))
 }
 
-/// Échéance d'une attente de ces contrôles : vingt secondes (le calcul
-/// mesuré est lent sans KVM).
+/// Échéance d'une attente de ces contrôles : soixante secondes depuis
+/// 0.17.3 (vingt avant ; le calcul mesuré est lent sans KVM, et les
+/// 20 000 passages de main de la page de l'horloge ont dépassé vingt
+/// secondes sous un hôte trois fois surchargé).
 fn deadline() -> u64 {
-    clock_now(0).unwrap_or(0) + 20_000_000_000
+    clock_now(0).unwrap_or(0) + 60_000_000_000
 }
 
 /// Fil `slot` qui exécute `entry(arg)`, sa pile et son tampon à

@@ -183,9 +183,17 @@ impl<M: Machine> Kernel<M> {
     /// leur libération), processus mourants (un pas de leur démontage),
     /// objets détruits (une poignée révoquée) et `Endpoint` sans détenteur
     /// de `RECEIVE` (un appelant congédié), chacune servie dans l'ordre
-    /// d'arrivée ; vrai s'il en reste.
+    /// d'arrivée ; vrai s'il en reste qu'un cœur peut avancer.
+    ///
+    /// Faux si tout ce qui reste attend un fil qui tourne sur un autre cœur
+    /// (0.17.3) : le cœur sans fil peut se reposer, son cœur fini le fil
+    /// et reprend le démontage, et chaque battement le retente. Avant,
+    /// chaque cœur inactif reprenait le verrou sans fin et réveillait ce
+    /// cœur à chaque tour : sous un hôte chargé, celui-ci ne prenait plus
+    /// le verrou et le démontage traînait des dizaines de secondes.
     pub fn reap(&mut self, cpu: usize, budget: u64) -> bool {
         let mut left = budget;
+        let mut progressed = false;
         while left > 0 {
             let (mem, p, obj) = (self.dying, self.reaping, self.revoking);
             let present = [mem != 0, p != 0, obj != 0, self.closing != 0];
@@ -195,6 +203,8 @@ impl<M: Machine> Kernel<M> {
             };
             self.reap_turn = ((kind + 1) % 4) as u8;
             left -= 1;
+            // Tout pas avance, sauf le démontage qui attend un autre cœur.
+            progressed |= kind != 1;
             if kind == 3 {
                 self.close_step(cpu);
                 continue;
@@ -238,6 +248,7 @@ impl<M: Machine> Kernel<M> {
                 }
                 continue;
             }
+            progressed = true;
             if self.r(p + P_REAP_PHASE) == PHASE_DONE {
                 let next = self.r(p + P_REAP_NEXT);
                 self.reaping = next;
@@ -252,7 +263,7 @@ impl<M: Machine> Kernel<M> {
             self.reap_steps += 1;
         }
         self.drain();
-        self.reap_pending()
+        progressed && self.reap_pending()
     }
 
     /// Vrai si la liste de travail (une pour tous les cœurs depuis 0.16.0)

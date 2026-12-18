@@ -4,7 +4,7 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
-use core::sync::atomic::{AtomicU32, Ordering};
+use core::sync::atomic::{AtomicBool, Ordering};
 
 use basalte_boot_info::{MemoryKind, MemoryRegion};
 
@@ -209,30 +209,45 @@ pub fn skew(before: u64, remote: u64, after: u64) -> u64 {
         .max(before.saturating_sub(remote))
 }
 
-/// Distributeur FIFO du verrou du noyau. Au plus 64 tickets en vol,
-/// le passage à zéro des deux compteurs n'introduit aucune ambiguïté.
+/// Mot d'un verrou tournant sans file (0.17.3) : libre ou pris, rien
+/// d'autre. Celui qui le voit libre le prend par compare-échange.
+///
+/// Les tickets d'avant servaient les cœurs dans l'ordre d'arrivée ; sous
+/// un hyperviseur qui suspend un processeur simulé, le verrou rendu
+/// attendait ce suivant désigné, et tous les autres avec lui (vu en
+/// 0.17.1 : `boot-smp8` sans KVM, hôte trois fois surchargé, plus de
+/// 1 500 s sans finir). Sans file, le premier cœur qui tourne et le voit
+/// libre le prend. Linux fait de même sous un hyperviseur sans aide aux
+/// verrous (`virt_spin_lock`). Prix : aucune équité garantie ; les
+/// sections tenues sont courtes.
 #[derive(Default)]
-pub struct Tickets {
-    next: AtomicU32,
-    serving: AtomicU32,
+pub struct SpinFlag {
+    taken: AtomicBool,
 }
 
-impl Tickets {
+impl SpinFlag {
     pub const fn new() -> Self {
         Self {
-            next: AtomicU32::new(0),
-            serving: AtomicU32::new(0),
+            taken: AtomicBool::new(false),
         }
     }
-    pub fn take(&self) -> u32 {
-        self.next.fetch_add(1, Ordering::Relaxed)
+
+    /// Vrai si le verrou est libre à cette lecture (sans écrire : l'attente
+    /// ne fait pas circuler la ligne de cache entre les cœurs).
+    pub fn is_free(&self) -> bool {
+        !self.taken.load(Ordering::Relaxed)
     }
-    pub fn ready(&self, ticket: u32) -> bool {
-        self.serving.load(Ordering::Acquire) == ticket
+
+    /// Prend le verrou s'il est libre ; vrai si c'est fait.
+    pub fn try_take(&self) -> bool {
+        self.taken
+            .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
+            .is_ok()
     }
-    pub fn release(&self, ticket: u32) {
-        self.serving
-            .store(ticket.wrapping_add(1), Ordering::Release);
+
+    /// Rend le verrou pris par [`SpinFlag::try_take`].
+    pub fn release(&self) {
+        self.taken.store(false, Ordering::Release);
     }
 }
 

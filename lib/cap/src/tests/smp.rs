@@ -159,9 +159,18 @@ fn a_teardown_waits_for_a_thread_running_on_another_core() {
     k.machine.kicks.clear();
     k.machine.events.clear();
     k.sys_process_kill(&root, h).unwrap();
-    // Le démontage attend : la liste de travail n'est jamais vide.
+    // Le démontage attend : la liste de travail n'est pas vide, mais
+    // rien n'y est échu pour ce cœur, qui peut se reposer (0.17.3 : les
+    // cœurs inactifs reprenaient le verrou sans fin et réveillaient le
+    // cœur 1 à chaque tour, qui ne le prenait plus sous un hôte chargé).
+    let mut rounds = 0;
+    while k.reap(0, REAP_STEP) {
+        rounds += 1;
+        assert!(rounds < 64, "le démontage bloqué reste échu");
+    }
     for _ in 0..64 {
-        assert!(k.reap(0, REAP_STEP));
+        assert!(!k.reap(0, REAP_STEP));
+        assert!(k.reap_pending());
     }
     assert_eq!(k.r(p.0 + P_REAP_PHASE), process::PHASE_THREADS);
     assert!(

@@ -95,17 +95,20 @@ fn real_mode_operands_and_the_last_stack_share_only_read_only_parameters() {
 }
 
 #[test]
-fn skew_tolerates_the_round_trip_and_tickets_wrap() {
+fn skew_tolerates_the_round_trip() {
     assert_eq!(skew(11, 10, 15), 1);
     assert_eq!(skew(11, 13, 15), 0);
     assert_eq!(skew(11, 17, 15), 2);
-    let t = Tickets {
-        next: AtomicU32::new(u32::MAX),
-        serving: AtomicU32::new(u32::MAX),
-    };
-    let a = t.take();
-    let b = t.take();
-    assert!(t.ready(a) && !t.ready(b));
-    t.release(a);
-    assert!(t.ready(b) && !t.ready(a));
+}
+
+/// Le drapeau n'a pas de file : rendu, il revient au premier cœur qui le
+/// voit libre, pas à un suivant désigné qui ne tourne peut-être pas.
+#[test]
+fn a_released_flag_goes_to_whoever_sees_it_free() {
+    let f = SpinFlag::new();
+    assert!(f.is_free());
+    assert!(f.try_take());
+    assert!(!f.is_free() && !f.try_take());
+    f.release();
+    assert!(f.is_free() && f.try_take());
 }

@@ -22,7 +22,7 @@ bureau, réseau) sont décrites dans le dépôt Silex, `docs/design/`. Le
 système démarré reste nommé Silex : menu de démarrage, dossier `\silex\`
 de la partition EFI, bannière du noyau sur le port série.
 
-**État : 0.17.2 — supervision, premiers pilotes, fils sur tous les cœurs, image partagée en lecture seule.** Le noyau démarre sous UEFI,
+**État : 0.17.3 — supervision, premiers pilotes, fils sur tous les cœurs, image partagée en lecture seule.** Le noyau démarre sous UEFI,
 isole les processus, borne leurs ressources et livre messages, capacités
 et interruptions. Le premier processus, `init`, lit un manifeste compilé,
 lance les services et les surveille. Un service peut tomber puis repartir
@@ -391,7 +391,7 @@ boot: mapping memory
 boot: memory map: 119 entries, 6 RAM ranges (limit 256)
 boot: measuring the clock
 boot: leaving the firmware, starting the kernel
-silex 0.17.2
+silex 0.17.3
 kernel: development (debug system calls present)
 start: handoff marks: 7 of 7 visible
 screen: 1280x800, 106 columns by 50 rows, kernel lines until a service maps it (buffer at 0x80000000)
@@ -508,7 +508,7 @@ soit, et affichent toutes les erreurs ensemble.
 | `lib/screen/` | `basalte-screen` | Console de texte sur un tampon d'écran : géométrie validée, police 5x7 embarquée, grille bornée, défilement, relecture d'une capture. |
 | `lib/manifest/` | `basalte-manifest` | Manifeste d'`init` : lecture du texte (à la construction), validation à erreurs nommées, format binaire revalidé à la lecture, fenêtre glissante de relance, mot de départ, capacités de départ à garder (V2) (0.6.9), bloc de départ qui liste les capacités reçues et leurs poignées (0.7.10). |
 | `lib/interleave/` | `basalte-interleave` | Explorateur exhaustif d'entrelacements de modèles en pas atomiques, cohérence séquentielle et x86-TSO (tests seulement). |
-| `lib/smp/` | `basalte-smp` | Démarrage des autres processeurs sans matériel : choix des cœurs de la MADT et des frères SMT, mot de l'`ICR`, pages basses et paramètres du code d'entrée, écart du TSC, verrou à tickets et leurs modèles. |
+| `lib/smp/` | `basalte-smp` | Démarrage des autres processeurs sans matériel : choix des cœurs de la MADT et des frères SMT, mot de l'`ICR`, pages basses et paramètres du code d'entrée, écart du TSC, verrou sans file (depuis 0.17.3 ; à tickets avant) et leurs modèles. |
 | `lib/msg/` | `basalte-msg` | Messages sans matériel : mot `info`, tampon, files d'une `Endpoint`, emplacement de réponse, transfert de poignées, portes des vecteurs d'interruption et leurs modèles. |
 | `lib/paging/` | `basalte-paging` | Adresses typées, tables de pages à 4 niveaux, projection de la mémoire physique. |
 | `lib/quota/` | `basalte-quota` | Comptes de pages : limite, pages débitées, réserves. |

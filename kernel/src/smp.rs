@@ -420,12 +420,19 @@ fn delay(hz: u64, us: u64) {
     }
 }
 
+/// Borne de chaque attente d'un autre cœur au démarrage : annonce,
+/// tour de mesure de l'horloge, contrôle. 1 s depuis 0.17.3 (100 ms
+/// avant) : un hôte surchargé suspend un processeur simulé sans KVM plus
+/// de 100 ms, et le cœur était compté absent (« did not start »). Un cœur
+/// à l'heure ne fait rien attendre de plus.
+const PATIENCE_US: u64 = 1_000_000;
+
 fn measure(hz: u64, mut mask: u64) -> (u64, u64) {
     let mut best = [u64::MAX; MAX_CPUS];
     for round in 1..=5 {
         let before = cpu::rdtsc();
         ROUND.store(round, Ordering::Release);
-        let deadline = before + tsc_cycles(hz, 100_000);
+        let deadline = before + tsc_cycles(hz, PATIENCE_US);
         for slot in 1..MAX_CPUS {
             if mask & (1 << slot) == 0 {
                 continue;
@@ -480,7 +487,7 @@ pub fn start(plan: Plan, hz: u64, count: u32) {
             }
         }
         let expected = u64::MAX >> (MAX_CPUS - ids.len());
-        let end = cpu::rdtsc() + tsc_cycles(hz, 100_000);
+        let end = cpu::rdtsc() + tsc_cycles(hz, PATIENCE_US);
         while ANNOUNCED.load(Ordering::Acquire) != expected && cpu::rdtsc() < end {
             spin_loop();
         }
@@ -521,14 +528,14 @@ pub fn start(plan: Plan, hz: u64, count: u32) {
 
 /// Contrôle du démarrage (`trap::check_other_cores`) avec le premier
 /// autre cœur en service ; rien à contrôler sur un seul cœur. Chaque
-/// attente est bornée à 100 ms.
+/// attente est bornée par [`PATIENCE_US`].
 pub fn check(hz: u64) {
     let Some(slot) = (1..MAX_CPUS).find(|slot| online() & (1 << slot) != 0) else {
         return;
     };
     let id = IDS[slot].load(Ordering::Relaxed);
     let wait = |what: &str, done: &dyn Fn() -> bool| {
-        let end = cpu::rdtsc() + tsc_cycles(hz, 100_000);
+        let end = cpu::rdtsc() + tsc_cycles(hz, PATIENCE_US);
         while !done() {
             if cpu::rdtsc() >= end {
                 panic!("smp: cpu {id} did not serve {what}");

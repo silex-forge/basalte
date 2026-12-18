@@ -739,7 +739,7 @@ fn child_phase() {
     say(b"pcid: page removed while inactive unreadable after reload\n");
     // L'enfant a fauté en relisant la page retirée : il meurt, lui seul
     // (init tourne), son démontage fini avant la notification.
-    let deadline = clock_now(0).unwrap_or(0) + 2_000_000_000;
+    let deadline = clock_now(0).unwrap_or(0) + PATIENCE_NS;
     if wait(ended, deadline) != Ok(CHILD_END) {
         fail(b"fault: FAILED (no end notification)\n");
     }
@@ -1275,7 +1275,7 @@ fn tree_phase() -> (u64, u64) {
         process_grant(low, woken, send).unwrap_or_else(|_| fail(b"tree: FAILED (grant)\n"));
     kid(0).store(granted, Ordering::SeqCst);
     start_kid(low);
-    let deadline = clock_now(0).unwrap_or(0) + 2_000_000_000;
+    let deadline = clock_now(0).unwrap_or(0) + PATIENCE_NS;
     let woke = wait(woken, deadline) == Ok(1);
     // Sur un cœur, `init` passe avant que l'appelant ne reprenne ; sur
     // plusieurs (0.16.0), l'enfant tourne sur un autre cœur, et `init` est
@@ -1343,7 +1343,33 @@ fn tree_phase() -> (u64, u64) {
     let all = END_NOTIFY | END_SELF | END_TREE | END_GRANDCHILD;
     let mut got = 0;
     while got != all {
-        got |= wait(ends, deadline).unwrap_or_else(|_| fail(b"tree: FAILED (ends)\n"));
+        match wait(ends, deadline) {
+            Ok(bits) => got |= bits,
+            Err(_) => {
+                // Diagnostic : fins reçues, puis encore une minute.
+                let first = got;
+                let late = clock_now(0).unwrap_or(0) + 6 * PATIENCE_NS;
+                while got != all {
+                    match wait(ends, late) {
+                        Ok(bits) => got |= bits,
+                        Err(_) => break,
+                    }
+                }
+                say_numbers(
+                    &[
+                        (b"tree: FAILED (ends: ", first),
+                        (b" of ", all),
+                        (b" in time, ", got),
+                        (
+                            b" a minute later, tree state ",
+                            basalte_sys::process_status(tree).map_or(99, |s| s.state),
+                        ),
+                    ],
+                    b")\n",
+                );
+                process_exit(EXIT_PANIC);
+            }
+        }
     }
     let killed = PROCESS_DEAD | CAUSE_KILLED << 8;
     for child in [low, me_kid, tree] {
@@ -1410,7 +1436,7 @@ fn orphan_phase(code: u64, page: u64) {
         kid(8 + i).store(granted, Ordering::SeqCst);
     }
     start_kid(parent);
-    let deadline = clock_now(0).unwrap_or(0) + 2_000_000_000;
+    let deadline = clock_now(0).unwrap_or(0) + PATIENCE_NS;
     if wait(ends, deadline) != Ok(END_ORPHAN) {
         fail(b"orphan: FAILED (end)\n");
     }
@@ -1454,8 +1480,30 @@ fn reap_phase(code: u64, page: u64) {
     if wait(ends, deadline) != Ok(END_IDLE) {
         fail(b"reap: FAILED (teardown stalled behind a computing thread)\n");
     }
-    if process_kill(spinner).is_err() || wait(ends, deadline) != Ok(END_SPINNER) {
-        fail(b"reap: FAILED (spinner)\n");
+    // La fin du fileur n'est pas la propriété éprouvée : la patience
+    // commune (0.17.3) plutôt que la seconde du démontage.
+    if process_kill(spinner).is_err() {
+        fail(b"reap: FAILED (spinner kill)\n");
+    }
+    let killed = clock_now(0).unwrap_or(0);
+    let got = wait(ends, killed + PATIENCE_NS);
+    if got != Ok(END_SPINNER) {
+        // Diagnostic : fin tardive ou jamais, et l'état vu du fileur.
+        let late = wait(ends, killed + 6 * PATIENCE_NS);
+        let state = basalte_sys::process_status(spinner).map_or(99, |s| s.state);
+        say_numbers(
+            &[
+                (
+                    b"reap: FAILED (spinner: first wait ",
+                    got.unwrap_or_else(|e| 1000 + e as u64),
+                ),
+                (b", then ", late.unwrap_or_else(|e| 1000 + e as u64)),
+                (b" after ", (clock_now(0).unwrap_or(0) - killed) / 1_000_000),
+                (b" ms, state ", state),
+            ],
+            b")\n",
+        );
+        process_exit(EXIT_PANIC);
     }
     say(b"reap: a killed child died while another computed alone\n");
 }
@@ -1641,7 +1689,7 @@ const fn page_fault(error: u64) -> u64 {
 /// attend sa fin et rend son mot d'état et l'adresse de sa faute.
 fn run_probe(code: u64, entry: u64) -> (u64, u64) {
     let (child, stack, ended) = start_probe(code, entry);
-    let deadline = clock_now(0).unwrap_or(0) + 2_000_000_000;
+    let deadline = clock_now(0).unwrap_or(0) + PATIENCE_NS;
     if wait(ended, deadline) != Ok(PROBE_END) {
         fail(b"fault: FAILED (probe never ended)\n");
     }
@@ -1770,7 +1818,7 @@ fn fault_phase() {
     if wait(ended, deadline) != Err(Error::TimedOut) || process_kill(child).is_err() {
         fail(b"fault: FAILED (ac spin probe)\n");
     }
-    let deadline = clock_now(0).unwrap_or(0) + 2_000_000_000;
+    let deadline = clock_now(0).unwrap_or(0) + PATIENCE_NS;
     if wait(ended, deadline) != Ok(PROBE_END) {
         fail(b"fault: FAILED (ac spin probe never ended)\n");
     }
@@ -1781,7 +1829,7 @@ fn fault_phase() {
     if wait(ended, deadline) != Err(Error::TimedOut) || process_kill(child).is_err() {
         fail(b"fault: FAILED (rsp spin probe)\n");
     }
-    let deadline = clock_now(0).unwrap_or(0) + 2_000_000_000;
+    let deadline = clock_now(0).unwrap_or(0) + PATIENCE_NS;
     if wait(ended, deadline) != Ok(PROBE_END) {
         fail(b"fault: FAILED (rsp spin probe never ended)\n");
     }
@@ -2563,7 +2611,7 @@ fn messages_phase() {
     };
     let (pong, pong_owned) = message_child(image, ended, END_PONG, run(pong_main, Rights::RECEIVE));
     let (ping, ping_owned) = message_child(image, ended, END_PING, run(ping_main, Rights::SEND));
-    let deadline = clock_now(0).unwrap_or(0) + 2_000_000_000;
+    let deadline = clock_now(0).unwrap_or(0) + PATIENCE_NS;
     let mut got = 0;
     while got != END_PING | END_PONG {
         got |= wait(ended, deadline).unwrap_or_else(|_| fail(b"ping: FAILED (never ended)\n"));
@@ -2716,7 +2764,7 @@ fn notify_check(image: &[Segment], ended: u64) {
     // l'élection, sous le verrou, avant de rendormir le cœur.
     let _ = interrupt_ack(irq);
     if interrupt_trigger_at_rest(irq).is_err()
-        || !bound(receive(ep, clock_now(0).unwrap_or(0) + 2_000_000_000))
+        || !bound(receive(ep, clock_now(0).unwrap_or(0) + PATIENCE_NS))
     {
         bad(b"(interrupt during rest not delivered)");
     }
@@ -2841,7 +2889,7 @@ fn fast_check(image: &[Segment], ended: u64) {
     if process_kill(server).is_err() {
         bad(b"(kill)");
     }
-    let deadline = clock_now(0).unwrap_or(0) + 2_000_000_000;
+    let deadline = clock_now(0).unwrap_or(0) + PATIENCE_NS;
     while wait(ended, deadline).unwrap_or_else(|_| bad(b"(end)")) & END_FAST == 0 {}
     close_owned(&owned);
     let _ = handle_close(ep);
@@ -2901,11 +2949,11 @@ extern "C" fn carrying_worker(arg: u64) -> ! {
 }
 
 /// Détenteur de `revoke:` (bande 1) : tient une poignée étiquetée
-/// `REVOKED_TAG` (`arg`) et cède jusqu'à ce qu'elle soit morte (2 s au
+/// `REVOKED_TAG` (`arg`) et cède jusqu'à ce qu'elle soit morte ([`PATIENCE_NS`] au
 /// plus). Code de sortie : 0, ou 1 si elle a survécu.
 extern "C" fn revoke_holder(h: u64) -> ! {
     let h = h & 0xFFFF_FFFF;
-    let deadline = clock_now(0).unwrap_or(0) + 2_000_000_000;
+    let deadline = clock_now(0).unwrap_or(0) + PATIENCE_NS;
     while handle_info(h, 0).is_ok() {
         if clock_now(0).unwrap_or(u64::MAX) > deadline {
             process_exit(1)
@@ -2974,6 +3022,10 @@ fn revoke_check(image: &[Segment], ended: u64) {
         &sentinel_owned,
         b"revoke: (sentinel) FAILED\n",
     );
+    // Sur plusieurs cœurs, la sentinelle tourne à côté du fil appelant et
+    // peut finir avant qu'il ne soit en file (vu sous charge, 0.17.3 :
+    // quatre rendus au lieu de cinq) : il est attendu en file.
+    workers_waiting(1..2, b"revoke: (caller not queued) FAILED\n");
     match endpoint_revoke(ep, 0xFF, REVOKED_TAG) {
         Ok(5) => {}
         _ => bad(b"(count)"),
@@ -3109,7 +3161,7 @@ fn window_check(image: &[Segment], ended: u64) {
             threads: 1,
         },
     );
-    let deadline = clock_now(0).unwrap_or(0) + 2_000_000_000;
+    let deadline = clock_now(0).unwrap_or(0) + PATIENCE_NS;
     while wait(ended, deadline).unwrap_or_else(|_| bad(b"(never ended)\n")) & END_WINDOW == 0 {}
     match process_status(kid) {
         Ok(s) if s.state == PROCESS_DEAD | CAUSE_EXITED << 8 && s.code == 0 => {}
@@ -3232,7 +3284,7 @@ fn release_other_cores(ended: u64, busy: Busy, failed: &[u8]) {
         if process_kill(*child).is_err() {
             fail(failed);
         }
-        let deadline = clock_now(0).unwrap_or(0) + 2_000_000_000;
+        let deadline = clock_now(0).unwrap_or(0) + PATIENCE_NS;
         while wait(ended, deadline).unwrap_or_else(|_| fail(failed)) & END_BUSY << i == 0 {}
         close_owned(owned);
     }
@@ -3295,7 +3347,7 @@ fn uaf_tries(image: &[Segment], ended: u64) {
         }
         let reply = call(ep, msg_info(0, 1), [0; 4]).map(|_| ());
         let moved = handle_info(ep, 0) == Err(Error::InvalidHandle);
-        let deadline = clock_now(0).unwrap_or(0) + 2_000_000_000;
+        let deadline = clock_now(0).unwrap_or(0) + PATIENCE_NS;
         while wait(ended, deadline).unwrap_or_else(|_| bad(b"(child end)\n")) & END_UAF == 0 {}
         close_owned(&owned);
         if !moved {
@@ -3407,9 +3459,9 @@ fn free_frames() -> u64 {
 
 /// Trames libres une fois achevées les morts des sondes précédentes : la
 /// liste de travail avance à chaque élection, le compte doit rester le
-/// même sur [`QUIET_YIELDS`] cessions de suite (2 s au plus).
+/// même sur [`QUIET_YIELDS`] cessions de suite ([`PATIENCE_NS`] au plus).
 fn quiet_frames() -> u64 {
-    let deadline = clock_now(0).unwrap_or(0) + 2_000_000_000;
+    let deadline = clock_now(0).unwrap_or(0) + PATIENCE_NS;
     let (mut last, mut same) = (free_frames(), 0);
     while same < QUIET_YIELDS && clock_now(0).unwrap_or(u64::MAX) < deadline {
         thread_yield();
@@ -3449,7 +3501,7 @@ fn lend_round(image: &[Segment], ended: u64, entry: extern "C" fn(u64) -> !, cod
     // SAFETY: tampon de messages du fil initial d'`init` (une page
     // inscriptible projetée par le noyau), mot `BUFFER_ACCEPT` aligné.
     unsafe { ((messages + BUFFER_ACCEPT) as *mut u64).write_volatile(1) };
-    let deadline = clock_now(0).unwrap_or(0) + 2_000_000_000;
+    let deadline = clock_now(0).unwrap_or(0) + PATIENCE_NS;
     let m = receive(ep, deadline).unwrap_or_else(|_| bad(b"(receive)\n"));
     // SAFETY: même page ; première poignée reçue, mot aligné.
     let lent = u64::from(unsafe { ((messages + 256) as *const u32).read_volatile() });
@@ -3471,7 +3523,7 @@ fn lend_round(image: &[Segment], ended: u64, entry: extern "C" fn(u64) -> !, cod
         bad(b"(first read)\n");
     }
     // La fin du prêteur, alors qu'`init` tient sa mémoire et sa projection.
-    let deadline = clock_now(0).unwrap_or(0) + 2_000_000_000;
+    let deadline = clock_now(0).unwrap_or(0) + PATIENCE_NS;
     loop {
         match wait(ended, deadline) {
             Ok(bits) if bits & END_LENDER != 0 => break,
@@ -3521,7 +3573,7 @@ fn lend_round(image: &[Segment], ended: u64, entry: extern "C" fn(u64) -> !, cod
         bad(b"(close)\n");
     }
     // Chaque trame revient (la mort d'une mémoire est servie par pas).
-    let deadline = clock_now(0).unwrap_or(0) + 2_000_000_000;
+    let deadline = clock_now(0).unwrap_or(0) + PATIENCE_NS;
     while free_frames() != before {
         if clock_now(0).unwrap_or(u64::MAX) > deadline {
             say_numbers(
@@ -3567,11 +3619,32 @@ static WORKER_WORD: [AtomicU64; WORKERS] = [const { AtomicU64::new(0) }; WORKERS
 /// plus que les fils d'`init` attendent.
 static WORKER_STARTED: [AtomicBool; WORKERS] = [const { AtomicBool::new(false) }; WORKERS];
 
+/// Temps laissé à un événement attendu (fin d'un enfant, réception,
+/// réveil) avant de conclure à un défaut : 10 s depuis 0.17.3 (2 s
+/// avant ; dépassé sous un hôte trois fois surchargé, sans KVM). Un
+/// passage sain n'attend jamais aussi longtemps.
+const PATIENCE_NS: u64 = 10_000_000_000;
+
+/// Temps laissé à un fil d'un autre cœur pour entrer dans son attente
+/// (0.17.3 : 50 ms au lieu de 20 ; sous un hôte trois fois surchargé,
+/// un processeur simulé peut rester suspendu plus de 20 ms).
+const SETTLE_NS: u64 = 50_000_000;
+
+/// Cède pendant [`SETTLE_NS`] : un fil d'un autre cœur qui va attendre
+/// (en file d'une `Endpoint`) a eu le temps d'y entrer.
+fn settle() {
+    let settled = clock_now(0).unwrap_or(0) + SETTLE_NS;
+    while clock_now(0).unwrap_or(u64::MAX) < settled {
+        thread_yield();
+    }
+}
+
 /// Attend que les fils des places `slots` aient levé leur drapeau, puis
-/// cède encore 20 ms : chacun a eu le temps d'entrer dans son attente.
+/// cède encore [`SETTLE_NS`] : chacun a eu le temps d'entrer dans son
+/// attente.
 fn workers_waiting(slots: core::ops::Range<usize>, failed: &[u8]) {
     let start = clock_now(0).unwrap_or(0);
-    let deadline = start + 2_000_000_000;
+    let deadline = start + PATIENCE_NS;
     while slots
         .clone()
         .any(|s| !WORKER_STARTED[s].load(Ordering::SeqCst))
@@ -3581,10 +3654,7 @@ fn workers_waiting(slots: core::ops::Range<usize>, failed: &[u8]) {
         }
         thread_yield();
     }
-    let settled = clock_now(0).unwrap_or(0) + 20_000_000;
-    while clock_now(0).unwrap_or(u64::MAX) < settled {
-        thread_yield();
-    }
+    settle();
 }
 
 const fn worker_va(slot: usize) -> u64 {
@@ -3647,10 +3717,10 @@ fn worker(slot: usize, entry: extern "C" fn(u64) -> !, ep: u64) -> [u64; 2] {
     [buffer, stack]
 }
 
-/// Attend l'issue des fils des places `slots` (échéance de 2 s), puis rend
+/// Attend l'issue des fils des places `slots` (échéance [`PATIENCE_NS`]), puis rend
 /// leurs tampons et leurs piles.
 fn worker_end(slots: core::ops::Range<usize>, owned: &[[u64; 2]], failed: &[u8]) {
-    let deadline = clock_now(0).unwrap_or(0) + 2_000_000_000;
+    let deadline = clock_now(0).unwrap_or(0) + PATIENCE_NS;
     for slot in slots.clone() {
         while WORKER_RESULT[slot].load(Ordering::SeqCst) == 0 {
             if clock_now(0).unwrap_or(u64::MAX) >= deadline {
@@ -3685,10 +3755,10 @@ extern "C" fn sentinel_main(_: u64) -> ! {
     process_exit(0)
 }
 
-/// Attend le bit `bit` de `ended` (2 s au plus), puis la fin de `child`
+/// Attend le bit `bit` de `ended` ([`PATIENCE_NS`] au plus), puis la fin de `child`
 /// avec le code 0 ; ferme ses poignées.
 fn child_end(ended: u64, bit: u64, child: u64, owned: &[u64], failed: &[u8]) {
-    let deadline = clock_now(0).unwrap_or(0) + 2_000_000_000;
+    let deadline = clock_now(0).unwrap_or(0) + PATIENCE_NS;
     while wait(ended, deadline).unwrap_or_else(|_| fail(failed)) & bit == 0 {}
     match process_status(child) {
         Ok(s) if s.state == PROCESS_DEAD | CAUSE_EXITED << 8 && s.code == 0 => {}
@@ -3727,11 +3797,11 @@ fn departure_check(image: &[Segment], ended: u64) {
     let callers: [[u64; 2]; 3] = core::array::from_fn(|slot| worker(slot, calling_worker, ep));
     child_end(ended, END_HOLDER, holder, &holder_owned, death);
     // Les deux autres appels, servis dans leur ordre d'arrivée. Attendus
-    // jusqu'à 2 s (0.16.0) : sur plusieurs cœurs, le serveur tourne à côté
+    // jusqu'à [`PATIENCE_NS`] (0.16.0) : sur plusieurs cœurs, le serveur tourne à côté
     // d'`init` et peut recevoir puis mourir avant que les trois appelants
     // ne soient en file.
     let mut served = [usize::MAX; 2];
-    let deadline = clock_now(0).unwrap_or(0) + 2_000_000_000;
+    let deadline = clock_now(0).unwrap_or(0) + PATIENCE_NS;
     for s in &mut served {
         match receive(ep, deadline) {
             Ok(m) if m.words[0] < 3 => *s = m.words[0] as usize,
@@ -3785,16 +3855,22 @@ fn departure_check(image: &[Segment], ended: u64) {
             threads: 1,
         },
     );
-    child_end(ended, END_SENTINEL, sentinel, &sentinel_owned, destroy);
-    workers_waiting(3..7, destroy);
+    child_end(
+        ended,
+        END_SENTINEL,
+        sentinel,
+        &sentinel_owned,
+        b"destroy: FAILED (sentinel)\n",
+    );
+    workers_waiting(3..7, b"destroy: FAILED (workers not waiting)\n");
     if object_destroy(e1).is_err() || object_destroy(e2).is_err() {
         fail(destroy);
     }
-    worker_end(3..7, &owned, destroy);
+    worker_end(3..7, &owned, b"destroy: FAILED (workers not ended)\n");
     let codes = [Error::PeerClosed, Error::InvalidHandle];
     for (i, result) in WORKER_RESULT[3..7].iter().enumerate() {
         if result.load(Ordering::SeqCst) != codes[i / 2].code() + 1 {
-            fail(destroy);
+            fail(b"destroy: FAILED (wrong result)\n");
         }
     }
     say(b"destroy: 2 queued callers closed, 2 queued receivers refused\n");
@@ -3926,7 +4002,7 @@ fn peer_check(image: &[Segment], ended: u64) {
     }
     let callers = [worker(0, peer_caller, send), worker(1, peer_caller, send)];
     // Le serveur tient le premier appel et attend sa réponse d'`init`.
-    let deadline = clock_now(0).unwrap_or(0) + 2_000_000_000;
+    let deadline = clock_now(0).unwrap_or(0) + PATIENCE_NS;
     if receive(sync, deadline).is_err() {
         // Ce qu'est devenu le serveur dit pourquoi : sorti de lui-même
         // (code 2), il a reçu l'autre appel en premier ; vivant, il n'a
@@ -4072,8 +4148,17 @@ fn multi_check(image: &[Segment], ended: u64) {
         child_run(sentinel_main, 1, Rights::SEND, 1),
     );
     child_end(ended, END_SENTINEL, sentinel, &sentinel_owned, bad);
+    // Sur plusieurs cœurs (0.17.3), les receveurs tournent à côté : la
+    // sentinelle ne prouve plus qu'ils attendent, ni qu'un receveur qui
+    // vient de répondre est revenu en file avant l'appel suivant (vu sous
+    // un hôte trois fois surchargé). Un temps leur est laissé avant
+    // chaque appel.
+    let several = basalte_sys::cpu_count().unwrap_or(1) > 1;
     let mut order = [0u64; MULTI_ALONE as usize];
     for (i, rank) in order.iter_mut().enumerate() {
+        if several {
+            settle();
+        }
         match call(ep, msg_info(0, 0), [i as u64, 0, 0, 0]) {
             Ok(m) if m.words[0] == i as u64 && m.words[1] < MULTI_RECEIVERS => *rank = m.words[1],
             _ => fail(bad),
@@ -4187,7 +4272,7 @@ fn retry_check(ep: u64) {
     // jamais en réception, donc tout message reçu l'est d'un appel en file
     // (livré au fil courant), quel que soit le moment où un battement
     // interrompt l'appelant. Borné par une échéance.
-    let deadline = clock_now(0).unwrap_or(0) + 2_000_000_000;
+    let deadline = clock_now(0).unwrap_or(0) + PATIENCE_NS;
     let in_time = || clock_now(0).unwrap_or(u64::MAX) < deadline;
     let first = loop {
         match receive(ep, 0) {
@@ -4408,7 +4493,7 @@ fn foreign_vectors_check(irq: u64) {
             bad(b"(trigger)");
         }
     }
-    let deadline = clock_now(0).unwrap_or(0) + 2_000_000_000;
+    let deadline = clock_now(0).unwrap_or(0) + PATIENCE_NS;
     loop {
         let (s, f, _) = counts();
         if f - f0 == 4 && s - s0 == 4 {
@@ -4518,7 +4603,7 @@ fn stuck_line_check() {
     let (driver, owned) = message_child(&image[..n], ended, END_STORM, run);
     // Le pilote tourne (même bande) et coince la ligne ; dès qu'`init`
     // reprend, la tempête est en cours.
-    let deadline = clock_now(0).unwrap_or(0) + 2_000_000_000;
+    let deadline = clock_now(0).unwrap_or(0) + PATIENCE_NS;
     while strays().2 == throttled {
         if clock_now(0).unwrap_or(u64::MAX) > deadline {
             bad(b"(no throttled storm seen)");
@@ -4551,7 +4636,7 @@ fn stuck_line_check() {
     if handle_close(irq).is_err() {
         bad(b"(close)");
     }
-    let deadline = clock_now(0).unwrap_or(0) + 2_000_000_000;
+    let deadline = clock_now(0).unwrap_or(0) + PATIENCE_NS;
     while wait(ended, deadline).unwrap_or_else(|_| bad(b"(driver end)")) & END_STORM == 0 {}
     close_owned(&owned);
     let (s0, _, _) = strays();

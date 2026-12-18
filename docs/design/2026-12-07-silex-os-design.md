@@ -2199,7 +2199,10 @@ client avant 1.6.
   services et qui en garde une poignée. À la relance, il redonne le droit
   `RECEIVE` au nouveau processus ; les poignées des clients restent valides.
 - **Fait au jalon 1.8, tâches 1 et 2 (0.7.2).** `KERNEL` est un verrou
-  à tickets, servi dans l'ordre d'arrivée, et le temps passé à
+  à tickets, servi dans l'ordre d'arrivée (verrou sans file depuis 0.17.3 :
+  sous un hyperviseur qui suspend le cœur suivant dans la file, tous les
+  autres l'attendaient ; rendu, il va désormais au premier cœur qui le
+  voit libre), et le temps passé à
   l'attendre est compté dès qu'un second cœur est en service. Après
   `timer: 10 ticks…`, le noyau démarre les autres processeurs et écrit
   `smp: <n> cpus online, tsc skew < <k> us` (`smp: 1 cpu online` sur un

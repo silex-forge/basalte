@@ -13,68 +13,56 @@ fn prove(good: impl Model, bad: impl Model, counts: [(usize, usize); 2]) {
     }
 }
 
+/// Verrou sans file (0.17.3) : lire jusqu'à le voir libre, puis le
+/// prendre par compare-échange ; rendu par une écriture. Le protocole
+/// erroné prend par une simple écriture après la lecture.
 struct Lock(bool);
-#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
-struct Client {
-    step: u8,
-    ticket: u64,
-    order: u64,
-}
 
 impl Model for Lock {
-    type Local = Client;
+    type Local = u8;
     fn threads(&self) -> usize {
-        2
+        3
     }
     fn memory(&self) -> Vec<u64> {
-        vec![0; 3]
+        vec![0; 2]
     }
-    fn start(&self, _: usize) -> Client {
-        Client::default()
+    fn start(&self, _: usize) -> u8 {
+        0
     }
-    fn op(&self, _: usize, c: &Client) -> Op {
-        match c.step {
-            0 if self.0 => Op::FetchAdd(0, 1),
+    fn op(&self, _: usize, &step: &u8) -> Op {
+        match step {
             0 => Op::Load(0),
-            1 => Op::Store(0, c.ticket + 1),
-            2 => Op::Load(1),
-            3 => Op::FetchAdd(2, 1),
-            4 => Op::Store(1, c.ticket + 1),
+            1 if self.0 => Op::Cas(0, 0, 1),
+            1 => Op::Store(0, 1),
+            2 => Op::FetchAdd(1, 1),
+            3 => Op::Store(0, 0),
             _ => Op::Done,
         }
     }
-    fn advance(&self, _: usize, c: &mut Client, v: u64) {
-        match c.step {
-            0 => {
-                c.ticket = v;
-                c.step = u8::from(self.0);
-            }
-            2 if v != c.ticket => return,
-            3 => c.order = v,
-            _ => {}
-        }
-        c.step += 1;
+    fn advance(&self, _: usize, step: &mut u8, v: u64) {
+        *step = match *step {
+            // Vu pris : relire ; perdu au compare-échange : recommencer.
+            0 | 1 if v != 0 => 0,
+            s => s + 1,
+        };
     }
-    fn invariant(&self, _: &[u64], locals: &[Client]) -> Result<(), String> {
-        if locals.iter().filter(|c| matches!(c.step, 3 | 4)).count() > 1 {
+    fn invariant(&self, _: &[u64], locals: &[u8]) -> Result<(), String> {
+        if locals.iter().filter(|&&s| matches!(s, 2 | 3)).count() > 1 {
             return Err("double entrée".into());
-        }
-        if locals.iter().any(|c| c.step >= 4 && c.order != c.ticket) {
-            return Err("ordre des tickets inversé".into());
         }
         Ok(())
     }
-    fn at_end(&self, m: &[u64], _: &[Client]) -> Result<(), String> {
-        if m != [2, 2, 2] {
-            return Err("ticket perdu".into());
+    fn at_end(&self, m: &[u64], _: &[u8]) -> Result<(), String> {
+        if m != [0, 3] {
+            return Err("entrée perdue ou verrou gardé".into());
         }
         Ok(())
     }
 }
 
 #[test]
-fn tickets_admit_one_core_at_a_time_in_fifo_order() {
-    prove(Lock(true), Lock(false), [(23, 2), (29, 2)]);
+fn the_flag_admits_one_core_at_a_time() {
+    prove(Lock(true), Lock(false), [(81, 1), (108, 1)]);
 }
 
 /// Publication dans des cases distinctes avant de lever le bit du cœur.

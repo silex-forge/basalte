@@ -6,6 +6,53 @@
 > variables `SILEX_*` et l'archive `silex-<version>-esp.tar.gz`, devenues
 > `basalte-*`, `BASALTE_*` et `basalte-<version>-esp.tar.gz`.
 
+## 0.17.3 — 2026-12-18 · « Un verrou qui ne fait plus la queue »
+
+`boot-smp8` sans KVM ne finissait pas sous forte charge de l'hôte (limite
+notée en 0.17.1). Reproduit sur 0.17.1 : quatre boucles de calcul sur les
+quatre cœurs de l'essai, plus de 600 s sans dépasser `init: started`.
+
+- Cause : le verrou du noyau (`kernel/src/sync.rs`) servait les cœurs
+  dans l'ordre de leurs tickets. Quand l'hôte suspend le processeur
+  simulé dont c'est le tour, tous les autres l'attendent, et le suivant
+  peut être suspendu à son tour : l'engorgement dure autant que l'hôte
+  est chargé.
+- Le verrou devient un drapeau sans file (`basalte_smp::SpinFlag`,
+  à la place de `Tickets`) : un cœur ne le prend que s'il le voit libre,
+  par une comparaison-échange ; un cœur suspendu en attente ne retient
+  plus personne. Même choix que Linux sous hyperviseur
+  (`virt_spin_lock`). L'équité stricte est perdue ; les sections tenues
+  restent courtes et bornées. Le modèle vérifié de `lib/smp`
+  (exclusion mutuelle, sous les ordres séquentiel et TSO, avec la
+  mutation d'une prise sans comparaison) remplace celui des tickets.
+- Cœurs inactifs : quand toute la liste de travail attend un fil qui
+  tourne sur un autre cœur (démontage d'un processus tué pendant son
+  calcul), `Kernel::reap` rend faux et le cœur sans fil se repose au lieu
+  de reprendre le verrou sans fin ; avant, chaque tour réveillait aussi
+  le cœur du fil, qui ne prenait plus le verrou sous un hôte chargé (fins
+  d'enfants en retard de plus de 10 s, vues par la sonde). Essai de
+  `basalte-cap` sur la nouvelle règle.
+- Démarrage des autres cœurs : chaque attente (annonce, tours de mesure
+  de l'horloge, contrôle) est bornée à 1 s au lieu de 100 ms : un hôte
+  surchargé suspend un processeur simulé plus longtemps, et le cœur était
+  déclaré absent (`smp: cpu <n> did not start`).
+- Sondes (`probes`), sans changement des propriétés éprouvées : les
+  échéances d'attente d'un événement passent de 2 s à 10 s
+  (`PATIENCE_NS`), celles des contrôles `smp` de 20 s à 60 s, la fin du
+  fileur de `reap` prend la patience commune ; les contrôles qui
+  supposent des fils déjà en attente laissent 50 ms au lieu de 20 ms, et
+  `multi` les laisse s'installer avant chaque appel quand il y a
+  plusieurs cœurs ; `revoke` attend que son fil appelant soit en file
+  (sur plusieurs cœurs, la sentinelle pouvait finir avant : quatre rendus
+  au lieu de cinq) ; `destroy` dit quelle attente a échoué, `reap` et
+  `tree` disent, en échec, ce qui est arrivé et quand.
+- Preuve, `boot-smp8` sans KVM, délai 600 s, quatre cœurs de l'hôte :
+  quatre boucles de calcul (la charge de 0.17.1), dix passes sur dix, de
+  20 à 26 s ; huit boucles, en alternance avec v0.17.1 : 0.17.1 échoue
+  trois fois sur trois (`ping: FAILED (never ended)`, 71 à 92 s), 0.17.3
+  passe trois fois sur trois (36 à 40 s) ; deux boucles, `boot-smp2/4/8`
+  au délai de la CI, trente sur trente moins une course de la sonde
+  `revoke`, corrigée ci-dessus.
 ## 0.17.2 — 2026-12-18 · « Une pile de démarrage qui ne dépend plus du compilateur »
 
 Le noyau compilé par le compilateur de Silex (Pyrite, arrière Cranelift)
