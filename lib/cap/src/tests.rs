@@ -221,10 +221,19 @@ fn kernel_with_view(frames: usize, view: Option<u64>) -> Kernel<TestMachine> {
     sim.write(kernel_root + 8 * 256, KERNEL_ENTRY_256);
     sim.write(kernel_root + 8 * 511, KERNEL_ENTRY_511);
     let m = TestMachine {
+        view,
+        ..reference_machine(sim)
+    };
+    Kernel::new(m, 4, kernel_root, |m| m.free_frames() as u64).unwrap()
+}
+
+/// Machine de test neuve sur `sim`, sans vue utilisateur.
+fn reference_machine(sim: SimMachine) -> TestMachine {
+    TestMachine {
         sim,
         flushed: Vec::new(),
         events: Vec::new(),
-        view,
+        view: None,
         sealed: BTreeSet::new(),
         seal_budget: None,
         reads: core::cell::RefCell::new(None),
@@ -234,8 +243,35 @@ fn kernel_with_view(frames: usize, view: Option<u64>) -> Kernel<TestMachine> {
         idle: 0,
         here: 0,
         kicks: Vec::new(),
-    };
-    Kernel::new(m, 4, kernel_root, |m| m.free_frames() as u64).unwrap()
+    }
+}
+
+/// Noyau construit en place (0.17.2) : `empty` ne prend rien à la
+/// machine, `start` fait le reste sur la place même ; le résultat est
+/// celui de `new`. Le noyau ne passe jamais par la pile (un compilateur
+/// aux cadres plus gros, Cranelift, la débordait dans `Kernel::new`).
+#[test]
+fn a_kernel_built_in_place_starts_like_a_new_one() {
+    let reference = kernel(256);
+    let mut sim = SimMachine::new(256);
+    let kernel_root = sim.alloc_frame().unwrap();
+    sim.write(kernel_root + 8 * 256, KERNEL_ENTRY_256);
+    sim.write(kernel_root + 8 * 511, KERNEL_ENTRY_511);
+    let mut m = reference_machine(sim);
+    let free = m.free_frames();
+    m.events.clear();
+    let mut k = std::boxed::Box::new(Kernel::empty(m));
+    assert_eq!(k.machine.free_frames(), free, "empty a pris une trame");
+    k.start(4, kernel_root, |m| m.free_frames() as u64).unwrap();
+    let (a, b) = (k.root(), {
+        let mut r = reference;
+        let root = r.root();
+        let status = r.sys_process_status(&root, 1);
+        r.put(root);
+        status
+    });
+    assert_eq!(k.sys_process_status(&a, 1), b);
+    k.put(a);
 }
 
 impl Kernel<TestMachine> {

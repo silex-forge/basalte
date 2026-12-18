@@ -34,7 +34,6 @@
 
 use core::arch::global_asm;
 
-use basalte_boot_info::KERNEL_STACK_TOP;
 use basalte_trap::{ERROR_CODE_VECTORS, TrapFrame, USER_CODE_SELECTOR, USER_DATA_SELECTOR};
 use basalte_uspace::USER_TOP;
 
@@ -1142,7 +1141,7 @@ pub fn init(cpus: usize) {
         map(entry_page(slot), page(), true);
         let top = block_base(slot);
         let stack = if slot == 0 {
-            KERNEL_STACK_TOP
+            crate::layout::BSP_STACK_TOP
         } else {
             let top = crate::layout::stack_top(slot);
             for p in 1..=4 {

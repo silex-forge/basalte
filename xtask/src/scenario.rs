@@ -2526,7 +2526,7 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
             vec![
                 contains("stack-overflow: recursing"),
                 Expect::AllOf(vec![
-                    "panic: kernel stack overflow (cr2 0xffffffffbffef".to_string(),
+                    "panic: kernel stack overflow (cr2 0xffffffffc8000".to_string(),
                     "): double fault at rip 0x".to_string(),
                     ", error 0x0".to_string(),
                 ]),
@@ -5897,7 +5897,7 @@ mod tests {
                 "stack-overflow",
                 "selftest-stack-overflow",
                 "stack-overflow: recursing\n\
-                 panic: kernel stack overflow (cr2 0xffffffffbffefff8): double fault \
+                 panic: kernel stack overflow (cr2 0xffffffffc8000ff8): double fault \
                  at rip 0xffffffff80004321, error 0x0\n",
             ),
             (

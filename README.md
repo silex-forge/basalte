@@ -22,7 +22,7 @@ bureau, réseau) sont décrites dans le dépôt Silex, `docs/design/`. Le
 système démarré reste nommé Silex : menu de démarrage, dossier `\silex\`
 de la partition EFI, bannière du noyau sur le port série.
 
-**État : 0.17.1 — supervision, premiers pilotes, fils sur tous les cœurs, image partagée en lecture seule.** Le noyau démarre sous UEFI,
+**État : 0.17.2 — supervision, premiers pilotes, fils sur tous les cœurs, image partagée en lecture seule.** Le noyau démarre sous UEFI,
 isole les processus, borne leurs ressources et livre messages, capacités
 et interruptions. Le premier processus, `init`, lit un manifeste compilé,
 lance les services et les surveille. Un service peut tomber puis repartir
@@ -300,6 +300,10 @@ faudra le remappage des interruptions (IOMMU), prévu avec les pilotes.
   segments inscriptibles. `cargo xtask image … --data <nom>=<fichier>`
   range des entrées de données. 64 Mio : 24 ms copiés, 2,4 ms projetés
   sous KVM. Scénarios `shared-image` et `shared-image-smp4`.
+- **Pile de démarrage indépendante du compilateur** (0.17.2) : `Kernel`
+  construit en place dans son emplacement statique ; le cœur 0 quitte tôt
+  la pile du chargeur (64 Kio) pour la sienne, 256 Kio sous une page de
+  garde. Ligne `stack: boot …` : 10 Kio atteints avec LLVM (34 Kio avant).
 - **Vérification automatique** : `cargo xtask check` enchaîne formatage,
   clippy, tests sur l'hôte, vérification du manuel, construction des
   crates de l'exécution comme dépendances de `std`, Miri et
@@ -387,7 +391,7 @@ boot: mapping memory
 boot: memory map: 119 entries, 6 RAM ranges (limit 256)
 boot: measuring the clock
 boot: leaving the firmware, starting the kernel
-silex 0.17.1
+silex 0.17.2
 kernel: development (debug system calls present)
 start: handoff marks: 7 of 7 visible
 screen: 1280x800, 106 columns by 50 rows, kernel lines until a service maps it (buffer at 0x80000000)

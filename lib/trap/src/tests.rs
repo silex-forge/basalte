@@ -428,3 +428,17 @@ fn the_timer_outranks_every_device_vector() {
     assert_eq!(classify(TIMER_VECTOR, true), VectorKind::Timer);
     assert_eq!(classify(TIMER_VECTOR, false), VectorKind::Unexpected);
 }
+
+/// Pile peinte (0.17.2) : la profondeur atteinte est la distance entre
+/// le sommet et le mot peint le plus bas qui a été écrit.
+#[test]
+fn stack_depth_counts_from_the_lowest_overwritten_word() {
+    let p = STACK_PAINT;
+    // Rien d'écrit sous la peinture : aucune profondeur.
+    assert_eq!(stack_depth(&[p, p, p, p]), 0);
+    // Le mot 1 a été écrit, puis repeint par hasard au-dessus : compte
+    // depuis le plus bas mot écrit, jusqu'au sommet.
+    assert_eq!(stack_depth(&[p, 7, p, p]), 3 * 8);
+    assert_eq!(stack_depth(&[0, p, p, p]), 4 * 8);
+    assert_eq!(stack_depth(&[]), 0);
+}

@@ -19,6 +19,7 @@ mod apic;
 mod bench;
 mod bootimg;
 mod bootraw;
+mod bootstack;
 mod console;
 mod context;
 mod cpu;
@@ -94,6 +95,8 @@ pub extern "sysv64" fn _start(boot_info: *const BootInfo) -> ! {
     // processeur refusé, y cherchera l'écran, la région du journal et le
     // mode de diagnostic.
     bootraw::remember(boot_info);
+    // Profondeur de la pile du chargeur, lue quand le noyau la quitte.
+    bootstack::paint_loader_stack();
     // Première marque à l'écran, par la fenêtre que le chargeur a posée :
     // le noyau est entré.
     marks::paint(MARK_KERNEL_ENTERED);
@@ -213,6 +216,23 @@ pub extern "sysv64" fn _start(boot_info: *const BootInfo) -> ! {
     #[cfg(feature = "selftest-heap-guard")]
     selftest::heap_guard();
     trap::init_ist_stacks();
+    // La pile du chargeur (64 Kio) est quittée pour celle du noyau, sous
+    // sa garde (0.17.2) : tout le reste du démarrage, et chaque entrée du
+    // cœur 0 dans le noyau, s'y tiennent.
+    bootstack::switch(
+        boot_continued,
+        boot_info as *const BootInfo as u64,
+        start_tsc,
+    )
+}
+
+/// Suite de [`_start`] sur la pile du noyau ([`bootstack::switch`]) :
+/// `boot_info` déjà validé, `start_tsc` lu à l'entrée.
+extern "sysv64" fn boot_continued(boot_info: u64, start_tsc: u64) -> ! {
+    // SAFETY: adresse du `BootInfo` validé par `validated_boot_info`,
+    // `'static` (la projection physique ne change pas).
+    let boot_info: &'static BootInfo = unsafe { &*(boot_info as *const BootInfo) };
+    let regions = regions(boot_info);
     let acpi = apic::tables(boot_info.rsdp);
     let plan = smp::plan(&acpi.madt, regions);
     entry::init(plan.cpus());
@@ -276,6 +296,13 @@ pub extern "sysv64" fn _start(boot_info: *const BootInfo) -> ! {
     context::self_test();
     usertest::run();
     println!("entry: ok");
+    println!(
+        "stack: boot {} bytes used of {}, loader stack {} of {} before the switch",
+        bootstack::used(),
+        bootstack::SIZE,
+        bootstack::loader_used(),
+        bootstack::LOADER_SIZE
+    );
     #[cfg(feature = "selftest-quota")]
     objects::quota_exhaust(tsc_hz);
     match userinit::run(start_tsc, tsc_hz) {

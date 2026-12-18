@@ -1060,7 +1060,10 @@ réservé ; la version 1 désigne cette disposition.
   réellement : W^X dans toutes les tables construites par le chargeur
   (refus d'un segment ou d'une page inscriptible et exécutable), NX
   (`EFER.NXE`) et `CR0.WP` actifs avant le saut dans le noyau, page de
-  garde sous la pile du noyau, projection de la mémoire physique non
+  garde sous la pile du noyau (depuis 0.17.2, le cœur 0 quitte tôt la
+  pile du chargeur pour la sienne, 256 Kio sous sa propre garde, et le
+  `Kernel` est construit en place dans son emplacement statique : rien
+  ne dépend de la taille des cadres d'un optimiseur), projection de la mémoire physique non
   exécutable, limitée à la mémoire vive et sans alias inscriptible du
   texte ni des constantes du noyau (vérifiée par le noyau à chaque
   démarrage), moitié basse retirée par le noyau à son entrée, GDT propre

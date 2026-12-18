@@ -310,7 +310,12 @@ static ECAM_WINDOWS: SpinLock<Probes> = SpinLock::new(Probes {
 });
 
 /// Le noyau des objets ; `None` avant [`init`].
-pub static KERNEL: SpinLock<Option<Kernel<KernelMachine>>> = SpinLock::kernel(None);
+///
+/// Posé vide dès la compilation (0.17.2) et complété sur place par
+/// [`init`] : le noyau, quelques dizaines de Kio, ne passe jamais par la
+/// pile de démarrage.
+pub static KERNEL: SpinLock<Option<Kernel<KernelMachine>>> =
+    SpinLock::kernel(Some(Kernel::empty(KernelMachine)));
 
 /// Crée le processus racine : son compte reçoit les trames libres moins
 /// la réserve du noyau (une page par tranche de 2 Mio de mémoire vive,
@@ -341,7 +346,10 @@ pub fn init(
     heap::freeze();
     let kernel_root = takeover::active_root().as_u64();
     KERNEL_ROOT.store(kernel_root, Ordering::Relaxed);
-    let mut kernel = Kernel::new(KernelMachine, reserve, kernel_root, |_| frames::counts().0)
+    let mut guard = KERNEL.lock();
+    let kernel = guard.as_mut().expect("caps: kernel slot");
+    kernel
+        .start(reserve, kernel_root, |_| frames::counts().0)
         .unwrap_or_else(|e| panic!("caps: no frame for the root process ({e:?})"));
     // Chemin rapide des messages (4.3, 6.3) : équivalent au chemin lent
     // (test différentiel de `basalte-cap`).
@@ -514,11 +522,11 @@ pub fn init(
     kernel
         .install_boot_image(image, pages)
         .unwrap_or_else(|e| panic!("caps: boot image not installed ({e:?})"));
-    install_acpi_copy(&mut kernel);
-    install_smbios_copy(&mut kernel);
-    install_kernel_log(&mut kernel);
-    install_framebuffer(&mut kernel, &framebuffer, screen);
-    *KERNEL.lock() = Some(kernel);
+    install_acpi_copy(kernel);
+    install_smbios_copy(kernel);
+    install_kernel_log(kernel);
+    install_framebuffer(kernel, &framebuffer, screen);
+    drop(guard);
 }
 
 /// Géométrie du tampon GOP passée à `init` (E4) : `rdx` = largeur |

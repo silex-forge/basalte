@@ -296,6 +296,20 @@ pub fn is_stack_overflow(vector: u8, cr2: u64, guard: u64) -> bool {
     (vector == PAGE_FAULT || vector == DOUBLE_FAULT) && cr2 >= guard && cr2 - guard < 4096
 }
 
+/// Motif peint sur une pile neuve pour en mesurer la profondeur atteinte
+/// (0.17.2).
+pub const STACK_PAINT: u64 = 0x5EA1_5EA1_5EA1_5EA1;
+
+/// Octets de la pile `words` (du bas vers le sommet, peinte de
+/// [`STACK_PAINT`]) atteints au moins une fois : du plus bas mot qui
+/// n'est plus le motif jusqu'au sommet.
+pub fn stack_depth(words: &[u64]) -> usize {
+    words
+        .iter()
+        .position(|&w| w != STACK_PAINT)
+        .map_or(0, |i| (words.len() - i) * 8)
+}
+
 // --- Vecteurs --------------------------------------------------------------
 
 /// Vecteur de la minuterie de l'APIC local : 254, au-dessus de toute la

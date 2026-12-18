@@ -828,7 +828,11 @@ fn fatal(frame: &TrapFrame) -> ! {
         0
     };
     let description = describe(frame, cr2);
-    if is_stack_overflow(vector, cr2, KERNEL_STACK_GUARD) {
+    // La garde de la pile du chargeur (jusqu'à `bootstack::switch`), puis
+    // celle de la pile du cœur 0 (0.17.2).
+    if is_stack_overflow(vector, cr2, KERNEL_STACK_GUARD)
+        || is_stack_overflow(vector, cr2, crate::layout::BSP_STACK_GUARD)
+    {
         panic!("kernel stack overflow (cr2 {cr2:#x}): {description}");
     }
     panic!("{description}")

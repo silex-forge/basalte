@@ -688,17 +688,27 @@ impl<M: Machine> Kernel<M> {
     /// noyau, dont les entrées 256 à 511 (figées à la fin du démarrage)
     /// sont copiées dans chaque espace d'adressage.
     pub fn new(
-        mut machine: M,
+        machine: M,
         reserve: u64,
         kernel_root: u64,
         free_frames: impl Fn(&M) -> u64,
     ) -> Result<Self, Error> {
-        let root = machine.alloc_frame().ok_or(Error::OutOfMemory)?;
-        let limit = basalte_quota::root_limit(free_frames(&machine), reserve);
-        let mut k = Self {
+        let mut k = Self::empty(machine);
+        k.start(reserve, kernel_root, free_frames)?;
+        Ok(k)
+    }
+
+    /// Noyau vide, sans processus racine, évaluable à la compilation
+    /// (0.17.2) : le noyau le pose dans un emplacement statique, puis
+    /// [`Kernel::start`] le complète sur place. Un `Kernel` ne passe ainsi
+    /// jamais par la pile, quelle que soit la taille des cadres du
+    /// compilateur (Cranelift : un cadre de 32 Kio pour l'ancien
+    /// `Kernel::new`, au-delà de la pile de démarrage avec ses appelants).
+    pub const fn empty(machine: M) -> Self {
+        Self {
             machine,
-            root,
-            kernel_root,
+            root: 0,
+            kernel_root: 0,
             pending: 0,
             exclusions: Exclusions::new(),
             vectors: interrupt::NO_VECTOR,
@@ -735,7 +745,25 @@ impl<M: Machine> Kernel<M> {
             clock_frame: 0,
             direct: [0; CPUS],
             present: [0; CPUS],
-        };
+        }
+    }
+
+    /// Complète sur place un noyau [`Kernel::empty`] : le processus racine
+    /// (dans une trame à lui, hors compte) reçoit toutes les trames libres
+    /// moins `reserve` ; `kernel_root` : racine des tables du noyau. Une
+    /// seule fois.
+    pub fn start(
+        &mut self,
+        reserve: u64,
+        kernel_root: u64,
+        free_frames: impl Fn(&M) -> u64,
+    ) -> Result<(), Error> {
+        assert_eq!(self.root, 0, "Kernel::start: already started");
+        self.kernel_root = kernel_root;
+        let root = self.machine.alloc_frame().ok_or(Error::OutOfMemory)?;
+        let limit = basalte_quota::root_limit(free_frames(&self.machine), reserve);
+        self.root = root;
+        let k = self;
         k.w(
             root + META,
             (ObjectType::Process as u64) << 32 | KIND_ROOT << 40,
@@ -748,7 +776,7 @@ impl<M: Machine> Kernel<M> {
         while k.r(root + P_NEXT_INDEX) <= LAST_BOOT_INDEX {
             k.fresh_slot(root)?;
         }
-        Ok(k)
+        Ok(())
     }
 
     /// Processus racine (une référence tenue, à rendre par [`Kernel::put`]).

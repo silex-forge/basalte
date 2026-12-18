@@ -22,6 +22,27 @@ const _: () = assert!(KERNEL_HEAP_MAX.is_multiple_of(LARGE_PAGE_SIZE));
 const _: () = assert!(KERNEL_HEAP_BASE.checked_add(KERNEL_HEAP_MAX).is_some());
 const _: () = assert!(KERNEL_HEAP_BASE.is_multiple_of(LARGE_PAGE_SIZE));
 
+/// Pile du cœur 0 (0.17.2) : le noyau quitte la pile du chargeur
+/// (`KERNEL_STACK_PAGES`, 64 Kio, contrat de `basalte_boot_info`) dès que
+/// ses trames et ses tables le permettent, pour celle-ci, à lui, de
+/// `BSP_STACK_PAGES` pages au-dessus d'une page de garde jamais projetée.
+/// Mesure au démarrage, noyau habituel (LLVM) : environ 34 Kio sur la
+/// pile du chargeur avant 0.17.2, à peu près la moitié ; la ligne
+/// `stack: boot <n> bytes used of <taille>` dit la mesure de chaque
+/// démarrage. Marge voulue : un compilateur aux cadres plusieurs fois
+/// plus gros (Cranelift, pour Pyrite) doit encore tenir ; la garde
+/// change tout débordement en panique nommée
+/// (`kernel stack overflow (cr2 …)`), jamais en écriture silencieuse.
+pub const BSP_STACK_PAGES: u64 = 64;
+/// Page de garde de la pile du cœur 0, entre la pile du chargeur et le
+/// tas ; la pile commence juste au-dessus.
+pub const BSP_STACK_GUARD: u64 = 0xFFFF_FFFF_C800_0000;
+/// Sommet (exclu) de la pile du cœur 0.
+pub const BSP_STACK_TOP: u64 = BSP_STACK_GUARD + (BSP_STACK_PAGES + 1) * PAGE_SIZE;
+
+const _: () = assert!(BSP_STACK_GUARD >= KERNEL_STACK_TOP);
+const _: () = assert!(BSP_STACK_TOP <= KERNEL_HEAP_BASE);
+
 /// Début de la région des piles de secours (IST) : 256 Mio au-dessus du
 /// tas, dans la dernière entrée de la racine. Chaque pile occupe
 /// `IST_STRIDE` octets : une page de garde jamais projetée, puis

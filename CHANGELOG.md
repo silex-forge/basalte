@@ -6,6 +6,38 @@
 > variables `SILEX_*` et l'archive `silex-<version>-esp.tar.gz`, devenues
 > `basalte-*`, `BASALTE_*` et `basalte-<version>-esp.tar.gz`.
 
+## 0.17.2 — 2026-12-18 · « Une pile de démarrage qui ne dépend plus du compilateur »
+
+Le noyau compilé par le compilateur de Silex (Pyrite, arrière Cranelift)
+paniquait au démarrage, « kernel stack overflow » dans
+`basalte_cap::Kernel::new`, juste après `smp: 1 cpu online` : les cadres
+de Cranelift sont plusieurs fois plus gros que ceux de LLVM (32 Kio pour
+`Kernel::new`, 47 Kio pour `objects::init`) et dépassaient la pile de
+64 Kio du chargeur. Un noyau ne doit pas dépendre de la taille des
+cadres d'un optimiseur.
+
+- `Kernel` construit en place : `Kernel::empty` (`const fn`, sans rien
+  prendre à la machine) et `Kernel::start` (processus racine, sur place) ;
+  `Kernel::new` les enchaîne pour les essais. Le noyau pose
+  `objects::KERNEL` vide dès la compilation et `objects::init` le
+  complète sous son verrou : plus aucun `Kernel` temporaire sur la pile.
+- Pile du cœur 0 à lui : sitôt trames, tas et piles de secours prêts, le
+  noyau projette 64 pages (256 Kio) au-dessus d'une page de garde jamais
+  projetée (`layout::BSP_STACK_GUARD`, `0xFFFF_FFFF_C800_0000`), et y
+  continue (`bootstack::switch`, suite du démarrage dans
+  `boot_continued`) ; les entrées du cœur 0 dans le noyau s'y tiennent
+  aussi. Le contrat avec le chargeur ne change pas (`KERNEL_STACK_PAGES`
+  reste 16). Un débordement de l'une ou l'autre pile est la panique
+  nommée `kernel stack overflow (cr2 …)` ; le scénario `stack-overflow`
+  attend désormais la nouvelle garde.
+- Mesure à chaque démarrage, par peinture des piles
+  (`basalte_trap::stack_depth`, testée) : ligne
+  `stack: boot <n> bytes used of 262144, loader stack <m> of 65536 before the switch`.
+  Noyau habituel (LLVM), sous QEMU : **avant, 34 656 octets** sur les
+  64 Kio du chargeur ; **après, 2 688 octets** sur la pile du chargeur et
+  **10 312** sur les 256 Kio du cœur 0.
+- Manuel (développeur, administrateur, référence) et conception à jour.
+
 ## 0.17.1 — 2026-12-17 · « L'accélération exigée seulement là où l'hôte la donne »
 
 La CI déclenchée par le tag v0.16.0 a échoué sur `boot-smp8` (sans KVM,
