@@ -155,12 +155,35 @@ pub trait Machine: PhysMem + FrameSource + IndexClamp {
     /// la page `device`, dans son domaine de l'IOMMU. Rend un identifiant
     /// non nul de la fonction, redonné à [`Machine::dma_detach`]. Sans
     /// IOMMU, rien n'est fait et l'appel réussit.
-    fn dma_attach(&mut self, device: u64, base: u64, pages: u64) -> Result<u64, Error>;
+    /// `writable` faux (une épingle de lecture seule, 0.22.0) : le
+    /// périphérique ne fait qu'y lire.
+    fn dma_attach(
+        &mut self,
+        device: u64,
+        base: u64,
+        pages: u64,
+        writable: bool,
+    ) -> Result<u64, Error>;
 
     /// Une mémoire attachée par [`Machine::dma_attach`] meurt : ses pages
     /// sortent du domaine de la fonction `id`, invalidations de l'IOMMU
     /// finies avant le retour (avant que les pages ne resservent).
     fn dma_detach(&mut self, id: u64, base: u64, pages: u64);
+
+    /// Comme [`Machine::dma_attach`], pour des pages éparses (une épingle,
+    /// 0.22.0) : toutes ouvertes ou aucune, une seule invalidation pour le
+    /// lot. Une trame déjà ouverte à cette fonction : `Busy` (la fin de
+    /// l'autre mémoire la fermerait sous celle-ci).
+    fn dma_attach_frames(
+        &mut self,
+        device: u64,
+        frames: &[u64],
+        writable: bool,
+    ) -> Result<u64, Error>;
+
+    /// Retire de la fonction `id` les pages `frames`, une invalidation
+    /// pour le lot, finie avant le retour.
+    fn dma_detach_frames(&mut self, id: u64, frames: &[u64]);
 
     /// Interruptions remappées par l'IOMMU (0.21.0) : un message MSI doit
     /// désigner l'entrée de son vecteur dans la table du noyau, le format
@@ -227,6 +250,9 @@ pub mod layout {
     /// réponse (`E_REPLY_WAIT`).
     pub const FLAG_REVOKE_CALLERS: u64 = 1 << 53;
     pub const FLAG_REVOKE_REPLIES: u64 = 1 << 54;
+    /// Drapeau d'une épingle (`Memory` de genre `Lent`, 0.22.0) : sa source
+    /// était inscriptible, le périphérique peut y écrire.
+    pub const FLAG_LENT_WRITABLE: u64 = 1 << 55;
 
     // `Process` : compte, têtes du slab, table de poignées, état.
     pub const P_LIMIT: u64 = 40;

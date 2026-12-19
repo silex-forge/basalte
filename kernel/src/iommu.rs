@@ -295,7 +295,7 @@ pub fn init(acpi: &AcpiTables, arena: Option<(u64, u64)>) {
         .into_iter()
         .chain(reserved.clone().map(|r| (r.start, r.end)))
     {
-        map_range(t, common, levels, start, end).expect("iommu: common domain");
+        map_range(t, common, levels, (start, end), true).expect("iommu: common domain");
         ranges += 1;
     }
     let contexts = frame(t);
@@ -420,18 +420,18 @@ fn write_entry(t: &mut KernelTables, at: u64, low: u64, high: u64) {
     t.flush(at);
 }
 
-/// Ouvre `[start, end)` à l'identique dans la table `root` ; en cas
-/// d'échec, ce qui a été ouvert est refermé.
+/// Ouvre `[start, end)` à l'identique dans la table `root`, en écriture
+/// si `writable` ; en cas d'échec, ce qui a été ouvert est refermé.
 fn map_range(
     t: &mut KernelTables,
     root: u64,
     levels: u8,
-    start: u64,
-    end: u64,
+    (start, end): (u64, u64),
+    writable: bool,
 ) -> Result<(), Error> {
     let mut page = start;
     while page < end {
-        if let Err(e) = vtd::map(t, root, levels, page, page) {
+        if let Err(e) = vtd::map(t, root, levels, page, page, writable) {
             unmap_range(t, root, levels, start, page);
             return Err(match e {
                 MapError::NoFrame => Error::OutOfMemory,
@@ -496,7 +496,7 @@ impl State {
             .iter()
             .filter(|r| r.segment == 0 && r.scopes.covers(function))
         {
-            map_range(t, root, levels, r.start, r.end)?;
+            map_range(t, root, levels, (r.start, r.end), true)?;
         }
         if self.bus_contexts[bus] == 0 {
             let own = t.alloc_frame().ok_or(Error::OutOfMemory)?;
@@ -531,11 +531,13 @@ fn stuck(r: Result<(), Stuck>) {
 }
 
 /// `memory_attach` : ouvre les `pages` pages à `base` à la fonction PCI
-/// dont `device` est l'espace de configuration, dans son domaine propre.
+/// dont `device` est l'espace de configuration, dans son domaine propre,
+/// en écriture si `writable` (une épingle de lecture seule, 0.22.0 : en
+/// lecture seulement).
 /// Rend l'identifiant de la fonction + 1. `device` hors de l'ECAM du
 /// segment 0 : `InvalidArgument`. Sans traduction pour cette fonction :
 /// rien à faire, succès.
-pub fn attach(device: u64, base: u64, pages: u64) -> Result<u64, Error> {
+pub fn attach(device: u64, base: u64, pages: u64, writable: bool) -> Result<u64, Error> {
     let mut state = STATE.lock();
     let function = state.function_of(device).ok_or(Error::InvalidArgument)?;
     let id = u64::from(function) + 1;
@@ -548,11 +550,72 @@ pub fn attach(device: u64, base: u64, pages: u64) -> Result<u64, Error> {
         .checked_mul(PAGE_SIZE)
         .and_then(|len| base.checked_add(len))
         .ok_or(Error::InvalidArgument)?;
-    map_range(t, domain.root, state.levels, base, end)?;
+    map_range(t, domain.root, state.levels, (base, end), writable)?;
     if let Some(unit) = state.unit_of(function) {
         stuck(unit.invalidate(false));
     }
     Ok(id)
+}
+
+/// Ouvre les pages éparses `frames` (une épingle, 0.22.0) à la seule
+/// fonction dont `device` est la page de configuration : toutes ou aucune,
+/// une invalidation pour le lot. Une trame déjà ouverte à cette fonction :
+/// `Busy`, rien d'ouvert.
+pub fn attach_frames(device: u64, frames: &[u64], writable: bool) -> Result<u64, Error> {
+    let mut state = STATE.lock();
+    let function = state.function_of(device).ok_or(Error::InvalidArgument)?;
+    let id = u64::from(function) + 1;
+    if state.unit_of(function).is_none() {
+        return Ok(id);
+    }
+    let domain = state.domain(function)?;
+    let levels = state.levels;
+    let t = &mut KernelTables;
+    if frames
+        .iter()
+        .any(|&f| vtd::translate(t, domain.root, levels, f).is_some())
+    {
+        return Err(Error::Busy);
+    }
+    for (i, &frame) in frames.iter().enumerate() {
+        if let Err(e) = map_range(t, domain.root, levels, (frame, frame + PAGE_SIZE), writable) {
+            for &done in &frames[..i] {
+                vtd::unmap(t, domain.root, levels, done);
+            }
+            if let Some(unit) = state.unit_of(function) {
+                stuck(unit.invalidate(false));
+            }
+            return Err(e);
+        }
+    }
+    if let Some(unit) = state.unit_of(function) {
+        stuck(unit.invalidate(false));
+    }
+    Ok(id)
+}
+
+/// Fin des pages `frames` ouvertes par [`attach_frames`] : retirées du
+/// domaine, une invalidation pour le lot, finie avant le retour.
+pub fn detach_frames(id: u64, frames: &[u64]) {
+    let mut state = STATE.lock();
+    let Some(function) = id.checked_sub(1).and_then(|f| u16::try_from(f).ok()) else {
+        return;
+    };
+    let Some(domain) = state.domains[..state.domain_count]
+        .iter()
+        .find(|d| d.function == function)
+        .copied()
+    else {
+        return;
+    };
+    let levels = state.levels;
+    let Some(unit) = state.unit_of(function) else {
+        return;
+    };
+    for &frame in frames {
+        vtd::unmap(&mut KernelTables, domain.root, levels, frame);
+    }
+    stuck(unit.invalidate(false));
 }
 
 /// Fin d'une mémoire attachée par [`attach`] (identifiant `id`) : ses

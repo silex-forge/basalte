@@ -39,7 +39,7 @@ pub use basalte_abi::{
     INIT_BOOT_IMAGE, INIT_CLOCK, INIT_DEVICE_ROOT, INIT_DMA_ARENA, INIT_FRAMEBUFFER,
     INIT_INTERRUPT_ROOT, INIT_IOPORTS_ROOT, INIT_KERNEL_LOG, INIT_LOG_ROOT, INIT_POWER, INIT_SELF,
     INIT_SMBIOS_TABLES, LOG_BURST_BYTES, LOG_BYTES_PER_SECOND, LOG_LINE_COST, LOG_LINE_MAX,
-    LOG_NAME_MAX, LOG_RATE_MAX, MAX_MAP_PAGES, ObjectType, POWER_OFF, POWER_REBOOT,
+    LOG_NAME_MAX, LOG_RATE_MAX, MAX_MAP_PAGES, ObjectType, PIN_PAGES_MAX, POWER_OFF, POWER_REBOOT,
     PROCESS_CREATED, PROCESS_DEAD, PROCESS_DYING, PROCESS_RUNNING, PROCESS_SUPERVISOR, Rights,
     SERVER_TAG, Syscall, THREAD_SPEC_VERSION, ThreadSpec, USER_END, info_word, message_info,
 };
@@ -635,6 +635,21 @@ pub fn memory_attach(h: u64, device: u64) -> Result<(), Error> {
 /// débitées au compte de l'appelant.
 pub fn memory_create_dma(authority: u64, pages: u64) -> Result<u64, Error> {
     syscall(Syscall::MemoryCreateDma, [authority, pages, 0, 0, 0, 0]).result()
+}
+
+/// `memory_pin(autorité, source)` (0.22.0, demande K3) → épingle de la
+/// mémoire vive `source` (`READ`, qui peut venir d'un autre processus),
+/// autorité : l'arène avec `DMA`. Les pages de la source sont tenues tant
+/// que l'épingle vit ; leurs adresses par [`memory_pin_page`] ; elle
+/// s'attache à une fonction par [`memory_attach`].
+pub fn memory_pin(authority: u64, source: u64) -> Result<u64, Error> {
+    syscall(Syscall::MemoryPin, [authority, source, 0, 0, 0, 0]).result()
+}
+
+/// `memory_pin_page(épingle, page)` (0.22.0) → adresse physique de la
+/// page `page` de l'épingle.
+pub fn memory_pin_page(pin: u64, page: u64) -> Result<u64, Error> {
+    syscall(Syscall::MemoryPinPage, [pin, page, 0, 0, 0, 0]).result()
 }
 
 /// `endpoint_create()` → poignée.

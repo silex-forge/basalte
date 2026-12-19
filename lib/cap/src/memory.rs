@@ -4,12 +4,17 @@
 
 use basalte_abi::{
     DMA_BLOCK_PAGES_MAX, INIT_ACPI_TABLES, INIT_BOOT_IMAGE, INIT_DEVICE_ROOT, INIT_DMA_ARENA,
-    INIT_FRAMEBUFFER, INIT_KERNEL_LOG, INIT_SMBIOS_TABLES, ObjectType, PROCESS_DYING, Rights,
+    INIT_FRAMEBUFFER, INIT_KERNEL_LOG, INIT_SMBIOS_TABLES, ObjectType, PIN_PAGES_MAX,
+    PROCESS_DYING, Rights,
 };
 use basalte_memobj::{self as memobj, Cache, DEVICE_RIGHTS, DEVICE_ROOT_RIGHTS, Exclusions, Kind};
 
 use crate::layout::*;
 use crate::{Cap, Error, Kernel, Machine, PAGE, ProcessRef, checked_rights};
+
+/// Pages d'une épingle ouvertes ou fermées à la fois dans l'IOMMU (une
+/// invalidation par lot, 0.22.0).
+const PIN_BATCH: usize = 64;
 
 /// Pages scellées au plus par appel (travail borné, plan du jalon 1.5).
 pub(crate) const SEAL_STEP: u64 = 512;
@@ -147,8 +152,9 @@ impl<M: Machine> Kernel<M> {
         let cap = self.usable(cap)?;
         let src = cap.object;
         let kind = self.mem_kind(src);
-        if kind == Kind::Pinned {
-            // Un bloc DMA ne se découpe pas : il se donne entier.
+        if matches!(kind, Kind::Pinned | Kind::Lent) {
+            // Un bloc DMA ne se découpe pas : il se donne entier ; une
+            // épingle non plus.
             return Err(Error::InvalidArgument);
         }
         let rights = if kind == Kind::DeviceRoot {
@@ -170,7 +176,7 @@ impl<M: Machine> Kernel<M> {
                 (Kind::Device, start, None)
             }
             Kind::Arena | Kind::ReadOnlyRam => (kind, self.r(src + M_BASE) + offset * PAGE, None),
-            Kind::Pinned => return Err(Error::InvalidArgument),
+            Kind::Pinned | Kind::Lent => return Err(Error::InvalidArgument),
         };
         if let Some(src) = held {
             return self.new_window(caller, src, offset, pages, rights);
@@ -233,6 +239,8 @@ impl<M: Machine> Kernel<M> {
         let cap = self.find_as(caller, h, ObjectType::Memory, Rights::DMA)?;
         match self.mem_kind(cap.object) {
             Kind::Arena | Kind::Pinned => Ok(self.r(cap.object + M_BASE)),
+            // Pages éparses : une adresse par page (`memory_pin_page`).
+            Kind::Lent => Err(Error::InvalidArgument),
             _ => Err(Error::AccessDenied),
         }
     }
@@ -255,7 +263,7 @@ impl<M: Machine> Kernel<M> {
         let m = self.find_as(caller, mem, ObjectType::Memory, Rights::DMA)?;
         let d = self.find_as(caller, device, ObjectType::Memory, Rights::WRITE)?;
         let (m, d) = (self.usable(m)?.object, self.usable(d)?.object);
-        if !matches!(self.mem_kind(m), Kind::Arena | Kind::Pinned)
+        if !matches!(self.mem_kind(m), Kind::Arena | Kind::Pinned | Kind::Lent)
             || self.mem_kind(d) != Kind::Device
             || self.r(d + M_PAGES) != 1
         {
@@ -264,11 +272,162 @@ impl<M: Machine> Kernel<M> {
         if self.r(m + M_ATTACHED) != 0 {
             return Err(Error::Busy);
         }
-        let id =
-            self.machine
-                .dma_attach(self.r(d + M_BASE), self.r(m + M_BASE), self.r(m + M_PAGES))?;
+        let device = self.r(d + M_BASE);
+        let id = if self.mem_kind(m) == Kind::Lent {
+            self.attach_lent(m, device)?
+        } else {
+            let (base, pages) = (self.r(m + M_BASE), self.r(m + M_PAGES));
+            self.machine.dma_attach(device, base, pages, true)?
+        };
         self.w(m + M_ATTACHED, id);
         Ok(())
+    }
+
+    /// Attache l'épingle `pin` à la fonction `device`, par lots d'au plus
+    /// [`PIN_BATCH`] pages (une invalidation de l'IOMMU par lot), en
+    /// écriture seulement si l'épingle porte `WRITE` ; un échec retire ce
+    /// qui a été attaché.
+    fn attach_lent(&mut self, pin: u64, device: u64) -> Result<u64, Error> {
+        let writable = self.flags(pin) & FLAG_LENT_WRITABLE != 0;
+        let pages = self.r(pin + M_PAGES);
+        let mut id = 0;
+        let mut done = 0;
+        while done < pages {
+            let mut batch = [0; PIN_BATCH];
+            let count = self.lent_batch(pin, done, &mut batch)?;
+            match self
+                .machine
+                .dma_attach_frames(device, &batch[..count], writable)
+            {
+                Ok(got) => id = got,
+                Err(e) => {
+                    self.detach_lent(pin, id, done);
+                    return Err(e);
+                }
+            }
+            done += count as u64;
+        }
+        Ok(id)
+    }
+
+    /// Retire de la fonction `id` les `count` premières pages de `pin`,
+    /// par lots.
+    fn detach_lent(&mut self, pin: u64, id: u64, count: u64) {
+        if id == 0 {
+            return;
+        }
+        let mut done = 0;
+        while done < count {
+            let mut batch = [0; PIN_BATCH];
+            let Ok(got) = self.lent_batch(pin, done, &mut batch) else {
+                return;
+            };
+            let got = got.min((count - done) as usize);
+            self.machine.dma_detach_frames(id, &batch[..got]);
+            done += got as u64;
+        }
+    }
+
+    /// Trames des pages de `pin` à partir de `first`, au plus un lot ;
+    /// rend leur nombre.
+    fn lent_batch(
+        &self,
+        pin: u64,
+        first: u64,
+        batch: &mut [u64; PIN_BATCH],
+    ) -> Result<usize, Error> {
+        let count = (self.r(pin + M_PAGES) - first).min(PIN_BATCH as u64) as usize;
+        for (i, slot) in batch[..count].iter_mut().enumerate() {
+            *slot = self.lent_frame(pin, first + i as u64)?;
+        }
+        Ok(count)
+    }
+
+    /// Trame de la page `index` de l'épingle `pin` (déjà prise à
+    /// l'épingle).
+    fn lent_frame(&self, pin: u64, index: u64) -> Result<u64, Error> {
+        let index = self
+            .machine
+            .clamp(index as usize, self.r(pin + M_PAGES) as usize)
+            .ok_or(Error::InvalidArgument)? as u64;
+        let src = self.r(pin + M_BASE);
+        let at = self.r(pin + M_OFFSET) + index;
+        let height = self.r(src + M_HEIGHT) as u32;
+        memobj::lookup(&self.machine, src + M_ROOT, height, at).ok_or(Error::InvalidArgument)
+    }
+
+    /// `memory_pin(autorité, source)` (18, 0.22.0, demande K3) → poignée
+    /// d'une épingle de la mémoire vive `source` (anonyme ou fenêtre,
+    /// `READ` exigé), qui peut venir d'un autre processus. `autorité` :
+    /// l'arène ou une de ses dérivées avec `DMA`, comme
+    /// `memory_create_dma`. Toutes les pages de la source sont prises à
+    /// l'appel (au plus [`PIN_PAGES_MAX`]) et tenues tant que l'épingle
+    /// vit, même si la source est fermée ou détruite. Droits : `READ`,
+    /// `DMA`, et `WRITE` si la poignée source l'avait ; ni projection, ni
+    /// dérivée, ni transfert. L'objet est payé par l'appelant.
+    pub fn sys_memory_pin(
+        &mut self,
+        caller: &ProcessRef,
+        authority: u64,
+        source: u64,
+    ) -> Result<u64, Error> {
+        let caller = self.live(caller)?;
+        let auth = self.find_as(caller, authority, ObjectType::Memory, Rights::DMA)?;
+        if self.mem_kind(self.usable(auth)?.object) != Kind::Arena {
+            return Err(Error::AccessDenied);
+        }
+        let cap = self.find_as(caller, source, ObjectType::Memory, Rights::READ)?;
+        let src = self.usable(cap)?.object;
+        let pages = self.r(src + M_PAGES);
+        let (root, offset) = match self.mem_kind(src) {
+            Kind::Anonymous => (src, 0),
+            Kind::Window => (self.r(src + M_BASE), self.r(src + M_OFFSET)),
+            _ => return Err(Error::InvalidArgument),
+        };
+        if pages > PIN_PAGES_MAX {
+            return Err(Error::InvalidArgument);
+        }
+        for i in 0..pages {
+            self.back_frame(src, i)?;
+        }
+        let obj = self.new_object(caller, M_SIZE, ObjectType::Memory, Kind::Lent as u64)?;
+        self.w(obj + M_PAGES, pages);
+        self.w(obj + M_BASE, root);
+        self.w(obj + M_OFFSET, offset);
+        self.w(obj + M_CACHE, Cache::WriteBack as u64);
+        self.hold(root);
+        // Inscriptible seulement si la source peut l'être encore : jamais
+        // de DMA en écriture dans du code scellé ; et tant qu'elle vit,
+        // l'épingle inscriptible compte comme une projection inscriptible
+        // (`M_WRITERS`) : la source ne se scelle pas sous elle.
+        let writable = cap.rights.contains(Rights::WRITE) && self.writable(src);
+        if writable {
+            self.w(root + M_WRITERS, self.r(root + M_WRITERS) + 1);
+        }
+        self.set_flag(obj, FLAG_LENT_WRITABLE, writable);
+        let mut rights = Rights::READ | Rights::DMA;
+        if writable {
+            rights = rights | Rights::WRITE;
+        }
+        self.insert_new(caller, obj, rights)
+    }
+
+    /// `memory_pin_page(épingle, page)` (19, 0.22.0) → adresse physique de
+    /// la page `page` d'une épingle (`DMA` exigé ; autre mémoire :
+    /// `AccessDenied` ; page au-delà : `InvalidArgument`).
+    pub fn sys_memory_pin_page(
+        &mut self,
+        caller: &ProcessRef,
+        pin: u64,
+        page: u64,
+    ) -> Result<u64, Error> {
+        let caller = self.live(caller)?;
+        let cap = self.find_as(caller, pin, ObjectType::Memory, Rights::DMA)?;
+        let obj = self.usable(cap)?.object;
+        if self.mem_kind(obj) != Kind::Lent {
+            return Err(Error::AccessDenied);
+        }
+        self.lent_frame(obj, page)
     }
 
     /// Scelle la mémoire source de `mem` : posé par la première projection
@@ -454,6 +613,17 @@ impl<M: Machine> Kernel<M> {
                 self.free_record(obj);
                 self.refund(owner, pages);
                 return;
+            }
+            Kind::Lent => {
+                // Retirée page par page de son domaine, puis la source
+                // relâchée : ses trames ne se rendent qu'après.
+                let id = self.r(obj + M_ATTACHED);
+                self.detach_lent(obj, id, self.r(obj + M_PAGES));
+                let src = self.r(obj + M_BASE);
+                if self.flags(obj) & FLAG_LENT_WRITABLE != 0 {
+                    self.w(src + M_WRITERS, self.r(src + M_WRITERS) - 1);
+                }
+                self.release(src);
             }
             Kind::Device | Kind::DeviceRoot | Kind::ReadOnlyRam => {}
         }

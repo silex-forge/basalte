@@ -15,6 +15,12 @@
 //! l'écrit au journal, et le vrai message passe encore. Un message au
 //! format compatible n'est pas essayé : QEMU le laisse passer (il ne
 //! modélise pas `GSTS.CFIS`), une unité réelle le refuse.
+//! Depuis 0.22.0 (demande K3), une surface de 4 pages de mémoire anonyme
+//! est épinglée par une poignée de lecture seule (`memory_pin`), attachée
+//! à `edu`, puis toutes ses poignées fermées : `edu` relit encore chaque
+//! page par DMA, et son écriture dans une page épinglée est refusée par
+//! l'IOMMU (épingle de lecture seule) ; l'épingle fermée, la page lui est
+//! retirée.
 //!
 //! Poignées, dans l'ordre du manifeste : copie des tables (2), racine des
 //! périphériques (3), arène DMA (4), racine des interruptions (5).
@@ -26,9 +32,10 @@ use basalte_acpi::PhysicalMemory;
 use basalte_acpi::enumerate::CopyView;
 use basalte_sys::{
     ACCESS_READ, ACCESS_WRITE, CACHE_UNCACHED, DMA_BLOCK_PAGES_MAX, Error, INIT_SELF, Rights,
-    clock_now, debug_write, handle_close, handle_info, interrupt_ack, interrupt_bind,
-    interrupt_create, interrupt_msi_message, memory_attach, memory_create_dma, memory_derive,
-    memory_map, memory_physical, memory_unmap, notification_create, process_exit, wait,
+    clock_now, debug_write, handle_close, handle_duplicate, handle_info, interrupt_ack,
+    interrupt_bind, interrupt_create, interrupt_msi_message, memory_attach, memory_create,
+    memory_create_dma, memory_derive, memory_map, memory_physical, memory_pin, memory_pin_page,
+    memory_unmap, notification_create, process_exit, wait,
 };
 
 #[used]
@@ -47,6 +54,10 @@ const WINDOW_VA: u64 = 67 << 30;
 const OUTSIDE_VA: u64 = 68 << 30;
 const VIEW_VA: u64 = 69 << 30;
 const BLOCK_VA: u64 = 70 << 30;
+const SURFACE_VA: u64 = 71 << 30;
+const COPY_VA: u64 = 72 << 30;
+/// Pages de la surface épinglée (0.22.0).
+const SURFACE_PAGES: u64 = 4;
 /// Pages d'un bloc DMA (0.19.0) : au-delà des 512 d'une réclamation de
 /// Quartz, le plus grand bloc permis.
 const BLOCK_PAGES: u64 = DMA_BLOCK_PAGES_MAX;
@@ -254,6 +265,105 @@ fn untouched(page: &Page, offset: u64) -> bool {
     (0..BYTES / 8).all(|i| page.read(offset + 8 * i) == 0)
 }
 
+/// Motif de la page `page` de la surface, mot `i`.
+fn surface_word(page: u64, i: u64) -> u64 {
+    0x5F00_0000_0000_0000 | page << 32 | i
+}
+
+/// Surface épinglée (0.22.0, K3) : 4 pages anonymes écrites, épinglées
+/// par une poignée de lecture seule, attachées à `edu`, toutes leurs
+/// poignées fermées ; `edu` les relit encore, ne peut pas y écrire, et ne
+/// les atteint plus l'épingle fermée.
+fn pinned(config_h: u64, regs: &Page, pause: u64) {
+    let me = u64::from(INIT_SELF);
+    let surface = memory_create(SURFACE_PAGES).unwrap_or_else(|_| fail(b"(surface)"));
+    check(
+        memory_map(
+            me,
+            surface,
+            SURFACE_VA,
+            0,
+            SURFACE_PAGES,
+            ACCESS_READ | ACCESS_WRITE,
+        )
+        .is_ok(),
+        b"(surface map)",
+    );
+    for page in 0..SURFACE_PAGES {
+        let p = Page {
+            va: SURFACE_VA + page * PAGE,
+        };
+        for i in 0..BYTES / 8 {
+            p.write(8 * i, surface_word(page, i));
+        }
+    }
+    let read_only = handle_duplicate(surface, u64::from(Rights::READ.bits()), 0, 0)
+        .unwrap_or_else(|_| fail(b"(read-only surface)"));
+    let pin = memory_pin(ARENA, read_only).unwrap_or_else(|_| fail(b"(memory_pin)"));
+    let frames: [u64; SURFACE_PAGES as usize] = core::array::from_fn(|i| {
+        memory_pin_page(pin, i as u64).unwrap_or_else(|_| fail(b"(pin page)"))
+    });
+    check(memory_attach(pin, config_h).is_ok(), b"(pin attach)");
+    // L'application lâche sa surface : projection retirée, poignées fermées.
+    let mut done = 0;
+    while done < SURFACE_PAGES {
+        match memory_unmap(me, SURFACE_VA + done * PAGE, SURFACE_PAGES - done) {
+            Ok(n) if n >= 1 => done += n,
+            _ => fail(b"(surface unmap)"),
+        }
+    }
+    check(
+        handle_close(surface).is_ok() && handle_close(read_only).is_ok(),
+        b"(surface close)",
+    );
+    say(b"edu: a 4-page surface pinned read-only, its own handles closed\n");
+    // Une écriture dans une page épinglée, avant toute lecture (l'unité
+    // de QEMU ne signale pas un refus d'écriture sur une traduction déjà
+    // en cache) : l'épingle est de lecture seule.
+    dma(regs, pause, INTERNAL, frames[1] + 0x800, DMA_TO_MEMORY);
+    // Une page de l'arène, attachée, reçoit chaque page relue par `edu`.
+    let rights = u64::from((Rights::READ | Rights::MAP | Rights::DMA).bits());
+    let copy =
+        memory_derive(ARENA, 2, 1, rights, CACHE_UNCACHED).unwrap_or_else(|_| fail(b"(copy page)"));
+    let at = memory_physical(copy).unwrap_or_else(|_| fail(b"(copy address)"));
+    check(memory_attach(copy, config_h).is_ok(), b"(copy attach)");
+    let c = Page::map(copy, COPY_VA, ACCESS_READ, b"(copy map)");
+    for (page, &frame) in frames.iter().enumerate() {
+        dma(regs, pause, frame, INTERNAL, 0);
+        dma(
+            regs,
+            pause,
+            INTERNAL,
+            at + page as u64 * 0x100,
+            DMA_TO_MEMORY,
+        );
+        check(
+            (0..BYTES / 8)
+                .all(|i| c.read(page as u64 * 0x100 + 8 * i) == surface_word(page as u64, i)),
+            b"(pinned page not read back)",
+        );
+    }
+    say(b"edu: each pinned page read back by DMA after the surface was let go\n");
+    // L'écriture tentée plus haut a-t-elle atteint la page épinglée ?
+    dma(regs, pause, frames[1] + 0x800, INTERNAL, 0);
+    dma(regs, pause, INTERNAL, at + 0x800, DMA_TO_MEMORY);
+    if (0..BYTES / 8).all(|i| c.read(0x800 + 8 * i) == 0) {
+        say(b"edu: write into a read-only pinned page blocked\n");
+    } else {
+        say(b"edu: write into a read-only pinned page landed, DMA not confined\n");
+    }
+    // L'épingle fermée, la page sort du domaine de `edu`.
+    check(handle_close(pin).is_ok(), b"(pin close)");
+    dma(regs, pause, frames[0], INTERNAL, 0);
+    dma(regs, pause, INTERNAL, at + 0xC00, DMA_TO_MEMORY);
+    if (0..BYTES / 8).all(|i| c.read(0xC00 + 8 * i) == 0) {
+        say(b"edu: a page of a closed pin no longer read\n");
+    } else {
+        say(b"edu: a page of a closed pin still read, DMA not confined\n");
+    }
+    c.unmap();
+}
+
 /// Décalage de la capacité MSI dans l'espace de configuration.
 fn msi_capability(config: &Page) -> u64 {
     let mut at = u64::from(config.read32(0x34) & 0xFC);
@@ -435,6 +545,7 @@ extern "C" fn basalte_main(_: u64) -> ! {
     say(b"edu: a second 1024-page block refused by its quota\n");
 
     interrupts(&config, &regs);
+    pinned(config_h, &regs, pause);
 
     // Le périphérique ne fait plus de DMA : maîtrise du bus coupée.
     config.write16(4, command & !0x4);

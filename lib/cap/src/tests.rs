@@ -48,6 +48,10 @@ struct TestMachine {
     attach_error: Option<Error>,
     /// Interruptions remappées par l'IOMMU (0.21.0).
     remapped: bool,
+    /// Trames ouvertes page par page à une fonction (fonction, trame) et
+    /// lots d'attache ou de retrait (0.22.0).
+    open: BTreeSet<(u64, u64)>,
+    batches: usize,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -67,6 +71,8 @@ enum Event {
     /// Mémoire ouverte à une fonction PCI : (page de configuration,
     /// base, pages).
     Attach(u64, u64, u64),
+    /// Attache en lecture seule (0.22.0, une surface épinglée).
+    AttachReadOnly(u64, u64, u64),
     /// Mémoire retirée du domaine de la fonction : (identifiant, base,
     /// pages).
     Detach(u64, u64, u64),
@@ -185,15 +191,56 @@ impl Machine for TestMachine {
     fn seal_frames_done(&mut self) {
         self.events.push(Event::SealDone);
     }
-    fn dma_attach(&mut self, device: u64, base: u64, pages: u64) -> Result<u64, Error> {
+    fn dma_attach(
+        &mut self,
+        device: u64,
+        base: u64,
+        pages: u64,
+        writable: bool,
+    ) -> Result<u64, Error> {
         if let Some(e) = self.attach_error {
             return Err(e);
         }
-        self.events.push(Event::Attach(device, base, pages));
+        self.events.push(if writable {
+            Event::Attach(device, base, pages)
+        } else {
+            Event::AttachReadOnly(device, base, pages)
+        });
         Ok((device >> 12) + 1)
     }
     fn dma_detach(&mut self, id: u64, base: u64, pages: u64) {
         self.events.push(Event::Detach(id, base, pages));
+    }
+    fn dma_attach_frames(
+        &mut self,
+        device: u64,
+        frames: &[u64],
+        writable: bool,
+    ) -> Result<u64, Error> {
+        if let Some(e) = self.attach_error {
+            return Err(e);
+        }
+        self.batches += 1;
+        if frames.iter().any(|&f| self.open.contains(&(device, f))) {
+            return Err(Error::Busy);
+        }
+        for &f in frames {
+            self.open.insert((device, f));
+            self.events.push(if writable {
+                Event::Attach(device, f, 1)
+            } else {
+                Event::AttachReadOnly(device, f, 1)
+            });
+        }
+        Ok((device >> 12) + 1)
+    }
+    fn dma_detach_frames(&mut self, id: u64, frames: &[u64]) {
+        self.batches += 1;
+        let device = (id - 1) << 12;
+        for &f in frames {
+            self.open.remove(&(device, f));
+            self.events.push(Event::Detach(id, f, 1));
+        }
     }
     fn interrupts_remapped(&self) -> bool {
         self.remapped
@@ -277,6 +324,8 @@ fn reference_machine(sim: SimMachine) -> TestMachine {
         kicks: Vec::new(),
         attach_error: None,
         remapped: false,
+        open: BTreeSet::new(),
+        batches: 0,
     }
 }
 
@@ -7335,6 +7384,7 @@ mod launch;
 mod lend;
 mod log;
 mod messages;
+mod pin;
 mod power;
 mod review17;
 mod revoke;

@@ -18,11 +18,12 @@ fn kinds_are_numbered() {
         (Kind::ReadOnlyRam, 4),
         (Kind::DeviceRoot, 5),
         (Kind::Pinned, 6),
+        (Kind::Lent, 7),
     ] {
         assert_eq!(k as u64, n);
         assert_eq!(Kind::from_u64(n), Some(k));
     }
-    assert_eq!(Kind::from_u64(7), None);
+    assert_eq!(Kind::from_u64(8), None);
 }
 
 #[test]

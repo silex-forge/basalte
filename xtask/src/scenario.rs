@@ -1029,6 +1029,10 @@ pub const IOMMU_REMAPPED: &str = "iommu: interrupts remapped, vectors 33 to 239 
 const DMA_BLOCK_COPIED: &str = "edu: 64 bytes copied into the last page of a 1024-page DMA block";
 /// Un second bloc refusé par le quota du pilote.
 const DMA_BLOCK_REFUSED: &str = "edu: a second 1024-page block refused by its quota";
+/// Une surface de 4 pages épinglée par une poignée de lecture seule
+/// (0.22.0, K3), puis lâchée ; `edu` relit chacune de ses pages.
+const PIN_TAKEN: &str = "edu: a 4-page surface pinned read-only, its own handles closed";
+const PIN_READ_BACK: &str = "edu: each pinned page read back by DMA after the surface was let go";
 /// Le périphérique `edu` de QEMU, sans masque DMA (28 bits par défaut).
 const EDU_DEVICE: &str = "edu,dma_mask=0xffffffffffffffff";
 /// L'IOMMU de QEMU (créée avant tout autre périphérique PCI, qui sinon
@@ -3823,6 +3827,12 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
                             "iommu: blocked interrupt by 00:03.0 (entry 300, reason 0x21)",
                             "edu: forged MSIs refused, entry 250 absent and entry 300 beyond the table",
                             "edu: MSI still delivered after that",
+                            PIN_TAKEN,
+                            "iommu: blocked write by 00:03.0",
+                            PIN_READ_BACK,
+                            "edu: write into a read-only pinned page blocked",
+                            "iommu: blocked read by 00:03.0",
+                            "edu: a page of a closed pin no longer read",
                         ],
                     )
                 },
@@ -3844,6 +3854,9 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
                         DMA_BLOCK_COPIED,
                         DMA_BLOCK_REFUSED,
                         "edu: MSI delivered in compatibility format, interrupts not remapped",
+                        PIN_TAKEN,
+                        PIN_READ_BACK,
+                        "edu: write into a read-only pinned page landed, DMA not confined",
                     ],
                 )
             },

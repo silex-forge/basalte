@@ -162,10 +162,12 @@ pub fn context_entry(domain: u64, levels: u8, did: u16) -> (u64, u64) {
 /// Permissions d'une entrée de table de domaine : lecture (bit 0),
 /// écriture (bit 1).
 const READ_WRITE: u64 = 3;
+const READ: u64 = 1;
 const ADDRESS: u64 = 0x000F_FFFF_FFFF_F000;
 
 /// Ouvre au périphérique la page `iova`, traduite vers `phys`, en lecture
-/// et en écriture, dans la table de domaine `root` de `levels` niveaux ;
+/// et, si `writable`, en écriture, dans la table de domaine `root` de
+/// `levels` niveaux ;
 /// prend les tables intermédiaires qui manquent. Chaque mot écrit est
 /// vidé du cache ([`Tables::flush`]).
 pub fn map(
@@ -174,6 +176,7 @@ pub fn map(
     levels: u8,
     iova: u64,
     phys: u64,
+    writable: bool,
 ) -> Result<(), MapError> {
     check_width(levels, iova)?;
     let mut table = root;
@@ -190,7 +193,8 @@ pub fn map(
         };
     }
     let at = table + index(iova, 1) * 8;
-    t.write(at, (phys & ADDRESS) | READ_WRITE);
+    let access = if writable { READ_WRITE } else { READ };
+    t.write(at, (phys & ADDRESS) | access);
     t.flush(at);
     Ok(())
 }

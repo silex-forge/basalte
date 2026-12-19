@@ -168,6 +168,8 @@ syscalls! {
     MemoryPhysical = 15, "memory_physical", false;
     MemoryAttach = 16, "memory_attach", false;
     MemoryCreateDma = 17, "memory_create_dma", false;
+    MemoryPin = 18, "memory_pin", false;
+    MemoryPinPage = 19, "memory_pin_page", false;
     ProcessCreate = 20, "process_create", false;
     ProcessGrant = 21, "process_grant", false;
     ProcessStart = 22, "process_start", false;
@@ -480,6 +482,11 @@ pub const CACHE_WRITE_COMBINING: u64 = 1;
 /// plus grand bloc contigu de l'allocateur de trames. Une demande est
 /// arrondie à la puissance de deux supérieure, débitée telle quelle.
 pub const DMA_BLOCK_PAGES_MAX: u64 = 1024;
+
+/// Pages d'une épingle de `memory_pin` (0.22.0) au plus : 32 Mio, une
+/// surface de 3840 × 2160 sur 4 octets. L'épingle prend toutes les pages
+/// de sa source à l'appel : ce plafond borne ce travail.
+pub const PIN_PAGES_MAX: u64 = 8192;
 
 /// Bandes de priorité (N16) : 0 réservée à `init` et à ce qu'il y place.
 pub const BAND_KERNEL: u64 = 0;

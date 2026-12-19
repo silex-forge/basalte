@@ -192,7 +192,7 @@ fn a_mapped_page_translates_and_nothing_else_does() {
     let mut t = sim(16);
     let root = t.alloc_frame().unwrap();
     let iova = 0x1234_5000;
-    map(&mut t, root, 4, iova, 0x7777_7000).unwrap();
+    map(&mut t, root, 4, iova, 0x7777_7000, true).unwrap();
     assert_eq!(translate(&t, root, 4, iova + 0x10), Some(0x7777_7010));
     assert_eq!(translate(&t, root, 4, iova + PAGE), None);
     assert_eq!(translate(&t, root, 4, iova - PAGE), None);
@@ -200,7 +200,7 @@ fn a_mapped_page_translates_and_nothing_else_does() {
     assert_eq!(t.machine.free_frames(), 16 - 4);
     assert_eq!(t.flushed.len(), 4);
     // La page voisine réemploie les tables.
-    map(&mut t, root, 4, iova + PAGE, 0x7777_8000).unwrap();
+    map(&mut t, root, 4, iova + PAGE, 0x7777_8000, true).unwrap();
     assert_eq!(t.machine.free_frames(), 16 - 4);
     unmap(&mut t, root, 4, iova);
     assert_eq!(translate(&t, root, 4, iova), None);
@@ -215,10 +215,10 @@ fn three_levels_cover_39_bits_only() {
     let mut t = sim(8);
     let root = t.alloc_frame().unwrap();
     assert_eq!(
-        map(&mut t, root, 3, 1 << 39, 0x1000),
+        map(&mut t, root, 3, 1 << 39, 0x1000, true),
         Err(MapError::TooWide)
     );
-    map(&mut t, root, 3, (1 << 39) - PAGE, 0x1000).unwrap();
+    map(&mut t, root, 3, (1 << 39) - PAGE, 0x1000, true).unwrap();
     assert_eq!(translate(&t, root, 3, (1 << 39) - PAGE), Some(0x1000));
     assert_eq!(translate(&t, root, 4, 1 << 48), None);
 }
@@ -227,7 +227,10 @@ fn three_levels_cover_39_bits_only() {
 fn without_frames_nothing_is_opened() {
     let mut t = sim(2);
     let root = t.alloc_frame().unwrap();
-    assert_eq!(map(&mut t, root, 4, 0x1000, 0x2000), Err(MapError::NoFrame));
+    assert_eq!(
+        map(&mut t, root, 4, 0x1000, 0x2000, true),
+        Err(MapError::NoFrame)
+    );
     assert_eq!(translate(&t, root, 4, 0x1000), None);
 }
 
@@ -307,4 +310,18 @@ fn an_interrupt_fault_gives_its_entry() {
     assert_eq!(f.source, 0x18);
     let dma = Fault::decode(0x1000, BUSY | 0x5 << 32);
     assert_eq!(dma.interrupt(), None);
+}
+
+#[test]
+fn a_read_only_page_is_opened_for_reading_only() {
+    let mut t = sim(16);
+    let root = t.alloc_frame().unwrap();
+    map(&mut t, root, 4, 0x5000, 0x9000, false).unwrap();
+    assert_eq!(translate(&t, root, 4, 0x5008), Some(0x9008));
+    // Feuille : lecture (bit 0) sans écriture (bit 1).
+    let mut table = root;
+    for level in (2..=4).rev() {
+        table = t.read(table + index(0x5000, level) * 8) & ADDRESS;
+    }
+    assert_eq!(t.read(table + index(0x5000, 1) * 8), 0x9000 | 1);
 }

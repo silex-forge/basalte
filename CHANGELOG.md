@@ -6,6 +6,42 @@
 > variables `SILEX_*` et l'archive `silex-<version>-esp.tar.gz`, devenues
 > `basalte-*`, `BASALTE_*` et `basalte-<version>-esp.tar.gz`.
 
+## 0.22.0 — 2026-12-19 · « Des pages tenues tant que la carte les lit »
+
+Demande K3 : le pilote graphique importe sans copie la surface d'une
+application, par la poignée de lecture seule que lui passe le compositeur.
+
+- Appel 18 `memory_pin(autorité, source)` : épingle d'une mémoire vive
+  anonyme ou d'une fenêtre (`READ` exigé), qui peut venir d'un autre
+  processus ; autorité : l'arène avec `DMA`. Toutes les pages de la
+  source sont prises à l'appel (au plus `PIN_PAGES_MAX`, 8 192) et
+  tenues tant que l'épingle vit, même si toutes les autres poignées sont
+  fermées ou l'objet détruit. Nouveau genre `Lent` (`basalte-memobj`) :
+  droits `READ`, `DMA`, et `WRITE` si la poignée source l'avait ; ni
+  projection, ni dérivée, ni transfert.
+- Appel 19 `memory_pin_page(épingle, page)` : adresse physique d'une page
+  (`memory_physical` refuse une épingle : ses pages sont éparses).
+- `WRITE` seulement si la source n'est pas scellée ; une épingle
+  inscriptible compte comme une projection inscriptible (`M_WRITERS`) :
+  la source ne se scelle pas tant qu'elle vit. Jamais de DMA en écriture
+  dans du code.
+- `memory_attach` attache une épingle par lots de 64 pages (une
+  invalidation de l'IOMMU par lot, `Machine::dma_attach_frames`), en
+  lecture seule sans `WRITE` ; une page déjà ouverte à la fonction (une
+  autre épingle des mêmes pages) : `Busy`, rien d'ouvert. Sa fin la
+  retire du domaine par lots avant de relâcher la source.
+  `Machine::dma_attach` et `basalte_iommu::map` prennent l'accès en
+  écriture.
+- `basalte_sys::memory_pin`, `memory_pin_page`, `PIN_PAGES_MAX`.
+- **Preuve sous QEMU** (scénario `iommu`) : une surface de 4 pages,
+  épinglée par une poignée de lecture seule, attachée à `edu`, toutes ses
+  poignées fermées ; l'écriture de `edu` dans une page est refusée et
+  journalisée, chaque page est relue par DMA, et l'épingle fermée, une
+  lecture est refusée. `iommu-none` : relue de même, l'écriture y arrive.
+  Le passage de la poignée d'un processus à l'autre est essayé par les
+  essais unitaires (source fermée et détruite par son propriétaire).
+- README, manuel (référence, développeur) et conception à jour.
+
 ## 0.21.0 — 2026-12-19 · « Les interruptions passent par l'IOMMU »
 
 Reste de la demande K1 : le remappage des interruptions VT-d. Il ferme

@@ -41,6 +41,10 @@ pub enum Kind {
     /// (`memory_create_dma`, 0.19.0) : débité au compte de son créateur,
     /// rendu à sa fin ; ne se dérive pas.
     Pinned = 6,
+    /// Épingle d'une mémoire anonyme d'un autre processus (`memory_pin`,
+    /// 0.22.0) : ses trames, toutes prises à l'épingle, restent tenues tant
+    /// qu'elle vit ; ni projetée, ni dérivée, attachée page par page.
+    Lent = 7,
 }
 
 /// Droits de la poignée de la racine des périphériques : dériver et
@@ -71,6 +75,7 @@ impl Kind {
             4 => Self::ReadOnlyRam,
             5 => Self::DeviceRoot,
             6 => Self::Pinned,
+            7 => Self::Lent,
             _ => return None,
         })
     }

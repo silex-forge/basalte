@@ -1178,6 +1178,14 @@ numérotation est commune à tous les tableaux de ce type dans ce document.
   dit au journal. Pas encore : segments PCI autres que 0, portées à
   travers des ponts, AMD-Vi ; une fonction jamais attachée voit encore
   toute l'arène.
+- **Pages épinglées (0.22.0, demande K3)** : décision : un genre de
+  `Memory` de plus, `Lent`, qui tient la source anonyme (comme une
+  fenêtre) et en prend toutes les pages à l'appel ; l'autorité est
+  l'arène avec `DMA` (seul un pilote la tient), le consentement est la
+  poignée de lecture de la source qu'on lui a passée. Pas de projection
+  ni de dérivée ; adresses page par page ; attache page par page,
+  écriture permise à la carte seulement si la poignée source l'était.
+  Plafond de 8 192 pages : le travail de l'appel est linéaire.
 - **Interruptions remappées (0.21.0, reste de K1)** : décision : une
   table statique d'une page, l'indice d'une entrée est son vecteur, les
   vecteurs 33 à 239 posés vers le cœur 0 au démarrage (front ; une broche

@@ -22,7 +22,7 @@ bureau, réseau) sont décrites dans le dépôt Silex, `docs/design/`. Le
 système démarré reste nommé Silex : menu de démarrage, dossier `\silex\`
 de la partition EFI, bannière du noyau sur le port série.
 
-**État : 0.21.0 — supervision, premiers pilotes, fils sur tous les cœurs, image partagée en lecture seule, DMA confiné par l'IOMMU, blocs DMA à la demande, heure murale réglable, interruptions remappées.** Le noyau démarre sous UEFI,
+**État : 0.22.0 — supervision, premiers pilotes, fils sur tous les cœurs, image partagée en lecture seule, DMA confiné par l'IOMMU, blocs DMA à la demande, heure murale réglable, interruptions remappées, pages épinglées.** Le noyau démarre sous UEFI,
 isole les processus, borne leurs ressources et livre messages, capacités
 et interruptions. Le premier processus, `init`, lit un manifeste compilé,
 lance les services et les surveille. Un service peut tomber puis repartir
@@ -324,6 +324,18 @@ la limite demeure.
   (`memory_attach`) et, avec l'IOMMU, n'est atteint par le périphérique
   qu'attaché. Scénarios `iommu` et `iommu-none` : un bloc de 1 024 pages
   reçoit une copie dans sa dernière page, un second dépasse le quota.
+- **Pages épinglées** (0.22.0, demande K3) : `memory_pin(arène,
+  surface)` (appel 18) épingle une mémoire vive anonyme, qui peut venir
+  d'un autre processus par une poignée de lecture seule (le compositeur
+  la passe au pilote graphique) ; `memory_pin_page` (appel 19) donne
+  l'adresse physique de chaque page ; `memory_attach` l'attache page par
+  page à une fonction, en lecture seule si l'épingle n'a pas `WRITE`. Les
+  pages restent tenues tant que l'épingle vit, même si toutes les autres
+  poignées de la surface sont fermées. Jamais d'écriture dans du code
+  scellé : une épingle inscriptible empêche le sceau, une source scellée
+  ne donne qu'une épingle de lecture seule ; deux épingles des mêmes
+  pages ne s'ouvrent pas à la même fonction. Scénario `iommu` : `edu`
+  relit une surface lâchée, son écriture y est refusée.
 - **Interruptions remappées** (0.21.0, reste de la demande K1) : si
   chaque unité VT-d le permet (file d'invalidation et remappage), le
   noyau pose une table d'une entrée par vecteur de périphérique (33 à
@@ -436,7 +448,7 @@ boot: mapping memory
 boot: memory map: 119 entries, 6 RAM ranges (limit 256)
 boot: measuring the clock
 boot: leaving the firmware, starting the kernel
-silex 0.21.0
+silex 0.22.0
 kernel: development (debug system calls present)
 start: handoff marks: 7 of 7 visible
 screen: 1280x800, 106 columns by 50 rows, kernel lines until a service maps it (buffer at 0x80000000)
