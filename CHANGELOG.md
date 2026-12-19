@@ -6,6 +6,42 @@
 > variables `SILEX_*` et l'archive `silex-<version>-esp.tar.gz`, devenues
 > `basalte-*`, `BASALTE_*` et `basalte-<version>-esp.tar.gz`.
 
+## 0.23.0 — 2026-12-19 · « L'OpRegion et la mémoire volée, dérivables »
+
+Demande K5 : le pilote graphique de la machine d'essai doit lire la table
+de description de l'affichage (dans l'OpRegion) et atteindre la mémoire
+que le micrologiciel prend à la mémoire vive pour la carte ; toutes deux
+sont dans de la mémoire que la racine des périphériques exclut.
+
+- `basalte_boot_info::display` (fonctions pures) : `display_registers`
+  lit l'espace de configuration d'une fonction (classe 03h, du seul
+  fabricant dont ces registres ont ce sens ; OpRegion au registre `0xFC` ;
+  base de la mémoire volée au registre `0x5C`, sinon `0xC0` sur 64 bits,
+  sa taille au registre de contrôle graphique `0x50`) ; `opregion_span`
+  (8 Kio, de sa page, permise hors carte, en MMIO, mémoire réservée ou
+  ACPI NVS) ; `stolen_span` (sa taille, pas plus, en mémoire réservée) ;
+  `shares_page`. `screen_span` passe par la même règle (`span_within`).
+- `basalte_acpi` : `AcpiTables::facs`, l'adresse de la FACS lue dans la
+  FADT (`X_FIRMWARE_CTRL`, sinon `FIRMWARE_CTRL`) ; une OpRegion dont une
+  page porte la FACS ou une table ACPI est refusée (`devices: display
+  OpRegion refused (shares a page with the FACS or an ACPI table)`).
+- Noyau (`kernel/src/display.rs`) : lit la fonction 00:02.0 du segment 0
+  par l'ECAM, perce exactement les plages retenues dans les exclusions de
+  la racine (l'OpRegion aussi dans l'ACPI NVS), dit chaque décision au
+  journal ; l'autotest dérive la première et la dernière page de chacune
+  (`devices: display OpRegion … derivable`, `devices: display stolen
+  memory … derivable`) et refuse les pages voisines et le reste de
+  l'ACPI NVS.
+- **Preuve sous QEMU** : scénario `display-regions`, noyau compilé avec
+  `selftest-display-regions` (fonction simulée : OpRegion à 0x18 octets
+  dans la première région ACPI NVS d'OVMF, mémoire volée au début de sa
+  mémoire réservée hors ECAM) ; sans elle, `devices: no display function
+  at 00:02.0`. 108 scénarios.
+- Coût dit au manuel de l'administrateur : le noyau croit le
+  micrologiciel sur ces adresses. Rien sur matériel réel.
+- README, manuel (administrateur, référence, développeur) et conception
+  à jour.
+
 ## 0.22.0 — 2026-12-19 · « Des pages tenues tant que la carte les lit »
 
 Demande K3 : le pilote graphique importe sans copie la surface d'une

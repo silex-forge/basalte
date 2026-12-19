@@ -1178,6 +1178,14 @@ numérotation est commune à tous les tableaux de ce type dans ce document.
   dit au journal. Pas encore : segments PCI autres que 0, portées à
   travers des ponts, AMD-Vi ; une fonction jamais attachée voit encore
   toute l'arène.
+- **Zones réservées de l'affichage (0.23.0, demande K5)** : décision :
+  au cas par cas, sur le modèle de l'ECAM et du tampon d'écran ; le noyau
+  lit deux registres de la fonction 00:02.0 (classe 03h) et juge chaque
+  plage contre la carte (fonctions pures de `basalte_boot_info::display`).
+  OpRegion : 8 Kio, permise en ACPI NVS, refusée si une de ses pages
+  porte la FACS ou une table ACPI ; mémoire volée : sa taille lue au
+  registre de contrôle graphique, en mémoire réservée. Pas de
+  capacité nouvelle : la racine des périphériques reste l'autorité.
 - **Pages épinglées (0.22.0, demande K3)** : décision : un genre de
   `Memory` de plus, `Lent`, qui tient la source anonyme (comme une
   fenêtre) et en prend toutes les pages à l'appel ; l'autorité est

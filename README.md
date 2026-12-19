@@ -22,7 +22,7 @@ bureau, réseau) sont décrites dans le dépôt Silex, `docs/design/`. Le
 système démarré reste nommé Silex : menu de démarrage, dossier `\silex\`
 de la partition EFI, bannière du noyau sur le port série.
 
-**État : 0.22.0 — supervision, premiers pilotes, fils sur tous les cœurs, image partagée en lecture seule, DMA confiné par l'IOMMU, blocs DMA à la demande, heure murale réglable, interruptions remappées, pages épinglées.** Le noyau démarre sous UEFI,
+**État : 0.23.0 — supervision, premiers pilotes, fils sur tous les cœurs, image partagée en lecture seule, DMA confiné par l'IOMMU, blocs DMA à la demande, heure murale réglable, interruptions remappées, pages épinglées, zones de l'affichage dérivables.** Le noyau démarre sous UEFI,
 isole les processus, borne leurs ressources et livre messages, capacités
 et interruptions. Le premier processus, `init`, lit un manifeste compilé,
 lance les services et les surveille. Un service peut tomber puis repartir
@@ -324,6 +324,15 @@ la limite demeure.
   (`memory_attach`) et, avec l'IOMMU, n'est atteint par le périphérique
   qu'attaché. Scénarios `iommu` et `iommu-none` : un bloc de 1 024 pages
   reçoit une copie dans sa dernière page, un second dépasse le quota.
+- **Zones réservées de l'affichage** (0.23.0, demande K5) : le noyau lit,
+  dans l'espace de configuration de la fonction d'affichage intégrée
+  (00:02.0, d'un seul fabricant), l'adresse de l'OpRegion, la base et la
+  taille de la mémoire volée, juge chaque plage contre la carte (OpRegion :
+  8 Kio en mémoire réservée ou ACPI NVS, sans page partagée avec la FACS
+  ou une table ACPI ; mémoire volée : sa taille, en mémoire réservée) et la
+  rend dérivable de la racine des périphériques, exactement, comme
+  l'ECAM et le tampon d'écran en 0.7.12. Scénario `display-regions`
+  (fonction simulée, `selftest-display-regions`).
 - **Pages épinglées** (0.22.0, demande K3) : `memory_pin(arène,
   surface)` (appel 18) épingle une mémoire vive anonyme, qui peut venir
   d'un autre processus par une poignée de lecture seule (le compositeur
@@ -364,7 +373,7 @@ la limite demeure.
 - **Vérification automatique** : `cargo xtask check` enchaîne formatage,
   clippy, tests sur l'hôte, vérification du manuel, construction des
   crates de l'exécution comme dépendances de `std`, Miri et
-  107 scénarios QEMU qui démarrent réellement le noyau et lisent sa sortie
+  108 scénarios QEMU qui démarrent réellement le noyau et lisent sa sortie
   série ; quelques-uns capturent aussi l'écran et le relisent avec la
   police du noyau. Le chargeur Galet est épinglé par `galet.rev` (0.4.6).
 - **Tampon d'écran en mémoire réservée** (0.7.12) : sur du matériel
@@ -448,7 +457,7 @@ boot: mapping memory
 boot: memory map: 119 entries, 6 RAM ranges (limit 256)
 boot: measuring the clock
 boot: leaving the firmware, starting the kernel
-silex 0.22.0
+silex 0.23.0
 kernel: development (debug system calls present)
 start: handoff marks: 7 of 7 visible
 screen: 1280x800, 106 columns by 50 rows, kernel lines until a service maps it (buffer at 0x80000000)

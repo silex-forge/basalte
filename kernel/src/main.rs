@@ -25,6 +25,7 @@ mod context;
 mod cpu;
 mod diagnostic;
 mod dispatch;
+mod display;
 mod entry;
 mod exit;
 mod features;

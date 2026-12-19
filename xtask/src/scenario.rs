@@ -3217,6 +3217,40 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
             wall: None,
         },
         Scenario {
+            name: "display-regions",
+            purpose: "zones réservées de la fonction d'affichage (0.23.0, demande K5) : noyau compilé avec selftest-display-regions, une fonction d'affichage simulée désigne une OpRegion à 0x18 octets dans la première région ACPI NVS et une mémoire volée au début de la première région de mémoire réservée hors ECAM ; chaque plage est jugée contre la carte, percée exactement dans les exclusions de la racine des périphériques, dérivée par l'autotest (première et dernière page), et les pages voisines restent refusées",
+            kernel_features: &["selftest-display-regions"],
+            boot_features: &[],
+            kernel_image: KernelImage::Built,
+            expects: vec![
+                contains(&format!("silex {version}")),
+                Expect::AllOf(vec![
+                    "devices: display OpRegion 0x".to_string(),
+                    " derivable".to_string(),
+                ]),
+                Expect::AllOf(vec![
+                    "devices: display stolen memory 0x".to_string(),
+                    " derivable".to_string(),
+                ]),
+                contains("init: all checks passed"),
+            ],
+            exit_code: Some(EXIT_SUCCESS),
+            forbids_before_input: &[],
+            forbids: vec!["panic:", "FAILED", "refused (", "no display function"],
+            input: vec![],
+            max_count: &[],
+            memory_mib: MEMORY_MIB,
+            cpu_flags: &[],
+            smp: "",
+            machine: "",
+            devices: &[],
+            slow: false,
+            serial: false,
+            timeout: None,
+            screen: None,
+            wall: None,
+        },
+        Scenario {
             name: "screen-fault",
             purpose: "tampon d'écran dont la première écriture faute (fenêtre projetée en lecture seule) : la faute est décrite par une panique écrite au journal avant de toucher l'écran, la seconde faute, pendant le dessin de la panique, fait abandonner l'écran, et le noyau s'arrête au lieu de se figer",
             kernel_features: &["selftest-screen-fault"],
@@ -5451,7 +5485,7 @@ mod tests {
     fn the_whole_suite_builds_each_distinct_variant_once() {
         let all = variants(&scenarios("1.2.3"));
         let count = |package| all.iter().filter(|v| v.package == package).count();
-        assert_eq!(count(Package::Kernel), 49);
+        assert_eq!(count(Package::Kernel), 50);
         assert_eq!(count(Package::Boot), 8);
     }
 
@@ -5511,6 +5545,7 @@ mod tests {
                 "handoff-marks",
                 "screen-high",
                 "screen-reserved",
+                "display-regions",
                 "screen-fault",
                 "tick-stolen",
                 "no-tick",

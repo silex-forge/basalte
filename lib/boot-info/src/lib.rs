@@ -4,6 +4,7 @@
 
 use basalte_arch::PAGE_SIZE;
 
+pub mod display;
 pub mod dmesg;
 pub mod handoff;
 
@@ -1006,11 +1007,26 @@ pub fn screen_span(fb: &FramebufferInfo, regions: &[MemoryRegion]) -> ScreenSpan
     if start == 0 || fb.width == 0 || !start.is_multiple_of(4096) {
         return ScreenSpan::Invalid;
     }
+    span_within(
+        start,
+        end,
+        regions,
+        &[MemoryKind::Reserved, MemoryKind::FirmwareReserved],
+    )
+}
+
+/// `[start, end)` jugée contre la carte : `Device` si aucune page n'est
+/// dans une région d'un genre hors de `allowed` (hors carte : permis),
+/// sinon le genre de la première région touchée.
+pub(crate) fn span_within(
+    start: u64,
+    end: u64,
+    regions: &[MemoryRegion],
+    allowed: &[MemoryKind],
+) -> ScreenSpan {
     let touched = regions.iter().find(|r| {
         let region_end = r.start.saturating_add(r.page_count.saturating_mul(4096));
-        !matches!(r.kind, MemoryKind::Reserved | MemoryKind::FirmwareReserved)
-            && r.start < end
-            && start < region_end
+        !allowed.contains(&r.kind) && r.start < end && start < region_end
     });
     match touched {
         Some(r) => ScreenSpan::Touches(r.kind),

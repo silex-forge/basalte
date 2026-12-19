@@ -284,7 +284,7 @@ struct Probe {
 const MAX_PROBES: usize = 32;
 
 /// Nom d'un genre de région, pour un message.
-fn kind_name(kind: MemoryKind) -> &'static str {
+pub(crate) fn kind_name(kind: MemoryKind) -> &'static str {
     match kind {
         MemoryKind::Usable => "Usable region",
         MemoryKind::Reserved => "Reserved region",
@@ -341,6 +341,13 @@ static PROBES: SpinLock<Probes> = SpinLock::new(Probes {
 /// Plages que la racine doit donner : l'ECAM tirée de la mémoire réservée
 /// par le micrologiciel.
 static DERIVABLE: SpinLock<Probes> = SpinLock::new(Probes {
+    list: [NO_PROBE; MAX_PROBES],
+    count: 0,
+});
+
+/// Zones de la fonction d'affichage retenues (0.23.0) : l'autotest les
+/// dérive et le dit.
+static DISPLAY: SpinLock<Probes> = SpinLock::new(Probes {
     list: [NO_PROBE; MAX_PROBES],
     count: 0,
 });
@@ -418,12 +425,18 @@ pub fn init(
             ecams += 1;
         }
         let ecam = &ecam[..ecams];
-        let mut holes = [(0, 0); MAX_ECAMS + 1];
+        // Zones de la fonction d'affichage (0.23.0, K5) : l'OpRegion, en
+        // mémoire réservée ou ACPI NVS, et la mémoire volée.
+        let display = crate::display::find(acpi, regions);
+        let mut holes = [(0, 0); MAX_ECAMS + 3];
         holes[..ecams].copy_from_slice(ecam);
         if let ScreenSpan::Device { start, end } = screen {
             holes[ecams] = (start, end);
         }
-        let holes = &holes[..=ecams];
+        holes[ecams + 1] = display.opregion.unwrap_or((0, 0));
+        holes[ecams + 2] = display.stolen.unwrap_or((0, 0));
+        let holes = &holes[..ecams + 3];
+        let nvs_holes = &[display.opregion.unwrap_or((0, 0))];
         let span = |r: &MemoryRegion| {
             (
                 r.start,
@@ -483,6 +496,35 @@ pub fn init(
                 }
             }
         }
+        // Chaque zone d'affichage retenue : sa première et sa dernière page
+        // données (autotest), la page d'avant et celle d'après refusées si
+        // de la mémoire réservée ou ACPI NVS les tient hors de toute
+        // plage percée.
+        let mut shown = DISPLAY.lock();
+        for (class, range) in [
+            ("OpRegion", display.opregion),
+            ("stolen memory", display.stolen),
+        ] {
+            let Some((start, end)) = range else { continue };
+            shown.add(class, start, end);
+            for page in [start.saturating_sub(4096), end] {
+                let guarded = regions.iter().any(|r| {
+                    let (s, e) = span(r);
+                    matches!(r.kind, MemoryKind::FirmwareReserved | MemoryKind::AcpiNvs)
+                        && s <= page
+                        && page < e
+                });
+                let pierced = holes.iter().any(|&(s, e)| s <= page && page < e);
+                if guarded && !pierced {
+                    probes.add(
+                        "page next to a display range",
+                        page,
+                        page.saturating_add(4096),
+                    );
+                }
+            }
+        }
+        drop(shown);
         let mut windows = ECAM_WINDOWS.lock();
         for &(ws, we) in ecam {
             windows.add("ECAM", ws, we);
@@ -509,10 +551,10 @@ pub fn init(
             .filter(|r| r.kind != MemoryKind::Reserved)
             .flat_map(|r| {
                 let (start, end) = span(r);
-                let holes = if r.kind == MemoryKind::FirmwareReserved {
-                    holes
-                } else {
-                    &[]
+                let holes: &[(u64, u64)] = match r.kind {
+                    MemoryKind::FirmwareReserved => holes,
+                    MemoryKind::AcpiNvs => nvs_holes,
+                    _ => &[],
                 };
                 without(start, end, holes)
             })
@@ -1039,14 +1081,29 @@ fn devices(k: &mut Kernel<KernelMachine>, root: &ProcessRef) {
             refuse(probe.class, probe.start, probe.end);
         }
         // Chaque région d'un genre exclu (la mémoire réservée par le
-        // micrologiciel l'est morceau par morceau, ci-dessus).
+        // micrologiciel l'est morceau par morceau, ci-dessus ; la mémoire
+        // ACPI NVS hors de l'OpRegion retenue, 0.23.0).
+        let opregion = {
+            let shown = DISPLAY.lock();
+            shown.list[..shown.count]
+                .iter()
+                .find(|r| r.class == "OpRegion")
+                .map_or((0, 0), |r| (r.start, r.end))
+        };
         for r in REGIONS
             .lock()
             .iter()
             .filter(|r| !matches!(r.kind, MemoryKind::Reserved | MemoryKind::FirmwareReserved))
         {
             let end = r.start.saturating_add(r.page_count.saturating_mul(4096));
-            refuse(kind_name(r.kind), r.start, end);
+            let holes: &[(u64, u64)] = if r.kind == MemoryKind::AcpiNvs {
+                &[opregion]
+            } else {
+                &[]
+            };
+            for (s, e) in without(r.start, end, holes) {
+                refuse(kind_name(r.kind), s, e);
+            }
         }
         // Ce que le noyau tient, chacun par une de ses pages.
         let page_of = |virt: u64| vmm::physical(virt).map_or((0, 0), |p| (p, p + 1));
@@ -1136,6 +1193,21 @@ fn devices(k: &mut Kernel<KernelMachine>, root: &ProcessRef) {
             println!("devices: MCFG names no ECAM");
         }
         drop(windows);
+        let shown = DISPLAY.lock();
+        for range in &shown.list[..shown.count] {
+            for page in [range.start / 4096, (range.end - 1) / 4096] {
+                let h = k.sys_memory_derive(root, device_root, page, 1, read, 0);
+                expect(
+                    h.is_ok_and(|h| k.sys_handle_close(root, h).is_ok()),
+                    "display range not derivable from the device root",
+                );
+            }
+            println!(
+                "devices: display {} {:#x}-{:#x} derivable",
+                range.class, range.start, range.end
+            );
+        }
+        drop(shown);
         let page = frames::alloc_zeroed(0).map_or(0, |f| f.as_u64());
         expect(
             k.sys_memory_derive(root, device_root, page / 4096, 1, read, 0)

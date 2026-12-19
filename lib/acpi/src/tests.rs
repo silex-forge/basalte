@@ -1912,3 +1912,26 @@ fn a_malformed_dmar_is_an_error_kept_apart_from_the_walk() {
         Some(Err(AcpiError::BadChecksum { addr: DMAR_ADDR }))
     );
 }
+
+fn facs_of(body: &[u8]) -> Option<u64> {
+    let mut mem = machine();
+    replace(&mut mem, FACP_ADDR, table(b"FACP", body));
+    walk(&mut mem, RSDP_ADDR).unwrap().facs
+}
+
+#[test]
+fn the_facs_of_the_fadt_is_found_by_either_field() {
+    let at = |field: usize| field - 36;
+    // FIRMWARE_CTRL (32 bits) seul.
+    let mut body = vec![0u8; 244 - 36];
+    body[at(36)..at(40)].copy_from_slice(&0x7FBE_0000u32.to_le_bytes());
+    assert_eq!(facs_of(&body), Some(0x7FBE_0000));
+    // X_FIRMWARE_CTRL (64 bits), s'il n'est pas nul, l'emporte.
+    body[at(132)..at(140)].copy_from_slice(&0x1_2345_6000u64.to_le_bytes());
+    assert_eq!(facs_of(&body), Some(0x1_2345_6000));
+    // FADT courte : le seul champ de 32 bits.
+    let short = body[..at(132)].to_vec();
+    assert_eq!(facs_of(&short), Some(0x7FBE_0000));
+    // Aucun des deux : pas de FACS.
+    assert_eq!(facs_of(&vec![0u8; 244 - 36]), None);
+}

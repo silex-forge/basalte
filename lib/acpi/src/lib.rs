@@ -309,6 +309,10 @@ pub struct AcpiTables {
     /// une DMAR illisible ou malformée est une erreur à part, qui
     /// n'empêche pas le démarrage (le noyau n'active alors rien).
     pub dmar: Option<Result<dmar::Dmar, AcpiError>>,
+    /// Adresse de la FACS que désigne la FADT (0.23.0) : sa page ne se
+    /// partage pas avec une zone que la racine des périphériques donne
+    /// (son vecteur de réveil serait inscriptible).
+    pub facs: Option<u64>,
 }
 
 /// Registre de réinitialisation de la FADT (ACPI 6.5, 4.8.4.6 et tableau
@@ -354,6 +358,28 @@ fn read_reset(mem: &mut impl PhysicalMemory, addr: u64) -> Option<ResetRegister>
         port: port as u16,
         value: register[12],
     })
+}
+
+/// Champs de la FACS dans la FADT : `FIRMWARE_CTRL` (32 bits) et
+/// `X_FIRMWARE_CTRL` (64 bits, ACPI 2.0 et suivantes).
+const FADT_FIRMWARE_CTRL: u64 = 36;
+const FADT_X_FIRMWARE_CTRL: u64 = 132;
+
+/// Adresse de la FACS d'après la FADT à `addr` : le champ de 64 bits s'il
+/// est présent et non nul, sinon celui de 32 bits ; `None` si les deux
+/// sont nuls ou la FADT illisible.
+fn read_facs(mem: &mut impl PhysicalMemory, addr: u64) -> Option<u64> {
+    let len = checked_table(mem, addr, b"FACP", FADT_FIRMWARE_CTRL + 4, 1).ok()?;
+    if len >= FADT_X_FIRMWARE_CTRL + 8 {
+        let wide: [u8; 8] = read_array(mem, addr + FADT_X_FIRMWARE_CTRL).ok()?;
+        let wide = u64::from_le_bytes(wide);
+        if wide != 0 {
+            return Some(wide);
+        }
+    }
+    let narrow: [u8; 4] = read_array(mem, addr + FADT_FIRMWARE_CTRL).ok()?;
+    let narrow = u64::from(u32::from_le_bytes(narrow));
+    (narrow != 0).then_some(narrow)
 }
 
 /// Nombre de structures d'allocation retenues de la MCFG ; les suivantes
@@ -744,9 +770,13 @@ pub fn walk(mem: &mut impl PhysicalMemory, rsdp: u64) -> Result<AcpiTables, Acpi
         }
         None => (Mcfg::EMPTY, TableRange { addr: 0, len: 0 }),
     };
-    let (reset, power_off) = match find_table(mem, xsdt, xsdt_len, b"FACP")? {
-        Some(addr) => (read_reset(mem, addr), power::read(mem, addr)),
-        None => (None, Err(power::NoPowerOff::NoFadt)),
+    let (reset, power_off, facs) = match find_table(mem, xsdt, xsdt_len, b"FACP")? {
+        Some(addr) => (
+            read_reset(mem, addr),
+            power::read(mem, addr),
+            read_facs(mem, addr),
+        ),
+        None => (None, Err(power::NoPowerOff::NoFadt), None),
     };
     let dmar = find_table(mem, xsdt, xsdt_len, b"DMAR")?.map(|addr| {
         let len = checked_table(mem, addr, b"DMAR", HEADER_LENGTH, 1)?;
@@ -758,6 +788,7 @@ pub fn walk(mem: &mut impl PhysicalMemory, rsdp: u64) -> Result<AcpiTables, Acpi
         reset,
         power_off,
         dmar,
+        facs,
         ranges: [
             TableRange {
                 addr: rsdp,
