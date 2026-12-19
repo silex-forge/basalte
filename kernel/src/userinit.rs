@@ -176,7 +176,10 @@ pub fn run(start_tsc: u64, tsc_hz: u64) -> Exit {
         .unwrap_or_else(|e| panic!("init: messages ({e:?})"));
     k.put(root);
     drop(guard);
-    let ms = (cpu::rdtsc() - start_tsc) * 1000 / tsc_hz.max(1);
+    let elapsed = cpu::rdtsc() - start_tsc;
+    let ms = elapsed * 1000 / tsc_hz.max(1);
+    #[cfg(feature = "bench")]
+    crate::bench::boot_work(elapsed, tsc_hz);
     // SAFETY: `rip` est le point d'entrée d'`init`, dans son texte projeté
     // exécutable ; `rsp` le haut de sa pile projetée.
     let (exit, _) = unsafe {

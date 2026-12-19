@@ -16,6 +16,7 @@
 use core::arch::{asm, global_asm};
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
+use basalte_abi::reference::reference_round;
 use basalte_acpi::enumerate::{CopyView, RSDP_SIGNATURE};
 use basalte_manifest::StartWord;
 use basalte_manifest::start::{START_BYTES, StartBlock, start_block_address};
@@ -2000,6 +2001,79 @@ fn bench_min(per_round: u64, mut round: impl FnMut()) -> u64 {
         .min()
         .unwrap_or(0)
 }
+/// Tours du travail de référence ([`basalte_abi::reference`]) mesurés
+/// après chaque tranche (0.24.0).
+const REFERENCE_ROUNDS: u64 = 1_000;
+
+/// Cycles du TSC de `REFERENCE_ROUNDS` tours du travail de référence.
+fn reference_cycles(seed: &mut u64) -> u64 {
+    let start = user_rdtsc();
+    for _ in 0..REFERENCE_ROUNDS {
+        *seed = reference_round(*seed);
+    }
+    user_rdtsc() - start
+}
+
+/// Temps (ns) d'un tour du travail de référence, au minimum de
+/// [`BENCH_BATCHES`] tranches de [`REFERENCE_ROUNDS`] tours ; écrit
+/// `bench: reference <n> ns`. `xtask` y rapporte le temps du démarrage
+/// (0.24.0) : un minimum, pris le cœur en régime, que l'hôte ne peut
+/// qu'allonger ; le démarrage rapporté à lui ne peut donc pas paraître
+/// plus court qu'il n'est.
+fn reference_ns() -> u64 {
+    let mut seed = 1;
+    let ns = (0..BENCH_BATCHES)
+        .map(|_| {
+            let start = now();
+            for _ in 0..REFERENCE_ROUNDS {
+                seed = reference_round(seed);
+            }
+            (now() - start) / REFERENCE_ROUNDS
+        })
+        .min()
+        .unwrap_or(0);
+    say_numbers(&[(b"bench: reference ", ns)], b" ns");
+    ns
+}
+
+/// Médiane de `values` (réordonnées).
+fn median_of(values: &mut [u64]) -> u64 {
+    values.sort_unstable();
+    values.get(values.len() / 2).copied().unwrap_or(0)
+}
+
+/// Comme `bench_min`, et en plus le rapport (‰) du tour moyen d'une
+/// tranche au travail de référence mesuré juste après elle, à la médiane
+/// des tranches (0.24.0 ; un minimum retiendrait une tranche où l'hôte a
+/// ralenti le cœur entre la mesure et sa référence). Les deux mesures d'une tranche se suivent à moins
+/// d'une milliseconde : l'hôte les fait tourner à la même fréquence, que
+/// le rapport annule. Relevé : un même démarrage voit le changement de
+/// processus à 1 720 ns puis à 4 260 ns (fréquence du cœur hôte divisée
+/// par 2,3, le coût d'un `rdtsc` passant de 7,4 à 17 ns), et le rapport
+/// reste à 4 000 à 4 350 ‰.
+fn bench_ratio(per_round: u64, mut round: impl FnMut()) -> (u64, u64) {
+    let first = now();
+    let mut seed = 1;
+    let mut ns = u64::MAX;
+    let mut ratios = [0; BENCH_BATCHES as usize];
+    for (i, ratio) in (0..BENCH_BATCHES).zip(ratios.iter_mut()) {
+        while now() < first + i * BENCH_GAP_NS {
+            core::hint::spin_loop();
+        }
+        let (start, c0) = (now(), user_rdtsc());
+        for _ in 0..BENCH_ROUNDS {
+            round();
+        }
+        let (end, c1) = (now(), user_rdtsc());
+        let reference = reference_cycles(&mut seed);
+        ns = ns.min((end - start) / (per_round * BENCH_ROUNDS));
+        let cost = u128::from(c1 - c0) * u128::from(REFERENCE_ROUNDS) * 1000;
+        let unit = u128::from(per_round * BENCH_ROUNDS) * u128::from(reference.max(1));
+        *ratio = u64::try_from(cost / unit).unwrap_or(u64::MAX);
+    }
+    (ns, median_of(&mut ratios))
+}
+
 /// Fin demandée au fil de `bench_phase`.
 static BENCH_STOP: AtomicU64 = AtomicU64::new(0);
 
@@ -2025,7 +2099,8 @@ fn now() -> u64 {
 /// changement compte un `thread_yield` entier (entrée, élection, sortie).
 fn bench_phase() -> ! {
     let me = u64::from(INIT_SELF);
-    let call = bench_min(1, || {
+    reference_ns();
+    let (call, call_ratio) = bench_ratio(1, || {
         let _ = syscall(Syscall::ProcessSetCpus, [0; 6]);
     });
     let stack = memory_create(STACK_PAGES).unwrap_or_else(|_| fail(b"bench: FAILED (stack)\n"));
@@ -2049,7 +2124,7 @@ fn bench_phase() -> ! {
         fail(b"bench: FAILED (thread)\n");
     }
     thread_yield();
-    let thread = bench_min(2, thread_yield);
+    let (thread, thread_ratio) = bench_ratio(2, thread_yield);
     // Le fil voit la fin au tour suivant et se termine.
     BENCH_STOP.store(1, Ordering::SeqCst);
     thread_yield();
@@ -2057,7 +2132,7 @@ fn bench_phase() -> ! {
     let child = spawn(0, 0, 0, code, page, basalte_kid_yield as *const () as u64);
     start_kid(child);
     thread_yield();
-    let process = bench_min(2, thread_yield);
+    let (process, process_ratio) = bench_ratio(2, thread_yield);
     if process_kill(child).is_err() {
         fail(b"bench: FAILED (kill)\n");
     }
@@ -2069,6 +2144,15 @@ fn bench_phase() -> ! {
             (b" ns, process switch ", process),
         ],
         b" ns",
+    );
+    // Les mêmes, rapportées au travail de référence : ce que `xtask` juge.
+    say_numbers(
+        &[
+            (b"bench: relative null call ", call_ratio),
+            (b", thread switch ", thread_ratio),
+            (b", process switch ", process_ratio),
+        ],
+        b" (per mille of the reference)",
     );
     say_numbers(&[(b"bench: ipc round trip ", round_trip)], b" ns");
     process_exit(0)
@@ -4721,6 +4805,7 @@ fn ipc_bench_phase(protections: u64) -> ! {
         say(what);
         fail(b" FAILED\n")
     };
+    reference_ns();
     let ep = endpoint_create().unwrap_or_else(|_| bad(b"(setup)"));
     let ended = notification_create().unwrap_or_else(|_| bad(b"(setup)"));
     let samples_mem = memory_create(IPC_SAMPLES_PAGES).unwrap_or_else(|_| bad(b"(setup)"));
@@ -4759,12 +4844,27 @@ fn ipc_bench_phase(protections: u64) -> ! {
     }
     let irq_root = u64::from(INIT_INTERRUPT_ROOT);
     let d0 = all_direct_switches(irq_root).unwrap_or_else(|_| bad(b"(stats)"));
+    // Rapport (‰) de la médiane de chaque tranche de la série au travail
+    // de référence mesuré juste après elle, à la médiane des tranches
+    // (0.24.0, voir `bench_ratio`).
+    let mut seed = 1;
+    let mut ratios = [0; BENCH_BATCHES as usize];
     let (t0, c0) = (clock_now(0).unwrap_or(0), user_rdtsc());
-    for s in samples.iter_mut() {
-        let a = user_rdtsc();
-        round();
-        *s = u32::try_from(user_rdtsc() - a).unwrap_or(u32::MAX);
+    for (chunk, ratio) in samples
+        .chunks_mut(IPC_CALLS / BENCH_BATCHES as usize)
+        .zip(ratios.iter_mut())
+    {
+        for s in chunk.iter_mut() {
+            let a = user_rdtsc();
+            round();
+            *s = u32::try_from(user_rdtsc() - a).unwrap_or(u32::MAX);
+        }
+        let reference = reference_cycles(&mut seed);
+        chunk.sort_unstable();
+        let median = u64::from(chunk[chunk.len() / 2]);
+        *ratio = median * REFERENCE_ROUNDS * 1000 / reference.max(1);
     }
+    let ratio = median_of(&mut ratios);
     let (c1, t1) = (user_rdtsc(), clock_now(0).unwrap_or(0));
     let d1 = all_direct_switches(irq_root).unwrap_or_else(|_| bad(b"(stats)"));
     if process_kill(server).is_err() || c1 <= c0 || t1 <= t0 {
@@ -4811,22 +4911,42 @@ fn ipc_bench_phase(protections: u64) -> ! {
     );
     // Coût d'une révocation par poignée vidée (N15, « à mesurer ») :
     // `IPC_REVOKED` poignées étiquetées, vidées par `endpoint_revoke`
-    // (64 cases par appel, repris jusqu'à la fin).
-    for _ in 0..IPC_REVOKED {
-        if handle_duplicate(ep, u64::from(Rights::SEND.bits()), 1, DUPLICATE_SET_TAG).is_err() {
-            bad(b"(revoke setup)");
+    // (64 cases par appel, repris jusqu'à la fin), `BENCH_BATCHES` fois,
+    // chaque fois suivie du travail de référence (0.24.0) : minimum des
+    // temps, médiane des rapports (‰ de la révocation des `IPC_REVOKED`
+    // poignées au tour de référence).
+    let mut cycles = u64::MAX;
+    let mut revoke_ratios = [0; BENCH_BATCHES as usize];
+    for revoke_ratio in &mut revoke_ratios {
+        for _ in 0..IPC_REVOKED {
+            if handle_duplicate(ep, u64::from(Rights::SEND.bits()), 1, DUPLICATE_SET_TAG).is_err() {
+                bad(b"(revoke setup)");
+            }
         }
+        let a = user_rdtsc();
+        let emptied = endpoint_revoke(ep, u64::MAX, 1);
+        let spent = user_rdtsc() - a;
+        if emptied != Ok(IPC_REVOKED) {
+            bad(b"(revoke count)");
+        }
+        let reference = reference_cycles(&mut seed);
+        cycles = cycles.min(spent);
+        *revoke_ratio = spent * REFERENCE_ROUNDS * 1000 / reference.max(1);
     }
-    let a = user_rdtsc();
-    let emptied = endpoint_revoke(ep, u64::MAX, 1);
-    let cycles = user_rdtsc() - a;
-    if emptied != Ok(IPC_REVOKED) {
-        bad(b"(revoke count)");
-    }
+    let revoke_ratio = median_of(&mut revoke_ratios);
     let per = (u128::from(cycles) * u128::from(t1 - t0) / u128::from(c1 - c0)) as u64 / IPC_REVOKED;
     say_numbers(
         &[(b"ipc: revoke ", per), (b" ns per handle (", IPC_REVOKED)],
         b" handles)",
+    );
+    // Ce que `xtask` juge.
+    say_numbers(
+        &[
+            (b"ipc: relative round trip ", ratio),
+            (b", revoke of ", IPC_REVOKED),
+            (b" handles ", revoke_ratio),
+        ],
+        b" (per mille of the reference)",
     );
     process_exit(0)
 }

@@ -580,6 +580,8 @@ fn switch_thread(mut guard: Guard, next: ThreadRef) -> ! {
     trace_mark!(Switch);
     if takeover::active_root().as_u64() != space {
         takeover::load_space(PhysAddr::new(space));
+        #[cfg(feature = "bench-regression")]
+        crate::bench::injected_regression(crate::bench::SWITCH_REGRESSION_STEPS);
     }
     trace_mark!(Cr3);
     context::switch_to(area, fs_base);

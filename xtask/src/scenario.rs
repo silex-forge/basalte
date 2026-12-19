@@ -1117,16 +1117,206 @@ pub fn check_costs(scenario: &Scenario, output: &str, kvm: bool) -> Result<(), S
     )
 }
 
-/// Bornes de `bench` sous KVM (ns, exclues) : la cible de la conception,
-/// appel nul sous 1 µs, changement de fil sous 2 µs, de processus sous
-/// 3 µs. Relevé en 0.4.54 (minimum de dix tranches de 1 000 tours étalées
-/// sur 250 ms, cinq lancements par mode) : 93 à 94, 351 à 366, 604 à 633
-/// sans isolement ; 218 à 222, 489 à 500, 757 à 784 isolé. Sans KVM, seules les bornes larges de
-/// `BENCH_LINE` s'appliquent.
+/// Bornes absolues de `bench` sur un hôte virtualisé (ns, exclues) : la
+/// cible de la conception, appel nul sous 1 µs, changement de fil sous
+/// 2 µs, de processus sous 3 µs. Relevé en 0.4.54 (minimum de dix
+/// tranches de 1 000 tours étalées sur 250 ms, cinq lancements par mode) :
+/// 93 à 94, 351 à 366, 604 à 633 sans isolement ; 218 à 222, 489 à 500,
+/// 757 à 784 isolé. Depuis 0.24.0, une machine physique juge les mesures
+/// rapportées au travail de référence ([`BENCH_NOMINALS`]) ; ces bornes ne
+/// valent plus que là où les valeurs nominales, relevées sur un autre
+/// processeur, ne valent pas.
 pub const BENCH_BOUNDS_KVM: [u64; 3] = [1_000, 2_000, 3_000];
 
+/// Bornes absolues d'`ipc-bench` sur un hôte virtualisé (ns, exclues) :
+/// aller-retour, coût d'`endpoint_revoke` par poignée ; `bench` sur
+/// l'intégration continue (AMD EPYC 9V74, KVM imbriqué) relevait 1 078 à
+/// 1 883 ns pour l'aller-retour.
+pub const IPC_BENCH_BOUNDS_KVM: [u64; 2] = [5_000, 100];
+
+/// Début de la ligne des mesures de `bench` rapportées au travail de
+/// référence (‰, 0.24.0).
+pub const BENCH_RELATIVE_LINE: &str = "bench: relative null call ";
+/// Début de la ligne des mesures d'`ipc-bench` rapportées au travail de
+/// référence (‰, 0.24.0).
+pub const IPC_RELATIVE_LINE: &str = "ipc: relative round trip ";
+/// Travail du démarrage hors attentes de l'horloge (µs), écrit par un
+/// noyau de banc.
+pub const BOOT_WORK_LINE: &str = "bench: boot work ";
+/// Tour du travail de référence (ns), au mieux de dix tranches.
+pub const REFERENCE_LINE: &str = "bench: reference ";
+
+/// Valeurs nominales d'un scénario `bench*` : démarrage, puis appel nul,
+/// changements de fil et de processus (‰).
+macro_rules! bench_nominal {
+    ($boot:expr, $call:expr, $thread:expr, $process:expr) => {
+        Nominal {
+            boot: $boot,
+            line: BENCH_RELATIVE_LINE,
+            fields: &[
+                (BENCH_RELATIVE_LINE, "appel nul", $call),
+                (", thread switch ", "changement de fil", $thread),
+                (", process switch ", "changement de processus", $process),
+            ],
+        }
+    };
+}
+
+/// Valeurs nominales d'un scénario `ipc-bench*` : démarrage, puis
+/// aller-retour et révocation de 1 000 poignées (‰).
+macro_rules! ipc_nominal {
+    ($boot:expr, $round_trip:expr, $revoke:expr) => {
+        Nominal {
+            boot: $boot,
+            line: IPC_RELATIVE_LINE,
+            fields: &[
+                (IPC_RELATIVE_LINE, "aller-retour", $round_trip),
+                (" handles ", "révocation de 1 000 poignées", $revoke),
+            ],
+        }
+    };
+}
+
+/// Valeurs nominales d'un banc sur la machine de développement (0.24.0) :
+/// démarrage en tours du travail de référence, puis, pour chaque champ de
+/// sa ligne relative, (texte qui le précède, nom, ‰ du tour de référence).
+#[derive(Debug, Clone, Copy)]
+pub struct Nominal {
+    pub boot: u64,
+    pub line: &'static str,
+    pub fields: &'static [(&'static str, &'static str, u64)],
+}
+
+/// Marge des mesures rapportées au travail de référence (%). Relevé
+/// (0.24.0, cinq passes des sept bancs) : chaque rapport s'écarte de moins
+/// de 3 % de sa valeur nominale, alors que la fréquence de l'hôte varie
+/// du simple au double et que les mêmes mesures en ns passaient de 1 720
+/// à 4 260 ns d'un lancement à l'autre ; une régression de ×1,5 dépasse
+/// la marge de 20 %.
+pub const RATIO_MARGIN_PERCENT: u64 = 25;
+
+/// Marge du démarrage (%). Le démarrage touche pour la première fois
+/// toute la mémoire de la machine virtuelle : l'hôte y ajoute ses propres
+/// fautes de page et sa fréquence du moment, sans rapport avec le noyau.
+/// Rapporté au meilleur tour de référence, le temps ne peut qu'en être
+/// allongé. Relevé (0.24.0, 41 lancements) : 36 à moins de 3 % de la
+/// valeur nominale, les autres à +12, +28, +32 et deux fois +34 %. Un
+/// lancement au-delà de la marge est relancé ([`BENCH_ATTEMPTS`]) ; ×1,5
+/// la dépasse de 15 %.
+pub const BOOT_MARGIN_PERCENT: u64 = 30;
+
+/// Valeurs nominales des bancs, relevées sur la machine de développement
+/// (0.24.0, médiane de cinq passes). Un autre processeur physique peut
+/// les démentir : `cargo xtask test bench` écrit les lignes relatives, à
+/// reporter ici.
+pub const BENCH_NOMINALS: &[(&str, Nominal)] = &[
+    ("bench", bench_nominal!(113_700, 630, 2_296, 4_321)),
+    ("bench-kpti", bench_nominal!(114_000, 1_018, 2_699, 5_027)),
+    ("bench-flat", bench_nominal!(112_200, 622, 2_302, 4_436)),
+    ("bench-trace", bench_nominal!(111_700, 991, 2_294, 4_464)),
+    (
+        "bench-trace-kpti",
+        bench_nominal!(113_200, 1_402, 2_738, 5_215),
+    ),
+    ("ipc-bench", ipc_nominal!(114_000, 7_995, 24_444)),
+    ("ipc-bench-kpti", ipc_nominal!(114_000, 9_199, 31_123)),
+];
+
+/// Scénario dont le noyau injecte une régression de ×1,5 (fonctionnalité
+/// `bench-regression`) : il réussit si les bornes de `bench` la refusent.
+pub const REGRESSION_SCENARIO: &str = "bench-regression";
+
+/// Valeurs nominales du scénario `name` (celles de `bench` pour
+/// [`REGRESSION_SCENARIO`]).
+pub fn nominal_of(name: &str) -> Option<Nominal> {
+    let name = if name == REGRESSION_SCENARIO {
+        "bench"
+    } else {
+        name
+    };
+    BENCH_NOMINALS
+        .iter()
+        .find(|(n, _)| *n == name)
+        .map(|&(_, nominal)| nominal)
+}
+
+/// `value` au-delà de `nominal` augmenté de `margin` % ?
+fn beyond(value: u64, nominal: u64, margin: u64) -> Option<u64> {
+    let bound = nominal * (100 + margin) / 100;
+    (value > bound).then_some(bound)
+}
+
+/// Dépassements des valeurs nominales de `nominal` dans `output` :
+/// démarrage, puis chaque champ de la ligne relative. Erreur : une ligne
+/// absente ou illisible.
+fn relative_misses(output: &str, nominal: &Nominal) -> Result<Vec<String>, String> {
+    let line = |marker: &str| {
+        output
+            .lines()
+            .find(|l| l.contains(marker))
+            .ok_or_else(|| format!("ligne « {marker} » absente"))
+    };
+    let value = |marker: &str, text: &str| {
+        let l = line(marker)?;
+        number_after(l, text).ok_or_else(|| format!("mesure illisible : « {l} »"))
+    };
+    let mut misses = Vec::new();
+    let us = value(BOOT_WORK_LINE, BOOT_WORK_LINE)?;
+    let reference = value(REFERENCE_LINE, REFERENCE_LINE)?.max(1);
+    let rounds = us * 1000 / reference;
+    if let Some(bound) = beyond(rounds, nominal.boot, BOOT_MARGIN_PERCENT) {
+        misses.push(format!(
+            "démarrage : {rounds} tours de référence ({us} µs hors attentes de l'horloge, tour de {reference} ns), au-delà de {bound} (nominal {}, marge de {BOOT_MARGIN_PERCENT} %)",
+            nominal.boot
+        ));
+    }
+    for &(text, what, n) in nominal.fields {
+        let v = value(nominal.line, text)?;
+        if let Some(bound) = beyond(v, n, RATIO_MARGIN_PERCENT) {
+            misses.push(format!(
+                "{what} : {v} ‰ de la référence, au-delà de {bound} (nominal {n}, marge de {RATIO_MARGIN_PERCENT} %)"
+            ));
+        }
+    }
+    Ok(misses)
+}
+
+/// Début du message d'un dépassement d'une valeur nominale.
+const BENCH_MISS: &str = "banc : ";
+
+/// Verdict des mesures relatives du banc `scenario` sur une machine
+/// physique sous KVM : aucun dépassement ; pour [`REGRESSION_SCENARIO`],
+/// au contraire, le démarrage et le changement de processus refusés.
+fn check_relative(scenario: &Scenario, output: &str) -> Result<(), String> {
+    let nominal = nominal_of(scenario.name)
+        .ok_or_else(|| format!("{}: aucune valeur nominale", scenario.name))?;
+    let misses = relative_misses(output, &nominal)?;
+    if scenario.name == REGRESSION_SCENARIO {
+        let seen = |what: &str| misses.iter().any(|m| m.starts_with(what));
+        return if seen("démarrage") && seen("changement de processus") {
+            Ok(())
+        } else {
+            Err(format!(
+                "régression injectée (×1,5) non refusée : {}",
+                if misses.is_empty() {
+                    "aucun dépassement".to_string()
+                } else {
+                    misses.join(" ; ")
+                }
+            ))
+        };
+    }
+    if misses.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("{BENCH_MISS}{}", misses.join(" ; ")))
+    }
+}
+
 /// Contrôle des mesures d'un scénario qui attend la ligne `bench:`, sous
-/// KVM seulement.
+/// KVM seulement : sur une machine physique, les valeurs nominales
+/// rapportées au travail de référence ; sur un hôte virtualisé, les
+/// bornes absolues [`BENCH_BOUNDS_KVM`] (démarrage non vérifié).
 pub fn check_bench(
     scenario: &Scenario,
     output: &str,
@@ -1137,7 +1327,12 @@ pub fn check_bench(
         return Ok(());
     }
     if !nested {
-        check_boot_time(output)?;
+        return check_relative(scenario, output);
+    }
+    // La régression injectée n'a de sens que rapportée aux valeurs
+    // nominales.
+    if scenario.name == REGRESSION_SCENARIO {
+        return Ok(());
     }
     let [call, thread, process] = BENCH_BOUNDS_KVM.map(|b| b - 1);
     check_bounds(
@@ -1151,17 +1346,9 @@ pub fn check_bench(
     )
 }
 
-/// Bornes d'`ipc-bench` sous KVM (ns, exclues) : aller-retour, coût
-/// d'`endpoint_revoke` par poignée. La cible de la conception (moins de
-/// 1 µs) est déclarée manquée (0.5.23) ; ces bornes sont réalistes, avec
-/// marge : relevé de la tâche 7 (profil « performance », neuf passages par
-/// mode) 1 438 à 1 518 ns sans isolement, 1 743 à 1 951 isolé, 6 à 10 ns
-/// par poignée ; `bench` sur l'intégration continue (AMD EPYC 9V74, KVM
-/// imbriqué) 1 078 à 1 883 ns. Une régression de plus du double échoue.
-pub const IPC_BENCH_BOUNDS_KVM: [u64; 2] = [5_000, 100];
-
 /// Contrôle des mesures d'un scénario qui attend la ligne `ipc: round
-/// trip`, sous KVM seulement : démarrage, puis [`IPC_BENCH_BOUNDS_KVM`].
+/// trip`, sous KVM seulement, comme [`check_bench`] (bornes absolues
+/// [`IPC_BENCH_BOUNDS_KVM`] sur un hôte virtualisé).
 pub fn check_ipc_bench(
     scenario: &Scenario,
     output: &str,
@@ -1172,7 +1359,7 @@ pub fn check_ipc_bench(
         return Ok(());
     }
     if !nested {
-        check_boot_time(output)?;
+        return check_relative(scenario, output);
     }
     let [round_trip, revoke] = IPC_BENCH_BOUNDS_KVM.map(|b| b - 1);
     check_bounds(
@@ -1187,22 +1374,15 @@ pub fn check_ipc_bench(
     )
 }
 
-/// Borne du démarrage sous KVM (ms, exclue) : la cible de la conception,
-/// moins de 100 ms de l'entrée du noyau au premier processus. Relevé en
-/// 0.5.2 (5 lancements) : 55 à 56 ms (144 à 145 ms en 0.5.0, dont 100 ms
-/// de contrôle de la minuterie). Vérifiée par les bancs, exécutés seuls ;
-/// sans KVM, elle n'est pas une cible (83 à 84 ms relevés).
-pub const BOOT_BOUND_KVM_MS: u64 = 100;
-
 /// Vrai si l'hôte est lui-même une machine virtuelle : une ligne `flags`
 /// de son `/proc/cpuinfo` porte le drapeau `hypervisor` (0.6.24). KVM y
 /// est alors imbriqué : chaque sortie de la machine virtuelle, et la
 /// première écriture de chaque page du tampon d'écran, y coûtent bien
 /// plus que sur une machine physique (dessin de l'écran : 2 ms sur la
 /// machine de développement, 9 à 37 ms sur l'exécuteur de l'intégration
-/// continue). La cible de démarrage n'y est pas une cible, comme sans
-/// KVM : le temps est affiché, pas vérifié. Les bornes des coûts des
-/// primitives, étalonnées aussi sur cet exécuteur, restent vérifiées.
+/// continue). Le démarrage n'y est pas vérifié, et les valeurs nominales
+/// des bancs, relevées sur un autre processeur, n'y valent pas : les
+/// bornes absolues, étalonnées sur cet exécuteur, s'y appliquent.
 pub fn host_is_virtual(cpuinfo: &str) -> bool {
     cpuinfo
         .lines()
@@ -1210,34 +1390,31 @@ pub fn host_is_virtual(cpuinfo: &str) -> bool {
         .any(|line| line.split_whitespace().any(|flag| flag == "hypervisor"))
 }
 
-/// Ligne affichée quand la cible de démarrage n'est pas vérifiée.
+/// Ligne affichée sur un hôte virtualisé.
 pub const NESTED_NOTE: &str =
-    "hôte virtualisé (KVM imbriqué) : temps de démarrage affiché, cible de 100 ms non vérifiée";
+    "hôte virtualisé (KVM imbriqué) : démarrage non vérifié, bancs jugés sur leurs bornes absolues";
 
-/// Lancements au plus d'un banc dont **seul** le temps de démarrage a
-/// dépassé la cible (0.6.22). Ce temps est une durée réelle lue dans une
-/// machine virtuelle : un hôte chargé (autre porte en cours, exécuteur
-/// partagé de l'intégration continue) retire le processeur au milieu du
-/// démarrage et l'allonge sans que le noyau y soit pour rien. La cible
-/// reste la même ; elle doit être tenue au meilleur de trois lancements,
-/// et chaque dépassement est affiché. Tout autre échec n'est jamais
-/// relancé.
-pub const BOOT_BOUND_ATTEMPTS: u32 = 3;
+/// Lancements au plus d'un banc dont **seules** des valeurs nominales ont
+/// été dépassées (0.6.22 pour le démarrage, 0.24.0 pour toutes). Un hôte
+/// chargé retire le processeur ou baisse sa fréquence au milieu d'une
+/// mesure, sans que le noyau y soit pour rien ; une vraie régression, elle,
+/// dépasse à chaque lancement. Chaque dépassement est affiché ; tout autre
+/// échec n'est jamais relancé. Relevé (0.24.0) : un lancement sur trois
+/// au plus dépasse la marge du démarrage quand l'hôte est occupé ; huit
+/// lancements de suite, moins d'une fois sur 6 000.
+pub const BENCH_ATTEMPTS: u32 = 8;
 
-/// Début du message d'un dépassement de la cible de démarrage.
-const BOOT_BOUND_MISS: &str = "démarrage : ";
-
-/// Vrai si `reason` est un dépassement de la cible de démarrage, rien
+/// Vrai si `reason` est un dépassement de valeurs nominales, rien
 /// d'autre.
-pub fn is_boot_bound_miss(reason: &str) -> bool {
-    reason.starts_with(BOOT_BOUND_MISS) && reason.contains("au-delà de la cible")
+pub fn is_bench_miss(reason: &str) -> bool {
+    reason.starts_with(BENCH_MISS)
 }
 
-/// Lance `run` jusqu'à [`BOOT_BOUND_ATTEMPTS`] fois tant que son échec est
-/// un dépassement de la cible de démarrage. Réussite : ses mesures,
-/// suivies d'une ligne par dépassement précédent. Échec : le dernier,
-/// avec les dépassements précédents.
-pub fn best_boot_of(
+/// Lance `run` jusqu'à [`BENCH_ATTEMPTS`] fois tant que son échec est un
+/// dépassement de valeurs nominales. Réussite : ses mesures, suivies d'une
+/// ligne par dépassement précédent. Échec : le dernier, avec les
+/// dépassements précédents.
+pub fn best_bench_of(
     mut run: impl FnMut() -> Result<Vec<String>, String>,
 ) -> Result<Vec<String>, String> {
     let mut misses: Vec<String> = Vec::new();
@@ -1249,10 +1426,7 @@ pub fn best_boot_of(
                 }
                 return Ok(measures);
             }
-            Err(reason)
-                if is_boot_bound_miss(&reason)
-                    && (misses.len() as u32) < BOOT_BOUND_ATTEMPTS - 1 =>
-            {
+            Err(reason) if is_bench_miss(&reason) && (misses.len() as u32) < BENCH_ATTEMPTS - 1 => {
                 let first_line = reason.lines().next().unwrap_or_default();
                 misses.push(first_line.to_string());
             }
@@ -1265,22 +1439,6 @@ pub fn best_boot_of(
                 ));
             }
         }
-    }
-}
-
-/// Contrôle de `user: init entered at <n> ms` sous KVM : `n` <
-/// [`BOOT_BOUND_KVM_MS`].
-fn check_boot_time(output: &str) -> Result<(), String> {
-    let line = output
-        .lines()
-        .find(|l| l.contains(INIT_ENTERED))
-        .ok_or_else(|| format!("ligne « {INIT_ENTERED} » absente"))?;
-    match number_after(line, INIT_ENTERED) {
-        Some(ms) if ms < BOOT_BOUND_KVM_MS => Ok(()),
-        Some(ms) => Err(format!(
-            "démarrage : {ms} ms jusqu'au premier processus, au-delà de la cible de {BOOT_BOUND_KVM_MS} ms sous KVM"
-        )),
-        None => Err(format!("temps de démarrage illisible : « {line} »")),
     }
 }
 
@@ -3484,6 +3642,10 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
         ),
         ipc_bench_scenario("ipc-bench", false),
         ipc_bench_scenario("ipc-bench-kpti", true),
+        Scenario {
+            purpose: "régression injectée de ×1,5 (démarrage, changement d'espace) : les bornes de bench doivent la refuser",
+            ..bench_scenario(REGRESSION_SCENARIO, &["bench-regression"], KPTI_LINE)
+        },
         bench_trace_scenario("bench-trace", &["bench-trace"], KPTI_LINE),
         bench_trace_scenario(
             "bench-trace-kpti",
@@ -4461,44 +4623,6 @@ mod tests {
     }
 
     #[test]
-    fn ipc_bench_bounds_are_realistic_under_kvm_and_named_when_crossed() {
-        let s = named("ipc-bench");
-        let out = |rt: u64, rv: u64| {
-            format!(
-                "user: init entered at 60 ms\n\
-                 ipc: round trip {rt} ns (median of 100000, kpti off, pcid on, ibpb on)\n\
-                 ipc: revoke {rv} ns per handle (1000 handles)\n"
-            )
-        };
-        let [rt, rv] = IPC_BENCH_BOUNDS_KVM;
-        // Mesures de la tâche 7 (1 502 et 1 839 ns, 6 et 9 ns) : bien dedans.
-        assert!(check_ipc_bench(&s, &out(1_502, 6), true, false).is_ok());
-        assert!(check_ipc_bench(&s, &out(rt - 1, rv - 1), true, false).is_ok());
-        let err = check_ipc_bench(&s, &out(rt, 6), true, false).unwrap_err();
-        assert!(
-            err.contains(&format!("{rt}")) && err.contains("aller-retour"),
-            "{err}"
-        );
-        let err = check_ipc_bench(&s, &out(1_502, rv), true, false).unwrap_err();
-        assert!(
-            err.contains(&format!("{rv}")) && err.contains("révocation"),
-            "{err}"
-        );
-        // Démarrage au-delà de la cible : refusé comme dans `bench`.
-        let slow = out(1_502, 6).replace("at 60 ms", "at 100 ms");
-        assert!(check_ipc_bench(&s, &slow, true, false).is_err());
-        // Sans KVM, écrites mais non interprétées ; un autre scénario : rien.
-        assert!(check_ipc_bench(&s, &out(rt * 10, rv * 10), false, false).is_ok());
-        assert!(check_ipc_bench(&named("boot"), &out(rt * 10, rv * 10), true, false).is_ok());
-        // Borne au-dessus de la mesure, sous la borne large de la ligne.
-        assert!(rt > 1_839 && rt < BENCH_MAX_SWITCH_NS && rv > 9 && rv < BENCH_MAX_CALL_NS);
-        assert!(check_ipc_bench(&named("ipc-bench-kpti"), &out(1_839, 9), true, false).is_ok());
-    }
-
-    /// 0.6.13 (relecture s1) : une interruption matérielle sur un vecteur
-    /// étranger n'est plus une panique ; le noyau la compte et démarre
-    /// jusqu'au bout.
-    #[test]
     fn interrupt_17_scenario_requires_the_kernel_to_survive_foreign_vectors() {
         let s = named("interrupt-17");
         assert_eq!(s.kernel_features, ["selftest-interrupt-17"]);
@@ -4679,103 +4803,173 @@ mod tests {
             "model name\t: hypervisor\nflags\t: fpu nohypervisor\n"
         ));
 
+        // Sur un hôte virtualisé : bornes absolues, démarrage ignoré.
         let s = named("bench");
-        let out = |ms: u64| {
+        let out = |c: u64| {
             format!(
-                "{INIT_ENTERED}{ms} ms\nbench: null call 93 ns, thread switch 351 ns, process switch 604 ns\n"
+                "{INIT_ENTERED}150 ms\nbench: null call {c} ns, thread switch 351 ns, process switch 604 ns\n"
             )
         };
-        assert!(check_bench(&s, &out(150), true, false).is_err());
-        assert!(check_bench(&s, &out(150), true, true).is_ok());
-        // Les coûts restent bornés sur un hôte virtualisé.
-        let costly = "user: init entered at 150 ms\nbench: null call 5000 ns, thread switch 351 ns, process switch 604 ns\n";
-        assert!(check_bench(&s, costly, true, true).is_err());
+        assert!(check_bench(&s, &out(93), true, true).is_ok());
+        assert!(check_bench(&s, &out(5_000), true, true).is_err());
         let i = named("ipc-bench");
-        let ipc = |ms: u64, rt: u64| {
-            format!("{INIT_ENTERED}{ms} ms\nipc: round trip {rt} ns\nipc: revoke 6 ns per handle\n")
+        let ipc = |rt: u64| {
+            format!("{INIT_ENTERED}150 ms\nipc: round trip {rt} ns\nipc: revoke 6 ns per handle\n")
         };
-        if check_ipc_bench(&i, &ipc(50, 1_500), true, false).is_ok() {
-            assert!(check_ipc_bench(&i, &ipc(150, 1_500), true, false).is_err());
-            assert!(check_ipc_bench(&i, &ipc(150, 1_500), true, true).is_ok());
-            assert!(check_ipc_bench(&i, &ipc(150, 50_000), true, true).is_err());
-        } else {
-            panic!("sortie d'ipc-bench de test refusée");
+        assert!(check_ipc_bench(&i, &ipc(1_500), true, true).is_ok());
+        assert!(check_ipc_bench(&i, &ipc(50_000), true, true).is_err());
+    }
+
+    /// Sortie d'un banc de valeurs nominales `nominal` : démarrage de
+    /// `boot` tours de référence (tour de 400 ns), champs relatifs `ratios`.
+    fn relative_output(nominal: &Nominal, boot: u64, ratios: &[u64]) -> String {
+        let mut line = String::new();
+        for (&(text, _, _), v) in nominal.fields.iter().zip(ratios) {
+            line.push_str(&format!("{text}{v}"));
+        }
+        format!(
+            "{REFERENCE_LINE}400 ns\n{BOOT_WORK_LINE}{} us outside the clock waits\n{line} (per mille of the reference)\n",
+            boot * 400 / 1000
+        )
+    }
+
+    /// 0.24.0 : chaque banc a ses valeurs nominales ; à leur marge près
+    /// accepté, au-delà refusé en nommant la mesure, ×1,5 toujours
+    /// refusé, et une ligne absente est une erreur qui n'est pas relancée.
+    #[test]
+    fn bench_measures_are_judged_against_the_reference_work() {
+        for (name, nominal) in BENCH_NOMINALS {
+            let s = named(name);
+            let check = |out: &str| {
+                if s.expects.contains(&BENCH_LINE) {
+                    check_bench(&s, out, true, false)
+                } else {
+                    check_ipc_bench(&s, out, true, false)
+                }
+            };
+            let values: Vec<u64> = nominal.fields.iter().map(|f| f.2).collect();
+            let at =
+                |percent: u64| -> Vec<u64> { values.iter().map(|v| v * percent / 100).collect() };
+            let ok = relative_output(nominal, nominal.boot, &values);
+            assert_eq!(check(&ok), Ok(()), "{name}");
+            let edge = relative_output(nominal, nominal.boot * 129 / 100, &at(124));
+            assert_eq!(check(&edge), Ok(()), "{name}");
+            // Une mesure à ×1,5 : refusée, nommée, relancée.
+            for (k, &(_, what, _)) in nominal.fields.iter().enumerate() {
+                let mut ratios = values.clone();
+                ratios[k] = ratios[k] * 3 / 2;
+                let err = check(&relative_output(nominal, nominal.boot, &ratios)).unwrap_err();
+                assert!(err.contains(what) && is_bench_miss(&err), "{name} : {err}");
+            }
+            let err = check(&relative_output(nominal, nominal.boot * 3 / 2, &values)).unwrap_err();
+            assert!(
+                err.contains("démarrage") && is_bench_miss(&err),
+                "{name} : {err}"
+            );
+            // Tout dépasse : un seul message, chaque mesure nommée.
+            let err = check(&relative_output(nominal, nominal.boot * 2, &at(200))).unwrap_err();
+            assert_eq!(err.matches(" ; ").count(), nominal.fields.len(), "{err}");
+            // Ligne absente : erreur, pas un dépassement.
+            let err = check(&ok.replace(BOOT_WORK_LINE, "x")).unwrap_err();
+            assert!(!is_bench_miss(&err), "{err}");
+            let err = check(&ok.replace(nominal.line, "x")).unwrap_err();
+            assert!(!is_bench_miss(&err), "{err}");
+            // Sans KVM : rien de jugé.
+            let s2 = named(name);
+            assert!(check_bench(&s2, "", false, false).is_ok());
+            assert!(check_ipc_bench(&s2, "", false, false).is_ok());
+        }
+        // Les bancs ont tous leurs valeurs, `bench-regression` celles de
+        // `bench`.
+        for s in scenarios("0.0.0") {
+            if s.expects.contains(&BENCH_LINE) || s.expects.contains(&IPC_ROUND_TRIP_LINE) {
+                assert!(nominal_of(s.name).is_some(), "{}", s.name);
+            }
+        }
+        assert!(check_bench(&named("boot"), "caps: ok\n", true, false).is_ok());
+    }
+
+    /// 0.24.0 : le scénario `bench-regression` réussit si la régression
+    /// injectée est refusée au démarrage et au changement de processus,
+    /// échoue sinon, et cet échec n'est pas relancé.
+    #[test]
+    fn the_injected_regression_must_be_refused() {
+        let s = named(REGRESSION_SCENARIO);
+        assert!(s.kernel_features.contains(&"bench-regression"));
+        let nominal = nominal_of("bench").unwrap();
+        let values: Vec<u64> = nominal.fields.iter().map(|f| f.2).collect();
+        let mut slow = values.clone();
+        let process = nominal
+            .fields
+            .iter()
+            .position(|f| f.1 == "changement de processus")
+            .unwrap();
+        slow[process] = slow[process] * 3 / 2;
+        let caught = relative_output(&nominal, nominal.boot * 3 / 2, &slow);
+        assert_eq!(check_bench(&s, &caught, true, false), Ok(()));
+        // Sur un hôte virtualisé ou sans KVM : rien à juger.
+        assert_eq!(check_bench(&s, &caught, true, true), Ok(()));
+        assert_eq!(check_bench(&s, &caught, false, false), Ok(()));
+        for out in [
+            relative_output(&nominal, nominal.boot, &values),
+            relative_output(&nominal, nominal.boot * 3 / 2, &values),
+            relative_output(&nominal, nominal.boot, &slow),
+        ] {
+            let err = check_bench(&s, &out, true, false).unwrap_err();
+            assert!(err.contains("non refusée") && !is_bench_miss(&err), "{err}");
         }
     }
 
-    /// 0.6.22 : seul un dépassement de la cible de démarrage est relancé,
-    /// trois lancements au plus, et chaque dépassement reste affiché.
+    /// 0.6.22, 0.24.0 : seul un dépassement de valeurs nominales est
+    /// relancé, `BENCH_ATTEMPTS` lancements au plus, et chaque dépassement
+    /// reste affiché.
     #[test]
-    fn only_a_boot_bound_miss_is_run_again_and_at_most_three_times() {
-        let miss = |ms: u64| check_boot_time(&format!("{INIT_ENTERED}{ms} ms\n")).unwrap_err();
-        assert!(is_boot_bound_miss(&miss(103)));
-        assert!(!is_boot_bound_miss(
-            "coût de appel nul : 1178 ns, au-delà de 999"
-        ));
-        assert!(!is_boot_bound_miss("délai dépassé (délai : 60 s)"));
-        assert!(!is_boot_bound_miss(
-            "attente non satisfaite : « démarrage : »"
-        ));
-        assert!(check_boot_time(&format!("{INIT_ENTERED}99 ms\n")).is_ok());
-        assert!(check_boot_time(&format!("{INIT_ENTERED}100 ms\n")).is_err());
+    fn only_a_bench_miss_is_run_again_and_a_bounded_number_of_times() {
+        let miss = |n: u64| format!("{BENCH_MISS}démarrage : {n} tours");
+        assert!(is_bench_miss(&miss(1)));
+        assert!(!is_bench_miss("délai dépassé (délai : 60 s)"));
+        assert!(!is_bench_miss("attente non satisfaite : « banc : »"));
 
         // Réussi d'emblée : un seul lancement, rien d'ajouté.
         let mut runs = 0;
-        let ok = best_boot_of(|| {
+        let ok = best_bench_of(|| {
             runs += 1;
             Ok(vec!["m".to_string()])
         });
         assert_eq!((ok, runs), (Ok(vec!["m".to_string()]), 1));
-        // Deux dépassements puis la cible tenue : dit dans les mesures.
+        // Deux dépassements puis tenu : dit dans les mesures.
         let mut runs = 0;
-        let ok = best_boot_of(|| {
+        let ok = best_bench_of(|| {
             runs += 1;
             if runs < 3 {
-                Err(miss(100 + runs))
+                Err(miss(runs))
             } else {
                 Ok(vec![])
             }
         })
         .unwrap();
-        assert_eq!(runs, 3);
-        assert_eq!(ok.len(), 2);
+        assert_eq!((runs, ok.len()), (3, 2));
         assert!(
-            ok[0].starts_with("lancement 1 écarté, démarrage : 101 ms"),
+            ok[0].starts_with("lancement 1 écarté, banc : démarrage : 1 tours"),
             "{}",
             ok[0]
         );
-        assert!(
-            ok[1].starts_with("lancement 2 écarté, démarrage : 102 ms"),
-            "{}",
-            ok[1]
-        );
-        // Trois dépassements : échec, pas de quatrième lancement.
+        // `BENCH_ATTEMPTS` dépassements : échec, pas un de plus.
         let mut runs = 0;
-        let err = best_boot_of(|| {
+        let err = best_bench_of(|| {
             runs += 1;
-            Err(miss(100 + runs))
+            Err(miss(runs))
         })
         .unwrap_err();
-        assert_eq!(runs, 3);
-        assert!(
-            err.starts_with("démarrage : 103 ms")
-                && err.contains("101 ms")
-                && err.contains("102 ms"),
-            "{err}"
-        );
+        assert_eq!(runs, u64::from(BENCH_ATTEMPTS));
+        let last = miss(u64::from(BENCH_ATTEMPTS));
+        assert!(err.starts_with(&last) && err.contains(&miss(1)), "{err}");
         // Tout autre échec : jamais relancé, même après un dépassement.
         let mut runs = 0;
-        let err = best_boot_of(|| {
-            runs += 1;
-            Err("délai dépassé".to_string())
-        })
-        .unwrap_err();
-        assert_eq!((err.as_str(), runs), ("délai dépassé", 1));
-        let mut runs = 0;
-        let err = best_boot_of(|| {
+        let err = best_bench_of(|| {
             runs += 1;
             if runs == 1 {
-                Err(miss(150))
+                Err(miss(1))
             } else {
                 Err("panic: x".to_string())
             }
@@ -4783,7 +4977,7 @@ mod tests {
         .unwrap_err();
         assert_eq!(runs, 2);
         assert!(
-            err.starts_with("panic: x") && err.contains("150 ms"),
+            err.starts_with("panic: x") && err.contains(&miss(1)),
             "{err}"
         );
     }
@@ -5485,7 +5679,7 @@ mod tests {
     fn the_whole_suite_builds_each_distinct_variant_once() {
         let all = variants(&scenarios("1.2.3"));
         let count = |package| all.iter().filter(|v| v.package == package).count();
-        assert_eq!(count(Package::Kernel), 50);
+        assert_eq!(count(Package::Kernel), 51);
         assert_eq!(count(Package::Boot), 8);
     }
 
@@ -5559,6 +5753,7 @@ mod tests {
                 "bench-flat",
                 "ipc-bench",
                 "ipc-bench-kpti",
+                "bench-regression",
                 "bench-trace",
                 "bench-trace-kpti",
                 "budget-flat",
@@ -5696,35 +5891,6 @@ mod tests {
             assert!(!BENCH_LINE.matches(&line(c, t, p)), "{c} {t} {p}");
         }
         assert!(!BENCH_LINE.matches(&line(1, 1, BENCH_MAX_SWITCH_NS + 1)));
-        // Sous KVM : la cible de la conception (appel nul sous 1 µs,
-        // changements sous 2 et 3 µs), bornes comprises exclues.
-        for name in ["bench", "bench-kpti", "bench-flat"] {
-            let s = named(name);
-            let at = |ms: u64| format!("user: init entered at {ms} ms\ninit: started\n");
-            let out = |c, t, p| format!("{}{}\n", at(55), line(c, t, p));
-            assert!(check_bench(&s, &out(999, 1_999, 2_999), true, false).is_ok());
-            for (c, t, p) in [(1_000, 1, 1), (1, 2_000, 1), (1, 1, 3_000)] {
-                assert!(
-                    check_bench(&s, &out(c, t, p), true, false).is_err(),
-                    "{c} {t} {p}"
-                );
-            }
-            assert!(check_bench(&s, &at(55), true, false).is_err());
-            // Démarrage sous 100 ms jusqu'au premier processus, sous KVM.
-            let slow = |ms| format!("{}{}\n", at(ms), line(93, 348, 609));
-            assert!(check_bench(&s, &slow(99), true, false).is_ok());
-            let err = check_bench(&s, &slow(100), true, false).unwrap_err();
-            assert!(err.contains("100 ms jusqu'au premier processus"), "{err}");
-            assert!(check_bench(&s, &format!("{}\n", line(93, 348, 609)), true, false).is_err());
-            assert!(
-                check_bench(&s, &slow(144), false, false).is_ok(),
-                "sans KVM : pas une cible"
-            );
-            // Sans KVM : bornes larges seulement.
-            assert!(check_bench(&s, &out(50_000, 500_000, 900_000), false, false).is_ok());
-        }
-        // Un scénario sans ligne de mesures n'est pas concerné.
-        assert!(check_bench(&named("boot"), "caps: ok\n", true, false).is_ok());
         let cost = "spec: cost ibpb absent, verw absent, cr3 61 ns, ibrs absent";
         assert!(SPEC_COST_LINE.matches(cost));
         assert!(

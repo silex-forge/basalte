@@ -743,7 +743,7 @@ fn test_scenarios(selected: &[Scenario], jobs: Option<usize>) -> ExitCode {
     let run = |scenario: &Scenario| {
         let start = Instant::now();
         let result =
-            scenario::best_boot_of(|| run_scenario(&settings, scenario, &artifacts, timeout));
+            scenario::best_bench_of(|| run_scenario(&settings, scenario, &artifacts, timeout));
         (result, start.elapsed())
     };
     let mut failed = 0;

@@ -6,6 +6,45 @@
 > variables `SILEX_*` et l'archive `silex-<version>-esp.tar.gz`, devenues
 > `basalte-*`, `BASALTE_*` et `basalte-<version>-esp.tar.gz`.
 
+## 0.24.0 — 2026-12-19 · « Des bancs qui ne dépendent plus de l'hôte »
+
+Les bornes des bancs étaient en ns : une marge de 2 ms sur une limite de
+100 ms pour le démarrage, et un changement de processus qui passait de
+1 720 à 4 260 ns d'un lancement à l'autre (et dans un même démarrage),
+selon la fréquence que l'hôte donnait au cœur ; la porte ne passait
+qu'en attendant le calme.
+
+- `basalte_abi::reference` : un travail de référence (chaîne dépendante
+  de 256 multiplications et lectures dans une table de 4 Kio, sans appel
+  système), `reference_round`, `reference_steps`.
+- Sondes : chaque tranche d'une mesure est suivie du travail de
+  référence ; le rapport (‰) de la tranche à sa référence, qui tournent à
+  la même fréquence, est retenu à la médiane des dix tranches. Nouvelles
+  lignes `bench: reference <n> ns`, `bench: relative null call …, thread
+  switch …, process switch … (per mille of the reference)` et `ipc:
+  relative round trip …, revoke of 1000 handles … (…)` ; la révocation
+  est mesurée dix fois.
+- Noyau de banc : `bench: boot work <n> us outside the clock waits`, le
+  démarrage sans les attentes réglées sur l'horloge (étalonnage et
+  contrôle de la minuterie, départ des autres cœurs).
+- `xtask` : valeurs nominales par banc (`BENCH_NOMINALS`, relevées sur la
+  machine de développement, médiane de cinq passes des sept bancs), marge
+  de 25 % pour les rapports (écarts relevés sous 3 %) et de 30 % pour le
+  démarrage en tours de référence (36 lancements sur 41 sous 3 %, les
+  autres jusqu'à +34 %) ; tous les dépassements dans un seul message ;
+  un dépassement est relancé, huit lancements au plus (`best_bench_of`,
+  remplace `best_boot_of`). Sur un hôte virtualisé, les bornes absolues
+  d'avant s'appliquent (les valeurs nominales y valent pour un autre
+  processeur).
+- Scénario `bench-regression` (fonctionnalité de noyau
+  `bench-regression`) : le démarrage et chaque changement d'espace
+  coûtent moitié plus, en pas du travail de référence ; il réussit si les
+  valeurs nominales de `bench` refusent le démarrage (64 ms contre 44,
+  borne 57,6) et le changement de processus (6 520 à 6 750 ‰ contre
+  4 321, borne 5 401).
+- README, manuel (développeur, référence, administrateur : 109
+  scénarios, 65 variantes) à jour.
+
 ## 0.23.0 — 2026-12-19 · « L'OpRegion et la mémoire volée, dérivables »
 
 Demande K5 : le pilote graphique de la machine d'essai doit lire la table

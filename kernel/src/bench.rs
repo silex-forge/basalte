@@ -17,6 +17,49 @@ use crate::{cpu, features, println};
 /// Répétitions de chaque primitive.
 const ROUNDS: u64 = 1000;
 
+/// Cycles du TSC passés à attendre l'horloge au démarrage (étalonnage et
+/// contrôles de la minuterie, départ des autres cœurs), ôtés du travail
+/// du démarrage (0.24.0).
+static CLOCK_WAITS: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+
+/// Retient les cycles d'attente de l'horloge du démarrage.
+pub fn set_clock_waits(cycles: u64) {
+    CLOCK_WAITS.store(cycles, core::sync::atomic::Ordering::Relaxed);
+}
+
+/// Écrit `bench: boot work <n> us outside the clock waits` : `elapsed`
+/// cycles du TSC depuis l'entrée du noyau, moins les attentes de
+/// l'horloge. `xtask` le rapporte au travail de référence (0.24.0) : les
+/// attentes, réglées sur l'horloge, ne disent rien du noyau.
+pub fn boot_work(elapsed: u64, tsc_hz: u64) {
+    let waits = CLOCK_WAITS.load(core::sync::atomic::Ordering::Relaxed);
+    let us = elapsed.saturating_sub(waits) * 1_000_000 / tsc_hz.max(1);
+    println!("bench: boot work {us} us outside the clock waits");
+}
+
+/// Pas du travail de référence ([`basalte_abi::reference`]) qu'ajoute
+/// le noyau `bench-regression` au démarrage : une régression de ×1,5 du
+/// démarrage relevé (44 ms hors attentes de l'horloge, 113 700 tours de
+/// référence, `BENCH_NOMINALS` de `xtask`). Dans le noyau, au démarrage,
+/// un tour coûte 10 % de moins que dans `init` (relevé : 56 850 tours
+/// ajoutaient 20 ms) : 62 500 tours.
+#[cfg(feature = "bench-regression")]
+pub const BOOT_REGRESSION_STEPS: u32 = 62_500 * basalte_abi::reference::REFERENCE_STEPS;
+
+/// Pas ajoutés à chaque changement d'espace par le noyau
+/// `bench-regression` : la moitié d'un changement de processus relevé
+/// (4 321 ‰ du tour de référence), une régression de ×1,5.
+#[cfg(feature = "bench-regression")]
+pub const SWITCH_REGRESSION_STEPS: u32 = 2_160 * basalte_abi::reference::REFERENCE_STEPS / 1000;
+
+/// Régression injectée (noyau `bench-regression`, 0.24.0) : `steps` pas
+/// du travail de référence, un coût en cycles du cœur comme celui d'un
+/// vrai code ajouté.
+#[cfg(feature = "bench-regression")]
+pub fn injected_regression(steps: u32) {
+    basalte_abi::reference::reference_steps(1, steps);
+}
+
 const MSR_SPEC_CTRL: u32 = 0x48;
 const MSR_PRED_CMD: u32 = 0x49;
 

@@ -552,3 +552,16 @@ fn a_concurrent_writer_never_shows_a_torn_page() {
         }
     });
 }
+
+#[test]
+fn the_reference_work_is_deterministic_and_never_constant() {
+    use crate::reference::reference_round;
+    assert_eq!(reference_round(1), reference_round(1));
+    assert_ne!(reference_round(1), reference_round(2));
+    assert_ne!(reference_round(1), 1);
+    assert_eq!(
+        crate::reference::reference_steps(1, crate::reference::REFERENCE_STEPS),
+        reference_round(1)
+    );
+    assert_eq!(crate::reference::reference_steps(7, 0), 7);
+}

@@ -266,6 +266,11 @@ extern "sysv64" fn boot_continued(boot_info: u64, start_tsc: u64) -> ! {
     let tsc = timer::tsc_frequency(boot_info);
     println!("tsc: {tsc}");
     let tsc_hz = tsc.hz();
+    // Attentes réglées sur l'horloge (étalonnage et contrôles de la
+    // minuterie, départ des autres cœurs) : ôtées du démarrage que juge
+    // un noyau de banc (0.24.0).
+    #[cfg(feature = "bench")]
+    let clock_waits = cpu::rdtsc();
     let timer_hz = timer::calibrate(tsc_hz);
     let tick_count = timer::tick_count(timer_hz, TICK_HZ);
     println!("apic: {mode}, timer {TICK_HZ} Hz");
@@ -278,6 +283,10 @@ extern "sysv64" fn boot_continued(boot_info: u64, start_tsc: u64) -> ! {
     apic::enable_write_combining();
     smp::start(plan, tsc_hz, tick_count);
     smp::check(tsc_hz);
+    #[cfg(feature = "bench")]
+    bench::set_clock_waits(cpu::rdtsc() - clock_waits);
+    #[cfg(feature = "bench-regression")]
+    bench::injected_regression(bench::BOOT_REGRESSION_STEPS);
     if cfg!(feature = "selftest-panic-smp") {
         panic!("selftest on cpu 0");
     }

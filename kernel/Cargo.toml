@@ -175,6 +175,10 @@ ipc-bench = ["bench", "test-build"]
 # d'`init`. Chaque marque coûte un `lfence; rdtsc` : les mesures `bench:` de
 # ce noyau sont gonflées d'autant.
 bench-trace = ["bench", "test-build"]
+# Régression injectée (scénario `bench-regression`, 0.24.0) : le démarrage
+# et chaque changement d'espace coûtent moitié plus, en travail de
+# référence ; les bornes de `bench` doivent la refuser.
+bench-regression = ["bench", "test-build"]
 # Isolation des tables du noyau imposée (`test-kpti-on`) ou retirée
 # (`test-kpti-off`) quel que soit le processeur (scénarios `kpti-*`) ;
 # ligne `cpu: kpti … (forced)`. Refusées par `cargo xtask dist`.

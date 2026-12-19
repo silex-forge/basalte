@@ -18,6 +18,8 @@ test = false
 bench = false
 
 [dependencies]
+# Travail de référence des bancs (0.24.0).
+basalte-abi = { path = "../../lib/abi" }
 # Lecture de la copie des tables ACPI (sonde `acpi-ro`, jalon 1.7).
 basalte-acpi = { path = "../../lib/acpi" }
 # Lecture du journal du noyau (sonde `dmesg-ro`, 0.6.21).
