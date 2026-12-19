@@ -4180,6 +4180,15 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
                 "caps: receive without +tag cannot tag a handle",
             ],
         ),
+        driver_scenario(
+            "many-caps",
+            "32 capacités par service (0.27.0, 8 avant) : un service en déclare seize, les retrouve dans son bloc de départ de version 3, aux poignées 2 à 17, et se sert de chacune par son propre appel (réception, journal, tables ACPI et racine des périphériques, bloc DMA, vecteur et ligne, cinq plages de ports, journal du noyau, image, écran, heure)",
+            KernelImage::ManyCaps,
+            &[
+                "many-caps: 16 capabilities listed, handles 2 to 17",
+                "many-caps: each of the 16 capabilities used through its own handle",
+            ],
+        ),
         {
             let mut s = driver_scenario(
                 "clock-page",
@@ -5868,6 +5877,7 @@ mod tests {
                 "image-outside",
                 "heap-probe",
                 "start-caps",
+                "many-caps",
                 "clock-page",
                 "log-rate",
                 "receive-tag",

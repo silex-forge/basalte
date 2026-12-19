@@ -15,8 +15,11 @@
 //! (0 : RGB, 1 : BGR), quatre `u32`, tous nuls pour un service qui ne
 //! déclare pas `framebuffer` ou quand il n'y a pas de tampon. Depuis la
 //! version 2 : le nombre de capacités (`u32`), 4 octets nuls, puis
-//! [`MAX_CAPS`] entrées de [`GRANT_BYTES`] octets, nulles au-delà du
-//! nombre : la capacité comme dans le manifeste (genre, cible, 2 octets
+//! 8 entrées de [`GRANT_BYTES`] octets, nulles au-delà du nombre
+//! ([`START_BYTES_V2`] octets en tout). Version 3 (0.27.0) : la même, avec
+//! [`MAX_CAPS`] (32) entrées ([`START_BYTES`] octets) ; `init` n'écrit la
+//! version 3 que pour un service qui reçoit plus de 8 capacités, et les
+//! services construits avant lisent donc toujours la leur. Chaque entrée : la capacité comme dans le manifeste (genre, cible, 2 octets
 //! nuls, argument `u32`), sa poignée chez le service (`u32`, 0 : déclarée
 //! mais absente de cette machine) et 4 octets nuls. Le service y cherche
 //! ses poignées ([`StartBlock::handle`]) au lieu de supposer leur ordre.
@@ -25,11 +28,18 @@ use crate::{Cap, MAX_CAPS};
 
 /// Signature du bloc de départ.
 pub const START_MAGIC: [u8; 8] = *b"BSLTSTRT";
-/// Version du format.
-pub const START_VERSION: u32 = 2;
+/// Version du format, celle d'un bloc de plus de 8 capacités (0.27.0).
+pub const START_VERSION: u32 = 3;
+/// Version d'un bloc de 8 capacités au plus, inchangée depuis 0.11.0.
+pub const START_VERSION_V2: u32 = 2;
 /// Taille d'une capacité dans le bloc.
 pub const GRANT_BYTES: usize = 16;
-/// Taille du bloc.
+/// Capacités d'un bloc de version 2.
+const CAPS_V2: usize = 8;
+/// Taille d'un bloc de version 2.
+pub const START_BYTES_V2: usize = GRANTS_AT + CAPS_V2 * GRANT_BYTES;
+/// Taille d'un bloc de version 3, la plus grande : ce qu'un lecteur doit
+/// pouvoir lire.
 pub const START_BYTES: usize = GRANTS_AT + MAX_CAPS * GRANT_BYTES;
 
 /// Position du nombre de capacités, puis de la première.
@@ -217,11 +227,16 @@ impl StartBlock {
             }
             None => [0; 4],
         };
-        let out = out.get_mut(..START_BYTES)?;
+        let (version, size) = if self.count <= CAPS_V2 {
+            (START_VERSION_V2, START_BYTES_V2)
+        } else {
+            (START_VERSION, START_BYTES)
+        };
+        let out = out.get_mut(..size)?;
         out.fill(0);
         out[..8].copy_from_slice(&START_MAGIC);
-        out[8..12].copy_from_slice(&START_VERSION.to_le_bytes());
-        out[12..16].copy_from_slice(&(START_BYTES as u32).to_le_bytes());
+        out[8..12].copy_from_slice(&version.to_le_bytes());
+        out[12..16].copy_from_slice(&(size as u32).to_le_bytes());
         for (i, v) in g.iter().enumerate() {
             out[16 + 4 * i..20 + 4 * i].copy_from_slice(&v.to_le_bytes());
         }
@@ -231,20 +246,23 @@ impl StartBlock {
             out[at..at + 8].copy_from_slice(&grant.cap.encode());
             out[at + 8..at + 12].copy_from_slice(&grant.handle.unwrap_or(0).to_le_bytes());
         }
-        Some(START_BYTES)
+        Some(size)
     }
 
-    /// Lit et valide le bloc au début de `bytes`.
+    /// Lit et valide le bloc au début de `bytes` (version 2 ou 3).
     pub fn read(bytes: &[u8]) -> Result<Self, StartError> {
-        let b = bytes.get(..START_BYTES).ok_or(StartError::Truncated)?;
-        let word = |at: usize| u32::from_le_bytes([b[at], b[at + 1], b[at + 2], b[at + 3]]);
-        if b[..8] != START_MAGIC {
+        let head = bytes.get(..START_BYTES_V2).ok_or(StartError::Truncated)?;
+        if head[..8] != START_MAGIC {
             return Err(StartError::BadMagic);
         }
-        if word(8) != START_VERSION {
-            return Err(StartError::BadVersion);
-        }
-        if word(12) != START_BYTES as u32 {
+        let (size, most) = match u32::from_le_bytes([head[8], head[9], head[10], head[11]]) {
+            START_VERSION_V2 => (START_BYTES_V2, CAPS_V2),
+            START_VERSION => (START_BYTES, MAX_CAPS),
+            _ => return Err(StartError::BadVersion),
+        };
+        let b = bytes.get(..size).ok_or(StartError::Truncated)?;
+        let word = |at: usize| u32::from_le_bytes([b[at], b[at + 1], b[at + 2], b[at + 3]]);
+        if word(12) != size as u32 {
             return Err(StartError::BadLength);
         }
         let g = Geometry {
@@ -262,8 +280,8 @@ impl StartBlock {
         };
         let mut block = Self::new(framebuffer);
         block.count = word(COUNT_AT) as usize;
-        let used = GRANTS_AT + block.count.min(MAX_CAPS) * GRANT_BYTES;
-        if block.count > MAX_CAPS || word(COUNT_AT + 4) != 0 || b[used..].iter().any(|v| *v != 0) {
+        let used = GRANTS_AT + block.count.min(most) * GRANT_BYTES;
+        if block.count > most || word(COUNT_AT + 4) != 0 || b[used..].iter().any(|v| *v != 0) {
             return Err(StartError::BadCapabilities);
         }
         for (i, grant) in block.grants[..block.count].iter_mut().enumerate() {

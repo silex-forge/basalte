@@ -393,7 +393,7 @@ fn a_malformed_binary_manifest_is_refused_never_a_panic() {
         Manifest::read(&b)
     };
     assert_eq!(bad(&|b| b[0] = 0), Err(BuildError::Malformed));
-    assert_eq!(bad(&|b| b[8] = 2), Err(BuildError::Malformed));
+    assert_eq!(bad(&|b| b[8] = 3), Err(BuildError::Malformed));
     assert_eq!(bad(&|b| b.truncate(n - 1)), Err(BuildError::Malformed));
     assert_eq!(bad(&|b| b.push(0)), Err(BuildError::Malformed));
     assert_eq!(bad(&|b| b[12] = 64), Err(BuildError::Malformed));
@@ -559,12 +559,60 @@ fn validate_refuses_each_inconsistent_table() {
     assert_eq!(with(&|_| {}), Ok(()));
 }
 
+/// 0.27.0 : 32 capacités par service (8 jusqu'ici), la 33e refusée par
+/// son nom ; le manifeste binaire les garde toutes.
+#[test]
+fn a_service_declares_up_to_32_capabilities() {
+    assert_eq!(MAX_CAPS, 32);
+    let caps = |n: usize| {
+        (0..n)
+            .map(|i| format!("ports:{:#x}+1", 0x100 + i))
+            .collect::<std::vec::Vec<_>>()
+            .join(", ")
+    };
+    let with = |n: usize| {
+        BOOT.replace(
+            "caps = [endpoint:pong]",
+            &format!("caps = [endpoint:pong, {}]", caps(n - 1)),
+        )
+    };
+    let m = build(&with(32)).unwrap();
+    let ping = m.services().iter().find(|s| s.name() == "ping").unwrap();
+    assert_eq!(ping.caps().len(), 32);
+    assert_eq!(ping.caps()[31], Cap::Ports(0x11E, 1));
+    // Indices chez le service : 2 à 33, dans l'ordre déclaré.
+    assert_eq!(ping.indices().last(), Some((Cap::Ports(0x11E, 1), 33)));
+    let mut out = [0u8; MAX_BYTES];
+    let n = m.write(&mut out).unwrap();
+    assert_eq!(n, HEADER_BYTES + 2 * RECORD_BYTES);
+    assert_eq!(Manifest::read(&out[..n]), Ok(m));
+    assert!(matches!(
+        parse(&with(33)),
+        Err(BuildError::TooManyCaps { .. })
+    ));
+}
+
+/// Format binaire 2 (0.27.0) : en-tête version 2, 32 emplacements de
+/// capacités par enregistrement ; la version 1 n'est plus lue (le
+/// manifeste binaire est écrit par la même construction qu'`init`).
+#[test]
+fn the_binary_form_is_version_2_with_32_slots() {
+    assert_eq!(VERSION, 2);
+    assert_eq!(RECORD_BYTES, 96 + 8 * 32);
+    let m = build(BOOT).unwrap();
+    let mut out = [0u8; MAX_BYTES];
+    let n = m.write(&mut out).unwrap();
+    assert_eq!(u32::from_le_bytes(out[8..12].try_into().unwrap()), 2);
+    out[8] = 1;
+    assert_eq!(Manifest::read(&out[..n]), Err(BuildError::Malformed));
+}
+
 /// Un compte de capacités au-delà de [`MAX_CAPS`] est refusé même quand
-/// les huit emplacements sont pleins et valides.
+/// tous les emplacements sont pleins et valides.
 #[test]
 fn a_binary_with_more_caps_than_slots_is_refused() {
     let mut m = build(BOOT).unwrap();
-    m.services[1].caps = [
+    let mut caps = [
         Cap::Receive,
         Cap::Endpoint(0),
         Cap::Acpi,
@@ -573,7 +621,10 @@ fn a_binary_with_more_caps_than_slots_is_refused() {
         Cap::IrqRoot,
         Cap::Framebuffer,
         Cap::BootImage,
-    ];
+    ]
+    .to_vec();
+    caps.extend((0..MAX_CAPS as u16 - 8).map(|i| Cap::Ports(0x100 + i, 1)));
+    m.services[1].caps = caps.try_into().unwrap();
     m.services[1].cap_count = MAX_CAPS as u8;
     assert_eq!(m.validate(None), Ok(()));
     let mut b = [0u8; MAX_BYTES];
@@ -767,7 +818,8 @@ fn a_log_rate_is_granted_by_the_manifest_within_the_ceiling() {
 
 mod start {
     use crate::start::{
-        Geometry, Grant, START_BYTES, START_MAGIC, StartBlock, StartError, start_block_address,
+        Geometry, Grant, START_BYTES, START_BYTES_V2, START_MAGIC, StartBlock, StartError,
+        start_block_address,
     };
     use crate::{Cap, MAX_CAPS};
 
@@ -843,24 +895,27 @@ mod start {
     #[test]
     fn a_start_block_round_trips() {
         for block in [StartBlock::new(None), StartBlock::new(Some(Q35))] {
-            let mut page = [0xAAu8; START_BYTES + 32];
-            assert_eq!(block.write(&mut page), Some(START_BYTES));
+            let mut page = [0xAAu8; START_BYTES_V2 + 32];
+            assert_eq!(block.write(&mut page), Some(START_BYTES_V2));
             assert_eq!(&page[..8], &START_MAGIC);
             // Rien d'écrit au-delà du bloc.
-            assert!(page[START_BYTES..].iter().all(|b| *b == 0xAA));
+            assert!(page[START_BYTES_V2..].iter().all(|b| *b == 0xAA));
             assert_eq!(StartBlock::read(&page), Ok(block));
         }
         // Trop court pour l'écrire ; une géométrie incohérente ne s'écrit
         // pas.
-        assert_eq!(StartBlock::new(None).write(&mut [0; START_BYTES - 1]), None);
+        assert_eq!(
+            StartBlock::new(None).write(&mut [0; START_BYTES_V2 - 1]),
+            None
+        );
         let bad = StartBlock::new(Some(Geometry { width: 0, ..Q35 }));
-        assert_eq!(bad.write(&mut [0; START_BYTES]), None);
+        assert_eq!(bad.write(&mut [0; START_BYTES_V2]), None);
     }
 
     /// Chaque champ faux est refusé avec son erreur, jamais une panique.
     #[test]
     fn a_wrong_start_block_is_refused_by_name() {
-        let mut page = [0u8; START_BYTES];
+        let mut page = [0u8; START_BYTES_V2];
         StartBlock::new(Some(Q35)).write(&mut page).unwrap();
         let with = |at: usize, v: u8| {
             let mut p = page;
@@ -868,7 +923,7 @@ mod start {
             StartBlock::read(&p)
         };
         assert_eq!(
-            StartBlock::read(&page[..START_BYTES - 1]),
+            StartBlock::read(&page[..START_BYTES_V2 - 1]),
             Err(StartError::Truncated)
         );
         assert_eq!(with(0, b'X'), Err(StartError::BadMagic));
@@ -882,7 +937,7 @@ mod start {
         half[16..20].fill(0);
         assert_eq!(StartBlock::read(&half), Err(StartError::BadGeometry));
         // Tout octet changé : lu ou refusé, sans panique.
-        for at in 0..START_BYTES {
+        for at in 0..START_BYTES_V2 {
             for v in [0u8, 1, 0x7F, 0xFF] {
                 let _ = with(at, v);
             }
@@ -907,9 +962,9 @@ mod start {
     #[test]
     fn a_start_block_lists_each_capability_with_its_handle() {
         let block = StartBlock::with_grants(None, driver_grants()).unwrap();
-        let mut page = [0xAAu8; START_BYTES + 32];
-        assert_eq!(block.write(&mut page), Some(START_BYTES));
-        assert!(page[START_BYTES..].iter().all(|b| *b == 0xAA));
+        let mut page = [0xAAu8; START_BYTES_V2 + 32];
+        assert_eq!(block.write(&mut page), Some(START_BYTES_V2));
+        assert!(page[START_BYTES_V2..].iter().all(|b| *b == 0xAA));
         let read = StartBlock::read(&page).unwrap();
         assert_eq!(read, block);
         assert_eq!(read.grants(), &driver_grants());
@@ -933,6 +988,50 @@ mod start {
         assert_eq!(client.find(|c| matches!(c, Cap::Irq(_))), None);
         // Sans capacité : liste vide.
         assert_eq!(StartBlock::new(Some(Q35)).grants(), &[]);
+    }
+
+    /// 0.27.0 : huit capacités au plus, le bloc reste celui de la version 2
+    /// (168 octets, à l'octet près), que lisent les services construits
+    /// avant ; au-delà, version 3 de [`START_BYTES_V2`] octets, jusqu'à 32.
+    #[test]
+    fn a_start_block_keeps_version_2_up_to_8_capabilities() {
+        assert_eq!((START_BYTES_V2, START_BYTES), (168, 40 + 32 * 16));
+        let grants = |n: usize| (0..n).map(|i| Grant::at(Cap::Irq(1 + i as u8), 2 + i as u32));
+        for n in [0, 1, 8] {
+            let block = StartBlock::with_grants(Some(Q35), grants(n)).unwrap();
+            let mut page = [0xAAu8; START_BYTES + 8];
+            assert_eq!(block.write(&mut page), Some(START_BYTES_V2));
+            assert_eq!(page[8..16], [2, 0, 0, 0, 168, 0, 0, 0]);
+            assert!(page[START_BYTES_V2..].iter().all(|b| *b == 0xAA));
+            page[START_BYTES_V2..].fill(0);
+            assert_eq!(StartBlock::read(&page), Ok(block));
+            // Le lecteur d'avant ne regarde que 168 octets.
+            assert_eq!(StartBlock::read(&page[..START_BYTES_V2]), Ok(block));
+        }
+        for n in [9, 32] {
+            let block = StartBlock::with_grants(None, grants(n)).unwrap();
+            let mut page = [0xAAu8; START_BYTES + 8];
+            assert_eq!(block.write(&mut page), Some(START_BYTES));
+            assert_eq!(page[8..16], [3, 0, 0, 0, 40, 2, 0, 0]);
+            assert!(page[START_BYTES..].iter().all(|b| *b == 0xAA));
+            assert_eq!(StartBlock::read(&page), Ok(block));
+            assert_eq!(block.grants().len(), n);
+            assert_eq!(block.handle(Cap::Irq(n as u8)), Some(1 + n as u32));
+            // Tronqué à la taille d'avant : refusé.
+            assert_eq!(
+                StartBlock::read(&page[..START_BYTES_V2]),
+                Err(StartError::Truncated)
+            );
+        }
+        assert_eq!(StartBlock::with_grants(None, grants(33)), None);
+        // Version 2 qui annonce 9 capacités : refusée.
+        let mut page = [0u8; START_BYTES];
+        StartBlock::with_grants(None, grants(8))
+            .unwrap()
+            .write(&mut page)
+            .unwrap();
+        page[32] = 9;
+        assert_eq!(StartBlock::read(&page), Err(StartError::BadCapabilities));
     }
 
     /// Ce qu'`init` ne peut pas avoir donné ne s'écrit pas.
@@ -963,7 +1062,7 @@ mod start {
     /// Une liste fausse est refusée à la lecture, par son erreur.
     #[test]
     fn a_wrong_capability_list_is_refused_by_name() {
-        let mut page = [0u8; START_BYTES];
+        let mut page = [0u8; START_BYTES_V2];
         StartBlock::with_grants(None, driver_grants())
             .unwrap()
             .write(&mut page)
@@ -986,10 +1085,10 @@ mod start {
         assert_eq!(with(56 + 8, 2), bad);
         // Une entrée au-delà du nombre annoncé doit être nulle.
         assert_eq!(with(40 + 16 * 5, 1), bad);
-        assert_eq!(with(START_BYTES - 1, 1), bad);
+        assert_eq!(with(START_BYTES_V2 - 1, 1), bad);
         // Un nombre plus petit laisse une entrée non nulle derrière lui.
         assert_eq!(with(32, 4), bad);
-        for at in 32..START_BYTES {
+        for at in 32..START_BYTES_V2 {
             for v in [0u8, 1, 2, 0x7F, 0xFF] {
                 let _ = with(at, v);
             }
@@ -1228,7 +1327,7 @@ fn a_capability_record_with_stray_bytes_is_refused() {
 
 #[test]
 fn bands_names_and_sources_have_exact_bounds() {
-    assert_eq!(MAX_BYTES, 32 + 63 * 160);
+    assert_eq!(MAX_BYTES, 32 + 63 * (96 + 8 * 32));
     let bands = [Band::Kernel, Band::Service, Band::Session, Band::App];
     for (i, band) in bands.into_iter().enumerate() {
         assert_eq!(Band::from_u8(i as u8), Some(band));

@@ -1,0 +1,13 @@
+# Scénario `many-caps` (0.27.0) : un service reçoit seize capacités, deux
+# fois l'ancienne borne de huit (32 depuis), les retrouve dans son bloc de
+# départ (version 3) et se sert de chacune.
+[system]
+reserve = 2M
+
+[many-caps]
+source = boot:many-caps
+caps = [receive, log, acpi, device-root, dma, irq-root, irq:1, ports:0x60+1, ports:0x64+1, ports:0x70+2, ports:0x80+1, kernel-log, boot-image, framebuffer, ports:0x2f8+8, clock]
+quota = 2M
+priority = service
+restart = never
+role = check

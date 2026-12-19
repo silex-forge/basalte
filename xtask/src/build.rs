@@ -608,6 +608,15 @@ impl KernelImage {
                 ),
                 false,
             ),
+            Self::ManyCaps => service_image(
+                &[("basalte-drivers", "many-caps", "many-caps")],
+                &[],
+                (
+                    "many-caps",
+                    include_str!("../../user/init/manifests/many-caps.silex"),
+                ),
+                false,
+            ),
             Self::ClockProbe => service_image(
                 &[("basalte-drivers", "clock-probe", "clock-probe")],
                 &[],
@@ -954,6 +963,8 @@ pub enum KernelImage {
     HeapProbe,
     /// `init` et la sonde du bloc de départ (scénario `start-caps`).
     CapsProbe,
+    /// Seize capacités pour un service (0.27.0).
+    ManyCaps,
     /// `init`, le lanceur `spawner` et son enfant `spawned` (scénario
     /// `spawn`, 0.12.0).
     Spawn,

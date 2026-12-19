@@ -13,7 +13,8 @@
 //! - [`Manifest::start_caps_needed`] : capacités de départ qu'`init` doit
 //!   garder pour relancer (V2) ; il ferme les autres.
 //!
-//! Format binaire (version [`VERSION`], petit-boutiste) : en-tête de
+//! Format binaire (version [`VERSION`], 2 depuis 0.27.0 : 32 emplacements
+//! de capacités au lieu de 8 ; petit-boutiste) : en-tête de
 //! [`HEADER_BYTES`] octets (`BSLTMNFT`, version `u32`, nombre de services
 //! `u32`, réserve en pages `u64`, 8 octets nuls), puis un enregistrement de
 //! [`RECORD_BYTES`] octets par service, dans l'ordre de lancement (chaque
@@ -47,8 +48,12 @@ mod tests;
 /// Services au plus : un bit chacun dans la notification de fin d'`init`,
 /// le bit 63 servant à ses échéances.
 pub const MAX_SERVICES: usize = 63;
-/// Capacités déclarées au plus par service.
-pub const MAX_CAPS: usize = 8;
+/// Capacités déclarées au plus par service : 32 depuis 0.27.0 (8 avant ;
+/// le bureau en demandait davantage). Le coût est celui d'`init` seul
+/// (256 octets de plus par service dans le manifeste binaire, un bloc de
+/// départ de 552 octets au lieu de 168 pour qui en reçoit plus de 8, dans
+/// la même page) ; un processus n'en paie rien.
+pub const MAX_CAPS: usize = 32;
 /// Drapeau d'une capacité du manifeste (0.13.0, demande A22 de Pyrite) :
 /// `init` la donne avec `DUPLICATE`, et le service peut la redonner à ses
 /// enfants (`process_grant`). Écrit `log+give` ou `endpoint:<service>+give`
@@ -127,11 +132,11 @@ impl StartWord {
 /// Signature du format binaire.
 pub const MAGIC: [u8; 8] = *b"BSLTMNFT";
 /// Version du format binaire.
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 /// Taille de l'en-tête binaire.
 pub const HEADER_BYTES: usize = 32;
 /// Taille d'un enregistrement de service.
-pub const RECORD_BYTES: usize = 160;
+pub const RECORD_BYTES: usize = 96 + 8 * MAX_CAPS;
 /// Taille maximale d'un manifeste binaire.
 pub const MAX_BYTES: usize = HEADER_BYTES + MAX_SERVICES * RECORD_BYTES;
 

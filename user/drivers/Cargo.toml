@@ -113,6 +113,12 @@ test = false
 bench = false
 
 [[bin]]
+name = "many-caps"
+path = "src/many_caps.rs"
+test = false
+bench = false
+
+[[bin]]
 name = "iommu-edu"
 path = "src/iommu_edu.rs"
 test = false

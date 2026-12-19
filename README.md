@@ -22,7 +22,7 @@ bureau, réseau) sont décrites dans le dépôt Silex, `docs/design/`. Le
 système démarré reste nommé Silex : menu de démarrage, dossier `\silex\`
 de la partition EFI, bannière du noyau sur le port série.
 
-**État : 0.26.0 — supervision, premiers pilotes, fils sur tous les cœurs, image partagée en lecture seule, DMA confiné par l'IOMMU, blocs DMA à la demande, heure murale réglable, interruptions remappées, pages épinglées, zones de l'affichage dérivables.** Le noyau démarre sous UEFI,
+**État : 0.27.0 — supervision, premiers pilotes, fils sur tous les cœurs, image partagée en lecture seule, DMA confiné par l'IOMMU, blocs DMA à la demande, heure murale réglable, interruptions remappées, pages épinglées, zones de l'affichage dérivables.** Le noyau démarre sous UEFI,
 isole les processus, borne leurs ressources et livre messages, capacités
 et interruptions. Le premier processus, `init`, lit un manifeste compilé,
 lance les services et les surveille. Un service peut tomber puis repartir
@@ -364,6 +364,15 @@ la limite demeure.
   0x22)`), et le système continue. Toutes les invalidations passent par
   la file. Scénarios `iommu` (MSI d'`edu` reçu, deux messages forgés
   refusés), `irq-line-remapped` et `irq-line-level-remapped`.
+- **32 capacités par service** (0.27.0) : le manifeste en accepte 32 par
+  service au lieu de 8 (format binaire version 2, 32 emplacements). La
+  borne ne venait que du manifeste et du bloc de départ, pas du noyau :
+  la table des poignées d'un processus en tient bien davantage, et un
+  processus ne paie rien de plus. Le bloc de départ reste celui de la
+  version 2, à l'octet près, pour 8 capacités au plus (les services
+  construits avant le lisent toujours) ; au-delà, version 3 de 552
+  octets dans la même page. Scénario `many-caps` : un service reçoit
+  seize capacités et se sert de chacune.
 - **Interruptions dirigées vers un cœur choisi** (0.26.0, demande K6) :
   `interrupt_create(racine, cœur)` accepte tout cœur qui sert des fils.
   Interruptions remappées, l'entrée du vecteur désigne ce cœur (réécrite,
@@ -394,7 +403,7 @@ la limite demeure.
 - **Vérification automatique** : `cargo xtask check` enchaîne formatage,
   clippy, tests sur l'hôte, vérification du manuel, construction des
   crates de l'exécution comme dépendances de `std`, Miri et
-  113 scénarios QEMU qui démarrent réellement le noyau et lisent sa sortie
+  114 scénarios QEMU qui démarrent réellement le noyau et lisent sa sortie
   série ; quelques-uns capturent aussi l'écran et le relisent avec la
   police du noyau. Le chargeur Galet est épinglé par `galet.rev` (0.4.6).
 - **Tampon d'écran en mémoire réservée** (0.7.12) : sur du matériel
@@ -478,7 +487,7 @@ boot: mapping memory
 boot: memory map: 119 entries, 6 RAM ranges (limit 256)
 boot: measuring the clock
 boot: leaving the firmware, starting the kernel
-silex 0.26.0
+silex 0.27.0
 kernel: development (debug system calls present)
 start: handoff marks: 7 of 7 visible
 screen: 1280x800, 106 columns by 50 rows, kernel lines until a service maps it (buffer at 0x80000000)

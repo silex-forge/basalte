@@ -6,6 +6,31 @@
 > variables `SILEX_*` et l'archive `silex-<version>-esp.tar.gz`, devenues
 > `basalte-*`, `BASALTE_*` et `basalte-<version>-esp.tar.gz`.
 
+## 0.27.0 — 2026-12-19 · « Trente-deux capacités par service »
+
+Le bureau avait atteint deux fois la borne de 8 capacités par service, et
+l'assemblage l'avait contournée par un relais. La borne venait du seul
+manifeste (`MAX_CAPS`, 8 emplacements par enregistrement binaire) et du
+bloc de départ (8 entrées) : ni le noyau, ni la table des poignées d'un
+processus, ni l'ABI d'`init` ne la portaient.
+
+- `MAX_CAPS` passe à 32. Forme texte inchangée : tout manifeste existant
+  se lit tel quel ; la 33e capacité reste refusée (`TooManyCaps`).
+- Manifeste binaire version 2 : 352 octets par service (160 avant), 32
+  emplacements de capacités ; écrit et relu par la même construction
+  qu'`init`, la version 1 n'est plus lue.
+- Bloc de départ : version 2 inchangée, à l'octet près, pour 8
+  capacités au plus, si bien que les services construits contre une
+  version antérieure de `basalte-sys` le lisent toujours ; version 3
+  (552 octets, même page, sous la marque du bloc de lancement) au-delà.
+  `StartBlock::read` lit les deux ; `START_BYTES` est la plus grande
+  taille, `START_BYTES_V2` l'ancienne.
+- Coût : celui d'`init` seul (manifeste en mémoire un peu plus grand) ;
+  aucun processus ne paie une page ou une poignée de plus.
+- Scénario `many-caps` (114 scénarios) : un service déclare seize
+  capacités, les retrouve aux poignées 2 à 17 et se sert de chacune
+  par son propre appel.
+
 ## 0.26.0 — 2026-12-19 · « Une interruption pour le cœur de son choix »
 
 Demande K6 : une interruption de périphérique dirigée vers un cœur choisi,
