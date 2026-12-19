@@ -775,7 +775,9 @@ fn syscall(f: &mut TrapFrame) -> ! {
                     // interruptions de périphérique et battements reçus,
                     // parasites, vecteurs étrangers et mises en
                     // étranglement (0.6.13).
-                    (f.rsi, f.rdx) = (trap::device_interrupts(), crate::timer::ticks_of(c));
+                    // Interruptions reçues par ce cœur (0.26.0 ; toutes
+                    // avant, quand le cœur 0 seul les recevait).
+                    (f.rsi, f.rdx) = (trap::device_interrupts_of(c), crate::timer::ticks_of(c));
                     (f.r10, f.r8, f.r9) = (
                         trap::stray_interrupts(),
                         trap::foreign_interrupts(),

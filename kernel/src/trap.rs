@@ -22,7 +22,7 @@
 use core::arch::asm;
 use core::cell::UnsafeCell;
 use core::mem::size_of;
-use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 
 use basalte_arch::PAGE_SIZE;
 use basalte_boot_info::KERNEL_STACK_GUARD;
@@ -383,8 +383,9 @@ pub extern "sysv64" fn kernel_trap(frame: &mut TrapFrame) {
 }
 
 /// Interruptions de périphérique reçues (vecteurs 33 à 253 en service),
-/// comptées et acquittées.
-static DEVICE: AtomicU64 = AtomicU64::new(0);
+/// comptées et acquittées, par cœur qui les a reçues (0.26.0).
+static DEVICE: [AtomicU64; basalte_smp::MAX_CPUS] =
+    [const { AtomicU64::new(0) }; basalte_smp::MAX_CPUS];
 
 /// Portes des vecteurs (armé, signalé, en attente : `basalte_msg::Gates`),
 /// changées par le gestionnaire sans verrou, par `interrupt_ack` et
@@ -408,9 +409,14 @@ pub static STORM_VECTOR: AtomicU64 = AtomicU64::new(0);
 #[cfg(feature = "debug-syscalls")]
 pub static STORM_END: AtomicU64 = AtomicU64::new(0);
 
-/// Interruptions de périphérique reçues depuis le démarrage.
+/// Interruptions de périphérique reçues depuis le démarrage, tous cœurs.
 pub fn device_interrupts() -> u64 {
-    DEVICE.load(Ordering::Relaxed)
+    DEVICE.iter().map(|c| c.load(Ordering::Relaxed)).sum()
+}
+
+/// Interruptions de périphérique reçues par le cœur `cpu` (0.26.0).
+pub fn device_interrupts_of(cpu: usize) -> u64 {
+    DEVICE.get(cpu).map_or(0, |c| c.load(Ordering::Relaxed))
 }
 
 /// Interruptions de périphérique parasites : reçues sur un vecteur sans
@@ -422,12 +428,29 @@ pub fn stray_interrupts() -> u64 {
     STRAY.load(Ordering::Relaxed)
 }
 
-/// Interruptions de périphérique reçues par un autre cœur que le cœur 0,
-/// où aucune n'est dirigée avant le jalon 1.8, tâche 6 : closes sans rien
-/// toucher de l'état du cœur 0 (portes, étranglement, IOAPIC).
+/// Interruptions de périphérique reçues par un autre cœur que celui vers
+/// lequel leur vecteur est dirigé (le cœur 0 pour tous jusqu'à 0.25.0 ;
+/// un message MSI écrit par un pilote fautif) : closes sans rien toucher
+/// des portes ni de l'étranglement.
 static ELSEWHERE: AtomicU64 = AtomicU64::new(0);
 
-/// Interruptions de périphérique reçues hors du cœur 0 depuis le démarrage.
+/// Cœur vers lequel chaque vecteur est dirigé (0.26.0, K6) : celui qui le
+/// sert et dont la priorité de tâche l'étrangle. Le cœur 0 pour les
+/// lignes, les vecteurs étrangers et ceux de la réserve sans objet.
+static OWNER: [AtomicU8; 256] = [const { AtomicU8::new(0) }; 256];
+
+/// Le vecteur `vector` est désormais dirigé vers le cœur `cpu`.
+pub fn set_owner(vector: u8, cpu: usize) {
+    OWNER[usize::from(vector)].store(cpu as u8, Ordering::Release);
+}
+
+/// Cœur vers lequel `vector` est dirigé.
+pub fn owner(vector: u8) -> usize {
+    usize::from(OWNER[usize::from(vector)].load(Ordering::Acquire))
+}
+
+/// Interruptions de périphérique reçues hors de leur cœur depuis le
+/// démarrage.
 pub fn interrupts_elsewhere() -> u64 {
     ELSEWHERE.load(Ordering::Relaxed)
 }
@@ -443,15 +466,15 @@ pub fn interrupts_elsewhere() -> u64 {
 pub fn check_other_cores(tick: impl FnOnce(), device: impl FnOnce(u8)) {
     let v = FIRST_FREE_VECTOR;
     // Comme `throttle`, sans compter une mise en étranglement.
-    apic::write(basalte_apic::reg::TPR, u32::from(THROTTLE.hold(v)));
+    apic::write(basalte_apic::reg::TPR, u32::from(throttle_of(0).hold(v)));
     tick();
-    if !THROTTLE.held(v) {
+    if !throttle_of(0).held(v) {
         panic!("smp: another core's tick lifted the throttle of cpu 0");
     }
     unthrottle_all();
     let strays = stray_interrupts();
     device(v);
-    if THROTTLE.held(v) || stray_interrupts() != strays || SERVED.take() != [0; 4] {
+    if throttle_of(0).held(v) || stray_interrupts() != strays || SERVED.take() != [0; 4] {
         panic!("smp: a device interrupt on another core touched cpu 0");
     }
     if apic::read(basalte_apic::reg::TPR) != 0 {
@@ -473,8 +496,15 @@ pub fn foreign_interrupts() -> u64 {
 /// de l'APIC local retient leur classe et les classes inférieures jusqu'à
 /// l'acquittement, à défaut jusqu'au battement suivant ; la minuterie,
 /// seule de sa classe avec les vecteurs gardés au noyau, passe toujours.
-/// Cœur 0 (par cœur au jalon 1.8).
-pub static THROTTLE: basalte_msg::Throttle = basalte_msg::Throttle::new();
+/// Un ensemble par cœur depuis 0.26.0 (celui du cœur 0 seul avant) : un
+/// vecteur est étranglé sur le cœur vers lequel il est dirigé.
+static THROTTLES: [basalte_msg::Throttle; basalte_smp::MAX_CPUS] =
+    [const { basalte_msg::Throttle::new() }; basalte_smp::MAX_CPUS];
+
+/// Vecteurs étranglés du cœur `cpu`.
+pub fn throttle_of(cpu: usize) -> &'static basalte_msg::Throttle {
+    &THROTTLES[cpu]
+}
 
 /// Mises en étranglement depuis le démarrage.
 static THROTTLED: AtomicU64 = AtomicU64::new(0);
@@ -484,17 +514,17 @@ pub fn throttled_interrupts() -> u64 {
     THROTTLED.load(Ordering::Relaxed)
 }
 
-/// Étrangle le vecteur `vector` (gestionnaire d'interruption).
-/// La priorité de tâche est celle du cœur 0 : depuis un autre cœur
-/// (périphérique simulé, 0.16.0), elle y est posée par une interruption
-/// de replanification.
+/// Étrangle le vecteur `vector` (gestionnaire d'interruption) sur son
+/// cœur : depuis un autre (périphérique simulé, 0.16.0), la priorité de
+/// tâche y est posée par une interruption de replanification.
 fn throttle(vector: u8) {
     THROTTLED.fetch_add(1, Ordering::Relaxed);
-    let priority = THROTTLE.hold(vector);
-    if crate::entry::current_cpu() == 0 {
+    let cpu = owner(vector);
+    let priority = throttle_of(cpu).hold(vector);
+    if crate::entry::current_cpu() == cpu {
         apic::write(basalte_apic::reg::TPR, u32::from(priority));
     } else {
-        crate::smp::reschedule(0);
+        crate::smp::reschedule(cpu);
     }
 }
 
@@ -504,22 +534,23 @@ fn throttle(vector: u8) {
 /// tourne), elle est posée par le cœur 0 à la réception d'une
 /// interruption de replanification.
 fn unthrottle(vector: u8) {
-    if THROTTLE.held(vector) {
-        let priority = THROTTLE.release(vector);
-        if crate::entry::current_cpu() == 0 {
+    let cpu = owner(vector);
+    if throttle_of(cpu).held(vector) {
+        let priority = throttle_of(cpu).release(vector);
+        if crate::entry::current_cpu() == cpu {
             apic::write(basalte_apic::reg::TPR, u32::from(priority));
         } else {
-            crate::smp::reschedule(0);
+            crate::smp::reschedule(cpu);
         }
         release_simulated();
     }
 }
 
-/// Plus aucun vecteur n'est étranglé (battement du cœur 0, fin d'un
+/// Plus aucun vecteur n'est étranglé sur ce cœur (son battement, fin d'un
 /// autotest). La priorité de tâche est remise à 0 même si l'ensemble
 /// était déjà vide : un autre cœur a pu le vider (0.16.0).
 pub fn unthrottle_all() {
-    THROTTLE.clear();
+    throttle_of(crate::entry::current_cpu()).clear();
     apic::write(basalte_apic::reg::TPR, 0);
     release_simulated();
 }
@@ -568,11 +599,11 @@ pub fn check_device_interrupt() {
     expect(true, [0; 4]);
     // Parasite : étranglé (la priorité de tâche retient sa classe) ; la
     // liaison le relâche.
-    if !THROTTLE.held(v) || apic::read(basalte_apic::reg::TPR) != u32::from(v & 0xF0) {
+    if !throttle_of(0).held(v) || apic::read(basalte_apic::reg::TPR) != u32::from(v & 0xF0) {
         panic!("traps: stray vector not throttled");
     }
     gate_reset(v);
-    if THROTTLE.held(v) || apic::read(basalte_apic::reg::TPR) != 0 {
+    if throttle_of(0).held(v) || apic::read(basalte_apic::reg::TPR) != 0 {
         panic!("traps: bound vector still throttled");
     }
     let mut served = [0; 4];
@@ -611,25 +642,21 @@ fn send_to_self(v: u8) {
 /// marqué pour le réveil différé, règle du jalon 1.3 : ni verrou ni
 /// allocation ici). Faux si ce n'est pas une interruption servie ici.
 pub fn interrupt(vector: u8, kind: VectorKind) -> bool {
-    let on_first_cpu = crate::entry::current_cpu() == 0;
+    let here = crate::entry::current_cpu();
     match kind {
         VectorKind::Timer => {
             timer::tick();
-            // Un battement : les vecteurs étranglés sont relâchés (encore
-            // levés, ils interrompent une fois et le sont de nouveau).
-            // L'étranglement est celui du cœur 0 : le battement d'un
-            // autre cœur viderait l'ensemble sans baisser la priorité de
-            // tâche du cœur 0, que plus rien ne baisserait ensuite.
-            if on_first_cpu {
-                unthrottle_all();
-            }
+            // Un battement : les vecteurs étranglés de ce cœur sont
+            // relâchés (encore levés, ils interrompent une fois et le
+            // sont de nouveau). Chaque cœur a les siens (0.26.0).
+            unthrottle_all();
         }
-        // Aucune interruption de périphérique n'est dirigée vers un autre
-        // cœur (tâche 6 du jalon 1.8) : celle qui y arrive vient d'un
-        // message MSI écrit par un pilote fautif. Comptée et close, sans
-        // toucher aux portes, à l'étranglement ni aux IOAPIC, qui sont
-        // l'état du cœur 0 et se manipulent sans verrou.
-        VectorKind::Device | VectorKind::Foreign if !on_first_cpu => {
+        // Un vecteur reçu ailleurs que sur le cœur vers lequel il est
+        // dirigé (0.26.0 ; le cœur 0 pour tous avant) vient d'un message
+        // MSI écrit par un pilote fautif. Compté et clos, sans toucher aux
+        // portes, à l'étranglement ni aux IOAPIC, qui se manipulent sans
+        // verrou.
+        VectorKind::Device | VectorKind::Foreign if here != owner(vector) => {
             ELSEWHERE.fetch_add(1, Ordering::Relaxed);
             apic::end_of_interrupt();
         }
@@ -640,11 +667,13 @@ pub fn interrupt(vector: u8, kind: VectorKind) -> bool {
         // plus ici (le répartiteur élit à la sortie de l'interruption) ;
         // l'invalidation est servie sur place, sans verrou.
         VectorKind::Reschedule => {
-            // Cœur 0 : la priorité de tâche suit l'étranglement, qu'un autre
-            // cœur a pu réduire (acquittement d'un pilote, 0.16.0).
-            if on_first_cpu {
-                apic::write(basalte_apic::reg::TPR, u32::from(THROTTLE.priority()));
-            }
+            // La priorité de tâche suit l'étranglement de ce cœur, qu'un
+            // autre cœur a pu changer (acquittement d'un pilote, 0.16.0 ;
+            // chaque cœur depuis 0.26.0).
+            apic::write(
+                basalte_apic::reg::TPR,
+                u32::from(throttle_of(here).priority()),
+            );
             apic::end_of_interrupt();
         }
         VectorKind::Shootdown => {
@@ -680,7 +709,7 @@ pub fn interrupt(vector: u8, kind: VectorKind) -> bool {
 /// Interruption du périphérique au vecteur `vector`, reçue (hors fin
 /// d'interruption).
 fn device_fired(vector: u8) {
-    DEVICE.fetch_add(1, Ordering::Relaxed);
+    DEVICE[crate::entry::current_cpu()].fetch_add(1, Ordering::Relaxed);
     // Avant l'EOI : une source de niveau encore active doit rester
     // silencieuse tant que le pilote ne l'acquitte pas. Une ligne sur
     // front n'est pas masquée (un front serait perdu) : la porte retient
@@ -742,7 +771,7 @@ static SIMULATED: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
 /// `vector` ? (Classe du vecteur au plus celle de la priorité.)
 #[cfg(feature = "debug-syscalls")]
 fn blocked(vector: u8) -> bool {
-    let priority = THROTTLE.priority();
+    let priority = throttle_of(owner(vector)).priority();
     priority != 0 && vector >> 4 <= priority >> 4
 }
 

@@ -394,13 +394,25 @@ pub fn interrupts_remapped() -> bool {
 /// pour un vecteur hors de la réserve (aucune entrée n'est jamais posée
 /// pour lui).
 pub fn set_trigger(vector: u8, level: bool) {
+    write_route(vector, None, level);
+}
+
+/// L'entrée de `vector` désigne le cœur d'identifiant `destination`, par
+/// front (0.26.0, K6 : un MSI dirigé vers un cœur choisi) ; cache des
+/// entrées invalidé. Rien sans remappage ni hors de la réserve.
+pub fn direct(vector: u8, destination: u8) {
+    write_route(vector, Some(destination), false);
+}
+
+/// Écrit l'entrée de `vector` : vers `destination`, sinon le cœur 0.
+fn write_route(vector: u8, destination: Option<u8>, level: bool) {
     // Seuls les vecteurs de la réserve ont une entrée : jamais 240 à 255.
     if !interrupts_remapped() || !(FIRST_FREE_VECTOR..=LAST_MSI_VECTOR).contains(&vector) {
         return;
     }
     let mut state = STATE.lock();
     let t = &mut KernelTables;
-    let (low, high) = ir::entry(vector, state.destination, level);
+    let (low, high) = ir::entry(vector, destination.unwrap_or(state.destination), level);
     write_entry(t, state.interrupt_table + u64::from(vector) * 16, low, high);
     for unit in state.units.iter_mut().flatten() {
         let regs = &mut Mapped { va: unit.va };

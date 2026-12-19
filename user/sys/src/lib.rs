@@ -526,7 +526,8 @@ pub fn system_direct_switches(root: u64, cpu: u64) -> Result<u64, Error> {
 
 /// `system_stats(racine, cœur, SYSTEM_STATS_SCHED)` : interruptions de
 /// périphérique et battements de la minuterie reçus par le cœur (depuis
-/// 0.6.6).
+/// 0.6.6 ; les interruptions sont celles du cœur depuis 0.26.0, toutes
+/// avant).
 pub fn system_interrupt_counts(root: u64, cpu: u64) -> Result<(u64, u64), Error> {
     let r = syscall(
         Syscall::SystemStats,
@@ -762,7 +763,9 @@ pub fn ioports_write(ports: u64, port: u64, value: u8) -> Result<(), Error> {
     .map(|_| ())
 }
 
-/// `interrupt_create(racine, cœur)` → poignée.
+/// `interrupt_create(racine, cœur)` → poignée. Depuis 0.26.0, tout cœur
+/// qui sert des fils : le vecteur lui est dirigé (message MSI rendu par
+/// [`interrupt_msi_message`]).
 pub fn interrupt_create(root: u64, cpu: u64) -> Result<u64, Error> {
     syscall(Syscall::InterruptCreate, [root, cpu, 0, 0, 0, 0]).result()
 }

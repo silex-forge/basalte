@@ -22,7 +22,7 @@ bureau, réseau) sont décrites dans le dépôt Silex, `docs/design/`. Le
 système démarré reste nommé Silex : menu de démarrage, dossier `\silex\`
 de la partition EFI, bannière du noyau sur le port série.
 
-**État : 0.25.0 — supervision, premiers pilotes, fils sur tous les cœurs, image partagée en lecture seule, DMA confiné par l'IOMMU, blocs DMA à la demande, heure murale réglable, interruptions remappées, pages épinglées, zones de l'affichage dérivables.** Le noyau démarre sous UEFI,
+**État : 0.26.0 — supervision, premiers pilotes, fils sur tous les cœurs, image partagée en lecture seule, DMA confiné par l'IOMMU, blocs DMA à la demande, heure murale réglable, interruptions remappées, pages épinglées, zones de l'affichage dérivables.** Le noyau démarre sous UEFI,
 isole les processus, borne leurs ressources et livre messages, capacités
 et interruptions. Le premier processus, `init`, lit un manifeste compilé,
 lance les services et les surveille. Un service peut tomber puis repartir
@@ -364,6 +364,16 @@ la limite demeure.
   0x22)`), et le système continue. Toutes les invalidations passent par
   la file. Scénarios `iommu` (MSI d'`edu` reçu, deux messages forgés
   refusés), `irq-line-remapped` et `irq-line-level-remapped`.
+- **Interruptions dirigées vers un cœur choisi** (0.26.0, demande K6) :
+  `interrupt_create(racine, cœur)` accepte tout cœur qui sert des fils.
+  Interruptions remappées, l'entrée du vecteur désigne ce cœur (réécrite,
+  cache des entrées invalidé) ; sinon le message compatible porte son
+  identifiant APIC. Ce cœur reçoit le vecteur, le sert et l'étrangle
+  (étranglement par cœur, relâché par son propre battement) ; reçu
+  ailleurs, il est compté parasite et clos. `system_stats` compte les
+  interruptions de périphérique par cœur. Le vecteur rendu revient au
+  cœur 0. Scénarios `iommu-smp4` et `iommu-none-smp4` : un MSI d'`edu`
+  dirigé vers chacun des 4 cœurs, reçu par lui seul.
 - **Heure murale** (0.20.0, demande K4) : l'heure lue au démarrage (RTC,
   par le chargeur) est publiée dans la page de l'horloge ; tout processus
   la lit sans capacité (`basalte_sys::clock_utc`, ou `clock_now(1)`). Le
@@ -384,7 +394,7 @@ la limite demeure.
 - **Vérification automatique** : `cargo xtask check` enchaîne formatage,
   clippy, tests sur l'hôte, vérification du manuel, construction des
   crates de l'exécution comme dépendances de `std`, Miri et
-  111 scénarios QEMU qui démarrent réellement le noyau et lisent sa sortie
+  113 scénarios QEMU qui démarrent réellement le noyau et lisent sa sortie
   série ; quelques-uns capturent aussi l'écran et le relisent avec la
   police du noyau. Le chargeur Galet est épinglé par `galet.rev` (0.4.6).
 - **Tampon d'écran en mémoire réservée** (0.7.12) : sur du matériel
@@ -468,7 +478,7 @@ boot: mapping memory
 boot: memory map: 119 entries, 6 RAM ranges (limit 256)
 boot: measuring the clock
 boot: leaving the firmware, starting the kernel
-silex 0.25.0
+silex 0.26.0
 kernel: development (debug system calls present)
 start: handoff marks: 7 of 7 visible
 screen: 1280x800, 106 columns by 50 rows, kernel lines until a service maps it (buffer at 0x80000000)

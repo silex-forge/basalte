@@ -160,6 +160,28 @@ impl Machine for KernelMachine {
         apic::free_line(vector);
         crate::trap::GATES.free(vector);
         crate::trap::SERVED.discard(vector);
+        // Vecteur dirigé vers un autre cœur (0.26.0) : rendu au cœur 0,
+        // entrée remappée comprise.
+        if crate::trap::owner(vector) != 0 {
+            crate::iommu::set_trigger(vector, false);
+            crate::trap::set_owner(vector, 0);
+        }
+    }
+
+    fn apic_id_of(&self, cpu: usize) -> Option<u32> {
+        crate::smp::apic_id(cpu)
+    }
+
+    fn route_vector(&mut self, vector: u8, cpu: usize, apic_id: u32) -> bool {
+        if crate::iommu::interrupts_remapped() {
+            // Destination sur 8 bits (format xAPIC de l'entrée).
+            let Ok(d) = u8::try_from(apic_id) else {
+                return false;
+            };
+            crate::iommu::direct(vector, d);
+        }
+        crate::trap::set_owner(vector, cpu);
+        true
     }
 
     fn user_view_top(&self) -> Option<u64> {

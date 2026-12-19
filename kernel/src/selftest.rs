@@ -309,7 +309,7 @@ pub fn interrupt_17() {
         if trap::foreign_interrupts() != foreign + i as u64 + 1 {
             panic!("interrupt-17: vector {v} not counted foreign");
         }
-        if trap::THROTTLE.held(v) != (v < 240) {
+        if trap::throttle_of(0).held(v) != (v < 240) {
             panic!("interrupt-17: vector {v} throttle");
         }
         // La minuterie n'est pas armée : rien d'autre ne relâche.

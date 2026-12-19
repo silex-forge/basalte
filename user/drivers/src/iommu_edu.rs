@@ -35,7 +35,7 @@ use basalte_sys::{
     clock_now, debug_write, handle_close, handle_duplicate, handle_info, interrupt_ack,
     interrupt_bind, interrupt_create, interrupt_msi_message, memory_attach, memory_create,
     memory_create_dma, memory_derive, memory_map, memory_physical, memory_pin, memory_pin_page,
-    memory_unmap, notification_create, process_exit, wait,
+    memory_unmap, notification_create, process_exit, system_interrupt_counts, wait,
 };
 
 #[used]
@@ -399,6 +399,53 @@ fn raise(regs: &Page, irq: u64, signal: u64, limit: u64) -> bool {
     got
 }
 
+/// Interruptions de périphérique reçues par chaque cœur (0 au-delà des
+/// cœurs en service).
+fn received(cpus: u64) -> [u64; MAX_CPUS as usize] {
+    let mut counts = [0; MAX_CPUS as usize];
+    for (cpu, count) in counts.iter_mut().enumerate().take(cpus as usize) {
+        *count = system_interrupt_counts(IRQ_ROOT, cpu as u64)
+            .unwrap_or_else(|_| fail(b"(system_stats)"))
+            .0;
+    }
+    counts
+}
+
+/// Cœurs suivis par [`directed`].
+const MAX_CPUS: u64 = 8;
+
+/// K6 (0.26.0) : un vecteur par cœur en service, de 0 au premier que
+/// `interrupt_create` refuse ; le MSI de `edu`, programmé du message de
+/// chacun, arrive à ce cœur et à lui seul (comptes de `system_stats`).
+/// Rend le nombre de cœurs.
+fn directed(config: &Page, regs: &Page, msi: u64, signal: u64) -> u64 {
+    let mut cpus = 0;
+    while cpus < MAX_CPUS {
+        match interrupt_create(IRQ_ROOT, cpus) {
+            Ok(irq) => check(handle_close(irq).is_ok(), b"(close)"),
+            Err(Error::InvalidArgument) => break,
+            Err(_) => fail(b"(interrupt_create on a cpu)"),
+        }
+        cpus += 1;
+    }
+    for cpu in 0..cpus {
+        let irq = interrupt_create(IRQ_ROOT, cpu).unwrap_or_else(|_| fail(b"(interrupt_create)"));
+        check(interrupt_bind(irq, signal, 1).is_ok(), b"(interrupt_bind)");
+        let message = interrupt_msi_message(irq).unwrap_or_else(|_| fail(b"(MSI message)"));
+        set_message(config, msi, message);
+        let before = received(cpus);
+        check(raise(regs, irq, signal, TIMEOUT), b"(no directed MSI)");
+        let after = received(cpus);
+        for other in 0..cpus as usize {
+            let got = after[other] - before[other];
+            let wanted = u64::from(other as u64 == cpu);
+            check(got == wanted, b"(directed MSI taken by another cpu)");
+        }
+        check(handle_close(irq).is_ok(), b"(close)");
+    }
+    cpus
+}
+
 /// MSI de `edu` (0.21.0) : le message du noyau, puis, interruptions
 /// remappées, deux messages forgés refusés par l'unité.
 fn interrupts(config: &Page, regs: &Page) {
@@ -411,6 +458,7 @@ fn interrupts(config: &Page, regs: &Page) {
     check(raise(regs, irq, signal, TIMEOUT), b"(no MSI)");
     if message.0 & REMAPPABLE == 0 {
         say(b"edu: MSI delivered in compatibility format, interrupts not remapped\n");
+        say_directed(directed(config, regs, msi, signal));
         return;
     }
     say(b"edu: MSI delivered through the remapping table\n");
@@ -429,6 +477,15 @@ fn interrupts(config: &Page, regs: &Page) {
         b"(no MSI after the forged ones)",
     );
     say(b"edu: MSI still delivered after that\n");
+    check(handle_close(irq).is_ok(), b"(close)");
+    say_directed(directed(config, regs, msi, signal));
+}
+
+/// `edu: MSI directed to each of <n> cpus, taken there only`.
+fn say_directed(cpus: u64) {
+    let mut line = *b"edu: MSI directed to each of 0 cpus, taken there only\n";
+    line[29] = b'0' + cpus as u8;
+    say(&line);
 }
 
 #[unsafe(no_mangle)]

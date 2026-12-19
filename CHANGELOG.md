@@ -6,6 +6,41 @@
 > variables `SILEX_*` et l'archive `silex-<version>-esp.tar.gz`, devenues
 > `basalte-*`, `BASALTE_*` et `basalte-<version>-esp.tar.gz`.
 
+## 0.26.0 — 2026-12-19 · « Une interruption pour le cœur de son choix »
+
+Demande K6 : une interruption de périphérique dirigée vers un cœur choisi,
+par le remappage de la 0.21.0, et par le message compatible sans IOMMU.
+
+- `interrupt_create(racine, cœur)` (appel 60) accepte tout cœur qui sert
+  des fils (le cœur 0 seul jusqu'ici) ; autre cœur : `InvalidArgument`.
+  Le mot du vecteur garde l'identifiant APIC du cœur (bits 32 à 63).
+- Nouvelles méthodes du trait `Machine` : `apic_id_of(cœur)` et
+  `route_vector(vecteur, cœur, identifiant)`. Interruptions remappées,
+  l'entrée du vecteur désigne ce cœur (`iommu::direct`, cache des
+  entrées invalidé) ; identifiant au-delà de 255 : `NotSupported`, rien
+  n'est pris. Sans remappage, `interrupt_msi_message` rend l'adresse de
+  l'APIC local de ce cœur.
+- Le noyau tient le cœur de chaque vecteur (`trap::owner`) : ce cœur le
+  sert, et l'étranglement est désormais par cœur (`trap::throttle_of`),
+  relâché par le battement de chaque cœur. Un vecteur reçu ailleurs que
+  sur son cœur est compté parasite et clos, comme avant hors du cœur 0.
+  Fermé, le vecteur revient au cœur 0, entrée remappée comprise.
+- `system_stats`, page `SYSTEM_STATS_SCHED`, `rsi` : interruptions de
+  périphérique reçues par le cœur demandé (toutes avant).
+- Pilote `iommu-edu` : un vecteur par cœur en service, le MSI d'`edu`
+  programmé de son message, reçu par ce cœur et lui seul ; ligne
+  `edu: MSI directed to each of <n> cpus, taken there only`. Nouveaux
+  scénarios `iommu-smp4` (table de remappage) et `iommu-none-smp4`
+  (message compatible), sur 4 processeurs ; 113 scénarios.
+- Sonde `boot` : le refus d'`interrupt_create` porte sur le cœur 64.
+- Sonde `orphan:` (défaut de la sonde, noyau hors de cause) : sans KVM
+  sur 4 cœurs, `boot-smp4-kpti` a rougi une fois (« kill result plus
+  one 0 ») : le démontage du parent, servi par un autre cœur, finit
+  l'enfant avant qu'il n'écrive le résultat de `process_kill`. Rejoué à
+  coup sûr en retardant cette écriture (`boot` et `boot-smp4-kpti`
+  rouges), vert une fois corrigé : 0 (fini avant) est accepté, la mort
+  du parent par `process_kill` restant exigée.
+
 ## 0.25.0 — 2026-12-19 · « Une pile par cœur, gardée et assez grande »
 
 Le noyau construit par Pyrite (Cranelift) ne démarrait pas sur 4 cœurs :

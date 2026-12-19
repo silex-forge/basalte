@@ -63,7 +63,11 @@ impl<M: Machine> Kernel<M> {
     }
 
     /// `interrupt_create(racine, cœur)` (60) → poignée. `MANAGE` sur une
-    /// racine ; cœur 0 seul avant le jalon 1.8 ; le premier vecteur libre
+    /// racine ; un cœur qui sert des fils ([`Kernel::cpus_serving`] ; le
+    /// cœur 0 seul jusqu'à 0.25.0), vers lequel le vecteur est dirigé
+    /// (0.26.0, K6 : entrée de la table de remappage ou message
+    /// compatible ; `NotSupported` si la machine ne peut pas désigner ce
+    /// cœur) ; le premier vecteur libre
     /// à partir de celui qui suit le dernier pris, en tournant
     /// (`Exhausted` sinon) : un vecteur rendu ne revient qu'après tous les
     /// autres libres. L'objet est payé par l'appelant.
@@ -75,7 +79,10 @@ impl<M: Machine> Kernel<M> {
     ) -> Result<u64, Error> {
         let caller = self.live(caller)?;
         let cap = self.find_as(caller, root, ObjectType::Interrupt, Rights::MANAGE)?;
-        if self.kind(cap.object) != KIND_INTERRUPT_ROOT || cpu != 0 {
+        if self.kind(cap.object) != KIND_INTERRUPT_ROOT
+            || cpu >= 64
+            || self.cpus_serving() & 1 << cpu == 0
+        {
             return Err(Error::InvalidArgument);
         }
         self.allocate_interrupt(caller, cpu, None)
@@ -145,6 +152,21 @@ impl<M: Machine> Kernel<M> {
         };
         let obj = self.new_object(caller, I_SIZE, ObjectType::Interrupt, kind)?;
         let mut word = u64::from(v) | cpu << 8;
+        if line.is_none() {
+            // Le cœur choisi : son identifiant, gardé pour le message
+            // compatible, et l'entrée remappée du vecteur dirigée vers lui.
+            let apic = if cpu == 0 {
+                Some(self.apic_id)
+            } else {
+                self.machine.apic_id_of(cpu as usize)
+            };
+            let routed = apic.filter(|&a| self.machine.route_vector(v, cpu as usize, a));
+            let Some(apic) = routed else {
+                self.free_record(obj);
+                return Err(Error::NotSupported);
+            };
+            word |= u64::from(apic) << 32;
+        }
         if let Some((irq, route)) = line {
             if !self.machine.prepare_line(route, v, self.apic_id) {
                 self.free_record(obj);
@@ -189,8 +211,8 @@ impl<M: Machine> Kernel<M> {
     /// `interrupt_msi_message(irq)` (63) → (adresse, donnée). `MANAGE` sur
     /// un vecteur (une racine : `InvalidArgument`). Interruptions remappées
     /// (0.21.0) : format remappable, l'entrée du vecteur, donnée nulle.
-    /// Sinon format compatible ; cœur d'identifiant APIC au-delà de 255 :
-    /// `NotSupported`.
+    /// Sinon format compatible, vers le cœur du vecteur (0.26.0) ; cœur
+    /// d'identifiant APIC au-delà de 255 : `NotSupported`.
     pub fn sys_interrupt_msi_message(
         &mut self,
         caller: &ProcessRef,
@@ -205,7 +227,9 @@ impl<M: Machine> Kernel<M> {
         if self.machine.interrupts_remapped() {
             return Ok((msi_remapped(u16::from(vector)), 0));
         }
-        let address = msi_address(self.apic_id).ok_or(Error::NotSupported)?;
+        // Le cœur du vecteur (0.26.0) : son identifiant, gardé à la création.
+        let apic = (self.r(cap.object + I_VECTOR) >> 32) as u32;
+        let address = msi_address(apic).ok_or(Error::NotSupported)?;
         Ok((address, msi_data(vector)))
     }
 

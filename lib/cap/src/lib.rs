@@ -121,6 +121,17 @@ pub trait Machine: PhysMem + FrameSource + IndexClamp {
     /// seul à tenir la configuration PCI.
     fn free_vector(&mut self, vector: u8);
 
+    /// Identifiant APIC du cœur `cpu` (0.26.0, K6), s'il est connu ; le
+    /// cœur 0 a celui que la racine des interruptions a reçu.
+    fn apic_id_of(&self, cpu: usize) -> Option<u32>;
+
+    /// Dirige le vecteur de MSI `vector` vers le cœur `cpu`, d'identifiant
+    /// `apic_id` (0.26.0, K6) : ce cœur le sert ; interruptions
+    /// remappées, l'entrée du vecteur est réécrite et son cache invalidé
+    /// (sinon le message porte la destination). Faux si la table ne peut
+    /// pas désigner ce cœur : rien n'est changé.
+    fn route_vector(&mut self, vector: u8, cpu: usize, apic_id: u32) -> bool;
+
     /// Entrée 511 de la vue utilisateur de chaque espace (arbre commun des
     /// points d'entrée) si les tables du noyau sont isolées ; `None` sinon.
     /// Isolées, la racine d'un espace est une paire de pages alignée sur
@@ -416,9 +427,10 @@ pub mod layout {
     // `Power` : rien que l'en-tête ; l'objet n'a pas d'état.
     pub const PW_SIZE: u64 = 64;
 
-    // `Interrupt` : vecteur (bits 0 à 7) et cœur (bits 8 et au-delà) d'un
-    // vecteur, dans un mot (l'objet tient dans 64 octets) ; genre de la
-    // racine.
+    // `Interrupt` : vecteur (bits 0 à 7), cœur (bits 8 à 15), ligne ISA
+    // (bits 16 à 23) et identifiant APIC du cœur (bits 32 à 63, MSI
+    // seulement, 0.26.0) d'un vecteur, dans un mot (l'objet tient dans 64
+    // octets) ; genre de la racine.
     pub const I_VECTOR: u64 = 40;
     /// Notification liée par `interrupt_bind` (tenue : une référence) et
     /// bits qu'elle reçoit à chaque signal (jalon 1.6).

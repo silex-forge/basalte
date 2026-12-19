@@ -2181,6 +2181,12 @@ fn contains(text: &str) -> Expect {
     Expect::Contains(text.to_string())
 }
 
+/// Ligne du pilote `iommu-edu` : un MSI dirigé vers chacun des `cpus`
+/// cœurs, reçu par lui seul (0.26.0, K6).
+pub fn directed_line(cpus: u64) -> String {
+    format!("edu: MSI directed to each of {cpus} cpus, taken there only")
+}
+
 /// Taille de la pile de chacun des autres cœurs (`CPU_STACK_PAGES` du
 /// noyau, 0.25.0).
 pub const CPU_STACK_BYTES: u64 = 64 * 4096;
@@ -2261,6 +2267,31 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
         ]));
         s.forbids.push(SMP_NOT_STARTED);
         all.push(s);
+    }
+    // 0.26.0 (K6) : `iommu` et `iommu-none` sur 4 cœurs, un MSI dirigé
+    // vers chacun, reçu par lui seul.
+    for (name, smp_name, purpose) in [
+        (
+            "iommu",
+            "iommu-smp4",
+            "comme iommu sur 4 processeurs : un MSI de edu dirigé vers chaque cœur par la table de remappage, reçu par ce cœur seul",
+        ),
+        (
+            "iommu-none",
+            "iommu-none-smp4",
+            "comme iommu-none sur 4 processeurs : un MSI de edu dirigé vers chaque cœur par son message compatible, reçu par ce cœur seul",
+        ),
+    ] {
+        let at = all.iter().position(|s| s.name == name).expect(name);
+        let mut s = on_cpus(all[at].clone(), "4");
+        s.name = smp_name;
+        s.purpose = purpose;
+        for e in &mut s.expects {
+            if *e == contains(&directed_line(1)) {
+                *e = contains(&directed_line(4));
+            }
+        }
+        all.insert(at + 1, s);
     }
     // 0.25.0 : débordement de la pile du cœur 2, ou de sa pile de secours
     // des NMI, nommé par la panique ; les autres cœurs s'arrêtent.
@@ -4072,6 +4103,7 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
                             "iommu: blocked interrupt by 00:03.0 (entry 300, reason 0x21)",
                             "edu: forged MSIs refused, entry 250 absent and entry 300 beyond the table",
                             "edu: MSI still delivered after that",
+                            &directed_line(1),
                             PIN_TAKEN,
                             "iommu: blocked write by 00:03.0",
                             PIN_READ_BACK,
@@ -4099,6 +4131,7 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
                         DMA_BLOCK_COPIED,
                         DMA_BLOCK_REFUSED,
                         "edu: MSI delivered in compatibility format, interrupts not remapped",
+                        &directed_line(1),
                         PIN_TAKEN,
                         PIN_READ_BACK,
                         "edu: write into a read-only pinned page landed, DMA not confined",
@@ -5828,7 +5861,9 @@ mod tests {
                 "keyboard-probe",
                 "virtio-probe",
                 "iommu",
+                "iommu-smp4",
                 "iommu-none",
+                "iommu-none-smp4",
                 "wall-clock",
                 "image-outside",
                 "heap-probe",

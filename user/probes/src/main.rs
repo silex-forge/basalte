@@ -368,8 +368,9 @@ global_asm!(
     "jmp 6b",
     // Fil de l'enfant : charge un état étendu non initial (`xmm0` à
     // `xmm7`), le note (mot 13), tue son propre parent (mot 14 : résultat
-    // plus un ; il reprend, son processus ne mourra qu'au démontage), puis
-    // calcule seul, l'état toujours chargé, jusqu'à sa fin.
+    // plus un, s'il reprend avant que le démontage ne l'atteigne ; sur un
+    // autre cœur, ce démontage peut le finir avant), puis calcule seul,
+    // l'état toujours chargé, jusqu'à sa fin.
     ".globl basalte_kid_orphan_child",
     "basalte_kid_orphan_child:",
     "mov rbx, rdi",
@@ -1460,7 +1461,12 @@ fn orphan_phase(code: u64, page: u64) {
         _ => fail(b"orphan: FAILED (status)\n"),
     }
     let words = [11, 13, 14].map(|i| kid(i).load(Ordering::SeqCst));
-    if words != [1, 1, 1] {
+    // Mot 14 : 1 si l'enfant a repris après `process_kill` (succès), 0 si
+    // le démontage de son parent l'a fini avant (0.26.0 : vu sans KVM sur
+    // 4 cœurs, rejoué à coup sûr en retardant l'écriture) ; un refus y
+    // écrirait autre chose, et le parent ne serait pas tué (état exigé
+    // plus haut).
+    if words[..2] != [1, 1] || words[2] > 1 {
         say_numbers(
             &[
                 (b"orphan: FAILED (setup or kill: parent ready ", words[0]),
@@ -1621,7 +1627,9 @@ fn calls_phase() {
         Ok((address, data)) if address & 0xFFF0_0000 == 0xFEE0_0000 && data & 0xFF >= 32 => {}
         _ => bad(b"interrupt_msi_message"),
     }
-    if interrupt_create(root, 1).is_ok()
+    // Cœur hors de toute borne (un cœur en service est accepté depuis
+    // 0.26.0, scénarios iommu-smp4 et iommu-none-smp4).
+    if interrupt_create(root, 64) != Err(Error::InvalidArgument)
         || interrupt_msi_message(root) != Err(Error::InvalidArgument)
     {
         bad(b"interrupt refusals");

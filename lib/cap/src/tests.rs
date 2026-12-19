@@ -48,6 +48,8 @@ struct TestMachine {
     attach_error: Option<Error>,
     /// Interruptions remappées par l'IOMMU (0.21.0).
     remapped: bool,
+    /// Identifiant APIC que `route_vector` refuse (0.26.0).
+    unroutable: Option<u32>,
     /// Trames ouvertes page par page à une fonction (fonction, trame) et
     /// lots d'attache ou de retrait (0.22.0).
     open: BTreeSet<(u64, u64)>,
@@ -68,6 +70,8 @@ enum Event {
     ReadPort(u16),
     WritePort(u16, u8),
     Line(basalte_apic::ioapic::Line, u8, u32),
+    /// Vecteur dirigé vers un identifiant APIC (0.26.0).
+    Routed(u8, u32),
     /// Mémoire ouverte à une fonction PCI : (page de configuration,
     /// base, pages).
     Attach(u64, u64, u64),
@@ -167,6 +171,16 @@ impl Machine for TestMachine {
     }
     fn free_vector(&mut self, vector: u8) {
         self.events.push(Event::VectorFreed(vector));
+    }
+    fn apic_id_of(&self, cpu: usize) -> Option<u32> {
+        (cpu < 8).then_some(10 * cpu as u32)
+    }
+    fn route_vector(&mut self, vector: u8, _cpu: usize, apic_id: u32) -> bool {
+        if self.unroutable == Some(apic_id) {
+            return false;
+        }
+        self.events.push(Event::Routed(vector, apic_id));
+        true
     }
     fn zero_frame(&mut self, frame: u64) {
         assert!(
@@ -324,6 +338,7 @@ fn reference_machine(sim: SimMachine) -> TestMachine {
         kicks: Vec::new(),
         attach_error: None,
         remapped: false,
+        unroutable: None,
         open: BTreeSet::new(),
         batches: 0,
     }
@@ -2477,6 +2492,51 @@ fn interrupt_create_exhausts_the_reserve_and_destruction_returns_the_vector() {
     assert_eq!(k.account(&root), start);
 }
 
+/// 0.26.0 (K6) : un vecteur dirigé vers un autre cœur en service ; son
+/// message compatible désigne ce cœur, son entrée remappée aussi.
+#[test]
+fn a_vector_is_directed_to_a_chosen_serving_core() {
+    let mut k = kernel(256);
+    k.install_interrupt_root(33, 40, 7).unwrap();
+    k.machine.online = 0b1011;
+    let root = k.root();
+    // Cœur 2 hors service, cœur 64 hors de toute borne : refusés, rien pris.
+    for cpu in [2, 64, u64::MAX] {
+        assert_eq!(
+            k.sys_interrupt_create(&root, IRQ_ROOT, cpu),
+            Err(Error::InvalidArgument),
+            "{cpu}"
+        );
+    }
+    let v = k.sys_interrupt_create(&root, IRQ_ROOT, 3).unwrap();
+    // Identifiant APIC du cœur 3 dans la machine d'essai : 30.
+    assert_eq!(k.sys_interrupt_msi_message(&root, v), Ok((0xFEE1_E000, 33)));
+    assert!(k.machine.events.contains(&Event::Routed(33, 30)));
+    let w = k.sys_interrupt_create(&root, IRQ_ROOT, 0).unwrap();
+    assert_eq!(k.sys_interrupt_msi_message(&root, w), Ok((0xFEE0_7000, 34)));
+    assert!(k.machine.events.contains(&Event::Routed(34, 7)));
+    // Interruptions remappées : l'entrée seule, le cœur est dans la table.
+    k.machine.remapped = true;
+    assert_eq!(
+        k.sys_interrupt_msi_message(&root, v),
+        Ok((0xFEE0_0000 | 33 << 5 | 1 << 4, 0))
+    );
+    // Un cœur que la machine ne sait pas désigner (table refusée) : rien
+    // n'est pris, le vecteur reste libre.
+    k.machine.unroutable = Some(30);
+    let start = k.account(&root);
+    assert_eq!(
+        k.sys_interrupt_create(&root, IRQ_ROOT, 3),
+        Err(Error::NotSupported)
+    );
+    assert_eq!(k.account(&root), start);
+    let x = k.sys_interrupt_create(&root, IRQ_ROOT, 1).unwrap();
+    assert_eq!(
+        k.sys_interrupt_msi_message(&root, x),
+        Ok((0xFEE0_0000 | 35 << 5 | 1 << 4, 0))
+    );
+}
+
 #[test]
 fn a_remapped_vector_gets_a_message_naming_its_entry() {
     let mut k = kernel(256);
@@ -2548,7 +2608,8 @@ fn interrupt_calls_check_the_root_the_core_and_manage() {
     );
     // Le vecteur n'a pas été consommé : le suivant est 34.
     let w = k.sys_interrupt_create(&root, IRQ_ROOT, 0).unwrap();
-    let vec_of = |k: &Kernel<TestMachine>, h| k.r(k.lookup(&root, h).unwrap().object + I_VECTOR);
+    let vec_of =
+        |k: &Kernel<TestMachine>, h| k.r(k.lookup(&root, h).unwrap().object + I_VECTOR) & 0xFF;
     assert_eq!((vec_of(&k, v), vec_of(&k, w)), (33, 34));
 }
 

@@ -169,6 +169,11 @@ pub fn interrupt_first(vector: u8) {
     apic::send(IDS[0].load(Ordering::Relaxed), Ipi::Fixed(vector));
 }
 
+/// Identifiant APIC du cœur `slot` s'il est en service (0.26.0).
+pub fn apic_id(slot: usize) -> Option<u32> {
+    (slot < MAX_CPUS && online() & 1 << slot != 0).then(|| IDS[slot].load(Ordering::Relaxed))
+}
+
 /// Interruption de replanification vers le cœur `slot` (0.16.0).
 pub fn reschedule(slot: usize) {
     apic::send(
