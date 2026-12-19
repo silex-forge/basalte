@@ -22,7 +22,7 @@ bureau, réseau) sont décrites dans le dépôt Silex, `docs/design/`. Le
 système démarré reste nommé Silex : menu de démarrage, dossier `\silex\`
 de la partition EFI, bannière du noyau sur le port série.
 
-**État : 0.24.0 — supervision, premiers pilotes, fils sur tous les cœurs, image partagée en lecture seule, DMA confiné par l'IOMMU, blocs DMA à la demande, heure murale réglable, interruptions remappées, pages épinglées, zones de l'affichage dérivables.** Le noyau démarre sous UEFI,
+**État : 0.25.0 — supervision, premiers pilotes, fils sur tous les cœurs, image partagée en lecture seule, DMA confiné par l'IOMMU, blocs DMA à la demande, heure murale réglable, interruptions remappées, pages épinglées, zones de l'affichage dérivables.** Le noyau démarre sous UEFI,
 isole les processus, borne leurs ressources et livre messages, capacités
 et interruptions. Le premier processus, `init`, lit un manifeste compilé,
 lance les services et les surveille. Un service peut tomber puis repartir
@@ -376,10 +376,15 @@ la limite demeure.
   construit en place dans son emplacement statique ; le cœur 0 quitte tôt
   la pile du chargeur (64 Kio) pour la sienne, 256 Kio sous une page de
   garde. Ligne `stack: boot …` : 10 Kio atteints avec LLVM (34 Kio avant).
+  Depuis 0.25.0, les autres cœurs aussi : 256 Kio chacun (16 Kio avant,
+  que dépassait le noyau construit par Pyrite sur 4 cœurs), piles de
+  secours de 64 Kio, une garde sous chacune, débordement nommé (`kernel
+  stack overflow (cr2 …, cpu 2 stack)`) ; ligne `stack: cpu 1 …` : 7 à
+  12 Kio atteints avec LLVM.
 - **Vérification automatique** : `cargo xtask check` enchaîne formatage,
   clippy, tests sur l'hôte, vérification du manuel, construction des
   crates de l'exécution comme dépendances de `std`, Miri et
-  109 scénarios QEMU qui démarrent réellement le noyau et lisent sa sortie
+  111 scénarios QEMU qui démarrent réellement le noyau et lisent sa sortie
   série ; quelques-uns capturent aussi l'écran et le relisent avec la
   police du noyau. Le chargeur Galet est épinglé par `galet.rev` (0.4.6).
 - **Tampon d'écran en mémoire réservée** (0.7.12) : sur du matériel
@@ -463,7 +468,7 @@ boot: mapping memory
 boot: memory map: 119 entries, 6 RAM ranges (limit 256)
 boot: measuring the clock
 boot: leaving the firmware, starting the kernel
-silex 0.24.0
+silex 0.25.0
 kernel: development (debug system calls present)
 start: handoff marks: 7 of 7 visible
 screen: 1280x800, 106 columns by 50 rows, kernel lines until a service maps it (buffer at 0x80000000)

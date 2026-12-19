@@ -49,9 +49,11 @@ const _: () = assert!(BSP_STACK_TOP <= KERNEL_HEAP_BASE);
 /// `IST_STACK_PAGES` pages ; la première pile commence à la base.
 pub const IST_REGION_BASE: u64 = 0xFFFF_FFFF_E000_0000;
 
-/// Pages de chaque pile de secours : 16 Kio, de quoi décrire une faute et
-/// paniquer (formatage, UART) sans toucher la garde.
-pub const IST_STACK_PAGES: u64 = 4;
+/// Pages de chaque pile de secours : 64 Kio (16 Kio jusqu'à 0.24.0), de
+/// quoi décrire une faute et paniquer (formatage, UART) sans toucher la
+/// garde, même avec les cadres de Cranelift, quatre fois ceux de LLVM
+/// (noyau construit par Pyrite).
+pub const IST_STACK_PAGES: u64 = 16;
 
 /// Pas entre deux piles de secours : la garde puis la pile.
 pub const IST_STRIDE: u64 = (IST_STACK_PAGES + 1) * PAGE_SIZE;
@@ -128,11 +130,31 @@ const _: () =
 // Zones de 256 cœurs au plus, sous la page de l'APIC local.
 const _: () = assert!(cpu_entry(256) <= XAPIC_BASE);
 
-/// Les AP emploient chacun une garde non projetée puis quatre pages.
-/// Le BSP conserve sa pile de démarrage.
-const CPU_STACKS_BASE: u64 = 0xFFFF_FFFF_E800_0000;
+/// Pages de la pile du noyau de chacun des autres cœurs (0.25.0) : comme
+/// celle du cœur 0 (`BSP_STACK_PAGES`). Jusqu'à 0.24.0, quatre pages
+/// (16 Kio), que le noyau construit par Pyrite (Cranelift, cadres quatre
+/// fois ceux de LLVM ; 4 104 octets pour `refill_groups` seul) dépassait
+/// sur le chemin du minuteur. Relevé sous `boot-smp4` et `boot-smp8`
+/// (noyau de LLVM) : voir la ligne `stack: cpu …`.
+pub const CPU_STACK_PAGES: u64 = 64;
+
+/// Pas entre les piles des autres cœurs : une page de garde jamais
+/// projetée, puis la pile.
+pub const CPU_STACK_STRIDE: u64 = (CPU_STACK_PAGES + 1) * PAGE_SIZE;
+
+/// Région des piles des autres cœurs : celle du cœur `slot` a sa garde à
+/// `cpu_stack_guard(slot)` (le cœur 0 garde sa pile de démarrage, sa
+/// place reste vide).
+pub const CPU_STACKS_BASE: u64 = 0xFFFF_FFFF_E800_0000;
+
+/// Page de garde de la pile du cœur `slot`.
+pub const fn cpu_stack_guard(slot: u64) -> u64 {
+    CPU_STACKS_BASE + slot * CPU_STACK_STRIDE
+}
+
+/// Sommet de la pile du cœur `slot`.
 pub const fn stack_top(slot: u64) -> u64 {
-    CPU_STACKS_BASE + slot * 5 * PAGE_SIZE
+    cpu_stack_guard(slot) + CPU_STACK_STRIDE
 }
 const _: () = assert!(cpu_entry(basalte_smp::MAX_CPUS as u64) <= CPU_STACKS_BASE);
 const _: () = assert!(stack_top(basalte_smp::MAX_CPUS as u64) <= XAPIC_BASE);

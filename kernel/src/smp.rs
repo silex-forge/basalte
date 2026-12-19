@@ -21,7 +21,8 @@ static IDS: [AtomicU32; MAX_CPUS] = [const { AtomicU32::new(0) }; MAX_CPUS];
 static ONLINE: AtomicU64 = AtomicU64::new(1);
 static ANNOUNCED: AtomicU64 = AtomicU64::new(1);
 static READY: AtomicBool = AtomicBool::new(false);
-/// Scénario `panic-smp4-other` seulement : le cœur 0 a écrit sa ligne
+/// Scénarios `panic-smp4-other` et `stack-overflow-*` (sur 4 cœurs)
+/// seulement : le cœur 0 a écrit sa ligne
 /// `smp: … cpus online`.
 static SAID_ONLINE: AtomicBool = AtomicBool::new(false);
 static TICK_COUNT: AtomicU32 = AtomicU32::new(0);
@@ -521,7 +522,11 @@ pub fn start(plan: Plan, hz: u64, count: u32) {
     } else {
         println!("smp: {n} cpus online, tsc skew < {skew} us");
     }
-    if cfg!(feature = "selftest-panic-other") {
+    if cfg!(any(
+        feature = "selftest-panic-other",
+        feature = "selftest-stack-overflow-cpu",
+        feature = "selftest-stack-overflow-ist"
+    )) {
         SAID_ONLINE.store(true, Ordering::Release);
     }
 }
@@ -647,6 +652,16 @@ extern "sysv64" fn secondary(slot: usize) -> ! {
             spin_loop();
         }
         panic!("selftest on cpu {slot}");
+    }
+    #[cfg(any(
+        feature = "selftest-stack-overflow-cpu",
+        feature = "selftest-stack-overflow-ist"
+    ))]
+    if slot == 2 {
+        while !SAID_ONLINE.load(Ordering::Acquire) {
+            spin_loop();
+        }
+        crate::selftest::stack_overflow_on(slot as u64);
     }
     crate::dispatch::serve_secondary()
 }

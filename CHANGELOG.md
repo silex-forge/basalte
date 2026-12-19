@@ -6,6 +6,39 @@
 > variables `SILEX_*` et l'archive `silex-<version>-esp.tar.gz`, devenues
 > `basalte-*`, `BASALTE_*` et `basalte-<version>-esp.tar.gz`.
 
+## 0.25.0 — 2026-12-19 · « Une pile par cœur, gardée et assez grande »
+
+Le noyau construit par Pyrite (Cranelift) ne démarrait pas sur 4 cœurs :
+double faute dans la sonde de pile de `refill_groups` (cadre de 4 104
+octets), sur le chemin du minuteur, chaque autre cœur n'ayant que 16 Kio
+de pile. Même remède que pour la pile de démarrage en 0.17.2.
+
+- Pile de chacun des autres cœurs : 64 pages (256 Kio, comme celle du
+  cœur 0) au-dessus d'une page de garde jamais projetée
+  (`layout::CPU_STACK_PAGES`, `CPU_STACK_STRIDE`, `cpu_stack_guard`),
+  garde vérifiée vide et pile peinte avant le départ du cœur
+  (`bootstack::prepare_cpu_stack`).
+- Piles de secours (IST) : 64 Kio chacune au lieu de 16, de quoi
+  paniquer avec les cadres de Cranelift ; leur garde reste dessous.
+- Débordement nommé : une faute de page ou une double faute dans la
+  garde d'une pile du noyau ou d'une pile de secours est la panique
+  `kernel stack overflow (cr2 …, <pile>)` avec `loader stack`, `cpu <n>
+  stack` ou `cpu <n> IST <k>` (`basalte_trap::overflowed_stack`, testée ;
+  sans allocation), jamais une double faute muette.
+- Mesure : `stack: cpu 1 <n>, cpu 2 <n>, … bytes used of 262144` à la fin
+  d'`init`, exigée par `boot-smp2`, `boot-smp4` et `boot-smp8`. Relevé
+  avec LLVM (`boot-smp4`, `boot-smp4-kpti`, `boot-smp8`, avec et sans
+  KVM) : 7 416 à 12 328 octets par cœur, jusqu'aux trois quarts des
+  16 Kio d'avant ; quatre fois plus gros, environ 50 Kio, cinq fois moins
+  que la nouvelle taille.
+- Scénarios `stack-overflow-cpu` et `stack-overflow-ist` (fonctionnalités
+  `selftest-stack-overflow-cpu` et `-ist`) : sur 4 cœurs, le cœur 2
+  récurse sur sa pile, ou sur sa pile de secours des NMI ; la panique
+  nomme `cpu 2 stack` ou `cpu 2 IST 2`, les autres cœurs s'arrêtent.
+  `stack-overflow` attend désormais `cpu 0 stack`.
+- README, manuel (développeur, administrateur, référence : 111
+  scénarios, 67 variantes) à jour.
+
 ## 0.24.0 — 2026-12-19 · « Des bancs qui ne dépendent plus de l'hôte »
 
 Les bornes des bancs étaient en ns : une marge de 2 ms sur une limite de

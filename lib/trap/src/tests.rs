@@ -442,3 +442,39 @@ fn stack_depth_counts_from_the_lowest_overwritten_word() {
     assert_eq!(stack_depth(&[0, p, p, p]), 4 * 8);
     assert_eq!(stack_depth(&[]), 0);
 }
+
+/// 0.25.0 : la garde d'une pile parmi `count`, régulièrement espacées.
+#[test]
+fn a_guard_among_evenly_spaced_stacks_names_its_stack() {
+    let (base, stride) = (0xFFFF_FFFF_E800_0000u64, 65 * 4096);
+    assert_eq!(
+        overflowed_stack(PAGE_FAULT, base, base, stride, 64),
+        Some(0)
+    );
+    assert_eq!(
+        overflowed_stack(DOUBLE_FAULT, base + 4095, base, stride, 64),
+        Some(0)
+    );
+    assert_eq!(
+        overflowed_stack(DOUBLE_FAULT, base + 4096, base, stride, 64),
+        None
+    );
+    assert_eq!(
+        overflowed_stack(PAGE_FAULT, base + 3 * stride + 8, base, stride, 64),
+        Some(3)
+    );
+    assert_eq!(
+        overflowed_stack(PAGE_FAULT, base + 63 * stride, base, stride, 64),
+        Some(63)
+    );
+    assert_eq!(
+        overflowed_stack(PAGE_FAULT, base + 64 * stride, base, stride, 64),
+        None
+    );
+    assert_eq!(
+        overflowed_stack(PAGE_FAULT, base - 1, base, stride, 64),
+        None
+    );
+    // Une autre trappe n'est jamais un débordement.
+    assert_eq!(overflowed_stack(13, base, base, stride, 64), None);
+}

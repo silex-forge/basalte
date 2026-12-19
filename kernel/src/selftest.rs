@@ -21,6 +21,8 @@ use crate::frames;
     feature = "selftest-page-fault",
     feature = "selftest-divide-error",
     feature = "selftest-stack-overflow",
+    feature = "selftest-stack-overflow-cpu",
+    feature = "selftest-stack-overflow-ist",
     feature = "selftest-tick-wall",
     feature = "selftest-interrupt-17",
     feature = "selftest-early-vector-32",
@@ -202,9 +204,55 @@ pub fn stack_overflow() {
     println!("stack-overflow: NOT FAULTED ({depth})");
 }
 
+/// Scénarios `stack-overflow-cpu` et `stack-overflow-ist` (0.25.0) : le
+/// cœur `slot`, interruptions masquées, récurse sur sa propre pile, ou
+/// sur le haut de sa pile de secours des NMI, jusqu'à la garde ; la faute
+/// de page ne peut pas y être empilée, la double faute est servie sur la
+/// pile de secours des doubles fautes et nomme la pile débordée.
+#[cfg(any(
+    feature = "selftest-stack-overflow-cpu",
+    feature = "selftest-stack-overflow-ist"
+))]
+pub fn stack_overflow_on(slot: u64) -> ! {
+    extern "sysv64" fn run() -> ! {
+        let depth = recurse(0);
+        panic!("stack-overflow: NOT FAULTED ({depth})")
+    }
+    let ist = cfg!(feature = "selftest-stack-overflow-ist");
+    println!(
+        "stack-overflow: recursing on cpu {slot}{}",
+        if ist { " IST 2" } else { "" }
+    );
+    if !ist {
+        crate::cpu::disable_interrupts();
+        run();
+    }
+    let nmi = u64::from(basalte_trap::ist_index(basalte_trap::NMI)) - 1;
+    let ists = basalte_trap::IST_STACKS as u64;
+    let top = crate::layout::IST_REGION_BASE + (slot * ists + nmi + 1) * crate::layout::IST_STRIDE;
+    // SAFETY: pile de secours des NMI de ce cœur, projetée sous `top`,
+    // interruptions masquées ; une NMI la reprendrait, aucune n'est
+    // attendue ; `run` ne revient jamais.
+    unsafe {
+        core::arch::asm!(
+            "cli",
+            "mov rsp, {top}",
+            "call {run}",
+            "ud2",
+            top = in(reg) top,
+            run = sym run,
+            options(noreturn),
+        )
+    }
+}
+
 /// Appel récursif dont le compilateur ne peut ni supprimer le cadre ni
 /// faire une boucle : le tableau passe par `black_box`, la condition aussi.
-#[cfg(feature = "selftest-stack-overflow")]
+#[cfg(any(
+    feature = "selftest-stack-overflow",
+    feature = "selftest-stack-overflow-cpu",
+    feature = "selftest-stack-overflow-ist"
+))]
 fn recurse(depth: u64) -> u64 {
     let frame = core::hint::black_box([depth; 64]);
     if core::hint::black_box(true) {

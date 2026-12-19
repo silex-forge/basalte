@@ -296,6 +296,14 @@ pub fn is_stack_overflow(vector: u8, cr2: u64, guard: u64) -> bool {
     (vector == PAGE_FAULT || vector == DOUBLE_FAULT) && cr2 >= guard && cr2 - guard < 4096
 }
 
+/// Indice de la pile débordée parmi `count` piles dont les gardes
+/// commencent à `base`, `base + stride`, … (0.25.0) : comme
+/// [`is_stack_overflow`] pour chacune.
+pub fn overflowed_stack(vector: u8, cr2: u64, base: u64, stride: u64, count: u64) -> Option<u64> {
+    let index = cr2.checked_sub(base)? / stride.max(1);
+    (index < count && is_stack_overflow(vector, cr2, base + index * stride)).then_some(index)
+}
+
 /// Motif peint sur une pile neuve pour en mesurer la profondeur atteinte
 /// (0.17.2).
 pub const STACK_PAINT: u64 = 0x5EA1_5EA1_5EA1_5EA1;

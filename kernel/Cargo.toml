@@ -60,6 +60,11 @@ selftest-divide-error = ["test-build"]
 # de la pile est touchée, la double faute est décrite depuis sa pile de
 # secours.
 selftest-stack-overflow = ["test-build"]
+# Débordement de la pile d'un autre cœur (scénario `stack-overflow-cpu`)
+# ou d'une de ses piles de secours (`stack-overflow-ist`), sur le cœur 2
+# (0.25.0) : la panique nomme la pile.
+selftest-stack-overflow-cpu = ["test-build"]
+selftest-stack-overflow-ist = ["test-build"]
 # Deux lignes écrites à 200 battements d'écart (scénario de test
 # `tick-wall`) : l'hôte chronomètre l'intervalle à sa propre horloge.
 selftest-tick-wall = ["test-build"]

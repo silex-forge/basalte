@@ -319,6 +319,7 @@ extern "sysv64" fn boot_continued(boot_info: u64, start_tsc: u64) -> ! {
     objects::quota_exhaust(tsc_hz);
     match userinit::run(start_tsc, tsc_hz) {
         dispatch::Exit::Code(0) => {
+            bootstack::report_cpus();
             #[cfg(feature = "bench-trace")]
             bench::trace::report(tsc_hz);
         }

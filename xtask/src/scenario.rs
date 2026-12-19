@@ -2181,6 +2181,10 @@ fn contains(text: &str) -> Expect {
     Expect::Contains(text.to_string())
 }
 
+/// Taille de la pile de chacun des autres cœurs (`CPU_STACK_PAGES` du
+/// noyau, 0.25.0).
+pub const CPU_STACK_BYTES: u64 = 64 * 4096;
+
 /// Les scénarios de test, pour la version `version` du système.
 pub fn scenarios(version: &str) -> Vec<Scenario> {
     let mut all = listed_scenarios(version);
@@ -2250,8 +2254,53 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
             }
         }
         smp_on(&mut s.expects, smp, true);
+        // Pile de chaque autre cœur mesurée à la fin d'`init` (0.25.0).
+        s.expects.push(Expect::AllOf(vec![
+            "stack: cpu 1 ".to_string(),
+            format!(" bytes used of {CPU_STACK_BYTES}"),
+        ]));
         s.forbids.push(SMP_NOT_STARTED);
         all.push(s);
+    }
+    // 0.25.0 : débordement de la pile du cœur 2, ou de sa pile de secours
+    // des NMI, nommé par la panique ; les autres cœurs s'arrêtent.
+    let other = all
+        .iter()
+        .position(|s| s.name == "panic-smp4-other")
+        .expect("panic-smp4-other");
+    for (i, (name, purpose, feature, stack)) in [
+        (
+            "stack-overflow-cpu",
+            "débordement de la pile d'un autre cœur que le cœur 0 : double faute nommée, les autres cœurs arrêtés",
+            &["selftest-stack-overflow-cpu"] as &'static [&'static str],
+            "",
+        ),
+        (
+            "stack-overflow-ist",
+            "débordement d'une pile de secours d'un autre cœur : double faute nommée, les autres cœurs arrêtés",
+            &["selftest-stack-overflow-ist"],
+            " IST 2",
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let s = Scenario {
+            name,
+            purpose,
+            kernel_features: feature,
+            expects: vec![
+                contains("smp: 4 cpus online"),
+                contains(&format!("stack-overflow: recursing on cpu 2{stack}")),
+                Expect::AllOf(vec![
+                    "panic: kernel stack overflow (cr2 0x".to_string(),
+                    format!(", cpu 2 {}): double fault at rip 0x", if stack.is_empty() { "stack" } else { "IST 2" }),
+                ]),
+                contains(SMP_OTHERS_STOPPED),
+            ],
+            ..all[other].clone()
+        };
+        all.insert(other + 1 + i, s);
     }
     // Isolation des tables forcée : pages d'entrée, GDT et piles de
     // secours de chaque processeur dans la vue utilisateur commune.
@@ -2728,7 +2777,7 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
                 contains("stack-overflow: recursing"),
                 Expect::AllOf(vec![
                     "panic: kernel stack overflow (cr2 0xffffffffc8000".to_string(),
-                    "): double fault at rip 0x".to_string(),
+                    ", cpu 0 stack): double fault at rip 0x".to_string(),
                     ", error 0x0".to_string(),
                 ]),
             ],
@@ -5481,9 +5530,14 @@ mod tests {
             assert_eq!(s.smp, smp, "{name}");
             assert!(s.serial, "{name} : accélération exigée, exécuté seul");
             assert_eq!(s.expects[timer(&s) + 1], contains(line), "{name}");
-            assert_eq!(s.expects.len(), boot.expects.len(), "{name}");
+            assert_eq!(s.expects.len(), boot.expects.len() + 1, "{name}");
             assert!(s.forbids.contains(&SMP_NOT_STARTED), "{name}");
             let mut rest = s.expects.clone();
+            // 0.25.0 : la pile de chaque autre cœur, mesurée.
+            assert!(
+                matches!(rest.pop(), Some(Expect::AllOf(v)) if v[0] == "stack: cpu 1 "),
+                "{name}"
+            );
             rest.remove(timer(&s) + 1);
             let mut reference = boot.expects.clone();
             reference.remove(timer(&boot) + 1);
@@ -5679,7 +5733,7 @@ mod tests {
     fn the_whole_suite_builds_each_distinct_variant_once() {
         let all = variants(&scenarios("1.2.3"));
         let count = |package| all.iter().filter(|v| v.package == package).count();
-        assert_eq!(count(Package::Kernel), 51);
+        assert_eq!(count(Package::Kernel), 53);
         assert_eq!(count(Package::Boot), 8);
     }
 
@@ -5693,6 +5747,8 @@ mod tests {
                 "panic",
                 "panic-smp4",
                 "panic-smp4-other",
+                "stack-overflow-cpu",
+                "stack-overflow-ist",
                 "lowhalf",
                 "truncate",
                 "unmapped",
@@ -6271,7 +6327,7 @@ mod tests {
                 "stack-overflow",
                 "selftest-stack-overflow",
                 "stack-overflow: recursing\n\
-                 panic: kernel stack overflow (cr2 0xffffffffc8000ff8): double fault \
+                 panic: kernel stack overflow (cr2 0xffffffffc8000ff8, cpu 0 stack): double fault \
                  at rip 0xffffffff80004321, error 0x0\n",
             ),
             (

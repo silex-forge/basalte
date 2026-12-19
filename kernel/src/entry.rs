@@ -1144,9 +1144,10 @@ pub fn init(cpus: usize) {
             crate::layout::BSP_STACK_TOP
         } else {
             let top = crate::layout::stack_top(slot);
-            for p in 1..=4 {
+            for p in 1..=crate::layout::CPU_STACK_PAGES {
                 map(top - p * PAGE_SIZE, page(), true);
             }
+            crate::bootstack::prepare_cpu_stack(slot);
             top
         };
         for (offset, value) in [(B_CPU, slot), (B_ENTRY_TOP, top), (B_KERNEL_STACK, stack)] {

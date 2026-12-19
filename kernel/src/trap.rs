@@ -828,14 +828,58 @@ fn fatal(frame: &TrapFrame) -> ! {
         0
     };
     let description = describe(frame, cr2);
-    // La garde de la pile du chargeur (jusqu'à `bootstack::switch`), puis
-    // celle de la pile du cœur 0 (0.17.2).
-    if is_stack_overflow(vector, cr2, KERNEL_STACK_GUARD)
-        || is_stack_overflow(vector, cr2, crate::layout::BSP_STACK_GUARD)
-    {
-        panic!("kernel stack overflow (cr2 {cr2:#x}): {description}");
+    if let Some(stack) = overflowed(vector, cr2) {
+        panic!("kernel stack overflow (cr2 {cr2:#x}, {stack}): {description}");
     }
     panic!("{description}")
+}
+
+/// Pile du noyau débordée (0.25.0).
+#[derive(Debug, Clone, Copy)]
+enum Stack {
+    /// Pile du chargeur, jusqu'à `bootstack::switch`.
+    Loader,
+    /// Pile du cœur `n` (0 : sa pile de démarrage, 0.17.2).
+    Cpu(u64),
+    /// Pile de secours `index` (1 à 3) du cœur `cpu`.
+    Ist { cpu: u64, index: u64 },
+}
+
+impl core::fmt::Display for Stack {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Stack::Loader => write!(f, "loader stack"),
+            Stack::Cpu(n) => write!(f, "cpu {n} stack"),
+            Stack::Ist { cpu, index } => write!(f, "cpu {cpu} IST {index}"),
+        }
+    }
+}
+
+/// Pile dont la garde porte `cr2`, pour une faute de page ou une double
+/// faute. Sans allocation : un débordement dans l'allocateur en tient le
+/// verrou.
+fn overflowed(vector: u8, cr2: u64) -> Option<Stack> {
+    use basalte_trap::overflowed_stack;
+
+    use crate::layout::{BSP_STACK_GUARD, CPU_STACK_STRIDE, cpu_stack_guard};
+    let cpus = basalte_smp::MAX_CPUS as u64;
+    let ists = IST_STACKS as u64;
+    if is_stack_overflow(vector, cr2, KERNEL_STACK_GUARD) {
+        Some(Stack::Loader)
+    } else if is_stack_overflow(vector, cr2, BSP_STACK_GUARD) {
+        Some(Stack::Cpu(0))
+    } else if let Some(slot) =
+        overflowed_stack(vector, cr2, cpu_stack_guard(0), CPU_STACK_STRIDE, cpus)
+    {
+        Some(Stack::Cpu(slot))
+    } else {
+        overflowed_stack(vector, cr2, IST_REGION_BASE, IST_STRIDE, cpus * ists).map(|i| {
+            Stack::Ist {
+                cpu: i / ists,
+                index: i % ists + 1,
+            }
+        })
+    }
 }
 
 /// Interruptions parasites reçues.

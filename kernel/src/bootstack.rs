@@ -13,7 +13,9 @@ use basalte_boot_info::{KERNEL_STACK_PAGES, KERNEL_STACK_TOP};
 use basalte_paging::VirtAddr;
 use basalte_trap::{STACK_PAINT, stack_depth};
 
-use crate::layout::{BSP_STACK_GUARD, BSP_STACK_PAGES, BSP_STACK_TOP};
+use crate::layout::{
+    BSP_STACK_GUARD, BSP_STACK_PAGES, BSP_STACK_TOP, CPU_STACK_PAGES, cpu_stack_guard, stack_top,
+};
 use crate::{frames, physmap, takeover, vmm};
 
 /// Bas de la pile du cœur 0.
@@ -91,6 +93,40 @@ pub const LOADER_SIZE: u64 = KERNEL_STACK_PAGES * PAGE_SIZE;
 
 /// Taille de la pile du cœur 0.
 pub const SIZE: u64 = BSP_STACK_PAGES * PAGE_SIZE;
+
+/// Taille de la pile de chacun des autres cœurs.
+pub const CPU_SIZE: u64 = CPU_STACK_PAGES * PAGE_SIZE;
+
+/// Autres cœurs dont la pile est prête (le cœur 0 compté, à part).
+static CPU_STACKS: AtomicU64 = AtomicU64::new(1);
+
+/// Pile du cœur `slot` (> 0), projetée par `entry` avant son départ :
+/// garde vérifiée vide, pile peinte (0.25.0).
+pub fn prepare_cpu_stack(slot: u64) {
+    let guard = cpu_stack_guard(slot);
+    if physmap::is_mapped(takeover::active_root(), guard, PAGE_SIZE) {
+        panic!("stack: cpu {slot} stack guard mapped at {guard:#x}");
+    }
+    paint_range(guard + PAGE_SIZE, stack_top(slot));
+    CPU_STACKS.fetch_max(slot + 1, Ordering::Relaxed);
+}
+
+/// Écrit `stack: cpu <i> <n>, … bytes used of <taille>`, la profondeur
+/// atteinte sur la pile de chacun des autres cœurs depuis son départ
+/// (0.25.0) ; rien sur un seul cœur.
+pub fn report_cpus() {
+    let cpus = CPU_STACKS.load(Ordering::Relaxed);
+    if cpus < 2 {
+        return;
+    }
+    let mut line = alloc::string::String::new();
+    for slot in 1..cpus {
+        let used = depth(cpu_stack_guard(slot) + PAGE_SIZE, stack_top(slot));
+        let sep = if slot == 1 { "" } else { ", " };
+        let _ = core::fmt::Write::write_fmt(&mut line, format_args!("{sep}cpu {slot} {used}"));
+    }
+    crate::println!("stack: {} bytes used of {CPU_SIZE}", line.as_str());
+}
 
 /// Peint `[bottom, top)` (partie de pile projetée que rien n'emploie).
 fn paint_range(bottom: u64, top: u64) {
