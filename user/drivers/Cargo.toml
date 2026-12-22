@@ -153,3 +153,15 @@ name = "deadline-client"
 path = "src/deadline_client.rs"
 test = false
 bench = false
+
+[[bin]]
+name = "log-reader"
+path = "src/log_reader.rs"
+test = false
+bench = false
+
+[[bin]]
+name = "log-blind"
+path = "src/log_blind.rs"
+test = false
+bench = false

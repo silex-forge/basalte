@@ -197,6 +197,19 @@ pub fn print(args: fmt::Arguments) {
     let _ = console.write_fmt(args);
 }
 
+/// Lecture du journal par curseur (`log_read`, 0.31.0) : au plus
+/// `out.len()` octets copiés sous le verrou de la console, puis rendu ;
+/// l'écrivain n'attend que cette copie bornée, jamais un lecteur. (octets,
+/// curseur suivant, octets perdus), `None` pour un curseur au-delà de ce
+/// qui a été écrit.
+pub fn read_journal(cursor: u64, out: &mut [u8]) -> Option<(u64, u64, u64)> {
+    let console = CONSOLE.lock();
+    console
+        .journal
+        .read_from(cursor, out)
+        .map(|r| (r.len as u64, r.next, r.lost))
+}
+
 /// Affiche une ligne terminée par `\n` : journal, port série, région
 /// préservée.
 #[macro_export]

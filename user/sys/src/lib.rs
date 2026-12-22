@@ -747,6 +747,33 @@ pub fn log_write(log: u64, text: &[u8]) -> Result<(), Error> {
     .map(|_| ())
 }
 
+/// Ce que rend [`log_read`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LogRead {
+    /// Octets copiés au début du tampon de messages du fil (256 au plus) ;
+    /// 0 : rien de neuf depuis le curseur.
+    pub len: u64,
+    /// Curseur de la lecture suivante.
+    pub next: u64,
+    /// Octets recouverts avant d'être lus, sautés (le journal tient
+    /// 64 Kio).
+    pub lost: u64,
+}
+
+/// `log_read(racine, curseur)` (0.31.0) : relit le journal du noyau à
+/// partir de `cursor` (octets écrits depuis le démarrage ; 0 : le plus
+/// ancien gardé), par la capacité `log-read`. Les octets arrivent au
+/// début du tampon de messages du fil. Jamais bloquant : pour attendre la
+/// suite, rappeler plus tard.
+pub fn log_read(h: u64, cursor: u64) -> Result<LogRead, Error> {
+    let raw = syscall(Syscall::LogRead, [h, cursor, 0, 0, 0, 0]);
+    raw.result().map(|len| LogRead {
+        len,
+        next: raw.more[0],
+        lost: raw.more[1],
+    })
+}
+
 /// Lit un octet du port absolu `port` (`READ`).
 pub fn ioports_read(ports: u64, port: u64) -> Result<u8, Error> {
     syscall(Syscall::IoPortsRead, [ports, port, 0, 0, 0, 0])

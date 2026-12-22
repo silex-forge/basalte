@@ -1295,7 +1295,7 @@ fn drivers_receive_bounded_ports_and_lines_in_the_declared_order() {
 /// qui en porte n'est pas lu comme la capacité voisine.
 #[test]
 fn a_capability_record_with_stray_bytes_is_refused() {
-    for kind in 1..=17u8 {
+    for kind in 1..=18u8 {
         let mut clean = [0u8; 8];
         clean[0] = kind;
         if kind == 11 {
@@ -1323,7 +1323,7 @@ fn a_capability_record_with_stray_bytes_is_refused() {
         }
     }
     assert_eq!(Cap::decode(&[0; 8]), None);
-    assert_eq!(Cap::decode(&[18, 0, 0, 0, 0, 0, 0, 0]), None);
+    assert_eq!(Cap::decode(&[19, 0, 0, 0, 0, 0, 0, 0]), None);
 }
 
 #[test]
@@ -1545,4 +1545,32 @@ mod start_entry {
         b[at..at + 4].copy_from_slice(&1u32.to_le_bytes());
         assert_eq!(StartBlock::read(&b[..n]), Err(StartError::BadCapabilities));
     }
+}
+
+/// `log-read` (0.31.0) : relire le journal du noyau. Capacité de départ
+/// de la racine des journaux (10), forme binaire 18, refusée à la bande
+/// `app`, jamais transmissible.
+#[test]
+fn log_read_is_a_privileged_reading_of_the_kernel_journal() {
+    let text = BOOT.replace("caps = [endpoint:pong]", "caps = [log-read, endpoint:pong]");
+    let m = build(&text).unwrap();
+    let ping = m.services().iter().find(|s| s.name() == "ping").unwrap();
+    assert_eq!(ping.caps()[0], Cap::LogRead);
+    assert_eq!(Cap::LogRead.start_index(), Some(10));
+    assert!(Cap::LogRead.privileged());
+    assert!(!Cap::LogRead.transmissible());
+    let mut b = [0u8; MAX_BYTES];
+    let n = m.write(&mut b).unwrap();
+    assert_eq!(Manifest::read(&b[..n]), Ok(m));
+    assert_eq!(Cap::LogRead.encode()[0], 18);
+    let give = BOOT.replace("caps = [endpoint:pong]", "caps = [log-read+give]");
+    assert!(matches!(build(&give), Err(BuildError::BadValue { .. })));
+    let app = BOOT.replace(
+        "caps = [endpoint:pong]\nquota",
+        "caps = [log-read]\npriority = app\nquota",
+    );
+    assert!(
+        matches!(build(&app), Err(BuildError::PrivilegedForApp { .. })),
+        "{app}"
+    );
 }

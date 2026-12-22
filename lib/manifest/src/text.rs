@@ -29,7 +29,8 @@
 //! décimal ou `0x…`), `acpi`, `device-root`, `dma`, `irq-root`,
 //! `framebuffer`, `boot-image`, `kernel-log`, `log`, `power`, `smbios`,
 //! `ports:<premier>+<nombre>`, `irq:<ligne>`, `boot-entry:<entrée>`
-//! (0.29.0 : une seule entrée de l'image, par son nom). Suffixe `+give` (0.13.0),
+//! (0.29.0 : une seule entrée de l'image, par son nom), `log-read`
+//! (0.31.0 : relire le journal du noyau). Suffixe `+give` (0.13.0),
 //! pour `log`, `endpoint:<service>` et (0.17.0) `boot-image` seulement :
 //! capacité transmissible (`init` la donne avec `DUPLICATE`, et l'image
 //! aussi avec `TRANSFER`). Suffixe `+tag` (0.14.0), pour
@@ -335,6 +336,7 @@ fn cap(
         "boot-image" => Cap::BootImage,
         "kernel-log" => Cap::KernelLog,
         "log" => Cap::Log,
+        "log-read" => Cap::LogRead,
         "power" => Cap::Power,
         "smbios" => Cap::Smbios,
         "clock" => Cap::Clock,

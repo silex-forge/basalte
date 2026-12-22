@@ -212,6 +212,7 @@ syscalls! {
     SystemPower = 76, "system_power", false;
     SystemInfo = 77, "system_info", false;
     ClockSet = 78, "clock_set", false;
+    LogRead = 79, "log_read", false;
 }
 
 /// Type d'un objet du noyau (les six de la conception, 4.2).
@@ -332,7 +333,8 @@ impl Rights {
                     }
                     ObjectType::Interrupt => Self::READ.0 | Self::RECEIVE.0,
                     ObjectType::IoPorts => Self::READ.0 | Self::WRITE.0,
-                    ObjectType::Log => Self::WRITE.0,
+                    // `READ` (0.31.0) : relire le journal du noyau, par la racine.
+                    ObjectType::Log => Self::READ.0 | Self::WRITE.0,
                     ObjectType::Power | ObjectType::Clock => 0,
                 },
         )

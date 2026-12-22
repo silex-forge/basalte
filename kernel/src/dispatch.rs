@@ -894,6 +894,19 @@ fn syscall(f: &mut TrapFrame) -> ! {
         Some(Syscall::IoPortsDerive) => k.sys_ioports_derive(&caller, f.rdi, f.rsi, f.rdx),
         Some(Syscall::LogCreate) => log_create(k, &caller, f.rdi, f.rsi, f.rdx, f.r10),
         Some(Syscall::LogWrite) => log_write(k, &caller, f.rdi, f.rsi, f.rdx),
+        // Relecture du journal du noyau (0.31.0) : octets au début du
+        // tampon de messages, `rdi` leur nombre, `rsi` le curseur suivant,
+        // `rdx` les octets perdus.
+        Some(Syscall::LogRead) => {
+            let cursor = f.rsi;
+            k.sys_log_read(&caller, t, f.rdi, |out| {
+                crate::console::read_journal(cursor, out)
+            })
+            .map(|(len, next, lost)| {
+                (f.rsi, f.rdx) = (next, lost);
+                len
+            })
+        }
         // L'autorisation d'abord (`basalte-cap`) : sans la capacité
         // d'arrêt, rien n'est écrit nulle part.
         // Sans poignée ni processus regardé : des faits figés au démarrage.

@@ -673,6 +673,14 @@ impl Init {
                     .map_err(|_| b"log".as_slice())?;
                 give(h, Rights::WRITE | give_on)
             }
+            Cap::LogRead => {
+                // Relecture du journal du noyau (0.31.0) : la racine des
+                // journaux avec `READ` seul, ni `MANAGE` (aucun journal
+                // créé) ni `DUPLICATE` (rien de redonné).
+                process_grant(child, u64::from(INIT_LOG_ROOT), bits(Rights::READ))
+                    .map(Some)
+                    .map_err(|_| b"grant".as_slice())
+            }
             Cap::Receive => {
                 // `receive+tag` (0.14.0) : de quoi étiqueter, donner et
                 // révoquer (espace `SERVER_TAG`) des poignées sur son

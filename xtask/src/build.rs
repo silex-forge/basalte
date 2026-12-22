@@ -611,6 +611,18 @@ impl KernelImage {
                 ),
                 false,
             ),
+            Self::LogRead => service_image(
+                &[
+                    ("basalte-drivers", "log-reader", "log-reader"),
+                    ("basalte-drivers", "log-blind", "log-blind"),
+                ],
+                &[],
+                (
+                    "log-read",
+                    include_str!("../../user/init/manifests/log-read.silex"),
+                ),
+                false,
+            ),
             Self::CallDeadline => service_image(
                 &[
                     ("basalte-drivers", "deadline-server", "deadline-server"),
@@ -1017,6 +1029,8 @@ pub enum KernelImage {
     ManyCaps,
     /// Fuzz de l'ABI : `abi-fuzz` et ses enfants (0.28.0).
     AbiFuzz,
+    /// `init`, `log-reader` et `log-blind` (scénario `log-read`, 0.31.0).
+    LogRead,
     /// `init`, `deadline-server` et `deadline-client` (scénario
     /// `call-deadline`, 0.30.0).
     CallDeadline,

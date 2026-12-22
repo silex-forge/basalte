@@ -224,6 +224,12 @@ pub enum Cap {
     /// départ ([`start::Grant::bytes`]). Le service ne voit rien d'autre
     /// de l'image : ni sa table, ni les autres entrées.
     BootEntry(u32),
+    /// Relecture du journal du noyau (0.31.0) : `log-read`, la racine des
+    /// journaux avec `READ` seul (`log_read`, curseur tenu par le lecteur,
+    /// jamais `MANAGE` : aucun journal créé). Le journal porte tout ce
+    /// qu'écrivent le noyau et les services : refusée à la bande `app`,
+    /// jamais `+give`.
+    LogRead,
 }
 
 /// Empreinte d'un nom d'entrée de l'image (FNV-1a sur 32 bits), argument
@@ -253,7 +259,7 @@ impl Cap {
             Self::Acpi => 7,
             Self::KernelLog => 8,
             Self::Ports(..) => 9,
-            Self::Log => 10,
+            Self::Log | Self::LogRead => 10,
             Self::Power => 11,
             Self::Smbios => 12,
             Self::Clock => 13,
@@ -295,6 +301,7 @@ impl Cap {
             Self::Smbios => (15, 0, 0),
             Self::Clock => (16, 0, 0),
             Self::BootEntry(tag) => (BOOT_ENTRY_KIND, 0, tag),
+            Self::LogRead => (18, 0, 0),
         };
         let mut b = [0; 8];
         b[0] = kind;
@@ -324,6 +331,7 @@ impl Cap {
             15 if plain => Self::Smbios,
             16 if plain => Self::Clock,
             BOOT_ENTRY_KIND if target == 0 && b[2] == 0 && b[3] == 0 => Self::BootEntry(arg),
+            18 if plain => Self::LogRead,
             _ => return None,
         })
     }

@@ -202,3 +202,72 @@ fn a_log_rate_is_granted_at_creation_within_the_kernel_ceiling() {
         (default_left + LOG_BYTES_PER_SECOND) / cost
     );
 }
+
+/// `log_read` (0.31.0) : le journal du noyau se relit par la racine des
+/// journaux avec `READ` ; la copie qu'en donne `init` (`log-read`) n'a
+/// que `READ` et ne crée aucun journal. Les octets rendus par le noyau
+/// arrivent au début du tampon de messages. Un journal de service, une
+/// racine sans `READ` ou un autre objet ne lisent rien ; sans tampon,
+/// `BadState` ; un curseur au-delà de l'écrit, `InvalidArgument`. Rien
+/// n'est débité.
+#[test]
+fn the_kernel_journal_is_read_through_the_root_with_read() {
+    let (mut k, root) = with_root();
+    let me = u64::from(basalte_abi::INIT_SELF);
+    let (t, frame) = super::messages::buffered(&mut k, &root, me);
+    let bare = k.thread_new(&root, XSAVE).unwrap();
+    let read = u64::from(Rights::READ.bits());
+    let account = k.account(&root);
+    let reader = k.sys_handle_duplicate(&root, LOG_ROOT, read, 0, 0).unwrap();
+    let journal = |out: &mut [u8; 256]| {
+        out[..9].copy_from_slice(b"kernel: x");
+        Some((9, 109, 3))
+    };
+    assert_eq!(k.sys_log_read(&root, &t, reader, journal), Ok((9, 109, 3)));
+    assert_eq!(
+        k.r(frame + basalte_abi::BUFFER_DATA),
+        u64::from_le_bytes(*b"kernel: ")
+    );
+    assert_eq!(k.r(frame + basalte_abi::BUFFER_DATA + 8), u64::from(b'x'));
+    assert_eq!(
+        k.sys_log_read(&root, &t, LOG_ROOT, journal),
+        Ok((9, 109, 3))
+    );
+    assert_eq!(
+        k.sys_log_read(&root, &t, reader, |_| None),
+        Err(Error::InvalidArgument)
+    );
+    assert_eq!(
+        k.sys_log_create(&root, reader, b"intrus"),
+        Err(Error::AccessDenied),
+        "lire n'est pas créer"
+    );
+    assert_eq!(
+        k.sys_log_read(&root, &bare, reader, journal),
+        Err(Error::BadState)
+    );
+    let manage = u64::from(Rights::MANAGE.bits());
+    let blind = k
+        .sys_handle_duplicate(&root, LOG_ROOT, manage, 0, 0)
+        .unwrap();
+    let log = k.sys_log_create(&root, LOG_ROOT, b"bureau").unwrap();
+    for (h, e) in [
+        (blind, Error::AccessDenied),
+        (log, Error::AccessDenied),
+        (1, Error::WrongType),
+        (0x7777, Error::InvalidHandle),
+    ] {
+        assert_eq!(
+            k.sys_log_read(&root, &t, h, |_| panic!("rien n'est lu")),
+            Err(e)
+        );
+    }
+    for h in [reader, blind, log] {
+        k.sys_handle_close(&root, h).unwrap();
+    }
+    assert_eq!(k.account(&root), account);
+    k.thread_finished(t);
+    k.thread_finished(bare);
+    settle(&mut k);
+    check(&k, &[&root]);
+}

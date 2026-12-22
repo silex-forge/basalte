@@ -5,12 +5,12 @@
 //! l'écrit quand [`Kernel::sys_log_write`] accepte la ligne.
 
 use basalte_abi::{
-    INIT_LOG_ROOT, LOG_BURST_BYTES, LOG_BYTES_PER_SECOND, LOG_LINE_COST, LOG_LINE_MAX,
-    LOG_NAME_MAX, LOG_RATE_MAX, ObjectType, Rights,
+    BUFFER_DATA, INIT_LOG_ROOT, LOG_BURST_BYTES, LOG_BYTES_PER_SECOND, LOG_LINE_COST, LOG_LINE_MAX,
+    LOG_NAME_MAX, LOG_RATE_MAX, MESSAGE_MAX_BYTES, ObjectType, Rights,
 };
 
 use crate::layout::*;
-use crate::{Error, Kernel, Machine, ProcessRef};
+use crate::{Error, Kernel, Machine, ProcessRef, ThreadRef};
 
 /// Ligne acceptée : sous quel nom l'écrire, et combien de lignes du même
 /// journal ont été refusées depuis la précédente.
@@ -50,7 +50,9 @@ const _: () = assert!(burst(LOG_BYTES_PER_SECOND) == LOG_BURST_BYTES);
 const _: () = assert!(burst(LOG_RATE_MAX) <= 0xFFFF);
 
 impl<M: Machine> Kernel<M> {
-    /// Pose la racine des journaux à son indice de départ, `MANAGE` seul.
+    /// Pose la racine des journaux à son indice de départ, avec `MANAGE`
+    /// (créer des journaux), `READ` (relire le journal du noyau, 0.31.0) et
+    /// `DUPLICATE` (en donner la lecture seule).
     pub fn install_log_root(&mut self) -> Result<(), Error> {
         let obj = self.new_object(self.root, L_SIZE, ObjectType::Log, KIND_LOG_ROOT)?;
         self.hold(obj);
@@ -59,7 +61,9 @@ impl<M: Machine> Kernel<M> {
             u64::from(INIT_LOG_ROOT),
             obj,
             ObjectType::Log,
-            Rights::MANAGE,
+            // `READ` et `DUPLICATE` (0.31.0) : `init` relit le journal et en
+            // donne la lecture seule (`log-read`).
+            Rights::MANAGE | Rights::READ | Rights::DUPLICATE,
         );
         self.unless_placed(obj, placed)
     }
@@ -166,5 +170,39 @@ impl<M: Machine> Kernel<M> {
             name,
             dropped: reported as u16,
         })
+    }
+
+    /// `log_read(racine, curseur)` (79, 0.31.0) : la racine des journaux
+    /// avec `READ` (un journal de service, que son service écrit, ne lit
+    /// rien : `AccessDenied`), tampon de messages déclaré (`BadState`).
+    /// `read` (le noyau : son journal, sous son verrou) copie au plus
+    /// [`MESSAGE_MAX_BYTES`] octets à partir du curseur et rend (octets,
+    /// curseur suivant, octets perdus), ou `None` pour un curseur au-delà
+    /// de ce qui a été écrit (`InvalidArgument`) ; les octets vont au début
+    /// du tampon. Le journal ne connaît pas ses lecteurs : chacun tient son
+    /// curseur, l'écrivain n'attend jamais qu'on le lise.
+    pub fn sys_log_read(
+        &mut self,
+        caller: &ProcessRef,
+        t: &ThreadRef,
+        h: u64,
+        read: impl FnOnce(&mut [u8; MESSAGE_MAX_BYTES as usize]) -> Option<(u64, u64, u64)>,
+    ) -> Result<(u64, u64, u64), Error> {
+        let cap = self.find_as(self.live(caller)?, h, ObjectType::Log, Rights::READ)?;
+        if self.kind(cap.object) != KIND_LOG_ROOT {
+            return Err(Error::AccessDenied);
+        }
+        let frame = match self.r(t.0 + T_MSG_FRAME) {
+            0 => return Err(Error::BadState),
+            frame => frame,
+        };
+        let mut bytes = [0u8; MESSAGE_MAX_BYTES as usize];
+        let got = read(&mut bytes).ok_or(Error::InvalidArgument)?;
+        for (i, word) in bytes.chunks_exact(8).enumerate() {
+            let mut w = [0u8; 8];
+            w.copy_from_slice(word);
+            self.w(frame + BUFFER_DATA + 8 * i as u64, u64::from_le_bytes(w));
+        }
+        Ok(got)
     }
 }

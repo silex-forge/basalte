@@ -1,0 +1,21 @@
+# Scénario `log-read` (0.31.0, demande du Terminal de Jaspe) :
+# `log-reader` déclare `log-read` et relit le journal du noyau par curseur ;
+# `log-blind`, sans elle, ne le relit par aucune poignée.
+[system]
+reserve = 4M
+
+[log-reader]
+source = boot:log-reader
+caps = [log-read, log]
+quota = 1M
+priority = service
+restart = never
+role = check
+
+[log-blind]
+source = boot:log-blind
+caps = [log]
+quota = 1M
+priority = service
+restart = never
+role = check

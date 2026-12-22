@@ -4208,6 +4208,19 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
             ),
             "4",
         ),
+        driver_scenario(
+            "log-read",
+            "relecture du journal du noyau (0.31.0, demande du Terminal de Jaspe) : un service qui déclare log-read tient la racine des journaux avec READ seul (ni création ni écriture) et relit le journal par log_read, curseur tenu par lui : lignes du démarrage et la sienne depuis le curseur 0, lecture vide sans attente au bout, la ligne suivante à partir du curseur, un second curseur indépendant, octets perdus dits après plus de 64 Kio écrits, curseur au-delà de l'écrit refusé ; un service sans log-read ne relit le journal par aucune poignée",
+            KernelImage::LogRead,
+            &[
+                "log-blind: no handle reads the kernel journal",
+                "log-reader: READ only, creates and writes nothing",
+                "log-reader: boot lines and its own line read from cursor 0, nothing more without waiting",
+                "log-reader: each cursor its own, the next line read from the cursor",
+                "log-reader: overwritten bytes reported as lost, reading resumes at the oldest kept",
+                "log-reader: a cursor beyond the end refused",
+            ],
+        ),
         call_deadline_scenario("call-deadline", "1"),
         call_deadline_scenario("call-deadline-smp4", "4"),
         driver_scenario(
@@ -5917,6 +5930,7 @@ mod tests {
                 "heap-probe",
                 "start-caps",
                 "abi-fuzz",
+                "log-read",
                 "call-deadline",
                 "call-deadline-smp4",
                 "boot-entry",

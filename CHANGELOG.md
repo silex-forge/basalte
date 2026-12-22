@@ -6,6 +6,46 @@
 > variables `SILEX_*` et l'archive `silex-<version>-esp.tar.gz`, devenues
 > `basalte-*`, `BASALTE_*` et `basalte-<version>-esp.tar.gz`.
 
+## 0.31.0 — 2026-12-22 · « Relire le journal »
+
+Demande du Terminal de Jaspe : afficher le journal du système, que
+Basalte ne permettait pas de relire par un appel.
+
+- **`log_read(racine, curseur)`** (appel 79) : relit le journal du noyau
+  à partir d'un curseur (octets écrits depuis le démarrage) ; au plus
+  256 octets copiés au début du tampon de messages, le curseur suivant et
+  les octets perdus (recouverts avant d'être lus : la lecture reprend au
+  plus ancien gardé). Jamais bloquant ; le noyau ne garde rien par
+  lecteur ; l'écrivain n'attend jamais un lecteur, seulement une copie
+  bornée sous le verrou de la console. Curseur au-delà de l'écrit :
+  `InvalidArgument`.
+- **Capacité `log-read`** au manifeste (genre 18) : la racine des
+  journaux avec `READ` seul, ni `MANAGE` (aucun journal créé) ni
+  `DUPLICATE`. Refusée à la bande `app`, jamais `+give`. La racine
+  d'`init` porte désormais `MANAGE`, `READ` et `DUPLICATE` ; `READ` est un
+  droit valable pour `Log`. Un journal de service ne relit rien.
+- **Secrets** : le journal porte toutes les lignes du noyau (matériel,
+  adresses physiques, protections du processeur, pannes) et des services
+  (ce que chacun écrit), et la sortie de `debug_write` dans un noyau de
+  développement. La référence dit ce qui peut s'y trouver et qui doit
+  tenir la capacité : le seul service qui montre le journal à
+  l'administrateur ; un service ne journalise jamais un secret.
+- `basalte_boot_info::dmesg::Journal::read_from` (lecture par curseur,
+  sans rien changer au journal), `basalte_sys::log_read` et `LogRead`.
+- Tests qui échouaient avant : lecture par curseur du journal (bouclage,
+  perte, deux curseurs, curseur trop loin), droits de `log_read` (racine
+  avec `READ`, copie en lecture seule qui ne crée rien, journal de
+  service, racine sans `READ`, sans tampon), forme texte et binaire de
+  `log-read`, table des appels.
+- **Scénario `log-read`** : `log-reader` relit le démarrage et sa propre
+  ligne depuis le curseur 0, une lecture vide au bout sans attendre, la
+  ligne suivante, un second curseur, les octets perdus après plus de
+  64 Kio, le refus d'un curseur trop loin ; `log-blind`, sans la
+  capacité, ne relit par aucune poignée. Vert avec KVM, sans KVM et sur
+  4 processeurs ; mutation vue rouge (curseur ignoré). 119 scénarios.
+- Porte complète verte ; suite complète sans KVM verte (119 scénarios).
+- Manuel (référence : appel 79, droit `READ` des journaux, section
+  « Relire le journal » ; administration ; développement) et README.
 ## 0.30.1 — 2026-12-22 · « Une pile qui ne coûte rien de plus »
 
 La CI de la 0.30.0 a échoué une fois, sans KVM, sur `spawn` :

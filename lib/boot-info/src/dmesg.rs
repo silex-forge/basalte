@@ -245,6 +245,17 @@ pub fn parse(region: &[u8]) -> Result<Log<'_>, LogError> {
     })
 }
 
+/// Ce qu'une lecture par curseur a rendu ([`Journal::read_from`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Read {
+    /// Octets copiés.
+    pub len: usize,
+    /// Curseur de la lecture suivante.
+    pub next: u64,
+    /// Octets recouverts avant d'être lus, sautés.
+    pub lost: u64,
+}
+
 /// Journal du noyau : `N` octets de texte circulaire tenus dans la mémoire
 /// de qui le possède, et, s'il en reçoit une, une région préservée qu'il
 /// tient à jour comme un **miroir en écriture seule**. Tout ce qui part
@@ -295,6 +306,32 @@ impl<const N: usize> Journal<N> {
     /// Octets écrits depuis la création.
     pub fn written(&self) -> u64 {
         self.written
+    }
+
+    /// Lecture par curseur (0.31.0, `log_read`) : copie dans `out` le
+    /// texte à partir de l'octet `cursor` (compté depuis la création, comme
+    /// [`Journal::written`]) ; si ces octets ont déjà été recouverts, à
+    /// partir du plus ancien gardé, et dit combien sont perdus. `None` pour
+    /// un curseur au-delà de ce qui a été écrit. Ne change rien au journal :
+    /// chaque lecteur tient son curseur.
+    pub fn read_from(&self, cursor: u64, out: &mut [u8]) -> Option<Read> {
+        if cursor > self.written {
+            return None;
+        }
+        let oldest = self.written - self.len as u64;
+        let from = cursor.max(oldest);
+        let skip = (from - oldest) as usize;
+        let (first, second) = self.text();
+        let mut len = 0;
+        for &b in first.iter().chain(second).skip(skip).take(out.len()) {
+            out[len] = b;
+            len += 1;
+        }
+        Some(Read {
+            len,
+            next: from + len as u64,
+            lost: from - cursor,
+        })
     }
 
     /// En-tête courant.
@@ -685,5 +722,82 @@ mod tests {
         let log = parse(&region).unwrap();
         let kept = all.len().min(TEXT_BYTES);
         assert_eq!(text_of(&log), &all[all.len() - kept..]);
+    }
+
+    /// Lecture par curseur (0.31.0, `log_read`) : le curseur compte les
+    /// octets écrits depuis la création ; une lecture rend au plus la
+    /// taille de `out`, le curseur suivant, et les octets perdus quand le
+    /// curseur est plus vieux que le plus ancien octet gardé.
+    #[test]
+    fn a_reader_follows_the_journal_by_cursor() {
+        let mut j = Journal::<8>::new();
+        let mut out = [0u8; 4];
+        assert_eq!(
+            j.read_from(0, &mut out),
+            Some(Read {
+                len: 0,
+                next: 0,
+                lost: 0
+            })
+        );
+        j.append(b"abcdef", None);
+        assert_eq!(
+            j.read_from(0, &mut out),
+            Some(Read {
+                len: 4,
+                next: 4,
+                lost: 0
+            })
+        );
+        assert_eq!(&out, b"abcd");
+        assert_eq!(
+            j.read_from(4, &mut out),
+            Some(Read {
+                len: 2,
+                next: 6,
+                lost: 0
+            })
+        );
+        assert_eq!(&out[..2], b"ef");
+        assert_eq!(
+            j.read_from(6, &mut out),
+            Some(Read {
+                len: 0,
+                next: 6,
+                lost: 0
+            })
+        );
+        // Le tampon boucle : « abcdefghijkl », seuls les 8 derniers restent.
+        j.append(b"ghijkl", None);
+        assert_eq!(
+            j.read_from(0, &mut out),
+            Some(Read {
+                len: 4,
+                next: 8,
+                lost: 4
+            })
+        );
+        assert_eq!(&out, b"efgh");
+        assert_eq!(
+            j.read_from(8, &mut out),
+            Some(Read {
+                len: 4,
+                next: 12,
+                lost: 0
+            })
+        );
+        assert_eq!(&out, b"ijkl");
+        // Deux lecteurs, deux curseurs : l'un n'avance pas l'autre.
+        assert_eq!(
+            j.read_from(10, &mut out),
+            Some(Read {
+                len: 2,
+                next: 12,
+                lost: 0
+            })
+        );
+        assert_eq!(&out[..2], b"kl");
+        // Un curseur au-delà de ce qui est écrit est faux.
+        assert_eq!(j.read_from(13, &mut out), None);
     }
 }
