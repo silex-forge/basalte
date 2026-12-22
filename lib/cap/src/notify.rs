@@ -73,13 +73,15 @@ impl Blocker {
     };
 
     /// Appelant en file de l'`Endpoint` `ep`, par une poignée de droits
-    /// `rights` et d'étiquette `label` (un `call` n'a pas d'échéance).
-    pub(crate) const fn call(ep: u64, label: u64, rights: Rights) -> Self {
+    /// `rights` et d'étiquette `label`, jusqu'au battement `tick` (0 :
+    /// aucune échéance ; 0.30.0).
+    pub(crate) const fn call(ep: u64, label: u64, rights: Rights, tick: u64) -> Self {
         Self {
             endpoint: ep,
             calling: true,
             label,
             rights,
+            tick,
             ..Self::NONE
         }
     }
@@ -100,12 +102,14 @@ impl Blocker {
     /// avant la livraison et cédée à la liste des réponses en attente par
     /// [`Kernel::block_current`] : une attente de ce genre doit toujours
     /// être consommée.
-    pub(crate) const fn reply(server: u64, ep: u64, label: u64, rights: Rights) -> Self {
+    /// Échéance au battement `tick` (0 : aucune ; 0.30.0).
+    pub(crate) const fn reply(server: u64, ep: u64, label: u64, rights: Rights, tick: u64) -> Self {
         Self {
             server,
             reply_ep: ep,
             label,
             rights,
+            tick,
             ..Self::NONE
         }
     }
@@ -127,7 +131,7 @@ impl Blocker {
 
 /// Battement d'une échéance absolue non nulle en ns monotones : le premier
 /// qui ne la précède pas ; 0 pour [`NO_DEADLINE`].
-fn deadline_tick(deadline: u64) -> u64 {
+pub(crate) fn deadline_tick(deadline: u64) -> u64 {
     if deadline == NO_DEADLINE {
         0
     } else {

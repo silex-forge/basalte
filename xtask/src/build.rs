@@ -611,6 +611,18 @@ impl KernelImage {
                 ),
                 false,
             ),
+            Self::CallDeadline => service_image(
+                &[
+                    ("basalte-drivers", "deadline-server", "deadline-server"),
+                    ("basalte-drivers", "deadline-client", "deadline-client"),
+                ],
+                &[],
+                (
+                    "call-deadline",
+                    include_str!("../../user/init/manifests/call-deadline.silex"),
+                ),
+                false,
+            ),
             Self::CapsProbe => service_image(
                 &[("basalte-drivers", "caps-probe", "caps-probe")],
                 &[],
@@ -1005,6 +1017,9 @@ pub enum KernelImage {
     ManyCaps,
     /// Fuzz de l'ABI : `abi-fuzz` et ses enfants (0.28.0).
     AbiFuzz,
+    /// `init`, `deadline-server` et `deadline-client` (scénario
+    /// `call-deadline`, 0.30.0).
+    CallDeadline,
     /// `init`, `entry-probe` et deux entrées de données, `firmware` et
     /// `wifi.conf` (scénario `boot-entry`, 0.29.0).
     BootEntry,

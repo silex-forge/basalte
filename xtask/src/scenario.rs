@@ -1706,6 +1706,25 @@ fn driver_scenario(
     }
 }
 
+/// Scénario de l'échéance d'un appel (0.30.0) sur `cpus` processeurs.
+fn call_deadline_scenario(name: &'static str, cpus: &'static str) -> Scenario {
+    on_cpus(
+        driver_scenario(
+            name,
+            "appel à échéance (0.30.0, audit de l'assemblage) : un client appelle un serveur lent par basalte_sys::call_until ; servi à temps, il a sa réponse et aucune échéance ne tombe ensuite ; gardé par le serveur, il sort à l'échéance avec TimedOut, pas avant ; resté en file pendant que le serveur ne reçoit plus, il sort de même et n'est jamais livré ; la réponse tardive du serveur est refusée (BadState) et il continue de servir",
+            KernelImage::CallDeadline,
+            &[
+                "deadline-client: answered before its deadline, nothing fell after",
+                "deadline-client: timed out awaiting its reply after ",
+                "deadline-client: timed out in the queue (deadline 50 ms)",
+                "deadline-server: late reply refused (BadState), still serving",
+                "deadline-client: server still serving, never received the expired call",
+            ],
+        ),
+        cpus,
+    )
+}
+
 /// Scénario de l'image partagée (0.17.0) sur `smp` processeurs (vide :
 /// celui de la suite) ; 512 Mio : l'image porte 64 Mio de données, que
 /// `sharer` copie aussi pour la mesure.
@@ -4189,6 +4208,8 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
             ),
             "4",
         ),
+        call_deadline_scenario("call-deadline", "1"),
+        call_deadline_scenario("call-deadline-smp4", "4"),
         driver_scenario(
             "boot-entry",
             "une entrée de l'image de démarrage (0.29.0, audit de l'assemblage) : un service qui déclare boot-entry:firmware ne reçoit que les pages de cette entrée, en lecture et projection seules, avec sa longueur exacte au bloc de départ ; la table de l'image et l'entrée wifi.conf (un réseau enregistré avec sa phrase de passe d'essai) lui restent hors d'atteinte : projection et dérivation au-delà de la fenêtre, écriture et copie de la poignée refusées, aucune autre poignée",
@@ -5896,6 +5917,8 @@ mod tests {
                 "heap-probe",
                 "start-caps",
                 "abi-fuzz",
+                "call-deadline",
+                "call-deadline-smp4",
                 "boot-entry",
                 "many-caps",
                 "clock-page",

@@ -333,11 +333,6 @@ fn every_refusal_is_checked_before_any_effect() {
         (msg(1 << 14, 0), send, Error::InvalidArgument),
         (msg(info(257, 0), 0), send, Error::InvalidArgument),
         (msg(info(0, 5), 0), send, Error::InvalidArgument),
-        (
-            msg(info(0, 0) | INFO_DEADLINE, 0),
-            send,
-            Error::InvalidArgument,
-        ),
     ] {
         assert_eq!(k.sys_call(&root, 0, &t, h, m).err(), Some(e), "{m:?}");
     }
@@ -1425,6 +1420,9 @@ impl Ledger {
 struct Seen {
     delivered_at_call: u64,
     queued_calls: u64,
+    /// Appels à échéance (0.30.0), et ceux sortis par elle.
+    timed_calls: u64,
+    call_timeouts: u64,
     received_at_once: u64,
     blocked_receives: u64,
     replies: u64,
@@ -1464,6 +1462,8 @@ impl Seen {
     fn add(&mut self, o: &Self) {
         self.delivered_at_call += o.delivered_at_call;
         self.queued_calls += o.queued_calls;
+        self.timed_calls += o.timed_calls;
+        self.call_timeouts += o.call_timeouts;
         self.received_at_once += o.received_at_once;
         self.blocked_receives += o.blocked_receives;
         self.replies += o.replies;
@@ -1788,6 +1788,9 @@ fn elected(
             took(k, t.0, id, k.r(t.0 + T_FRAME + FRAME_RSI), holds);
         }
         (_, Some((code, _))) if code == Error::PeerClosed.code() => seen.peer_closed += 1,
+        (Some(Role::Calling), Some((code, _))) if code == Error::TimedOut.code() => {
+            seen.call_timeouts += 1;
+        }
         (_, Some((code, _))) if code == Error::TimedOut.code() => seen.timed_out += 1,
         (Some(Role::Calling), Some((code, _))) if code == Error::InvalidHandle.code() => {
             seen.dismissed += 1;
@@ -2045,8 +2048,20 @@ fn exchange(seed: u64, steps: usize, mode: Mode, mut sink: Option<&mut dyn FnMut
                         k.set_present(0, tick);
                         seen.unserved_at_call += u64::from(!k.tick_quiet(0));
                     }
-                    match k.sys_call(&a.p, 0, &t, ep, msg(info(8, n), t.0)) {
+                    // Un appel sur trois à échéance (0.30.0), d'un à quatre
+                    // battements : en file ou en attente de la réponse.
+                    let timed = (pick >> 7).is_multiple_of(3);
+                    let call_info = if timed {
+                        let frame = k.r(t.0 + T_MSG_FRAME);
+                        let at = tick + 1 + (pick >> 9) as u64 % 4;
+                        k.w(frame + BUFFER_DEADLINE, at * basalte_sched::TICK_NS);
+                        info(8, n) | INFO_DEADLINE
+                    } else {
+                        info(8, n)
+                    };
+                    match k.sys_call(&a.p, 0, &t, ep, msg(call_info, t.0)) {
                         Ok(b) => {
+                            seen.timed_calls += u64::from(timed);
                             match tagged.filter(|_| ep == client) {
                                 Some(call) => seen.ledger.calls.insert(t.0, call),
                                 None => seen.ledger.calls.remove(&t.0),
@@ -2413,7 +2428,8 @@ fn exchange(seed: u64, steps: usize, mode: Mode, mut sink: Option<&mut dyn FnMut
 }
 
 /// Entrelacements aléatoires des messages : sur l'hôte, 96 graines de
-/// 2 000 pas ; sous Miri, une séquence de 1 200 pas choisie sur l'hôte.
+/// 2 000 pas ; sous Miri, deux séquences de 1 200 pas choisies sur
+/// l'hôte (depuis 0.30.0 : l'ancienne gardée comme cas de régression).
 /// Chaque issue d'un échange au moins six fois (sous Miri, les rares au
 /// moins une fois). Depuis 0.6.5 (relecture finale, M4), la séquence mêle
 /// aussi des révocations par étiquette d'un pas (poignées de client
@@ -2424,7 +2440,10 @@ fn exchange(seed: u64, steps: usize, mode: Mode, mut sink: Option<&mut dyn FnMut
 #[test]
 fn random_exchanges_keep_queues_reply_slots_and_the_wheel_consistent() {
     let (seeds, steps): (Vec<u64>, usize) = if cfg!(miri) {
-        (Vec::from([EXCHANGE_MIRI_SEED]), 1200)
+        (
+            Vec::from([EXCHANGE_MIRI_SEED, EXCHANGE_MIRI_SEED_0_6_18]),
+            1200,
+        )
     } else {
         ((1..=96).collect(), 2000)
     };
@@ -2443,6 +2462,8 @@ fn random_exchanges_keep_queues_reply_slots_and_the_wheel_consistent() {
         ("poignées déplacées", all.moved_handles),
         ("PeerClosed", all.peer_closed),
         ("échéances", all.timed_out),
+        ("appels à échéance", all.timed_calls),
+        ("appels sortis à l'échéance", all.call_timeouts),
         ("congés par destruction", all.dismissed),
         ("réceptions refaites", all.retried),
         ("morts pendant un échange", all.deaths_in_exchange),
@@ -2486,6 +2507,7 @@ fn random_exchanges_keep_queues_reply_slots_and_the_wheel_consistent() {
             "poignées étiquetées",
             "fins de révocation",
             "appels refusés pendant",
+            "appels sortis à l'échéance",
         ];
         let least = if cfg!(miri) && rare.iter().any(|r| what.starts_with(r)) {
             1
@@ -2497,7 +2519,7 @@ fn random_exchanges_keep_queues_reply_slots_and_the_wheel_consistent() {
 }
 
 /// Graine de la séquence exécutée sous Miri (choisie sur l'hôte parmi les
-/// graines 1 à 24 000 par `pick_miri_seeds`, celle qui tient le plus de
+/// graines 1 à 120 000 par `pick_miri_seeds`, celle qui tient le plus de
 /// critères : chaque issue commune au moins six fois en 1 200 pas, sauf
 /// les poignées déplacées (2) ; les rares au moins une fois : sortie de la
 /// roue par la mort, files congédiées, réceptions refaites, poignées
@@ -2510,8 +2532,22 @@ fn random_exchanges_keep_queues_reply_slots_and_the_wheel_consistent() {
 // Rechoisie en 0.6.18, comme celle du test différentiel en 0.6.16 : depuis
 // 0.6.14 (mot d'acceptation valable pour un seul message) la graine
 // d'avant (1064) ne portait plus que cinq livraisons à l'appel sur les six
-// exigées. 14014 tient les vingt-quatre critères.
-const EXCHANGE_MIRI_SEED: u64 = 14014;
+// exigées. 14014 tenait les vingt-quatre critères.
+// Rechoisie en 0.30.0 : les appels à échéance changent les séquences, et
+// 14014 ne portait plus que cinq PeerClosed. Deux critères de plus, les
+// appels à échéance (communs) et ceux sortis par elle (rares) ; aucune
+// graine sous 24 000 ne tenait les vingt-six, d'où la recherche jusqu'à
+// 120 000. 66263 les tient tous.
+const EXCHANGE_MIRI_SEED: u64 = 66263;
+
+/// Graine de 0.6.18 à 0.29.0, gardée sous Miri comme cas de régression
+/// (0.30.0) : ses invariants tiennent toujours (files, emplacements de
+/// réponse, roue, révocations) ; seul son compte de `PeerClosed` est
+/// passé de 7 à 5, sous les six exigés, parce que quatre de ses appels
+/// sont désormais à échéance et sortent avec `TimedOut` avant que la mort
+/// ou la fermeture du serveur ne les congédie. Les comptes sont exigés sur
+/// la somme des deux séquences.
+const EXCHANGE_MIRI_SEED_0_6_18: u64 = 14014;
 
 /// Chemin rapide équivalent au chemin lent (tâche 3, relecture M1 à M3) :
 /// les mêmes séquences aléatoires, le fil qui attend remplacé aussitôt
@@ -2607,7 +2643,7 @@ const DIFF_MIRI_DIRECT: u64 = 10;
 #[ignore]
 fn pick_miri_seeds() {
     let mut best: Option<(u64, u64)> = None;
-    for seed in 1..=24000u64 {
+    for seed in 1..=120_000u64 {
         let s = exchange(
             seed.wrapping_mul(0x9E37_79B9_7F4A_7C15),
             1200,
@@ -2625,8 +2661,10 @@ fn pick_miri_seeds() {
             s.dismissed,
             s.deaths_in_exchange,
             s.refused_calls,
+            s.timed_calls,
         ];
         let rare = [
+            s.call_timeouts,
             s.moved_handles,
             s.reaped_from_wheel,
             s.closed_queues,
@@ -2698,4 +2736,198 @@ fn audit_d1_a_queued_call_of_a_killed_process_is_not_delivered() {
     );
     k.thread_finished(server);
     p.end(&mut k);
+}
+
+// ---- Échéance d'un appel (0.30.0, audit de l'assemblage) ----
+
+/// `call` à échéance : `INFO_DEADLINE`, échéance absolue à l'octet 280 du
+/// tampon de l'appelant.
+fn timed_call(
+    k: &mut Kernel<TestMachine>,
+    p: &ProcessRef,
+    t: ThreadRef,
+    frame: u64,
+    ep: u64,
+    tick: u64,
+) {
+    k.w(frame + BUFFER_DEADLINE, tick * basalte_sched::TICK_NS);
+    call_blocks(k, p, t, ep, msg(info(0, 0) | INFO_DEADLINE, 0));
+}
+
+/// Un appel à échéance resté en file (aucun receveur) sort à l'échéance
+/// avec `TimedOut`, jamais avant ; il quitte la file : le serveur ne le
+/// reçoit jamais, et l'`Endpoint` est relâchée.
+#[test]
+fn a_queued_call_times_out_at_its_deadline() {
+    let mut k = kernel(512);
+    let root = k.root();
+    let (ep, obj) = endpoint(&mut k, &root);
+    let (client, cbuf) = buffered(&mut k, &root, ME);
+    let (server, _) = buffered(&mut k, &root, ME);
+    let c = client.0;
+    timed_call(&mut k, &root, client, cbuf, ep, 3);
+    assert_eq!(k.queues_of(obj).callers.head, c);
+    assert_eq!(k.r(c + T_DEADLINE), 3);
+    assert_eq!(wheel_threads(&k), [c]);
+    k.serve_tick(0, 2);
+    assert!(k.thread_pick(0).is_none(), "jamais en avance");
+    k.serve_tick(0, 3);
+    let (client, result) = pick_one(&mut k);
+    assert_eq!(result, Some((Error::TimedOut.code(), 0)));
+    assert_eq!(k.queues_of(obj).callers.head, 0, "sorti de la file");
+    assert_eq!(k.r(obj + REFS), 0);
+    assert!(wheel_threads(&k).is_empty());
+    assert_eq!(
+        k.sys_receive(&root, 0, &server, ep, 0).err(),
+        Some(Error::WouldBlock),
+        "l'appel échu n'est jamais livré"
+    );
+    for t in [client, server] {
+        k.thread_finished(t);
+    }
+    k.sys_handle_close(&root, ep).unwrap();
+    check(&k, &[&root]);
+    k.put(root);
+}
+
+/// Un appel livré dont la réponse tarde sort à l'échéance avec
+/// `TimedOut` ; le serveur n'en souffre pas : sa réponse tardive rend
+/// `BadState` (comme pour un appelant mort), et il reçoit l'appel suivant
+/// comme d'habitude.
+#[test]
+fn a_call_awaiting_its_reply_times_out_and_the_late_reply_is_refused() {
+    let mut k = kernel(512);
+    let root = k.root();
+    let (ep, obj) = endpoint(&mut k, &root);
+    let (server, _) = buffered(&mut k, &root, ME);
+    let (client, cbuf) = buffered(&mut k, &root, ME);
+    let (s, c) = (server.0, client.0);
+    receive_blocks(&mut k, &root, server, ep, NO_DEADLINE);
+    timed_call(&mut k, &root, client, cbuf, ep, 4);
+    let (server, got) = pick_one(&mut k);
+    assert_eq!(got.map(|r| r.0), Some(SUCCESS_CODE));
+    assert_eq!(k.r(s + T_REPLY), c, "le serveur tient l'appel");
+    assert_eq!(k.r(c + T_SERVER), s);
+    assert_eq!(
+        wheel_threads(&k),
+        [c],
+        "l'échéance court pendant la réponse"
+    );
+    k.serve_tick(0, 4);
+    let (client, result) = pick_one(&mut k);
+    assert_eq!(result, Some((Error::TimedOut.code(), 0)));
+    assert_eq!((k.r(s + T_REPLY), k.r(c + T_SERVER)), (0, 0));
+    assert_eq!(k.r(obj + E_REPLY_WAIT), 0, "hors des réponses en attente");
+    assert_eq!(
+        k.sys_reply(&root, 0, &server, msg(info(0, 0), 7)),
+        Err(Error::BadState)
+    );
+    // Le serveur continue : l'appel suivant, sans échéance, est servi.
+    receive_blocks(&mut k, &root, server, ep, NO_DEADLINE);
+    call_blocks(&mut k, &root, client, ep, msg(info(0, 0), 1));
+    let (server, _) = pick_one(&mut k);
+    k.sys_reply(&root, 0, &server, msg(info(0, 0), 9)).unwrap();
+    let (client, result) = pick_one(&mut k);
+    assert_eq!(result, Some((SUCCESS_CODE, 0)));
+    assert_eq!(frame_words(&k, c)[1], 9);
+    for t in [client, server] {
+        k.thread_finished(t);
+    }
+    k.sys_handle_close(&root, ep).unwrap();
+    settle(&mut k);
+    check(&k, &[&root]);
+    k.put(root);
+}
+
+/// L'échéance d'un appel en file court encore quand un receveur le prend :
+/// l'appelant passe de la file à l'attente de la réponse sans quitter la
+/// roue.
+#[test]
+fn a_call_deadline_survives_the_move_from_the_queue_to_the_reply_wait() {
+    let mut k = kernel(512);
+    let root = k.root();
+    let (ep, _) = endpoint(&mut k, &root);
+    let (server, _) = buffered(&mut k, &root, ME);
+    let (client, cbuf) = buffered(&mut k, &root, ME);
+    let (s, c) = (server.0, client.0);
+    timed_call(&mut k, &root, client, cbuf, ep, 5);
+    k.serve_tick(0, 1);
+    match k.sys_receive(&root, 0, &server, ep, 0) {
+        Ok(Received::Message { .. }) => {}
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(k.r(c + T_SERVER), s);
+    assert_eq!(k.r(c + T_DEADLINE), 5);
+    assert_eq!(wheel_threads(&k), [c]);
+    k.serve_tick(0, 5);
+    let (client, result) = pick_one(&mut k);
+    assert_eq!(result, Some((Error::TimedOut.code(), 0)));
+    assert_eq!(k.r(s + T_REPLY), 0);
+    k.thread_finished(client);
+    k.thread_finished(server);
+    k.sys_handle_close(&root, ep).unwrap();
+    settle(&mut k);
+    check(&k, &[&root]);
+    k.put(root);
+}
+
+/// Une réponse avant l'échéance la retire de la roue : rien ne se passe à
+/// l'échéance, et l'appelant a sa réponse.
+#[test]
+fn a_call_answered_in_time_leaves_the_wheel() {
+    let mut k = kernel(512);
+    let root = k.root();
+    let (ep, _) = endpoint(&mut k, &root);
+    let (server, _) = buffered(&mut k, &root, ME);
+    let (client, cbuf) = buffered(&mut k, &root, ME);
+    let c = client.0;
+    receive_blocks(&mut k, &root, server, ep, NO_DEADLINE);
+    timed_call(&mut k, &root, client, cbuf, ep, 5);
+    let (server, _) = pick_one(&mut k);
+    k.serve_tick(0, 2);
+    k.sys_reply(&root, 0, &server, msg(info(0, 0), 3)).unwrap();
+    assert_eq!(k.r(c + T_DEADLINE), 0);
+    assert!(wheel_threads(&k).is_empty());
+    let (client, result) = pick_one(&mut k);
+    assert_eq!(result, Some((SUCCESS_CODE, 0)));
+    k.serve_tick(0, 6);
+    assert!(k.thread_pick(0).is_none());
+    for t in [client, server] {
+        k.thread_finished(t);
+    }
+    k.sys_handle_close(&root, ep).unwrap();
+    check(&k, &[&root]);
+    k.put(root);
+}
+
+/// Un appelant à échéance tué pendant qu'il attend sa réponse quitte la
+/// roue avec le reste : rien n'y reste d'un fil démonté.
+#[test]
+fn a_timed_caller_killed_while_awaiting_its_reply_leaves_the_wheel() {
+    let mut k = kernel(2048);
+    let root = k.root();
+    let (ep, _) = endpoint(&mut k, &root);
+    let cli_h = k.sys_process_create(&root, 64, 2, 0, 0).unwrap();
+    let cli_ep = k.sys_process_grant(&root, cli_h, ep, SEND).unwrap();
+    k.sys_process_start(&root, 0, cli_h).unwrap();
+    let cli = k.process_of(&root, cli_h).unwrap();
+    let (server, _) = buffered(&mut k, &root, ME);
+    let (caller, cbuf) = buffered(&mut k, &root, cli_h);
+    let s = server.0;
+    receive_blocks(&mut k, &root, server, ep, NO_DEADLINE);
+    timed_call(&mut k, &cli, caller, cbuf, cli_ep, 5);
+    let (server, _) = pick_one(&mut k);
+    k.sys_process_kill(&root, cli_h).unwrap();
+    settle(&mut k);
+    assert!(wheel_threads(&k).is_empty(), "fil démonté hors de la roue");
+    assert_eq!(k.r(s + T_REPLY), 0);
+    k.serve_tick(0, 6);
+    assert!(k.thread_pick(0).is_none());
+    k.thread_finished(server);
+    k.sys_handle_close(&root, cli_h).unwrap();
+    k.put(cli);
+    k.sys_handle_close(&root, ep).unwrap();
+    settle(&mut k);
+    check(&k, &[&root]);
+    k.put(root);
 }

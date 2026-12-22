@@ -32,16 +32,17 @@ use core::arch::global_asm;
 use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 pub use basalte_abi::{
-    ABI_REVISION, ACCESS_EXECUTE, ACCESS_READ, ACCESS_WRITE, BUFFER_ACCEPT, CACHE_UNCACHED,
-    CACHE_WRITE_COMBINING, CAUSE_EXITED, CAUSE_FAULT, CAUSE_KILLED, CLOCK_INVARIANT, CLOCK_PAGE,
-    CLOCK_TSC, CLOCK_UTC, CLOCK_WORDS, DMA_BLOCK_PAGES_MAX, DUPLICATE_SET_TAG, EXIT_FAILURE,
-    EXIT_KILLED, EXIT_PANIC, Error, FUTEX_AGAIN, FUTEX_STEP, INFO_NOTIFICATION, INIT_ACPI_TABLES,
-    INIT_BOOT_IMAGE, INIT_CLOCK, INIT_DEVICE_ROOT, INIT_DMA_ARENA, INIT_FRAMEBUFFER,
-    INIT_INTERRUPT_ROOT, INIT_IOPORTS_ROOT, INIT_KERNEL_LOG, INIT_LOG_ROOT, INIT_POWER, INIT_SELF,
-    INIT_SMBIOS_TABLES, LOG_BURST_BYTES, LOG_BYTES_PER_SECOND, LOG_LINE_COST, LOG_LINE_MAX,
-    LOG_NAME_MAX, LOG_RATE_MAX, MAX_MAP_PAGES, ObjectType, PIN_PAGES_MAX, POWER_OFF, POWER_REBOOT,
-    PROCESS_CREATED, PROCESS_DEAD, PROCESS_DYING, PROCESS_RUNNING, PROCESS_SUPERVISOR, Rights,
-    SERVER_TAG, Syscall, THREAD_SPEC_VERSION, ThreadSpec, USER_END, info_word, message_info,
+    ABI_REVISION, ACCESS_EXECUTE, ACCESS_READ, ACCESS_WRITE, BUFFER_ACCEPT, BUFFER_DEADLINE,
+    CACHE_UNCACHED, CACHE_WRITE_COMBINING, CAUSE_EXITED, CAUSE_FAULT, CAUSE_KILLED,
+    CLOCK_INVARIANT, CLOCK_PAGE, CLOCK_TSC, CLOCK_UTC, CLOCK_WORDS, DMA_BLOCK_PAGES_MAX,
+    DUPLICATE_SET_TAG, EXIT_FAILURE, EXIT_KILLED, EXIT_PANIC, Error, FUTEX_AGAIN, FUTEX_STEP,
+    INFO_DEADLINE, INFO_NOTIFICATION, INIT_ACPI_TABLES, INIT_BOOT_IMAGE, INIT_CLOCK,
+    INIT_DEVICE_ROOT, INIT_DMA_ARENA, INIT_FRAMEBUFFER, INIT_INTERRUPT_ROOT, INIT_IOPORTS_ROOT,
+    INIT_KERNEL_LOG, INIT_LOG_ROOT, INIT_POWER, INIT_SELF, INIT_SMBIOS_TABLES, LOG_BURST_BYTES,
+    LOG_BYTES_PER_SECOND, LOG_LINE_COST, LOG_LINE_MAX, LOG_NAME_MAX, LOG_RATE_MAX, MAX_MAP_PAGES,
+    ObjectType, PIN_PAGES_MAX, POWER_OFF, POWER_REBOOT, PROCESS_CREATED, PROCESS_DEAD,
+    PROCESS_DYING, PROCESS_RUNNING, PROCESS_SUPERVISOR, Rights, SERVER_TAG, Syscall,
+    THREAD_SPEC_VERSION, ThreadSpec, USER_END, info_word, message_info,
 };
 
 #[cfg(not(feature = "rustc-dep-of-std"))]
@@ -869,6 +870,30 @@ impl Message {
 pub fn call(ep: u64, info: u64, words: [u64; 4]) -> Result<Message, Error> {
     let [w0, w1, w2, w3] = words;
     Message::from_raw(syscall(Syscall::Call, [ep, info, w0, w1, w2, w3]))
+}
+
+/// `call` à échéance (0.30.0) : écrit `deadline` (absolue, en ns
+/// monotones, comme `clock_now`) à l'octet 280 du tampon de messages
+/// `buffer` du fil, puis appelle avec `DEADLINE`. `Err(TimedOut)` si la
+/// réponse n'est pas venue à l'échéance, que l'appel soit resté en file
+/// (jamais livré) ou que le serveur le tienne encore (sa réponse lui sera
+/// refusée). Le reste comme [`call`].
+///
+/// # Safety
+///
+/// `buffer` est l'adresse du tampon de messages du fil appelant (une page
+/// projetée en écriture).
+pub unsafe fn call_until(
+    buffer: u64,
+    ep: u64,
+    info: u64,
+    words: [u64; 4],
+    deadline: u64,
+) -> Result<Message, Error> {
+    // SAFETY: tampon de messages du fil, page projetée en écriture
+    // (contrat de l'appelant) ; mot aligné à l'octet 280.
+    unsafe { ((buffer + BUFFER_DEADLINE) as *mut u64).write_volatile(deadline) };
+    call(ep, info | INFO_DEADLINE, words)
 }
 
 /// `receive(ep, échéance)` : appel le plus ancien en file, ou attente

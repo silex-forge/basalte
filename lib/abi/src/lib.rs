@@ -526,8 +526,8 @@ pub const fn message_info(len: u64, handles: u64, label: u32, deadline: bool) ->
 pub const MESSAGE_MAX_BYTES: u64 = 256;
 /// Poignées transférées par un message, au plus.
 pub const MESSAGE_MAX_HANDLES: u64 = 4;
-/// Bit `DEADLINE` du mot `info` : échéance de `reply_receive` dans le
-/// tampon.
+/// Bit `DEADLINE` du mot `info` : échéance de `reply_receive` et, depuis
+/// 0.30.0, de `call`, dans le tampon ([`BUFFER_DEADLINE`]).
 pub const INFO_DEADLINE: u64 = 1 << 12;
 /// Bit `NOTIFICATION` du mot `info` rendu : réveil par la notification
 /// liée, pas par un message.

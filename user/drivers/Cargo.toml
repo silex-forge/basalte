@@ -141,3 +141,15 @@ name = "entry-probe"
 path = "src/entry_probe.rs"
 test = false
 bench = false
+
+[[bin]]
+name = "deadline-server"
+path = "src/deadline_server.rs"
+test = false
+bench = false
+
+[[bin]]
+name = "deadline-client"
+path = "src/deadline_client.rs"
+test = false
+bench = false

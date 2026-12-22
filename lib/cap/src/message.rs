@@ -88,8 +88,14 @@ struct Outbound {
 
 impl<M: Machine> Kernel<M> {
     /// `call(ep, info, mr0…mr3)` (42) par le fil courant `t` : `SEND` sur
-    /// `ep`, mot `info` valide (`DEADLINE` refusé : `call` n'a pas
-    /// d'échéance), tampon de messages déclaré (`BadState` sinon). Un
+    /// `ep`, mot `info` valide, tampon de messages déclaré (`BadState`
+    /// sinon). Depuis 0.30.0, `info.DEADLINE` donne une échéance à tout
+    /// l'appel, lue à l'octet 280 du tampon (absolue, en ns monotones,
+    /// [`crate::NO_DEADLINE`] : aucune) : en file comme en attente de la
+    /// réponse, l'appelant en sort à l'échéance avec `TimedOut` ; un appel
+    /// en file n'est alors jamais livré, et le serveur qui tenait l'appel
+    /// voit sa réponse refusée (`BadState`, comme pour un appelant mort).
+    /// Un
     /// receveur attend : le message lui est livré (tout ou rien : un échec
     /// du transfert est rendu à l'appelant, le receveur continue
     /// d'attendre sans rien voir), il est mis en file du cœur `cpu`, et
@@ -108,10 +114,14 @@ impl<M: Machine> Kernel<M> {
         let caller = self.live(caller)?;
         let cap = self.find_as(caller, ep, ObjectType::Endpoint, Rights::SEND)?;
         let info = Info::parse(m.info)?;
-        if info.deadline {
-            return Err(Error::InvalidArgument);
-        }
-        self.message_frame(t.0)?;
+        let frame = self.message_frame(t.0)?;
+        // Battement de l'échéance (0 : aucune) ; sans `DEADLINE`, le
+        // chemin rapide ne lit rien de plus.
+        let tick = if info.deadline {
+            crate::notify::deadline_tick(self.r(frame + BUFFER_DEADLINE))
+        } else {
+            0
+        };
         let ep = cap.object;
         let r = self.queues_of(ep).receivers.head;
         if r == 0 {
@@ -129,7 +139,7 @@ impl<M: Machine> Kernel<M> {
             self.w(f + FRAME_R10, m.words[1]);
             self.w(f + FRAME_R8, m.words[2]);
             self.w(f + FRAME_R9, m.words[3]);
-            return Ok(Blocker::call(ep, cap.tag, cap.rights));
+            return Ok(Blocker::call(ep, cap.tag, cap.rights, tick));
         }
         let out = Outbound {
             info,
@@ -151,7 +161,7 @@ impl<M: Machine> Kernel<M> {
         self.hold_call(cpu, r, t.0);
         // Dernier réveil de l'appel : l'appelant attend aussitôt après.
         self.wake_direct(cpu, r, SUCCESS, cap.tag);
-        Ok(Blocker::reply(r, ep, cap.tag, cap.rights))
+        Ok(Blocker::reply(r, ep, cap.tag, cap.rights, tick))
     }
 
     /// `receive(ep, échéance)` (43) par le fil courant `t` : `RECEIVE` sur
@@ -517,6 +527,9 @@ impl<M: Machine> Kernel<M> {
             let out = Outbound { info, words };
             self.deliver(c, t, out, Recipient::Current).map(|()| info)
         });
+        // Échéance de l'appel (0.30.0) : elle court encore pendant
+        // l'attente de la réponse.
+        let tick = self.r(c + T_DEADLINE);
         self.leave_endpoint(c);
         match delivered {
             Ok(info) => {
@@ -526,6 +539,11 @@ impl<M: Machine> Kernel<M> {
                 self.hold_call(cpu, t, c);
                 self.w(c + T_SERVER, t);
                 self.enter_reply_list(c, ep);
+                if tick != 0 {
+                    let mut wheel = core::mem::take(&mut self.wheel);
+                    wheel.insert(self, c, tick);
+                    self.wheel = wheel;
+                }
                 Ok(Received::Message {
                     label,
                     message: Message {
@@ -647,14 +665,15 @@ impl<M: Machine> Kernel<M> {
     }
 
     /// Le fil `t`, qui attendait la réponse de `T_SERVER`, n'y est plus :
-    /// l'emplacement du fil serveur est vidé (sa réponse rendra `BadState`).
+    /// l'emplacement du fil serveur est vidé (sa réponse rendra `BadState`),
+    /// et le fil sort de la roue s'il attendait à échéance (0.30.0).
     pub(crate) fn leave_reply_wait(&mut self, t: u64) {
         let server = self.r(t + T_SERVER);
         let mut slot = ReplySlot(self.r(server + T_REPLY));
         slot.forget(t);
         self.w(server + T_REPLY, slot.0);
         self.end_reply_wait(t);
-        self.w(t + T_STATE, TS_RUNNING);
+        self.leave_wheel(t);
     }
 
     /// L'appelant `c` n'attend plus de réponse : `T_SERVER` effacé, hors de

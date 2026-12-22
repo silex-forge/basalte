@@ -377,10 +377,13 @@ extern "C" fn basalte_main(_: u64) -> ! {
     say(b"virtio: queue of 8 ready, msi-x bound\n");
 
     // Aucune interruption tant qu'aucun tampon n'est offert. Vérifié
-    // avant de publier l'anneau, pas après (0.29.0) : sous TCG, une
-    // demande d'aléa du microprogramme encore en vol (QEMU ne l'annule pas
-    // à la remise à zéro du périphérique) peut remplir le tampon dès sa
-    // publication, avant toute notification ; vu une fois, suite sans KVM.
+    // avant de publier l'anneau, pas après (0.29.0) : au passage à
+    // DRIVER_OK, QEMU se notifie lui-même la file (trace
+    // `virtio_queue_notify` sans écriture du pilote), de façon asynchrone ;
+    // si ce coup arrive après la publication (hôte chargé), le tampon est
+    // rempli et l'interruption part avant la notification du pilote.
+    // Reproduction forcée (0.30.0) : anneau publié juste après DRIVER_OK,
+    // jamais notifié, rempli à chaque essai, avec et sans KVM.
     check(wait(signal, 0).is_err(), b"(interrupt before any request)");
     // Une demande : un tampon de 64 octets que le périphérique remplit.
     queue.write::<u64>(DESC_AT, physical + BUFFER_AT);

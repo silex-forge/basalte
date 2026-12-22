@@ -6,6 +6,57 @@
 > variables `SILEX_*` et l'archive `silex-<version>-esp.tar.gz`, devenues
 > `basalte-*`, `BASALTE_*` et `basalte-<version>-esp.tar.gz`.
 
+## 0.30.0 — 2026-12-22 · « Un appel qui n'attend pas sans fin »
+
+Demande de l'audit de l'assemblage : un service bloqué (un pilote) gelait
+sans fin son appelant, donc l'arrêt et le bureau.
+
+- **`call` à échéance** : `call` accepte `DEADLINE` dans `info` (refusé
+  avant, `InvalidArgument`), échéance absolue en ns monotones lue à
+  l'octet 280 du tampon, comme `reply_receive`. Elle couvre tout l'appel :
+  en file, l'appelant en sort avec `TimedOut` et son appel n'est jamais
+  livré ; livré, il en sort de même, et la réponse tardive du serveur
+  rend `BadState`, comme pour un appelant mort — le serveur continue de
+  servir, rien d'autre ne change pour lui. Une réponse à temps retire
+  l'échéance.
+- Noyau : `Blocker::call` et `Blocker::reply` portent le battement de
+  l'échéance ; la réception d'un appel en file le réinscrit dans la roue
+  quand l'appelant passe à l'attente de la réponse ; `leave_reply_wait`
+  retire le fil de la roue (mort de l'appelant pendant l'attente).
+- **Chemin rapide** : sans `DEADLINE`, un test de bit de plus et rien
+  d'autre ; banc `ipc-bench` sous KVM : aller-retour de 3 076 ns avant, 3 035 ns
+  après (médianes de cinq passes alternées).
+- `basalte_sys::call_until(tampon, ep, info, mots, échéance)` ;
+  `BUFFER_DEADLINE` et `INFO_DEADLINE` réexportés.
+- Tests (qui échouaient tous avant) : appel en file échu, appel échu en
+  attente de la réponse et réponse tardive refusée, échéance qui survit au
+  passage de la file à l'attente de la réponse, réponse à temps qui
+  retire l'échéance, appelant à échéance tué ; l'essai aléatoire des
+  messages fait un appel sur trois à échéance (2 120 appels à échéance,
+  1 294 sortis par elle, sur 96 graines). Sous Miri, sa graine (14014)
+  n'atteignait plus que cinq `PeerClosed` sur les six exigés : quatre de
+  ses appels sortent désormais à l'échéance avant d'être congédiés,
+  invariants intacts ; elle est gardée comme cas de régression, avec une
+  seconde graine (66263, choisie parmi 120 000) qui tient tous les
+  critères, dont les deux nouveaux ; comptes exigés sur la somme.
+- **Scénarios `call-deadline` et `call-deadline-smp4`** : un client
+  appelle un serveur lent par `call_until` : servi à temps ; gardé une
+  seconde par le serveur, sorti à 100 ms (109 ms mesurés) ; en file
+  pendant que le serveur ne reçoit plus, sorti à 50 ms, jamais livré ;
+  réponse tardive refusée, serveur toujours là. Mutation vue rouge :
+  appel en file inscrit sans échéance. 118 scénarios.
+- **`virtio-probe`, cause prouvée** (correction de la cause « probable »
+  de 0.29.0) : ce n'est pas une demande du microprogramme. Au passage à
+  `DRIVER_OK`, QEMU se notifie lui-même la file (trace
+  `virtio_queue_notify` sans écriture du pilote), de façon asynchrone ; si
+  ce coup arrive après la publication de l'anneau, le tampon est rempli et
+  l'interruption part avant la notification du pilote. Reproduction
+  forcée : anneau publié juste après `DRIVER_OK` et jamais notifié, rempli
+  avec interruption à chaque essai (deux sous KVM, trois sans). La
+  correction de 0.29.0 (vérifier avant de publier) tient ; commentaire de
+  la sonde corrigé.
+- Manuel (référence, développement, administration) et README à jour.
+
 ## 0.29.0 — 2026-12-22 · « Une entrée de l'image »
 
 Demande de l'audit de l'assemblage (`docs/audit/2026-12-19-assemblage.md`
