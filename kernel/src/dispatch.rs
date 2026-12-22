@@ -334,7 +334,7 @@ fn finish(exit: Exit) -> ! {
 /// (interruption reçue pendant le repos du cœur ou dans la fenêtre entre
 /// deux tours).
 fn serve_interrupts(k: &mut Kernel<KernelMachine>) {
-    for (word, mut bits) in trap::SERVED.take().into_iter().enumerate() {
+    for (word, mut bits) in trap::SERVED.take(&trap::GATES).into_iter().enumerate() {
         while bits != 0 {
             let v = (word * 64) as u32 + bits.trailing_zeros();
             bits &= bits - 1;

@@ -467,17 +467,20 @@ fn gates_follow_their_transitions_vector_by_vector() {
     assert_eq!(gates.fire(7), Fired::Stray);
     gates.reset(7);
     gates.reset(255);
-    assert_eq!(gates.fire(7), Fired::Signal);
+    let first = gates.generation(7);
+    assert_eq!(gates.fire(7), Fired::Signal(first));
     assert_eq!(gates.fire(7), Fired::Held);
     assert_eq!(gates.fire(7), Fired::Held);
     // Un autre vecteur ne voit rien de celui-ci.
-    assert_eq!(gates.fire(255), Fired::Signal);
+    assert_eq!(gates.fire(255), Fired::Signal(gates.generation(255)));
     assert!(gates.ack(7));
     assert!(!gates.ack(7));
-    assert_eq!(gates.fire(7), Fired::Signal);
-    // Une porte remise à neuf (vecteur repris par un autre objet) est armée.
+    assert_eq!(gates.fire(7), Fired::Signal(first));
+    // Une porte remise à neuf (vecteur repris par un autre objet) est
+    // armée, d'une génération nouvelle (D2).
     gates.reset(7);
-    assert_eq!(gates.fire(7), Fired::Signal);
+    assert!(gates.generation(7) > first);
+    assert_eq!(gates.fire(7), Fired::Signal(gates.generation(7)));
     // Vecteur rendu à la réserve : de nouveau parasite, même en attente.
     assert_eq!(gates.fire(7), Fired::Held);
     gates.free(7);
@@ -488,13 +491,46 @@ fn gates_follow_their_transitions_vector_by_vector() {
 
 #[test]
 fn served_vectors_are_taken_once_each() {
-    let served = Served::new();
-    assert_eq!(served.take(), [0; 4]);
+    let (gates, served) = (Gates::new(), Served::new());
+    assert_eq!(served.take(&gates), [0; 4]);
     for v in [0, 63, 64, 200, 255, 64] {
-        served.mark(v);
+        gates.reset(v);
     }
-    assert_eq!(served.take(), [1 | 1 << 63, 1, 0, 1 << 8 | 1 << 63]);
-    assert_eq!(served.take(), [0; 4]);
+    for v in [0, 63, 64, 200, 255, 64] {
+        served.mark(v, gates.generation(v));
+    }
+    assert_eq!(served.take(&gates), [1 | 1 << 63, 1, 0, 1 << 8 | 1 << 63]);
+    assert_eq!(served.take(&gates), [0; 4]);
+}
+
+/// D2 (audit 0.28.0) : entre la porte et la marque d'un gestionnaire, un
+/// autre cœur ferme l'`Interrupt` et un troisième lie le même vecteur ;
+/// la marque tardive de l'ancienne liaison n'atteint pas la nouvelle. Une
+/// interruption de la nouvelle liaison passe, même si la marque ancienne
+/// arrive après la sienne.
+#[test]
+fn a_signal_of_the_old_binding_never_reaches_the_new_one() {
+    let (gates, served) = (Gates::new(), Served::new());
+    gates.reset(9);
+    let Fired::Signal(old) = gates.fire(9) else {
+        panic!("armed gate did not signal")
+    };
+    gates.free(9);
+    served.discard(9);
+    gates.reset(9);
+    served.mark(9, old);
+    assert_eq!(served.take(&gates), [0; 4], "old signal delivered");
+    let Fired::Signal(new) = gates.fire(9) else {
+        panic!("rebound gate did not signal")
+    };
+    assert!(new > old);
+    served.mark(9, new);
+    served.mark(9, old);
+    assert_eq!(served.take(&gates), [1 << 9, 0, 0, 0], "new signal lost");
+    // Fermé sans être lié de nouveau : rien n'est livré.
+    gates.free(9);
+    served.mark(9, new);
+    assert_eq!(served.take(&gates), [0; 4]);
 }
 
 /// M3 : un tampon neuf n'accepte aucune poignée ; au-delà de 4, 4.

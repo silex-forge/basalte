@@ -279,11 +279,30 @@ impl<M: Machine> Kernel<M> {
         let id = if self.mem_kind(m) == Kind::Lent {
             self.attach_lent(m, device)?
         } else {
+            // Tables du domaine débitées au compte qui paie la mémoire
+            // (0.33.0, audit B3), rendues à la sortie de la dernière page.
+            let owner = self.r(m + OWNER);
             let (base, pages) = (self.r(m + M_BASE), self.r(m + M_PAGES));
-            self.machine.dma_attach(device, base, pages, writable)?
+            let budget = self.account_of(owner).free();
+            let (id, taken) = self
+                .machine
+                .dma_attach(device, base, pages, writable, owner, budget);
+            self.charge_tables(owner, taken);
+            id?
         };
         self.w(m + M_ATTACHED, id);
         Ok(())
+    }
+
+    /// Débite à `owner` les `taken` tables de l'IOMMU prises pour lui ; la
+    /// machine n'en prend jamais plus que la place de son compte.
+    fn charge_tables(&mut self, owner: u64, taken: u64) {
+        if taken > 0 {
+            let mut a = self.account_of(owner);
+            a.charge(taken)
+                .expect("memory: IOMMU tables beyond the budget given");
+            self.set_account(owner, a);
+        }
     }
 
     /// Attache l'épingle `pin` à la fonction `device`, par lots d'au plus
@@ -293,15 +312,18 @@ impl<M: Machine> Kernel<M> {
     fn attach_lent(&mut self, pin: u64, device: u64) -> Result<u64, Error> {
         let writable = self.flags(pin) & FLAG_LENT_WRITABLE != 0;
         let pages = self.r(pin + M_PAGES);
+        let owner = self.r(pin + OWNER);
         let mut id = 0;
         let mut done = 0;
         while done < pages {
             let mut batch = [0; PIN_BATCH];
             let count = self.lent_batch(pin, done, &mut batch)?;
-            match self
-                .machine
-                .dma_attach_frames(device, &batch[..count], writable)
-            {
+            let budget = self.account_of(owner).free();
+            let (got, taken) =
+                self.machine
+                    .dma_attach_frames(device, &batch[..count], writable, owner, budget);
+            self.charge_tables(owner, taken);
+            match got {
                 Ok(got) => id = got,
                 Err(e) => {
                     self.detach_lent(pin, id, done);
@@ -314,11 +336,13 @@ impl<M: Machine> Kernel<M> {
     }
 
     /// Retire de la fonction `id` les `count` premières pages de `pin`,
-    /// par lots.
+    /// par lots ; les tables rendues sont remboursées au compte qui paie
+    /// l'épingle.
     fn detach_lent(&mut self, pin: u64, id: u64, count: u64) {
         if id == 0 {
             return;
         }
+        let owner = self.r(pin + OWNER);
         let mut done = 0;
         while done < count {
             let mut batch = [0; PIN_BATCH];
@@ -326,8 +350,16 @@ impl<M: Machine> Kernel<M> {
                 return;
             };
             let got = got.min((count - done) as usize);
-            self.machine.dma_detach_frames(id, &batch[..got]);
+            let freed = self.machine.dma_detach_frames(id, &batch[..got]);
+            self.refund_tables(owner, freed);
             done += got as u64;
+        }
+    }
+
+    /// Rembourse à `owner` les `freed` tables de l'IOMMU rendues.
+    fn refund_tables(&mut self, owner: u64, freed: u64) {
+        if freed > 0 {
+            self.refund(owner, freed);
         }
     }
 
@@ -599,7 +631,8 @@ impl<M: Machine> Kernel<M> {
                 let id = self.r(obj + M_ATTACHED);
                 if id != 0 {
                     let (base, pages) = (self.r(obj + M_BASE), self.r(obj + M_PAGES));
-                    self.machine.dma_detach(id, base, pages);
+                    let freed = self.machine.dma_detach(id, base, pages);
+                    self.refund_tables(self.r(obj + OWNER), freed);
                 }
             }
             Kind::Pinned => {
@@ -609,7 +642,8 @@ impl<M: Machine> Kernel<M> {
                 let (base, pages) = (self.r(obj + M_BASE), self.r(obj + M_PAGES));
                 let id = self.r(obj + M_ATTACHED);
                 if id != 0 {
-                    self.machine.dma_detach(id, base, pages);
+                    let freed = self.machine.dma_detach(id, base, pages);
+                    self.refund_tables(self.r(obj + OWNER), freed);
                 }
                 self.machine.free_block(base, pages.trailing_zeros());
                 let owner = self.r(obj + OWNER);

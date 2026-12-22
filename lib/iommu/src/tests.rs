@@ -325,3 +325,33 @@ fn a_read_only_page_is_opened_for_reading_only() {
     }
     assert_eq!(t.read(table + index(0x5000, 1) * 8), 0x9000 | 1);
 }
+
+/// Audit 0.28.0, B3 : la fin d'un domaine rend toutes ses tables, racine
+/// comprise, et seulement elles (jamais une page ouverte au
+/// périphérique) ; rend leur nombre.
+#[test]
+fn freeing_a_domain_gives_back_every_table_and_no_mapped_page() {
+    for levels in [3, 4] {
+        let mut t = sim(32);
+        let root = t.alloc_frame().unwrap();
+        for (iova, phys) in [
+            (0x1234_5000, 0x7777_7000),
+            (0x1234_6000, 0x7777_8000),
+            (0x4000_0000, 0x7777_9000),
+            (0x40_0000_0000, 0x7777_a000),
+        ] {
+            if levels == 3 && iova >= 1 << 39 {
+                continue;
+            }
+            map(&mut t, root, levels, iova, phys, true).unwrap();
+        }
+        let taken = 32 - t.machine.free_frames() as u64;
+        assert_eq!(free_tables(&mut t, root, levels), taken, "{levels} niveaux");
+        assert_eq!(t.machine.free_frames(), 32, "{levels} niveaux");
+    }
+    // Un domaine vide : sa racine seule.
+    let mut t = sim(4);
+    let root = t.alloc_frame().unwrap();
+    assert_eq!(free_tables(&mut t, root, 4), 1);
+    assert_eq!(t.machine.free_frames(), 4);
+}

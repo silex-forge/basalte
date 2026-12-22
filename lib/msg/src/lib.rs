@@ -412,35 +412,64 @@ pub const GATE_PENDING: u64 = 2;
 /// conception 6.3).
 pub const GATE_FREE: u64 = 3;
 
+/// Le mot d'une porte porte l'état dans ses deux bits bas et, au-dessus,
+/// la génération de la liaison (0.33.0, audit D2) : chaque fin
+/// ([`Gates::free`]) et chaque liaison ([`Gates::reset`]) la font croître.
+const GATE_STATE: u64 = 3;
+
+/// État d'un mot de porte (`GATE_ARMED` à `GATE_FREE`).
+pub const fn gate_state(word: u64) -> u64 {
+    word & GATE_STATE
+}
+
+/// Génération d'un mot de porte.
+pub const fn gate_generation(word: u64) -> u64 {
+    word >> 2
+}
+
+/// Mot d'une porte rendue à la réserve : libre, génération suivante.
+pub const fn gate_freed(word: u64) -> u64 {
+    (gate_generation(word) + 1) << 2 | GATE_FREE
+}
+
+/// Mot d'une porte liée à un objet neuf : armée, génération suivante.
+pub const fn gate_rebound(word: u64) -> u64 {
+    (gate_generation(word) + 1) << 2 | GATE_ARMED
+}
+
 /// Ce que le gestionnaire fait d'une interruption reçue ([`Gates::fire`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Fired {
-    /// Porte armée : à signaler (réveil différé).
-    Signal,
+    /// Porte armée : à signaler (réveil différé), avec la génération de
+    /// la liaison, à donner à [`Served::mark`].
+    Signal(u64),
     /// Signal déjà fait : retenue jusqu'à l'acquittement.
     Held,
     /// Vecteur libre : interruption parasite, comptée comme telle.
     Stray,
 }
 
-/// Interruption reçue par une porte dans l'état `state` : nouvel état, et
-/// vrai s'il faut signaler.
-pub const fn gate_fire(state: u64) -> (u64, bool) {
-    match state {
+/// Interruption reçue par une porte de mot `word` : nouveau mot (même
+/// génération), et vrai s'il faut signaler.
+pub const fn gate_fire(word: u64) -> (u64, bool) {
+    let (state, signal) = match gate_state(word) {
         GATE_ARMED => (GATE_SIGNALED, true),
         GATE_FREE => (GATE_FREE, false),
         _ => (GATE_PENDING, false),
-    }
+    };
+    (word & !GATE_STATE | state, signal)
 }
 
-/// `interrupt_ack` sur une porte dans l'état `state` : nouvel état, et vrai
-/// s'il faut signaler aussitôt (une interruption attendait).
-pub const fn gate_ack(state: u64) -> (u64, bool) {
-    match state {
+/// `interrupt_ack` sur une porte de mot `word` : nouveau mot (même
+/// génération), et vrai s'il faut signaler aussitôt (une interruption
+/// attendait).
+pub const fn gate_ack(word: u64) -> (u64, bool) {
+    let (state, signal) = match gate_state(word) {
         GATE_PENDING => (GATE_SIGNALED, true),
         GATE_FREE => (GATE_FREE, false),
         _ => (GATE_ARMED, false),
-    }
+    };
+    (word & !GATE_STATE | state, signal)
 }
 
 /// Applique `step` au mot `word` par compare-échange ; rend l'état lu et
@@ -468,10 +497,15 @@ impl Gates {
     /// Interruption du vecteur `v` reçue (gestionnaire).
     pub fn fire(&self, v: u8) -> Fired {
         match gate_update(&self.0[usize::from(v)], gate_fire) {
-            (GATE_FREE, _) => Fired::Stray,
-            (_, true) => Fired::Signal,
+            (word, _) if gate_state(word) == GATE_FREE => Fired::Stray,
+            (word, true) => Fired::Signal(gate_generation(word)),
             (_, false) => Fired::Held,
         }
+    }
+
+    /// Génération de la liaison du vecteur `v`.
+    pub fn generation(&self, v: u8) -> u64 {
+        gate_generation(self.0[usize::from(v)].load(Ordering::Acquire))
     }
 
     /// `interrupt_ack` du vecteur `v` : vrai s'il faut signaler aussitôt.
@@ -481,14 +515,17 @@ impl Gates {
 
     /// Vecteur `v` rendu à la réserve (fin de son `Interrupt`) : ses
     /// interruptions suivantes sont parasites.
+    /// La génération croît : une marque de l'ancienne liaison n'est plus
+    /// livrée ([`Served::take`]).
     pub fn free(&self, v: u8) {
-        self.0[usize::from(v)].store(GATE_FREE, Ordering::Release);
+        gate_update(&self.0[usize::from(v)], |w| (gate_freed(w), false));
     }
 
-    /// Porte du vecteur `v` remise à neuf, armée (liaison à un objet neuf :
-    /// rien de son ancien détenteur ne passe au suivant).
+    /// Porte du vecteur `v` remise à neuf, armée, d'une génération
+    /// nouvelle (liaison à un objet neuf : rien de son ancien détenteur ne
+    /// passe au suivant).
     pub fn reset(&self, v: u8) {
-        self.0[usize::from(v)].store(GATE_ARMED, Ordering::Release);
+        gate_update(&self.0[usize::from(v)], |w| (gate_rebound(w), false));
     }
 }
 
@@ -499,29 +536,56 @@ impl Default for Gates {
 }
 
 /// Masque des vecteurs servis d'un cœur : levés par le gestionnaire, pris
-/// par le réveil différé.
-pub struct Served([AtomicU64; 4]);
+/// par le réveil différé ; avec, par vecteur, la plus grande génération
+/// marquée (0.33.0, audit D2).
+pub struct Served {
+    bits: [AtomicU64; 4],
+    marks: [AtomicU64; 256],
+}
 
 impl Served {
     /// Aucun vecteur servi.
     pub const fn new() -> Self {
-        Self([const { AtomicU64::new(0) }; 4])
+        Self {
+            bits: [const { AtomicU64::new(0) }; 4],
+            marks: [const { AtomicU64::new(0) }; 256],
+        }
     }
 
-    /// Le vecteur `v` est à servir.
-    pub fn mark(&self, v: u8) {
-        self.0[usize::from(v / 64)].fetch_or(1 << (v % 64), Ordering::AcqRel);
+    /// Le vecteur `v` est à servir, signalé par la liaison de génération
+    /// `generation` ([`Fired::Signal`]). La génération est gardée au plus
+    /// grand : la marque tardive d'une liaison ancienne n'efface pas celle
+    /// de la suivante.
+    pub fn mark(&self, v: u8, generation: u64) {
+        self.marks[usize::from(v)].fetch_max(generation, Ordering::AcqRel);
+        self.bits[usize::from(v / 64)].fetch_or(1 << (v % 64), Ordering::AcqRel);
     }
 
     /// Le vecteur n'a plus de destinataire. Une livraison différée de
     /// l'ancienne liaison ne doit pas atteindre la suivante.
     pub fn discard(&self, v: u8) {
-        self.0[usize::from(v / 64)].fetch_and(!(1 << (v % 64)), Ordering::AcqRel);
+        self.bits[usize::from(v / 64)].fetch_and(!(1 << (v % 64)), Ordering::AcqRel);
     }
 
-    /// Les vecteurs à servir, retirés du masque.
-    pub fn take(&self) -> [u64; 4] {
-        self.0.each_ref().map(|w| w.swap(0, Ordering::AcqRel))
+    /// Les vecteurs à servir, retirés du masque : seulement ceux dont la
+    /// marque est de la génération de leur porte. Une marque d'une
+    /// liaison finie entre la porte et la marque (vecteur rendu, peut-être
+    /// lié de nouveau, sur un autre cœur) n'est pas livrée. Appelé sous le
+    /// verrou du noyau, qui seul change les générations.
+    pub fn take(&self, gates: &Gates) -> [u64; 4] {
+        let mut taken = self.bits.each_ref().map(|w| w.swap(0, Ordering::AcqRel));
+        for (word, bits) in taken.iter_mut().enumerate() {
+            let mut rest = *bits;
+            while rest != 0 {
+                let bit = rest.trailing_zeros();
+                rest &= rest - 1;
+                let v = (word * 64) as u8 + bit as u8;
+                if self.marks[usize::from(v)].load(Ordering::Acquire) != gates.generation(v) {
+                    *bits &= !(1 << bit);
+                }
+            }
+        }
+        taken
     }
 }
 

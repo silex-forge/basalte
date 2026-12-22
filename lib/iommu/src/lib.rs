@@ -219,6 +219,24 @@ pub fn unmap(t: &mut impl Tables, root: u64, levels: u8, iova: u64) {
     t.flush(at);
 }
 
+/// Rend toutes les tables du domaine `root` de `levels` niveaux, racine
+/// comprise (0.33.0, audit B3) ; jamais une page ouverte au périphérique.
+/// Rend leur nombre. L'appelant a retiré le domaine de son contexte et
+/// invalidé l'unité avant : plus rien ne lit ces tables.
+pub fn free_tables(t: &mut impl Tables, root: u64, levels: u8) -> u64 {
+    let mut freed = 0;
+    if levels > 1 {
+        for i in 0..512 {
+            let entry = t.read(root + i * 8);
+            if entry & READ_WRITE != 0 {
+                freed += free_tables(t, entry & ADDRESS, levels - 1);
+            }
+        }
+    }
+    t.free_frame(root);
+    freed + 1
+}
+
 /// Traduction de `iova` dans la table `root` : l'adresse physique, si la
 /// page est ouverte.
 pub fn translate(t: &impl PhysMem, root: u64, levels: u8, iova: u64) -> Option<u64> {

@@ -233,12 +233,14 @@ impl Machine for KernelMachine {
         base: u64,
         pages: u64,
         writable: bool,
-    ) -> Result<u64, basalte_abi::Error> {
-        crate::iommu::attach(device, base, pages, writable)
+        owner: u64,
+        budget: u64,
+    ) -> (Result<u64, basalte_abi::Error>, u64) {
+        crate::iommu::attach(device, base, pages, writable, owner, budget)
     }
 
-    fn dma_detach(&mut self, id: u64, base: u64, pages: u64) {
-        crate::iommu::detach(id, base, pages);
+    fn dma_detach(&mut self, id: u64, base: u64, pages: u64) -> u64 {
+        crate::iommu::detach(id, base, pages)
     }
 
     fn dma_attach_frames(
@@ -246,12 +248,14 @@ impl Machine for KernelMachine {
         device: u64,
         frames: &[u64],
         writable: bool,
-    ) -> Result<u64, basalte_abi::Error> {
-        crate::iommu::attach_frames(device, frames, writable)
+        owner: u64,
+        budget: u64,
+    ) -> (Result<u64, basalte_abi::Error>, u64) {
+        crate::iommu::attach_frames(device, frames, writable, owner, budget)
     }
 
-    fn dma_detach_frames(&mut self, id: u64, frames: &[u64]) {
-        crate::iommu::detach_frames(id, frames);
+    fn dma_detach_frames(&mut self, id: u64, frames: &[u64]) -> u64 {
+        crate::iommu::detach_frames(id, frames)
     }
 
     fn interrupts_remapped(&self) -> bool {

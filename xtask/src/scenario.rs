@@ -1023,6 +1023,10 @@ pub const IOMMU_ON: &str =
     "iommu: 1 unit, translation on (4 levels), common domain: DMA arena and 0 reserved ranges";
 /// Ligne du noyau quand l'unité de QEMU remappe aussi les interruptions
 /// (0.21.0).
+/// Fin d'un domaine de l'IOMMU (0.33.0, audit B3) : quatre tables
+/// (quatre niveaux, une page) rendues au compte du pilote.
+pub const IOMMU_RELEASED: &str =
+    "iommu: domain of 00:03.0 released, 4 tables returned to its account";
 pub const IOMMU_REMAPPED: &str = "iommu: interrupts remapped, vectors 33 to 239 only";
 /// Un bloc DMA de 1 024 pages pris hors de l'arène (0.19.0, W2), attaché
 /// à `edu`, qui écrit dans sa dernière page.
@@ -4136,6 +4140,9 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
                             "iommu: blocked write by 00:",
                             "edu: write outside its window blocked, memory unchanged",
                             "edu: still copying into its window after that",
+                            // 0.33.0 (audit B3) : la dernière page sortie,
+                            // les tables du domaine sont rendues.
+                            IOMMU_RELEASED,
                             "edu: write into its closed window blocked",
                             DMA_BLOCK_COPIED,
                             DMA_BLOCK_REFUSED,

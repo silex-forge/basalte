@@ -168,18 +168,29 @@ pub trait Machine: PhysMem + FrameSource + IndexClamp {
     /// IOMMU, rien n'est fait et l'appel réussit.
     /// `writable` faux (une épingle de lecture seule, 0.22.0) : le
     /// périphérique ne fait qu'y lire.
+    ///
+    /// Tables du domaine (0.33.0, audit B3) : un domaine appartient au
+    /// compte `owner` de sa création à la sortie de sa dernière page ; une
+    /// attache pour un autre compte est refusée (`Busy`). Rend aussi les
+    /// tables prises par cet appel, `budget` au plus (au-delà :
+    /// `OutOfMemory`), à débiter à `owner` même en cas d'échec : elles
+    /// restent au domaine jusqu'à sa fin.
     fn dma_attach(
         &mut self,
         device: u64,
         base: u64,
         pages: u64,
         writable: bool,
-    ) -> Result<u64, Error>;
+        owner: u64,
+        budget: u64,
+    ) -> (Result<u64, Error>, u64);
 
     /// Une mémoire attachée par [`Machine::dma_attach`] meurt : ses pages
     /// sortent du domaine de la fonction `id`, invalidations de l'IOMMU
-    /// finies avant le retour (avant que les pages ne resservent).
-    fn dma_detach(&mut self, id: u64, base: u64, pages: u64);
+    /// finies avant le retour (avant que les pages ne resservent). Rend
+    /// les tables rendues, à rembourser au compte du domaine : toutes les
+    /// siennes quand sa dernière page sort, aucune sinon.
+    fn dma_detach(&mut self, id: u64, base: u64, pages: u64) -> u64;
 
     /// Comme [`Machine::dma_attach`], pour des pages éparses (une épingle,
     /// 0.22.0) : toutes ouvertes ou aucune, une seule invalidation pour le
@@ -190,11 +201,14 @@ pub trait Machine: PhysMem + FrameSource + IndexClamp {
         device: u64,
         frames: &[u64],
         writable: bool,
-    ) -> Result<u64, Error>;
+        owner: u64,
+        budget: u64,
+    ) -> (Result<u64, Error>, u64);
 
     /// Retire de la fonction `id` les pages `frames`, une invalidation
-    /// pour le lot, finie avant le retour.
-    fn dma_detach_frames(&mut self, id: u64, frames: &[u64]);
+    /// pour le lot, finie avant le retour ; rend les tables rendues, comme
+    /// [`Machine::dma_detach`].
+    fn dma_detach_frames(&mut self, id: u64, frames: &[u64]) -> u64;
 
     /// Interruptions remappées par l'IOMMU (0.21.0) : un message MSI doit
     /// désigner l'entrée de son vecteur dans la table du noyau, le format

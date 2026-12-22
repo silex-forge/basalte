@@ -6,6 +6,51 @@
 > variables `SILEX_*` et l'archive `silex-<version>-esp.tar.gz`, devenues
 > `basalte-*`, `BASALTE_*` et `basalte-<version>-esp.tar.gz`.
 
+## 0.33.0 — 2026-12-22 · « Comptes rendus »
+
+Les deux dettes basses de l'audit de 0.28.0 (`docs/audit/2026-12-19-abi.md`),
+chacune avec un test qui échoue avant.
+
+- **B3, tables de l'IOMMU débitées et rendues.** Les tables d'un domaine
+  (racine comprise) étaient prises hors de tout compte et gardées jusqu'à
+  l'arrêt. Elles sont débitées au compte qui paie la mémoire attachée
+  (`Machine::dma_attach` et `dma_attach_frames` reçoivent le compte et sa
+  place libre, et rendent les tables prises), `OutOfMemory` sans place,
+  rien d'attaché ni de débité. Le domaine compte ses pages ouvertes : à la
+  sortie de la dernière (`dma_detach`, `dma_detach_frames`, mort d'une
+  fenêtre, d'un bloc ou d'une épingle, échec d'une attache par lots), le
+  contexte de la fonction est retiré, l'unité invalidée, toutes ses
+  tables rendues (`basalte_iommu::free_tables`) et remboursées, son
+  identifiant de domaine resservi. Une fonction dont le domaine est rendu
+  ne revient pas au domaine commun (qui couvre l'arène) : tout accès lui
+  est refusé jusqu'à sa prochaine attache. Un domaine appartient à un
+  seul compte : `Busy` pour une mémoire payée par un autre. Un échec de
+  `domain()` (plage réservée, place) rend sa racine et ses tables.
+  Journal : `iommu: domain of 00:03.0 released, 4 tables returned to its
+  account`, exigée par le scénario `iommu`. Tests :
+  `audit_b3_the_tables_of_a_domain_are_charged_to_the_payer_and_given_back`
+  (`lib/cap`, machine d'essai qui simule une racine et une table par
+  2 Mio) et `freeing_a_domain_gives_back_every_table_and_no_mapped_page`
+  (`lib/iommu`, 3 et 4 niveaux).
+- **D2, génération dans le mot de porte.** Entre `GATES.fire` et
+  `SERVED.mark` sur un cœur, un autre pouvait fermer l'`Interrupt` et
+  lier le même vecteur : la nouvelle notification recevait un signal de
+  trop. Le mot de porte porte maintenant l'état dans ses deux bits bas et
+  une génération au-dessus, accrue par `Gates::free` et `Gates::reset`
+  (`gate_freed`, `gate_rebound`) ; `Fired::Signal(génération)` la donne
+  au gestionnaire, `Served::mark(v, génération)` la garde au plus grand
+  (`fetch_max`, pour qu'une marque tardive de l'ancienne liaison
+  n'efface pas la nouvelle), et `Served::take(&GATES)` ne livre un bit
+  que si sa marque est la génération de la porte. Tests :
+  `a_signal_of_the_old_binding_never_reaches_the_new_one` et le modèle
+  d'entrelacements 3 (`a_rebound_vector_…`, SC et TSO, avec et sans
+  interruption de la nouvelle liaison : 59 à 247 états), qui rejette la
+  variante sans génération (signal ancien livré) et la marque écrite
+  telle quelle (signal nouveau perdu).
+- Documentation : rapport d'audit (B3 et D2 corrigés), README (limites de
+  l'IOMMU), manuel (`memory_attach` : `Busy` et `OutOfMemory` nouveaux,
+  tables au quota ; scénario `iommu`).
+
 ## 0.32.0 — 2026-12-22 · « Ce que fait la machine »
 
 Demande du moniteur système de Jaspe : temps des cœurs, mémoire et liste

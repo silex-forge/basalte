@@ -22,7 +22,7 @@ bureau, réseau) sont décrites dans le dépôt Silex, `docs/design/`. Le
 système démarré reste nommé Silex : menu de démarrage, dossier `\silex\`
 de la partition EFI, bannière du noyau sur le port série.
 
-**État : 0.32.0 — supervision, premiers pilotes, fils sur tous les cœurs, image partagée en lecture seule, DMA confiné par l'IOMMU, blocs DMA à la demande, heure murale réglable, interruptions remappées, pages épinglées, zones de l'affichage dérivables.** Le noyau démarre sous UEFI,
+**État : 0.33.0 — supervision, premiers pilotes, fils sur tous les cœurs, image partagée en lecture seule, DMA confiné par l'IOMMU, blocs DMA à la demande, heure murale réglable, interruptions remappées, pages épinglées, zones de l'affichage dérivables.** Le noyau démarre sous UEFI,
 isole les processus, borne leurs ressources et livre messages, capacités
 et interruptions. Le premier processus, `init`, lit un manifeste compilé,
 lance les services et les surveille. Un service peut tomber puis repartir
@@ -404,6 +404,11 @@ la limite demeure.
   invalidée après un `attach` partiel, relais de faute d'un processus
   mourant, bornes du relais, port 0x92 réservé. Fuzz de l'ABI dans la
   porte (scénario `abi-fuzz`, 4 processeurs, avec et sans KVM).
+  Les deux constats bas laissés ouverts sont corrigés en 0.33.0 : les
+  tables d'un domaine de l'IOMMU sont débitées au compte du pilote et
+  rendues avec sa dernière page (B3), et le signal d'une interruption
+  dont l'`Interrupt` est fermé puis le vecteur lié de nouveau n'atteint
+  plus la nouvelle liaison (D2, génération dans le mot de porte).
 - **32 capacités par service** (0.27.0) : le manifeste en accepte 32 par
   service au lieu de 8 (format binaire version 2, 32 emplacements). La
   borne ne venait que du manifeste et du bloc de départ, pas du noyau :
@@ -527,7 +532,7 @@ boot: mapping memory
 boot: memory map: 119 entries, 6 RAM ranges (limit 256)
 boot: measuring the clock
 boot: leaving the firmware, starting the kernel
-silex 0.32.0
+silex 0.33.0
 kernel: development (debug system calls present)
 start: handoff marks: 7 of 7 visible
 screen: 1280x800, 106 columns by 50 rows, kernel lines until a service maps it (buffer at 0x80000000)
@@ -755,8 +760,10 @@ les pilotes de Quartz et précède le 1.8 dans l'ordre de réalisation. Les ajou
   puis cède l'écran à `init`. L'archive ne contient aucun pilote de clavier.
 - IOMMU (0.18.0) : Intel VT-d seulement (rien sur AMD-Vi), segment PCI 0,
   portées d'un seul pas (un périphérique derrière un pont n'est pas
-  nommé) ; une fonction jamais attachée voit toute l'arène DMA ; jamais
-  essayé sur machine réelle.
+  nommé) ; une fonction jamais attachée voit toute l'arène DMA (une
+  fonction dont le domaine est rendu, depuis 0.33.0, ne voit plus rien) ;
+  un domaine appartient à un seul compte (`Busy` pour une mémoire payée
+  par un autre) ; jamais essayé sur machine réelle.
 - Interruptions remappées (0.21.0) : source non vérifiée (un périphérique
   peut lever le vecteur d'un autre pilote, jamais un vecteur hors de 33 à
   239) ; toutes vers le cœur 0 ; identifiant APIC du cœur 0 sur 8 bits

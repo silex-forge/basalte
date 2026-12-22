@@ -403,3 +403,200 @@ fn sleeping_after_the_lock_is_released_loses_a_wake_up_and_is_rejected() {
         assert!(matches!(err.what, Fault::End(_)), "{memory:?} {err:?}");
     }
 }
+
+// ---- Modèle 3 : vecteur rendu puis lié de nouveau (audit 0.28.0, D2) ----
+
+/// Mots du modèle 3.
+const R_GATE: usize = 0;
+const R_SERVED: usize = 1;
+const R_MARK: usize = 2;
+const R_DELIVERED: usize = 3;
+const R_BOUND: usize = 4;
+/// Porte passée, puis fin, de chaque gestionnaire (fils 0 et 2).
+const R_FIRED: [usize; 3] = [5, 0, 6];
+const R_DONE: [usize; 3] = [7, 0, 8];
+
+/// Variantes du modèle 3.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Rebind {
+    /// Le code du noyau : génération dans le mot de porte, marque gardée
+    /// au plus grand (`fetch_max`), livrée seulement si elle est celle de
+    /// la porte.
+    Kernel,
+    /// Sans génération (avant 0.33.0) : le bit seul est livré.
+    NoGeneration,
+    /// La marque écrite telle quelle : une marque ancienne écrase la
+    /// nouvelle.
+    PlainMark,
+}
+
+/// Le gestionnaire du fil 0 a passé la porte (signal à faire) quand un
+/// autre cœur (fil 1, sous le verrou du noyau) ferme l'`Interrupt` (porte
+/// libre, bit retiré), lie le vecteur à un objet neuf (porte armée),
+/// attend la fin des gestionnaires, puis livre ce qui est marqué. Avec
+/// `fresh`, le périphérique du nouvel objet interrompt aussi (fil 2,
+/// après la liaison) : son signal doit être livré une fois ; sans, rien
+/// ne doit l'être.
+struct Rebound {
+    variant: Rebind,
+    fresh: bool,
+}
+
+impl Model for Rebound {
+    type Local = Local;
+    fn threads(&self) -> usize {
+        3
+    }
+    fn memory(&self) -> Vec<u64> {
+        vec![GATE_ARMED, 0, 0, 0, 0, 0, 0, 0, 0]
+    }
+    fn start(&self, i: usize) -> Local {
+        Local {
+            pc: if i == 2 { 20 } else { 0 },
+            seen: 0,
+            left: 0,
+            bad: false,
+        }
+    }
+    fn op(&self, i: usize, l: &Local) -> Op {
+        let generation = u64::from(l.left);
+        match (i, l.pc) {
+            // Gestionnaires (fils 0 et 2).
+            (2, _) if !self.fresh => Op::Done,
+            (2, 20) => Op::AwaitNonZero(R_BOUND),
+            (0 | 2, 0) => Op::Load(R_GATE),
+            (0 | 2, 1) => Op::Cas(R_GATE, l.seen, gate_fire(l.seen).0),
+            (0 | 2, 2) => Op::Store(R_FIRED[i], 1),
+            (0 | 2, 3) => match self.variant {
+                Rebind::Kernel => Op::Load(R_MARK),
+                Rebind::PlainMark => Op::Store(R_MARK, generation),
+                Rebind::NoGeneration => Op::FetchOr(R_SERVED, 1),
+            },
+            (0 | 2, 4) => Op::Cas(R_MARK, l.seen, l.seen.max(generation)),
+            (0 | 2, 5) => Op::FetchOr(R_SERVED, 1),
+            (0 | 2, 6) => Op::Store(R_DONE[i], 1),
+            // Noyau : fermeture, liaison, livraison.
+            (1, 0) => Op::AwaitNonZero(R_FIRED[0]),
+            (1, 1 | 4) => Op::Load(R_GATE),
+            (1, 2) => Op::Store(R_GATE, gate_freed(l.seen)),
+            (1, 3) => Op::Swap(R_SERVED, 0),
+            (1, 5) => Op::Store(R_GATE, gate_rebound(l.seen)),
+            (1, 6) => Op::Store(R_BOUND, 1),
+            (1, 7) => Op::AwaitNonZero(R_DONE[0]),
+            (1, 8) if self.fresh => Op::AwaitNonZero(R_DONE[2]),
+            (1, 8) => Op::Fence,
+            (1, 9) => Op::Swap(R_SERVED, 0),
+            (1, 10) => Op::Load(R_MARK),
+            (1, 11) => Op::Load(R_GATE),
+            (1, 12) => Op::FetchAdd(R_DELIVERED, 1),
+            _ => Op::Done,
+        }
+    }
+    fn advance(&self, i: usize, l: &mut Local, value: u64) {
+        let kernel = self.variant == Rebind::Kernel;
+        l.pc = match (i, l.pc) {
+            (2, 20) => 0,
+            (0 | 2, 0) => {
+                l.seen = value;
+                1
+            }
+            (0 | 2, 1) if value != l.seen => {
+                l.seen = value;
+                1
+            }
+            (0 | 2, 1) => {
+                // `bad` : pas de signal à faire (porte libre ou retenue).
+                l.bad = !gate_fire(l.seen).1;
+                l.left = gate_generation(l.seen) as u8;
+                2
+            }
+            (0 | 2, 2) if l.bad => 6,
+            (0 | 2, 2) => 3,
+            (0 | 2, 3) if kernel => {
+                l.seen = value;
+                4
+            }
+            (0 | 2, 3) if self.variant == Rebind::PlainMark => 5,
+            (0 | 2, 3) => 6,
+            (0 | 2, 4) if value != l.seen => {
+                l.seen = value;
+                4
+            }
+            (0 | 2, 4) => 5,
+            (1, 1 | 4) => {
+                l.seen = value;
+                l.pc + 1
+            }
+            (1, 9) if value == 0 => 13,
+            (1, 9) if self.variant == Rebind::NoGeneration => 12,
+            (1, 10) => {
+                l.seen = value;
+                11
+            }
+            // Livrée seulement si la marque est la génération de la porte.
+            (1, 11) if gate_generation(value) == l.seen => 12,
+            (1, 11) => 13,
+            (_, pc) => pc + 1,
+        };
+    }
+    fn invariant(&self, _: &[u64], _: &[Local]) -> Result<(), String> {
+        Ok(())
+    }
+    fn may_rest(&self, i: usize, l: &Local) -> bool {
+        (i == 1 && matches!(l.pc, 0 | 7 | 8)) || (i == 2 && l.pc == 20)
+    }
+    fn at_end(&self, m: &[u64], _: &[Local]) -> Result<(), String> {
+        if m[R_DELIVERED] != u64::from(self.fresh) {
+            return Err(format!(
+                "{} signal(s) delivered to the new binding, {} expected: {m:?}",
+                m[R_DELIVERED],
+                u64::from(self.fresh)
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// D2 : la marque tardive de l'ancienne liaison n'est jamais livrée à la
+/// nouvelle ; le signal de la nouvelle l'est une fois, quel que soit
+/// l'ordre des deux marques.
+#[test]
+fn a_rebound_vector_never_delivers_the_old_signal_nor_loses_the_new_one() {
+    for memory in [Memory::Sc, Memory::Tso] {
+        for fresh in [false, true] {
+            let stats = explore(
+                &Rebound {
+                    variant: Rebind::Kernel,
+                    fresh,
+                },
+                memory,
+                LIMIT,
+            )
+            .unwrap_or_else(|f| panic!("{memory:?} fresh {fresh}: {f:?}"));
+            // Nombres figés (sans rapport avec `INTERRUPTS` : une
+            // interruption par gestionnaire, sous Miri aussi).
+            let want = match (memory, fresh) {
+                (Memory::Sc, false) => (59, 2),
+                (Memory::Sc, true) => (144, 2),
+                (Memory::Tso, false) => (110, 2),
+                (Memory::Tso, true) => (247, 2),
+            };
+            expect_stats(stats, want, want);
+        }
+    }
+}
+
+/// Sans génération, le signal ancien atteint la nouvelle liaison ; marque
+/// écrite telle quelle, le signal nouveau peut être perdu.
+#[test]
+fn a_rebound_vector_without_generation_or_with_a_plain_mark_is_rejected() {
+    for memory in [Memory::Sc, Memory::Tso] {
+        for (variant, fresh) in [(Rebind::NoGeneration, false), (Rebind::PlainMark, true)] {
+            let err = explore(&Rebound { variant, fresh }, memory, LIMIT).unwrap_err();
+            assert!(
+                matches!(err.what, Fault::End(_)),
+                "{memory:?} {variant:?} {err:?}"
+            );
+        }
+    }
+}

@@ -217,3 +217,82 @@ fn audit_b1_a_dma_memory_without_write_is_attached_read_only() {
         k.machine.events
     );
 }
+
+/// Audit 0.28.0, constat B3 : les tables du domaine de l'IOMMU étaient
+/// prises hors de tout compte et gardées jusqu'à l'arrêt. Elles sont
+/// débitées au compte qui paie la mémoire attachée (ici : une racine et
+/// une table par plage de 2 Mio, au modèle de la machine d'essai), et
+/// rendues quand la dernière page sort du domaine ; une autre mémoire du
+/// même compte partage le domaine ; un autre compte est refusé (`Busy`)
+/// tant qu'il vit ; sans place au compte, `OutOfMemory`, rien d'attaché
+/// ni de débité.
+#[test]
+fn audit_b3_the_tables_of_a_domain_are_charged_to_the_payer_and_given_back() {
+    let mut k = kernel_with_arena(256);
+    let root = k.root();
+    let (window, device) = setup(&mut k);
+    let arena = u64::from(basalte_abi::INIT_DMA_ARENA);
+    let rw = READ | WRITE | MAP | DMA;
+    let second = k.sys_memory_derive(&root, arena, 12, 1, rw, 0).unwrap();
+    // Un enfant qui paie sa propre fenêtre, avec la même page de
+    // configuration.
+    let child = k.sys_process_create(&root, 64, 1, 0, 0).unwrap();
+    let ca = k.sys_process_grant(&root, child, arena, rw | DUP).unwrap();
+    let shared = k
+        .sys_memory_derive(
+            &root,
+            DEVICE_ROOT,
+            CONFIG / PAGE,
+            1,
+            READ | WRITE | MAP | DUP,
+            0,
+        )
+        .unwrap();
+    let cd = k
+        .sys_process_grant(&root, child, shared, READ | WRITE | MAP)
+        .unwrap();
+    let cp = k.process_of(&root, child).unwrap();
+    let theirs = k.sys_memory_derive(&cp, ca, 30, 1, rw, 0).unwrap();
+    let (mine, before) = (k.account(&root), k.account(&cp));
+
+    k.sys_memory_attach(&root, window, device).unwrap();
+    assert_eq!(k.machine.domain_tables(CONFIG), 2);
+    assert_eq!(k.account(&root).used, mine.used + 2, "tables débitées");
+    // La même plage de 2 Mio : aucune table de plus.
+    k.sys_memory_attach(&root, second, device).unwrap();
+    assert_eq!(k.account(&root).used, mine.used + 2);
+    // Un autre compte : refusé tant que le domaine vit.
+    assert_eq!(k.sys_memory_attach(&cp, theirs, cd), Err(Error::Busy));
+    assert_eq!(k.account(&cp), before);
+    // La première fermée, le domaine vit encore : rien de rendu.
+    k.sys_handle_close(&root, window).unwrap();
+    settle(&mut k);
+    assert_eq!(k.machine.domain_tables(CONFIG), 2);
+    // La dernière fermée : toutes les tables rendues.
+    k.sys_handle_close(&root, second).unwrap();
+    settle(&mut k);
+    assert_eq!(k.machine.domain_tables(CONFIG), 0);
+    assert!(k.account(&root).used <= mine.used, "tables rendues");
+
+    // L'enfant, maintenant seul : son compte paie, ou refuse sans place.
+    let room = k.account(&cp).free();
+    // Une page de plus que les pages demandées : la table de la mémoire.
+    let filler = k.sys_memory_create(&cp, room - 2, 0, 0).unwrap();
+    assert_eq!(k.account(&cp).free(), 1);
+    let full = k.account(&cp);
+    assert_eq!(
+        k.sys_memory_attach(&cp, theirs, cd),
+        Err(Error::OutOfMemory)
+    );
+    assert_eq!(k.account(&cp), full);
+    assert_eq!(k.machine.domain_tables(CONFIG), 0);
+    k.sys_handle_close(&cp, filler).unwrap();
+    settle(&mut k);
+    k.sys_memory_attach(&cp, theirs, cd).unwrap();
+    assert_eq!(k.account(&cp).used, before.used + 2);
+    k.sys_handle_close(&root, child).unwrap();
+    settle(&mut k);
+    assert_eq!(k.machine.domain_tables(CONFIG), 0, "rendues à la mort");
+    k.put(cp);
+    check(&k, &[&root]);
+}

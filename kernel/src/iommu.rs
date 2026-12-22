@@ -166,10 +166,56 @@ impl Unit {
     }
 }
 
+/// Domaine propre d'une fonction confinée (0.33.0, audit B3) : ses
+/// tables sont débitées au compte `owner` et rendues, racine comprise,
+/// quand sa dernière page ouverte sort.
 #[derive(Clone, Copy, Default)]
 struct Domain {
     function: u16,
     root: u64,
+    did: u16,
+    owner: u64,
+    /// Pages ouvertes par `attach` et `attach_frames`, hors plages
+    /// réservées.
+    pages: u64,
+    /// Tables prises (racine comprise), toutes débitées à `owner`.
+    tables: u64,
+}
+
+/// Tables d'un domaine : prises de l'allocateur, `budget` au plus,
+/// comptées pour être débitées au compte du domaine.
+struct Charged {
+    budget: u64,
+    taken: u64,
+}
+
+impl PhysMem for Charged {
+    fn read(&self, addr: u64) -> u64 {
+        KernelTables.read(addr)
+    }
+    fn write(&mut self, addr: u64, value: u64) {
+        KernelTables.write(addr, value);
+    }
+}
+
+impl FrameSource for Charged {
+    fn alloc_frame(&mut self) -> Option<u64> {
+        if self.taken == self.budget {
+            return None;
+        }
+        let frame = KernelTables.alloc_frame()?;
+        self.taken += 1;
+        Some(frame)
+    }
+    fn free_frame(&mut self, frame: u64) {
+        KernelTables.free_frame(frame);
+    }
+}
+
+impl Tables for Charged {
+    fn flush(&mut self, addr: u64) {
+        KernelTables.flush(addr);
+    }
 }
 
 struct State {
@@ -206,6 +252,10 @@ static STATE: SpinLock<State> = SpinLock::new(State {
     domains: [Domain {
         function: 0,
         root: 0,
+        did: 0,
+        owner: 0,
+        pages: 0,
+        tables: 0,
     }; MAX_DOMAINS],
     domain_count: 0,
     interrupt_table: 0,
@@ -435,7 +485,7 @@ fn write_entry(t: &mut KernelTables, at: u64, low: u64, high: u64) {
 /// Ouvre `[start, end)` à l'identique dans la table `root`, en écriture
 /// si `writable` ; en cas d'échec, ce qui a été ouvert est refermé.
 fn map_range(
-    t: &mut KernelTables,
+    t: &mut impl Tables,
     root: u64,
     levels: u8,
     (start, end): (u64, u64),
@@ -455,7 +505,7 @@ fn map_range(
     Ok(())
 }
 
-fn unmap_range(t: &mut KernelTables, root: u64, levels: u8, start: u64, end: u64) {
+fn unmap_range(t: &mut impl Tables, root: u64, levels: u8, start: u64, end: u64) {
     let mut page = start;
     while page < end {
         vtd::unmap(t, root, levels, page);
@@ -478,18 +528,31 @@ impl State {
         self.units[index].as_mut().filter(|u| u.on)
     }
 
-    /// Domaine propre de `function`, créé s'il manque : table du domaine
-    /// avec les plages réservées qui la nomment, contexte de la fonction
-    /// posé dans une table des contextes propre à son bus, cache des
-    /// contextes et TLB de l'unité invalidés.
-    fn domain(&mut self, function: u16) -> Result<Domain, Error> {
-        if let Some(d) = self.domains[..self.domain_count]
+    /// Domaine propre de `function` pour le compte `owner` (son indice),
+    /// créé s'il manque, ses tables prises par `t` : table du domaine avec
+    /// les plages réservées qui la nomment, contexte de la fonction posé
+    /// dans une table des contextes propre à son bus, cache des contextes
+    /// et TLB de l'unité invalidés. Tenu par un autre compte : `Busy`. En
+    /// cas d'échec, rien ne reste pris.
+    fn domain(&mut self, function: u16, owner: u64, t: &mut Charged) -> Result<usize, Error> {
+        if let Some(i) = self.domains[..self.domain_count]
             .iter()
-            .find(|d| d.function == function)
+            .position(|d| d.function == function)
         {
-            return Ok(*d);
+            return match self.domains[i].owner == owner {
+                true => Ok(i),
+                false => Err(Error::Busy),
+            };
         }
-        let did = COMMON_DID + 1 + self.domain_count as u16;
+        // Le plus petit identifiant libre : ceux des domaines rendus
+        // resservent.
+        let did = (COMMON_DID + 1..)
+            .find(|&did| {
+                !self.domains[..self.domain_count]
+                    .iter()
+                    .any(|d| d.did == did)
+            })
+            .ok_or(Error::Exhausted)?;
         let domains = self
             .unit_of(function)
             .ok_or(Error::InvalidArgument)?
@@ -498,7 +561,6 @@ impl State {
         if self.domain_count == MAX_DOMAINS || u32::from(did) >= domains {
             return Err(Error::Exhausted);
         }
-        let t = &mut KernelTables;
         let bus = usize::from(function >> 8);
         let levels = self.levels;
         let root = t.alloc_frame().ok_or(Error::OutOfMemory)?;
@@ -508,29 +570,108 @@ impl State {
             .iter()
             .filter(|r| r.segment == 0 && r.scopes.covers(function))
         {
-            map_range(t, root, levels, (r.start, r.end), true)?;
+            if let Err(e) = map_range(t, root, levels, (r.start, r.end), true) {
+                // Jamais posée : aucune unité n'a lu ces tables.
+                t.taken -= vtd::free_tables(t, root, levels);
+                return Err(e);
+            }
         }
+        let k = &mut KernelTables;
         if self.bus_contexts[bus] == 0 {
-            let own = t.alloc_frame().ok_or(Error::OutOfMemory)?;
+            // Table des contextes du bus : partagée par ses fonctions,
+            // gardée par le noyau (une par bus au plus).
+            let Some(own) = k.alloc_frame() else {
+                t.taken -= vtd::free_tables(t, root, levels);
+                return Err(Error::OutOfMemory);
+            };
             for i in 0..256 {
                 let at = self.common_contexts + i * 16;
-                let (low, high) = (t.read(at), t.read(at + 8));
-                write_entry(t, own + i * 16, low, high);
+                let (low, high) = (k.read(at), k.read(at + 8));
+                write_entry(k, own + i * 16, low, high);
             }
             let (low, high) = vtd::root_entry(own);
-            write_entry(t, self.root_table + bus as u64 * 16, low, high);
+            write_entry(k, self.root_table + bus as u64 * 16, low, high);
             self.bus_contexts[bus] = own;
         }
         let (low, high) = vtd::context_entry(root, levels, did);
         let at = self.bus_contexts[bus] + u64::from(function & 0xFF) * 16;
-        write_entry(t, at, low, high);
+        write_entry(k, at, low, high);
         if let Some(unit) = self.unit_of(function) {
             stuck(unit.invalidate(true));
         }
-        let d = Domain { function, root };
-        self.domains[self.domain_count] = d;
+        let i = self.domain_count;
+        self.domains[i] = Domain {
+            function,
+            root,
+            did,
+            owner,
+            pages: 0,
+            tables: 0,
+        };
         self.domain_count += 1;
-        Ok(d)
+        Ok(i)
+    }
+
+    /// Fin du domaine d'indice `i` : le contexte de la fonction est
+    /// retiré (elle ne revient pas au domaine commun, qui couvre toute
+    /// l'arène : tout accès lui est refusé jusqu'à sa prochaine attache),
+    /// caches de l'unité invalidés, puis toutes ses tables rendues. Rend
+    /// leur nombre, à rembourser à son compte.
+    fn release(&mut self, i: usize) -> u64 {
+        let d = self.domains[i];
+        let k = &mut KernelTables;
+        let bus = usize::from(d.function >> 8);
+        let at = self.bus_contexts[bus] + u64::from(d.function & 0xFF) * 16;
+        write_entry(k, at, 0, 0);
+        if let Some(unit) = self.unit_of(d.function) {
+            stuck(unit.invalidate(true));
+        }
+        let freed = vtd::free_tables(k, d.root, self.levels);
+        assert_eq!(freed, d.tables, "iommu: domain tables miscounted");
+        self.domain_count -= 1;
+        self.domains[i] = self.domains[self.domain_count];
+        freed
+    }
+
+    /// Après une attache de `pages` pages (0 : échec) au domaine `i`, ses
+    /// tables prises par `t` : les tables nettes à débiter. Un domaine
+    /// resté sans page (créé par cet appel, qui a échoué) est rendu
+    /// aussitôt, rien de débité.
+    fn settle(&mut self, i: usize, pages: u64, t: &Charged) -> u64 {
+        let d = &mut self.domains[i];
+        d.pages += pages;
+        d.tables += t.taken;
+        if d.pages == 0 {
+            self.release(i);
+            return 0;
+        }
+        t.taken
+    }
+
+    /// Le domaine de la fonction d'identifiant `id`, s'il existe.
+    fn domain_of(&self, id: u64) -> Option<usize> {
+        let function = u16::try_from(id.checked_sub(1)?).ok()?;
+        self.domains[..self.domain_count]
+            .iter()
+            .position(|d| d.function == function)
+    }
+
+    /// `pages` pages sorties du domaine `i` : ses tables rendues s'il n'en
+    /// a plus (leur nombre), TLB invalidée sinon.
+    fn leave(&mut self, i: usize, pages: u64) -> u64 {
+        let d = &mut self.domains[i];
+        d.pages = d
+            .pages
+            .checked_sub(pages)
+            .expect("iommu: more pages detached than attached");
+        let function = d.function;
+        if d.pages == 0 {
+            return self.release(i);
+        }
+        if let Some(unit) = self.unit_of(function) {
+            stuck(unit.invalidate(false));
+        }
+        0
     }
 }
 
@@ -546,121 +687,162 @@ fn stuck(r: Result<(), Stuck>) {
 /// dont `device` est l'espace de configuration, dans son domaine propre,
 /// en écriture si `writable` (une épingle de lecture seule, 0.22.0 : en
 /// lecture seulement).
-/// Rend l'identifiant de la fonction + 1. `device` hors de l'ECAM du
-/// segment 0 : `InvalidArgument`. Sans traduction pour cette fonction :
-/// rien à faire, succès.
-pub fn attach(device: u64, base: u64, pages: u64, writable: bool) -> Result<u64, Error> {
+/// Rend l'identifiant de la fonction + 1, et les tables prises pour le
+/// compte `owner`, `budget` au plus (0.33.0, audit B3). `device` hors de
+/// l'ECAM du segment 0 : `InvalidArgument`. Sans traduction pour cette
+/// fonction : rien à faire, succès.
+pub fn attach(
+    device: u64,
+    base: u64,
+    pages: u64,
+    writable: bool,
+    owner: u64,
+    budget: u64,
+) -> (Result<u64, Error>, u64) {
     let mut state = STATE.lock();
-    let function = state.function_of(device).ok_or(Error::InvalidArgument)?;
+    let Some(function) = state.function_of(device) else {
+        return (Err(Error::InvalidArgument), 0);
+    };
     let id = u64::from(function) + 1;
     if state.unit_of(function).is_none() {
-        return Ok(id);
+        return (Ok(id), 0);
     }
-    let domain = state.domain(function)?;
-    let t = &mut KernelTables;
-    let end = pages
+    let Some(end) = pages
         .checked_mul(PAGE_SIZE)
         .and_then(|len| base.checked_add(len))
-        .ok_or(Error::InvalidArgument)?;
+    else {
+        return (Err(Error::InvalidArgument), 0);
+    };
+    let t = &mut Charged { budget, taken: 0 };
+    let i = match state.domain(function, owner, t) {
+        Ok(i) => i,
+        Err(e) => return (Err(e), 0),
+    };
     // Invalidé même en cas d'échec (audit 0.28.0, B2) : `map_range` a pu
     // ouvrir puis refermer des pages, dont le périphérique a pu garder la
     // traduction ; sans invalidation, ses trames rendues resteraient
     // atteintes.
-    let mapped = map_range(t, domain.root, state.levels, (base, end), writable);
+    let mapped = map_range(
+        t,
+        state.domains[i].root,
+        state.levels,
+        (base, end),
+        writable,
+    );
     if let Some(unit) = state.unit_of(function) {
         stuck(unit.invalidate(false));
     }
-    mapped.map(|()| id)
+    let opened = if mapped.is_ok() { pages } else { 0 };
+    let taken = state.settle(i, opened, t);
+    (mapped.map(|()| id), taken)
 }
 
 /// Ouvre les pages éparses `frames` (une épingle, 0.22.0) à la seule
 /// fonction dont `device` est la page de configuration : toutes ou aucune,
 /// une invalidation pour le lot. Une trame déjà ouverte à cette fonction :
-/// `Busy`, rien d'ouvert.
-pub fn attach_frames(device: u64, frames: &[u64], writable: bool) -> Result<u64, Error> {
+/// `Busy`, rien d'ouvert. Tables comme [`attach`].
+pub fn attach_frames(
+    device: u64,
+    frames: &[u64],
+    writable: bool,
+    owner: u64,
+    budget: u64,
+) -> (Result<u64, Error>, u64) {
     let mut state = STATE.lock();
-    let function = state.function_of(device).ok_or(Error::InvalidArgument)?;
+    let Some(function) = state.function_of(device) else {
+        return (Err(Error::InvalidArgument), 0);
+    };
     let id = u64::from(function) + 1;
     if state.unit_of(function).is_none() {
-        return Ok(id);
+        return (Ok(id), 0);
     }
-    let domain = state.domain(function)?;
-    let levels = state.levels;
-    let t = &mut KernelTables;
+    let t = &mut Charged { budget, taken: 0 };
+    let i = match state.domain(function, owner, t) {
+        Ok(i) => i,
+        Err(e) => return (Err(e), 0),
+    };
+    let (root, levels) = (state.domains[i].root, state.levels);
+    let mut result = Ok(id);
     if frames
         .iter()
-        .any(|&f| vtd::translate(t, domain.root, levels, f).is_some())
+        .any(|&f| vtd::translate(t, root, levels, f).is_some())
     {
-        return Err(Error::Busy);
-    }
-    for (i, &frame) in frames.iter().enumerate() {
-        if let Err(e) = map_range(t, domain.root, levels, (frame, frame + PAGE_SIZE), writable) {
-            for &done in &frames[..i] {
-                vtd::unmap(t, domain.root, levels, done);
+        result = Err(Error::Busy);
+    } else {
+        for (n, &frame) in frames.iter().enumerate() {
+            if let Err(e) = map_range(t, root, levels, (frame, frame + PAGE_SIZE), writable) {
+                for &done in &frames[..n] {
+                    vtd::unmap(t, root, levels, done);
+                }
+                result = Err(e);
+                break;
             }
-            if let Some(unit) = state.unit_of(function) {
-                stuck(unit.invalidate(false));
-            }
-            return Err(e);
         }
     }
     if let Some(unit) = state.unit_of(function) {
         stuck(unit.invalidate(false));
     }
-    Ok(id)
+    let opened = if result.is_ok() {
+        frames.len() as u64
+    } else {
+        0
+    };
+    let taken = state.settle(i, opened, t);
+    (result, taken)
 }
 
 /// Fin des pages `frames` ouvertes par [`attach_frames`] : retirées du
-/// domaine, une invalidation pour le lot, finie avant le retour.
-pub fn detach_frames(id: u64, frames: &[u64]) {
+/// domaine, une invalidation pour le lot, finie avant le retour. Rend les
+/// tables rendues (toutes celles du domaine s'il n'a plus de page).
+pub fn detach_frames(id: u64, frames: &[u64]) -> u64 {
     let mut state = STATE.lock();
-    let Some(function) = id.checked_sub(1).and_then(|f| u16::try_from(f).ok()) else {
-        return;
+    let Some(i) = state.domain_of(id) else {
+        return 0;
     };
-    let Some(domain) = state.domains[..state.domain_count]
-        .iter()
-        .find(|d| d.function == function)
-        .copied()
-    else {
-        return;
-    };
-    let levels = state.levels;
-    let Some(unit) = state.unit_of(function) else {
-        return;
-    };
+    let (root, levels) = (state.domains[i].root, state.levels);
     for &frame in frames {
-        vtd::unmap(&mut KernelTables, domain.root, levels, frame);
+        vtd::unmap(&mut KernelTables, root, levels, frame);
     }
-    stuck(unit.invalidate(false));
+    let freed = state.leave(i, frames.len() as u64);
+    drop(state);
+    said(id, freed)
+}
+
+/// Écrit au journal la fin du domaine de la fonction `id` quand ses
+/// `freed` tables sont rendues (verrou `STATE` rendu) ; rend `freed`.
+fn said(id: u64, freed: u64) -> u64 {
+    if freed > 0 {
+        let f = id - 1;
+        println!(
+            "iommu: domain of {:02x}:{:02x}.{} released, {freed} tables returned to its account",
+            f >> 8,
+            (f >> 3) & 0x1F,
+            f & 7
+        );
+    }
+    freed
 }
 
 /// Fin d'une mémoire attachée par [`attach`] (identifiant `id`) : ses
 /// pages sortent du domaine de la fonction, TLB de l'unité invalidée
-/// avant le retour (avant que les pages ne resservent).
-pub fn detach(id: u64, base: u64, pages: u64) {
+/// avant le retour (avant que les pages ne resservent). Rend les tables
+/// rendues, comme [`detach_frames`].
+pub fn detach(id: u64, base: u64, pages: u64) -> u64 {
     let mut state = STATE.lock();
-    let Some(function) = id.checked_sub(1).and_then(|f| u16::try_from(f).ok()) else {
-        return;
+    let Some(i) = state.domain_of(id) else {
+        return 0;
     };
-    let Some(domain) = state.domains[..state.domain_count]
-        .iter()
-        .find(|d| d.function == function)
-        .copied()
-    else {
-        return;
-    };
-    let levels = state.levels;
-    let Some(unit) = state.unit_of(function) else {
-        return;
-    };
+    let (root, levels) = (state.domains[i].root, state.levels);
     unmap_range(
         &mut KernelTables,
-        domain.root,
+        root,
         levels,
         base,
         base + pages * PAGE_SIZE,
     );
-    stuck(unit.invalidate(false));
+    let freed = state.leave(i, pages);
+    drop(state);
+    said(id, freed)
 }
 
 /// Relève les fautes de chaque unité et les écrit au journal (cœur 0,

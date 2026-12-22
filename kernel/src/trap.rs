@@ -474,7 +474,7 @@ pub fn check_other_cores(tick: impl FnOnce(), device: impl FnOnce(u8)) {
     unthrottle_all();
     let strays = stray_interrupts();
     device(v);
-    if throttle_of(0).held(v) || stray_interrupts() != strays || SERVED.take() != [0; 4] {
+    if throttle_of(0).held(v) || stray_interrupts() != strays || SERVED.take(&GATES) != [0; 4] {
         panic!("smp: a device interrupt on another core touched cpu 0");
     }
     if apic::read(basalte_apic::reg::TPR) != 0 {
@@ -592,7 +592,7 @@ pub fn check_device_interrupt() {
         if device_interrupts() != before + 1 || apic::in_service(v) {
             panic!("traps: device interrupt not counted and acknowledged");
         }
-        if stray_interrupts() != strays + u64::from(stray) || SERVED.take() != served {
+        if stray_interrupts() != strays + u64::from(stray) || SERVED.take(&GATES) != served {
             panic!("traps: interrupt on a free vector not counted stray");
         }
     };
@@ -716,7 +716,7 @@ fn device_fired(vector: u8) {
     // le suivant.
     apic::hold_line(vector, true);
     match GATES.fire(vector) {
-        basalte_msg::Fired::Signal => SERVED.mark(vector),
+        basalte_msg::Fired::Signal(generation) => SERVED.mark(vector, generation),
         // Relevé sans acquittement : la source est masquée jusqu'à
         // l'acquittement de son pilote (relecture de 0.6.2 à 0.6.9, m5 :
         // sans cela une ligne coincée interrompt à chaque retour vers

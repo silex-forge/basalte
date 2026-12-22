@@ -54,6 +54,80 @@ struct TestMachine {
     /// lots d'attache ou de retrait (0.22.0).
     open: BTreeSet<(u64, u64)>,
     batches: usize,
+    /// Domaines de l'IOMMU par page de configuration (0.33.0, audit B3) :
+    /// compte, pages ouvertes, plages de 2 Mio couvertes. Modèle des
+    /// tables : une racine, plus une table par plage de 2 Mio.
+    domains: BTreeMap<u64, TestDomain>,
+}
+
+#[derive(Debug, Default)]
+struct TestDomain {
+    owner: u64,
+    pages: u64,
+    chunks: BTreeSet<u64>,
+}
+
+impl TestDomain {
+    fn tables(&self) -> u64 {
+        1 + self.chunks.len() as u64
+    }
+}
+
+impl TestMachine {
+    /// Tables tenues par le domaine de `device` (0 : aucun domaine).
+    fn domain_tables(&self, device: u64) -> u64 {
+        self.domains.get(&device).map_or(0, TestDomain::tables)
+    }
+
+    /// Ouvre `pages` pages à `frames` au domaine de `device` pour `owner`,
+    /// `budget` tables au plus : (résultat, tables prises).
+    fn open_pages(
+        &mut self,
+        device: u64,
+        frames: &[(u64, u64)],
+        owner: u64,
+        budget: u64,
+    ) -> (Result<u64, Error>, u64) {
+        let fresh = !self.domains.contains_key(&device);
+        let d = self.domains.entry(device).or_insert_with(|| TestDomain {
+            owner,
+            ..TestDomain::default()
+        });
+        if d.owner != owner {
+            return (Err(Error::Busy), 0);
+        }
+        let new: BTreeSet<u64> = frames
+            .iter()
+            .flat_map(|&(base, pages)| (base >> 21)..=((base + pages * PAGE - 1) >> 21))
+            .filter(|c| !d.chunks.contains(c))
+            .collect();
+        let needed = u64::from(fresh) + new.len() as u64;
+        if needed > budget {
+            if fresh {
+                self.domains.remove(&device);
+            }
+            return (Err(Error::OutOfMemory), 0);
+        }
+        d.chunks.extend(new);
+        d.pages += frames.iter().map(|&(_, p)| p).sum::<u64>();
+        (Ok((device >> 12) + 1), needed)
+    }
+
+    /// Retire `pages` pages du domaine de la fonction `id` : ses tables
+    /// rendues s'il n'en reste aucune.
+    fn close_pages(&mut self, id: u64, pages: u64) -> u64 {
+        let device = (id - 1) << 12;
+        let d = self
+            .domains
+            .get_mut(&device)
+            .expect("detach without domain");
+        d.pages -= pages;
+        if d.pages == 0 {
+            self.domains.remove(&device).map_or(0, |d| d.tables())
+        } else {
+            0
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -211,50 +285,63 @@ impl Machine for TestMachine {
         base: u64,
         pages: u64,
         writable: bool,
-    ) -> Result<u64, Error> {
+        owner: u64,
+        budget: u64,
+    ) -> (Result<u64, Error>, u64) {
         if let Some(e) = self.attach_error {
-            return Err(e);
+            return (Err(e), 0);
         }
-        self.events.push(if writable {
-            Event::Attach(device, base, pages)
-        } else {
-            Event::AttachReadOnly(device, base, pages)
-        });
-        Ok((device >> 12) + 1)
+        let opened = self.open_pages(device, &[(base, pages)], owner, budget);
+        if opened.0.is_ok() {
+            self.events.push(if writable {
+                Event::Attach(device, base, pages)
+            } else {
+                Event::AttachReadOnly(device, base, pages)
+            });
+        }
+        opened
     }
-    fn dma_detach(&mut self, id: u64, base: u64, pages: u64) {
+    fn dma_detach(&mut self, id: u64, base: u64, pages: u64) -> u64 {
         self.events.push(Event::Detach(id, base, pages));
+        self.close_pages(id, pages)
     }
     fn dma_attach_frames(
         &mut self,
         device: u64,
         frames: &[u64],
         writable: bool,
-    ) -> Result<u64, Error> {
+        owner: u64,
+        budget: u64,
+    ) -> (Result<u64, Error>, u64) {
         if let Some(e) = self.attach_error {
-            return Err(e);
+            return (Err(e), 0);
         }
         self.batches += 1;
         if frames.iter().any(|&f| self.open.contains(&(device, f))) {
-            return Err(Error::Busy);
+            return (Err(Error::Busy), 0);
         }
-        for &f in frames {
-            self.open.insert((device, f));
-            self.events.push(if writable {
-                Event::Attach(device, f, 1)
-            } else {
-                Event::AttachReadOnly(device, f, 1)
-            });
+        let pages: Vec<(u64, u64)> = frames.iter().map(|&f| (f, 1)).collect();
+        let opened = self.open_pages(device, &pages, owner, budget);
+        if opened.0.is_ok() {
+            for &f in frames {
+                self.open.insert((device, f));
+                self.events.push(if writable {
+                    Event::Attach(device, f, 1)
+                } else {
+                    Event::AttachReadOnly(device, f, 1)
+                });
+            }
         }
-        Ok((device >> 12) + 1)
+        opened
     }
-    fn dma_detach_frames(&mut self, id: u64, frames: &[u64]) {
+    fn dma_detach_frames(&mut self, id: u64, frames: &[u64]) -> u64 {
         self.batches += 1;
         let device = (id - 1) << 12;
         for &f in frames {
             self.open.remove(&(device, f));
             self.events.push(Event::Detach(id, f, 1));
         }
+        self.close_pages(id, frames.len() as u64)
     }
     fn interrupts_remapped(&self) -> bool {
         self.remapped
@@ -341,6 +428,7 @@ fn reference_machine(sim: SimMachine) -> TestMachine {
         unroutable: None,
         open: BTreeSet::new(),
         batches: 0,
+        domains: BTreeMap::new(),
     }
 }
 
