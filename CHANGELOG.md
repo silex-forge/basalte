@@ -6,6 +6,40 @@
 > variables `SILEX_*` et l'archive `silex-<version>-esp.tar.gz`, devenues
 > `basalte-*`, `BASALTE_*` et `basalte-<version>-esp.tar.gz`.
 
+## 0.30.1 — 2026-12-22 · « Une pile qui ne coûte rien de plus »
+
+La CI de la 0.30.0 a échoué une fois, sans KVM, sur `spawn` :
+`spawner: FAILED (quota not back)`. Cause prouvée, sans lien avec les
+appels à échéance : le compte du lanceur, pas ses enfants.
+
+- **Cause.** La pile d'un processus est projetée à la demande ; son
+  sommet est tiré au hasard à la page près. Une fois sur 448 environ, la
+  plage tampon de messages, garde et pile coupait une frontière de 2 Mio.
+  Quand la pile la passait plus tard (ici pendant un lancement, après la
+  mesure du compte), la faute prenait une table de pages de plus, débitée
+  au processus et gardée jusqu'à sa mort : une page de plus au compte,
+  pour toujours.
+- **Preuves.** Reproduit sans KVM, six machines sur deux cœurs (charge de
+  la CI) : une fois en 366 démarrages, tableau du compte relevé par un
+  noyau d'essai (même slab, mêmes poignées, une table de plus). Puis
+  forcé à coup sûr : sommet posé une page au-dessus d'une frontière de
+  2 Mio, `quota not back` à chaque fois (deux tables sous la pile) ; à
+  deux ou trois pages, jamais. Ni le noyau ni le scénario n'avaient tort
+  sur leur compte : c'est le placement qui était en cause.
+- **Correctif.** `basalte_uspace::init_layout` (placement d'`init` et de
+  tout processus lancé par `basalte_sys::spawn`) tire désormais la plage
+  entière dans une seule page de 2 Mio : 447 places par page de 2 Mio,
+  32 768 pages, toujours à la page près. Une seule table, prise au
+  premier appel du fil ; creuser la pile ne débite plus rien.
+- Essai qui échouait avant :
+  `the_message_buffer_guard_and_stack_never_cross_a_2_mib_boundary`
+  (5 004 tirages, plages toutes distinctes, bornes de la plage).
+- Après le correctif : `spawn` rejoué sans KVM à la même charge,
+  240 démarrages sans échec ; porte complète verte ; suite complète sans
+  KVM (118 scénarios) verte sur le commit final, ce qui comble l'écart
+  signalé pour la 0.30.0.
+- Manuel (développement : placement de la pile) à jour.
+
 ## 0.30.0 — 2026-12-22 · « Un appel qui n'attend pas sans fin »
 
 Demande de l'audit de l'assemblage : un service bloqué (un pilote) gelait

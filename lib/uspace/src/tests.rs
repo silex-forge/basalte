@@ -543,3 +543,33 @@ fn the_pcid_cache_never_lets_a_stale_or_foreign_translation_be_read() {
         );
     }
 }
+
+/// Tampon de messages, garde et pile tiennent dans une seule page de
+/// 2 Mio (0.30.1) : une seule table de pages les couvre, prise dès le
+/// premier appel du fil. Avant, un sommet tiré à moins de 66 pages
+/// au-dessus d'une frontière de 2 Mio coupait la plage en deux, et la
+/// pile qui la passait plus tard débitait au processus une table de plus,
+/// gardée jusqu'à sa mort (scénario `spawn`, « quota not back »).
+#[test]
+fn the_message_buffer_guard_and_stack_never_cross_a_2_mib_boundary() {
+    let big = 2u64 << 20;
+    let draws = (0..5_000u64).chain([u64::MAX / 7, u64::MAX / 3, u64::MAX - 1, u64::MAX]);
+    let mut tops = std::collections::BTreeSet::new();
+    for r in draws {
+        let l = init_layout(0, r, 4096).unwrap();
+        let low = l.messages();
+        assert_eq!(low / big, (l.stack_top - 1) / big, "{r} : {l:?}");
+        assert_eq!(l.stack_top - low, (INIT_STACK_PAGES + 2) * 4096);
+        assert!(low >= 64 * GIB && l.stack_top <= 128 * GIB, "{l:?}");
+        tops.insert(l.stack_top);
+    }
+    // Le hasard garde ses places : chaque tirage voisin en donne une autre.
+    assert_eq!(tops.len(), 5_004);
+    // Places possibles : 447 par page de 2 Mio, 32 768 pages de 2 Mio.
+    let last = init_layout(0, 447 * 32_768 - 1, 4096).unwrap();
+    assert_eq!(last.stack_top, 128 * GIB);
+    assert_eq!(
+        init_layout(0, 447 * 32_768, 4096).unwrap().messages(),
+        64 * GIB
+    );
+}

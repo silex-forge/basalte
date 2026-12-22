@@ -53,7 +53,9 @@ pub struct InitLayout {
     /// Base de l'image, alignée sur 2 Mio, dans `[4 Gio, 64 Gio)`.
     pub base: u64,
     /// Sommet de la pile (aligné sur une page), dans `[64 Gio, 128 Gio)` ;
-    /// la pile fait [`INIT_STACK_PAGES`] pages, une page de garde dessous.
+    /// la pile fait [`INIT_STACK_PAGES`] pages, une page de garde dessous,
+    /// le tampon de messages sous la garde, les trois dans une même page
+    /// de 2 Mio (0.30.1).
     pub stack_top: u64,
 }
 
@@ -75,11 +77,21 @@ pub const fn init_layout(image: u64, stack: u64, span: u64) -> Option<InitLayout
     }
     let image_slots = (IMAGE_RANGE.1 - IMAGE_RANGE.0 - span) / BIG_PAGE + 1;
     let base = IMAGE_RANGE.0 + image % image_slots * BIG_PAGE;
-    // Tampon de messages et page de garde sous la pile.
-    let lowest_top = STACK_RANGE.0 + 2 * PAGE + INIT_STACK_PAGES * PAGE;
-    let stack_slots = (STACK_RANGE.1 - lowest_top) / PAGE + 1;
-    let stack_top = lowest_top + stack % stack_slots * PAGE;
-    Some(InitLayout { base, stack_top })
+    // Tampon de messages et page de garde sous la pile, le tout dans une
+    // seule page de 2 Mio (0.30.1) : une seule table de pages les couvre,
+    // prise dès le premier appel du fil. Sinon la pile, en passant plus
+    // tard une frontière de 2 Mio, débite une table de plus au processus,
+    // gardée jusqu'à sa mort : son compte bouge sans qu'il ait rien
+    // demandé. 447 places par page de 2 Mio, à la page près.
+    let span = (INIT_STACK_PAGES + 2) * PAGE;
+    let per_big = (BIG_PAGE - span) / PAGE + 1;
+    let slots = (STACK_RANGE.1 - STACK_RANGE.0) / BIG_PAGE * per_big;
+    let slot = stack % slots;
+    let low = STACK_RANGE.0 + slot / per_big * BIG_PAGE + slot % per_big * PAGE;
+    Some(InitLayout {
+        base,
+        stack_top: low + span,
+    })
 }
 
 /// Projections d'un processus au plus (au-delà : `Exhausted`).

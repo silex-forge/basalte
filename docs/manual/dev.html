@@ -15,7 +15,7 @@
     <p class="brand">
       <a href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><path class="logo-stone" d="M5 22 10 9.5 20 6.5 26.5 14.5 23.5 25.5 11.5 27.5Z"/><path class="logo-spark" d="M25 1.5l1.3 3.4 3.4 1.3-3.4 1.3L25 10.9l-1.3-3.4-3.4-1.3 3.4-1.3z"/></svg>Basalte</a>
       <span class="sub">Manuel</span>
-      <span class="version">0.30.0</span>
+      <span class="version">0.30.1</span>
     </p>
     <nav class="site-nav" aria-label="Pages du manuel">
       <ul>
@@ -129,7 +129,7 @@
         <p>Le jalon 1.5 (version 0.5.0) donne au noyau ses processus et son ordonnanceur :</p>
         <ul>
           <li>l'<strong>entrée et la sortie de l'anneau 3</strong> (<code>syscall</code>/<code>sysretq</code>, <code>iretq</code> assaini), SMEP, SMAP, UMIP, l'état x87/SSE/AVX par fil, et la copie validée des pointeurs utilisateur (voir <a href="dev.html#entree">Entrée et sortie de l'anneau 3</a>) ;</li>
-          <li>le chargement d'<code>init</code> depuis l'<strong>image de démarrage</strong> (<code>boot.img</code>, <code>basalte-bootimg</code>, <code>basalte-elf</code>), à une adresse tirée au hasard ;</li>
+          <li>le chargement d'<code>init</code> depuis l'<strong>image de démarrage</strong> (<code>boot.img</code>, <code>basalte-bootimg</code>, <code>basalte-elf</code>), à une adresse tirée au hasard ; la pile, sa page de garde et le tampon de messages, eux aussi placés au hasard à la page près, tiennent toujours dans une même page de 2 Mio (<code>basalte_uspace::init_layout</code>, depuis 0.30.1) : une seule table de pages les couvre, prise au premier appel du fil, et la pile qui se creuse ne débite plus rien au compte du processus (avant, une fois sur 448 environ, elle passait une frontière de 2 Mio et le processus payait une table de plus jusqu'à sa mort) ;</li>
           <li>les <strong>fils</strong>, l'<strong>ordonnanceur</strong> à quatre bandes (<code>basalte-sched</code>), la roue des échéances, les <strong>budgets</strong> par groupe, les <strong>notifications</strong> et l'<strong>attente par adresse</strong> ; le <strong>démontage par pas</strong> d'un processus mort ;</li>
           <li>les <strong>pages à la demande</strong> et le <strong>sceau</strong> des mémoires exécutables (alias de la projection physique en lecture seule) ;</li>
           <li>l'<strong>isolation des tables du noyau</strong> (deux vues, PCID) et les protections contre l'<strong>exécution spéculative</strong> (<code>basalte-cpufeat</code>), dont les lignes <samp>cpu: kpti …</samp> et <samp>spec: …</samp> sont expliquées dans le <a href="admin.html#securite">manuel d'administration</a> ;</li>
