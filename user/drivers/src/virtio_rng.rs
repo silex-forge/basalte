@@ -376,6 +376,12 @@ extern "C" fn basalte_main(_: u64) -> ! {
     status(negotiating | STATUS_DRIVER_OK);
     say(b"virtio: queue of 8 ready, msi-x bound\n");
 
+    // Aucune interruption tant qu'aucun tampon n'est offert. Vérifié
+    // avant de publier l'anneau, pas après (0.29.0) : sous TCG, une
+    // demande d'aléa du microprogramme encore en vol (QEMU ne l'annule pas
+    // à la remise à zéro du périphérique) peut remplir le tampon dès sa
+    // publication, avant toute notification ; vu une fois, suite sans KVM.
+    check(wait(signal, 0).is_err(), b"(interrupt before any request)");
     // Une demande : un tampon de 64 octets que le périphérique remplit.
     queue.write::<u64>(DESC_AT, physical + BUFFER_AT);
     queue.write::<u32>(DESC_AT + 8, BUFFER_LEN);
@@ -384,7 +390,6 @@ extern "C" fn basalte_main(_: u64) -> ! {
     core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
     queue.write::<u16>(AVAIL_AT + 2, 1);
     core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
-    check(wait(signal, 0).is_err(), b"(interrupt before any request)");
     notify.write::<u16>(n0, 0);
     check(wait(signal, now() + TIMEOUT) == Ok(1), b"(no interrupt)");
     check(queue.read::<u16>(USED_AT + 2) == 1, b"(used index)");

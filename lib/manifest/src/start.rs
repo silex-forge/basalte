@@ -21,7 +21,9 @@
 //! version 3 que pour un service qui reçoit plus de 8 capacités, et les
 //! services construits avant lisent donc toujours la leur. Chaque entrée : la capacité comme dans le manifeste (genre, cible, 2 octets
 //! nuls, argument `u32`), sa poignée chez le service (`u32`, 0 : déclarée
-//! mais absente de cette machine) et 4 octets nuls. Le service y cherche
+//! mais absente de cette machine) et 4 octets : nuls, sauf pour
+//! `boot-entry:` (0.29.0), où ils disent la longueur exacte de l'entrée en
+//! octets ([`Grant::bytes`]) ; la fenêtre donnée en couvre les pages. Le service y cherche
 //! ses poignées ([`StartBlock::handle`]) au lieu de supposer leur ordre.
 
 use crate::{Cap, MAX_CAPS};
@@ -133,6 +135,9 @@ pub struct Grant {
     /// Poignée chez le service ; `None` : déclarée, mais cette machine ne
     /// l'a pas (pas de tampon d'écran, pas d'arène DMA).
     pub handle: Option<u32>,
+    /// Longueur exacte en octets d'une entrée de l'image donnée par
+    /// `boot-entry:` (0.29.0) ; 0 pour toute autre capacité.
+    pub bytes: u32,
 }
 
 impl Grant {
@@ -141,12 +146,27 @@ impl Grant {
         Self {
             cap,
             handle: Some(handle),
+            bytes: 0,
+        }
+    }
+
+    /// L'entrée de l'image `cap` (`boot-entry:`), de `bytes` octets,
+    /// donnée à la poignée `handle`.
+    pub const fn entry(cap: Cap, handle: u32, bytes: u32) -> Self {
+        Self {
+            cap,
+            handle: Some(handle),
+            bytes,
         }
     }
 
     /// `cap`, déclarée mais absente.
     pub const fn absent(cap: Cap) -> Self {
-        Self { cap, handle: None }
+        Self {
+            cap,
+            handle: None,
+            bytes: 0,
+        }
     }
 
     /// Entrée inutilisée de la table d'un bloc.
@@ -176,7 +196,8 @@ impl StartBlock {
 
     /// Bloc d'un service qui reçoit `grants`, dans cet ordre. `None` pour
     /// une liste impossible : plus de [`MAX_CAPS`] capacités, une poignée
-    /// sous 2, ou la même poignée deux fois.
+    /// sous 2, la même poignée deux fois, ou une longueur sur une autre
+    /// capacité qu'une entrée de l'image.
     pub fn with_grants(
         framebuffer: Option<Geometry>,
         grants: impl IntoIterator<Item = Grant>,
@@ -189,10 +210,16 @@ impl StartBlock {
         block.sound().then_some(block)
     }
 
-    /// Aucune poignée sous 2, aucune en double.
+    /// Aucune poignée sous 2, aucune en double, aucune longueur hors
+    /// d'une entrée de l'image.
     fn sound(&self) -> bool {
         let handles = || self.grants().iter().filter_map(|g| g.handle);
-        handles().all(|h| h >= FIRST_HANDLE)
+        let lengths = self
+            .grants()
+            .iter()
+            .all(|g| g.bytes == 0 || matches!(g.cap, Cap::BootEntry(_)));
+        lengths
+            && handles().all(|h| h >= FIRST_HANDLE)
             && handles()
                 .enumerate()
                 .all(|(i, h)| handles().skip(i + 1).all(|other| other != h))
@@ -214,6 +241,13 @@ impl StartBlock {
     /// est l'indice du serveur).
     pub fn find(&self, wanted: impl Fn(&Cap) -> bool) -> Option<Grant> {
         self.grants().iter().copied().find(|g| wanted(&g.cap))
+    }
+
+    /// L'entrée de l'image `name` déclarée `boot-entry:<name>` : sa
+    /// poignée et sa longueur exacte ; `None` si le manifeste ne la donne
+    /// pas.
+    pub fn entry(&self, name: &str) -> Option<Grant> {
+        self.find(|c| *c == Cap::BootEntry(crate::entry_tag(name)))
     }
 
     /// Écrit le bloc au début de `out` ; rend sa taille. `None` si `out`
@@ -245,6 +279,7 @@ impl StartBlock {
             let at = GRANTS_AT + i * GRANT_BYTES;
             out[at..at + 8].copy_from_slice(&grant.cap.encode());
             out[at + 8..at + 12].copy_from_slice(&grant.handle.unwrap_or(0).to_le_bytes());
+            out[at + 12..at + 16].copy_from_slice(&grant.bytes.to_le_bytes());
         }
         Some(size)
     }
@@ -287,13 +322,15 @@ impl StartBlock {
         for (i, grant) in block.grants[..block.count].iter_mut().enumerate() {
             let at = GRANTS_AT + i * GRANT_BYTES;
             let cap = Cap::decode(&b[at..at + 8]).ok_or(StartError::BadCapabilities)?;
-            if word(at + 12) != 0 {
+            let bytes = word(at + 12);
+            if bytes != 0 && !matches!(cap, Cap::BootEntry(_)) {
                 return Err(StartError::BadCapabilities);
             }
             let handle = word(at + 8);
             *grant = Grant {
                 cap,
                 handle: (handle != 0).then_some(handle),
+                bytes,
             };
         }
         if !block.sound() {

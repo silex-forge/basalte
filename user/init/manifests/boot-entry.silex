@@ -1,0 +1,15 @@
+# Scénario `boot-entry` (0.29.0, demande de l'audit de l'assemblage) :
+# `entry-probe` déclare `boot-entry:firmware` et ne reçoit que les pages
+# de cette entrée, en lecture seule. L'image porte aussi `wifi.conf`, un
+# réseau enregistré avec une phrase de passe d'essai, qu'il ne peut lire
+# d'aucune façon.
+[system]
+reserve = 2M
+
+[entry-probe]
+source = boot:entry-probe
+caps = [boot-entry:firmware]
+quota = 1M
+priority = service
+restart = never
+role = check

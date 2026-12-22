@@ -21,7 +21,7 @@ use std::fmt;
 
 use basalte_boot_info::{BOOT_IMAGE_PATH, KERNEL_PATH};
 use basalte_elf::ElfError;
-use basalte_manifest::{BuildError, MAX_BYTES, Manifest, text};
+use basalte_manifest::{BuildError, Cap, MAX_BYTES, Manifest, text};
 
 #[cfg(test)]
 mod tests;
@@ -123,6 +123,9 @@ pub enum ImageError {
     /// Une entrée de données porte le nom d'un programme, d'une autre
     /// entrée ou du manifeste.
     DuplicateName(String),
+    /// Le service `service` déclare `boot-entry:` (0.29.0) d'une entrée
+    /// absente de l'image, ou dont l'empreinte en désigne plusieurs.
+    BootEntry { service: String, entry: Cap },
 }
 
 impl fmt::Display for ImageError {
@@ -135,6 +138,10 @@ impl fmt::Display for ImageError {
             Self::Manifest(e) => write!(f, "manifeste : {e}"),
             Self::Image(e) => write!(f, "image de démarrage : {e}"),
             Self::DuplicateName(name) => write!(f, "entrée {name} donnée deux fois"),
+            Self::BootEntry { service, .. } => write!(
+                f,
+                "{service} : boot-entry d'une entrée absente de l'image ou ambiguë"
+            ),
         }
     }
 }
@@ -234,7 +241,33 @@ pub fn boot_image_with_data(
     let mut entries = programs.to_vec();
     entries.extend_from_slice(data);
     entries.push((MANIFEST_ENTRY, &table));
+    check_boot_entries(&table, &entries)?;
     pack(&entries)
+}
+
+/// Chaque `boot-entry:` du manifeste compilé `table` désigne une et une
+/// seule des entrées `entries` (0.29.0) : `init` refuserait sinon de la
+/// donner, au démarrage ; la construction le dit avant.
+fn check_boot_entries(table: &[u8], entries: &[(&str, &[u8])]) -> Result<(), ImageError> {
+    let manifest =
+        Manifest::read(table).map_err(|e| ImageError::Manifest(ManifestError::Build(e)))?;
+    for s in manifest.services() {
+        for &cap in s.caps() {
+            if let Cap::BootEntry(tag) = cap {
+                let matching = entries
+                    .iter()
+                    .filter(|(name, _)| basalte_manifest::entry_tag(name) == tag)
+                    .count();
+                if matching != 1 {
+                    return Err(ImageError::BootEntry {
+                        service: s.name().to_string(),
+                        entry: cap,
+                    });
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Chemin relatif (séparateur `/`) sur la partition du chemin UEFI

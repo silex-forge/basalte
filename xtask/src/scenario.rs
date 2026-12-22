@@ -4190,6 +4190,15 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
             "4",
         ),
         driver_scenario(
+            "boot-entry",
+            "une entrée de l'image de démarrage (0.29.0, audit de l'assemblage) : un service qui déclare boot-entry:firmware ne reçoit que les pages de cette entrée, en lecture et projection seules, avec sa longueur exacte au bloc de départ ; la table de l'image et l'entrée wifi.conf (un réseau enregistré avec sa phrase de passe d'essai) lui restent hors d'atteinte : projection et dérivation au-delà de la fenêtre, écriture et copie de la poignée refusées, aucune autre poignée",
+            KernelImage::BootEntry,
+            &[
+                "entry-probe: firmware given alone, READ and MAP, its pages only",
+                "entry-probe: image table, other entries and the rest of the image out of reach",
+            ],
+        ),
+        driver_scenario(
             "many-caps",
             "32 capacités par service (0.27.0, 8 avant) : un service en déclare seize, les retrouve dans son bloc de départ de version 3, aux poignées 2 à 17, et se sert de chacune par son propre appel (réception, journal, tables ACPI et racine des périphériques, bloc DMA, vecteur et ligne, cinq plages de ports, journal du noyau, image, écran, heure)",
             KernelImage::ManyCaps,
@@ -5887,6 +5896,7 @@ mod tests {
                 "heap-probe",
                 "start-caps",
                 "abi-fuzz",
+                "boot-entry",
                 "many-caps",
                 "clock-page",
                 "log-rate",

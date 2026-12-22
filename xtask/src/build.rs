@@ -497,6 +497,18 @@ pub fn shared_fixture() -> Vec<u8> {
         .collect()
 }
 
+/// Entrées de données du scénario `boot-entry` (0.29.0) : `firmware`,
+/// deux pages et 123 octets jamais nuls (`entry_probe.rs`), et
+/// `wifi.conf`, un réseau enregistré avec une phrase de passe d'essai que
+/// la sonde ne doit pas pouvoir lire.
+pub fn boot_entry_fixture() -> [(&'static str, Vec<u8>); 2] {
+    let firmware = (0..2 * 4096 + 123u64)
+        .map(|i| (i % 251) as u8 + 1)
+        .collect();
+    let conf = b"[reseau]\nnom = essai\nphrase = phrase-de-passe-d-essai\n".to_vec();
+    [("firmware", firmware), ("wifi.conf", conf)]
+}
+
 /// `init`, compilé avec les options ordinaires : celui de toutes les
 /// images, et de la commande `image`.
 pub fn build_init(shown: bool) -> io::Result<Vec<u8>> {
@@ -668,6 +680,20 @@ impl KernelImage {
                 ),
                 false,
             ),
+            Self::BootEntry => {
+                let mut built = vec![("init", build_init(false)?)];
+                built.extend(build_programs(
+                    &[("basalte-drivers", "entry-probe", "entry-probe")],
+                    &[],
+                    false,
+                )?);
+                crate::manifest::image_with_data(
+                    &built,
+                    &boot_entry_fixture(),
+                    "boot-entry",
+                    include_str!("../../user/init/manifests/boot-entry.silex"),
+                )
+            }
             Self::SharedImage => {
                 let mut built = vec![("init", build_init(false)?)];
                 built.extend(build_programs(
@@ -979,6 +1005,9 @@ pub enum KernelImage {
     ManyCaps,
     /// Fuzz de l'ABI : `abi-fuzz` et ses enfants (0.28.0).
     AbiFuzz,
+    /// `init`, `entry-probe` et deux entrées de données, `firmware` et
+    /// `wifi.conf` (scénario `boot-entry`, 0.29.0).
+    BootEntry,
     /// `init`, le lanceur `spawner` et son enfant `spawned` (scénario
     /// `spawn`, 0.12.0).
     Spawn,

@@ -135,3 +135,9 @@ name = "iommu-edu"
 path = "src/iommu_edu.rs"
 test = false
 bench = false
+
+[[bin]]
+name = "entry-probe"
+path = "src/entry_probe.rs"
+test = false
+bench = false

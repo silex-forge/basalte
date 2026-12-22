@@ -21,7 +21,7 @@ use basalte_elf::pie::Pie;
 use basalte_manifest::start::{Geometry, Grant, StartBlock, start_block_address};
 use basalte_manifest::{
     Cap, EXIT_DEFINITIVE, MAX_CAPS, MAX_SERVICES, Manifest, Quota, Restart, RestartWindow, Service,
-    StartWord,
+    StartWord, entry_tag,
 };
 use basalte_sys::spawn::{Loader, SCRATCH_STUCK, give, unmap_all};
 use basalte_sys::{
@@ -30,8 +30,8 @@ use basalte_sys::{
     INIT_LOG_ROOT, INIT_SELF, INIT_SMBIOS_TABLES, LOG_LINE_MAX, MAX_MAP_PAGES, PROCESS_DEAD,
     Rights, THREAD_SPEC_VERSION, ThreadSpec, clock_now, cycle_counter, debug_write,
     endpoint_create, handle_close, handle_duplicate, handle_info, hardware_random,
-    interrupt_create_line, ioports_derive, log_create, log_create_rate, log_write, memory_map,
-    notification_create, object_destroy, process_create, process_exit, process_fault,
+    interrupt_create_line, ioports_derive, log_create, log_create_rate, log_write, memory_derive,
+    memory_map, notification_create, object_destroy, process_create, process_exit, process_fault,
     process_grant, process_set_budget, process_start, process_status, thread_create, wait,
 };
 
@@ -441,6 +441,28 @@ impl Init {
         process_exit(EXIT_FAILURE)
     }
 
+    /// Décalage et longueur de l'entrée de l'image dont le nom a
+    /// l'empreinte `tag` (`boot-entry:`, 0.29.0) : une et une seule, non
+    /// vide, de moins de 4 Gio ; sinon refusée.
+    fn boot_entry(&self, tag: u32) -> Result<(u64, u64), Why> {
+        let image = self.boot.as_ref().ok_or(b"boot image".as_slice())?.image();
+        let mut found = None;
+        for k in 0..image.len() {
+            let Some(e) = image.entry(k) else { continue };
+            if entry_tag(e.name) == tag {
+                if found.is_some() {
+                    return Err(b"boot entry ambiguous");
+                }
+                found = Some(e);
+            }
+        }
+        let e = found.ok_or(b"boot entry absent".as_slice())?;
+        if e.len == 0 || e.len > u64::from(u32::MAX) {
+            return Err(b"boot entry size");
+        }
+        Ok((e.offset, e.len))
+    }
+
     /// Processus neuf du service `i`, construit, pas encore démarré ; un échec
     /// ferme sa poignée, ce qui le détruit avec tout ce qui lui a été
     /// débité.
@@ -560,13 +582,24 @@ impl Init {
             };
             result = match got {
                 Ok(at) if at == u64::from(index) => {
-                    grants[n] = if dead[n] == 0 {
-                        Grant::at(cap, index)
-                    } else {
-                        Grant::absent(cap)
+                    // La longueur exacte d'une entrée de l'image (0.29.0)
+                    // : la fenêtre donnée en couvre les pages.
+                    let bytes = match cap {
+                        Cap::BootEntry(tag) => self.boot_entry(tag).map(|(_, b)| b as u32),
+                        _ => Ok(0),
                     };
-                    count = n + 1;
-                    continue;
+                    match bytes {
+                        Ok(bytes) => {
+                            grants[n] = if dead[n] == 0 {
+                                Grant::entry(cap, index, bytes)
+                            } else {
+                                Grant::absent(cap)
+                            };
+                            count = n + 1;
+                            continue;
+                        }
+                        Err(why) => Err(why),
+                    }
                 }
                 Ok(_) => Err(b"capability index".as_slice()),
                 Err(why) => Err(why),
@@ -652,6 +685,24 @@ impl Init {
                 process_grant(child, self.slots[i].endpoint, bits(rights))
                     .map(Some)
                     .map_err(|_| b"grant".as_slice())
+            }
+            Cap::BootEntry(tag) => {
+                // Une seule entrée de l'image (0.29.0) : la fenêtre de ses
+                // pages, en lecture seule, ni redonnée ni transmise. Le
+                // service ne voit ni la table de l'image ni les autres
+                // entrées (le réseau enregistré, sa phrase de passe).
+                let (offset, bytes) = self.boot_entry(tag)?;
+                let h = memory_derive(
+                    BOOT_IMAGE,
+                    offset / PAGE,
+                    bytes.div_ceil(PAGE),
+                    // `DUPLICATE` pour `process_grant` seulement : le
+                    // service reçoit `READ` et `MAP`.
+                    bits(Rights::READ | Rights::MAP | Rights::DUPLICATE),
+                    0,
+                )
+                .map_err(|_| b"boot entry".as_slice())?;
+                give(h, Rights::READ | Rights::MAP)
             }
             Cap::Endpoint(t) => tagged(self.slots[usize::from(t)].endpoint, i as u64),
             Cap::Registry(t, classes) => {

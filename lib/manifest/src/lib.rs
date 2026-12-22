@@ -216,6 +216,29 @@ pub enum Cap {
     /// départ d'indice 13, donnée avec `MANAGE` seul. La lire ne demande
     /// aucune capacité.
     Clock,
+    /// Une seule entrée de l'image de démarrage (0.29.0, demande de
+    /// l'audit de l'assemblage) : `boot-entry:<nom>`. L'argument est
+    /// l'empreinte du nom ([`entry_tag`]) ; `init` dérive de l'image la
+    /// fenêtre des pages de cette entrée, en lecture seule, sans
+    /// `DUPLICATE` ni `TRANSFER`, et en dit la longueur exacte au bloc de
+    /// départ ([`start::Grant::bytes`]). Le service ne voit rien d'autre
+    /// de l'image : ni sa table, ni les autres entrées.
+    BootEntry(u32),
+}
+
+/// Empreinte d'un nom d'entrée de l'image (FNV-1a sur 32 bits), argument
+/// de [`Cap::BootEntry`]. La construction de l'image refuse une entrée
+/// déclarée qui n'y est pas, ou dont l'empreinte en désigne plusieurs ;
+/// `init` refuse de même.
+pub const fn entry_tag(name: &str) -> u32 {
+    let b = name.as_bytes();
+    let mut hash = 0x811C_9DC5u32;
+    let mut i = 0;
+    while i < b.len() {
+        hash = (hash ^ b[i] as u32).wrapping_mul(0x0100_0193);
+        i += 1;
+    }
+    hash
 }
 
 impl Cap {
@@ -226,7 +249,7 @@ impl Cap {
             Self::Dma => 3,
             Self::Framebuffer => 4,
             Self::IrqRoot | Self::Irq(_) => 5,
-            Self::BootImage => 6,
+            Self::BootImage | Self::BootEntry(_) => 6,
             Self::Acpi => 7,
             Self::KernelLog => 8,
             Self::Ports(..) => 9,
@@ -271,6 +294,7 @@ impl Cap {
             Self::Power => (14, 0, 0),
             Self::Smbios => (15, 0, 0),
             Self::Clock => (16, 0, 0),
+            Self::BootEntry(tag) => (BOOT_ENTRY_KIND, 0, tag),
         };
         let mut b = [0; 8];
         b[0] = kind;
@@ -299,6 +323,7 @@ impl Cap {
             14 if plain => Self::Power,
             15 if plain => Self::Smbios,
             16 if plain => Self::Clock,
+            BOOT_ENTRY_KIND if target == 0 && b[2] == 0 && b[3] == 0 => Self::BootEntry(arg),
             _ => return None,
         })
     }
@@ -306,6 +331,8 @@ impl Cap {
 
 /// Genre `log` dans la forme binaire.
 const LOG_KIND: u8 = 13;
+/// Genre `boot-entry:` dans la forme binaire (0.29.0).
+const BOOT_ENTRY_KIND: u8 = 17;
 
 /// Politique de relance.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

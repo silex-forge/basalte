@@ -28,7 +28,8 @@
 //! `endpoint:<service>`, `registry:<classes>` (vers `devmgr`, masque
 //! décimal ou `0x…`), `acpi`, `device-root`, `dma`, `irq-root`,
 //! `framebuffer`, `boot-image`, `kernel-log`, `log`, `power`, `smbios`,
-//! `ports:<premier>+<nombre>`, `irq:<ligne>`. Suffixe `+give` (0.13.0),
+//! `ports:<premier>+<nombre>`, `irq:<ligne>`, `boot-entry:<entrée>`
+//! (0.29.0 : une seule entrée de l'image, par son nom). Suffixe `+give` (0.13.0),
 //! pour `log`, `endpoint:<service>` et (0.17.0) `boot-image` seulement :
 //! capacité transmissible (`init` la donne avec `DUPLICATE`, et l'image
 //! aussi avec `TRANSFER`). Suffixe `+tag` (0.14.0), pour
@@ -308,6 +309,11 @@ fn cap(
         return Ok(Cap::Irq(
             number(irq).and_then(|n| u8::try_from(n).ok()).ok_or(bad)?,
         ));
+    }
+    if let Some(entry) = word.strip_prefix("boot-entry:") {
+        return crate::valid_source(entry)
+            .then(|| Cap::BootEntry(crate::entry_tag(entry)))
+            .ok_or(bad);
     }
     if let Some(name) = word.strip_prefix("endpoint:") {
         return Ok(Cap::Endpoint(index_of(name, line)? as u8));

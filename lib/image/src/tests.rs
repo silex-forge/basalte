@@ -237,3 +237,45 @@ fn a_data_entry_named_like_a_program_or_the_manifest_is_refused() {
         assert_eq!(err, ImageError::DuplicateName(name.to_string()), "{name}");
     }
 }
+
+/// `boot-entry:<nom>` (0.29.0) : la construction vérifie que l'entrée
+/// est dans l'image, et qu'elle seule porte son empreinte.
+#[test]
+fn a_boot_entry_must_name_exactly_one_entry_of_the_image() {
+    let init = pie();
+    let desk = pie();
+    let with = |cap: &str| {
+        DESK.replace(
+            "caps = [framebuffer, ports:0x60+1]",
+            &format!("caps = [framebuffer, ports:0x60+1, {cap}]"),
+        )
+    };
+    let ok = boot_image_with_data(
+        &[("init", &init), ("desk", &desk)],
+        &[("firmware", b"fw"), ("wifi.conf", b"secret")],
+        &with("boot-entry:firmware"),
+    );
+    assert!(ok.is_ok(), "{ok:?}");
+    let err = boot_image_with_data(
+        &[("init", &init), ("desk", &desk)],
+        &[("wifi.conf", b"secret")],
+        &with("boot-entry:firmware"),
+    )
+    .unwrap_err();
+    assert_eq!(
+        err,
+        ImageError::BootEntry {
+            service: "desk".to_string(),
+            entry: Cap::BootEntry(basalte_manifest::entry_tag("firmware")),
+        }
+    );
+    // « liquid » et « costarring » ont la même empreinte FNV-1a : une
+    // entrée ambiguë est refusée aussi.
+    let err = boot_image_with_data(
+        &[("init", &init), ("desk", &desk)],
+        &[("liquid", b"a"), ("costarring", b"b")],
+        &with("boot-entry:liquid"),
+    )
+    .unwrap_err();
+    assert!(matches!(err, ImageError::BootEntry { .. }), "{err:?}");
+}

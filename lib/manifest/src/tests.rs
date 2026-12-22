@@ -1295,7 +1295,7 @@ fn drivers_receive_bounded_ports_and_lines_in_the_declared_order() {
 /// qui en porte n'est pas lu comme la capacité voisine.
 #[test]
 fn a_capability_record_with_stray_bytes_is_refused() {
-    for kind in 1..=16u8 {
+    for kind in 1..=17u8 {
         let mut clean = [0u8; 8];
         clean[0] = kind;
         if kind == 11 {
@@ -1304,12 +1304,13 @@ fn a_capability_record_with_stray_bytes_is_refused() {
         }
         assert!(Cap::decode(&clean).is_some(), "genre {kind}");
         // Octets permis : la cible (1) des genres 2, 3 et 12, l'argument
-        // (4 à 7) des genres 3 et 11.
+        // (4 à 7) des genres 3, 11 et 17 (0.29.0, l'empreinte d'une
+        // entrée).
         for at in 1..8 {
             let allowed = match kind {
                 2 | 12 => at == 1,
                 3 => at == 1 || at >= 4,
-                11 => at >= 4,
+                11 | 17 => at >= 4,
                 _ => false,
             };
             let mut b = clean;
@@ -1322,7 +1323,7 @@ fn a_capability_record_with_stray_bytes_is_refused() {
         }
     }
     assert_eq!(Cap::decode(&[0; 8]), None);
-    assert_eq!(Cap::decode(&[17, 0, 0, 0, 0, 0, 0, 0]), None);
+    assert_eq!(Cap::decode(&[18, 0, 0, 0, 0, 0, 0, 0]), None);
 }
 
 #[test]
@@ -1450,4 +1451,98 @@ fn a_dependency_named_twice_or_on_a_later_section_is_kept() {
     };
     assert!(w.allow(policy, 0));
     assert!(!w.is_empty());
+}
+
+/// `boot-entry:<nom>` (0.29.0) : une seule entrée de l'image, désignée
+/// par l'empreinte de son nom ; elle survit à la forme binaire, demande
+/// la capacité de départ de l'image (6), n'est jamais transmissible ni
+/// donnée à une application, et deux fois la même entrée est refusée.
+#[test]
+fn a_boot_entry_is_declared_by_name() {
+    let text = BOOT.replace(
+        "caps = [endpoint:pong]",
+        "caps = [boot-entry:firmware, boot-entry:other, endpoint:pong]",
+    );
+    let m = build(&text).unwrap();
+    let ping = m.services().iter().find(|s| s.name() == "ping").unwrap();
+    let firmware = Cap::BootEntry(entry_tag("firmware"));
+    assert_eq!(ping.caps()[0], firmware);
+    assert_ne!(ping.caps()[0], ping.caps()[1]);
+    assert_eq!(firmware.start_index(), Some(6));
+    assert!(!firmware.transmissible());
+    assert!(firmware.privileged());
+    let mut b = [0u8; MAX_BYTES];
+    let n = m.write(&mut b).unwrap();
+    assert_eq!(Manifest::read(&b[..n]), Ok(m));
+    assert_eq!(m.start_caps_needed(u64::MAX) & 1 << 6, 1 << 6);
+
+    for bad in [
+        "boot-entry:firmware+give",
+        "boot-entry:",
+        "boot-entry:nom-beaucoup-trop-long-pour-une-entree-de-l-image",
+    ] {
+        let text = BOOT.replace("caps = [endpoint:pong]", &format!("caps = [{bad}]"));
+        assert!(
+            matches!(build(&text), Err(BuildError::BadValue { .. })),
+            "{bad}"
+        );
+    }
+    let twice = BOOT.replace(
+        "caps = [endpoint:pong]",
+        "caps = [boot-entry:firmware, boot-entry:firmware]",
+    );
+    assert!(matches!(build(&twice), Err(BuildError::TooManyCaps { .. })));
+}
+
+/// L'empreinte d'un nom d'entrée est FNV-1a sur 32 bits : fixée, pour
+/// qu'un manifeste construit hors de ce dépôt désigne la même entrée.
+#[test]
+fn the_entry_tag_is_fnv1a_32() {
+    assert_eq!(entry_tag(""), 0x811C_9DC5);
+    assert_eq!(entry_tag("a"), 0xE40C_292C);
+    assert_eq!(entry_tag("foobar"), 0xBF9C_F968);
+}
+
+/// Un enregistrement binaire de genre 17 non canonique (cible ou octets
+/// réservés non nuls) est refusé.
+#[test]
+fn a_boot_entry_record_is_read_strictly() {
+    let mut b = Cap::BootEntry(7).encode();
+    assert_eq!(Cap::decode(&b), Some(Cap::BootEntry(7)));
+    b[1] = 1;
+    assert_eq!(Cap::decode(&b), None);
+    let mut b = Cap::BootEntry(7).encode();
+    b[3] = 1;
+    assert_eq!(Cap::decode(&b), None);
+}
+
+mod start_entry {
+    use crate::start::{Grant, START_BYTES, StartBlock, StartError};
+    use crate::{Cap, entry_tag};
+
+    /// Le bloc de départ porte la longueur exacte d'une entrée donnée
+    /// (`Grant::bytes`) ; `StartBlock::entry` la retrouve par son nom.
+    /// Une longueur sur une autre capacité est refusée.
+    #[test]
+    fn the_start_block_carries_the_length_of_an_entry() {
+        let firmware = Cap::BootEntry(entry_tag("firmware"));
+        let block = StartBlock::with_grants(
+            None,
+            [Grant::at(Cap::Log, 2), Grant::entry(firmware, 3, 12_345)],
+        )
+        .unwrap();
+        let mut b = [0u8; START_BYTES];
+        let n = block.write(&mut b).unwrap();
+        let read = StartBlock::read(&b[..n]).unwrap();
+        assert_eq!(read, block);
+        let g = read.entry("firmware").unwrap();
+        assert_eq!((g.handle, g.bytes), (Some(3), 12_345));
+        assert_eq!(read.entry("other"), None);
+        assert_eq!(read.grants()[0].bytes, 0);
+
+        // Une longueur sur le journal : bloc faux.
+        let at = 40 + 12;
+        b[at..at + 4].copy_from_slice(&1u32.to_le_bytes());
+        assert_eq!(StartBlock::read(&b[..n]), Err(StartError::BadCapabilities));
+    }
 }

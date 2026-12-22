@@ -21,7 +21,7 @@
 pub use basalte_manifest::start::{
     Geometry, Grant, START_BYTES, StartBlock, StartError, start_block_address,
 };
-pub use basalte_manifest::{Cap, StartWord};
+pub use basalte_manifest::{Cap, StartWord, entry_tag};
 
 /// Bloc de départ du service, relu et validé.
 ///

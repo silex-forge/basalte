@@ -6,6 +6,51 @@
 > variables `SILEX_*` et l'archive `silex-<version>-esp.tar.gz`, devenues
 > `basalte-*`, `BASALTE_*` et `basalte-<version>-esp.tar.gz`.
 
+## 0.29.0 — 2026-12-22 · « Une entrée de l'image »
+
+Demande de l'audit de l'assemblage (`docs/audit/2026-12-19-assemblage.md`
+du dépôt os) : `boot-image` donne toute l'image de démarrage, si bien que
+le pilote Wi-Fi, qui n'a besoin que de son micrologiciel, pouvait lire
+aussi le réseau enregistré avec sa phrase de passe quand la clé en porte
+un.
+
+- **`boot-entry:<entrée>`** au manifeste : `init` dérive de l'image la
+  fenêtre des seules pages de l'entrée nommée et la donne avec `READ` et
+  `MAP`, sans `DUPLICATE` ni `TRANSFER` ; ni la table de l'image ni les
+  autres entrées ne sont visibles. Refusée à la bande `app`, jamais
+  `+give`. Une capacité par entrée.
+- **Désignation** : `Cap::BootEntry(empreinte)`, genre 17 de la forme
+  binaire, l'argument étant l'empreinte FNV-1a sur 32 bits du nom
+  (`basalte_manifest::entry_tag`) ; formats du manifeste et du bloc de
+  départ inchangés pour tout manifeste qui ne la déclare pas.
+- **Longueur exacte** au bloc de départ : `start::Grant::bytes` (les
+  4 derniers octets d'une entrée du bloc, nuls pour toute autre
+  capacité, refusés sinon), `StartBlock::entry(nom)`, `Grant::entry`.
+- **Vérifiée à la construction** : `basalte-image` (donc `cargo xtask
+  image`) refuse une `boot-entry:` dont l'entrée manque à l'image ou dont
+  l'empreinte en désigne plusieurs ; `init` refuse de même au lancement
+  (`boot entry absent`, `ambiguous`, `size`).
+- **Scénario `boot-entry`** : image avec `firmware` (deux pages et
+  123 octets) et `wifi.conf` (phrase de passe d'essai) ; `entry-probe`
+  reçoit sa seule capacité, `READ` et `MAP`, la fenêtre des trois pages,
+  la longueur exacte, les octets de l'entrée puis des zéros, ni
+  `SILEXIMG` ni la phrase de passe ; projection et dérivation au-delà de
+  la fenêtre, écriture, copie de la poignée refusées, aucune autre
+  poignée dans sa table. Mutation vue rouge : une page de plus à la
+  fenêtre. 116 scénarios.
+- Tests : forme texte et binaire, octets parasites du genre 17,
+  empreintes de référence, bloc de départ, composition (entrée absente,
+  collision « liquid » et « costarring »).
+- **`virtio-probe` sans KVM** : la sonde a échoué une fois dans la suite
+  sans KVM (`interrupt before any request`). Cause probable : une demande
+  d'aléa du microprogramme encore en vol, que QEMU n'annule pas à la
+  remise à zéro du périphérique, remplit le tampon dès que l'anneau est
+  publié, avant la notification. L'absence d'interruption est vérifiée
+  avant la publication ; noyau inchangé.
+- Manuel (administration, développement, référence) et README à jour ;
+  demande W3 : le pilote peut déclarer `boot-entry:` de son
+  micrologiciel au lieu de passer par `boot-image+give`.
+
 ## 0.28.0 — 2026-12-19 · « Audit de l'ABI »
 
 Audit de sécurité du noyau, appel par appel, et des chemins DMA et IOMMU
