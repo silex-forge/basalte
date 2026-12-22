@@ -6,8 +6,10 @@
 //! revient au premier cœur qui le voit libre, jamais à un suivant désigné
 //! qu'un hyperviseur peut avoir suspendu. Pendant l'attente de KERNEL,
 //! chaque cœur traite les demandes de son détenteur (en particulier
-//! les invalidations de la TLB). Les interruptions sont permises dans la
-//! boucle d'attente du noyau. Règle : prendre un verrou enregistre
+//! les invalidations de la TLB, servies par `smp::poll` sans
+//! interruption : la boucle d'attente tourne interruptions masquées,
+//! comme le reste du verrou ; texte corrigé par l'audit 0.28.0, qui
+//! disait l'inverse). Règle : prendre un verrou enregistre
 //! le drapeau d'interruption (`RFLAGS.IF`) puis masque les interruptions ;
 //! le rendre libère le verrou puis remet le drapeau tel qu'il était. Un
 //! gestionnaire d'interruption ne peut donc jamais interrompre, sur le même

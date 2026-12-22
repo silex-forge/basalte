@@ -113,6 +113,18 @@ test = false
 bench = false
 
 [[bin]]
+name = "abi-fuzz"
+path = "src/fuzz.rs"
+test = false
+bench = false
+
+[[bin]]
+name = "abi-fuzz-child"
+path = "src/fuzz_child.rs"
+test = false
+bench = false
+
+[[bin]]
 name = "many-caps"
 path = "src/many_caps.rs"
 test = false

@@ -608,6 +608,18 @@ impl KernelImage {
                 ),
                 false,
             ),
+            Self::AbiFuzz => service_image(
+                &[
+                    ("basalte-drivers", "abi-fuzz", "abi-fuzz"),
+                    ("basalte-drivers", "abi-fuzz-child", "abi-fuzz-child"),
+                ],
+                &[],
+                (
+                    "abi-fuzz",
+                    include_str!("../../user/init/manifests/abi-fuzz.silex"),
+                ),
+                false,
+            ),
             Self::ManyCaps => service_image(
                 &[("basalte-drivers", "many-caps", "many-caps")],
                 &[],
@@ -965,6 +977,8 @@ pub enum KernelImage {
     CapsProbe,
     /// Seize capacités pour un service (0.27.0).
     ManyCaps,
+    /// Fuzz de l'ABI : `abi-fuzz` et ses enfants (0.28.0).
+    AbiFuzz,
     /// `init`, le lanceur `spawner` et son enfant `spawned` (scénario
     /// `spawn`, 0.12.0).
     Spawn,

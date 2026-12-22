@@ -70,3 +70,50 @@ fn a_fault_handler_is_taken_once_and_only_with_user_addresses() {
     k.put_thread(t);
     k.put(root);
 }
+
+/// Audit 0.28.0, constat C3 : le relais de faute a les bornes de
+/// `thread_create` (de `USER_START` à `USER_END`), pas seulement la
+/// moitié basse canonique : sous la première page ou dans la page de
+/// l'horloge, refusé.
+#[test]
+fn audit_c3_a_fault_handler_has_the_bounds_of_a_thread() {
+    let mut k = kernel(512);
+    let root = k.root();
+    let h = k.sys_process_create(&root, 64, 1, 0, 0).unwrap();
+    let (_, t) = k
+        .sys_thread_create(&root, h, &spec(VA, VA + 16 * PAGE), 64)
+        .unwrap();
+    for (entry, stack) in [
+        (0x1000, VA),
+        (VA, 16),
+        (basalte_abi::CLOCK_PAGE, VA),
+        (VA, (1 << 47) - 8),
+    ] {
+        assert_eq!(
+            k.thread_set_fault_handler(&t, entry, stack),
+            Err(Error::InvalidArgument),
+            "{entry:#x} {stack:#x}"
+        );
+    }
+    assert_eq!(k.thread_take_fault_handler(&t), None);
+    k.put_thread(t);
+}
+
+/// Audit 0.28.0, constat C1 : le relais de faute d'un fil dont le
+/// processus meurt (tué par un autre cœur entre la faute et le relais)
+/// n'est pas pris : le fil n'est plus jamais repris.
+#[test]
+fn audit_c1_no_fault_handler_once_the_process_is_dying() {
+    let mut k = kernel(512);
+    let root = k.root();
+    let h = k.sys_process_create(&root, 64, 1, 0, 0).unwrap();
+    let (_, t) = k
+        .sys_thread_create(&root, h, &spec(VA, VA + 16 * PAGE), 64)
+        .unwrap();
+    k.thread_set_fault_handler(&t, VA + 8, VA + 4 * PAGE)
+        .unwrap();
+    k.sys_process_kill(&root, h).unwrap();
+    assert!(k.thread_must_end(&t));
+    assert_eq!(k.thread_take_fault_handler(&t), None);
+    k.put_thread(t);
+}

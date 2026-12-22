@@ -177,3 +177,43 @@ fn a_refusal_of_the_unit_leaves_nothing_attached() {
             .any(|e| matches!(e, Event::Detach(..)))
     );
 }
+
+/// Audit 0.28.0, constat B1 : une mémoire DMA tenue sans `WRITE` (fenêtre
+/// de l'arène ou bloc DMA dupliqué en lecture) n'est ouverte au
+/// périphérique qu'en lecture ; jusqu'ici `memory_attach` l'ouvrait
+/// toujours en écriture.
+#[test]
+fn audit_b1_a_dma_memory_without_write_is_attached_read_only() {
+    let mut k = kernel_with_arena(256);
+    let root = k.root();
+    let (_, device) = setup(&mut k);
+    let read_dma = READ | MAP | DMA;
+    let window = k
+        .sys_memory_derive(
+            &root,
+            u64::from(basalte_abi::INIT_DMA_ARENA),
+            20,
+            2,
+            read_dma,
+            0,
+        )
+        .unwrap();
+    k.machine.events.clear();
+    k.sys_memory_attach(&root, window, device).unwrap();
+    let base = ARENA + 20 * PAGE;
+    assert_eq!(k.machine.events, [Event::AttachReadOnly(CONFIG, base, 2)]);
+    // Bloc DMA dupliqué sans `WRITE`.
+    let block = k
+        .sys_memory_create_dma(&root, u64::from(basalte_abi::INIT_DMA_ARENA), 1)
+        .unwrap();
+    let read_only = k
+        .sys_handle_duplicate(&root, block, read_dma, 0, 0)
+        .unwrap();
+    k.machine.events.clear();
+    k.sys_memory_attach(&root, read_only, device).unwrap();
+    assert!(
+        matches!(k.machine.events[..], [Event::AttachReadOnly(CONFIG, _, 1)]),
+        "{:?}",
+        k.machine.events
+    );
+}

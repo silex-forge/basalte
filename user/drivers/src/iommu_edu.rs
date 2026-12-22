@@ -321,8 +321,10 @@ fn pinned(config_h: u64, regs: &Page, pause: u64) {
     // de QEMU ne signale pas un refus d'écriture sur une traduction déjà
     // en cache) : l'épingle est de lecture seule.
     dma(regs, pause, INTERNAL, frames[1] + 0x800, DMA_TO_MEMORY);
-    // Une page de l'arène, attachée, reçoit chaque page relue par `edu`.
-    let rights = u64::from((Rights::READ | Rights::MAP | Rights::DMA).bits());
+    // Une page de l'arène, attachée, reçoit chaque page relue par `edu` :
+    // avec `WRITE`, sans quoi le périphérique n'y écrit pas (0.28.0, audit
+    // B1 ; jusque-là, `memory_attach` ouvrait en écriture sans ce droit).
+    let rights = u64::from((Rights::READ | Rights::WRITE | Rights::MAP | Rights::DMA).bits());
     let copy =
         memory_derive(ARENA, 2, 1, rights, CACHE_UNCACHED).unwrap_or_else(|_| fail(b"(copy page)"));
     let at = memory_physical(copy).unwrap_or_else(|_| fail(b"(copy address)"));

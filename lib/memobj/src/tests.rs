@@ -245,7 +245,8 @@ fn an_access_needs_read_and_may_write_or_execute() {
     assert_eq!(check_access(W), Err(Error::InvalidArgument));
     assert_eq!(check_access(R | 8), Err(Error::InvalidArgument));
     assert_eq!(check_access(R | X), Ok(()));
-    assert_eq!(check_access(R | W | X), Ok(()));
+    // W^X (audit 0.28.0, A1).
+    assert_eq!(check_access(R | W | X), Err(Error::InvalidArgument));
     assert_eq!(check_access(X), Err(Error::InvalidArgument));
     assert_eq!(rights_of_access(R), basalte_abi::Rights::READ);
     assert_eq!(

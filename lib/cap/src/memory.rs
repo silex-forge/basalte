@@ -262,6 +262,9 @@ impl<M: Machine> Kernel<M> {
         let caller = self.live(caller)?;
         let m = self.find_as(caller, mem, ObjectType::Memory, Rights::DMA)?;
         let d = self.find_as(caller, device, ObjectType::Memory, Rights::WRITE)?;
+        // Le périphérique n'écrit que si la poignée le permet (audit
+        // 0.28.0, B1 : une poignée `READ | DMA` ouvrait en écriture).
+        let writable = m.rights.contains(Rights::WRITE);
         let (m, d) = (self.usable(m)?.object, self.usable(d)?.object);
         if !matches!(self.mem_kind(m), Kind::Arena | Kind::Pinned | Kind::Lent)
             || self.mem_kind(d) != Kind::Device
@@ -277,7 +280,7 @@ impl<M: Machine> Kernel<M> {
             self.attach_lent(m, device)?
         } else {
             let (base, pages) = (self.r(m + M_BASE), self.r(m + M_PAGES));
-            self.machine.dma_attach(device, base, pages, true)?
+            self.machine.dma_attach(device, base, pages, writable)?
         };
         self.w(m + M_ATTACHED, id);
         Ok(())

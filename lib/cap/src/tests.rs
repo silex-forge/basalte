@@ -7723,3 +7723,35 @@ fn only_device_memory_becomes_the_framebuffer_once() {
     assert!(k.lookup(&root, second).is_ok());
     k.put(root);
 }
+
+/// Audit 0.28.0, constat A1 : une projection à la fois inscriptible et
+/// exécutable est refusée, par `memory_map` comme par `memory_protect`,
+/// avant tout effet (aucun sceau posé, aucune projection) ; aucune entrée
+/// de page n'est jamais inscriptible sans NX.
+#[test]
+fn audit_a1_write_and_execute_together_are_refused() {
+    let mut k = kernel(256);
+    let root = k.root();
+    let child = k.sys_process_create(&root, 64, 1, 0, 0).unwrap();
+    let cp = k.process_of(&root, child).unwrap();
+    let m = k.sys_memory_create(&root, 1, 0, 0).unwrap();
+    let src = k.lookup(&root, m).unwrap().object;
+    assert_eq!(
+        k.sys_memory_map(&root, child, m, VA, 0, 1, R | W | X),
+        Err(Error::InvalidArgument)
+    );
+    assert_eq!(k.map_count(cp.0), 0);
+    assert!(k.writable(src), "un refus ne scelle rien");
+    k.sys_memory_map(&root, child, m, VA, 0, 1, R).unwrap();
+    assert_eq!(
+        k.sys_memory_protect(&root, child, VA, 1, R | W | X),
+        Err(Error::InvalidArgument)
+    );
+    assert!(k.writable(src), "un refus ne scelle rien");
+    touch(&mut k, &cp, VA, 1, R);
+    let pte = k.translate(&cp, VA).unwrap();
+    assert!(
+        pte & 2 == 0 || pte >> 63 == 1,
+        "entrée W sans NX : {pte:#x}"
+    );
+}

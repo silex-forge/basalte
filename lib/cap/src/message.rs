@@ -491,6 +491,15 @@ impl<M: Machine> Kernel<M> {
             self.wake_with(cpu, c, Error::InvalidHandle.code(), 0);
             return Ok(Received::Again);
         }
+        // L'appel d'un processus tué, dont le démontage n'a pas encore
+        // atteint les fils, n'est plus livré (audit 0.28.0, D1) : un
+        // processus mort n'agit plus, ni son message ni ses poignées
+        // n'atteignent le serveur.
+        if self.state(self.r(c + T_PROCESS)) >= PROCESS_DYING {
+            self.leave_endpoint(c);
+            self.wake_with(cpu, c, Error::PeerClosed.code(), 0);
+            return Ok(Received::Again);
+        }
         // L'appel que `t` tenait encore est libéré (`PeerClosed`) par
         // `hold_call` à la livraison ; un échec le laisse tenu jusqu'à la
         // réception refaite.

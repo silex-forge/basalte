@@ -238,17 +238,20 @@ impl<M: Machine> Kernel<M> {
     /// courant `t` : à sa prochaine exception venue de l'anneau 3, le fil
     /// reprend une fois à `entry`, pile `stack`, au lieu que son
     /// processus meure (voir [`Kernel::thread_take_fault_handler`]).
-    /// `entry` nul retire le relais. Adresses hors de la moitié basse
-    /// canonique, ou pile sous 16 : `InvalidArgument`, rien n'est posé.
+    /// `entry` nul retire le relais. Entrée ou haut de pile hors des
+    /// bornes de `thread_create` (de `USER_START` à `USER_END` ; la moitié
+    /// basse canonique seule jusqu'à 0.27.0, audit C3) : `InvalidArgument`,
+    /// rien n'est posé.
     pub fn thread_set_fault_handler(
         &mut self,
         t: &ThreadRef,
         entry: u64,
         stack: u64,
     ) -> Result<(), Error> {
-        // Une pile sous 16 octets donnerait au relais un `rsp` hors de la
-        // moitié basse.
-        if entry >= CANONICAL_USER_END || stack >= CANONICAL_USER_END || entry != 0 && stack < 16 {
+        // Les 16 octets sous le haut de la pile, et l'entrée, dans
+        // l'espace utilisateur.
+        let user = |at: u64, len: u64| basalte_uspace::user_range(at, len).is_some();
+        if entry != 0 && (!user(entry, 1) || stack < 16 || !user(stack - 16, 16)) {
             return Err(Error::InvalidArgument);
         }
         let stack = if entry == 0 { 0 } else { stack };
@@ -261,7 +264,9 @@ impl<M: Machine> Kernel<M> {
     /// qu'une fois, une faute dans le relais tue le processus comme avant.
     pub fn thread_take_fault_handler(&mut self, t: &ThreadRef) -> Option<(u64, u64)> {
         let entry = self.r(t.0 + T_FAULT_ENTRY);
-        if entry == 0 {
+        // Processus mourant (tué par un autre cœur entre la faute et le
+        // relais, audit 0.28.0, C1) : le fil n'est plus jamais repris.
+        if entry == 0 || self.thread_must_end(t) {
             return None;
         }
         let stack = self.r(t.0 + T_FAULT_STACK);

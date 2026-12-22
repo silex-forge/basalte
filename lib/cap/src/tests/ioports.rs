@@ -115,3 +115,18 @@ fn ports_are_absolute_and_every_operation_checks_type_rights_and_width() {
     );
     check(&k, &[&root]);
 }
+
+/// Audit 0.28.0, constat B4 : le port A de contrôle du système (0x92 :
+/// bit 0 réinitialisation rapide, bit 1 porte A20) est réservé comme 0xCF9.
+#[test]
+fn audit_b4_the_fast_reset_port_is_reserved() {
+    let mut k = kernel(256);
+    let root = k.root();
+    k.install_ioports_root(None).unwrap();
+    for (first, count) in [(0x92, 1), (0x90, 4)] {
+        assert_eq!(
+            k.sys_ioports_derive(&root, PORT_ROOT, first, count),
+            Err(Error::AccessDenied)
+        );
+    }
+}

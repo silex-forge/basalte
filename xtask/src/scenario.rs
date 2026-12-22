@@ -4180,6 +4180,15 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
                 "caps: receive without +tag cannot tag a handle",
             ],
         ),
+        on_cpus(
+            driver_scenario(
+                "abi-fuzz",
+                "fuzz de l'ABI (0.28.0) : un service lance des enfants de quatre fils qui appellent le noyau au hasard (numéros connus ou non, poignées plausibles, adresses limites, tailles extrêmes, mots quelconques), sur 4 processeurs ; un enfant fini, fautif ou bloqué (tué au bout de 300 ms) est normal ; le noyau ne panique jamais, chaque enfant tué meurt, tout le quota revient. Graine au journal ; BASALTE_FUZZ_CHILDREN, BASALTE_FUZZ_CALLS et BASALTE_FUZZ_SEED à la construction pour la version longue ou pour rejouer",
+                KernelImage::AbiFuzz,
+                &["abi-fuzz: seed ", "kernel intact, quota back"],
+            ),
+            "4",
+        ),
         driver_scenario(
             "many-caps",
             "32 capacités par service (0.27.0, 8 avant) : un service en déclare seize, les retrouve dans son bloc de départ de version 3, aux poignées 2 à 17, et se sert de chacune par son propre appel (réception, journal, tables ACPI et racine des périphériques, bloc DMA, vecteur et ligne, cinq plages de ports, journal du noyau, image, écran, heure)",
@@ -5877,6 +5886,7 @@ mod tests {
                 "image-outside",
                 "heap-probe",
                 "start-caps",
+                "abi-fuzz",
                 "many-caps",
                 "clock-page",
                 "log-rate",

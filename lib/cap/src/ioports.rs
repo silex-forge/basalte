@@ -8,12 +8,15 @@ use crate::layout::*;
 use crate::{Error, Kernel, Machine, ProcessRef};
 
 /// Intervalles fermés : les deux PIC, le PIT et sa commande de voie 2,
-/// la sortie de QEMU (également réservée en distribution), COM1, les
-/// registres de configuration PCI qui entourent le contrôle de reset.
+/// le port A de contrôle du système (0x92 : réinitialisation rapide et
+/// porte A20, depuis 0.28.0, audit B4), la sortie de QEMU (également
+/// réservée en distribution), COM1, les registres de configuration PCI
+/// qui entourent le contrôle de reset.
 const RESERVED: &[(u64, u64)] = &[
     (0x20, 0x21),
     (0x40, 0x43),
     (0x61, 0x61),
+    (0x92, 0x92),
     (0xA0, 0xA1),
     (0xF4, 0xF7),
     (0x3F8, 0x3FF),

@@ -286,11 +286,13 @@ pub fn free_step<M: PhysMem + FrameSource>(
 }
 
 /// Accès `access` d'une projection (`memory_map`, `memory_protect`) :
-/// lecture exigée (une page x86 présente se lit toujours), écriture et
-/// exécution permises (jamais les deux sur une même trame : règle du
-/// sceau, tenue par `basalte-cap`) ; tout autre bit `InvalidArgument`.
+/// lecture exigée (une page x86 présente se lit toujours), écriture ou
+/// exécution permises, jamais les deux ensemble (W^X : refusé ici depuis
+/// 0.28.0, audit A1 ; `basalte-cap` ne le refusait pas quand la mémoire
+/// n'avait encore aucun écrivain) ; tout autre bit `InvalidArgument`.
 pub const fn check_access(access: u64) -> Result<(), Error> {
-    if access & !(ACCESS_READ | ACCESS_WRITE | ACCESS_EXECUTE) != 0 || access & ACCESS_READ == 0 {
+    let wx = ACCESS_WRITE | ACCESS_EXECUTE;
+    if access & !(ACCESS_READ | wx) != 0 || access & ACCESS_READ == 0 || access & wx == wx {
         Err(Error::InvalidArgument)
     } else {
         Ok(())

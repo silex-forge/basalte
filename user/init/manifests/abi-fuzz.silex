@@ -1,0 +1,13 @@
+# Scénario `abi-fuzz` (0.28.0) : un service lance des enfants qui
+# appellent le noyau au hasard, avec des arguments hostiles ; aucune
+# capacité au-delà de l'image (pour charger les enfants).
+[system]
+reserve = 12M
+
+[abi-fuzz]
+source = boot:abi-fuzz
+caps = [boot-image]
+quota = 8M
+priority = service
+restart = never
+role = check

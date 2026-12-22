@@ -562,11 +562,15 @@ pub fn attach(device: u64, base: u64, pages: u64, writable: bool) -> Result<u64,
         .checked_mul(PAGE_SIZE)
         .and_then(|len| base.checked_add(len))
         .ok_or(Error::InvalidArgument)?;
-    map_range(t, domain.root, state.levels, (base, end), writable)?;
+    // Invalidé même en cas d'échec (audit 0.28.0, B2) : `map_range` a pu
+    // ouvrir puis refermer des pages, dont le périphérique a pu garder la
+    // traduction ; sans invalidation, ses trames rendues resteraient
+    // atteintes.
+    let mapped = map_range(t, domain.root, state.levels, (base, end), writable);
     if let Some(unit) = state.unit_of(function) {
         stuck(unit.invalidate(false));
     }
-    Ok(id)
+    mapped.map(|()| id)
 }
 
 /// Ouvre les pages éparses `frames` (une épingle, 0.22.0) à la seule

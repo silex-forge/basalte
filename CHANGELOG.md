@@ -6,6 +6,47 @@
 > variables `SILEX_*` et l'archive `silex-<version>-esp.tar.gz`, devenues
 > `basalte-*`, `BASALTE_*` et `basalte-<version>-esp.tar.gz`.
 
+## 0.28.0 — 2026-12-19 · « Audit de l'ABI »
+
+Audit de sécurité du noyau, appel par appel, et des chemins DMA et IOMMU
+récents : rapport `docs/audit/2026-12-19-abi.md` (gravité, preuve,
+correctif ou raison de ne rien changer pour chaque constat). Chaque
+correctif vient avec un test qui échouait sur 0.27.0.
+
+- **A1, critique** : `memory_map` et `memory_protect` acceptaient
+  `R | W | X` sur une mémoire encore sans écrivain : une page inscriptible
+  et exécutable à la fois, pour tout processus. `check_access` refuse
+  désormais l'écriture et l'exécution ensemble (`InvalidArgument`), avant
+  tout effet.
+- **B1, moyenne** : `memory_attach` ouvrait toujours la mémoire au
+  périphérique en écriture ; elle ne l'est plus que si la poignée porte
+  `WRITE`. Le pilote d'essai `iommu-edu` en profitait sans le savoir (page
+  de copie dérivée sans `WRITE`, écrite par `edu`) : il demande `WRITE`.
+- **D1, moyenne** : l'appel en file d'un processus tué, avant que son
+  démontage n'atteigne ses fils, était encore livré au serveur avec ses
+  poignées ; il sort maintenant avec `PeerClosed`.
+- **B2, moyenne** : `iommu::attach` n'invalidait pas l'IOTLB quand
+  l'ouverture d'une plage échouait à mi-chemin.
+- **C1, basse** : un fil dont le processus venait d'être tué par un autre
+  cœur pouvait encore prendre son relais de faute et reprendre dans
+  l'anneau 3.
+- **C3, basse** : `thread_set_fault_handler` a les bornes de
+  `thread_create` (de `USER_START` à `USER_END`).
+- **B4, basse** : le port 0x92 (réinitialisation rapide, A20) est réservé.
+- Documentation du verrou du noyau corrigée (boucle d'attente
+  interruptions masquées).
+- Non corrigés, avec leur raison dans le rapport : tables des domaines de
+  l'IOMMU hors compte (B3), réveil parasite d'un vecteur relié pendant
+  une interruption sur un autre cœur (D2), boucle de copie utilisateur
+  théoriquement non bornée (C2, inatteignable).
+- **Fuzz de l'ABI** : scénario `abi-fuzz` (115 scénarios), sur 4
+  processeurs : des enfants de quatre fils appellent le noyau au hasard
+  avec des arguments hostiles ; le noyau ne doit jamais paniquer, chaque
+  enfant tué doit mourir, tout le quota doit revenir. Version courte dans
+  la porte, avec et sans KVM ; `BASALTE_FUZZ_CHILDREN`,
+  `BASALTE_FUZZ_CALLS`, `BASALTE_FUZZ_SEED` pour la version longue (300
+  enfants sous KVM et 150 sans KVM passés avant publication).
+
 ## 0.27.0 — 2026-12-19 · « Trente-deux capacités par service »
 
 Le bureau avait atteint deux fois la borne de 8 capacités par service, et

@@ -2668,3 +2668,34 @@ fn pick_miri_seeds() {
     }
     std::eprintln!("différentiel : meilleure {best_diff:?}");
 }
+
+/// Audit 0.28.0, constat D1 : l'appel en file d'un processus tué (son
+/// démontage pas encore arrivé à ses fils) n'est plus livré : ni son
+/// message ni ses poignées n'atteignent le serveur ; l'appelant sort avec
+/// `PeerClosed`, la réception est à refaire.
+#[test]
+fn audit_d1_a_queued_call_of_a_killed_process_is_not_delivered() {
+    let mut k = kernel(1024);
+    let p = pair(&mut k, 64);
+    let (server, _) = buffered(&mut k, &p.root, ME);
+    let (a, abuf) = buffered(&mut k, &p.root, p.child_h);
+    let n = k.sys_notification_create(&p.child).unwrap();
+    put_handles(&mut k, abuf, &[n], &[0]);
+    call_blocks(&mut k, &p.child, a, p.child_ep, msg(info(0, 1), 5));
+    k.sys_process_kill(&p.root, p.child_h).unwrap();
+    let before = tables(&k, &[&p.root]);
+    assert_eq!(
+        k.sys_receive(&p.root, 0, &server, p.ep, 0),
+        Ok(Received::Again)
+    );
+    assert_eq!(tables(&k, &[&p.root]), before, "rien reçu");
+    assert_eq!(k.r(server.0 + T_REPLY), 0);
+    // L'appelant a quitté la file ; son processus mourant le finit.
+    assert_eq!(k.r(p.obj + E_CALLERS), 0);
+    assert_eq!(
+        k.sys_receive(&p.root, 0, &server, p.ep, 0),
+        Err(Error::WouldBlock)
+    );
+    k.thread_finished(server);
+    p.end(&mut k);
+}
