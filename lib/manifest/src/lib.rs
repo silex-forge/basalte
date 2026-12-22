@@ -230,6 +230,11 @@ pub enum Cap {
     /// qu'écrivent le noyau et les services : refusée à la bande `app`,
     /// jamais `+give`.
     LogRead,
+    /// Statistiques du système (0.32.0) : `stats`, l'objet des statistiques
+    /// avec `READ` seul (`stats_read` : temps des cœurs, mémoire, liste des
+    /// processus avec leurs noms). Il révèle l'activité de toute la
+    /// machine : refusée à la bande `app`, jamais `+give`.
+    Stats,
 }
 
 /// Empreinte d'un nom d'entrée de l'image (FNV-1a sur 32 bits), argument
@@ -263,6 +268,7 @@ impl Cap {
             Self::Power => 11,
             Self::Smbios => 12,
             Self::Clock => 13,
+            Self::Stats => 14,
             _ => return None,
         })
     }
@@ -302,6 +308,7 @@ impl Cap {
             Self::Clock => (16, 0, 0),
             Self::BootEntry(tag) => (BOOT_ENTRY_KIND, 0, tag),
             Self::LogRead => (18, 0, 0),
+            Self::Stats => (19, 0, 0),
         };
         let mut b = [0; 8];
         b[0] = kind;
@@ -332,6 +339,7 @@ impl Cap {
             16 if plain => Self::Clock,
             BOOT_ENTRY_KIND if target == 0 && b[2] == 0 && b[3] == 0 => Self::BootEntry(arg),
             18 if plain => Self::LogRead,
+            19 if plain => Self::Stats,
             _ => return None,
         })
     }

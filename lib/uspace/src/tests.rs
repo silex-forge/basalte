@@ -573,3 +573,22 @@ fn the_message_buffer_guard_and_stack_never_cross_a_2_mib_boundary() {
         64 * GIB
     );
 }
+
+/// 0.32.0 : le nom qu'un lanceur donne à son enfant, tiré de son premier
+/// argument (dernier élément du chemin, sans extension), réduit à
+/// l'alphabet de `process_name` et à 15 octets ; rien si rien ne reste.
+#[test]
+fn a_child_is_named_after_its_first_argument() {
+    let check = |arg: &str, want: &str| {
+        let (bytes, len) = process_name_of(arg);
+        assert_eq!(&bytes[..len], want.as_bytes(), "{arg}");
+    };
+    check("/bin/terminal", "terminal");
+    check("Moniteur.elf", "moniteur");
+    check("/apps/editeur_de_texte-tres-long", "editeur-de-text");
+    check("a b", "a-b");
+    check("-x", "x");
+    check("/", "");
+    check("été", "t");
+    check("", "");
+}

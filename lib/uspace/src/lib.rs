@@ -269,3 +269,33 @@ pub fn entry_view_allowed(regions: &[ViewRegion], leaf: &Leaf) -> bool {
 
 #[cfg(test)]
 mod tests;
+
+/// Nom qu'un lanceur donne à son enfant (`process_name`, 0.32.0), tiré de
+/// son premier argument : dernier élément du chemin, sans extension,
+/// majuscules en minuscules, espace et souligné en tiret, tout autre
+/// octet hors de l'alphabet (minuscules, chiffres, tiret) retiré, sans
+/// tiret en tête, 15 octets au plus. Longueur 0 : rien ne reste, l'enfant
+/// n'est pas nommé.
+pub fn process_name_of(arg: &str) -> ([u8; 15], usize) {
+    let base = arg.rsplit('/').next().unwrap_or("");
+    let stem = match base.rfind('.') {
+        Some(dot) if dot > 0 => &base[..dot],
+        _ => base,
+    };
+    let mut out = [0u8; 15];
+    let mut len = 0;
+    for b in stem.bytes() {
+        let c = match b {
+            b'a'..=b'z' | b'0'..=b'9' | b'-' => b,
+            b'A'..=b'Z' => b.to_ascii_lowercase(),
+            b' ' | b'_' => b'-',
+            _ => continue,
+        };
+        if (c == b'-' && len == 0) || len == out.len() {
+            continue;
+        }
+        out[len] = c;
+        len += 1;
+    }
+    (out, len)
+}

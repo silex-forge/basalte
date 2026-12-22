@@ -165,3 +165,15 @@ name = "log-blind"
 path = "src/log_blind.rs"
 test = false
 bench = false
+
+[[bin]]
+name = "stats-probe"
+path = "src/stats_probe.rs"
+test = false
+bench = false
+
+[[bin]]
+name = "stats-blind"
+path = "src/stats_blind.rs"
+test = false
+bench = false

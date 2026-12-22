@@ -38,7 +38,7 @@ use crate::{
 
 /// Taille de la table des appels : tout numéro venu de `rax` est ramené
 /// dans `[0, SYSCALL_SLOTS)` avant l'aiguillage.
-pub const SYSCALL_SLOTS: usize = 80;
+pub const SYSCALL_SLOTS: usize = 82;
 /// Vrai si les appels de développement (`debug_write`, `debug_exit`,
 /// `interrupt_trigger`…) sont compilés dans ce noyau : la condition même
 /// des bras de [`dispatch`]. Le noyau le dit au démarrage (`kernel:
@@ -190,6 +190,8 @@ pub fn user_entry(frame: *mut TrapFrame) -> ! {
     }
     if interrupted {
         if f.vector == u64::from(TIMER_VECTOR) {
+            // Battement reçu dans un processus (0.32.0, `stats_read`).
+            USER_TICKS[cpu()].fetch_add(1, Ordering::Relaxed);
             tick(f)
         }
         // Invalidation demandée par un autre cœur, déjà servie : le fil
@@ -426,6 +428,27 @@ pub fn idle_ns(cpu: usize) -> u64 {
         IDLE_TSC[cpu].load(Ordering::Relaxed),
         wallclock::tsc_hz(),
     )
+}
+
+/// Battements de la minuterie reçus dans l'anneau 3, par cœur (0.32.0) :
+/// avec ceux du repos, ils séparent le temps des processus de celui du
+/// noyau, sans rien ajouter au chemin des appels.
+static USER_TICKS: [AtomicU64; CPUS] = [const { AtomicU64::new(0) }; CPUS];
+
+/// Ce que tient le noyau pour `stats_read` sur le cœur `c` : battements
+/// au repos, dans un processus, dans le noyau (le reste), nanosecondes
+/// d'un battement, interruptions de périphérique reçues.
+fn cpu_counts(c: usize) -> [u64; 5] {
+    let idle = IDLE_TIMER_WAKES[c].load(Ordering::Relaxed);
+    let user = USER_TICKS[c].load(Ordering::Relaxed);
+    let kernel = crate::timer::ticks_of(c).saturating_sub(idle + user);
+    [
+        idle,
+        user,
+        kernel,
+        basalte_sched::TICK_NS,
+        trap::device_interrupts_of(c),
+    ]
 }
 
 /// Repos de chaque cœur finis par un battement de la minuterie reçu dans
@@ -907,6 +930,10 @@ fn syscall(f: &mut TrapFrame) -> ! {
                 len
             })
         }
+        // Statistiques (0.32.0) : page au début du tampon de messages,
+        // `rdi` mots ou fiches écrits, `rsi` 1 s'il en reste.
+        Some(Syscall::StatsRead) => stats_read(k, &caller, t, f),
+        Some(Syscall::ProcessName) => process_name(k, &caller, f.rdi, f.rsi, f.rdx),
         // L'autorisation d'abord (`basalte-cap`) : sans la capacité
         // d'arrêt, rien n'est écrit nulle part.
         // Sans poignée ni processus regardé : des faits figés au démarrage.
@@ -1144,6 +1171,51 @@ fn log_create(
     let name = &mut name[..len as usize];
     usercopy::copy_from_user(name, src, &mut pager(k, caller))?;
     k.sys_log_create_rate(caller, root, name, rate)
+}
+
+/// `stats_read(statistiques, page, argument)` (80, 0.32.0). Hors de la
+/// fonction d'aiguillage (`inline(never)`) : ses tableaux n'agrandissent
+/// pas le cadre de pile de tous les appels.
+#[inline(never)]
+fn stats_read(
+    k: &mut Kernel<KernelMachine>,
+    caller: &ProcessRef,
+    t: &ThreadRef,
+    f: &mut TrapFrame,
+) -> Result<u64, Error> {
+    k.sys_stats_read(
+        caller,
+        t,
+        f.rdi,
+        f.rsi,
+        f.rdx,
+        cpu_counts,
+        frames::counts(),
+        |cycles| wallclock::scale().ns(cycles),
+    )
+    .map(|(n, more)| {
+        f.rsi = u64::from(more);
+        n
+    })
+}
+
+/// `process_name(processus, nom, longueur)` (81, 0.32.0) : le nom est
+/// copié, puis `basalte-cap` décide (droit, alphabet).
+#[inline(never)]
+fn process_name(
+    k: &mut Kernel<KernelMachine>,
+    caller: &ProcessRef,
+    proc: u64,
+    src: u64,
+    len: u64,
+) -> Result<u64, Error> {
+    if len > basalte_abi::PROCESS_NAME_MAX {
+        return Err(Error::InvalidArgument);
+    }
+    let mut name = [0u8; basalte_abi::PROCESS_NAME_MAX as usize];
+    let name = &mut name[..len as usize];
+    usercopy::copy_from_user(name, src, &mut pager(k, caller))?;
+    k.sys_process_name(caller, proc, name).map(|()| 0)
 }
 
 /// `log_write(journal, texte, longueur)` (75) : une ligne du journal du

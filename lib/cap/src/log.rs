@@ -31,7 +31,7 @@ impl LogLine {
 /// Nom de service : minuscules, chiffres et tirets, sans tiret en tête.
 /// Ni espace, ni deux-points, ni fin de ligne : un nom n'imite pas une
 /// autre ligne du journal.
-fn valid_name(name: &[u8]) -> bool {
+pub(crate) fn valid_name(name: &[u8]) -> bool {
     (1..=LOG_NAME_MAX as usize).contains(&name.len())
         && name[0] != b'-'
         && name

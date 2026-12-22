@@ -64,6 +64,8 @@ fn system_call_numbers_are_the_frozen_table() {
         (77, "system_info"),
         (78, "clock_set"),
         (79, "log_read"),
+        (80, "stats_read"),
+        (81, "process_name"),
     ];
     assert_eq!(Syscall::ALL.len(), table.len());
     for (call, (number, name)) in Syscall::ALL.iter().zip(table) {
@@ -80,7 +82,7 @@ fn system_call_numbers_are_the_frozen_table() {
     assert_eq!(Syscall::from_number(u64::MAX), None);
     // Les appels de développement restent séparés.
     let development = Syscall::ALL.iter().filter(|c| c.development_only()).count();
-    assert_eq!((Syscall::ALL.len() - development, development), (55, 2));
+    assert_eq!((Syscall::ALL.len() - development, development), (57, 2));
 }
 
 #[test]
@@ -113,7 +115,7 @@ fn error_codes_are_the_frozen_table() {
 }
 
 #[test]
-fn object_types_are_numbered_one_to_ten() {
+fn object_types_are_numbered_one_to_eleven() {
     let all = [
         ObjectType::Process,
         ObjectType::Thread,
@@ -125,13 +127,14 @@ fn object_types_are_numbered_one_to_ten() {
         ObjectType::Log,
         ObjectType::Power,
         ObjectType::Clock,
+        ObjectType::Stats,
     ];
     for (i, ty) in all.iter().enumerate() {
         assert_eq!(*ty as u8, i as u8 + 1);
         assert_eq!(ObjectType::from_u8(i as u8 + 1), Some(*ty));
     }
     assert_eq!(ObjectType::from_u8(0), None);
-    assert_eq!(ObjectType::from_u8(11), None);
+    assert_eq!(ObjectType::from_u8(12), None);
 }
 
 #[test]
@@ -312,9 +315,10 @@ fn init_capability_indices_and_exit_codes_are_frozen() {
         INIT_POWER,
         INIT_SMBIOS_TABLES,
         INIT_CLOCK,
+        INIT_STATS,
     ]
     .to_vec();
-    assert_eq!(indices, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]);
+    assert_eq!(indices, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]);
     // 0.20.0 (K4) : régler l'heure murale demande `MANAGE` sur l'horloge.
     assert_eq!(
         Rights::valid_for(ObjectType::Clock),
@@ -565,4 +569,24 @@ fn the_reference_work_is_deterministic_and_never_constant() {
         reference_round(1)
     );
     assert_eq!(crate::reference::reference_steps(7, 0), 7);
+}
+
+/// Statistiques (0.32.0) : un objet `Stats` qui ne s'ouvre qu'en lecture,
+/// trois pages versionnées, des fiches de processus de 72 octets, trois
+/// par lecture (256 octets de tampon au plus).
+#[test]
+fn the_statistics_pages_are_versioned_and_bounded() {
+    assert_eq!(
+        Rights::valid_for(ObjectType::Stats),
+        Rights::READ | Rights::MANAGE | Rights::DUPLICATE | Rights::TRANSFER
+    );
+    assert_eq!((STATS_CPU, STATS_MEMORY, STATS_PROCESSES), (0, 1, 2));
+    assert_eq!(STATS_VERSION, 1);
+    assert_eq!((STATS_CPU_WORDS, STATS_MEMORY_WORDS), (10, 6));
+    assert_eq!(STATS_PROCESS_BYTES, 72);
+    assert_eq!(STATS_PROCESSES_PER_READ, 3);
+    const { assert!(STATS_PROCESS_BYTES * STATS_PROCESSES_PER_READ <= MESSAGE_MAX_BYTES) };
+    const { assert!(8 * STATS_CPU_WORDS <= MESSAGE_MAX_BYTES) };
+    assert_eq!((STATS_NEXT, STATS_REWIND), (0, 1));
+    assert_eq!(PROCESS_NAME_MAX, 15);
 }

@@ -397,6 +397,32 @@ fn settle(k: &mut Kernel<TestMachine>) {
 
 fn check(k: &Kernel<TestMachine>, processes: &[&ProcessRef]) {
     assert_eq!(k.finish_refusals(), 0, "fil fini deux fois");
+    // Statistiques (0.32.0) : les totaux tenus par le noyau sont la somme
+    // des comptes de tous les processus de l'arbre, et la liste de tous
+    // les processus les tient tous, dans l'ordre des identifiants.
+    let tree = live_processes(k);
+    let (used, reserved) = tree.iter().fold((0, 0), |(u, r), &p| {
+        let a = k.account_of(p);
+        (u + a.used, r + a.reserved)
+    });
+    assert_eq!(k.accounts_total(), (used, reserved), "totaux des comptes");
+    let mut listed = Vec::new();
+    let mut p = k.all_processes_head();
+    while p != 0 {
+        listed.push(p);
+        p = k.r(p + P_ALL_NEXT);
+    }
+    assert_eq!(
+        listed.iter().copied().collect::<BTreeSet<u64>>(),
+        tree,
+        "liste des processus"
+    );
+    assert_eq!(listed.len() as u64, k.process_count());
+    assert!(
+        listed
+            .windows(2)
+            .all(|w| k.process_id(w[0]) < k.process_id(w[1]))
+    );
     let mut by_object: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
     let mut writers: BTreeMap<u64, u64> = BTreeMap::new();
     for &&ProcessRef(p) in processes {
@@ -434,6 +460,17 @@ fn check(k: &Kernel<TestMachine>, processes: &[&ProcessRef]) {
             continue;
         }
         assert!(k.account_of(p).is_consistent());
+        let live_slots = (1..k.r(p + P_NEXT_INDEX))
+            .filter(|&i| {
+                k.slot_of(p, i)
+                    .is_some_and(|slot| k.r(slot + S_OBJECT) != 0)
+            })
+            .count() as u64;
+        assert_eq!(
+            k.r(p + P_HANDLES),
+            live_slots,
+            "poignées comptées de {p:#x}"
+        );
         // Tables isolées : la vue utilisateur suit la vue du noyau dans la
         // moitié basse, rien d'autre que l'arbre commun en haut.
         assert!(k.user_view_ok(&ProcessRef(p)), "vue utilisateur de {p:#x}");
@@ -7450,6 +7487,7 @@ mod power;
 mod review17;
 mod revoke;
 mod smp;
+mod stats;
 mod window;
 
 #[test]

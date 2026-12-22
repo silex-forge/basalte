@@ -363,6 +363,14 @@ impl Loader {
         let pie = Pie::parse(cmd.image).map_err(|_| b"elf".as_slice())?;
         let child = process_create(cmd.quota, cmd.band, cmd.end_notification, cmd.end_bits)
             .map_err(|_| b"process".as_slice())?;
+        // Nommé d'après son premier argument (0.32.0, `stats_read`) ; sans
+        // nom possible, il reste sans nom.
+        if let Some(arg) = cmd.args.first() {
+            let (name, len) = basalte_uspace::process_name_of(arg);
+            if len > 0 {
+                let _ = crate::process_name(child, &name[..len]);
+            }
+        }
         match self.build(cmd, mounts, &pie, child, shared) {
             Ok(base) => Ok(Child {
                 process: child,

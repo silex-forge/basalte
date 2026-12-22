@@ -6,6 +6,76 @@
 > variables `SILEX_*` et l'archive `silex-<version>-esp.tar.gz`, devenues
 > `basalte-*`, `BASALTE_*` et `basalte-<version>-esp.tar.gz`.
 
+## 0.32.0 — 2026-12-22 · « Ce que fait la machine »
+
+Demande du moniteur système de Jaspe : temps des cœurs, mémoire et liste
+des processus, en lecture seule, sans bloquer le noyau ni rien révéler à
+qui ne tient pas la capacité.
+
+- **`stats_read(stats, page, argument)`** (appel 80) : une page écrite au
+  début du tampon de messages, versionnée (`STATS_VERSION` = 1), bornée,
+  jamais bloquante. Page d'un cœur (`STATS_CPU`, 10 mots) : cœurs en
+  service, battements au repos, dans un processus et dans le noyau,
+  durée d'un battement, interruptions de périphérique, appels `call`
+  reçus, passages directs. Page de la mémoire (`STATS_MEMORY`, 6 mots) :
+  pages totales, libres, débitées aux processus, réservées pour leurs
+  enfants, nombre de processus. Liste des processus (`STATS_PROCESSES`) :
+  trois fiches de 72 octets au plus par lecture (identifiant, parent,
+  état et cause, temps de processeur, pages débitées, limite, poignées,
+  nom), dans l'ordre de création ; le fil qui lit tient le prochain
+  processus (une référence), rendue à la lecture suivante ou à sa fin :
+  un processus qui finit pendant la lecture est lu une fois, mort, puis
+  rendu.
+- **Objet `Stats`** (type 11) à l'indice 14 d'`init` (`INIT_STATS`),
+  `READ` et `DUPLICATE` ; capacité **`stats`** au manifeste (genre 19) :
+  `READ` seul, refusée à la bande `app`, jamais `+give`.
+- **`process_name(proc, nom)`** (appel 81) : `MANAGE` sur le processus,
+  alphabet d'un nom de journal, 15 octets au plus. Un processus ne se
+  nomme pas lui-même (sa poignée sur lui n'a pas `MANAGE`). Le noyau
+  nomme la racine `init` ; `init` nomme chaque service du nom du
+  manifeste ; `basalte_sys::spawn` nomme chaque enfant d'après son premier
+  argument (`basalte_uspace::process_name_of`).
+- **Coût** : les battements sont classés au battement de la minuterie
+  (dans un processus à l'entrée depuis l'anneau 3, au repos par le réveil
+  du `hlt`, le reste dans le noyau) ; un compteur par cœur dans `call` ;
+  les sommes des comptes tenues à chaque écriture d'un compte. Chemin
+  rapide inchangé : `ipc-bench` sous KVM, cinq passes alternées, médiane
+  3 311 ns avant, 3 285 ns après ; `bench-trace`, segments de `call`
+  égaux. `bench` montre en revanche un changement de fil par
+  `thread_yield` plus lent de 4 % (rapport à la référence, médianes de
+  cinq passes alternées : 2 315 ‰ avant, 2 404 ‰ après), sans
+  instruction ajoutée sur ce chemin ; écartés par expérience : la taille
+  de l'enregistrement d'un processus, celle de la structure du noyau, le
+  compte des battements, l'objet posé au démarrage. `stats_read` et
+  `process_name` sont hors de la fonction d'aiguillage (`inline(never)`),
+  ce qui ramenait l'écart de 7 à 4 %. Écart noté, sous la marge des
+  bancs (25 %).
+- **Bancs** : la porte refusait une fois sur deux `bench-regression`
+  (régression injectée de ×1,5 non vue au démarrage) : le démarrage est
+  de 15 à 20 % plus court qu'en 0.24.0, quand ses valeurs nominales ont
+  été relevées ; relevé de nouveau (médiane de cinq passes de chacun des
+  sept bancs).
+- L'enregistrement d'un processus passe de 512 à 1 024 octets (liste de
+  tous les processus, nom, nombre de poignées) ; débité comme avant à
+  celui qui le crée.
+- Tests qui échouaient avant : droits et refus de `stats_read`, page d'un
+  cœur, page de la mémoire (somme des comptes à toute création et fin),
+  liste par pages de trois avec noms, processus mort sous le curseur
+  (lu, puis rendu ; curseur rendu à la fin du fil), `process_name`
+  (droits, alphabet), nom de la racine ; l'invariant des essais vérifie
+  à chaque pas les totaux, la liste et le nombre de poignées ; forme texte
+  et binaire de `stats`, table des appels et des types, nom d'un enfant
+  tiré de son premier argument.
+- **Scénarios `stats` et `stats-smp4`** (1 et 4 cœurs) : `stats-probe`
+  lit chaque cœur avant et après 100 ms de calcul, la mémoire et toute la
+  liste ; `stats-blind`, sans la capacité, ne lit rien par aucune
+  poignée. Mutation vue rouge (battements des processus jamais comptés).
+  121 scénarios.
+- Porte complète verte ; suite complète sans KVM verte (121 scénarios).
+- Manuel (référence : appels 80 et 81, section « Statistiques du
+  système » : ce que la capacité révèle et qui doit la tenir ;
+  administration ; développement) et README.
+
 ## 0.31.0 — 2026-12-22 · « Relire le journal »
 
 Demande du Terminal de Jaspe : afficher le journal du système, que

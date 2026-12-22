@@ -113,6 +113,8 @@ impl<M: Machine> Kernel<M> {
     ) -> Result<Blocker, Error> {
         let caller = self.live(caller)?;
         let cap = self.find_as(caller, ep, ObjectType::Endpoint, Rights::SEND)?;
+        // Appels reçus par ce cœur (0.32.0, `stats_read`).
+        self.calls[cpu] += 1;
         let info = Info::parse(m.info)?;
         let frame = self.message_frame(t.0)?;
         // Battement de l'échéance (0 : aucune) ; sans `DEADLINE`, le

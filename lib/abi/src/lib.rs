@@ -213,6 +213,8 @@ syscalls! {
     SystemInfo = 77, "system_info", false;
     ClockSet = 78, "clock_set", false;
     LogRead = 79, "log_read", false;
+    StatsRead = 80, "stats_read", false;
+    ProcessName = 81, "process_name", false;
 }
 
 /// Type d'un objet du noyau (les six de la conception, 4.2).
@@ -235,10 +237,14 @@ pub enum ObjectType {
     /// Heure murale (0.20.0, demande K4) : un seul objet, dont la poignée
     /// avec `MANAGE` ouvre `clock_set`. La lire ne demande rien.
     Clock = 10,
+    /// Statistiques du système (0.32.0) : un seul objet, dont la poignée
+    /// avec `READ` ouvre `stats_read` (temps des cœurs, mémoire, liste
+    /// des processus).
+    Stats = 11,
 }
 
 impl ObjectType {
-    /// Type de numéro `value` ; `None` hors de 1 à 10.
+    /// Type de numéro `value` ; `None` hors de 1 à 11.
     pub const fn from_u8(value: u8) -> Option<Self> {
         Some(match value {
             1 => Self::Process,
@@ -251,6 +257,7 @@ impl ObjectType {
             8 => Self::Log,
             9 => Self::Power,
             10 => Self::Clock,
+            11 => Self::Stats,
             _ => return None,
         })
     }
@@ -336,6 +343,7 @@ impl Rights {
                     // `READ` (0.31.0) : relire le journal du noyau, par la racine.
                     ObjectType::Log => Self::READ.0 | Self::WRITE.0,
                     ObjectType::Power | ObjectType::Clock => 0,
+                    ObjectType::Stats => Self::READ.0,
                 },
         )
     }
@@ -652,6 +660,50 @@ pub const INIT_SMBIOS_TABLES: u32 = 12;
 /// qu'à `clock_set` ; tout processus lit l'heure sans elle
 /// (`clock_now(1)`, page de l'horloge).
 pub const INIT_CLOCK: u32 = 13;
+/// Statistiques du système (0.32.0) : `READ` et `DUPLICATE` chez `init`,
+/// qui la donne avec `READ` seul au service dont le manifeste déclare
+/// `stats` (le moniteur système). Elle révèle l'activité de toute la
+/// machine (noms des processus, temps, mémoire) : jamais à une
+/// application.
+pub const INIT_STATS: u32 = 14;
+
+/// Version des pages de `stats_read` (0.32.0) : un champ ajouté en fin de
+/// page la garde, un champ changé la fait croître.
+pub const STATS_VERSION: u64 = 1;
+/// Page de `stats_read` : un cœur (argument : son numéro). Mots : version,
+/// cœur, cœurs en service, battements au repos, dans un processus, dans le
+/// noyau, nanosecondes d'un battement, interruptions de périphérique
+/// reçues, appels `call` servis, passages directs.
+pub const STATS_CPU: u64 = 0;
+/// Mots de la page [`STATS_CPU`].
+pub const STATS_CPU_WORDS: u64 = 10;
+/// Page de `stats_read` : la mémoire, en pages (argument 0). Mots :
+/// version, total, libres, débitées aux processus, réservées par eux pour
+/// leurs enfants, processus. Une page est débitée dès que l'objet qui la
+/// porte est créé, sa trame prise au premier accès : les pages débitées
+/// peuvent dépasser les trames prises (total moins libres).
+pub const STATS_MEMORY: u64 = 1;
+/// Mots de la page [`STATS_MEMORY`].
+pub const STATS_MEMORY_WORDS: u64 = 6;
+/// Page de `stats_read` : les processus, par fiches de
+/// [`STATS_PROCESS_BYTES`] octets, [`STATS_PROCESSES_PER_READ`] au plus par
+/// lecture. Argument : [`STATS_NEXT`] (la suite, curseur tenu par le fil
+/// appelant) ou [`STATS_REWIND`] (depuis le premier). Fiche : identifiant,
+/// identifiant du parent (0 : aucun), état (bits 0 à 7) et cause (8 à
+/// 15), temps de processeur en nanosecondes, pages débitées, limite,
+/// poignées, nom (16 octets : longueur puis texte).
+pub const STATS_PROCESSES: u64 = 2;
+/// Octets d'une fiche de processus.
+pub const STATS_PROCESS_BYTES: u64 = 72;
+/// Fiches au plus par lecture.
+pub const STATS_PROCESSES_PER_READ: u64 = 3;
+/// Argument de [`STATS_PROCESSES`] : la suite.
+pub const STATS_NEXT: u64 = 0;
+/// Argument de [`STATS_PROCESSES`] : depuis le premier processus.
+pub const STATS_REWIND: u64 = 1;
+/// Octets au plus d'un nom de processus (`process_name`, 0.32.0) :
+/// minuscules, chiffres et tirets, comme un nom de journal.
+pub const PROCESS_NAME_MAX: u64 = 15;
 
 /// Page de `system_info(page)` (77, depuis 0.8.0) : la mémoire de la
 /// machine. `rdi` = octets utilisables (ce que le noyau distribue), `rsi` =

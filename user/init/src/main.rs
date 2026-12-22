@@ -27,12 +27,13 @@ use basalte_sys::spawn::{Loader, SCRATCH_STUCK, give, unmap_all};
 use basalte_sys::{
     ACCESS_READ, BUFFER_ACCEPT, CAUSE_EXITED, CAUSE_FAULT, DUPLICATE_SET_TAG, EXIT_FAILURE, Error,
     INIT_BOOT_IMAGE, INIT_DEVICE_ROOT, INIT_FRAMEBUFFER, INIT_INTERRUPT_ROOT, INIT_IOPORTS_ROOT,
-    INIT_LOG_ROOT, INIT_SELF, INIT_SMBIOS_TABLES, LOG_LINE_MAX, MAX_MAP_PAGES, PROCESS_DEAD,
-    Rights, THREAD_SPEC_VERSION, ThreadSpec, clock_now, cycle_counter, debug_write,
+    INIT_LOG_ROOT, INIT_SELF, INIT_SMBIOS_TABLES, INIT_STATS, LOG_LINE_MAX, MAX_MAP_PAGES,
+    PROCESS_DEAD, Rights, THREAD_SPEC_VERSION, ThreadSpec, clock_now, cycle_counter, debug_write,
     endpoint_create, handle_close, handle_duplicate, handle_info, hardware_random,
     interrupt_create_line, ioports_derive, log_create, log_create_rate, log_write, memory_derive,
     memory_map, notification_create, object_destroy, process_create, process_exit, process_fault,
-    process_grant, process_set_budget, process_start, process_status, thread_create, wait,
+    process_grant, process_name, process_set_budget, process_start, process_status, thread_create,
+    wait,
 };
 
 const PAGE: u64 = 4096;
@@ -483,6 +484,9 @@ impl Init {
             1 << i,
         )
         .map_err(|_| b"process".as_slice())?;
+        // Le nom du service, que lit `stats_read` (0.32.0) ; un nom que le
+        // noyau refuse laisse le processus sans nom, rien de plus.
+        let _ = process_name(child, s.name().as_bytes());
         let built = self.build(i, s, &pie, child);
         // Fenêtre restée projetée : plus aucun lancement ne pourrait
         // passer par elle.
@@ -678,6 +682,13 @@ impl Init {
                 // journaux avec `READ` seul, ni `MANAGE` (aucun journal
                 // créé) ni `DUPLICATE` (rien de redonné).
                 process_grant(child, u64::from(INIT_LOG_ROOT), bits(Rights::READ))
+                    .map(Some)
+                    .map_err(|_| b"grant".as_slice())
+            }
+            Cap::Stats => {
+                // Statistiques du système (0.32.0) : `READ` seul, ni
+                // `DUPLICATE` (rien de redonné).
+                process_grant(child, u64::from(INIT_STATS), bits(Rights::READ))
                     .map(Some)
                     .map_err(|_| b"grant".as_slice())
             }

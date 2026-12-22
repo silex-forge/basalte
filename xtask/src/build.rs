@@ -623,6 +623,18 @@ impl KernelImage {
                 ),
                 false,
             ),
+            Self::Stats => service_image(
+                &[
+                    ("basalte-drivers", "stats-probe", "stats-probe"),
+                    ("basalte-drivers", "stats-blind", "stats-blind"),
+                ],
+                &[],
+                (
+                    "stats",
+                    include_str!("../../user/init/manifests/stats.silex"),
+                ),
+                false,
+            ),
             Self::CallDeadline => service_image(
                 &[
                     ("basalte-drivers", "deadline-server", "deadline-server"),
@@ -1031,6 +1043,9 @@ pub enum KernelImage {
     AbiFuzz,
     /// `init`, `log-reader` et `log-blind` (scénario `log-read`, 0.31.0).
     LogRead,
+    /// `init`, `stats-probe` et `stats-blind` (scénarios `stats` et
+    /// `stats-smp4`, 0.32.0).
+    Stats,
     /// `init`, `deadline-server` et `deadline-client` (scénario
     /// `call-deadline`, 0.30.0).
     CallDeadline,

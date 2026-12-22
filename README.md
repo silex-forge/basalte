@@ -22,7 +22,7 @@ bureau, réseau) sont décrites dans le dépôt Silex, `docs/design/`. Le
 système démarré reste nommé Silex : menu de démarrage, dossier `\silex\`
 de la partition EFI, bannière du noyau sur le port série.
 
-**État : 0.31.0 — supervision, premiers pilotes, fils sur tous les cœurs, image partagée en lecture seule, DMA confiné par l'IOMMU, blocs DMA à la demande, heure murale réglable, interruptions remappées, pages épinglées, zones de l'affichage dérivables.** Le noyau démarre sous UEFI,
+**État : 0.32.0 — supervision, premiers pilotes, fils sur tous les cœurs, image partagée en lecture seule, DMA confiné par l'IOMMU, blocs DMA à la demande, heure murale réglable, interruptions remappées, pages épinglées, zones de l'affichage dérivables.** Le noyau démarre sous UEFI,
 isole les processus, borne leurs ressources et livre messages, capacités
 et interruptions. Le premier processus, `init`, lit un manifeste compilé,
 lance les services et les surveille. Un service peut tomber puis repartir
@@ -330,6 +330,15 @@ la limite demeure.
   ce qu'écrivent le noyau et les services : réservée au service qui le
   montre à l'administrateur, jamais à une application. Scénario
   `log-read`.
+- **Statistiques du système** (0.32.0, pour le moniteur de Jaspe) :
+  `stats` au manifeste, `stats_read` (appel 80) : par cœur, battements
+  au repos, dans un processus et dans le noyau, interruptions et appels ;
+  la mémoire (totale, libre, débitée, réservée) ; la liste des processus
+  par pages de trois, avec nom, temps, mémoire, quota et poignées.
+  Versionné, borné, jamais bloquant, rien sur le chemin des appels. Les
+  processus portent un nom (`process_name`, appel 81, par qui les gère).
+  Révèle ce qui tourne : réservée au moniteur système. Scénarios `stats`
+  et `stats-smp4`.
 - **DMA confiné par l'IOMMU** (0.18.0, demande W1 du pilote Wi-Fi) : avec
   une unité Intel (VT-d) décrite par la DMAR, le noyau met la traduction
   en marche ; un périphérique n'atteint plus que l'arène DMA et les plages
@@ -434,7 +443,7 @@ la limite demeure.
 - **Vérification automatique** : `cargo xtask check` enchaîne formatage,
   clippy, tests sur l'hôte, vérification du manuel, construction des
   crates de l'exécution comme dépendances de `std`, Miri et
-  119 scénarios QEMU qui démarrent réellement le noyau et lisent sa sortie
+  121 scénarios QEMU qui démarrent réellement le noyau et lisent sa sortie
   série ; quelques-uns capturent aussi l'écran et le relisent avec la
   police du noyau. Le chargeur Galet est épinglé par `galet.rev` (0.4.6).
 - **Tampon d'écran en mémoire réservée** (0.7.12) : sur du matériel
@@ -518,7 +527,7 @@ boot: mapping memory
 boot: memory map: 119 entries, 6 RAM ranges (limit 256)
 boot: measuring the clock
 boot: leaving the firmware, starting the kernel
-silex 0.31.0
+silex 0.32.0
 kernel: development (debug system calls present)
 start: handoff marks: 7 of 7 visible
 screen: 1280x800, 106 columns by 50 rows, kernel lines until a service maps it (buffer at 0x80000000)

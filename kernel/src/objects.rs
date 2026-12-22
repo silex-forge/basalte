@@ -286,7 +286,9 @@ impl Machine for KernelMachine {
 // classe de slab ; une projection tient dans la plus petite.
 const _: () = {
     use basalte_cap::layout::{E_SIZE, I_SIZE, M_SIZE, MAP_SIZE, P_SIZE};
-    assert!(P_SIZE <= 512);
+    // 0.32.0 : 512 octets ne suffisaient plus (liste de tous les
+    // processus, nom, poignées pour `stats_read`) ; la classe suivante.
+    assert!(P_SIZE <= 1024);
     assert!(M_SIZE <= 128);
     assert!(E_SIZE <= 128);
     assert!(I_SIZE <= 64);
@@ -627,6 +629,8 @@ pub fn init(
     // machine retirés de ce qu'un pilote peut demander.
     kernel.install_power().expect("caps: power");
     kernel.install_wall_clock().expect("caps: clock");
+    kernel.install_stats().expect("caps: stats");
+    kernel.name_root(b"init").expect("caps: root name");
     let (ports, count) = crate::power::reserved_ports();
     kernel
         .reserve_power_ports(&ports[..count])

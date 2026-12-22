@@ -1,0 +1,22 @@
+# Scénario `stats` (0.32.0, demande du moniteur système de Jaspe) :
+# `stats-probe` déclare `stats` et lit les statistiques du système (cœurs,
+# mémoire, liste des processus) ; `stats-blind`, sans elle, ne les lit par
+# aucune poignée.
+[system]
+reserve = 4M
+
+[stats-probe]
+source = boot:stats-probe
+caps = [stats]
+quota = 1M
+priority = service
+restart = never
+role = check
+
+[stats-blind]
+source = boot:stats-blind
+caps = [log]
+quota = 1M
+priority = service
+restart = never
+role = check

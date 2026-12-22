@@ -1295,7 +1295,7 @@ fn drivers_receive_bounded_ports_and_lines_in_the_declared_order() {
 /// qui en porte n'est pas lu comme la capacité voisine.
 #[test]
 fn a_capability_record_with_stray_bytes_is_refused() {
-    for kind in 1..=18u8 {
+    for kind in 1..=19u8 {
         let mut clean = [0u8; 8];
         clean[0] = kind;
         if kind == 11 {
@@ -1323,7 +1323,7 @@ fn a_capability_record_with_stray_bytes_is_refused() {
         }
     }
     assert_eq!(Cap::decode(&[0; 8]), None);
-    assert_eq!(Cap::decode(&[19, 0, 0, 0, 0, 0, 0, 0]), None);
+    assert_eq!(Cap::decode(&[20, 0, 0, 0, 0, 0, 0, 0]), None);
 }
 
 #[test]
@@ -1568,6 +1568,34 @@ fn log_read_is_a_privileged_reading_of_the_kernel_journal() {
     let app = BOOT.replace(
         "caps = [endpoint:pong]\nquota",
         "caps = [log-read]\npriority = app\nquota",
+    );
+    assert!(
+        matches!(build(&app), Err(BuildError::PrivilegedForApp { .. })),
+        "{app}"
+    );
+}
+
+/// `stats` (0.32.0) : les statistiques du système en lecture seule.
+/// Capacité de départ 14, forme binaire 19, refusée à la bande `app`,
+/// jamais transmissible.
+#[test]
+fn stats_is_a_privileged_reading_of_the_whole_machine() {
+    let text = BOOT.replace("caps = [endpoint:pong]", "caps = [stats, endpoint:pong]");
+    let m = build(&text).unwrap();
+    let ping = m.services().iter().find(|s| s.name() == "ping").unwrap();
+    assert_eq!(ping.caps()[0], Cap::Stats);
+    assert_eq!(Cap::Stats.start_index(), Some(14));
+    assert!(Cap::Stats.privileged());
+    assert!(!Cap::Stats.transmissible());
+    let mut b = [0u8; MAX_BYTES];
+    let n = m.write(&mut b).unwrap();
+    assert_eq!(Manifest::read(&b[..n]), Ok(m));
+    assert_eq!(Cap::Stats.encode()[0], 19);
+    let give = BOOT.replace("caps = [endpoint:pong]", "caps = [stats+give]");
+    assert!(matches!(build(&give), Err(BuildError::BadValue { .. })));
+    let app = BOOT.replace(
+        "caps = [endpoint:pong]\nquota",
+        "caps = [stats]\npriority = app\nquota",
     );
     assert!(
         matches!(build(&app), Err(BuildError::PrivilegedForApp { .. })),

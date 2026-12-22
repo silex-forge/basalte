@@ -748,6 +748,7 @@ impl<M: Machine> Kernel<M> {
         // L'état chargé d'un cœur peut encore désigner cette zone (fil sorti
         // sans finir, puis fini par le démontage ou l'élection) : oublié
         // avant que la case ne revienne au slab.
+        self.drop_stats_cursor(t);
         let area = self.r(t + T_XSAVE);
         self.machine.forget_thread_state(area);
         self.free_paid(p, area);

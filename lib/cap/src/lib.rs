@@ -287,8 +287,9 @@ pub mod layout {
     /// État (`PROCESS_CREATED` à `PROCESS_DEAD` de `basalte-abi`, bits 0
     /// à 7) et identifiant du processus (bits 8 à 63, 0.12.0 : donné par
     /// le noyau à la création, croissant, jamais nul ni réutilisé ; 1 pour
-    /// la racine). L'enregistrement est plein (512 octets) : l'identifiant
-    /// partage le mot de l'état.
+    /// la racine). L'enregistrement était plein (512 octets) : l'identifiant
+    /// partage le mot de l'état. Depuis 0.32.0 (liste de tous les
+    /// processus, nom, poignées), il passe dans la classe de 1 024 octets.
     pub const P_STATE: u64 = P_THREADS + 8;
     /// Cause de la fin (bits 0 à 7) et vecteur d'une faute (8 à 15).
     pub const P_CAUSE: u64 = P_THREADS + 16;
@@ -354,7 +355,17 @@ pub mod layout {
     /// sous-arbre tué et sa limite revient entière quand rien d'autre ne
     /// tient ce qu'il a payé.
     pub const P_ENDING: u64 = P_FAULT_RIP + 8;
-    pub const P_SIZE: u64 = P_ENDING + 8;
+    /// Liste de tous les processus (0.32.0, `stats_read`), dans l'ordre de
+    /// création : précédent et suivant (0 : aucun). Un processus y entre à
+    /// sa création et en sort quand son enregistrement est rendu.
+    pub const P_ALL_PREV: u64 = P_ENDING + 8;
+    pub const P_ALL_NEXT: u64 = P_ALL_PREV + 8;
+    /// Nom du processus (0.32.0, `process_name`) : longueur dans l'octet
+    /// 0, texte dans les 15 suivants ; vide tant que personne ne l'a nommé.
+    pub const P_NAME: u64 = P_ALL_NEXT + 8;
+    /// Poignées de la table du processus, poignée de soi comprise (0.32.0).
+    pub const P_HANDLES: u64 = P_NAME + 16;
+    pub const P_SIZE: u64 = P_HANDLES + 8;
     /// Pages de la table triée des projections : `MAX_MAPPINGS` / 512.
     pub const MAP_INDEX_PAGES: u64 = basalte_uspace::MAX_MAPPINGS / MAP_INDEX_ENTRIES;
     /// Enregistrements par page de la table triée.
@@ -539,7 +550,10 @@ pub mod layout {
     /// quand il est prêt, celui qui l'exécute quand il tourne, le dernier
     /// sinon (0.16.0, plusieurs cœurs).
     pub const T_CPU: u64 = T_NEXT + 216;
-    pub const T_SIZE: u64 = T_NEXT + 224;
+    /// Curseur de la liste des processus de `stats_read` (0.32.0) :
+    /// prochain processus à lire, tenu (une référence) ; 0 : le premier.
+    pub const T_STATS: u64 = T_NEXT + 224;
+    pub const T_SIZE: u64 = T_NEXT + 232;
     /// Décalages dans la `TrapFrame` (ordre de `basalte_trap::TrapFrame`,
     /// vérifié par un test) des registres d'un message.
     pub const FRAME_R10: u64 = 40;
@@ -593,7 +607,7 @@ use layout::*;
 
 /// Dernier indice figé de la table racine (`INIT_SELF` à
 /// `INIT_ACPI_TABLES`) : ces cases ne servent qu'à leur capacité.
-const LAST_BOOT_INDEX: u64 = basalte_abi::INIT_CLOCK as u64;
+const LAST_BOOT_INDEX: u64 = basalte_abi::INIT_STATS as u64;
 
 /// Quota minimal d'un processus : répertoire de sa table, première page de
 /// poignées, racine de son espace d'adressage (l'objet lui-même est payé
@@ -744,6 +758,16 @@ pub struct Kernel<M> {
     /// passage direct n'est pris que si ce battement est déjà entièrement
     /// servi (relecture du jalon 1.6, M1).
     pub(crate) present: [u64; CPUS],
+    /// Appels `call` reçus par chaque cœur (0.32.0, `stats_read`).
+    pub(crate) calls: [u64; CPUS],
+    /// Liste de tous les processus (0.32.0) : tête, queue, nombre.
+    pub(crate) all_head: u64,
+    pub(crate) all_tail: u64,
+    pub(crate) process_count: u64,
+    /// Sommes des pages débitées et réservées de tous les comptes
+    /// (0.32.0), tenues à chaque écriture d'un compte.
+    pub(crate) total_used: u64,
+    pub(crate) total_reserved: u64,
 }
 
 /// Cœurs servis (un seul jusqu'au jalon 1.8, qui l'élève sans autre
@@ -814,6 +838,12 @@ impl<M: Machine> Kernel<M> {
             clock_frame: 0,
             direct: [0; CPUS],
             present: [0; CPUS],
+            calls: [0; CPUS],
+            all_head: 0,
+            all_tail: 0,
+            process_count: 0,
+            total_used: 0,
+            total_reserved: 0,
         }
     }
 
@@ -931,8 +961,16 @@ impl<M: Machine> Kernel<M> {
 
     fn set_account(&mut self, p: u64, a: Account) {
         self.w(p + P_LIMIT, a.limit);
+        self.total_used = self.total_used - self.r(p + P_USED) + a.used;
         self.w(p + P_USED, a.used);
-        self.w(p + P_RESERVED, a.reserved);
+        self.set_reserved(p, a.reserved);
+    }
+
+    /// Pose les pages réservées du compte de `p`, la somme de tous les
+    /// comptes tenue (0.32.0).
+    pub(crate) fn set_reserved(&mut self, p: u64, reserved: u64) {
+        self.total_reserved = self.total_reserved - self.r(p + P_RESERVED) + reserved;
+        self.w(p + P_RESERVED, reserved);
     }
 
     /// Débite `pages` au compte de `p` (vivant : un processus mort ne paie
@@ -1163,6 +1201,16 @@ impl<M: Machine> Kernel<M> {
     /// processus dont le compte est posé.
     fn init_process(&mut self, p: u64, band: u64) -> Result<(), Error> {
         self.last_process_id += 1;
+        // En queue de la liste de tous les processus (0.32.0) : l'ordre des
+        // identifiants.
+        self.w(p + P_ALL_PREV, self.all_tail);
+        if self.all_tail == 0 {
+            self.all_head = p;
+        } else {
+            self.w(self.all_tail + P_ALL_NEXT, p);
+        }
+        self.all_tail = p;
+        self.process_count += 1;
         self.w(p + P_STATE, self.last_process_id << 8 | self.state(p));
         let dir = self.take_frame(p)?;
         self.w(p + P_DIR, dir);
@@ -1360,6 +1408,7 @@ impl<M: Machine> Kernel<M> {
             slot + S_RIGHTS,
             u64::from(rights.bits()) | (otype as u64) << 16,
         );
+        self.w(p + P_HANDLES, self.r(p + P_HANDLES) + 1);
         let gen_index = self.r(slot + S_GEN);
         let handle = Handle::new((gen_index >> 32) as u32, (gen_index & 0xFFFF_FFFF) as u32)
             .expect("cap: slot index and generation in range");
@@ -1435,6 +1484,7 @@ impl<M: Machine> Kernel<M> {
     pub(crate) fn remove_slot(&mut self, slot: u64) {
         let obj = self.r(slot + S_OBJECT);
         let p = self.r(slot + S_TABLE);
+        self.w(p + P_HANDLES, self.r(p + P_HANDLES) - 1);
         let held = self.r(slot + S_RIGHTS);
         if held >> 16 & 0xFF == ObjectType::Endpoint as u64
             && held & u64::from(Rights::RECEIVE.bits()) != 0

@@ -1208,18 +1208,22 @@ pub const BOOT_MARGIN_PERCENT: u64 = 30;
 /// Valeurs nominales des bancs, relevées sur la machine de développement
 /// (0.24.0, médiane de cinq passes). Un autre processeur physique peut
 /// les démentir : `cargo xtask test bench` écrit les lignes relatives, à
-/// reporter ici.
+/// reporter ici. Démarrage relevé de nouveau en 0.32.0 (médiane de cinq
+/// passes de chaque banc, seul) : de 15 à 20 % plus court qu'en 0.24.0 ;
+/// avec les anciennes valeurs, la régression injectée (×1,5) ne dépassait
+/// plus la marge que de peu, et une fois sur deux plus du tout sous la
+/// charge de la porte.
 pub const BENCH_NOMINALS: &[(&str, Nominal)] = &[
-    ("bench", bench_nominal!(113_700, 630, 2_296, 4_321)),
-    ("bench-kpti", bench_nominal!(114_000, 1_018, 2_699, 5_027)),
-    ("bench-flat", bench_nominal!(112_200, 622, 2_302, 4_436)),
-    ("bench-trace", bench_nominal!(111_700, 991, 2_294, 4_464)),
+    ("bench", bench_nominal!(92_800, 630, 2_296, 4_321)),
+    ("bench-kpti", bench_nominal!(97_800, 1_018, 2_699, 5_027)),
+    ("bench-flat", bench_nominal!(97_600, 622, 2_302, 4_436)),
+    ("bench-trace", bench_nominal!(100_400, 991, 2_294, 4_464)),
     (
         "bench-trace-kpti",
-        bench_nominal!(113_200, 1_402, 2_738, 5_215),
+        bench_nominal!(95_300, 1_402, 2_738, 5_215),
     ),
-    ("ipc-bench", ipc_nominal!(114_000, 7_995, 24_444)),
-    ("ipc-bench-kpti", ipc_nominal!(114_000, 9_199, 31_123)),
+    ("ipc-bench", ipc_nominal!(98_000, 7_995, 24_444)),
+    ("ipc-bench-kpti", ipc_nominal!(89_600, 9_199, 31_123)),
 ];
 
 /// Scénario dont le noyau injecte une régression de ×1,5 (fonctionnalité
@@ -1707,6 +1711,24 @@ fn driver_scenario(
 }
 
 /// Scénario de l'échéance d'un appel (0.30.0) sur `cpus` processeurs.
+fn stats_scenario(name: &'static str, cpus: &'static str) -> Scenario {
+    on_cpus(
+        driver_scenario(
+            name,
+            "statistiques du système (0.32.0, demande du moniteur système de Jaspe) : un service qui déclare stats tient l'objet des statistiques avec READ seul et lit par stats_read une page par cœur (version, battements au repos, dans un processus, dans le noyau, qui ne font que croître, ceux des processus pendant qu'il calcule), la page de la mémoire (total, libres, débitées, processus) et la liste des processus par pages de trois, curseur tenu par son fil (chaque processus une fois, identifiants croissants, init et les services nommés, son compte, ses poignées, son temps) ; page, cœur et argument inconnus refusés ; un service sans stats ne les lit par aucune poignée",
+            KernelImage::Stats,
+            &[
+                "stats-blind: no handle reads the statistics",
+                "stats-probe: READ only, unknown pages and arguments refused",
+                "stats-probe: one page per core, ticks only grow, process ticks while computing",
+                "stats-probe: memory page: total, free, debited, processes",
+                "stats-probe: process list by pages of three, every process once, names, accounts, handles, time",
+            ],
+        ),
+        cpus,
+    )
+}
+
 fn call_deadline_scenario(name: &'static str, cpus: &'static str) -> Scenario {
     on_cpus(
         driver_scenario(
@@ -4221,6 +4243,8 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
                 "log-reader: a cursor beyond the end refused",
             ],
         ),
+        stats_scenario("stats", "1"),
+        stats_scenario("stats-smp4", "4"),
         call_deadline_scenario("call-deadline", "1"),
         call_deadline_scenario("call-deadline-smp4", "4"),
         driver_scenario(
@@ -5931,6 +5955,8 @@ mod tests {
                 "start-caps",
                 "abi-fuzz",
                 "log-read",
+                "stats",
+                "stats-smp4",
                 "call-deadline",
                 "call-deadline-smp4",
                 "boot-entry",

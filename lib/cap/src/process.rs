@@ -20,8 +20,10 @@
 //! la fin de celui du parent.
 
 use basalte_abi::{
-    CAUSE_EXITED, CAUSE_FAULT, CAUSE_KILLED, EXIT_KILLED, PROCESS_CREATED, PROCESS_DEAD,
-    PROCESS_DYING, PROCESS_RUNNING,
+    BUFFER_DATA, CAUSE_EXITED, CAUSE_FAULT, CAUSE_KILLED, EXIT_KILLED, PROCESS_CREATED,
+    PROCESS_DEAD, PROCESS_DYING, PROCESS_RUNNING, STATS_CPU, STATS_CPU_WORDS, STATS_MEMORY,
+    STATS_MEMORY_WORDS, STATS_NEXT, STATS_PROCESS_BYTES, STATS_PROCESSES, STATS_PROCESSES_PER_READ,
+    STATS_REWIND, STATS_VERSION,
 };
 use basalte_memobj::frame_of;
 
@@ -539,6 +541,7 @@ impl<M: Machine> Kernel<M> {
         }
         if unreachable && self.state(p) == PROCESS_DEAD && self.emptied(p) {
             self.unlink_child(p);
+            self.unlink_all(p);
             self.free_record(p);
         }
     }
@@ -584,7 +587,7 @@ impl<M: Machine> Kernel<M> {
             let owner = self.r(p + OWNER);
             let mut o = self.account_of(owner);
             o.release_child(surplus);
-            self.w(owner + P_RESERVED, o.reserved);
+            self.set_reserved(owner, o.reserved);
             if self.state(owner) != PROCESS_DEAD {
                 return;
             }
@@ -744,5 +747,231 @@ impl<M: Machine> Kernel<M> {
             fault_rip: self.r(p + P_FAULT_RIP),
             id: self.process_id(p),
         })
+    }
+}
+
+/// Statistiques du système (0.32.0).
+impl<M: Machine> Kernel<M> {
+    /// Retire `p` de la liste de tous les processus.
+    fn unlink_all(&mut self, p: u64) {
+        let (prev, next) = (self.r(p + P_ALL_PREV), self.r(p + P_ALL_NEXT));
+        if prev == 0 {
+            self.all_head = next;
+        } else {
+            self.w(prev + P_ALL_NEXT, next);
+        }
+        if next == 0 {
+            self.all_tail = prev;
+        } else {
+            self.w(next + P_ALL_PREV, prev);
+        }
+        self.w(p + P_ALL_PREV, 0);
+        self.w(p + P_ALL_NEXT, 0);
+        self.process_count -= 1;
+    }
+
+    /// Premier processus de la liste (tests).
+    pub fn all_processes_head(&self) -> u64 {
+        self.all_head
+    }
+
+    /// Processus de la liste (tests, page de la mémoire).
+    pub fn process_count(&self) -> u64 {
+        self.process_count
+    }
+
+    /// Sommes des pages débitées et réservées de tous les comptes.
+    pub fn accounts_total(&self) -> (u64, u64) {
+        (self.total_used, self.total_reserved)
+    }
+
+    /// Poignées de la table de `p`, poignée de soi comprise.
+    pub fn handle_count(&self, p: &ProcessRef) -> u64 {
+        self.r(p.0 + P_HANDLES)
+    }
+
+    /// Pose la capacité des statistiques à l'indice de départ
+    /// `INIT_STATS`, avec `READ` (la lecture) et `DUPLICATE` (le don par
+    /// `init`).
+    pub fn install_stats(&mut self) -> Result<(), Error> {
+        let obj = self.new_object(self.root, PW_SIZE, ObjectType::Stats, 0)?;
+        self.hold(obj);
+        let placed = self.insert_at(
+            self.root,
+            u64::from(basalte_abi::INIT_STATS),
+            obj,
+            ObjectType::Stats,
+            Rights::READ | Rights::DUPLICATE,
+        );
+        self.unless_placed(obj, placed)
+    }
+
+    /// `process_name(proc, nom)` (81, 0.32.0) : `MANAGE` sur `proc` ; un
+    /// nom de service (minuscules, chiffres, tirets, 15 octets au plus,
+    /// comme un journal), que lit `stats_read`. Rien n'est débité.
+    pub fn sys_process_name(
+        &mut self,
+        caller: &ProcessRef,
+        proc: u64,
+        name: &[u8],
+    ) -> Result<(), Error> {
+        let caller = self.live(caller)?;
+        let p = self.target(caller, proc, Rights::MANAGE)?;
+        self.set_name(p, name)
+    }
+
+    /// Nomme le processus racine (`init`, que personne ne gère) : le
+    /// noyau, au démarrage.
+    pub fn name_root(&mut self, name: &[u8]) -> Result<(), Error> {
+        self.set_name(self.root, name)
+    }
+
+    fn set_name(&mut self, p: u64, name: &[u8]) -> Result<(), Error> {
+        if !crate::log::valid_name(name) {
+            return Err(Error::InvalidArgument);
+        }
+        let mut bytes = [0u8; 16];
+        bytes[0] = name.len() as u8;
+        bytes[1..=name.len()].copy_from_slice(name);
+        for (i, w) in bytes.chunks_exact(8).enumerate() {
+            let mut word = [0u8; 8];
+            word.copy_from_slice(w);
+            self.w(p + P_NAME + 8 * i as u64, u64::from_le_bytes(word));
+        }
+        Ok(())
+    }
+
+    /// `stats_read(h, page, argument)` (80, 0.32.0) : `READ` sur l'objet
+    /// des statistiques, tampon de messages déclaré (`BadState`). La page
+    /// est écrite au début du tampon ; rend (mots ou fiches écrits, s'il
+    /// en reste). Travail borné : une page, ou trois fiches.
+    ///
+    /// - [`STATS_CPU`] : le cœur `argument`, en service (`InvalidArgument`
+    ///   sinon) ; `hardware(cœur)` donne ce que tient le noyau (battements
+    ///   au repos, dans un processus, dans le noyau, nanosecondes d'un
+    ///   battement, interruptions).
+    /// - [`STATS_MEMORY`] : `frames` (libres, total) du noyau, sommes des
+    ///   comptes, processus.
+    /// - [`STATS_PROCESSES`] : [`STATS_NEXT`] ou [`STATS_REWIND`] ; le
+    ///   curseur est tenu par le fil (`T_STATS`, une référence sur le
+    ///   prochain processus : un mort reste lu, puis rendu) ; `ns` convertit
+    ///   les cycles en nanosecondes.
+    #[allow(clippy::too_many_arguments)]
+    pub fn sys_stats_read(
+        &mut self,
+        caller: &ProcessRef,
+        t: &ThreadRef,
+        h: u64,
+        page: u64,
+        arg: u64,
+        hardware: impl FnOnce(usize) -> [u64; 5],
+        frames: (u64, u64),
+        ns: impl Fn(u64) -> u64,
+    ) -> Result<(u64, bool), Error> {
+        let caller = self.live(caller)?;
+        self.find_as(caller, h, ObjectType::Stats, Rights::READ)?;
+        let frame = match self.r(t.0 + T_MSG_FRAME) {
+            0 => return Err(Error::BadState),
+            frame => frame + BUFFER_DATA,
+        };
+        match page {
+            STATS_CPU => {
+                let cpu = usize::try_from(arg).map_err(|_| Error::InvalidArgument)?;
+                if cpu >= crate::CPUS || self.cpus_serving() & (1 << cpu) == 0 {
+                    return Err(Error::InvalidArgument);
+                }
+                let [idle, user, kernel, tick_ns, interrupts] = hardware(cpu);
+                let words = [
+                    STATS_VERSION,
+                    cpu as u64,
+                    u64::from(self.cpus_serving().count_ones()),
+                    idle,
+                    user,
+                    kernel,
+                    tick_ns,
+                    interrupts,
+                    self.calls[cpu],
+                    self.direct_switches[cpu],
+                ];
+                self.write_words(frame, &words);
+                Ok((STATS_CPU_WORDS, false))
+            }
+            STATS_MEMORY if arg == 0 => {
+                let (free, total) = frames;
+                let words = [
+                    STATS_VERSION,
+                    total,
+                    free,
+                    self.total_used,
+                    self.total_reserved,
+                    self.process_count,
+                ];
+                self.write_words(frame, &words);
+                Ok((STATS_MEMORY_WORDS, false))
+            }
+            STATS_PROCESSES if arg == STATS_NEXT || arg == STATS_REWIND => {
+                let held = self.r(t.0 + T_STATS);
+                let mut p = if arg == STATS_REWIND || held == 0 {
+                    self.all_head
+                } else {
+                    held
+                };
+                let mut n = 0;
+                while p != 0 && n < STATS_PROCESSES_PER_READ {
+                    let entry = self.process_entry(p, &ns);
+                    self.write_words(frame + n * STATS_PROCESS_BYTES, &entry);
+                    n += 1;
+                    p = self.r(p + P_ALL_NEXT);
+                }
+                // Le suivant est tenu avant que l'ancien ne soit rendu : le
+                // rendre peut libérer un mort, jamais celui qu'on tient.
+                if p != 0 {
+                    self.hold(p);
+                }
+                self.w(t.0 + T_STATS, p);
+                if held != 0 {
+                    self.release(held);
+                }
+                self.drain();
+                Ok((n, p != 0))
+            }
+            _ => Err(Error::InvalidArgument),
+        }
+    }
+
+    /// Fiche de `p` (`STATS_PROCESS_BYTES` octets, en mots).
+    fn process_entry(&self, p: u64, ns: &impl Fn(u64) -> u64) -> [u64; 9] {
+        let parent = self.r(p + P_PARENT);
+        let a = self.account_of(p);
+        [
+            self.process_id(p),
+            if parent == 0 {
+                0
+            } else {
+                self.process_id(parent)
+            },
+            self.state(p) | self.r(p + P_CAUSE) << 8,
+            ns(self.r(p + P_CPU)),
+            a.used,
+            a.limit,
+            self.r(p + P_HANDLES),
+            self.r(p + P_NAME),
+            self.r(p + P_NAME + 8),
+        ]
+    }
+
+    fn write_words(&mut self, at: u64, words: &[u64]) {
+        for (i, &w) in words.iter().enumerate() {
+            self.w(at + 8 * i as u64, w);
+        }
+    }
+
+    /// Le curseur de `stats_read` d'un fil qui finit est rendu.
+    pub(crate) fn drop_stats_cursor(&mut self, t: u64) {
+        let held = self.r(t + T_STATS);
+        if held != 0 {
+            self.w(t + T_STATS, 0);
+            self.release(held);
+        }
     }
 }
