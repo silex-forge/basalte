@@ -577,6 +577,7 @@ fn spin(
     unsafe { basalte_spin_check(mine, other, pattern, avx(), done, other_done) }
 }
 
+basalte_sys::thread_entry!(thread_b_entry => thread_b);
 /// Second fil : `rdi` = 0.
 extern "C" fn thread_b(_arg: u64) -> ! {
     let r = spin(&COUNT_B, &COUNT_A, PATTERN_B, &DONE_B, &DONE_A);
@@ -760,6 +761,7 @@ const CHILD_END: u64 = 1 << 3;
 /// Fils en attente arrivés au seuil de leur `wait` (bit 0 ou 1).
 static WAIT_ARRIVED: AtomicU64 = AtomicU64::new(0);
 
+basalte_sys::thread_entry!(waiter_entry => waiter);
 /// Fil en attente (`arg` : 0 ou 1) : `wait` sans échéance, puis note ses
 /// bits et son rang de réveil.
 extern "C" fn waiter(arg: u64) -> ! {
@@ -770,6 +772,7 @@ extern "C" fn waiter(arg: u64) -> ! {
     thread_exit()
 }
 
+basalte_sys::thread_entry!(selector_setter_entry => selector_setter);
 /// Fil qui charge le sélecteur de données de l'anneau 3 dans `DS`, `ES`,
 /// `FS` et `GS`, puis sort.
 extern "C" fn selector_setter(_arg: u64) -> ! {
@@ -815,7 +818,7 @@ fn selector_phase() {
     let done = notification_create().unwrap_or_else(|_| fail(b"selectors: create FAILED\n"));
     let spec = ThreadSpec {
         version: THREAD_SPEC_VERSION,
-        entry: selector_setter as *const () as u64,
+        entry: selector_setter_entry as *const () as u64,
         stack: STACK_VA + STACK_PAGES / 2 * 4096,
         handles: done << 32,
         end_bits: 1,
@@ -858,7 +861,7 @@ fn wait_phase() {
     for i in 0..2 {
         let spec = ThreadSpec {
             version: THREAD_SPEC_VERSION,
-            entry: waiter as *const () as u64,
+            entry: waiter_entry as *const () as u64,
             stack: STACK_VA + (i + 1) * STACK_PAGES / 2 * 4096,
             arg: i,
             handles: done << 32,
@@ -930,6 +933,7 @@ static FUTEX_WOKEN: AtomicU64 = AtomicU64::new(0);
 /// Fils de `futex_phase` arrivés au seuil de leur `futex_wait`.
 static FUTEX_ARRIVED: AtomicU64 = AtomicU64::new(0);
 
+basalte_sys::thread_entry!(futex_sleeper_entry => futex_sleeper);
 /// Fil de `futex_phase` : attend tant que le mot vaut 0.
 extern "C" fn futex_sleeper(_: u64) -> ! {
     FUTEX_ARRIVED.fetch_add(1, Ordering::SeqCst);
@@ -966,7 +970,7 @@ fn futex_phase() {
     for i in 0..2 {
         let spec = ThreadSpec {
             version: THREAD_SPEC_VERSION,
-            entry: futex_sleeper as *const () as u64,
+            entry: futex_sleeper_entry as *const () as u64,
             stack: STACK_VA + (i + 1) * STACK_PAGES / 2 * 4096,
             handles: done << 32,
             end_bits: 1 << i,
@@ -1934,7 +1938,7 @@ fn abi_phase() {
     let rw = ACCESS_READ | ACCESS_WRITE;
     let valid = ThreadSpec {
         version: THREAD_SPEC_VERSION,
-        entry: thread_b as *const () as u64,
+        entry: thread_b_entry as *const () as u64,
         stack: STACK_VA + STACK_PAGES * 4096,
         ..ThreadSpec::default()
     };
@@ -2085,6 +2089,7 @@ fn bench_ratio(per_round: u64, mut round: impl FnMut()) -> (u64, u64) {
 /// Fin demandée au fil de `bench_phase`.
 static BENCH_STOP: AtomicU64 = AtomicU64::new(0);
 
+basalte_sys::thread_entry!(bench_yielder_entry => bench_yielder);
 /// Second fil de `bench_phase` : cède jusqu'à la fin demandée.
 extern "C" fn bench_yielder(_: u64) -> ! {
     while BENCH_STOP.load(Ordering::SeqCst) == 0 {
@@ -2114,7 +2119,7 @@ fn bench_phase() -> ! {
     let stack = memory_create(STACK_PAGES).unwrap_or_else(|_| fail(b"bench: FAILED (stack)\n"));
     let spec = ThreadSpec {
         version: THREAD_SPEC_VERSION,
-        entry: bench_yielder as *const () as u64,
+        entry: bench_yielder_entry as *const () as u64,
         stack: STACK_VA + STACK_PAGES * 4096,
         ..ThreadSpec::default()
     };
@@ -2169,6 +2174,7 @@ fn bench_phase() -> ! {
 /// Mot que le serveur de `bench_round_trip` ajoute à chaque appel.
 const BENCH_STEP: u64 = 1;
 
+basalte_sys::thread_entry!(bench_server_entry => bench_server);
 /// Serveur de `bench_round_trip` : répond à chaque appel le mot reçu plus
 /// [`BENCH_STEP`], 8 octets, sans poignée.
 extern "C" fn bench_server(ep: u64) -> ! {
@@ -2189,7 +2195,7 @@ fn bench_round_trip() -> u64 {
     let ended = notification_create().unwrap_or_else(|_| bad());
     let (image, n) = image_segments();
     let run = ChildRun {
-        entry: bench_server,
+        entry: bench_server_entry,
         band: 0,
         ep,
         rights: Rights::RECEIVE,
@@ -2343,7 +2349,7 @@ fn image_segments() -> ([Segment; 6], usize) {
 /// nombre de fils (au plus [`CHILD_THREADS`]).
 #[derive(Clone, Copy)]
 struct ChildRun {
-    entry: extern "C" fn(u64) -> !,
+    entry: basalte_sys::ThreadEntry,
     band: u64,
     ep: u64,
     rights: Rights,
@@ -2444,6 +2450,7 @@ fn buffer_write(at: u64, bytes: &[u8]) {
     }
 }
 
+basalte_sys::thread_entry!(ping_main_entry => ping_main);
 /// `ping` : un appel (« ping », 1) dont la réponse doit porter 2, puis un
 /// appel qui déplace quatre poignées, droits réduits par leurs masques ;
 /// elles ont quitté sa table au retour.
@@ -2629,6 +2636,7 @@ fn surface_receiver(ep: u64) {
     }
 }
 
+basalte_sys::thread_entry!(pong_main_entry => pong_main);
 /// `pong` : reçoit l'appel de `ping`, répond 2 (« pong »), puis reçoit
 /// les quatre poignées et vérifie leurs types et droits réduits.
 extern "C" fn pong_main(ep: u64) -> ! {
@@ -2714,8 +2722,14 @@ fn messages_phase() {
         rights,
         threads: 1,
     };
-    let (pong, pong_owned) = message_child(image, ended, END_PONG, run(pong_main, Rights::RECEIVE));
-    let (ping, ping_owned) = message_child(image, ended, END_PING, run(ping_main, Rights::SEND));
+    let (pong, pong_owned) = message_child(
+        image,
+        ended,
+        END_PONG,
+        run(pong_main_entry, Rights::RECEIVE),
+    );
+    let (ping, ping_owned) =
+        message_child(image, ended, END_PING, run(ping_main_entry, Rights::SEND));
     let deadline = clock_now(0).unwrap_or(0) + PATIENCE_NS;
     let mut got = 0;
     while got != END_PING | END_PONG {
@@ -2757,6 +2771,7 @@ const END_NOTIFY_SERVER: u64 = 1 << 7;
 /// Bits que l'interruption de `notify:` signale à sa notification.
 const NOTIFY_BITS: u64 = 1 << 3;
 
+basalte_sys::thread_entry!(notify_server_entry => notify_server);
 /// Serveur de `notify:` : reçoit l'appel d'`init` (mot 1), y répond 2 et
 /// attend dans le même appel (`reply_receive`) ; l'interruption que
 /// déclenche ensuite `init` le réveille par la notification liée à son
@@ -2800,7 +2815,7 @@ fn notify_check(image: &[Segment], ended: u64) {
         bad(b"(wait on a bound notification)");
     }
     let run = ChildRun {
-        entry: notify_server,
+        entry: notify_server_entry,
         band: 0,
         ep,
         rights: Rights::RECEIVE,
@@ -2935,7 +2950,7 @@ fn fast_check(image: &[Segment], ended: u64) {
     let busy_cores = occupy_other_cores(image, ended);
     let ep = endpoint_create().unwrap_or_else(|_| bad(b"(setup)"));
     let run = ChildRun {
-        entry: bench_server,
+        entry: bench_server_entry,
         band: 0,
         ep,
         rights: Rights::RECEIVE,
@@ -3038,6 +3053,7 @@ const REVOKE_MANY: u64 = 150;
 /// Poignée que le fil de `revoke:` transporte dans son appel en file.
 static REVOKE_CARRIED: AtomicU64 = AtomicU64::new(0);
 
+basalte_sys::thread_entry!(carrying_worker_entry => carrying_worker);
 /// Fil d'`init` (place `slot`) : appelle `ep` en transférant
 /// [`REVOKE_CARRIED`] ; l'appel attend en file, la poignée encore dans la
 /// table d'`init`.
@@ -3053,6 +3069,7 @@ extern "C" fn carrying_worker(arg: u64) -> ! {
     worker_done(slot, call(ep, msg_info(0, 1), [0; 4]))
 }
 
+basalte_sys::thread_entry!(revoke_holder_entry => revoke_holder);
 /// Détenteur de `revoke:` (bande 1) : tient une poignée étiquetée
 /// `REVOKED_TAG` (`arg`) et cède jusqu'à ce qu'elle soit morte ([`PATIENCE_NS`] au
 /// plus). Code de sortie : 0, ou 1 si elle a survécu.
@@ -3098,7 +3115,7 @@ fn revoke_check(image: &[Segment], ended: u64) {
     let given = tag(ep, Rights::SEND | Rights::DUPLICATE, REVOKED_TAG);
     let calling = tag(ep, Rights::SEND, REVOKED_TAG);
     let run = ChildRun {
-        entry: revoke_holder,
+        entry: revoke_holder_entry,
         band: 1,
         ep: given,
         rights: Rights::SEND,
@@ -3108,12 +3125,12 @@ fn revoke_check(image: &[Segment], ended: u64) {
     let _ = handle_close(given);
     REVOKE_CARRIED.store(carried, Ordering::SeqCst);
     let worker_owned = [
-        worker(0, carrying_worker, ep2),
-        worker(1, calling_worker, calling),
+        worker(0, carrying_worker_entry, ep2),
+        worker(1, calling_worker_entry, calling),
     ];
     // La sentinelle (bande 1) ne finit qu'une fois le fil d'`init` en file.
     let sentinel_run = ChildRun {
-        entry: sentinel_main,
+        entry: sentinel_main_entry,
         band: 1,
         ep: ep2,
         rights: Rights::SEND,
@@ -3200,11 +3217,13 @@ const WINDOW_VA: u64 = 336 << 30;
 /// Bit de fin de l'enfant de `window:`.
 const END_WINDOW: u64 = 1 << 6;
 
+basalte_sys::thread_entry!(window_kid_thread_entry => window_kid_thread);
 /// Fil créé par l'enfant de `window:` avec un tampon permis : finit aussitôt.
 extern "C" fn window_kid_thread(_: u64) -> ! {
     thread_exit()
 }
 
+basalte_sys::thread_entry!(window_kid_entry => window_kid);
 /// Enfant de `window:` : il ne tient qu'une fenêtre d'une page (`arg`,
 /// bits 0–31) d'une mémoire de 4 pages d'`init`. Un fil dont le tampon de
 /// messages serait la page 1, 2, 3 ou `u64::MAX` de cette fenêtre (hors
@@ -3215,7 +3234,7 @@ extern "C" fn window_kid(arg: u64) -> ! {
     let me = u64::from(INIT_SELF);
     let spec = |page| ThreadSpec {
         version: THREAD_SPEC_VERSION,
-        entry: window_kid_thread as *const () as u64,
+        entry: window_kid_thread_entry as *const () as u64,
         // Pile du fil permis : la page du tampon de messages de ce fil, qu'il
         // n'emploie pas (il finit aussitôt).
         stack: MSG_BUFFER_VA + 4096,
@@ -3259,7 +3278,7 @@ fn window_check(image: &[Segment], ended: u64) {
         ended,
         END_WINDOW,
         ChildRun {
-            entry: window_kid,
+            entry: window_kid_entry,
             band: 0,
             ep: window,
             rights: Rights::READ | Rights::WRITE | Rights::MAP,
@@ -3299,6 +3318,7 @@ static UAF_RECEIVING: AtomicU64 = AtomicU64::new(0);
 /// Tampon de messages du fil initial d'`init` (pour `uaf:`).
 static MESSAGES: AtomicU64 = AtomicU64::new(0);
 
+basalte_sys::thread_entry!(dying_receiver_entry => dying_receiver);
 /// Enfant de `uaf:` : le fil 0 attend en `receive` et n'est jamais servi
 /// (il reste en file quand `init` tue le processus) ; le fil 1 ferme la
 /// seule poignée `RECEIVE` de l'`Endpoint`, puis cède sans fin.
@@ -3365,7 +3385,7 @@ fn occupy_other_cores(image: &[Segment], ended: u64) -> Busy {
         others -= threads;
         let ep = endpoint_create().unwrap_or_else(|_| fail(b"busy: FAILED (endpoint)\n"));
         let run = ChildRun {
-            entry: busy_main,
+            entry: busy_main_entry,
             band: 1,
             ep,
             rights: Rights::RECEIVE,
@@ -3395,6 +3415,7 @@ fn release_other_cores(ended: u64, busy: Busy, failed: &[u8]) {
     }
 }
 
+basalte_sys::thread_entry!(busy_main_entry => busy_main);
 /// Fil qui calcule sans fin (bande 1), jusqu'à la mort de son processus.
 extern "C" fn busy_main(_: u64) -> ! {
     loop {
@@ -3412,7 +3433,7 @@ fn uaf_tries(image: &[Segment], ended: u64) {
     for _ in 0..UAF_TRIES {
         let ep = endpoint_create().unwrap_or_else(|_| bad(b"(endpoint)\n"));
         let run = ChildRun {
-            entry: dying_receiver,
+            entry: dying_receiver_entry,
             band: 0,
             ep,
             rights: Rights::RECEIVE,
@@ -3531,18 +3552,21 @@ fn lend(ep: u64) {
     }
 }
 
+basalte_sys::thread_entry!(lender_exits_entry => lender_exits);
 /// Prêteur qui sort normalement (code 0).
 extern "C" fn lender_exits(ep: u64) -> ! {
     lend(ep & 0xFFFF_FFFF);
     process_exit(0)
 }
 
+basalte_sys::thread_entry!(lender_panics_entry => lender_panics);
 /// Prêteur qui panique (gestionnaire de `basalte-sys` : `EXIT_PANIC`).
 extern "C" fn lender_panics(ep: u64) -> ! {
     lend(ep & 0xFFFF_FFFF);
     panic!()
 }
 
+basalte_sys::thread_entry!(lender_over_quota_entry => lender_over_quota);
 /// Prêteur qui épuise son quota, puis meurt de ce refus comme un service
 /// dont l'allocation échoue (panique).
 extern "C" fn lender_over_quota(ep: u64) -> ! {
@@ -3586,7 +3610,7 @@ const QUIET_YIELDS: u32 = 50;
 /// sa projection garde les pages marquées, et tout nouvel usage de la
 /// poignée prêtée est refusé (`PeerClosed`). Une fois tout fermé, chaque
 /// trame est revenue.
-fn lend_round(image: &[Segment], ended: u64, entry: extern "C" fn(u64) -> !, code: u64) {
+fn lend_round(image: &[Segment], ended: u64, entry: basalte_sys::ThreadEntry, code: u64) {
     let bad = |why: &[u8]| -> ! {
         say(b"lend: FAILED ");
         fail(why)
@@ -3697,9 +3721,9 @@ fn lend_round(image: &[Segment], ended: u64, entry: extern "C" fn(u64) -> !, cod
 /// `lend:` : la fin d'un prêteur dont la mémoire est tenue ailleurs, par
 /// sortie, par panique et après un quota épuisé.
 fn lend_check(image: &[Segment], ended: u64) {
-    lend_round(image, ended, lender_exits, 0);
-    lend_round(image, ended, lender_panics, EXIT_PANIC);
-    lend_round(image, ended, lender_over_quota, EXIT_PANIC);
+    lend_round(image, ended, lender_exits_entry, 0);
+    lend_round(image, ended, lender_panics_entry, EXIT_PANIC);
+    lend_round(image, ended, lender_over_quota_entry, EXIT_PANIC);
     say(b"lend: a lender's end reported at once (exit, panic, quota exhausted), lent handle refused with PeerClosed, borrower's mapping kept, every frame back\n");
 }
 
@@ -3779,6 +3803,7 @@ fn worker_done(slot: usize, r: Result<Message, Error>) -> ! {
     thread_exit()
 }
 
+basalte_sys::thread_entry!(calling_worker_entry => calling_worker);
 /// `arg` : `Endpoint` (bits 0–31) et place (bits 32–63). Appelle avec sa
 /// place en `mr0`.
 extern "C" fn calling_worker(arg: u64) -> ! {
@@ -3787,7 +3812,8 @@ extern "C" fn calling_worker(arg: u64) -> ! {
     worker_done(slot, call(ep, msg_info(0, 0), [slot as u64, 0, 0, 0]))
 }
 
-/// Comme [`calling_worker`], en réception sans échéance.
+basalte_sys::thread_entry!(receiving_worker_entry => receiving_worker);
+/// Comme [`calling_worker_entry`], en réception sans échéance.
 extern "C" fn receiving_worker(arg: u64) -> ! {
     let (ep, slot) = (arg & 0xFFFF_FFFF, (arg >> 32) as usize);
     WORKER_STARTED[slot].store(true, Ordering::SeqCst);
@@ -3796,7 +3822,7 @@ extern "C" fn receiving_worker(arg: u64) -> ! {
 
 /// Fil d'`init` à la place `slot` qui exécute `entry(ep | slot << 32)` ;
 /// rend son tampon et sa pile (à rendre par [`worker_end`]).
-fn worker(slot: usize, entry: extern "C" fn(u64) -> !, ep: u64) -> [u64; 2] {
+fn worker(slot: usize, entry: basalte_sys::ThreadEntry, ep: u64) -> [u64; 2] {
     let bad = || -> ! { fail(b"worker: FAILED (setup)\n") };
     WORKER_RESULT[slot].store(0, Ordering::SeqCst);
     WORKER_WORD[slot].store(0, Ordering::SeqCst);
@@ -3847,12 +3873,14 @@ fn worker_end(slots: core::ops::Range<usize>, owned: &[[u64; 2]], failed: &[u8])
 const END_HOLDER: u64 = 1 << 2;
 const END_SENTINEL: u64 = 1 << 3;
 
+basalte_sys::thread_entry!(holder_main_entry => holder_main);
 /// Serveur qui meurt en tenant un appel : reçoit, puis sort sans répondre
 /// (code 0 s'il a reçu, 1 sinon).
 extern "C" fn holder_main(ep: u64) -> ! {
     process_exit(u64::from(receive(ep, u64::MAX).is_err()))
 }
 
+basalte_sys::thread_entry!(sentinel_main_entry => sentinel_main);
 /// Sentinelle : sort aussitôt. Dans la bande 1, elle n'est élue que quand
 /// aucun fil d'`init` (bande 0) n'est prêt : sa fin prouve que chacun
 /// attend (en file d'une `Endpoint`, ici).
@@ -3892,14 +3920,15 @@ fn departure_check(image: &[Segment], ended: u64) {
         ended,
         END_HOLDER,
         ChildRun {
-            entry: holder_main,
+            entry: holder_main_entry,
             band: 1,
             ep,
             rights: Rights::RECEIVE,
             threads: 1,
         },
     );
-    let callers: [[u64; 2]; 3] = core::array::from_fn(|slot| worker(slot, calling_worker, ep));
+    let callers: [[u64; 2]; 3] =
+        core::array::from_fn(|slot| worker(slot, calling_worker_entry, ep));
     child_end(ended, END_HOLDER, holder, &holder_owned, death);
     // Les deux autres appels, servis dans leur ordre d'arrivée. Attendus
     // jusqu'à [`PATIENCE_NS`] (0.16.0) : sur plusieurs cœurs, le serveur tourne à côté
@@ -3943,9 +3972,9 @@ fn departure_check(image: &[Segment], ended: u64) {
     let mut owned = [[0u64; 2]; 4];
     for (i, o) in owned.iter_mut().enumerate() {
         *o = if i < 2 {
-            worker(3 + i, calling_worker, e1)
+            worker(3 + i, calling_worker_entry, e1)
         } else {
-            worker(3 + i, receiving_worker, e2)
+            worker(3 + i, receiving_worker_entry, e2)
         };
     }
     let (sentinel, sentinel_owned) = message_child(
@@ -3953,7 +3982,7 @@ fn departure_check(image: &[Segment], ended: u64) {
         ended,
         END_SENTINEL,
         ChildRun {
-            entry: sentinel_main,
+            entry: sentinel_main_entry,
             band: 1,
             ep: e1,
             rights: Rights::SEND,
@@ -4033,7 +4062,8 @@ const END_PEER: u64 = 1 << 5;
 /// sienne vers lui.
 static PEER_SYNC: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(0)];
 
-/// Appelant de `peer:` (`arg` comme [`calling_worker`]) : offre sa poignée
+basalte_sys::thread_entry!(peer_caller_entry => peer_caller);
+/// Appelant de `peer:` (`arg` comme [`calling_worker_entry`]) : offre sa poignée
 /// [`PEER_SYNC`] au serveur avec son appel.
 extern "C" fn peer_caller(arg: u64) -> ! {
     let (ep, slot) = (arg & 0xFFFF_FFFF, (arg >> 32) as usize);
@@ -4047,6 +4077,7 @@ extern "C" fn peer_caller(arg: u64) -> ! {
     worker_done(slot, call(ep, msg_info(0, 1), [slot as u64, 0, 0, 0]))
 }
 
+basalte_sys::thread_entry!(peer_server_entry => peer_server);
 /// Serveur de `peer:` : reçoit un appel (qui lui apporte une poignée
 /// `SEND` de l'`Endpoint` de synchronisation), puis, sans répondre, appelle
 /// `init` par elle : il est tué là, entre `receive` et `reply`.
@@ -4094,7 +4125,7 @@ fn peer_check(image: &[Segment], ended: u64) {
         ended,
         END_PEER,
         ChildRun {
-            entry: peer_server,
+            entry: peer_server_entry,
             band: 1,
             ep,
             rights: Rights::RECEIVE,
@@ -4105,7 +4136,10 @@ fn peer_check(image: &[Segment], ended: u64) {
     if handle_close(ep).is_err() {
         fail(peer);
     }
-    let callers = [worker(0, peer_caller, send), worker(1, peer_caller, send)];
+    let callers = [
+        worker(0, peer_caller_entry, send),
+        worker(1, peer_caller_entry, send),
+    ];
     // Le serveur tient le premier appel et attend sa réponse d'`init`.
     let deadline = clock_now(0).unwrap_or(0) + PATIENCE_NS;
     if receive(sync, deadline).is_err() {
@@ -4144,7 +4178,7 @@ fn peer_check(image: &[Segment], ended: u64) {
     // Fait par un fil auxiliaire attendu avec échéance (relecture du jalon
     // 1.6, M5) : un appel mis en file au lieu d'être refusé donne une ligne
     // `FAILED`, pas le seul délai du scénario.
-    let late = [worker(2, calling_worker, send)];
+    let late = [worker(2, calling_worker_entry, send)];
     worker_end(2..3, &late, b"peer: FAILED (call not refused)\n");
     let closed = Error::PeerClosed.code() + 1;
     if WORKER_RESULT[..3]
@@ -4177,6 +4211,7 @@ const MULTI_CALLS: u64 = 8;
 const MULTI_ALONE: u64 = 6;
 const END_MULTI: u64 = 1 << 4;
 
+basalte_sys::thread_entry!(multi_receiver_entry => multi_receiver);
 /// Receveur de `multi` (`arg` : poignée de l'`Endpoint`, rang du fil en
 /// bits 32 à 63) : renvoie à chaque appel son `mr0` et son rang, en
 /// `reply_receive` ; à `MULTI_STOP`, répond son compte et son rang, puis
@@ -4198,6 +4233,7 @@ extern "C" fn multi_receiver(arg: u64) -> ! {
     }
 }
 
+basalte_sys::thread_entry!(multi_caller_entry => multi_caller);
 /// Appelant de `multi` (`arg` : `Endpoint`, place) : huit appels, chacun
 /// d'un mot qui le désigne (place et rang de l'appel) ; chaque réponse doit
 /// le renvoyer (sinon elle est allée à un autre appelant) avec le rang d'un
@@ -4244,13 +4280,13 @@ fn multi_check(image: &[Segment], ended: u64) {
         image,
         ended,
         END_MULTI,
-        child_run(multi_receiver, 0, Rights::RECEIVE, MULTI_RECEIVERS),
+        child_run(multi_receiver_entry, 0, Rights::RECEIVE, MULTI_RECEIVERS),
     );
     let (sentinel, sentinel_owned) = message_child(
         image,
         ended,
         END_SENTINEL,
-        child_run(sentinel_main, 1, Rights::SEND, 1),
+        child_run(sentinel_main_entry, 1, Rights::SEND, 1),
     );
     child_end(ended, END_SENTINEL, sentinel, &sentinel_owned, bad);
     // Sur plusieurs cœurs (0.17.3), les receveurs tournent à côté : la
@@ -4274,7 +4310,7 @@ fn multi_check(image: &[Segment], ended: u64) {
         fail(b"multi: FAILED (receivers not served in arrival order)\n");
     }
     let callers: [[u64; 2]; MULTI_CALLERS] =
-        core::array::from_fn(|slot| worker(slot, multi_caller, ep));
+        core::array::from_fn(|slot| worker(slot, multi_caller_entry, ep));
     worker_end(0..MULTI_CALLERS, &callers, bad);
     if WORKER_RESULT[..MULTI_CALLERS]
         .iter()
@@ -4314,6 +4350,7 @@ static RETRY_RESULT: AtomicU64 = AtomicU64::new(0);
 const RETRY_BUFFER_VA: u64 = 333 << 30;
 const RETRY_STACK_VA: u64 = 334 << 30;
 
+basalte_sys::thread_entry!(retry_caller_entry => retry_caller);
 /// `arg` : `Endpoint` (bits 0–31) et poignée à envoyer (bits 32–63).
 extern "C" fn retry_caller(arg: u64) -> ! {
     let (ep, h) = (arg & 0xFFFF_FFFF, arg >> 32);
@@ -4361,7 +4398,7 @@ fn retry_check(ep: u64) {
     let stack = memory_create(MSG_STACK_PAGES).unwrap_or_else(|_| bad(b"(setup)"));
     let spec = ThreadSpec {
         version: THREAD_SPEC_VERSION,
-        entry: retry_caller as *const () as u64,
+        entry: retry_caller_entry as *const () as u64,
         stack: RETRY_STACK_VA + MSG_STACK_PAGES * 4096,
         arg: ep | h << 32,
         handles: buffer,
@@ -4433,6 +4470,7 @@ static STORM_IDLE: AtomicU64 = AtomicU64::new(0);
 /// Le fil déclencheur a échoué (1) ou envoyé le dernier déclenchement (2).
 static STORM_LAST: AtomicU64 = AtomicU64::new(0);
 
+basalte_sys::thread_entry!(storm_trigger_entry => storm_trigger);
 /// Fil déclencheur : `STORM_TRIGGERS` déclenchements d'affilée (sans
 /// attendre le serveur, qui ne tourne qu'à son tour), puis, quand le
 /// serveur est au repos, un dernier qui doit lui parvenir.
@@ -4478,7 +4516,7 @@ fn irq_storm_phase() -> ! {
     let buffer = memory_create(1).unwrap_or_else(|_| bad(b"(setup)"));
     let spec = ThreadSpec {
         version: THREAD_SPEC_VERSION,
-        entry: storm_trigger as *const () as u64,
+        entry: storm_trigger_entry as *const () as u64,
         stack: STORM_STACK_VA + MSG_STACK_PAGES * 4096,
         arg: irq,
         handles: buffer,
@@ -4567,6 +4605,7 @@ const STUCK_WATCH: u64 = 10;
 /// Bit de fin du pilote fautif.
 const END_STORM: u64 = 1 << 11;
 
+basalte_sys::thread_entry!(stuck_driver_entry => stuck_driver);
 /// Pilote fautif de `irq-storm` (processus enfant) : lie le vecteur à sa
 /// notification, coince la ligne, n'acquitte jamais et calcule sans fin.
 extern "C" fn stuck_driver(arg: u64) -> ! {
@@ -4699,7 +4738,7 @@ fn stuck_line_check() {
     let (d0, t0) = counts();
     let throttled = strays().2;
     let run = ChildRun {
-        entry: stuck_driver,
+        entry: stuck_driver_entry,
         band: 0,
         ep: irq,
         rights: Rights::RECEIVE | Rights::MANAGE,
@@ -4835,7 +4874,7 @@ fn ipc_bench_phase(protections: u64) -> ! {
     let samples = unsafe { core::slice::from_raw_parts_mut(IPC_SAMPLES_VA as *mut u32, IPC_CALLS) };
     let (image, n) = image_segments();
     let run = ChildRun {
-        entry: bench_server,
+        entry: bench_server_entry,
         band: 0,
         ep,
         rights: Rights::RECEIVE,
@@ -5239,7 +5278,7 @@ extern "C" fn basalte_main(word: u64) -> ! {
     }
     let spec = ThreadSpec {
         version: THREAD_SPEC_VERSION,
-        entry: thread_b as *const () as u64,
+        entry: thread_b_entry as *const () as u64,
         stack: STACK_VA + STACK_PAGES * 4096,
         fs_base: core::ptr::from_ref(&TLS_B) as u64,
         ..ThreadSpec::default()

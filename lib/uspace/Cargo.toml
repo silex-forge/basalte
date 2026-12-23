@@ -19,3 +19,6 @@ rustc-dep-of-std = ["dep:core", "basalte-abi/rustc-dep-of-std"]
 [dependencies]
 core = { version = "1.0.0", optional = true, package = "rustc-std-workspace-core" }
 basalte-abi = { path = "../abi" }
+
+[dev-dependencies]
+basalte-interleave = { path = "../interleave" }

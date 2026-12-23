@@ -30,6 +30,12 @@ test = false
 bench = false
 
 [[bin]]
+name = "heap-scale"
+path = "src/heap_scale.rs"
+test = false
+bench = false
+
+[[bin]]
 name = "caps-probe"
 path = "src/caps.rs"
 test = false
@@ -104,7 +110,7 @@ basalte-acpi = { path = "../../lib/acpi" }
 # `alloc` : le tas de processus qu'éprouve `heap-probe` ; `start` : le bloc
 # de départ que lit `caps-probe` ; `spawn` : le chargeur de `spawner`.
 basalte-bootimg = { path = "../../lib/bootimg" }
-basalte-sys = { path = "../sys", features = ["alloc", "start", "spawn"] }
+basalte-sys = { path = "../sys", features = ["alloc", "start", "spawn", "test-hooks"] }
 
 [[bin]]
 name = "wall-clock"

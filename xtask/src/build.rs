@@ -611,6 +611,15 @@ impl KernelImage {
                 ),
                 false,
             ),
+            Self::HeapScale => service_image(
+                &[("basalte-drivers", "heap-scale", "heap-scale")],
+                &[],
+                (
+                    "heap-scale",
+                    include_str!("../../user/init/manifests/heap-scale.silex"),
+                ),
+                false,
+            ),
             Self::LogRead => service_image(
                 &[
                     ("basalte-drivers", "log-reader", "log-reader"),
@@ -1035,6 +1044,8 @@ pub enum KernelImage {
     Outside,
     /// `init` et la sonde du tas de processus (scénario `heap-probe`).
     HeapProbe,
+    /// `init` et la sonde du passage à l'échelle du tas (0.33.1).
+    HeapScale,
     /// `init` et la sonde du bloc de départ (scénario `start-caps`).
     CapsProbe,
     /// Seize capacités pour un service (0.27.0).

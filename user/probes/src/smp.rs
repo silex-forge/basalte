@@ -21,7 +21,7 @@ fn deadline() -> u64 {
 
 /// Fil `slot` qui exécute `entry(arg)`, sa pile et son tampon à
 /// `worker_va(slot)` ; sa fin lève le bit `1 << slot` de `done`.
-fn spawn(slot: usize, entry: extern "C" fn(u64) -> !, arg: u64, done: u64) -> [u64; 2] {
+fn spawn(slot: usize, entry: basalte_sys::ThreadEntry, arg: u64, done: u64) -> [u64; 2] {
     let bad = || -> ! { fail(b"smp: FAILED (thread setup)\n") };
     let (me, rw) = (u64::from(INIT_SELF), ACCESS_READ | ACCESS_WRITE);
     let buffer = memory_create(1).unwrap_or_else(|_| bad());
@@ -47,7 +47,7 @@ fn spawn(slot: usize, entry: extern "C" fn(u64) -> !, arg: u64, done: u64) -> [u
 
 /// Lance `n` fils (`entry(arg(slot))`) et attend leur fin ; rend le temps
 /// écoulé (ns), du premier lancement à la dernière fin.
-fn run_threads(n: usize, entry: extern "C" fn(u64) -> !, arg: impl Fn(usize) -> u64) -> u64 {
+fn run_threads(n: usize, entry: basalte_sys::ThreadEntry, arg: impl Fn(usize) -> u64) -> u64 {
     let done = notification_create().unwrap_or_else(|_| fail(b"smp: FAILED (notification)\n"));
     let start = clock_now(0).unwrap_or(0);
     let mut owned = [[0u64; 2]; WORKERS];
@@ -78,6 +78,7 @@ fn run_threads(n: usize, entry: extern "C" fn(u64) -> !, arg: impl Fn(usize) -> 
 const SPIN_STEPS: u64 = 40_000_000;
 static SPIN_OUT: [AtomicU64; WORKERS] = [const { AtomicU64::new(0) }; WORKERS];
 
+basalte_sys::thread_entry!(spin_worker_entry => spin_worker);
 /// Fil de calcul : `arg` = place (8 bits) et pas ; une suite de
 /// décalages-xor, chaque pas dépend du précédent (rien à paralléliser
 /// dans le fil, rien de partagé entre fils).
@@ -103,8 +104,8 @@ fn speedup(n: usize) -> u64 {
     let share = steps / n as u64;
     (0..SPEEDUP_TRIES)
         .map(|_| {
-            let one = run_threads(1, spin_worker, |slot| slot as u64 | steps << 8);
-            let many = run_threads(n, spin_worker, |slot| slot as u64 | share << 8);
+            let one = run_threads(1, spin_worker_entry, |slot| slot as u64 | steps << 8);
+            let many = run_threads(n, spin_worker_entry, |slot| slot as u64 | share << 8);
             say_numbers(
                 &[
                     (b"smp: one thread ", one / 1000),
@@ -155,6 +156,7 @@ fn race_unlock() {
     }
 }
 
+basalte_sys::thread_entry!(race_worker_entry => race_worker);
 extern "C" fn race_worker(_: u64) -> ! {
     for _ in 0..RACE_INCREMENTS {
         race_lock();
@@ -175,6 +177,7 @@ static CLOCK_TURN: AtomicU64 = AtomicU64::new(0);
 static CLOCK_LAST: AtomicU64 = AtomicU64::new(0);
 static CLOCK_BACKWARDS: AtomicU64 = AtomicU64::new(0);
 
+basalte_sys::thread_entry!(clock_worker_entry => clock_worker);
 /// Fil `arg` (0 ou 1) : à son tour, lit la page de l'horloge, compare à
 /// la lecture publiée par l'autre (jamais en deçà), publie, passe la main.
 extern "C" fn clock_worker(arg: u64) -> ! {
@@ -205,6 +208,7 @@ const END_SPINNERS: u64 = 1 << 15;
 /// rendue reprise ici serait vue par une traduction périmée.
 const REFILL_PAGES: u64 = 64;
 
+basalte_sys::thread_entry!(page_reader_entry => page_reader);
 /// Enfant : lit sa page sans fin ; une valeur autre que le motif (trame
 /// rendue lue par une traduction périmée) le fait sortir avec le code 2.
 /// Le retrait doit le tuer d'une faute à l'adresse lue.
@@ -223,6 +227,7 @@ extern "C" fn page_reader(_: u64) -> ! {
     }
 }
 
+basalte_sys::thread_entry!(counting_spinner_entry => counting_spinner);
 /// Enfant : chaque fil compte sans fin dans sa case de la page partagée.
 extern "C" fn counting_spinner(arg: u64) -> ! {
     let slot = (arg >> 32) as usize;
@@ -239,7 +244,7 @@ fn child_with(
     image: &[Segment],
     ended: u64,
     bit: u64,
-    entry: extern "C" fn(u64) -> !,
+    entry: basalte_sys::ThreadEntry,
     threads: u64,
     extra: &[Segment],
 ) -> (u64, [u64; CHILD_OWNED]) {
@@ -326,7 +331,7 @@ fn unmap_check(image: &[Segment], ended: u64) {
             access: ACCESS_READ | ACCESS_WRITE,
         },
     ];
-    let (child, owned) = child_with(image, ended, END_READER, page_reader, 1, &extra);
+    let (child, owned) = child_with(image, ended, END_READER, page_reader_entry, 1, &extra);
     // L'enfant lit (sur un autre cœur s'il y en a ; sinon, il tourne à son
     // tour de tourniquet).
     let end = deadline();
@@ -389,7 +394,7 @@ fn kill_check(image: &[Segment], ended: u64) -> u64 {
         image,
         ended,
         END_SPINNERS,
-        counting_spinner,
+        counting_spinner_entry,
         threads,
         &extra,
     );
@@ -431,7 +436,7 @@ pub(crate) fn smp_check(image: &[Segment], ended: u64) {
     let racers = n.max(2);
     for pass in 0..RACE_PASSES {
         RACE_COUNTER.store(0, Ordering::SeqCst);
-        run_threads(racers, race_worker, |_| 0);
+        run_threads(racers, race_worker_entry, |_| 0);
         let total = RACE_COUNTER.load(Ordering::SeqCst);
         if total != racers as u64 * RACE_INCREMENTS {
             say_numbers(&[(b"smp: race pass ", pass), (b" counted ", total)], b"");
@@ -451,7 +456,7 @@ pub(crate) fn smp_check(image: &[Segment], ended: u64) {
         b" waits)\n",
     );
     CLOCK_TURN.store(0, Ordering::SeqCst);
-    run_threads(2, clock_worker, |slot| slot as u64);
+    run_threads(2, clock_worker_entry, |slot| slot as u64);
     if CLOCK_BACKWARDS.load(Ordering::SeqCst) != 0 {
         fail(b"smp: FAILED (the clock page went backwards between threads)\n");
     }

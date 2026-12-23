@@ -146,6 +146,7 @@ fn churn(seed: u64) {
     DONE.fetch_add(ROUNDS + WIDE_ROUNDS, Ordering::Relaxed);
 }
 
+basalte_sys::thread_entry!(second_thread_entry => second_thread);
 extern "C" fn second_thread(seed: u64) -> ! {
     churn(seed);
     thread_exit()
@@ -231,7 +232,7 @@ extern "C" fn basalte_main(_word: u64) -> ! {
     let done = need(notification_create().ok(), b"notification");
     let spec = ThreadSpec {
         version: THREAD_SPEC_VERSION,
-        entry: second_thread as *const () as u64,
+        entry: second_thread_entry as *const () as u64,
         stack: top,
         arg: 2,
         handles: done << 32,

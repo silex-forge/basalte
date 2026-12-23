@@ -1,0 +1,11 @@
+# Scénario `heap-scale` (0.33.1) : quatre fils sur un tas borné à 16 Mio.
+[system]
+reserve = 48M
+
+[heap-scale]
+source = boot:heap-scale
+quota = 24M
+priority = service
+restart = never
+role = check
+caps = [stats]

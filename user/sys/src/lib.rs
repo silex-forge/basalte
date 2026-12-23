@@ -84,6 +84,10 @@ impl Raw {
 /// Appel système `call` avec six arguments (les absents à zéro).
 #[inline]
 pub fn syscall(call: Syscall, args: [u64; 6]) -> Raw {
+    #[cfg(feature = "test-hooks")]
+    if let Some(count) = SYSCALL_COUNTS.get(call.number() as usize) {
+        count.fetch_add(1, Ordering::Relaxed);
+    }
     let (rax, rdi): (u64, u64);
     let mut more = [0u64; 5];
     // SAFETY: `syscall` entre dans le noyau, qui ne touche que les
@@ -107,6 +111,20 @@ pub fn syscall(call: Syscall, args: [u64; 6]) -> Raw {
         );
     }
     Raw { rax, rdi, more }
+}
+
+/// Appels au noyau faits par ce processus, par numéro (fonctionnalité
+/// `test-hooks`, 0.33.1).
+#[cfg(feature = "test-hooks")]
+static SYSCALL_COUNTS: [AtomicU64; 128] = [const { AtomicU64::new(0) }; 128];
+
+/// Appels `call` faits par ce processus jusqu'ici, tous fils compris
+/// (fonctionnalité `test-hooks`).
+#[cfg(feature = "test-hooks")]
+pub fn syscall_count(call: Syscall) -> u64 {
+    SYSCALL_COUNTS
+        .get(call.number() as usize)
+        .map_or(0, |c| c.load(Ordering::Relaxed))
 }
 
 /// Termine le processus avec le code `code`.
@@ -316,6 +334,35 @@ pub fn process_id(proc: u64) -> Result<u64, Error> {
     raw.result().map(|_| raw.more[0])
 }
 
+/// Entrée d'un fil, telle que `ThreadSpec::entry` la veut : un tremplin
+/// fait par [`thread_entry!`].
+pub type ThreadEntry = unsafe extern "C" fn();
+
+/// Tremplin d'entrée d'un fil (0.33.1) : `thread_entry!(nom => main)`
+/// définit le symbole `nom`, à donner à `ThreadSpec::entry`, qui appelle
+/// `main(arg)` (`extern "C" fn(u64) -> !`).
+///
+/// Le noyau pose `rsp` sur le sommet donné, aligné sur 16 ; une fonction
+/// `extern "C"` suppose à son entrée `rsp + 8` aligné, comme après un
+/// `call`. Entrer directement dans `main` la laisse décalée de 8 :
+/// variables alignées sur 16 mal placées, `movaps` en faute. Le tremplin
+/// fait ce `call`.
+#[macro_export]
+macro_rules! thread_entry {
+    ($entry:ident => $main:path) => {
+        ::core::arch::global_asm!(
+            concat!(".globl ", stringify!($entry)),
+            concat!(stringify!($entry), ":"),
+            "call {main}",
+            "ud2",
+            main = sym $main,
+        );
+        unsafe extern "C" {
+            fn $entry();
+        }
+    };
+}
+
 /// `thread_create(proc, spec)` : rend la poignée du fil.
 pub fn thread_create(proc: u64, spec: &ThreadSpec) -> Result<u64, Error> {
     let at = core::ptr::from_ref(spec) as u64;
@@ -430,6 +477,10 @@ pub fn spin_delay(ns: u64) -> Result<(), Error> {
     let deadline = clock_now(0)?
         .checked_add(ns)
         .ok_or(Error::InvalidArgument)?;
+    // Un appel par tour, et non l'horloge de la page (`clock_monotonic`) :
+    // la première lecture de la page peut demander une table de pages au
+    // compte du processus, et un pilote au compte épuisé fauterait au lieu
+    // d'attendre. Borné à 2 ms, pour les délais courts d'un contrôleur.
     while clock_now(0)? < deadline {
         core::hint::spin_loop();
     }

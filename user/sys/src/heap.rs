@@ -29,12 +29,34 @@
 use core::alloc::{GlobalAlloc, Layout};
 use core::cell::UnsafeCell;
 use core::ptr;
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::AtomicU32;
 
 use basalte_abi::{ACCESS_READ, ACCESS_WRITE, INIT_SELF, MAX_MAP_PAGES};
 use basalte_heap::{ChunkMemory, Chunked, PAGE, SizedHeap};
+use basalte_uspace::lock::{Futex, FutexLock};
 
-use crate::{handle_close, memory_create, memory_map, thread_yield};
+use basalte_abi::Error;
+
+use crate::{futex_wait, futex_wake, handle_close, memory_create, memory_map};
+
+/// Le futex du noyau, pour le verrou du tas.
+struct KernelFutex;
+
+impl Futex for KernelFutex {
+    fn wait(&self, word: &AtomicU32, value: u32) -> bool {
+        // Réveillé, ou le mot a changé (`WouldBlock`) : le verrou relit le
+        // mot. Toute autre erreur est un refus (la page des futex du
+        // processus ou une clé n'a pas pu être prise sur son compte, voir
+        // `basalte_cap::futex`) : le verrou recule avant de redemander.
+        matches!(
+            futex_wait(word, value, u64::MAX),
+            Ok(()) | Err(Error::WouldBlock | Error::TimedOut)
+        )
+    }
+    fn wake_one(&self, word: &AtomicU32) {
+        let _ = futex_wake(word, 1);
+    }
+}
 
 /// Début de la région du tas : 512 Gio, loin au-dessus des images
 /// (4 à 64 Gio) et des piles (64 à 128 Gio) que place `init`.
@@ -117,13 +139,15 @@ struct State<const WORDS: usize> {
 /// Tas d'un processus, borné à `64 × 4096 × WORDS` octets (voir
 /// [`heap_words`]), à déclarer `#[global_allocator]`.
 pub struct ProcessHeap<const WORDS: usize> {
-    /// Verrou : vrai pendant qu'un fil tient l'état.
-    locked: AtomicBool,
+    /// Verrou de l'état : attente active bornée puis sommeil sur son mot
+    /// (0.33.1 ; jusque-là, `thread_yield` en boucle, voir
+    /// `basalte_uspace::lock`).
+    lock: FutexLock,
     state: UnsafeCell<State<WORDS>>,
 }
 
 // SAFETY: `state` n'est emprunté que dans `with`, entre la prise et le
-// rendu du verrou `locked` : jamais par deux fils à la fois. `State` ne
+// rendu du verrou `lock` : jamais par deux fils à la fois. `State` ne
 // contient que des entiers.
 unsafe impl<const WORDS: usize> Sync for ProcessHeap<WORDS> {}
 
@@ -136,7 +160,7 @@ impl<const WORDS: usize> ProcessHeap<WORDS> {
     pub const fn new() -> Self {
         let _ = heap_words(Self::BYTES);
         Self {
-            locked: AtomicBool::new(false),
+            lock: FutexLock::new(),
             state: UnsafeCell::new(State {
                 heap: SizedHeap::new(HEAP_BASE, WORDS * WORD_PAGES),
                 memory: Chunked::new(HEAP_BASE, CHUNK_PAGES, Kernel),
@@ -156,22 +180,35 @@ impl<const WORDS: usize> ProcessHeap<WORDS> {
         self.with(|state| state.heap.mapped_pages() * PAGE)
     }
 
+    /// Essais (fonctionnalité `test-hooks`, 0.33.1) : exécute `f` en
+    /// tenant le verrou du tas, pour forcer la contention. `f` ne doit pas
+    /// allouer (le fil attendrait son propre verrou pour toujours).
+    #[cfg(feature = "test-hooks")]
+    pub fn hold<R>(&self, f: impl FnOnce() -> R) -> R {
+        self.with(|_| f())
+    }
+
     /// Exécute `f` avec l'état, seul à le tenir. Un fil qui trouve le
-    /// verrou pris cède le processeur à celui qui le tient.
+    /// verrou pris attend un peu, puis dort sur le mot du verrou jusqu'à
+    /// ce que le détenteur le rende : aucun appel au noyau sans
+    /// contention, aucun en boucle avec.
+    ///
+    /// Le verrou ne connaît pas son détenteur et n'est jamais forcé : un
+    /// gestionnaire de faute (`fault_handler`, pile de secours) qui
+    /// interrompt un fil pendant une opération du tas ne doit pas allouer
+    /// (il attendrait ce verrou pour toujours) ; s'il ne peut pas reprendre
+    /// le fil interrompu, il termine le processus (`process_exit`) plutôt
+    /// que le fil seul, qui laisserait le verrou pris et l'état du tas à
+    /// moitié écrit. Remettre le verrou à zéro sans savoir où en était
+    /// l'état le corromprait.
     fn with<R>(&self, f: impl FnOnce(&mut State<WORDS>) -> R) -> R {
-        while self
-            .locked
-            .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
-            .is_err()
-        {
-            thread_yield();
-        }
+        self.lock.lock(&KernelFutex);
         // SAFETY: le verrou est pris par ce fil et par lui seul ; aucune
         // autre référence à `state` n'existe jusqu'à son rendu ci-dessous
         // (`f` ne peut pas rappeler `with` : elle ne reçoit que l'état, et
         // `basalte_heap` n'alloue pas).
         let result = f(unsafe { &mut *self.state.get() });
-        self.locked.store(false, Ordering::Release);
+        self.lock.unlock(&KernelFutex);
         result
     }
 }

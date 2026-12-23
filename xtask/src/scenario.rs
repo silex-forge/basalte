@@ -4218,6 +4218,29 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
             ],
         ),
         driver_scenario(
+            "heap-scale",
+            "passage à l'échelle du tas d'un processus (0.33.1, défaut mesuré par Pyrite) : quatre fils qui allouent et libèrent ensemble sur le même tas ne vont pas plus de deux fois plus lentement que l'un après l'autre (rapport au plus 200 centièmes, le meilleur de trois), temps de processeur dit ; d'abord, verrou du tas tenu 50 ms, deux fils qui allouent dorment sur son futex sans un thread_yield et finissent après le rendu (appels comptés) ; jusqu'en 0.33.0, l'attente du verrou du tas appelait thread_yield en boucle",
+            KernelImage::HeapScale,
+            &[
+                " futex sleeps, 0 thread_yield calls, ",
+                "heap-scale: 4 threads, 400000 turns each, serial ",
+                "heap-scale: together at most twice as slow as serial",
+            ],
+        ),
+        on_cpus(
+            driver_scenario(
+                "heap-scale-smp4",
+                "comme heap-scale sur 4 processeurs : là où l'attente du verrou du tas par appels au noyau coûtait le plus",
+                KernelImage::HeapScale,
+                &[
+                    " futex sleeps, 0 thread_yield calls, ",
+                    "heap-scale: 4 threads, 400000 turns each, serial ",
+                    "heap-scale: together at most twice as slow as serial",
+                ],
+            ),
+            "4",
+        ),
+        driver_scenario(
             "start-caps",
             "le bloc de départ liste les capacités d'un service (genre, argument, poignée) : receive en tête quel que soit l'ordre du manifeste, chaque poignée listée est l'objet annoncé et sert, rien n'est donné hors de la liste",
             KernelImage::CapsProbe,
@@ -5959,6 +5982,8 @@ mod tests {
                 "wall-clock",
                 "image-outside",
                 "heap-probe",
+                "heap-scale",
+                "heap-scale-smp4",
                 "start-caps",
                 "abi-fuzz",
                 "log-read",

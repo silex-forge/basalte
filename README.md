@@ -22,7 +22,7 @@ bureau, réseau) sont décrites dans le dépôt Silex, `docs/design/`. Le
 système démarré reste nommé Silex : menu de démarrage, dossier `\silex\`
 de la partition EFI, bannière du noyau sur le port série.
 
-**État : 0.33.0 — supervision, premiers pilotes, fils sur tous les cœurs, image partagée en lecture seule, DMA confiné par l'IOMMU, blocs DMA à la demande, heure murale réglable, interruptions remappées, pages épinglées, zones de l'affichage dérivables.** Le noyau démarre sous UEFI,
+**État : 0.33.1 — supervision, premiers pilotes, fils sur tous les cœurs, image partagée en lecture seule, DMA confiné par l'IOMMU, blocs DMA à la demande, heure murale réglable, interruptions remappées, pages épinglées, zones de l'affichage dérivables.** Le noyau démarre sous UEFI,
 isole les processus, borne leurs ressources et livre messages, capacités
 et interruptions. Le premier processus, `init`, lit un manifeste compilé,
 lance les services et les surveille. Un service peut tomber puis repartir
@@ -395,6 +395,18 @@ la limite demeure.
   0x22)`), et le système continue. Toutes les invalidations passent par
   la file. Scénarios `iommu` (MSI d'`edu` reçu, deux messages forgés
   refusés), `irq-line-remapped` et `irq-line-level-remapped`.
+- **Tas de processus sur plusieurs cœurs** (0.33.1, défaut mesuré par
+  Pyrite) : le verrou de `basalte_sys::heap::ProcessHeap` attendait par
+  `thread_yield` en boucle, un appel au noyau par tour, chacun prenant le
+  verrou global du noyau. Il attend désormais activement avec un recul
+  qui double, puis dort sur son mot (`basalte_uspace::lock::FutexLock`,
+  futex), et recule au lieu de redemander si le noyau refuse le sommeil
+  (compte épuisé). Les fils entrent par un tremplin
+  (`basalte_sys::thread_entry!`) qui leur donne la pile alignée que
+  suppose une fonction `extern "C"`. Scénarios `heap-scale` et
+  `heap-scale-smp4`, dont un essai qui tient le verrou du tas et compte
+  les appels (aucun `thread_yield`, des sommeils par futex) ; tic et
+  verrou global : `docs/design/2026-12-23-tic-et-verrou-global.md`.
 - **Audit de sécurité de l'ABI** (0.28.0) : chaque appel relu argument
   par argument, et les chemins DMA et IOMMU ; rapport dans
   `docs/audit/2026-12-19-abi.md`. Corrigés, chacun avec un test qui
@@ -448,7 +460,7 @@ la limite demeure.
 - **Vérification automatique** : `cargo xtask check` enchaîne formatage,
   clippy, tests sur l'hôte, vérification du manuel, construction des
   crates de l'exécution comme dépendances de `std`, Miri et
-  121 scénarios QEMU qui démarrent réellement le noyau et lisent sa sortie
+  123 scénarios QEMU qui démarrent réellement le noyau et lisent sa sortie
   série ; quelques-uns capturent aussi l'écran et le relisent avec la
   police du noyau. Le chargeur Galet est épinglé par `galet.rev` (0.4.6).
 - **Tampon d'écran en mémoire réservée** (0.7.12) : sur du matériel
@@ -532,7 +544,7 @@ boot: mapping memory
 boot: memory map: 119 entries, 6 RAM ranges (limit 256)
 boot: measuring the clock
 boot: leaving the firmware, starting the kernel
-silex 0.33.0
+silex 0.33.1
 kernel: development (debug system calls present)
 start: handoff marks: 7 of 7 visible
 screen: 1280x800, 106 columns by 50 rows, kernel lines until a service maps it (buffer at 0x80000000)
@@ -659,9 +671,9 @@ soit, et affichent toutes les erreurs ensemble.
 | `lib/trap/` | `basalte-trap` | Exceptions et interruptions sans matériel : cadre de trappe, GDT, TSS, IDT. |
 | `lib/tsc/` | `basalte-tsc` | Fréquence du TSC et base de temps. |
 | `lib/uart16550/` | `basalte-uart16550` | Pilote du port série UART 16550. |
-| `lib/uspace/` | `basalte-uspace` | Bornes de l'espace utilisateur, validation des plages venues d'un processus, cache de PCID. |
+| `lib/uspace/` | `basalte-uspace` | Bornes de l'espace utilisateur, validation des plages venues d'un processus, cache de PCID ; verrou d'espace utilisateur par futex (`lock::FutexLock`, 0.33.1). |
 | `user/drivers/` | `basalte-drivers` | Service de test du clavier i8042, des interruptions ISA et des ports. |
-| `user/sys/` | `basalte-sys` | Bibliothèque des programmes : `_start`, appels système, panique vers `process_exit` ; avec la fonctionnalité `alloc`, un tas de processus borné prêt à déclarer `#[global_allocator]` (`heap::ProcessHeap`, 0.7.9) ; avec `start`, le bloc de départ du service (`start::start_block` : capacités reçues et leurs poignées, 0.7.10). |
+| `user/sys/` | `basalte-sys` | Bibliothèque des programmes : `_start`, appels système, panique vers `process_exit` ; avec la fonctionnalité `alloc`, un tas de processus borné prêt à déclarer `#[global_allocator]` (`heap::ProcessHeap`, 0.7.9 ; depuis 0.33.1, son verrou attend un peu puis dort par futex au lieu d'appeler `thread_yield` en boucle) ; tremplin d'entrée des fils `thread_entry!` (0.33.1) ; avec `test-hooks`, appels comptés et verrou du tas tenu, pour les essais ; avec `start`, le bloc de départ du service (`start::start_block` : capacités reçues et leurs poignées, 0.7.10). |
 | `user/init/` | `basalte-init` | `init` (jalon 1.7) : lit le manifeste compilé de l'image de démarrage (`user/init/manifests/`), charge et lance les services avec les capacités déclarées. |
 | `user/probes/` | `basalte-probes` | Sondes : l'`init` de test des jalons 1.5 et 1.6, devenu un service que lance `init` ; éprouve le noyau depuis l'anneau 3 ; jamais livré. |
 | `user/status/` | `basalte-status` | Service de l'archive qui reçoit uniquement l'écran, y dessine son état, puis attend sans fin. |

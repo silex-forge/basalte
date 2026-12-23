@@ -6,6 +6,135 @@
 > variables `SILEX_*` et l'archive `silex-<version>-esp.tar.gz`, devenues
 > `basalte-*`, `BASALTE_*` et `basalte-<version>-esp.tar.gz`.
 
+## 0.33.1 — 2026-12-23 · « Attendre sans frapper »
+
+Défaut mesuré par Pyrite (sa CI rouge 4 fois sur 7) : sur plusieurs
+cœurs, des fils qui allouent ensemble allaient plus lentement que sur un
+seul.
+
+- **Cause, vérifiée.** `basalte_sys::heap::ProcessHeap` prenait son
+  verrou par compare-échange et, s'il était pris, appelait `thread_yield`
+  en boucle : un appel au noyau par tour, et chaque appel prend le verrou
+  global du noyau dès l'entrée (`dispatch::syscall`), comme le battement
+  de chaque cœur (`dispatch::tick`) et chaque réveil d'un cœur au repos.
+- **Correction : `basalte_uspace::lock::FutexLock`.** Verrou d'espace
+  utilisateur à trois états (libre, pris, pris avec des attendants :
+  le mutex 2 de Drepper, celui de la std de Rust sur futex) : sans
+  contention, un compare-échange et aucun appel ; avec, onze relectures
+  du mot avec une attente qui double entre elles (1 à 1 024
+  `spin_loop`, environ deux mille en tout), puis sommeil par
+  `futex_wait` ; le rendu qui voit des attendants en réveille un
+  (`futex_wake`). Le tas l'emploie (fonctionnalité `alloc`, qui prend
+  `basalte-uspace`). Aucune file d'arrivée : un fil réveillé peut perdre
+  le verrou au profit d'un fil qui arrive, mais seulement si un autre le
+  prend (pas de blocage) ; aucune priorité héritée, mais un détenteur
+  préempté n'est plus disputé en boucle. Pourquoi le recul : sans lui
+  (une relecture à chaque `spin_loop`, de 100 à 50 000 tours), les
+  attendants se disputent la ligne du verrou et le rapport mesuré sous
+  KVM monte à 261 à 315 centièmes, pire que `thread_yield`.
+- **Essais du verrou** (`lib/uspace/src/lock_tests.rs`) : quatre fils de
+  l'hôte qui incrémentent en deux temps sous le verrou (aussi sous Miri),
+  aucun appel au futex sans contention, et un modèle exhaustif du
+  protocole avec le futex du noyau (verrou du noyau, file des dormeurs,
+  drapeau de réveil par fil), SC et TSO, deux et trois fils, avec et sans
+  attente active : exclusion à chaque état, aucun dormeur oublié
+  (réveil perdu), aucun réveil resté levé (réveil double). Il rejette un
+  noyau qui endort sans relire le mot et un rendu en deux temps
+  (lecture puis écriture), chacun un réveil perdu.
+- **Autres attentes de `basalte-sys` revues.** Le tas était le seul
+  verrou de la bibliothèque. `spin_delay` appelle `clock_now` à chaque
+  tour et le garde : lire la page de l'horloge peut, à la première
+  lecture, demander une table de pages au compte du processus, et un
+  pilote au compte épuisé fauterait au lieu d'attendre (relecture) ; ses
+  délais sont bornés à 2 ms, hors du chemin chaud. Les boucles
+  de `thread_yield` qui restent sont dans les sondes des scénarios
+  (`user/probes`), qui attendent un état précis d'un autre fil ; aucune
+  bibliothèque. `basalte-heap`, `basalte-manifest`, `basalte-elf` et
+  `basalte-abi` n'ont pas de verrou.
+- **Relecture indépendante, huit points, tous exacts, tous corrigés**
+  (tableau au journal de travail) :
+  - *Sommeil refusé.* `futex_wait` prend la page des futex du processus
+    au premier sommeil ; compte épuisé, il rend `QuotaExceeded` ou
+    `OutOfMemory`, et l'ancien `KernelFutex::wait` l'ignorait : le mot
+    restant à 2, l'attendant redemandait à chaque tour. `Futex::wait`
+    rend maintenant faux sur refus (distinct de `WouldBlock` et
+    `TimedOut`), et le verrou recule de 1 024 à 65 536 `spin_loop` en
+    doublant, même mot à 2, remis à zéro après un vrai sommeil. Essais :
+    refus persistant (suite exacte des reculs, verrou pris au rendu) et
+    refus intermittent. Réserver la page à `thread_create` est écarté
+    pour un correctif (tout processus à plusieurs fils paierait une page
+    même sans futex), noté pour 0.34.0.
+  - *Pile des fils.* Le noyau pose `rsp` sur le sommet donné, aligné sur
+    16 ; une fonction `extern "C"` suppose `rsp + 8` aligné à son
+    entrée. `heap-scale`, `heap`, `clock` et 34 fonctions de fil des sondes entraient
+    directement dans une telle fonction : pile décalée de 8. Nouveau
+    `basalte_sys::thread_entry!(nom => main)`, un tremplin `call`, et le
+    type `ThreadEntry` pour les aides des sondes ; `heap-scale` vérifie
+    `rsp` dans le corps du fil (rouge avant le tremplin). Les entrées en
+    assembleur (`_start`, enfants copiés, `fuzz_thread_entry`) étaient
+    justes.
+  - *Essai qui voit un retour à `thread_yield`.* Fonctionnalité
+    `test-hooks` de `basalte-sys` : appels au noyau comptés par numéro
+    (`syscall_count`) et `ProcessHeap::hold` (verrou du tas tenu). Au
+    début de `heap-scale`, le fil principal tient le verrou 50 ms, deux
+    fils allouent : exigé 0 `thread_yield`, au moins 2 `futex_wait` et
+    1 `futex_wake`, les deux fils finis après le rendu, sur 1 et 4
+    processeurs (rouge avec l'ancienne attente).
+  - *Modèle et essais de concurrence.* Le réveil du modèle écrivait 1 :
+    deux réveils du même dormeur passaient. Il ajoute maintenant 1, un
+    invariant refuse 2, et un noyau qui réveille sans retirer le dormeur
+    de sa file est rejeté. Essai de l'hôte : un détenteur et deux
+    dormeurs forcés, compteurs à part (appels, mises en file, réveils
+    demandés, réveils reçus, prises), passage un par un, plus longue
+    attente mesurée.
+  - *Sonde.* Chaque bloc garde la marque attendue (fil, tour), comparée
+    aux deux bouts (un écrasement uniforme passait) ; les poignées des
+    fils créés sont fermées.
+  - *Documenté* (`ProcessHeap`, manuel) : un gestionnaire de faute
+    n'alloue pas ; si le fil interrompu ne peut pas reprendre, le
+    processus se termine, le verrou du tas n'est jamais remis à zéro.
+- **Scénarios `heap-scale` et `heap-scale-smp4`** (122 et 123) : quatre
+  fils, 400 000 tours chacun, lancés l'un après l'autre puis ensemble,
+  trois fois ; rapport du temps ensemble sur le temps en série, et temps
+  de processeur ensemble sur celui de la série (lu par `stats_read`) ;
+  exigé : meilleur rapport au plus 200 centièmes. Mesures sur 3 cœurs de
+  l'hôte (`lourd 9-11`), charge 5 à 10 sur 16 cœurs, chaque mesure :
+
+  | 4 processeurs | sans KVM | avec KVM |
+  |---|---|---|
+  | `thread_yield` (0.33.0) | 93 à 160 | 121 à 189 |
+  | futex, relecture à chaque tour | 104 à 132 | 261 à 315 |
+  | futex avec recul (0.33.1) | 74 à 121 | 112 à 223 |
+
+  Sur 1 processeur, 61 à 123 dans tous les cas. Temps de processeur
+  ensemble sur série, 4 processeurs : 224 à 546 avec le recul, 325 à 658
+  avec `thread_yield`. **Limite** : sur cet hôte, l'écart entre
+  `thread_yield` et le futex est plus petit que le bruit, et le défaut
+  n'est pas reproduit à l'ampleur que Pyrite a mesurée (1 973 ms sur 1
+  cœur contre 3 215 ms sur 4) : 4 processeurs simulés sur 3 cœurs de
+  l'hôte chargé. Preuve de cette explication : pendant la même porte, le
+  scénario `smp` (calcul sans tas ni verrou) n'a tiré de 4 fils que 159
+  à 160 centièmes de la vitesse d'un seul, contre 362 à 383 à la porte de
+  0.33.0 ; il n'y avait guère plus d'un cœur et demi de vrai parallélisme,
+  donc peu de contention vraie sur le tas. L'essai forcé, lui, ne dépend
+  pas de l'hôte. Le seuil de 200 arrête la relecture à chaque tour, pas
+  l'ancienne attente ; la preuve de passage à l'échelle reste le contrôle
+  de Pyrite (`scripts/passage-echelle.sh`), à rejouer sur un hôte libre.
+- **Battement et verrou global** : note de conception
+  `docs/design/2026-12-23-tic-et-verrou-global.md` (ce qui prend le
+  verrou, ce qui a été mesuré, cinq propositions chiffrées, et la suite
+  approuvée : 0.34.0 tas à caches par fil, 0.35.0 files de fils prêts
+  par cœur et fin du battement au repos, puis appels entre services, avec
+  des cibles proposées, dont ×3 sur 4 processeurs pour du travail
+  indépendant). Rien n'est changé dans le noyau. Un fil
+  seul sur 1 et sur 4 processeurs, avec KVM : médiane 112 ms contre
+  117 ms (+4 %, dans le bruit). Constat : les battements « dans le
+  noyau » de `stats_read` valent toujours 0, le noyau tournant
+  interruptions masquées. Le +4 % de `thread_yield` de 0.32.0 n'a pas de
+  lien avec le tas (ce banc n'alloue pas).
+- Documentation : README, manuel (tas de processus, `basalte-uspace`,
+  scénarios), CHANGELOG.
+
 ## 0.33.0 — 2026-12-22 · « Comptes rendus »
 
 Les deux dettes basses de l'audit de 0.28.0 (`docs/audit/2026-12-19-abi.md`),

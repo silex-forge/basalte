@@ -66,6 +66,7 @@ fn number(n: u64, out: &mut [u8; 20]) -> &[u8] {
     }
 }
 
+basalte_sys::thread_entry!(reader_entry => reader);
 /// Un fil lecteur : chaque lecture est au moins la plus grande valeur
 /// publiée avant elle, par lui ou un autre.
 extern "C" fn reader(_: u64) -> ! {
@@ -137,7 +138,7 @@ extern "C" fn basalte_main(_word: u64) -> ! {
     for i in 0..THREADS {
         let spec = ThreadSpec {
             version: THREAD_SPEC_VERSION,
-            entry: reader as *const () as u64,
+            entry: reader_entry as *const () as u64,
             stack: STACK_VA + (i + 1) * STACK_PAGES * PAGE,
             arg: i,
             handles: done << 32,

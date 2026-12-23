@@ -14,7 +14,11 @@ workspace = true
 [features]
 # Tas du processus (`heap::ProcessHeap`, un `GlobalAlloc` borné qui grandit
 # par tranches demandées au noyau).
-alloc = ["dep:basalte-heap"]
+alloc = ["dep:basalte-heap", "dep:basalte-uspace"]
+# Essais (0.33.1) : compte les appels au noyau de ce processus, par numéro
+# (`syscall_count`), et laisse tenir le verrou du tas (`ProcessHeap::hold`)
+# pour forcer la contention. Pour les sondes des scénarios seulement.
+test-hooks = []
 # Bloc de départ d'un service lancé par `init` (`start::start_block`) :
 # géométrie du tampon d'écran, capacités reçues et leurs poignées.
 start = ["dep:basalte-manifest"]

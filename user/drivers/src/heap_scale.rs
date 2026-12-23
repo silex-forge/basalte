@@ -1,0 +1,307 @@
+//! Passage à l'échelle du tas d'un processus (scénario `heap-scale`,
+//! 0.33.1, défaut mesuré par Pyrite) : quatre fils qui allouent et
+//! libèrent sur le même `ProcessHeap` ne vont pas beaucoup plus lentement
+//! ensemble que l'un après l'autre. Jusqu'en 0.33.0, un fil qui trouvait
+//! le verrou du tas pris bouclait sur `thread_yield`, un appel au noyau
+//! par tour, et chaque appel prenait le verrou global du noyau.
+//!
+//! La mesure est un rapport pris sur la même machine (même nombre de
+//! cœurs, avec ou sans KVM) : le temps des quatre fils lancés ensemble,
+//! sur celui des mêmes fils lancés l'un après l'autre, sans contention.
+//! Le tas a un seul verrou : ensemble, ses sections restent en série, et
+//! seul le travail hors du tas (remplir les blocs) se fait en parallèle.
+//! Le programme dit aussi le temps de processeur dépensé ensemble, sur
+//! celui de la série : ce que les fils en attente brûlent.
+//!
+//! D'abord, un essai déterministe (relecture de 0.33.1) : le fil
+//! principal tient le verrou du tas (`ProcessHeap::hold`, fonctionnalité
+//! `test-hooks`) pendant 50 ms et lance deux fils qui allouent ; ils
+//! doivent dormir sur le futex du verrou, sans un seul `thread_yield`, et
+//! finir quand il le rend. Les appels au noyau sont comptés par
+//! `basalte_sys::syscall_count`. L'ancienne attente (`thread_yield` en
+//! boucle) le fait échouer à coup sûr, quel que soit l'hôte.
+#![no_std]
+#![no_main]
+
+extern crate alloc;
+
+use alloc::format;
+use alloc::vec::Vec;
+use core::hint::black_box;
+use core::sync::atomic::{AtomicU64, Ordering};
+
+use basalte_sys::heap::{ProcessHeap, heap_words};
+use basalte_sys::start::{Cap, StartWord, start_block};
+use basalte_sys::{
+    Error, INIT_SELF, STATS_NEXT, STATS_PROCESS_BYTES, STATS_PROCESSES, STATS_REWIND, Syscall,
+    THREAD_SPEC_VERSION, ThreadSpec, clock_now, debug_write, handle_close, notification_create,
+    process_exit, stats_read, syscall_count, thread_create, thread_exit, wait,
+};
+
+#[used]
+static TEST_BUILD: [u8; 30] = *b"BASALTE-TEST-BUILD: heap-scale";
+
+#[global_allocator]
+static HEAP: ProcessHeap<{ heap_words(16 << 20) }> = ProcessHeap::new();
+
+/// Fils, et tours de chacun.
+const THREADS: usize = 4;
+const TURNS: u64 = 400_000;
+/// Mesures (série puis ensemble) ; le meilleur rapport est retenu : un
+/// processeur virtuel peut perdre un moment son cœur de l'hôte.
+const TRIES: usize = 3;
+/// Rapport le plus grand admis, en centièmes (le meilleur de [`TRIES`]).
+/// Mesuré en 0.33.1 sur 4 processeurs simulés par 3 cœurs de l'hôte
+/// chargé (CHANGELOG ; chaque mesure, pas seulement la meilleure) : 74 à
+/// 121 sans KVM, 112 à 223 avec (meilleur de trois : 112 à 133) ; avec
+/// `thread_yield` (0.33.0), 93 à 160 sans KVM, 121 à 189 avec ; avec une
+/// attente active qui relit le mot à chaque tour (sans recul), 261 à 315
+/// avec KVM. Le seuil arrête ce dernier défaut (la ligne du verrou
+/// disputée par tous les attendants), pas l'écart entre les deux
+/// premiers, que le bruit de cet hôte couvre.
+const MAX_RATIO: u64 = 200;
+
+/// Tours faits, et blocs dont le contenu a changé.
+static DONE: AtomicU64 = AtomicU64::new(0);
+static CORRUPT: AtomicU64 = AtomicU64::new(0);
+
+fn say(text: &[u8]) {
+    if debug_write(text).is_err() {
+        process_exit(1);
+    }
+}
+
+fn fail(why: &str) -> ! {
+    say(format!("heap-scale: FAILED ({why})\n").as_bytes());
+    process_exit(1)
+}
+
+fn now() -> u64 {
+    clock_now(0).unwrap_or_else(|_| fail("clock"))
+}
+
+/// Marque d'un bloc : le fil (deux bits hauts) et le tour (six bits).
+/// Deux fils n'écrivent jamais la même : un bloc donné à deux fils à la
+/// fois porte la marque de l'autre.
+fn mark(seed: u64, turn: u64) -> u8 {
+    ((seed & 3) << 6 | turn & 63) as u8
+}
+
+/// La charge du reproducteur de Pyrite : blocs de 16 à 2 047 octets,
+/// huit gardés vivants, l'un remplacé à chaque tour ; chaque bloc sorti
+/// est vérifié contre la marque qu'il devait porter.
+fn churn(seed: u64, turns: u64) {
+    let mut kept: Vec<(Vec<u8>, u8)> = Vec::with_capacity(8);
+    for turn in 0..turns {
+        let size = 16 + (turn.wrapping_mul(2_654_435_761).wrapping_add(seed) % 2032) as usize;
+        let want = mark(seed, turn);
+        let block = alloc::vec![want; size];
+        if kept.len() == 8 {
+            // Premier et dernier octets seulement : relire tout le bloc
+            // dominerait le tour (sous émulation surtout), et le tas ne
+            // serait plus disputé.
+            let (old, want) = kept.swap_remove(turn as usize % 8);
+            if old[0] != want || old[old.len() - 1] != want {
+                CORRUPT.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+        kept.push((black_box(block), want));
+    }
+    DONE.fetch_add(turns, Ordering::Relaxed);
+}
+
+basalte_sys::thread_entry!(worker_entry => worker);
+/// Fil de mesure : `arg` = graine (2 bits) et tours. La pile reçue est
+/// vérifiée : dans le corps d'une fonction qui en appelle d'autres, `rsp`
+/// est aligné sur 16 si l'entrée suivait la convention (`rsp + 8` aligné,
+/// comme après un `call`) ; une entrée directe le laisse décalé de 8.
+extern "C" fn worker(arg: u64) -> ! {
+    let rsp: u64;
+    // SAFETY: lit `rsp`, sans rien écrire.
+    unsafe { core::arch::asm!("mov {}, rsp", out(reg) rsp, options(nomem, nostack)) };
+    if !rsp.is_multiple_of(16) {
+        fail("thread stack misaligned");
+    }
+    churn(arg & 3, arg >> 2);
+    thread_exit()
+}
+
+/// Piles des fils, prises une fois au tas.
+fn stacks() -> Vec<u64> {
+    (0..THREADS)
+        .map(|_| {
+            let stack: &'static mut [u64] = Vec::leak(alloc::vec![0u64; 4096]);
+            stack.as_mut_ptr_range().end as u64
+        })
+        .collect()
+}
+
+/// Lance les fils `first..first + count`, `turns` tours chacun, sans
+/// attendre. N'alloue pas (appelé verrou du tas tenu) : l'échec est rendu.
+fn start(
+    stacks: &[u64],
+    first: usize,
+    count: usize,
+    turns: u64,
+    done: u64,
+) -> Result<(), &'static str> {
+    for (slot, &stack) in stacks.iter().enumerate().skip(first).take(count) {
+        let spec = ThreadSpec {
+            version: THREAD_SPEC_VERSION,
+            entry: worker_entry as *const () as u64,
+            stack,
+            arg: slot as u64 | turns << 2,
+            handles: done << 32,
+            end_bits: 1 << slot,
+            ..ThreadSpec::default()
+        };
+        // La poignée ne sert pas : la notification dit la fin.
+        let thread = thread_create(u64::from(INIT_SELF), &spec).map_err(|_| "thread_create")?;
+        handle_close(thread).map_err(|_| "thread handle")?;
+    }
+    Ok(())
+}
+
+/// Lance les fils `first..first + count` ensemble et attend leur fin.
+fn run(stacks: &[u64], first: usize, count: usize, done: u64) {
+    start(stacks, first, count, TURNS, done).unwrap_or_else(|why| fail(why));
+    finish(first, count, done);
+}
+
+/// Attend la fin des fils `first..first + count`.
+fn finish(first: usize, count: usize, done: u64) {
+    let all = ((1u64 << count) - 1) << first;
+    let mut got = 0;
+    let deadline = now() + 300_000_000_000;
+    while got & all != all {
+        got |= wait(done, deadline).unwrap_or_else(|_| fail("threads never ended"));
+    }
+}
+
+/// Le mot `i` du tampon de messages de ce fil.
+fn word(buffer: u64, i: u64) -> u64 {
+    // SAFETY: tampon de messages du fil principal (256 octets), écrit par
+    // le noyau ; `i` reste sous 32.
+    unsafe { core::ptr::read_volatile((buffer + 8 * i) as *const u64) }
+}
+
+/// Temps de processeur de ce processus jusqu'ici, en nanosecondes (sa
+/// fiche de `stats_read`, 0.32.0) : le temps de ses fils, appels au noyau
+/// compris, compté au changement de fil et au battement.
+fn cpu_ns(stats: u64, buffer: u64) -> u64 {
+    let mut arg = STATS_REWIND;
+    loop {
+        let (n, more) =
+            stats_read(stats, STATS_PROCESSES, arg).unwrap_or_else(|_| fail("stats_read"));
+        for e in 0..n {
+            let base = e * STATS_PROCESS_BYTES / 8;
+            // Longueur 10, puis « heap-sc » : le nom donné par `init`.
+            if word(buffer, base + 7).to_le_bytes() == *b"\x0aheap-sc" {
+                return word(buffer, base + 3);
+            }
+        }
+        if !more {
+            fail("own entry not listed");
+        }
+        arg = STATS_NEXT;
+    }
+}
+
+/// Tours de chaque fil de l'essai forcé, et durée du verrou tenu.
+const FORCED_TURNS: u64 = 1000;
+const FORCED_HOLD_NS: u64 = 50_000_000;
+
+/// L'essai déterministe : le verrou du tas tenu par ce fil, deux fils qui
+/// allouent dorment sur son futex sans appeler `thread_yield`, puis
+/// finissent quand il est rendu.
+fn forced(stacks: &[u64], done: u64) {
+    let nap = notification_create().unwrap_or_else(|_| fail("notification"));
+    let before = DONE.load(Ordering::Relaxed);
+    let yields = syscall_count(Syscall::ThreadYield);
+    let sleeps = syscall_count(Syscall::FutexWait);
+    let wakes = syscall_count(Syscall::FutexWake);
+    let held = HEAP.hold(|| {
+        // Rien n'est alloué ici (`fail` allouerait : il attendrait ce
+        // verrou) : les piles sont prises, `ThreadSpec` est sur la pile,
+        // `wait` n'alloue pas ; un échec est rendu, dit après le rendu.
+        start(stacks, 0, 2, FORCED_TURNS, done)?;
+        let clock = || clock_now(0).map_err(|_| "clock");
+        let until = clock()? + FORCED_HOLD_NS;
+        while clock()? < until {
+            if !matches!(wait(nap, until), Err(Error::TimedOut) | Ok(_)) {
+                return Err("nap");
+            }
+        }
+        Ok((
+            DONE.load(Ordering::Relaxed) == before,
+            syscall_count(Syscall::FutexWait) - sleeps,
+        ))
+    });
+    let (still, slept) = held.unwrap_or_else(|why| fail(why));
+    finish(0, 2, done);
+    let _ = handle_close(nap);
+    let yields = syscall_count(Syscall::ThreadYield) - yields;
+    let wakes = syscall_count(Syscall::FutexWake) - wakes;
+    say(format!(
+        "heap-scale: heap lock held 50 ms: {slept} futex sleeps, {yields} thread_yield calls, {wakes} futex wakes, both waiters done after\n"
+    )
+    .as_bytes());
+    if !still {
+        fail("a thread allocated while the heap lock was held");
+    }
+    if yields != 0 {
+        fail("waiting on the heap lock called thread_yield");
+    }
+    if slept < 2 || wakes < 1 {
+        fail("the waiters did not sleep on the futex");
+    }
+    if DONE.load(Ordering::Relaxed) != before + 2 * FORCED_TURNS {
+        fail("the waiters did not finish after the lock was released");
+    }
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn basalte_main(word0: u64) -> ! {
+    let buffer = StartWord::decode(word0).messages;
+    // SAFETY: service lancé par `init`, `word0` est son mot de départ.
+    let block = unsafe { start_block(word0) }.unwrap_or_else(|_| fail("start block"));
+    let stats = u64::from(block.handle(Cap::Stats).unwrap_or_else(|| fail("stats")));
+    let stacks = stacks();
+    let done = notification_create().unwrap_or_else(|_| fail("notification"));
+    forced(&stacks, done);
+    let forced_turns = DONE.load(Ordering::Relaxed);
+    let mut best = u64::MAX;
+    for _ in 0..TRIES {
+        let (start, cpu) = (now(), cpu_ns(stats, buffer));
+        for slot in 0..THREADS {
+            run(&stacks, slot, 1, done);
+        }
+        let (serial, serial_cpu) = (now() - start, cpu_ns(stats, buffer) - cpu);
+        let (start, cpu) = (now(), cpu_ns(stats, buffer));
+        run(&stacks, 0, THREADS, done);
+        let (together, together_cpu) = (now() - start, cpu_ns(stats, buffer) - cpu);
+        let ratio = together * 100 / serial.max(1);
+        let spent = together_cpu * 100 / serial_cpu.max(1);
+        say(format!(
+            "heap-scale: {THREADS} threads, {TURNS} turns each, serial {} us, together {} us, ratio {ratio} hundredths, processor time together {spent} hundredths of serial\n",
+            serial / 1000,
+            together / 1000,
+        )
+        .as_bytes());
+        best = best.min(ratio);
+    }
+    if DONE.load(Ordering::Relaxed) != forced_turns + 2 * TRIES as u64 * THREADS as u64 * TURNS {
+        fail("rounds");
+    }
+    if CORRUPT.load(Ordering::Relaxed) != 0 {
+        fail("corrupted block");
+    }
+    if best > MAX_RATIO {
+        fail(&format!("best ratio {best} above {MAX_RATIO}"));
+    }
+    say(format!(
+        "heap-scale: together at most twice as slow as serial (best ratio {best} <= {MAX_RATIO})\n"
+    )
+    .as_bytes());
+    process_exit(0)
+}

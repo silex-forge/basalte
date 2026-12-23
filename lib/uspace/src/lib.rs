@@ -267,6 +267,10 @@ pub fn entry_view_allowed(regions: &[ViewRegion], leaf: &Leaf) -> bool {
         })
 }
 
+pub mod lock;
+
+#[cfg(test)]
+mod lock_tests;
 #[cfg(test)]
 mod tests;
 
