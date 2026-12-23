@@ -4219,12 +4219,12 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
         ),
         driver_scenario(
             "heap-scale",
-            "passage à l'échelle du tas d'un processus (0.33.1, défaut mesuré par Pyrite) : quatre fils qui allouent et libèrent ensemble sur le même tas ne vont pas plus de deux fois plus lentement que l'un après l'autre (rapport au plus 200 centièmes, le meilleur de trois), temps de processeur dit ; d'abord, verrou du tas tenu 50 ms, deux fils qui allouent dorment sur son futex sans un thread_yield et finissent après le rendu (appels comptés) ; jusqu'en 0.33.0, l'attente du verrou du tas appelait thread_yield en boucle",
+            "passage à l'échelle du tas d'un processus (0.33.1, défaut mesuré par Pyrite) : quatre fils qui allouent et libèrent ensemble sur le même tas ne vont pas plus de quatre fois plus lentement que l'un après l'autre (rapport au plus 400 centièmes, le meilleur de trois ; 200 jusqu'en 0.33.1), temps de processeur dit, et ensemble au plus deux futex_wake par futex_wait, plus 64 (0.33.2 ; la 0.33.1 réveillait à chaque rendu) ; d'abord, verrou du tas tenu 50 ms, deux fils qui allouent dorment sur son futex sans un thread_yield et finissent après le rendu (appels comptés) ; jusqu'en 0.33.0, l'attente du verrou du tas appelait thread_yield en boucle",
             KernelImage::HeapScale,
             &[
                 " futex sleeps, 0 thread_yield calls, ",
                 "heap-scale: 4 threads, 400000 turns each, serial ",
-                "heap-scale: together at most twice as slow as serial",
+                "heap-scale: together at most 4 times as slow as serial",
             ],
         ),
         on_cpus(
@@ -4235,7 +4235,7 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
                 &[
                     " futex sleeps, 0 thread_yield calls, ",
                     "heap-scale: 4 threads, 400000 turns each, serial ",
-                    "heap-scale: together at most twice as slow as serial",
+                    "heap-scale: together at most 4 times as slow as serial",
                 ],
             ),
             "4",

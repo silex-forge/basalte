@@ -1,68 +1,131 @@
-//! Verrou d'espace utilisateur à attente par adresse (0.33.1) : attente
-//! active bornée, puis sommeil sur le mot du verrou (`futex_wait`), réveil
-//! d'un seul attendant au rendu (`futex_wake`). Le protocole est celui du
-//! mutex 2 de Drepper (« Futexes are tricky ») et du `Mutex` de la std de
-//! Rust sur futex : 0 libre, 1 pris, 2 pris avec des attendants possibles.
+//! Verrou d'espace utilisateur à attente par adresse (0.33.1, refait en
+//! 0.33.2) : attente active courte et adaptative, puis sommeil sur le mot
+//! du verrou (`futex_wait`), réveil d'un seul dormeur au rendu
+//! (`futex_wake`), et seulement s'il y en a un.
 //!
-//! Il remplace l'attente du tas de processus de `basalte-sys`, qui
-//! bouclait sur `thread_yield` : chaque tour était un appel au noyau, qui
-//! prenait son verrou global ; sur plusieurs cœurs, les fils en attente
-//! le disputaient au détenteur et aux battements de tous les cœurs.
+//! **Le mot.** Bit 0 ([`HELD`]) : pris. Bit 1 ([`WAKING`]) : un réveil
+//! est parti, et le fil réveillé n'est pas encore revenu ; c'est lui qui
+//! le baisse, en se désinscrivant (`futex_wait` rendu par un réveil). Un
+//! réveil qui ne trouve personne d'endormi (l'inscrit n'a pas encore
+//! atteint le noyau) baisse le bit lui-même et refait sa décision après
+//! une pause qui double : sans cela, un inscrit qui s'endort juste après
+//! ne serait plus réveillé par personne (trouvé par le modèle). Au-dessus : le
+//! nombre de dormeurs inscrits, en pas de [`SLEEPER`]. Les trois états de
+//! 0.33.1 restent : libre (0), pris sans dormeur (1), pris avec dormeurs
+//! (au moins [`CONTENDED`]) ; le dernier dormeur qui sort ramène le mot à
+//! « pris » ou « libre » : l'état « disputé » ne survit pas aux dormeurs.
+//! Le rendu retire le bit « pris » par une seule opération atomique, qui
+//! lui rend aussi le nombre de dormeurs : il appelle `futex_wake` seulement
+//! si un dormeur est inscrit, si aucun réveil n'est déjà en route, et si
+//! personne n'a repris le verrou entre-temps (le nouveau détenteur
+//! réveillera à son tour). Sans le bit « réveil en route », chaque rendu
+//! fait pendant qu'un fil réveillé n'a pas encore tourné réveillerait
+//! encore : mesuré, des centaines de milliers d'appels pour quelques
+//! sommeils.
 //!
-//! Garanties : aucun réveil perdu (un fil qui dort a mis le mot à 2
-//! avant de dormir, et le noyau ne l'endort que si le mot vaut encore 2 ;
-//! le rendu qui voit 2 réveille un fil), et aucun appel au noyau sans
-//! contention. Équité : le noyau réveille les dormeurs dans l'ordre
-//! d'arrivée et chaque rendu contesté en réveille un, mais le fil réveillé
-//! n'a pas de place réservée : il peut perdre le verrou au profit d'un fil
-//! qui arrive (comme la std de Rust, et pour la même raison : un passage
-//! de main forcé coûterait un changement de fil à chaque rendu). Rien ne
-//! borne donc en théorie le nombre de fois qu'il perd ; il ne perd que si
-//! un autre fil prend le verrou, ce qui fait avancer le programme (pas de
-//! blocage), et les essais de concurrence mesurent la plus longue attente.
-//! Priorités : un détenteur préempté n'est plus disputé en boucle (les
-//! attendants dorment et lui laissent le cœur), mais aucune priorité
-//! n'est héritée.
+//! Pourquoi le compte est dans le mot, et pas à côté : un compteur séparé
+//! obligerait le dernier dormeur à faire retomber l'état en deux temps
+//! (lire le compteur, puis réécrire le mot), et un dormeur arrivé entre
+//! les deux dormirait sur un mot que plus aucun rendu ne réveillerait,
+//! sauf à relire le compteur à chaque rendu (une seconde ligne de cache
+//! par section critique). Dans le mot, une seule opération décide.
+//!
+//! **Ce que 0.33.1 faisait mal** (mesuré par Pyrite, jamais publié) : le
+//! mutex 2 de Drepper marque le mot à 2 dès qu'un fil a dormi, et le fil
+//! réveillé le prend à 2 ; tant que la contention dure, chaque rendu
+//! appelait `futex_wake`, même sans personne d'endormi, et chaque attente
+//! qui durait plus de onze relectures appelait `futex_wait` : deux appels
+//! au noyau par section critique, chacun sous le verrou global du noyau.
+//!
+//! **Attente active.** Avant de s'inscrire, un fil relit le mot au plus
+//! `budget` fois (un `spin_loop` entre deux relectures) et prend le verrou
+//! dès qu'il est libre. Le budget s'adapte, par verrou : une attente
+//! réussie après `n` relectures rapproche l'estimation de `n` (d'un
+//! huitième de l'écart), une attente vaine la divise par deux ; le budget
+//! vaut deux fois l'estimation plus [`SPIN_MIN`], au plus [`SPIN_MAX`]. Sur
+//! un seul cœur (le détenteur ne tourne pas pendant qu'on attend), les
+//! attentes échouent et le budget retombe au minimum ; sur plusieurs, il
+//! suit la durée des sections critiques. Les bornes sont mesurées (voir le
+//! CHANGELOG de 0.33.2).
+//!
+//! **Garanties.** Aucun réveil perdu : un dormeur s'inscrit par une
+//! opération atomique sur le mot avant de dormir, et le noyau ne l'endort
+//! que si le mot vaut encore ce qu'il a vu ; tout rendu postérieur à
+//! l'inscription la lit. Aucun appel au noyau sans contention, aucun réveil
+//! sans dormeur inscrit, un seul réveil en route à la fois. Équité : un fil réveillé n'a pas de place
+//! réservée, il peut perdre le verrou au profit d'un fil qui arrive (comme
+//! la std de Rust) ; il ne perd que si un autre fil le prend, ce qui fait
+//! avancer le programme. Aucune priorité héritée.
 
 use core::sync::atomic::{AtomicU32, Ordering};
 
-/// Libre.
+/// Bit « pris » du mot.
+pub const HELD: u32 = 1;
+/// Bit « réveil en route » du mot.
+pub const WAKING: u32 = 2;
+/// Pas d'un dormeur inscrit dans le mot.
+pub const SLEEPER: u32 = 4;
+/// Libre, sans dormeur.
 pub const UNLOCKED: u32 = 0;
-/// Pris, aucun attendant.
-pub const LOCKED: u32 = 1;
-/// Pris, des attendants peut-être endormis.
-pub const CONTENDED: u32 = 2;
+/// Pris, sans dormeur.
+pub const LOCKED: u32 = HELD;
+/// Pris avec un dormeur, sans réveil en route (le plus petit mot
+/// « disputé »).
+pub const CONTENDED: u32 = HELD + SLEEPER;
 
-/// Relectures du mot avant de dormir. Entre deux relectures, l'attente
-/// double (1, 2, 4… `spin_loop`, [`BACKOFF_MAX`] au plus) : les attendants
-/// laissent la ligne du mot (et l'état qu'il protège) au cœur du
-/// détenteur, qui peut reprendre le verrou chaud aussitôt après l'avoir
-/// rendu ; ils ne le relisent pas à chaque cycle. Somme : environ deux
-/// mille `spin_loop`, quelques microsecondes. Sur un seul cœur, le
-/// détenteur ne tourne pas pendant ce temps : perdus, mais bornés.
-pub const SPINS: u32 = 11;
+/// Budget minimal de l'attente active, en relectures. Bornes mesurées
+/// (0.33.2, tas de 4 fils, 1 et 4 processeurs, avec et sans KVM ; 0/0,
+/// 2/8, 4/16, 8/32, 16/64, 4/12 avec pause 256, 4/16 avec pause 4, 16/1024)
+/// : 4/16 sans pause est le meilleur ou à 10 % du meilleur dans chaque
+/// colonne ; sans attente (0/0), 10 à 40 % plus lent sur 4 processeurs ;
+/// plus long (16/64 et au-delà), la ligne du mot disputée coûte plus que
+/// le sommeil évité.
+pub const SPIN_MIN: u32 = 4;
+/// Budget maximal de l'attente active, en relectures.
+pub const SPIN_MAX: u32 = 16;
+/// Plus longue pause entre deux relectures, en `spin_loop` : la pause
+/// double à chaque relecture, de 1 à `PAUSE_MAX`. Mesuré : une pause plus
+/// longue (4, 64, 256) ne fait que retarder la prise.
+pub const PAUSE_MAX: u32 = 1;
 
-/// Plus longue attente entre deux relectures, en `spin_loop`.
-pub const BACKOFF_MAX: u32 = 1024;
+/// Première pause, en `spin_loop`, avant de refaire un réveil qui n'a
+/// trouvé personne d'endormi ; elle double jusqu'à
+/// [`EMPTY_WAKE_PAUSE_MAX`].
+pub const EMPTY_WAKE_PAUSE_MIN: u32 = 64;
+
+/// Plus longue pause entre deux réveils sans dormeur.
+pub const EMPTY_WAKE_PAUSE_MAX: u32 = 1 << 14;
 
 /// Plus longue attente entre deux demandes de sommeil refusées par le
 /// noyau, en `spin_loop` (environ 65 000 : quelques dizaines de
 /// microsecondes). Le noyau prend une page au compte du processus au
 /// premier sommeil d'un de ses fils ; compte épuisé, il refuse
 /// (`QuotaExceeded`, `OutOfMemory`) et refusera encore. Sans ce recul, le
-/// fil redemanderait aussitôt, une fois par tour : la boucle d'appels que
-/// ce verrou supprime.
+/// fil redemanderait aussitôt.
 pub const REFUSED_BACKOFF_MAX: u32 = 1 << 16;
+
+/// Premier recul après un sommeil refusé, en `spin_loop`.
+pub const REFUSED_BACKOFF_MIN: u32 = 1024;
+
+/// Comment une attente a fini.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Wait {
+    /// Le fil a dormi et un réveil l'a tiré du sommeil.
+    Woken,
+    /// Le fil n'a pas dormi (le mot ne valait plus la valeur), ou il est
+    /// revenu sans réveil.
+    Changed,
+    /// Le noyau a refusé d'endormir le fil faute de ressources.
+    Refused,
+}
 
 /// Ce que le verrou demande au noyau.
 pub trait Futex {
-    /// Dort tant que `word` vaut `value` (rend aussitôt sinon) ; un retour
-    /// sans réveil est permis. Faux si le noyau a refusé d'endormir le fil
-    /// faute de ressources (il n'a pas dormi, et le mot peut valoir encore
-    /// `value`).
-    fn wait(&self, word: &AtomicU32, value: u32) -> bool;
-    /// Réveille au plus un fil qui dort sur `word`.
-    fn wake_one(&self, word: &AtomicU32);
+    /// Dort tant que `word` vaut `value` (rend aussitôt sinon).
+    fn wait(&self, word: &AtomicU32, value: u32) -> Wait;
+    /// Réveille au plus un fil qui dort sur `word` ; vrai si un fil a été
+    /// réveillé.
+    fn wake_one(&self, word: &AtomicU32) -> bool;
     /// Recul après un sommeil refusé : `spins` fois `spin_loop`. Les
     /// essais le remplacent pour relever les reculs.
     fn back_off(&self, spins: u32) {
@@ -76,6 +139,8 @@ pub trait Futex {
 /// son état entre [`FutexLock::lock`] et [`FutexLock::unlock`].
 pub struct FutexLock {
     state: AtomicU32,
+    /// Estimation des relectures qu'une attente active réussie demande.
+    spins: AtomicU32,
 }
 
 impl FutexLock {
@@ -83,86 +148,191 @@ impl FutexLock {
     pub const fn new() -> Self {
         Self {
             state: AtomicU32::new(UNLOCKED),
+            spins: AtomicU32::new(0),
         }
     }
 
-    /// Prend le verrou s'il est libre, sans attendre.
+    /// Prend le verrou s'il est libre, sans attendre (même avec des
+    /// dormeurs inscrits : ils ne gardent pas de place).
     pub fn try_lock(&self) -> bool {
-        self.state
-            .compare_exchange(UNLOCKED, LOCKED, Ordering::Acquire, Ordering::Relaxed)
-            .is_ok()
+        let mut w = self.state.load(Ordering::Relaxed);
+        while w & HELD == 0 {
+            match self.state.compare_exchange_weak(
+                w,
+                w | HELD,
+                Ordering::Acquire,
+                Ordering::Relaxed,
+            ) {
+                Ok(_) => return true,
+                Err(now) => w = now,
+            }
+        }
+        false
     }
 
     /// Prend le verrou : sans contention, un compare-échange et aucun
     /// appel au noyau.
     pub fn lock(&self, futex: &impl Futex) {
-        if !self.try_lock() {
+        if self
+            .state
+            .compare_exchange(UNLOCKED, LOCKED, Ordering::Acquire, Ordering::Relaxed)
+            .is_err()
+        {
             self.lock_contended(futex);
         }
     }
 
     #[cold]
     fn lock_contended(&self, futex: &impl Futex) {
-        let mut state = self.spin();
-        if state == UNLOCKED && self.try_lock() {
-            return;
-        }
-        // Recul après un sommeil refusé : il double à chaque refus de
-        // suite, jusqu'à `REFUSED_BACKOFF_MAX`, et revient à zéro après un
-        // vrai sommeil.
         let mut refused = 0;
         loop {
-            // Le mot passe à 2 avant de dormir : le rendu saura qu'il doit
-            // réveiller. Un 0 trouvé par l'échange : le verrou est à nous
-            // (marqué 2, peut-être sans attendant : un réveil de trop au
-            // rendu, jamais un de moins).
-            if state != CONTENDED && self.state.swap(CONTENDED, Ordering::Acquire) == UNLOCKED {
+            if self.spin() {
                 return;
             }
-            if futex.wait(&self.state, CONTENDED) {
-                refused = 0;
-            } else {
-                refused = (refused * 2).clamp(BACKOFF_MAX, REFUSED_BACKOFF_MAX);
+            // Inscrit : tout rendu postérieur verra ce dormeur.
+            let mut w = self.state.fetch_add(SLEEPER, Ordering::Relaxed) + SLEEPER;
+            let waited = loop {
+                if w & HELD != 0 {
+                    break futex.wait(&self.state, w);
+                }
+                // Libre : le prendre et se désinscrire d'un coup.
+                match self.state.compare_exchange_weak(
+                    w,
+                    (w - SLEEPER) | HELD,
+                    Ordering::Acquire,
+                    Ordering::Relaxed,
+                ) {
+                    Ok(_) => return,
+                    Err(now) => w = now,
+                }
+            };
+            // Désinscrit, puis retente comme un fil qui arrive. Le fil que
+            // le réveil a tiré du sommeil baisse aussi « réveil en route »
+            // : un seul réveil est en vol à la fois.
+            let gone = match waited {
+                Wait::Woken => SLEEPER + WAKING,
+                Wait::Changed | Wait::Refused => SLEEPER,
+            };
+            self.state.fetch_sub(gone, Ordering::Relaxed);
+            if waited == Wait::Refused {
+                refused = (refused * 2).clamp(REFUSED_BACKOFF_MIN, REFUSED_BACKOFF_MAX);
                 futex.back_off(refused);
+            } else {
+                refused = 0;
             }
-            state = self.spin();
         }
     }
 
-    /// Attente active bornée tant que le verrou est pris sans attendant ;
-    /// rend le dernier état vu.
-    fn spin(&self) -> u32 {
-        let (mut left, mut pause) = (SPINS, 1);
-        loop {
-            let state = self.state.load(Ordering::Relaxed);
-            if state != LOCKED || left == 0 {
-                return state;
+    /// Attente active adaptative ; vrai si le verrou a été pris.
+    /// L'estimation est lue et écrite sans synchronisation : deux
+    /// attendants peuvent s'écraser, l'estimation reste une valeur que
+    /// l'un d'eux a calculée.
+    fn spin(&self) -> bool {
+        let estimate = self.spins.load(Ordering::Relaxed);
+        let mut pause = 1;
+        for n in 0..budget(estimate) {
+            if self.try_lock() {
+                self.spins
+                    .store(learned(estimate, Some(n)), Ordering::Relaxed);
+                return true;
             }
             for _ in 0..pause {
                 core::hint::spin_loop();
             }
-            pause = (pause * 2).min(BACKOFF_MAX);
-            left -= 1;
+            pause = (pause * 2).min(PAUSE_MAX);
+        }
+        self.spins.store(learned(estimate, None), Ordering::Relaxed);
+        false
+    }
+
+    /// Budget d'attente active que le verrou donnera au prochain attendant.
+    pub fn spin_budget(&self) -> u32 {
+        budget(self.spins.load(Ordering::Relaxed))
+    }
+
+    /// Rend le verrou, pris par l'appelant ; réveille un dormeur s'il y en
+    /// a un d'inscrit et qu'aucun réveil n'est en route.
+    pub fn unlock(&self, futex: &impl Futex) {
+        let old = self.state.fetch_sub(HELD, Ordering::Release);
+        if old >= SLEEPER && old & WAKING == 0 {
+            self.wake(futex);
         }
     }
 
-    /// Rend le verrou, pris par l'appelant ; réveille un attendant s'il y
-    /// en avait peut-être un.
-    pub fn unlock(&self, futex: &impl Futex) {
-        if self.state.swap(UNLOCKED, Ordering::Release) == CONTENDED {
-            futex.wake_one(&self.state);
+    /// Lève « réveil en route » et réveille un dormeur, sauf si plus aucun
+    /// n'est inscrit, si un réveil est déjà en route, ou si le verrou est
+    /// repris (son détenteur réveillera en le rendant). Si le réveil n'a
+    /// trouvé personne d'endormi (l'inscrit ne dormait pas encore), le bit
+    /// est baissé ici et la décision refaite : l'inscrit a pu s'endormir
+    /// entre-temps, et aucun rendu ne le réveillerait plus. La boucle finit
+    /// : un inscrit qui ne dort pas voit le mot changer, se désinscrit ou
+    /// prend le verrou.
+    #[cold]
+    fn wake(&self, futex: &impl Futex) {
+        let mut w = self.state.load(Ordering::Relaxed);
+        let mut pause = EMPTY_WAKE_PAUSE_MIN;
+        loop {
+            if w < SLEEPER || w & (WAKING | HELD) != 0 {
+                return;
+            }
+            match self.state.compare_exchange_weak(
+                w,
+                w | WAKING,
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+            ) {
+                Err(now) => w = now,
+                Ok(_) => {
+                    if futex.wake_one(&self.state) {
+                        return;
+                    }
+                    self.state.fetch_sub(WAKING, Ordering::Relaxed);
+                    // L'inscrit n'a pas encore atteint le noyau : lui
+                    // laisser le temps avant de réessayer, sans quoi un
+                    // inscrit suspendu par l'ordonnanceur ferait tourner ce
+                    // rendu en appels vides.
+                    for _ in 0..pause {
+                        core::hint::spin_loop();
+                    }
+                    pause = (pause * 2).min(EMPTY_WAKE_PAUSE_MAX);
+                    w = self.state.load(Ordering::Relaxed);
+                }
+            }
         }
     }
 
     /// Vrai si le verrou est pris.
     pub fn is_locked(&self) -> bool {
-        self.state.load(Ordering::Relaxed) != UNLOCKED
+        self.state.load(Ordering::Relaxed) & HELD != 0
+    }
+
+    /// Dormeurs inscrits.
+    pub fn sleepers(&self) -> u32 {
+        self.state.load(Ordering::Relaxed) / SLEEPER
     }
 
     /// Le mot, pour les essais.
     #[cfg(test)]
     pub(crate) fn state_for_tests(&self) -> &AtomicU32 {
         &self.state
+    }
+}
+
+/// Budget d'attente active pour l'estimation `estimate` : deux fois
+/// l'estimation plus [`SPIN_MIN`], au plus [`SPIN_MAX`].
+pub const fn budget(estimate: u32) -> u32 {
+    let b = estimate.saturating_mul(2).saturating_add(SPIN_MIN);
+    if b < SPIN_MAX { b } else { SPIN_MAX }
+}
+
+/// Estimation suivante : `Some(n)`, le verrou pris après `n` relectures
+/// (l'estimation se rapproche de `n` d'un huitième de l'écart) ; `None`,
+/// attente vaine (l'estimation est divisée par deux).
+pub const fn learned(estimate: u32, outcome: Option<u32>) -> u32 {
+    match outcome {
+        Some(n) if n >= estimate => estimate + (n - estimate) / 8,
+        Some(n) => estimate - (estimate - n) / 8,
+        None => estimate / 2,
     }
 }
 

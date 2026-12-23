@@ -15,7 +15,9 @@ use std::vec::Vec;
 use basalte_interleave::{Fault, Memory, Model, Op, explore};
 
 use crate::lock::{
-    BACKOFF_MAX, CONTENDED, Futex, FutexLock, LOCKED, REFUSED_BACKOFF_MAX, SPINS, UNLOCKED,
+    CONTENDED, EMPTY_WAKE_PAUSE_MAX, EMPTY_WAKE_PAUSE_MIN, Futex, FutexLock, HELD, LOCKED,
+    REFUSED_BACKOFF_MAX, REFUSED_BACKOFF_MIN, SLEEPER, SPIN_MAX, SPIN_MIN, UNLOCKED, WAKING, Wait,
+    budget, learned,
 };
 
 /// Futex simulé : un mutex et une condition de l'hôte. Le mot est relu
@@ -42,27 +44,31 @@ struct Sleepers {
 }
 
 impl Futex for HostFutex {
-    fn wait(&self, word: &AtomicU32, value: u32) -> bool {
+    fn wait(&self, word: &AtomicU32, value: u32) -> Wait {
         self.calls.fetch_add(1, Ordering::Relaxed);
         let mut q = self.queue.lock().unwrap();
-        if word.load(Ordering::SeqCst) == value {
-            self.waits.fetch_add(1, Ordering::Relaxed);
-            q.asleep += 1;
-            while q.tickets == 0 {
-                q = self.ready.wait(q).unwrap();
-            }
-            q.tickets -= 1;
-            q.asleep -= 1;
-            self.woken.fetch_add(1, Ordering::Relaxed);
+        if word.load(Ordering::SeqCst) != value {
+            return Wait::Changed;
         }
-        true
+        self.waits.fetch_add(1, Ordering::Relaxed);
+        q.asleep += 1;
+        while q.tickets == 0 {
+            q = self.ready.wait(q).unwrap();
+        }
+        q.tickets -= 1;
+        q.asleep -= 1;
+        self.woken.fetch_add(1, Ordering::Relaxed);
+        Wait::Woken
     }
-    fn wake_one(&self, _word: &AtomicU32) {
+    fn wake_one(&self, _word: &AtomicU32) -> bool {
         let mut q = self.queue.lock().unwrap();
         self.wakes.fetch_add(1, Ordering::Relaxed);
         if q.asleep > q.tickets {
             q.tickets += 1;
             self.ready.notify_all();
+            true
+        } else {
+            false
         }
     }
 }
@@ -78,13 +84,16 @@ struct RefusingFutex {
 }
 
 impl Futex for RefusingFutex {
-    fn wait(&self, word: &AtomicU32, _value: u32) -> bool {
+    fn wait(&self, word: &AtomicU32, _value: u32) -> Wait {
         if self.calls.fetch_add(1, Ordering::Relaxed) + 1 == self.release {
-            word.store(UNLOCKED, Ordering::Release);
+            // Le bit « pris » seul : le compte des dormeurs reste.
+            word.fetch_and(!HELD, Ordering::Release);
         }
+        Wait::Refused
+    }
+    fn wake_one(&self, _word: &AtomicU32) -> bool {
         false
     }
-    fn wake_one(&self, _word: &AtomicU32) {}
     fn back_off(&self, spins: u32) {
         self.backoffs.lock().unwrap().push(spins);
     }
@@ -137,24 +146,147 @@ fn four_threads_lose_no_update_and_all_finish() {
     let (lock, futex, counter) = &*shared;
     assert_eq!(counter.load(Ordering::Relaxed), THREADS * rounds);
     assert!(!lock.is_locked());
-    // Pas de réveil sans dormeur possible qui n'ait d'abord marqué le mot.
-    assert!(futex.wakes.load(Ordering::Relaxed) <= THREADS * rounds);
+    assert_eq!(lock.state_for_tests().load(Ordering::Relaxed), UNLOCKED);
+    // 0.33.2 : un réveil demande un dormeur inscrit et aucun réveil en
+    // route ; le bit n'est baissé que par un fil qui dort ensuite, revient
+    // d'un sommeil, ou prend le verrou après s'être inscrit. Les réveils
+    // restent donc du même ordre que les demandes de sommeil. Mesuré avant
+    // la correction (un réveil à chaque rendu tant qu'un dormeur restait
+    // inscrit) : 23 825 réveils pour 349 demandes ; après : 13 pour 13.
+    let (calls, wakes) = (
+        futex.calls.load(Ordering::Relaxed),
+        futex.wakes.load(Ordering::Relaxed),
+    );
+    assert!(wakes <= 2 * calls + THREADS, "wakes {wakes} calls {calls}");
 }
 
 #[test]
 fn the_states_and_the_spin_bound_are_those_documented() {
-    assert_eq!((UNLOCKED, LOCKED, CONTENDED), (0, 1, 2));
+    assert_eq!((UNLOCKED, LOCKED, CONTENDED), (0, 1, 5));
+    assert_eq!((HELD, WAKING, SLEEPER), (1, 2, 4));
     assert_eq!(
-        (SPINS, BACKOFF_MAX, REFUSED_BACKOFF_MAX),
-        (11, 1024, 1 << 16)
+        (SPIN_MIN, SPIN_MAX, REFUSED_BACKOFF_MIN, REFUSED_BACKOFF_MAX),
+        (4, 16, 1024, 1 << 16)
     );
+}
+
+/// L'attente active s'adapte : réussie après `n` relectures, l'estimation
+/// se rapproche de `n` ; vaine, elle est divisée par deux, et le budget
+/// retombe à `SPIN_MIN` (un seul cœur : le détenteur ne tourne pas
+/// pendant l'attente). Le budget ne dépasse jamais `SPIN_MAX`.
+#[test]
+fn the_spin_budget_follows_successes_and_halves_on_failures() {
+    assert_eq!(budget(0), SPIN_MIN);
+    assert_eq!(budget(u32::MAX), SPIN_MAX);
+    let mut e = 0;
+    for _ in 0..200 {
+        e = learned(e, Some(400));
+    }
+    assert!((390..=400).contains(&e), "{e}");
+    assert_eq!(budget(e), SPIN_MAX);
+    assert_eq!(budget(5), 2 * 5 + SPIN_MIN);
+    for _ in 0..12 {
+        e = learned(e, None);
+    }
+    assert_eq!((e, budget(e)), (0, SPIN_MIN));
+    assert_eq!(learned(100, Some(20)), 90);
+}
+
+/// 0.33.2 : le dernier dormeur qui sort ramène le mot à « pris » sans
+/// dormeur, et un rendu sans dormeur inscrit n'appelle pas `futex_wake`
+/// (0.33.1 gardait le mot à 2 après tout sommeil et réveillait à chaque
+/// rendu tant que la contention durait).
+#[test]
+fn the_contended_state_falls_back_when_no_sleeper_is_left() {
+    /// Le dormeur inscrit à la main est censé dormir : chaque réveil le
+    /// trouve.
+    #[derive(Default)]
+    struct Asleep {
+        wakes: AtomicU64,
+        calls: AtomicU64,
+    }
+    impl Futex for Asleep {
+        fn wait(&self, _word: &AtomicU32, _value: u32) -> Wait {
+            self.calls.fetch_add(1, Ordering::Relaxed);
+            Wait::Changed
+        }
+        fn wake_one(&self, _word: &AtomicU32) -> bool {
+            self.wakes.fetch_add(1, Ordering::Relaxed);
+            true
+        }
+    }
+    let futex = Asleep::default();
+    let lock = FutexLock::new();
+    lock.lock(&futex);
+    lock.state_for_tests().fetch_add(SLEEPER, Ordering::Relaxed);
+    assert_eq!(lock.sleepers(), 1);
+    // Un dormeur inscrit : le rendu réveille, et lève « réveil en route ».
+    lock.unlock(&futex);
+    assert_eq!(futex.wakes.load(Ordering::Relaxed), 1);
+    assert_eq!(
+        lock.state_for_tests().load(Ordering::Relaxed),
+        SLEEPER | WAKING
+    );
+    // Tant que le fil réveillé n'est pas revenu, d'autres rendus ne
+    // réveillent pas encore (0.33.1 réveillait à chacun).
+    for _ in 0..100 {
+        lock.lock(&futex);
+        lock.unlock(&futex);
+    }
+    assert_eq!(futex.wakes.load(Ordering::Relaxed), 1);
+    // Le réveillé revient : désinscrit, réveil en route baissé.
+    lock.state_for_tests()
+        .fetch_sub(SLEEPER | WAKING, Ordering::Relaxed);
+    assert_eq!(lock.state_for_tests().load(Ordering::Relaxed), UNLOCKED);
+    // Plus de dormeur : prise et rendu sans appel.
+    for _ in 0..100 {
+        lock.lock(&futex);
+        lock.unlock(&futex);
+    }
+    assert_eq!(futex.wakes.load(Ordering::Relaxed), 1);
+    assert_eq!(futex.calls.load(Ordering::Relaxed), 0);
+}
+
+/// 0.33.2 : un réveil qui ne trouve personne d'endormi (l'inscrit n'a pas
+/// encore atteint le noyau) baisse « réveil en route » et recommence après
+/// une pause, jusqu'à trouver le dormeur ; sans cela, l'inscrit qui
+/// s'endort juste après ne serait réveillé par personne (le modèle le
+/// montre, variante `WakeOnce`).
+#[test]
+fn an_empty_wake_is_retried_until_the_sleeper_is_found() {
+    struct Late {
+        wakes: AtomicU64,
+    }
+    impl Futex for Late {
+        fn wait(&self, _word: &AtomicU32, _value: u32) -> Wait {
+            unreachable!("le fil qui rend ne dort pas")
+        }
+        fn wake_one(&self, word: &AtomicU32) -> bool {
+            // Le bit est levé pendant chaque réveil.
+            assert_ne!(word.load(Ordering::Relaxed) & WAKING, 0);
+            self.wakes.fetch_add(1, Ordering::Relaxed) >= 2
+        }
+    }
+    let futex = Late {
+        wakes: AtomicU64::new(0),
+    };
+    let lock = FutexLock::new();
+    lock.lock(&futex);
+    lock.state_for_tests().fetch_add(SLEEPER, Ordering::Relaxed);
+    lock.unlock(&futex);
+    assert_eq!(futex.wakes.load(Ordering::Relaxed), 3);
+    assert_eq!(
+        lock.state_for_tests().load(Ordering::Relaxed),
+        SLEEPER | WAKING
+    );
+    const { assert!(EMPTY_WAKE_PAUSE_MIN <= EMPTY_WAKE_PAUSE_MAX) };
 }
 
 /// Relecture de 0.33.1 : un noyau qui refuse toujours le sommeil (quota
 /// épuisé à la première prise de la page des futex) ne fait pas tourner
 /// l'attendant en boucle d'appels : après chaque refus, un recul qui
-/// double de `BACKOFF_MAX` à `REFUSED_BACKOFF_MAX` `spin_loop`, même
-/// quand le mot vaut déjà 2. Le verrou rendu, il est pris.
+/// double de `REFUSED_BACKOFF_MIN` à `REFUSED_BACKOFF_MAX` `spin_loop`.
+/// Le verrou rendu, il est pris, et le mot ne garde aucun dormeur.
 #[test]
 fn a_persistent_refusal_backs_off_and_the_lock_is_still_taken() {
     let futex = RefusingFutex {
@@ -163,11 +295,12 @@ fn a_persistent_refusal_backs_off_and_the_lock_is_still_taken() {
         backoffs: Mutex::new(Vec::new()),
     };
     let lock = FutexLock::new();
-    // Le « détenteur » : le mot à 2, comme si un autre attendait déjà.
+    // Le « détenteur » : ce fil, puis le futex refusant qui rend le
+    // verrou à sa douzième demande.
     lock.lock(&futex);
-    lock.state_for_tests().store(CONTENDED, Ordering::Relaxed);
     lock.lock(&futex);
     assert!(lock.is_locked());
+    assert_eq!(lock.sleepers(), 0);
     assert_eq!(futex.calls.load(Ordering::Relaxed), 12);
     let want: Vec<u32> = [1024, 2048, 4096, 8192, 16384, 32768]
         .into_iter()
@@ -185,15 +318,22 @@ fn a_real_sleep_resets_the_backoff() {
         backoffs: Mutex<Vec<u32>>,
     }
     impl Futex for Flaky {
-        fn wait(&self, word: &AtomicU32, _value: u32) -> bool {
+        fn wait(&self, word: &AtomicU32, _value: u32) -> Wait {
             let n = self.calls.fetch_add(1, Ordering::Relaxed) + 1;
             if n == 6 {
-                word.store(UNLOCKED, Ordering::Release);
+                // Le bit « pris » seul : le compte des dormeurs reste.
+                word.fetch_and(!HELD, Ordering::Release);
             }
-            // Refus, refus, sommeil, refus, refus, sommeil.
-            n.is_multiple_of(3)
+            // Refus, refus, retour sans refus, refus, refus, retour.
+            if n.is_multiple_of(3) {
+                Wait::Changed
+            } else {
+                Wait::Refused
+            }
         }
-        fn wake_one(&self, _word: &AtomicU32) {}
+        fn wake_one(&self, _word: &AtomicU32) -> bool {
+            false
+        }
         fn back_off(&self, spins: u32) {
             self.backoffs.lock().unwrap().push(spins);
         }
@@ -276,12 +416,12 @@ fn one_holder_and_two_sleepers_hand_the_lock_over_one_by_one() {
         futex.wakes.load(Ordering::Relaxed),
         futex.woken.load(Ordering::Relaxed),
     );
-    // Deux mises en file au moins (une par dormeur), autant de réveils
-    // reçus que de mises en file, jamais plus de réveils reçus que
-    // demandés : aucun double réveil, aucun dormeur oublié.
-    assert!(waits >= 2 && calls >= waits, "calls {calls} waits {waits}");
-    assert_eq!(woken, waits, "every queued sleeper woke exactly once");
-    assert!(wakes >= 2 && woken <= wakes, "wakes {wakes} woken {woken}");
+    // Exactement deux mises en file (une par dormeur), deux réveils
+    // demandés (le détenteur réveille le premier, le premier le second),
+    // et aucun au dernier rendu, sans dormeur (0.33.1 en faisait un
+    // troisième) : chaque réveil a trouvé un dormeur.
+    assert!(calls >= waits, "calls {calls} waits {waits}");
+    assert_eq!((waits, wakes, woken), (2, 2, 2), "waits, wakes, woken");
     assert_eq!(futex.queue.lock().unwrap().asleep, 0);
     assert!(!lock.is_locked());
 }
@@ -296,24 +436,25 @@ const QUEUE: usize = 2;
 const COUNT: usize = 3;
 const WOKEN: usize = 4;
 
-/// Variantes : le protocole tel quel, et deux fautes classiques qu'il
-/// doit rejeter (réveil perdu, donc fil endormi pour toujours).
+/// Variantes : le protocole tel quel, et des fautes qu'il doit rejeter.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Variant {
     Lock,
-    /// Le noyau endort sans relire le mot sous son verrou.
-    SleepWithoutRecheck,
-    /// Le rendu lit le mot puis écrit 0 en deux temps : un attendant qui
-    /// marque 2 entre les deux n'est pas réveillé.
+    /// Le rendu lit le mot puis écrit en deux temps : un dormeur inscrit
+    /// entre les deux est effacé et jamais réveillé.
     UnlockInTwoSteps,
     /// Le noyau réveille sans retirer le dormeur de sa file : un second
     /// rendu le réveille encore (double réveil).
     WakeWithoutPop,
+    /// Un réveil qui ne trouve personne d'endormi baisse « réveil en route »
+    /// sans refaire la décision : l'inscrit qui s'endort ensuite n'est plus
+    /// réveillé par personne.
+    WakeOnce,
 }
 
 struct LockModel {
     threads: usize,
-    /// Tours d'attente active modélisés (0 : dormir aussitôt).
+    /// Relectures modélisées de l'attente active (0 : s'inscrire aussitôt).
     spins: u8,
     variant: Variant,
 }
@@ -323,23 +464,27 @@ struct Local {
     pc: u8,
     seen: u64,
     left: u8,
-    /// L'attente active est celle d'après un sommeil (retour en tête de
-    /// boucle) plutôt que la première (essai de prise d'abord).
-    after_wait: bool,
 }
 
 // Compteurs de programme.
 const TRY: u8 = 0;
 const SPIN: u8 = 1;
-const RETRY: u8 = 2;
-const HEAD: u8 = 3;
-const K_ENTER: u8 = 4;
-const K_CHECK: u8 = 5;
-const K_LEAVE_AWAKE: u8 = 6;
-const K_QUEUE: u8 = 7;
-const K_LEAVE_ASLEEP: u8 = 8;
-const SLEEP: u8 = 9;
-const WOKE: u8 = 10;
+const SPIN_CAS: u8 = 2;
+const REGISTER: u8 = 3;
+const ACQUIRE: u8 = 4;
+const K_ENTER: u8 = 5;
+const K_CHECK: u8 = 6;
+const K_LEAVE_AWAKE: u8 = 7;
+const K_QUEUE: u8 = 8;
+const K_LEAVE_ASLEEP: u8 = 9;
+const SLEEP: u8 = 10;
+const WOKE: u8 = 11;
+const UNREGISTER: u8 = 12;
+const WAKE_LOAD: u8 = 14;
+const WAKE_CAS: u8 = 15;
+const W_LEAVE_EMPTY: u8 = 16;
+const W_CLEAR: u8 = 17;
+const UNREG_WOKEN: u8 = 18;
 const CS_READ: u8 = 20;
 const CS_WRITE: u8 = 21;
 const UNLOCK: u8 = 22;
@@ -351,11 +496,34 @@ const W_WAKE: u8 = 27;
 const W_LEAVE: u8 = 28;
 const DONE: u8 = 29;
 
+const HELD_BIT: u64 = HELD as u64;
+const WAKING_BIT: u64 = WAKING as u64;
+const ONE_SLEEPER: u64 = SLEEPER as u64;
+
 impl LockModel {
-    fn to_spin(&self, l: &mut Local, after_wait: bool) -> u8 {
+    fn to_spin(l: &mut Local) -> u8 {
         l.left = 0;
-        l.after_wait = after_wait;
         SPIN
+    }
+    /// Après une lecture `value` du mot pendant l'inscription : le prendre
+    /// s'il est libre, sinon demander le sommeil sur cette valeur.
+    fn decide(l: &mut Local, value: u64) -> u8 {
+        l.seen = value;
+        if value & HELD_BIT == 0 {
+            ACQUIRE
+        } else {
+            K_ENTER
+        }
+    }
+    /// Au rendu, mot lu `value` : réveiller (lever « réveil en route »)
+    /// seulement s'il reste un dormeur, sans réveil en route ni détenteur.
+    fn wake_decide(l: &mut Local, value: u64) -> u8 {
+        l.seen = value;
+        if value < ONE_SLEEPER || value & (WAKING_BIT | HELD_BIT) != 0 {
+            DONE
+        } else {
+            WAKE_CAS
+        }
     }
 }
 
@@ -372,27 +540,32 @@ impl Model for LockModel {
             pc: TRY,
             seen: 0,
             left: 0,
-            after_wait: false,
         }
     }
     fn op(&self, i: usize, l: &Local) -> Op {
-        let (unlocked, locked, contended) = (UNLOCKED.into(), LOCKED.into(), CONTENDED.into());
         match l.pc {
-            TRY => Op::Cas(STATE, unlocked, locked),
+            TRY => Op::Cas(STATE, 0, HELD_BIT),
             SPIN => Op::Load(STATE),
-            RETRY => Op::Cas(STATE, unlocked, locked),
-            HEAD => Op::Swap(STATE, contended),
+            SPIN_CAS => Op::Cas(STATE, l.seen, l.seen | HELD_BIT),
+            REGISTER => Op::FetchAdd(STATE, ONE_SLEEPER),
+            ACQUIRE => Op::Cas(STATE, l.seen, l.seen.wrapping_sub(ONE_SLEEPER) | HELD_BIT),
             K_ENTER | W_ENTER => Op::Cas(KLOCK, 0, 1),
             K_CHECK => Op::Load(STATE),
             K_LEAVE_AWAKE | K_LEAVE_ASLEEP | W_LEAVE => Op::Store(KLOCK, 0),
             K_QUEUE => Op::FetchOr(QUEUE, 1 << i),
             SLEEP => Op::AwaitNonZero(WOKEN + i),
             WOKE => Op::Store(WOKEN + i, 0),
+            WAKE_LOAD => Op::Load(STATE),
+            UNREGISTER => Op::FetchAdd(STATE, ONE_SLEEPER.wrapping_neg()),
+            UNREG_WOKEN => Op::FetchAdd(STATE, (ONE_SLEEPER + WAKING_BIT).wrapping_neg()),
+            WAKE_CAS => Op::Cas(STATE, l.seen, l.seen | WAKING_BIT),
+            W_LEAVE_EMPTY => Op::Store(KLOCK, 0),
+            W_CLEAR => Op::FetchAdd(STATE, WAKING_BIT.wrapping_neg()),
             CS_READ => Op::Load(COUNT),
             CS_WRITE => Op::Store(COUNT, l.seen + 1),
             UNLOCK if self.variant == Variant::UnlockInTwoSteps => Op::Load(STATE),
-            UNLOCK => Op::Swap(STATE, unlocked),
-            UNLOCK_STORE => Op::Store(STATE, unlocked),
+            UNLOCK => Op::FetchAdd(STATE, HELD_BIT.wrapping_neg()),
+            UNLOCK_STORE => Op::Store(STATE, l.seen.wrapping_sub(HELD_BIT)),
             W_QUEUE => Op::Load(QUEUE),
             W_POP => Op::Store(QUEUE, l.seen & (l.seen - 1)),
             // Ajout, et non écriture de 1 : un double réveil laisse 2,
@@ -402,39 +575,37 @@ impl Model for LockModel {
         }
     }
     fn advance(&self, _: usize, l: &mut Local, value: u64) {
-        let (unlocked, locked, contended) =
-            (u64::from(UNLOCKED), u64::from(LOCKED), u64::from(CONTENDED));
         l.pc = match l.pc {
-            TRY if value == unlocked => CS_READ,
-            TRY => self.to_spin(l, false),
-            SPIN if value == locked && l.left < self.spins => {
+            TRY if value == 0 => CS_READ,
+            TRY => Self::to_spin(l),
+            SPIN if value & HELD_BIT == 0 => {
+                l.seen = value;
+                SPIN_CAS
+            }
+            SPIN if l.left < self.spins => {
                 l.left += 1;
                 SPIN
             }
-            SPIN => {
-                l.seen = value;
-                match (l.after_wait, value == unlocked) {
-                    (false, true) => RETRY,
-                    _ if value == contended => K_ENTER,
-                    _ => HEAD,
-                }
+            SPIN => REGISTER,
+            SPIN_CAS if value == l.seen => CS_READ,
+            SPIN_CAS if l.left < self.spins => {
+                l.left += 1;
+                SPIN
             }
-            // L'essai d'après l'attente active : l'état gardé est celui
-            // de l'attente (0), comme dans le code.
-            RETRY if value == unlocked => CS_READ,
-            RETRY => HEAD,
-            HEAD if value == unlocked => CS_READ,
-            HEAD => K_ENTER,
+            SPIN_CAS => REGISTER,
+            REGISTER => Self::decide(l, value + ONE_SLEEPER),
+            ACQUIRE if value == l.seen => CS_READ,
+            ACQUIRE => Self::decide(l, value),
             K_ENTER if value != 0 => K_ENTER,
-            K_ENTER if self.variant == Variant::SleepWithoutRecheck => K_QUEUE,
             K_ENTER => K_CHECK,
-            K_CHECK if value == contended => K_QUEUE,
+            K_CHECK if value == l.seen => K_QUEUE,
             K_CHECK => K_LEAVE_AWAKE,
-            K_LEAVE_AWAKE => self.to_spin(l, true),
+            K_LEAVE_AWAKE => UNREGISTER,
             K_QUEUE => K_LEAVE_ASLEEP,
             K_LEAVE_ASLEEP => SLEEP,
             SLEEP => WOKE,
-            WOKE => self.to_spin(l, true),
+            WOKE => UNREG_WOKEN,
+            UNREGISTER | UNREG_WOKEN => Self::to_spin(l),
             CS_READ => {
                 l.seen = value;
                 CS_WRITE
@@ -444,13 +615,20 @@ impl Model for LockModel {
                 l.seen = value;
                 UNLOCK_STORE
             }
-            UNLOCK_STORE | UNLOCK => {
-                let old = if l.pc == UNLOCK { value } else { l.seen };
-                if old == contended { W_ENTER } else { DONE }
-            }
+            // Un dormeur inscrit, aucun réveil en route : tenter le réveil.
+            UNLOCK_STORE if l.seen >= ONE_SLEEPER && l.seen & WAKING_BIT == 0 => WAKE_LOAD,
+            UNLOCK if value >= ONE_SLEEPER && value & WAKING_BIT == 0 => WAKE_LOAD,
+            UNLOCK | UNLOCK_STORE => DONE,
+            WAKE_LOAD => Self::wake_decide(l, value),
+            WAKE_CAS if value == l.seen => W_ENTER,
+            WAKE_CAS => Self::wake_decide(l, value),
+            // Réveil sans dormeur : baisser le bit, puis redécider.
+            W_LEAVE_EMPTY => W_CLEAR,
+            W_CLEAR if self.variant == Variant::WakeOnce => DONE,
+            W_CLEAR => Self::wake_decide(l, value - WAKING_BIT),
             W_ENTER if value != 0 => W_ENTER,
             W_ENTER => W_QUEUE,
-            W_QUEUE if value == 0 => W_LEAVE,
+            W_QUEUE if value == 0 => W_LEAVE_EMPTY,
             W_QUEUE if self.variant == Variant::WakeWithoutPop => {
                 l.seen = value;
                 W_WAKE
@@ -476,6 +654,32 @@ impl Model for LockModel {
         if inside > 1 {
             return Err(std::format!("{inside} threads inside the lock"));
         }
+        // Le compte du mot est celui des fils inscrits (entre l'inscription
+        // et la désinscription, ou la prise qui désinscrit).
+        let registered = locals
+            .iter()
+            .filter(|l| {
+                matches!(
+                    l.pc,
+                    ACQUIRE
+                        | K_ENTER
+                        | K_CHECK
+                        | K_LEAVE_AWAKE
+                        | K_QUEUE
+                        | K_LEAVE_ASLEEP
+                        | SLEEP
+                        | WOKE
+                        | UNREGISTER
+                        | UNREG_WOKEN
+                )
+            })
+            .count() as u64;
+        if self.variant == Variant::Lock && m[STATE] / ONE_SLEEPER != registered {
+            return Err(std::format!(
+                "word counts {} sleepers, {registered} registered",
+                m[STATE] / ONE_SLEEPER
+            ));
+        }
         Ok(())
     }
     fn at_end(&self, m: &[u64], _: &[Local]) -> Result<(), String> {
@@ -487,10 +691,11 @@ impl Model for LockModel {
     }
 }
 
-/// Le protocole : exclusion mutuelle à chaque état, et dans chaque fin
-/// chaque fil est passé (aucun réveil perdu : un dormeur oublié est un
-/// interblocage), la file vide et aucun réveil en trop resté levé. Deux et
-/// trois fils, sans attente active et avec un tour.
+/// Le protocole : exclusion mutuelle à chaque état, le compte du mot égal
+/// aux fils inscrits, et dans chaque fin chaque fil est passé (aucun réveil
+/// perdu : un dormeur oublié est un interblocage), la file vide, le mot à
+/// 0 et aucun réveil resté levé. Deux et trois fils, sans attente active et
+/// avec un tour.
 #[test]
 fn the_lock_excludes_and_loses_no_wakeup_in_every_interleaving() {
     let threads: &[usize] = if cfg!(miri) { &[2] } else { &[2, 3] };
@@ -502,16 +707,14 @@ fn the_lock_excludes_and_loses_no_wakeup_in_every_interleaving() {
                     spins,
                     variant: Variant::Lock,
                 };
-                explore(&model, memory, 5_000_000)
+                explore(&model, memory, 20_000_000)
                     .unwrap_or_else(|f| panic!("{threads} {spins} {memory:?}: {f:?}"));
             }
         }
     }
 }
 
-/// Un noyau qui réveille deux fois le même dormeur est trouvé : le
-/// réveil est compté par ajout, l'invariant voit 2 (ou la fin voit un
-/// réveil resté levé).
+/// Un noyau qui réveille deux fois le même dormeur est trouvé.
 #[test]
 fn a_wake_that_leaves_the_sleeper_queued_is_a_double_wakeup() {
     let threads = if cfg!(miri) { 2 } else { 3 };
@@ -521,7 +724,7 @@ fn a_wake_that_leaves_the_sleeper_queued_is_a_double_wakeup() {
             spins: 0,
             variant: Variant::WakeWithoutPop,
         };
-        let err = explore(&model, memory, 5_000_000).unwrap_err();
+        let err = explore(&model, memory, 20_000_000).unwrap_err();
         assert!(
             matches!(&err.what, Fault::Invariant(why) if why.contains("woken twice"))
                 || matches!(err.what, Fault::End(_)),
@@ -530,19 +733,29 @@ fn a_wake_that_leaves_the_sleeper_queued_is_a_double_wakeup() {
     }
 }
 
-/// Les deux fautes sont trouvées : un fil endormi pour toujours.
+/// Les deux fautes sont trouvées : un rendu en deux temps efface une
+/// inscription (le mot faux à la fin, ou un fil endormi pour toujours), un
+/// réveil sans dormeur qui ne refait pas sa décision laisse un fil endormi
+/// pour toujours (faute de la première écriture de la 0.33.2, trouvée par
+/// le modèle). Un noyau qui endormirait sans relire le mot n'est plus une
+/// faute de ce verrou : le rendu refait son réveil tant qu'un inscrit ne
+/// dort pas et que le verrou reste libre ; le modèle l'accepte, l'essai
+/// ne le demande plus.
 #[test]
-fn a_sleep_without_recheck_or_a_two_step_unlock_loses_a_wakeup() {
-    for variant in [Variant::SleepWithoutRecheck, Variant::UnlockInTwoSteps] {
+fn a_two_step_unlock_or_a_single_empty_wake_loses_a_wakeup() {
+    for (variant, threads) in [(Variant::UnlockInTwoSteps, 2), (Variant::WakeOnce, 3)] {
         for memory in [Memory::Sc, Memory::Tso] {
             let model = LockModel {
-                threads: 2,
+                threads,
                 spins: 0,
                 variant,
             };
-            let err = explore(&model, memory, 5_000_000).unwrap_err();
+            let err = explore(&model, memory, 20_000_000)
+                .err()
+                .unwrap_or_else(|| panic!("{variant:?} {memory:?} accepté"));
             assert!(
-                matches!(err.what, Fault::Deadlock(_)),
+                matches!(err.what, Fault::Deadlock(_))
+                    || (variant == Variant::UnlockInTwoSteps && matches!(err.what, Fault::End(_))),
                 "{variant:?} {memory:?} {err:?}"
             );
         }

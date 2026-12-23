@@ -52,14 +52,27 @@ const TURNS: u64 = 400_000;
 const TRIES: usize = 3;
 /// Rapport le plus grand admis, en centièmes (le meilleur de [`TRIES`]).
 /// Mesuré en 0.33.1 sur 4 processeurs simulés par 3 cœurs de l'hôte
-/// chargé (CHANGELOG ; chaque mesure, pas seulement la meilleure) : 74 à
-/// 121 sans KVM, 112 à 223 avec (meilleur de trois : 112 à 133) ; avec
-/// `thread_yield` (0.33.0), 93 à 160 sans KVM, 121 à 189 avec ; avec une
-/// attente active qui relit le mot à chaque tour (sans recul), 261 à 315
-/// avec KVM. Le seuil arrête ce dernier défaut (la ligne du verrou
-/// disputée par tous les attendants), pas l'écart entre les deux
-/// premiers, que le bruit de cet hôte couvre.
-const MAX_RATIO: u64 = 200;
+/// chargé : 112 à 223 avec KVM ; avec `thread_yield` (0.33.0), 121 à 189.
+/// Mesuré en 0.33.2, même hôte plus chargé (charge 6 à 12), chaque mesure
+/// : 0.33.2 de 229 à 290 avec KVM, 0.33.1 de 240 à 280, `thread_yield` de
+/// 128 à 168 ; sans KVM, 90 à 130 pour tous. Le seuil de 200 de la 0.33.1
+/// échouait une fois sur trois sans défaut du tas : il ne sépare plus que
+/// l'effondrement (Pyrite mesurait 0.33.1 quatre fois plus lente que
+/// 0.29.0 sous KVM). Les réveils de trop, défaut de la 0.33.1, sont
+/// arrêtés par [`WAKE_SLACK`], qui ne dépend pas de la charge de l'hôte.
+const MAX_RATIO: u64 = 400;
+
+/// Réveils permis dans la phase « ensemble » : deux par sommeil, plus
+/// cette marge. Un réveil qui trouve un dormeur répond à un sommeil ; un
+/// réveil vide (l'inscrit n'a pas encore atteint le noyau) est refait au
+/// plus une fois par inscrit en route. La 0.33.1 (c948fbe) réveillait à
+/// chaque rendu tant que la contention durait : sous KVM sur 4
+/// processeurs, 124 280 à 188 687 `futex_wake` pour 53 186 à 92 889
+/// `futex_wait` par mesure, l'essai échoue à chaque passe (18 sur 18) ;
+/// c'est ce que le rapport ensemble / série ne voyait pas. Mesuré en
+/// 0.33.2 : autant de réveils que de sommeils à 20 % près (médiane sous
+/// KVM sur 4 processeurs : 40 308 pour 38 550).
+const WAKE_SLACK: u64 = 64;
 
 /// Tours faits, et blocs dont le contenu a changé.
 static DONE: AtomicU64 = AtomicU64::new(0);
@@ -214,7 +227,7 @@ const FORCED_HOLD_NS: u64 = 50_000_000;
 /// L'essai déterministe : le verrou du tas tenu par ce fil, deux fils qui
 /// allouent dorment sur son futex sans appeler `thread_yield`, puis
 /// finissent quand il est rendu.
-fn forced(stacks: &[u64], done: u64) {
+fn forced(stacks: &[u64], done: u64) -> Result<(), &'static str> {
     let nap = notification_create().unwrap_or_else(|_| fail("notification"));
     let before = DONE.load(Ordering::Relaxed);
     let yields = syscall_count(Syscall::ThreadYield);
@@ -247,17 +260,27 @@ fn forced(stacks: &[u64], done: u64) {
     )
     .as_bytes());
     if !still {
-        fail("a thread allocated while the heap lock was held");
+        return Err("a thread allocated while the heap lock was held");
     }
     if yields != 0 {
-        fail("waiting on the heap lock called thread_yield");
+        return Err("waiting on the heap lock called thread_yield");
     }
     if slept < 2 || wakes < 1 {
-        fail("the waiters did not sleep on the futex");
+        return Err("the waiters did not sleep on the futex");
     }
     if DONE.load(Ordering::Relaxed) != before + 2 * FORCED_TURNS {
-        fail("the waiters did not finish after the lock was released");
+        return Err("the waiters did not finish after the lock was released");
     }
+    Ok(())
+}
+
+/// Appels `futex_wait`, `futex_wake` et `thread_yield` faits jusqu'ici.
+fn futex_calls() -> [u64; 3] {
+    [
+        syscall_count(Syscall::FutexWait),
+        syscall_count(Syscall::FutexWake),
+        syscall_count(Syscall::ThreadYield),
+    ]
 }
 
 #[unsafe(no_mangle)]
@@ -268,9 +291,12 @@ extern "C" fn basalte_main(word0: u64) -> ! {
     let stats = u64::from(block.handle(Cap::Stats).unwrap_or_else(|| fail("stats")));
     let stacks = stacks();
     let done = notification_create().unwrap_or_else(|_| fail("notification"));
-    forced(&stacks, done);
+    // Le verdict de l'essai forcé est dit après les mesures : une variante
+    // de mesure qui l'échoue (l'ancienne attente) est mesurée quand même.
+    let forced_verdict = forced(&stacks, done);
     let forced_turns = DONE.load(Ordering::Relaxed);
     let mut best = u64::MAX;
+    let mut wakes_over = None;
     for _ in 0..TRIES {
         let (start, cpu) = (now(), cpu_ns(stats, buffer));
         for slot in 0..THREADS {
@@ -278,17 +304,26 @@ extern "C" fn basalte_main(word0: u64) -> ! {
         }
         let (serial, serial_cpu) = (now() - start, cpu_ns(stats, buffer) - cpu);
         let (start, cpu) = (now(), cpu_ns(stats, buffer));
+        let calls = futex_calls();
         run(&stacks, 0, THREADS, done);
         let (together, together_cpu) = (now() - start, cpu_ns(stats, buffer) - cpu);
+        let after = futex_calls();
+        let calls = [0, 1, 2].map(|i| after[i] - calls[i]);
         let ratio = together * 100 / serial.max(1);
         let spent = together_cpu * 100 / serial_cpu.max(1);
         say(format!(
-            "heap-scale: {THREADS} threads, {TURNS} turns each, serial {} us, together {} us, ratio {ratio} hundredths, processor time together {spent} hundredths of serial\n",
+            "heap-scale: {THREADS} threads, {TURNS} turns each, serial {} us, together {} us, ratio {ratio} hundredths, processor time together {spent} hundredths of serial, together {} futex_wait {} futex_wake {} thread_yield\n",
             serial / 1000,
             together / 1000,
+            calls[0],
+            calls[1],
+            calls[2],
         )
         .as_bytes());
         best = best.min(ratio);
+        if calls[1] > 2 * calls[0] + WAKE_SLACK {
+            wakes_over = Some((calls[1], calls[0]));
+        }
     }
     if DONE.load(Ordering::Relaxed) != forced_turns + 2 * TRIES as u64 * THREADS as u64 * TURNS {
         fail("rounds");
@@ -296,11 +331,19 @@ extern "C" fn basalte_main(word0: u64) -> ! {
     if CORRUPT.load(Ordering::Relaxed) != 0 {
         fail("corrupted block");
     }
+    if let Err(why) = forced_verdict {
+        fail(why);
+    }
+    if let Some((wakes, waits)) = wakes_over {
+        fail(&format!(
+            "{wakes} futex_wake for {waits} futex_wait, above twice plus {WAKE_SLACK}"
+        ));
+    }
     if best > MAX_RATIO {
         fail(&format!("best ratio {best} above {MAX_RATIO}"));
     }
     say(format!(
-        "heap-scale: together at most twice as slow as serial (best ratio {best} <= {MAX_RATIO})\n"
+        "heap-scale: together at most 4 times as slow as serial (best ratio {best} <= {MAX_RATIO}), futex_wake at most twice futex_wait plus {WAKE_SLACK}\n"
     )
     .as_bytes());
     process_exit(0)

@@ -22,7 +22,7 @@ bureau, réseau) sont décrites dans le dépôt Silex, `docs/design/`. Le
 système démarré reste nommé Silex : menu de démarrage, dossier `\silex\`
 de la partition EFI, bannière du noyau sur le port série.
 
-**État : 0.33.1 — supervision, premiers pilotes, fils sur tous les cœurs, image partagée en lecture seule, DMA confiné par l'IOMMU, blocs DMA à la demande, heure murale réglable, interruptions remappées, pages épinglées, zones de l'affichage dérivables.** Le noyau démarre sous UEFI,
+**État : 0.33.2 — supervision, premiers pilotes, fils sur tous les cœurs, image partagée en lecture seule, DMA confiné par l'IOMMU, blocs DMA à la demande, heure murale réglable, interruptions remappées, pages épinglées, zones de l'affichage dérivables.** Le noyau démarre sous UEFI,
 isole les processus, borne leurs ressources et livre messages, capacités
 et interruptions. Le premier processus, `init`, lit un manifeste compilé,
 lance les services et les surveille. Un service peut tomber puis repartir
@@ -407,6 +407,14 @@ la limite demeure.
   `heap-scale-smp4`, dont un essai qui tient le verrou du tas et compte
   les appels (aucun `thread_yield`, des sommeils par futex) ; tic et
   verrou global : `docs/design/2026-12-23-tic-et-verrou-global.md`.
+  Refait en 0.33.2 (la 0.33.1 n'a jamais été étiquetée) : la 0.33.1
+  réveillait à chaque rendu tant que la contention durait ; le mot
+  compte maintenant ses dormeurs et un seul réveil en route, l'état
+  « disputé » retombe avec le dernier dormeur, l'attente active va de 4 à
+  16 relectures (bornes mesurées), et `heap-scale` échoue au-delà de deux
+  réveils par sommeil. Encore plus lent que `thread_yield` sous KVM sur 4
+  processeurs et sur 1 processeur (mesures et causes écartées au
+  CHANGELOG) : la réponse est le cache par fil de la 0.34.0.
 - **Audit de sécurité de l'ABI** (0.28.0) : chaque appel relu argument
   par argument, et les chemins DMA et IOMMU ; rapport dans
   `docs/audit/2026-12-19-abi.md`. Corrigés, chacun avec un test qui
@@ -544,7 +552,7 @@ boot: mapping memory
 boot: memory map: 119 entries, 6 RAM ranges (limit 256)
 boot: measuring the clock
 boot: leaving the firmware, starting the kernel
-silex 0.33.1
+silex 0.33.2
 kernel: development (debug system calls present)
 start: handoff marks: 7 of 7 visible
 screen: 1280x800, 106 columns by 50 rows, kernel lines until a service maps it (buffer at 0x80000000)

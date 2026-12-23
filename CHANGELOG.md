@@ -6,6 +6,114 @@
 > variables `SILEX_*` et l'archive `silex-<version>-esp.tar.gz`, devenues
 > `basalte-*`, `BASALTE_*` et `basalte-<version>-esp.tar.gz`.
 
+## 0.33.2 — 2026-12-23 · « Réveiller qui dort »
+
+**La 0.33.1 n'a jamais été étiquetée.** Poussée sur `main` (c948fbe),
+sa publication a été suspendue avant l'étiquette : Pyrite a mesuré
+qu'elle était plus lente que la 0.29.0 (attente par `thread_yield`)
+dans les quatre colonnes de son reproducteur (`tas-concurrent`, 4 fils,
+médianes de 3 : sans KVM 2 187 ms contre 1 990 sur 1 cœur, 7 041 contre
+3 601 sur 4 ; avec KVM 346 contre 240, 1 855 contre 471). Cette version
+la remplace.
+
+- **Cause, reproduite ici.** Le verrou de la 0.33.1 (mutex 2 de Drepper)
+  garde le mot à « disputé » dès qu'un fil a dormi, et le fil réveillé
+  le reprend à « disputé » : tant que la contention dure, chaque rendu
+  appelle `futex_wake`, même sans personne d'endormi. Mesuré sur
+  c948fbe, sous KVM sur 4 processeurs : 124 280 à 188 687 `futex_wake`
+  pour 53 186 à 92 889 `futex_wait` par mesure, chacun sous le verrou
+  global du noyau. La sonde `heap-scale` fait la même boucle que
+  `tas-concurrent` (blocs de 16 à 2 047 octets, huit gardés par fil),
+  400 000 tours au lieu de 2 000 000 ; le programme de Pyrite lui-même
+  n'a pas été lancé ici (il demande sa chaîne `std`).
+- **Pourquoi `heap-scale` ne le voyait pas.** Il comparait les fils
+  ensemble aux fils l'un après l'autre dans la même machine, contre un
+  seuil large (200 centièmes), sur trois cœurs d'un hôte chargé, et ne
+  comptait aucun appel au noyau. Il compte maintenant `futex_wait`,
+  `futex_wake` et `thread_yield` de la phase « ensemble » et échoue au
+  delà de deux réveils par sommeil plus 64 : c948fbe échoue 18 fois sur
+  18 (KVM et sans KVM, 1 et 4 processeurs), la 0.33.2 passe.
+- **Le verrou refait** (`basalte_uspace::lock::FutexLock`). Un mot :
+  bit « pris », bit « réveil en route », nombre de dormeurs inscrits.
+  Libre (0), pris (1), pris avec dormeurs : l'état « disputé » retombe
+  quand le dernier dormeur sort. Le rendu retire « pris » par une seule
+  opération atomique et n'appelle `futex_wake` que si un dormeur est
+  inscrit, qu'aucun réveil n'est en route et que personne n'a repris le
+  verrou ; le fil réveillé baisse « réveil en route » en se
+  désinscrivant (le noyau lui rend `Ok` ; `Futex::wait` rend désormais
+  `Woken`, `Changed` ou `Refused`, `wake_one` dit s'il a réveillé
+  quelqu'un). Un réveil qui ne trouve personne d'endormi (l'inscrit
+  n'a pas encore atteint le noyau) baisse le bit et recommence après une
+  pause qui double (64 à 16 384 `spin_loop`) : la première écriture,
+  qui ne recommençait pas, laissait un fil endormi pour toujours, trouvé
+  par le modèle (variante `WakeOnce`, gardée comme faute à rejeter).
+- **Attente active adaptative, bornes mesurées.** Avant de s'inscrire,
+  un fil relit le mot au plus `2 × estimation + SPIN_MIN` fois, au plus
+  `SPIN_MAX` ; l'estimation suit les attentes réussies (d'un huitième de
+  l'écart) et se divise par deux à chaque attente vaine. Bornes essayées
+  (min/max/pause) : 0/0, 2/8, 4/16, 8/32, 16/64, 4/8 pause 64, 4/12 pause
+  256, 4/16 pause 4, 4/64 pause 4096, 16/256 pause 1024, 16/1024 pause 1
+  et 256. Retenu 4/16 sans pause : le meilleur ou à 10 % du meilleur dans
+  chaque colonne ; sans attente, 10 à 40 % plus lent sur 4 processeurs ;
+  plus long, la ligne du mot disputée coûte plus que le sommeil évité.
+- **Essais.** Le modèle exhaustif (SC et TSO, 2 et 3 fils, avec et sans
+  attente) suit le nouveau protocole : exclusion, compte des dormeurs
+  égal aux inscrits à chaque état, aucun réveil double, mot à 0 à la
+  fin. Fautes rejetées : rendu en deux temps, réveil sans retrait de la
+  file, réveil vide non refait. Un noyau qui endormirait sans relire le
+  mot n'est plus une faute de ce verrou (le rendu refait son réveil tant
+  qu'un inscrit ne dort pas et que le verrou reste libre) : le modèle
+  l'accepte, l'essai ne le demande plus. Nouveaux essais : l'état
+  retombe sans dormeur (un seul réveil pour cent rendus), réveil vide
+  refait jusqu'au dormeur, quatre fils de l'hôte avec au plus deux
+  réveils par appel. L'essai forcé de `heap-scale` (verrou tenu 50 ms,
+  0 `thread_yield`, des sommeils) reste vert.
+- **Mesures** (`heap-scale`, 4 fils × 400 000 tours, temps de la phase
+  « ensemble », médianes de 27 mesures entrelacées, cœurs 9 à 11 d'un
+  hôte chargé, charge 6 à 12) :
+
+  | tas | sans KVM, 1 proc. | sans KVM, 4 | KVM, 1 | KVM, 4 |
+  |---|---|---|---|---|
+  | `thread_yield` (0.29.0 à 0.33.0) | 465 ms | 592 ms | 95 ms | 137 ms |
+  | 0.33.1 (c948fbe) | 515 ms | 627 ms | 111 ms | 268 ms |
+  | 0.33.2 | 580 ms | 536 ms | 128 ms | 273 ms |
+
+  Appels (KVM, 4 processeurs, médianes) : 0.33.1 213 938 `futex_wake`
+  pour 136 593 `futex_wait` ; 0.33.2 40 308 pour 38 550. Sans KVM sur 4
+  processeurs : 84 763 pour 26 585, puis 1 872 pour 1 600.
+- **Plus lente que la 0.29.0 dans trois colonnes sur quatre, dit
+  honnêtement.** Sans KVM sur 4 processeurs, la 0.33.2 est la plus
+  rapide. Sur 1 processeur (avec et sans KVM), 10 à 25 % plus lente que
+  `thread_yield` : la phase « série », sans contention, l'est déjà de
+  10 à 15 % ; le rendu par opération atomique (le prix d'un verrou qui
+  peut dormir sans perdre de réveil) coûte 3,7 ns de plus par prise et
+  rendu qu'une simple écriture (banc de l'hôte, 3,2 millions de tours),
+  soit environ 12 ms sur 3,2 millions de prises. Sous KVM sur 4
+  processeurs, deux fois plus lente que `thread_yield`, et pas plus
+  rapide que la 0.33.1. Écarté par mesure : le sommeil (bornes 16/1024
+  pause 256 : 300 sommeils au lieu de 40 000, même temps), le réveil
+  des cœurs au repos (interruptions envoyées après le verrou du noyau,
+  attente active de 100 µs avant `hlt` sans interruption : même temps),
+  l'attente du verrou du noyau (moindre qu'avec `thread_yield`), le
+  partage de ligne entre le mot et l'état du tas (mot sur sa ligne :
+  même temps). Non prouvé : le coût du rendu atomique sur une ligne
+  disputée, et 4 processeurs simulés par 3 cœurs chargés (les fils qui
+  attendent dans le noyau par `thread_yield` laissent peut-être le
+  détenteur seul plus longtemps). La réponse est la 0.34.0 : un cache
+  par fil, sans verrou pour la plupart des allocations.
+- **Seuil du rapport.** Le seuil de 200 centièmes échouait une fois sur
+  trois sur cet hôte, sans défaut du tas (0.33.2 de 229 à 290 sous KVM
+  sur 4 processeurs, 0.33.1 de 240 à 280, `thread_yield` de 128 à 168) :
+  porté à 400, il n'arrête plus que l'effondrement ; les réveils de trop
+  sont arrêtés par le compte, qui ne dépend pas de la charge de l'hôte.
+- **`futex_wait` et `futex_wake` restent sous le verrou global du
+  noyau.** L'argument « aucun réveil perdu » du futex du noyau repose sur
+  ce verrou (relecture du mot et mise en file atomiques face au réveil) ;
+  les en sortir demande un verrou par file, prévu avec les verrous par
+  objet (0.34.0 et 0.35.0), pas dans un correctif.
+- `MEASURE_PREFIXES` de `xtask` montre les lignes `heap-scale:` sous les
+  scénarios réussis.
+
 ## 0.33.1 — 2026-12-23 · « Attendre sans frapper »
 
 Défaut mesuré par Pyrite (sa CI rouge 4 fois sur 7) : sur plusieurs

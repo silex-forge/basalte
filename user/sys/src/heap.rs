@@ -33,7 +33,7 @@ use core::sync::atomic::AtomicU32;
 
 use basalte_abi::{ACCESS_READ, ACCESS_WRITE, INIT_SELF, MAX_MAP_PAGES};
 use basalte_heap::{ChunkMemory, Chunked, PAGE, SizedHeap};
-use basalte_uspace::lock::{Futex, FutexLock};
+use basalte_uspace::lock::{Futex, FutexLock, Wait};
 
 use basalte_abi::Error;
 
@@ -43,18 +43,20 @@ use crate::{futex_wait, futex_wake, handle_close, memory_create, memory_map};
 struct KernelFutex;
 
 impl Futex for KernelFutex {
-    fn wait(&self, word: &AtomicU32, value: u32) -> bool {
-        // Réveillé, ou le mot a changé (`WouldBlock`) : le verrou relit le
-        // mot. Toute autre erreur est un refus (la page des futex du
-        // processus ou une clé n'a pas pu être prise sur son compte, voir
-        // `basalte_cap::futex`) : le verrou recule avant de redemander.
-        matches!(
-            futex_wait(word, value, u64::MAX),
-            Ok(()) | Err(Error::WouldBlock | Error::TimedOut)
-        )
+    fn wait(&self, word: &AtomicU32, value: u32) -> Wait {
+        // Réveillé (le noyau rend `Ok` au fil qu'un `futex_wake` a tiré du
+        // sommeil), ou le mot a changé (`WouldBlock`). Toute autre erreur
+        // est un refus (la page des futex du processus n'a pas pu être
+        // prise sur son compte, voir `basalte_cap::futex`) : le verrou
+        // recule avant de redemander.
+        match futex_wait(word, value, u64::MAX) {
+            Ok(()) => Wait::Woken,
+            Err(Error::WouldBlock | Error::TimedOut) => Wait::Changed,
+            Err(_) => Wait::Refused,
+        }
     }
-    fn wake_one(&self, word: &AtomicU32) {
-        let _ = futex_wake(word, 1);
+    fn wake_one(&self, word: &AtomicU32) -> bool {
+        matches!(futex_wake(word, 1), Ok(1..))
     }
 }
 
