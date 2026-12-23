@@ -6,6 +6,397 @@
 > variables `SILEX_*` et l'archive `silex-<version>-esp.tar.gz`, devenues
 > `basalte-*`, `BASALTE_*` et `basalte-<version>-esp.tar.gz`.
 
+## 0.34.0 — 2026-12-23 · « Des caches devant le tas »
+
+**Version étiquetée qui porte les corrections de la 0.33.1 et de la
+0.33.2**, aucune des deux n'ayant été étiquetée ; le commit de la 0.33.2
+part avec elle, sans étiquette (relu par codex avec la chaîne de la
+0.34.0, ses constats corrigés ici seulement) : la 0.33.2 restait plus
+lente que le tas de la 0.29.0 (`thread_yield`) sous KVM, sur 1 et sur 4
+processeurs. Avec des caches devant le tas central, le tas du processus
+ne l'est plus dans aucune des quatre colonnes.
+
+- **Caches devant le tas central** (`basalte_sys::heap::ProcessHeap`,
+  `basalte_heap::Cache`). Ce ne sont **pas des caches par fil** : 64
+  caches de petits blocs (au plus 2 Kio), **communs à tous les fils**,
+  chacun sur sa ligne de 128 octets. Un fil prend celui que désigne
+  l'adresse de sa pile (tranche de 16 Kio de `rsp`, hachage de
+  Fibonacci ; la page de `rsp` jusqu'à la relecture de f7c47dc) : Basalte
+  n'a pas de registre par fil libre (`fs` appartient au programme, à la
+  std de Pyrite), et les piles sont disjointes ; rien n'appartient à un
+  fil, un bloc peut être rendu par un autre, et rien n'est à rendre quand
+  un fil finit. **Deux fils sur le même cache** : il n'y a pas de verrou
+  à attendre, un drapeau pris par compare-échange ; le second le trouve
+  pris, essaie les trois suivants, puis va au tas central (mesuré dans
+  `heap-scale`, 4 fils : 0 à 5 caches trouvés pris par mesure, 0 dans
+  deux mesures sur trois). Par classe, un cache garde au plus 16 Kio et
+  au moins 32 blocs (`cache_limit`, `CACHE_HELD_BYTES` = 192 Kio en
+  tout). Cache vide : un lot du tas central (la moitié de la borne) ;
+  borne dépassée : le surplus lui est rendu jusqu'à la moitié. Gros
+  blocs : le tas central. Ordre des verrous : un cache, puis le tas
+  central. Le chemin court reste dans l'appelant, le reste est à part
+  (`#[cold]`). Note de conception : `docs/design/2026-12-24-tas-a-caches.md`.
+- **L'algorithme est écrit deux fois.** `basalte_heap::shards` le tient
+  sans `unsafe`, éprouvé sur l'hôte et sous Miri (essais rouges de la
+  relecture, quatre fils sur huit caches) ; `ProcessHeap` le suit pas à
+  pas dans son propre code. **Les essais de l'hôte de `shards` ne
+  couvrent donc pas le tas réel.** Passer par les deux traits de
+  `shards` coûtait 2 à 7 % en série sous KVM sur 4 processeurs (bissection
+  ci-dessous), même implémentés par le tas lui-même ; le tas réel est
+  éprouvé par les scénarios `heap-probe`, `heap-guard`, `heap-tight`,
+  `heap-scale` et `heap-scale-smp4`.
+- **Limite : mémoire découpée pour de bon** (relecture de 5c86716, M2).
+  Une page découpée en petits blocs n'est jamais rendue au stock de
+  pages, ni sans caches ni avec ; les caches découpent en plus ce qu'ils
+  gardent : **au plus 192 Kio par cache, jamais rendus au stock de
+  pages ; 12 Mio au pire pour les 64**, quel que soit le nombre de fils.
+  **Un fil seul en remplit au moins un par tranche de 16 Kio de pile**
+  que traversent ses allocations et ses rendus, plus ceux des sondes si
+  son cache désigné est pris : une pile de 64 Kio touche 5 tranches au
+  plus (960 Kio au pire pour leurs caches désignés), une pile de 2 Mio
+  peut toucher les 64 caches (12 Mio, vrai avec les sondes). Deux fils
+  peuvent partager un cache : piles dans la même tranche, ou collision du
+  hachage.
+  (La première rédaction disait « un seul fil n'en remplit qu'un » : faux,
+  relecture de f7c47dc, M-A.) Mesuré sur l'hôte
+  (`caches_split_at_most_what_they_can_hold_beyond_the_plain_heap`, 4
+  fils sur 4 caches, blocs de toutes les classes) : 260 Kio découpés de
+  plus que sans caches. Remèdes essayés et retirés, parce qu'ils coûtaient
+  du temps (mesuré) : des caches d'une page par classe (4 ou 16 blocs au
+  moins ; 52 et 132 Kio mesurés), et des caches ouverts à la demande
+  (rapport ensemble 0,32 au lieu de 0,26). Vider les caches avant une
+  grosse allocation ne rendrait aucune page
+  (`small_blocks_given_back_never_make_a_page_again`). Le vrai remède,
+  rendre au stock une page dont tous les blocs sont revenus, est décrit
+  dans la note de conception.
+- **Mesures, seconde machine au repos** (QEMU 10.0.13, 6 cœurs physiques
+  réservés pour 4 processeurs simulés au plus, charge de l'hôte 1,1 à
+  2,2), cinq lancements de `heap-scale` par colonne, chacun mesurant onze
+  fois en alternance le tas du processus et le tas de 0.29.0
+  (`YieldHeap`) dans la même machine ; médiane des médianes, en ms (4
+  fils × 400 000 tours), et médiane des rapports par lancement ; aucun
+  des 20 lancements refusé :
+
+  | colonne | série, 0.34.0 | série, 0.29.0 | ensemble, 0.34.0 | ensemble, 0.29.0 | rapport série | rapport ensemble |
+  |---|---|---|---|---|---|---|
+  | sans KVM, 1 processeur | 677 | 799 | 696 | 791 | 0,88 | 0,88 |
+  | sans KVM, 4 processeurs | 737 | 868 | 208 | 977 | 0,86 | 0,21 |
+  | KVM, 1 processeur | 49,7 | 50,9 | 49,6 | 50,9 | 0,98 | 0,98 |
+  | KVM, 4 processeurs | 56,0 | 57,8 | 17,8 | 82,1 | 0,97 | 0,21 |
+
+  Contrôle de Pyrite (4 processeurs contre 1, KVM, fils ensemble) :
+  17,8 / 49,6 = **0,36** (glibc sur l'hôte : 0,62). Le programme de
+  Pyrite lui-même n'a pas été relancé ici. **Bissection** de la
+  colonne « KVM, 4 processeurs » (dix passes alternées, rapport médian
+  série / ensemble, refus sur dix) : 5c86716 0,97 à 0,99 / 0,22 à 0,25,
+  0 ou 1 refus ; correctifs de la relecture par `shards` avec des caches
+  d'une page, 4 blocs, ouverts à la demande 1,10 / 0,34, 5 ; 16 blocs
+  1,06 / 0,31, 2 ; tailles de 5c86716, 64 ouverts 1,07 / 0,26, 3 ;
+  ouverts à la demande 1,07 / 0,32, 2 ; petites tailles, 64 ouverts
+  1,06 / 0,26, 3 ; traits de `shards` tenus par le tas lui-même 1,01 /
+  0,26, 2 ; correctifs portés dans le code de 5c86716 0,99 / 0,22, 0 ;
+  cette version, onze mesures par médiane, 0,96 / 0,22, 0 (5c86716 dans
+  les mêmes conditions : 0,98 / 0,20, 0). Aucun appel au noyau du tas
+  dans la phase série (20 pour les deux tas, ceux des fils). Aucun des
+  refus n'est une passe plantée, figée ou hors délai : tous sont le
+  contrôle de vitesse.
+- **`heap-scale` compare au tas de 0.29.0**, celui de la dernière version
+  publiée, v0.33.0 (la 0.33.1 et la 0.33.2 n'ont pas été étiquetées ;
+  relecture de f7c47dc, m-d). Le tas à futex de 0.33.2, mesuré une fois
+  comme troisième tas en alternance, est plus lent que lui dans chaque
+  colonne (série 1,2 fois ; ensemble 1,3 à 1,4 fois sur 1 processeur,
+  1,3 fois sans KVM et 5,4 fois sous KVM sur 4) : la comparaison au tas de
+  0.33.0 est la plus stricte, et le troisième tas n'est pas gardé (sans
+  KVM, `heap-scale-smp4` passait à 61 s). La sonde garde l'essai
+  forcé (verrou du tas central tenu 50 ms ; ses fils allouent désormais
+  des blocs d'une page, que seul le tas central sert) et le compte des
+  réveils, puis mesure **onze fois** chaque tas en alternance et échoue si
+  une médiane du tas du processus, en série ou ensemble, dépasse de plus
+  de 10 % celle du tas de 0.29.0. Le rapport ensemble / série revient à
+  un seuil serré : 150 centièmes au lieu de 400 (le meilleur des mesures
+  est comparé). Elle compte aussi tous les appels au noyau de la phase
+  série (20, ceux des fils : le tas n'en fait aucun sans dispute).
+  `YieldHeap`, fonctionnalité `test-hooks`, est le tas de 0.29.0 tel
+  quel, sur sa propre région (768 Gio).
+- **Banc rendu honnête, critère inchangé.** Le contrôle de vitesse est
+  bloquant dans la porte locale (`cargo xtask check`, étape `qemu-test`)
+  et dans la CI, sous KVM quand la machine hébergée l'offre, en émulation
+  sinon (`BASALTE_NO_KVM=1`). Avec cinq mesures par médiane, il refusait
+  le tas de 5c86716 lui-même une fois sur dix (deux lancements sur trois,
+  seconde machine au repos). Désormais **onze mesures par médiane**, et
+  les deux scénarios **exécutés seuls** (`serial`, jamais en même temps
+  qu'un autre scénario de la porte) ; seuil de 10 % inchangé. Taux
+  d'échec sur 5c86716 : 2 sur 30 avec cinq mesures, 0 sur 10 avec onze ;
+  sur cette version, 2 sur 10 avec cinq mesures (variante voisine), 0 sur
+  30 avec onze (dix passes sous KVM sur 4 processeurs, vingt dans les
+  quatre colonnes). 42 s au plus sans KVM, sous le délai par défaut de
+  60 s (300 s en CI ; la première rédaction disait 90 s, à tort).
+- **Page des futex réservée à la création du deuxième fil**
+  (`thread_create`) au lieu du premier sommeil : un fil d'un processus à
+  plusieurs fils n'a plus jamais de sommeil refusé faute de compte ;
+  compte plein, `thread_create` est refusé en entier, rien n'est créé ni
+  débité (deux essais rouges d'abord, dans `basalte-cap`).
+- **Relecture indépendante de 409cf00..aa7559d**, chaque constat tranché
+  par un essai :
+  - *heap_scale rendrait la main avec des piles encore servies* :
+    **inexact**. Deuxième fil de l'essai forcé refusé (pile invalide) :
+    `heap-scale: FAILED (thread_create)`, processus terminé avant toute
+    mesure.
+  - *L'attente active ne s'adapte jamais* : **exact**. L'estimation
+    entière restait à 0 (`n / 8`) ; essai rouge (budget figé à 4),
+    estimation en virgule fixe (`ESTIMATE_ONE` = 16, pas arrondi au
+    dessus), essai vert.
+  - *Réveils vides sans borne* : **exact**. Après quatre réveils vides
+    de suite, le fil qui rend le verrou cède le processeur
+    (`Futex::yield_now`, `thread_yield`) au lieu de pauser ; essai avec
+    un dormeur qui n'atteint le noyau qu'au dixième réveil.
+  - *Modèle trop étroit* : **exact**. Modèle refait : deux et trois
+    passages par fil, relectures réelles, effacement du bit de réveil
+    puis relecture séparée, file FIFO, sommeils refusés ; mutants
+    toujours rejetés.
+  - *Le mot du futex lu par `rep movsb`* : **exact**. Lecture alignée
+    unique (`basalte_read_user_u32`, `mov eax, dword ptr [rdi]` avec
+    reprise de faute) ; adresse non alignée refusée (`BadAddress`).
+  - *Famine du fil réveillé* : **partiel**. Essai de l'hôte, quatre fils
+    sans répit : 534 à 942 sommeils, au plus 4,5 à 8,3 ms pour une
+    prise ; pas de famine sans fin. Pas de réservation : le verrou ne
+    sert plus qu'au tas central.
+  - *Écritures inutiles de l'estimation* : **exact**, corrigé (rien
+    n'est écrit si elle ne change pas).
+  - *Compteurs d'instrumentation* : sans objet avec les caches (aucun
+    appel au noyau dans la phase « ensemble »).
+  - *Seuil de 400* : comparaison des médianes entrelacées ajoutée, seuil
+    ramené à 150.
+- **Bornes de l'attente active remesurées** sur la seconde machine
+  (QEMU 10.0.13), caches coupés pour mesurer le verrou seul, deux
+  lancements par borne et par colonne. Le verrou seul reste plus lent que
+  `thread_yield` sous KVM quelle que soit la borne (temps ensemble sur
+  celui du tas de 0.29.0, 4 processeurs : 0/0 3,2 à 4,2 ; 4/16 5,0 à 5,5 ;
+  4/64 5,3 à 5,4 ; 4/256 5,2 à 5,8 ; 8/32 6,6 à 7,4 ; 16/1024 6,5 à 7,2 ;
+  1 processeur : 1,3 à 1,7 pour toutes), à égalité sans KVM (0,8 à 1,25).
+  Aucune borne ne le rattrape : la réponse est de ne plus le disputer.
+  Avec les caches, la phase « ensemble » ne fait aucun appel au futex ;
+  les bornes restent 4 à 16 relectures.
+- **Porte.** Sur la seconde machine (QEMU 10.0.13, cœurs 0-11, aucun
+  autre agent) : fmt, clippy, essais de l'hôte, documentation, std,
+  clippy du noyau et tous les scénarios QEMU sous KVM verts, sauf
+  `bench-regression` : ses valeurs nominales (`BENCH_NOMINALS`) sont
+  relevées sur la machine de développement, et sur un processeur plus
+  rapide la régression injectée (×1,5) reste sous la marge. **Ce
+  scénario ne vaut que sur la machine de calibrage** ; rejoué là
+  (charge 6,4), il refuse la régression. Après la relecture, porte courte
+  sur la seconde machine (`cargo xtask check --changed 5c86716`, 122
+  scénarios sous KVM verts, même seule exception) ; Miri de
+  `basalte-heap`, `basalte-uspace` et `basalte-cap` vert (cap en 14
+  parts). Après la relecture de f7c47dc, porte courte sur la seconde
+  machine (`cargo xtask check --changed f7c47dc` : fmt, clippy, essais de
+  l'hôte, documentation, std, clippy du noyau, 123 des 124 scénarios sous
+  KVM verts, même seule exception) ; Miri de `basalte-heap` (31 essais)
+  et `basalte-uspace` (40) vert, de `basalte-cap` sur l'essai neuf. La
+  suite sans KVM et Miri entier : la CI.
+- **Relecture indépendante de 5c86716** (première rédaction de cette
+  version), chaque constat tranché par un essai :
+  - *M1, vidage puis demande refaite une seule fois : un autre fil
+    reprend les blocs rendus* : **exact**. Essai rouge (un voleur reprend
+    tout entre deux passages au tas central : `None` alors que la mémoire
+    était là), puis la demande est refaite dans le passage même de chaque
+    vidage (`shards::drain_then_alloc`, et de même dans
+    `ProcessHeap::after_drain`), essai vert sur `shards`.
+  - *M2, les lots découpent des pages pour de bon* : **exact** sur le
+    surcoût (260 Kio mesurés pour 4 fils, 12 Mio au pire), **inopérant**
+    sur le correctif proposé : vider les caches avant une grosse
+    allocation ne rend aucune page, `SizedHeap` ne recompose pas une page
+    découpée (`small_blocks_given_back_never_make_a_page_again` : tous
+    les petits blocs d'un tas de 4 pages rendus, une page reste refusée).
+    Remèdes essayés (caches plus petits, ouverts à la demande), plus lents
+    que le tas de 0.29.0 sous KVM (bissection ci-dessus), et retirés :
+    **écrit comme limite**, chiffrée ci-dessus, remède dans la note de
+    conception.
+  - *Documentation : pas des caches par fil* : **exact**. CHANGELOG,
+    titre, README, manuel, note de conception et commentaires corrigés ;
+    ce qui arrive à deux fils sur le même cache est dit et mesuré (caches
+    trouvés pris, dans `heap-scale`).
+  - *m1, `futex_wake` étranger* : **exact**. Essai rouge (un réveil venu
+    d'ailleurs, sans dormeur, faisait passer le compte des dormeurs
+    sous zéro), `FutexLock::leave_waking` ne retire que ce qui est là ;
+    l'effet d'un réveil étranger est borné à un passage de plus.
+  - *m2, boucle de réveil sans fin* : **inatteignable**, écrit dans
+    `FutexLock::wake` : aucun appel ne tue ni ne suspend un fil seul, un
+    dormeur inscrit finit donc par prendre le verrou ; un tel appel devra
+    désinscrire le fil ou borner la boucle.
+  - *m3, attente sans céder pendant le vidage* : **exact**, 64 tours
+    actifs puis `thread_yield` à chaque tour.
+  - *m4, ordre des erreurs de `thread_create`* : **exact**. Essai rouge
+    (`QuotaExceeded` au lieu de `InvalidHandle` pour un tampon de
+    messages invalide, compte plein), validation remise avant la page des
+    futex, comme en 0.33.
+  - *m5, essais trop faibles* : **exact**. Quatre fils sur huit caches :
+    chaque octet des pages découpées revient ; quatre fils à la limite du
+    tas, dix fois ; chaque bloc rendu à la limite, même par un autre
+    cache, tout sur `shards`. `ProcessHeap` ne tourne pas sur l'hôte, et
+    il ne passe pas par `shards` (coût mesuré) : ces essais ne le couvrent
+    pas ; son code suit celui de `shards` pas à pas.
+  - *m6, ce que le modèle ne voit pas* : **exact**, dit en tête du modèle
+    du verrou (boucles sans fin, pauses et reculs, attente active réelle,
+    réveil étranger, ordre mémoire au-delà de TSO).
+- **Relecture indépendante de f7c47dc** (première version annoncée),
+  chaque constat tranché par un essai rouge d'abord :
+  - *M-A, un fil seul remplit plusieurs caches* : **exact**. Le cache
+    était choisi par la page de `rsp` : un fil qui alloue à une
+    profondeur et rend à une autre remplissait un cache par page de pile.
+    Scénario neuf `heap-tight` (vrai `ProcessHeap` borné à 2 Mio, la
+    taille d'un pilote), rouge : 108 pages découpées pour 72 au plus. Aucun
+    identifiant de fil stable n'existe sans appel au noyau (la base de
+    `FS` n'est posée que par les programmes à variables de fil,
+    `rdfsbase` est interdit). Mesuré sur la seconde machine (KVM, onze
+    mesures, rapports au tas de 0.33.0) : tranche de 64 Kio refusée par le
+    contrôle de vitesse sur 4 processeurs (ensemble 1,10 à 1,16 : des piles
+    de 32 Kio voisines partagent un cache) ; processeur courant (`rdpid`)
+    refusé sur 1 processeur (série 1,02 à 1,07, ensemble 1,10 à 1,14) ;
+    **tranche de 16 Kio retenue** : `heap-tight` vert (47 à 59 pages),
+    vitesse tenue. Limite écrite juste ci-dessus, et mesurée (première
+    rédaction : 63 à 79 pages pour 4 à 5 tranches de pile vues, sous les
+    120 à 144 de la borne de l'essai, 24 pages par cache, qui n'était pas
+    la limite ; mesure refaite à la relecture de 54f2558, m2, ci-dessous).
+    Deux passes de l'arbre final sous
+    KVM : série / ensemble 0,98 à 0,99 / 0,96 à 0,99 sur 1 processeur,
+    1,00 à 1,03 / 0,20 à 0,21 sur 4 (0,98 / 0,98 et 0,97 / 0,21 au
+    tableau).
+  - *m-a, M1 incomplet* : **exact**. Essai rouge sur `shards` (des blocs
+    passent d'un cache pas encore vidé, par le tas central, dans un cache
+    déjà vidé : `None`). Le tas central compte les blocs qu'on lui rend
+    (`SizedHeap::returns`) ; si d'autres fils lui en ont rendu pendant le
+    passage, un nouveau passage, trois au plus (`DRAIN_PASSES`), dans
+    `shards` et dans `ProcessHeap::after_drain`. « Toujours trouvé »
+    retiré : au-delà de trois passages traversés par de tels rendus,
+    l'échec est rendu (borne du travail).
+  - *m-b, ordre des erreurs de `thread_create`* : **exact**. Essai rouge
+    (`QuotaExceeded` au lieu de `InvalidArgument` pour une page du tampon
+    de messages hors de sa mémoire, compte plein) ; l'indice est contrôlé
+    avec la poignée, avant la page des futex ; note de conception corrigée.
+  - *m-c, description périmée* : **exact**, `heap-scale` dit 150 centièmes
+    et onze mesures.
+  - *m-d, référence du banc* : **inexact** (ci-dessus : v0.33.0 est la
+    dernière publiée, son tas est la référence) ; écrit.
+  - *m-e, `after_drain` jamais atteint* : **exact**. `heap-tight` fait
+    allouer trois fils ensemble jusqu'au refus : vidages comptés
+    (`cache_drains`, fonctionnalité `test-hooks`), et les fils tiennent
+    autant de blocs qu'un fil seul en obtient ensuite.
+  - *m-f, erreur durable de `futex_wait`* : **exact**. Essai rouge, puis
+    au recul le plus long le fil cède le processeur (`Futex::yield_now`,
+    `thread_yield`) après chaque recul ; l'attente reste sans borne tant
+    que le verrou n'est pas rendu, mais n'est plus seulement active.
+  - *`thread_yield` rend-il la main au détenteur d'un cache ?* Oui : la
+    bande est celle du processus, détenteur et attendant en ont donc la
+    même ; le rendu met l'attendant au bout de sa bande. Un détenteur
+    évincé par un processus d'une bande plus haute attend celui-ci, comme
+    pour tout verrou.
+- **Relecture indépendante de 54f2558** (version annoncée prête), aucun
+  constat grave ni moyen, six mineurs, chacun tranché :
+  - *m1, « ce que gardent deux caches »* : **exact**, la formule comptait
+    une recharge que rien ne fait (une recharge n'a lieu que si la classe
+    est vide). Borne de la phase 1 de `heap-tight` récrite : les blocs
+    vivants plus **trois caches pleins de blocs de 2 Kio** (16 pages
+    chacun), toujours 72 pages ; mesuré 47 à 60.
+  - *m2, la phase 2 ne mesurait la limite qu'à 50 % près* : **exact**.
+    Première reprise (16 pages de blocs de 2 Kio par tranche) **pas rouge**
+    avec la page de `rsp` : les blocs de 2 Kio laissés libres par la
+    phase 1 la nourrissaient (153 pages pour 234 admises). Refaite :
+    **blocs de 1 Kio**, une classe que rien n'a découpée avant, quatre
+    profondeurs voisines dans chacune de trois régions éloignées ; borne :
+    8 pages (32 blocs) par tranche de 16 Kio vue, plus les blocs vivants,
+    ce qui était découpé avant et 4 pages d'autres classes nommées ; la
+    tranche de `rsp − 1 Kio` est notée aussi (le cadre qui note n'est pas
+    celui de l'allocateur). Mesuré : 30 pages pour 4 tranches (borne
+    48 au-delà d'avant), 43 à 45 pour 6 (borne 64). **Vu rouge** avec la
+    page de `rsp` (seconde machine, trois lancements) : 77 pages au-delà
+    d'avant pour 4 à 6 tranches (borne 48 à 64).
+  - *m3, un refus coûte trois fois plus* : **exact**. Entre deux caches,
+    le vidage ne prend plus qu'un bloc déjà libre
+    (`SizedHeap::take_listed`, dont `allocate_class` se sert aussi) ; une
+    page neuve n'est demandée qu'une fois par passage, à sa fin, au lieu
+    d'une fois par cache (65 demandes par passage sous le verrou
+    central). Essai de l'hôte
+    `a_refusal_asks_for_a_new_page_once_per_pass_not_once_per_cache`
+    **vu rouge** sur 54f2558, vert ensuite. `heap-tight` affiche le coût
+    d'un refus au tas plein en cycles, sans seuil ; **non mesuré** contre
+    54f2558 : la machine de travail était chargée (charge 6 à 9), et rien
+    ne se chronomètre sur une machine chargée.
+  - *m4, ordre des erreurs, résidu* : **exact**. La trame du tampon de
+    messages est prise (`back_frame`) avant la page des futex : compte
+    plein et stock vide, `OutOfMemory` comme en 0.33, plus
+    `QuotaExceeded`. Essai
+    `a_message_page_the_stock_cannot_back_is_reported_before_the_futex_page_quota`
+    **vu rouge** sur 54f2558, vert ensuite. Une page soutenue reste à sa
+    mémoire si la création échoue ensuite, comme toute page soutenue. Le
+    contrôle d'indice redondant de `message_memory` est retiré
+    (`back_frame` le fait).
+  - *m5, seul le dernier refus était jugé* : **exact**. Chaque fil note,
+    à son refus, les blocs que tiennent tous les fils ; chaque refus doit
+    en voir au moins ce qu'un fil seul obtient ensuite, moins une recharge
+    en cours (16 blocs) et un bloc pas encore compté par autre fil. Jugé
+    avant le compte final. **Vu rouge** sur un mutant qui ne vide que le
+    premier cache (seconde machine) : une fois sur deux par ce jugement
+    (877 blocs vus à un refus, 926 pour le fil seul), l'autre fois par le
+    compte final. Le fil seul vérifie aussi qu'aucun
+    bloc ne lui est donné deux fois, et qu'aucun ne vient après son refus.
+  - *m6, limite écrite trop catégorique* : **exact**. Note de conception,
+    README et `home_shard` : un fil remplit **au moins** un cache par
+    tranche de 16 Kio de pile, plus ceux des sondes ; deux fils **peuvent**
+    partager un cache (même tranche, ou collision du hachage) ; 16 pages
+    de blocs de 2 Kio, 48 toutes classes, par cache ; les 24 pages de la
+    première rédaction étaient la borne de l'essai, pas la limite.
+  - **Un bloc accordé après le refus du fil seul : vu deux fois, jamais
+    reproduit.** Sur les deux premiers lancements de l'arbre en cours
+    d'amendement (machine de travail, charge 6 à 9 ; l'un était le mutant
+    « page de `rsp` » de m2, l'autre affichait encore l'ancien relevé), le
+    fil seul de la phase 3 a été refusé puis servi à l'appel suivant
+    (refus après 928 blocs). Les trois lectures examinées :
+    (1) un refus qui peut se démentir — écarté : à ce moment, un seul fil
+    tourne (les trois autres ont signalé leur fin) et rien n'est rendu
+    entre le refus et l'appel suivant ; le refus d'un fil seul est
+    définitif par construction, et l'essai de l'hôte
+    `a_lone_thread_refusal_is_final_and_comes_after_every_free_block`
+    (300 ordres tirés, blocs rendus dans des caches tirés) le vérifie :
+    le fil seul obtient exactement ce qui reste libre, puis 16 refus ; vu
+    rouge sur un mutant dont le vidage saute un cache. (2) un refus rendu
+    alors qu'un bloc restait libre — le scénario le cherche désormais à
+    chaque refus du fil seul (`ProcessHeap::free_for` : tas central,
+    caches, caches pris, pages jamais prises ; tout doit valoir 0, sinon
+    « a refusal with a block of 2 KiB still free ») : jamais vu.
+    (3) démarrage à froid — chaque passe démarre un QEMU neuf avec des
+    variables OVMF neuves : 150 passes à froid vertes, 50 sous charge
+    (charge 7 à 8, les essais de `basalte-heap` en boucle sur les mêmes
+    cœurs) et 100 au calme (charge 0,5 à 1,8), sur la machine de travail.
+    Avec les 84 d'avant : 234 passes vertes depuis les deux rouges. Cause
+    **non établie, vus seulement sur des arbres non commités** ; si cela revient, le scénario dit ce
+    qui était libre au refus, si le bloc était déjà donné, et les vidages
+    et caches trouvés pris entre le refus et l'octroi.
+- **Tempête de réveils dans l'essai du verrou : défaut du futex d'essai.**
+  `lock_tests::four_threads_lose_no_update_and_all_finish` tombait sous
+  charge (« wakes 10239 calls 3612 », puis « wakes 8352 calls 3068 », pour
+  une borne de `2 × appels + 4`) : 4 rouges sur 8 passes de la suite sur
+  4 cœurs occupés. Ce sont des réveils vides, sans mise à jour perdue : un
+  rendu dont le réveil ne trouve personne d'endormi (l'inscrit est
+  préempté entre son inscription et son `futex_wait`) recommence après
+  une pause, puis cède le processeur pour laisser l'inscrit atteindre le
+  noyau. Le futex de l'essai ne cédait rien (`yield_now` vide par défaut
+  du trait), d'où une boucle serrée que le verrou réel ne fait pas
+  (`KernelFutex::yield_now` appelle `thread_yield`). Le futex d'essai cède
+  désormais le processeur comme lui, et l'échec sépare réveils utiles et
+  vides : 8 passes sur 8 vertes dans les mêmes conditions. Borne
+  inchangée. Le recommencement reste sans borne en nombre tant que
+  l'inscrit ne reprend pas un cœur (nécessaire au protocole actuel :
+  variante `WakeOnce` du modèle) ; l'éviter demande d'interdire de dormir
+  sur un mot qui porte « réveil en route », changement du protocole et du
+  modèle exhaustif prévu en 0.35.x.
+- **Limites.** Rien sur matériel réel. Les blocs d'un fil fini restent
+  dans un cache commun jusqu'à ce qu'un autre fil s'en serve ou qu'une
+  pénurie les rende. Mémoire découpée pour de bon : 192 Kio par cache,
+  12 Mio au pire, au moins un cache par tranche de 16 Kio de pile qu'un
+  fil traverse, plus les sondes (ci-dessus). Les essais de l'hôte de `shards` ne
+  couvrent pas `ProcessHeap`.
+
 ## 0.33.2 — 2026-12-23 · « Réveiller qui dort »
 
 **La 0.33.1 n'a jamais été étiquetée.** Poussée sur `main` (c948fbe),

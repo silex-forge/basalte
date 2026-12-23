@@ -36,6 +36,12 @@ test = false
 bench = false
 
 [[bin]]
+name = "heap-tight"
+path = "src/heap_tight.rs"
+test = false
+bench = false
+
+[[bin]]
 name = "caps-probe"
 path = "src/caps.rs"
 test = false

@@ -52,6 +52,26 @@ global_asm!(
     "clac",
     "mov rax, rcx",
     "ret",
+    // `basalte_read_user_u32(src = rdi) -> (rax = valeur, rdx = 0)` ou
+    // `rdx = 1` si la lecture faute : une seule lecture alignée de 32 bits
+    // (atomique, SDM vol. 3A, 9.1.1), pour le mot d'un futex (0.34.0 ;
+    // `rep movsb` ne garantit pas une lecture d'un seul tenant).
+    ".p2align 4",
+    ".globl basalte_read_user_u32",
+    ".hidden basalte_read_user_u32",
+    "basalte_read_user_u32:",
+    "xor edx, edx",
+    "stac",
+    "lfence",
+    "basalte_read_user_u32_fault:",
+    "mov eax, dword ptr [rdi]",
+    "clac",
+    "ret",
+    "basalte_read_user_u32_fixup:",
+    "clac",
+    "xor eax, eax",
+    "mov edx, 1",
+    "ret",
     // `basalte_read_user_without_stac(src = rdi) -> (rax = valeur, rdx = 0)`
     // ou `rdx = 1` si la lecture faute. Sert seulement à l'autotest de
     // SMAP : sans `stac`, la lecture d'une page utilisateur doit fauter.
@@ -75,16 +95,18 @@ global_asm!(
     "basalte_extable:",
     ".quad basalte_copy_user_fault, basalte_copy_user_fixup",
     ".quad basalte_read_user_without_stac_fault, basalte_read_user_without_stac_fixup",
+    ".quad basalte_read_user_u32_fault, basalte_read_user_u32_fixup",
     ".popsection",
 );
 
 /// Entrées de la table des exceptions.
-const EXTABLE_ENTRIES: usize = 2;
+const EXTABLE_ENTRIES: usize = 3;
 
 unsafe extern "C" {
     static basalte_extable: [[u64; 2]; EXTABLE_ENTRIES];
     fn basalte_copy_user(dst: *mut u8, src: *const u8, len: usize) -> u64;
     fn basalte_read_user_without_stac(src: u64) -> UnguardedRead;
+    fn basalte_read_user_u32(src: u64) -> UnguardedRead;
 }
 
 #[repr(C)]
@@ -157,11 +179,29 @@ pub fn read_user_u64(src: u64, pager: &mut Pager) -> Result<u64, Error> {
     Ok(u64::from_le_bytes(bytes))
 }
 
-/// Lit un mot de 4 octets à l'adresse utilisateur `src` (`futex_wait`).
+/// Lit le mot de 4 octets à l'adresse utilisateur `src`, alignée sur 4
+/// (`futex_wait`), d'une seule lecture : le mot qu'un autre fil écrit au
+/// même moment est vu avant ou après, jamais à moitié. `BadAddress` si
+/// `src` n'est pas alignée ou sort de l'espace utilisateur, ou si sa page
+/// manque et que `pager` ne la prend pas.
 pub fn read_user_u32(src: u64, pager: &mut Pager) -> Result<u32, Error> {
-    let mut bytes = [0u8; 4];
-    copy_from_user(&mut bytes, src, pager)?;
-    Ok(u32::from_le_bytes(bytes))
+    if !src.is_multiple_of(4) {
+        return Err(Error::BadAddress);
+    }
+    user_range(src, 4).ok_or(Error::BadAddress)?;
+    loop {
+        // SAFETY: `src` est une adresse utilisateur alignée sur 4 (vérifié)
+        // : la lecture rend le mot, ou faute et reprend au point de
+        // reprise ; elle n'écrit rien. `AC` n'est levé que le temps de la
+        // lecture.
+        let read = unsafe { basalte_read_user_u32(src) };
+        if read.faulted == 0 {
+            return Ok(read.value as u32);
+        }
+        if !pager(src & !0xFFF, ACCESS_READ) {
+            return Err(Error::BadAddress);
+        }
+    }
 }
 
 /// Lit `src` sans lever `AC` : sous SMAP, une page utilisateur projetée

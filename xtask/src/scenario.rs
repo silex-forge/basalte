@@ -2206,6 +2206,14 @@ fn bench_trace_scenario(
 /// s'il ne fixe pas les siens : sa ligne d'un seul processeur devient
 /// celle des `cpus`, et un processeur qui ne démarre pas le fait échouer.
 /// `"1"` ou un scénario à `-smp` fixé : inchangé.
+/// `heap-scale` compare deux tas au chronomètre : exécuté seul (un autre
+/// scénario en même temps mesurait l'hôte, pas le tas). Le délai commun
+/// suffit : onze mesures de chaque tas, sans KVM, prennent environ 50 s
+/// sur la seconde machine, sous les 90 s du délai sans KVM.
+fn heap_scale_alone(s: Scenario) -> Scenario {
+    Scenario { serial: true, ..s }
+}
+
 pub fn on_cpus(mut s: Scenario, cpus: &'static str) -> Scenario {
     if !s.smp.is_empty() || cpus == "1" {
         return s;
@@ -4218,16 +4226,29 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
             ],
         ),
         driver_scenario(
+            "heap-tight",
+            "le vrai tas d'un pilote à petite borne (2 Mio, relecture de f7c47dc) : un fil seul qui alloue à une profondeur de pile et rend à une autre ne découpe pas plus que ce que gardent trois caches pleins de blocs de 2 Kio, et un bloc de 1,5 Mio tient encore (M-A, m1) ; à quatre profondeurs voisines dans trois régions éloignées, le surplus mesuré reste sous la limite écrite, 16 pages par tranche de 16 Kio de pile plus 4 (m2 : rouge sur f7c47dc, où chaque profondeur a son cache) ; trois fils qui allouent ensemble jusqu'au refus vident les caches des autres, chaque refus jugé (au refus d'un fil, les fils tiennent tout ce qu'un fil seul obtient ensuite, à une recharge en cours par autre fil près, m5), autant de blocs à la fin, aucun donné deux fois (m-e) ; coût d'un refus au tas plein dit (m3)",
+            KernelImage::HeapTight,
+            &[
+                "heap-tight: one thread, 8 stack depths, 64 rounds of 48 blocks of 2 KiB: ",
+                "heap-tight: 1.5 MiB granted after the small blocks",
+                "heap-tight: one thread, three regions of four near depths, blocks of 1 KiB: ",
+                "heap-tight: 3 threads to the bound: ",
+                "heap-tight: a refusal at the bound: ",
+                "heap-tight: the threads held every free block, no block given twice",
+            ],
+        ),
+        heap_scale_alone(driver_scenario(
             "heap-scale",
-            "passage à l'échelle du tas d'un processus (0.33.1, défaut mesuré par Pyrite) : quatre fils qui allouent et libèrent ensemble sur le même tas ne vont pas plus de quatre fois plus lentement que l'un après l'autre (rapport au plus 400 centièmes, le meilleur de trois ; 200 jusqu'en 0.33.1), temps de processeur dit, et ensemble au plus deux futex_wake par futex_wait, plus 64 (0.33.2 ; la 0.33.1 réveillait à chaque rendu) ; d'abord, verrou du tas tenu 50 ms, deux fils qui allouent dorment sur son futex sans un thread_yield et finissent après le rendu (appels comptés) ; jusqu'en 0.33.0, l'attente du verrou du tas appelait thread_yield en boucle",
+            "passage à l'échelle du tas d'un processus (0.33.1, défaut mesuré par Pyrite) : quatre fils qui allouent et libèrent ensemble sur le même tas ne vont pas plus de 1,5 fois plus lentement que l'un après l'autre (rapport au plus 150 centièmes, le meilleur de onze mesures, depuis 0.34.0 ; 400 en 0.33.2, 200 jusqu'en 0.33.1), temps de processeur dit, et ensemble au plus deux futex_wake par futex_wait, plus 64 (0.33.2 ; la 0.33.1 réveillait à chaque rendu) ; d'abord, verrou du tas tenu 50 ms, deux fils qui allouent dorment sur son futex sans un thread_yield et finissent après le rendu (appels comptés) ; jusqu'en 0.33.0, l'attente du verrou du tas appelait thread_yield en boucle",
             KernelImage::HeapScale,
             &[
                 " futex sleeps, 0 thread_yield calls, ",
                 "heap-scale: 4 threads, 400000 turns each, serial ",
-                "heap-scale: together at most 4 times as slow as serial",
+                "heap-scale: together at most 1.5 times as slow as serial",
             ],
-        ),
-        on_cpus(
+        )),
+        heap_scale_alone(on_cpus(
             driver_scenario(
                 "heap-scale-smp4",
                 "comme heap-scale sur 4 processeurs : là où l'attente du verrou du tas par appels au noyau coûtait le plus",
@@ -4235,11 +4256,13 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
                 &[
                     " futex sleeps, 0 thread_yield calls, ",
                     "heap-scale: 4 threads, 400000 turns each, serial ",
-                    "heap-scale: together at most 4 times as slow as serial",
+                    // Une seule attente : la ligne n'est écrite qu'après le
+                    // rapport, les réveils et la comparaison au tas de 0.29.0.
+                    "futex_wake at most twice futex_wait plus 64, not slower than the thread_yield heap",
                 ],
             ),
             "4",
-        ),
+        )),
         driver_scenario(
             "start-caps",
             "le bloc de départ liste les capacités d'un service (genre, argument, poignée) : receive en tête quel que soit l'ordre du manifeste, chaque poignée listée est l'objet annoncé et sert, rien n'est donné hors de la liste",
@@ -5655,6 +5678,16 @@ mod tests {
             .unwrap()
     }
 
+    /// Relecture de 0.34.0 : le contrôle de vitesse de `heap-scale`
+    /// (médianes contre le tas de 0.29.0) échouait une fois sur dix sur le
+    /// tas de 5c86716 lui-même. Il ne mesure qu'exécuté seul.
+    #[test]
+    fn heap_scale_runs_alone() {
+        for name in ["heap-scale", "heap-scale-smp4"] {
+            assert!(named(name).serial, "{name} : exécuté seul");
+        }
+    }
+
     /// Jalon 1.8 : `boot` compte son seul processeur juste après la
     /// minuterie ; ses variantes à 4 et 8 processeurs exigent tout ce
     /// qu'exige `boot`, et leur compte.
@@ -5982,6 +6015,7 @@ mod tests {
                 "wall-clock",
                 "image-outside",
                 "heap-probe",
+                "heap-tight",
                 "heap-scale",
                 "heap-scale-smp4",
                 "start-caps",

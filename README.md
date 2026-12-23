@@ -22,7 +22,7 @@ bureau, réseau) sont décrites dans le dépôt Silex, `docs/design/`. Le
 système démarré reste nommé Silex : menu de démarrage, dossier `\silex\`
 de la partition EFI, bannière du noyau sur le port série.
 
-**État : 0.33.2 — supervision, premiers pilotes, fils sur tous les cœurs, image partagée en lecture seule, DMA confiné par l'IOMMU, blocs DMA à la demande, heure murale réglable, interruptions remappées, pages épinglées, zones de l'affichage dérivables.** Le noyau démarre sous UEFI,
+**État : 0.34.0 — supervision, premiers pilotes, fils sur tous les cœurs, image partagée en lecture seule, DMA confiné par l'IOMMU, blocs DMA à la demande, heure murale réglable, interruptions remappées, pages épinglées, zones de l'affichage dérivables.** Le noyau démarre sous UEFI,
 isole les processus, borne leurs ressources et livre messages, capacités
 et interruptions. Le premier processus, `init`, lit un manifeste compilé,
 lance les services et les surveille. Un service peut tomber puis repartir
@@ -414,7 +414,22 @@ la limite demeure.
   16 relectures (bornes mesurées), et `heap-scale` échoue au-delà de deux
   réveils par sommeil. Encore plus lent que `thread_yield` sous KVM sur 4
   processeurs et sur 1 processeur (mesures et causes écartées au
-  CHANGELOG) : la réponse est le cache par fil de la 0.34.0.
+  CHANGELOG). **Caches devant le tas en 0.34.0** : 64 caches de petits blocs,
+  communs à tous les fils (pas un par fil), désignés par la tranche de
+  16 Kio de la pile, jamais attendus (un cache pris, le suivant, puis le tas central) ;
+  le tas central garde son verrou, passé seulement par lots. Plus lent
+  que le tas de 0.29.0 dans aucune des quatre colonnes (1 et 4
+  processeurs, KVM et sans), et sous KVM 4 processeurs font le travail en
+  0,36 du temps d'un seul ; `heap-scale` mesure en alternance ce tas et
+  celui de la dernière version publiée (0.33.0), onze fois chacun,
+  exécuté seul, et compare leurs médianes.
+  **Limite** : 192 Kio par cache découpés en petits blocs ne reviennent
+  jamais au stock de pages, 12 Mio au pire ; un fil seul remplit au moins
+  un cache par tranche de 16 Kio de pile qu'il traverse, plus les sondes
+  (5 tranches au plus pour une pile de 64 Kio, les 64 caches pour une
+  pile de 2 Mio), et deux fils peuvent partager un cache (même tranche ou
+  collision du hachage ; mesuré par `heap-tight`) ; page des
+  futex prise à la création du deuxième fil (`docs/design/2026-12-24-tas-a-caches.md`).
 - **Audit de sécurité de l'ABI** (0.28.0) : chaque appel relu argument
   par argument, et les chemins DMA et IOMMU ; rapport dans
   `docs/audit/2026-12-19-abi.md`. Corrigés, chacun avec un test qui
@@ -468,7 +483,7 @@ la limite demeure.
 - **Vérification automatique** : `cargo xtask check` enchaîne formatage,
   clippy, tests sur l'hôte, vérification du manuel, construction des
   crates de l'exécution comme dépendances de `std`, Miri et
-  123 scénarios QEMU qui démarrent réellement le noyau et lisent sa sortie
+  124 scénarios QEMU qui démarrent réellement le noyau et lisent sa sortie
   série ; quelques-uns capturent aussi l'écran et le relisent avec la
   police du noyau. Le chargeur Galet est épinglé par `galet.rev` (0.4.6).
 - **Tampon d'écran en mémoire réservée** (0.7.12) : sur du matériel
@@ -552,7 +567,7 @@ boot: mapping memory
 boot: memory map: 119 entries, 6 RAM ranges (limit 256)
 boot: measuring the clock
 boot: leaving the firmware, starting the kernel
-silex 0.33.2
+silex 0.34.0
 kernel: development (debug system calls present)
 start: handoff marks: 7 of 7 visible
 screen: 1280x800, 106 columns by 50 rows, kernel lines until a service maps it (buffer at 0x80000000)
@@ -681,7 +696,7 @@ soit, et affichent toutes les erreurs ensemble.
 | `lib/uart16550/` | `basalte-uart16550` | Pilote du port série UART 16550. |
 | `lib/uspace/` | `basalte-uspace` | Bornes de l'espace utilisateur, validation des plages venues d'un processus, cache de PCID ; verrou d'espace utilisateur par futex (`lock::FutexLock`, 0.33.1). |
 | `user/drivers/` | `basalte-drivers` | Service de test du clavier i8042, des interruptions ISA et des ports. |
-| `user/sys/` | `basalte-sys` | Bibliothèque des programmes : `_start`, appels système, panique vers `process_exit` ; avec la fonctionnalité `alloc`, un tas de processus borné prêt à déclarer `#[global_allocator]` (`heap::ProcessHeap`, 0.7.9 ; depuis 0.33.1, son verrou attend un peu puis dort par futex au lieu d'appeler `thread_yield` en boucle) ; tremplin d'entrée des fils `thread_entry!` (0.33.1) ; avec `test-hooks`, appels comptés et verrou du tas tenu, pour les essais ; avec `start`, le bloc de départ du service (`start::start_block` : capacités reçues et leurs poignées, 0.7.10). |
+| `user/sys/` | `basalte-sys` | Bibliothèque des programmes : `_start`, appels système, panique vers `process_exit` ; avec la fonctionnalité `alloc`, un tas de processus borné prêt à déclarer `#[global_allocator]` (`heap::ProcessHeap`, 0.7.9 ; depuis 0.33.1, son verrou attend un peu puis dort par futex au lieu d'appeler `thread_yield` en boucle ; depuis 0.34.0, caches de petits blocs devant lui) ; tremplin d'entrée des fils `thread_entry!` (0.33.1) ; avec `test-hooks`, appels comptés et verrou du tas tenu, pour les essais ; avec `start`, le bloc de départ du service (`start::start_block` : capacités reçues et leurs poignées, 0.7.10). |
 | `user/init/` | `basalte-init` | `init` (jalon 1.7) : lit le manifeste compilé de l'image de démarrage (`user/init/manifests/`), charge et lance les services avec les capacités déclarées. |
 | `user/probes/` | `basalte-probes` | Sondes : l'`init` de test des jalons 1.5 et 1.6, devenu un service que lance `init` ; éprouve le noyau depuis l'anneau 3 ; jamais livré. |
 | `user/status/` | `basalte-status` | Service de l'archive qui reçoit uniquement l'écran, y dessine son état, puis attend sans fin. |

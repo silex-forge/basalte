@@ -20,6 +20,12 @@
 //! finir quand il le rend. Les appels au noyau sont comptés par
 //! `basalte_sys::syscall_count`. L'ancienne attente (`thread_yield` en
 //! boucle) le fait échouer à coup sûr, quel que soit l'hôte.
+//!
+//! Depuis 0.34.0 (caches communs devant le tas central), la sonde mesure
+//! aussi, en alternance dans la même machine, le tas de 0.29.0 à 0.33.0
+//! (`YieldHeap` : un verrou attendu par `thread_yield`, sans cache), et
+//! compare les médianes : le tas du processus ne doit être plus lent que
+//! lui ni seul (série), ni ensemble.
 #![no_std]
 #![no_main]
 
@@ -27,45 +33,97 @@ extern crate alloc;
 
 use alloc::format;
 use alloc::vec::Vec;
+use core::alloc::{GlobalAlloc, Layout};
 use core::hint::black_box;
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-use basalte_sys::heap::{ProcessHeap, heap_words};
+use basalte_sys::heap::{ProcessHeap, YieldHeap, busy_shards, heap_words};
 use basalte_sys::start::{Cap, StartWord, start_block};
 use basalte_sys::{
     Error, INIT_SELF, STATS_NEXT, STATS_PROCESS_BYTES, STATS_PROCESSES, STATS_REWIND, Syscall,
     THREAD_SPEC_VERSION, ThreadSpec, clock_now, debug_write, handle_close, notification_create,
-    process_exit, stats_read, syscall_count, thread_create, thread_exit, wait,
+    process_exit, stats_read, syscall_count, syscall_total, thread_create, thread_exit, wait,
 };
 
 #[used]
 static TEST_BUILD: [u8; 30] = *b"BASALTE-TEST-BUILD: heap-scale";
 
-#[global_allocator]
 static HEAP: ProcessHeap<{ heap_words(16 << 20) }> = ProcessHeap::new();
+
+/// Le tas de référence, à 768 Gio : hors de celui du processus (512 Gio)
+/// et des images et piles que place `init`.
+static REFERENCE: YieldHeap<{ heap_words(16 << 20) }> = YieldHeap::new(768 << 30);
+
+/// Vrai pendant les mesures du tas de référence : les allocations y vont ;
+/// chaque bloc est rendu au tas de sa région.
+static ON_REFERENCE: AtomicBool = AtomicBool::new(false);
+
+/// L'allocateur du programme : `HEAP`, ou `REFERENCE` pendant ses mesures.
+struct Switch;
+
+// SAFETY: chaque demande va entière à un des deux tas, qui tiennent le
+// contrat de `GlobalAlloc` ; un bloc est rendu au tas dont la région le
+// contient, celui qui l'a donné (régions disjointes).
+unsafe impl GlobalAlloc for Switch {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        if ON_REFERENCE.load(Ordering::Relaxed) {
+            // SAFETY: contrat de `GlobalAlloc`, transmis.
+            unsafe { REFERENCE.alloc(layout) }
+        } else {
+            // SAFETY: idem.
+            unsafe { HEAP.alloc(layout) }
+        }
+    }
+
+    unsafe fn dealloc(&self, block: *mut u8, layout: Layout) {
+        if REFERENCE.contains(block as u64) {
+            // SAFETY: bloc donné par `REFERENCE` avec ce `layout`.
+            unsafe { REFERENCE.dealloc(block, layout) }
+        } else {
+            // SAFETY: bloc donné par `HEAP` avec ce `layout`.
+            unsafe { HEAP.dealloc(block, layout) }
+        }
+    }
+}
+
+#[global_allocator]
+static ALLOCATOR: Switch = Switch;
 
 /// Fils, et tours de chacun.
 const THREADS: usize = 4;
 const TURNS: u64 = 400_000;
-/// Mesures (série puis ensemble) ; le meilleur rapport est retenu : un
-/// processeur virtuel peut perdre un moment son cœur de l'hôte.
-const TRIES: usize = 3;
+/// Mesures (série puis ensemble) de chaque tas, en alternance ; le
+/// meilleur rapport et les médianes sont retenus : un processeur virtuel
+/// peut perdre un moment son cœur de l'hôte. Onze depuis la relecture de
+/// 0.34.0 : avec cinq, le contrôle refusait le tas de 5c86716 lui-même une
+/// fois sur dix sous KVM sur 4 processeurs (seconde machine au repos) ;
+/// avec onze, 0 sur 10, et 0 sur 30 pour 0.34.0. Sans KVM, 42 s au plus.
+const TRIES: usize = 11;
+
+/// Marge, en centièmes, sur la médiane du tas de référence : le tas du
+/// processus doit faire au plus `100 + MARGIN` centièmes de son temps,
+/// seul (série) et ensemble, dans chaque colonne. Mesuré sur des cœurs
+/// libres (seconde machine, onze mesures, quinze lancements sous KVM sur
+/// 4 processeurs et cinq dans chaque autre colonne), le rapport des
+/// médianes d'un lancement est d'au plus 1,05. Sur un hôte chargé, la
+/// mesure ne dit que l'hôte : la porte se lance sur des cœurs libres.
+const MARGIN: u64 = 10;
 /// Rapport le plus grand admis, en centièmes (le meilleur de [`TRIES`]).
-/// Mesuré en 0.33.1 sur 4 processeurs simulés par 3 cœurs de l'hôte
-/// chargé : 112 à 223 avec KVM ; avec `thread_yield` (0.33.0), 121 à 189.
-/// Mesuré en 0.33.2, même hôte plus chargé (charge 6 à 12), chaque mesure
-/// : 0.33.2 de 229 à 290 avec KVM, 0.33.1 de 240 à 280, `thread_yield` de
-/// 128 à 168 ; sans KVM, 90 à 130 pour tous. Le seuil de 200 de la 0.33.1
-/// échouait une fois sur trois sans défaut du tas : il ne sépare plus que
-/// l'effondrement (Pyrite mesurait 0.33.1 quatre fois plus lente que
-/// 0.29.0 sous KVM). Les réveils de trop, défaut de la 0.33.1, sont
-/// arrêtés par [`WAKE_SLACK`], qui ne dépend pas de la charge de l'hôte.
-const MAX_RATIO: u64 = 400;
+/// Jusqu'en 0.33.2, un seul verrou : le rapport suivait la charge de
+/// l'hôte (de 112 à 290 avec KVM sur 4 processeurs simulés par 3 cœurs
+/// chargés), et le seuil, porté à 400 en 0.33.2, n'arrêtait plus que
+/// l'effondrement. Avec les caches devant le tas central (0.34.0), les
+/// fils ne se disputent plus le tas : chaque mesure, sur une seconde
+/// machine (sous KVM et sans), de 22 à 128. Le seuil redevient serré : un
+/// verrou qui sérialiserait de nouveau les fils le dépasse.
+const MAX_RATIO: u64 = 150;
 
 /// Réveils permis dans la phase « ensemble » : deux par sommeil, plus
 /// cette marge. Un réveil qui trouve un dormeur répond à un sommeil ; un
-/// réveil vide (l'inscrit n'a pas encore atteint le noyau) est refait au
-/// plus une fois par inscrit en route. La 0.33.1 (c948fbe) réveillait à
+/// réveil vide (l'inscrit n'a pas encore atteint le noyau) est refait
+/// jusqu'à ce que l'inscrit dorme ou se retire, sans borne fixe : après
+/// quatre de suite, le rendu cède le processeur avant chaque nouvel essai
+/// (0.34.0). Le seuil dit ce qui a été mesuré, pas une borne prouvée. La 0.33.1 (c948fbe) réveillait à
 /// chaque rendu tant que la contention durait : sous KVM sur 4
 /// processeurs, 124 280 à 188 687 `futex_wake` pour 53 186 à 92 889
 /// `futex_wait` par mesure, l'essai échoue à chaque passe (18 sur 18) ;
@@ -123,6 +181,24 @@ fn churn(seed: u64, turns: u64) {
     DONE.fetch_add(turns, Ordering::Relaxed);
 }
 
+/// Charge de l'essai forcé : des blocs d'une page, que le tas central
+/// sert toujours (0.34.0 : les petits blocs passent par les caches, qui
+/// peuvent avoir de quoi servir sans lui).
+fn churn_pages(seed: u64, turns: u64) {
+    let mut kept: Vec<(Vec<u8>, u8)> = Vec::with_capacity(8);
+    for turn in 0..turns {
+        let want = mark(seed, turn);
+        if kept.len() == 8 {
+            let (old, want) = kept.swap_remove(turn as usize % 8);
+            if old[0] != want || old[old.len() - 1] != want {
+                CORRUPT.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+        kept.push((black_box(alloc::vec![want; 4096]), want));
+    }
+    DONE.fetch_add(turns, Ordering::Relaxed);
+}
+
 basalte_sys::thread_entry!(worker_entry => worker);
 /// Fil de mesure : `arg` = graine (2 bits) et tours. La pile reçue est
 /// vérifiée : dans le corps d'une fonction qui en appelle d'autres, `rsp`
@@ -135,7 +211,12 @@ extern "C" fn worker(arg: u64) -> ! {
     if !rsp.is_multiple_of(16) {
         fail("thread stack misaligned");
     }
-    churn(arg & 3, arg >> 2);
+    let turns = arg >> 2;
+    if turns == FORCED_TURNS {
+        churn_pages(arg & 3, turns);
+    } else {
+        churn(arg & 3, turns);
+    }
     thread_exit()
 }
 
@@ -224,9 +305,10 @@ fn cpu_ns(stats: u64, buffer: u64) -> u64 {
 const FORCED_TURNS: u64 = 1000;
 const FORCED_HOLD_NS: u64 = 50_000_000;
 
-/// L'essai déterministe : le verrou du tas tenu par ce fil, deux fils qui
-/// allouent dorment sur son futex sans appeler `thread_yield`, puis
-/// finissent quand il est rendu.
+/// L'essai déterministe : le verrou du tas central tenu par ce fil, deux
+/// fils qui allouent des blocs d'une page (servis par lui seul) dorment
+/// sur son futex sans appeler `thread_yield`, puis finissent quand il est
+/// rendu.
 fn forced(stacks: &[u64], done: u64) -> Result<(), &'static str> {
     let nap = notification_create().unwrap_or_else(|_| fail("notification"));
     let before = DONE.load(Ordering::Relaxed);
@@ -274,6 +356,48 @@ fn forced(stacks: &[u64], done: u64) -> Result<(), &'static str> {
     Ok(())
 }
 
+/// Une mesure : temps et temps de processeur en série et ensemble, appels
+/// au noyau de la phase « ensemble ».
+struct Measure {
+    serial: u64,
+    serial_cpu: u64,
+    together: u64,
+    together_cpu: u64,
+    calls: [u64; 3],
+    /// Caches trouvés pris pendant la phase « ensemble ».
+    busy: u64,
+    /// Appels au noyau de la phase « série », tous numéros : ceux des
+    /// fils (création, fin, attente) et, s'il y en a, ceux du tas.
+    serial_calls: u64,
+}
+
+/// Les fils l'un après l'autre, puis ensemble.
+fn measure(stacks: &[u64], done: u64, stats: u64, buffer: u64) -> Measure {
+    let (start, cpu) = (now(), cpu_ns(stats, buffer));
+    let before = syscall_total();
+    for slot in 0..THREADS {
+        run(stacks, slot, 1, done);
+    }
+    let serial_calls = syscall_total() - before;
+    let (serial, serial_cpu) = (now() - start, cpu_ns(stats, buffer) - cpu);
+    let (start, cpu) = (now(), cpu_ns(stats, buffer));
+    let calls = futex_calls();
+    let busy = busy_shards();
+    run(stacks, 0, THREADS, done);
+    let busy = busy_shards() - busy;
+    let (together, together_cpu) = (now() - start, cpu_ns(stats, buffer) - cpu);
+    let after = futex_calls();
+    Measure {
+        serial,
+        serial_cpu,
+        together,
+        together_cpu,
+        calls: [0, 1, 2].map(|i| after[i] - calls[i]),
+        busy,
+        serial_calls,
+    }
+}
+
 /// Appels `futex_wait`, `futex_wake` et `thread_yield` faits jusqu'ici.
 fn futex_calls() -> [u64; 3] {
     [
@@ -297,35 +421,46 @@ extern "C" fn basalte_main(word0: u64) -> ! {
     let forced_turns = DONE.load(Ordering::Relaxed);
     let mut best = u64::MAX;
     let mut wakes_over = None;
-    for _ in 0..TRIES {
-        let (start, cpu) = (now(), cpu_ns(stats, buffer));
-        for slot in 0..THREADS {
-            run(&stacks, slot, 1, done);
-        }
-        let (serial, serial_cpu) = (now() - start, cpu_ns(stats, buffer) - cpu);
-        let (start, cpu) = (now(), cpu_ns(stats, buffer));
-        let calls = futex_calls();
-        run(&stacks, 0, THREADS, done);
-        let (together, together_cpu) = (now() - start, cpu_ns(stats, buffer) - cpu);
-        let after = futex_calls();
-        let calls = [0, 1, 2].map(|i| after[i] - calls[i]);
-        let ratio = together * 100 / serial.max(1);
-        let spent = together_cpu * 100 / serial_cpu.max(1);
-        say(format!(
-            "heap-scale: {THREADS} threads, {TURNS} turns each, serial {} us, together {} us, ratio {ratio} hundredths, processor time together {spent} hundredths of serial, together {} futex_wait {} futex_wake {} thread_yield\n",
-            serial / 1000,
-            together / 1000,
-            calls[0],
-            calls[1],
-            calls[2],
-        )
-        .as_bytes());
-        best = best.min(ratio);
-        if calls[1] > 2 * calls[0] + WAKE_SLACK {
-            wakes_over = Some((calls[1], calls[0]));
+    let (mut mine, mut reference) = (Vec::new(), Vec::new());
+    for attempt in 0..TRIES {
+        // Ordre alterné : chaque tas passe autant de fois le premier.
+        for on_reference in [attempt % 2 == 1, attempt % 2 == 0] {
+            ON_REFERENCE.store(on_reference, Ordering::Relaxed);
+            let m = measure(&stacks, done, stats, buffer);
+            ON_REFERENCE.store(false, Ordering::Relaxed);
+            if on_reference {
+                say(format!(
+                    "heap-scale: reference thread_yield heap, serial {} us, together {} us, together {} thread_yield, serial {} system calls\n",
+                    m.serial / 1000,
+                    m.together / 1000,
+                    m.calls[2],
+                    m.serial_calls,
+                )
+                .as_bytes());
+                reference.push((m.serial, m.together));
+                continue;
+            }
+            let ratio = m.together * 100 / m.serial.max(1);
+            let spent = m.together_cpu * 100 / m.serial_cpu.max(1);
+            say(format!(
+                "heap-scale: {THREADS} threads, {TURNS} turns each, serial {} us, together {} us, ratio {ratio} hundredths, processor time together {spent} hundredths of serial, together {} futex_wait {} futex_wake {} thread_yield, {} busy caches, serial {} system calls\n",
+                m.serial / 1000,
+                m.together / 1000,
+                m.calls[0],
+                m.calls[1],
+                m.calls[2],
+                m.busy,
+                m.serial_calls,
+            )
+            .as_bytes());
+            best = best.min(ratio);
+            if m.calls[1] > 2 * m.calls[0] + WAKE_SLACK {
+                wakes_over = Some((m.calls[1], m.calls[0]));
+            }
+            mine.push((m.serial, m.together));
         }
     }
-    if DONE.load(Ordering::Relaxed) != forced_turns + 2 * TRIES as u64 * THREADS as u64 * TURNS {
+    if DONE.load(Ordering::Relaxed) != forced_turns + 4 * TRIES as u64 * THREADS as u64 * TURNS {
         fail("rounds");
     }
     if CORRUPT.load(Ordering::Relaxed) != 0 {
@@ -339,11 +474,35 @@ extern "C" fn basalte_main(word0: u64) -> ! {
             "{wakes} futex_wake for {waits} futex_wait, above twice plus {WAKE_SLACK}"
         ));
     }
+    let median = |v: &mut Vec<(u64, u64)>, pick: fn(&(u64, u64)) -> u64| {
+        let mut x: Vec<u64> = v.iter().map(pick).collect();
+        x.sort_unstable();
+        x[x.len() / 2]
+    };
+    let (serial, together) = (median(&mut mine, |m| m.0), median(&mut mine, |m| m.1));
+    let (ref_serial, ref_together) = (
+        median(&mut reference, |m| m.0),
+        median(&mut reference, |m| m.1),
+    );
+    say(format!(
+        "heap-scale: medians of {TRIES}: serial {} us (thread_yield heap {} us), together {} us (thread_yield heap {} us)\n",
+        serial / 1000,
+        ref_serial / 1000,
+        together / 1000,
+        ref_together / 1000,
+    )
+    .as_bytes());
+    if serial * 100 > ref_serial * (100 + MARGIN) || together * 100 > ref_together * (100 + MARGIN)
+    {
+        fail(&format!(
+            "slower than the thread_yield heap by more than {MARGIN} %"
+        ));
+    }
     if best > MAX_RATIO {
         fail(&format!("best ratio {best} above {MAX_RATIO}"));
     }
     say(format!(
-        "heap-scale: together at most 4 times as slow as serial (best ratio {best} <= {MAX_RATIO}), futex_wake at most twice futex_wait plus {WAKE_SLACK}\n"
+        "heap-scale: together at most 1.5 times as slow as serial (best ratio {best} <= {MAX_RATIO}), futex_wake at most twice futex_wait plus {WAKE_SLACK}, not slower than the thread_yield heap (margin {MARGIN} %)\n"
     )
     .as_bytes());
     process_exit(0)

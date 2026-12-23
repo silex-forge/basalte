@@ -6534,6 +6534,143 @@ fn check_futex(k: &Kernel<TestMachine>, p: u64) -> u64 {
     seen
 }
 
+/// Enfant démarré de compte `quota`, sans fil ; rend (poignée, processus).
+fn started_child(k: &mut Kernel<TestMachine>, root: &ProcessRef, quota: u64) -> (u64, ProcessRef) {
+    let h = k.sys_process_create(root, quota, 1, 0, 0).unwrap();
+    k.sys_process_start(root, 0, h).unwrap();
+    let p = k.process_of(root, h).unwrap();
+    (h, p)
+}
+
+/// Compte de `p` rempli page à page par des `Memory` (qu'il tient) jusqu'au
+/// refus.
+fn fill_account(k: &mut Kernel<TestMachine>, p: &ProcessRef) {
+    while k.sys_memory_create(p, 1, 0, 0).is_ok() {}
+    assert_eq!(k.sys_memory_create(p, 1, 0, 0), Err(Error::QuotaExceeded));
+}
+
+/// 0.34.0 : la page des seaux est prise à la création du deuxième fil d'un
+/// processus, pas à son premier sommeil. Un processus à un seul fil ne la
+/// paie pas ; à plusieurs, un sommeil n'est plus jamais refusé faute de
+/// compte (relecture de 0.33.1 : le verrou du tas reculait alors en
+/// attente active).
+#[test]
+fn the_futex_page_is_taken_with_the_second_thread() {
+    let mut k = kernel(1024);
+    let root = k.root();
+    let (h, p) = started_child(&mut k, &root, 64);
+    let mut threads = threads_of(&mut k, &root, h, 1);
+    assert_eq!(k.r(p.0 + P_FUTEX), 0, "un seul fil : aucune page");
+    threads.extend(threads_of(&mut k, &root, h, 1));
+    assert_ne!(k.r(p.0 + P_FUTEX), 0, "deuxième fil : page prise");
+    let page = k.r(p.0 + P_FUTEX);
+    threads.extend(threads_of(&mut k, &root, h, 1));
+    assert_eq!(k.r(p.0 + P_FUTEX), page, "une seule page");
+    // Compte plein : le sommeil ne prend plus rien, il n'est pas refusé.
+    fill_account(&mut k, &p);
+    let used = k.account(&p).used;
+    let t = threads.pop().unwrap();
+    futex_block(&mut k, &p, t, VA, NO_DEADLINE);
+    assert_eq!(k.account(&p).used, used);
+    assert_eq!(futex_wake(&mut k, &p, VA, 1), 1);
+    // Tué : la page revient à son compte avec le reste.
+    k.sys_process_kill(&root, h).unwrap();
+    settle(&mut k);
+    assert_eq!(k.r(p.0 + P_FUTEX), 0);
+    let _ = threads;
+}
+
+/// Compte plein au deuxième fil : `thread_create` est refusé
+/// (`QuotaExceeded`) et ne laisse rien, ni fil, ni page, ni débit.
+#[test]
+fn a_second_thread_without_room_for_the_futex_page_is_refused_whole() {
+    let mut k = kernel(1024);
+    let root = k.root();
+    let (h, p) = started_child(&mut k, &root, 64);
+    let _first = threads_of(&mut k, &root, h, 1);
+    fill_account(&mut k, &p);
+    let (used, threads) = (k.account(&p).used, k.r(p.0 + P_THREADS));
+    let next = k.r(root.0 + P_NEXT_INDEX);
+    assert_eq!(
+        k.sys_thread_create(&root, h, &spec(VA, VA + 16 * PAGE), 64)
+            .map(|_| ()),
+        Err(Error::QuotaExceeded)
+    );
+    assert_eq!(k.account(&p).used, used);
+    assert_eq!(k.r(p.0 + P_THREADS), threads);
+    assert_eq!(k.r(p.0 + P_FUTEX), 0);
+    assert_eq!(k.r(root.0 + P_NEXT_INDEX), next, "aucune poignée");
+}
+
+/// Relecture de 0.34.0 (m4) : la page des futex ne change pas l'ordre des
+/// erreurs de `thread_create`. Compte plein et tampon de messages désigné
+/// par une poignée qui n'existe pas : l'erreur de la spécification
+/// (`InvalidHandle`) passe avant celle du compte, comme en 0.33.
+#[test]
+fn a_bad_message_handle_is_reported_before_the_futex_page_quota() {
+    let mut k = kernel(1024);
+    let root = k.root();
+    let (h, p) = started_child(&mut k, &root, 64);
+    let _first = threads_of(&mut k, &root, h, 1);
+    fill_account(&mut k, &p);
+    let bad = basalte_abi::ThreadSpec {
+        handles: 0xFFFF,
+        ..spec(VA, VA + 16 * PAGE)
+    };
+    assert_eq!(
+        k.sys_thread_create(&root, h, &bad, 64).map(|_| ()),
+        Err(Error::InvalidHandle)
+    );
+    assert_eq!(k.r(p.0 + P_FUTEX), 0);
+}
+
+/// Relecture de f7c47dc (m-b) : une page du tampon de messages hors de sa
+/// mémoire est dite (`InvalidArgument`, comme en 0.33) avant le refus de
+/// la page des futex faute de compte, et rien n'est pris.
+#[test]
+fn a_message_page_outside_its_memory_is_reported_before_the_futex_page_quota() {
+    let mut k = kernel(1024);
+    let root = k.root();
+    let (h, p) = started_child(&mut k, &root, 64);
+    let _first = threads_of(&mut k, &root, h, 1);
+    let messages = k.sys_memory_create(&root, 1, 0, 0).unwrap();
+    fill_account(&mut k, &p);
+    let bad = basalte_abi::ThreadSpec {
+        handles: messages,
+        message_page: 1,
+        ..spec(VA, VA + 16 * PAGE)
+    };
+    assert_eq!(
+        k.sys_thread_create(&root, h, &bad, 64).map(|_| ()),
+        Err(Error::InvalidArgument)
+    );
+    assert_eq!(k.r(p.0 + P_FUTEX), 0);
+}
+
+/// Relecture de 54f2558 (m4) : compte plein, stock de trames vide, page du
+/// tampon de messages pas encore soutenue : `OutOfMemory` (la page du
+/// tampon, prise d'abord, comme en 0.33), pas `QuotaExceeded` (la page des
+/// futex), et rien n'est pris.
+#[test]
+fn a_message_page_the_stock_cannot_back_is_reported_before_the_futex_page_quota() {
+    let mut k = kernel(1024);
+    let root = k.root();
+    let (h, p) = started_child(&mut k, &root, 64);
+    let _first = threads_of(&mut k, &root, h, 1);
+    let messages = k.sys_memory_create(&root, 1, 0, 0).unwrap();
+    fill_account(&mut k, &p);
+    while k.machine.sim.alloc_frame().is_some() {}
+    let wanted = basalte_abi::ThreadSpec {
+        handles: messages,
+        ..spec(VA, VA + 16 * PAGE)
+    };
+    assert_eq!(
+        k.sys_thread_create(&root, h, &wanted, 64).map(|_| ()),
+        Err(Error::OutOfMemory)
+    );
+    assert_eq!(k.r(p.0 + P_FUTEX), 0);
+}
+
 /// Adresses de l'espace utilisateur qui tombent dans le seau de `VA`.
 fn colliding(n: usize) -> Vec<u64> {
     let want = futex::bucket_index(VA);
@@ -6808,11 +6945,10 @@ fn futex_keys_belong_to_one_process_and_die_with_it() {
     for t in theirs {
         futex_block(&mut k, &p, t, VA, NO_DEADLINE);
     }
-    assert_eq!(
-        k.account(&p).used,
-        child_used + 1,
-        "page des seaux de l'enfant"
-    );
+    // 0.34.0 : la page des seaux est prise avec le deuxième fil, le
+    // sommeil ne prend plus rien.
+    assert_ne!(k.r(p.0 + P_FUTEX), 0, "page des seaux de l'enfant");
+    assert_eq!(k.account(&p).used, child_used, "rien pris au sommeil");
     // Même adresse, autre espace : le réveil de l'enfant ne touche pas la
     // racine.
     assert_eq!(futex_wake(&mut k, &p, VA, 1), 1);

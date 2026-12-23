@@ -93,6 +93,12 @@ pub const PAUSE_MAX: u32 = 1;
 /// [`EMPTY_WAKE_PAUSE_MAX`].
 pub const EMPTY_WAKE_PAUSE_MIN: u32 = 64;
 
+/// Réveils vides de suite avant que le rendu cède le processeur
+/// ([`Futex::yield_now`]) à chaque nouvel essai (relecture de 0.33.2 : un
+/// inscrit préempté entre son inscription et son appel faisait refaire au
+/// rendu des réveils vides sans borne).
+pub const EMPTY_WAKES_BEFORE_YIELD: u32 = 4;
+
 /// Plus longue pause entre deux réveils sans dormeur.
 pub const EMPTY_WAKE_PAUSE_MAX: u32 = 1 << 14;
 
@@ -101,7 +107,8 @@ pub const EMPTY_WAKE_PAUSE_MAX: u32 = 1 << 14;
 /// microsecondes). Le noyau prend une page au compte du processus au
 /// premier sommeil d'un de ses fils ; compte épuisé, il refuse
 /// (`QuotaExceeded`, `OutOfMemory`) et refusera encore. Sans ce recul, le
-/// fil redemanderait aussitôt.
+/// fil redemanderait aussitôt. Une fois ce recul atteint, le fil cède
+/// aussi le processeur ([`Futex::yield_now`]) après chaque recul.
 pub const REFUSED_BACKOFF_MAX: u32 = 1 << 16;
 
 /// Premier recul après un sommeil refusé, en `spin_loop`.
@@ -133,6 +140,12 @@ pub trait Futex {
             core::hint::spin_loop();
         }
     }
+    /// Cède le processeur : après [`EMPTY_WAKES_BEFORE_YIELD`] réveils
+    /// vides, l'inscrit attendu a sans doute perdu son cœur ; le rendu le
+    /// laisse tourner au lieu de refaire des réveils vides jusqu'à ce que
+    /// l'ordonnanceur le reprenne. Aussi après chaque sommeil refusé, une
+    /// fois le recul au plus long ([`REFUSED_BACKOFF_MAX`]).
+    fn yield_now(&self) {}
 }
 
 /// Verrou à attente par adresse, sans donnée : à l'appelant de protéger
@@ -209,14 +222,22 @@ impl FutexLock {
             // Désinscrit, puis retente comme un fil qui arrive. Le fil que
             // le réveil a tiré du sommeil baisse aussi « réveil en route »
             // : un seul réveil est en vol à la fois.
-            let gone = match waited {
-                Wait::Woken => SLEEPER + WAKING,
-                Wait::Changed | Wait::Refused => SLEEPER,
-            };
-            self.state.fetch_sub(gone, Ordering::Relaxed);
+            match waited {
+                Wait::Woken => self.leave_waking(SLEEPER),
+                Wait::Changed | Wait::Refused => {
+                    self.state.fetch_sub(SLEEPER, Ordering::Relaxed);
+                }
+            }
             if waited == Wait::Refused {
                 refused = (refused * 2).clamp(REFUSED_BACKOFF_MIN, REFUSED_BACKOFF_MAX);
                 futex.back_off(refused);
+                // Au recul le plus long, le refus dure (compte épuisé, ou
+                // erreur durable de l'appel) : le processeur est cédé après
+                // chaque recul, l'attente n'est plus seulement active
+                // (relecture de f7c47dc, m-f).
+                if refused == REFUSED_BACKOFF_MAX {
+                    futex.yield_now();
+                }
             } else {
                 refused = 0;
             }
@@ -232,8 +253,7 @@ impl FutexLock {
         let mut pause = 1;
         for n in 0..budget(estimate) {
             if self.try_lock() {
-                self.spins
-                    .store(learned(estimate, Some(n)), Ordering::Relaxed);
+                self.learn(estimate, Some(n));
                 return true;
             }
             for _ in 0..pause {
@@ -241,8 +261,17 @@ impl FutexLock {
             }
             pause = (pause * 2).min(PAUSE_MAX);
         }
-        self.spins.store(learned(estimate, None), Ordering::Relaxed);
+        self.learn(estimate, None);
         false
+    }
+
+    /// Range l'estimation suivante, sans écrire si elle ne change pas : la
+    /// ligne du verrou n'est pas reprise pour rien.
+    fn learn(&self, estimate: u32, outcome: Option<u32>) {
+        let next = learned(estimate, outcome);
+        if next != estimate {
+            self.spins.store(next, Ordering::Relaxed);
+        }
     }
 
     /// Budget d'attente active que le verrou donnera au prochain attendant.
@@ -267,10 +296,24 @@ impl FutexLock {
     /// entre-temps, et aucun rendu ne le réveillerait plus. La boucle finit
     /// : un inscrit qui ne dort pas voit le mot changer, se désinscrit ou
     /// prend le verrou.
+    ///
+    /// **Sans borne si un inscrit ne revient jamais** (relecture de
+    /// 0.34.0, m2) : un fil arrêté pour toujours entre son inscription et
+    /// son `futex_wait` ferait tourner ce rendu en réveils vides et en
+    /// `thread_yield`. Inatteignable aujourd'hui : Basalte n'a aucun appel
+    /// qui termine un fil seul de l'extérieur, ni qui le suspende (un fil
+    /// ne finit que par `thread_exit`, qu'il appelle lui-même hors du
+    /// verrou, ou avec tout son processus), et le tas interdit à un
+    /// gestionnaire de faute de finir le fil seul. Le deviendrait : un
+    /// appel qui tue ou suspend un fil seul (prévu pour le contrôle des
+    /// tâches de brush, au niveau du processus entier, ce qui laisse la
+    /// boucle inatteignable). Un tel appel devra désinscrire le fil, ou
+    /// borner cette boucle.
     #[cold]
     fn wake(&self, futex: &impl Futex) {
         let mut w = self.state.load(Ordering::Relaxed);
         let mut pause = EMPTY_WAKE_PAUSE_MIN;
+        let mut empty = 0;
         loop {
             if w < SLEEPER || w & (WAKING | HELD) != 0 {
                 return;
@@ -286,17 +329,45 @@ impl FutexLock {
                     if futex.wake_one(&self.state) {
                         return;
                     }
-                    self.state.fetch_sub(WAKING, Ordering::Relaxed);
+                    self.leave_waking(0);
                     // L'inscrit n'a pas encore atteint le noyau : lui
                     // laisser le temps avant de réessayer, sans quoi un
                     // inscrit suspendu par l'ordonnanceur ferait tourner ce
                     // rendu en appels vides.
-                    for _ in 0..pause {
-                        core::hint::spin_loop();
+                    empty += 1;
+                    if empty >= EMPTY_WAKES_BEFORE_YIELD {
+                        futex.yield_now();
+                    } else {
+                        for _ in 0..pause {
+                            core::hint::spin_loop();
+                        }
+                        pause = (pause * 2).min(EMPTY_WAKE_PAUSE_MAX);
                     }
-                    pause = (pause * 2).min(EMPTY_WAKE_PAUSE_MAX);
                     w = self.state.load(Ordering::Relaxed);
                 }
+            }
+        }
+    }
+
+    /// Retire `sleeper` (0 ou [`SLEEPER`]) du mot, et « réveil en route »
+    /// **s'il est levé** (relecture de 0.34.0, m1). Le mot est privé au
+    /// verrou, mais un `futex_wake` venu d'ailleurs (un autre fil du même
+    /// processus, par erreur) peut réveiller un dormeur sans que le bit
+    /// soit levé : une soustraction aveugle emprunterait alors au compte
+    /// des dormeurs, et plus aucun rendu ne réveillerait personne. Ainsi
+    /// borné, un tel réveil ne coûte au pire qu'un réveil de plus : le bit
+    /// baissé un peu tôt laisse un autre rendu réveiller pendant qu'un
+    /// réveil est encore en route.
+    fn leave_waking(&self, sleeper: u32) {
+        let mut w = self.state.load(Ordering::Relaxed);
+        loop {
+            let next = (w - sleeper) & !WAKING;
+            match self
+                .state
+                .compare_exchange_weak(w, next, Ordering::Relaxed, Ordering::Relaxed)
+            {
+                Ok(_) => return,
+                Err(now) => w = now,
             }
         }
     }
@@ -318,20 +389,33 @@ impl FutexLock {
     }
 }
 
-/// Budget d'attente active pour l'estimation `estimate` : deux fois
-/// l'estimation plus [`SPIN_MIN`], au plus [`SPIN_MAX`].
+/// Unité de l'estimation : un seizième de relecture (virgule fixe). En
+/// entiers, un huitième d'un écart de moins de 8 relectures valait zéro, et
+/// l'estimation ne quittait jamais 0 (relecture de 0.33.2).
+pub const ESTIMATE_ONE: u32 = 16;
+
+/// Budget d'attente active pour l'estimation `estimate` (en
+/// [`ESTIMATE_ONE`]) : deux fois l'estimation plus [`SPIN_MIN`], au plus
+/// [`SPIN_MAX`].
 pub const fn budget(estimate: u32) -> u32 {
-    let b = estimate.saturating_mul(2).saturating_add(SPIN_MIN);
+    let b = (estimate / (ESTIMATE_ONE / 2)).saturating_add(SPIN_MIN);
     if b < SPIN_MAX { b } else { SPIN_MAX }
 }
 
 /// Estimation suivante : `Some(n)`, le verrou pris après `n` relectures
-/// (l'estimation se rapproche de `n` d'un huitième de l'écart) ; `None`,
-/// attente vaine (l'estimation est divisée par deux).
+/// (l'estimation se rapproche de `n` d'un huitième de l'écart, au moins
+/// d'une unité) ; `None`, attente vaine (l'estimation est divisée par
+/// deux).
 pub const fn learned(estimate: u32, outcome: Option<u32>) -> u32 {
     match outcome {
-        Some(n) if n >= estimate => estimate + (n - estimate) / 8,
-        Some(n) => estimate - (estimate - n) / 8,
+        Some(n) => {
+            let target = n.saturating_mul(ESTIMATE_ONE);
+            if target >= estimate {
+                estimate + (target - estimate).div_ceil(8)
+            } else {
+                estimate - (estimate - target).div_ceil(8)
+            }
+        }
         None => estimate / 2,
     }
 }

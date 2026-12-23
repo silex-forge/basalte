@@ -100,7 +100,8 @@ et les bancs d'IPC.
 
 ## Les caches par fil du tas
 
-Écartés pour 0.33.1, retenus pour 0.34.0 (ci-dessous). Un cache de blocs par fil (comme les tcache de
+Écartés pour 0.33.1 ; en 0.34.0, des caches communs choisis par la pile
+les remplacent (`2026-12-24-tas-a-caches.md`). Un cache de blocs par fil (comme les tcache de
 glibc ou les caches de mimalloc) ferait passer à l'échelle l'allocation
 elle-même, que le seul verrou du tas met en série quel que soit son mode
 d'attente. Mais il demande un stockage propre au fil (`fs`, déjà réglé par

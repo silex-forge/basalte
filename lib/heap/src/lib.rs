@@ -38,19 +38,24 @@ const END: u64 = 0;
 /// Bits par mot de la table des pages occupées.
 const WORD_BITS: usize = u64::BITS as usize;
 
+/// Lire et écrire le lien d'un bloc libre : tout ce que demande le chemin
+/// rapide d'un [`Cache`].
+pub trait Links {
+    /// Lit le lien de 8 octets à `addr` (bloc libre d'une page projetée).
+    fn read_link(&mut self, addr: u64) -> u64;
+    /// Écrit le lien de 8 octets `value` à `addr` (bloc libre d'une page
+    /// projetée).
+    fn write_link(&mut self, addr: u64, value: u64);
+}
+
 /// La mémoire du tas, fournie par le noyau (ou par un double de test).
-pub trait HeapMemory {
+pub trait HeapMemory: Links {
     /// Projette une page neuve, inscriptible, à l'adresse `addr` (alignée
     /// sur une page) ; faux si aucune trame n'est disponible (rien n'est
     /// alors projeté).
     fn map_page(&mut self, addr: u64) -> bool;
     /// Retire la page `addr`, projetée par `map_page`, et rend sa trame.
     fn unmap_page(&mut self, addr: u64);
-    /// Lit le lien de 8 octets à `addr` (bloc libre d'une page projetée).
-    fn read_link(&mut self, addr: u64) -> u64;
-    /// Écrit le lien de 8 octets `value` à `addr` (bloc libre d'une page
-    /// projetée).
-    fn write_link(&mut self, addr: u64, value: u64);
 }
 
 /// Où va une demande.
@@ -102,6 +107,8 @@ pub struct SizedHeap<const WORDS: usize> {
     heads: [u64; CLASSES],
     /// Pages projetées.
     mapped: usize,
+    /// Petits blocs rendus jusqu'ici ([`SizedHeap::returns`]).
+    returns: u64,
 }
 
 impl<const WORDS: usize> SizedHeap<WORDS> {
@@ -121,6 +128,7 @@ impl<const WORDS: usize> SizedHeap<WORDS> {
             used: [0; WORDS],
             heads: [END; CLASSES],
             mapped: 0,
+            returns: 0,
         }
     }
 
@@ -135,16 +143,63 @@ impl<const WORDS: usize> SizedHeap<WORDS> {
         align: usize,
     ) -> Option<u64> {
         match size_class(size, align)? {
-            Size::Class(class) => {
-                if self.heads[class] == END {
-                    self.refill(mem, class)?;
-                }
-                let block = self.heads[class];
-                self.heads[class] = mem.read_link(block);
-                Some(block)
-            }
+            Size::Class(class) => self.allocate_class(mem, class),
             Size::Pages(count) => self.take_pages(mem, count),
         }
+    }
+
+    /// Un bloc de la classe `class` (`MIN_BLOCK << class` octets, aligné
+    /// sur sa taille) ; `None` si une page neuve ne peut être prise.
+    pub fn allocate_class(&mut self, mem: &mut impl HeapMemory, class: usize) -> Option<u64> {
+        if self.heads[class] == END {
+            self.refill(mem, class)?;
+        }
+        self.take_listed(mem, class)
+    }
+
+    /// Un bloc de la classe `class` déjà libre, sans découper de page
+    /// neuve : `None` si la liste de la classe est vide. Le vidage des
+    /// caches s'en sert entre deux caches (relecture de 54f2558, m3) : une
+    /// page neuve n'est cherchée qu'une fois par passage, à sa fin.
+    pub fn take_listed(&mut self, mem: &mut impl Links, class: usize) -> Option<u64> {
+        let block = self.heads[class];
+        if block == END {
+            return None;
+        }
+        self.heads[class] = mem.read_link(block);
+        Some(block)
+    }
+
+    /// Blocs libres de la liste de la classe `class` (parcourue) : pour les
+    /// essais, qui jugent un refus.
+    pub fn listed(&self, mem: &mut impl Links, class: usize) -> usize {
+        let (mut n, mut block) = (0, self.heads[class]);
+        while block != END {
+            n += 1;
+            block = mem.read_link(block);
+        }
+        n
+    }
+
+    /// Pages libres, jamais découpées ni données (pour les essais).
+    pub fn free_pages(&self) -> usize {
+        (0..self.pages).filter(|&p| !self.is_used(p)).count()
+    }
+
+    /// Rend le bloc `addr` de la classe `class`, venu d'`allocate_class`
+    /// ou d'`allocate`.
+    pub fn deallocate_class(&mut self, mem: &mut impl Links, class: usize, addr: u64) {
+        mem.write_link(addr, self.heads[class]);
+        self.heads[class] = addr;
+        self.returns = self.returns.wrapping_add(1);
+    }
+
+    /// Petits blocs rendus jusqu'ici, toutes classes (modulo 2⁶⁴) : le
+    /// vidage des caches compare deux relevés pour savoir si un bloc est
+    /// passé par le tas central pendant son passage (relecture de 0.34.0,
+    /// m-a).
+    pub fn returns(&self) -> u64 {
+        self.returns
     }
 
     /// Rend le bloc `addr`, alloué par `allocate` avec les mêmes `size` et
@@ -152,10 +207,7 @@ impl<const WORDS: usize> SizedHeap<WORDS> {
     /// entières sont retirées et leurs trames rendues.
     pub fn deallocate(&mut self, mem: &mut impl HeapMemory, addr: u64, size: usize, align: usize) {
         match size_class(size, align) {
-            Some(Size::Class(class)) => {
-                mem.write_link(addr, self.heads[class]);
-                self.heads[class] = addr;
-            }
+            Some(Size::Class(class)) => self.deallocate_class(mem, class, addr),
             Some(Size::Pages(count)) => {
                 let first = ((addr - self.base) / PAGE as u64) as usize;
                 for page in first..first + count {
@@ -249,19 +301,161 @@ impl<const WORDS: usize> SizedHeap<WORDS> {
     }
 }
 
+/// Octets qu'un [`Cache`] garde au plus par classe (au moins
+/// [`CACHE_MIN_BLOCKS`] blocs). Limite (relecture de 0.34.0, M2) : une
+/// page découpée en petits blocs n'est jamais rendue au stock de pages,
+/// et un cache en garde jusqu'à [`CACHE_HELD_BYTES`] (192 Kio) ; mesuré,
+/// quatre fils découpaient 260 Kio de plus que sans caches. Des bornes
+/// plus petites (une page, 4 ou 16 blocs) ramenaient ce surplus à 52 ou
+/// 132 Kio mais rendaient le tas plus lent que celui de 0.29.0 sous KVM ;
+/// le remède est de rendre les pages entières (note de conception).
+pub const CACHE_BYTES: usize = 16 * 1024;
+/// Blocs qu'un [`Cache`] peut toujours garder par classe : les grandes
+/// classes (1 et 2 Kio) font la moitié des demandes d'une charge aux
+/// tailles uniformes, un lot de 8 blocs les renverrait trop souvent au
+/// tas central.
+pub const CACHE_MIN_BLOCKS: u32 = 32;
+
+/// Blocs de la classe `class` qu'un [`Cache`] garde au plus : lus dans une
+/// table calculée à la compilation (une division à chaque rendu se voyait
+/// sur un seul processeur).
+pub const fn cache_limit(class: usize) -> u32 {
+    CACHE_LIMITS[class]
+}
+
+/// Octets qu'un [`Cache`] garde au plus, toutes classes : la borne de ce
+/// qu'il retient du tas central (0.34.0, relecture M2).
+pub const CACHE_HELD_BYTES: usize = {
+    let mut bytes = 0;
+    let mut class = 0;
+    while class < CLASSES {
+        bytes += CACHE_LIMITS[class] as usize * block_size(class);
+        class += 1;
+    }
+    bytes
+};
+
+const CACHE_LIMITS: [u32; CLASSES] = {
+    let mut limits = [0; CLASSES];
+    let mut class = 0;
+    while class < CLASSES {
+        let by_bytes = (CACHE_BYTES / block_size(class)) as u32;
+        limits[class] = if by_bytes > CACHE_MIN_BLOCKS {
+            by_bytes
+        } else {
+            CACHE_MIN_BLOCKS
+        };
+        class += 1;
+    }
+    limits
+};
+
+/// Blocs libres gardés devant un tas central, par classe (0.34.0) : une
+/// liste chaînée dans les blocs, comme celles du tas, et un compte. Le
+/// cache ne connaît pas son verrou : celui qui le tient l'emploie seul.
+pub struct Cache {
+    heads: [u64; CLASSES],
+    counts: [u32; CLASSES],
+}
+
+impl Cache {
+    /// Cache vide.
+    pub const fn new() -> Self {
+        Self {
+            heads: [END; CLASSES],
+            counts: [0; CLASSES],
+        }
+    }
+
+    /// Un bloc de la classe, s'il en reste.
+    pub fn pop(&mut self, links: &mut impl Links, class: usize) -> Option<u64> {
+        let block = self.heads[class];
+        if block == END {
+            return None;
+        }
+        self.heads[class] = links.read_link(block);
+        self.counts[class] -= 1;
+        Some(block)
+    }
+
+    /// Garde le bloc `block` de la classe ; vrai si la classe dépasse alors
+    /// sa borne ([`cache_limit`]) : à l'appelant de faire [`Cache::spill`].
+    pub fn push(&mut self, links: &mut impl Links, class: usize, block: u64) -> bool {
+        links.write_link(block, self.heads[class]);
+        self.heads[class] = block;
+        self.counts[class] += 1;
+        self.counts[class] > cache_limit(class)
+    }
+
+    /// Prend au tas central un lot de la classe (la moitié de la borne,
+    /// moins s'il n'a plus de quoi) ; faux s'il n'a rien pu donner.
+    pub fn refill<const W: usize>(
+        &mut self,
+        mem: &mut impl HeapMemory,
+        central: &mut SizedHeap<W>,
+        class: usize,
+    ) -> bool {
+        let mut got = false;
+        for _ in 0..cache_limit(class) / 2 {
+            let Some(block) = central.allocate_class(mem, class) else {
+                break;
+            };
+            self.push(mem, class, block);
+            got = true;
+        }
+        got
+    }
+
+    /// Rend au tas central ce qui dépasse la moitié de la borne de la
+    /// classe.
+    pub fn spill<const W: usize>(
+        &mut self,
+        mem: &mut impl Links,
+        central: &mut SizedHeap<W>,
+        class: usize,
+    ) {
+        while self.counts[class] > cache_limit(class) / 2 {
+            let Some(block) = self.pop(mem, class) else {
+                break;
+            };
+            central.deallocate_class(mem, class, block);
+        }
+    }
+
+    /// Rend tout au tas central.
+    pub fn drain<const W: usize>(&mut self, mem: &mut impl Links, central: &mut SizedHeap<W>) {
+        for class in 0..CLASSES {
+            while let Some(block) = self.pop(mem, class) {
+                central.deallocate_class(mem, class, block);
+            }
+        }
+    }
+
+    /// Blocs gardés de la classe `class`.
+    pub fn count(&self, class: usize) -> u32 {
+        self.counts[class]
+    }
+
+    /// Blocs gardés, toutes classes.
+    pub fn blocks(&self) -> u32 {
+        self.counts.iter().sum()
+    }
+}
+
+impl Default for Cache {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 /// La mémoire d'un tas obtenue par tranches : celle d'un processus, qui ne
 /// reçoit pas ses pages une à une mais par objets `Memory` entiers, payés
 /// à leur création.
-pub trait ChunkMemory {
+pub trait ChunkMemory: Links {
     /// Obtient `pages` pages neuves et les projette, inscriptibles, à
     /// `addr` ; faux si c'est refusé (compte épuisé), rien n'étant alors
     /// projeté.
     fn map_chunk(&mut self, addr: u64, pages: usize) -> bool;
-    /// Lit le lien de 8 octets à `addr` (bloc libre d'une tranche projetée).
-    fn read_link(&mut self, addr: u64) -> u64;
-    /// Écrit le lien de 8 octets `value` à `addr` (bloc libre d'une tranche
-    /// projetée).
-    fn write_link(&mut self, addr: u64, value: u64);
 }
 
 /// [`HeapMemory`] par tranches de `chunk_pages` pages sur la région qui
@@ -320,7 +514,9 @@ impl<M: ChunkMemory> HeapMemory for Chunked<M> {
     }
 
     fn unmap_page(&mut self, _addr: u64) {}
+}
 
+impl<M: Links> Links for Chunked<M> {
     fn read_link(&mut self, addr: u64) -> u64 {
         self.mem.read_link(addr)
     }
@@ -334,3 +530,5 @@ impl<M: ChunkMemory> HeapMemory for Chunked<M> {
 extern crate std;
 #[cfg(test)]
 mod tests;
+
+pub mod shards;

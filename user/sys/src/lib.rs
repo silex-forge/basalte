@@ -127,6 +127,16 @@ pub fn syscall_count(call: Syscall) -> u64 {
         .map_or(0, |c| c.load(Ordering::Relaxed))
 }
 
+/// Tous les appels `call` faits par ce processus jusqu'ici, tous numéros
+/// et tous fils compris (fonctionnalité `test-hooks`).
+#[cfg(feature = "test-hooks")]
+pub fn syscall_total() -> u64 {
+    SYSCALL_COUNTS
+        .iter()
+        .map(|c| c.load(Ordering::Relaxed))
+        .sum()
+}
+
 /// Termine le processus avec le code `code`.
 pub fn process_exit(code: u64) -> ! {
     syscall(Syscall::ProcessExit, [code, 0, 0, 0, 0, 0]);

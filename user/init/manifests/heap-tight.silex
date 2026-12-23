@@ -1,0 +1,11 @@
+# Scénario `heap-tight` (relecture de f7c47dc) : un tas borné à 2 Mio,
+# la taille d'un pilote.
+[system]
+reserve = 48M
+
+[heap-tight]
+source = boot:heap-tight
+quota = 8M
+priority = service
+restart = never
+role = check

@@ -154,20 +154,32 @@ impl<M: Machine> Kernel<M> {
             self.find_as(caller, end, ObjectType::Notification, Rights::SEND)?
                 .object
         };
+        // Tampon de messages désigné, vérifié et soutenu avant la page des
+        // futex : poignée, puis indice et trame de sa page (`back_frame`) ;
+        // l'ordre des erreurs reste celui de 0.33 (relecture de 0.34.0,
+        // m4, de f7c47dc, m-b, puis de 54f2558, m4). Une page soutenue
+        // reste à sa mémoire si la création échoue ensuite, comme toute
+        // page soutenue.
         let messages = spec.handles & 0xFFFF_FFFF;
         let (msg_mem, msg_frame) = if messages == 0 {
             (0, 0)
         } else {
-            self.message_buffer(caller, messages, spec.message_page)?
+            let mem = self.message_memory(caller, messages)?;
+            (mem, self.back_frame(mem, spec.message_page)?)
         };
-        let t = self.new_thread(p, xsave_bytes)?;
-        let h = match self.insert(caller, t, ObjectType::Thread, Rights::READ, 0) {
-            Ok(h) => u64::from(h.raw()),
-            Err(e) => {
-                self.thread_unmade(ThreadRef(t));
-                return Err(e);
-            }
-        };
+        // Page des seaux de futex prise avec le deuxième fil (0.34.0) :
+        // un fil d'un processus à plusieurs fils n'a jamais de sommeil
+        // refusé faute de compte. Rendue si la création échoue ensuite.
+        let futex_page = self.r(p + P_THREADS) >= 1 && self.r(p + P_FUTEX) == 0;
+        if futex_page {
+            let page = self.take_frame(p)?;
+            self.w(p + P_FUTEX, page);
+        }
+        let made = self.thread_made(caller, p, xsave_bytes);
+        if made.is_err() && futex_page {
+            self.futex_release(p);
+        }
+        let (h, t) = made?;
         self.w(t + T_FS_BASE, spec.fs_base);
         if end != 0 {
             self.hold(end);
@@ -180,16 +192,30 @@ impl<M: Machine> Kernel<M> {
         Ok((h, ThreadRef(t)))
     }
 
+    /// Suite de `thread_create` après les contrôles : fil, poignée ; rien
+    /// ne reste si elle échoue.
+    fn thread_made(&mut self, caller: u64, p: u64, xsave_bytes: u64) -> Result<(u64, u64), Error> {
+        let t = self.new_thread(p, xsave_bytes)?;
+        match self.insert(caller, t, ObjectType::Thread, Rights::READ, 0) {
+            Ok(h) => Ok((u64::from(h.raw()), t)),
+            Err(e) => {
+                self.thread_unmade(ThreadRef(t));
+                Err(e)
+            }
+        }
+    }
+
     /// Tampon de messages désigné par la poignée `h` de `caller` : une
     /// `Memory` anonyme (ou fenêtre) inscriptible avec `READ`, `WRITE`,
-    /// `MAP` ; rend l'objet et la trame de sa page `page`, prise aussitôt.
-    fn message_buffer(&mut self, caller: u64, h: u64, page: u64) -> Result<(u64, u64), Error> {
+    /// `MAP` (`InvalidArgument` sinon) ; rend l'objet, sans rien prendre.
+    /// L'indice de sa page est contrôlé par `back_frame`.
+    fn message_memory(&mut self, caller: u64, h: u64) -> Result<u64, Error> {
         let wanted = Rights::READ | Rights::WRITE | Rights::MAP;
         let mem = self.find_as(caller, h, ObjectType::Memory, wanted)?.object;
         if !matches!(self.mem_kind(mem), Kind::Anonymous | Kind::Window) || !self.writable(mem) {
             return Err(Error::InvalidArgument);
         }
-        Ok((mem, self.back_frame(mem, page)?))
+        Ok(mem)
     }
 
     /// Le fil `t` tient `mem` et la trame `frame` de son tampon.
@@ -218,7 +244,8 @@ impl<M: Machine> Kernel<M> {
         if self.r(t.0 + T_MSG_MEM) != 0 {
             return Err(Error::BadState);
         }
-        let (mem, frame) = self.message_buffer(caller, h, page)?;
+        let mem = self.message_memory(caller, h)?;
+        let frame = self.back_frame(mem, page)?;
         self.attach_messages(t.0, mem, frame);
         Ok(())
     }

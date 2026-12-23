@@ -620,6 +620,15 @@ impl KernelImage {
                 ),
                 false,
             ),
+            Self::HeapTight => service_image(
+                &[("basalte-drivers", "heap-tight", "heap-tight")],
+                &[],
+                (
+                    "heap-tight",
+                    include_str!("../../user/init/manifests/heap-tight.silex"),
+                ),
+                false,
+            ),
             Self::LogRead => service_image(
                 &[
                     ("basalte-drivers", "log-reader", "log-reader"),
@@ -1046,6 +1055,8 @@ pub enum KernelImage {
     HeapProbe,
     /// `init` et la sonde du passage à l'échelle du tas (0.33.1).
     HeapScale,
+    /// Le tas d'un pilote à petite borne (relecture de f7c47dc).
+    HeapTight,
     /// `init` et la sonde du bloc de départ (scénario `start-caps`).
     CapsProbe,
     /// Seize capacités pour un service (0.27.0).

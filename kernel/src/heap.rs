@@ -15,7 +15,7 @@ use core::sync::atomic::{AtomicBool, Ordering};
 use core::hint::black_box;
 use core::ptr;
 
-use basalte_heap::{Heap, HeapMemory, PAGE};
+use basalte_heap::{Heap, HeapMemory, Links, PAGE};
 use basalte_paging::{MapError, VirtAddr};
 
 use crate::frames;
@@ -67,7 +67,9 @@ impl HeapMemory for KernelHeapMemory {
             Err(e) => panic!("heap: unmap {addr:#x}: {e}"),
         }
     }
+}
 
+impl Links for KernelHeapMemory {
     fn read_link(&mut self, addr: u64) -> u64 {
         // SAFETY: `basalte_heap::Heap` ne passe ici que l'adresse d'un bloc
         // libre d'une classe (au moins 16 octets, aligné sur sa taille, donc
