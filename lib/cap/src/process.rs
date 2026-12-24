@@ -33,6 +33,15 @@ use crate::{Cap, Error, Kernel, Machine, ObjectType, ProcessRef, Rights, ThreadR
 /// Unités de démontage servies par pas (plan du jalon 1.5).
 pub const REAP_STEP: u64 = 64;
 
+/// Profondeur maximale de l'arbre des processus sous la racine (0.36.0) :
+/// la descente du tourniquet de démontage ([`Kernel::reap`]) suit un
+/// chemin d'au plus autant de nœuds ; `process_create` refuse un niveau
+/// de plus (`QuotaExceeded`).
+pub const MAX_TREE_DEPTH: u64 = 16;
+
+/// Nœuds d'un chemin de la racine à un nœud de profondeur maximale.
+const PATH: usize = MAX_TREE_DEPTH as usize + 1;
+
 /// Poignées vidées par appel d'`object_destroy` ; le reste est révoqué par
 /// la liste de travail du démontage (constat de la clôture du jalon 1.5 :
 /// travail proportionnel au nombre de poignées de l'objet).
@@ -55,6 +64,18 @@ pub enum End {
         address: u64,
         rip: u64,
     },
+}
+
+/// Ce qu'une unité a laissé du travail propre d'un processus.
+enum Unit {
+    /// Rien fait : le démontage attend un fil d'un autre cœur.
+    Waits,
+    /// Le démontage a avancé et n'est pas fini.
+    Continues,
+    /// Le démontage vient de finir.
+    TornDown,
+    /// Un autre travail a avancé ; il en reste ou non.
+    Served,
 }
 
 // Étapes du démontage (`P_REAP_PHASE`).
@@ -154,25 +175,218 @@ impl<M: Machine> Kernel<M> {
         true
     }
 
-    /// `p`, mourant, entre dans la liste de travail du cœur 0.
+    /// `p`, mourant, entre dans le tourniquet de démontage : son démontage
+    /// est son travail propre ([`Kernel::activate`]).
     fn enlist(&mut self, p: u64) {
-        // En queue de la liste : servi après les morts plus anciennes ; la
-        // tête, peut-être à mi-démontage, reste en tête.
-        self.w(p + P_REAP_NEXT, 0);
-        let tail = self.reaping_tail;
-        if tail == 0 {
-            self.reaping = p;
-        } else {
-            self.w(tail + P_REAP_NEXT, p);
+        self.activate(p);
+    }
+
+    /// Travail propre de `p` : son démontage (mourant, pas fini, rangé par
+    /// [`Kernel::enlist`]) ou ses mémoires mortes en libération.
+    fn own_work(&self, p: u64) -> bool {
+        self.tearing_down(p) || self.r(p + P_MEM_DYING) != 0 || self.r(p + P_KILL_CURSOR) != 0
+    }
+
+    /// `p` a un démontage en cours (rangé dans le tourniquet).
+    fn tearing_down(&self, p: u64) -> bool {
+        self.state(p) == PROCESS_DYING && self.r(p + P_REAP_PHASE) != PHASE_DONE
+    }
+
+    /// Actif : du travail propre ou un enfant actif dans sa file.
+    fn reap_active(&self, p: u64) -> bool {
+        self.own_work(p) || self.r(p + P_RQ_HEAD) != 0
+    }
+
+    /// `p` vient d'avoir du travail : il entre dans la file du compte qui
+    /// l'a créé s'il n'y est pas, et ainsi de suite jusqu'à la racine (au
+    /// plus [`MAX_TREE_DEPTH`] nœuds, aucune allocation : champs fixes).
+    ///
+    /// L'arbre du tourniquet est celui des créateurs (`OWNER`), qui ne
+    /// change jamais, et non celui des parents : à la mort d'un parent, ses
+    /// enfants sont rattachés au grand-parent, et un arbre tué d'un coup
+    /// s'aplatirait sous la racine (2 000 clients au lieu d'un). Un
+    /// créateur ne meurt pas avant la fin de ce qu'il a payé (`P_ENDING`)
+    /// et son enregistrement reste tant que son compte tient quelque
+    /// chose : le nœud est toujours là.
+    pub(crate) fn activate(&mut self, p: u64) {
+        let mut p = p;
+        for _ in 0..PATH {
+            if self.kind(p) == KIND_ROOT || self.r(p + P_RQ_QUEUED) != 0 {
+                return;
+            }
+            let owner = self.r(p + OWNER);
+            self.rq_push(owner, p);
+            p = owner;
         }
-        self.reaping_tail = p;
+        debug_assert!(false, "arbre plus profond que MAX_TREE_DEPTH");
+    }
+
+    /// `p` vient de perdre du travail hors d'une unité du tourniquet : sans
+    /// autre, il quitte la file de son créateur, et ainsi de suite.
+    fn deactivate(&mut self, p: u64) {
+        let mut p = p;
+        while self.r(p + P_RQ_QUEUED) != 0 && !self.reap_active(p) {
+            self.rq_remove(p);
+            p = self.r(p + OWNER);
+        }
+    }
+
+    /// `c` en queue de la file de `parent`.
+    fn rq_push(&mut self, parent: u64, c: u64) {
+        let tail = self.r(parent + P_RQ_TAIL);
+        self.w(c + P_REAP_PREV, tail);
+        self.w(c + P_REAP_NEXT, 0);
+        if tail == 0 {
+            self.w(parent + P_RQ_HEAD, c);
+        } else {
+            self.w(tail + P_REAP_NEXT, c);
+        }
+        self.w(parent + P_RQ_TAIL, c);
+        self.w(parent + P_RQ_ACTIVE, self.r(parent + P_RQ_ACTIVE) + 1);
+        self.w(c + P_RQ_QUEUED, 1);
+    }
+
+    /// `c` hors de la file de son créateur, où qu'il y soit.
+    fn rq_remove(&mut self, c: u64) {
+        let parent = self.r(c + OWNER);
+        let (prev, next) = (self.r(c + P_REAP_PREV), self.r(c + P_REAP_NEXT));
+        if prev == 0 {
+            self.w(parent + P_RQ_HEAD, next);
+        } else {
+            self.w(prev + P_REAP_NEXT, next);
+        }
+        if next == 0 {
+            self.w(parent + P_RQ_TAIL, prev);
+        } else {
+            self.w(next + P_REAP_PREV, prev);
+        }
+        self.w(parent + P_RQ_ACTIVE, self.r(parent + P_RQ_ACTIVE) - 1);
+        for field in [P_REAP_PREV, P_REAP_NEXT, P_RQ_QUEUED] {
+            self.w(c + field, 0);
+        }
+    }
+
+    /// Une unité du tourniquet de démontage, pour le processus dont c'est
+    /// le tour (`turn_of`) ; sans tour en cours, [`Kernel::next_turn`] en
+    /// choisit un. Le tour finit avec le travail propre du processus, ou
+    /// s'il attend un fil d'un autre cœur ; [`Kernel::reap`] le borne. Le
+    /// chemin depuis la racine est donc payé une fois par tour, et non par
+    /// unité (à la profondeur 16, il coûtait soixante fois l'unité). Vrai
+    /// si l'unité a avancé.
+    fn tree_step(&mut self, turn_of: &mut u64) -> bool {
+        if *turn_of == 0 {
+            *turn_of = self.next_turn();
+        }
+        let n = *turn_of;
+        if n == 0 {
+            return false;
+        }
+        match self.own_step(n) {
+            Unit::Continues => return true,
+            Unit::Waits => {
+                *turn_of = 0;
+                return false;
+            }
+            Unit::Served if self.own_work(n) => {}
+            Unit::Served => {
+                *turn_of = 0;
+                self.deactivate(n);
+            }
+            Unit::TornDown => {
+                *turn_of = 0;
+                self.deactivate(n);
+                self.maybe_done(n);
+            }
+        }
+        true
+    }
+
+    /// Le processus suivant du tourniquet, chaque nœud de son chemin passé
+    /// en queue de la file de son créateur (0 : aucun). Descente depuis la
+    /// racine : à chaque nœud, lui-même s'il a du travail propre et que sa
+    /// file est vide ou que tous ses enfants actifs ont eu leur tour depuis
+    /// le sien, sinon la tête de sa file. Un nœud à `m` clients actifs
+    /// (enfants actifs et travail propre) donne à chacun au moins un tour
+    /// en `m` passages (note de conception
+    /// `2026-12-24-demontage-equitable.md`).
+    fn next_turn(&mut self) -> u64 {
+        let mut n = self.root;
+        for depth in 1..=PATH {
+            let head = self.r(n + P_RQ_HEAD);
+            let since = self.r(n + P_RQ_SINCE);
+            if self.own_work(n) && (head == 0 || since >= self.r(n + P_RQ_ACTIVE) || depth == PATH)
+            {
+                self.w(n + P_RQ_SINCE, 0);
+                return n;
+            }
+            if head == 0 {
+                break;
+            }
+            self.w(n + P_RQ_SINCE, since + 1);
+            if self.r(n + P_RQ_TAIL) != head {
+                self.rq_remove(head);
+                self.rq_push(n, head);
+            }
+            n = head;
+        }
+        // Ni travail propre ni enfant : impossible pour un nœud atteint par
+        // la descente ; au-delà de la profondeur maximale, impossible aussi
+        // (création bornée).
+        debug_assert!(false, "descente sans travail");
+        0
+    }
+
+    /// Une unité du travail propre de `n` : son démontage d'abord, une de
+    /// ses mémoires mortes si le démontage attend un autre cœur ou est
+    /// fini.
+    fn own_step(&mut self, n: u64) -> Unit {
+        if self.tearing_down(n) {
+            if self.teardown(n, 1) != 0 {
+                return match self.r(n + P_REAP_PHASE) {
+                    PHASE_DONE => Unit::TornDown,
+                    _ => Unit::Continues,
+                };
+            }
+            if self.r(n + P_MEM_DYING) == 0 && self.r(n + P_KILL_CURSOR) == 0 {
+                return Unit::Waits;
+            }
+        }
+        // Tué après sa mort : un de ceux qu'il a créés à la fois.
+        let c = self.r(n + P_KILL_CURSOR);
+        if c != 0 {
+            self.w(n + P_KILL_CURSOR, self.r(c + P_CREATED_NEXT));
+            self.kill_tree(c);
+            return Unit::Served;
+        }
+        let mem = self.r(n + P_MEM_DYING);
+        // Suivant lu avant le pas, qui rend l'enregistrement à la fin ; un
+        // pas ne fait mourir aucune autre mémoire.
+        let next = self.r(mem + M_DYING_NEXT);
+        if self.memory_death_step(mem) {
+            self.w(n + P_MEM_DYING, next);
+            if next == 0 {
+                debug_assert_eq!(self.r(n + P_MEM_DYING_TAIL), mem);
+                self.w(n + P_MEM_DYING_TAIL, 0);
+            }
+        }
+        Unit::Served
     }
 
     /// `p` et, par son démontage, tout son sous-arbre meurent tués (déjà
     /// mourant, il tue encore ses enfants s'il ne les a pas rattachés).
+    /// Déjà mourant ou mort (0.36.0, constat B3 de l'audit) : ceux qu'il a
+    /// créés et qui lui survivent, rattachés à son parent, meurent aussi,
+    /// un par unité de son travail propre.
     fn kill_tree(&mut self, p: u64) {
         if self.kind(p) == KIND_ROOT {
             return;
+        }
+        if self.state(p) >= PROCESS_DYING && self.r(p + P_KILL_CURSOR) == 0 {
+            let first = self.r(p + P_CREATED);
+            if first != 0 {
+                self.w(p + P_KILL_CURSOR, first);
+                self.activate(p);
+            }
         }
         self.w(p + P_KILL_TREE, 1);
         self.start_dying(p, CAUSE_KILLED, EXIT_KILLED);
@@ -192,7 +406,9 @@ impl<M: Machine> Kernel<M> {
     /// leur libération), processus mourants (un pas de leur démontage),
     /// objets détruits (une poignée révoquée) et `Endpoint` sans détenteur
     /// de `RECEIVE` (un appelant congédié), chacune servie dans l'ordre
-    /// d'arrivée ; vrai s'il en reste qu'un cœur peut avancer.
+    /// d'arrivée ; vrai s'il en reste qu'un cœur peut avancer. Le processus
+    /// choisi garde son tour jusqu'à la fin de l'appel ou de son travail :
+    /// au plus `budget` unités ([`REAP_STEP`] pour le noyau).
     ///
     /// Faux si tout ce qui reste attend un fil qui tourne sur un autre cœur
     /// (0.17.3) : le cœur sans fil peut se reposer, son cœur fini le fil
@@ -203,79 +419,47 @@ impl<M: Machine> Kernel<M> {
     pub fn reap(&mut self, cpu: usize, budget: u64) -> bool {
         let mut left = budget;
         let mut progressed = false;
+        // Processus dont c'est le tour (0 : aucun). Le tour ne passe pas
+        // d'un appel à l'autre : entre deux, le processus peut disparaître.
+        let mut turn_of = 0;
         while left > 0 {
-            let (mem, p, obj) = (self.dying, self.reaping, self.revoking);
+            let obj = self.revoking;
             let present = [
-                mem != 0,
-                p != 0,
+                turn_of != 0 || self.reap_active(self.root),
                 obj != 0,
                 self.closing != 0,
                 self.orphaning != 0,
             ];
             let turn = usize::from(self.reap_turn);
-            let Some(kind) = (0..5).map(|i| (turn + i) % 5).find(|&k| present[k]) else {
+            let Some(kind) = (0..4).map(|i| (turn + i) % 4).find(|&k| present[k]) else {
                 break;
             };
-            self.reap_turn = ((kind + 1) % 5) as u8;
+            self.reap_turn = ((kind + 1) % 4) as u8;
             left -= 1;
-            // Tout pas avance, sauf le démontage qui attend un autre cœur.
-            progressed |= kind != 1;
-            if kind == 4 {
-                self.orphan_step(cpu);
-                continue;
-            }
-            if kind == 3 {
-                self.close_step(cpu);
-                continue;
-            }
-            if kind == 2 {
-                // Suivant lu avant le pas : la fin de la révocation remet le
-                // lien à zéro (et peut le reprendre pour la liste d'attente).
-                let next = self.r(obj + PENDING);
-                if self.revoke_step(obj, 1) {
-                    self.revoking = next;
-                    if next == 0 {
-                        debug_assert_eq!(self.revoking_tail, obj);
-                        self.revoking_tail = 0;
-                    }
-                }
-                continue;
-            }
             if kind == 0 {
-                // Suivant lu avant le pas, qui rend l'enregistrement à la
-                // fin ; un pas ne fait mourir aucune autre mémoire.
-                let next = self.r(mem + M_DYING_NEXT);
-                if self.memory_death_step(mem) {
-                    self.dying = next;
-                    if next == 0 {
-                        debug_assert_eq!(self.dying_tail, mem);
-                        self.dying_tail = 0;
-                    }
-                }
-                continue;
-            }
-            if self.teardown(p, 1) == 0 {
-                // Un fil de `p` tourne ailleurs : `p` passe en queue de la
-                // liste, les autres travaux avancent pendant que son cœur
-                // le finit.
-                let next = self.r(p + P_REAP_NEXT);
-                if next != 0 {
-                    self.reaping = next;
-                    self.w(p + P_REAP_NEXT, 0);
-                    self.w(self.reaping_tail + P_REAP_NEXT, p);
-                    self.reaping_tail = p;
-                }
+                // Tout pas avance, sauf le démontage qui attend un autre
+                // cœur.
+                progressed |= self.tree_step(&mut turn_of);
                 continue;
             }
             progressed = true;
-            if self.r(p + P_REAP_PHASE) == PHASE_DONE {
-                let next = self.r(p + P_REAP_NEXT);
-                self.reaping = next;
+            if kind == 3 {
+                self.orphan_step(cpu);
+                continue;
+            }
+            if kind == 2 {
+                self.close_step(cpu);
+                continue;
+            }
+            // Suivant lu avant le pas : la fin de la révocation remet le
+            // lien à zéro (et peut le reprendre pour la liste d'attente).
+            let next = self.r(obj + PENDING);
+            if self.revoke_step(obj, 1) {
+                self.revoking = next;
                 if next == 0 {
-                    self.reaping_tail = 0;
+                    debug_assert_eq!(self.revoking_tail, obj);
+                    self.revoking_tail = 0;
                 }
-                self.w(p + P_REAP_NEXT, 0);
-                self.maybe_done(p);
             }
         }
         if left < budget {
@@ -289,8 +473,7 @@ impl<M: Machine> Kernel<M> {
     /// n'est pas vide : mémoires mortes, processus mourants, objets
     /// détruits, `Endpoint` à congédier ou orphelines à annoncer.
     pub(crate) fn reap_pending(&self) -> bool {
-        self.reaping != 0
-            || self.dying != 0
+        self.reap_active(self.root)
             || self.revoking != 0
             || self.closing != 0
             || self.orphaning != 0
@@ -499,6 +682,8 @@ impl<M: Machine> Kernel<M> {
         if self.r(p + P_KILL_TREE) != 0 {
             self.kill_tree(c);
         }
+        // Le tourniquet de démontage suit les créateurs, pas les parents :
+        // `c` reste dans la file de `p` (0.36.0).
         self.unlink_child(c);
         let parent = self.r(p + P_PARENT);
         if parent != 0 {
@@ -737,7 +922,9 @@ impl<M: Machine> Kernel<M> {
     /// tue les leurs : travail constant par appel, la descente dans le
     /// sous-arbre se fait par la liste de travail, une unité par enfant.
     /// Un appelant qui se tue lui-même ne reprend pas ; un descendant de
-    /// `proc` meurt quand le démontage l'atteint.
+    /// `proc` meurt quand le démontage l'atteint. `proc` déjà mort
+    /// (0.36.0) : la descendance qui lui a survécu meurt, et la réserve
+    /// qu'elle tenait revient à son créateur.
     pub fn sys_process_kill(&mut self, caller: &ProcessRef, proc: u64) -> Result<(), Error> {
         let caller = self.live(caller)?;
         let top = self
@@ -791,6 +978,39 @@ impl<M: Machine> Kernel<M> {
         self.w(p + P_ALL_PREV, 0);
         self.w(p + P_ALL_NEXT, 0);
         self.process_count -= 1;
+        self.unlink_created(p);
+    }
+
+    /// `p`, neuf, entre dans la liste de ceux que son créateur a créés.
+    pub(crate) fn link_created(&mut self, p: u64) {
+        let owner = self.r(p + OWNER);
+        let first = self.r(owner + P_CREATED);
+        self.w(p + P_CREATED_NEXT, first);
+        if first != 0 {
+            self.w(first + P_CREATED_PREV, p);
+        }
+        self.w(owner + P_CREATED, p);
+    }
+
+    /// `p`, dont l'enregistrement est rendu, en sort ; le parcours d'un
+    /// `process_kill` tardif passe au suivant.
+    fn unlink_created(&mut self, p: u64) {
+        let owner = self.r(p + OWNER);
+        let (prev, next) = (self.r(p + P_CREATED_PREV), self.r(p + P_CREATED_NEXT));
+        if self.r(owner + P_KILL_CURSOR) == p {
+            self.w(owner + P_KILL_CURSOR, next);
+            if next == 0 {
+                self.deactivate(owner);
+            }
+        }
+        if prev == 0 {
+            self.w(owner + P_CREATED, next);
+        } else {
+            self.w(prev + P_CREATED_NEXT, next);
+        }
+        if next != 0 {
+            self.w(next + P_CREATED_PREV, prev);
+        }
     }
 
     /// Premier processus de la liste (tests).

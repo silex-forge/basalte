@@ -108,12 +108,18 @@ impl<M: Machine> Kernel<M> {
     /// retour ; au plus [`DESTROY_STEP`] vidées par l'appel, le reste par
     /// la liste de travail du démontage) ; un processus est tué. Ce que le
     /// noyau tient encore (projections, dérivées) garde l'objet en vie.
+    /// Un objet que le noyau a posé au démarrage (racines, heure, arrêt)
+    /// est refusé (`AccessDenied`, 0.36.0) : `MANAGE` y est le droit de
+    /// s'en servir, et sa destruction en priverait tous les autres
+    /// jusqu'au redémarrage.
     ///
     /// [`DESTROY_STEP`]: crate::DESTROY_STEP
     pub fn sys_object_destroy(&mut self, caller: &ProcessRef, h: u64) -> Result<(), Error> {
+        // Un battement déjà servi peut laisser la liste d'attente garnie.
+        self.drain();
         let caller = self.live(caller)?;
         let cap = self.find(caller, h)?;
-        if !cap.rights.contains(Rights::MANAGE) {
+        if !cap.rights.contains(Rights::MANAGE) || self.flags(cap.object) & FLAG_INSTALLED != 0 {
             return Err(Error::AccessDenied);
         }
         self.revoke(cap.object);
@@ -197,6 +203,12 @@ impl<M: Machine> Kernel<M> {
         if quota < self.min_process_quota() {
             return Err(Error::QuotaExceeded);
         }
+        // Arbre borné en profondeur (0.36.0) : le tourniquet de démontage
+        // le descend à chaque tour (au plus 64 unités).
+        let depth = self.r(caller + P_DEPTH) + 1;
+        if depth > crate::MAX_TREE_DEPTH {
+            return Err(Error::QuotaExceeded);
+        }
         let mut a = self.account_of(caller);
         a.reserve_child(quota)?;
         self.set_account(caller, a);
@@ -210,6 +222,8 @@ impl<M: Machine> Kernel<M> {
             }
         };
         self.w(child + P_LIMIT, quota);
+        self.w(child + P_DEPTH, depth);
+        self.link_created(child);
         self.w(child + P_KILL_TREE, u64::from(supervisor));
         // Le groupe de budget du créateur (N13).
         self.w(child + P_GROUP, self.r(caller + P_GROUP));

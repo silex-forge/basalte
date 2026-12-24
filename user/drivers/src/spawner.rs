@@ -14,9 +14,10 @@ use basalte_bootimg::Image;
 use basalte_sys::spawn::{Child, Command, Grant, Loader, Mount, Mounts};
 use basalte_sys::start::{Cap, start_block};
 use basalte_sys::{
-    ACCESS_READ, CAUSE_EXITED, CAUSE_FAULT, INIT_SELF, MAX_MAP_PAGES, PROCESS_DEAD, Rights,
-    clock_now, cycle_counter, debug_write, handle_close, handle_info, memory_map,
-    notification_create, process_exit, process_fault, process_id, process_status, wait,
+    ACCESS_READ, CAUSE_EXITED, CAUSE_FAULT, CAUSE_KILLED, INIT_SELF, MAX_MAP_PAGES, PROCESS_DEAD,
+    Rights, clock_now, cycle_counter, debug_write, handle_close, handle_info, memory_map,
+    notification_create, process_exit, process_fault, process_id, process_kill, process_status,
+    wait,
 };
 
 #[used]
@@ -266,7 +267,35 @@ extern "C" fn basalte_main(word: u64) -> ! {
     close(child);
     say(&[b"spawner: its log given to a child (log+give), namespace passed\n"]);
 
-    // 6. Le quota des enfants revient au lanceur (démontage par pas).
+    // 6. Un enfant tué pendant que le noyau écrit sa ligne, verrou rendu
+    // (0.36.0, constat B5) : sur plusieurs cœurs, l'arrêt tombe au milieu de
+    // la ligne. L'enfant ne reprend jamais.
+    let grants = [
+        Grant {
+            name: "log",
+            handle: log,
+            rights: u64::from(Rights::WRITE.bits()),
+        },
+        note[0],
+    ];
+    for _ in 0..4 {
+        let child = loader
+            .spawn(&command(&["spawned", "talk"], &grants))
+            .unwrap_or_else(|why| fail(why));
+        let deadline = clock_now(0).unwrap_or(0) + 2 * SECOND;
+        check(
+            wait(notif, deadline) == Ok(NOTED),
+            b"no note from the talker",
+        );
+        check(process_kill(child.process).is_ok(), b"kill");
+        wait_end(notif);
+        let s = process_status(child.process).unwrap_or_else(|_| fail(b"status"));
+        check(s.state >> 8 & 0xFF == CAUSE_KILLED, b"talker not killed");
+        close(child);
+    }
+    say(&[b"spawner: children killed while their line was written\n"]);
+
+    // 7. Le quota des enfants revient au lanceur (démontage par pas).
     let deadline = clock_now(0).unwrap_or(0) + 2 * SECOND;
     loop {
         let now = process_status(ME).unwrap_or_else(|_| fail(b"own status"));

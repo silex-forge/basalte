@@ -29,6 +29,10 @@ use crate::{cpu, println};
 const CR0_MP: u64 = 1 << 1;
 const CR0_EM: u64 = 1 << 2;
 const CR0_TS: u64 = 1 << 3;
+const CR0_NE: u64 = 1 << 5;
+const CR0_WP: u64 = 1 << 16;
+/// `EFER.NXE` : `CR0.WP` pour l'écriture, lui pour l'exécution.
+const EFER_NXE: u64 = 1 << 11;
 /// `EFER.AUTOIBRS` (bit 21, AMD ; Linux, `msr-index.h`).
 const EFER_AUTOIBRS: u64 = 1 << 21;
 const MSR_EFER: u32 = 0xC000_0080;
@@ -90,6 +94,8 @@ pub struct Cpu {
     pub umip: bool,
     /// `RDRAND` annoncé (`CPUID.01H:ECX` bit 30).
     pub rdrand: bool,
+    /// `RDSEED` annoncé (`CPUID.(7,0):EBX` bit 18).
+    pub rdseed: bool,
     /// `XSAVEOPT` annoncé (`CPUID.(0DH,1):EAX` bit 0).
     pub xsaveopt: bool,
     /// Mode des tables du noyau.
@@ -225,9 +231,20 @@ pub fn init(slot: usize) {
     }
     // `CR0.EM` = 0, `CR0.MP` = 1, `CR0.TS` = 0 : x87 et SSE exécutés,
     // jamais de `#NM` (pas de sauvegarde paresseuse, CVE-2018-3665).
-    // SAFETY: seuls `MP`, `EM`, `TS` changent ; pagination et protection
-    // intactes.
-    unsafe { cpu::write_cr0((cpu::cr0() | CR0_MP) & !(CR0_EM | CR0_TS)) };
+    // `CR0.WP` = 1 et `CR0.NE` = 1 quoi qu'ait laissé le chargeur (0.36.0,
+    // constat A-3 de l'audit) : les pages scellées, la GDT et les
+    // paramètres d'entrée le sont aussi pour le noyau.
+    // SAFETY: seuls `MP`, `EM`, `TS`, `NE`, `WP` changent ; pagination
+    // intacte, et le noyau n'écrit jamais dans ses pages en lecture seule.
+    unsafe { cpu::write_cr0((cpu::cr0() | CR0_MP | CR0_NE | CR0_WP) & !(CR0_EM | CR0_TS)) };
+    // SAFETY: `EFER` existe sur tout processeur 64 bits.
+    let efer = unsafe { cpu::rdmsr(MSR_EFER) };
+    // Baissé pour de bon, il ferait fauter la première page à bit `NX` avant
+    // cette ligne : l'essai ne baisse que la valeur lue.
+    let efer = efer & !(u64::from(cfg!(feature = "selftest-no-nxe")) * EFER_NXE);
+    if efer & EFER_NXE == 0 {
+        panic!("cpu: EFER.NXE is off, no page is non-executable");
+    }
     let xcr0 = xcr0(&features);
     // SAFETY: `CR4.OSXSAVE` levé ci-dessus ; x87 et SSE existent sur tout
     // processeur à XSAVE, AVX seulement s'il est annoncé (`xcr0`).
@@ -245,6 +262,7 @@ pub fn init(slot: usize) {
         xsave_size,
         umip: features.umip,
         rdrand: features.rdrand,
+        rdseed: features.rdseed,
         xsaveopt: features.xsaveopt,
         kpti,
         spec,

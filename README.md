@@ -22,7 +22,7 @@ bureau, réseau) sont décrites dans le dépôt Silex, `docs/design/`. Le
 système démarré reste nommé Silex : menu de démarrage, dossier `\silex\`
 de la partition EFI, bannière du noyau sur le port série.
 
-**État : 0.35.0 — supervision, premiers pilotes, fils sur tous les cœurs, image partagée en lecture seule, DMA confiné par l'IOMMU, blocs DMA à la demande, heure murale réglable, interruptions remappées, pages épinglées, zones de l'affichage dérivables.** Le noyau démarre sous UEFI,
+**État : 0.36.0 — supervision, premiers pilotes, fils sur tous les cœurs, image partagée en lecture seule, DMA confiné par l'IOMMU, blocs DMA à la demande, heure murale réglable, interruptions remappées, pages épinglées, zones de l'affichage dérivables.** Le noyau démarre sous UEFI,
 isole les processus, borne leurs ressources et livre messages, capacités
 et interruptions. Le premier processus, `init`, lit un manifeste compilé,
 lance les services et les surveille. Un service peut tomber puis repartir
@@ -345,8 +345,8 @@ la limite demeure.
   et `stats-smp4`.
 - **DMA confiné par l'IOMMU** (0.18.0, demande W1 du pilote Wi-Fi) : avec
   une unité Intel (VT-d) décrite par la DMAR, le noyau met la traduction
-  en marche ; un périphérique n'atteint plus que l'arène DMA et les plages
-  réservées du micrologiciel, puis, sa fonction confinée par
+  en marche ; un périphérique n'atteint plus que les plages réservées du
+  micrologiciel, puis, sa fonction confinée par
   `memory_attach(mémoire DMA, page de configuration)`, que les mémoires
   que son pilote lui attache. Tout autre accès est refusé, écrit au
   journal (`iommu: blocked write by 00:03.0 at 0x…`), et le système
@@ -434,6 +434,10 @@ la limite demeure.
   pile de 2 Mio), et deux fils peuvent partager un cache (même tranche ou
   collision du hachage ; mesuré par `heap-tight`) ; page des
   futex prise à la création du deuxième fil (`docs/design/2026-12-24-tas-a-caches.md`).
+- **Audit du noyau** (0.36.0) : trois constats moyens et dix-sept mineurs,
+  suites et limites dans `docs/audit/2026-12-24-noyau.md`. Démontage
+  équitable entre créateurs, vecteur inondé fermé seul, une plage de
+  l'arène DMA tenue par un seul pilote, sceau réservé à qui peut écrire.
 - **Audit de sécurité de l'ABI** (0.28.0) : chaque appel relu argument
   par argument, et les chemins DMA et IOMMU ; rapport dans
   `docs/audit/2026-12-19-abi.md`. Corrigés, chacun avec un test qui
@@ -463,7 +467,8 @@ la limite demeure.
   cache des entrées invalidé) ; sinon le message compatible porte son
   identifiant APIC. Ce cœur reçoit le vecteur, le sert et l'étrangle
   (étranglement par cœur, relâché par son propre battement) ; reçu
-  ailleurs, il est compté parasite et clos. `system_stats` compte les
+  ailleurs, il est compté parasite et clos, puis étranglé là au-delà de
+  huit par battement (0.36.0). `system_stats` compte les
   interruptions de périphérique par cœur. Le vecteur rendu revient au
   cœur 0. Scénarios `iommu-smp4` et `iommu-none-smp4` : un MSI d'`edu`
   dirigé vers chacun des 4 cœurs, reçu par lui seul.
@@ -487,7 +492,7 @@ la limite demeure.
 - **Vérification automatique** : `cargo xtask check` enchaîne formatage,
   clippy, tests sur l'hôte, vérification du manuel, construction des
   crates de l'exécution comme dépendances de `std`, Miri et
-  124 scénarios QEMU qui démarrent réellement le noyau et lisent sa sortie
+  129 scénarios QEMU qui démarrent réellement le noyau et lisent sa sortie
   série ; quelques-uns capturent aussi l'écran et le relisent avec la
   police du noyau. Le chargeur Galet est épinglé par `galet.rev` (0.4.6).
 - **Tampon d'écran en mémoire réservée** (0.7.12) : sur du matériel
@@ -571,7 +576,7 @@ boot: mapping memory
 boot: memory map: 119 entries, 6 RAM ranges (limit 256)
 boot: measuring the clock
 boot: leaving the firmware, starting the kernel
-silex 0.35.0
+silex 0.36.0
 kernel: development (debug system calls present)
 start: handoff marks: 7 of 7 visible
 screen: 1280x800, 106 columns by 50 rows, kernel lines until a service maps it (buffer at 0x80000000)

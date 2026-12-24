@@ -1935,3 +1935,29 @@ fn the_facs_of_the_fadt_is_found_by_either_field() {
     // Aucun des deux : pas de FACS.
     assert_eq!(facs_of(&vec![0u8; 244 - 36]), None);
 }
+
+/// B6 de l'audit (0.36.0) : les ports PM1 et SMI sont connus, donc à
+/// réserver, même quand la machine ne s'éteint pas par eux.
+#[test]
+fn the_power_ports_are_known_without_a_usable_s5() {
+    let ports = |fadt| {
+        walk(&mut power_machine(fadt, &[0x5B; 40]), RSDP_ADDR)
+            .unwrap()
+            .control_ports
+    };
+    let all = crate::power::ControlPorts {
+        pm1a: Some(0x604),
+        pm1b: Some(0x704),
+        smi: Some(0xB2),
+    };
+    let dsdt = DSDT_ADDR as u32;
+    assert_eq!(ports(power_fadt(dsdt, (0xB2, 2), 0x604, 0x704, 0)), all);
+    // ACPI réduit au matériel, DSDT absente.
+    assert_eq!(ports(power_fadt(0, (0xB2, 2), 0x604, 0x704, 1 << 20)), all);
+    // Un champ hors des ports n'efface pas les autres.
+    let odd = ports(power_fadt(dsdt, (0xB2, 2), 0x1_0000, 0, 0));
+    assert_eq!((odd.pm1a, odd.pm1b, odd.smi), (None, None, Some(0xB2)));
+    // Sans FADT utilisable : aucun.
+    let none = walk(&mut machine(), RSDP_ADDR).unwrap().control_ports;
+    assert_eq!(none, Default::default());
+}

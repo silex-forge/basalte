@@ -264,6 +264,34 @@ pub const MIRI_ALONE: &[MiriAlone] = &[
         test: "tests::unmap_cuts_at_its_stop_not_at_the_end_of_the_range",
         label: "unmap",
     },
+    // Les cinq plus longs de `miri-cap` en 0.36.0 : 740, 707, 565, 522 et
+    // 425 s des 8 572 s mesurées essai par essai ; la CI coupe une étape à
+    // 90 min.
+    MiriAlone {
+        dir: "cap",
+        test: "tests::audit::random_trees_and_deaths_lose_no_one_and_keep_the_bound",
+        label: "trees",
+    },
+    MiriAlone {
+        dir: "cap",
+        test: "tests::unmapping_a_whole_lazy_mapping_gives_every_table_back",
+        label: "lazy-unmap",
+    },
+    MiriAlone {
+        dir: "cap",
+        test: "tests::a_lazy_mapping_writes_no_entry_until_a_fault_takes_its_page",
+        label: "lazy-fault",
+    },
+    MiriAlone {
+        dir: "cap",
+        test: "tests::audit::recreating_faster_than_teardown_stops_at_the_parents_limit",
+        label: "recreate",
+    },
+    MiriAlone {
+        dir: "cap",
+        test: "tests::review17::c1_every_holder_combination_keeps_the_endpoint_until_the_caller_leaves",
+        label: "holders",
+    },
 ];
 
 /// Étapes Miri : une par paquet, `miri-<dossier>` (`basalte-` ôté), chacune

@@ -2,10 +2,11 @@
 //!
 //! Le noyau lit la DMAR, projette les registres de chaque unité, puis
 //! active la traduction sur ses propres tables. Toute fonction PCI voit
-//! d'abord le domaine commun : l'arène DMA et les plages réservées (RMRR)
-//! de la DMAR, à l'identique (adresse vue par le périphérique = adresse
-//! physique), rien d'autre de la mémoire vive. `memory_attach` confine
-//! ensuite une fonction dans son propre domaine, où n'entrent que les
+//! d'abord le domaine commun : les plages réservées (RMRR) de la DMAR, à
+//! l'identique (adresse vue par le périphérique = adresse physique), rien
+//! d'autre de la mémoire vive, pas même l'arène DMA (0.36.0, constat D-2 de
+//! l'audit : une carte jamais attachée lisait les tampons d'arène de tous
+//! les pilotes). `memory_attach` confine ensuite une fonction dans son propre domaine, où n'entrent que les
 //! mémoires DMA qu'on y attache et les plages réservées qui la nomment ;
 //! la fin d'une mémoire attachée la retire du domaine, TLB de l'unité
 //! invalidée avant que ses pages ne resservent. Tout autre accès est
@@ -18,8 +19,8 @@
 //!
 //! Remappage des interruptions (0.21.0) : si chaque unité le prend en
 //! charge (file d'invalidation comprise), le noyau pose une table d'une
-//! page, une entrée par vecteur de périphérique (33 à 239), toutes vers le
-//! cœur 0, et refuse le format compatible. Un message MSI désigne alors
+//! page, où un vecteur de périphérique (33 à 239) n'a d'entrée que de sa
+//! création à sa fin (0.36.0), et refuse le format compatible. Un message MSI désigne alors
 //! l'entrée de son vecteur (`interrupt_msi_message`), une broche d'IOAPIC
 //! aussi ; tout autre message (vecteur 240 à 255, entrée absente, format
 //! compatible) est refusé par l'unité et écrit au journal. Toutes les
@@ -31,14 +32,14 @@
 //! vecteur hors de la réserve) ; tables d'un domaine jamais rendues (une
 //! fonction garde son domaine, tables comprises, jusqu'à l'arrêt).
 
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use basalte_abi::Error;
 use basalte_acpi::AcpiTables;
 use basalte_acpi::dmar::{Dmar, MAX_UNITS};
 use basalte_arch::PAGE_SIZE;
 use basalte_boot_info::PHYS_OFFSET;
-use basalte_cap::{FrameSource, PhysMem};
+use basalte_cap::{DmaBatch, FrameSource, PhysMem};
 use basalte_iommu::ir::{self, Queue};
 use basalte_iommu::{self as vtd, Capabilities, Fault, MapError, Registers, Stuck, Tables};
 use basalte_paging::{PageFlags, PhysAddr, VirtAddr};
@@ -273,8 +274,8 @@ pub fn register_pages(acpi: &AcpiTables) -> impl Iterator<Item = (u64, u64)> + C
     units.iter().map(|u| (u.registers, u.registers + PAGE_SIZE))
 }
 
-/// Lit la DMAR, construit le domaine commun (`arena` : l'arène DMA, s'il
-/// y en a une) et active la traduction ; écrit au journal ce qui est fait
+/// Lit la DMAR, construit le domaine commun et active la traduction, si
+/// chaque unité atteint l'arène DMA (`arena`, s'il y en a une) ; écrit au journal ce qui est fait
 /// ou pourquoi rien ne l'est.
 pub fn init(acpi: &AcpiTables, arena: Option<(u64, u64)>) {
     // La fenêtre ECAM du segment 0 sert `memory_attach` même sans IOMMU
@@ -313,6 +314,12 @@ pub fn init(acpi: &AcpiTables, arena: Option<(u64, u64)>) {
         vmm::map(virt, PhysAddr::new(u.registers), REGISTER_FLAGS)
             .unwrap_or_else(|e| panic!("iommu: cannot map {:#x}: {e}", u.registers));
         let caps = Capabilities::read(&mut Mapped { va });
+        // Registres de faute annoncés près de 16 Kio plus loin (D-6).
+        #[cfg(feature = "selftest-adverse")]
+        let caps = Capabilities {
+            cap: caps.cap | 0x3FF << 24,
+            ..caps
+        };
         state.units[i] = Some(Unit {
             va,
             caps,
@@ -321,6 +328,11 @@ pub fn init(acpi: &AcpiTables, arena: Option<(u64, u64)>) {
         });
     }
     let caps = || state.units.iter().flatten().map(|u| u.caps);
+    // Une seule page de registres est projetée, et retirée de la racine des
+    // périphériques, par unité (0.36.0, constat D-6 de l'audit).
+    if !caps().all(|c| c.registers_fit(PAGE_SIZE)) {
+        return println!("iommu: none, a unit's registers span pages, DMA not confined");
+    }
     let Some(levels) = vtd::common_levels(caps()) else {
         return println!("iommu: none, no table depth common to every unit, DMA not confined");
     };
@@ -340,12 +352,8 @@ pub fn init(acpi: &AcpiTables, arena: Option<(u64, u64)>) {
     let frame = |t: &mut KernelTables| t.alloc_frame().expect("iommu: no frame for a table");
     let common = frame(t);
     let mut ranges = 0;
-    for (start, end) in arena
-        .map(|(start, pages)| (start, start + pages * PAGE_SIZE))
-        .into_iter()
-        .chain(reserved.clone().map(|r| (r.start, r.end)))
-    {
-        map_range(t, common, levels, (start, end), true).expect("iommu: common domain");
+    for r in reserved.clone() {
+        map_range(t, common, levels, (r.start, r.end), true).expect("iommu: common domain");
         ranges += 1;
     }
     let contexts = frame(t);
@@ -379,14 +387,9 @@ pub fn init(acpi: &AcpiTables, arena: Option<(u64, u64)>) {
     if on > 0 {
         ACTIVE.store(true, Ordering::Release);
         println!(
-            "iommu: {on} unit{}, translation on ({levels} levels), common domain: DMA arena and {} reserved range{}",
+            "iommu: {on} unit{}, translation on ({levels} levels), common domain: {ranges} reserved range{}",
             if on > 1 { "s" } else { "" },
-            ranges - usize::from(arena.is_some()),
-            if ranges - usize::from(arena.is_some()) == 1 {
-                ""
-            } else {
-                "s"
-            },
+            if ranges == 1 { "" } else { "s" },
         );
         match remapping {
             Ok(()) => println!(
@@ -399,9 +402,8 @@ pub fn init(acpi: &AcpiTables, arena: Option<(u64, u64)>) {
 
 /// Met en marche la file d'invalidation puis le remappage des
 /// interruptions de chaque unité, si toutes le peuvent : table d'une page,
-/// une entrée par vecteur de la réserve des périphériques, vers le cœur 0
-/// (front ; une broche de niveau change la sienne). Sinon rien, et la
-/// raison.
+/// une place par vecteur de la réserve des périphériques, vide tant que le
+/// vecteur n'est pas attribué. Sinon rien, et la raison.
 fn remap_interrupts(state: &mut State) -> Result<(), &'static str> {
     let units = || state.units.iter().flatten();
     if units().any(|u| !u.on) {
@@ -414,11 +416,9 @@ fn remap_interrupts(state: &mut State) -> Result<(), &'static str> {
         u8::try_from(crate::apic::local_id()).map_err(|_| "APIC identifier beyond 255")?;
     let t = &mut KernelTables;
     let frame = |t: &mut KernelTables| t.alloc_frame().expect("iommu: no frame for interrupts");
+    // Toute entrée absente : celle d'un vecteur n'est posée qu'à sa
+    // création (0.36.0, constat C1 de l'audit).
     let table = frame(t);
-    for vector in FIRST_FREE_VECTOR..=LAST_MSI_VECTOR {
-        let (low, high) = ir::entry(vector, destination, false);
-        write_entry(t, table + u64::from(vector) * 16, low, high);
-    }
     for unit in state.units.iter_mut().flatten() {
         let mut queue = Queue::new(frame(t), frame(t));
         let regs = &mut Mapped { va: unit.va };
@@ -431,6 +431,34 @@ fn remap_interrupts(state: &mut State) -> Result<(), &'static str> {
     state.destination = destination;
     REMAPPED.store(true, Ordering::Release);
     Ok(())
+}
+
+/// Trames que le noyau peut encore prendre hors de tout compte : une table
+/// de contextes par bus, gardée (0.36.0, constat D-4 de l'audit).
+pub fn uncharged_frames() -> u64 {
+    if ACTIVE.load(Ordering::Acquire) {
+        256
+    } else {
+        0
+    }
+}
+
+/// Scénario `quota-exhaust-iommu` (constat D-4) : quota épuisé, une table
+/// des contextes pour chacun des 256 bus, comme si une carte y était
+/// attachée. Rend les trames prises ; panique si l'allocateur manque.
+#[cfg(feature = "selftest-quota")]
+pub fn take_every_bus() -> u64 {
+    if !ACTIVE.load(Ordering::Acquire) {
+        return 0;
+    }
+    let before = crate::frames::counts().0;
+    let mut state = STATE.lock();
+    for bus in 0..256 {
+        if !state.own_contexts(bus) {
+            panic!("quota: no frame left for the contexts of bus {bus}");
+        }
+    }
+    before - crate::frames::counts().0
 }
 
 /// Vrai si les interruptions des périphériques passent par la table du
@@ -454,16 +482,91 @@ pub fn direct(vector: u8, destination: u8) {
     write_route(vector, Some(destination), false);
 }
 
+/// L'entrée de `vector`, rendu à la réserve, est absente (0.36.0, C1) : un
+/// périphérique qui garde son message n'interrompt plus personne. L'unité
+/// le refuse sans relever de faute : la carte d'un pilote mort remplirait
+/// le journal, une ligne par message.
+pub fn withdraw(vector: u8) {
+    if has_entry(vector) {
+        let mut state = STATE.lock();
+        SILENCED[usize::from(vector / 64)].fetch_and(!(1 << (vector % 64)), Ordering::AcqRel);
+        change_entry(&mut state, vector, |_, _| ir::WITHDRAWN);
+    }
+}
+
+/// Vecteurs dont l'entrée est tue ([`silence`]), un bit chacun. Écrit sous
+/// le verrou `STATE`, avec l'entrée ; lu sans lui.
+static SILENCED: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+
+/// Vecteurs tus, un bit chacun.
+pub fn silenced() -> [u64; 4] {
+    SILENCED.each_ref().map(|w| w.load(Ordering::Acquire))
+}
+
+/// L'entrée de `vector` ne livre plus (0.36.0, C1) : sa source se tait à
+/// l'unité, sans retenir aucun autre vecteur ni relever une faute par
+/// message perdu. Appelé par le gestionnaire d'interruption : `STATE`
+/// masque les interruptions du cœur qui le tient. Faux sans remappage ou
+/// sans entrée présente : rien n'est fait.
+pub fn silence(vector: u8) -> bool {
+    has_entry(vector) && {
+        let mut state = STATE.lock();
+        let present = entry_of(&state, vector) & 1 != 0;
+        if present {
+            SILENCED[usize::from(vector / 64)].fetch_or(1 << (vector % 64), Ordering::AcqRel);
+            change_entry(&mut state, vector, |low, high| {
+                (ir::silenced(low, true), high)
+            });
+        }
+        present
+    }
+}
+
+/// L'entrée de `vector` livre de nouveau. Vrai si elle était tue : un
+/// message a pu se perdre entre-temps.
+pub fn unsilence(vector: u8) -> bool {
+    let (word, bit) = (&SILENCED[usize::from(vector / 64)], 1 << (vector % 64));
+    word.load(Ordering::Acquire) & bit != 0 && {
+        let mut state = STATE.lock();
+        let was = word.fetch_and(!bit, Ordering::AcqRel) & bit != 0;
+        if was {
+            change_entry(&mut state, vector, |low, high| {
+                (ir::silenced(low, false), high)
+            });
+        }
+        was
+    }
+}
+
+/// Seuls les vecteurs de la réserve ont une entrée : jamais 240 à 255.
+fn has_entry(vector: u8) -> bool {
+    interrupts_remapped() && (FIRST_FREE_VECTOR..=LAST_MSI_VECTOR).contains(&vector)
+}
+
+/// Mot bas de l'entrée de `vector`.
+fn entry_of(state: &State, vector: u8) -> u64 {
+    KernelTables.read(state.interrupt_table + u64::from(vector) * 16)
+}
+
 /// Écrit l'entrée de `vector` : vers `destination`, sinon le cœur 0.
 fn write_route(vector: u8, destination: Option<u8>, level: bool) {
-    // Seuls les vecteurs de la réserve ont une entrée : jamais 240 à 255.
-    if !interrupts_remapped() || !(FIRST_FREE_VECTOR..=LAST_MSI_VECTOR).contains(&vector) {
+    if !has_entry(vector) {
         return;
     }
     let mut state = STATE.lock();
+    let destination = destination.unwrap_or(state.destination);
+    change_entry(&mut state, vector, |_, _| {
+        ir::entry(vector, destination, level)
+    });
+}
+
+/// Remplace l'entrée de `vector` (mots bas et haut) ; cache des entrées de
+/// chaque unité invalidé.
+fn change_entry(state: &mut State, vector: u8, new: impl FnOnce(u64, u64) -> (u64, u64)) {
     let t = &mut KernelTables;
-    let (low, high) = ir::entry(vector, destination.unwrap_or(state.destination), level);
-    write_entry(t, state.interrupt_table + u64::from(vector) * 16, low, high);
+    let at = state.interrupt_table + u64::from(vector) * 16;
+    let (low, high) = new(t.read(at), t.read(at + 8));
+    write_entry(t, at, low, high);
     for unit in state.units.iter_mut().flatten() {
         let regs = &mut Mapped { va: unit.va };
         let queue = unit
@@ -576,23 +679,11 @@ impl State {
                 return Err(e);
             }
         }
-        let k = &mut KernelTables;
-        if self.bus_contexts[bus] == 0 {
-            // Table des contextes du bus : partagée par ses fonctions,
-            // gardée par le noyau (une par bus au plus).
-            let Some(own) = k.alloc_frame() else {
-                t.taken -= vtd::free_tables(t, root, levels);
-                return Err(Error::OutOfMemory);
-            };
-            for i in 0..256 {
-                let at = self.common_contexts + i * 16;
-                let (low, high) = (k.read(at), k.read(at + 8));
-                write_entry(k, own + i * 16, low, high);
-            }
-            let (low, high) = vtd::root_entry(own);
-            write_entry(k, self.root_table + bus as u64 * 16, low, high);
-            self.bus_contexts[bus] = own;
+        if !self.own_contexts(bus) {
+            t.taken -= vtd::free_tables(t, root, levels);
+            return Err(Error::OutOfMemory);
         }
+        let k = &mut KernelTables;
         let (low, high) = vtd::context_entry(root, levels, did);
         let at = self.bus_contexts[bus] + u64::from(function & 0xFF) * 16;
         write_entry(k, at, low, high);
@@ -612,9 +703,31 @@ impl State {
         Ok(i)
     }
 
+    /// Table des contextes propre au bus `bus`, créée si elle manque :
+    /// partagée par ses fonctions, gardée par le noyau (une par bus au plus,
+    /// [`uncharged_frames`]). Faux sans trame.
+    fn own_contexts(&mut self, bus: usize) -> bool {
+        if self.bus_contexts[bus] != 0 {
+            return true;
+        }
+        let k = &mut KernelTables;
+        let Some(own) = k.alloc_frame() else {
+            return false;
+        };
+        for i in 0..256 {
+            let at = self.common_contexts + i * 16;
+            let (low, high) = (k.read(at), k.read(at + 8));
+            write_entry(k, own + i * 16, low, high);
+        }
+        let (low, high) = vtd::root_entry(own);
+        write_entry(k, self.root_table + bus as u64 * 16, low, high);
+        self.bus_contexts[bus] = own;
+        true
+    }
+
     /// Fin du domaine d'indice `i` : le contexte de la fonction est
-    /// retiré (elle ne revient pas au domaine commun, qui couvre toute
-    /// l'arène : tout accès lui est refusé jusqu'à sa prochaine attache),
+    /// retiré (elle ne revient pas au domaine commun, qui couvre les plages
+    /// réservées : tout accès lui est refusé jusqu'à sa prochaine attache),
     /// caches de l'unité invalidés, puis toutes ses tables rendues. Rend
     /// leur nombre, à rembourser à son compte.
     fn release(&mut self, i: usize) -> u64 {
@@ -657,8 +770,8 @@ impl State {
     }
 
     /// `pages` pages sorties du domaine `i` : ses tables rendues s'il n'en
-    /// a plus (leur nombre), TLB invalidée sinon.
-    fn leave(&mut self, i: usize, pages: u64) -> u64 {
+    /// a plus (leur nombre), TLB invalidée sinon, si `last`.
+    fn leave(&mut self, i: usize, pages: u64, last: bool) -> u64 {
         let d = &mut self.domains[i];
         d.pages = d
             .pages
@@ -668,7 +781,7 @@ impl State {
         if d.pages == 0 {
             return self.release(i);
         }
-        if let Some(unit) = self.unit_of(function) {
+        if last && let Some(unit) = self.unit_of(function) {
             stuck(unit.invalidate(false));
         }
         0
@@ -739,11 +852,11 @@ pub fn attach(
 
 /// Ouvre les pages éparses `frames` (une épingle, 0.22.0) à la seule
 /// fonction dont `device` est la page de configuration : toutes ou aucune,
-/// une invalidation pour le lot. Une trame déjà ouverte à cette fonction :
+/// une invalidation au dernier lot ou à l'échec. Une trame déjà ouverte à cette fonction :
 /// `Busy`, rien d'ouvert. Tables comme [`attach`].
 pub fn attach_frames(
     device: u64,
-    frames: &[u64],
+    DmaBatch { frames, last }: DmaBatch,
     writable: bool,
     owner: u64,
     budget: u64,
@@ -779,7 +892,9 @@ pub fn attach_frames(
             }
         }
     }
-    if let Some(unit) = state.unit_of(function) {
+    if (last || result.is_err())
+        && let Some(unit) = state.unit_of(function)
+    {
         stuck(unit.invalidate(false));
     }
     let opened = if result.is_ok() {
@@ -792,9 +907,10 @@ pub fn attach_frames(
 }
 
 /// Fin des pages `frames` ouvertes par [`attach_frames`] : retirées du
-/// domaine, une invalidation pour le lot, finie avant le retour. Rend les
+/// domaine ; au dernier lot, une invalidation, finie avant le retour,
+/// couvre tous les lots. Rend les
 /// tables rendues (toutes celles du domaine s'il n'a plus de page).
-pub fn detach_frames(id: u64, frames: &[u64]) -> u64 {
+pub fn detach_frames(id: u64, DmaBatch { frames, last }: DmaBatch) -> u64 {
     let mut state = STATE.lock();
     let Some(i) = state.domain_of(id) else {
         return 0;
@@ -803,7 +919,7 @@ pub fn detach_frames(id: u64, frames: &[u64]) -> u64 {
     for &frame in frames {
         vtd::unmap(&mut KernelTables, root, levels, frame);
     }
-    let freed = state.leave(i, frames.len() as u64);
+    let freed = state.leave(i, frames.len() as u64, last);
     drop(state);
     said(id, freed)
 }
@@ -840,7 +956,7 @@ pub fn detach(id: u64, base: u64, pages: u64) -> u64 {
         base,
         base + pages * PAGE_SIZE,
     );
-    let freed = state.leave(i, pages);
+    let freed = state.leave(i, pages, true);
     drop(state);
     said(id, freed)
 }

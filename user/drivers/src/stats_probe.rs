@@ -134,14 +134,12 @@ extern "C" fn basalte_main(word0: u64) -> ! {
     // 0. `stats-blind` a fini (mort ou rendu), vu dans la liste : sa ligne
     // est dite avant les nôtres. Toutes les 10 ms, cinq secondes au plus.
     let nap = notification_create().unwrap_or_else(|_| fail(b"notification"));
-    let (mut seen, mut gone) = (false, false);
+    let mut gone = false;
     for _ in 0..500 {
-        // Absent : pas encore créé, ou déjà rendu après avoir été vu.
-        match blind_state(h, buffer) {
-            Some(true) => gone = true,
-            Some(false) => seen = true,
-            None => gone = seen,
-        }
+        // Absent : déjà rendu. `init` crée tous les services avant d'en
+        // démarrer un (0.36.0 : pris jusque-là pour « pas encore créé »,
+        // l'essai échouait quand il finissait avant le premier regard).
+        gone = blind_state(h, buffer) != Some(false);
         if gone {
             break;
         }

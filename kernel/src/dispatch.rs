@@ -551,6 +551,7 @@ fn run_next(mut guard: Guard) -> ! {
         // repos du cœur 0, aucun verrou tenu.
         if cpu() == 0 {
             crate::iommu::report();
+            trap::report_nmis();
         }
         idle();
         guard = objects::KERNEL.lock();
@@ -597,6 +598,10 @@ fn switch_thread(mut guard: Guard, next: ThreadRef) -> ! {
     trace_mark!(Switch);
     if takeover::active_root().as_u64() != space {
         takeover::load_space(PhysAddr::new(space));
+        #[cfg(not(feature = "test-kpti-on"))]
+        entry::forget_residue();
+        #[cfg(feature = "test-kpti-on")]
+        entry::forget_and_check_residue();
         #[cfg(feature = "bench-regression")]
         crate::bench::injected_regression(crate::bench::SWITCH_REGRESSION_STEPS);
     }
@@ -707,6 +712,7 @@ fn syscall(f: &mut TrapFrame) -> ! {
     charge(k, t);
     let caller = k.thread_process(t);
     let mut again = false;
+    let mut said = None;
     trace_mark!(Lock);
     let result = match call {
         Some(Syscall::ProcessExit) => {
@@ -905,12 +911,23 @@ fn syscall(f: &mut TrapFrame) -> ! {
         Some(Syscall::MemoryPhysical) => k.sys_memory_physical(&caller, f.rdi),
         Some(Syscall::MemoryAttach) => k.sys_memory_attach(&caller, f.rdi, f.rsi).map(|()| 0),
         Some(Syscall::MemoryCreateDma) => k.sys_memory_create_dma(&caller, f.rdi, f.rsi),
-        Some(Syscall::MemoryPin) => k.sys_memory_pin(&caller, f.rdi, f.rsi),
+        // Par pas (0.36.0) : l'appel est refait tant qu'il reste des pages,
+        // le verrou rendu entre deux.
+        Some(Syscall::MemoryPin) => match k.sys_memory_pin(&caller, f.rdi, f.rsi) {
+            Err(Error::WouldBlock) => {
+                again = true;
+                Ok(0)
+            }
+            done => done,
+        },
         Some(Syscall::MemoryPinPage) => k.sys_memory_pin_page(&caller, f.rdi, f.rsi),
         Some(Syscall::EndpointCreate) => k.sys_endpoint_create(&caller),
         Some(Syscall::IoPortsDerive) => k.sys_ioports_derive(&caller, f.rdi, f.rsi, f.rdx),
         Some(Syscall::LogCreate) => log_create(k, &caller, f.rdi, f.rsi, f.rdx, f.r10),
-        Some(Syscall::LogWrite) => log_write(k, &caller, f.rdi, f.rsi, f.rdx),
+        Some(Syscall::LogWrite) => log_write(k, &caller, f.rdi, f.rsi, f.rdx).map(|line| {
+            said = Some(line);
+            0
+        }),
         // Relecture du journal du noyau (0.31.0) : octets au début du
         // tampon de messages, `rdi` leur nombre, `rsi` le curseur suivant,
         // `rdx` les octets perdus.
@@ -1070,6 +1087,15 @@ fn syscall(f: &mut TrapFrame) -> ! {
         };
     }
     drop(current);
+    // La ligne d'un service sort verrou du noyau rendu (0.36.0, constat B5
+    // de l'audit) : un port série réel l'écrit en 12 ms, pendant lesquelles
+    // aucun autre cœur n'entrait dans le noyau. Le fil courant n'a pas
+    // bougé ; son processus a pu mourir entre-temps.
+    if let Some(line) = said {
+        drop(guard);
+        line.print();
+        guard = alive(objects::KERNEL.lock());
+    }
     continue_current(guard, f)
 }
 
@@ -1226,31 +1252,45 @@ fn log_write(
     h: u64,
     src: u64,
     len: u64,
-) -> Result<u64, Error> {
+) -> Result<ServiceLine, Error> {
     if !(1..=basalte_abi::LOG_LINE_MAX).contains(&len) {
         return Err(Error::InvalidArgument);
     }
     let mut text = [0u8; basalte_abi::LOG_LINE_MAX as usize];
-    let mut text = &mut text[..len as usize];
-    usercopy::copy_from_user(text, src, &mut pager(k, caller))?;
-    if let [body @ .., b'\n'] = text {
-        text = body;
+    let mut len = len as usize;
+    usercopy::copy_from_user(&mut text[..len], src, &mut pager(k, caller))?;
+    let line = k.sys_log_write(caller, h, len as u64, wallclock::monotonic_ns())?;
+    if text[len - 1] == b'\n' {
+        len -= 1;
     }
-    for b in text.iter_mut() {
+    for b in &mut text[..len] {
         if !(b.is_ascii_graphic() || *b == b' ') {
             *b = b'?';
         }
     }
-    let line = k.sys_log_write(caller, h, len, wallclock::monotonic_ns())?;
-    // Que de l'ASCII des deux côtés : la conversion ne peut pas échouer.
-    let name = core::str::from_utf8(line.name()).unwrap_or("?");
-    let text = core::str::from_utf8(text).unwrap_or("?");
-    if line.dropped > 0 {
-        let dropped = line.dropped;
-        crate::console::print(format_args!("{name}: {dropped} lines dropped\n"));
+    Ok(ServiceLine { line, text, len })
+}
+
+/// Ligne acceptée d'un service, à écrire hors du verrou du noyau.
+struct ServiceLine {
+    line: basalte_cap::LogLine,
+    text: [u8; basalte_abi::LOG_LINE_MAX as usize],
+    len: usize,
+}
+
+impl ServiceLine {
+    fn print(&self) {
+        #[cfg(all(feature = "debug-syscalls", not(feature = "bench")))]
+        crate::sync::check_kernel_lock_free("a service line written");
+        // Que de l'ASCII des deux côtés : la conversion ne peut pas échouer.
+        let name = core::str::from_utf8(self.line.name()).unwrap_or("?");
+        let text = core::str::from_utf8(&self.text[..self.len]).unwrap_or("?");
+        let dropped = self.line.dropped;
+        if dropped > 0 {
+            crate::console::print(format_args!("{name}: {dropped} lines dropped\n"));
+        }
+        crate::console::print(format_args!("{name}: {text}\n"));
     }
-    crate::console::print(format_args!("{name}: {text}\n"));
-    Ok(0)
 }
 
 /// Plus long texte accepté par un `debug_write` : borne le travail d'un

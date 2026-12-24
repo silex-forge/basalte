@@ -316,10 +316,8 @@ pub fn prepare_line(line: ioapic::Line, vector: u8, destination: u32) -> bool {
         line.program(&mut regs, vector, destination)
     };
     if !programmed {
-        // Rien n'est gardé d'un échec : l'entrée redevient celle d'un MSI.
-        if line.level {
-            crate::iommu::set_trigger(vector, false);
-        }
+        // Rien n'est gardé d'un échec.
+        crate::iommu::withdraw(vector);
         return false;
     }
     let level = if line.level { PIN_LEVEL } else { 0 };
@@ -355,6 +353,12 @@ pub fn hold_line(vector: u8, held: bool) {
 /// ne s'entremêlent pas.
 static IOAPIC: crate::sync::SpinLock<()> = crate::sync::SpinLock::new(());
 
+/// La broche du vecteur est de niveau : l'IOAPIC la masque
+/// ([`hold_line`]).
+pub fn is_level(vector: u8) -> bool {
+    PINS[usize::from(vector)].load(Ordering::Acquire) & PIN_LEVEL != 0
+}
+
 fn set_line_mask(route: u32, masked: bool) {
     let _io = IOAPIC.lock();
     if route != 0 {
@@ -368,11 +372,7 @@ fn set_line_mask(route: u32, masked: bool) {
 
 pub fn free_line(vector: u8) {
     mask_line(vector, true);
-    let route = PINS[usize::from(vector)].swap(0, Ordering::AcqRel);
-    // L'entrée d'une ligne de niveau redevient celle d'un MSI (front).
-    if route & PIN_LEVEL != 0 {
-        crate::iommu::set_trigger(vector, false);
-    }
+    PINS[usize::from(vector)].store(0, Ordering::Release);
 }
 
 /// Conserve chaque page de registres pour le masquage au fil des

@@ -10,14 +10,16 @@ use basalte_abi::{
 use basalte_memobj::{self as memobj, Cache, DEVICE_RIGHTS, DEVICE_ROOT_RIGHTS, Exclusions, Kind};
 
 use crate::layout::*;
-use crate::{Cap, Error, Kernel, Machine, PAGE, ProcessRef, checked_rights};
+use crate::{Cap, DmaBatch, Error, Kernel, Machine, PAGE, ProcessRef, checked_rights};
 
-/// Pages d'une épingle ouvertes ou fermées à la fois dans l'IOMMU (une
-/// invalidation par lot, 0.22.0).
+/// Pages d'une épingle ouvertes ou fermées à la fois dans l'IOMMU.
 const PIN_BATCH: usize = 64;
 
 /// Pages scellées au plus par appel (travail borné, plan du jalon 1.5).
 pub(crate) const SEAL_STEP: u64 = 512;
+/// Pages prises au plus par un appel à `memory_pin` (0.36.0, constat D-5
+/// de l'audit) : le verrou du noyau est rendu entre deux pas.
+pub(crate) const PIN_STEP: u64 = 512;
 
 impl<M: Machine> Kernel<M> {
     /// Genre de l'objet `Memory` `obj`.
@@ -181,22 +183,41 @@ impl<M: Machine> Kernel<M> {
         if let Some(src) = held {
             return self.new_window(caller, src, offset, pages, rights);
         }
+        let from_arena = (kind == Kind::Arena).then(|| self.arena_pages(base, pages));
+        if let Some(range) = from_arena.clone() {
+            let most = self.arena_users[range].iter().max().copied().unwrap_or(0);
+            if src == self.arena && most > 0 {
+                return Err(Error::Busy);
+            }
+            if most == u16::MAX {
+                return Err(Error::Exhausted);
+            }
+        }
         let obj = self.new_object(caller, M_SIZE, ObjectType::Memory, new_kind as u64)?;
         self.w(obj + M_PAGES, pages);
         self.w(obj + M_BASE, base);
         self.w(obj + M_CACHE, cache as u64);
+        if let Some(range) = from_arena {
+            self.arena_users[range].iter_mut().for_each(|n| *n += 1);
+        }
         if new_kind == Kind::ReadOnlyRam {
             self.set_flag(obj, FLAG_SEALED, true);
         }
         if src == self.arena {
             // Une plage tirée de la racine de l'arène passe d'un détenteur à
             // un autre : rien du précédent ne doit rester (au plus toute
-            // l'arène, 4 096 pages).
+            // l'arène, 4 096 pages) ; personne d'autre ne la tient (0.36.0).
             for i in 0..pages {
                 self.machine.zero_frame(base + i * PAGE);
             }
         }
         self.insert_new(caller, obj, rights)
+    }
+
+    /// Places de `arena_users` des `pages` pages à `base`, dans l'arène.
+    fn arena_pages(&self, base: u64, pages: u64) -> core::ops::Range<usize> {
+        let first = ((base - self.r(self.arena + M_BASE)) / PAGE) as usize;
+        first..first + pages as usize
     }
 
     /// Fenêtre de `pages` pages à partir de la page `offset` de la mémoire
@@ -246,8 +267,9 @@ impl<M: Machine> Kernel<M> {
     }
 
     /// `memory_attach(mémoire, périphérique)` (16, 0.18.0) : ouvre la
-    /// mémoire DMA `mem` (`DMA` exigé : l'arène, ses dérivées, un bloc DMA
-    /// depuis 0.19.0) à la seule
+    /// mémoire DMA `mem` (`DMA` exigé : une plage de l'arène, un bloc DMA
+    /// depuis 0.19.0 ; la racine de l'arène, `AccessDenied` depuis 0.36.0 :
+    /// la carte verrait les tampons de tous les pilotes) à la seule
     /// fonction PCI dont `device` est la page de configuration (`WRITE`
     /// exigé ; une mémoire de périphérique d'une page, `InvalidArgument`
     /// sinon), dans son domaine de l'IOMMU ([`Machine::dma_attach`]). Une
@@ -271,6 +293,9 @@ impl<M: Machine> Kernel<M> {
             || self.r(d + M_PAGES) != 1
         {
             return Err(Error::InvalidArgument);
+        }
+        if m == self.arena {
+            return Err(Error::AccessDenied);
         }
         if self.r(m + M_ATTACHED) != 0 {
             return Err(Error::Busy);
@@ -306,8 +331,8 @@ impl<M: Machine> Kernel<M> {
     }
 
     /// Attache l'épingle `pin` à la fonction `device`, par lots d'au plus
-    /// [`PIN_BATCH`] pages (une invalidation de l'IOMMU par lot), en
-    /// écriture seulement si l'épingle porte `WRITE` ; un échec retire ce
+    /// [`PIN_BATCH`] pages (une seule invalidation de l'IOMMU, au dernier
+    /// lot, 0.36.0), en écriture seulement si l'épingle porte `WRITE` ; un échec retire ce
     /// qui a été attaché.
     fn attach_lent(&mut self, pin: u64, device: u64) -> Result<u64, Error> {
         let writable = self.flags(pin) & FLAG_LENT_WRITABLE != 0;
@@ -317,11 +342,17 @@ impl<M: Machine> Kernel<M> {
         let mut done = 0;
         while done < pages {
             let mut batch = [0; PIN_BATCH];
-            let count = self.lent_batch(pin, done, &mut batch)?;
+            let count = self
+                .lent_batch(pin, done, &mut batch)
+                .expect("memory: a pinned page missing at its attachment");
             let budget = self.account_of(owner).free();
-            let (got, taken) =
-                self.machine
-                    .dma_attach_frames(device, &batch[..count], writable, owner, budget);
+            let lot = DmaBatch {
+                frames: &batch[..count],
+                last: done + count as u64 == pages,
+            };
+            let (got, taken) = self
+                .machine
+                .dma_attach_frames(device, lot, writable, owner, budget);
             self.charge_tables(owner, taken);
             match got {
                 Ok(got) => id = got,
@@ -346,11 +377,19 @@ impl<M: Machine> Kernel<M> {
         let mut done = 0;
         while done < count {
             let mut batch = [0; PIN_BATCH];
-            let Ok(got) = self.lent_batch(pin, done, &mut batch) else {
-                return;
+            // Un retour ici rendrait des trames encore ouvertes à la carte :
+            // l'invalidation n'est faite qu'au dernier lot.
+            let got = self
+                .lent_batch(pin, done, &mut batch)
+                .expect("memory: a pinned page missing at its detachment")
+                .min((count - done) as usize);
+            // Les trames restent à l'épingle jusqu'au dernier lot, dont
+            // l'invalidation couvre tous les autres.
+            let lot = DmaBatch {
+                frames: &batch[..got],
+                last: done + got as u64 == count,
             };
-            let got = got.min((count - done) as usize);
-            let freed = self.machine.dma_detach_frames(id, &batch[..got]);
+            let freed = self.machine.dma_detach_frames(id, lot);
             self.refund_tables(owner, freed);
             done += got as u64;
         }
@@ -396,7 +435,9 @@ impl<M: Machine> Kernel<M> {
     /// `READ` exigé), qui peut venir d'un autre processus. `autorité` :
     /// l'arène ou une de ses dérivées avec `DMA`, comme
     /// `memory_create_dma`. Toutes les pages de la source sont prises à
-    /// l'appel (au plus [`PIN_PAGES_MAX`]) et tenues tant que l'épingle
+    /// l'appel (au plus [`PIN_PAGES_MAX`] ; par pas de [`PIN_STEP`] :
+    /// `WouldBlock` tant qu'il en reste, et le noyau refait l'appel sans
+    /// que le processus le voie, 0.36.0) et tenues tant que l'épingle
     /// vit, même si la source est fermée ou détruite. Droits : `READ`,
     /// `DMA`, et `WRITE` si la poignée source l'avait ; ni projection, ni
     /// dérivée, ni transfert. L'objet est payé par l'appelant.
@@ -422,8 +463,16 @@ impl<M: Machine> Kernel<M> {
         if pages > PIN_PAGES_MAX {
             return Err(Error::InvalidArgument);
         }
-        for i in 0..pages {
+        // Une page prise le reste tant que la mémoire vit : le pas suivant,
+        // de cet appel ou d'un autre, reprend à la première qui manque.
+        let from = self.r(src + M_BACKED_UPTO);
+        let to = pages.min(from + PIN_STEP);
+        for i in from..to {
             self.back_frame(src, i)?;
+            self.w(src + M_BACKED_UPTO, i + 1);
+        }
+        if to < pages {
+            return Err(Error::WouldBlock);
         }
         let obj = self.new_object(caller, M_SIZE, ObjectType::Memory, Kind::Lent as u64)?;
         self.w(obj + M_PAGES, pages);
@@ -611,14 +660,17 @@ impl<M: Machine> Kernel<M> {
                 let owner = self.r(obj + OWNER);
                 self.w(owner + P_ENDING, self.r(owner + P_ENDING) + 1);
                 self.w(obj + M_DYING_CURSOR, 0);
+                // Travail propre de celui qui la paie, dans le tourniquet
+                // de démontage (0.36.0) : en queue de ses mémoires mortes.
                 self.w(obj + M_DYING_NEXT, 0);
-                let tail = self.dying_tail;
+                let tail = self.r(owner + P_MEM_DYING_TAIL);
                 if tail == 0 {
-                    self.dying = obj;
+                    self.w(owner + P_MEM_DYING, obj);
                 } else {
                     self.w(tail + M_DYING_NEXT, obj);
                 }
-                self.dying_tail = obj;
+                self.w(owner + P_MEM_DYING_TAIL, obj);
+                self.activate(owner);
                 return;
             }
             Kind::Window => {
@@ -634,6 +686,10 @@ impl<M: Machine> Kernel<M> {
                     let freed = self.machine.dma_detach(id, base, pages);
                     self.refund_tables(self.r(obj + OWNER), freed);
                 }
+                // Ses pages que personne d'autre ne tient redeviennent à
+                // prendre (0.36.0). La racine ne finit jamais.
+                let range = self.arena_pages(self.r(obj + M_BASE), self.r(obj + M_PAGES));
+                self.arena_users[range].iter_mut().for_each(|n| *n -= 1);
             }
             Kind::Pinned => {
                 // Retiré de son domaine, puis rendu à l'allocateur et au
@@ -738,6 +794,9 @@ impl<M: Machine> Kernel<M> {
     /// par la racine et tenu par le noyau (il ne meurt jamais), poignée à
     /// l'indice `INIT_DMA_ARENA` de la racine avec `DMA`, sans `EXECUTE`.
     pub fn install_arena(&mut self, base: u64, pages: u64) -> Result<(), Error> {
+        if pages > crate::ARENA_MAX_PAGES {
+            return Err(Error::InvalidArgument);
+        }
         let root = self.root;
         let obj = self.new_object(root, M_SIZE, ObjectType::Memory, Kind::Arena as u64)?;
         self.w(obj + M_PAGES, pages);

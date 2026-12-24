@@ -582,6 +582,28 @@ fn a_throttled_vector_is_retained_until_its_ack_or_the_next_tick() {
     assert!(!t.clear());
 }
 
+/// Relecture de la 0.36.0 (mineur 3) : des messages égarés sur un cœur
+/// étranger n'y retiennent rien tant qu'ils sont peu nombreux ; au-delà, le
+/// vecteur est étranglé jusqu'au battement, qui remet le compte à zéro.
+#[test]
+fn a_few_stray_messages_hold_nothing_back_but_a_flood_does() {
+    let t = Throttle::new();
+    for tick in 0..3 {
+        for n in 0..STRAYS_PER_TICK {
+            assert_eq!(t.stray(0x51), None, "battement {tick}, message {n}");
+            assert_eq!(t.priority(), 0);
+        }
+        assert_eq!(t.stray(0x51), Some(0x50));
+        assert!(t.held(0x51));
+        // Le compte est celui du cœur : un autre vecteur, aussitôt.
+        assert_eq!(t.stray(0x71), Some(0x70));
+        // La classe de la minuterie n'est jamais retenue.
+        assert_eq!(t.stray(0xF3), None);
+        t.clear();
+        assert_eq!(t.priority(), 0);
+    }
+}
+
 #[test]
 fn every_vector_below_the_timer_class_is_throttled_alone() {
     let t = Throttle::new();

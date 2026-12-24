@@ -7,21 +7,44 @@ use basalte_abi::{INIT_IOPORTS_ROOT, ObjectType, Rights};
 use crate::layout::*;
 use crate::{Error, Kernel, Machine, ProcessRef};
 
-/// Intervalles fermés : les deux PIC, le PIT et sa commande de voie 2,
+/// Intervalles fermés : le DMA ISA 8237 et ses registres de page (0x80,
+/// port de diagnostic, reste libre) et le CMOS, dont le bit 7 de l'indice
+/// masque les NMI (0.36.0, constat B6 de l'audit) ; les deux PIC, le PIT et sa commande de voie 2,
 /// le port A de contrôle du système (0x92 : réinitialisation rapide et
 /// porte A20, depuis 0.28.0, audit B4), la sortie de QEMU (également
 /// réservée en distribution), COM1, les registres de configuration PCI
-/// qui entourent le contrôle de reset.
+/// qui entourent le contrôle de reset. Avec leurs alias sur les ponts
+/// d'Intel (fiche du PCH de série 8, tables 9-2, 12-2 et 12-3, et 12.6 pour
+/// l'horloge) : 0x10-0x1F et 0x91-0x9F pour le DMA, 0x24-0x3D et 0xA4-0xBD
+/// pour les PIC (sauf 0x2E-0x2F, le super-IO, et 0xB2-0xB3), 0x50-0x53 pour
+/// le PIT, 0x72-0x77 pour le CMOS.
 const RESERVED: &[(u64, u64)] = &[
-    (0x20, 0x21),
+    (0x00, 0x1F),
+    (0x20, 0x2D),
+    (0x30, 0x3D),
     (0x40, 0x43),
+    (0x50, 0x53),
     (0x61, 0x61),
-    (0x92, 0x92),
-    (0xA0, 0xA1),
+    (0x70, 0x77),
+    (0x81, 0x8F),
+    (0x91, 0x9F),
+    (0xA0, 0xB1),
+    (0xB4, 0xBD),
+    (0xC0, 0xDF),
     (0xF4, 0xF7),
     (0x3F8, 0x3FF),
     (0xCF8, 0xCFF),
 ];
+
+/// Port de commande du contrôleur 8042, qu'un pilote PS/2 doit recevoir.
+const I8042_COMMAND: u16 = 0x64;
+
+/// La commande `command` du 8042 réinitialise la machine : impulsion sur la
+/// ligne 0 du port de sortie (0xF0 à 0xFF, bit 0 nul), ou écriture de ce
+/// port (0xD1). Arrêter la machine demande la capacité `Power`.
+fn resets_the_machine(command: u8) -> bool {
+    command == 0xD1 || command >= 0xF0 && command & 1 == 0
+}
 
 impl<M: Machine> Kernel<M> {
     /// Pose la racine à son indice de départ et réserve aussi le registre
@@ -96,7 +119,8 @@ impl<M: Machine> Kernel<M> {
         Ok(self.machine.read_port(port))
     }
 
-    /// `ioports_write(plage, port, octet)` (67).
+    /// `ioports_write(plage, port, octet)` (67). `AccessDenied` pour une
+    /// commande du 8042 qui réinitialise la machine (0.36.0).
     pub fn sys_ioports_write(
         &mut self,
         caller: &ProcessRef,
@@ -106,6 +130,9 @@ impl<M: Machine> Kernel<M> {
     ) -> Result<(), Error> {
         let port = self.port(caller, h, port, Rights::WRITE)?;
         let value = u8::try_from(value).map_err(|_| Error::InvalidArgument)?;
+        if port == I8042_COMMAND && resets_the_machine(value) {
+            return Err(Error::AccessDenied);
+        }
         self.machine.write_port(port, value);
         Ok(())
     }

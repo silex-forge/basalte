@@ -139,6 +139,8 @@ pub extern "sysv64" fn _start(boot_info: *const BootInfo) -> ! {
     if cfg!(feature = "selftest-panic") {
         panic!("selftest");
     }
+    #[cfg(feature = "selftest-adverse")]
+    selftest::adverse_start();
     features::init(0);
     println!("start: reading the boot contract");
     let boot_info = validated_boot_info(boot_info);
@@ -322,6 +324,8 @@ extern "sysv64" fn boot_continued(boot_info: u64, start_tsc: u64) -> ! {
             bootstack::report_cpus();
             #[cfg(feature = "bench-trace")]
             bench::trace::report(tsc_hz);
+            #[cfg(feature = "selftest-adverse")]
+            selftest::write_sealed();
         }
         dispatch::Exit::Code(code) => {
             console::take_screen_back();

@@ -68,6 +68,56 @@ impl InitLayout {
     }
 }
 
+/// Ce qui sert au placement aléatoire d'`init` (0.36.0, constat E-1 de
+/// l'audit) : deux tirages de chaque générateur du processeur, s'il répond,
+/// et des lectures du TSC.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Entropy {
+    pub rdrand: Option<(u64, u64)>,
+    pub rdseed: Option<(u64, u64)>,
+    pub tsc: [u64; 2],
+}
+
+/// Deux mots pour [`init_layout`], et les générateurs qui y ont contribué.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Mixed {
+    pub words: (u64, u64),
+    pub rdrand: bool,
+    pub rdseed: bool,
+}
+
+/// Bijection de 64 bits où chaque bit de l'entrée touche chaque bit de la
+/// sortie (finale de SplitMix64).
+const fn scramble(mut x: u64) -> u64 {
+    x = (x ^ x >> 30).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    x = (x ^ x >> 27).wrapping_mul(0x94D0_49BB_1331_11EB);
+    x ^ x >> 31
+}
+
+impl Entropy {
+    /// Mélange tout ce qui a répondu. Un générateur qui rend deux fois la
+    /// même valeur est en panne (cas connus : succès annoncé, valeur
+    /// constante) : il ne compte pas. Aucune source, même mauvaise, n'ôte
+    /// ce qu'une autre apporte.
+    pub fn mix(&self) -> Mixed {
+        let sound = |draw: Option<(u64, u64)>| draw.filter(|(a, b)| a != b);
+        let (rdrand, rdseed) = (sound(self.rdrand), sound(self.rdseed));
+        let mut state = 0x9E37_79B9_7F4A_7C15;
+        let pair = |draw: Option<(u64, u64)>| draw.map_or([0, 0], |(a, b)| [a, b]);
+        for word in [pair(rdrand), pair(rdseed), self.tsc].into_iter().flatten() {
+            state = scramble(state ^ word).wrapping_add(0x9E37_79B9_7F4A_7C15);
+        }
+        // Le second mot reçoit en plus le second tirage : deux mots de 64
+        // bits d'aléa, pas un mot et sa transformée.
+        let second = pair(rdrand)[1] ^ pair(rdseed)[1].rotate_left(32);
+        Mixed {
+            words: (scramble(state), scramble(state.rotate_left(29) ^ second)),
+            rdrand: rdrand.is_some(),
+            rdseed: rdseed.is_some(),
+        }
+    }
+}
+
 /// Placement d'une image d'`init` de `span` octets d'après deux mots
 /// aléatoires : `image` choisit la base, `stack` le sommet de la pile.
 /// `None` pour une étendue nulle ou au-delà de [`INIT_MAX_SPAN`].

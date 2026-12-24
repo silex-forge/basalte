@@ -372,12 +372,15 @@ impl BitAnd for Rights {
 /// Plus grand indice de case d'une table de poignées (15 bits).
 pub const MAX_HANDLE_INDEX: u32 = (1 << 15) - 1;
 /// Plus grande génération d'une case (17 bits) : une case qui l'atteint
-/// n'est plus jamais réutilisée.
+/// n'est réutilisée, à la génération 0, que si la table n'en a plus
+/// d'autre (0.36.0).
 pub const MAX_GENERATION: u32 = (1 << 17) - 1;
 
 /// Poignée : indice de case (bits 0 à 14, jamais 0) et génération de la
-/// case (bits 15 à 31). Une valeur périmée ne désigne jamais un autre
-/// objet : la génération change à chaque vidage de la case.
+/// case (bits 15 à 31). La génération change à chaque vidage de la case :
+/// une valeur périmée ne désigne un autre objet qu'une fois la table usée
+/// (tous les indices donnés et [`MAX_GENERATION`] + 1 vidages de sa case,
+/// près de 2³² fermetures en tout, 0.36.0).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Handle(u32);
 

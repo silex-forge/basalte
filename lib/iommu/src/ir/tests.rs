@@ -230,3 +230,21 @@ fn remapping_is_turned_on_after_the_table_without_the_compatibility_format() {
     assert_eq!(unit.gsts & COMPATIBILITY, 0);
     assert!(unit.gsts & QUEUED_INVALIDATION != 0);
 }
+
+#[test]
+fn a_silenced_entry_keeps_its_target_and_an_absent_one_stays_absent() {
+    let (low, _) = entry(0x41, 3, false);
+    let silent = silenced(low, true);
+    assert_eq!(silent & 1, 0, "encore présente");
+    assert_eq!(silent & 2, 2, "ses fautes relevées");
+    assert_eq!(silenced(silent, true), silent);
+    assert_eq!(silenced(silent, false), low);
+    assert_eq!(silenced(low, false), low);
+    assert_eq!(silenced(0, true), 0);
+    assert_eq!(silenced(0, false), 0);
+    // Celle d'un vecteur rendu : absente, et muette (relecture de la
+    // 0.36.0, mineur 4 : une faute au journal par message de sa carte).
+    assert_eq!(WITHDRAWN, (0b10, 0));
+    assert_eq!(silenced(WITHDRAWN.0, true), WITHDRAWN.0);
+    assert_eq!(silenced(WITHDRAWN.0, false), WITHDRAWN.0);
+}

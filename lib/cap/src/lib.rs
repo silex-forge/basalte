@@ -55,8 +55,20 @@ pub use log::LogLine;
 pub use message::{Message, Received};
 pub use notify::{Blocker, NO_DEADLINE, SIGNAL_SKIP, WAKE_STEP, Waited};
 pub use power::PowerRequest;
-pub use process::{DESTROY_STEP, End, REAP_STEP, START_STEP};
+/// Pages de l'arène DMA au plus.
+pub const ARENA_MAX_PAGES: u64 = 4096;
+
+pub use process::{DESTROY_STEP, End, MAX_TREE_DEPTH, REAP_STEP, START_STEP};
 pub use thread::{AfterCall, PICK_STEP, REFILL_STEP, THREAD_FRAME_BYTES, ThreadRef};
+
+/// Lot de pages éparses d'une épingle, ouvert ou fermé dans l'IOMMU d'un
+/// seul geste ; `last` : le dernier de l'opération, celui qui invalide
+/// (0.36.0, constat D-5 de l'audit).
+#[derive(Clone, Copy, Debug)]
+pub struct DmaBatch<'a> {
+    pub frames: &'a [u64],
+    pub last: bool,
+}
 
 /// Ce que le noyau fournit : mémoire physique, trames, l'invalidation de
 /// la TLB, et le masquage des indices venus de l'espace utilisateur
@@ -193,22 +205,23 @@ pub trait Machine: PhysMem + FrameSource + IndexClamp {
     fn dma_detach(&mut self, id: u64, base: u64, pages: u64) -> u64;
 
     /// Comme [`Machine::dma_attach`], pour des pages éparses (une épingle,
-    /// 0.22.0) : toutes ouvertes ou aucune, une seule invalidation pour le
-    /// lot. Une trame déjà ouverte à cette fonction : `Busy` (la fin de
+    /// 0.22.0) : toutes celles du lot ouvertes ou aucune ; une invalidation
+    /// au dernier lot, et à tout échec. Une trame déjà ouverte à cette fonction : `Busy` (la fin de
     /// l'autre mémoire la fermerait sous celle-ci).
     fn dma_attach_frames(
         &mut self,
         device: u64,
-        frames: &[u64],
+        lot: DmaBatch,
         writable: bool,
         owner: u64,
         budget: u64,
     ) -> (Result<u64, Error>, u64);
 
-    /// Retire de la fonction `id` les pages `frames`, une invalidation
-    /// pour le lot, finie avant le retour ; rend les tables rendues, comme
+    /// Retire de la fonction `id` les pages du lot ; au dernier, une
+    /// invalidation, finie avant le retour, couvre tous les lots (l'appelant
+    /// tient leurs trames jusque-là) ; rend les tables rendues, comme
     /// [`Machine::dma_detach`].
-    fn dma_detach_frames(&mut self, id: u64, frames: &[u64]) -> u64;
+    fn dma_detach_frames(&mut self, id: u64, lot: DmaBatch) -> u64;
 
     /// Interruptions remappées par l'IOMMU (0.21.0) : un message MSI doit
     /// désigner l'entrée de son vecteur dans la table du noyau, le format
@@ -281,6 +294,9 @@ pub mod layout {
     /// Drapeau d'une `Notification` (0.35.0, P1) : orpheline, pour
     /// toujours (`N_SENDERS` passé de 1 à 0).
     pub const FLAG_ORPHANED: u64 = 1 << 56;
+    /// Drapeau d'un objet posé par le noyau dans la table de la racine
+    /// (0.36.0, constat B4 de l'audit) : jamais détruit.
+    pub const FLAG_INSTALLED: u64 = 1 << 57;
 
     // `Process` : compte, têtes du slab, table de poignées, état.
     pub const P_LIMIT: u64 = 40;
@@ -327,9 +343,10 @@ pub mod layout {
     pub const P_END_BITS: u64 = P_THREADS + 80;
     /// Temps de processeur consommé par ses fils, en cycles du TSC.
     pub const P_CPU: u64 = P_THREADS + 88;
-    /// Démontage : suivant dans la liste de travail de son cœur, étape et
-    /// curseur dans l'étape. Avant la mort, le curseur est celui de
-    /// `process_start` (prochain fil garé à rendre prêt, 0 : aucun).
+    /// Démontage : suivant dans la file de démontage de son créateur
+    /// ([`P_RQ_HEAD`], 0.36.0), étape et curseur dans l'étape. Avant la
+    /// mort, le curseur est celui de `process_start` (prochain fil garé à
+    /// rendre prêt, 0 : aucun).
     pub const P_REAP_NEXT: u64 = P_THREADS + 96;
     pub const P_REAP_PHASE: u64 = P_THREADS + 104;
     pub const P_REAP_CURSOR: u64 = P_THREADS + 112;
@@ -382,7 +399,43 @@ pub mod layout {
     pub const P_NAME: u64 = P_ALL_NEXT + 8;
     /// Poignées de la table du processus, poignée de soi comprise (0.32.0).
     pub const P_HANDLES: u64 = P_NAME + 16;
-    pub const P_SIZE: u64 = P_HANDLES + 8;
+    /// File de démontage du nœud (0.36.0, constat B1 de l'audit) : les
+    /// processus qu'il a créés (`OWNER`) qui sont actifs (un démontage ou
+    /// une libération en cours dans leur sous-arbre de créateurs), tête et
+    /// queue, chaînés par [`P_REAP_PREV`] et [`P_REAP_NEXT`] ; leur
+    /// nombre ; servis depuis le dernier service de son travail propre ; 1
+    /// s'il est lui-même dans la file de son créateur.
+    pub const P_RQ_HEAD: u64 = P_HANDLES + 8;
+    pub const P_RQ_TAIL: u64 = P_RQ_HEAD + 8;
+    pub const P_REAP_PREV: u64 = P_RQ_TAIL + 8;
+    pub const P_RQ_ACTIVE: u64 = P_REAP_PREV + 8;
+    pub const P_RQ_SINCE: u64 = P_RQ_ACTIVE + 8;
+    pub const P_RQ_QUEUED: u64 = P_RQ_SINCE + 8;
+    /// Mémoires anonymes mortes qu'il paie, tête et queue, chaînées par
+    /// `M_DYING_NEXT`, libérées par pas : son travail propre avec son
+    /// démontage.
+    pub const P_MEM_DYING: u64 = P_RQ_QUEUED + 8;
+    pub const P_MEM_DYING_TAIL: u64 = P_MEM_DYING + 8;
+    /// Profondeur sous la racine dans l'arbre des créateurs, fixée à la
+    /// création et exacte : le créateur ne change jamais, même quand le
+    /// parent mort laisse la place au grand-parent (au plus
+    /// [`crate::MAX_TREE_DEPTH`]).
+    pub const P_DEPTH: u64 = P_MEM_DYING_TAIL + 8;
+    /// Cases retirées (génération maximale), de la plus ancienne à la plus
+    /// récente, chaînées par `S_FREE` (0.36.0, constat B2 de l'audit) :
+    /// elles ne resservent que faute de toute autre.
+    pub const P_WORN_HEAD: u64 = P_DEPTH + 8;
+    pub const P_WORN_TAIL: u64 = P_WORN_HEAD + 8;
+    /// Processus qu'il a créés (`OWNER`) dont l'enregistrement vit : le
+    /// premier, chaînés par les deux suivants, et le prochain que doit tuer
+    /// un `process_kill` reçu après sa mort (0 : aucun ; 0.36.0, constat
+    /// B3 de l'audit).
+    pub const P_CREATED: u64 = P_WORN_TAIL + 8;
+    pub const P_CREATED_PREV: u64 = P_CREATED + 8;
+    pub const P_CREATED_NEXT: u64 = P_CREATED_PREV + 8;
+    pub const P_KILL_CURSOR: u64 = P_CREATED_NEXT + 8;
+    pub const P_SIZE: u64 = P_KILL_CURSOR + 8;
+    const _: () = assert!(P_SIZE <= 1024, "enregistrement d'un processus");
     /// Pages de la table triée des projections : `MAX_MAPPINGS` / 512.
     pub const MAP_INDEX_PAGES: u64 = basalte_uspace::MAX_MAPPINGS / MAP_INDEX_ENTRIES;
     /// Enregistrements par page de la table triée.
@@ -412,6 +465,10 @@ pub mod layout {
     /// cœur, et page où reprend sa libération.
     pub const M_DYING_NEXT: u64 = 104;
     pub const M_DYING_CURSOR: u64 = 112;
+    /// Mémoire vivante, anonyme ou fenêtre (0.36.0) : ses pages
+    /// `[0, M_BACKED_UPTO)` ont leur trame (`memory_pin` par pas). Mot de la
+    /// libération, que la mort remet à zéro.
+    pub const M_BACKED_UPTO: u64 = M_DYING_CURSOR;
     /// Source : fils qui l'ont pour tampon de messages. Le noyau écrit ces
     /// trames par la projection physique : le sceau, qui la rend en lecture
     /// seule, exige 0 (`Busy` sinon), comme pour `M_WRITERS`.
@@ -706,6 +763,10 @@ pub struct Kernel<M> {
     /// Objet `Arena` racine (0 : pas d'arène) : une dérivation depuis lui
     /// met sa plage à zéro.
     pub(crate) arena: u64,
+    /// Dérivées vivantes qui couvrent chaque page de l'arène, la racine non
+    /// comprise (0.36.0, constat D-1 de l'audit) : une page qu'une d'elles
+    /// tient ne se tire plus de la racine.
+    pub(crate) arena_users: [u16; ARENA_MAX_PAGES as usize],
     /// Références de processus et de fils fabriquées et pas encore rendues.
     outstanding: u64,
     /// Files d'exécution de chaque cœur ; chaque fil en file y est tenu
@@ -724,16 +785,9 @@ pub struct Kernel<M> {
     /// Roue des groupes de budget, une pour tous les cœurs : un groupe qui
     /// a des fils mis de côté y attend la fin de sa période (`P_GROUP_*`).
     pub(crate) group_wheel: basalte_sched::Wheel,
-    /// Liste de travail du démontage de chaque cœur : processus mourants
-    /// chaînés par `P_REAP_NEXT`, servis par pas ([`Kernel::reap`]).
-    pub(crate) reaping: u64,
-    /// Mémoires anonymes mortes de chaque cœur, chaînées par
-    /// `M_DYING_NEXT`, libérées par pas avec le démontage.
-    pub(crate) dying: u64,
-    /// Queues de ces deux listes (ajout en queue : servies dans l'ordre
-    /// d'arrivée, relecture du jalon 1.5, processus, M2).
-    pub(crate) reaping_tail: u64,
-    pub(crate) dying_tail: u64,
+    // Processus mourants et mémoires mortes : rangés dans l'arbre des
+    // processus lui-même depuis la 0.36.0 (`P_RQ_*`, `P_MEM_DYING`),
+    // servis par le tourniquet de [`Kernel::reap`].
     /// Objets détruits dont des poignées restent à vider (`FLAG_REVOKING`),
     /// chaînés par `PENDING`, révoqués par pas avec le démontage ; et leur
     /// queue.
@@ -843,15 +897,12 @@ impl<M: Machine> Kernel<M> {
             apic_id: 0,
             power_ports: [power::NO_PORTS; power::POWER_PORT_RANGES],
             arena: 0,
+            arena_users: [0; ARENA_MAX_PAGES as usize],
             outstanding: 0,
             queues: [const { basalte_sched::RunQueues::new() }; CPUS],
             wheel: basalte_sched::Wheel::new(),
             ticks: 0,
             group_wheel: basalte_sched::Wheel::new(),
-            reaping: 0,
-            dying: 0,
-            reaping_tail: 0,
-            dying_tail: 0,
             revoking: 0,
             revoking_tail: 0,
             closing: 0,
@@ -1374,7 +1425,13 @@ impl<M: Machine> Kernel<M> {
             self.w(free + S_FREE, 0);
             free
         } else {
-            self.fresh_slot(p)?
+            match self.fresh_slot(p) {
+                Ok(slot) => slot,
+                // Tous les indices donnés, et seulement alors : un quota
+                // épuisé ne fait pas revenir une valeur avant l'heure.
+                Err(Error::TableFull) => self.worn_slot(p).ok_or(Error::TableFull)?,
+                Err(e) => return Err(e),
+            }
         };
         Ok(self.fill(slot, p, obj, otype, rights, tag))
     }
@@ -1398,6 +1455,24 @@ impl<M: Machine> Kernel<M> {
         Ok(slot)
     }
 
+    /// Case de `p` retirée depuis le plus longtemps, remise à la génération
+    /// 0 : une valeur de poignée ne revient qu'après l'usure de toute la
+    /// table (2¹⁷ fermetures par case).
+    fn worn_slot(&mut self, p: u64) -> Option<u64> {
+        let slot = self.r(p + P_WORN_HEAD);
+        if slot == 0 {
+            return None;
+        }
+        let next = self.r(slot + S_FREE);
+        self.w(p + P_WORN_HEAD, next);
+        if next == 0 {
+            self.w(p + P_WORN_TAIL, 0);
+        }
+        self.w(slot + S_FREE, 0);
+        self.w(slot + S_GEN, self.r(slot + S_GEN) & !0xFFFF_FFFF);
+        Some(slot)
+    }
+
     /// Pose dans la table de la racine `p`, à l'indice figé `index` (2 à
     /// 7, réservés à sa création), une poignée vers `obj`, dans n'importe
     /// quel ordre ; `Busy` si la case est occupée, `InvalidArgument` hors
@@ -1419,6 +1494,7 @@ impl<M: Machine> Kernel<M> {
         }
         self.has_room(p, obj)?;
         self.revoke_admits(obj, otype, rights, 0)?;
+        self.set_flag(obj, FLAG_INSTALLED, true);
         Ok(self.fill(slot, p, obj, otype, rights, 0))
     }
 
@@ -1514,8 +1590,8 @@ impl<M: Machine> Kernel<M> {
     }
 
     /// Vide la case `slot` : la retire de la liste de son objet, avance sa
-    /// génération (une case à la génération maximale n'est plus jamais
-    /// réutilisée), et met l'objet en attente s'il n'est plus tenu.
+    /// génération (une case à la génération maximale est retirée : elle ne
+    /// ressert que faute de toute autre, [`Kernel::worn_slot`]), et met l'objet en attente s'il n'est plus tenu.
     pub(crate) fn remove_slot(&mut self, slot: u64) {
         let obj = self.r(slot + S_OBJECT);
         let p = self.r(slot + S_TABLE);
@@ -1561,9 +1637,17 @@ impl<M: Machine> Kernel<M> {
         let generation = (gen_index & 0xFFFF_FFFF) + 1;
         self.w(slot + S_GEN, (gen_index & !0xFFFF_FFFF) | generation);
         let reserved = p == self.root && gen_index >> 32 <= LAST_BOOT_INDEX;
-        if generation <= u64::from(MAX_GENERATION) && self.state(p) < PROCESS_DYING && !reserved {
-            self.w(slot + S_FREE, self.r(p + P_FREE_SLOT));
-            self.w(p + P_FREE_SLOT, slot);
+        if self.state(p) < PROCESS_DYING && !reserved {
+            if generation <= u64::from(MAX_GENERATION) {
+                self.w(slot + S_FREE, self.r(p + P_FREE_SLOT));
+                self.w(p + P_FREE_SLOT, slot);
+            } else {
+                match self.r(p + P_WORN_TAIL) {
+                    0 => self.w(p + P_WORN_HEAD, slot),
+                    tail => self.w(tail + S_FREE, slot),
+                }
+                self.w(p + P_WORN_TAIL, slot);
+            }
         }
         if obj != p {
             self.maybe_dead(obj);
@@ -1595,8 +1679,14 @@ impl<M: Machine> Kernel<M> {
             return;
         }
         // Le lien `PENDING` sert à la liste de révocation : jamais en même
-        // temps que la liste d'attente (un objet tenu n'y est pas).
-        debug_assert_eq!(self.flags(obj) & FLAG_PENDING, 0);
+        // temps que la liste d'attente (un objet tenu n'y est pas ; contrôlé
+        // aussi dans le noyau livré depuis 0.36.0, constat B7 de l'audit :
+        // deux listes croisées seraient pires qu'un arrêt).
+        assert_eq!(
+            self.flags(obj) & FLAG_PENDING,
+            0,
+            "cap: revoked while pending"
+        );
         self.set_flag(obj, FLAG_REVOKING, true);
         if !self.revoke_step(obj, crate::DESTROY_STEP) {
             self.w(obj + PENDING, 0);

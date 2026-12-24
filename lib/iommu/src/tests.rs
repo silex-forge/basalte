@@ -355,3 +355,20 @@ fn freeing_a_domain_gives_back_every_table_and_no_mapped_page() {
     assert_eq!(free_tables(&mut t, root, 4), 1);
     assert_eq!(t.machine.free_frames(), 4);
 }
+
+/// D-6 de l'audit (0.36.0) : une unité dont un registre sort de la page
+/// projetée est reconnue.
+#[test]
+fn registers_beyond_the_mapped_page_are_seen() {
+    let unit = |fro: u64, nfr: u64, iro: u64| Capabilities {
+        cap: fro << 24 | nfr << 40,
+        ecap: iro << 8,
+    };
+    assert!(unit(0x40, 7, 0x50).registers_fit(4096));
+    // Derniers registres de la page, tout juste.
+    assert!(unit(0xFF, 0, 0xFF).registers_fit(4096));
+    assert!(!unit(0xFF, 1, 0x50).registers_fit(4096));
+    assert!(!unit(0x100, 0, 0x50).registers_fit(4096));
+    assert!(!unit(0x40, 0, 0x100).registers_fit(4096));
+    assert!(!unit(0x3FF, 255, 0x3FF).registers_fit(4096));
+}

@@ -592,3 +592,45 @@ fn a_child_is_named_after_its_first_argument() {
     check("été", "t");
     check("", "");
 }
+
+/// E-1 de l'audit (0.36.0) : un `rdrand` en panne (succès annoncé, valeur
+/// constante) ne décide pas du placement, et ne passe pas pour une source.
+#[test]
+fn a_constant_generator_is_not_a_source_and_does_not_fix_the_layout() {
+    let broken = |tsc: u64| Entropy {
+        rdrand: Some((u64::MAX, u64::MAX)),
+        rdseed: None,
+        tsc: [tsc, tsc + 90],
+    };
+    let mixed = broken(1000).mix();
+    assert!(!mixed.rdrand && !mixed.rdseed);
+    assert_ne!(mixed.words, broken(1001).mix().words);
+    assert_ne!(mixed.words.0, mixed.words.1);
+}
+
+/// Chaque mot de chaque source change les deux mots rendus.
+#[test]
+fn every_word_of_entropy_reaches_both_results() {
+    let words = |w: [u64; 6]| {
+        Entropy {
+            rdrand: Some((w[0], w[1])),
+            rdseed: Some((w[2], w[3])),
+            tsc: [w[4], w[5]],
+        }
+        .mix()
+    };
+    let base = [11, 22, 33, 44, 55, 66];
+    let first = words(base);
+    assert!(first.rdrand && first.rdseed);
+    for i in 0..6 {
+        for bit in [0, 31, 63] {
+            let mut other = base;
+            other[i] ^= 1 << bit;
+            let (a, b) = words(other).words;
+            assert!(
+                a != first.words.0 && b != first.words.1,
+                "mot {i}, bit {bit}"
+            );
+        }
+    }
+}

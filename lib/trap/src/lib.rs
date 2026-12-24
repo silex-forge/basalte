@@ -414,7 +414,7 @@ pub const IST_STACKS: usize = 3;
 /// 3 pour l'erreur machine. Ces trois-là peuvent survenir quand la pile
 /// courante est inutilisable (débordement, NMI au milieu d'un changement de
 /// pile).
-pub fn ist_index(vector: u8) -> u8 {
+pub const fn ist_index(vector: u8) -> u8 {
     match vector {
         DOUBLE_FAULT => 1,
         NMI => 2,

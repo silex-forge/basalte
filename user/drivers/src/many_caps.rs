@@ -32,7 +32,7 @@ const DECLARED: [Cap; 16] = [
     Cap::Irq(1),
     Cap::Ports(0x60, 1),
     Cap::Ports(0x64, 1),
-    Cap::Ports(0x70, 2),
+    Cap::Ports(0x378, 2),
     Cap::Ports(0x80, 1),
     Cap::KernelLog,
     Cap::BootImage,
@@ -176,10 +176,10 @@ extern "C" fn basalte_main(word: u64) -> ! {
         ioports_read(h(Cap::Ports(0x64, 1)), 0x64).is_ok(),
         b"ports:0x64",
     );
-    let rtc = h(Cap::Ports(0x70, 2));
+    let parallel = h(Cap::Ports(0x378, 2));
     done(
-        ioports_write(rtc, 0x70, 0x0A).is_ok() && ioports_read(rtc, 0x71).is_ok(),
-        b"ports:0x70",
+        ioports_write(parallel, 0x378, 0).is_ok() && ioports_read(parallel, 0x379).is_ok(),
+        b"ports:0x378",
     );
     done(
         ioports_write(h(Cap::Ports(0x80, 1)), 0x80, 0).is_ok(),

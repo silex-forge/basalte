@@ -95,6 +95,35 @@ fn port(raw: u32) -> Result<Option<u16>, NoPowerOff> {
     }
 }
 
+/// Ports de la FADT qui commandent l'alimentation, chacun s'il existe et
+/// tient dans l'espace des ports : `PM1a_CNT`, `PM1b_CNT` (16 bits), port
+/// SMI. Lus même quand la machine ne peut pas être éteinte par eux (ni
+/// `_S5` ni DSDT lisible, ACPI réduit au matériel) : aucun pilote ne doit
+/// les recevoir (0.36.0, constat B6 de l'audit).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ControlPorts {
+    pub pm1a: Option<u16>,
+    pub pm1b: Option<u16>,
+    pub smi: Option<u16>,
+}
+
+/// Les ports de commande de la FADT à `fadt` ; aucun si elle est illisible
+/// ou trop courte.
+pub(crate) fn control_ports(mem: &mut impl PhysicalMemory, fadt: u64) -> ControlPorts {
+    if checked_table(mem, fadt, b"FACP", FADT_POWER_LENGTH, 1).is_err() {
+        return ControlPorts::default();
+    }
+    let mut at = |field: u64| {
+        let raw = read_array::<4>(mem, fadt + field).ok()?;
+        port(u32_at(&raw, 0)).ok().flatten()
+    };
+    ControlPorts {
+        pm1a: at(FADT_PM1A_CNT),
+        pm1b: at(FADT_PM1B_CNT),
+        smi: at(FADT_SMI_CMD),
+    }
+}
+
 /// Ce qu'il faut pour éteindre la machine, d'après la FADT à `fadt`.
 pub(crate) fn read(mem: &mut impl PhysicalMemory, fadt: u64) -> Result<PowerOff, NoPowerOff> {
     let len =

@@ -45,7 +45,8 @@ use basalte_paging::{PageFlags, PhysAddr, VirtAddr};
 use basalte_uspace::ViewRegion;
 
 use crate::layout::{
-    ENTRY_IDT, ENTRY_PARAMS, IST_REGION_BASE, IST_STACK_PAGES, IST_STRIDE, cpu_entry, entry_page,
+    ENTRY_IDT, ENTRY_PARAMS, IST_REGION_BASE, IST_STRIDE, IST_VIEW_PAGES, cpu_entry, entry_page,
+    nmi_stack_top,
 };
 use crate::pcid::NOFLUSH;
 use crate::{cpu, features, frames, takeover, trap, vmm};
@@ -527,7 +528,13 @@ global_asm!(
     // `clac` d'abord (venue de l'anneau 3 avec `AC` levé, ou d'une copie
     // vers l'espace utilisateur ; `iretq` le rétablit) ; `CR3` lu et
     // gardé, bascule vers la vue du noyau si le bit 12 est levé (vue
-    // utilisateur = vue du noyau + 0x1000), rétabli à la sortie ; en IBRS
+    // utilisateur = vue du noyau + 0x1000), rétabli à la sortie. La vue
+    // utilisateur de tous les processus ne porte que la page du haut
+    // (`IST_VIEW_PAGES`) : le cadre du processeur, puis `rax` et `CR3` le
+    // temps de la bascule ; les autres registres et la pile du gestionnaire
+    // vont dessous, jamais visibles, et la page du haut ne garde que le
+    // cadre, effacé au changement d'espace (relecture de la 0.36.0, M2 :
+    // une NMI reprise laissait tout l'interrompu lisible). En IBRS
     // classique, `SPEC_CTRL` lu et gardé dans le mot libre du cadre, valeur
     // d'entrée écrite, rétabli à la sortie (une NMI peut tomber dans la
     // fenêtre de sortie, valeur de sortie déjà écrite) ; si la trappe vient
@@ -537,6 +544,23 @@ global_asm!(
     "basalte_trap_ist:",
     "clac",
     "push rax",
+    "mov rax, cr3",
+    "push rax",
+    "cmp qword ptr [{params} + {p_kpti}], 0",
+    "je 19f",
+    "test rax, 0x1000",
+    "jz 19f",
+    "and rax, {view_clear}",
+    "or rax, qword ptr [{params} + {p_noflush}]",
+    "mov cr3, rax",
+    "19:",
+    // `rax` : le bas de ce qui est sur la page visible (`CR3`, `rax`,
+    // vecteur, code d'erreur, cadre). Le `TrapFrame` se refait dessous.
+    "mov rax, rsp",
+    "sub rsp, {ist_view} - 72",
+    ".irp at, 64,56,48,40,32,24,16,8",
+    "push qword ptr [rax + \\at]",
+    ".endr",
     "push rbx",
     "push rcx",
     "push rdx",
@@ -551,17 +575,10 @@ global_asm!(
     "push r13",
     "push r14",
     "push r15",
-    "mov rax, cr3",
-    "push rax",
+    "push qword ptr [rax]",
+    "mov qword ptr [rax], 0",
+    "mov qword ptr [rax + 8], 0",
     "sub rsp, 8",
-    "cmp qword ptr [{params} + {p_kpti}], 0",
-    "je 19f",
-    "test rax, 0x1000",
-    "jz 19f",
-    "and rax, {view_clear}",
-    "or rax, qword ptr [{params} + {p_noflush}]",
-    "mov cr3, rax",
-    "19:",
     "lea rdi, [rsp + 16]",
     "cmp qword ptr [{params} + {p_ibrs}], 0",
     "je 22f",
@@ -599,14 +616,8 @@ global_asm!(
     "wrmsr",
     "24:",
     "add rsp, 8",
+    // `CR3` de l'interrompu, gardé dans `rax` jusqu'à la bascule.
     "pop rax",
-    "cmp qword ptr [{params} + {p_kpti}], 0",
-    "je 20f",
-    "test rax, 0x1000",
-    "jz 20f",
-    "or rax, qword ptr [{params} + {p_noflush}]",
-    "mov cr3, rax",
-    "20:",
     "pop r15",
     "pop r14",
     "pop r13",
@@ -621,7 +632,20 @@ global_asm!(
     "pop rdx",
     "pop rcx",
     "pop rbx",
+    // Le `rax` de l'interrompu repasse par la page visible, seule projetée
+    // après la bascule (l'adresse se calcule après le dépilement), et en
+    // est effacé aussitôt lu.
+    "pop qword ptr [rsp + {ist_view} - 8]",
+    "add rsp, {ist_view} - 8",
+    "cmp qword ptr [{params} + {p_kpti}], 0",
+    "je 20f",
+    "test rax, 0x1000",
+    "jz 20f",
+    "or rax, qword ptr [{params} + {p_noflush}]",
+    "mov cr3, rax",
+    "20:",
     "pop rax",
+    "mov qword ptr [rsp - 8], 0",
     "add rsp, 16",
     "test byte ptr [rsp + 8], 3",
     "jz 21f",
@@ -687,6 +711,7 @@ global_asm!(
     view_clear = const !0x1800i64,
     msr_spec_ctrl = const MSR_SPEC_CTRL,
     msr_pred_cmd = const MSR_PRED_CMD,
+    ist_view = const IST_VIEW_PAGES * PAGE_SIZE,
     entry_checks = const ENTRY_CHECKS as u8,
     entry_dirty = sym entry_dirty,
     entry_ac = sym entry_ac,
@@ -1200,6 +1225,118 @@ pub fn activate(slot: usize) {
         // sont écrits et le noyau ne les modifie plus.
         unsafe { cpu::wrmsr(0xC000_0103, slot as u64) };
     }
+    close_sysenter();
+    let ldt: u16;
+    // SAFETY: lecture du sélecteur de table locale, rien d'autre.
+    unsafe {
+        core::arch::asm!("sldt {0:x}", out(reg) ldt, options(nomem, nostack, preserves_flags))
+    };
+    if ldt != 0 {
+        panic!("entry: LDTR keeps {ldt:#x}");
+    }
+}
+
+/// `IA32_SYSENTER_CS`, `_ESP` et `_EIP`.
+const MSR_SYSENTER: [u32; 3] = [0x174, 0x175, 0x176];
+
+/// `sysenter` fermé (0.36.0, constat A-2 de l'audit) : `CS` nul, il lève
+/// `#GP` à l'anneau 3. Un micrologiciel ou un hyperviseur qui aurait laissé
+/// ces MSR ouvrirait une entrée à l'anneau 0 que le noyau ne connaît pas.
+fn close_sysenter() {
+    if cpu::cpuid(1).edx & (1 << 11) == 0 {
+        return;
+    }
+    for msr in MSR_SYSENTER {
+        // SAFETY: `SEP` annoncé, donc ces trois MSR existent ; le noyau
+        // n'emploie pas `sysenter`.
+        let left = unsafe {
+            cpu::wrmsr(msr, 0);
+            cpu::rdmsr(msr)
+        };
+        if left != 0 {
+            panic!("entry: MSR {msr:#x} keeps {left:#x}");
+        }
+    }
+}
+
+/// Mots que l'entrée et la sortie laissent sur la pile d'entrée : le cadre
+/// du processeur (cinq), le code d'erreur, le vecteur, `rax`.
+const ENTRY_WORDS: u64 = 8;
+
+/// Adresses de ce que le dernier passage a laissé dans la page d'entrée du
+/// cœur : sommet de la pile d'entrée, `rsp` et `rax` de la sortie par
+/// `sysretq` ; et du cadre de la dernière NMI reprise, au sommet de sa pile
+/// de secours.
+fn residue() -> impl Iterator<Item = u64> {
+    let cpu = crate::entry::current_cpu() as u64;
+    let (base, nmi) = (block_base(cpu), nmi_stack_top(cpu));
+    (1..=ENTRY_WORDS)
+        .map(move |i| base - 8 * i)
+        .chain([base + B_USER_RSP, base + B_SCRATCH])
+        .chain((1..=ENTRY_WORDS).map(move |i| nmi - 8 * i))
+}
+
+/// Efface de la page d'entrée du cœur les registres du processus qui le
+/// quitte (0.36.0, constat A-1 de l'audit) : elle est projetée dans la vue
+/// utilisateur de tous, où un processeur touché par Meltdown la laisse
+/// lire. Au changement d'espace seulement : la sortie par `iretq` y laisse
+/// aussi un cadre, que l'entrée suivante n'écrase pas toujours. Le cadre du
+/// fil est déjà recopié.
+pub fn forget_residue() {
+    if user_view_top().is_none() {
+        return;
+    }
+    for at in residue() {
+        // SAFETY: page d'entrée du cœur, inscriptible dans la vue du noyau,
+        // dont rien ne sert entre deux passages ; interruptions masquées.
+        // Le sommet de la pile des NMI ne sert que pendant une NMI, qui
+        // rend la main ici entière : jamais une NMI n'est à demi servie.
+        unsafe { (at as *mut u64).write_volatile(0) };
+    }
+}
+
+/// [`forget_residue`], puis contrôle des noyaux d'essai à isolation forcée :
+/// rien d'un autre processus dans la page d'entrée à la sortie vers un
+/// nouvel espace. Une NMI reçue entre l'effacement et la fin de la lecture
+/// laisse un cadre qui n'est pas une fuite : tout est alors refait, au lieu
+/// d'arrêter le noyau à tort (relecture de la 0.36.0).
+#[cfg(feature = "test-kpti-on")]
+pub fn forget_and_check_residue() {
+    loop {
+        let nmis = crate::trap::nmis_taken();
+        forget_residue();
+        let Some((at, what)) = find_residue() else {
+            return;
+        };
+        if crate::trap::nmis_taken() == nmis {
+            panic!("entry: {what} at {at:#x}");
+        }
+    }
+}
+
+/// Premier mot non nul que la vue utilisateur montre après
+/// [`forget_residue`], et ce qu'il dénonce.
+#[cfg(feature = "test-kpti-on")]
+fn find_residue() -> Option<(u64, &'static str)> {
+    user_view_top()?;
+    // SAFETY: comme [`forget_residue`], en lecture.
+    let left = |at: &u64| unsafe { (*at as *const u64).read_volatile() } != 0;
+    if let Some(at) = residue().find(left) {
+        return Some((at, "a word of another process left"));
+    }
+    // Tout ce que la vue utilisateur montre de la pile des NMI (relecture
+    // de la 0.36.0, M2). Pas dans les bancs : la lecture y serait mesurée.
+    #[cfg(not(feature = "bench"))]
+    {
+        let top = nmi_stack_top(crate::entry::current_cpu() as u64);
+        let mut view = (top - IST_VIEW_PAGES * PAGE_SIZE..top).step_by(8);
+        // Pile de secours de ce cœur, projetée ; une NMI qui survient pendant
+        // la lecture change le compte de [`crate::trap::nmis_taken`].
+        if let Some(at) = view.find(left) {
+            return Some((at, "an NMI left a register in the user view"));
+        }
+    }
+    None
 }
 
 /// Tables isolées : racine du noyau déplacée dans une paire alignée sur
@@ -1292,7 +1429,8 @@ fn isolate(cpus: usize, idt: u64, params: u64) {
         add(entry_page(slot), 1, true);
         for i in 0..basalte_trap::IST_STACKS as u64 {
             let guard = IST_REGION_BASE + (slot * basalte_trap::IST_STACKS as u64 + i) * IST_STRIDE;
-            add(guard + PAGE_SIZE, IST_STACK_PAGES, true);
+            let bottom = guard + IST_STRIDE - IST_VIEW_PAGES * PAGE_SIZE;
+            add(bottom, IST_VIEW_PAGES, true);
         }
     }
     let count = vmm::check_view(tree, &regions);

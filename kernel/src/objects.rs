@@ -158,14 +158,12 @@ impl Machine for KernelMachine {
 
     fn free_vector(&mut self, vector: u8) {
         apic::free_line(vector);
+        // Le message que garde le périphérique n'a plus d'entrée (0.36.0).
+        crate::iommu::withdraw(vector);
         crate::trap::GATES.free(vector);
         crate::trap::SERVED.discard(vector);
-        // Vecteur dirigé vers un autre cœur (0.26.0) : rendu au cœur 0,
-        // entrée remappée comprise.
-        if crate::trap::owner(vector) != 0 {
-            crate::iommu::set_trigger(vector, false);
-            crate::trap::set_owner(vector, 0);
-        }
+        // Vecteur dirigé vers un autre cœur (0.26.0) : rendu au cœur 0.
+        crate::trap::set_owner(vector, 0);
     }
 
     fn apic_id_of(&self, cpu: usize) -> Option<u32> {
@@ -246,16 +244,16 @@ impl Machine for KernelMachine {
     fn dma_attach_frames(
         &mut self,
         device: u64,
-        frames: &[u64],
+        lot: basalte_cap::DmaBatch,
         writable: bool,
         owner: u64,
         budget: u64,
     ) -> (Result<u64, basalte_abi::Error>, u64) {
-        crate::iommu::attach_frames(device, frames, writable, owner, budget)
+        crate::iommu::attach_frames(device, lot, writable, owner, budget)
     }
 
-    fn dma_detach_frames(&mut self, id: u64, frames: &[u64]) -> u64 {
-        crate::iommu::detach_frames(id, frames)
+    fn dma_detach_frames(&mut self, id: u64, lot: basalte_cap::DmaBatch) -> u64 {
+        crate::iommu::detach_frames(id, lot)
     }
 
     fn interrupts_remapped(&self) -> bool {
@@ -418,7 +416,8 @@ pub fn init(
         .filter(|r| r.kind.is_ram_like())
         .map(|r| r.page_count)
         .sum();
-    let reserve = basalte_quota::kernel_reserve(ram, u64::from(processors));
+    let reserve = basalte_quota::kernel_reserve(ram, u64::from(processors))
+        .saturating_add(crate::iommu::uncharged_frames());
     // Le tas ne grandit plus : rien de non débité ne prend de trame hors
     // de la réserve.
     heap::freeze();
@@ -1416,12 +1415,18 @@ pub fn quota_exhaust(tsc_hz: u64) {
     if left < reserve + unspent {
         panic!("quota: kernel reserve eaten ({left} frames left, {reserve} reserved)");
     }
+    // Avec une IOMMU, la réserve couvre aussi ses tables de contexte.
+    let contexts = crate::iommu::take_every_bus();
+    if contexts > 0 {
+        println!("quota: {contexts} context tables taken at exhaustion, one per bus");
+    }
     if k.sys_object_destroy(&root, test).is_err() {
         panic!("quota: test process not destroyed");
     }
     k.put(proc);
     settle(k);
-    let end = (k.account(&root), frames::counts().0);
+    // Le noyau garde les tables de contexte.
+    let end = (k.account(&root), frames::counts().0 + contexts);
     k.put(root);
     drop(guard);
     if end != start {

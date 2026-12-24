@@ -131,6 +131,14 @@ impl Capabilities {
         )
     }
 
+    /// Tous les registres que le noyau emploie tiennent dans les `bytes`
+    /// premiers octets : la CAP et l'ECAP placent les registres de faute et
+    /// d'invalidation, jusqu'à 16 Kio plus loin.
+    pub fn registers_fit(&self, bytes: u64) -> bool {
+        let (first, count) = self.fault_records();
+        first + u64::from(count) * 16 <= bytes && self.iotlb() + 8 <= bytes
+    }
+
     /// Décalage du registre d'invalidation de la TLB (`IRO` × 16 + 8,
     /// bits 17:8 d'`ECAP`).
     pub fn iotlb(&self) -> u64 {

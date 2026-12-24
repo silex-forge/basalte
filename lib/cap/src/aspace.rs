@@ -499,10 +499,15 @@ impl<M: Machine> Kernel<M> {
             return Err(Error::AccessDenied);
         }
         let mem = mc.object;
+        if mem == self.arena {
+            // La racine de l'arène autorise et se dérive ; projetée, elle
+            // montrerait les tampons de tous les pilotes (0.36.0).
+            return Err(Error::AccessDenied);
+        }
         if access & ACCESS_WRITE != 0 && !self.writable(mem) {
             return Err(Error::AccessDenied);
         }
-        self.executable(mem, access)?;
+        self.executable(mem, access, mc.rights)?;
         let end = user_range(va, pages)?;
         memobj::sub_range(self.r(mem + M_PAGES), offset, pages)?;
         if self.r(p + P_ASPACE) == 0 {
@@ -690,7 +695,7 @@ impl<M: Machine> Kernel<M> {
             if !wanted.is_subset_of(allowed) || access & ACCESS_WRITE != 0 && !self.writable(mem) {
                 return Err(Error::AccessDenied);
             }
-            self.executable(mem, access)?;
+            self.executable(mem, access, allowed)?;
             covered += (e.min(end) - s.max(va)) / PAGE;
         }
         if covered != pages {
@@ -747,19 +752,24 @@ impl<M: Machine> Kernel<M> {
     /// projection inscriptible de sa source n'existe et si aucun fil n'en
     /// a une page pour tampon de messages (`Busy` sinon), et
     /// l'appelant la scelle une fois la projection faite ; arène et
-    /// périphériques jamais (`NotSupported`).
-    fn executable(&self, mem: u64, access: u64) -> Result<(), Error> {
+    /// périphériques jamais (`NotSupported`). Le sceau ôte l'écriture à
+    /// tous et pour toujours : il faut pouvoir l'écrire (`WRITE` dans
+    /// `rights`) et la tenir entière, pas par une fenêtre (`AccessDenied`
+    /// sinon ; 0.36.0, constat D-3 de l'audit).
+    fn executable(&self, mem: u64, access: u64, rights: Rights) -> Result<(), Error> {
         if access & ACCESS_EXECUTE == 0 || !self.writable(mem) {
             return Ok(());
         }
         match self.mem_kind(mem) {
-            Kind::Anonymous | Kind::Window
+            Kind::Window => Err(Error::AccessDenied),
+            Kind::Anonymous if !rights.contains(Rights::WRITE) => Err(Error::AccessDenied),
+            Kind::Anonymous
                 if self.r(self.source_of(mem) + M_WRITERS) == 0
                     && self.r(self.source_of(mem) + M_BUFFERS) == 0 =>
             {
                 Ok(())
             }
-            Kind::Anonymous | Kind::Window => Err(Error::Busy),
+            Kind::Anonymous => Err(Error::Busy),
             _ => Err(Error::NotSupported),
         }
     }

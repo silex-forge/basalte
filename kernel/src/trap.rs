@@ -15,7 +15,8 @@
 //! reprend le code interrompu.
 //!
 //! Règle des gestionnaires (conception, 6.3) : ils n'allouent pas et ne
-//! prennent aucun verrou ; un verrou tenu masque les interruptions, aucune
+//! prennent aucun verrou, sauf celui de l'IOMMU pour taire un vecteur
+//! inondé (0.36.0 ; jamais un autre sous lui) ; un verrou tenu masque les interruptions, aucune
 //! ne peut donc survenir pendant sa tenue sur ce cœur, mais une exception
 //! le peut : elle finit en panique, qui n'emploie que l'UART en direct.
 
@@ -287,12 +288,16 @@ fn load_tables(gdt_page: u64, gdt_alias: u64, idt_page: u64) {
         asm!(
             "lgdt [{w}]",
             "ltr {sel:x}",
+            // Aucune table locale (0.36.0, constat A-2 de l'audit), quoi
+            // qu'ait laissé le micrologiciel.
+            "lldt {none:x}",
             "lgdt [{r}]",
             "lidt [{i}]",
             w = in(reg) &raw const writable,
             r = in(reg) &raw const read_only,
             i = in(reg) &raw const idt,
             sel = in(reg) TSS_SELECTOR,
+            none = in(reg) 0u16,
             options(nostack, preserves_flags),
         );
     }
@@ -431,7 +436,7 @@ pub fn stray_interrupts() -> u64 {
 /// Interruptions de périphérique reçues par un autre cœur que celui vers
 /// lequel leur vecteur est dirigé (le cœur 0 pour tous jusqu'à 0.25.0 ;
 /// un message MSI écrit par un pilote fautif) : closes sans rien toucher
-/// des portes ni de l'étranglement.
+/// des portes, étranglées sur ce cœur au-delà de quelques-unes par battement.
 static ELSEWHERE: AtomicU64 = AtomicU64::new(0);
 
 /// Cœur vers lequel chaque vecteur est dirigé (0.26.0, K6) : celui qui le
@@ -514,11 +519,23 @@ pub fn throttled_interrupts() -> u64 {
     THROTTLED.load(Ordering::Relaxed)
 }
 
-/// Étrangle le vecteur `vector` (gestionnaire d'interruption) sur son
+/// Étrangle le vecteur `vector` (gestionnaire d'interruption).
+/// Interruptions remappées (0.36.0, constat C1 de l'audit) : son entrée est
+/// tue à l'IOMMU, et aucun autre vecteur n'est retenu ; la priorité de
+/// tâche retenait sa classe et toutes les classes inférieures, donc les
+/// périphériques des autres. Sans remappage, ou pour une ligne de niveau,
+/// la priorité de tâche reste le seul masque, posée sur son
 /// cœur : depuis un autre (périphérique simulé, 0.16.0), la priorité de
 /// tâche y est posée par une interruption de replanification.
 fn throttle(vector: u8) {
+    if vector >> 4 >= basalte_msg::TIMER_CLASS {
+        // La classe de la minuterie n'est jamais retenue, donc pas comptée.
+        return;
+    }
     THROTTLED.fetch_add(1, Ordering::Relaxed);
+    if !apic::is_level(vector) && crate::iommu::silence(vector) {
+        return;
+    }
     let cpu = owner(vector);
     let priority = throttle_of(cpu).hold(vector);
     if crate::entry::current_cpu() == cpu {
@@ -549,9 +566,27 @@ fn unthrottle(vector: u8) {
 /// Plus aucun vecteur n'est étranglé sur ce cœur (son battement, fin d'un
 /// autotest). La priorité de tâche est remise à 0 même si l'ensemble
 /// était déjà vide : un autre cœur a pu le vider (0.16.0).
+///
+/// Un vecteur tu à l'IOMMU livre de nouveau ; un front a pu se perdre
+/// pendant son silence, même après l'acquittement de son pilote (un autre
+/// cœur) : sa porte est tirée comme s'il venait d'arriver. Au pire, un
+/// signal de trop.
 pub fn unthrottle_all() {
-    throttle_of(crate::entry::current_cpu()).clear();
+    let here = crate::entry::current_cpu();
+    throttle_of(here).clear();
     apic::write(basalte_apic::reg::TPR, 0);
+    for (word, mut bits) in crate::iommu::silenced().into_iter().enumerate() {
+        while bits != 0 {
+            let vector = (word * 64) as u8 + bits.trailing_zeros() as u8;
+            bits &= bits - 1;
+            if owner(vector) == here
+                && crate::iommu::unsilence(vector)
+                && let basalte_msg::Fired::Signal(generation) = GATES.fire(vector)
+            {
+                SERVED.mark(vector, generation);
+            }
+        }
+    }
     release_simulated();
 }
 
@@ -559,6 +594,7 @@ pub fn unthrottle_all() {
 /// (liaison à un objet neuf : rien de son ancien détenteur ne passe au
 /// suivant).
 pub fn gate_reset(v: u8) {
+    crate::iommu::unsilence(v);
     GATES.reset(v);
     unthrottle(v);
     apic::mask_line(v, false);
@@ -568,6 +604,9 @@ pub fn gate_reset(v: u8) {
 /// (s'il est encore levé, il interrompt de nouveau, une fois). Vrai s'il
 /// faut signaler aussitôt une interruption qui attendait.
 pub fn gate_ack(v: u8) -> bool {
+    // Avant la porte : un front perdu pendant le silence l'a trouvée
+    // tenue, donc l'acquittement le signale.
+    crate::iommu::unsilence(v);
     let signal = GATES.ack(v);
     unthrottle(v);
     if !signal {
@@ -639,8 +678,8 @@ fn send_to_self(v: u8) {
 /// SDM vol. 3A, 13.9), interruption d'un périphérique (comptée, fin
 /// d'interruption : un détenteur de périphérique qui programme un MSI ou
 /// une broche ne fait pas paniquer le noyau ; sa porte décide du signal,
-/// marqué pour le réveil différé, règle du jalon 1.3 : ni verrou ni
-/// allocation ici). Faux si ce n'est pas une interruption servie ici.
+/// marqué pour le réveil différé, règle du jalon 1.3 : pas
+/// d'allocation ici, ni d'autre verrou que celui de l'IOMMU). Faux si ce n'est pas une interruption servie ici.
 /// `from_user` : l'interruption a pris la main à un processus.
 pub fn interrupt(vector: u8, kind: VectorKind, from_user: bool) -> bool {
     let here = crate::entry::current_cpu();
@@ -655,10 +694,16 @@ pub fn interrupt(vector: u8, kind: VectorKind, from_user: bool) -> bool {
         // Un vecteur reçu ailleurs que sur le cœur vers lequel il est
         // dirigé (0.26.0 ; le cœur 0 pour tous avant) vient d'un message
         // MSI écrit par un pilote fautif. Compté et clos, sans toucher aux
-        // portes, à l'étranglement ni aux IOAPIC, qui se manipulent sans
-        // verrou.
+        // portes ni aux IOAPIC, qui se manipulent sans verrou ; au-delà de
+        // quelques-uns par battement, étranglé ici jusqu'au battement
+        // suivant de ce cœur (0.36.0, constat C2 de l'audit : rien ne
+        // bornait une tempête dirigée vers un autre cœur).
         VectorKind::Device | VectorKind::Foreign if here != owner(vector) => {
             ELSEWHERE.fetch_add(1, Ordering::Relaxed);
+            if let Some(priority) = throttle_of(here).stray(vector) {
+                THROTTLED.fetch_add(1, Ordering::Relaxed);
+                apic::write(basalte_apic::reg::TPR, u32::from(priority));
+            }
             apic::end_of_interrupt();
         }
         VectorKind::Spurious => {
@@ -801,7 +846,8 @@ pub fn kind_of(vector: u8) -> VectorKind {
 
 /// Fonction Rust des vecteurs à pile de secours (NMI, double faute,
 /// erreur machine), venus de l'un ou l'autre anneau : jamais `GS`, `CR3`
-/// déjà sur la vue du noyau. Toutes trois sont fatales, sauf, avec
+/// déjà sur la vue du noyau. Toutes trois sont fatales, sauf une NMI que la
+/// carte n'explique pas ([`platform_reports_nmi`]), et, avec
 /// `selftest-nmi` (scénario `nmi-user`), une NMI venue de l'anneau 3 :
 /// avec `AC` levé dans l'interrompu (la sonde), décrite et QEMU arrêté en
 /// succès ; sans, décrite et reprise (la sonde n'était pas sur le cœur) ;
@@ -811,6 +857,8 @@ pub extern "sysv64" fn ist_trap(frame: &mut TrapFrame) {
     // écrire (le cœur qui panique tient la console).
     if frame.vector == u64::from(NMI) {
         crate::smp::stop_on_nmi();
+        #[cfg(feature = "test-kpti-on")]
+        NMIS_TAKEN.fetch_add(1, Ordering::Relaxed);
     }
     #[cfg(feature = "selftest-nmi")]
     if frame.vector == 2 && frame.cs & 3 == 3 {
@@ -836,7 +884,46 @@ pub extern "sysv64" fn ist_trap(frame: &mut TrapFrame) {
     if frame.vector == 2 {
         return;
     }
+    if frame.vector == u64::from(NMI) && !platform_reports_nmi() {
+        UNEXPLAINED_NMIS.fetch_add(1, Ordering::Relaxed);
+        return;
+    }
     fatal(frame)
+}
+
+/// NMI servies, expliquées ou non, tous cœurs réunis.
+#[cfg(feature = "test-kpti-on")]
+static NMIS_TAKEN: AtomicU64 = AtomicU64::new(0);
+
+/// Compte des NMI servies : une lecture de la pile de secours pendant
+/// laquelle il change est à refaire.
+#[cfg(feature = "test-kpti-on")]
+pub fn nmis_taken() -> u64 {
+    NMIS_TAKEN.load(Ordering::Relaxed)
+}
+
+/// NMI que la carte n'explique pas, reprises ([`ist_trap`]).
+static UNEXPLAINED_NMIS: AtomicU64 = AtomicU64::new(0);
+/// Combien [`report_nmis`] en a dit.
+static REPORTED_NMIS: AtomicU64 = AtomicU64::new(0);
+
+/// La carte annonce une erreur grave : `SERR#` ou `IOCHK#` au port B de
+/// contrôle du système (0x61, bits 7 et 6 ; tous levés sans ce port). Sans
+/// elle, une NMI vient d'un message : un pilote sans remappage des
+/// interruptions en forge un (0.36.0, constats A-4 et C2 de l'audit), et
+/// ne doit pas arrêter la machine.
+fn platform_reports_nmi() -> bool {
+    use basalte_uart16550::PortIo;
+    crate::port::X86Ports.read(0x61) & 0xC0 != 0
+}
+
+/// Dit les NMI reprises depuis la dernière fois (cœur 0, avant le repos :
+/// le gestionnaire d'une NMI ne peut pas prendre le verrou du journal).
+pub fn report_nmis() {
+    let seen = UNEXPLAINED_NMIS.load(Ordering::Relaxed);
+    if REPORTED_NMIS.swap(seen, Ordering::Relaxed) != seen {
+        crate::println!("traps: unexplained NMI ignored ({seen} so far)");
+    }
 }
 
 /// Attente active de `ms` millisecondes (scénario `nmi-user`).

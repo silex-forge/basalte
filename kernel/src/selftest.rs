@@ -26,7 +26,8 @@ use crate::frames;
     feature = "selftest-tick-wall",
     feature = "selftest-interrupt-17",
     feature = "selftest-early-vector-32",
-    feature = "selftest-ioapic-unmasked"
+    feature = "selftest-ioapic-unmasked",
+    feature = "selftest-adverse"
 ))]
 use crate::println;
 
@@ -506,4 +507,83 @@ pub fn hold_after_panic() {
         }
         core::hint::spin_loop();
     }
+}
+
+/// Scénario `adverse-start`, avant le réglage du processeur : l'état que
+/// laisserait un micrologiciel hostile ou négligent. `sysenter` mène à
+/// [`sysenter_landed`], à l'anneau 0 ; une table locale est chargée ; le
+/// noyau peut écrire dans ses pages en lecture seule.
+#[cfg(feature = "selftest-adverse")]
+pub fn adverse_start() {
+    use basalte_trap::KERNEL_CODE_SELECTOR;
+
+    use crate::cpu;
+
+    #[repr(C, packed)]
+    struct Pointer {
+        limit: u16,
+        base: u64,
+    }
+    /// Sélecteur de la table locale dans la GDT d'un instant.
+    const LDT_SELECTOR: u16 = 8;
+    // Descripteur de table locale (type 2, présent), d'une entrée, à une
+    // adresse quelconque : rien ne la lit.
+    let gdt: [u64; 3] = [0, 0x0000_8200_0000_0007, 0];
+    let ours = Pointer {
+        limit: size_of_val(&gdt) as u16 - 1,
+        base: gdt.as_ptr() as u64,
+    };
+    let mut kept = Pointer { limit: 0, base: 0 };
+    let ldt: u16;
+    // SAFETY: interruptions masquées, un seul cœur, scénario de test. Les
+    // registres de segment gardent leurs descripteurs en cache pendant
+    // l'échange de la GDT, rendue aussitôt ; les trois MSR ne servent qu'à
+    // `sysenter` ; baisser `WP` et `NE` n'ôte qu'une protection.
+    unsafe {
+        core::arch::asm!(
+            "sgdt [{kept}]",
+            "lgdt [{ours}]",
+            "lldt {sel:x}",
+            "lgdt [{kept}]",
+            "sldt {ldt:x}",
+            kept = in(reg) &raw mut kept,
+            ours = in(reg) &raw const ours,
+            sel = in(reg) LDT_SELECTOR,
+            ldt = out(reg) ldt,
+            options(nostack, preserves_flags),
+        );
+        cpu::wrmsr(0x174, u64::from(KERNEL_CODE_SELECTOR));
+        cpu::wrmsr(0x175, crate::layout::BSP_STACK_TOP);
+        cpu::wrmsr(0x176, sysenter_landed as *const () as u64);
+        cpu::write_cr0(cpu::cr0() & !(1 << 16 | 1 << 5));
+    }
+    println!(
+        "adverse: sysenter open, ldtr {ldt:#x}, cr0.wp and cr0.ne {}",
+        if cpu::cr0() & (1 << 16 | 1 << 5) == 0 {
+            "off"
+        } else {
+            "on"
+        }
+    );
+}
+
+/// Où mène `sysenter` s'il est resté ouvert.
+#[cfg(feature = "selftest-adverse")]
+extern "sysv64" fn sysenter_landed() -> ! {
+    panic!("adverse: sysenter reached ring 0");
+}
+
+/// Fin du scénario `adverse-start` : écrit dans la page des paramètres
+/// d'entrée, scellée. `CR0.WP` posé, l'écriture faute.
+#[cfg(feature = "selftest-adverse")]
+pub fn write_sealed() {
+    let page = crate::layout::ENTRY_PARAMS;
+    println!("adverse: writing to the sealed page {page:#x}");
+    // SAFETY: scénario de test seulement. Page projetée en lecture seule ;
+    // si l'écriture passe, elle remet la valeur lue.
+    unsafe {
+        let p = page as *mut u64;
+        p.write_volatile(p.read_volatile());
+    }
+    println!("adverse: sealed page NOT ENFORCED");
 }

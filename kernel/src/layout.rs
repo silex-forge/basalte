@@ -55,6 +55,17 @@ pub const IST_REGION_BASE: u64 = 0xFFFF_FFFF_E000_0000;
 /// (noyau construit par Pyrite).
 pub const IST_STACK_PAGES: u64 = 16;
 
+/// Pages du haut de chaque pile de secours projetées dans la vue
+/// utilisateur : le processeur y pose son cadre avant que l'entrée ne passe
+/// à la vue du noyau, puis tout le reste va dessous.
+pub const IST_VIEW_PAGES: u64 = 1;
+
+/// Sommet de la pile de secours des NMI du cœur `slot`.
+pub const fn nmi_stack_top(slot: u64) -> u64 {
+    let index = basalte_trap::ist_index(basalte_trap::NMI) as u64;
+    IST_REGION_BASE + (slot * basalte_trap::IST_STACKS as u64 + index) * IST_STRIDE
+}
+
 /// Pas entre deux piles de secours : la garde puis la pile.
 pub const IST_STRIDE: u64 = (IST_STACK_PAGES + 1) * PAGE_SIZE;
 

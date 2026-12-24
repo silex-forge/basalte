@@ -33,9 +33,10 @@ use basalte_acpi::enumerate::CopyView;
 use basalte_sys::{
     ACCESS_READ, ACCESS_WRITE, CACHE_UNCACHED, DMA_BLOCK_PAGES_MAX, Error, INIT_SELF, Rights,
     clock_now, debug_write, handle_close, handle_duplicate, handle_info, interrupt_ack,
-    interrupt_bind, interrupt_create, interrupt_msi_message, memory_attach, memory_create,
-    memory_create_dma, memory_derive, memory_map, memory_physical, memory_pin, memory_pin_page,
-    memory_unmap, notification_create, process_exit, system_interrupt_counts, wait,
+    interrupt_bind, interrupt_create, interrupt_msi_message, interrupt_trigger, memory_attach,
+    memory_create, memory_create_dma, memory_derive, memory_map, memory_physical, memory_pin,
+    memory_pin_page, memory_unmap, notification_create, process_exit, system_interrupt_counts,
+    system_interrupt_strays, wait,
 };
 
 #[used]
@@ -460,7 +461,19 @@ fn interrupts(config: &Page, regs: &Page) {
     check(raise(regs, irq, signal, TIMEOUT), b"(no MSI)");
     if message.0 & REMAPPABLE == 0 {
         say(b"edu: MSI delivered in compatibility format, interrupts not remapped\n");
-        say_directed(directed(config, regs, msi, signal));
+        // A-4 et C2 de l'audit (0.36.0) : même adresse, livraison NMI
+        // (bits 10:8 de la donnée = 100).
+        set_message(config, msi, (message.0, 0x400));
+        check(
+            !raise(regs, irq, signal, 50_000_000),
+            b"(forged NMI delivered as an interrupt)",
+        );
+        say(b"edu: a forged NMI message did not stop the kernel\n");
+        let cpus = directed(config, regs, msi, signal);
+        say_directed(cpus);
+        if cpus > 1 {
+            strays(config, regs, msi, signal);
+        }
         return;
     }
     say(b"edu: MSI delivered through the remapping table\n");
@@ -479,8 +492,125 @@ fn interrupts(config: &Page, regs: &Page) {
         b"(no MSI after the forged ones)",
     );
     say(b"edu: MSI still delivered after that\n");
+    storm(config, regs, msi, (irq, signal));
     check(handle_close(irq).is_ok(), b"(close)");
     say_directed(directed(config, regs, msi, signal));
+}
+
+/// Mises en étranglement depuis le démarrage.
+fn throttled() -> u64 {
+    system_interrupt_strays(IRQ_ROOT, 1)
+        .unwrap_or_else(|_| fail(b"(system_stats)"))
+        .2
+}
+
+/// C2 de l'audit et sa relecture (0.36.0), sans remappage : `edu` envoie au
+/// cœur 1 le vecteur d'un autre cœur. Un message n'y étrangle rien ; une
+/// tempête l'est, une fois par battement au plus, et le vecteur légitime du
+/// cœur 1, de même classe ou plus bas, est encore servi.
+fn strays(config: &Page, regs: &Page, msi: u64, signal: u64) {
+    let create = |cpu| {
+        let irq = interrupt_create(IRQ_ROOT, cpu).unwrap_or_else(|_| fail(b"(interrupt_create)"));
+        let message = interrupt_msi_message(irq).unwrap_or_else(|_| fail(b"(MSI message)"));
+        (irq, message)
+    };
+    let (kept, served) = create(1);
+    let (other, foreign) = create(0);
+    check(interrupt_bind(kept, signal, 1).is_ok(), b"(interrupt_bind)");
+    check(served.1 & 0xF0 <= foreign.1 & 0xF0, b"(vector classes)");
+    // Le vecteur du cœur 0, à l'adresse du cœur 1.
+    let stray = (served.0, foreign.1);
+    set_message(config, msi, stray);
+    let before = throttled();
+    check(!raise(regs, kept, signal, 30_000_000), b"(stray delivered)");
+    check(throttled() == before, b"one stray MSI throttles a cpu");
+    set_message(config, msi, served);
+    check(
+        raise(regs, kept, signal, TIMEOUT),
+        b"(no MSI after a stray one)",
+    );
+    set_message(config, msi, stray);
+    let ticks = || {
+        system_interrupt_counts(IRQ_ROOT, 1)
+            .unwrap_or_else(|_| fail(b"(system_stats)"))
+            .1
+    };
+    let start = ticks();
+    while ticks() < start + 10 {
+        regs.write32(IRQ_RAISE, 1);
+        regs.write32(IRQ_ACK, 1);
+    }
+    let (held, during) = (throttled() - before, ticks() - start);
+    check(held > 0, b"a flood of stray MSIs is not throttled");
+    check(
+        held <= during + 1,
+        b"stray MSIs throttled more than once per tick",
+    );
+    set_message(config, msi, served);
+    check(
+        raise(regs, kept, signal, TIMEOUT),
+        b"(no MSI after the flood)",
+    );
+    check(
+        handle_close(kept).is_ok() && handle_close(other).is_ok(),
+        b"(close)",
+    );
+    say(b"edu: one stray MSI holds nothing back on another cpu, a flood is throttled\n");
+}
+
+/// Interruptions de périphérique reçues, tous cœurs réunis.
+fn received_in_all() -> u64 {
+    (0..MAX_CPUS)
+        .map_while(|cpu| system_interrupt_counts(IRQ_ROOT, cpu).ok())
+        .map(|(device, _)| device)
+        .sum()
+}
+
+/// Tours de la tempête de [`storm`].
+const STORM_ROUNDS: u64 = 32;
+
+/// C1 de l'audit (0.36.0), interruptions remappées : `edu` inonde un
+/// vecteur que son pilote n'acquitte jamais ; `victim`, d'un vecteur plus
+/// bas (retenu avec lui par la priorité de tâche), est reçu à chaque tour
+/// sans attendre un battement. Puis le vecteur rendu : `edu`, qui garde
+/// son message, n'interrompt plus personne.
+fn storm(config: &Page, regs: &Page, msi: u64, (victim, signal): (u64, u64)) {
+    let unheard = notification_create().unwrap_or_else(|_| fail(b"(notification)"));
+    let flood = interrupt_create(IRQ_ROOT, 0).unwrap_or_else(|_| fail(b"(interrupt_create)"));
+    check(
+        interrupt_bind(flood, unheard, 1).is_ok(),
+        b"(interrupt_bind)",
+    );
+    let kept = interrupt_msi_message(flood).unwrap_or_else(|_| fail(b"(MSI message)"));
+    set_message(config, msi, kept);
+    let mut late = 0;
+    for _ in 0..STORM_ROUNDS {
+        for _ in 0..4 {
+            regs.write32(IRQ_RAISE, 1);
+            regs.write32(IRQ_ACK, 1);
+        }
+        let before = received_in_all();
+        check(interrupt_trigger(victim).is_ok(), b"(interrupt_trigger)");
+        late += u64::from(received_in_all() == before);
+        check(wait(signal, now() + TIMEOUT) == Ok(1), b"(victim lost)");
+        check(interrupt_ack(victim).is_ok(), b"(interrupt_ack)");
+    }
+    check(late == 0, b"a flooded vector holds the others back");
+    say(b"edu: a flooded vector holds no other back\n");
+    check(handle_close(flood).is_ok(), b"(close)");
+    let before = received_in_all();
+    regs.write32(IRQ_RAISE, 1);
+    regs.write32(IRQ_ACK, 1);
+    check(
+        wait(signal, now() + 50_000_000).is_err(),
+        b"(victim signalled)",
+    );
+    check(
+        received_in_all() == before,
+        b"a device still interrupts by a vector given back",
+    );
+    check(handle_close(unheard).is_ok(), b"(close)");
+    say(b"edu: a vector given back no longer interrupts\n");
 }
 
 /// `edu: MSI directed to each of <n> cpus, taken there only`.
@@ -522,6 +652,24 @@ extern "C" fn basalte_main(_: u64) -> ! {
     .unwrap_or_else(|_| fail(b"(view)"));
     let at = memory_physical(window).unwrap_or_else(|_| fail(b"(window address)"));
     let beyond = memory_physical(outside).unwrap_or_else(|_| fail(b"(outside address)"));
+    // D-2 de l'audit (0.36.0) : une carte jamais attachée ne voit rien de
+    // l'arène. Son tampon est encore à zéro : la page porte un motif, que
+    // l'écriture effacerait.
+    let o = Page::map(
+        outside,
+        OUTSIDE_VA,
+        ACCESS_READ | ACCESS_WRITE,
+        b"(outside map)",
+    );
+    for i in 0..BYTES / 8 {
+        o.write(0x200 + 8 * i, pattern(i));
+    }
+    dma(&regs, pause, INTERNAL, beyond + 0x200, DMA_TO_MEMORY);
+    if (0..BYTES / 8).all(|i| o.read(0x200 + 8 * i) == pattern(i)) {
+        say(b"edu: never attached, its write into the arena blocked\n");
+    } else {
+        say(b"edu: never attached, its write into the arena landed, DMA not confined\n");
+    }
     check(memory_attach(window, config_h).is_ok(), b"(memory_attach)");
     let mut line = *b"edu: found at 00:00.0, one page of the arena attached\n";
     line[17] = b'0' + (slot / 10) as u8;
@@ -534,7 +682,6 @@ extern "C" fn basalte_main(_: u64) -> ! {
         ACCESS_READ | ACCESS_WRITE,
         b"(window map)",
     );
-    let o = Page::map(outside, OUTSIDE_VA, ACCESS_READ, b"(outside map)");
     let v = Page::map(view, VIEW_VA, ACCESS_READ, b"(view map)");
     for i in 0..BYTES / 8 {
         w.write(8 * i, pattern(i));

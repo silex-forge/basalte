@@ -28,6 +28,8 @@
 use basalte_smp::SpinFlag;
 use core::cell::UnsafeCell;
 use core::ops::{Deref, DerefMut};
+#[cfg(all(feature = "debug-syscalls", not(feature = "bench")))]
+use core::sync::atomic::{AtomicBool, Ordering};
 
 use basalte_trap::TIMER_VECTOR;
 use basalte_tsc::tsc_cycles;
@@ -82,6 +84,10 @@ impl<T> SpinLock<T> {
             crate::smp::poll();
             core::hint::spin_loop();
         }
+        #[cfg(all(feature = "debug-syscalls", not(feature = "bench")))]
+        if self.kernel {
+            KERNEL_HELD[crate::entry::current_cpu()].store(true, Ordering::Relaxed);
+        }
         if measured {
             crate::smp::waited(cpu::rdtsc_unordered().wrapping_sub(start));
         }
@@ -105,6 +111,20 @@ impl<T> SpinLock<T> {
     pub unsafe fn force(&self) -> &mut T {
         // SAFETY: exclusivité garantie par l'appelant (voir ci-dessus).
         unsafe { &mut *self.value.get() }
+    }
+}
+
+/// Cœurs qui tiennent le verrou du noyau, dans les noyaux de développement
+/// (hors bancs) seulement.
+#[cfg(all(feature = "debug-syscalls", not(feature = "bench")))]
+static KERNEL_HELD: [AtomicBool; basalte_smp::MAX_CPUS] =
+    [const { AtomicBool::new(false) }; basalte_smp::MAX_CPUS];
+
+/// Contrôle d'un travail long : panique si ce cœur tient le verrou du noyau.
+#[cfg(all(feature = "debug-syscalls", not(feature = "bench")))]
+pub fn check_kernel_lock_free(what: &str) {
+    if KERNEL_HELD[crate::entry::current_cpu()].load(Ordering::Relaxed) {
+        panic!("sync: {what} under the kernel lock");
     }
 }
 
@@ -142,6 +162,8 @@ impl<T> Drop for SpinLockGuard<'_, T> {
         // (0.16.0).
         if self.lock.kernel {
             crate::smp::tlb_complete();
+            #[cfg(all(feature = "debug-syscalls", not(feature = "bench")))]
+            KERNEL_HELD[crate::entry::current_cpu()].store(false, Ordering::Relaxed);
         }
         self.lock.flag.release();
         if self.interrupts_were_enabled {

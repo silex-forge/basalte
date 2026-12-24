@@ -1020,7 +1020,7 @@ pub const DEVICES_NONE: &str = "devices: none, ";
 pub const IOMMU_NONE: &str = "iommu: none, DMA not confined";
 /// Ligne du noyau quand la traduction de l'unité de QEMU est en marche.
 pub const IOMMU_ON: &str =
-    "iommu: 1 unit, translation on (4 levels), common domain: DMA arena and 0 reserved ranges";
+    "iommu: 1 unit, translation on (4 levels), common domain: 0 reserved ranges";
 /// Ligne du noyau quand l'unité de QEMU remappe aussi les interruptions
 /// (0.21.0).
 /// Fin d'un domaine de l'IOMMU (0.33.0, audit B3) : quatre tables
@@ -2234,6 +2234,11 @@ fn contains(text: &str) -> Expect {
     Expect::Contains(text.to_string())
 }
 
+/// Ligne du pilote `iommu-edu` sur plusieurs cœurs, interruptions non
+/// remappées (0.36.0, constat C2 de l'audit).
+pub const STRAYS_THROTTLED: &str =
+    "edu: one stray MSI holds nothing back on another cpu, a flood is throttled";
+
 /// Ligne du pilote `iommu-edu` : un MSI dirigé vers chacun des `cpus`
 /// cœurs, reçu par lui seul (0.26.0, K6).
 pub fn directed_line(cpus: u64) -> String {
@@ -2344,8 +2349,93 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
                 *e = contains(&directed_line(4));
             }
         }
+        if smp_name == "iommu-none-smp4" {
+            // 0.36.0 (audit, C2) : la suite de la ligne des MSI dirigés.
+            let after = s
+                .expects
+                .iter()
+                .position(|e| *e == contains(&directed_line(4)));
+            s.expects
+                .insert(after.expect("directed MSI") + 1, contains(STRAYS_THROTTLED));
+        }
         all.insert(at + 1, s);
     }
+    // 0.36.0 (audit, B5) : un enfant tué pendant que sa ligne s'écrit.
+    let at = all.iter().position(|s| s.name == "spawn").expect("spawn");
+    let mut s = on_cpus(all[at].clone(), "4");
+    s.name = "spawn-smp4";
+    s.purpose = "comme spawn sur 4 processeurs : un enfant tué par un autre cœur pendant que le noyau écrit sa ligne, verrou rendu, ne reprend jamais";
+    all.insert(at + 1, s);
+    // 0.36.0 (audit, D-4) : `quota-exhaust` avec une IOMMU.
+    let at = all
+        .iter()
+        .position(|s| s.name == "quota-exhaust")
+        .expect("quota-exhaust");
+    let mut s = all[at].clone();
+    s.name = "quota-exhaust-iommu";
+    s.purpose = "comme quota-exhaust avec une IOMMU : quota épuisé, le noyau trouve encore une table de contexte pour chacun des 256 bus";
+    // Sans remappage : `init` y vérifie des messages au format compatible.
+    s.devices = &["intel-iommu"];
+    let line = s.expects.iter().position(|e| *e == contains(COST_LINE));
+    s.expects.insert(
+        line.expect("cost line"),
+        contains("quota: 256 context tables taken at exhaustion, one per bus"),
+    );
+    all.insert(at + 1, s);
+    // 0.36.0 (audit, A-2, A-3, D-6, E-1) : le pire état de départ.
+    let mut s = supervisor_fault_scenario(
+        "adverse-start",
+        "le pire état laissé au noyau : sysenter ouvert et table locale chargée, refermés ; CR0.WP et CR0.NE baissés, relevés (écriture dans une page scellée : faute décrite) ; unité de l'IOMMU aux registres hors de leur page, refusée ; rdrand et rdseed constants, écartés, deux placements différents",
+        &["selftest-adverse"],
+        "adverse: writing to the sealed page 0x",
+        "(protection violation, write, supervisor)",
+        "NOT ENFORCED",
+    );
+    s.devices = &["intel-iommu,intremap=on"];
+    s.machine = "kernel-irqchip=split";
+    // Avant `heap: ok`, et la course va jusqu'au bout d'`init`.
+    s.expects.insert(
+        0,
+        contains("adverse: sysenter open, ldtr 0x8, cr0.wp and cr0.ne off"),
+    );
+    let sealed = s.expects.split_off(3);
+    s.expects.extend(
+        [
+            "iommu: none, a unit's registers span pages, DMA not confined",
+            "entry: ok",
+            "aslr: no rdrand, weak entropy",
+            "aslr: two placements differ with constant generators",
+            "init: all checks passed",
+        ]
+        .map(contains),
+    );
+    s.expects.extend(sealed);
+    s.forbids.retain(|f| *f != "init: all checks passed");
+    all.push(s);
+    let mut s = fault_scenario(
+        "no-nxe",
+        "EFER.NXE baissé : le noyau s'arrête plutôt que de tourner sans page non exécutable",
+        &["selftest-no-nxe"],
+        vec![],
+    );
+    // Arrêt avant le tas.
+    s.expects = vec![contains(
+        "panic: cpu: EFER.NXE is off, no page is non-executable",
+    )];
+    all.push(s);
+    // 0.36.0 (relecture, M2) : la NMI forgée, tables isolées. Le noyau relit
+    // à chaque changement d'espace ce que la vue utilisateur montre de la
+    // pile des NMI.
+    let at = all
+        .iter()
+        .position(|s| s.name == "iommu-none")
+        .expect("iommu-none");
+    let mut s = all[at].clone();
+    s.name = "iommu-none-kpti";
+    s.purpose = "comme iommu-none, tables isolées : une NMI forgée ne laisse aucun registre dans la vue utilisateur";
+    s.kernel_features = &["test-kpti-on"];
+    s.forbids.push("cpu: kpti off");
+    all.insert(at + 1, s);
     // 0.25.0 : débordement de la pile du cœur 2, ou de sa pile de secours
     // des NMI, nommé par la panique ; les autres cœurs s'arrêtent.
     let other = all
@@ -4138,11 +4228,16 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
                 Scenario {
                     devices: IOMMU_DEVICES,
                     machine: "kernel-irqchip=split",
+                    // Les deux messages forgés ; le vecteur rendu, dont la
+                    // carte garde le message, n'écrit rien (0.36.0).
+                    max_count: &[("iommu: blocked interrupt by", 2)],
                     ..driver_scenario(
                         "iommu",
                         "IOMMU Intel (VT-d) sous QEMU : le noyau lit la DMAR et active la traduction ; un pilote d'essai attache une page de l'arène au périphérique edu, qui y copie ; son écriture hors de la page est refusée et journalisée, il continue de copier, puis sa page fermée lui est retirée",
                         KernelImage::IommuEdu,
                         &[
+                            // 0.36.0 (audit, D-2).
+                            "edu: never attached, its write into the arena blocked",
                             "edu: found at 00:",
                             "edu: 64 bytes copied into its window and back",
                             "iommu: blocked write by 00:",
@@ -4159,6 +4254,9 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
                             "iommu: blocked interrupt by 00:03.0 (entry 300, reason 0x21)",
                             "edu: forged MSIs refused, entry 250 absent and entry 300 beyond the table",
                             "edu: MSI still delivered after that",
+                            // 0.36.0 (audit, C1).
+                            "edu: a flooded vector holds no other back",
+                            "edu: a vector given back no longer interrupts",
                             &directed_line(1),
                             PIN_TAKEN,
                             "iommu: blocked write by 00:03.0",
@@ -4180,6 +4278,7 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
                     "sans IOMMU, rien ne change et le journal le dit : memory_attach réussit sans effet, l'écriture du périphérique edu hors de sa page arrive en mémoire",
                     KernelImage::IommuEdu,
                     &[
+                        "edu: never attached, its write into the arena landed, DMA not confined",
                         "edu: found at 00:",
                         "edu: 64 bytes copied into its window and back",
                         "edu: write outside its window landed, DMA not confined",
@@ -4187,6 +4286,9 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
                         DMA_BLOCK_COPIED,
                         DMA_BLOCK_REFUSED,
                         "edu: MSI delivered in compatibility format, interrupts not remapped",
+                        // 0.36.0 (audit, A-4).
+                        "traps: unexplained NMI ignored (1 so far)",
+                        "edu: a forged NMI message did not stop the kernel",
                         &directed_line(1),
                         PIN_TAKEN,
                         PIN_READ_BACK,
@@ -4367,6 +4469,7 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
                 "spawner: child of spawner, writing through the log it was given",
                 "spawned: namespace /data and / read, inheritable",
                 "spawner: its log given to a child (log+give), namespace passed",
+                "spawner: children killed while their line was written",
                 "spawner: quota back after its children",
             ],
         ),
@@ -5914,7 +6017,7 @@ mod tests {
     fn the_whole_suite_builds_each_distinct_variant_once() {
         let all = variants(&scenarios("1.2.3"));
         let count = |package| all.iter().filter(|v| v.package == package).count();
-        assert_eq!(count(Package::Kernel), 53);
+        assert_eq!(count(Package::Kernel), 55);
         assert_eq!(count(Package::Boot), 8);
     }
 
@@ -5935,6 +6038,7 @@ mod tests {
                 "unmapped",
                 "oom",
                 "quota-exhaust",
+                "quota-exhaust-iommu",
                 "heap-guard",
                 "page-fault",
                 "divide-error",
@@ -6011,6 +6115,7 @@ mod tests {
                 "iommu",
                 "iommu-smp4",
                 "iommu-none",
+                "iommu-none-kpti",
                 "iommu-none-smp4",
                 "wall-clock",
                 "image-outside",
@@ -6031,6 +6136,7 @@ mod tests {
                 "log-rate",
                 "receive-tag",
                 "spawn",
+                "spawn-smp4",
                 "shared-image",
                 "shared-image-smp4",
                 "service-log",
@@ -6046,6 +6152,8 @@ mod tests {
                 "boot-smp2",
                 "boot-smp4",
                 "boot-smp8",
+                "adverse-start",
+                "no-nxe",
                 "boot-smp4-kpti",
                 "no-trampoline",
             ]

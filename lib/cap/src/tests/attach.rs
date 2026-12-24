@@ -157,6 +157,22 @@ fn attaching_needs_dma_on_the_memory_and_write_on_one_config_page() {
     );
 }
 
+/// Relecture de la 0.36.0 (mineur 1) : la racine de l'arène ne s'attache
+/// pas plus qu'elle ne se projette : la carte verrait les tampons de tous
+/// les pilotes, et l'attache ne finirait jamais. Une plage s'attache.
+#[test]
+fn the_root_of_the_dma_arena_is_not_attached() {
+    let mut k = kernel_with_arena(256);
+    let root = k.root();
+    let (window, device) = setup(&mut k);
+    let arena = u64::from(basalte_abi::INIT_DMA_ARENA);
+    assert_eq!(
+        k.sys_memory_attach(&root, arena, device),
+        Err(Error::AccessDenied)
+    );
+    k.sys_memory_attach(&root, window, device).unwrap();
+}
+
 #[test]
 fn a_refusal_of_the_unit_leaves_nothing_attached() {
     let mut k = kernel_with_arena(256);
@@ -295,4 +311,48 @@ fn audit_b3_the_tables_of_a_domain_are_charged_to_the_payer_and_given_back() {
     assert_eq!(k.machine.domain_tables(CONFIG), 0, "rendues à la mort");
     k.put(cp);
     check(&k, &[&root]);
+}
+
+/// Une fenêtre fermée sort aussitôt du domaine de la carte, même si une
+/// partie dérivée vit encore : tenir la plage (D-1 de l'audit, 0.36.0) ne
+/// garde pas la première dérivée en vie.
+#[test]
+fn a_closed_window_leaves_the_device_even_while_a_part_of_it_lives() {
+    let mut k = kernel_with_arena(512);
+    let root = k.root();
+    k.install_device_root(40, [(0x10_0000, 0x800_0000), (0xFEE0_0000, 0xFEE0_1000)])
+        .unwrap();
+    let arena = u64::from(basalte_abi::INIT_DMA_ARENA);
+    let rights = READ | WRITE | MAP | DMA | DUP;
+    let window = k.sys_memory_derive(&root, arena, 3, 2, rights, 0).unwrap();
+    let view = k.sys_memory_derive(&root, window, 0, 1, READ, 0).unwrap();
+    let device = k
+        .sys_memory_derive(
+            &root,
+            u64::from(basalte_abi::INIT_DEVICE_ROOT),
+            0xB000_0000 / PAGE + 8,
+            1,
+            READ | WRITE,
+            0,
+        )
+        .unwrap();
+    k.sys_memory_attach(&root, window, device).unwrap();
+    k.machine.events.clear();
+    k.sys_handle_close(&root, window).unwrap();
+    settle(&mut k);
+    assert!(
+        k.machine
+            .events
+            .iter()
+            .any(|e| matches!(e, Event::Detach(_, _, 2))),
+        "fermée, la carte l'atteint encore"
+    );
+    // La vue tient toujours sa page, et elle seule.
+    assert_eq!(
+        k.sys_memory_derive(&root, arena, 3, 1, READ, 0),
+        Err(Error::Busy)
+    );
+    k.sys_memory_derive(&root, arena, 4, 1, READ, 0).unwrap();
+    k.sys_handle_close(&root, view).unwrap();
+    k.sys_memory_derive(&root, arena, 3, 1, READ, 0).unwrap();
 }

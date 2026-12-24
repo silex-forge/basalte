@@ -20,7 +20,7 @@ use core::sync::atomic::{AtomicU32, Ordering};
 
 use basalte_abi::Error;
 use basalte_acpi::AcpiTables;
-use basalte_acpi::power::{NoPowerOff, PM1_SCI_EN, PowerOff};
+use basalte_acpi::power::{ControlPorts, NoPowerOff, PM1_SCI_EN, PowerOff};
 use basalte_uart16550::PortIo;
 
 use crate::port::X86Ports;
@@ -49,6 +49,14 @@ const ACPI_RESET_KNOWN: u32 = 1 << 31;
 /// `NoFadt` tant que les tables ne sont pas lues.
 static POWER_OFF: SpinLock<Result<PowerOff, NoPowerOff>> = SpinLock::new(Err(NoPowerOff::NoFadt));
 
+/// Ports de commande de l'alimentation que nomme la FADT, lus que la
+/// machine puisse être éteinte ou non (0.36.0).
+static CONTROL_PORTS: SpinLock<ControlPorts> = SpinLock::new(ControlPorts {
+    pm1a: None,
+    pm1b: None,
+    smi: None,
+});
+
 /// Garde ce que les tables ACPI disent de l'arrêt et de la
 /// réinitialisation. Sans un mot : appelée avant les lignes du démarrage
 /// qui suivent la lecture des tables ; [`report`] le dit plus tard.
@@ -60,6 +68,7 @@ pub fn init(tables: &AcpiTables) {
         );
     }
     *POWER_OFF.lock() = tables.power_off;
+    *CONTROL_PORTS.lock() = tables.control_ports;
 }
 
 /// Ligne `power: off by ACPI S5 (PM1a <port> type <n>[, PM1b <port> type
@@ -94,16 +103,16 @@ pub fn report() {
 pub fn reserved_ports() -> ([(u16, u16); 3], usize) {
     let mut ranges = [(1, 0); 3];
     let mut count = 0;
-    if let Ok(power) = *POWER_OFF.lock() {
-        let blocks = [Some(power.pm1a), power.pm1b]
-            .into_iter()
-            .flatten()
-            .map(|port| (port, port.saturating_add(1)));
-        let smi = power.enable.map(|enable| (enable.port, enable.port));
-        for range in blocks.chain(smi) {
-            ranges[count] = range;
-            count += 1;
-        }
+    let ports = *CONTROL_PORTS.lock();
+    let block = |port: u16| (port, port.saturating_add(1));
+    let found = [
+        ports.pm1a.map(block),
+        ports.pm1b.map(block),
+        ports.smi.map(|port| (port, port)),
+    ];
+    for range in found.into_iter().flatten() {
+        ranges[count] = range;
+        count += 1;
     }
     (ranges, count)
 }

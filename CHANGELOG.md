@@ -6,6 +6,80 @@
 > variables `SILEX_*` et l'archive `silex-<version>-esp.tar.gz`, devenues
 > `basalte-*`, `BASALTE_*` et `basalte-<version>-esp.tar.gz`.
 
+## 0.36.0 — 2026-12-24 · « Chacun son tour, chacun sa part »
+
+**Sujet sensible (démontage, droits, interruptions, IOMMU, entrée du
+noyau) : à relire avant publication.** Suites de l'audit du noyau, constat
+par constat dans `docs/audit/2026-12-24-noyau.md`.
+
+Ce qui change pour les programmes :
+
+- **`process_create`** : arbre de 16 niveaux au plus (`QuotaExceeded` au-delà).
+- **`memory_derive`** d'une plage de la racine de l'arène DMA : `Busy` tant
+  qu'une dérivée la tient. La racine de l'arène ne se projette ni ne
+  s'attache plus (`AccessDenied`), et une arène a 4 096 pages au plus.
+- **`memory_map` et `memory_protect` en exécution** : la première, qui
+  scelle, exige `WRITE` sur la poignée et la mémoire entière, pas une
+  fenêtre (`AccessDenied`). Une mémoire déjà scellée se projette comme avant.
+- **`object_destroy`** : `AccessDenied` sur les objets posés par le noyau
+  (`Clock`, `Power`, racines, arène).
+- **`process_kill`** d'un processus mourant ou mort : tue ceux qu'il a créés.
+- **Une carte qui n'est pas attachée** n'atteint plus l'arène DMA :
+  `memory_attach` est nécessaire avant tout accès, avec une IOMMU.
+- **`ioports_derive`** : le DMA ISA, l'horloge (0x70-0x77) et les alias du
+  PIC et du PIT sur les ponts d'Intel sont réservés, avec les registres
+  d'alimentation de l'ACPI (liste dans la référence) ; sur le port 0x64, les
+  commandes qui réinitialisent la machine sont refusées.
+- **Poignées** : une valeur peut revenir après près de 2³² fermetures, quand
+  la table a donné tous ses indices ; jamais faute de quota.
+- **`ABI_REVISION` reste à 1.** Elle ne compte que les ruptures de forme :
+  numéro d'appel, structure ou convention changés. Aucun ne l'est ici. Des
+  appels admis hier sont refusés, avec des codes d'erreur que chacun rendait
+  déjà possibles ; un pilote qui projetait ou attachait la racine de l'arène
+  est à reprendre.
+
+Ce qui change dans le noyau :
+
+- **Démontage équitable** : chaque créateur a son tour à chaque niveau de
+  l'arbre ; tuer des enfants en masse ne retarde plus les autres. Un tour
+  vaut 64 unités au plus. Sous KVM, noyau optimisé, démonter un enfant
+  direct de la racine prend 6,9 µs avec 16 poignées et 43,7 µs avec 4 096,
+  comme en 0.35.0 (7,5 et 48,2 µs) ; plus profond, seuls les accès mémoire
+  sont comptés, au plus 1,53 fois ceux de la 0.35.0.
+- **Interruptions** : un vecteur inondé est fermé seul dans la table de
+  l'IOMMU jusqu'au battement ; un vecteur rendu n'a plus d'entrée. Une
+  interruption reçue par un autre cœur que le sien est étranglée là, au-delà
+  de huit par battement. La carte d'un pilote mort n'écrit plus au journal.
+- **NMI** que la carte n'explique pas : comptée et dite (`traps: unexplained
+  NMI ignored (<n> so far)`), plus d'arrêt. Tables isolées, seule la page du
+  haut de chaque pile de secours reste visible des processus : les registres
+  de l'interrompu n'y restent plus. Son cadre y reste : ce qu'il révèle, et
+  ce que risque une machine qui continue après une NMI grave que l'ACPI seul
+  annonce, sont dans l'audit.
+- **Échéances** : roue à deux étages, les échéances lointaines n'allongent
+  plus un battement.
+- **Page d'entrée** effacée au changement d'espace sous tables isolées ;
+  `sysenter` et la table locale fermés sur chaque cœur ; `CR0.WP` et
+  `CR0.NE` posés, `EFER.NXE` exigé.
+- **`memory_pin`** par pas de 512 pages, sans changement pour l'appelant ;
+  une seule invalidation de l'IOMMU par attache et par fin d'épingle.
+- **`log_write`** : la ligne sort verrou du noyau rendu. Deux fils sur deux
+  cœurs peuvent voir leurs lignes sortir dans l'ordre inverse de leur
+  acceptation, et `lines dropped` séparé de la ligne qu'il précède.
+- **Placement d'`init`** : `rdrand`, `rdseed` et le TSC mêlés, sources dites
+  (`aslr: entropy from …`).
+- **IOMMU** : 256 trames de plus à la réserve du noyau pour les tables de
+  contexte ; une unité dont les registres dépassent une page est refusée.
+- **Essai `stats`** : ne prend plus un service déjà fini pour un service pas
+  encore créé (deux échecs sur 60).
+- **Scénarios** : cinq de plus, 129 en tout : `adverse-start` (le pire état
+  laissé par le micrologiciel), `no-nxe`, `iommu-none-kpti`,
+  `quota-exhaust-iommu`, `spawn-smp4`.
+- **Miri** : cinq essais longs de `basalte-cap` ont leur étape, pour tenir
+  dans les 90 minutes de la CI. Deux essais font moins de tours sous Miri,
+  mêmes assertions : les échéances lointaines et les quarante démontages
+  (complets sur l'hôte).
+
 ## 0.35.0 — 2026-12-24 · « Ce qui est promis est payé d'avance »
 
 **Sujet sensible (mémoire, quotas, notifications du noyau) : à relire

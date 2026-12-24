@@ -305,6 +305,9 @@ pub struct AcpiTables {
     /// Ce qu'il faut pour éteindre la machine (état S5), ou pourquoi elle
     /// ne peut pas l'être par l'ACPI (0.7.14).
     pub power_off: Result<power::PowerOff, power::NoPowerOff>,
+    /// Ports de commande de l'alimentation, à refuser à tout pilote, que la
+    /// machine puisse ou non être éteinte (0.36.0).
+    pub control_ports: power::ControlPorts,
     /// Unités de remappage DMA (Intel VT-d, 0.18.0) : `None` sans DMAR ;
     /// une DMAR illisible ou malformée est une erreur à part, qui
     /// n'empêche pas le démarrage (le noyau n'active alors rien).
@@ -770,13 +773,19 @@ pub fn walk(mem: &mut impl PhysicalMemory, rsdp: u64) -> Result<AcpiTables, Acpi
         }
         None => (Mcfg::EMPTY, TableRange { addr: 0, len: 0 }),
     };
-    let (reset, power_off, facs) = match find_table(mem, xsdt, xsdt_len, b"FACP")? {
+    let (reset, power_off, control_ports, facs) = match find_table(mem, xsdt, xsdt_len, b"FACP")? {
         Some(addr) => (
             read_reset(mem, addr),
             power::read(mem, addr),
+            power::control_ports(mem, addr),
             read_facs(mem, addr),
         ),
-        None => (None, Err(power::NoPowerOff::NoFadt), None),
+        None => (
+            None,
+            Err(power::NoPowerOff::NoFadt),
+            power::ControlPorts::default(),
+            None,
+        ),
     };
     let dmar = find_table(mem, xsdt, xsdt_len, b"DMAR")?.map(|addr| {
         let len = checked_table(mem, addr, b"DMAR", HEADER_LENGTH, 1)?;
@@ -787,6 +796,7 @@ pub fn walk(mem: &mut impl PhysicalMemory, rsdp: u64) -> Result<AcpiTables, Acpi
         mcfg,
         reset,
         power_off,
+        control_ports,
         dmar,
         facs,
         ranges: [

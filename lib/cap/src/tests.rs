@@ -33,6 +33,9 @@ struct TestMachine {
     seal_budget: Option<usize>,
     /// Pages lues, si on les compte.
     reads: core::cell::RefCell<Option<BTreeSet<u64>>>,
+    /// Mots lus et écrits depuis la création : coût d'un travail, compté
+    /// sans chronomètre (0.36.0).
+    accesses: core::cell::Cell<u64>,
     /// Appels de `clamp` (indice, longueur), dans l'ordre.
     clamps: core::cell::RefCell<Vec<(usize, usize)>>,
     /// Mot écrit dans la moitié haute de la vue utilisateur de chaque
@@ -53,7 +56,7 @@ struct TestMachine {
     /// Trames ouvertes page par page à une fonction (fonction, trame) et
     /// lots d'attache ou de retrait (0.22.0).
     open: BTreeSet<(u64, u64)>,
-    batches: usize,
+    invalidations: usize,
     /// Domaines de l'IOMMU par page de configuration (0.33.0, audit B3) :
     /// compte, pages ouvertes, plages de 2 Mio couvertes. Modèle des
     /// tables : une racine, plus une table par plage de 2 Mio.
@@ -174,6 +177,7 @@ impl PhysMem for TestMachine {
         if let Some(pages) = self.reads.borrow_mut().as_mut() {
             pages.insert(addr & !(PAGE - 1));
         }
+        self.accesses.set(self.accesses.get() + 1);
         self.sim.read(addr)
     }
     fn write(&mut self, addr: u64, value: u64) {
@@ -181,6 +185,7 @@ impl PhysMem for TestMachine {
             !self.sealed.contains(&(addr & !(PAGE - 1))),
             "écriture par l'alias d'une trame scellée {addr:#x}"
         );
+        self.accesses.set(self.accesses.get() + 1);
         self.sim.write(addr, value);
     }
 }
@@ -308,7 +313,7 @@ impl Machine for TestMachine {
     fn dma_attach_frames(
         &mut self,
         device: u64,
-        frames: &[u64],
+        DmaBatch { frames, last }: DmaBatch,
         writable: bool,
         owner: u64,
         budget: u64,
@@ -316,7 +321,7 @@ impl Machine for TestMachine {
         if let Some(e) = self.attach_error {
             return (Err(e), 0);
         }
-        self.batches += 1;
+        self.invalidations += usize::from(last);
         if frames.iter().any(|&f| self.open.contains(&(device, f))) {
             return (Err(Error::Busy), 0);
         }
@@ -334,8 +339,8 @@ impl Machine for TestMachine {
         }
         opened
     }
-    fn dma_detach_frames(&mut self, id: u64, frames: &[u64]) -> u64 {
-        self.batches += 1;
+    fn dma_detach_frames(&mut self, id: u64, DmaBatch { frames, last }: DmaBatch) -> u64 {
+        self.invalidations += usize::from(last);
         let device = (id - 1) << 12;
         for &f in frames {
             self.open.remove(&(device, f));
@@ -417,6 +422,7 @@ fn reference_machine(sim: SimMachine) -> TestMachine {
         sealed: BTreeSet::new(),
         seal_budget: None,
         reads: core::cell::RefCell::new(None),
+        accesses: core::cell::Cell::new(0),
         clamps: core::cell::RefCell::new(Vec::new()),
         dirty_pair: None,
         online: 1,
@@ -427,7 +433,7 @@ fn reference_machine(sim: SimMachine) -> TestMachine {
         remapped: false,
         unroutable: None,
         open: BTreeSet::new(),
-        batches: 0,
+        invalidations: 0,
         domains: BTreeMap::new(),
     }
 }
@@ -489,6 +495,7 @@ fn check(k: &Kernel<TestMachine>, processes: &[&ProcessRef]) {
     // des comptes de tous les processus de l'arbre, et la liste de tous
     // les processus les tient tous, dans l'ordre des identifiants.
     let tree = live_processes(k);
+    check_reap_queues(k, &tree);
     let (used, reserved) = tree.iter().fold((0, 0), |(u, r), &p| {
         let a = k.account_of(p);
         (u + a.used, r + a.reserved)
@@ -1341,7 +1348,8 @@ fn a_deep_chain_of_processes_dies_without_recursion() {
     let mut k = kernel(2048);
     let root = k.root();
     let start = (k.account(&root), k.machine.free_frames());
-    let depth = if cfg!(miri) { 20 } else { 300 };
+    // La profondeur est bornée depuis la 0.36.0 (300 avant).
+    let depth = MAX_TREE_DEPTH;
     let first = k.sys_process_create(&root, 4 * depth + 8, 1, 0, 0).unwrap();
     let mut p = k.process_of(&root, first).unwrap();
     for d in 1..depth {
@@ -1868,8 +1876,8 @@ fn the_arena_keeps_dma_only_when_asked_and_present_and_memory_physical_requires_
     // Une mémoire anonyme n'a jamais `DMA`.
     let m = k.sys_memory_create(&root, 1, 0, 0).unwrap();
     assert_eq!(k.sys_memory_physical(&root, m), Err(Error::AccessDenied));
-    // L'arène survit à la destruction de ses poignées (tenue par le noyau).
-    k.sys_object_destroy(&root, arena).unwrap();
+    // L'arène, posée par le noyau, ne se détruit pas (0.36.0).
+    assert_eq!(k.sys_object_destroy(&root, arena), Err(Error::AccessDenied));
     assert_eq!(k.sys_memory_physical(&root, d), Ok(ARENA + 16 * PAGE));
 }
 
@@ -2311,12 +2319,15 @@ fn the_device_root_covers_the_physical_space_and_only_derives_and_delegates() {
         k.sys_memory_physical(&root, DEVICE_ROOT),
         Err(Error::AccessDenied)
     );
-    // Le noyau la tient : détruire ses poignées ne la tue pas.
+    // Posée par le noyau, elle ne se détruit pas (0.36.0).
     let dup = k
         .sys_handle_duplicate(&root, DEVICE_ROOT, DUP, 0, 0)
         .unwrap();
-    k.sys_object_destroy(&root, DEVICE_ROOT).unwrap();
-    assert_eq!(k.lookup(&root, dup).map(|_| ()), Err(Error::InvalidHandle));
+    assert_eq!(
+        k.sys_object_destroy(&root, DEVICE_ROOT),
+        Err(Error::AccessDenied)
+    );
+    assert!(k.lookup(&root, dup).is_ok());
 }
 
 /// L'attaque relevée sur 0.4.0 : la racine des périphériques projetée
@@ -5635,10 +5646,15 @@ fn process_kill_marks_one_process_and_its_teardown_kills_the_subtree() {
     k.thread_process_ends(&bt, End::Exited(0));
     k.thread_finished(bt);
     assert_eq!(k.r(bp.0 + P_CAUSE), CAUSE_EXITED);
-    // Une unité : le premier enfant de A.
-    k.reap(0, 1);
-    assert_eq!(k.r(cp.0 + P_CAUSE), CAUSE_KILLED, "C, premier enfant de A");
-    assert_eq!(k.state(ep.0), PROCESS_CREATED);
+    // Une unité à la fois : C, premier enfant de A, est tué par une unité
+    // du démontage de A ; le tourniquet (0.36.0) sert aussi B, rangé sous
+    // A, d'où quelques unités de plus qu'avant.
+    let mut units = 0;
+    while k.r(cp.0 + P_CAUSE) != CAUSE_KILLED {
+        k.reap(0, 1);
+        units += 1;
+        assert!(units <= 4, "C tué en {units} unités");
+    }
     settle(&mut k);
     for p in [&ap, &bp, &cp, &ep] {
         assert!(k.state(p.0) >= PROCESS_DYING);
@@ -6222,6 +6238,67 @@ fn a_group_still_in_debt_after_its_period_keeps_its_threads_aside() {
 
 /// Enregistrements de processus vivants : l'arbre depuis la racine (un
 /// processus y reste tant que son enregistrement vit).
+/// Tourniquet de démontage (0.36.0) : chaque processus actif (travail
+/// propre ou enfant actif) autre que la racine est une fois, et une seule,
+/// dans la file de son créateur ; les inactifs n'y sont pas ; chaque file
+/// est bien chaînée et son compte est sa longueur ; profondeur bornée.
+fn check_reap_queues(k: &Kernel<TestMachine>, tree: &BTreeSet<u64>) {
+    let mut queued = BTreeMap::new();
+    for &p in tree {
+        let mut c = k.r(p + P_RQ_HEAD);
+        let mut prev = 0;
+        let mut n = 0;
+        while c != 0 {
+            assert_eq!(k.r(c + OWNER), p, "file de {p:#x} : {c:#x} d'un autre");
+            assert_eq!(k.r(c + P_REAP_PREV), prev, "lien arrière de {c:#x}");
+            assert!(queued.insert(c, p).is_none(), "{c:#x} rangé deux fois");
+            prev = c;
+            c = k.r(c + P_REAP_NEXT);
+            n += 1;
+            assert!(n <= tree.len(), "file de {p:#x} bouclée");
+        }
+        assert_eq!(k.r(p + P_RQ_TAIL), prev, "queue de la file de {p:#x}");
+        assert_eq!(
+            k.r(p + P_RQ_ACTIVE),
+            n as u64,
+            "compte de la file de {p:#x}"
+        );
+        assert!(k.r(p + P_DEPTH) <= MAX_TREE_DEPTH);
+        // Ceux qu'il a créés, tous et eux seuls ; le parcours d'un
+        // `process_kill` tardif désigne l'un d'eux.
+        let (mut c, mut prev, mut created) = (k.r(p + P_CREATED), 0, BTreeSet::new());
+        while c != 0 {
+            assert_eq!(k.r(c + P_CREATED_PREV), prev);
+            assert!(created.insert(c), "liste des créés de {p:#x} bouclée");
+            prev = c;
+            c = k.r(c + P_CREATED_NEXT);
+        }
+        let cursor = k.r(p + P_KILL_CURSOR);
+        assert!(cursor == 0 || created.contains(&cursor));
+        let owned = tree.iter().copied();
+        assert_eq!(
+            created,
+            owned
+                .filter(|&c| c != k.root && k.r(c + OWNER) == p)
+                .collect()
+        );
+    }
+    for &p in tree {
+        let own = (k.state(p) == PROCESS_DYING && k.r(p + P_REAP_PHASE) != process::PHASE_DONE)
+            || k.r(p + P_MEM_DYING) != 0
+            || k.r(p + P_KILL_CURSOR) != 0;
+        let active = own || k.r(p + P_RQ_HEAD) != 0;
+        let is_root = p == k.root;
+        assert_eq!(
+            queued.contains_key(&p),
+            active && !is_root,
+            "{p:#x} actif {active}, rangé {}",
+            queued.contains_key(&p)
+        );
+        assert_eq!(k.r(p + P_RQ_QUEUED) != 0, queued.contains_key(&p));
+    }
+}
+
 fn live_processes(k: &Kernel<TestMachine>) -> BTreeSet<u64> {
     let mut seen = BTreeSet::new();
     let mut stack = Vec::from([k.root]);
@@ -7175,21 +7252,16 @@ struct Actor {
     notifs: [u64; 2],
 }
 
-/// Fils de la roue du cœur 0, case par case : chaque fil y attend, dans la
-/// case de son échéance, liens cohérents, échéance encore à venir.
+/// Fils de la roue du cœur 0, case par case : chaque fil y attend, liens
+/// cohérents, échéance encore à venir.
 fn wheel_threads(k: &Kernel<TestMachine>) -> Vec<u64> {
     let wheel = &k.wheel;
     let mut found = Vec::new();
-    for slot in 0..basalte_sched::WHEEL_SLOTS {
-        let (mut t, mut prev) = (wheel.head(slot), 0);
+    for head in wheel.heads() {
+        let (mut t, mut prev) = (head, 0);
         while t != 0 {
             assert_eq!(k.r(t + T_STATE), TS_WAITING, "fil de la roue en attente");
             let deadline = k.r(t + T_DEADLINE);
-            assert_eq!(
-                deadline % basalte_sched::WHEEL_SLOTS,
-                slot,
-                "case de l'échéance"
-            );
             assert!(deadline > wheel.now(), "échéance servie encore inscrite");
             assert_eq!(k.r(t + T_WHEEL_PREV), prev, "lien précédent de la roue");
             found.push(t);
@@ -7747,6 +7819,7 @@ fn interleave_seeds(seeds: &[u64], steps: usize, crowd: bool) -> Exercised {
 }
 
 mod attach;
+mod audit;
 mod clock;
 mod dma;
 mod fastpath;
@@ -8078,7 +8151,8 @@ fn a_created_process_closed_unstarted_gives_its_quota_back_once_reaped() {
     let mut k = kernel(4096);
     let root = k.root();
     let before = k.account(&root);
-    for _ in 0..40 {
+    // Sous Miri, un tour prend environ sept secondes.
+    for _ in 0..if cfg!(miri) { 3 } else { 40 } {
         let child = k.sys_process_create(&root, 256, 1, 0, 0).unwrap();
         assert_eq!(
             k.sys_process_grant(&root, child, 0xDEAD, 0),

@@ -629,14 +629,30 @@ pub const fn task_priority(highest: Option<u8>) -> u8 {
     }
 }
 
-/// Vecteurs étranglés, un bit par vecteur. Changé par le gestionnaire
+/// Messages égarés (reçus par un autre cœur que celui de leur vecteur)
+/// qu'un cœur sert par battement avant d'étrangler (0.36.0) : la priorité de
+/// tâche retient aussi les vecteurs légitimes du cœur, qu'un message isolé
+/// ne doit pas retarder.
+pub const STRAYS_PER_TICK: u64 = 8;
+
+/// Vecteurs étranglés d'un cœur, un bit par vecteur, et les messages égarés
+/// qu'il a reçus depuis son battement. Changé par le gestionnaire
 /// d'interruption (sans verrou) et par le répartiteur.
-pub struct Throttle([AtomicU64; 4]);
+pub struct Throttle([AtomicU64; 4], AtomicU64);
 
 impl Throttle {
     /// Aucun vecteur étranglé.
     pub const fn new() -> Self {
-        Self([const { AtomicU64::new(0) }; 4])
+        Self([const { AtomicU64::new(0) }; 4], AtomicU64::new(0))
+    }
+
+    /// Le vecteur `v`, d'un autre cœur, est arrivé sur celui-ci. Rend la
+    /// priorité de tâche à poser s'il vient d'être étranglé : au-delà de
+    /// [`STRAYS_PER_TICK`] messages depuis le battement, et jamais dans la
+    /// classe de la minuterie.
+    pub fn stray(&self, v: u8) -> Option<u8> {
+        let before = self.1.fetch_add(1, Ordering::AcqRel);
+        (before >= STRAYS_PER_TICK && v >> 4 < TIMER_CLASS).then(|| self.hold(v))
     }
 
     /// Le vecteur `v` s'est relevé sans acquittement ([`Fired::Held`]) ou
@@ -662,8 +678,10 @@ impl Throttle {
     /// Battement : plus aucun vecteur n'est étranglé (un vecteur encore
     /// levé interrompt une fois, puis l'est de nouveau : au plus une
     /// interruption par battement sans acquittement). Vrai si un vecteur
-    /// l'était (la priorité de tâche est à remettre à 0).
+    /// l'était (la priorité de tâche est à remettre à 0). Le compte des
+    /// messages égarés repart de zéro.
     pub fn clear(&self) -> bool {
+        self.1.store(0, Ordering::Release);
         let mut any = false;
         for word in &self.0 {
             any |= word.swap(0, Ordering::AcqRel) != 0;

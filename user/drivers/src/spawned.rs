@@ -19,8 +19,8 @@ use core::sync::atomic::{AtomicU64, Ordering};
 
 use basalte_sys::start::{StartWord, launch_block, start_block};
 use basalte_sys::{
-    ACCESS_READ, ACCESS_WRITE, INIT_SELF, cpu_count, debug_write, log_write, memory_create,
-    memory_map, notify, process_exit, process_id, thread_set_fault_handler,
+    ACCESS_READ, ACCESS_WRITE, INIT_SELF, LOG_LINE_MAX, cpu_count, debug_write, log_write,
+    memory_create, memory_map, notify, process_exit, process_id, thread_set_fault_handler,
 };
 
 #[used]
@@ -122,6 +122,17 @@ extern "C" fn basalte_main(word: u64) -> ! {
             );
             say(&[b"spawned: namespace /data and / read, inheritable\n"]);
             process_exit(0)
+        }
+        Some("talk") => {
+            // Prévient son parent, puis écrit la plus longue ligne : le
+            // parent le tue pendant ce temps (constat B5).
+            let log = launch.handle("log").unwrap_or_else(|| fail(b"no log"));
+            let note = launch.handle("note").unwrap_or_else(|| fail(b"no note"));
+            check(notify(u64::from(note), 2).is_ok(), b"notify");
+            let _ = log_write(u64::from(log), &[b'~'; LOG_LINE_MAX as usize]);
+            loop {
+                core::hint::spin_loop();
+            }
         }
         Some("overflow") => overflow(word),
         Some("fault") => {

@@ -36,6 +36,15 @@ selftest-panic-smp = ["test-build"]
 selftest-panic-other = ["test-build"]
 test-spec-affected = ["test-build"]
 test-spec-immune = ["test-build"]
+# Scénario `adverse-start` (0.36.0) : ce que laisserait le pire
+# micrologiciel et le pire matériel : `sysenter` ouvert vers l'anneau 0,
+# table locale chargée, `CR0.WP` et `CR0.NE` baissés, unité de l'IOMMU aux
+# registres hors de leur page, `rdrand` et `rdseed` constants. Le noyau
+# démarre quand même ; en fin de course il écrit dans une page scellée, et
+# doit fauter.
+selftest-adverse = ["test-build"]
+# Scénario `no-nxe` (0.36.0) : `EFER.NXE` lu baissé, arrêt attendu.
+selftest-no-nxe = ["test-build"]
 # Panique volontaire juste après la bannière (scénario de test `panic`).
 selftest-panic = ["test-build"]
 # Lecture volontaire à l'adresse 0x1000 après le retrait de la moitié basse

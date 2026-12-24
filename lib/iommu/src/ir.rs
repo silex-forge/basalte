@@ -184,6 +184,22 @@ pub fn entry(vector: u8, destination: u8, level: bool) -> (u64, u64) {
     (low, 0)
 }
 
+/// Entrée (mots bas et haut) d'un vecteur rendu : absente, fautes non
+/// relevées (`FPD`, bit 1). La carte de l'ancien détenteur garde son
+/// message : une faute par message remplirait le journal.
+pub const WITHDRAWN: (u64, u64) = (1 << 1, 0);
+
+/// L'entrée de mot bas `low`, tue (bit de présence nul, fautes non relevées :
+/// `FPD`, bit 1) ou de nouveau présente. Une entrée absente (mot nul, ou
+/// [`WITHDRAWN`]) le reste.
+pub fn silenced(low: u64, silent: bool) -> u64 {
+    match (low, silent) {
+        (0, _) | (2, _) => low,
+        (low, true) => low & !1 | 1 << 1,
+        (low, false) => low & !(1 << 1) | 1,
+    }
+}
+
 /// Pose la table `table` (une page) et met le remappage en marche, file
 /// déjà en marche : `IRTA`, commande `SIRTP`, cache des entrées invalidé,
 /// format compatible refusé, puis `IRE`.

@@ -248,15 +248,14 @@ fn a_wheel_is_empty_only_without_any_inscribed_thread() {
     let mut l = Words::default();
     let mut w = Wheel::new();
     assert!(w.is_empty());
-    // Dernière case : toute la roue est lue.
-    w.insert(&mut l, 1, WHEEL_SLOTS - 1);
-    assert!(!w.is_empty());
-    assert_eq!(w.head(WHEEL_SLOTS - 1), 1);
-    assert_eq!(w.head(2 * WHEEL_SLOTS - 1), 1, "case modulo la taille");
-    assert_eq!(w.head(0), 0);
-    w.remove(&mut l, 1);
-    assert_eq!(w.head(WHEEL_SLOTS - 1), 0);
-    assert!(w.is_empty());
+    // Dernière case de chaque étage : toute la roue est lue.
+    for deadline in [WHEEL_SLOTS - 1, 128 * 127 + 5] {
+        w.insert(&mut l, 1, deadline);
+        assert!(!w.is_empty());
+        assert_eq!(w.heads().filter(|&h| h != 0).collect::<Vec<_>>(), [1]);
+        w.remove(&mut l, 1);
+        assert!(w.is_empty());
+    }
     w.insert(&mut l, 2, 3);
     run(&mut w, &mut l, 3);
     assert!(w.is_empty(), "échu, donc sorti");
@@ -452,4 +451,239 @@ fn a_long_pause_rolls_every_missed_period_at_once() {
     assert!(b.end_tick > u64::MAX - 1_000 || b.end_tick == u64::MAX);
     b.roll(u64::MAX);
     assert!(!b.exhausted());
+}
+
+/// Liens qui comptent les lectures de `wheel_next` (un maillon parcouru).
+#[derive(Default)]
+struct Counted {
+    words: Words,
+    read: core::cell::Cell<u64>,
+}
+
+impl WheelLinks for Counted {
+    fn wheel_prev(&self, t: u64) -> u64 {
+        self.words.wheel_prev(t)
+    }
+    fn set_wheel_prev(&mut self, t: u64, prev: u64) {
+        self.words.set_wheel_prev(t, prev);
+    }
+    fn wheel_next(&self, t: u64) -> u64 {
+        self.read.set(self.read.get() + 1);
+        self.words.wheel_next(t)
+    }
+    fn set_wheel_next(&mut self, t: u64, next: u64) {
+        self.words.set_wheel_next(t, next);
+    }
+    fn deadline(&self, t: u64) -> u64 {
+        self.words.deadline(t)
+    }
+    fn set_deadline(&mut self, t: u64, tick: u64) {
+        self.words.set_deadline(t, tick);
+    }
+}
+
+/// C3 de l'audit (0.36.0) : N échéances lointaines d'une même case ne
+/// coûtent rien aux battements qui ne les servent pas, et le travail d'un
+/// battement ne dépend pas de N. Le voisin à échéance proche est à l'heure.
+#[test]
+fn far_deadlines_in_one_slot_never_lengthen_a_tick() {
+    // Sous Miri, moins de tours et de fils, toujours plus que `FAR_STEP`.
+    let (turns, many) = if cfg!(miri) { (3, 400) } else { (40, 10_000) };
+    let far = turns * WHEEL_SLOTS + 7;
+    for n in [200u64, many] {
+        let mut l = Counted::default();
+        let mut w = Wheel::new();
+        for t in 1..=n {
+            w.insert(&mut l, t, far);
+        }
+        let mut served = 0;
+        let mut worst = 0;
+        for tick in 1..=far + n / 64 + 1 {
+            // Le témoin se rendort pour deux battements, sans fin.
+            if tick % 3 == 1 {
+                w.insert(&mut l, n + 1, tick + 2);
+            }
+            l.read.set(0);
+            let mut witness = false;
+            w.advance(&mut l, tick, 64, |_, t| match t == n + 1 {
+                true => witness = true,
+                false => served += 1,
+            });
+            worst = worst.max(l.read.get());
+            assert!(tick > far || witness == (tick % 3 == 0), "témoin, {tick}");
+            assert!(tick >= far || served == 0, "en avance, {tick}");
+        }
+        assert_eq!(served, n);
+        // Lecture, puis deux au plus par retrait (celui de l'étage lointain,
+        // celui de l'échu).
+        assert!(worst <= 2 * FAR_STEP + 2 * 65, "{worst} lectures pour {n}");
+    }
+}
+
+/// La roue contre un modèle trié : inscriptions, retraits, battements
+/// sautés et bornes au hasard ; personne en avance, personne perdu, et à
+/// l'heure quand aucune borne n'a arrêté le service.
+#[test]
+fn the_wheel_agrees_with_a_sorted_model() {
+    for seed in 1..=if cfg!(miri) { 2u64 } else { 60 } {
+        let mut x = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        let mut rand = move |n: u64| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x % n
+        };
+        let mut l = Words::default();
+        let mut w = Wheel::new();
+        let mut model: BTreeMap<u64, u64> = BTreeMap::new();
+        let (mut tick, mut next) = (0, 1);
+        for _ in 0..if cfg!(miri) { 300 } else { 6_000 } {
+            match rand(8) {
+                0..=3 => {
+                    let range = [3, 300, 5_000, 60_000][rand(4) as usize];
+                    let deadline = tick + rand(range);
+                    w.insert(&mut l, next, deadline);
+                    model.insert(next, deadline.max(w.now() + 1));
+                    next += 1;
+                }
+                4 if !model.is_empty() => {
+                    let i = rand(model.len() as u64) as usize;
+                    let t = *model.keys().nth(i).unwrap();
+                    w.remove(&mut l, t);
+                    model.remove(&t);
+                }
+                _ => {
+                    tick += match rand(200) {
+                        0 => rand(40_000),
+                        1..=5 => rand(700),
+                        _ => 1,
+                    };
+                    let limit = 1 + rand(6);
+                    let mut woken = Vec::new();
+                    let more = w.advance(&mut l, tick, limit, |_, t| woken.push(t));
+                    assert!(woken.len() as u64 <= limit);
+                    for t in woken {
+                        let d = model.remove(&t).expect("deux fois");
+                        assert!(d <= tick, "graine {seed} : {t} en avance");
+                    }
+                    let late = model.values().filter(|&&d| d <= tick).count();
+                    assert!(more || late == 0, "graine {seed} : {late} oubliés à {tick}");
+                }
+            }
+            assert_eq!(w.is_empty(), model.is_empty());
+        }
+        // Tout le monde finit par sortir.
+        while !model.is_empty() {
+            tick += 1;
+            w.advance(&mut l, tick, 64, |_, t| {
+                assert!(model.remove(&t).unwrap() <= tick);
+            });
+        }
+        assert!(w.is_empty());
+    }
+}
+
+/// Relecture de la 0.36.0 (M1) : 129 fils d'une même case lointaine, dont
+/// le plus ancien est retiré puis réinscrit un tour lointain plus loin à
+/// chaque battement. Le retrait vide la fin de la case, où est le curseur :
+/// la lecture doit finir là, pas recommencer, sinon aucune période suivante
+/// n'est vidée et les échéances lointaines des autres ne viennent jamais.
+#[test]
+fn a_thread_rearmed_at_every_tick_never_holds_back_far_deadlines() {
+    let turn = PERIOD * FAR_SLOTS;
+    let crowd = FAR_STEP + 1;
+    let witness = crowd + 1;
+    let due = 20 * PERIOD + 5;
+    let mut l = Words::default();
+    let mut w = Wheel::new();
+    w.insert(&mut l, witness, due);
+    // La foule, dans la première case que la roue relit : la plus ancienne
+    // est au bout de la chaîne.
+    for t in 1..=crowd {
+        w.insert(&mut l, t, turn + 2 * PERIOD);
+    }
+    let mut served = None;
+    for tick in 1..=due + WHEEL_SLOTS {
+        w.advance(&mut l, tick, 64, |_, t| {
+            assert_eq!(t, witness, "la foule n'est pas due");
+            served = Some(tick);
+        });
+        let oldest = (tick - 1) % crowd + 1;
+        w.remove(&mut l, oldest);
+        w.insert(&mut l, oldest, turn + 2 * PERIOD);
+    }
+    assert_eq!(served, Some(due));
+}
+
+/// Propriété de la roue : quels que soient les retraits, et d'abord ceux
+/// des fils sous le curseur de lecture, une échéance est servie à son
+/// battement (moins de `FAR_STEP * PERIOD` fils par case, borne de service
+/// jamais atteinte), donc jamais en retard, encore moins d'un tour.
+#[test]
+fn no_order_of_removals_makes_a_deadline_late() {
+    let turn = PERIOD * FAR_SLOTS;
+    for seed in 1..=if cfg!(miri) { 1u64 } else { 40 } {
+        let mut x = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        let mut rand = move |n: u64| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x % n
+        };
+        let mut l = Words::default();
+        let mut w = Wheel::new();
+        let mut model: BTreeMap<u64, u64> = BTreeMap::new();
+        // La foule : plus de `FAR_STEP` fils dans une même case, dus un
+        // tour lointain après la période où la roue la relit.
+        let crowd = FAR_STEP + 1 + rand(300);
+        let slot = turn + (2 + rand(4)) * PERIOD;
+        for t in 1..=crowd {
+            let at = slot + rand(PERIOD);
+            w.insert(&mut l, t, at);
+            model.insert(t, at);
+        }
+        let (mut next, mut cut) = (crowd + 1, 0);
+        for tick in 1..=if cfg!(miri) { 900 } else { 3_000 } {
+            // Les témoins : une centaine, à échéance proche ou lointaine.
+            while (model.len() as u64) < crowd + 100 {
+                let at = tick + rand(8 * PERIOD);
+                w.insert(&mut l, next, at);
+                model.insert(next, at);
+                next += 1;
+            }
+            w.advance(&mut l, tick, FAR_STEP, |_, t| {
+                assert_eq!(model.remove(&t), Some(tick), "graine {seed}, fil {t}");
+            });
+            let late = model.values().filter(|&&d| d <= tick).count();
+            assert_eq!(late, 0, "graine {seed} : oubliés au battement {tick}");
+            // Les fils sous le curseur, un à un, toujours jusqu'au bout de
+            // la case (graine impaire) ou au hasard, puis un fil
+            // quelconque ; tous réinscrits dans leur case.
+            let aimed = if seed % 2 == 1 { crowd } else { rand(FAR_STEP) };
+            for _ in 0..aimed {
+                if w.cursor == 0 {
+                    break;
+                }
+                let t = w.cursor;
+                rearm(&mut w, &mut l, &mut model, t, tick);
+                cut += 1;
+            }
+            let any = *model.keys().nth(rand(model.len() as u64) as usize).unwrap();
+            rearm(&mut w, &mut l, &mut model, any, tick);
+        }
+        assert!(cut > 0, "graine {seed} : le curseur n'a jamais été visé");
+    }
+}
+
+/// Retire `t` et le réinscrit dans la même case lointaine : à la même
+/// échéance si elle est à un tour lointain ou presque, sinon un tour après.
+fn rearm(w: &mut Wheel, l: &mut Words, model: &mut BTreeMap<u64, u64>, t: u64, tick: u64) {
+    let turn = PERIOD * FAR_SLOTS;
+    let mut at = model[&t];
+    if at < tick + turn / 2 {
+        at += turn;
+    }
+    w.remove(l, t);
+    w.insert(l, t, at);
+    model.insert(t, at);
 }

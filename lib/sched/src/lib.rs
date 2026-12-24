@@ -17,6 +17,14 @@ pub const BANDS: usize = 4;
 pub const TICK_NS: u64 = 10_000_000;
 /// Cases de la roue des échéances : une par battement.
 pub const WHEEL_SLOTS: u64 = 256;
+/// Battements d'une période : une case de l'étage lointain de la roue.
+/// Deux périodes tiennent dans l'étage proche.
+const PERIOD: u64 = WHEEL_SLOTS / 2;
+/// Cases de l'étage lointain, une par période (163 s en tout).
+const FAR_SLOTS: u64 = 128;
+/// Échéances lointaines lues au plus par battement (0.36.0, constat C3 de
+/// l'audit).
+pub const FAR_STEP: u64 = 128;
 
 /// Bande d'un fil, `0..BANDS`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -173,13 +181,27 @@ pub const fn tick_at_or_after(ns: u64) -> u64 {
     ns.div_ceil(TICK_NS)
 }
 
-/// Roue des échéances d'un cœur : `WHEEL_SLOTS` cases d'un battement, fils
-/// chaînés (deux sens) dans la case de leur échéance modulo la taille.
+/// Roue des échéances, à deux étages (0.36.0, constat C3 de l'audit : la
+/// roue d'un seul étage relisait à chaque tour toutes les échéances
+/// lointaines de sa case, sans borne). Étage proche : `WHEEL_SLOTS` cases
+/// d'un battement, qui ne portent que des échéances à moins d'un tour,
+/// donc échues quand leur case est servie. Étage lointain : `FAR_SLOTS`
+/// cases d'une période ; une case se vide dans l'étage proche une période
+/// d'avance, au plus [`FAR_STEP`] lectures par battement. Au-delà de
+/// `FAR_STEP * PERIOD` (16 384) échéances d'une même case, celles qui
+/// restent sont en retard, avec les lointaines qui les suivent ; jamais
+/// celles déjà dans l'étage proche. Fils chaînés dans les deux sens.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Wheel {
-    slots: [u64; WHEEL_SLOTS as usize],
+    near: [u64; WHEEL_SLOTS as usize],
+    far: [u64; FAR_SLOTS as usize],
     /// Dernier battement servi.
     now: u64,
+    /// Dernière période dont la case lointaine est vidée.
+    emptied: u64,
+    /// Prochain fil à lire dans la case de la période suivante, commencée
+    /// (0 : pas commencée).
+    cursor: u64,
 }
 
 impl Default for Wheel {
@@ -188,11 +210,34 @@ impl Default for Wheel {
     }
 }
 
+/// Case proche d'une échéance.
+const fn near_slot(tick: u64) -> usize {
+    (tick % WHEEL_SLOTS) as usize
+}
+
+/// Case lointaine d'une période.
+const fn far_slot(period: u64) -> usize {
+    (period % FAR_SLOTS) as usize
+}
+
+/// Inscrit `t` en tête de la liste `head`.
+fn chain(head: &mut u64, l: &mut impl WheelLinks, t: u64) {
+    l.set_wheel_prev(t, 0);
+    l.set_wheel_next(t, *head);
+    if *head != 0 {
+        l.set_wheel_prev(*head, t);
+    }
+    *head = t;
+}
+
 impl Wheel {
     pub const fn new() -> Self {
         Self {
-            slots: [0; WHEEL_SLOTS as usize],
+            near: [0; WHEEL_SLOTS as usize],
+            far: [0; FAR_SLOTS as usize],
             now: 0,
+            emptied: 0,
+            cursor: 0,
         }
     }
 
@@ -201,37 +246,52 @@ impl Wheel {
         self.now
     }
 
-    /// Premier fil de la case `slot` (modulo `WHEEL_SLOTS`), 0 si vide :
+    /// Premier fil de chaque case, proches puis lointaines, 0 si vide :
     /// pour parcourir la roue (tests d'invariants).
-    pub const fn head(&self, slot: u64) -> u64 {
-        self.slots[(slot % WHEEL_SLOTS) as usize]
+    pub fn heads(&self) -> impl Iterator<Item = u64> {
+        self.near.iter().chain(&self.far).copied()
     }
 
-    /// Vrai si aucun fil n'est inscrit : `WHEEL_SLOTS` mots lus.
+    /// Vrai si aucun fil n'est inscrit : une tête lue par case.
     pub fn is_empty(&self) -> bool {
-        self.slots.iter().all(|&head| head == 0)
+        self.heads().all(|head| head == 0)
     }
 
     /// Inscrit le fil `t` (dans aucune case) pour le battement `tick`. Un
     /// battement déjà servi le sera au prochain [`Wheel::advance`].
     pub fn insert(&mut self, l: &mut impl WheelLinks, t: u64, tick: u64) {
         let tick = tick.max(self.now + 1);
-        let slot = (tick % WHEEL_SLOTS) as usize;
-        let head = self.slots[slot];
         l.set_deadline(t, tick);
-        l.set_wheel_prev(t, 0);
-        l.set_wheel_next(t, head);
-        if head != 0 {
-            l.set_wheel_prev(head, t);
-        }
-        self.slots[slot] = t;
+        // Période déjà vidée dans l'étage proche, ou en train de l'être (la
+        // borne d'un service a arrêté `now` derrière elle) : proche aussi.
+        let period = tick / PERIOD;
+        let passed = period <= self.emptied + u64::from(self.cursor != 0);
+        let head = if tick - self.now < WHEEL_SLOTS || passed {
+            &mut self.near[near_slot(tick)]
+        } else {
+            &mut self.far[far_slot(period)]
+        };
+        chain(head, l, t);
     }
 
     /// Retire le fil `t`, inscrit par [`Wheel::insert`].
     pub fn remove(&mut self, l: &mut impl WheelLinks, t: u64) {
         let (prev, next) = (l.wheel_prev(t), l.wheel_next(t));
+        if t == self.cursor {
+            // Dernier de sa case : elle est lue jusqu'au bout, sa période
+            // est vidée. La relire depuis sa tête laisserait qui réarme ses
+            // échéances retenir la roue sans fin ; ce qui s'est inscrit en
+            // tête depuis le début de la lecture est dû un tour plus tard.
+            self.cursor = next;
+            self.emptied += u64::from(next == 0);
+        }
         if prev == 0 {
-            self.slots[(l.deadline(t) % WHEEL_SLOTS) as usize] = next;
+            let near = &mut self.near[near_slot(l.deadline(t))];
+            if *near == t {
+                *near = next;
+            } else {
+                self.far[far_slot(l.deadline(t) / PERIOD)] = next;
+            }
         } else {
             l.set_wheel_next(prev, next);
         }
@@ -242,14 +302,58 @@ impl Wheel {
         l.set_wheel_next(t, 0);
     }
 
+    /// Vide dans l'étage proche les cases lointaines des périodes jusqu'à
+    /// celle qui suit le battement `tick`, au plus `budget` lectures. Vrai
+    /// si une période déjà commencée à `tick` n'est pas vidée : des échues
+    /// peuvent y rester.
+    fn bring_near<L: WheelLinks>(&mut self, l: &mut L, tick: u64, mut budget: u64) -> bool {
+        let last = tick / PERIOD + 1;
+        // Après un trou de plus d'un tour lointain, une lecture de chaque
+        // case suffit.
+        if last - self.emptied.min(last) > FAR_SLOTS {
+            self.emptied = last - FAR_SLOTS;
+            self.cursor = 0;
+        }
+        while self.emptied < last {
+            let period = self.emptied + 1;
+            let mut t = match self.cursor {
+                0 => self.far[far_slot(period)],
+                t => t,
+            };
+            while t != 0 {
+                if budget == 0 {
+                    self.cursor = t;
+                    return period <= tick / PERIOD;
+                }
+                budget -= 1;
+                let next = l.wheel_next(t);
+                let deadline = l.deadline(t);
+                if deadline / PERIOD <= period {
+                    self.cursor = 0;
+                    self.remove(l, t);
+                    // Celle d'une case lue en retard passe au battement
+                    // suivant.
+                    let at = deadline.max(self.now + 1);
+                    l.set_deadline(t, at);
+                    chain(&mut self.near[near_slot(at)], l, t);
+                }
+                t = next;
+            }
+            self.cursor = 0;
+            self.emptied = period;
+        }
+        false
+    }
+
     /// Sert les battements jusqu'à `tick` compris : chaque fil dont
     /// l'échéance est atteinte est retiré et passé à `expired`, au plus
     /// `limit` par appel. Borne atteinte, la roue s'arrête au battement
     /// en cours (`now` juste avant lui) : l'appel suivant reprend sa case,
     /// rien n'est perdu ; un échu attend au plus `n / limit` appels de plus
-    /// pour `n` échus devant lui. Vrai si la borne a arrêté le service. Au
-    /// plus `WHEEL_SLOTS` cases parcourues, quel que soit l'écart ; une case
-    /// est lue en entier (un mot par fil non échu qu'elle porte). `expired`
+    /// pour `n` échus devant lui. Vrai si une borne a arrêté le service. Au
+    /// plus `WHEEL_SLOTS` cases proches et `FAR_SLOTS` lointaines
+    /// parcourues, quel que soit l'écart, et `limit` puis [`FAR_STEP`] fils
+    /// lus (`limit` s'il est plus grand). `expired`
     /// reçoit aussi les liens : il peut réemployer ceux de la roue du fil
     /// qu'on lui passe (déjà sorti).
     pub fn advance<L: WheelLinks>(
@@ -262,12 +366,12 @@ impl Wheel {
         if tick <= self.now {
             return false;
         }
+        let behind = self.bring_near(l, tick, limit.max(FAR_STEP));
         let steps = (tick - self.now).min(WHEEL_SLOTS);
         let mut served = 0;
         for i in 0..steps {
             let at = tick - steps + 1 + i;
-            let slot = (at % WHEEL_SLOTS) as usize;
-            let mut t = self.slots[slot];
+            let mut t = self.near[near_slot(at)];
             while t != 0 {
                 let next = l.wheel_next(t);
                 if l.deadline(t) <= tick {
@@ -283,7 +387,7 @@ impl Wheel {
             }
         }
         self.now = tick;
-        false
+        behind
     }
 }
 

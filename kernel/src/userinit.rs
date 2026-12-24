@@ -32,7 +32,7 @@ use basalte_elf::Segment;
 use basalte_elf::pie::Pie;
 use basalte_paging::PhysAddr;
 use basalte_trap::{TrapFrame, USER_CODE_SELECTOR, USER_DATA_SELECTOR};
-use basalte_uspace::{INIT_STACK_PAGES, init_layout};
+use basalte_uspace::{Entropy, INIT_STACK_PAGES, init_layout};
 
 use crate::dispatch::{self, Exit};
 
@@ -115,6 +115,8 @@ pub fn run(start_tsc: u64, tsc_hz: u64) -> Exit {
     if pie.tls().is_some() {
         panic!("boot image: init: thread-local storage");
     }
+    #[cfg(feature = "selftest-adverse")]
+    check_two_placements();
     let (r_image, r_stack) = entropy();
     let layout = init_layout(r_image, r_stack, pie.span())
         .unwrap_or_else(|| panic!("init: image too large ({} bytes)", pie.span()));
@@ -671,32 +673,73 @@ pub(crate) fn write_bytes(
     }
 }
 
-/// Deux mots aléatoires pour le placement : `rdrand` si le processeur
-/// l'annonce, sinon le TSC (ligne `aslr: no rdrand, weak entropy`).
+/// Deux mots aléatoires pour le placement : `rdrand` et `rdseed`, si le
+/// processeur les annonce et qu'ils ne sont pas en panne, mêlés au TSC
+/// (0.36.0). Dit au journal ce qui a servi ; ni l'un ni l'autre : ligne
+/// `aslr: no rdrand, weak entropy`.
 fn entropy() -> (u64, u64) {
-    if features::get().rdrand
-        && let (Some(a), Some(b)) = (rdrand(), rdrand())
-    {
-        return (a, b);
+    let cpu = features::get();
+    let twice = |on: bool, draw: fn() -> Option<u64>| on.then(|| draw().zip(draw())).flatten();
+    let before = cpu::rdtsc();
+    let mixed = Entropy {
+        rdrand: twice(cpu.rdrand, rdrand),
+        rdseed: twice(cpu.rdseed, rdseed),
+        tsc: [before, cpu::rdtsc()],
     }
-    println!("aslr: no rdrand, weak entropy");
-    let t = cpu::rdtsc();
-    (t, t.rotate_left(29) ^ 0x9E37_79B9_7F4A_7C15)
+    .mix();
+    match (mixed.rdrand, mixed.rdseed) {
+        (true, true) => println!("aslr: entropy from rdrand, rdseed, tsc"),
+        (true, false) => println!("aslr: entropy from rdrand, tsc"),
+        (false, true) => println!("aslr: entropy from rdseed, tsc"),
+        (false, false) => println!("aslr: no rdrand, weak entropy"),
+    }
+    mixed.words
+}
+
+/// Scénario `adverse-start` (constat E-1) : `rdrand` et `rdseed` annoncent
+/// un succès et rendent toujours la même valeur. Deux tirages de suite
+/// doivent placer `init` à deux endroits.
+#[cfg(feature = "selftest-adverse")]
+fn check_two_placements() {
+    let place = || {
+        let (image, stack) = entropy();
+        init_layout(image, stack, PAGE)
+    };
+    if place() == place() {
+        panic!("aslr: same placement twice with a constant generator");
+    }
+    println!("aslr: two placements differ with constant generators");
 }
 
 /// Un mot de `rdrand`, en au plus [`RDRAND_TRIES`] essais : `CF` = 1 quand
 /// la valeur est valide (SDM vol. 2B, `RDRAND`).
 fn rdrand() -> Option<u64> {
-    for _ in 0..RDRAND_TRIES {
+    if cfg!(feature = "selftest-adverse") {
+        return Some(u64::MAX);
+    }
+    (0..RDRAND_TRIES).find_map(|_| {
         let (value, ok): (u64, u8);
         // SAFETY: `rdrand` annoncé (`CPUID.01H:ECX` bit 30, vérifié par
         // l'appelant) ; ne touche que ses registres de sortie et `CF`.
         unsafe {
             asm!("rdrand {v}", "setc {ok}", v = out(reg) value, ok = out(reg_byte) ok, options(nomem, nostack));
         }
-        if ok == 1 {
-            return Some(value);
-        }
+        (ok == 1).then_some(value)
+    })
+}
+
+/// Comme [`rdrand`], de `rdseed` (`CPUID.(7,0):EBX` bit 18).
+fn rdseed() -> Option<u64> {
+    if cfg!(feature = "selftest-adverse") {
+        return Some(u64::MAX);
     }
-    None
+    (0..RDRAND_TRIES).find_map(|_| {
+        let (value, ok): (u64, u8);
+        // SAFETY: `rdseed` annoncé, vérifié par l'appelant ; ne touche que
+        // ses registres de sortie et `CF`.
+        unsafe {
+            asm!("rdseed {v}", "setc {ok}", v = out(reg) value, ok = out(reg_byte) ok, options(nomem, nostack));
+        }
+        (ok == 1).then_some(value)
+    })
 }

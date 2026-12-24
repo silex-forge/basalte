@@ -108,6 +108,7 @@ pub struct Features {
     pub xsaveopt: bool,
     pub avx: bool,
     pub rdrand: bool,
+    pub rdseed: bool,
     pub pcid: bool,
     pub invpcid: bool,
     /// Erreur machine (`#MC`) annoncée : `CPUID.01H:EDX` bit 7.
@@ -126,6 +127,7 @@ impl Features {
             xsaveopt: bit(c.leafd1_eax, 0),
             avx: bit(c.leaf1_ecx, 28),
             rdrand: bit(c.leaf1_ecx, 30),
+            rdseed: bit(c.leaf7_ebx, 18),
             pcid: bit(c.leaf1_ecx, 17),
             invpcid: bit(c.leaf7_ebx, 10),
             mce: bit(c.leaf1_edx, 7),

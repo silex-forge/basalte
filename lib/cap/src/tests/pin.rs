@@ -5,6 +5,7 @@
 //! détruit sa surface.
 
 use super::*;
+use crate::memory::PIN_STEP;
 
 const ARENA_H: u64 = basalte_abi::INIT_DMA_ARENA as u64;
 
@@ -293,20 +294,53 @@ fn two_pins_of_the_same_pages_are_not_open_twice_to_one_function() {
 }
 
 #[test]
-fn a_large_pin_is_attached_and_detached_in_few_batches() {
+fn a_large_pin_is_attached_and_detached_with_one_invalidation() {
     let mut k = kernel_with_arena(1024);
     let root = k.root();
     let (driver, child, device, arena, _) = device_setup(&mut k);
     let big = k.sys_memory_create(&root, 100, 0, 0).unwrap();
     let lent = k.sys_process_grant(&root, child, big, READ).unwrap();
     let pin = k.sys_memory_pin(&driver, arena, lent).unwrap();
-    k.machine.batches = 0;
+    k.machine.invalidations = 0;
     k.sys_memory_attach(&driver, pin, device).unwrap();
-    assert_eq!(k.machine.batches, 2, "deux lots de 64 pages au plus");
+    assert_eq!(k.machine.invalidations, 1, "deux lots, une invalidation");
     assert_eq!(k.machine.open.len(), 100);
-    k.machine.batches = 0;
+    k.machine.invalidations = 0;
     k.sys_handle_close(&driver, pin).unwrap();
     settle(&mut k);
-    assert_eq!(k.machine.batches, 2);
+    assert_eq!(k.machine.invalidations, 1);
     assert!(k.machine.open.is_empty());
+}
+
+/// D-5 de l'audit (0.36.0) : un appel ne prend (et ne met à zéro) qu'un
+/// nombre borné de trames ; `WouldBlock`, que le noyau refait au même
+/// `syscall`, garde ce qui est fait.
+#[test]
+fn a_large_memory_is_pinned_by_bounded_steps() {
+    const PAGES: u64 = 1200;
+    let mut k = kernel_with_arena(4096);
+    let root = k.root();
+    let big = k.sys_memory_create(&root, PAGES, 0, 0).unwrap();
+    let window = k
+        .sys_memory_derive(&root, big, 100, PAGES - 100, READ, 0)
+        .unwrap();
+    // La source ensuite : ses pages prises par la fenêtre ne le sont plus,
+    // mais son propre compte repart de zéro.
+    for (source, pages) in [(window, PAGES - 100), (big, PAGES)] {
+        let mut calls = 1;
+        let pin = loop {
+            let before = k.machine.free_frames();
+            let got = k.sys_memory_pin(&root, ARENA_H, source);
+            // Trames de données, et tables de l'arbre de la mémoire.
+            let taken = before - k.machine.free_frames();
+            assert!(taken as u64 <= PIN_STEP + 8, "{taken} trames en un appel");
+            match got {
+                Err(Error::WouldBlock) => calls += 1,
+                got => break got.unwrap(),
+            }
+            assert!(calls < 10, "l'appel n'avance pas");
+        };
+        assert_eq!(calls, 3);
+        k.sys_memory_pin_page(&root, pin, pages - 1).unwrap();
+    }
 }

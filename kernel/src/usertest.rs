@@ -13,8 +13,9 @@
 //! 3. lecture de cette adresse : faute de page venue de l'anneau 3 (code
 //!    d'erreur « présente, utilisateur ») ; reprise par `iretq` plus loin ;
 //! 4. `hlt` : instruction privilégiée, `#GP` venu de l'anneau 3 ;
-//!    reprise par `iretq` sur une seconde lecture de la page du noyau, qui
-//!    doit fauter de même ;
+//!    puis `sysenter`, fermé (0.36.0) : `#GP` aussi, ou `#UD` sur un
+//!    processeur qui ne le connaît pas en 64 bits ; reprise par `iretq` sur
+//!    une seconde lecture de la page du noyau, qui doit fauter de même ;
 //! 5. `syscall` placé dans les deux derniers octets de la dernière page
 //!    projetable (sous `USER_TOP`) : `rip` rendu = `USER_TOP`, sortie par
 //!    `iretq` ;
@@ -48,8 +49,10 @@ const STACK_TOP: u64 = STACK_VA + 4096;
 /// Dernière page projetable : un `syscall` dans ses deux derniers octets.
 const TOP_VA: u64 = basalte_uspace::USER_TOP - 4096;
 const TOP_SYSCALL: u64 = basalte_uspace::USER_TOP - 2;
+/// `#UD`.
+const INVALID_OPCODE: u8 = 6;
 /// Étape de la boucle finale.
-const SPIN_STAGE: u8 = 7;
+const SPIN_STAGE: u8 = 8;
 /// Page projetée puis retirée, seule dans l'entrée 3 de la racine.
 const LONE_VA: u64 = 3 << 39;
 
@@ -119,6 +122,10 @@ global_asm!(
     ".hidden basalte_user_probe_privileged",
     "basalte_user_probe_privileged:",
     "hlt",
+    ".globl basalte_user_probe_sysenter",
+    ".hidden basalte_user_probe_sysenter",
+    "basalte_user_probe_sysenter:",
+    "sysenter",
     ".globl basalte_user_probe_read_kernel_again",
     ".hidden basalte_user_probe_read_kernel_again",
     "basalte_user_probe_read_kernel_again:",
@@ -143,6 +150,7 @@ unsafe extern "C" {
     static basalte_user_probe_after_a: u8;
     static basalte_user_probe_read_kernel: u8;
     static basalte_user_probe_privileged: u8;
+    static basalte_user_probe_sysenter: u8;
     static basalte_user_probe_read_kernel_again: u8;
     static basalte_user_probe_spin: u8;
     static basalte_user_probe_end: u8;
@@ -199,7 +207,7 @@ static SEEN: [AtomicU64; 5] = [const { AtomicU64::new(0) }; 5];
 static INTERRUPTS: AtomicUsize = AtomicUsize::new(0);
 
 /// Écarts possibles, rendus par `entry::return_to_kernel` (indice + 1).
-const FAILURES: [&str; 12] = [
+const FAILURES: [&str; 13] = [
     "unexpected entry",
     "first syscall frame",
     "usercopy read of the user stack",
@@ -212,6 +220,7 @@ const FAILURES: [&str; 12] = [
     "usercopy outside the user range",
     "syscall below USER_TOP",
     "fetch at USER_TOP did not fault in ring 3",
+    "sysenter did not fault",
 ];
 
 /// Lance le programme de test et vérifie chacune de ses entrées ; panique
@@ -447,33 +456,44 @@ pub fn entered(f: &mut TrapFrame, interrupted: bool) -> ! {
             && hardware
             && f.rip == user_address(&raw const basalte_user_probe_privileged) =>
         {
-            f.rip = user_address(&raw const basalte_user_probe_read_kernel_again);
+            f.rip = user_address(&raw const basalte_user_probe_sysenter);
             STAGE.store(4, Ordering::SeqCst);
             resume(f)
         }
         3 => failed(7),
+        4 if [GENERAL_PROTECTION, INVALID_OPCODE]
+            .map(u64::from)
+            .contains(&f.vector)
+            && hardware
+            && f.rip == user_address(&raw const basalte_user_probe_sysenter) =>
+        {
+            f.rip = user_address(&raw const basalte_user_probe_read_kernel_again);
+            STAGE.store(5, Ordering::SeqCst);
+            resume(f)
+        }
+        4 => failed(12),
         // Même lecture après une sortie par `iretq` (la première suivait
         // `sysretq`) : les deux sorties chargent la vue utilisateur.
-        4 if f.vector == u64::from(PAGE_FAULT)
+        5 if f.vector == u64::from(PAGE_FAULT)
             && hardware
             && f.error_code & (PF_PRESENT | PF_USER) == kernel_read_code()
             && f.rip == user_address(&raw const basalte_user_probe_read_kernel_again) =>
         {
             f.rip = TOP_SYSCALL;
-            STAGE.store(5, Ordering::SeqCst);
-            resume(f)
-        }
-        4 => failed(6),
-        // `syscall` à `USER_TOP - 2` : `rip` rendu = `USER_TOP`, hors de la
-        // sortie par `sysretq` ; reprise par `iretq`, sans panique.
-        5 if f.vector == SYSCALL_VECTOR && f.rip == basalte_uspace::USER_TOP && f.rcx == f.rip => {
             STAGE.store(6, Ordering::SeqCst);
             resume(f)
         }
-        5 => failed(10),
+        5 => failed(6),
+        // `syscall` à `USER_TOP - 2` : `rip` rendu = `USER_TOP`, hors de la
+        // sortie par `sysretq` ; reprise par `iretq`, sans panique.
+        6 if f.vector == SYSCALL_VECTOR && f.rip == basalte_uspace::USER_TOP && f.rcx == f.rip => {
+            STAGE.store(7, Ordering::SeqCst);
+            resume(f)
+        }
+        6 => failed(10),
         // L'exécution à `USER_TOP` (jamais projetable) : faute de page de
         // l'anneau 3, sur l'instruction elle-même.
-        6 if f.vector == u64::from(PAGE_FAULT)
+        7 if f.vector == u64::from(PAGE_FAULT)
             && hardware
             && f.error_code & PF_USER != 0
             && f.rip == basalte_uspace::USER_TOP =>
@@ -482,7 +502,7 @@ pub fn entered(f: &mut TrapFrame, interrupted: bool) -> ! {
             STAGE.store(SPIN_STAGE, Ordering::SeqCst);
             resume(f)
         }
-        6 => failed(11),
+        7 => failed(11),
         _ => failed(0),
     }
 }
