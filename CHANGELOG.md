@@ -6,6 +6,98 @@
 > variables `SILEX_*` et l'archive `silex-<version>-esp.tar.gz`, devenues
 > `basalte-*`, `BASALTE_*` et `basalte-<version>-esp.tar.gz`.
 
+## 0.35.0 — 2026-12-24 · « Ce qui est promis est payé d'avance »
+
+**Sujet sensible (mémoire, quotas, notifications du noyau) : à relire
+avant publication.**
+
+- **Tables de pages réservées à la projection.** Une projection
+  paresseuse (mémoire anonyme ou fenêtre) prend ses tables de pages à
+  `memory_map` (`reserve_tables` : une feuille par tranche de 2 Mio, et
+  les niveaux au-dessus), et non plus à la première faute. Un compte qui
+  ne peut pas les payer refuse la projection (`QuotaExceeded`, rien
+  gardé) ; une faute ne prend plus que sa trame (et les nœuds de l'arbre
+  des trames de la mémoire). Avant, une table manquante à la faute,
+  compte épuisé, donnait une faute de page au quota, parfois à la
+  première instruction d'un processus.
+- **Borne d'une projection paresseuse : 1 Gio** (`MAX_LAZY_MAP_PAGES` =
+  512 × 512 pages, nouvelle constante de l'ABI ; `InvalidArgument`
+  au-delà). La réserve coûte au plus 2 Mio de tables. Les essais qui
+  projetaient 4 Gio d'un coup projettent 1 Gio, ou deux fois 1 Gio.
+- **Retirer une partie garde les tables du reste** : `prune_at` ne rend
+  une table que si sa portée ne touche aucune projection vivante hors de
+  la plage retirée ; retirer le tout rend toutes les tables, la
+  projection et la table des projections.
+- **Quota d'un processus mourant rendu aussitôt** (constat de l'équipe
+  Pyrite) : `mark_dying` rend au parent, tout de suite, la part du quota
+  ni prise ni réservée (`shed`) ; le reste revient avec le démontage,
+  comme avant. Reproduit d'abord : juste après la fermeture d'un enfant
+  créé et jamais démarré, le compte du parent gardait `reserved` à 256
+  (rouge) ; le « jamais rendu » de Pyrite n'est pas reproduit (le quota
+  revenait au démontage, essai de 40 tours vert avant le correctif).
+- **Notification orpheline (demande P1 de Pyrite).** Une `Notification`
+  compte ceux qui peuvent la signaler (`N_SENDERS`) : ses poignées avec
+  `SEND`, comptées dans `insert` et `remove_slot` (création, duplication,
+  `process_grant`, transfert, fermeture, démontage, révocation), et les
+  tenues du noyau (fin d'un processus, fin d'un fil, vecteur lié). Le
+  transfert par message inscrit la poignée chez le receveur avant de la
+  retirer chez l'émetteur : jamais de 0 passager. Passé de 1 à 0, elle
+  est orpheline pour toujours : ses fils en attente sont réveillés, un
+  par pas de la liste de travail du démontage (cinquième genre,
+  `orphan_step`), avec les bits présents et `NOTIFY_ORPHANED` (bit 63,
+  nouvelle constante de l'ABI) ; ensuite tout `wait` rend aussitôt
+  `NOTIFY_ORPHANED` et les bits présents, l'échéance 0 comprise. Le bit
+  63 est refusé à `notify`, à `interrupt_bind`, aux bits de fin d'un fil
+  et d'un processus (`InvalidArgument`). Liée à un `Endpoint`,
+  l'orpheline arrive une seule fois au receveur ; lier une orpheline est
+  refusé (`BadState`). `handle_info` d'une `Notification` rend le compte
+  dans la taille et le bit `INFO_ORPHANED` (25) dans le mot.
+- **Changement visible** : un fil qui attend une notification dont il
+  était le dernier émetteur (par sa fin, par exemple) reçoit ses bits
+  avec `NOTIFY_ORPHANED` ; l'essai de la fin d'un fil l'attend désormais.
+- **Essais** (`lib/cap/src/tests/orphan.rs`, `lib/cap/src/tests.rs`) :
+  compte à chaque chemin, trois fils réveillés, `wait` aussitôt ensuite,
+  bits présents rendus une fois, mort d'un détenteur, destruction,
+  notification de fin tenue par le noyau, transfert sans 0 passager,
+  orpheline liée ; tables prises d'avance, faute sans table, retrait
+  partiel et total, borne de 1 Gio ; quota d'un enfant jamais démarré.
+  L'invariant `check` vérifie qu'une notification est orpheline si et
+  seulement si son compte est nul, et qu'il couvre ses poignées `SEND`.
+  **Vus rouges** : 6 essais de (a) contre l'`aspace.rs` de la 0.34.0 ;
+  7 essais de P1 sur un mutant qui ne rend jamais orpheline, et l'essai
+  du transfert sur un mutant qui retire avant d'inscrire ; l'essai du
+  quota d'un enfant jamais démarré, avant le correctif.
+- **Battements du noyau qui reculaient (défaut présent depuis la
+  0.32.0).** `stats-smp4` tombait une fois sur 15 à 30 passes
+  (« stats-probe: FAILED (ticks went back) »), sur la 0.34.0 comme ici.
+  Les battements « dans le noyau » d'un cœur étaient déduits (total moins
+  repos moins processus), trois compteurs lus séparément depuis un autre
+  cœur ; le total comptait le battement avant le compteur du processus,
+  et une lecture tombée entre les deux voyait un battement de noyau en
+  trop, repris à la lecture suivante. `timer::tick` compte désormais
+  chaque battement dans le compteur de ce qu'il interrompt (processus si
+  l'entrée vient de l'anneau 3, repos si le cœur est dans son `hlt`,
+  noyau sinon) : trois compteurs croissants, plus rien de déduit. Le
+  repos compte chaque battement reçu au repos et non plus un seul par
+  repos. La sonde relit désormais chaque cœur sans cesse pendant ses
+  100 ms : **vue rouge 10 fois sur 10** sur l'ancien noyau, verte
+  ensuite (compte plus bas).
+- **Limites** : la page de l'horloge prend encore sa table à la première
+  lecture ; une projection paresseuse de plus de 1 Gio se fait en
+  plusieurs projections. La liste de travail du démontage reste unique et
+  affamable (constat B1 de l'audit du 24 décembre, corrigé en 0.36.0) ;
+  les orphelines y ajoutent un cinquième genre, servi à tour de rôle avec
+  les autres. `stats-smp4` échoue aussi, 2 fois sur 60 passes (une sur la 0.34.0,
+  une ici), sur « stats-blind never ended ». Cause probable, lue mais pas
+  prouvée : la sonde prend l'absence de `stats-blind` dans la liste pour
+  « pas encore créé » tant qu'elle ne l'a pas vu une fois ; sur 4 cœurs,
+  `stats-blind` peut naître, finir et être rendu entre deux relevés
+  (10 ms). La sonde attend alors 5 s et échoue. À instruire en 0.36.0.
+- **Noté pour plus tard, sans code** (`docs/design/README.md`,
+  section 7) : arrêter depuis un terminal tout un groupe de processus,
+  un programme `no_std` attaché au terminal ne pouvant pas être arrêté
+  au clavier.
+
 ## 0.34.0 — 2026-12-23 · « Des caches devant le tas »
 
 **Version étiquetée qui porte les corrections de la 0.33.1 et de la

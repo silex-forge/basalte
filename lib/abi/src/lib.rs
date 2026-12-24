@@ -431,6 +431,20 @@ pub const DUPLICATE_SET_TAG: u64 = 1;
 /// été prouvée, la valeur rendue est 0.
 pub const INFO_TAG_HIDDEN: u64 = 1 << 24;
 
+/// Bit du mot rendu par `handle_info` d'une `Notification` (0.35.0) :
+/// elle est orpheline ([`NOTIFY_ORPHANED`]) ; la taille rendue est alors
+/// 0, sinon le nombre de ceux qui peuvent la signaler.
+pub const INFO_ORPHANED: u64 = 1 << 25;
+
+/// Bit réservé d'une `Notification` (0.35.0, demande P1 de Pyrite) :
+/// rendu par `wait` (et une fois par `receive` si elle est liée) quand plus
+/// personne ne peut la signaler — aucune poignée avec `SEND`, et le noyau
+/// ne la tient plus pour une fin de processus, de fil ou un vecteur lié.
+/// Une orpheline le reste : le compte ne remonte jamais (`SEND` ne naît
+/// que d'une poignée qui l'a). Refusé à `notify` et partout où des bits à
+/// signaler sont donnés (`InvalidArgument`).
+pub const NOTIFY_ORPHANED: u64 = 1 << 63;
+
 /// Mot rendu par `handle_info` dans `rdi` : type (bits 0 à 7), droits (8
 /// à 23), drapeaux (24 à 31).
 pub const fn info_word(ty: ObjectType, rights: Rights, tag_hidden: bool) -> u64 {
@@ -479,6 +493,11 @@ pub const PROCESS_STATUS_ID: u64 = 2;
 /// Pages au plus d'un `memory_map`, `memory_unmap` ou `memory_protect`
 /// (2 Mio) : borne du travail fait sous le verrou du noyau par un appel.
 pub const MAX_MAP_PAGES: u64 = 512;
+/// Pages au plus d'un `memory_map` paresseux (mémoire anonyme ou fenêtre,
+/// 1 Gio, 0.35.0) : ses tables de pages sont prises et débitées à la
+/// projection, au plus 513 tables de niveau 1 et 4 au-dessus par appel ;
+/// une faute dans la projection ne prend plus jamais de table.
+pub const MAX_LAZY_MAP_PAGES: u64 = 512 * 512;
 pub const ACCESS_READ: u64 = 1;
 pub const ACCESS_WRITE: u64 = 2;
 pub const ACCESS_EXECUTE: u64 = 4;

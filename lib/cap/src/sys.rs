@@ -79,17 +79,26 @@ impl<M: Machine> Kernel<M> {
         };
         let hidden = cap.otype == ObjectType::Endpoint && !proven;
         let tag = if hidden { 0 } else { cap.tag };
+        let orphan = cap.otype == ObjectType::Notification && self.orphaned(cap.object);
         Ok((
-            info_of(cap, hidden),
+            info_of(cap, hidden)
+                | if orphan {
+                    basalte_abi::INFO_ORPHANED
+                } else {
+                    0
+                },
             self.size_of(cap.object, cap.otype),
             tag,
         ))
     }
 
-    /// Taille rendue par `handle_info` : celle d'une `Memory`, 0 ailleurs.
+    /// Taille rendue par `handle_info` : celle d'une `Memory` ; pour une
+    /// `Notification`, ceux qui peuvent la signaler (0.35.0, P1) ; 0
+    /// ailleurs.
     pub(crate) fn size_of(&self, obj: u64, otype: ObjectType) -> u64 {
         match otype {
             ObjectType::Memory => self.r(obj + M_PAGES) * crate::PAGE,
+            ObjectType::Notification => self.r(obj + N_SENDERS),
             _ => 0,
         }
     }
@@ -175,6 +184,7 @@ impl<M: Machine> Kernel<M> {
         if (notification == 0) != (bits == 0) || band > BAND_APPLICATIONS {
             return Err(Error::InvalidArgument);
         }
+        crate::notify::signal_bits(bits)?;
         let end = if notification == 0 {
             0
         } else {
@@ -221,6 +231,8 @@ impl<M: Machine> Kernel<M> {
                 self.link_child(caller, child);
                 if end != 0 {
                     self.hold(end);
+                    // Sa fin la signalera : un émetteur de plus (P1).
+                    self.sender_gained(end);
                     self.w(child + P_END_NOTIF, end);
                     self.w(child + P_END_BITS, bits);
                 }

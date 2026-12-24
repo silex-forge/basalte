@@ -22,7 +22,7 @@ bureau, réseau) sont décrites dans le dépôt Silex, `docs/design/`. Le
 système démarré reste nommé Silex : menu de démarrage, dossier `\silex\`
 de la partition EFI, bannière du noyau sur le port série.
 
-**État : 0.34.0 — supervision, premiers pilotes, fils sur tous les cœurs, image partagée en lecture seule, DMA confiné par l'IOMMU, blocs DMA à la demande, heure murale réglable, interruptions remappées, pages épinglées, zones de l'affichage dérivables.** Le noyau démarre sous UEFI,
+**État : 0.35.0 — supervision, premiers pilotes, fils sur tous les cœurs, image partagée en lecture seule, DMA confiné par l'IOMMU, blocs DMA à la demande, heure murale réglable, interruptions remappées, pages épinglées, zones de l'affichage dérivables.** Le noyau démarre sous UEFI,
 isole les processus, borne leurs ressources et livre messages, capacités
 et interruptions. Le premier processus, `init`, lit un manifeste compilé,
 lance les services et les surveille. Un service peut tomber puis repartir
@@ -211,7 +211,11 @@ la limite demeure.
   déclare combien il en accepte dans le prochain message, aucune par défaut), échéances, chemin rapide
   qui bascule directement vers le fil réveillé (compté par le noyau et
   exigé par les scénarios), sorties d'attente par mort
-  ou destruction de l'autre bout (`PeerClosed`) ; notifications liées et
+  ou destruction de l'autre bout (`PeerClosed`) ; notification orpheline
+  (0.35.0) : quand plus personne ne peut la signaler (aucune poignée
+  `SEND`, plus de fin ni de vecteur qui la tienne), chaque `wait` rend
+  aussitôt le bit réservé `NOTIFY_ORPHANED` (63), ses fils en attente
+  réveillés avec lui, et `handle_info` compte ses émetteurs ; notifications liées et
   interruptions livrées (une porte d'un mot par vecteur, sans verrou dans
   le gestionnaire ; un vecteur relevé sans acquittement est masqué par le
   noyau, deux interruptions par battement au plus, et un vecteur étranger
@@ -567,7 +571,7 @@ boot: mapping memory
 boot: memory map: 119 entries, 6 RAM ranges (limit 256)
 boot: measuring the clock
 boot: leaving the firmware, starting the kernel
-silex 0.34.0
+silex 0.35.0
 kernel: development (debug system calls present)
 start: handoff marks: 7 of 7 visible
 screen: 1280x800, 106 columns by 50 rows, kernel lines until a service maps it (buffer at 0x80000000)
@@ -771,6 +775,12 @@ les pilotes de Quartz et précède le 1.8 dans l'ordre de réalisation. Les ajou
   son bloc d'`init` ; les autres le reçoivent de leur bibliothèque
   d'exécution (`thread_set_tls`). Le noyau ne prépare aucun bloc pour
   `init` et refuse un `init` à `PT_TLS`.
+- Projections paresseuses (0.35.0) : 1 Gio au plus par projection
+  (`MAX_LAZY_MAP_PAGES`), ses tables de pages payées à `memory_map` ; la
+  page de l'horloge prend encore sa table à la première lecture.
+- Arrêter au clavier un programme `no_std` attaché au terminal : rien ne
+  le permet encore (noté dans [docs/design/README.md](docs/design/README.md),
+  section 7, sans code).
 - La mémoire rendue revient au quota par pas (une mémoire à la fois, sa
   fin servie au battement suivant) : un processus qui crée et détruit
   vite peut voir `QuotaExceeded` un moment (conception, « Restitution

@@ -1897,9 +1897,11 @@ fn nmi_phase() -> ! {
 const VM_VA: u64 = 1 << 40;
 const VM_MAX_PAGES: u64 = 1 << 20;
 
-/// Une `Memory` de min(4 Gio, trois quarts des trames libres) projetée en un
-/// appel, sa première et sa dernière page touchées et relues, puis
-/// retirée par morceaux et relâchée.
+/// Une `Memory` de min(4 Gio, trois quarts des trames libres) projetée par
+/// tranches de 1 Gio (la borne d'une projection paresseuse depuis 0.35.0,
+/// `MAX_LAZY_MAP_PAGES`, tables réservées à chaque appel), sa première et
+/// sa dernière page touchées et relues, puis retirée par morceaux et
+/// relâchée.
 fn vm_phase() {
     let me = u64::from(INIT_SELF);
     let free = system_stats(u64::from(INIT_INTERRUPT_ROOT), 0)
@@ -1907,8 +1909,14 @@ fn vm_phase() {
         .unwrap_or_else(|_| fail(b"vm: FAILED (stats)\n"));
     let pages = (free - free / 4).min(VM_MAX_PAGES);
     let m = memory_create(pages).unwrap_or_else(|_| fail(b"vm: FAILED (create)\n"));
-    if memory_map(me, m, VM_VA, 0, pages, ACCESS_READ | ACCESS_WRITE).is_err() {
-        fail(b"vm: FAILED (map)\n");
+    let mut done = 0;
+    while done < pages {
+        let n = (pages - done).min(basalte_abi::MAX_LAZY_MAP_PAGES);
+        let va = VM_VA + done * 4096;
+        if memory_map(me, m, va, done, n, ACCESS_READ | ACCESS_WRITE).is_err() {
+            fail(b"vm: FAILED (map)\n");
+        }
+        done += n;
     }
     let first = VM_VA as *mut u64;
     let last = (VM_VA + (pages - 1) * 4096) as *mut u64;

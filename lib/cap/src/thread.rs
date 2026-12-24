@@ -148,6 +148,7 @@ impl<M: Machine> Kernel<M> {
         if (end == 0) != (spec.end_bits == 0) {
             return Err(Error::InvalidArgument);
         }
+        crate::notify::signal_bits(spec.end_bits)?;
         let end = if end == 0 {
             0
         } else {
@@ -183,6 +184,8 @@ impl<M: Machine> Kernel<M> {
         self.w(t + T_FS_BASE, spec.fs_base);
         if end != 0 {
             self.hold(end);
+            // Sa fin la signalera : un émetteur de plus (0.35.0, P1).
+            self.sender_gained(end);
             self.w(t + T_END_NOTIF, end);
             self.w(t + T_END_BITS, spec.end_bits);
         }
@@ -672,6 +675,8 @@ impl<M: Machine> Kernel<M> {
             // Le fil réveillé entre dans la file du cœur 0 (un seul cœur ;
             // au jalon 1.8, celle de son propre cœur).
             self.signal(0, end, self.r(t.0 + T_END_BITS));
+            // Le noyau ne la signalera plus (0.35.0, P1).
+            self.sender_lost(end);
             self.release(end);
         }
         let left = self.r(p + P_THREADS) - 1;

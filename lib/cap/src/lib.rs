@@ -278,6 +278,9 @@ pub mod layout {
     /// Drapeau d'une épingle (`Memory` de genre `Lent`, 0.22.0) : sa source
     /// était inscriptible, le périphérique peut y écrire.
     pub const FLAG_LENT_WRITABLE: u64 = 1 << 55;
+    /// Drapeau d'une `Notification` (0.35.0, P1) : orpheline, pour
+    /// toujours (`N_SENDERS` passé de 1 à 0).
+    pub const FLAG_ORPHANED: u64 = 1 << 56;
 
     // `Process` : compte, têtes du slab, table de poignées, état.
     pub const P_LIMIT: u64 = 40;
@@ -598,7 +601,15 @@ pub mod layout {
     pub const N_TAIL: u64 = 56;
     /// `Endpoint` liée (`notification_bind`, jalon 1.6), sans référence.
     pub const N_BOUND: u64 = 64;
-    pub const N_SIZE: u64 = 72;
+    /// Ceux qui peuvent la signaler (0.35.0, P1) : poignées avec `SEND`,
+    /// et tenues du noyau qui la signaleront (fin d'un processus, d'un
+    /// fil, vecteur lié). Passé de 1 à 0, elle est orpheline pour
+    /// toujours.
+    pub const N_SENDERS: u64 = 72;
+    /// Suivante dans la liste des orphelines dont des fils attendent
+    /// encore (`Kernel::orphaning`).
+    pub const N_ORPHAN_NEXT: u64 = 80;
+    pub const N_SIZE: u64 = 88;
 
     // Case d'une table de poignées (64 octets).
     pub const S_OBJECT: u64 = 0;
@@ -733,9 +744,14 @@ pub struct Kernel<M> {
     /// congédiés par pas avec le démontage ; et leur queue.
     pub(crate) closing: u64,
     pub(crate) closing_tail: u64,
+    /// `Notification` orphelines dont des fils attendent encore, chaînées
+    /// par `N_ORPHAN_NEXT` (chacune tenue par la liste), réveillées une par
+    /// pas avec le démontage (0.35.0, P1) ; et leur queue.
+    pub(crate) orphaning: u64,
+    pub(crate) orphaning_tail: u64,
     /// Genre servi par le prochain pas du démontage du cœur : 0 mémoire
-    /// morte, 1 processus mourant, 2 révocation, 3 congé ; tour à tour, un
-    /// genre vide passé.
+    /// morte, 1 processus mourant, 2 révocation, 3 congé, 4 orphelines ;
+    /// tour à tour, un genre vide passé.
     pub(crate) reap_turn: u8,
     /// Pas de la liste de travail servis par chaque cœur (appels de
     /// [`Kernel::reap`] qui ont servi au moins une unité), lus par
@@ -840,6 +856,8 @@ impl<M: Machine> Kernel<M> {
             revoking_tail: 0,
             closing: 0,
             closing_tail: 0,
+            orphaning: 0,
+            orphaning_tail: 0,
             reap_turn: 0,
             reap_steps: 0,
             reap_tick: 0,
@@ -1448,6 +1466,9 @@ impl<M: Machine> Kernel<M> {
         if otype == ObjectType::Endpoint && rights.contains(Rights::RECEIVE) {
             self.w(obj + E_RECEIVERS, self.r(obj + E_RECEIVERS) + 1);
         }
+        if otype == ObjectType::Notification && rights.contains(Rights::SEND) {
+            self.sender_gained(obj);
+        }
         handle
     }
 
@@ -1508,6 +1529,11 @@ impl<M: Machine> Kernel<M> {
             if receivers == 0 {
                 self.close_endpoint(obj);
             }
+        }
+        if held >> 16 & 0xFF == ObjectType::Notification as u64
+            && held & u64::from(Rights::SEND.bits()) != 0
+        {
+            self.sender_lost(obj);
         }
         if obj != p {
             let prev = self.r(slot + S_PREV);

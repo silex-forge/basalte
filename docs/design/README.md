@@ -251,6 +251,19 @@ disposition et une police si besoin — aucun code.
 | N18 | Attente par adresse privée au processus (`futex_wait`, `futex_wake`) | étapes 3, 4 | 1.5 |
 | N19 | Plusieurs fils en réception sur un `Endpoint`, réponse par le fil receveur | étape 3 (services multi-fils) | 1.6 |
 
+**Noté pour plus tard, non codé (0.35.0) : arrêter tout un groupe de
+processus depuis un terminal.** Un programme `no_std` attaché au
+terminal ne lit pas `Ctrl+C` et n'a pas de couche POSIX qui le
+traduirait en signal : il ne peut pas être arrêté au clavier. Piste,
+d'après l'avis donné pour brush (pty et contrôle des tâches) : le groupe
+est un ensemble de poignées de processus tenu par le terminal ou le shell
+(aucun objet du noyau), et `Ctrl+C` devient, dans le service du pty, un
+`process_kill` de chacune ; ou bien chaque tâche est lancée sous un
+processus superviseur (`PROCESS_SUPERVISOR`), dont la mort démonte tout
+le sous-arbre. À trancher avec la couche POSIX (pty, POSIX, brush dans
+l'ordre des pistes) ; ce qui manquerait au noyau (suspendre et reprendre
+un processus, droit dédié) sera chiffré à ce moment-là.
+
 Les étapes 5, 6 et 7 n'ajoutent rien. Limites assumées : battement de
 10 ms pour les échéances (une minuterie ponctuelle amenderait 1.3 si une
 mesure l'exige). L'étape 5 demande 8 Gio de mémoire physique — tenus

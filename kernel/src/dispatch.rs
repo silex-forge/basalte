@@ -184,14 +184,12 @@ pub fn user_entry(frame: *mut TrapFrame) -> ! {
     #[cfg(feature = "bench-trace")]
     crate::bench::trace::begin(f.vector == SYSCALL_VECTOR, f.rax);
     let interrupted =
-        f.vector < 256 && trap::interrupt(f.vector as u8, trap::kind_of(f.vector as u8));
+        f.vector < 256 && trap::interrupt(f.vector as u8, trap::kind_of(f.vector as u8), true);
     if here().lock().is_none() {
         usertest::entered(f, interrupted)
     }
     if interrupted {
         if f.vector == u64::from(TIMER_VECTOR) {
-            // Battement reçu dans un processus (0.32.0, `stats_read`).
-            USER_TICKS[cpu()].fetch_add(1, Ordering::Relaxed);
             tick(f)
         }
         // Invalidation demandée par un autre cœur, déjà servie : le fil
@@ -430,18 +428,12 @@ pub fn idle_ns(cpu: usize) -> u64 {
     )
 }
 
-/// Battements de la minuterie reçus dans l'anneau 3, par cœur (0.32.0) :
-/// avec ceux du repos, ils séparent le temps des processus de celui du
-/// noyau, sans rien ajouter au chemin des appels.
-static USER_TICKS: [AtomicU64; CPUS] = [const { AtomicU64::new(0) }; CPUS];
-
 /// Ce que tient le noyau pour `stats_read` sur le cœur `c` : battements
-/// au repos, dans un processus, dans le noyau (le reste), nanosecondes
+/// au repos, dans un processus, dans le noyau (chacun compté par
+/// `timer::tick`), nanosecondes
 /// d'un battement, interruptions de périphérique reçues.
 fn cpu_counts(c: usize) -> [u64; 5] {
-    let idle = IDLE_TIMER_WAKES[c].load(Ordering::Relaxed);
-    let user = USER_TICKS[c].load(Ordering::Relaxed);
-    let kernel = crate::timer::ticks_of(c).saturating_sub(idle + user);
+    let [idle, user, kernel] = crate::timer::class_ticks_of(c);
     [
         idle,
         user,
@@ -477,7 +469,9 @@ fn idle() {
     }
     let start = cpu::rdtsc();
     let ticks = timer::ticks();
+    timer::set_idle(true);
     cpu::wait_for_interrupt();
+    timer::set_idle(false);
     IDLE_TSC[cpu()].fetch_add(cpu::rdtsc().wrapping_sub(start), Ordering::Relaxed);
     if timer::ticks() != ticks {
         IDLE_TIMER_WAKES[cpu()].fetch_add(1, Ordering::Relaxed);

@@ -7,7 +7,7 @@
 //! avant le premier battement) ; il n'alloue rien, ne prend aucun verrou
 //! et n'attend rien.
 
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use basalte_apic::{
     CALIBRATION_SAMPLES, CALIBRATION_US, CHECK_HZ, CHECKED_TICKS, CalibrationSample, DIVIDE_BY_16,
@@ -29,10 +29,45 @@ static WATCHED_TICK: AtomicU64 = AtomicU64::new(0);
 /// TSC lu par le gestionnaire au battement [`WATCHED_TICK`].
 static WATCHED_TSC: AtomicU64 = AtomicU64::new(0);
 
-/// Gestionnaire du vecteur de la minuterie : compte le battement, relève
-/// le TSC s'il est guetté, signale la fin de l'interruption.
-pub fn tick() {
+/// Battements de chaque cœur selon ce qu'ils ont interrompu : repos,
+/// processus, noyau (0.35.0, `stats_read`). Chacun est compté pour
+/// lui-même : déduire celui du noyau du total lu ailleurs (0.32.0 à
+/// 0.34.0) le faisait reculer d'un battement quand la lecture tombait
+/// entre le total et le compteur du processus.
+static CLASS_TICKS: [[AtomicU64; 3]; basalte_smp::MAX_CPUS] =
+    [const { [const { AtomicU64::new(0) }; 3] }; basalte_smp::MAX_CPUS];
+/// Le cœur est au repos (`hlt` de la boucle de service) : écrit et lu par
+/// lui seul.
+static IDLING: [AtomicBool; basalte_smp::MAX_CPUS] =
+    [const { AtomicBool::new(false) }; basalte_smp::MAX_CPUS];
+
+/// Marque le repos du cœur courant, avant et après son `hlt`.
+pub fn set_idle(idle: bool) {
+    IDLING[crate::entry::current_cpu()].store(idle, Ordering::Relaxed);
+}
+
+/// Battements du cœur `slot` reçus au repos, dans un processus, dans le
+/// noyau : chacun croissant.
+pub fn class_ticks_of(slot: usize) -> [u64; 3] {
+    CLASS_TICKS[slot]
+        .each_ref()
+        .map(|c| c.load(Ordering::Relaxed))
+}
+
+/// Gestionnaire du vecteur de la minuterie : compte le battement (et ce
+/// qu'il a interrompu : un processus si `from_user`, sinon le repos ou le
+/// noyau), relève le TSC s'il est guetté, signale la fin de
+/// l'interruption.
+pub fn tick(from_user: bool) {
     let slot = crate::entry::current_cpu();
+    let class = if from_user {
+        1
+    } else if IDLING[slot].load(Ordering::Relaxed) {
+        0
+    } else {
+        2
+    };
+    CLASS_TICKS[slot][class].fetch_add(1, Ordering::Relaxed);
     let n = TICKS[slot].fetch_add(1, Ordering::SeqCst) + 1;
     if slot == 0 && n == WATCHED_TICK.load(Ordering::SeqCst) {
         WATCHED_TSC.store(cpu::rdtsc(), Ordering::SeqCst);

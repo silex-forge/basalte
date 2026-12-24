@@ -359,7 +359,7 @@ pub extern "sysv64" fn kernel_trap(frame: &mut TrapFrame) {
     if !(&raw const *frame as usize).is_multiple_of(16) {
         panic!("traps: misaligned trap frame (vector {vector})");
     }
-    if interrupt(vector, kind) {
+    if interrupt(vector, kind, false) {
         return;
     }
     match kind {
@@ -641,11 +641,12 @@ fn send_to_self(v: u8) {
 /// une broche ne fait pas paniquer le noyau ; sa porte décide du signal,
 /// marqué pour le réveil différé, règle du jalon 1.3 : ni verrou ni
 /// allocation ici). Faux si ce n'est pas une interruption servie ici.
-pub fn interrupt(vector: u8, kind: VectorKind) -> bool {
+/// `from_user` : l'interruption a pris la main à un processus.
+pub fn interrupt(vector: u8, kind: VectorKind, from_user: bool) -> bool {
     let here = crate::entry::current_cpu();
     match kind {
         VectorKind::Timer => {
-            timer::tick();
+            timer::tick(from_user);
             // Un battement : les vecteurs étranglés de ce cœur sont
             // relâchés (encore levés, ils interrompent une fois et le
             // sont de nouveau). Chaque cœur a les siens (0.26.0).

@@ -256,6 +256,7 @@ impl<M: Machine> Kernel<M> {
         if bits == 0 || self.kind(i) == KIND_INTERRUPT_ROOT {
             return Err(Error::InvalidArgument);
         }
+        crate::notify::signal_bits(bits)?;
         if self.r(i + I_NOTIF) != 0 {
             return Err(Error::Busy);
         }
@@ -268,6 +269,8 @@ impl<M: Machine> Kernel<M> {
             return Err(Error::BadState);
         }
         self.hold(n);
+        // Le vecteur la signalera : un émetteur de plus (0.35.0, P1).
+        self.sender_gained(n);
         self.w(i + I_NOTIF, n);
         self.w(i + I_BITS, bits);
         self.bound_vectors[usize::from(v)] = i;
@@ -335,6 +338,7 @@ impl<M: Machine> Kernel<M> {
         }
         self.free_record(obj);
         if n != 0 {
+            self.sender_lost(n);
             self.release(n);
         }
     }

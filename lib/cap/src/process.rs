@@ -132,7 +132,13 @@ impl<M: Machine> Kernel<M> {
 
     /// `p` passe à `Dying` (cause, code), son démontage prêt à commencer,
     /// hors de toute liste ; faux s'il était déjà mourant ou si c'est la
-    /// racine.
+    /// racine. La part de sa limite qu'il ne tient pas revient aussitôt au
+    /// compte qui l'a créé ([`Kernel::shed`], 0.35.0) : un mourant ne prend
+    /// plus rien (aucun appel en son nom, son démontage ne fait que
+    /// rendre), et un chargeur qui relance aussitôt trouve ce quota sans
+    /// attendre le démontage, servi par la liste de travail (constat de
+    /// Pyrite : un processus créé puis fermé sans démarrer). Le reste
+    /// revient à sa mort.
     pub(crate) fn mark_dying(&mut self, p: u64, cause: u64, code: u64) -> bool {
         if self.kind(p) == KIND_ROOT || self.state(p) >= PROCESS_DYING {
             return false;
@@ -144,6 +150,7 @@ impl<M: Machine> Kernel<M> {
         self.w(p + P_CODE, code);
         self.w(p + P_REAP_PHASE, PHASE_CHILDREN);
         self.w(p + P_REAP_CURSOR, 0);
+        self.shed(p);
         true
     }
 
@@ -198,15 +205,25 @@ impl<M: Machine> Kernel<M> {
         let mut progressed = false;
         while left > 0 {
             let (mem, p, obj) = (self.dying, self.reaping, self.revoking);
-            let present = [mem != 0, p != 0, obj != 0, self.closing != 0];
+            let present = [
+                mem != 0,
+                p != 0,
+                obj != 0,
+                self.closing != 0,
+                self.orphaning != 0,
+            ];
             let turn = usize::from(self.reap_turn);
-            let Some(kind) = (0..4).map(|i| (turn + i) % 4).find(|&k| present[k]) else {
+            let Some(kind) = (0..5).map(|i| (turn + i) % 5).find(|&k| present[k]) else {
                 break;
             };
-            self.reap_turn = ((kind + 1) % 4) as u8;
+            self.reap_turn = ((kind + 1) % 5) as u8;
             left -= 1;
             // Tout pas avance, sauf le démontage qui attend un autre cœur.
             progressed |= kind != 1;
+            if kind == 4 {
+                self.orphan_step(cpu);
+                continue;
+            }
             if kind == 3 {
                 self.close_step(cpu);
                 continue;
@@ -270,9 +287,13 @@ impl<M: Machine> Kernel<M> {
 
     /// Vrai si la liste de travail (une pour tous les cœurs depuis 0.16.0)
     /// n'est pas vide : mémoires mortes, processus mourants, objets
-    /// détruits ou `Endpoint` à congédier.
+    /// détruits, `Endpoint` à congédier ou orphelines à annoncer.
     pub(crate) fn reap_pending(&self) -> bool {
-        self.reaping != 0 || self.dying != 0 || self.revoking != 0 || self.closing != 0
+        self.reaping != 0
+            || self.dying != 0
+            || self.revoking != 0
+            || self.closing != 0
+            || self.orphaning != 0
     }
 
     /// Pas de la liste de travail servis, tous cœurs confondus (au moins
@@ -558,6 +579,8 @@ impl<M: Machine> Kernel<M> {
             self.w(p + P_END_NOTIF, 0);
             // Le fil réveillé entre dans la file du cœur 0 (un seul cœur).
             self.signal(0, n, self.r(p + P_END_BITS));
+            // Le noyau ne la signalera plus (0.35.0, P1).
+            self.sender_lost(n);
             self.release(n);
         }
         // Une fin de moins en cours chez son créateur, qui peut mourir à
@@ -567,7 +590,7 @@ impl<M: Machine> Kernel<M> {
         self.maybe_done(owner);
     }
 
-    /// `p` mort : sa limite est réduite à ce qu'il tient encore (débité et
+    /// `p` mourant ou mort : sa limite est réduite à ce qu'il tient encore (débité et
     /// réservé), le surplus rendu à la réserve du compte qui l'a créé ; si
     /// ce compte est mort lui aussi, son propre surplus remonte de même,
     /// jusqu'au premier vivant (boucle, jamais de récursion). Un ancêtre

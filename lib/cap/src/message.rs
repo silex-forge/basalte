@@ -414,6 +414,10 @@ impl<M: Machine> Kernel<M> {
         if self.r(n + N_BOUND) != 0 || self.r(e + E_NOTIF) != 0 {
             return Err(Error::Busy);
         }
+        // Orpheline : plus rien ne viendrait par la liaison (0.35.0, P1).
+        if self.orphaned(n) {
+            return Err(Error::BadState);
+        }
         self.w(n + N_BOUND, e);
         self.w(e + E_NOTIF, n);
         Ok(())

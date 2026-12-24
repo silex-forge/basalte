@@ -9,7 +9,8 @@
 //! (N9).
 
 use basalte_abi::{
-    ACCESS_EXECUTE, ACCESS_WRITE, MAX_MAP_PAGES, ObjectType, Rights, USER_END, USER_START,
+    ACCESS_EXECUTE, ACCESS_WRITE, MAX_LAZY_MAP_PAGES, MAX_MAP_PAGES, ObjectType, Rights, USER_END,
+    USER_START,
 };
 use basalte_memobj::{
     self as memobj, Cache, Kind, PTE_TABLE, cache_of, check_access, frame_of, pte,
@@ -293,6 +294,21 @@ impl<M: Machine> Kernel<M> {
         Ok(())
     }
 
+    /// Tables de niveaux 3, 2 et 1 qui mènent à chaque page de `[va, end)`
+    /// dans l'espace de `p`, les manquantes prises et débitées à `p` (une
+    /// par tranche de 2 Mio au plus, [`MAX_LAZY_MAP_PAGES`] bornant
+    /// l'appel). `QuotaExceeded` ou `OutOfMemory` : celles déjà prises
+    /// restent, à rendre par l'appelant ([`Kernel::prune`]).
+    fn reserve_tables(&mut self, p: u64, va: u64, end: u64) -> Result<(), Error> {
+        const SPAN: u64 = 1 << 21;
+        let mut at = va;
+        while at < end {
+            self.ensure_leaf_slot(p, at)?;
+            at = (at & !(SPAN - 1)) + SPAN;
+        }
+        Ok(())
+    }
+
     /// Retire les pages `[va, va + pages)` des tables de `p` (une absente
     /// est ignorée), chacune invalidée dans la TLB.
     fn clear_pages(&mut self, p: u64, va: u64, pages: u64) {
@@ -307,8 +323,9 @@ impl<M: Machine> Kernel<M> {
     }
 
     /// Rend à `p` les tables de la moitié basse devenues vides qui
-    /// couvrent `[start, end)` (au plus `MAX_MAP_PAGES` pages : deux
-    /// tables de chaque niveau). Chaque entrée retirée est invalidée avant
+    /// couvrent `[start, end)` (au plus `MAX_LAZY_MAP_PAGES` pages : 513
+    /// tables de niveau 1, deux de chaque niveau au-dessus), aucune
+    /// projection n'y restant. Chaque entrée retirée est invalidée avant
     /// que sa table ne revienne à l'allocateur (`INVLPG` vide aussi les
     /// caches de structures de pagination du PCID courant, SDM vol. 3A,
     /// 4.10.4.1).
@@ -316,12 +333,18 @@ impl<M: Machine> Kernel<M> {
         const SPAN: u64 = 1 << 21;
         let mut va = start & !(SPAN - 1);
         while va < end {
-            self.prune_at(p, va);
+            self.prune_at(p, va, (0, 0));
             va += SPAN;
         }
     }
 
-    fn prune_at(&mut self, p: u64, va: u64) {
+    /// Rend les tables vides qui mènent à `va`, de la table de niveau 1
+    /// vers le haut, sauf celle dont l'étendue touche encore une
+    /// projection de `p` hors de `gone` (`[début, fin)`, la plage qu'on
+    /// retire, dont les projections sont encore inscrites) : une
+    /// projection paresseuse garde ses tables, prises à la projection, même
+    /// vides (0.35.0).
+    fn prune_at(&mut self, p: u64, va: u64, gone: (u64, u64)) {
         let root = self.r(p + P_ASPACE);
         // Entrées des niveaux 4, 3 et 2 qui mènent à `va`.
         let mut words = [(0u32, 0u64); 3];
@@ -335,16 +358,34 @@ impl<M: Machine> Kernel<M> {
             words[i] = (level, word);
             table = frame_of(entry);
         }
-        // Du niveau 1 vers le haut, tant que la table est vide.
+        // Du niveau 1 vers le haut, tant que la table est vide et que son
+        // étendue ne sert plus à aucune projection.
         for &(level, word) in words.iter().rev() {
             let child = frame_of(self.r(word));
             if (0..512).any(|i| self.r(child + 8 * i) != 0) {
+                return;
+            }
+            // La table pointée par une entrée de niveau `level` couvre
+            // 2^(12 + 9 × (level − 1)) octets.
+            let span = 1u64 << (12 + 9 * (level - 1));
+            let start = va & !(span - 1);
+            if self.overlaps_outside(p, start, start + span, gone) {
                 return;
             }
             self.write_table_entry(root, level, va, word, 0);
             self.machine.invalidate(root, va);
             self.give_frame(p, child);
         }
+    }
+
+    /// Vrai si une projection de `p` touche `[start, end)` hors de
+    /// `gone` (`[début, fin)`, vide si `début >= fin`).
+    fn overlaps_outside(&self, p: u64, start: u64, end: u64, gone: (u64, u64)) -> bool {
+        let (g0, g1) = gone;
+        if g0 >= g1 || g1 <= start || g0 >= end {
+            return self.overlaps(p, start, end);
+        }
+        (start < g0 && self.overlaps(p, start, g0)) || (g1 < end && self.overlaps(p, g1, end))
     }
 
     /// Vrai si une projection de `p` touche `[start, end)` (`start` <
@@ -441,7 +482,13 @@ impl<M: Machine> Kernel<M> {
             return Err(Error::BadState);
         }
         let lazy = matches!(self.mem_kind(mem), Kind::Anonymous | Kind::Window);
-        if !lazy && pages > MAX_MAP_PAGES {
+        if pages
+            > if lazy {
+                MAX_LAZY_MAP_PAGES
+            } else {
+                MAX_MAP_PAGES
+            }
+        {
             return Err(Error::InvalidArgument);
         }
         if self.overlaps(p, va, end) {
@@ -460,25 +507,30 @@ impl<M: Machine> Kernel<M> {
             return Err(e);
         }
         let cache = Cache::from_u64(self.r(mem + M_CACHE)).unwrap_or(Cache::Uncached);
-        // Une projection paresseuse n'écrit rien : aucun tour (sa longueur
-        // est libre, jusqu'à toute la moitié basse).
-        let filled_pages = if lazy { 0 } else { pages };
-        for i in 0..filled_pages {
-            let page = va + i * PAGE;
-            let filled = self.ensure_leaf_slot(p, page).and_then(|slot| {
+        // Une projection paresseuse n'écrit aucune feuille, mais ses tables
+        // sont prises ici, une par tranche de 2 Mio, débitées à `p` : une
+        // faute n'en prend plus (0.35.0 ; avant, une table manquante à la
+        // faute, compte épuisé, tuait le processus, parfois à sa première
+        // instruction). Les autres genres écrivent chaque feuille.
+        let filled = if lazy {
+            self.reserve_tables(p, va, end)
+        } else {
+            (0..pages).try_for_each(|i| {
+                let slot = self.ensure_leaf_slot(p, va + i * PAGE)?;
                 let frame = self.frame_at(mem, offset + i)?;
-                Ok((slot, frame))
-            });
-            match filled {
-                Ok((slot, frame)) => self.w(slot, pte(frame, access, cache)),
-                Err(e) => {
-                    self.clear_pages(p, va, i);
-                    self.prune(p, va, end);
-                    self.map_remove(p, at, at + 1);
-                    self.free_record(rec);
-                    return Err(e);
-                }
+                self.w(slot, pte(frame, access, cache));
+                Ok(())
+            })
+        };
+        if let Err(e) = filled {
+            // Retirée avant le rendu des tables : elle ne les garde pas.
+            self.map_remove(p, at, at + 1);
+            self.free_record(rec);
+            if !lazy {
+                self.clear_pages(p, va, pages);
             }
+            self.prune(p, va, end);
+            return Err(e);
         }
         self.w(rec + MAP_START, va);
         self.w(rec + MAP_PAGES, pages);
@@ -535,7 +587,9 @@ impl<M: Machine> Kernel<M> {
                 k.w(slot, 0);
                 k.machine.invalidate(root, page);
             },
-            |k, page| k.prune_at(p, page),
+            // Les projections de `[va, page]` sont retirées après le
+            // parcours : leurs tables ne leur servent plus.
+            |k, page| k.prune_at(p, page, (va, page + PAGE)),
         );
         // Projections qui commencent avant l'arrêt : `[lo, cut)` ; la
         // dernière garde ses pages d'après l'arrêt.

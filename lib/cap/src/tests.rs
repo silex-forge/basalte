@@ -670,6 +670,25 @@ fn check(k: &Kernel<TestMachine>, processes: &[&ProcessRef]) {
                 .count() as u64;
             assert_eq!(k.r(obj + E_RECEIVERS), holders, "détenteurs de RECEIVE");
         }
+        // P1 (0.35.0) : poignées `SEND` comptées, plus les tenues du noyau
+        // (fins, vecteurs) ; orpheline si et seulement si plus personne.
+        if k.r(obj + META) >> 32 & 0xFF == ObjectType::Notification as u64 {
+            let send = u64::from(Rights::SEND.bits());
+            let holders = walked
+                .iter()
+                .filter(|&&s| k.r(s + S_RIGHTS) & send != 0)
+                .count() as u64;
+            let senders = k.r(obj + N_SENDERS);
+            assert!(
+                senders >= holders,
+                "détenteurs de SEND {senders} < {holders}"
+            );
+            assert_eq!(
+                k.r(obj + META) & FLAG_ORPHANED != 0,
+                senders == 0,
+                "orpheline si et seulement si personne ne la signale"
+            );
+        }
         walked.sort();
         let mut slots = slots;
         slots.sort();
@@ -1916,10 +1935,10 @@ fn memory_map_puts_the_frames_of_a_memory_in_the_tables_of_the_process() {
     let mo = k.lookup(&root, m).unwrap().object;
     let used = k.account(&cp).used;
     k.sys_memory_map(&root, child, m, VA, 1, 3, R | W).unwrap();
-    // Une page de slab pour la projection et une page de la table des
-    // projections ; les pages viennent à la faute, avec les tables de
-    // niveaux 3, 2 et 1.
-    assert_eq!(k.account(&cp).used, used + 1 + 1);
+    // Une page de slab pour la projection, une page de la table des
+    // projections, et les tables de niveaux 3, 2 et 1, prises à la
+    // projection (0.35.0) ; les pages viennent à la faute, sans table.
+    assert_eq!(k.account(&cp).used, used + 3 + 1 + 1);
     assert_eq!(k.translate(&cp, VA), None);
     touch(&mut k, &cp, VA, 3, R | W);
     assert_eq!(k.account(&cp).used, used + 3 + 1 + 1);
@@ -2165,16 +2184,24 @@ fn a_projection_that_runs_out_of_quota_leaves_nothing_behind() {
     // Une page seule tient.
     k.sys_memory_map(&root, child, m, across, 0, 1, R).unwrap();
     k.sys_memory_unmap(&root, child, across, 1).unwrap();
-    // Une mémoire anonyme est projetée sans table : la faute de la seconde
-    // page, faute de quota pour sa table, ne prend rien.
+    // Une mémoire anonyme prend ses tables à la projection (0.35.0) : la
+    // seconde table de niveau 1 n'a pas de place, rien n'est projeté ni
+    // gardé (avant, la projection réussissait et la faute de la seconde
+    // page tuait le processus).
     let a = k.sys_memory_create(&root, 2, 0, 0).unwrap();
-    k.sys_memory_map(&root, child, a, across, 0, 2, R).unwrap();
-    k.user_fault(&cp, across, R).unwrap();
+    let ao = k.lookup(&root, a).unwrap().object;
+    let used = k.account(&cp).used;
     assert_eq!(
-        k.user_fault(&cp, across + PAGE, R),
+        k.sys_memory_map(&root, child, a, across, 0, 2, R),
         Err(Error::QuotaExceeded)
     );
-    assert_eq!(k.translate(&cp, across + PAGE), None);
+    assert_eq!(k.account(&cp).used, used);
+    assert_eq!(k.r(ao + REFS), 0);
+    // Une page seule tient, et sa faute ne prend rien de plus.
+    k.sys_memory_map(&root, child, a, across, 0, 1, R).unwrap();
+    let used = k.account(&cp).used;
+    k.user_fault(&cp, across, R).unwrap();
+    assert_eq!(k.account(&cp).used, used);
     check(&k, &[&root, &cp]);
 }
 
@@ -2957,26 +2984,33 @@ fn touch(k: &mut Kernel<TestMachine>, p: &ProcessRef, va: u64, pages: u64, acces
     }
 }
 
-/// Une projection d'une mémoire anonyme n'écrit aucune entrée : 4 Gio en
-/// un appel, sans trame ni table prise ; la faute de page prend la page
-/// (trame de la mémoire, accès de la projection) si la projection le
-/// permet, sinon rien.
+/// Une projection d'une mémoire anonyme n'écrit aucune entrée : 1 Gio en
+/// un appel, sans trame de la mémoire, ses tables réservées d'avance
+/// (0.35.0) ; la faute de page prend la seule trame de la page (accès de
+/// la projection) si la projection le permet, sinon rien.
 #[test]
 fn a_lazy_mapping_writes_no_entry_until_a_fault_takes_its_page() {
-    let mut k = kernel(256);
+    let mut k = kernel(1024);
     widen_root(&mut k, 1 << 22);
     let root = k.root();
-    let pages = 1 << 20;
+    let pages = basalte_abi::MAX_LAZY_MAP_PAGES;
     let m = k.sys_memory_create(&root, pages, 0, 0).unwrap();
     let mo = k.lookup(&root, m).unwrap().object;
     let free = k.machine.free_frames();
     k.sys_memory_map(&root, 1, m, VA, 0, pages, R | W).unwrap();
     // Une page de slab pour l'enregistrement, une pour la table des
-    // projections : aucune table de pages, aucune trame de la mémoire.
-    assert_eq!(k.machine.free_frames(), free - 2);
+    // projections, et les tables : 512 feuilles (VA alignée sur 2 Mio),
+    // deux tables de niveau 2 (la plage passe une frontière de 1 Gio), une
+    // de niveau 3 au plus. Aucune trame de la mémoire.
+    let tables = free - 2 - k.machine.free_frames();
+    assert!((514..=515).contains(&tables), "{tables} tables");
     assert_eq!(k.translate(&root, VA), None);
     let last = VA + (pages - 1) * PAGE;
+    let before = k.machine.free_frames();
     k.user_fault(&root, last + 123, R | W).unwrap();
+    // La trame et les nœuds de l'arbre des trames de la mémoire (1 Gio :
+    // deux niveaux) ; aucune table de pages.
+    assert_eq!(k.machine.free_frames(), before - 3, "trame et arbre seuls");
     let e = k.translate(&root, last).unwrap();
     assert_eq!(e & PTE_ADDRESS, k.back_frame(mo, pages - 1).unwrap());
     assert_eq!(e & 0b111, 0b111, "présente, inscriptible, utilisateur");
@@ -3103,22 +3137,32 @@ fn protect_and_unmap_touch_at_most_512_entries_per_call_and_say_how_far() {
     assert_eq!(k.translate(&root, b), None);
 }
 
-/// Une projection de 4 Gio dont une page est prise dans une table de
-/// niveau 1 sur quatre : défaire ou protéger toute la plage parcourt au
-/// plus 512 tables par appel (une table de niveau 1, ou une entrée absente
-/// sautée) ; les pages lues sont celles des tables, plus quelques pages
-/// fixes (processus, table des projections, slab).
+/// Deux projections voisines de 1 Gio (la borne d'une projection
+/// paresseuse, 0.35.0), dont une page est prise dans une table de niveau 1
+/// sur quatre : leurs 1024 tables sont réservées. Défaire ou protéger toute
+/// la plage parcourt au plus 512 tables par appel ; les pages lues sont
+/// celles des tables, plus quelques pages fixes (processus, table des
+/// projections, slab).
 #[test]
 fn a_long_sparse_range_walks_at_most_512_tables_per_call() {
-    // Sous Miri, trois tables très espacées : les entrées sautées entre
-    // elles dépassent toujours 512.
-    let (tables, spacing): (u64, u64) = if cfg!(miri) { (3, 256) } else { (400, 4) };
-    let mut k = kernel(2048);
+    // Sous Miri, deux projections de 16 tables : les tables sont réservées
+    // à la projection (0.35.0), deux fois 1 Gio en demandaient plus de
+    // mille, une heure de Miri.
+    let (tables, spacing): (u64, u64) = if cfg!(miri) { (3, 8) } else { (200, 4) };
+    let mut k = kernel(4096);
     widen_root(&mut k, 1 << 22);
     let root = k.root();
-    let pages = 1 << 20;
-    let m = k.sys_memory_create(&root, pages, 0, 0).unwrap();
-    k.sys_memory_map(&root, 1, m, VA, 0, pages, R | W).unwrap();
+    let half = if cfg!(miri) {
+        16 * 512
+    } else {
+        basalte_abi::MAX_LAZY_MAP_PAGES
+    };
+    let pages = 2 * half;
+    for i in 0..2 {
+        let m = k.sys_memory_create(&root, half, 0, 0).unwrap();
+        k.sys_memory_map(&root, 1, m, VA + i * half * PAGE, 0, half, R | W)
+            .unwrap();
+    }
     for i in 0..tables {
         k.user_fault(&root, VA + i * spacing * 512 * PAGE, R | W)
             .unwrap();
@@ -3133,8 +3177,8 @@ fn a_long_sparse_range_walks_at_most_512_tables_per_call() {
         done += n.unwrap();
         calls += 1;
     }
-    // Moins de 512 entrées, mais plus de 512 tables et entrées sautées.
-    assert!(calls >= 2);
+    // Plus de 512 tables : deux appels au moins (32 sous Miri : un seul).
+    assert!(calls >= 2 || cfg!(miri));
     let used = k.account(&root).used;
     let mut done = 0;
     let mut calls = 0;
@@ -4867,7 +4911,12 @@ fn a_thread_signals_its_end_notification_when_it_finishes() {
     k.sys_handle_close(&root, n).unwrap();
     assert_eq!(k.sys_wait(&root, recv, 0), Err(Error::WouldBlock));
     k.thread_finished(t);
-    assert_eq!(k.sys_wait(&root, recv, 0), Ok(Waited::Bits(0b100)));
+    // Le fil était le dernier à pouvoir la signaler : ses bits, et
+    // orpheline (0.35.0, P1).
+    assert_eq!(
+        k.sys_wait(&root, recv, 0),
+        Ok(Waited::Bits(0b100 | basalte_abi::NOTIFY_ORPHANED))
+    );
     k.sys_handle_close(&root, recv).unwrap();
     k.sys_handle_close(&root, h).unwrap();
     check(&k, &[&root]);
@@ -7706,6 +7755,7 @@ mod launch;
 mod lend;
 mod log;
 mod messages;
+mod orphan;
 mod pin;
 mod power;
 mod review17;
@@ -8016,4 +8066,151 @@ fn audit_a1_write_and_execute_together_are_refused() {
         pte & 2 == 0 || pte >> 63 == 1,
         "entrée W sans NX : {pte:#x}"
     );
+}
+
+/// Constat de Pyrite (0.35.0, b) : un processus créé, jamais démarré, dont
+/// un `process_grant` est refusé puis dont la poignée est fermée, rend son
+/// quota au créateur une fois démonté ; quarante fois de suite, le compte
+/// du créateur revient à son état d'avant.
+#[test]
+fn a_created_process_closed_unstarted_gives_its_quota_back_once_reaped() {
+    let mut k = kernel(4096);
+    let root = k.root();
+    let before = k.account(&root);
+    for _ in 0..40 {
+        let child = k.sys_process_create(&root, 256, 1, 0, 0).unwrap();
+        assert_eq!(
+            k.sys_process_grant(&root, child, 0xDEAD, 0),
+            Err(Error::InvalidHandle)
+        );
+        k.sys_handle_close(&root, child).unwrap();
+        settle(&mut k);
+    }
+    assert_eq!(k.account(&root), before);
+}
+
+/// 0.35.0 (b) : sans attendre le démontage, la part du quota que l'enfant
+/// ne tient pas revient au créateur dès la fermeture de sa poignée ; un
+/// chargeur qui relance aussitôt trouve son quota (le démontage, servi
+/// par la liste de travail, peut attendre un battement).
+#[test]
+fn a_created_process_closed_unstarted_gives_its_unused_quota_back_at_once() {
+    let mut k = kernel(4096);
+    let root = k.root();
+    let before = k.account(&root);
+    let child = k.sys_process_create(&root, 256, 1, 0, 0).unwrap();
+    k.sys_handle_close(&root, child).unwrap();
+    let a = k.account(&root);
+    // Seul ce que l'enfant a débité (sa table, sa racine) reste réservé.
+    assert!(a.reserved - before.reserved <= MIN_PROCESS_QUOTA, "{a:?}");
+}
+
+/// 0.35.0 (a) : les tables d'une projection paresseuse sont prises à la
+/// projection. Compte plein ensuite, chaque page de la projection se prend
+/// encore à la faute (avant : `QuotaExceeded` à la faute d'une tranche de
+/// 2 Mio pas encore touchée, et le processus mourait).
+#[test]
+fn a_lazy_mapping_takes_its_tables_up_front_and_its_faults_take_none() {
+    let mut k = kernel(4096);
+    let root = k.root();
+    let child = k.sys_process_create(&root, 64, 1, 0, 0).unwrap();
+    let cp = k.process_of(&root, child).unwrap();
+    // Trois tranches de 2 Mio, la première commencée à sa fin.
+    let start = 0x40_0000 - 2 * PAGE;
+    let pages = 2 + 512 + 512;
+    let m = k.sys_memory_create(&root, pages, 0, 0).unwrap();
+    let used = k.account(&cp).used;
+    k.sys_memory_map(&root, child, m, start, 0, pages, R | W)
+        .unwrap();
+    // Projection, table des projections, niveaux 3 et 2, trois tables de
+    // niveau 1.
+    assert_eq!(k.account(&cp).used, used + 1 + 1 + 2 + 3);
+    fill_account(&mut k, &cp);
+    for page in [
+        start,
+        start + PAGE,
+        start + 2 * PAGE,
+        start + (pages - 1) * PAGE,
+    ] {
+        k.user_fault(&cp, page, R | W).unwrap();
+    }
+    check(&k, &[&root, &cp]);
+}
+
+/// 0.35.0 (a) : retirer une partie d'une projection paresseuse rend les
+/// tables qu'elle seule tenait et garde celles du reste, même vides.
+#[test]
+fn unmapping_part_of_a_lazy_mapping_keeps_the_tables_of_the_rest() {
+    let mut k = kernel(4096);
+    let root = k.root();
+    let child = k.sys_process_create(&root, 64, 1, 0, 0).unwrap();
+    let cp = k.process_of(&root, child).unwrap();
+    let start = 0x40_0000;
+    let pages = 3 * 512;
+    let m = k.sys_memory_create(&root, pages, 0, 0).unwrap();
+    k.sys_memory_map(&root, child, m, start, 0, pages, R | W)
+        .unwrap();
+    let mapped = k.account(&cp).used;
+    // La première tranche et une page de la deuxième : une table de
+    // niveau 1 rendue, celle de la deuxième gardée.
+    assert_eq!(k.sys_memory_unmap(&root, child, start, 513).unwrap(), 513);
+    assert_eq!(k.account(&cp).used, mapped - 1);
+    fill_account(&mut k, &cp);
+    k.user_fault(&cp, start + 513 * PAGE, R | W).unwrap();
+    k.user_fault(&cp, start + (pages - 1) * PAGE, R | W)
+        .unwrap();
+    assert_eq!(
+        k.user_fault(&cp, start + 512 * PAGE, R | W),
+        Err(Error::BadAddress)
+    );
+    check(&k, &[&root, &cp]);
+}
+
+/// 0.35.0 (a) : tout retiré, toutes les tables prises reviennent (le
+/// parcours en plusieurs appels : `a_long_sparse_range_walks_at_most_512_tables_per_call`).
+#[test]
+fn unmapping_a_whole_lazy_mapping_gives_every_table_back() {
+    let mut k = kernel(2048);
+    let root = k.root();
+    let child = k.sys_process_create(&root, 1024, 1, 0, 0).unwrap();
+    let cp = k.process_of(&root, child).unwrap();
+    let before = k.account(&cp).used;
+    // Sans arbre de trames (rien n'y fautera) : la longueur seule compte.
+    let start = 0x4000_0000 - 0x20_0000;
+    let pages = basalte_abi::MAX_LAZY_MAP_PAGES;
+    let m = hand_memory(&mut k, Kind::Anonymous, 0, pages);
+    k.sys_memory_map(&root, child, m, start, 0, pages, R)
+        .unwrap();
+    // 512 tables de niveau 1, 2 de niveau 2, une de niveau 3, la
+    // projection et la table des projections.
+    assert_eq!(k.account(&cp).used, before + 512 + 2 + 1 + 1 + 1);
+    let mut done = 0;
+    while done < pages {
+        done += k
+            .sys_memory_unmap(&root, child, start + done * PAGE, pages - done)
+            .unwrap();
+    }
+    assert_eq!(
+        k.account(&cp).used,
+        before,
+        "tables, projection et table des projections rendues"
+    );
+}
+
+/// 0.35.0 (a) : au-delà de `MAX_LAZY_MAP_PAGES` pages, une projection
+/// paresseuse est refusée avant toute prise.
+#[test]
+fn a_lazy_mapping_longer_than_its_bound_is_refused() {
+    let mut k = kernel(1024);
+    let root = k.root();
+    let child = k.sys_process_create(&root, 64, 1, 0, 0).unwrap();
+    let cp = k.process_of(&root, child).unwrap();
+    let pages = basalte_abi::MAX_LAZY_MAP_PAGES + 1;
+    let m = hand_memory(&mut k, Kind::Anonymous, 0, pages);
+    let used = k.account(&cp).used;
+    assert_eq!(
+        k.sys_memory_map(&root, child, m, 0x40_0000, 0, pages, R),
+        Err(Error::InvalidArgument)
+    );
+    assert_eq!(k.account(&cp).used, used);
 }

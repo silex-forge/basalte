@@ -184,9 +184,20 @@ extern "C" fn basalte_main(word0: u64) -> ! {
         check(n == cpus, b"cpu count changed");
         *b = (idle, user, kernel);
     }
+    // Relu sans cesse pendant le calcul : aucun compteur ne recule, même
+    // lu pendant qu'un autre cœur compte un battement (« noyau » déduit du
+    // total reculait d'un battement, 0.32.0 à 0.34.0).
+    let mut last = before;
     let start = clock_now(0).unwrap_or_else(|_| fail(b"clock"));
     while clock_now(0).unwrap_or(start) < start + 100_000_000 {
-        core::hint::spin_loop();
+        for (c, l) in last.iter_mut().enumerate().take(cpus as usize) {
+            let (_, idle, user, kernel) = cpu_page(h, buffer, c as u64);
+            check(
+                idle >= l.0 && user >= l.1 && kernel >= l.2,
+                b"ticks went back",
+            );
+            *l = (idle, user, kernel);
+        }
     }
     let mut user_gained = 0;
     for (c, b) in before.iter().enumerate().take(cpus as usize) {

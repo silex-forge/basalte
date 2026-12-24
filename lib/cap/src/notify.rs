@@ -7,7 +7,7 @@
 //! courant y passe) ; inscrit dans la roue des échéances de son cœur s'il a
 //! une échéance. La liaison à une `Endpoint` arrive au jalon 1.6.
 
-use basalte_abi::{Error, ObjectType, Rights, SUCCESS};
+use basalte_abi::{Error, NOTIFY_ORPHANED, ObjectType, Rights, SUCCESS};
 
 use crate::layout::*;
 use crate::{Kernel, Machine, ProcessRef, ThreadRef};
@@ -24,6 +24,16 @@ pub const SIGNAL_SKIP: u64 = 64;
 /// au battement suivant (`n` échus en même temps : le dernier attend au plus
 /// `n / 64` battements de plus).
 pub const WAKE_STEP: u64 = 64;
+
+/// Bits qu'un appel donne à signaler (`notify`, fin d'un processus ou d'un
+/// fil, vecteur lié) : [`NOTIFY_ORPHANED`] est réservé au noyau
+/// (`InvalidArgument`, 0.35.0).
+pub(crate) fn signal_bits(bits: u64) -> Result<(), Error> {
+    if bits & NOTIFY_ORPHANED != 0 {
+        return Err(Error::InvalidArgument);
+    }
+    Ok(())
+}
 
 /// Ce que `wait` décide sans bloquer, ou la mise en attente à faire.
 #[derive(Debug, PartialEq, Eq)]
@@ -162,8 +172,73 @@ impl<M: Machine> Kernel<M> {
         let n = self
             .find_as(caller, h, ObjectType::Notification, Rights::SEND)?
             .object;
+        signal_bits(bits)?;
         self.signal(cpu, n, bits);
         Ok(())
+    }
+
+    /// `n` est-elle orpheline (0.35.0, P1) ?
+    pub(crate) fn orphaned(&self, n: u64) -> bool {
+        self.flags(n) & FLAG_ORPHANED != 0
+    }
+
+    /// Un de plus peut signaler `n` : une poignée avec `SEND`, ou une
+    /// tenue du noyau qui la signalera (fin d'un processus ou d'un fil,
+    /// vecteur lié). Jamais pour une orpheline : `SEND` ne naît que d'une
+    /// poignée qui l'a, et le noyau ne prend une tenue que par une telle
+    /// poignée.
+    pub(crate) fn sender_gained(&mut self, n: u64) {
+        debug_assert!(!self.orphaned(n), "une orpheline ne reprend pas d'émetteur");
+        self.w(n + N_SENDERS, self.r(n + N_SENDERS) + 1);
+    }
+
+    /// Un de moins peut signaler `n`. Au dernier, elle est orpheline pour
+    /// toujours : tout `wait` rend aussitôt [`NOTIFY_ORPHANED`], et ses
+    /// fils en attente (ou le receveur de son `Endpoint` liée, une fois)
+    /// le reçoivent par pas de la liste de travail
+    /// ([`Kernel::orphan_step`]), qui la tient jusqu'au dernier.
+    pub(crate) fn sender_lost(&mut self, n: u64) {
+        let left = self.r(n + N_SENDERS) - 1;
+        self.w(n + N_SENDERS, left);
+        if left != 0 {
+            return;
+        }
+        self.set_flag(n, FLAG_ORPHANED, true);
+        if self.r(n + N_HEAD) == 0 && self.r(n + N_BOUND) == 0 {
+            return;
+        }
+        self.hold(n);
+        self.w(n + N_ORPHAN_NEXT, 0);
+        let tail = self.orphaning_tail;
+        if tail == 0 {
+            self.orphaning = n;
+        } else {
+            self.w(tail + N_ORPHAN_NEXT, n);
+        }
+        self.orphaning_tail = n;
+    }
+
+    /// Un pas des orphelines du cœur `cpu` : le premier fil en attente de
+    /// la première de la liste est réveillé avec [`NOTIFY_ORPHANED`] et les
+    /// bits présents ([`Kernel::signal`] l'ajoute) ; liée, le receveur de
+    /// son `Endpoint` le reçoit une fois (gardé pour le prochain `receive`
+    /// s'il n'y en a pas), et elle quitte la liste. Sans fil de plus en
+    /// attente, elle quitte la liste, relâchée.
+    pub(crate) fn orphan_step(&mut self, cpu: usize) {
+        let n = self.orphaning;
+        let bound = self.r(n + N_BOUND) != 0;
+        if bound || self.r(n + N_HEAD) != 0 {
+            self.signal(cpu, n, 0);
+        }
+        if bound || self.r(n + N_HEAD) == 0 {
+            let next = self.r(n + N_ORPHAN_NEXT);
+            self.orphaning = next;
+            if next == 0 {
+                self.orphaning_tail = 0;
+            }
+            self.w(n + N_ORPHAN_NEXT, 0);
+            self.release(n);
+        }
     }
 
     /// Ajoute `bits` à la notification `n` et réveille son premier fil en
@@ -178,7 +253,9 @@ impl<M: Machine> Kernel<M> {
     /// échéance, fin), les repasse au suivant ([`Kernel::unwait`]) : aucun
     /// bit ni réveil perdu.
     pub(crate) fn signal(&mut self, cpu: usize, n: u64, bits: u64) {
-        let all = self.r(n + N_BITS) | bits;
+        // Orpheline : chaque réveil porte `NOTIFY_ORPHANED` (0.35.0, P1).
+        let orphan = if self.orphaned(n) { NOTIFY_ORPHANED } else { 0 };
+        let all = self.r(n + N_BITS) | bits | orphan;
         // Bits tenus ici pendant les sauts : `unwait` ne les repasse pas
         // (pas de récursion), ils sont rendus à la notification au retour.
         self.w(n + N_BITS, 0);
@@ -238,7 +315,10 @@ impl<M: Machine> Kernel<M> {
         if self.r(n + N_BOUND) != 0 {
             return Err(Error::BadState);
         }
-        let bits = self.r(n + N_BITS);
+        // Orpheline : aussitôt, échéance 0 comprise, avec les bits présents
+        // (0.35.0, P1).
+        let orphan = if self.orphaned(n) { NOTIFY_ORPHANED } else { 0 };
+        let bits = self.r(n + N_BITS) | orphan;
         if bits != 0 {
             self.w(n + N_BITS, 0);
             return Ok(Waited::Bits(bits));

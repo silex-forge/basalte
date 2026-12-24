@@ -283,6 +283,31 @@ message, soit pour la notification, signalée par le bit `NOTIFICATION` du
 mot `info` (4.3) : toutes les étiquettes restent libres. Un pilote attend
 ainsi ses requêtes et ses interruptions avec un seul fil.
 
+**Notification orpheline (0.35.0, demande P1 de Pyrite).** Une
+`Notification` compte ceux qui peuvent la signaler : les poignées qui
+portent `SEND`, toutes tables confondues (le compte monte à l'insertion
+d'une poignée, descend à son retrait, comme celui des détenteurs de
+`RECEIVE` d'un `Endpoint`), et les tenues du noyau qui la signaleront
+(notification de fin d'un processus ou d'un fil, vecteur lié par
+`interrupt_bind`). Un transfert par message inscrit la poignée chez le
+receveur avant de la retirer chez l'émetteur : le compte ne passe jamais
+par 0 ; un message non livré garde la poignée chez l'émetteur. Quand le
+compte passe de 1 à 0, la notification est **orpheline pour toujours**
+(le compte ne remonte pas : `SEND` ne naît que d'une poignée qui l'a).
+Tous ses fils en attente sont réveillés, un par pas de la liste de
+travail du démontage, chacun avec les bits présents et `NOTIFY_ORPHANED`
+(bit 63) ; ensuite tout `wait` rend aussitôt `NOTIFY_ORPHANED` et les
+bits présents (effacés), l'échéance 0 comprise. Le bit 63 est réservé :
+`notify`, `interrupt_bind`, la fin d'un fil et celle d'un processus le
+refusent (`InvalidArgument`). Liée à un `Endpoint`, l'orpheline est
+rendue une seule fois par `receive` (bit `NOTIFICATION` et
+`NOTIFY_ORPHANED`), puis plus rien : la liaison reste, aucun bit ne peut
+plus venir ; lier une orpheline est refusé (`BadState`). `handle_info`
+d'une poignée de `Notification` rend dans la taille le nombre de ceux qui
+peuvent la signaler (tenues du noyau comprises : un seul détenteur
+`SEND` n'est sûr que si la taille vaut 1), et le bit `INFO_ORPHANED` (25)
+dans le mot.
+
 **Plusieurs fils sur un `Endpoint`.** Plusieurs fils d'un même processus
 peuvent attendre dans `receive` sur le même `Endpoint` ; ils sont servis
 dans l'ordre d'arrivée, chacun a son propre emplacement de réponse, et
@@ -364,6 +389,29 @@ l'enfant avec le quota de l'enfant). Les pages d'une `Memory` ordinaire
 sont **débitées à la création** et prises à la première utilisation :
 jamais de surréservation, et l'invariant global « trames libres ≥ pages
 promises non prises » garantit qu'une faute de page n'en manque jamais.
+
+**Quota d'un mourant rendu aussitôt (0.35.0, constat de Pyrite).** Un
+processus qui meurt (fermé sans avoir démarré, tué, fini) rend à son
+parent, dès qu'il est marqué mourant, la part de son quota qu'il n'a ni
+prise ni réservée ; ce qu'il tient revient par pas avec son démontage,
+comme avant. Jusqu'à 0.34.0, tout attendait le démontage : un parent
+qui créait puis fermait un enfant jamais démarré voyait son compte
+`reserved` intact au retour de `handle_close` (essai de 0.35.0 :
+`reserved` à 256 sur 4090 juste après la fermeture), et un `process_create`
+suivant pouvait être refusé. Le constat « jamais rendu » de Pyrite n'est
+pas reproduit : le quota revenait, au démontage.
+
+**Tables de pages réservées à la projection (0.35.0).** Une projection
+paresseuse (mémoire anonyme ou fenêtre) prend ses tables de pages à
+`memory_map`, pas à la faute : une projection que le compte ne peut pas
+payer est refusée (`QuotaExceeded`, rien gardé), et une faute ne prend
+plus que sa trame. Avant, une table manquante à la faute, compte épuisé,
+donnait une faute de page au quota, parfois à la première instruction
+d'un processus. La longueur d'une telle projection est bornée à 1 Gio
+(`MAX_LAZY_MAP_PAGES`, 512 tables de niveau 1 au plus, 2 Mio de tables) ;
+retirer une partie de la projection garde les tables du reste, retirer
+le tout les rend. Reste : la page de l'horloge prend sa table à la
+première lecture.
 
 **Fin d'un prêteur (0.10.2).** Un objet reste débité à son créateur tant
 qu'un autre le tient (poignée ou projection) : une mémoire confiée à un
@@ -589,7 +637,7 @@ laisse son numéro vide.
 | 4 | `object_destroy` | h | — | `MANAGE` | 1.4 |
 | 10 | `memory_create` | pages, drapeaux (0), compte (`Process`, 0 = soi) | `rdi` h | `MANAGE` sur le compte désigné | 1.4 |
 | 11 | `memory_derive` | h, décalage (pages), pages, droits, cache (0 `UC`/défaut, 1 `WC`) | `rdi` h | `DUPLICATE` ; `WC` sur `Device` seulement | 1.4 |
-| 12 | `memory_map` | proc, mem, adresse, décalage (pages), pages (≤ `MAX_MAP_PAGES` = 512 en 1.4 ; en 1.5, longueur libre pour une mémoire anonyme ou une fenêtre, dont aucune entrée n'est écrite : pages prises à la faute ; ≤ 512 pour les autres genres, présents dès le retour), accès (R 1, W 2, X 4) | — | `MAP` sur les deux, et `MANAGE` sur proc s'il n'est pas l'appelant ; accès ⊆ `READ`/`WRITE`/`EXECUTE` de mem | 1.4 (X : 1.5) |
+| 12 | `memory_map` | proc, mem, adresse, décalage (pages), pages (≤ `MAX_MAP_PAGES` = 512 en 1.4 ; en 1.5, longueur libre pour une mémoire anonyme ou une fenêtre, dont aucune entrée n'est écrite : pages prises à la faute ; depuis 0.35.0, ≤ `MAX_LAZY_MAP_PAGES` = 512 × 512 (1 Gio) pour celles-ci, leurs tables de pages réservées à la projection (`QuotaExceeded` sinon, rien gardé), si bien qu'une faute ne prend plus que la trame ; ≤ 512 pour les autres genres, présents dès le retour), accès (R 1, W 2, X 4) | — | `MAP` sur les deux, et `MANAGE` sur proc s'il n'est pas l'appelant ; accès ⊆ `READ`/`WRITE`/`EXECUTE` de mem | 1.4 (X : 1.5) |
 | 13 | `memory_unmap` | proc, adresse, pages (≤ 512 en 1.4 ; en 1.5, longueur libre, travail borné à 512 entrées, pages traitées rendues) | — | `MAP` sur proc ; `MANAGE` si proc n'est pas l'appelant et qu'une projection est coupée (0.4.71) | 1.4 |
 | 14 | `memory_protect` | proc, adresse, pages (≤ 512 en 1.4 ; en 1.5, comme `memory_unmap`), accès | — | `MAP` sur proc ; `MANAGE` si proc n'est pas l'appelant et qu'une projection est coupée (0.4.71) ; ≤ droits de la projection | 1.4 (X : 1.5) |
 | 15 | `memory_physical` | h | `rdi` adresse physique | `DMA` | 1.4 |
@@ -614,8 +662,8 @@ laisse son numéro vide.
 | 45 | `reply_receive` | ep, info, mr0, mr1, mr2, mr3 (échéance dans le tampon si `info.DEADLINE`) | comme `receive` | `RECEIVE` | 1.6 |
 | 50 | `notification_create` | — | `rdi` h | — | 1.5 |
 | 51 | `notification_bind` | notif, ep | — | `RECEIVE` sur les deux | 1.6 |
-| 52 | `notify` | notif, bits | — | `SEND` | 1.5 |
-| 53 | `wait` | notif, échéance (ns) | `rdi` bits | `RECEIVE` | 1.5 |
+| 52 | `notify` | notif, bits (bit 63 `NOTIFY_ORPHANED` refusé depuis 0.35.0) | — | `SEND` | 1.5 |
+| 53 | `wait` | notif, échéance (ns) | `rdi` bits (pour une orpheline, aussitôt, avec `NOTIFY_ORPHANED`, 0.35.0) | `RECEIVE` | 1.5 |
 | 55 | `futex_wait` | adresse, valeur (`u32`), échéance (ns) | — | — | 1.5 |
 | 56 | `futex_wake` | adresse, n | `rdi` réveillés | — | 1.5 |
 | 60 | `interrupt_create` | racine, cœur | `rdi` h | `MANAGE` sur la racine | 1.4 (cœur ≠ 0 : 1.8) |
