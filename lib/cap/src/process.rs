@@ -21,9 +21,9 @@
 
 use basalte_abi::{
     BUFFER_DATA, CAUSE_EXITED, CAUSE_FAULT, CAUSE_KILLED, EXIT_KILLED, PROCESS_CREATED,
-    PROCESS_DEAD, PROCESS_DYING, PROCESS_RUNNING, STATS_CPU, STATS_CPU_WORDS, STATS_MEMORY,
-    STATS_MEMORY_WORDS, STATS_NEXT, STATS_PROCESS_BYTES, STATS_PROCESSES, STATS_PROCESSES_PER_READ,
-    STATS_REWIND, STATS_VERSION,
+    PROCESS_DEAD, PROCESS_DYING, PROCESS_RUNNING, STATS_CPU, STATS_CPU_WORDS, STATS_KERNEL,
+    STATS_KERNEL_WORDS, STATS_MEMORY, STATS_MEMORY_WORDS, STATS_NEXT, STATS_PROCESS_BYTES,
+    STATS_PROCESSES, STATS_PROCESSES_PER_READ, STATS_REWIND, STATS_VERSION,
 };
 use basalte_memobj::frame_of;
 
@@ -32,6 +32,20 @@ use crate::{Cap, Error, Kernel, Machine, ObjectType, ProcessRef, Rights, ThreadR
 
 /// Unités de démontage servies par pas (plan du jalon 1.5).
 pub const REAP_STEP: u64 = 64;
+
+/// Trames du noyau au moment d'une lecture de `stats_read`, en pages.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct FrameCounts {
+    /// Mémoire vive de la machine.
+    pub ram: u64,
+    /// Trames que le noyau distribue, et libres parmi elles.
+    pub total: u64,
+    pub free: u64,
+    /// Trames prises pour des processus (objets, tables, pages touchées).
+    pub held: u64,
+    /// Arène DMA, hors de `total`.
+    pub arena: u64,
+}
 
 /// Profondeur maximale de l'arbre des processus sous la racine (0.36.0) :
 /// la descente du tourniquet de démontage ([`Kernel::reap`]) suit un
@@ -952,6 +966,7 @@ impl<M: Machine> Kernel<M> {
             code: self.r(p + P_CODE),
             used: a.used,
             limit: a.limit,
+            reserved: a.reserved,
             cpu_cycles: self.r(p + P_CPU),
             budget_waits: self.r(p + P_BUDGET_WAITS),
             fault_rip: self.r(p + P_FAULT_RIP),
@@ -1093,6 +1108,7 @@ impl<M: Machine> Kernel<M> {
     ///   sinon) ; `hardware(cœur)` donne ce que tient le noyau (battements
     ///   au repos, dans un processus, dans le noyau, nanosecondes d'un
     ///   battement, interruptions).
+    /// - [`STATS_KERNEL`] (0.37.0) : `frames`, et la part du noyau.
     /// - [`STATS_MEMORY`] : `frames` (libres, total) du noyau, sommes des
     ///   comptes, processus.
     /// - [`STATS_PROCESSES`] : [`STATS_NEXT`] ou [`STATS_REWIND`] ; le
@@ -1108,7 +1124,7 @@ impl<M: Machine> Kernel<M> {
         page: u64,
         arg: u64,
         hardware: impl FnOnce(usize) -> [u64; 5],
-        frames: (u64, u64),
+        frames: FrameCounts,
         ns: impl Fn(u64) -> u64,
     ) -> Result<(u64, bool), Error> {
         let caller = self.live(caller)?;
@@ -1140,17 +1156,32 @@ impl<M: Machine> Kernel<M> {
                 Ok((STATS_CPU_WORDS, false))
             }
             STATS_MEMORY if arg == 0 => {
-                let (free, total) = frames;
                 let words = [
                     STATS_VERSION,
-                    total,
-                    free,
+                    frames.total,
+                    frames.free,
                     self.total_used,
                     self.total_reserved,
                     self.process_count,
                 ];
                 self.write_words(frame, &words);
                 Ok((STATS_MEMORY_WORDS, false))
+            }
+            STATS_KERNEL if arg == 0 => {
+                let FrameCounts {
+                    ram,
+                    total,
+                    free,
+                    held,
+                    arena,
+                } = frames;
+                // Jamais négatif : `held` compte des trames prises.
+                let kernel = total.saturating_sub(free).saturating_sub(held);
+                self.write_words(
+                    frame,
+                    &[STATS_VERSION, ram, total, free, held, kernel, arena],
+                );
+                Ok((STATS_KERNEL_WORDS, false))
             }
             STATS_PROCESSES if arg == STATS_NEXT || arg == STATS_REWIND => {
                 let held = self.r(t.0 + T_STATS);

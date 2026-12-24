@@ -11,8 +11,8 @@
 
 use basalte_sys::start::{Cap, Grant, start_block};
 use basalte_sys::{
-    DUPLICATE_SET_TAG, Error, ObjectType, Rights, SERVER_TAG, debug_write, handle_duplicate,
-    handle_info, info_word, ioports_read, process_exit,
+    DUPLICATE_SET_TAG, Error, INFO_CACHE_SHIFT, INFO_CACHE_WRITE_COMBINING, ObjectType, Rights,
+    SERVER_TAG, debug_write, handle_duplicate, handle_info, info_word, ioports_read, process_exit,
 };
 
 #[used]
@@ -83,8 +83,10 @@ extern "C" fn basalte_main(word: u64) -> ! {
     let passable =
         Rights::READ | Rights::WRITE | Rights::MAP | Rights::DUPLICATE | Rights::TRANSFER;
     check(
-        fb.word == info_word(ObjectType::Memory, passable, false),
-        b"framebuffer rights",
+        fb.word
+            == info_word(ObjectType::Memory, passable, false)
+                | INFO_CACHE_WRITE_COMBINING << INFO_CACHE_SHIFT,
+        b"framebuffer rights or cache mode",
     );
     say(b"caps: each listed handle is the capability it is listed as\n");
 

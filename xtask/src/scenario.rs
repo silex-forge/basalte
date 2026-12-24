@@ -1726,6 +1726,7 @@ fn stats_scenario(name: &'static str, cpus: &'static str) -> Scenario {
                 "stats-probe: READ only, unknown pages and arguments refused",
                 "stats-probe: one page per core, ticks only grow, process ticks while computing",
                 "stats-probe: memory page: total, free, debited, processes",
+                "stats-probe: kernel page: free, processes and kernel add up, touched pages held",
                 "stats-probe: process list by pages of three, every process once, names, accounts, handles, time",
             ],
         ),
@@ -1737,9 +1738,10 @@ fn call_deadline_scenario(name: &'static str, cpus: &'static str) -> Scenario {
     on_cpus(
         driver_scenario(
             name,
-            "appel à échéance (0.30.0, audit de l'assemblage) : un client appelle un serveur lent par basalte_sys::call_until ; servi à temps, il a sa réponse et aucune échéance ne tombe ensuite ; gardé par le serveur, il sort à l'échéance avec TimedOut, pas avant ; resté en file pendant que le serveur ne reçoit plus, il sort de même et n'est jamais livré ; la réponse tardive du serveur est refusée (BadState) et il continue de servir",
+            "appel à échéance (0.30.0, audit de l'assemblage) : un client appelle un serveur lent par basalte_sys::call_until ; servi à temps, il a sa réponse et aucune échéance ne tombe ensuite ; gardé par le serveur, il sort à l'échéance avec TimedOut, pas avant ; resté en file pendant que le serveur ne reçoit plus, il sort de même et n'est jamais livré ; la réponse tardive du serveur est refusée (BadState) et il continue de servir ; il connaît d'avance l'étiquette de son client par peer:deadline-client (0.37.0)",
             KernelImage::CallDeadline,
             &[
+                "deadline-server: its client known by name, calls tagged with that index",
                 "deadline-client: answered before its deadline, nothing fell after",
                 "deadline-client: timed out awaiting its reply after ",
                 "deadline-client: timed out in the queue (deadline 50 ms)",
@@ -4412,6 +4414,49 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
             ],
         ),
         driver_scenario(
+            "boot-entry-give",
+            "une entrée de l'image de démarrage confiée (0.37.0, demande du shell) : un service qui déclare boot-entry:entry-tool+give et boot-entry:firmware lance le premier programme depuis sa fenêtre sans tenir l'image, et le confie à son enfant, qui le relance à son tour en ne donnant que READ et MAP ; firmware, sans +give, ne s'exécute ni ne se confie ; ni l'image ni wifi.conf ne sont à portée",
+            KernelImage::BootEntryGive,
+            &[
+                "entry-giver: +give adds EXECUTE, DUPLICATE and TRANSFER to that entry alone",
+                "entry-giver: the entry without +give neither runs nor is given; no WRITE, nothing past the window",
+                "entry-giver: neither the image nor wifi.conf within reach",
+                "entry-tool: given on with READ and MAP only, neither run nor given again",
+                "entry-giver: the entry ran without the image, and its child ran it again",
+            ],
+        ),
+        Scenario {
+            expects: vec![
+                contains(INIT_ENTERED),
+                contains("init: entry-probe not started (boot entry not a program)"),
+                contains("init: check entry-probe failed"),
+            ],
+            exit_code: Some(EXIT_FAILURE),
+            forbids: vec!["panic:", "entry-probe: ", ALL_PASSED],
+            ..driver_scenario(
+                "boot-entry-data",
+                "une entrée de données déclarée +give (0.37.0) : la construction refuse ce manifeste ; rangé sans ce contrôle, init le refuse aussi et ne lance pas le service, wifi.conf n'est confié à personne",
+                KernelImage::BootEntryData,
+                &[],
+            )
+        },
+        Scenario {
+            devices: &[
+                "memory-backend-ram,id=window,size=256M,share=on",
+                "ivshmem-plain,memdev=window",
+            ],
+            ..driver_scenario(
+                "device-window",
+                "mémoire de carte de 256 Mio au-dessus de 4 Gio (0.37.0, OB-2 et OB-4 d'Opale) : un pilote dérive de la racine des périphériques la BAR 2 de 64 bits d'ivshmem en un appel, en écriture combinée ; ses 32 dernières pages, redérivées, gardent ce mode, s'écrivent et se relisent par la fenêtre ; rien au-delà ; le temps des écritures sans cache et combinées est dit, pas jugé (KVM ne suit la PAT de l'invité que si l'hôte le demande)",
+                KernelImage::DeviceWindow,
+                &[
+                    "device-window: 256 MiB above 4 GiB derived at once, its last 32 pages written and read back",
+                    "device-window: nothing derived past its end, cache mode inherited",
+                    "device-window: 128 KiB written in ",
+                ],
+            )
+        },
+        driver_scenario(
             "many-caps",
             "32 capacités par service (0.27.0, 8 avant) : un service en déclare seize, les retrouve dans son bloc de départ de version 3, aux poignées 2 à 17, et se sert de chacune par son propre appel (réception, journal, tables ACPI et racine des périphériques, bloc DMA, vecteur et ligne, cinq plages de ports, journal du noyau, image, écran, heure)",
             KernelImage::ManyCaps,
@@ -6131,6 +6176,9 @@ mod tests {
                 "call-deadline",
                 "call-deadline-smp4",
                 "boot-entry",
+                "boot-entry-give",
+                "boot-entry-data",
+                "device-window",
                 "many-caps",
                 "clock-page",
                 "log-rate",

@@ -250,6 +250,17 @@ impl StartBlock {
         self.find(|c| *c == Cap::BootEntry(crate::entry_tag(name)))
     }
 
+    /// Indice du service `name`, déclaré `peer:<name>` (0.37.0) : l'étiquette
+    /// de ses appels, et de ceux des programmes à qui il a redonné sa poignée
+    /// ([`Cap::Peer`]). `None` si le manifeste ne le déclare pas.
+    pub fn peer(&self, name: &str) -> Option<u8> {
+        let wanted = crate::entry_tag(name);
+        self.grants().iter().find_map(|g| match g.cap {
+            Cap::Peer(index, tag) if tag == wanted => Some(index),
+            _ => None,
+        })
+    }
+
     /// Écrit le bloc au début de `out` ; rend sa taille. `None` si `out`
     /// est trop court ou la géométrie incohérente (rien n'est alors
     /// écrit).

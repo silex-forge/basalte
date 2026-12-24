@@ -6,6 +6,73 @@
 > variables `SILEX_*` et l'archive `silex-<version>-esp.tar.gz`, devenues
 > `basalte-*`, `BASALTE_*` et `basalte-<version>-esp.tar.gz`.
 
+## 0.37.0 — 2026-12-25 · « À qui est chaque page »
+
+- **Rupture d'ABI : `ABI_REVISION` passe à 2.** Un nombre change de sens :
+  `memory_derive` avec 0, depuis une plage de périphérique en écriture
+  combinée, rend de l'écriture combinée et non plus une plage sans cache.
+  Et `CACHE_WRITE_COMBINING` depuis une plage sans cache est refusé.
+  Depuis la racine des périphériques, rien ne change.
+  - Rien n'est refusé au démarrage : ni le noyau ni `init` ne lisent la
+    révision d'un programme. Ceux bâtis avec la révision 1 tournent tels
+    quels, sans reconstruction, s'ils ne redérivent pas une plage combinée et
+    ne demandent pas l'écriture combinée à une plage sans cache.
+  - À relire en changeant d'épingle : tout `memory_derive` dont la source
+    n'est pas la racine. Des registres pris avec 0 dans une plage combinée
+    verraient leurs écritures regroupées et réordonnées : les dériver de la
+    racine. Quartz ne dérive que de racines.
+- **`stats_read`, page 3 (`STATS_KERNEL`)** : mémoire vive de la machine,
+  trames distribuées, libres, prises par les processus, prises par le noyau,
+  arène DMA. Distribuées = libres + processus + noyau. Demande du Moniteur :
+  il déduisait la part du noyau des pages débitées, qui comptent les mémoires
+  créées et jamais touchées, et affichait 0.
+- **`boot-entry:<entrée>+give`** au manifeste (demande du shell) : le
+  service reçoit cette entrée de l'image avec `EXECUTE`, `DUPLICATE` et
+  `TRANSFER` en plus de `READ` et `MAP`. Il peut lancer le programme
+  (`Loader::spawn_from`) et le confier, sans voir ni l'image ni ses autres
+  entrées. Refusé par défaut, entrée par entrée ; toujours refusé à la
+  priorité `app`. Une entrée qui n'est pas un programme (`wifi.conf`) ne se
+  confie jamais : la construction de l'image refuse le manifeste, `init`
+  refuse de lancer le service. Scénarios `boot-entry-give` et
+  `boot-entry-data`.
+- **`peer:<service>`** au manifeste : l'indice d'un autre service, par son
+  nom, au bloc de départ (`StartBlock::peer`), sans poignée vers lui ni
+  obligation qu'il déclare `receive`. C'est l'étiquette que portent ses
+  appels : un serveur reconnaît un client sans compter les lignes du
+  manifeste. L'étiquette prouve de qui vient la poignée, pas qui appelle :
+  avec `endpoint:<serveur>+give`, les programmes lancés par ce client la
+  portent aussi, et une relance la garde. `peer:` est refusé à un service visé
+  par un `registry:`, dont l'étiquette est un masque de classes. Un service
+  construit avec un `basalte-sys` plus ancien refuse
+  un bloc de départ qui en porte. Demande d'Opale (OB-7), scénario
+  `call-deadline`.
+- **Grande mémoire de carte** : scénario `device-window`, 132 en tout. Une
+  BAR de 256 Mio au-dessus de 4 Gio se dérive en un appel, se redérive par
+  morceaux, s'écrit et se relit. Rien n'a changé dans le noyau pour cela
+  (OB-2). Les modes de cache y sont chronométrés sans être jugés : lancé une
+  fois à la main avec `honor-guest-pat=on`, 128 Kio s'écrivent en 4,3 ms sans
+  cache et en 4 µs en écriture combinée (OB-4, premier cœur seulement) ; sans
+  cette option, KVM ignore la PAT de l'invité et les deux temps sont égaux.
+- **`memory_derive`, mode de cache hérité** : il se choisit en dérivant de la
+  racine des périphériques, comme avant ; une dérivée d'une plage de
+  périphérique garde celui de sa source. 0 (`CACHE_DEFAULT`, nouveau nom de
+  la même valeur) hérite, là où il rendait la plage sans cache ;
+  `CACHE_WRITE_COMBINING` depuis une plage sans cache : `AccessDenied`. Qui
+  ne tient qu'une plage ne peut plus donner deux modes à une même page ; qui
+  tient la racine le peut toujours. Demande d'Opale
+  (OB-5).
+- **`handle_info` d'une `Memory`** dit son mode de cache, bits 26 et 27 du
+  mot (`INFO_CACHE_*`). Un programme qui compare le mot entier d'une mémoire
+  de périphérique doit en tenir compte.
+- **`process_status`, page 3 (`PROCESS_STATUS_QUOTA`)** : pages débitées,
+  pages réservées aux processus créés, limite, lues au même instant
+  (`basalte_sys::process_quota`). Demande de Pyrite. La page 0 et la
+  structure `Status` ne changent pas.
+- Les autres pages de `stats_read` ne changent pas ; `STATS_VERSION` reste 1.
+- Le noyau compte les trames qu'il prend pour les processus, tables de
+  l'IOMMU débitées comprises. Un noyau de développement s'arrête si ce compte
+  dérive.
+
 ## 0.36.0 — 2026-12-24 · « Chacun son tour, chacun sa part »
 
 **Sujet sensible (démontage, droits, interruptions, IOMMU, entrée du

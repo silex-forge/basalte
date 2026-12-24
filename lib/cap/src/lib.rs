@@ -58,7 +58,7 @@ pub use power::PowerRequest;
 /// Pages de l'arène DMA au plus.
 pub const ARENA_MAX_PAGES: u64 = 4096;
 
-pub use process::{DESTROY_STEP, End, MAX_TREE_DEPTH, REAP_STEP, START_STEP};
+pub use process::{DESTROY_STEP, End, FrameCounts, MAX_TREE_DEPTH, REAP_STEP, START_STEP};
 pub use thread::{AfterCall, PICK_STEP, REFILL_STEP, THREAD_FRAME_BYTES, ThreadRef};
 
 /// Lot de pages éparses d'une épingle, ouvert ou fermé dans l'IOMMU d'un

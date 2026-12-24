@@ -762,6 +762,11 @@ fn syscall(f: &mut TrapFrame) -> ! {
                 (f.rsi, f.rdx, f.r10, f.r8, f.r9) = (s.code, s.fault_rip, 0, 0, 0);
                 s.state
             }),
+            // Quota : débitées, réservées aux enfants, limite (0.37.0).
+            basalte_abi::PROCESS_STATUS_QUOTA => k.sys_process_status(&caller, f.rdi).map(|s| {
+                (f.rsi, f.rdx, f.r10, f.r8, f.r9) = (s.used, s.reserved, s.limit, 0, 0);
+                s.state
+            }),
             // Identifiant du processus (0.12.0).
             basalte_abi::PROCESS_STATUS_ID => k.sys_process_status(&caller, f.rdi).map(|s| {
                 (f.rsi, f.rdx, f.r10, f.r8, f.r9) = (s.id, 0, 0, 0, 0);
@@ -1210,13 +1215,31 @@ fn stats_read(
         f.rsi,
         f.rdx,
         cpu_counts,
-        frames::counts(),
+        frame_counts(),
         |cycles| wallclock::scale().ns(cycles),
     )
     .map(|(n, more)| {
         f.rsi = u64::from(more);
         n
     })
+}
+
+/// Partage des trames pour `stats_read`, verrou du noyau tenu : les trames
+/// des processus ne bougent pas pendant la lecture. Un noyau de développement
+/// s'arrête si elles dépassent les trames prises, au lieu d'afficher 0 pour le
+/// noyau.
+fn frame_counts() -> basalte_cap::FrameCounts {
+    let (free, total) = frames::counts();
+    if cfg!(feature = "debug-syscalls") && frames::held() > total - free {
+        panic!("frames: processes hold more than the frames taken");
+    }
+    basalte_cap::FrameCounts {
+        ram: crate::sysinfo::memory().1 / basalte_arch::PAGE_SIZE,
+        total,
+        free,
+        held: frames::held(),
+        arena: frames::arena().map_or(0, |range| range.pages),
+    }
 }
 
 /// `process_name(processus, nom, longueur)` (81, 0.32.0) : le nom est

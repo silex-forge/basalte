@@ -675,7 +675,7 @@ fn scenario_line(name: &str, result: &Result<Vec<String>, String>, elapsed: Dura
 /// Débuts des lignes de mesure qu'un scénario réussi montre sous sa ligne :
 /// coût des primitives, mesures d'`init`, décomposition du noyau,
 /// aller-retour des messages, tempête d'une ligne coincée (0.6.6).
-const MEASURE_PREFIXES: [&str; 12] = [
+const MEASURE_PREFIXES: [&str; 13] = [
     "ioports: 1 ms delay, best ",
     "spec: cost ",
     "bench: ",
@@ -685,6 +685,7 @@ const MEASURE_PREFIXES: [&str; 12] = [
     // Temps du démarrage jusqu'à `init`, et temps passé à dessiner à
     // l'écran (0.6.19) : sous chaque scénario réussi.
     "user: init entered at ",
+    "device-window: 128 KiB written in ",
     "screen: handed to a service",
     // Accélération d'un calcul réparti sur les cœurs (0.16.0).
     "speedup: ",

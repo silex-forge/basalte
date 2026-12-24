@@ -135,7 +135,8 @@ impl<M: Machine> Kernel<M> {
     /// ceux de `h` (`DMA` ne vient donc jamais d'ailleurs que de l'arène),
     /// sauf depuis la racine des périphériques, qui ne se projette pas
     /// elle-même et donne à ses dérivées les droits demandés parmi
-    /// [`DEVICE_RIGHTS`] ; `WC` sur une mémoire de périphérique seulement ;
+    /// [`DEVICE_RIGHTS`] ; mode de cache choisi depuis la racine, hérité
+    /// ensuite (`cache_for`) ;
     /// plage de périphérique qui touche une exclusion : `AccessDenied`.
     pub fn sys_memory_derive(
         &mut self,
@@ -165,7 +166,8 @@ impl<M: Machine> Kernel<M> {
             checked_rights(cap, rights)?
         };
         memobj::sub_range(self.r(src + M_PAGES), offset, pages)?;
-        let cache = memobj::cache_for(kind, cache)?;
+        let inherited = Cache::from_u64(self.r(src + M_CACHE)).unwrap_or(Cache::Uncached);
+        let cache = memobj::cache_for(kind, inherited, cache)?;
         let (new_kind, base, held) = match kind {
             Kind::Anonymous => (Kind::Window, src, Some(src)),
             Kind::Window => {

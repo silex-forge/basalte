@@ -155,6 +155,24 @@ test = false
 bench = false
 
 [[bin]]
+name = "entry-giver"
+path = "src/entry_giver.rs"
+test = false
+bench = false
+
+[[bin]]
+name = "entry-tool"
+path = "src/entry_tool.rs"
+test = false
+bench = false
+
+[[bin]]
+name = "device-window"
+path = "src/device_window.rs"
+test = false
+bench = false
+
+[[bin]]
 name = "deadline-server"
 path = "src/deadline_server.rs"
 test = false

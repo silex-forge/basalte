@@ -16,8 +16,8 @@ use basalte_sys::start::{Cap, start_block};
 use basalte_sys::{
     ACCESS_READ, CAUSE_EXITED, CAUSE_FAULT, CAUSE_KILLED, INIT_SELF, MAX_MAP_PAGES, PROCESS_DEAD,
     Rights, clock_now, cycle_counter, debug_write, handle_close, handle_info, memory_map,
-    notification_create, process_exit, process_fault, process_id, process_kill, process_status,
-    wait,
+    notification_create, process_create, process_exit, process_fault, process_id, process_kill,
+    process_quota, process_status, wait,
 };
 
 #[used]
@@ -137,6 +137,21 @@ extern "C" fn basalte_main(word: u64) -> ! {
     let mut loader = unsafe { Loader::new(SCRATCH_VA) };
     check(gives, b"log without DUPLICATE despite log+give");
     let before = process_status(ME).unwrap_or_else(|_| fail(b"own status"));
+    // La réserve d'un enfant créé, jamais démarré, se lit au compte de son
+    // créateur (0.37.0), et lui revient (vérifié à la fin).
+    let quota = || process_quota(ME).unwrap_or_else(|_| fail(b"own quota"));
+    let at_start = quota();
+    check(
+        at_start.reserved == 0 && (at_start.used, at_start.limit) == (before.used, before.limit),
+        b"quota page differs from the account page",
+    );
+    let idle = process_create(64, 1, 0, 0).unwrap_or_else(|_| fail(b"idle child"));
+    check(quota().reserved == 64, b"reserve of a child not reported");
+    check(
+        quota().free() + 64 + quota().used == at_start.limit,
+        b"free pages",
+    );
+    let _ = handle_close(idle);
     let mut random = cycle_counter();
     let mut command = |args, grants| {
         random = random.rotate_left(17) ^ 0x9E37_79B9_7F4A_7C15;
@@ -299,7 +314,7 @@ extern "C" fn basalte_main(word: u64) -> ! {
     let deadline = clock_now(0).unwrap_or(0) + 2 * SECOND;
     loop {
         let now = process_status(ME).unwrap_or_else(|_| fail(b"own status"));
-        if now.used == before.used {
+        if now.used == before.used && quota() == at_start {
             break;
         }
         if clock_now(0).unwrap_or(u64::MAX) > deadline {

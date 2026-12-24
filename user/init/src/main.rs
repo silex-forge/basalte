@@ -445,7 +445,9 @@ impl Init {
     /// Décalage et longueur de l'entrée de l'image dont le nom a
     /// l'empreinte `tag` (`boot-entry:`, 0.29.0) : une et une seule, non
     /// vide, de moins de 4 Gio ; sinon refusée.
-    fn boot_entry(&self, tag: u32) -> Result<(u64, u64), Why> {
+    /// À confier (`given`, `+give`), seulement si c'est un programme
+    /// (0.37.0) : une donnée peut porter un secret.
+    fn boot_entry(&self, tag: u32, given: bool) -> Result<(u64, u64), Why> {
         let image = self.boot.as_ref().ok_or(b"boot image".as_slice())?.image();
         let mut found = None;
         for k in 0..image.len() {
@@ -460,6 +462,9 @@ impl Init {
         let e = found.ok_or(b"boot entry absent".as_slice())?;
         if e.len == 0 || e.len > u64::from(u32::MAX) {
             return Err(b"boot entry size");
+        }
+        if given && Pie::parse(image.bytes(&e)).is_err() {
+            return Err(b"boot entry not a program");
         }
         Ok((e.offset, e.len))
     }
@@ -589,7 +594,7 @@ impl Init {
                     // La longueur exacte d'une entrée de l'image (0.29.0)
                     // : la fenêtre donnée en couvre les pages.
                     let bytes = match cap {
-                        Cap::BootEntry(tag) => self.boot_entry(tag).map(|(_, b)| b as u32),
+                        Cap::BootEntry(tag) => self.boot_entry(tag, false).map(|(_, b)| b as u32),
                         _ => Ok(0),
                     };
                     match bytes {
@@ -707,22 +712,36 @@ impl Init {
             }
             Cap::BootEntry(tag) => {
                 // Une seule entrée de l'image (0.29.0) : la fenêtre de ses
-                // pages, en lecture seule, ni redonnée ni transmise. Le
+                // pages, en lecture seule, ni redonnée ni transmise, sauf
+                // `+give` (0.37.0) : un programme à lancer, que le service
+                // projette aussi en exécution et peut confier. Le
                 // service ne voit ni la table de l'image ni les autres
                 // entrées (le réseau enregistré, sa phrase de passe).
-                let (offset, bytes) = self.boot_entry(tag)?;
+                let (offset, bytes) = self.boot_entry(tag, give_on != Rights::NONE)?;
+                let rights = if give_on == Rights::NONE {
+                    Rights::READ | Rights::MAP
+                } else {
+                    Rights::READ
+                        | Rights::MAP
+                        | Rights::EXECUTE
+                        | Rights::DUPLICATE
+                        | Rights::TRANSFER
+                };
                 let h = memory_derive(
                     BOOT_IMAGE,
                     offset / PAGE,
                     bytes.div_ceil(PAGE),
-                    // `DUPLICATE` pour `process_grant` seulement : le
-                    // service reçoit `READ` et `MAP`.
-                    bits(Rights::READ | Rights::MAP | Rights::DUPLICATE),
+                    // `DUPLICATE` pour `process_grant` : sans `+give`, le
+                    // service ne le reçoit pas.
+                    bits(rights | Rights::DUPLICATE),
                     0,
                 )
                 .map_err(|_| b"boot entry".as_slice())?;
-                give(h, Rights::READ | Rights::MAP)
+                give(h, rights)
             }
+            // Un indice, pas une poignée (0.37.0) : tout est au bloc de
+            // départ.
+            Cap::Peer(..) => Ok(None),
             Cap::Endpoint(t) => tagged(self.slots[usize::from(t)].endpoint, i as u64),
             Cap::Registry(t, classes) => {
                 tagged(self.slots[usize::from(t)].endpoint, u64::from(classes))

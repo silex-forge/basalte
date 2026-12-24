@@ -1,0 +1,16 @@
+# Scénario `boot-entry-give` (0.37.0, demande du shell) : `entry-giver`
+# déclare `boot-entry:entry-tool+give`, un programme de l'image qu'il lance
+# sans copie et confie à son enfant, et `boot-entry:firmware` sans
+# `+give`, qu'il ne peut ni exécuter ni confier. L'image porte aussi
+# `wifi.conf`, un réseau enregistré avec une phrase de passe d'essai, que
+# personne ne reçoit.
+[system]
+reserve = 8M
+
+[entry-giver]
+source = boot:entry-giver
+caps = [boot-entry:entry-tool+give, boot-entry:firmware]
+quota = 4M
+priority = service
+restart = never
+role = check

@@ -53,7 +53,7 @@ impl PhysMem for KernelMachine {
 
 impl FrameSource for KernelMachine {
     fn alloc_frame(&mut self) -> Option<u64> {
-        frames::alloc_zeroed(0).map(|f| f.as_u64())
+        held(0)
     }
 
     fn free_frame(&mut self, frame: u64) {
@@ -61,7 +61,15 @@ impl FrameSource for KernelMachine {
         crate::smp::tlb_complete();
         context::check_not_loaded_in(frame);
         frames::free(PhysAddr::new(frame), 0);
+        frames::unhold(1);
     }
+}
+
+/// Bloc de `2^order` trames mis à zéro, pris pour un processus.
+fn held(order: usize) -> Option<u64> {
+    let first = frames::alloc_zeroed(order)?;
+    frames::hold(1 << order);
+    Some(first.as_u64())
 }
 
 impl IndexClamp for KernelMachine {
@@ -188,17 +196,18 @@ impl Machine for KernelMachine {
 
     fn alloc_pair(&mut self) -> Option<u64> {
         // Bloc d'ordre 1 du buddy : deux trames, aligné sur 8 Kio.
-        frames::alloc_zeroed(1).map(|f| f.as_u64())
+        held(1)
     }
 
     fn free_pair(&mut self, first: u64) {
         crate::smp::tlb_complete();
         frames::free(PhysAddr::new(first), 1);
+        frames::unhold(2);
     }
 
     fn alloc_block(&mut self, order: u32) -> Option<u64> {
         // Bloc du buddy, mis à zéro, aligné sur sa taille (0.19.0).
-        frames::alloc_zeroed(order as usize).map(|f| f.as_u64())
+        held(order as usize)
     }
 
     fn free_block(&mut self, base: u64, order: u32) {
@@ -206,6 +215,7 @@ impl Machine for KernelMachine {
         // traduction avant qu'il ne resserve.
         crate::smp::tlb_complete();
         frames::free(PhysAddr::new(base), order as usize);
+        frames::unhold(1 << order);
     }
 
     fn zero_frame(&mut self, frame: u64) {

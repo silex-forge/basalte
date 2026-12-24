@@ -11,7 +11,7 @@
 
 pub use basalte_abi::Error;
 use basalte_abi::{
-    ACCESS_EXECUTE, ACCESS_READ, ACCESS_WRITE, CACHE_UNCACHED, CACHE_WRITE_COMBINING, Rights,
+    ACCESS_EXECUTE, ACCESS_READ, ACCESS_WRITE, CACHE_DEFAULT, CACHE_WRITE_COMBINING, Rights,
     USER_END, USER_START,
 };
 use basalte_slab::{FrameSource, PhysMem};
@@ -87,7 +87,7 @@ impl Kind {
 pub enum Cache {
     /// Mémoire vive : toujours `WB`.
     WriteBack = 0,
-    /// `UC` : registres de périphériques (défaut de `memory_derive`).
+    /// `UC` : registres de périphériques (défaut depuis la racine).
     Uncached = 1,
     /// `WC` : tampons d'image, sur une mémoire de périphérique seulement.
     WriteCombining = 2,
@@ -105,16 +105,25 @@ impl Cache {
     }
 }
 
-/// Mode de cache d'une dérivée de genre `kind` pour la valeur `requested`
-/// de `memory_derive` (`kind` : genre de la source) : sur `Device` ou la
-/// racine des périphériques, 0 `UC` ou 1 `WC` ; ailleurs, 0 seul (la
-/// mémoire vive est toujours `WB`). `InvalidArgument` sinon.
-pub const fn cache_for(kind: Kind, requested: u64) -> Result<Cache, Error> {
+/// Mode de cache d'une dérivée d'une source de genre `kind` et de mode
+/// `inherited`, pour la valeur `requested` de `memory_derive`. Le mode se
+/// choisit depuis la racine des périphériques : 0 `UC`, 1 `WC`. Une dérivée
+/// d'une plage de périphérique en hérite (0.37.0) : 0 garde le mode de la
+/// source, 1 n'est accepté que si elle est `WC` (`AccessDenied` sinon) ;
+/// deux projections d'une même page n'ont ainsi deux modes que si le
+/// détenteur de la racine l'a voulu. Mémoire vive : 0 seul, `WB`. Toute
+/// autre valeur : `InvalidArgument`.
+pub const fn cache_for(kind: Kind, inherited: Cache, requested: u64) -> Result<Cache, Error> {
     match (kind, requested) {
-        (Kind::Device | Kind::DeviceRoot, CACHE_UNCACHED) => Ok(Cache::Uncached),
-        (Kind::Device | Kind::DeviceRoot, CACHE_WRITE_COMBINING) => Ok(Cache::WriteCombining),
+        (Kind::DeviceRoot, CACHE_DEFAULT) => Ok(Cache::Uncached),
+        (Kind::DeviceRoot, CACHE_WRITE_COMBINING) => Ok(Cache::WriteCombining),
+        (Kind::Device, CACHE_DEFAULT) => Ok(inherited),
+        (Kind::Device, CACHE_WRITE_COMBINING) => match inherited {
+            Cache::WriteCombining => Ok(inherited),
+            _ => Err(Error::AccessDenied),
+        },
         (Kind::Device | Kind::DeviceRoot, _) => Err(Error::InvalidArgument),
-        (_, CACHE_UNCACHED) => Ok(Cache::WriteBack),
+        (_, CACHE_DEFAULT) => Ok(Cache::WriteBack),
         _ => Err(Error::InvalidArgument),
     }
 }

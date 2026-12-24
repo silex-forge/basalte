@@ -79,9 +79,15 @@ impl<M: Machine> Kernel<M> {
         };
         let hidden = cap.otype == ObjectType::Endpoint && !proven;
         let tag = if hidden { 0 } else { cap.tag };
+        let cache = if cap.otype == ObjectType::Memory {
+            self.r(cap.object + M_CACHE) << basalte_abi::INFO_CACHE_SHIFT
+        } else {
+            0
+        };
         let orphan = cap.otype == ObjectType::Notification && self.orphaned(cap.object);
         Ok((
             info_of(cap, hidden)
+                | cache
                 | if orphan {
                     basalte_abi::INFO_ORPHANED
                 } else {

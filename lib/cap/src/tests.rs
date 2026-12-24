@@ -2254,6 +2254,25 @@ fn process_status_reports_the_state_and_the_pages_of_the_account() {
     assert_eq!(k.sys_process_status(&root, e), Err(Error::WrongType));
 }
 
+/// 0.37.0 (demande de Pyrite) : `process_status` dit aussi les pages
+/// réservées aux enfants ; débitées, réservées et libres font la limite.
+#[test]
+fn process_status_reports_the_pages_reserved_for_the_children() {
+    const ME: u64 = basalte_abi::INIT_SELF as u64;
+    let mut k = kernel(256);
+    let root = k.root();
+    let parent = k.sys_process_create(&root, 100, 1, 0, 0).unwrap();
+    assert_eq!(k.sys_process_status(&root, parent).unwrap().reserved, 0);
+    let before = k.sys_process_status(&root, ME).unwrap();
+    let child = k.sys_process_create(&root, 40, 1, 0, 0).unwrap();
+    let after = k.sys_process_status(&root, ME).unwrap();
+    assert_eq!(after.reserved, before.reserved + 40);
+    assert_eq!((after.used, after.limit), (before.used, before.limit));
+    k.sys_handle_close(&root, child).unwrap();
+    settle(&mut k);
+    assert_eq!(k.sys_process_status(&root, ME).unwrap(), before);
+}
+
 // ---- Racine des périphériques et interruptions (jalon 1.4, tâche 6) ----
 
 const DEVICE_ROOT: u64 = basalte_abi::INIT_DEVICE_ROOT as u64;
@@ -7992,6 +8011,71 @@ fn derived_framebuffer(k: &mut Kernel<TestMachine>, root: &ProcessRef, pages: u6
         basalte_abi::CACHE_WRITE_COMBINING,
     )
     .unwrap()
+}
+
+/// Mode de cache lu par `handle_info` (0.37.0).
+fn cache_of(k: &mut Kernel<TestMachine>, who: &ProcessRef, h: u64) -> u64 {
+    let (word, _, _) = k.sys_handle_info(who, h, 0).unwrap();
+    word >> basalte_abi::INFO_CACHE_SHIFT & basalte_abi::INFO_CACHE_MASK
+}
+
+/// OB-5 (0.37.0) : le mode de cache d'une plage de périphérique se choisit
+/// en la dérivant de la racine. Une dérivée en hérite, sans pouvoir le
+/// changer : deux projections de la même page n'ont plus deux modes par le
+/// fait d'un détenteur. Il se lit par `handle_info`.
+#[test]
+fn the_cache_mode_is_chosen_at_the_device_root_and_inherited() {
+    use basalte_abi::{
+        CACHE_DEFAULT, CACHE_WRITE_COMBINING, INFO_CACHE_UNCACHED, INFO_CACHE_WRITE_BACK,
+        INFO_CACHE_WRITE_COMBINING,
+    };
+    let mut k = kernel_with_devices(256);
+    let root = k.root();
+    let rights = u64::from((Rights::READ | Rights::MAP | Rights::DUPLICATE).bits());
+    let combined = derived_framebuffer(&mut k, &root, 4);
+    assert_eq!(
+        cache_of(&mut k, &root, combined),
+        INFO_CACHE_WRITE_COMBINING
+    );
+    // Sans rien choisir, puis en redemandant le mode hérité.
+    for asked in [CACHE_DEFAULT, CACHE_WRITE_COMBINING] {
+        let d = k
+            .sys_memory_derive(&root, combined, 1, 2, rights, asked)
+            .unwrap();
+        assert_eq!(
+            cache_of(&mut k, &root, d),
+            INFO_CACHE_WRITE_COMBINING,
+            "{asked}"
+        );
+        // Et la dérivée d'une dérivée.
+        let e = k
+            .sys_memory_derive(&root, d, 1, 1, rights, CACHE_DEFAULT)
+            .unwrap();
+        assert_eq!(
+            cache_of(&mut k, &root, e),
+            INFO_CACHE_WRITE_COMBINING,
+            "{asked}"
+        );
+    }
+    let plain = k
+        .sys_memory_derive(&root, DEVICE_ROOT, FB_PAGE + 8, 4, rights, CACHE_DEFAULT)
+        .unwrap();
+    assert_eq!(cache_of(&mut k, &root, plain), INFO_CACHE_UNCACHED);
+    let d = k
+        .sys_memory_derive(&root, plain, 0, 1, rights, CACHE_DEFAULT)
+        .unwrap();
+    assert_eq!(cache_of(&mut k, &root, d), INFO_CACHE_UNCACHED);
+    assert_eq!(
+        k.sys_memory_derive(&root, plain, 0, 1, rights, CACHE_WRITE_COMBINING),
+        Err(Error::AccessDenied)
+    );
+    assert_eq!(
+        k.sys_memory_derive(&root, plain, 0, 1, rights, 2),
+        Err(Error::InvalidArgument)
+    );
+    // Mémoire vive : `WB`.
+    let ram = k.sys_memory_create(&root, 1, 0, 0).unwrap();
+    assert_eq!(cache_of(&mut k, &root, ram), INFO_CACHE_WRITE_BACK);
 }
 
 /// 0.7.13 : le noyau cesse de dessiner quand le tampon d'écran est

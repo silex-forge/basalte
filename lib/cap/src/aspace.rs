@@ -31,6 +31,9 @@ pub struct Status {
     pub used: u64,
     /// Limite du compte.
     pub limit: u64,
+    /// Pages réservées aux processus qu'il a créés (0.37.0) : rendues par
+    /// le mode `PROCESS_STATUS_QUOTA`.
+    pub reserved: u64,
     /// Temps de processeur consommé par ses fils, en cycles du TSC (le
     /// noyau le rend en nanosecondes).
     pub cpu_cycles: u64,

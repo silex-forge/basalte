@@ -295,7 +295,7 @@ fn message_layout_is_frozen() {
 /// augmenter `ABI_REVISION` et corriger ce test dans le même commit.
 #[test]
 fn the_abi_revision_changes_only_with_a_break() {
-    assert_eq!(ABI_REVISION, 1);
+    assert_eq!(ABI_REVISION, 2);
     assert_eq!(PROCESS_SUPERVISOR, 0x100);
 }
 
@@ -348,6 +348,7 @@ fn init_capability_indices_and_exit_codes_are_frozen() {
 fn memory_access_cache_and_flag_values_are_frozen() {
     assert_eq!((ACCESS_READ, ACCESS_WRITE, ACCESS_EXECUTE), (1, 2, 4));
     assert_eq!((CACHE_UNCACHED, CACHE_WRITE_COMBINING), (0, 1));
+    assert_eq!(CACHE_DEFAULT, CACHE_UNCACHED);
     assert_eq!(DUPLICATE_SET_TAG, 1);
     assert_eq!(
         [BAND_KERNEL, BAND_SERVICES, BAND_SESSION, BAND_APPLICATIONS],

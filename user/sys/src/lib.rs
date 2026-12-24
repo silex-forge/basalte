@@ -33,18 +33,20 @@ use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 pub use basalte_abi::{
     ABI_REVISION, ACCESS_EXECUTE, ACCESS_READ, ACCESS_WRITE, BUFFER_ACCEPT, BUFFER_DEADLINE,
-    CACHE_UNCACHED, CACHE_WRITE_COMBINING, CAUSE_EXITED, CAUSE_FAULT, CAUSE_KILLED,
+    CACHE_DEFAULT, CACHE_UNCACHED, CACHE_WRITE_COMBINING, CAUSE_EXITED, CAUSE_FAULT, CAUSE_KILLED,
     CLOCK_INVARIANT, CLOCK_PAGE, CLOCK_TSC, CLOCK_UTC, CLOCK_WORDS, DMA_BLOCK_PAGES_MAX,
     DUPLICATE_SET_TAG, EXIT_FAILURE, EXIT_KILLED, EXIT_PANIC, Error, FUTEX_AGAIN, FUTEX_STEP,
-    INFO_DEADLINE, INFO_NOTIFICATION, INIT_ACPI_TABLES, INIT_BOOT_IMAGE, INIT_CLOCK,
-    INIT_DEVICE_ROOT, INIT_DMA_ARENA, INIT_FRAMEBUFFER, INIT_INTERRUPT_ROOT, INIT_IOPORTS_ROOT,
-    INIT_KERNEL_LOG, INIT_LOG_ROOT, INIT_POWER, INIT_SELF, INIT_SMBIOS_TABLES, INIT_STATS,
-    LOG_BURST_BYTES, LOG_BYTES_PER_SECOND, LOG_LINE_COST, LOG_LINE_MAX, LOG_NAME_MAX, LOG_RATE_MAX,
-    MAX_MAP_PAGES, ObjectType, PIN_PAGES_MAX, POWER_OFF, POWER_REBOOT, PROCESS_CREATED,
-    PROCESS_DEAD, PROCESS_DYING, PROCESS_NAME_MAX, PROCESS_RUNNING, PROCESS_SUPERVISOR, Rights,
-    SERVER_TAG, STATS_CPU, STATS_CPU_WORDS, STATS_MEMORY, STATS_MEMORY_WORDS, STATS_NEXT,
-    STATS_PROCESS_BYTES, STATS_PROCESSES, STATS_PROCESSES_PER_READ, STATS_REWIND, STATS_VERSION,
-    Syscall, THREAD_SPEC_VERSION, ThreadSpec, USER_END, info_word, message_info,
+    INFO_CACHE_MASK, INFO_CACHE_SHIFT, INFO_CACHE_UNCACHED, INFO_CACHE_WRITE_BACK,
+    INFO_CACHE_WRITE_COMBINING, INFO_DEADLINE, INFO_NOTIFICATION, INIT_ACPI_TABLES,
+    INIT_BOOT_IMAGE, INIT_CLOCK, INIT_DEVICE_ROOT, INIT_DMA_ARENA, INIT_FRAMEBUFFER,
+    INIT_INTERRUPT_ROOT, INIT_IOPORTS_ROOT, INIT_KERNEL_LOG, INIT_LOG_ROOT, INIT_POWER, INIT_SELF,
+    INIT_SMBIOS_TABLES, INIT_STATS, LOG_BURST_BYTES, LOG_BYTES_PER_SECOND, LOG_LINE_COST,
+    LOG_LINE_MAX, LOG_NAME_MAX, LOG_RATE_MAX, MAX_MAP_PAGES, ObjectType, PIN_PAGES_MAX, POWER_OFF,
+    POWER_REBOOT, PROCESS_CREATED, PROCESS_DEAD, PROCESS_DYING, PROCESS_NAME_MAX, PROCESS_RUNNING,
+    PROCESS_SUPERVISOR, Rights, SERVER_TAG, STATS_CPU, STATS_CPU_WORDS, STATS_KERNEL,
+    STATS_KERNEL_WORDS, STATS_MEMORY, STATS_MEMORY_WORDS, STATS_NEXT, STATS_PROCESS_BYTES,
+    STATS_PROCESSES, STATS_PROCESSES_PER_READ, STATS_REWIND, STATS_VERSION, Syscall,
+    THREAD_SPEC_VERSION, ThreadSpec, USER_END, info_word, message_info,
 };
 
 #[cfg(not(feature = "rustc-dep-of-std"))]
@@ -332,6 +334,35 @@ pub fn process_fault(proc: u64) -> Result<Fault, Error> {
         state,
         address: raw.more[0],
         rip: raw.more[1],
+    })
+}
+
+/// Ce que rend [`process_quota`], en pages.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Quota {
+    /// Débitées au compte du processus.
+    pub used: u64,
+    /// Réservées aux processus qu'il a créés.
+    pub reserved: u64,
+    pub limit: u64,
+}
+
+impl Quota {
+    /// Ce que le processus peut encore débiter ou donner à un enfant.
+    pub const fn free(&self) -> u64 {
+        self.limit.saturating_sub(self.used + self.reserved)
+    }
+}
+
+/// `process_status(proc, PROCESS_STATUS_QUOTA)` (depuis 0.37.0) : le quota
+/// de `proc`, lu en un seul appel, donc au même instant.
+pub fn process_quota(proc: u64) -> Result<Quota, Error> {
+    let page = basalte_abi::PROCESS_STATUS_QUOTA;
+    let raw = syscall(Syscall::ProcessStatus, [proc, page, 0, 0, 0, 0]);
+    raw.result().map(|_| Quota {
+        used: raw.more[0],
+        reserved: raw.more[1],
+        limit: raw.more[2],
     })
 }
 
@@ -841,7 +872,7 @@ pub fn log_read(h: u64, cursor: u64) -> Result<LogRead, Error> {
 
 /// `stats_read(stats, page, argument)` (0.32.0) : une page des
 /// statistiques du système (`STATS_CPU`, `STATS_MEMORY`,
-/// `STATS_PROCESSES`), écrite au début du tampon de messages du fil, par
+/// `STATS_PROCESSES`, `STATS_KERNEL`), écrite au début du tampon de messages du fil, par
 /// la capacité `stats`. Rend (mots ou fiches écrits, s'il en reste).
 /// Jamais bloquant.
 pub fn stats_read(h: u64, page: u64, arg: u64) -> Result<(u64, bool), Error> {

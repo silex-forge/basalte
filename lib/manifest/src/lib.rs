@@ -222,7 +222,10 @@ pub enum Cap {
     /// fenêtre des pages de cette entrée, en lecture seule, sans
     /// `DUPLICATE` ni `TRANSFER`, et en dit la longueur exacte au bloc de
     /// départ ([`start::Grant::bytes`]). Le service ne voit rien d'autre
-    /// de l'image : ni sa table, ni les autres entrées.
+    /// de l'image : ni sa table, ni les autres entrées. `+give` (0.37.0) :
+    /// il peut aussi la lancer (`EXECUTE`) et la redonner. Pour un programme
+    /// seulement : la construction de l'image et `init` refusent `+give` sur
+    /// une entrée de données, qui peut porter un secret.
     BootEntry(u32),
     /// Relecture du journal du noyau (0.31.0) : `log-read`, la racine des
     /// journaux avec `READ` seul (`log_read`, curseur tenu par le lecteur,
@@ -235,10 +238,20 @@ pub enum Cap {
     /// processus avec leurs noms). Il révèle l'activité de toute la
     /// machine : refusée à la bande `app`, jamais `+give`.
     Stats,
+    /// Indice d'un autre service, par son nom (0.37.0) : `peer:<nom>`. Aucune
+    /// poignée ; un serveur sait ainsi quelle étiquette porte les appels de
+    /// ce service ([`Cap::Endpoint`] : l'indice du client). Elle prouve d'où
+    /// vient la poignée, pas qui appelle : avec `endpoint:<serveur>+give`,
+    /// les programmes lancés par ce service la portent aussi, et une relance
+    /// la garde. Refusé à un service visé par un `registry:`, dont
+    /// l'étiquette est un masque de classes. L'argument est
+    /// l'empreinte du nom ([`entry_tag`]), par laquelle
+    /// [`start::StartBlock::peer`] le retrouve.
+    Peer(u8, u32),
 }
 
-/// Empreinte d'un nom d'entrée de l'image (FNV-1a sur 32 bits), argument
-/// de [`Cap::BootEntry`]. La construction de l'image refuse une entrée
+/// Empreinte d'un nom d'entrée de l'image ou de service (FNV-1a sur 32
+/// bits), argument de [`Cap::BootEntry`] et de [`Cap::Peer`]. La construction de l'image refuse une entrée
 /// déclarée qui n'y est pas, ou dont l'empreinte en désigne plusieurs ;
 /// `init` refuse de même.
 pub const fn entry_tag(name: &str) -> u32 {
@@ -274,11 +287,15 @@ impl Cap {
     }
 
     /// Genre qu'un manifeste peut rendre transmissible (`+give`) : un
-    /// journal, un `SEND` vers un service ou (0.17.0) l'image de démarrage,
-    /// en lecture seule par son genre. Les capacités matérielles, les
+    /// journal, un `SEND` vers un service, l'image de démarrage (0.17.0) ou
+    /// une seule de ses entrées (0.37.0), en lecture seule par leur genre.
+    /// Les capacités matérielles, les
     /// racines et les copies de tables ne le sont jamais.
     pub fn transmissible(&self) -> bool {
-        matches!(self, Self::Log | Self::Endpoint(_) | Self::BootImage)
+        matches!(
+            self,
+            Self::Log | Self::Endpoint(_) | Self::BootImage | Self::BootEntry(_)
+        )
     }
 
     /// Genre refusé à un service de la bande `app`.
@@ -309,6 +326,7 @@ impl Cap {
             Self::BootEntry(tag) => (BOOT_ENTRY_KIND, 0, tag),
             Self::LogRead => (18, 0, 0),
             Self::Stats => (19, 0, 0),
+            Self::Peer(t, tag) => (20, t, tag),
         };
         let mut b = [0; 8];
         b[0] = kind;
@@ -340,6 +358,7 @@ impl Cap {
             BOOT_ENTRY_KIND if target == 0 && b[2] == 0 && b[3] == 0 => Self::BootEntry(arg),
             18 if plain => Self::LogRead,
             19 if plain => Self::Stats,
+            20 if b[2] == 0 && b[3] == 0 => Self::Peer(target, arg),
             _ => return None,
         })
     }
@@ -501,11 +520,11 @@ impl Service {
     }
 
     /// Ajoute `cap` avec ses drapeaux ; `false` pour un drapeau inconnu ou
-    /// refusé à ce genre (`+give` : `log`, `endpoint:`, `boot-image` ; `+tag` :
-    /// `receive`), ou si la liste est pleine.
+    /// refusé à ce genre (`+give` : `log`, `endpoint:`, `boot-image`,
+    /// `boot-entry:` ; `+tag` : `receive`), ou si la liste est pleine.
     fn push_cap_flags(&mut self, cap: Cap, flags: u8) -> bool {
         let allowed = match cap {
-            Cap::Log | Cap::Endpoint(_) | Cap::BootImage => CAP_GIVE,
+            c if c.transmissible() => CAP_GIVE,
             Cap::Receive => CAP_TAG,
             _ => 0,
         };
@@ -593,6 +612,9 @@ pub enum BuildError {
     /// `endpoint:` vers un service qui ne reçoit pas (`receive`), ou vers
     /// soi-même.
     NotAServer { index: usize },
+    /// `peer:` (0.37.0) chez un service que vise un `registry:` : le masque
+    /// de classes, étiquette de ce client, peut valoir un indice.
+    PeerOfRegistry { index: usize },
     /// Plus de [`MAX_RESTARTS`] relances, ou fenêtre nulle.
     BadRestart { index: usize },
     /// Budget hors des bornes du noyau (période de 100 ms à 10 s, temps de
@@ -642,6 +664,10 @@ impl fmt::Display for BuildError {
             Self::NotAServer { index } => write!(
                 f,
                 "service {index}: endpoint of a service that does not receive"
+            ),
+            Self::PeerOfRegistry { index } => write!(
+                f,
+                "service {index}: peer index ambiguous with the class mask of a registry client"
             ),
             Self::BadRestart { index } => write!(f, "service {index}: bad restart policy"),
             Self::BadBudget { index } => {
@@ -770,6 +796,20 @@ impl Manifest {
                     return Err(BuildError::TooManyCaps { index });
                 }
                 match *c {
+                    // Un autre service, celui du nom ; une empreinte
+                    // partagée par deux pairs serait ambiguë.
+                    Cap::Peer(t, tag)
+                        if usize::from(t) == index
+                            || self
+                                .services()
+                                .get(usize::from(t))
+                                .is_none_or(|p| entry_tag(p.name()) != tag)
+                            || caps[..i]
+                                .iter()
+                                .any(|c| matches!(c, Cap::Peer(_, other) if *other == tag)) =>
+                    {
+                        return Err(BuildError::Malformed);
+                    }
                     Cap::Ports(first, count)
                         if count == 0 || first.checked_add(count - 1).is_none() =>
                     {
@@ -790,6 +830,15 @@ impl Manifest {
                         return Err(BuildError::NotAServer { index });
                     }
                 }
+            }
+            let by_class = |c: &Cap| matches!(c, Cap::Registry(t, _) if usize::from(*t) == index);
+            if caps.iter().any(|c| matches!(c, Cap::Peer(..)))
+                && self
+                    .services()
+                    .iter()
+                    .any(|s| s.caps().iter().any(by_class))
+            {
+                return Err(BuildError::PeerOfRegistry { index });
             }
             match s.restart {
                 Restart::Never => {}

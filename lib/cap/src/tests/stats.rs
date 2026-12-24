@@ -3,8 +3,9 @@
 use super::*;
 
 use basalte_abi::{
-    BUFFER_DATA, STATS_CPU, STATS_CPU_WORDS, STATS_MEMORY, STATS_MEMORY_WORDS, STATS_NEXT,
-    STATS_PROCESS_BYTES, STATS_PROCESSES, STATS_REWIND, STATS_VERSION,
+    BUFFER_DATA, STATS_CPU, STATS_CPU_WORDS, STATS_KERNEL, STATS_KERNEL_WORDS, STATS_MEMORY,
+    STATS_MEMORY_WORDS, STATS_NEXT, STATS_PROCESS_BYTES, STATS_PROCESSES, STATS_REWIND,
+    STATS_VERSION,
 };
 
 const STATS: u64 = basalte_abi::INIT_STATS as u64;
@@ -33,9 +34,14 @@ fn read(
     page: u64,
     arg: u64,
 ) -> Result<(u64, bool), Error> {
-    k.sys_stats_read(root, t, h, page, arg, hardware, (1000, 4000), |cycles| {
-        cycles / 3
-    })
+    let frames = FrameCounts {
+        ram: 5000,
+        total: 4000,
+        free: 1000,
+        held: 2900,
+        arena: 256,
+    };
+    k.sys_stats_read(root, t, h, page, arg, hardware, frames, |cycles| cycles / 3)
 }
 
 fn words(k: &Kernel<TestMachine>, frame: u64, n: u64) -> Vec<u64> {
@@ -98,7 +104,7 @@ fn stats_read_needs_the_stats_object_with_read() {
         Err(Error::InvalidHandle)
     );
     assert_eq!(
-        read(&mut k, &root, &t, STATS, 3, 0),
+        read(&mut k, &root, &t, STATS, 4, 0),
         Err(Error::InvalidArgument)
     );
     assert_eq!(
@@ -363,4 +369,22 @@ fn the_root_is_named_by_the_kernel_and_no_process_names_itself() {
         Err(Error::AccessDenied)
     );
     assert_eq!(all(&mut k, &root, &t, frame)[0].7, b"init");
+}
+
+/// À qui sont les trames (0.37.0) : distribuées = libres + processus +
+/// noyau. Déduite des pages débitées, la part du noyau tombait à 0.
+#[test]
+fn the_kernel_page_splits_every_frame_between_free_processes_and_kernel() {
+    let (mut k, root, t, frame) = with_stats();
+    assert_eq!(
+        read(&mut k, &root, &t, STATS, STATS_KERNEL, 0),
+        Ok((STATS_KERNEL_WORDS, false))
+    );
+    let w = words(&k, frame, STATS_KERNEL_WORDS);
+    assert_eq!(w, [STATS_VERSION, 5000, 4000, 1000, 2900, 100, 256]);
+    assert_eq!(w[2], w[3] + w[4] + w[5]);
+    assert_eq!(
+        read(&mut k, &root, &t, STATS, STATS_KERNEL, 1),
+        Err(Error::InvalidArgument)
+    );
 }

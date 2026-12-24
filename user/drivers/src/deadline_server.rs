@@ -5,13 +5,15 @@
 //! parti entre-temps. Sa réponse tardive doit être refusée (`BadState`,
 //! comme pour un appelant mort) sans que rien ne casse pour lui : il
 //! reprend ses réceptions, et ne reçoit jamais l'appel échu resté en file.
+//! Il connaît son client par `peer:deadline-client` (0.37.0).
 #![no_std]
 #![no_main]
 #![forbid(unsafe_op_in_unsafe_fn)]
 
+use basalte_sys::start::start_block;
 use basalte_sys::{
-    Error, clock_now, debug_write, message_info, notification_create, process_exit, receive, reply,
-    wait,
+    Error, clock_now, debug_write, handle_info, message_info, notification_create, process_exit,
+    receive, reply, wait,
 };
 
 #[used]
@@ -41,7 +43,18 @@ fn label(info: u64) -> u64 {
 }
 
 #[unsafe(no_mangle)]
-extern "C" fn basalte_main(_word: u64) -> ! {
+extern "C" fn basalte_main(word: u64) -> ! {
+    // SAFETY: service lancé par `init` (manifeste `call-deadline.silex`),
+    // `word` est son mot de départ.
+    let block = unsafe { start_block(word) }.unwrap_or_else(|_| fail(b"start block"));
+    // `peer:deadline-client` (0.37.0) : l'étiquette de ce client, connue
+    // avant son premier appel ; aucune poignée vers lui.
+    let client = block
+        .peer("deadline-client")
+        .unwrap_or_else(|| fail(b"peer"));
+    if block.peer("deadline-server").is_some() || handle_info(ENDPOINT + 1, 0).is_ok() {
+        fail(b"a peer is an index, not a handle");
+    }
     let nap = notification_create().unwrap_or_else(|_| fail(b"notification"));
     let mut seen = 0u64;
     let mut sequence = [0u64; 8];
@@ -49,6 +62,12 @@ extern "C" fn basalte_main(_word: u64) -> ! {
         let m = receive(ENDPOINT, u64::MAX).unwrap_or_else(|_| fail(b"receive"));
         if seen < sequence.len() as u64 {
             sequence[seen as usize] = m.words[0];
+        }
+        if m.label != u64::from(client) {
+            fail(b"a call not tagged with the peer's index");
+        }
+        if seen == 0 {
+            say(b"deadline-server: its client known by name, calls tagged with that index\n");
         }
         seen += 1;
         match label(m.info) {

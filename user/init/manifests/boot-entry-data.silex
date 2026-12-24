@@ -1,0 +1,13 @@
+# Scénario `boot-entry-data` (0.37.0) : `wifi.conf`, une entrée de données,
+# déclarée `+give`. La construction refuse ce manifeste ; l'image de l'essai
+# est rangée sans ce contrôle, pour voir `init` le refuser aussi.
+[system]
+reserve = 2M
+
+[entry-probe]
+source = boot:entry-probe
+caps = [boot-entry:wifi.conf+give]
+quota = 1M
+priority = service
+restart = never
+role = check

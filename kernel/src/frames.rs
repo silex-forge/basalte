@@ -8,7 +8,7 @@
 //! découpée avant l'amorçage : le buddy, qui s'arrête à 4 Mio, ne pourrait
 //! pas la fournir.
 
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use basalte_arch::PAGE_SIZE;
 use basalte_boot_info::{MemoryKind, MemoryRegion, PHYS_OFFSET};
@@ -198,4 +198,27 @@ pub fn counts() -> (u64, u64) {
         .lock()
         .as_ref()
         .map_or((0, 0), |a| (a.free_frames(), a.total_frames()))
+}
+
+/// Trames prises pour des processus : ce que `basalte-cap` prend, et les
+/// tables de l'IOMMU débitées à un compte (0.37.0).
+static HELD: AtomicU64 = AtomicU64::new(0);
+
+/// `pages` trames passent à un processus.
+pub fn hold(pages: u64) {
+    HELD.fetch_add(pages, Ordering::Relaxed);
+}
+
+/// `pages` trames ne sont plus à un processus. Un noyau de développement
+/// s'arrête si le compte passe sous zéro : la part du noyau serait fausse.
+pub fn unhold(pages: u64) {
+    let before = HELD.fetch_sub(pages, Ordering::Relaxed);
+    if cfg!(feature = "debug-syscalls") && before < pages {
+        panic!("frames: {pages} frames given back by processes that held {before}");
+    }
+}
+
+/// Compte de [`hold`].
+pub fn held() -> u64 {
+    HELD.load(Ordering::Relaxed)
 }

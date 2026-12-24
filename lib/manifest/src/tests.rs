@@ -1295,7 +1295,7 @@ fn drivers_receive_bounded_ports_and_lines_in_the_declared_order() {
 /// qui en porte n'est pas lu comme la capacité voisine.
 #[test]
 fn a_capability_record_with_stray_bytes_is_refused() {
-    for kind in 1..=19u8 {
+    for kind in 1..=20u8 {
         let mut clean = [0u8; 8];
         clean[0] = kind;
         if kind == 11 {
@@ -1303,13 +1303,13 @@ fn a_capability_record_with_stray_bytes_is_refused() {
             clean[4..8].copy_from_slice(&(0x60u32 | 1 << 16).to_le_bytes());
         }
         assert!(Cap::decode(&clean).is_some(), "genre {kind}");
-        // Octets permis : la cible (1) des genres 2, 3 et 12, l'argument
-        // (4 à 7) des genres 3, 11 et 17 (0.29.0, l'empreinte d'une
-        // entrée).
+        // Octets permis : la cible (1) des genres 2, 3, 12 et 20, l'argument
+        // (4 à 7) des genres 3, 11, 17 (0.29.0, l'empreinte d'une entrée)
+        // et 20 (0.37.0, celle d'un pair).
         for at in 1..8 {
             let allowed = match kind {
                 2 | 12 => at == 1,
-                3 => at == 1 || at >= 4,
+                3 | 20 => at == 1 || at >= 4,
                 11 | 17 => at >= 4,
                 _ => false,
             };
@@ -1323,7 +1323,7 @@ fn a_capability_record_with_stray_bytes_is_refused() {
         }
     }
     assert_eq!(Cap::decode(&[0; 8]), None);
-    assert_eq!(Cap::decode(&[20, 0, 0, 0, 0, 0, 0, 0]), None);
+    assert_eq!(Cap::decode(&[21, 0, 0, 0, 0, 0, 0, 0]), None);
 }
 
 #[test]
@@ -1455,8 +1455,8 @@ fn a_dependency_named_twice_or_on_a_later_section_is_kept() {
 
 /// `boot-entry:<nom>` (0.29.0) : une seule entrée de l'image, désignée
 /// par l'empreinte de son nom ; elle survit à la forme binaire, demande
-/// la capacité de départ de l'image (6), n'est jamais transmissible ni
-/// donnée à une application, et deux fois la même entrée est refusée.
+/// la capacité de départ de l'image (6), n'est jamais donnée à une
+/// application, et deux fois la même entrée est refusée.
 #[test]
 fn a_boot_entry_is_declared_by_name() {
     let text = BOOT.replace(
@@ -1469,15 +1469,15 @@ fn a_boot_entry_is_declared_by_name() {
     assert_eq!(ping.caps()[0], firmware);
     assert_ne!(ping.caps()[0], ping.caps()[1]);
     assert_eq!(firmware.start_index(), Some(6));
-    assert!(!firmware.transmissible());
     assert!(firmware.privileged());
+    assert!(!ping.gives(firmware), "refus par défaut");
     let mut b = [0u8; MAX_BYTES];
     let n = m.write(&mut b).unwrap();
     assert_eq!(Manifest::read(&b[..n]), Ok(m));
     assert_eq!(m.start_caps_needed(u64::MAX) & 1 << 6, 1 << 6);
 
     for bad in [
-        "boot-entry:firmware+give",
+        "boot-entry:+give",
         "boot-entry:",
         "boot-entry:nom-beaucoup-trop-long-pour-une-entree-de-l-image",
     ] {
@@ -1492,6 +1492,73 @@ fn a_boot_entry_is_declared_by_name() {
         "caps = [boot-entry:firmware, boot-entry:firmware]",
     );
     assert!(matches!(build(&twice), Err(BuildError::TooManyCaps { .. })));
+}
+
+/// `peer:<nom>` (0.37.0, OB-7) : un serveur connaît l'indice d'un autre
+/// service, celui qui étiquette ses appels, sans poignée vers lui ni
+/// obligation qu'il reçoive ; l'ordre de lancement n'en dépend pas.
+#[test]
+fn a_peer_is_an_index_by_name_without_a_handle() {
+    // Le client est écrit d'abord et lancé ensuite : son indice n'est pas
+    // son rang dans le texte.
+    let text = |caps: &str| {
+        format!(
+            "[system]\nreserve = 4M\n\n\
+             [client]\nsource = boot:c\nafter = [server]\ncaps = [endpoint:server]\nquota = 1M\nrestart = never\n\n\
+             [server]\nsource = boot:s\ncaps = [{caps}]\nquota = 1M\nrestart = never\n"
+        )
+    };
+    let m = parse(&text("receive, peer:client")).unwrap();
+    let (server, client) = (m.find("server").unwrap(), m.find("client").unwrap());
+    assert!(client > server, "le pair est lancé après, sans cycle");
+    let peer = Cap::Peer(client as u8, entry_tag("client"));
+    assert_eq!(m.services()[server].caps(), [Cap::Receive, peer]);
+    assert!(!peer.privileged() && !peer.transmissible());
+    // Forme binaire.
+    assert_eq!(Cap::decode(&peer.encode()), Some(peer));
+    let mut out = [0; MAX_BYTES];
+    let n = m.write(&mut out).unwrap();
+    assert_eq!(Manifest::read(&out[..n]).unwrap(), m);
+    // Dans le bloc de départ : l'indice par le nom, sans poignée.
+    let block =
+        crate::start::StartBlock::with_grants(None, [crate::start::Grant::absent(peer)]).unwrap();
+    assert_eq!(block.peer("client"), Some(client as u8));
+    assert_eq!(block.peer("other"), None);
+    assert_eq!(block.handle(peer), None);
+    // Refus : inconnu, soi-même, deux fois, `+give`.
+    for caps in [
+        "receive, peer:nobody",
+        "receive, peer:server",
+        "receive, peer:client, peer:client",
+        "receive, peer:client+give",
+        "receive, peer:",
+    ] {
+        assert!(parse(&text(caps)).is_err(), "{caps}");
+    }
+    // Un indice qui ne porte pas ce nom est refusé à la relecture.
+    let mut forged = m;
+    forged.services[server].caps[1] = Cap::Peer(client as u8, entry_tag("server"));
+    assert!(forged.validate(None).is_err());
+}
+
+/// `boot-entry:<nom>+give` (0.37.0, demande du shell) : l'entrée se
+/// transmet et se lance ; le drapeau ne vaut que pour elle, survit à la
+/// forme binaire, et la même entrée avec et sans lui est refusée.
+#[test]
+fn a_boot_entry_may_be_given_on_one_by_one() {
+    let with = |caps: &str| BOOT.replace("caps = [endpoint:pong]", &format!("caps = [{caps}]"));
+    let m = build(&with(
+        "boot-entry:ls+give, boot-entry:wifi.conf, endpoint:pong",
+    ))
+    .unwrap();
+    let ping = m.services().iter().find(|s| s.name() == "ping").unwrap();
+    let entry = |name| Cap::BootEntry(entry_tag(name));
+    assert!(ping.gives(entry("ls")));
+    assert!(!ping.gives(entry("wifi.conf")));
+    let mut b = [0u8; MAX_BYTES];
+    let n = m.write(&mut b).unwrap();
+    assert_eq!(Manifest::read(&b[..n]), Ok(m));
+    assert!(build(&with("boot-entry:ls+give, boot-entry:ls")).is_err());
 }
 
 /// L'empreinte d'un nom d'entrée est FNV-1a sur 32 bits : fixée, pour
@@ -1600,5 +1667,32 @@ fn stats_is_a_privileged_reading_of_the_whole_machine() {
     assert!(
         matches!(build(&app), Err(BuildError::PrivilegedForApp { .. })),
         "{app}"
+    );
+}
+
+/// `peer:` chez un service visé par un `registry:` (0.37.0) : l'étiquette de
+/// celui-ci est un masque de classes, qui peut valoir l'indice d'un autre
+/// service. Refusé, quel que soit l'ordre des services.
+#[test]
+fn a_registry_server_cannot_name_a_peer_by_its_index() {
+    let text = |driver: &str| {
+        format!(
+            "[system]\nreserve = 4M\n\n\
+             [devmgr]\nsource = boot:d\ncaps = [receive, peer:driver]\nquota = 1M\nrestart = never\n\n\
+             [driver]\nsource = boot:c\nafter = [devmgr]\ncaps = [{driver}]\nquota = 1M\nrestart = never\n"
+        )
+    };
+    assert!(
+        parse(&text("endpoint:devmgr"))
+            .unwrap()
+            .validate(None)
+            .is_ok()
+    );
+    let err = parse(&text("registry:0x1"))
+        .and_then(|m| m.validate(None))
+        .expect_err("étiquettes ambiguës");
+    assert_eq!(
+        std::format!("{err}"),
+        "service 0: peer index ambiguous with the class mask of a registry client"
     );
 }

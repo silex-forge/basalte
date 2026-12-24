@@ -1,0 +1,14 @@
+# Scénario `device-window` (0.37.0, OB-2 et OB-4 d'Opale) : `device-window`
+# dérive de la racine des périphériques une mémoire de carte de 256 Mio
+# au-dessus de 4 Gio (`ivshmem-plain` de QEMU), en redérive la fin, l'écrit
+# et la relit, puis chronomètre les écritures sans cache et combinées.
+[system]
+reserve = 4M
+
+[device-window]
+source = boot:device-window
+caps = [acpi, device-root]
+quota = 2M
+priority = service
+restart = never
+role = check

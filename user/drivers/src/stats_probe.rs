@@ -19,10 +19,11 @@
 
 use basalte_sys::start::{Cap, StartWord, start_block};
 use basalte_sys::{
-    Error, PROCESS_DEAD, Rights, STATS_CPU, STATS_CPU_WORDS, STATS_MEMORY, STATS_MEMORY_WORDS,
-    STATS_NEXT, STATS_PROCESS_BYTES, STATS_PROCESSES, STATS_PROCESSES_PER_READ, STATS_REWIND,
-    STATS_VERSION, clock_now, debug_write, handle_info, notification_create, process_exit,
-    stats_read, wait,
+    ACCESS_READ, ACCESS_WRITE, Error, INIT_SELF, PROCESS_DEAD, Rights, STATS_CPU, STATS_CPU_WORDS,
+    STATS_KERNEL, STATS_KERNEL_WORDS, STATS_MEMORY, STATS_MEMORY_WORDS, STATS_NEXT,
+    STATS_PROCESS_BYTES, STATS_PROCESSES, STATS_PROCESSES_PER_READ, STATS_REWIND, STATS_VERSION,
+    clock_now, debug_write, handle_info, memory_create, memory_map, notification_create,
+    process_exit, stats_read, wait,
 };
 
 #[used]
@@ -155,7 +156,7 @@ extern "C" fn basalte_main(word0: u64) -> ! {
         b"rights",
     );
     check(
-        stats_read(h, 3, 0) == Err(Error::InvalidArgument),
+        stats_read(h, 4, 0) == Err(Error::InvalidArgument),
         b"unknown page",
     );
     check(
@@ -224,6 +225,40 @@ extern "C" fn basalte_main(word0: u64) -> ! {
     // `stats-blind` peut avoir déjà fini : `init` et la sonde au moins.
     check(processes >= 2, b"process count");
     say(b"stats-probe: memory page: total, free, debited, processes\n");
+
+    // 3 bis. À qui sont les trames (0.37.0) : une mémoire jamais touchée n'a
+    // pas pris ses trames, une mémoire touchée les a, au processus.
+    let split = || {
+        let (n, more) = stats_read(h, STATS_KERNEL, 0).unwrap_or_else(|_| fail(b"kernel page"));
+        check(n == STATS_KERNEL_WORDS && !more, b"kernel page size");
+        let w: [u64; 7] = core::array::from_fn(|i| word(buffer, i as u64));
+        check(w[0] == STATS_VERSION, b"kernel page version");
+        check(w[2] == w[3] + w[4] + w[5], b"frames split");
+        check(w[1] > w[2] && w[5] > 0, b"kernel share");
+        (w[4], w[5])
+    };
+    const PAGES: u64 = 64;
+    const VA: u64 = 0x5000_0000_0000;
+    let own = u64::from(INIT_SELF);
+    let mem = memory_create(PAGES).unwrap_or_else(|_| fail(b"memory"));
+    check(
+        memory_map(own, mem, VA, 0, PAGES, ACCESS_READ | ACCESS_WRITE).is_ok(),
+        b"memory map",
+    );
+    let before = split();
+    for i in 0..PAGES {
+        // SAFETY: plage projetée inscriptible ci-dessus, à cette sonde seule.
+        unsafe { ((VA + i * 4096) as *mut u64).write_volatile(1) };
+    }
+    let after = split();
+    // Les trames de la mémoire et les nœuds de son arbre. Un autre service
+    // peut finir entre deux : jamais plus de 8 en trop.
+    check(
+        after.0 + 8 >= before.0 + PAGES && after.0 <= before.0 + PAGES + 8,
+        b"touched pages held",
+    );
+    check(after.1 <= before.1 + 2, b"kernel share stable");
+    say(b"stats-probe: kernel page: free, processes and kernel add up, touched pages held\n");
 
     // 4. La liste, par pages de trois.
     let mut arg = STATS_REWIND;

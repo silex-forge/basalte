@@ -126,6 +126,9 @@ pub enum ImageError {
     /// Le service `service` déclare `boot-entry:` (0.29.0) d'une entrée
     /// absente de l'image, ou dont l'empreinte en désigne plusieurs.
     BootEntry { service: String, entry: Cap },
+    /// Le service `service` déclare `+give` (0.37.0) l'entrée `name`, qui
+    /// n'est pas un programme : une donnée ne se confie jamais.
+    GivenData { service: String, name: String },
 }
 
 impl fmt::Display for ImageError {
@@ -141,6 +144,10 @@ impl fmt::Display for ImageError {
             Self::BootEntry { service, .. } => write!(
                 f,
                 "{service} : boot-entry d'une entrée absente de l'image ou ambiguë"
+            ),
+            Self::GivenData { service, name } => write!(
+                f,
+                "{service} : +give de {name}, une entrée qui n'est pas un programme"
             ),
         }
     }
@@ -247,21 +254,27 @@ pub fn boot_image_with_data(
 
 /// Chaque `boot-entry:` du manifeste compilé `table` désigne une et une
 /// seule des entrées `entries` (0.29.0) : `init` refuserait sinon de la
-/// donner, au démarrage ; la construction le dit avant.
+/// donner, au démarrage ; la construction le dit avant. De même pour
+/// `+give` (0.37.0) d'une entrée qui n'est pas un programme.
 fn check_boot_entries(table: &[u8], entries: &[(&str, &[u8])]) -> Result<(), ImageError> {
     let manifest =
         Manifest::read(table).map_err(|e| ImageError::Manifest(ManifestError::Build(e)))?;
     for s in manifest.services() {
         for &cap in s.caps() {
             if let Cap::BootEntry(tag) = cap {
-                let matching = entries
+                let mut matching = entries
                     .iter()
-                    .filter(|(name, _)| basalte_manifest::entry_tag(name) == tag)
-                    .count();
-                if matching != 1 {
+                    .filter(|(name, _)| basalte_manifest::entry_tag(name) == tag);
+                let (Some((name, bytes)), None) = (matching.next(), matching.next()) else {
                     return Err(ImageError::BootEntry {
                         service: s.name().to_string(),
                         entry: cap,
+                    });
+                };
+                if s.gives(cap) && program_pages(bytes).is_none() {
+                    return Err(ImageError::GivenData {
+                        service: s.name().to_string(),
+                        name: name.to_string(),
                     });
                 }
             }

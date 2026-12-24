@@ -22,7 +22,7 @@ bureau, réseau) sont décrites dans le dépôt Silex, `docs/design/`. Le
 système démarré reste nommé Silex : menu de démarrage, dossier `\silex\`
 de la partition EFI, bannière du noyau sur le port série.
 
-**État : 0.36.0 — supervision, premiers pilotes, fils sur tous les cœurs, image partagée en lecture seule, DMA confiné par l'IOMMU, blocs DMA à la demande, heure murale réglable, interruptions remappées, pages épinglées, zones de l'affichage dérivables.** Le noyau démarre sous UEFI,
+**État : 0.37.0 — supervision, premiers pilotes, fils sur tous les cœurs, image partagée en lecture seule, DMA confiné par l'IOMMU, blocs DMA à la demande, heure murale réglable, interruptions remappées, pages épinglées, zones de l'affichage dérivables.** Le noyau démarre sous UEFI,
 isole les processus, borne leurs ressources et livre messages, capacités
 et interruptions. Le premier processus, `init`, lit un manifeste compilé,
 lance les services et les surveille. Un service peut tomber puis repartir
@@ -268,7 +268,9 @@ la limite demeure.
   courant et poignées nommées par un bloc de lancement borné et validé
   (`basalte-manifest::launch`, lu par `basalte_sys::start::launch_block`).
   L'identifiant d'un processus vient du noyau (`process_status`, page
-  `PROCESS_STATUS_ID`). Un fil peut apprendre sa propre faute
+  `PROCESS_STATUS_ID`), et depuis 0.37.0 son quota entier en un appel :
+  pages débitées, réservées à ses enfants, limite
+  (`basalte_sys::process_quota`). Un fil peut apprendre sa propre faute
   (`thread_set_fault_handler`, appel 32, sur une pile de secours : « has
   overflowed its stack ») ; le parent lit cause, adresse et instruction.
   Le nombre de cœurs se lit sans capacité (`system_info`, page
@@ -319,7 +321,9 @@ la limite demeure.
   exacte au bloc de départ (`StartBlock::entry`). Le pilote Wi-Fi lit son
   micrologiciel sans voir le réseau enregistré ni sa phrase de passe.
   Entrée absente ou ambiguë : la construction de l'image s'arrête.
-  Scénario `boot-entry`.
+  Scénario `boot-entry`. Avec `+give` (0.37.0), le service peut aussi
+  lancer cette entrée et la confier à un programme : un shell reçoit ses
+  outils un par un, jamais l'image. Scénario `boot-entry-give`.
 - **Appel à échéance** (0.30.0) : `call` accepte `DEADLINE` (échéance
   à l'octet 280 du tampon, `basalte_sys::call_until`). En file comme en
   attente de la réponse, l'appelant sort à l'échéance avec `TimedOut` ;
@@ -337,7 +341,8 @@ la limite demeure.
 - **Statistiques du système** (0.32.0, pour le moniteur de Jaspe) :
   `stats` au manifeste, `stats_read` (appel 80) : par cœur, battements
   au repos, dans un processus et dans le noyau, interruptions et appels ;
-  la mémoire (totale, libre, débitée, réservée) ; la liste des processus
+  la mémoire (totale, libre, débitée, réservée), et depuis 0.37.0 les
+  trames prises par les processus et par le noyau ; la liste des processus
   par pages de trois, avec nom, temps, mémoire, quota et poignées.
   Versionné, borné, jamais bloquant, rien sur le chemin des appels. Les
   processus portent un nom (`process_name`, appel 81, par qui les gère).
@@ -492,7 +497,7 @@ la limite demeure.
 - **Vérification automatique** : `cargo xtask check` enchaîne formatage,
   clippy, tests sur l'hôte, vérification du manuel, construction des
   crates de l'exécution comme dépendances de `std`, Miri et
-  129 scénarios QEMU qui démarrent réellement le noyau et lisent sa sortie
+  132 scénarios QEMU qui démarrent réellement le noyau et lisent sa sortie
   série ; quelques-uns capturent aussi l'écran et le relisent avec la
   police du noyau. Le chargeur Galet est épinglé par `galet.rev` (0.4.6).
 - **Tampon d'écran en mémoire réservée** (0.7.12) : sur du matériel
@@ -576,7 +581,7 @@ boot: mapping memory
 boot: memory map: 119 entries, 6 RAM ranges (limit 256)
 boot: measuring the clock
 boot: leaving the firmware, starting the kernel
-silex 0.36.0
+silex 0.37.0
 kernel: development (debug system calls present)
 start: handoff marks: 7 of 7 visible
 screen: 1280x800, 106 columns by 50 rows, kernel lines until a service maps it (buffer at 0x80000000)

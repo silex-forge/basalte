@@ -23,18 +23,19 @@ use basalte_manifest::start::{START_BYTES, StartBlock, start_block_address};
 use basalte_sys::{
     ACCESS_EXECUTE, ACCESS_READ, ACCESS_WRITE, BUFFER_ACCEPT, CACHE_UNCACHED,
     CACHE_WRITE_COMBINING, CAUSE_EXITED, CAUSE_FAULT, CAUSE_KILLED, DUPLICATE_SET_TAG, EXIT_KILLED,
-    EXIT_PANIC, Error, INFO_NOTIFICATION, INIT_ACPI_TABLES, INIT_DMA_ARENA, INIT_FRAMEBUFFER,
-    INIT_INTERRUPT_ROOT, INIT_KERNEL_LOG, INIT_SELF, MAX_MAP_PAGES, Message, ObjectType,
-    PROCESS_CREATED, PROCESS_DEAD, PROCESS_RUNNING, Rights, Syscall, THREAD_SPEC_VERSION,
-    ThreadSpec, USER_END, clock_now, debug_write, endpoint_create, endpoint_revoke, futex_wait,
-    futex_wake, handle_close, handle_duplicate, handle_info, info_word, interrupt_ack,
-    interrupt_bind, interrupt_create, interrupt_msi_message, interrupt_trigger,
-    interrupt_trigger_at_rest, interrupt_trigger_stuck, interrupt_trigger_vector, memory_create,
-    memory_derive, memory_map, memory_physical, memory_protect, memory_unmap, message_info,
-    notification_bind, notification_create, notify, object_destroy, process_create, process_exit,
-    process_fault, process_grant, process_kill, process_set_budget, process_start, process_status,
-    reply, syscall, system_direct_switches, system_interrupt_counts, system_interrupt_strays,
-    system_stats, thread_create, thread_exit, thread_set_tls, thread_yield, wait,
+    EXIT_PANIC, Error, INFO_CACHE_SHIFT, INFO_CACHE_WRITE_COMBINING, INFO_NOTIFICATION,
+    INIT_ACPI_TABLES, INIT_DMA_ARENA, INIT_FRAMEBUFFER, INIT_INTERRUPT_ROOT, INIT_KERNEL_LOG,
+    INIT_SELF, MAX_MAP_PAGES, Message, ObjectType, PROCESS_CREATED, PROCESS_DEAD, PROCESS_RUNNING,
+    Rights, Syscall, THREAD_SPEC_VERSION, ThreadSpec, USER_END, clock_now, debug_write,
+    endpoint_create, endpoint_revoke, futex_wait, futex_wake, handle_close, handle_duplicate,
+    handle_info, info_word, interrupt_ack, interrupt_bind, interrupt_create, interrupt_msi_message,
+    interrupt_trigger, interrupt_trigger_at_rest, interrupt_trigger_stuck,
+    interrupt_trigger_vector, memory_create, memory_derive, memory_map, memory_physical,
+    memory_protect, memory_unmap, message_info, notification_bind, notification_create, notify,
+    object_destroy, process_create, process_exit, process_fault, process_grant, process_kill,
+    process_set_budget, process_start, process_status, reply, syscall, system_direct_switches,
+    system_interrupt_counts, system_interrupt_strays, system_stats, thread_create, thread_exit,
+    thread_set_tls, thread_yield, wait,
 };
 use basalte_sys::{call, receive, reply_receive};
 
@@ -1734,7 +1735,14 @@ fn run_probe(code: u64, entry: u64) -> (u64, u64) {
         if me == 0 || !basalte_sys::process_id(child).is_ok_and(|id| id > me) {
             fail(b"fault: FAILED (process id page)\n");
         }
-        for page in [3, 1 << 32, u64::MAX] {
+        // Page 3 (0.37.0) : le quota, le même que celui de la page 0.
+        let account = process_status(child);
+        if !basalte_sys::process_quota(child).is_ok_and(|q| {
+            q.reserved == 0 && account.is_ok_and(|s| (s.used, s.limit) == (q.used, q.limit))
+        }) {
+            fail(b"fault: FAILED (quota page)\n");
+        }
+        for page in [4, 1 << 32, u64::MAX] {
             if syscall(Syscall::ProcessStatus, [child, page, 0, 0, 0, 0]).result()
                 != Err(Error::InvalidArgument)
             {
@@ -5167,7 +5175,10 @@ fn framebuffer_phase(size: u64, layout: u64) {
     };
     let rights = Rights::READ | Rights::WRITE | Rights::MAP | Rights::DUPLICATE | Rights::TRANSFER;
     let bytes = stride * height * 4;
-    if info.word != info_word(ObjectType::Memory, rights, false)
+    // Le noyau le dérive en écriture combinée, et `handle_info` le dit
+    // (0.37.0).
+    let combined = INFO_CACHE_WRITE_COMBINING << INFO_CACHE_SHIFT;
+    if info.word != info_word(ObjectType::Memory, rights, false) | combined
         || width == 0
         || height == 0
         || stride < width

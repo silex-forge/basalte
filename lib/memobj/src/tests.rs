@@ -49,16 +49,43 @@ fn the_device_root_only_derives_and_its_derivations_never_execute_nor_dma() {
     assert!(!DEVICE_RIGHTS.contains(Rights::EXECUTE));
     assert!(!DEVICE_RIGHTS.contains(Rights::DMA));
     // Modes de cache d'une dérivée de la racine : ceux d'un périphérique.
-    assert_eq!(cache_for(Kind::DeviceRoot, 0), Ok(Cache::Uncached));
-    assert_eq!(cache_for(Kind::DeviceRoot, 1), Ok(Cache::WriteCombining));
-    assert_eq!(cache_for(Kind::DeviceRoot, 2), Err(Error::InvalidArgument));
+    assert_eq!(
+        cache_for(Kind::DeviceRoot, Cache::Uncached, 0),
+        Ok(Cache::Uncached)
+    );
+    assert_eq!(
+        cache_for(Kind::DeviceRoot, Cache::Uncached, 1),
+        Ok(Cache::WriteCombining)
+    );
+    assert_eq!(
+        cache_for(Kind::DeviceRoot, Cache::Uncached, 2),
+        Err(Error::InvalidArgument)
+    );
 }
 
 #[test]
 fn write_combining_is_for_device_memory_only() {
-    assert_eq!(cache_for(Kind::Device, 0), Ok(Cache::Uncached));
-    assert_eq!(cache_for(Kind::Device, 1), Ok(Cache::WriteCombining));
-    assert_eq!(cache_for(Kind::Device, 2), Err(Error::InvalidArgument));
+    use Cache::{Uncached, WriteBack, WriteCombining};
+    // Une plage de périphérique garde le mode de sa source (0.37.0).
+    assert_eq!(cache_for(Kind::Device, Uncached, 0), Ok(Uncached));
+    assert_eq!(
+        cache_for(Kind::Device, WriteCombining, 0),
+        Ok(WriteCombining)
+    );
+    assert_eq!(
+        cache_for(Kind::Device, WriteCombining, 1),
+        Ok(WriteCombining)
+    );
+    assert_eq!(
+        cache_for(Kind::Device, Uncached, 1),
+        Err(Error::AccessDenied)
+    );
+    for inherited in [Uncached, WriteCombining] {
+        assert_eq!(
+            cache_for(Kind::Device, inherited, 2),
+            Err(Error::InvalidArgument)
+        );
+    }
     for kind in [
         Kind::Anonymous,
         Kind::Window,
@@ -66,8 +93,12 @@ fn write_combining_is_for_device_memory_only() {
         Kind::Pinned,
         Kind::ReadOnlyRam,
     ] {
-        assert_eq!(cache_for(kind, 0), Ok(Cache::WriteBack), "{kind:?}");
-        assert_eq!(cache_for(kind, 1), Err(Error::InvalidArgument), "{kind:?}");
+        assert_eq!(cache_for(kind, WriteBack, 0), Ok(WriteBack), "{kind:?}");
+        assert_eq!(
+            cache_for(kind, WriteBack, 1),
+            Err(Error::InvalidArgument),
+            "{kind:?}"
+        );
     }
 }
 

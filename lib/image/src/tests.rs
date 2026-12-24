@@ -279,3 +279,33 @@ fn a_boot_entry_must_name_exactly_one_entry_of_the_image() {
     .unwrap_err();
     assert!(matches!(err, ImageError::BootEntry { .. }), "{err:?}");
 }
+
+/// `boot-entry:<nom>+give` (0.37.0) : seul un programme se confie. Une
+/// entrée de données, qui peut porter un secret, est refusée.
+#[test]
+fn a_data_entry_is_never_given_on() {
+    let (init, desk, tool) = (pie(), pie(), pie());
+    let build = |cap: &str| {
+        boot_image_with_data(
+            &[("init", &init), ("desk", &desk), ("tool", &tool)],
+            &[("wifi.conf", b"secret"), ("late-tool", &tool)],
+            &DESK.replace(
+                "caps = [framebuffer, ports:0x60+1]",
+                &format!("caps = [framebuffer, ports:0x60+1, {cap}]"),
+            ),
+        )
+        .map(|image| image.len())
+    };
+    for cap in [
+        "boot-entry:tool+give",
+        "boot-entry:late-tool+give",
+        "boot-entry:wifi.conf",
+    ] {
+        assert!(build(cap).is_ok(), "{cap}");
+    }
+    let err = build("boot-entry:wifi.conf+give").expect_err("données confiées");
+    assert_eq!(
+        err.to_string(),
+        "desk : +give de wifi.conf, une entrée qui n'est pas un programme"
+    );
+}

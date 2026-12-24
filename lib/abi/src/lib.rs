@@ -23,8 +23,13 @@ use core::ops::{BitAnd, BitOr};
 /// révision git avec `basalte-sys` à la même révision, et lit cette
 /// constante pour savoir si une mise à jour demande de relire son code
 /// (manuel du développeur, « Consommer l'interface depuis un autre
-/// dépôt »). Le noyau ne l'expose pas encore à l'exécution.
-pub const ABI_REVISION: u32 = 1;
+/// dépôt »). Le noyau ne l'expose pas encore à l'exécution : rien ne refuse
+/// un programme d'une autre révision.
+///
+/// - 2 (0.37.0) : `memory_derive` avec 0 depuis une plage de périphérique en
+///   écriture combinée rend de l'écriture combinée, au lieu de sans cache ;
+///   `WC` depuis une plage sans cache est refusé.
+pub const ABI_REVISION: u32 = 2;
 
 /// Code de retour d'un appel réussi (`rax` = 0).
 pub const SUCCESS: u64 = 0;
@@ -439,6 +444,18 @@ pub const INFO_TAG_HIDDEN: u64 = 1 << 24;
 /// 0, sinon le nombre de ceux qui peuvent la signaler.
 pub const INFO_ORPHANED: u64 = 1 << 25;
 
+/// Bits 26 et 27 du mot rendu par `handle_info` d'une `Memory` (0.37.0) :
+/// son mode de cache, `word >> INFO_CACHE_SHIFT & INFO_CACHE_MASK`, l'une
+/// des constantes `INFO_CACHE_*`. Nuls pour tout autre objet.
+pub const INFO_CACHE_SHIFT: u32 = 26;
+pub const INFO_CACHE_MASK: u64 = 3;
+/// Mémoire vive.
+pub const INFO_CACHE_WRITE_BACK: u64 = 0;
+/// Mémoire de périphérique, sans cache.
+pub const INFO_CACHE_UNCACHED: u64 = 1;
+/// Mémoire de périphérique, écriture combinée.
+pub const INFO_CACHE_WRITE_COMBINING: u64 = 2;
+
 /// Bit réservé d'une `Notification` (0.35.0, demande P1 de Pyrite) :
 /// rendu par `wait` (et une fois par `receive` si elle est liée) quand plus
 /// personne ne peut la signaler — aucune poignée avec `SEND`, et le noyau
@@ -491,6 +508,11 @@ pub const PROCESS_STATUS_FAULT: u64 = 1;
 /// sien par sa poignée sur lui-même ([`INIT_SELF`]) : un lanceur ne peut
 /// pas le lui forger.
 pub const PROCESS_STATUS_ID: u64 = 2;
+/// Second argument de `process_status` (depuis 0.37.0) : le quota, lu en un
+/// seul appel — `rdi` l'état, `rsi` les pages débitées au compte, `rdx` les
+/// pages réservées aux processus créés par lui, `r10` la limite. Libres :
+/// limite - débitées - réservées.
+pub const PROCESS_STATUS_QUOTA: u64 = 3;
 
 /// Accès d'une projection (`memory_map`, `memory_protect`).
 /// Pages au plus d'un `memory_map`, `memory_unmap` ou `memory_protect`
@@ -505,8 +527,15 @@ pub const ACCESS_READ: u64 = 1;
 pub const ACCESS_WRITE: u64 = 2;
 pub const ACCESS_EXECUTE: u64 = 4;
 
-/// Mode de cache de `memory_derive` : `UC` (défaut), ou `WC` sur une
-/// mémoire de périphérique.
+/// Mode de cache de `memory_derive`. Il se choisit en dérivant de la racine
+/// des périphériques : `UC` ([`CACHE_UNCACHED`]) ou `WC`
+/// ([`CACHE_WRITE_COMBINING`]). Une dérivée d'une plage de périphérique en
+/// hérite (0.37.0) : [`CACHE_DEFAULT`] garde le mode de la source, `WC` n'est
+/// accepté que si la source est `WC` (`AccessDenied` sinon). Mémoire vive :
+/// [`CACHE_DEFAULT`] seulement.
+pub const CACHE_DEFAULT: u64 = 0;
+/// Même valeur que [`CACHE_DEFAULT`], nom gardé : sans cache depuis la
+/// racine, le mode de la source ailleurs.
 pub const CACHE_UNCACHED: u64 = 0;
 pub const CACHE_WRITE_COMBINING: u64 = 1;
 
@@ -715,6 +744,16 @@ pub const STATS_MEMORY_WORDS: u64 = 6;
 /// 15), temps de processeur en nanosecondes, pages débitées, limite,
 /// poignées, nom (16 octets : longueur puis texte).
 pub const STATS_PROCESSES: u64 = 2;
+/// Page de `stats_read` (0.37.0) : à qui sont les trames, en pages
+/// (argument 0). Mots : version ; mémoire vive de la machine ; trames que
+/// le noyau distribue ; libres ; prises par les processus ; prises par le
+/// noyau ; arène DMA. Distribuées = libres + processus + noyau, à chaque
+/// lecture. Mémoire vive moins distribuées : l'image du noyau, ce que le
+/// démarrage a réservé, et l'arène. Contrairement à [`STATS_MEMORY`], une
+/// page débitée et jamais touchée n'y est pas comptée.
+pub const STATS_KERNEL: u64 = 3;
+/// Mots de la page [`STATS_KERNEL`].
+pub const STATS_KERNEL_WORDS: u64 = 7;
 /// Octets d'une fiche de processus.
 pub const STATS_PROCESS_BYTES: u64 = 72;
 /// Fiches au plus par lecture.

@@ -748,6 +748,57 @@ impl KernelImage {
                     include_str!("../../user/init/manifests/boot-entry.silex"),
                 )
             }
+            Self::BootEntryData => {
+                let mut built = vec![("init", build_init(false)?)];
+                built.extend(build_programs(
+                    &[("basalte-drivers", "entry-probe", "entry-probe")],
+                    &[],
+                    false,
+                )?);
+                let pages = |source: &str| {
+                    let program = built.iter().find(|(name, _)| *name == source)?;
+                    basalte_image::program_pages(&program.1)
+                };
+                let table = basalte_image::compile_manifest(
+                    include_str!("../../user/init/manifests/boot-entry-data.silex"),
+                    &pages,
+                )
+                .map_err(io::Error::other)?;
+                let data = boot_entry_fixture();
+                let mut entries: Vec<(&str, &[u8])> = built
+                    .iter()
+                    .chain(&data)
+                    .map(|(name, bytes)| (*name, bytes.as_slice()))
+                    .collect();
+                entries.push((basalte_image::MANIFEST_ENTRY, &table));
+                basalte_image::pack(&entries).map_err(io::Error::other)
+            }
+            Self::DeviceWindow => service_image(
+                &[("basalte-drivers", "device-window", "device-window")],
+                &[],
+                (
+                    "device-window",
+                    include_str!("../../user/init/manifests/device-window.silex"),
+                ),
+                false,
+            ),
+            Self::BootEntryGive => {
+                let mut built = vec![("init", build_init(false)?)];
+                built.extend(build_programs(
+                    &[
+                        ("basalte-drivers", "entry-giver", "entry-giver"),
+                        ("basalte-drivers", "entry-tool", "entry-tool"),
+                    ],
+                    &[],
+                    false,
+                )?);
+                crate::manifest::image_with_data(
+                    &built,
+                    &boot_entry_fixture(),
+                    "boot-entry-give",
+                    include_str!("../../user/init/manifests/boot-entry-give.silex"),
+                )
+            }
             Self::SharedImage => {
                 let mut built = vec![("init", build_init(false)?)];
                 built.extend(build_programs(
@@ -1074,6 +1125,15 @@ pub enum KernelImage {
     /// `init`, `entry-probe` et deux entrées de données, `firmware` et
     /// `wifi.conf` (scénario `boot-entry`, 0.29.0).
     BootEntry,
+    /// `init`, `entry-giver`, le programme `entry-tool` qu'il lance et
+    /// confie, et les mêmes données (scénario `boot-entry-give`, 0.37.0).
+    BootEntryGive,
+    /// `init`, `entry-probe`, les mêmes données et un manifeste que la
+    /// construction refuse, `boot-entry:wifi.conf+give`, rangé sans contrôle
+    /// (scénario `boot-entry-data`, 0.37.0).
+    BootEntryData,
+    /// `init` et `device-window` (scénario du même nom, 0.37.0).
+    DeviceWindow,
     /// `init`, le lanceur `spawner` et son enfant `spawned` (scénario
     /// `spawn`, 0.12.0).
     Spawn,

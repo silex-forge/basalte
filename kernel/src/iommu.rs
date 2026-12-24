@@ -206,10 +206,12 @@ impl FrameSource for Charged {
         }
         let frame = KernelTables.alloc_frame()?;
         self.taken += 1;
+        frames::hold(1);
         Some(frame)
     }
     fn free_frame(&mut self, frame: u64) {
         KernelTables.free_frame(frame);
+        frames::unhold(1);
     }
 }
 
@@ -741,6 +743,7 @@ impl State {
         }
         let freed = vtd::free_tables(k, d.root, self.levels);
         assert_eq!(freed, d.tables, "iommu: domain tables miscounted");
+        frames::unhold(freed);
         self.domain_count -= 1;
         self.domains[i] = self.domains[self.domain_count];
         freed

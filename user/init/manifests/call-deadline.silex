@@ -3,13 +3,15 @@
 # (`basalte_sys::call_until`) ; le serveur garde un appel sans répondre et
 # cesse de recevoir une seconde. Le client sort à l'échéance (`TimedOut`), en
 # attente de la réponse comme en file ; la réponse tardive du serveur est
-# refusée (`BadState`) et il continue de servir.
+# refusée (`BadState`) et il continue de servir. Le serveur déclare aussi
+# `peer:deadline-client` (0.37.0) : il connaît l'étiquette de ce client sans
+# tenir de poignée vers lui.
 [system]
 reserve = 4M
 
 [deadline-server]
 source = boot:deadline-server
-caps = [receive]
+caps = [receive, peer:deadline-client]
 quota = 1M
 priority = service
 restart = never

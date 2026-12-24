@@ -172,7 +172,14 @@ impl QemuCommand {
             args.extend(["-smp", self.smp].map(String::from));
         }
         for device in self.devices {
-            args.extend(["-device", device].map(String::from));
+            // La mémoire d'un périphérique (`ivshmem-plain,memdev=…`) est un
+            // objet de QEMU, déclaré dans la même liste avant lui.
+            let option = if device.starts_with("memory-backend-") {
+                "-object"
+            } else {
+                "-device"
+            };
+            args.extend([option, device].map(String::from));
         }
         if self.headless {
             args.extend(["-display", "none"].map(String::from));
@@ -252,6 +259,15 @@ mod tests {
         assert_eq!(
             cmd().args().iter().filter(|x| *x == "-device").count() + 1,
             a.iter().filter(|x| *x == "-device").count()
+        );
+        // La mémoire d'un périphérique est un objet, déclaré avant lui.
+        let a = cmd()
+            .devices(&["memory-backend-ram,id=w,size=1M", "ivshmem-plain,memdev=w"])
+            .args()
+            .join(" ");
+        assert!(
+            a.contains("-object memory-backend-ram,id=w,size=1M -device ivshmem-plain,memdev=w"),
+            "{a}"
         );
         let a = cmd().machine("smbios-entry-point-type=64").args().join(" ");
         assert!(

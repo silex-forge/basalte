@@ -29,12 +29,14 @@
 //! décimal ou `0x…`), `acpi`, `device-root`, `dma`, `irq-root`,
 //! `framebuffer`, `boot-image`, `kernel-log`, `log`, `power`, `smbios`,
 //! `ports:<premier>+<nombre>`, `irq:<ligne>`, `boot-entry:<entrée>`
-//! (0.29.0 : une seule entrée de l'image, par son nom), `log-read`
+//! (0.29.0 : une seule entrée de l'image, par son nom), `peer:<service>`
+//! (0.37.0 : l'indice de ce service, sans poignée), `log-read`
 //! (0.31.0 : relire le journal du noyau), `stats` (0.32.0 : statistiques
 //! du système). Suffixe `+give` (0.13.0),
-//! pour `log`, `endpoint:<service>` et (0.17.0) `boot-image` seulement :
-//! capacité transmissible (`init` la donne avec `DUPLICATE`, et l'image
-//! aussi avec `TRANSFER`). Suffixe `+tag` (0.14.0), pour
+//! pour `log`, `endpoint:<service>`, `boot-image` (0.17.0) et
+//! `boot-entry:<entrée>` (0.37.0) seulement : capacité transmissible
+//! (`init` la donne avec `DUPLICATE`, l'image et ses entrées aussi avec
+//! `TRANSFER`). Suffixe `+tag` (0.14.0), pour
 //! `receive` seulement : le service étiquette des poignées sur son point
 //! de réception (`init` y ajoute `SEND`, `DUPLICATE`, `TRANSFER`).
 //! `log:rate=<n>K` (0.14.0) : journal au débit de `n` Kio par seconde, du
@@ -276,6 +278,7 @@ fn sorted(drafts: &[Draft], reserve: u64) -> Result<Manifest, BuildError> {
         for c in s.caps[..s.cap_count as usize].iter_mut() {
             *c = match *c {
                 Cap::Endpoint(t) => Cap::Endpoint(rank[usize::from(t)] as u8),
+                Cap::Peer(t, tag) => Cap::Peer(rank[usize::from(t)] as u8, tag),
                 Cap::Registry(t, classes) => Cap::Registry(rank[usize::from(t)] as u8, classes),
                 other => other,
             };
@@ -319,6 +322,12 @@ fn cap(
     }
     if let Some(name) = word.strip_prefix("endpoint:") {
         return Ok(Cap::Endpoint(index_of(name, line)? as u8));
+    }
+    if let Some(name) = word.strip_prefix("peer:") {
+        return Ok(Cap::Peer(
+            index_of(name, line)? as u8,
+            crate::entry_tag(name),
+        ));
     }
     if let Some(classes) = word.strip_prefix("registry:") {
         let classes = number(classes).and_then(|c| u32::try_from(c).ok());
