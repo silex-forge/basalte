@@ -323,3 +323,44 @@ fn a_bound_orphan_reaches_the_receiver_once_and_cannot_be_bound_again() {
     check(&k, &[&root]);
     k.put(root);
 }
+
+/// Une notification que des fils attendent ne se lie pas (`Busy`) : liée
+/// sous eux, l'orphelinage n'en réveillait qu'un, les autres dormaient sans
+/// fin. Le dernier émetteur perdu, tous sont réveillés.
+#[test]
+fn a_notification_with_waiting_threads_cannot_be_bound() {
+    let mut k = kernel(1024);
+    let root = k.root();
+    let me = basalte_abi::INIT_SELF as u64;
+    let (ep, _) = endpoint(&mut k, &root);
+    let n = k.sys_notification_create(&root).unwrap();
+    let r = k.sys_handle_duplicate(&root, n, RECEIVE, 0, 0).unwrap();
+    for _ in 0..3 {
+        let (t, _) = buffered(&mut k, &root, me);
+        let Ok(Waited::Block(b)) = k.sys_wait(&root, r, NO_DEADLINE) else {
+            panic!("le fil devait attendre");
+        };
+        k.thread_block(0, t, b);
+    }
+    assert_eq!(k.sys_notification_bind(&root, r, ep), Err(Error::Busy));
+    k.sys_handle_close(&root, n).unwrap();
+    settle(&mut k);
+    let woken: Vec<ThreadRef> = core::iter::from_fn(|| k.thread_pick(0)).collect();
+    assert_eq!(woken.len(), 3, "tous réveillés");
+    for t in woken {
+        assert_eq!(
+            k.thread_take_result(&t),
+            Some((SUCCESS_CODE, NOTIFY_ORPHANED))
+        );
+        k.thread_finished(t);
+    }
+    // Le refus n'a rien lié : l'`Endpoint` prend une autre notification.
+    let other = k.sys_notification_create(&root).unwrap();
+    k.sys_notification_bind(&root, other, ep).unwrap();
+    for h in [r, other, ep] {
+        k.sys_handle_close(&root, h).unwrap();
+    }
+    settle(&mut k);
+    check(&k, &[&root]);
+    k.put(root);
+}

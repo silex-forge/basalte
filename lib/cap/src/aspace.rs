@@ -243,13 +243,14 @@ impl<M: Machine> Kernel<M> {
     /// de l'anneau 3 ou d'une copie du noyau (`usercopy`). Une page absente
     /// d'une projection d'une mémoire anonyme (ou d'une fenêtre) dont
     /// l'accès le permet est prise (trame de la mémoire, mise à zéro à sa
-    /// première prise, tables manquantes débitées à `p`) et projetée avec
-    /// l'accès de la projection. La page de l'horloge (`CLOCK_PAGE`, 0.15.0)
-    /// se projette en lecture seule à sa première lecture
-    /// ([`Kernel::install_clock`]). Hors de toute projection : `BadAddress` ;
+    /// première prise ; ses tables existent depuis `memory_map`, 0.35.0) et
+    /// projetée avec l'accès de la projection. La page de l'horloge
+    /// (`CLOCK_PAGE`, 0.15.0) se projette en lecture seule à sa première
+    /// lecture ([`Kernel::install_clock`]), ses tables manquantes débitées
+    /// alors à `p`. Hors de toute projection : `BadAddress` ;
     /// accès refusé ou page déjà présente (violation de droits) :
-    /// `AccessDenied` ; sans quota pour une table : `QuotaExceeded`. Le
-    /// répartiteur fait mourir le processus sur toute erreur.
+    /// `AccessDenied` ; sans quota pour une table de l'horloge :
+    /// `QuotaExceeded`. Le répartiteur fait mourir le processus sur toute erreur.
     ///
     /// Aucune invalidation : le processeur ne garde en TLB aucune
     /// traduction dont une entrée n'est pas présente (SDM vol. 3A,
@@ -292,6 +293,31 @@ impl<M: Machine> Kernel<M> {
         let cache = Cache::from_u64(self.r(mem + M_CACHE)).unwrap_or(Cache::Uncached);
         self.w(slot, pte(frame, allowed, cache));
         Ok(())
+    }
+
+    /// Tables que [`Kernel::reserve_tables`] prendrait pour `[va, end)` :
+    /// compter ne prend ni ne met à zéro aucune trame (au plus trois
+    /// lectures par tranche de 2 Mio).
+    fn missing_tables(&self, p: u64, va: u64, end: u64) -> u64 {
+        let root = self.r(p + P_ASPACE);
+        let mut missing = 0;
+        // Une table manque si l'entrée de niveau `level` qui la désigne est
+        // absente, ou une de celles qui mènent à cette entrée.
+        for level in [4, 3, 2] {
+            let span = 1u64 << (12 + 9 * (level - 1));
+            let mut at = va;
+            while at < end {
+                let mut table = root;
+                let present = (level..=4).rev().all(|l| {
+                    let entry = self.r(table + 8 * index(at, l));
+                    table = frame_of(entry);
+                    entry & 1 != 0
+                });
+                missing += u64::from(!present);
+                at = (at & !(span - 1)) + span;
+            }
+        }
+        missing
     }
 
     /// Tables de niveaux 3, 2 et 1 qui mènent à chaque page de `[va, end)`
@@ -440,12 +466,13 @@ impl<M: Machine> Kernel<M> {
     /// sur les deux ; accès inclus dans les droits `READ`/`WRITE`/`EXECUTE`
     /// de `mem` ; plage alignée dans l'espace utilisateur, sans chevaucher
     /// une projection (`Busy`). Une mémoire anonyme (ou une fenêtre) est
-    /// projetée sans écrire d'entrée, quelle que soit sa longueur : ses
-    /// pages sont prises à la faute ([`Kernel::user_fault`]). Les autres
-    /// genres (sans arbre de trames) sont présents dès le retour, au plus
-    /// `MAX_MAP_PAGES` pages par appel (`InvalidArgument` au-delà) ; sans
-    /// quota pour une table, rien n'est projeté (les tables déjà prises
-    /// restent).
+    /// projetée sans écrire d'entrée, au plus `MAX_LAZY_MAP_PAGES` pages par
+    /// appel : ses tables sont prises ici, ses pages à la faute
+    /// ([`Kernel::user_fault`]). Les autres genres (sans arbre de trames)
+    /// sont présents dès le retour, au plus `MAX_MAP_PAGES` pages par appel
+    /// (`InvalidArgument` au-delà). Sans quota pour les tables, rien n'est
+    /// projeté ni gardé ; une projection paresseuse est alors refusée avant
+    /// d'en prendre une seule.
     #[allow(clippy::too_many_arguments)]
     pub fn sys_memory_map(
         &mut self,
@@ -512,7 +539,10 @@ impl<M: Machine> Kernel<M> {
         // faute n'en prend plus (0.35.0 ; avant, une table manquante à la
         // faute, compte épuisé, tuait le processus, parfois à sa première
         // instruction). Les autres genres écrivent chaque feuille.
-        let filled = if lazy {
+        let short = lazy && self.account_of(p).free() < self.missing_tables(p, va, end);
+        let filled = if short {
+            Err(Error::QuotaExceeded)
+        } else if lazy {
             self.reserve_tables(p, va, end)
         } else {
             (0..pages).try_for_each(|i| {
@@ -529,7 +559,9 @@ impl<M: Machine> Kernel<M> {
             if !lazy {
                 self.clear_pages(p, va, pages);
             }
-            self.prune(p, va, end);
+            if !short {
+                self.prune(p, va, end);
+            }
             return Err(e);
         }
         self.w(rec + MAP_START, va);

@@ -3147,7 +3147,8 @@ fn protect_and_unmap_touch_at_most_512_entries_per_call_and_say_how_far() {
 fn a_long_sparse_range_walks_at_most_512_tables_per_call() {
     // Sous Miri, deux projections de 16 tables : les tables sont réservées
     // à la projection (0.35.0), deux fois 1 Gio en demandaient plus de
-    // mille, une heure de Miri.
+    // mille, une heure de Miri. Miri n'exerce donc pas ici la reprise de
+    // `unmap` et de `protect` après 512 tables ; l'essai d'hôte, si.
     let (tables, spacing): (u64, u64) = if cfg!(miri) { (3, 8) } else { (200, 4) };
     let mut k = kernel(4096);
     widen_root(&mut k, 1 << 22);
@@ -8195,6 +8196,74 @@ fn unmapping_a_whole_lazy_mapping_gives_every_table_back() {
         before,
         "tables, projection et table des projections rendues"
     );
+}
+
+/// 0.35.0 (a) : un compte à qui il manque une seule table refuse la
+/// projection avant d'en prendre aucune (constat m2 de la relecture : elle
+/// en prenait jusqu'à 516, rendues une à une, verrou tenu). Le nombre
+/// compté est le nombre pris, quelles que soient les tables déjà là.
+#[test]
+fn a_lazy_mapping_short_of_one_table_takes_none() {
+    // (première page, pages, tables d'une projection voisine déjà là)
+    const SLICE: u64 = 512 * PAGE;
+    // Sur une frontière de 512 Gio : deux tables de chaque niveau.
+    let edge = 1 << 39;
+    for (start, pages, neighbour) in [
+        (0x40_0000, 8 * 512, None),
+        (0x4000_0000 - 2 * SLICE, 6 * 512, None),
+        (edge - SLICE - PAGE, 3 * 512, None),
+        (0x40_0000 + PAGE, 5 * 512, Some(0x40_0000 + 2 * SLICE)),
+        (edge - SLICE, 2 * 512, Some(edge - 4 * SLICE)),
+    ] {
+        let mut k = kernel(4096);
+        let root = k.root();
+        let child = k.sys_process_create(&root, 128, 1, 0, 0).unwrap();
+        let cp = k.process_of(&root, child).unwrap();
+        let m = hand_memory(&mut k, Kind::Anonymous, 0, pages);
+        // Déjà là : la page du slab et la table des projections, par une
+        // projection lointaine ; et, s'il y en a une, les tables voisines.
+        let small = hand_memory(&mut k, Kind::Anonymous, 0, 1);
+        for at in [Some(1 << 45), neighbour.map(|va| va + 511 * PAGE)] {
+            let Some(at) = at else { continue };
+            if at < start || at >= start + pages * PAGE {
+                k.sys_memory_map(&root, child, small, at, 0, 1, R).unwrap();
+            }
+        }
+        // Ce que coûte la projection, compte large.
+        let used = k.account(&cp).used;
+        k.sys_memory_map(&root, child, m, start, 0, pages, R)
+            .unwrap();
+        let cost = k.account(&cp).used - used;
+        assert_eq!(
+            k.sys_memory_unmap(&root, child, start, pages).unwrap(),
+            pages
+        );
+        assert_eq!(k.account(&cp).used, used);
+        // Une page de moins : refusée, sans une trame prise ni rendue.
+        let leave = |k: &mut Kernel<TestMachine>, left: u64| {
+            let mut a = k.account(&cp);
+            let taken = a.free() - left;
+            a.charge(taken).unwrap();
+            k.set_account(cp.0, a);
+            taken
+        };
+        let taken = leave(&mut k, cost - 1);
+        let free = k.machine.free_frames();
+        k.machine.events.clear();
+        assert_eq!(
+            k.sys_memory_map(&root, child, m, start, 0, pages, R),
+            Err(Error::QuotaExceeded)
+        );
+        assert_eq!(k.machine.events, [], "tables prises puis rendues");
+        assert_eq!(k.machine.free_frames(), free);
+        // Le compte exact : acceptée.
+        k.refund(cp.0, 1);
+        k.sys_memory_map(&root, child, m, start, 0, pages, R)
+            .unwrap();
+        assert_eq!(k.account(&cp).free(), 0);
+        k.refund(cp.0, taken - 1);
+        check(&k, &[&root, &cp]);
+    }
 }
 
 /// 0.35.0 (a) : au-delà de `MAX_LAZY_MAP_PAGES` pages, une projection

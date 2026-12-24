@@ -395,7 +395,9 @@ impl<M: Machine> Kernel<M> {
     }
 
     /// `notification_bind(notif, ep)` (51) : `RECEIVE` sur les deux ; une
-    /// notification liée à une seule `Endpoint` et réciproquement (`Busy`).
+    /// notification liée à une seule `Endpoint` et réciproquement (`Busy`),
+    /// et qu'aucun fil n'attend par `wait` (`Busy` : liée sous eux, un seul
+    /// serait réveillé quand elle devient orpheline).
     /// Ses bits sont dès lors reçus par `receive` sur `ep`, avant tout appel
     /// (`wait` sur elle : `BadState`). La fin de l'une délie l'autre.
     pub fn sys_notification_bind(
@@ -411,7 +413,7 @@ impl<M: Machine> Kernel<M> {
         let e = self
             .find_as(caller, ep, ObjectType::Endpoint, Rights::RECEIVE)?
             .object;
-        if self.r(n + N_BOUND) != 0 || self.r(e + E_NOTIF) != 0 {
+        if self.r(n + N_BOUND) != 0 || self.r(e + E_NOTIF) != 0 || self.r(n + N_HEAD) != 0 {
             return Err(Error::Busy);
         }
         // Orpheline : plus rien ne viendrait par la liaison (0.35.0, P1).

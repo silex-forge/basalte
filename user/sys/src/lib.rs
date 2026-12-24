@@ -510,7 +510,9 @@ pub fn notify(notification: u64, bits: u64) -> Result<(), Error> {
 }
 
 /// `wait(notif, échéance)` : bits reçus ; échéance absolue en ns
-/// monotones, 0 ne pas attendre, `u64::MAX` aucune.
+/// monotones, 0 ne pas attendre, `u64::MAX` aucune. `NOTIFY_ORPHANED`
+/// (bit 63) : plus personne ne peut la signaler, et chaque appel le rend
+/// aussitôt ; une boucle doit alors s'arrêter.
 pub fn wait(notification: u64, deadline: u64) -> Result<u64, Error> {
     syscall(Syscall::Wait, [notification, deadline, 0, 0, 0, 0]).result()
 }

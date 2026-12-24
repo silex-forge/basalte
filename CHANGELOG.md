@@ -82,6 +82,25 @@ avant publication.**
   repos. La sonde relit désormais chaque cœur sans cesse pendant ses
   100 ms : **vue rouge 10 fois sur 10** sur l'ancien noyau, verte
   ensuite (compte plus bas).
+- **Suites de la relecture indépendante** (cinq mineurs, sur `6ee0e45`) :
+  - `notification_bind` refuse (`Busy`) une notification que des fils
+    attendent. Liée sous eux, elle n'en réveillait qu'un en devenant
+    orpheline ; les autres dormaient sans fin. Vu rouge.
+  - `memory_map` compte les tables manquantes d'une projection paresseuse
+    avant d'en prendre une. Un compte trop court est refusé sans rien
+    prendre ; avant, jusqu'à 516 tables étaient prises, mises à zéro puis
+    rendues sous le verrou du noyau. Vu rouge. Une projection de 1 Gio
+    acceptée prend toujours ses tables en un appel : durée non mesurée.
+  - Commentaires de `user_fault` et de `memory_map` corrigés.
+  - Manuel : ce que `NOTIFY_ORPHANED` demande à qui attend en boucle, et ce
+    que `handle_info` montre d'une notification.
+  - Sous Miri, l'essai `a_long_sparse_range_walks_at_most_512_tables_per_call`
+    n'a que 32 tables : la reprise de `memory_unmap` et de `memory_protect`
+    après 512 tables n'est exercée que par l'essai d'hôte.
+- **À faire par les programmes** : une boucle qui ignore les bits inconnus
+  de `wait` tourne à vide quand sa notification devient orpheline, même avec
+  une échéance. Reconnaître `NOTIFY_ORPHANED` et cesser d'attendre. Un
+  programme qui garde une poignée avec `SEND` n'est pas concerné.
 - **Limites** : la page de l'horloge prend encore sa table à la première
   lecture ; une projection paresseuse de plus de 1 Gio se fait en
   plusieurs projections. La liste de travail du démontage reste unique et
@@ -93,6 +112,18 @@ avant publication.**
   « pas encore créé » tant qu'elle ne l'a pas vu une fois ; sur 4 cœurs,
   `stats-blind` peut naître, finir et être rendu entre deux relevés
   (10 ms). La sonde attend alors 5 s et échoue. À instruire en 0.36.0.
+- **Constats ouverts de l'audit du 24 décembre**, déjà présents dans la
+  0.34.0 et corrigés dans la version suivante, avec B1 :
+  - B2 : une case de poignée fermée 2³² fois ne resert plus jamais ; un
+    serveur qu'on y pousse finit par ne plus avoir de case.
+  - B3 : les processus créés par un enfant mort échappent à son créateur et
+    gardent leur quota, sans `PROCESS_SUPERVISOR`.
+  - D-3 : qui n'a que `MAP` et `EXECUTE` sur une mémoire partagée peut la
+    sceller, donc la figer pour les autres.
+  - C1 : un pilote qui inonde un vecteur MSI haut retient les interruptions
+    de tous les périphériques du même cœur.
+  - D-1 : un détenteur de la racine de l'arène DMA peut redériver une plage
+    qu'un autre pilote tient, la vider puis la lire.
 - **Noté pour plus tard, sans code** (`docs/design/README.md`,
   section 7) : arrêter depuis un terminal tout un groupe de processus,
   un programme `no_std` attaché au terminal ne pouvant pas être arrêté
