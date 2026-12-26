@@ -6,6 +6,16 @@
 > variables `SILEX_*` et l'archive `silex-<version>-esp.tar.gz`, devenues
 > `basalte-*`, `BASALTE_*` et `basalte-<version>-esp.tar.gz`.
 
+## 0.38.1 — 2026-12-26 · « Une valeur que tout hôte accepte »
+
+Reprend la 0.38.0, poussée sans être étiquetée : sa CI était rouge.
+
+- Scénario `adverse-start` : son code d'injection laissait à `sysenter` une
+  pile et une entrée sur 64 bits, que l'hôte AMD de la CI refuse (faute de
+  protection générale, vue aussi sur l'étiquette v0.36.0). Il y laisse des
+  valeurs non nulles sur 32 bits ; le noyau doit toujours les effacer. Ni la
+  révocation ni le noyau livré n'étaient en cause.
+
 ## 0.38.0 — 2026-12-26 · « Prêter, puis reprendre »
 
 **Sujet sensible (droits, démontage, TLB) : à relire avant publication.**

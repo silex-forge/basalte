@@ -510,9 +510,9 @@ pub fn hold_after_panic() {
 }
 
 /// Scénario `adverse-start`, avant le réglage du processeur : l'état que
-/// laisserait un micrologiciel hostile ou négligent. `sysenter` mène à
-/// [`sysenter_landed`], à l'anneau 0 ; une table locale est chargée ; le
-/// noyau peut écrire dans ses pages en lecture seule.
+/// laisserait un micrologiciel hostile ou négligent. `sysenter` est ouvert,
+/// vers l'anneau 0 ; une table locale est chargée ; le noyau peut écrire
+/// dans ses pages en lecture seule.
 #[cfg(feature = "selftest-adverse")]
 pub fn adverse_start() {
     use basalte_trap::KERNEL_CODE_SELECTOR;
@@ -526,6 +526,9 @@ pub fn adverse_start() {
     }
     /// Sélecteur de la table locale dans la GDT d'un instant.
     const LDT_SELECTOR: u16 = 8;
+    /// Pile et entrée laissées à `sysenter` : non nulles, le noyau doit les
+    /// effacer. Sur 32 bits : des hôtes AMD refusent davantage (`#GP`).
+    const SYSENTER_LEFT: u64 = 0x7000_0000;
     // Descripteur de table locale (type 2, présent), d'une entrée, à une
     // adresse quelconque : rien ne la lit.
     let gdt: [u64; 3] = [0, 0x0000_8200_0000_0007, 0];
@@ -553,8 +556,8 @@ pub fn adverse_start() {
             options(nostack, preserves_flags),
         );
         cpu::wrmsr(0x174, u64::from(KERNEL_CODE_SELECTOR));
-        cpu::wrmsr(0x175, crate::layout::BSP_STACK_TOP);
-        cpu::wrmsr(0x176, sysenter_landed as *const () as u64);
+        cpu::wrmsr(0x175, SYSENTER_LEFT);
+        cpu::wrmsr(0x176, SYSENTER_LEFT);
         cpu::write_cr0(cpu::cr0() & !(1 << 16 | 1 << 5));
     }
     println!(
@@ -565,12 +568,6 @@ pub fn adverse_start() {
             "on"
         }
     );
-}
-
-/// Où mène `sysenter` s'il est resté ouvert.
-#[cfg(feature = "selftest-adverse")]
-extern "sysv64" fn sysenter_landed() -> ! {
-    panic!("adverse: sysenter reached ring 0");
 }
 
 /// Fin du scénario `adverse-start` : écrit dans la page des paramètres
