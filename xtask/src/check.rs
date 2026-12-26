@@ -292,6 +292,194 @@ pub const MIRI_ALONE: &[MiriAlone] = &[
         test: "tests::review17::c1_every_holder_combination_keeps_the_endpoint_until_the_caller_leaves",
         label: "holders",
     },
+    // Seconde moitié de `miri-cap` (0.38.0), qui prenait 84 min sur la CI
+    // de la 0.37.0 pour une coupure à 90 : ses 21 essais les plus longs,
+    // d'après ce journal (durée de chacun en secondes). Les 310 autres y
+    // prenaient ensemble 2505 s. À refaire quand une des deux moitiés
+    // dépasse une heure.
+    // 224 s.
+    MiriAlone {
+        dir: "cap",
+        test: "tests::audit::an_ancestor_dying_while_its_dying_descendants_wait_loses_none",
+        label: "long",
+    },
+    // 213 s.
+    MiriAlone {
+        dir: "cap",
+        test: "tests::audit::a_backlog_of_killed_children_does_not_delay_the_death_of_another",
+        label: "long",
+    },
+    // 199 s.
+    MiriAlone {
+        dir: "cap",
+        test: "tests::audit::a_whole_tree_killed_at_once_does_not_delay_the_death_of_another",
+        label: "long",
+    },
+    // 162 s.
+    MiriAlone {
+        dir: "cap",
+        test: "tests::lend::a_dead_process_holding_nothing_lent_returns_its_whole_limit_before_its_notification",
+        label: "long",
+    },
+    // 159 s.
+    MiriAlone {
+        dir: "cap",
+        test: "tests::audit::living_children_that_each_kill_their_own_do_not_delay_another",
+        label: "long",
+    },
+    // 156 s.
+    MiriAlone {
+        dir: "cap",
+        test: "tests::the_teardown_serves_in_arrival_order_and_alternates_memories_and_processes",
+        label: "long",
+    },
+    // 155 s.
+    MiriAlone {
+        dir: "cap",
+        test: "tests::lend::a_lender_whose_memory_is_held_is_dead_and_notified_at_once",
+        label: "long",
+    },
+    // 154 s.
+    MiriAlone {
+        dir: "cap",
+        test: "tests::audit::the_tree_depth_is_bounded_and_a_deepest_chain_is_torn_down",
+        label: "long",
+    },
+    // 136 s.
+    MiriAlone {
+        dir: "cap",
+        test: "tests::fastpath::the_fast_path_waits_for_the_refills_left_by_the_refill_bound",
+        label: "long",
+    },
+    // 114 s.
+    MiriAlone {
+        dir: "cap",
+        test: "tests::smp::a_teardown_waits_for_a_thread_running_on_another_core",
+        label: "long",
+    },
+    // 111 s.
+    MiriAlone {
+        dir: "cap",
+        test: "tests::lend::a_dying_child_ends_before_its_killed_creator_is_notified",
+        label: "long",
+    },
+    // 106 s.
+    MiriAlone {
+        dir: "cap",
+        test: "tests::the_death_of_a_supervisor_releases_descendants_before_its_notification",
+        label: "long",
+    },
+    // 99 s.
+    MiriAlone {
+        dir: "cap",
+        test: "tests::a_lazy_mapping_short_of_one_table_takes_none",
+        label: "long",
+    },
+    // 99 s.
+    MiriAlone {
+        dir: "cap",
+        test: "tests::no_member_of_a_budget_group_outlives_its_holder",
+        label: "long",
+    },
+    // 69 s.
+    MiriAlone {
+        dir: "cap",
+        test: "tests::a_partly_sealed_memory_unseals_exactly_its_sealed_frames_at_death",
+        label: "long",
+    },
+    // 65 s.
+    MiriAlone {
+        dir: "cap",
+        test: "tests::refills_rotate_between_groups_due_at_the_same_tick",
+        label: "long",
+    },
+    // 64 s.
+    MiriAlone {
+        dir: "cap",
+        test: "tests::messages::a_queued_receiver_outlives_its_handle_and_destruction_during_the_dismissal_is_safe",
+        label: "long",
+    },
+    // 63 s.
+    MiriAlone {
+        dir: "cap",
+        test: "tests::stats::a_process_that_dies_under_the_cursor_neither_stops_nor_leaks_the_reading",
+        label: "long",
+    },
+    // 52 s.
+    MiriAlone {
+        dir: "cap",
+        test: "tests::audit::the_cost_of_a_teardown_is_that_of_its_units",
+        label: "long",
+    },
+    // 48 s.
+    MiriAlone {
+        dir: "cap",
+        test: "tests::fastpath::the_fast_path_waits_for_the_deadlines_left_by_the_wake_bound",
+        label: "long",
+    },
+    // 47 s.
+    MiriAlone {
+        dir: "cap",
+        test: "tests::a_dead_process_signals_its_end_notification_once_its_quota_is_back",
+        label: "long",
+    },
+    // Révocation des mémoires (0.38.0) : 20 à 240 s chacun ; ensemble dans
+    // une étape, `miri-cap` étant à 84 min sur la CI, coupée à 90.
+    MiriAlone {
+        dir: "cap",
+        test: "tests::revocable::a_kept_projection_faults_after_the_revocation_and_never_reaches_the_next_memory",
+        label: "revocable",
+    },
+    MiriAlone {
+        dir: "cap",
+        test: "tests::revocable::every_descendant_falls_even_through_a_closed_link",
+        label: "revocable",
+    },
+    MiriAlone {
+        dir: "cap",
+        test: "tests::revocable::a_long_revocation_goes_by_bounded_steps_and_nothing_new_is_born_meanwhile",
+        label: "revocable",
+    },
+    MiriAlone {
+        dir: "cap",
+        test: "tests::revocable::the_client_may_unmap_or_die_between_two_steps",
+        label: "revocable",
+    },
+    MiriAlone {
+        dir: "cap",
+        test: "tests::revocable::split_and_merged_projections_all_fall",
+        label: "revocable",
+    },
+    MiriAlone {
+        dir: "cap",
+        test: "tests::revocable::a_revocable_memory_is_mapped_only_by_who_accepts_it",
+        label: "revocable",
+    },
+    MiriAlone {
+        dir: "cap",
+        test: "tests::revocable::only_the_author_of_a_derivation_revokes_it",
+        label: "revocable",
+    },
+    MiriAlone {
+        dir: "cap",
+        test: "tests::revocable::a_second_revocation_finds_a_dead_handle",
+        label: "revocable",
+    },
+    MiriAlone {
+        dir: "cap",
+        test: "tests::revocable::the_death_of_the_author_revokes_before_it_is_announced",
+        label: "revocable",
+    },
+    MiriAlone {
+        dir: "cap",
+        test: "tests::revocable::a_derivation_or_projection_refused_for_quota_leaves_nothing",
+        label: "revocable",
+    },
+    MiriAlone {
+        dir: "cap",
+        test: "tests::revocable::random_revocations_leave_no_projection_behind",
+        label: "revocable",
+    },
 ];
 
 /// Étapes Miri : une par paquet, `miri-<dossier>` (`basalte-` ôté), chacune
@@ -301,7 +489,8 @@ pub const MIRI_ALONE: &[MiriAlone] = &[
 /// et la durée de Miri est celle du paquet le plus long. Un test de
 /// [`MIRI_ALONE`] a en plus sa propre étape, `miri-<dossier>-<label>`
 /// (`-- --exact <test>`), et l'étape du paquet l'écarte
-/// (`-- --exact --skip <test>`) : chaque test tourne une fois.
+/// (`-- --exact --skip <test>`) : chaque test tourne une fois. Des tests
+/// voisins de même étiquette partagent une étape (0.38.0).
 fn miri_steps(packages: &[String], target_dir: &Path) -> Vec<Step> {
     if packages.is_empty() {
         return vec![miri_step("miri", &[], &[], target_dir)];
@@ -326,11 +515,13 @@ fn miri_steps(packages: &[String], target_dir: &Path) -> Vec<Step> {
             &filter,
             target_dir,
         ));
-        for a in alone {
+        for group in alone.chunk_by(|a, b| a.label == b.label) {
+            let mut filter = vec!["--exact"];
+            filter.extend(group.iter().map(|a| a.test));
             steps.push(miri_step(
-                leak(format!("miri-{dir}-{}", a.label)),
+                leak(format!("miri-{dir}-{}", group[0].label)),
                 package,
-                &["--exact", a.test],
+                &filter,
                 target_dir,
             ));
         }

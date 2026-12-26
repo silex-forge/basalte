@@ -17,6 +17,7 @@ const SEND: u64 = Rights::SEND.bits() as u64;
 const RECEIVE: u64 = Rights::RECEIVE.bits() as u64;
 const DUP: u64 = Rights::DUPLICATE.bits() as u64;
 const TRANSFER: u64 = Rights::TRANSFER.bits() as u64;
+const REVOKE: u64 = Rights::REVOKE.bits() as u64;
 
 /// Machine simulée qui note les invalidations de la TLB demandées, et dans
 /// quel ordre les espaces sont retirés et les trames rendues.
@@ -7852,6 +7853,7 @@ mod orphan;
 mod pin;
 mod power;
 mod review17;
+mod revocable;
 mod revoke;
 mod smp;
 mod stats;

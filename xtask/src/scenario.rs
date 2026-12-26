@@ -2368,6 +2368,22 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
     s.name = "spawn-smp4";
     s.purpose = "comme spawn sur 4 processeurs : un enfant tué par un autre cœur pendant que le noyau écrit sa ligne, verrou rendu, ne reprend jamais";
     all.insert(at + 1, s);
+    // 0.38.0 (OB-6) : les tenants écrivent pendant la révocation, chacun
+    // sur son cœur.
+    let at = all
+        .iter()
+        .position(|s| s.name == "memory-revoke")
+        .expect("memory-revoke");
+    let mut s = on_cpus(all[at].clone(), "4");
+    s.name = "memory-revoke-smp4";
+    s.purpose = "comme memory-revoke sur 4 processeurs : les trois tenants écrivent sur d'autres cœurs au moment même de la révocation, et d'autres se voient refuser la mémoire entre deux passes";
+    s.expects.insert(
+        s.expects.len() - 3,
+        contains(
+            "revoke-probe: other cores were refused between two steps, before the call returned",
+        ),
+    );
+    all.insert(at + 1, s);
     // 0.36.0 (audit, D-4) : `quota-exhaust` avec une IOMMU.
     let at = all
         .iter()
@@ -4457,6 +4473,18 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
             )
         },
         driver_scenario(
+            "memory-revoke",
+            "mémoire partagée reprise (0.38.0, OB-6 d'Opale) : trois processus gardent leur projection d'une mémoire dérivée avec REVOKE et y écrivent sans fin ; après memory_revoke la place est réécrite et confiée à un autre, plus rien n'y est lu ni écrit par eux, chacun meurt d'une faute de page, l'autre vit jusqu'au bout ; 64 reprises de suite ; une reprise en plus de cinquante passes pendant que d'autres projettent, dérivent, copient et envoient la mémoire ; l'auteur tué, tout est repris avant l'annonce de sa fin, et il est relancé sur la même place",
+            KernelImage::MemoryRevoke,
+            &[
+                "revoke-probe: 3 processes writing through a revoked memory: nothing written after the call, each killed by a page fault",
+                "revoke-probe: 64 memories of one session revoked in a row",
+                "revoke-probe: one memory of 400 projections revoked by steps, while mapped, derived, copied and sent: all refused, nothing left",
+                "revoke-probe: author killed, its memory revoked before its end is announced; started again on the same place",
+                "revoke-probe: the holder of the memory that took the place lived on, untouched",
+            ],
+        ),
+        driver_scenario(
             "many-caps",
             "32 capacités par service (0.27.0, 8 avant) : un service en déclare seize, les retrouve dans son bloc de départ de version 3, aux poignées 2 à 17, et se sert de chacune par son propre appel (réception, journal, tables ACPI et racine des périphériques, bloc DMA, vecteur et ligne, cinq plages de ports, journal du noyau, image, écran, heure)",
             KernelImage::ManyCaps,
@@ -6179,6 +6207,8 @@ mod tests {
                 "boot-entry-give",
                 "boot-entry-data",
                 "device-window",
+                "memory-revoke",
+                "memory-revoke-smp4",
                 "many-caps",
                 "clock-page",
                 "log-rate",

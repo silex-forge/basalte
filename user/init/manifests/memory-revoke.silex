@@ -1,0 +1,13 @@
+# Scénarios `memory-revoke` et `memory-revoke-smp4` (0.38.0, demande OB-6
+# d'Opale) : `revoke-probe` lance son propre programme pour ses enfants,
+# leur confie des mémoires révocables et les reprend.
+[system]
+reserve = 16M
+
+[revoke-probe]
+source = boot:revoke-probe
+caps = [boot-entry:revoke-probe+give]
+quota = 12M
+priority = service
+restart = never
+role = check

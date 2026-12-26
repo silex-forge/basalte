@@ -11,6 +11,7 @@ fn system_call_numbers_are_the_frozen_table() {
         (2, "handle_duplicate"),
         (3, "handle_info"),
         (4, "object_destroy"),
+        (5, "memory_revoke"),
         (10, "memory_create"),
         (11, "memory_derive"),
         (12, "memory_map"),
@@ -82,7 +83,7 @@ fn system_call_numbers_are_the_frozen_table() {
     assert_eq!(Syscall::from_number(u64::MAX), None);
     // Les appels de développement restent séparés.
     let development = Syscall::ALL.iter().filter(|c| c.development_only()).count();
-    assert_eq!((Syscall::ALL.len() - development, development), (57, 2));
+    assert_eq!((Syscall::ALL.len() - development, development), (58, 2));
 }
 
 #[test]
@@ -150,12 +151,13 @@ fn rights_bits_are_the_frozen_table() {
         Rights::TRANSFER,
         Rights::MANAGE,
         Rights::DMA,
+        Rights::REVOKE,
     ];
     for (bit, right) in bits.iter().enumerate() {
         assert_eq!(right.bits(), 1 << bit);
     }
-    assert_eq!(Rights::from_bits(1 << 10), None);
-    assert_eq!(Rights::from_bits(0x3FF), Some(Rights::ALL));
+    assert_eq!(Rights::from_bits(1 << 11), None);
+    assert_eq!(Rights::from_bits(0x7FF), Some(Rights::ALL));
 }
 
 #[test]
@@ -176,7 +178,8 @@ fn each_type_accepts_only_the_rights_that_mean_something_for_it() {
                 Rights::WRITE,
                 Rights::EXECUTE,
                 Rights::MAP,
-                Rights::DMA
+                Rights::DMA,
+                Rights::REVOKE
             ])
     );
     assert_eq!(
@@ -195,7 +198,8 @@ fn each_type_accepts_only_the_rights_that_mean_something_for_it() {
         Rights::valid_for(IoPorts),
         common | Rights::READ | Rights::WRITE
     );
-    // Le créateur reçoit tout ce qui a un sens, sauf `DMA` (arène seule).
+    // Le créateur reçoit tout ce qui a un sens, sauf `DMA` (arène seule)
+    // et `REVOKE` (dérivation seule).
     for ty in [
         Process,
         Thread,
@@ -206,9 +210,10 @@ fn each_type_accepts_only_the_rights_that_mean_something_for_it() {
         IoPorts,
     ] {
         assert!(!Rights::for_creator(ty).contains(Rights::DMA));
+        assert!(!Rights::for_creator(ty).contains(Rights::REVOKE));
         assert!(Rights::for_creator(ty).is_subset_of(Rights::valid_for(ty)));
         assert_eq!(
-            Rights::for_creator(ty) | (Rights::valid_for(ty) & Rights::DMA),
+            Rights::for_creator(ty) | (Rights::valid_for(ty) & (Rights::DMA | Rights::REVOKE)),
             Rights::valid_for(ty)
         );
     }

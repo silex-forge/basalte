@@ -46,6 +46,7 @@ mod memory;
 mod message;
 mod notify;
 mod process;
+mod revocable;
 mod sys;
 mod thread;
 
@@ -297,6 +298,14 @@ pub mod layout {
     /// Drapeau d'un objet posé par le noyau dans la table de la racine
     /// (0.36.0, constat B4 de l'audit) : jamais détruit.
     pub const FLAG_INSTALLED: u64 = 1 << 57;
+    /// Drapeaux d'une `Memory` dérivée (0.38.0, `memory_revoke`) : suivie
+    /// (révocable, ou dérivée d'une suivie : elle a les champs `V_*`) ;
+    /// révocable (dérivée avec `REVOKE`, dans la liste de son auteur) ;
+    /// reprise (révocation commencée : elle et ses descendantes ne servent
+    /// plus à rien de neuf).
+    pub const FLAG_TRACKED: u64 = 1 << 58;
+    pub const FLAG_REVOCABLE: u64 = 1 << 59;
+    pub const FLAG_RECALLED: u64 = 1 << 60;
 
     // `Process` : compte, têtes du slab, table de poignées, état.
     pub const P_LIMIT: u64 = 40;
@@ -434,7 +443,10 @@ pub mod layout {
     pub const P_CREATED_PREV: u64 = P_CREATED + 8;
     pub const P_CREATED_NEXT: u64 = P_CREATED_PREV + 8;
     pub const P_KILL_CURSOR: u64 = P_CREATED_NEXT + 8;
-    pub const P_SIZE: u64 = P_KILL_CURSOR + 8;
+    /// Mémoires révocables qu'il a dérivées (0.38.0) : la première,
+    /// chaînées par `V_AUTHOR_NEXT`. Son démontage les révoque toutes.
+    pub const P_REVOCABLE: u64 = P_KILL_CURSOR + 8;
+    pub const P_SIZE: u64 = P_REVOCABLE + 8;
     const _: () = assert!(P_SIZE <= 1024, "enregistrement d'un processus");
     /// Pages de la table triée des projections : `MAX_MAPPINGS` / 512.
     pub const MAP_INDEX_PAGES: u64 = basalte_uspace::MAX_MAPPINGS / MAP_INDEX_ENTRIES;
@@ -475,6 +487,21 @@ pub mod layout {
     pub const M_BUFFERS: u64 = 120;
     pub const M_SIZE: u64 = 128;
 
+    // Suite d'une `Memory` suivie seulement (`FLAG_TRACKED`, 0.38.0) : une
+    // mémoire ordinaire garde sa taille. Parent suivi (tenu ; 0 : tête
+    // d'arbre), premier enfant, frères, première projection (chaînées par
+    // `MAP_NEXT`), voisines dans la liste de l'auteur (révocable
+    // seulement), profondeur (0 pour une tête d'arbre).
+    pub const V_PARENT: u64 = M_SIZE;
+    pub const V_CHILD: u64 = M_SIZE + 8;
+    pub const V_PREV: u64 = M_SIZE + 16;
+    pub const V_NEXT: u64 = M_SIZE + 24;
+    pub const V_MAPS: u64 = M_SIZE + 32;
+    pub const V_AUTHOR_PREV: u64 = M_SIZE + 40;
+    pub const V_AUTHOR_NEXT: u64 = M_SIZE + 48;
+    pub const V_DEPTH: u64 = M_SIZE + 56;
+    pub const M_TRACKED_SIZE: u64 = M_SIZE + 64;
+
     // Projection (enregistrement de slab, pas un objet) : pages
     // inscriptibles, adresse, payeur (même place que `OWNER`), pages,
     // `Memory` tenue, droits `READ`/`WRITE`/`EXECUTE` de la poignée qui l'a
@@ -489,6 +516,11 @@ pub mod layout {
     pub const MAP_OFFSET: u64 = 48;
     pub const MAP_ACCESS: u64 = 56;
     pub const MAP_SIZE: u64 = 64;
+    // Projection d'une mémoire suivie (0.38.0) : voisines dans la liste
+    // `V_MAPS` de sa mémoire.
+    pub const MAP_PREV: u64 = MAP_SIZE;
+    pub const MAP_NEXT: u64 = MAP_SIZE + 8;
+    pub const MAP_TRACKED_SIZE: u64 = MAP_SIZE + 16;
 
     // IoPorts : bornes incluses. Dans la racine, IO_FIRST est le port
     // de réinitialisation de la FADT, ou u64::MAX en son absence.
@@ -1346,8 +1378,19 @@ impl<M: Machine> Kernel<M> {
 
     /// Poignée `raw` de la table de `p` : `InvalidHandle` pour un indice
     /// nul, hors table, une génération périmée, une case vide, ou une
-    /// valeur dont les 32 bits du haut ne sont pas nuls.
+    /// valeur dont les 32 bits du haut ne sont pas nuls ; ou une mémoire
+    /// dont la révocation a commencé (0.38.0, [`Kernel::recalled`]).
     pub(crate) fn find(&self, p: u64, raw: u64) -> Result<Cap, Error> {
+        let cap = self.find_any(p, raw)?;
+        if cap.otype == ObjectType::Memory && self.recalled(cap.object) {
+            return Err(Error::InvalidHandle);
+        }
+        Ok(cap)
+    }
+
+    /// Comme [`Kernel::find`], mémoires en révocation comprises : pour la
+    /// révocation elle-même.
+    pub(crate) fn find_any(&self, p: u64, raw: u64) -> Result<Cap, Error> {
         let h = Handle::from_register(raw).ok_or(Error::InvalidHandle)?;
         let slot = self
             .slot_of(p, u64::from(h.index()))
@@ -1747,13 +1790,17 @@ impl<M: Machine> Kernel<M> {
 
 /// Droits `bits` demandés sur la poignée `cap` : `InvalidArgument` hors des
 /// droits du type, `AccessDenied` sans `DUPLICATE` ou au-delà des droits de
-/// `cap` (jamais une réduction silencieuse).
+/// `cap` (jamais une réduction silencieuse), ou avec `REVOKE`, qui reste à
+/// l'auteur de la dérivation (0.38.0).
 pub(crate) fn checked_rights(cap: Cap, bits: u64) -> Result<Rights, Error> {
     let rights = Rights::from_bits(bits).ok_or(Error::InvalidArgument)?;
     if !rights.is_subset_of(Rights::valid_for(cap.otype)) {
         return Err(Error::InvalidArgument);
     }
-    if !cap.rights.contains(Rights::DUPLICATE) || !rights.is_subset_of(cap.rights) {
+    if !cap.rights.contains(Rights::DUPLICATE)
+        || !rights.is_subset_of(cap.rights)
+        || rights.contains(Rights::REVOKE)
+    {
         return Err(Error::AccessDenied);
     }
     Ok(rights)

@@ -24,8 +24,8 @@
 //! Depuis 0.34.0 (caches communs devant le tas central), la sonde mesure
 //! aussi, en alternance dans la même machine, le tas de 0.29.0 à 0.33.0
 //! (`YieldHeap` : un verrou attendu par `thread_yield`, sans cache), et
-//! compare les médianes : le tas du processus ne doit être plus lent que
-//! lui ni seul (série), ni ensemble.
+//! compare les deux essai par essai : la médiane des rapports ne doit le
+//! dire plus lent ni seul (série), ni ensemble.
 #![no_std]
 #![no_main]
 
@@ -100,9 +100,12 @@ const TURNS: u64 = 400_000;
 /// avec onze, 0 sur 10, et 0 sur 30 pour 0.34.0. Sans KVM, 42 s au plus.
 const TRIES: usize = 11;
 
-/// Marge, en centièmes, sur la médiane du tas de référence : le tas du
-/// processus doit faire au plus `100 + MARGIN` centièmes de son temps,
-/// seul (série) et ensemble, dans chaque colonne. Mesuré sur des cœurs
+/// Marge, en centièmes, sur le tas de référence : la médiane des rapports
+/// pris essai par essai est d'au plus `100 + MARGIN`, seul (série) et
+/// ensemble. Jusqu'en 0.37.0, le rapport des deux médianes : quand l'hôte
+/// changeait de cadence au milieu des essais (les deux tas deux fois plus
+/// lents ensuite), elles tombaient de part et d'autre du changement, et le
+/// scénario refusait un tas plus rapide dans chaque paire. Mesuré sur des cœurs
 /// libres (seconde machine, onze mesures, quinze lancements sous KVM sur
 /// 4 processeurs et cinq dans chaque autre colonne), le rapport des
 /// médianes d'un lancement est d'au plus 1,05. Sur un hôte chargé, la
@@ -492,8 +495,19 @@ extern "C" fn basalte_main(word0: u64) -> ! {
         ref_together / 1000,
     )
     .as_bytes());
-    if serial * 100 > ref_serial * (100 + MARGIN) || together * 100 > ref_together * (100 + MARGIN)
-    {
+    // Le jugement se fait paire par paire (0.38.0) : les deux mesures d'un
+    // essai se suivent, sous la même cadence de l'hôte.
+    let mut pairs: Vec<(u64, u64)> = mine
+        .iter()
+        .zip(&reference)
+        .map(|(m, r)| (m.0 * 100 / r.0.max(1), m.1 * 100 / r.1.max(1)))
+        .collect();
+    let (alone, crowded) = (median(&mut pairs, |p| p.0), median(&mut pairs, |p| p.1));
+    say(format!(
+        "heap-scale: median of the {TRIES} ratios to the thread_yield heap: serial {alone} hundredths, together {crowded} hundredths\n"
+    )
+    .as_bytes());
+    if alone.max(crowded) > 100 + MARGIN {
         fail(&format!(
             "slower than the thread_yield heap by more than {MARGIN} %"
         ));

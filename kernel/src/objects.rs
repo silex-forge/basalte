@@ -297,7 +297,9 @@ impl Machine for KernelMachine {
 // Tailles visées des objets (plan du jalon 1.4) : chacun tient dans sa
 // classe de slab ; une projection tient dans la plus petite.
 const _: () = {
-    use basalte_cap::layout::{E_SIZE, I_SIZE, M_SIZE, MAP_SIZE, P_SIZE};
+    use basalte_cap::layout::{
+        E_SIZE, I_SIZE, M_SIZE, M_TRACKED_SIZE, MAP_SIZE, MAP_TRACKED_SIZE, P_SIZE,
+    };
     // 0.32.0 : 512 octets ne suffisaient plus (liste de tous les
     // processus, nom, poignées pour `stats_read`) ; la classe suivante.
     assert!(P_SIZE <= 1024);
@@ -305,6 +307,8 @@ const _: () = {
     assert!(E_SIZE <= 128);
     assert!(I_SIZE <= 64);
     assert!(MAP_SIZE <= 64);
+    // Mémoires révocables et leurs projections (0.38.0).
+    assert!(M_TRACKED_SIZE <= 256 && MAP_TRACKED_SIZE <= 128);
 };
 
 /// Une plage que la racine des périphériques doit refuser, nommée par sa

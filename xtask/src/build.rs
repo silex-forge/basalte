@@ -782,6 +782,15 @@ impl KernelImage {
                 ),
                 false,
             ),
+            Self::MemoryRevoke => service_image(
+                &[("basalte-drivers", "revoke-probe", "revoke-probe")],
+                &[],
+                (
+                    "memory-revoke",
+                    include_str!("../../user/init/manifests/memory-revoke.silex"),
+                ),
+                false,
+            ),
             Self::BootEntryGive => {
                 let mut built = vec![("init", build_init(false)?)];
                 built.extend(build_programs(
@@ -1134,6 +1143,9 @@ pub enum KernelImage {
     BootEntryData,
     /// `init` et `device-window` (scénario du même nom, 0.37.0).
     DeviceWindow,
+    /// `init` et `revoke-probe`, qui se relance pour ses enfants (scénarios
+    /// `memory-revoke` et `memory-revoke-smp4`, 0.38.0).
+    MemoryRevoke,
     /// `init`, le lanceur `spawner` et son enfant `spawned` (scénario
     /// `spawn`, 0.12.0).
     Spawn,

@@ -117,7 +117,9 @@ impl<M: Machine> Kernel<M> {
     /// Un objet que le noyau a posé au démarrage (racines, heure, arrêt)
     /// est refusé (`AccessDenied`, 0.36.0) : `MANAGE` y est le droit de
     /// s'en servir, et sa destruction en priverait tous les autres
-    /// jusqu'au redémarrage.
+    /// jusqu'au redémarrage. Une mémoire révocable, ou dérivée d'une telle,
+    /// l'est aussi (0.38.0) : celui à qui elle est confiée viderait la
+    /// poignée avec laquelle son auteur la reprend.
     ///
     /// [`DESTROY_STEP`]: crate::DESTROY_STEP
     pub fn sys_object_destroy(&mut self, caller: &ProcessRef, h: u64) -> Result<(), Error> {
@@ -125,7 +127,9 @@ impl<M: Machine> Kernel<M> {
         self.drain();
         let caller = self.live(caller)?;
         let cap = self.find(caller, h)?;
-        if !cap.rights.contains(Rights::MANAGE) || self.flags(cap.object) & FLAG_INSTALLED != 0 {
+        if !cap.rights.contains(Rights::MANAGE)
+            || self.flags(cap.object) & (FLAG_INSTALLED | FLAG_TRACKED) != 0
+        {
             return Err(Error::AccessDenied);
         }
         self.revoke(cap.object);

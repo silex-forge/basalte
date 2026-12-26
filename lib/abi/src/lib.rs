@@ -165,6 +165,7 @@ syscalls! {
     HandleDuplicate = 2, "handle_duplicate", false;
     HandleInfo = 3, "handle_info", false;
     ObjectDestroy = 4, "object_destroy", false;
+    MemoryRevoke = 5, "memory_revoke", false;
     MemoryCreate = 10, "memory_create", false;
     MemoryDerive = 11, "memory_derive", false;
     MemoryMap = 12, "memory_map", false;
@@ -268,7 +269,7 @@ impl ObjectType {
     }
 }
 
-/// Ensemble de droits portés par une poignée (`u16`, bits 0 à 9).
+/// Ensemble de droits portés par une poignée (`u16`, bits 0 à 10).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub struct Rights(u16);
 
@@ -284,8 +285,13 @@ impl Rights {
     pub const TRANSFER: Self = Self(1 << 7);
     pub const MANAGE: Self = Self(1 << 8);
     pub const DMA: Self = Self(1 << 9);
-    /// Les dix droits.
-    pub const ALL: Self = Self(0x3FF);
+    /// Reprendre une mémoire dérivée (0.38.0, `memory_revoke`) : demandé
+    /// à `memory_derive` par son auteur, quels que soient les droits de la
+    /// source (il ne porte que sur ce qu'il vient de dériver) ; jamais
+    /// copié, donné ni envoyé (`AccessDenied`).
+    pub const REVOKE: Self = Self(1 << 10);
+    /// Les onze droits.
+    pub const ALL: Self = Self(0x7FF);
     /// Droits de la poignée d'indice 1 de chaque processus (lui-même) :
     /// son état et ses propres projections, rien qui se donne.
     pub const SELF_PROCESS: Self = Self(Self::READ.0 | Self::MAP.0);
@@ -299,7 +305,7 @@ impl Rights {
     }
 
     /// Droits de valeur brute `bits` ; `None` si un bit au-delà du
-    /// dixième est levé.
+    /// onzième est levé.
     pub const fn from_bits(bits: u64) -> Option<Self> {
         if bits & !(Self::ALL.0 as u64) != 0 {
             None
@@ -338,7 +344,12 @@ impl Rights {
                     ObjectType::Process => Self::READ.0 | Self::MAP.0,
                     ObjectType::Thread => Self::READ.0,
                     ObjectType::Memory => {
-                        Self::READ.0 | Self::WRITE.0 | Self::EXECUTE.0 | Self::MAP.0 | Self::DMA.0
+                        Self::READ.0
+                            | Self::WRITE.0
+                            | Self::EXECUTE.0
+                            | Self::MAP.0
+                            | Self::DMA.0
+                            | Self::REVOKE.0
                     }
                     ObjectType::Endpoint | ObjectType::Notification => {
                         Self::SEND.0 | Self::RECEIVE.0
@@ -354,9 +365,10 @@ impl Rights {
     }
 
     /// Droits que reçoit le créateur d'un objet de type `ty` : tous ceux
-    /// du type, sauf `DMA`, qui n'existe que sur l'arène et ses dérivées.
+    /// du type, sauf `DMA`, qui n'existe que sur l'arène et ses dérivées,
+    /// et `REVOKE`, qui ne vient que de `memory_derive`.
     pub const fn for_creator(ty: ObjectType) -> Self {
-        Self(Self::valid_for(ty).0 & !Self::DMA.0)
+        Self(Self::valid_for(ty).0 & !(Self::DMA.0 | Self::REVOKE.0))
     }
 }
 
@@ -526,6 +538,14 @@ pub const MAX_LAZY_MAP_PAGES: u64 = 512 * 512;
 pub const ACCESS_READ: u64 = 1;
 pub const ACCESS_WRITE: u64 = 2;
 pub const ACCESS_EXECUTE: u64 = 4;
+/// Drapeau de `memory_map` (0.38.0) : celui qui projette accepte que la
+/// mémoire lui soit reprise (`memory_revoke`, ou la mort de son auteur) ;
+/// tout accès ensuite est une faute de page. Exigé pour projeter une
+/// mémoire révocable (dérivée avec [`Rights::REVOKE`], ou dérivée d'une
+/// telle), `AccessDenied` sinon : un serveur qui projette ce que ses
+/// clients lui envoient n'en meurt jamais sans l'avoir voulu. Sans effet
+/// sur une autre mémoire ; refusé à `memory_protect`.
+pub const ACCESS_REVOCABLE: u64 = 8;
 
 /// Mode de cache de `memory_derive`. Il se choisit en dérivant de la racine
 /// des périphériques : `UC` ([`CACHE_UNCACHED`]) ou `WC`

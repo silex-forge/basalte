@@ -9,8 +9,8 @@
 //! (N9).
 
 use basalte_abi::{
-    ACCESS_EXECUTE, ACCESS_WRITE, MAX_LAZY_MAP_PAGES, MAX_MAP_PAGES, ObjectType, Rights, USER_END,
-    USER_START,
+    ACCESS_EXECUTE, ACCESS_REVOCABLE, ACCESS_WRITE, MAX_LAZY_MAP_PAGES, MAX_MAP_PAGES, ObjectType,
+    Rights, USER_END, USER_START,
 };
 use basalte_memobj::{
     self as memobj, Cache, Kind, PTE_TABLE, cache_of, check_access, frame_of, pte,
@@ -220,12 +220,13 @@ impl<M: Machine> Kernel<M> {
             return Ok(());
         }
         let head = (at - start) / PAGE;
-        let tail = self.new_record(p, MAP_SIZE)?;
+        let mem = self.r(rec + MAP_MEM);
+        let tail = self.new_record(p, self.map_record_size(mem))?;
         if let Err(e) = self.map_insert(p, i, tail) {
             self.free_record(tail);
             return Err(e);
         }
-        let (mem, access) = (self.r(rec + MAP_MEM), self.r(rec + MAP_ACCESS));
+        let access = self.r(rec + MAP_ACCESS);
         self.w(tail + MAP_START, at);
         self.w(tail + MAP_PAGES, pages - head);
         self.w(tail + MAP_MEM, mem);
@@ -233,6 +234,7 @@ impl<M: Machine> Kernel<M> {
         self.w(tail + MAP_OFFSET, self.r(rec + MAP_OFFSET) + head);
         self.w(tail + MAP_ACCESS, access);
         self.hold(mem);
+        self.track_mapping(mem, tail);
         self.w(rec + MAP_PAGES, head);
         if access & ACCESS_WRITE != 0 {
             self.set_writable_pages(rec, head);
@@ -284,6 +286,10 @@ impl<M: Machine> Kernel<M> {
         }
         let allowed = self.r(rec + MAP_ACCESS);
         let mem = self.r(rec + MAP_MEM);
+        if self.recalled(mem) {
+            // En cours de révocation (0.38.0) : rien de neuf n'y naît.
+            return Err(Error::BadAddress);
+        }
         if access & !allowed != 0 || !matches!(self.mem_kind(mem), Kind::Anonymous | Kind::Window) {
             return Err(Error::AccessDenied);
         }
@@ -475,7 +481,9 @@ impl<M: Machine> Kernel<M> {
     /// sont présents dès le retour, au plus `MAX_MAP_PAGES` pages par appel
     /// (`InvalidArgument` au-delà). Sans quota pour les tables, rien n'est
     /// projeté ni gardé ; une projection paresseuse est alors refusée avant
-    /// d'en prendre une seule.
+    /// d'en prendre une seule. Une mémoire qu'on peut reprendre (0.38.0,
+    /// `memory_revoke`) exige `ACCESS_REVOCABLE` dans `accès`
+    /// (`AccessDenied` sinon) : qui projette sait qu'il peut fauter.
     #[allow(clippy::too_many_arguments)]
     pub fn sys_memory_map(
         &mut self,
@@ -497,11 +505,16 @@ impl<M: Machine> Kernel<M> {
         }
         let p = self.alive(pc.object)?;
         let mc = self.find_as(caller, mem, ObjectType::Memory, Rights::MAP)?;
+        let accepts = access & ACCESS_REVOCABLE != 0;
+        let access = access & !ACCESS_REVOCABLE;
         check_access(access)?;
         if !rights_of_access(access).is_subset_of(mc.rights) {
             return Err(Error::AccessDenied);
         }
         let mem = mc.object;
+        if self.tracked(mem) && !accepts {
+            return Err(Error::AccessDenied);
+        }
         if mem == self.arena {
             // La racine de l'arène autorise et se dérive ; projetée, elle
             // montrerait les tampons de tous les pilotes (0.36.0).
@@ -535,7 +548,7 @@ impl<M: Machine> Kernel<M> {
         if access & ACCESS_EXECUTE != 0 {
             self.seal(mem, &mut { crate::memory::SEAL_STEP })?;
         }
-        let rec = self.new_record(p, MAP_SIZE)?;
+        let rec = self.new_record(p, self.map_record_size(mem))?;
         let at = self.map_lower_bound(p, va);
         if let Err(e) = self.map_insert(p, at, rec) {
             self.free_record(rec);
@@ -579,6 +592,7 @@ impl<M: Machine> Kernel<M> {
         self.w(rec + MAP_OFFSET, offset);
         self.w(rec + MAP_ACCESS, access);
         self.hold(mem);
+        self.track_mapping(mem, rec);
         if access & ACCESS_WRITE != 0 {
             self.set_writable_pages(rec, pages);
         }
@@ -617,6 +631,16 @@ impl<M: Machine> Kernel<M> {
         // atteigne `end` ou s'arrête avant.
         self.may_cut(caller, proc, p, va, va)?;
         self.split_at(p, va)?;
+        let stop = self.unmap_range(p, va, end);
+        self.drain();
+        Ok((stop - va) / PAGE)
+    }
+
+    /// Retire les projections de `p` dans `[va, end)`, dont aucune ne
+    /// commence avant `va` et ne le dépasse ; travail borné
+    /// ([`Kernel::walk`]) : rend l'adresse où il s'arrête, celle qui
+    /// déborde raccourcie. Sert `memory_unmap` et `memory_revoke`.
+    pub(crate) fn unmap_range(&mut self, p: u64, va: u64, end: u64) -> u64 {
         let lo = self.map_lower_bound(p, va);
         let root = self.r(p + P_ASPACE);
         let stop = self.walk(
@@ -645,8 +669,7 @@ impl<M: Machine> Kernel<M> {
             self.drop_mapping(self.map_at(p, i));
         }
         self.map_remove(p, lo, cut);
-        self.drain();
-        Ok((stop - va) / PAGE)
+        stop
     }
 
     /// La projection `rec` commence désormais à `at` (dans sa plage) : ses
@@ -695,7 +718,10 @@ impl<M: Machine> Kernel<M> {
             let (s, e) = (self.r(rec + MAP_START), self.map_end(rec));
             let allowed = Rights::from_bits(self.r(rec + MAP_ALLOWED)).unwrap_or(Rights::NONE);
             let mem = self.r(rec + MAP_MEM);
-            if !wanted.is_subset_of(allowed) || access & ACCESS_WRITE != 0 && !self.writable(mem) {
+            if !wanted.is_subset_of(allowed)
+                || access & ACCESS_WRITE != 0 && !self.writable(mem)
+                || self.recalled(mem)
+            {
                 return Err(Error::AccessDenied);
             }
             self.executable(mem, access, allowed)?;
@@ -822,6 +848,7 @@ impl<M: Machine> Kernel<M> {
     pub(crate) fn drop_mapping(&mut self, rec: u64) {
         let mem = self.r(rec + MAP_MEM);
         self.set_writable_pages(rec, 0);
+        self.untrack_mapping(mem, rec);
         self.free_record(rec);
         self.release(mem);
     }

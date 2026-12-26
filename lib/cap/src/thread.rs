@@ -215,6 +215,10 @@ impl<M: Machine> Kernel<M> {
     fn message_memory(&mut self, caller: u64, h: u64) -> Result<u64, Error> {
         let wanted = Rights::READ | Rights::WRITE | Rights::MAP;
         let mem = self.find_as(caller, h, ObjectType::Memory, wanted)?.object;
+        if self.tracked(mem) {
+            // Le noyau y écrirait après la révocation (0.38.0).
+            return Err(Error::AccessDenied);
+        }
         if !matches!(self.mem_kind(mem), Kind::Anonymous | Kind::Window) || !self.writable(mem) {
             return Err(Error::InvalidArgument);
         }

@@ -136,7 +136,8 @@ impl<M: Machine> Kernel<M> {
     /// sauf depuis la racine des périphériques, qui ne se projette pas
     /// elle-même et donne à ses dérivées les droits demandés parmi
     /// [`DEVICE_RIGHTS`] ; mode de cache choisi depuis la racine, hérité
-    /// ensuite (`cache_for`) ;
+    /// ensuite (`cache_for`) ; `REVOKE` en plus de tout cela, si l'auteur
+    /// le demande : la dérivée est révocable (0.38.0, `memory_revoke`) ;
     /// plage de périphérique qui touche une exclusion : `AccessDenied`.
     pub fn sys_memory_derive(
         &mut self,
@@ -160,31 +161,44 @@ impl<M: Machine> Kernel<M> {
             // épingle non plus.
             return Err(Error::InvalidArgument);
         }
-        let rights = if kind == Kind::DeviceRoot {
+        // `REVOKE` ne vient pas de la source : il ne porte que sur ce que
+        // cet appel crée, et ne donne rien sur elle (0.38.0).
+        let revoker = u64::from(Rights::REVOKE.bits());
+        let (revocable, rights) = (rights & revoker != 0, rights & !revoker);
+        let mut rights = if kind == Kind::DeviceRoot {
             device_root_rights(cap.rights, rights)?
         } else {
             checked_rights(cap, rights)?
         };
+        if revocable {
+            rights = rights | Rights::REVOKE;
+        }
         memobj::sub_range(self.r(src + M_PAGES), offset, pages)?;
         let inherited = Cache::from_u64(self.r(src + M_CACHE)).unwrap_or(Cache::Uncached);
         let cache = memobj::cache_for(kind, inherited, cache)?;
-        let (new_kind, base, held) = match kind {
-            Kind::Anonymous => (Kind::Window, src, Some(src)),
-            Kind::Window => {
-                let root = self.r(src + M_BASE);
-                let total = self.r(src + M_OFFSET) + offset;
-                return self.new_window(caller, root, total, pages, rights);
-            }
+        if matches!(kind, Kind::Anonymous | Kind::Window) {
+            // Fenêtre de `pages` pages sur la mémoire anonyme, qu'elle garde
+            // en vie ; celle d'une fenêtre porte sur la même source.
+            let (root, first) = match kind {
+                Kind::Window => (self.r(src + M_BASE), self.r(src + M_OFFSET)),
+                _ => (src, 0),
+            };
+            let obj = self.new_derived(caller, src, Kind::Window, revocable)?;
+            self.w(obj + M_PAGES, pages);
+            self.w(obj + M_BASE, root);
+            self.w(obj + M_OFFSET, first + offset);
+            self.w(obj + M_CACHE, Cache::WriteBack as u64);
+            self.hold(root);
+            return self.insert_new(caller, obj, rights);
+        }
+        let (new_kind, base) = match kind {
             Kind::Device | Kind::DeviceRoot => {
                 let start = self.device_range(self.r(src + M_BASE) + offset * PAGE, pages)?;
-                (Kind::Device, start, None)
+                (Kind::Device, start)
             }
-            Kind::Arena | Kind::ReadOnlyRam => (kind, self.r(src + M_BASE) + offset * PAGE, None),
-            Kind::Pinned | Kind::Lent => return Err(Error::InvalidArgument),
+            Kind::Arena | Kind::ReadOnlyRam => (kind, self.r(src + M_BASE) + offset * PAGE),
+            _ => return Err(Error::InvalidArgument),
         };
-        if let Some(src) = held {
-            return self.new_window(caller, src, offset, pages, rights);
-        }
         let from_arena = (kind == Kind::Arena).then(|| self.arena_pages(base, pages));
         if let Some(range) = from_arena.clone() {
             let most = self.arena_users[range].iter().max().copied().unwrap_or(0);
@@ -195,7 +209,7 @@ impl<M: Machine> Kernel<M> {
                 return Err(Error::Exhausted);
             }
         }
-        let obj = self.new_object(caller, M_SIZE, ObjectType::Memory, new_kind as u64)?;
+        let obj = self.new_derived(caller, src, new_kind, revocable)?;
         self.w(obj + M_PAGES, pages);
         self.w(obj + M_BASE, base);
         self.w(obj + M_CACHE, cache as u64);
@@ -220,25 +234,6 @@ impl<M: Machine> Kernel<M> {
     fn arena_pages(&self, base: u64, pages: u64) -> core::ops::Range<usize> {
         let first = ((base - self.r(self.arena + M_BASE)) / PAGE) as usize;
         first..first + pages as usize
-    }
-
-    /// Fenêtre de `pages` pages à partir de la page `offset` de la mémoire
-    /// anonyme `src`, qu'elle garde en vie.
-    fn new_window(
-        &mut self,
-        caller: u64,
-        src: u64,
-        offset: u64,
-        pages: u64,
-        rights: Rights,
-    ) -> Result<u64, Error> {
-        let obj = self.new_object(caller, M_SIZE, ObjectType::Memory, Kind::Window as u64)?;
-        self.w(obj + M_PAGES, pages);
-        self.w(obj + M_BASE, src);
-        self.w(obj + M_OFFSET, offset);
-        self.w(obj + M_CACHE, Cache::WriteBack as u64);
-        self.hold(src);
-        self.insert_new(caller, obj, rights)
     }
 
     /// Poignée de droits `rights` vers l'objet neuf `obj` ; sans place dans
@@ -442,7 +437,9 @@ impl<M: Machine> Kernel<M> {
     /// que le processus le voie, 0.36.0) et tenues tant que l'épingle
     /// vit, même si la source est fermée ou détruite. Droits : `READ`,
     /// `DMA`, et `WRITE` si la poignée source l'avait ; ni projection, ni
-    /// dérivée, ni transfert. L'objet est payé par l'appelant.
+    /// dérivée, ni transfert. L'objet est payé par l'appelant. Une source
+    /// qu'on peut reprendre est refusée (`AccessDenied`, 0.38.0) : le
+    /// périphérique y écrirait après la révocation.
     pub fn sys_memory_pin(
         &mut self,
         caller: &ProcessRef,
@@ -456,6 +453,9 @@ impl<M: Machine> Kernel<M> {
         }
         let cap = self.find_as(caller, source, ObjectType::Memory, Rights::READ)?;
         let src = self.usable(cap)?.object;
+        if self.tracked(src) {
+            return Err(Error::AccessDenied);
+        }
         let pages = self.r(src + M_PAGES);
         let (root, offset) = match self.mem_kind(src) {
             Kind::Anonymous => (src, 0),
@@ -657,6 +657,9 @@ impl<M: Machine> Kernel<M> {
     /// fenêtre est relâchée. Aucune projection ne reste : elles tiennent
     /// l'objet.
     pub(crate) fn end_memory(&mut self, obj: u64) {
+        if self.tracked(obj) {
+            self.untrack(obj);
+        }
         match self.mem_kind(obj) {
             Kind::Anonymous => {
                 let owner = self.r(obj + OWNER);
@@ -806,7 +809,9 @@ impl<M: Machine> Kernel<M> {
         self.w(obj + M_CACHE, Cache::WriteBack as u64);
         self.hold(obj);
         self.arena = obj;
-        let rights = Rights::valid_for(ObjectType::Memory).without(Rights::EXECUTE);
+        let rights = Rights::valid_for(ObjectType::Memory)
+            .without(Rights::EXECUTE)
+            .without(Rights::REVOKE);
         let placed = self.insert_at(
             root,
             u64::from(INIT_DMA_ARENA),

@@ -13,8 +13,9 @@
 //! file ou de son attente et fini, une case de la table de poignées
 //! examinée, une page de la table rendue, une projection retirée, une
 //! entrée d'une table de pages examinée (et sa table rendue), un enfant
-//! rattaché (et tué, pour un superviseur ou un `process_kill`). Étapes,
-//! dans l'ordre : enfants, fils, poignées, pages de la table, projections,
+//! rattaché (et tué, pour un superviseur ou un `process_kill`), un morceau
+//! d'une mémoire révocable repris (0.38.0). Étapes, dans l'ordre : enfants,
+//! fils, mémoires révocables, poignées, pages de la table, projections,
 //! tables de pages. Les enfants d'abord : la descente de `process_kill`
 //! dans le sous-arbre se fait ainsi au rythme du démontage, sans attendre
 //! la fin de celui du parent.
@@ -95,11 +96,12 @@ enum Unit {
 // Étapes du démontage (`P_REAP_PHASE`).
 const PHASE_CHILDREN: u64 = 0;
 pub(crate) const PHASE_THREADS: u64 = 1;
-const PHASE_HANDLES: u64 = 2;
-const PHASE_DIR: u64 = 3;
-const PHASE_MAPS: u64 = 4;
-const PHASE_TABLES: u64 = 5;
-pub(crate) const PHASE_DONE: u64 = 6;
+const PHASE_REVOCABLE: u64 = 2;
+const PHASE_HANDLES: u64 = 3;
+const PHASE_DIR: u64 = 4;
+const PHASE_MAPS: u64 = 5;
+const PHASE_TABLES: u64 = 6;
+pub(crate) const PHASE_DONE: u64 = 7;
 
 /// Entrées par table de pages.
 const ENTRIES: u64 = 512;
@@ -533,6 +535,8 @@ impl<M: Machine> Kernel<M> {
             let (phase, next) = match self.r(p + P_REAP_PHASE) {
                 PHASE_CHILDREN => self.reap_child(p),
                 PHASE_THREADS => self.reap_thread(p, cursor),
+                PHASE_REVOCABLE if self.reap_revocable(p) => (PHASE_HANDLES, 1),
+                PHASE_REVOCABLE => (PHASE_REVOCABLE, 0),
                 PHASE_HANDLES => self.reap_handle(p, cursor),
                 PHASE_DIR => self.reap_dir(p, cursor),
                 PHASE_MAPS => self.reap_mapping(p),
@@ -562,7 +566,7 @@ impl<M: Machine> Kernel<M> {
                 self.machine.retire_space(space);
             }
             self.futex_release(p);
-            return (PHASE_HANDLES, 1);
+            return (PHASE_REVOCABLE, 0);
         }
         let next = self.r(t + T_PROC_NEXT);
         // Les poignées d'abord : le fil reste tenu par sa file, son attente

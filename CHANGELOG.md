@@ -6,6 +6,47 @@
 > variables `SILEX_*` et l'archive `silex-<version>-esp.tar.gz`, devenues
 > `basalte-*`, `BASALTE_*` et `basalte-<version>-esp.tar.gz`.
 
+## 0.38.0 — 2026-12-26 · « Prêter, puis reprendre »
+
+**Sujet sensible (droits, démontage, TLB) : à relire avant publication.**
+Demande OB-6 d'Opale : un client qui gardait la projection d'une mémoire
+partagée lisait ensuite celle qui avait pris sa place.
+
+- **`memory_revoke` (appel 5)** : au retour, plus aucun cœur ne lit ni
+  n'écrit par une projection de cette mémoire ou d'une de ses dérivées, et
+  toutes leurs poignées sont mortes. Un accès ultérieur est une faute de
+  page de celui qui le fait. L'appel avance par passes bornées, que le
+  noyau refait lui-même.
+- **Les périphériques ne sont pas arrêtés**, avec ou sans IOMMU, s'ils
+  atteignent la place par un attachement ou une épingle de la source.
+  Avant de la réemployer, le pilote la retire des tables de la carte ou
+  arrête celle-ci, après la révocation, et attend sa confirmation.
+- **Droit `REVOKE` (bit 10)** : se demande à `memory_derive`, ne porte que
+  sur la mémoire dérivée, ne se copie, ne se confie ni ne s'envoie.
+- **Mort de l'auteur** : ce qu'il a dérivé avec `REVOKE` est repris avant
+  que sa fin ne soit annoncée (`PROCESS_DEAD`, notification de fin du
+  processus). `PeerClosed` et les fins de fil viennent avant la reprise :
+  ne pas relancer dessus. Une mémoire dérivée sans ce droit reste à
+  ceux qui la tiennent, comme avant.
+- **`ACCESS_REVOCABLE` (accès 8)** : `memory_map` l'exige pour une mémoire
+  révocable ou dérivée d'une telle (`AccessDenied` sinon). Un serveur ne
+  meurt donc pas du tampon d'un client sans l'avoir accepté.
+- Une telle mémoire ne sert ni de tampon de messages ni de source à
+  `memory_pin`, et `object_destroy` la refuse ; huit dérivations de suite au
+  plus (`Exhausted`).
+- Les mémoires ordinaires gardent leur taille et leur comportement.
+  `ABI_REVISION` reste à 2 : rien n'a changé de sens.
+- Scénarios `memory-revoke` et `memory-revoke-smp4`, 134 en tout.
+- **`heap-scale` juge essai par essai.** Il comparait deux médianes : quand
+  l'hôte changeait de cadence au milieu des essais, elles tombaient de part
+  et d'autre, et le scénario refusait un tas plus rapide dans presque
+  chaque paire. Il prend la médiane des rapports. Le tas ne change pas.
+- CI : `miri-cap` prenait 84 minutes pour une coupure à 90. Ses 21 essais
+  les plus longs passent dans `miri-cap-long`, ceux de la révocation dans
+  `miri-cap-revocable` ; aucun essai n'est retiré.
+- Conception, invariants et courses :
+  `docs/design/2026-12-26-revocation-des-projections.md`.
+
 ## 0.37.0 — 2026-12-25 · « À qui est chaque page »
 
 - **Rupture d'ABI : `ABI_REVISION` passe à 2.** Un nombre change de sens :

@@ -925,6 +925,15 @@ fn syscall(f: &mut TrapFrame) -> ! {
             }
             done => done,
         },
+        // Par pas aussi (0.38.0) : au retour vers le processus, tout est
+        // défait et chaque cœur a vidé sa TLB (garde du verrou).
+        Some(Syscall::MemoryRevoke) => match k.sys_memory_revoke(&caller, f.rdi) {
+            Err(Error::WouldBlock) => {
+                again = true;
+                Ok(0)
+            }
+            done => done.map(|()| 0),
+        },
         Some(Syscall::MemoryPinPage) => k.sys_memory_pin_page(&caller, f.rdi, f.rsi),
         Some(Syscall::EndpointCreate) => k.sys_endpoint_create(&caller),
         Some(Syscall::IoPortsDerive) => k.sys_ioports_derive(&caller, f.rdi, f.rsi, f.rdx),

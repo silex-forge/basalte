@@ -22,7 +22,7 @@ bureau, réseau) sont décrites dans le dépôt Silex, `docs/design/`. Le
 système démarré reste nommé Silex : menu de démarrage, dossier `\silex\`
 de la partition EFI, bannière du noyau sur le port série.
 
-**État : 0.37.0 — supervision, premiers pilotes, fils sur tous les cœurs, image partagée en lecture seule, DMA confiné par l'IOMMU, blocs DMA à la demande, heure murale réglable, interruptions remappées, pages épinglées, zones de l'affichage dérivables.** Le noyau démarre sous UEFI,
+**État : 0.38.0 — supervision, premiers pilotes, fils sur tous les cœurs, image partagée en lecture seule, DMA confiné par l'IOMMU, blocs DMA à la demande, heure murale réglable, interruptions remappées, pages épinglées, zones de l'affichage dérivables, mémoire partagée révocable.** Le noyau démarre sous UEFI,
 isole les processus, borne leurs ressources et livre messages, capacités
 et interruptions. Le premier processus, `init`, lit un manifeste compilé,
 lance les services et les surveille. Un service peut tomber puis repartir
@@ -261,6 +261,14 @@ la limite demeure.
   depuis 0.12.0, `basalte-bootimg` depuis 0.13.0) ; sous elle, `basalte-sys` ne
   définit ni `_start` ni gestionnaire de panique. `cargo xtask std-dep`
   les construit comme le fait `std` (Pyrite, la `std` de Silex).
+- **Mémoire partagée révocable** (0.38.0) : qui dérive une mémoire avec
+  le droit `REVOKE` la reprend par `memory_revoke` à tous ceux à qui il l'a
+  confiée ; au retour, plus aucun cœur n'y lit ni n'y écrit. Un
+  périphérique attaché à la source, lui, n'est pas arrêté (ordre à suivre
+  dans la conception). La mort de celui qui a dérivé la reprend de même,
+  avant que sa fin ne soit annoncée. Qui la projette l'accepte
+  (`ACCESS_REVOCABLE`). Conception :
+  `docs/design/2026-12-26-revocation-des-projections.md`.
 - **Lancer depuis un processus** (0.12.0) : `basalte_sys::spawn`
   (fonctionnalité `spawn`) est le chargeur d'`init` rendu commun ; tout
   processus lance un programme sur son propre quota, ne lui donne que les
@@ -431,7 +439,7 @@ la limite demeure.
   processeurs, KVM et sans), et sous KVM 4 processeurs font le travail en
   0,36 du temps d'un seul ; `heap-scale` mesure en alternance ce tas et
   celui de la dernière version publiée (0.33.0), onze fois chacun,
-  exécuté seul, et compare leurs médianes.
+  exécuté seul, et juge la médiane des rapports pris essai par essai.
   **Limite** : 192 Kio par cache découpés en petits blocs ne reviennent
   jamais au stock de pages, 12 Mio au pire ; un fil seul remplit au moins
   un cache par tranche de 16 Kio de pile qu'il traverse, plus les sondes
@@ -497,7 +505,7 @@ la limite demeure.
 - **Vérification automatique** : `cargo xtask check` enchaîne formatage,
   clippy, tests sur l'hôte, vérification du manuel, construction des
   crates de l'exécution comme dépendances de `std`, Miri et
-  132 scénarios QEMU qui démarrent réellement le noyau et lisent sa sortie
+  134 scénarios QEMU qui démarrent réellement le noyau et lisent sa sortie
   série ; quelques-uns capturent aussi l'écran et le relisent avec la
   police du noyau. Le chargeur Galet est épinglé par `galet.rev` (0.4.6).
 - **Tampon d'écran en mémoire réservée** (0.7.12) : sur du matériel
@@ -581,7 +589,7 @@ boot: mapping memory
 boot: memory map: 119 entries, 6 RAM ranges (limit 256)
 boot: measuring the clock
 boot: leaving the firmware, starting the kernel
-silex 0.37.0
+silex 0.38.0
 kernel: development (debug system calls present)
 start: handoff marks: 7 of 7 visible
 screen: 1280x800, 106 columns by 50 rows, kernel lines until a service maps it (buffer at 0x80000000)

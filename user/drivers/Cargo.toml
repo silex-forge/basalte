@@ -167,6 +167,12 @@ test = false
 bench = false
 
 [[bin]]
+name = "revoke-probe"
+path = "src/revoke_probe.rs"
+test = false
+bench = false
+
+[[bin]]
 name = "device-window"
 path = "src/device_window.rs"
 test = false

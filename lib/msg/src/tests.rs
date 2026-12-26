@@ -319,7 +319,7 @@ fn every_failed_transfer_leaves_both_tables_identical() {
             Error::AccessDenied,
             (8, 8),
         ),
-        (out(&[1, 2], &[0, 0x400]), 2, Error::InvalidArgument, (8, 8)),
+        (out(&[1, 2], &[0, 0x800]), 2, Error::InvalidArgument, (8, 8)),
         (out(&[1, 5], &[]), 2, Error::BadState, (8, 8)),
         (out(&[1, 2, 3], &[]), 3, Error::TableFull, (2, 8)),
     ];

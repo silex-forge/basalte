@@ -303,7 +303,9 @@ pub fn reduced(rights: Rights, mask: u16) -> Result<Rights, Error> {
 /// rien) : chaque poignée trouvée par `find` (erreur rendue telle quelle :
 /// `InvalidHandle`, ou `BadState` pour un processus jamais démarré), aucune
 /// deux fois (`InvalidArgument`), chacune portant `TRANSFER`
-/// (`AccessDenied`), son masque ne lui ajoutant aucun droit ; puis `room`
+/// (`AccessDenied`), son masque ne lui ajoutant aucun droit et ne laissant
+/// jamais `REVOKE` (`AccessDenied`, 0.38.0 : il reste à l'auteur de la
+/// dérivation) ; puis `room`
 /// vérifie la place et le quota chez le receveur pour `count` poignées
 /// (`TableFull`, `QuotaExceeded`). Rien n'est changé ici : le noyau
 /// n'applique le plan qu'une fois tout vérifié.
@@ -323,10 +325,11 @@ pub fn plan_transfer(
         if !source.rights.contains(Rights::TRANSFER) {
             return Err(Error::AccessDenied);
         }
-        plan.moves[i] = Move {
-            handle,
-            rights: reduced(source.rights, out.masks[i])?,
-        };
+        let rights = reduced(source.rights, out.masks[i])?;
+        if rights.contains(Rights::REVOKE) {
+            return Err(Error::AccessDenied);
+        }
+        plan.moves[i] = Move { handle, rights };
         plan.count = i + 1;
     }
     if plan.count > 0 {
