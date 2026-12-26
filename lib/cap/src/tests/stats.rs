@@ -11,10 +11,20 @@ use basalte_abi::{
 const STATS: u64 = basalte_abi::INIT_STATS as u64;
 
 /// Comptes d'un cœur que donne le noyau : repos, processus, noyau,
-/// nanosecondes d'un battement, interruptions.
-fn hardware(cpu: usize) -> [u64; 5] {
+/// nanosecondes d'un battement, interruptions, puis (0.39.0) interruptions
+/// d'échéance, échéances perdues, échéances fines servies.
+fn hardware(cpu: usize) -> [u64; 8] {
     let c = cpu as u64;
-    [100 + c, 200 + c, 300 + c, 10_000_000, 400 + c]
+    [
+        100 + c,
+        200 + c,
+        300 + c,
+        10_000_000,
+        400 + c,
+        500 + c,
+        600 + c,
+        1,
+    ]
 }
 
 fn with_stats() -> (Kernel<TestMachine>, ProcessRef, ThreadRef, u64) {
@@ -154,6 +164,7 @@ fn the_cpu_page_carries_the_times_and_counts_of_a_core() {
         ]
     );
     assert_eq!(w[7], 400);
+    assert_eq!(w[10..], [500, 600, 1]);
     // Un `call` servi compte sur le cœur qui le sert.
     let ep = k.sys_endpoint_create(&root).unwrap();
     let before = w[8];

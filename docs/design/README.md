@@ -264,11 +264,12 @@ le sous-arbre. À trancher avec la couche POSIX (pty, POSIX, brush dans
 l'ordre des pistes) ; ce qui manquerait au noyau (suspendre et reprendre
 un processus, droit dédié) sera chiffré à ce moment-là.
 
-Les étapes 5, 6 et 7 n'ajoutent rien. Limites assumées : battement de
-10 ms pour les échéances (une minuterie ponctuelle amenderait 1.3 si une
-mesure l'exige). L'étape 5 demande 8 Gio de mémoire physique — tenus
-depuis 0.2.13 (scénario `big-memory`) — et des espaces d'adressage de
-plusieurs Gio par processus, à vérifier au jalon 1.5.
+Les étapes 5, 6 et 7 n'ajoutent rien. Limite assumée à l'origine :
+battement de 10 ms pour les échéances ; levée en 0.39.0, sur mesure, par
+une minuterie ponctuelle (`2026-12-26-echeances-fines.md`). L'étape 5
+demande 8 Gio de mémoire physique — tenus depuis 0.2.13 (scénario
+`big-memory`) — et des espaces d'adressage de plusieurs Gio par
+processus, à vérifier au jalon 1.5.
 
 ## 8. Publication et règles permanentes
 

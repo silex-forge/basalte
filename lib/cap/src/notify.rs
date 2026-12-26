@@ -8,6 +8,7 @@
 //! une échéance. La liaison à une `Endpoint` arrive au jalon 1.6.
 
 use basalte_abi::{Error, NOTIFY_ORPHANED, ObjectType, Rights, SUCCESS};
+use basalte_sched::{FINE_AHEAD, FINE_NS, FINE_PER_TICK};
 
 use crate::layout::*;
 use crate::{Kernel, Machine, ProcessRef, ThreadRef};
@@ -19,10 +20,11 @@ pub const NO_DEADLINE: u64 = u64::MAX;
 /// notification (même borne que les autres pas du noyau).
 pub const SIGNAL_SKIP: u64 = 64;
 
-/// Fils échus réveillés au plus par battement servi ([`Kernel::thread_tick`]) :
-/// borne le travail d'un battement comme [`crate::REFILL_STEP`] ; le reste
-/// au battement suivant (`n` échus en même temps : le dernier attend au plus
-/// `n / 64` battements de plus).
+/// Fils échus réveillés, et échéances passées à l'étage fin, au plus par
+/// service ([`Kernel::serve_deadlines`]) : borne le travail d'une
+/// interruption ; le reste au service suivant (`n` échus en même temps : le
+/// dernier attend au plus `n / 64` services de plus, à
+/// `basalte_sched::event_rest` l'un de l'autre sur un cœur occupé).
 pub const WAKE_STEP: u64 = 64;
 
 /// Bits qu'un appel donne à signaler (`notify`, fin d'un processus ou d'un
@@ -63,7 +65,7 @@ pub struct Blocker {
     rights: Rights,
     server: u64,
     reply_ep: u64,
-    tick: u64,
+    due: u64,
 }
 
 impl Blocker {
@@ -79,19 +81,19 @@ impl Blocker {
         rights: Rights::NONE,
         server: 0,
         reply_ep: 0,
-        tick: 0,
+        due: 0,
     };
 
     /// Appelant en file de l'`Endpoint` `ep`, par une poignée de droits
-    /// `rights` et d'étiquette `label`, jusqu'au battement `tick` (0 :
+    /// `rights` et d'étiquette `label`, jusqu'à l'unité `due` (0 :
     /// aucune échéance ; 0.30.0).
-    pub(crate) const fn call(ep: u64, label: u64, rights: Rights, tick: u64) -> Self {
+    pub(crate) const fn call(ep: u64, label: u64, rights: Rights, due: u64) -> Self {
         Self {
             endpoint: ep,
             calling: true,
             label,
             rights,
-            tick,
+            due,
             ..Self::NONE
         }
     }
@@ -101,7 +103,7 @@ impl Blocker {
     pub(crate) fn receive(ep: u64, deadline: u64) -> Self {
         Self {
             endpoint: ep,
-            tick: deadline_tick(deadline),
+            due: deadline_unit(deadline),
             ..Self::NONE
         }
     }
@@ -112,14 +114,14 @@ impl Blocker {
     /// avant la livraison et cédée à la liste des réponses en attente par
     /// [`Kernel::block_current`] : une attente de ce genre doit toujours
     /// être consommée.
-    /// Échéance au battement `tick` (0 : aucune ; 0.30.0).
-    pub(crate) const fn reply(server: u64, ep: u64, label: u64, rights: Rights, tick: u64) -> Self {
+    /// Échéance à l'unité `due` (0 : aucune ; 0.30.0).
+    pub(crate) const fn reply(server: u64, ep: u64, label: u64, rights: Rights, due: u64) -> Self {
         Self {
             server,
             reply_ep: ep,
             label,
             rights,
-            tick,
+            due,
             ..Self::NONE
         }
     }
@@ -133,19 +135,19 @@ impl Blocker {
             bucket,
             key,
             after,
-            tick: deadline_tick(deadline),
+            due: deadline_unit(deadline),
             ..Self::NONE
         }
     }
 }
 
-/// Battement d'une échéance absolue non nulle en ns monotones : le premier
-/// qui ne la précède pas ; 0 pour [`NO_DEADLINE`].
-pub(crate) fn deadline_tick(deadline: u64) -> u64 {
+/// Unité (10 µs) d'une échéance absolue non nulle en ns monotones : la
+/// première qui ne la précède pas ; 0 pour [`NO_DEADLINE`].
+pub(crate) fn deadline_unit(deadline: u64) -> u64 {
     if deadline == NO_DEADLINE {
         0
     } else {
-        basalte_sched::tick_at_or_after(deadline).max(1)
+        basalte_sched::unit_at_or_after(deadline).max(1)
     }
 }
 
@@ -299,8 +301,8 @@ impl<M: Machine> Kernel<M> {
 
     /// `wait(notif, échéance)` (53), `RECEIVE` : bits présents rendus et
     /// effacés ; sinon `WouldBlock` si l'échéance est 0, ou l'attente à
-    /// faire (échéance absolue en ns monotones, servie au premier battement
-    /// qui ne la précède pas ; [`NO_DEADLINE`] : aucune).
+    /// faire (échéance absolue en ns monotones, arrondie au-dessus à 10 µs
+    /// depuis 0.39.0 ; [`NO_DEADLINE`] : aucune).
     pub fn sys_wait(
         &mut self,
         caller: &ProcessRef,
@@ -328,7 +330,7 @@ impl<M: Machine> Kernel<M> {
         }
         Ok(Waited::Block(Blocker {
             notification: n,
-            tick: deadline_tick(deadline),
+            due: deadline_unit(deadline),
             ..Blocker::NONE
         }))
     }
@@ -378,31 +380,77 @@ impl<M: Machine> Kernel<M> {
             }
             self.w(n + N_TAIL, t);
         }
-        if b.tick != 0 {
+        self.enter_wheel(t, b.due);
+        self.fresh = t;
+    }
+
+    /// Inscrit l'échéance `due` (en unités de 10 µs ; 0 : aucune) du fil
+    /// `t` qui attend : dans l'étage fin si son battement est déjà passé
+    /// par la roue, dans la roue sinon.
+    pub(crate) fn enter_wheel(&mut self, t: u64, due: u64) {
+        if due == 0 {
+            return;
+        }
+        let tick = due / FINE_PER_TICK;
+        if tick <= self.wheel.now() {
+            basalte_sched::fine_insert(self, t, due);
+        } else {
+            self.w(t + T_DUE, due);
             let mut wheel = core::mem::take(&mut self.wheel);
-            wheel.insert(self, t, b.tick);
+            wheel.insert(self, t, tick);
             self.wheel = wheel;
         }
     }
 
-    /// Sert les échéances du cœur `cpu` jusqu'au battement `tick` compris :
-    /// chaque fil échu reprend avec `TimedOut`, au plus [`WAKE_STEP`] par
-    /// appel (le reste à l'appel suivant, dans l'ordre de la roue) ; puis
-    /// les recharges des budgets. `tick` devient l'horloge des budgets du
-    /// cœur. Vrai si une roue s'est arrêtée à sa borne : du travail échu
-    /// attend encore.
-    pub fn thread_tick(&mut self, cpu: usize, tick: u64) -> bool {
+    /// Sert les échéances passées à l'instant `ns` (monotone), sur le cœur
+    /// `cpu` : chaque fil échu reprend avec `TimedOut`, au plus
+    /// [`WAKE_STEP`] par appel (le reste à l'appel suivant, les plus
+    /// anciennes d'abord) ; la roue passe à l'étage fin celles des
+    /// [`FINE_AHEAD`] battements suivants ; puis les recharges des budgets. Le battement de `ns`
+    /// devient l'horloge des budgets. Vrai si une borne a arrêté le
+    /// service : du travail échu attend encore.
+    ///
+    /// La roue n'avance que l'étage fin servi jusqu'à `ns` : celui-ci ne
+    /// porte jamais plus que ses cases ([`basalte_sched::Fine`]).
+    pub fn serve_deadlines(&mut self, cpu: usize, ns: u64) -> bool {
+        let unit = ns / FINE_NS;
+        let tick = unit / FINE_PER_TICK;
         self.ticks = self.ticks.max(tick);
-        let mut wheel = core::mem::take(&mut self.wheel);
         // Fils échus chaînés par leur lien de roue, libre une fois sortis
         // (échéance effacée : `leave_wheel` ne les retire plus).
-        let mut expired = 0u64;
-        let stopped = wheel.advance(self, tick, WAKE_STEP, |k, t| {
-            k.w(t + T_WHEEL_NEXT, expired);
-            k.w(t + T_DEADLINE, 0);
-            expired = t;
+        let (mut expired, mut count) = (0u64, 0u64);
+        // Le plus grand retard de ce service ; après une foule arrêtée à la
+        // borne, il n'est que le sien.
+        let crowd = self.crowd;
+        let mut overdue = 0;
+        // Demandée déjà passée (son fil retenu entre le calcul de l'heure et
+        // l'appel) et servie par ce même appel : en retard pour personne.
+        let fresh = core::mem::take(&mut self.fresh);
+        let mut stopped = basalte_sched::fine_advance(self, unit, WAKE_STEP, |k, t| {
+            if t != fresh {
+                overdue = overdue.max(unit - k.r(t + T_DUE));
+            }
+            k.expire(t, &mut expired);
+            count += 1;
         });
-        self.wheel = wheel;
+        if !stopped && self.wheel.now() < tick + FINE_AHEAD {
+            let mut wheel = core::mem::take(&mut self.wheel);
+            stopped = wheel.advance(self, tick + FINE_AHEAD, WAKE_STEP - count, |k, t| {
+                let due = k.r(t + T_DUE);
+                k.w(t + T_DEADLINE, 0);
+                if due <= unit {
+                    if t != fresh {
+                        overdue = overdue.max(unit - due);
+                    }
+                    k.expire(t, &mut expired);
+                } else {
+                    basalte_sched::fine_insert(k, t, due);
+                }
+            });
+            self.wheel = wheel;
+        }
+        self.crowd = stopped;
+        self.overdue = if crowd { 0 } else { overdue * FINE_NS };
         while expired != 0 {
             let t = expired;
             expired = self.r(t + T_WHEEL_NEXT);
@@ -417,8 +465,36 @@ impl<M: Machine> Kernel<M> {
         stopped || refills_left
     }
 
+    /// Retard (ns) de la plus ancienne échéance qu'a servie le dernier
+    /// [`Kernel::serve_deadlines`], 0 s'il suivait une foule arrêtée à sa
+    /// borne. Le noyau y reconnaît une échéance que personne n'attendait.
+    pub fn overdue(&self) -> u64 {
+        self.overdue
+    }
+
+    /// Le fil `t`, sorti de la roue et de l'étage fin, en tête des échus.
+    fn expire(&mut self, t: u64, expired: &mut u64) {
+        self.w(t + T_WHEEL_NEXT, *expired);
+        self.w(t + T_DUE, 0);
+        *expired = t;
+    }
+
+    /// Instant (ns monotones) où armer la minuterie : la prochaine échéance
+    /// des battements que porte l'étage fin, ou 0 si des échéances passées restent à
+    /// servir. `None` : rien avant le prochain battement d'un cœur, qui
+    /// sert la roue. Temps constant. L'appelant arme : l'échéance qui vient
+    /// d'être inscrite lui est confiée ([`Kernel::overdue`] la compte).
+    pub fn next_event(&mut self) -> Option<u64> {
+        self.fresh = 0;
+        if self.wheel.now() < self.ticks + FINE_AHEAD {
+            return Some(0);
+        }
+        self.fine.first().map(|unit| unit * FINE_NS)
+    }
+
     /// Battement du cœur `cpu` (minuterie ou décision de l'ordonnanceur) :
-    /// échéances et recharges jusqu'à `tick` ([`Kernel::thread_tick`]),
+    /// échéances et recharges dues à l'instant `ns`
+    /// ([`Kernel::serve_deadlines`]),
     /// puis, **une fois par battement**, un pas borné du démontage
     /// ([`REAP_STEP`] unités). Appelé à
     /// chaque battement, même quand le fil courant reprend sans élection
@@ -435,8 +511,9 @@ impl<M: Machine> Kernel<M> {
     /// borne) : le cœur ne doit pas se reposer.
     ///
     /// [`REAP_STEP`]: crate::REAP_STEP
-    pub fn serve_tick(&mut self, cpu: usize, tick: u64) -> bool {
-        let ticks_left = self.thread_tick(cpu, tick);
+    pub fn serve_tick(&mut self, cpu: usize, ns: u64) -> bool {
+        let ticks_left = self.serve_deadlines(cpu, ns);
+        let tick = ns / basalte_sched::TICK_NS;
         if self.reap_tick < tick {
             self.reap_tick = tick;
             self.reap(cpu, crate::REAP_STEP);
@@ -447,9 +524,9 @@ impl<M: Machine> Kernel<M> {
     /// Tour du cœur `cpu` qui n'a aucun fil à élire : le battement, puis
     /// un pas du démontage sans condition — le cœur donne son temps libre
     /// à la liste de travail. Vrai s'il reste du travail échu.
-    pub fn serve_idle(&mut self, cpu: usize, tick: u64) -> bool {
-        let ticks_left = self.thread_tick(cpu, tick);
-        self.reap_tick = self.reap_tick.max(tick);
+    pub fn serve_idle(&mut self, cpu: usize, ns: u64) -> bool {
+        let ticks_left = self.serve_deadlines(cpu, ns);
+        self.reap_tick = self.reap_tick.max(ns / basalte_sched::TICK_NS);
         let reap_left = self.reap(cpu, crate::REAP_STEP);
         ticks_left || reap_left
     }
@@ -526,7 +603,10 @@ impl<M: Machine> Kernel<M> {
             wheel.remove(self, t);
             self.wheel = wheel;
             self.w(t + T_DEADLINE, 0);
+        } else if self.r(t + T_DUE) != 0 {
+            basalte_sched::fine_remove(self, t);
         }
+        self.w(t + T_DUE, 0);
         self.w(t + T_STATE, TS_RUNNING);
     }
 

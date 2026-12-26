@@ -1127,7 +1127,7 @@ impl<M: Machine> Kernel<M> {
         h: u64,
         page: u64,
         arg: u64,
-        hardware: impl FnOnce(usize) -> [u64; 5],
+        hardware: impl FnOnce(usize) -> [u64; 8],
         frames: FrameCounts,
         ns: impl Fn(u64) -> u64,
     ) -> Result<(u64, bool), Error> {
@@ -1143,7 +1143,7 @@ impl<M: Machine> Kernel<M> {
                 if cpu >= crate::CPUS || self.cpus_serving() & (1 << cpu) == 0 {
                     return Err(Error::InvalidArgument);
                 }
-                let [idle, user, kernel, tick_ns, interrupts] = hardware(cpu);
+                let [idle, user, kernel, tick_ns, interrupts, events, lost, fine] = hardware(cpu);
                 let words = [
                     STATS_VERSION,
                     cpu as u64,
@@ -1155,6 +1155,9 @@ impl<M: Machine> Kernel<M> {
                     interrupts,
                     self.calls[cpu],
                     self.direct_switches[cpu],
+                    events,
+                    lost,
+                    fine,
                 ];
                 self.write_words(frame, &words);
                 Ok((STATS_CPU_WORDS, false))

@@ -685,11 +685,13 @@ pub fn interrupt(vector: u8, kind: VectorKind, from_user: bool) -> bool {
     let here = crate::entry::current_cpu();
     match kind {
         VectorKind::Timer => {
-            timer::tick(from_user);
-            // Un battement : les vecteurs étranglés de ce cœur sont
-            // relâchés (encore levés, ils interrompent une fois et le
-            // sont de nouveau). Chaque cœur a les siens (0.26.0).
-            unthrottle_all();
+            // Un battement (pas une échéance, 0.39.0) : les vecteurs
+            // étranglés de ce cœur sont relâchés (encore levés, ils
+            // interrompent une fois et le sont de nouveau). Chaque cœur a
+            // les siens (0.26.0).
+            if timer::tick(from_user) {
+                unthrottle_all();
+            }
         }
         // Un vecteur reçu ailleurs que sur le cœur vers lequel il est
         // dirigé (0.26.0 ; le cœur 0 pour tous avant) vient d'un message

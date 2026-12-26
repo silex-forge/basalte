@@ -10,6 +10,14 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
+mod fine;
+
+pub use fine::{
+    EVENT_FLOOR_NS, EVENT_REST_MAX_NS, FINE_AHEAD, FINE_NS, FINE_PER_TICK, FINE_SLOTS, Fine,
+    FineLinks, covers, event_rest, fine_advance, fine_insert, fine_remove, held, next_tick,
+    unit_at_or_after, unserved,
+};
+
 /// Nombre de bandes de priorité (N16) : 0 `kernel`, 1 `services`,
 /// 2 `session`, 3 `applications` ; un numéro plus petit gagne.
 pub const BANDS: usize = 4;
@@ -175,12 +183,6 @@ pub fn preempt_on_wake(woken: Band, current: Option<Band>) -> bool {
     current.is_none_or(|c| woken < c)
 }
 
-/// Premier battement dont le début n'est pas avant `ns` (arrondi au
-/// supérieur) : une échéance n'est jamais servie en avance.
-pub const fn tick_at_or_after(ns: u64) -> u64 {
-    ns.div_ceil(TICK_NS)
-}
-
 /// Roue des échéances, à deux étages (0.36.0, constat C3 de l'audit : la
 /// roue d'un seul étage relisait à chaque tour toutes les échéances
 /// lointaines de sa case, sans borne). Étage proche : `WHEEL_SLOTS` cases
@@ -232,10 +234,15 @@ fn chain(head: &mut u64, l: &mut impl WheelLinks, t: u64) {
 
 impl Wheel {
     pub const fn new() -> Self {
+        Self::served_to(0)
+    }
+
+    /// Roue vide, servie jusqu'au battement `now` (moins d'une période).
+    pub const fn served_to(now: u64) -> Self {
         Self {
             near: [0; WHEEL_SLOTS as usize],
             far: [0; FAR_SLOTS as usize],
-            now: 0,
+            now,
             emptied: 0,
             cursor: 0,
         }

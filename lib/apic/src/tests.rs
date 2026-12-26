@@ -915,3 +915,106 @@ fn a_remapped_redirection_names_the_entry_of_its_vector() {
         assert!(!line.program_remapped(&mut io, vector));
     }
 }
+
+/// 0.39.0 : la minuterie « une fois » ne part jamais avant l'instant voulu,
+/// ni ne s'arrête sur un compte nul.
+#[test]
+fn a_one_shot_count_is_rounded_up_and_never_zero() {
+    assert_eq!(lvt_timer_one_shot(254), 254);
+    let (tick_cycles, tick_count) = (28_000_000, 625_000);
+    assert_eq!(one_shot_count(0, tick_cycles, tick_count), 1);
+    for cycles in [1, 44, 45, 2_800, 280_000, 13_999_999, tick_cycles] {
+        let count = u64::from(one_shot_count(cycles, tick_cycles, tick_count));
+        let lasts = count * tick_cycles / u64::from(tick_count);
+        assert!(lasts >= cycles, "{cycles} : {lasts}");
+        assert!(
+            lasts <= cycles + cycles / 4096 + 3 * 45,
+            "{cycles} : {lasts}"
+        );
+    }
+    // Un instant lointain s'arrête à deux battements.
+    assert!(one_shot_count(u64::MAX, tick_cycles, tick_count) < 3 * tick_count);
+    assert_eq!(one_shot_count(5, 0, 7), 1);
+    assert_eq!(one_shot_count(u64::MAX, 1 << 40, u32::MAX), u32::MAX);
+}
+
+/// 0.39.0 : ARAT n'est cru que si la feuille existe.
+#[test]
+fn arat_is_read_only_from_a_leaf_that_exists() {
+    let cpu = |max, power| move |leaf| if leaf == 0 { max } else { power };
+    assert!(always_running(cpu(6, 0x4)));
+    assert!(always_running(cpu(0x20, 0x77)));
+    assert!(!always_running(cpu(0x20, 0x73)));
+    assert!(!always_running(cpu(5, 0x4)));
+}
+
+/// 0.39.0 : un cœur retenu entre la lecture du TSC et l'écriture du décompte
+/// refait celui-ci ; la minuterie part à l'heure, ou tout de suite si
+/// l'heure est passée.
+#[test]
+fn a_one_shot_armed_by_a_core_held_back_is_armed_again() {
+    let (tick_cycles, tick_count) = (28_000_000, 28_000_000);
+    // Retenu `holds[i]` cycles avant la i-ème écriture : instant du départ.
+    let fires = |at: u64, holds: &[u64]| {
+        let now = core::cell::Cell::new(1_000);
+        let (mut writes, mut fires) = (0, 0);
+        let promised = arm_one_shot(
+            at,
+            tick_cycles,
+            tick_count,
+            || now.get(),
+            |count| {
+                now.set(now.get() + holds.get(writes).copied().unwrap_or(100));
+                writes += 1;
+                fires = now.get() + u64::from(count);
+            },
+        );
+        assert_eq!((promised.fires, promised.written), (fires, now.get()));
+        assert_eq!(promised.held, holds.len() > 3, "retenu à chaque essai");
+        assert!(!promised.is_late(at, tick_cycles), "l'hôte, pas le noyau");
+        (writes, fires)
+    };
+    let (writes, at) = fires(10_000_000, &[]);
+    assert_eq!(writes, 1);
+    assert!((10_000_000..10_003_000).contains(&at), "{at}");
+    let (writes, at) = fires(10_000_000, &[8_000_000]);
+    assert_eq!(writes, 2);
+    assert!((10_000_000..10_003_000).contains(&at), "{at}");
+    let (writes, at) = fires(10_000_000, &[12_000_000]);
+    assert_eq!((writes, at), (2, 12_001_101), "passée : tout de suite");
+    let (writes, _) = fires(10_000_000, &[200_000; 9]);
+    assert_eq!(writes, ARM_TRIES as usize, "borné");
+}
+
+/// 0.39.0, seconde relecture : un décompte qui part trop tard se voit, que
+/// l'échéance ait été servie à temps par un autre cœur ou non.
+#[test]
+fn a_timer_programmed_late_is_seen() {
+    let armed = |fires, written, held| Armed {
+        fires,
+        written,
+        held,
+    };
+    let cycles = 28_000_000;
+    let late = |at, fires, written| armed(fires, written, false).is_late(at, cycles);
+    assert!(!late(10_000_000, 10_280_000, 1_000));
+    assert!(late(10_000_000, 10_280_001, 1_000), "décompte trop long");
+    assert!(
+        !late(1_000, 20_000_100, 20_000_000),
+        "passée : tout de suite"
+    );
+    assert!(
+        late(1_000, 20_300_000, 20_000_000),
+        "passée, et pas aussitôt"
+    );
+    assert!(!late(u64::MAX, 5, 1), "en avance : rien n'est perdu");
+    // Retenu à chaque essai : le noyau n'a pas mal compté, mais l'heure
+    // promise reste celle qui sert à juger.
+    let held = armed(13_000_000, 1_000, true);
+    assert!(!held.is_late(10_000_000, cycles));
+    assert_eq!(held.due(10_000_000, cycles), 13_000_000);
+    assert_eq!(
+        armed(10_000_100, 1_000, false).due(10_000_000, cycles),
+        10_000_000
+    );
+}

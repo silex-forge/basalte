@@ -659,7 +659,11 @@ pub mod layout {
     /// Curseur de la liste des processus de `stats_read` (0.32.0) :
     /// prochain processus à lire, tenu (une référence) ; 0 : le premier.
     pub const T_STATS: u64 = T_NEXT + 224;
-    pub const T_SIZE: u64 = T_NEXT + 232;
+    /// Échéance de l'attente, en unités de 10 µs (`basalte_sched::FINE_NS`,
+    /// 0.39.0 ; 0 : aucune). `T_DEADLINE` est alors son battement si le fil
+    /// est dans la roue, 0 s'il est dans l'étage fin.
+    pub const T_DUE: u64 = T_NEXT + 232;
+    pub const T_SIZE: u64 = T_NEXT + 240;
     /// Décalages dans la `TrapFrame` (ordre de `basalte_trap::TrapFrame`,
     /// vérifié par un test) des registres d'un message.
     pub const FRAME_R10: u64 = 40;
@@ -809,7 +813,19 @@ pub struct Kernel<M> {
     /// les cœurs depuis 0.16.0 : un fil peut attendre sur un cœur et être
     /// réveillé par un autre ; chaque cœur la fait avancer à son battement,
     /// sous le verrou du noyau.
+    /// Elle a un battement d'avance sur l'horloge depuis 0.39.0 : les
+    /// échéances du battement présent et du suivant sont dans `fine`.
     pub(crate) wheel: basalte_sched::Wheel,
+    /// Le dernier service des échéances s'est arrêté à sa borne.
+    pub(crate) crowd: bool,
+    /// Son plus grand retard, en ns ([`Kernel::overdue`]).
+    pub(crate) overdue: u64,
+    /// Fil dont l'attente vient d'être inscrite, sans qu'aucune minuterie ait
+    /// encore pu être armée pour elle ([`Kernel::next_event`]) ; 0 : aucun.
+    pub(crate) fresh: u64,
+    /// Étage fin des échéances (0.39.0) : cases de 10 µs, d'où se lit la
+    /// prochaine ([`Kernel::next_event`]).
+    pub(crate) fine: basalte_sched::Fine,
     /// Dernier battement servi ([`Kernel::thread_tick`]) : l'horloge des
     /// budgets. Celle de la roue peut rester en retard quand elle s'arrête
     /// à sa borne (re-relecture du jalon 1.5, N2).
@@ -869,10 +885,10 @@ pub struct Kernel<M> {
     /// cours (0 : aucun) ; sa référence est tenue ici jusqu'à
     /// [`Kernel::thread_direct`].
     pub(crate) direct: [u64; CPUS],
-    /// Battement présent de chaque cœur, lu par le répartiteur à l'entrée
-    /// d'un appel qui peut désigner un fil ([`Kernel::set_present`]) : le
-    /// passage direct n'est pris que si ce battement est déjà entièrement
-    /// servi (relecture du jalon 1.6, M1).
+    /// Instant présent de chaque cœur (ns monotones), lu par le répartiteur
+    /// à l'entrée d'un appel qui peut désigner un fil
+    /// ([`Kernel::set_present`]) : le passage direct n'est pris que si tout
+    /// ce qui est dû à cet instant est servi (relecture du jalon 1.6, M1).
     pub(crate) present: [u64; CPUS],
     /// Appels `call` reçus par chaque cœur (0.32.0, `stats_read`).
     pub(crate) calls: [u64; CPUS],
@@ -932,7 +948,12 @@ impl<M: Machine> Kernel<M> {
             arena_users: [0; ARENA_MAX_PAGES as usize],
             outstanding: 0,
             queues: [const { basalte_sched::RunQueues::new() }; CPUS],
-            wheel: basalte_sched::Wheel::new(),
+            // Un battement d'avance dès le départ.
+            wheel: basalte_sched::Wheel::served_to(basalte_sched::FINE_AHEAD),
+            crowd: false,
+            overdue: 0,
+            fresh: 0,
+            fine: basalte_sched::Fine::new(),
             ticks: 0,
             group_wheel: basalte_sched::Wheel::new(),
             revoking: 0,

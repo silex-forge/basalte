@@ -1753,6 +1753,152 @@ fn call_deadline_scenario(name: &'static str, cpus: &'static str) -> Scenario {
     )
 }
 
+/// Scénario des échéances (0.39.0) sur `cpus` processeurs, seul : un autre
+/// scénario en même temps mesurerait l'hôte. La sonde exige les échéances
+/// fines si la machine les permet ; `fallback` : elle doit s'en tenir au
+/// battement, pour la raison donnée par le noyau.
+fn deadline_scenario(
+    name: &'static str,
+    purpose: &'static str,
+    cpus: &'static str,
+    fallback: Option<&'static str>,
+) -> Scenario {
+    let mut s = driver_scenario(
+        name,
+        purpose,
+        KernelImage::DeadlineLag,
+        &[
+            "deadline-lag: idle: ",
+            "deadline-lag: idle far: 60 deadlines, late by ",
+            "deadline-lag: busy: ",
+            "deadline-lag: busy far: 60 deadlines, late by ",
+            "deadline-lag: 32 threads took ",
+            " urgent threads took ",
+            "deadline-lag: lost 0 of ",
+            "deadline-lag: every cpu still ticks",
+            // « every … kept » ou « <n> … passed » : [`time_limits`] en juge.
+            " time limit",
+            "deadline-lag: none served early",
+        ],
+    );
+    match fallback {
+        Some(reason) => s.expects.insert(0, contains(reason)),
+        None => s.forbids.push("on a machine that allows more"),
+    }
+    on_cpus(Scenario { serial: true, ..s }, cpus)
+}
+
+/// Bornes de temps de la sonde des échéances : dépassées, elles font échouer,
+/// sauf sur un hôte lui-même virtuel, dont le propre hôte peut retenir les
+/// processeurs ; la ligne à afficher alors. Les pertes, elles, font échouer
+/// partout.
+pub fn time_limits(output: &str, host_is_virtual: bool) -> Result<Option<String>, String> {
+    let passed = output
+        .lines()
+        .find(|line| line.starts_with("deadline-lag: ") && line.ends_with(" time limits passed"));
+    match passed {
+        None => Ok(None),
+        Some(_) if host_is_virtual => Ok(Some(
+            "bornes de temps dépassées, non jugées : l'hôte est lui-même virtuel".to_string(),
+        )),
+        Some(line) => Err(format!("borne de temps dépassée : {line}")),
+    }
+}
+
+/// Vrai si le scénario n'éprouve rien sans échéances fines : il abîme ou
+/// retarde la minuterie « une fois ».
+pub fn needs_fine_deadlines(scenario: &Scenario) -> bool {
+    (scenario.kernel_features.iter())
+        .any(|f| ["selftest-held-arming", "selftest-timer-faults"].contains(f))
+}
+
+/// Pourquoi les échéances fines ne peuvent pas exister ici ; `None` si elles
+/// le peuvent. `warnings` : ce que QEMU dit de `-cpu host,+invtsc,+arat` ; il
+/// nomme chaque propriété que l'hôte n'offre pas.
+pub fn no_fine_deadlines(kvm: bool, warnings: &str) -> Option<&'static str> {
+    let refused = |name: &str| {
+        warnings
+            .lines()
+            .any(|l| l.contains("doesn't support requested feature") && l.contains(name))
+    };
+    if !kvm {
+        Some("sans KVM, pas de TSC invariant, donc pas d'échéances fines à éprouver")
+    } else if refused(".invtsc") {
+        Some("l'hôte n'offre pas de TSC invariant, donc pas d'échéances fines à éprouver")
+    } else if refused(".arat") {
+        Some("l'hôte n'offre pas ARAT, donc pas d'échéances fines à éprouver")
+    } else {
+        None
+    }
+}
+
+/// Cœur retenu pendant qu'il s'arme : échoue si le noyau n'a pas dit l'avoir
+/// été aux deux endroits. Sauté là où les échéances fines ne peuvent pas
+/// exister ([`needs_fine_deadlines`]).
+fn deadline_held_scenario() -> Scenario {
+    let mut s = deadline_scenario(
+        "deadline-held",
+        "cœur retenu pendant qu'il arme sa minuterie (0.39.0 ; noyau de test) : toutes les 100 ms, 3 ms d'attente active entre l'heure et l'armement, puis entre la lecture du TSC et l'écriture du décompte, comme un hôte qui le suspend ; aucune échéance perdue ni en avance ; échoue s'il n'a pas été retenu ; sauté sans KVM ou sans TSC invariant",
+        "4",
+        None,
+    );
+    // Pendant la première série (plus de 2 s), dans cet ordre : l'écriture
+    // du décompte commence avec les battements.
+    let idle = contains("deadline-lag: idle: ");
+    let first = s.expects.iter().position(|e| *e == idle);
+    let first = first.expect("la première série est attendue");
+    for place in ["before arming", "before its count was written"] {
+        let held = format!("timer: core held 10 times {place}");
+        s.expects.insert(first, contains(&held));
+    }
+    Scenario {
+        kernel_features: &["selftest-held-arming"],
+        ..s
+    }
+}
+
+/// Minuteries en défaut : chaque panne doit être dite, sinon rien n'est
+/// éprouvé.
+fn timer_faults_scenario() -> Scenario {
+    let mut s = deadline_scenario(
+        "timer-faults",
+        "minuterie en défaut (0.39.0, relecture ; noyau de test) : celle du cœur 1 est muette à son essai de démarrage, il garde la minuterie périodique et le noyau le dit ; celle du cœur 2 se perd une fois en service, un autre cœur la relance ; le cœur 3 reste sourd une demi-seconde, et le journal le dit après dix relances ; tous battent encore à la fin, aucune échéance n'est perdue ni en avance ; sauté sans KVM ou sans TSC invariant",
+        "4",
+        Some("timer: fine deadlines: no on 1 of 4 cpus"),
+    );
+    // Pendant les séries, sans ordre promis avec les lignes de la sonde.
+    let mut lines = std::mem::take(&mut s.expects);
+    let settled = contains("deadline-lag: lost 0 of ");
+    let settled = lines.iter().position(|e| *e == settled);
+    let rest = lines.split_off(settled.expect("le compte des pertes est attendu"));
+    lines.push(contains("timer: cpu 2 loses its timer once"));
+    lines.push(contains("timer: cpu 3 silent after 10 wake-ups"));
+    s.expects = vec![Expect::AnyOrder(lines)];
+    s.expects.extend(rest);
+    Scenario {
+        kernel_features: &["selftest-timer-faults"],
+        ..s
+    }
+}
+
+/// Ligne affichée sous un scénario réussi où les échéances fines n'ont pas
+/// été essayées, la machine ne les permettant pas ; `None` sinon.
+pub fn coarse_note(output: &str) -> Option<String> {
+    output
+        .contains("deadline-lag: served by the tick, as this machine requires")
+        .then(|| "échéances fines non essayées : la machine ne les permet pas".to_string())
+}
+
+/// Retard des échéances ([`deadline_scenario`]).
+fn deadline_lag_scenario(name: &'static str, cpus: &'static str) -> Scenario {
+    deadline_scenario(
+        name,
+        "retard des échéances (0.39.0, demande de l'assemblage) : 1 000 échéances de 5 µs à 5 ms et 60 de 11 à 60 ms par wait, futex_wait et un appel que personne ne reçoit, au repos puis tous les cœurs pris par un calcul moins prioritaire ; aucune servie en avance ni perdue, retard médian d'au plus 100 µs et neuf sur dix d'au plus 1 ms (jusqu'en 0.38.1, elles attendaient le battement de 10 ms) ; des fils qui ne font que des pauses de 1 µs, dans la bande d'un calcul puis plus urgents que lui, le laissent avancer, sans plus d'une interruption d'échéance par 50 µs et par cœur ; sur une machine sans ARAT ou sans TSC invariant (QEMU sans KVM), les échéances suivent le battement",
+        cpus,
+        None,
+    )
+}
+
 /// Scénario de l'image partagée (0.17.0) sur `smp` processeurs (vide :
 /// celui de la suite) ; 512 Mio : l'image porte 64 Mio de données, que
 /// `sharer` copie aussi pour la mesure.
@@ -4420,6 +4566,28 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
         stats_scenario("stats-smp4", "4"),
         call_deadline_scenario("call-deadline", "1"),
         call_deadline_scenario("call-deadline-smp4", "4"),
+        deadline_lag_scenario("deadline-lag", "1"),
+        deadline_lag_scenario("deadline-lag-smp4", "4"),
+        Scenario {
+            cpu_flags: &["-arat"],
+            ..deadline_scenario(
+                "deadline-no-arat",
+                "repli sans ARAT (0.39.0, relecture) : le noyau le dit au démarrage, garde la minuterie périodique de 10 ms sur ses quatre cœurs, et le battement sert les échéances",
+                "4",
+                Some("timer: fine deadlines: no on 4 of 4 cpus (no ARAT: 4,"),
+            )
+        },
+        Scenario {
+            cpu_flags: &["-invtsc"],
+            ..deadline_scenario(
+                "deadline-no-invariant-tsc",
+                "repli sans TSC invariant (0.39.0, relecture) : le noyau le dit au démarrage, garde la minuterie périodique de 10 ms sur ses quatre cœurs, et le battement sert les échéances",
+                "4",
+                Some("timer: fine deadlines: no on 4 of 4 cpus (no ARAT: 0, TSC not invariant: 4,"),
+            )
+        },
+        timer_faults_scenario(),
+        deadline_held_scenario(),
         driver_scenario(
             "boot-entry",
             "une entrée de l'image de démarrage (0.29.0, audit de l'assemblage) : un service qui déclare boot-entry:firmware ne reçoit que les pages de cette entrée, en lecture et projection seules, avec sa longueur exacte au bloc de départ ; la table de l'image et l'entrée wifi.conf (un réseau enregistré avec sa phrase de passe d'essai) lui restent hors d'atteinte : projection et dérivation au-delà de la fenêtre, écriture et copie de la poignée refusées, aucune autre poignée",
@@ -6086,11 +6254,68 @@ mod tests {
         );
     }
 
+    /// Seconde relecture de 0.39.0 : pas de vert à vide.
+    #[test]
+    fn what_needs_fine_deadlines_is_skipped_only_where_they_cannot_exist() {
+        let refused = |name: &str| {
+            format!(
+                "qemu-system-x86_64: warning: host doesn't support requested feature: \
+                 CPUID[eax=80000007h].EDX.{name} [bit 8]\n"
+            )
+        };
+        assert!(no_fine_deadlines(false, "").unwrap().contains("sans KVM"));
+        let why = no_fine_deadlines(true, &refused("invtsc")).unwrap();
+        assert!(why.contains("TSC invariant"));
+        let why = no_fine_deadlines(true, &refused("arat")).unwrap();
+        assert!(why.contains("ARAT"));
+        // Un autre refus (vu en CI), ou une panne de QEMU, ne saute rien.
+        assert_eq!(no_fine_deadlines(true, &refused("bhi-ctrl")), None);
+        assert_eq!(no_fine_deadlines(true, "qemu: invalid +invtsc"), None);
+        let all = scenarios("1.2.3");
+        let skipped: Vec<_> = (all.iter().filter(|s| needs_fine_deadlines(s)))
+            .map(|s| s.name)
+            .collect();
+        assert_eq!(skipped, ["timer-faults", "deadline-held"]);
+    }
+
+    #[test]
+    fn time_limits_are_not_judged_on_a_virtual_host() {
+        let passed = "deadline-lag: lost 0 of 9\ndeadline-lag: 2 time limits passed\n";
+        assert!(time_limits(passed, false).is_err());
+        assert!(
+            time_limits(passed, true)
+                .unwrap()
+                .unwrap()
+                .contains("non jugées")
+        );
+        let kept = "deadline-lag: every time limit kept\n";
+        assert_eq!(time_limits(kept, false), Ok(None));
+    }
+
+    #[test]
+    fn a_deadline_scenario_that_tried_nothing_says_so_or_fails() {
+        let served = "deadline-lag: served by the tick, as this machine requires\n";
+        assert!(coarse_note(served).unwrap().contains("non essayées"));
+        assert_eq!(
+            coarse_note("deadline-lag: fine deadlines on every cpu\n"),
+            None
+        );
+        let all = scenarios("1.2.3");
+        let held = all.iter().find(|s| s.name == "deadline-held").unwrap();
+        let wanted = format!("{:?}", held.expects);
+        assert!(wanted.contains("core held 10 times before arming"));
+        assert!(wanted.contains("core held 10 times before its count was written"));
+        let faults = all.iter().find(|s| s.name == "timer-faults").unwrap();
+        let wanted = format!("{:?}", faults.expects);
+        assert!(wanted.contains("cpu 2 loses its timer once"));
+        assert!(wanted.contains("cpu 3 silent after 10 wake-ups"));
+    }
+
     #[test]
     fn the_whole_suite_builds_each_distinct_variant_once() {
         let all = variants(&scenarios("1.2.3"));
         let count = |package| all.iter().filter(|v| v.package == package).count();
-        assert_eq!(count(Package::Kernel), 55);
+        assert_eq!(count(Package::Kernel), 57);
         assert_eq!(count(Package::Boot), 8);
     }
 
@@ -6203,6 +6428,12 @@ mod tests {
                 "stats-smp4",
                 "call-deadline",
                 "call-deadline-smp4",
+                "deadline-lag",
+                "deadline-lag-smp4",
+                "deadline-no-arat",
+                "deadline-no-invariant-tsc",
+                "timer-faults",
+                "deadline-held",
                 "boot-entry",
                 "boot-entry-give",
                 "boot-entry-data",
@@ -6617,6 +6848,8 @@ mod tests {
                 "nmi-user-ibrs",
                 "spec-ibrs",
                 "spec-ibrs-hw",
+                "deadline-no-arat",
+                "deadline-no-invariant-tsc",
             ]
             .contains(&other.name)
             {

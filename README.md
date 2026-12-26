@@ -22,7 +22,7 @@ bureau, réseau) sont décrites dans le dépôt Silex, `docs/design/`. Le
 système démarré reste nommé Silex : menu de démarrage, dossier `\silex\`
 de la partition EFI, bannière du noyau sur le port série.
 
-**État : 0.38.1 — supervision, premiers pilotes, fils sur tous les cœurs, image partagée en lecture seule, DMA confiné par l'IOMMU, blocs DMA à la demande, heure murale réglable, interruptions remappées, pages épinglées, zones de l'affichage dérivables, mémoire partagée révocable.** Le noyau démarre sous UEFI,
+**État : 0.39.0 — supervision, premiers pilotes, fils sur tous les cœurs, image partagée en lecture seule, DMA confiné par l'IOMMU, blocs DMA à la demande, heure murale réglable, interruptions remappées, pages épinglées, zones de l'affichage dérivables, mémoire partagée révocable, échéances à 10 µs.** Le noyau démarre sous UEFI,
 isole les processus, borne leurs ressources et livre messages, capacités
 et interruptions. Le premier processus, `init`, lit un manifeste compilé,
 lance les services et les surveille. Un service peut tomber puis repartir
@@ -339,6 +339,16 @@ la limite demeure.
   refusée (`BadState`) et il continue de servir. Un pilote bloqué ne gèle
   plus son appelant, ni l'arrêt ni le bureau. Chemin rapide inchangé
   (banc `ipc-bench`). Scénarios `call-deadline` et `call-deadline-smp4`.
+- **Échéances plus fines que le battement** (0.39.0) : une attente, une
+  pause ou un appel borné finit à son échéance, arrondie au-dessus à 10 µs,
+  jamais avant ; le battement de 10 ms ne sert plus qu'à l'ordonnancement.
+  La minuterie de chaque cœur est armée à la demande, et un seul cœur se
+  réveille par échéance. Conception et mesures :
+  `docs/design/2026-12-26-echeances-fines.md`. Un cœur sans ARAT, sans TSC
+  invariant ou dont la minuterie manque son essai s'en tient au battement,
+  et le noyau le dit. Scénarios `deadline-lag`, `deadline-lag-smp4`,
+  `deadline-no-arat`, `deadline-no-invariant-tsc`, `timer-faults` et
+  `deadline-held`.
 - **Relire le journal** (0.31.0) : `log-read` au manifeste, `log_read`
   (appel 79) : le journal du noyau relu par curseur, 256 octets au plus
   par appel dans le tampon de messages, jamais bloquant, octets recouverts
@@ -505,7 +515,7 @@ la limite demeure.
 - **Vérification automatique** : `cargo xtask check` enchaîne formatage,
   clippy, tests sur l'hôte, vérification du manuel, construction des
   crates de l'exécution comme dépendances de `std`, Miri et
-  134 scénarios QEMU qui démarrent réellement le noyau et lisent sa sortie
+  140 scénarios QEMU qui démarrent réellement le noyau et lisent sa sortie
   série ; quelques-uns capturent aussi l'écran et le relisent avec la
   police du noyau. Le chargeur Galet est épinglé par `galet.rev` (0.4.6).
 - **Tampon d'écran en mémoire réservée** (0.7.12) : sur du matériel
@@ -589,7 +599,7 @@ boot: mapping memory
 boot: memory map: 119 entries, 6 RAM ranges (limit 256)
 boot: measuring the clock
 boot: leaving the firmware, starting the kernel
-silex 0.38.1
+silex 0.39.0
 kernel: development (debug system calls present)
 start: handoff marks: 7 of 7 visible
 screen: 1280x800, 106 columns by 50 rows, kernel lines until a service maps it (buffer at 0x80000000)

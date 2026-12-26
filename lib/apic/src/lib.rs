@@ -304,6 +304,106 @@ pub fn lvt_timer_one_shot_masked(vector: u8) -> u32 {
     LVT_MASKED | u32::from(vector)
 }
 
+/// Entrée de la minuterie en service (0.39.0) : une fois, non masquée,
+/// livraison fixe sur `vector` ; réarmée à chaque interruption.
+pub fn lvt_timer_one_shot(vector: u8) -> u32 {
+    u32::from(vector)
+}
+
+/// La minuterie de l'APIC local bat-elle toujours, à la même allure, même
+/// quand le cœur est au repos profond (ARAT, `CPUID.06H:EAX[2]`) ?
+/// `eax(feuille)` ; la feuille 6 n'est lue que si la feuille 0 l'annonce.
+pub fn always_running(eax: impl Fn(u32) -> u32) -> bool {
+    eax(0) >= 6 && eax(6) & 1 << 2 != 0
+}
+
+/// Compte initial de la minuterie « une fois » pour `cycles` du TSC, quand
+/// un battement vaut `tick_cycles` du TSC et `tick_count` décomptes :
+/// arrondi au-dessus, plus un 4 096e (écart de l'étalonnage : partie un peu
+/// tôt, l'interruption ne servirait rien et serait à refaire). Jamais nul,
+/// ce qui arrêterait la minuterie. Au plus deux battements.
+pub fn one_shot_count(cycles: u64, tick_cycles: u64, tick_count: u32) -> u32 {
+    let cycles = u128::from(cycles.min(tick_cycles.saturating_mul(2)));
+    let count = (cycles * u128::from(tick_count)).div_ceil(u128::from(tick_cycles.max(1)));
+    let count = count + count.div_ceil(4096);
+    u32::try_from(count).unwrap_or(u32::MAX).max(1)
+}
+
+/// Essais d'armement au plus ([`arm_one_shot`]).
+pub const ARM_TRIES: u32 = 3;
+
+/// Arme la minuterie « une fois » pour l'instant `at` du TSC : lit `clock`,
+/// écrit le décompte par `write`. Le décompte part de son écriture : si le
+/// cœur a été retenu entre les deux (hôte, micrologiciel) plus d'un 200e de
+/// battement (50 µs), il finirait en retard d'autant, et il est refait.
+/// [`ARM_TRIES`] fois au plus : au-delà, le battement des autres cœurs sert
+/// de filet.
+///
+/// Rend ce que promet le décompte écrit ([`Armed`]).
+pub fn arm_one_shot(
+    at: u64,
+    tick_cycles: u64,
+    tick_count: u32,
+    mut clock: impl FnMut() -> u64,
+    mut write: impl FnMut(u32),
+) -> Armed {
+    let mut now = clock();
+    let mut tries = 1;
+    loop {
+        let count = one_shot_count(at.saturating_sub(now), tick_cycles, tick_count);
+        write(count);
+        let after = clock();
+        let held = after.saturating_sub(now) > tick_cycles / 200;
+        if !held || tries == ARM_TRIES {
+            let lasts = u128::from(count) * u128::from(tick_cycles);
+            let lasts = lasts.div_ceil(u128::from(tick_count.max(1)));
+            let lasts = u64::try_from(lasts).unwrap_or(u64::MAX);
+            return Armed {
+                fires: after.saturating_add(lasts),
+                written: after,
+                held,
+            };
+        }
+        (now, tries) = (after, tries + 1);
+    }
+}
+
+/// Ce que promet une minuterie armée ([`arm_one_shot`]), au TSC.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Armed {
+    /// Départ, compté depuis l'écriture du décompte.
+    pub fires: u64,
+    /// Instant de cette écriture, au plus tard.
+    pub written: u64,
+    /// Le cœur a été retenu à chacun des essais : le retard éventuel est
+    /// celui de l'hôte, et `fires` n'est qu'un majorant.
+    pub held: bool,
+}
+
+impl Armed {
+    /// La minuterie voulue pour `at` est-elle mal programmée : en retard de
+    /// plus d'un 100e de battement (100 µs) sur `at`, ou sur son écriture si
+    /// l'heure était passée, sans que le cœur ait été retenu ? Une
+    /// programmation juste en prend la moitié au plus.
+    pub fn is_late(self, at: u64, tick_cycles: u64) -> bool {
+        !self.held && self.exceeds(at, tick_cycles)
+    }
+
+    /// Départ à retenir pour juger ce cœur : `at` si le décompte la tient,
+    /// sinon ce qu'il promet, que le cœur ait été retenu ou non.
+    pub fn due(self, at: u64, tick_cycles: u64) -> u64 {
+        if self.exceeds(at, tick_cycles) {
+            self.fires
+        } else {
+            at
+        }
+    }
+
+    fn exceeds(self, at: u64, tick_cycles: u64) -> bool {
+        self.fires.saturating_sub(at.max(self.written)) > tick_cycles / 100
+    }
+}
+
 /// Diviseur de la minuterie : par 16 (bits 0, 1 et 3 du registre à
 /// `011`, SDM vol. 3A, figure 13-10).
 pub const DIVIDE_BY_16: u32 = 0b0011;

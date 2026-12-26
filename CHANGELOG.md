@@ -6,6 +6,51 @@
 > variables `SILEX_*` et l'archive `silex-<version>-esp.tar.gz`, devenues
 > `basalte-*`, `BASALTE_*` et `basalte-<version>-esp.tar.gz`.
 
+## 0.39.0 — 2026-12-26 · « À l'heure dite »
+
+**Sujet sensible (ordonnanceur, minuterie) : relu avant publication, et
+corrigé d'après la relecture.**
+Demande B-BATTEMENT de l'assemblage : un appel borné à 5 ms rendait la main
+après 5 à 23 ms, parce que les échéances attendaient le battement de 10 ms.
+
+- **Échéances à 10 µs** : attentes, pauses et appels bornés finissent à leur
+  échéance, arrondie au-dessus à 10 µs, jamais avant. Retard médian mesuré
+  sous KVM : 12 à 23 µs, à 1 et 4 cœurs ; 99 sur 100 en 61 µs au plus, sauf
+  dans une passe sur vingt (jusqu'à 4 ms, sans doute un cœur repris par l'hôte).
+- **Minuterie armée à la demande**, en mode « une fois », sur chaque cœur. Le
+  battement d'ordonnancement reste à 10 ms ; sans échéance proche, un cœur au
+  repos ne se réveille pas plus qu'avant.
+- **Un cœur en retard n'emporte pas les échéances des autres** : une échéance
+  n'est laissée à un autre cœur que s'il a une interruption armée pour elle
+  et la prend à l'heure ; le battement de chaque cœur sert de filet.
+- **Repli, cœur par cœur** : sans ARAT, sans TSC invariant, ou si la minuterie
+  « une fois » manque son essai de démarrage, le cœur garde la minuterie
+  périodique de la 0.38.1. Le noyau le dit : `timer: fine deadlines: yes`, ou
+  `no on …` avec la raison. Sous QEMU, il faut `-cpu host,+invtsc` ; sans KVM,
+  le repli s'impose toujours.
+- **Une minuterie qui se tait est relancée** par les autres cœurs ; une
+  horloge qui recule ne prive plus un cœur de ses battements. Un cœur resté
+  sourd à dix relances est signalé une fois au journal
+  (`timer: cpu <n> silent after …`).
+- **Pas d'abus par des échéances rapprochées** : sur un cœur qui exécute un
+  fil, 50 à 300 µs séparent deux interruptions d'échéance, et chacune
+  réveille au plus 64 fils. Ce temps n'est pas compté au fil interrompu.
+- `stats_read`, page d'un cœur : trois mots de plus (interruptions
+  d'échéance, échéances perdues, échéances fines servies ou non). Les dix
+  premiers ne changent pas.
+- **Un cœur retenu pendant qu'il s'arme n'est plus en retard** : l'heure et
+  le départ de la minuterie viennent d'une seule lecture du TSC, et un
+  décompte écrit trop tard est refait. Sans cela, une échéance pouvait
+  attendre le battement suivant.
+- Scénarios `deadline-lag`, `deadline-lag-smp4`, `deadline-no-arat`,
+  `deadline-no-invariant-tsc`, `timer-faults` et `deadline-held` : aucune échéance en avance,
+  aucune perdue, plancher exercé, chaque cœur bat encore à la fin. Les deux
+  derniers sont sautés, et `xtask` l'écrit, là où les échéances fines ne
+  peuvent pas exister (sans KVM, sans TSC invariant ou sans ARAT). Sur un hôte
+  lui-même virtuel, les bornes de temps sont dites sans être jugées.
+- Conception, invariants et mesures :
+  `docs/design/2026-12-26-echeances-fines.md`.
+
 ## 0.38.1 — 2026-12-26 · « Une valeur que tout hôte accepte »
 
 Reprend la 0.38.0, poussée sans être étiquetée : sa CI était rouge.

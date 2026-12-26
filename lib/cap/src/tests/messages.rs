@@ -8,6 +8,7 @@ use basalte_abi::{
     BUFFER_ACCEPT, BUFFER_DEADLINE, BUFFER_HANDLES, BUFFER_RIGHTS, INFO_DEADLINE,
     MESSAGE_MAX_HANDLES, message_info,
 };
+use basalte_sched::FINE_PER_TICK;
 
 const ME: u64 = basalte_abi::INIT_SELF as u64;
 const MANAGE: u64 = Rights::MANAGE.bits() as u64;
@@ -860,9 +861,9 @@ fn reply_receive_answers_then_receives_and_reads_its_deadline_in_the_buffer() {
         Ok(Received::Block(b)) => k.thread_block(0, server, b),
         other => panic!("{other:?}"),
     }
-    assert_eq!(k.r(s + T_DEADLINE), 5);
+    assert_eq!(k.r(s + T_DUE), 5 * FINE_PER_TICK);
     call_blocks(&mut k, &root, client, ep, msg(info(0, 0), 3));
-    assert_eq!(k.r(s + T_DEADLINE), 0, "sorti de la roue à la livraison");
+    assert_eq!(k.r(s + T_DUE), 0, "sorti de la roue à la livraison");
     let (server, _) = pick_one(&mut k);
     // Réponse et nouvelle réception sans échéance : l'appelant est
     // réveillé, le serveur attend en file.
@@ -892,9 +893,9 @@ fn a_receive_deadline_times_out_and_leaves_the_queue() {
     let s = server.0;
     receive_blocks(&mut k, &root, server, ep, 3 * basalte_sched::TICK_NS);
     assert_eq!(k.r(obj + REFS), 1);
-    k.serve_tick(0, 2);
+    k.served_at_tick(0, 2);
     assert_eq!(k.r(obj + E_RECEIVING), s, "jamais en avance");
-    k.serve_tick(0, 3);
+    k.served_at_tick(0, 3);
     assert_eq!((k.r(obj + E_RECEIVING), k.r(obj + REFS)), (0, 0));
     let (server, result) = pick_one(&mut k);
     assert_eq!(result, Some((Error::TimedOut.code(), 0)));
@@ -949,7 +950,7 @@ fn a_receiver_killed_before_its_deadline_leaves_the_wheel() {
     settle(&mut k);
     assert!(wheel_threads(&k).is_empty(), "sorti de la roue à sa mort");
     assert_eq!(k.r(obj + E_RECEIVING), 0);
-    k.serve_tick(0, 10);
+    k.served_at_tick(0, 10);
     assert!(k.thread_pick(0).is_none());
     k.sys_handle_close(&root, h).unwrap();
     k.put(child);
@@ -1584,7 +1585,7 @@ fn exchange_invariants(k: &Kernel<TestMachine>, eps: &[u64], parties: &[Party]) 
                 assert_eq!(k.r(reply + T_SERVER), t, "appelant tenu");
                 assert_eq!(k.r(reply + T_STATE), TS_WAITING);
             }
-            if state == TS_WAITING && k.r(t + T_DEADLINE) != 0 {
+            if state == TS_WAITING && k.r(t + T_DUE) != 0 {
                 timed.push(t);
             }
             t = k.r(t + T_PROC_NEXT);
@@ -1637,13 +1638,13 @@ fn reaped_from_wheel(
     let dying: Vec<(u64, u64)> = wheel_threads(k)
         .into_iter()
         .filter(|&t| k.state(k.r(t + T_PROCESS)) >= PROCESS_DYING)
-        .map(|t| (t, k.r(t + T_DEADLINE)))
+        .map(|t| (t, k.r(t + T_DUE)))
         .collect();
     serve(k);
     let still = wheel_threads(k);
     dying
         .iter()
-        .filter(|&&(t, at)| at > tick && !still.contains(&t))
+        .filter(|&&(t, at)| at > tick * FINE_PER_TICK && !still.contains(&t))
         .count() as u64
 }
 
@@ -1824,7 +1825,7 @@ fn elect_now(
         // Le vrai chemin lent : `run_next` sert le battement présent, puis
         // élit.
         None => {
-            k.serve_tick(0, tick);
+            k.served_at_tick(0, tick);
             k.thread_pick(0)
         }
     };
@@ -1847,7 +1848,11 @@ type PerCpu = [u64; CPUS];
 struct State {
     memory: basalte_slab::sim::Snapshot,
     queues: ([u64; basalte_sched::BANDS], [u64; basalte_sched::BANDS]),
-    wheels: (basalte_sched::Wheel, basalte_sched::Wheel),
+    wheels: (
+        basalte_sched::Wheel,
+        basalte_sched::Fine,
+        basalte_sched::Wheel,
+    ),
     ticks: u64,
     revoking: (u64, u64, u8, u64),
     closing: (u64, u64, PerCpu),
@@ -1861,7 +1866,7 @@ fn state(k: &Kernel<TestMachine>, current: Option<&ThreadRef>) -> State {
     State {
         memory: k.machine.sim.snapshot(),
         queues: k.queues[0].parts(),
-        wheels: (k.wheel.clone(), k.group_wheel.clone()),
+        wheels: (k.wheel.clone(), k.fine.clone(), k.group_wheel.clone()),
         ticks: k.ticks,
         revoking: (k.revoking, k.revoking_tail, k.reap_turn, k.reap_steps),
         closing: (k.closing, k.closing_tail, k.late_set_asides),
@@ -1952,7 +1957,7 @@ fn exchange(seed: u64, steps: usize, mode: Mode, mut sink: Option<&mut dyn FnMut
                 if current.is_none() {
                     // Élection : en mode `eager`, celle de `run_next`.
                     if mode.eager {
-                        k.serve_tick(0, tick);
+                        k.served_at_tick(0, tick);
                     }
                     current = k.thread_pick(0);
                     if let Some(t) = &current {
@@ -2043,7 +2048,7 @@ fn exchange(seed: u64, steps: usize, mode: Mode, mut sink: Option<&mut dyn FnMut
                         // Temps du fil courant jusqu'à l'appel, puis
                         // battement présent lu par le répartiteur.
                         k.thread_charge(&t, 0, (pick as u64 >> 5) % 4 * MS);
-                        k.set_present(0, tick);
+                        k.present_at_tick(0, tick);
                         seen.unserved_at_call += u64::from(!k.tick_quiet(0));
                     }
                     // Un appel sur trois à échéance (0.30.0), d'un à quatre
@@ -2121,7 +2126,7 @@ fn exchange(seed: u64, steps: usize, mode: Mode, mut sink: Option<&mut dyn FnMut
                         let held = k.r(t.0 + T_REPLY) != 0;
                         if mode.eager {
                             k.thread_charge(&t, 0, (pick as u64 >> 5) % 4 * MS);
-                            k.set_present(0, tick);
+                            k.present_at_tick(0, tick);
                             seen.unserved_at_call += u64::from(!k.tick_quiet(0));
                         }
                         let res = k.sys_reply_receive(
@@ -2183,7 +2188,7 @@ fn exchange(seed: u64, steps: usize, mode: Mode, mut sink: Option<&mut dyn FnMut
                 // son battement soit servi, la prochaine élection le sert.
                 if !(mode.eager && pick & 4 != 0) {
                     seen.reaped_from_wheel += reaped_from_wheel(&mut k, tick, |k| {
-                        k.serve_tick(0, tick);
+                        k.served_at_tick(0, tick);
                     });
                 }
             }
@@ -2399,7 +2404,7 @@ fn exchange(seed: u64, steps: usize, mode: Mode, mut sink: Option<&mut dyn FnMut
     }
     for _ in 0..64 {
         tick += 1;
-        k.serve_tick(0, tick);
+        k.served_at_tick(0, tick);
         while let Some(t) = k.thread_pick(0) {
             k.thread_finished(t);
         }
@@ -2765,11 +2770,11 @@ fn a_queued_call_times_out_at_its_deadline() {
     let c = client.0;
     timed_call(&mut k, &root, client, cbuf, ep, 3);
     assert_eq!(k.queues_of(obj).callers.head, c);
-    assert_eq!(k.r(c + T_DEADLINE), 3);
+    assert_eq!(k.r(c + T_DUE), 3 * FINE_PER_TICK);
     assert_eq!(wheel_threads(&k), [c]);
-    k.serve_tick(0, 2);
+    k.served_at_tick(0, 2);
     assert!(k.thread_pick(0).is_none(), "jamais en avance");
-    k.serve_tick(0, 3);
+    k.served_at_tick(0, 3);
     let (client, result) = pick_one(&mut k);
     assert_eq!(result, Some((Error::TimedOut.code(), 0)));
     assert_eq!(k.queues_of(obj).callers.head, 0, "sorti de la file");
@@ -2811,7 +2816,7 @@ fn a_call_awaiting_its_reply_times_out_and_the_late_reply_is_refused() {
         [c],
         "l'échéance court pendant la réponse"
     );
-    k.serve_tick(0, 4);
+    k.served_at_tick(0, 4);
     let (client, result) = pick_one(&mut k);
     assert_eq!(result, Some((Error::TimedOut.code(), 0)));
     assert_eq!((k.r(s + T_REPLY), k.r(c + T_SERVER)), (0, 0));
@@ -2849,15 +2854,15 @@ fn a_call_deadline_survives_the_move_from_the_queue_to_the_reply_wait() {
     let (client, cbuf) = buffered(&mut k, &root, ME);
     let (s, c) = (server.0, client.0);
     timed_call(&mut k, &root, client, cbuf, ep, 5);
-    k.serve_tick(0, 1);
+    k.served_at_tick(0, 1);
     match k.sys_receive(&root, 0, &server, ep, 0) {
         Ok(Received::Message { .. }) => {}
         other => panic!("{other:?}"),
     }
     assert_eq!(k.r(c + T_SERVER), s);
-    assert_eq!(k.r(c + T_DEADLINE), 5);
+    assert_eq!(k.r(c + T_DUE), 5 * FINE_PER_TICK);
     assert_eq!(wheel_threads(&k), [c]);
-    k.serve_tick(0, 5);
+    k.served_at_tick(0, 5);
     let (client, result) = pick_one(&mut k);
     assert_eq!(result, Some((Error::TimedOut.code(), 0)));
     assert_eq!(k.r(s + T_REPLY), 0);
@@ -2882,13 +2887,13 @@ fn a_call_answered_in_time_leaves_the_wheel() {
     receive_blocks(&mut k, &root, server, ep, NO_DEADLINE);
     timed_call(&mut k, &root, client, cbuf, ep, 5);
     let (server, _) = pick_one(&mut k);
-    k.serve_tick(0, 2);
+    k.served_at_tick(0, 2);
     k.sys_reply(&root, 0, &server, msg(info(0, 0), 3)).unwrap();
-    assert_eq!(k.r(c + T_DEADLINE), 0);
+    assert_eq!(k.r(c + T_DUE), 0);
     assert!(wheel_threads(&k).is_empty());
     let (client, result) = pick_one(&mut k);
     assert_eq!(result, Some((SUCCESS_CODE, 0)));
-    k.serve_tick(0, 6);
+    k.served_at_tick(0, 6);
     assert!(k.thread_pick(0).is_none());
     for t in [client, server] {
         k.thread_finished(t);
@@ -2919,7 +2924,7 @@ fn a_timed_caller_killed_while_awaiting_its_reply_leaves_the_wheel() {
     settle(&mut k);
     assert!(wheel_threads(&k).is_empty(), "fil démonté hors de la roue");
     assert_eq!(k.r(s + T_REPLY), 0);
-    k.serve_tick(0, 6);
+    k.served_at_tick(0, 6);
     assert!(k.thread_pick(0).is_none());
     k.thread_finished(server);
     k.sys_handle_close(&root, cli_h).unwrap();

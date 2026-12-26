@@ -20,7 +20,7 @@ fn witness_ticks(k: &mut Kernel<TestMachine>, start: u64) -> u64 {
     let mut ticks = 0;
     while k.state(wp.0) != PROCESS_DEAD {
         ticks += 1;
-        k.serve_tick(0, start + ticks);
+        k.served_at_tick(0, start + ticks);
         assert!(ticks < 1_000_000, "témoin jamais mort");
     }
     ticks
@@ -161,7 +161,7 @@ fn a_whole_tree_killed_at_once_does_not_delay_the_death_of_another() {
     let mut tick = 0;
     while all.iter().any(|&p| k.state(p) < PROCESS_DYING) {
         tick += 1;
-        k.serve_tick(0, tick);
+        k.served_at_tick(0, tick);
         assert!(tick < 1_000_000);
     }
     let behind = witness_ticks(&mut k, tick);
@@ -270,7 +270,7 @@ fn an_ancestor_dying_while_its_dying_descendants_wait_loses_none() {
     }
     // Quelques pas : des démontages à mi-chemin.
     for t in 0..3 {
-        k.serve_tick(0, t);
+        k.served_at_tick(0, t);
     }
     k.sys_process_kill(&root, a).unwrap();
     let behind = witness_ticks(&mut k, 10);
@@ -333,7 +333,7 @@ fn random_trees_and_deaths_lose_no_one_and_keep_the_bound() {
                 }
             }
             for _ in 0..(rng.next() % 3) {
-                k.serve_tick(0, step as u64);
+                k.served_at_tick(0, step as u64);
             }
         }
         // Borne de la note de conception pour un enfant de la racine : au

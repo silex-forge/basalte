@@ -197,6 +197,16 @@ pub fn print(args: fmt::Arguments) {
     let _ = console.write_fmt(args);
 }
 
+/// [`print`] sans attendre : faux, et rien d'écrit, si la console est tenue
+/// (peut-être par le cœur muet dont on parle).
+pub fn try_print(args: fmt::Arguments) -> bool {
+    let Some(mut console) = CONSOLE.try_lock() else {
+        return false;
+    };
+    let _ = console.write_fmt(args);
+    true
+}
+
 /// Lecture du journal par curseur (`log_read`, 0.31.0) : au plus
 /// `out.len()` octets copiés sous le verrou de la console, puis rendu ;
 /// l'écrivain n'attend que cette copie bornée, jamais un lecteur. (octets,

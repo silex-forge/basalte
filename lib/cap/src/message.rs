@@ -117,10 +117,10 @@ impl<M: Machine> Kernel<M> {
         self.calls[cpu] += 1;
         let info = Info::parse(m.info)?;
         let frame = self.message_frame(t.0)?;
-        // Battement de l'échéance (0 : aucune) ; sans `DEADLINE`, le
+        // Unité de l'échéance (0 : aucune) ; sans `DEADLINE`, le
         // chemin rapide ne lit rien de plus.
-        let tick = if info.deadline {
-            crate::notify::deadline_tick(self.r(frame + BUFFER_DEADLINE))
+        let due = if info.deadline {
+            crate::notify::deadline_unit(self.r(frame + BUFFER_DEADLINE))
         } else {
             0
         };
@@ -141,7 +141,7 @@ impl<M: Machine> Kernel<M> {
             self.w(f + FRAME_R10, m.words[1]);
             self.w(f + FRAME_R8, m.words[2]);
             self.w(f + FRAME_R9, m.words[3]);
-            return Ok(Blocker::call(ep, cap.tag, cap.rights, tick));
+            return Ok(Blocker::call(ep, cap.tag, cap.rights, due));
         }
         let out = Outbound {
             info,
@@ -163,7 +163,7 @@ impl<M: Machine> Kernel<M> {
         self.hold_call(cpu, r, t.0);
         // Dernier réveil de l'appel : l'appelant attend aussitôt après.
         self.wake_direct(cpu, r, SUCCESS, cap.tag);
-        Ok(Blocker::reply(r, ep, cap.tag, cap.rights, tick))
+        Ok(Blocker::reply(r, ep, cap.tag, cap.rights, due))
     }
 
     /// `receive(ep, échéance)` (43) par le fil courant `t` : `RECEIVE` sur
@@ -537,7 +537,7 @@ impl<M: Machine> Kernel<M> {
         });
         // Échéance de l'appel (0.30.0) : elle court encore pendant
         // l'attente de la réponse.
-        let tick = self.r(c + T_DEADLINE);
+        let due = self.r(c + T_DUE);
         self.leave_endpoint(c);
         match delivered {
             Ok(info) => {
@@ -547,11 +547,7 @@ impl<M: Machine> Kernel<M> {
                 self.hold_call(cpu, t, c);
                 self.w(c + T_SERVER, t);
                 self.enter_reply_list(c, ep);
-                if tick != 0 {
-                    let mut wheel = core::mem::take(&mut self.wheel);
-                    wheel.insert(self, c, tick);
-                    self.wheel = wheel;
-                }
+                self.enter_wheel(c, due);
                 Ok(Received::Message {
                     label,
                     message: Message {

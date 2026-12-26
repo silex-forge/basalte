@@ -141,6 +141,11 @@ impl QemuCommand {
         let mut args = vec!["-machine".to_string(), machine];
         let model = if self.kvm { "host" } else { "max" };
         let mut cpu = format!("{model},la57=off");
+        // TSC invariant (0.39.0) : `host` le cache, faute de quoi le noyau
+        // s'en tient au battement. L'émulation ne sait pas l'offrir.
+        if self.kvm {
+            cpu.push_str(",+invtsc");
+        }
         for flag in self.cpu_flags {
             cpu.push(',');
             cpu.push_str(flag);
@@ -221,7 +226,7 @@ mod tests {
         );
         assert_eq!(
             cpu(cmd().kvm(true).cpu_flags(&["x2apic=off"])),
-            "host,la57=off,x2apic=off"
+            "host,la57=off,+invtsc,x2apic=off"
         );
     }
 
@@ -292,7 +297,7 @@ mod tests {
     #[test]
     fn qemu_kvm_adds_accel_and_host_cpu() {
         let a = cmd().kvm(true).args().join(" ");
-        assert!(a.contains("-cpu host,la57=off") && a.contains("-accel kvm"));
+        assert!(a.contains("-cpu host,la57=off,+invtsc ") && a.contains("-accel kvm"));
         assert!(!a.contains("-cpu max"));
     }
 
@@ -301,7 +306,8 @@ mod tests {
         for kvm in [false, true] {
             let args = cmd().kvm(kvm).args();
             let cpu = args.iter().position(|a| a == "-cpu").unwrap();
-            assert!(args[cpu + 1].ends_with(",la57=off"), "{args:?}");
+            assert!(args[cpu + 1].contains(",la57=off"), "{args:?}");
+            assert!(!args[cpu + 1].contains("la57=on"), "{args:?}");
         }
     }
 

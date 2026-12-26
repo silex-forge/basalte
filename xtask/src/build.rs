@@ -665,6 +665,18 @@ impl KernelImage {
                 ),
                 false,
             ),
+            Self::DeadlineLag => service_image(
+                &[
+                    ("basalte-drivers", "deadline-spin", "deadline-spin"),
+                    ("basalte-drivers", "deadline-lag", "deadline-lag"),
+                ],
+                &[],
+                (
+                    "deadline-lag",
+                    include_str!("../../user/init/manifests/deadline-lag.silex"),
+                ),
+                false,
+            ),
             Self::CapsProbe => service_image(
                 &[("basalte-drivers", "caps-probe", "caps-probe")],
                 &[],
@@ -1131,6 +1143,9 @@ pub enum KernelImage {
     /// `init`, `deadline-server` et `deadline-client` (scénario
     /// `call-deadline`, 0.30.0).
     CallDeadline,
+    /// `init`, `deadline-lag` et sa charge `deadline-spin` (scénarios
+    /// `deadline-lag` et `deadline-lag-smp4`, 0.39.0).
+    DeadlineLag,
     /// `init`, `entry-probe` et deux entrées de données, `firmware` et
     /// `wifi.conf` (scénario `boot-entry`, 0.29.0).
     BootEntry,

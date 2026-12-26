@@ -289,7 +289,7 @@ fn the_fast_path_waits_for_a_due_tick_as_the_slow_path_does() {
             Waited::Bits(_) => panic!("attente attendue"),
         }
         // Battement présent 3, lu par le répartiteur à l'entrée de l'appel.
-        k.set_present(0, 3);
+        k.present_at_tick(0, 3);
         let (client, _) = buffered(&mut k, &root, ME);
         let b = k
             .sys_call(&root, 0, &client, ep, msg(info(0, 0), 1))
@@ -298,7 +298,7 @@ fn the_fast_path_waits_for_a_due_tick_as_the_slow_path_does() {
         let next = match k.thread_direct(0) {
             Some(t) => t,
             None => {
-                k.serve_tick(0, 3);
+                k.served_at_tick(0, 3);
                 k.thread_pick(0).unwrap()
             }
         };
@@ -316,7 +316,7 @@ fn the_fast_path_waits_for_a_due_tick_as_the_slow_path_does() {
         let server = k.thread_pick(0).unwrap();
         assert_eq!(server.0, s);
         k.thread_take_result(&server);
-        k.set_present(0, 3);
+        k.present_at_tick(0, 3);
         let r = k.sys_reply_receive(&child, 0, &server, sep, msg(info(0, 0), 2));
         let Ok(Received::Block(b)) = r else {
             panic!("réception en attente attendue")
@@ -346,13 +346,13 @@ fn band_one_server(k: &mut Kernel<TestMachine>, root: &ProcessRef, ep: u64) -> u
 /// le fil désigné, sinon celui du chemin lent (`run_next` : `serve_tick`
 /// du battement présent, puis élection).
 fn call_then_elect(k: &mut Kernel<TestMachine>, root: &ProcessRef, ep: u64, now: u64) -> u64 {
-    k.set_present(0, now);
+    k.present_at_tick(0, now);
     let (client, _) = buffered(k, root, ME);
     call_blocks(k, root, client, ep, msg(info(0, 0), 1));
     match k.thread_direct(0) {
         Some(t) => t.0,
         None => {
-            k.serve_tick(0, now);
+            k.served_at_tick(0, now);
             k.thread_pick(0).unwrap().0
         }
     }
@@ -387,7 +387,7 @@ fn the_fast_path_waits_for_the_deadlines_left_by_the_wake_bound() {
                 Waited::Bits(_) => panic!("attente attendue"),
             }
         }
-        assert!(k.serve_tick(0, 3), "roue arrêtée à sa borne");
+        assert!(k.served_at_tick(0, 3), "roue arrêtée à sa borne");
         assert_eq!(k.r(wt + T_STATE), TS_WAITING, "W encore dans la roue");
         let elected = call_then_elect(&mut k, &root, ep, 3);
         assert_eq!(elected, wt, "fast={fast} : W (bande 0, échu) d'abord");
@@ -424,7 +424,7 @@ fn the_fast_path_waits_for_the_refills_left_by_the_refill_bound() {
         }
         assert_eq!(k.r(g + T_STATE), TS_THROTTLED);
         assert!(
-            k.serve_tick(0, 100),
+            k.served_at_tick(0, 100),
             "roue des recharges arrêtée à sa borne"
         );
         assert_eq!(k.r(g + T_STATE), TS_THROTTLED, "G pas encore rechargé");
@@ -503,8 +503,8 @@ fn a_teardown_never_turns_the_fast_path_off_for_the_other_threads() {
     let (server, _) = buffered(&mut k, &root, ME);
     let (client, _) = buffered(&mut k, &root, ME);
     let mut tick = 1;
-    k.serve_tick(0, tick);
-    k.set_present(0, tick);
+    k.served_at_tick(0, tick);
+    k.present_at_tick(0, tick);
     receive_blocks(&mut k, &root, server, ep, NO_DEADLINE);
     // Un aller-retour : `call` livre au serveur qui attend (passage
     // direct), le serveur répond et attend (passage direct).
@@ -553,10 +553,10 @@ fn a_teardown_never_turns_the_fast_path_off_for_the_other_threads() {
         assert_eq!(k.reap_steps() - steps, ticks, "un pas par battement");
         tick += 1;
         ticks += 1;
-        k.serve_tick(0, tick);
-        k.set_present(0, tick);
+        k.served_at_tick(0, tick);
+        k.present_at_tick(0, tick);
         // Le même battement servi de nouveau ne sert pas un second pas.
-        k.serve_tick(0, tick);
+        k.served_at_tick(0, tick);
         assert_eq!(k.reap_steps() - steps, ticks, "un pas par battement");
         assert!(ticks < 64, "démontage borné");
     }
@@ -572,10 +572,10 @@ fn a_teardown_never_turns_the_fast_path_off_for_the_other_threads() {
     assert!(k.reap_pending());
     tick += 1;
     k.thread_tick(0, tick);
-    k.set_present(0, tick);
+    k.present_at_tick(0, tick);
     let (client, n) = round(&mut k, client);
     assert_eq!(n, 0, "pas du battement encore dû : chemin lent");
-    k.serve_tick(0, tick);
+    k.served_at_tick(0, tick);
     settle(&mut k);
     k.sys_handle_close(&root, h2).unwrap();
     let (client, n) = round(&mut k, client);
@@ -602,7 +602,7 @@ fn an_idle_core_serves_the_work_list_without_waiting_for_ticks() {
     let mut k = kernel(4096);
     let root = k.root();
     let (ep, _) = endpoint(&mut k, &root);
-    k.serve_tick(0, 1);
+    k.served_at_tick(0, 1);
     let h = k.sys_process_create(&root, 64, 0, 0, 0).unwrap();
     for _ in 0..if cfg!(miri) { 150 } else { 600 } {
         k.sys_process_grant(&root, h, ep, SEND).unwrap();
@@ -611,18 +611,18 @@ fn an_idle_core_serves_the_work_list_without_waiting_for_ticks() {
     let steps = k.reap_steps();
     // Élections du même battement : rien n'est servi.
     for _ in 0..5 {
-        assert!(k.serve_tick(0, 1), "du travail reste");
+        assert!(k.served_at_tick(0, 1), "du travail reste");
     }
     assert_eq!(k.reap_steps(), steps);
     // Cœur au repos à un battement neuf : son pas est celui du battement,
     // une élection qui suit n'en sert pas un second.
-    assert!(k.serve_idle(0, 2));
+    assert!(k.idle_at_tick(0, 2));
     assert_eq!(k.reap_steps() - steps, 1);
-    assert!(k.serve_tick(0, 2));
+    assert!(k.served_at_tick(0, 2));
     assert_eq!(k.reap_steps() - steps, 1);
     // Cœur au repos, même battement : un pas par tour, jusqu'au bout.
     let mut turns = 1;
-    while k.serve_idle(0, 2) {
+    while k.idle_at_tick(0, 2) {
         turns += 1;
         assert_eq!(k.reap_steps() - steps, turns);
         assert!(turns < 64);

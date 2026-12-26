@@ -71,7 +71,8 @@ Par ordre de gain sur coût :
    réveil perdu si un fil est mis en file sans que le mot soit levé. Le
    réveil est déjà demandé par IPI (`kick`) : le modèle d'entrelacements
    de `basalte-interleave` le prouverait comme les portes de `lib/msg`.
-2. **Minuteur à échéance au repos** (≈ 250 lignes, risque moyen) : en
+2. (La minuterie ponctuelle existe depuis 0.39.0, pour les échéances ; le
+   battement au repos, lui, demeure.) **Minuteur à échéance au repos** (≈ 250 lignes, risque moyen) : en
    mode « deadline » du TSC, un cœur sans fil arme son minuteur sur sa
    prochaine échéance au lieu de battre à 100 Hz. Plus de réveil du tout
    sans travail ; économie d'énergie sur matériel réel. Suppose (1).

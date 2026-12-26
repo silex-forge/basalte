@@ -77,8 +77,14 @@ pub fn tsc_hz() -> u64 {
 
 /// Nanosecondes depuis l'entrée du noyau.
 pub fn monotonic_ns() -> u64 {
-    let start = START_TSC.load(Ordering::Relaxed);
-    scale().ns(crate::cpu::rdtsc().saturating_sub(start))
+    ns_at(crate::cpu::rdtsc())
+}
+
+/// La même horloge à l'instant `tsc` : qui a besoin des deux n'en lit qu'un.
+/// Deux lectures sont deux instants, entre lesquels l'hôte ou le
+/// micrologiciel peut retenir le cœur (0.39.0).
+pub fn ns_at(tsc: u64) -> u64 {
+    scale().ns(tsc.saturating_sub(START_TSC.load(Ordering::Relaxed)))
 }
 
 /// Origine UTC publiée (ns depuis 1970 à l'instant 0 de l'horloge

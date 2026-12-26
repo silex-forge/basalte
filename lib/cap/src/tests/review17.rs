@@ -283,8 +283,8 @@ fn e2_an_unprivileged_feeder_keeps_the_fast_path_off_for_the_whole_core() {
     // par `serve_tick`, comme dans le noyau (depuis 0.6.12 un battement
     // n'est servi qu'avec son pas du démontage ; `thread_tick` seul ne
     // sert que les roues).
-    k.serve_tick(0, tick);
-    k.set_present(0, tick);
+    k.served_at_tick(0, tick);
+    k.present_at_tick(0, tick);
     receive_blocks(&mut k, &root, server, ep, NO_DEADLINE);
     let round = |k: &mut Kernel<TestMachine>, client: ThreadRef| -> (ThreadRef, u64) {
         let before = k.thread_direct_switches(0);
@@ -327,8 +327,8 @@ fn e2_an_unprivileged_feeder_keeps_the_fast_path_off_for_the_whole_core() {
         direct += n;
         rounds += 1;
         tick += 1;
-        k.serve_tick(0, tick);
-        k.set_present(0, tick);
+        k.served_at_tick(0, tick);
+        k.present_at_tick(0, tick);
     }
     println!(
         "E2: {rounds} round trips under the feeder, {direct} direct switches (400 expected \

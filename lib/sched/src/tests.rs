@@ -138,15 +138,6 @@ fn a_wake_preempts_only_for_a_strictly_more_urgent_band() {
     assert!(preempt_on_wake(band(3), None));
 }
 
-#[test]
-fn deadlines_round_up_to_the_next_tick() {
-    assert_eq!(tick_at_or_after(0), 0);
-    assert_eq!(tick_at_or_after(1), 1);
-    assert_eq!(tick_at_or_after(TICK_NS), 1);
-    assert_eq!(tick_at_or_after(TICK_NS + 1), 2);
-    assert_eq!(tick_at_or_after(u64::MAX), u64::MAX.div_ceil(TICK_NS));
-}
-
 /// Avance la roue battement par battement jusqu'à `last` ; rend, pour
 /// chaque fil réveillé, le battement de son réveil.
 fn run(w: &mut Wheel, l: &mut Words, last: u64) -> BTreeMap<u64, u64> {
@@ -686,4 +677,193 @@ fn rearm(w: &mut Wheel, l: &mut Words, model: &mut BTreeMap<u64, u64>, t: u64, t
     w.remove(l, t);
     w.insert(l, t, at);
     model.insert(t, at);
+}
+
+/// Des fils et l'étage fin qui les tient.
+#[derive(Default)]
+struct Held {
+    words: Words,
+    due: BTreeMap<u64, u64>,
+    fine: Fine,
+}
+
+impl WheelLinks for Held {
+    fn wheel_prev(&self, t: u64) -> u64 {
+        self.words.wheel_prev(t)
+    }
+    fn set_wheel_prev(&mut self, t: u64, prev: u64) {
+        self.words.set_wheel_prev(t, prev);
+    }
+    fn wheel_next(&self, t: u64) -> u64 {
+        self.words.wheel_next(t)
+    }
+    fn set_wheel_next(&mut self, t: u64, next: u64) {
+        self.words.set_wheel_next(t, next);
+    }
+    fn deadline(&self, t: u64) -> u64 {
+        self.words.deadline(t)
+    }
+    fn set_deadline(&mut self, t: u64, tick: u64) {
+        self.words.set_deadline(t, tick);
+    }
+}
+
+impl FineLinks for Held {
+    fn due(&self, t: u64) -> u64 {
+        self.due[&t]
+    }
+    fn set_due(&mut self, t: u64, unit: u64) {
+        self.due.insert(t, unit);
+    }
+    fn fine(&mut self) -> &mut Fine {
+        &mut self.fine
+    }
+}
+
+#[test]
+fn a_deadline_is_rounded_up_never_down() {
+    assert_eq!(unit_at_or_after(0), 0);
+    assert_eq!(unit_at_or_after(1), 1);
+    assert_eq!(unit_at_or_after(FINE_NS), 1);
+    assert_eq!(unit_at_or_after(FINE_NS + 1), 2);
+    assert_eq!(unit_at_or_after(u64::MAX - 1), u64::MAX / FINE_NS + 1);
+}
+
+/// L'étage fin contre une liste triée : inscriptions, retraits et services
+/// au hasard ; chaque échu sort au premier service qui atteint son unité,
+/// jamais avant, dans l'ordre, et [`Fine::first`] dit toujours le premier.
+#[test]
+fn the_fine_stage_serves_like_a_sorted_list() {
+    let mut l = Held::default();
+    let mut model: BTreeMap<u64, u64> = BTreeMap::new();
+    let mut seed = 0x1234_5678_9ABC_DEF1u64;
+    let mut rand = |n: u64| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed % n
+    };
+    let (mut now, mut next) = (0, 1);
+    let rounds = if cfg!(miri) { 400 } else { 40_000 };
+    for _ in 0..rounds {
+        match rand(4) {
+            0 | 1 => {
+                // Parfois déjà passée : due au service suivant.
+                let unit = (now + rand(FINE_SLOTS + 1)).saturating_sub(rand(3));
+                fine_insert(&mut l, next, unit);
+                model.insert(next, unit.max(now + 1));
+                next += 1;
+            }
+            2 => {
+                let picked = model.keys().nth(rand(model.len() as u64 + 1) as usize);
+                if let Some(&t) = picked {
+                    fine_remove(&mut l, t);
+                    model.remove(&t);
+                }
+            }
+            _ => {
+                let far = rand(8) == 0;
+                let to = now + rand(if far { 3 * FINE_SLOTS } else { 40 });
+                let limit = 1 + rand(6);
+                let mut due: Vec<u64> = model.values().copied().filter(|&u| u <= to).collect();
+                due.sort_unstable();
+                let mut got = Vec::new();
+                let stopped = fine_advance(&mut l, to, limit, |_, t| got.push(t));
+                assert_eq!(stopped, due.len() as u64 > limit);
+                let units: Vec<u64> = got.iter().map(|t| model.remove(t).unwrap()).collect();
+                assert_eq!(units, due[..got.len()], "les plus anciennes, dans l'ordre");
+                assert_eq!(got.len() as u64, limit.min(due.len() as u64));
+                now = if stopped { due[got.len()] - 1 } else { to };
+            }
+        }
+        assert_eq!(l.fine.now(), now);
+        assert_eq!(l.fine.first(), model.values().copied().min());
+        assert_eq!(l.fine.is_empty(), model.is_empty());
+        assert_eq!(
+            l.fine.heads().filter(|&h| h != 0).count(),
+            model
+                .values()
+                .collect::<std::collections::BTreeSet<_>>()
+                .len()
+        );
+    }
+}
+
+/// Le fil interrompu garde au moins trois quarts du temps, et au moins
+/// 50 µs de suite ; un cœur suspendu par l'hôte pendant le service ne
+/// retarde pas les échéances suivantes d'autant.
+#[test]
+fn the_rest_after_a_deadline_interrupt_leaves_three_quarters_to_the_thread() {
+    assert_eq!(event_rest(0), EVENT_FLOOR_NS);
+    for took in [1, 1_000, 16_667, 100_000] {
+        let rest = event_rest(took);
+        assert!(rest >= EVENT_FLOOR_NS && took * 3 <= rest, "{took}");
+    }
+    assert_eq!(event_rest(1_000_000), EVENT_REST_MAX_NS);
+    assert_eq!(event_rest(u64::MAX), EVENT_REST_MAX_NS);
+}
+
+/// 0.39.0 : les battements gardent leur cadence quoi qu'il arrive entre
+/// eux ; une horloge qui recule n'en prive pas le cœur.
+#[test]
+fn a_tick_keeps_its_pace_and_survives_a_clock_going_back() {
+    let every = 6_400;
+    // À l'heure, un 64e en avance, trop tôt.
+    assert_eq!(next_tick(10_000, 10_000, every), Some(16_400));
+    assert_eq!(next_tick(9_900, 10_000, every), Some(16_400));
+    assert_eq!(next_tick(9_899, 10_000, every), None);
+    // En retard : la cadence demeure, les manqués sont perdus.
+    assert_eq!(next_tick(16_399, 10_000, every), Some(16_400));
+    assert_eq!(next_tick(16_400, 10_000, every), Some(22_800));
+    assert_eq!(next_tick(100_000, 10_000, every), Some(106_000));
+    // L'horloge a reculé de plus d'un battement.
+    assert_eq!(next_tick(1_000, 13_800, every), None);
+    assert_eq!(next_tick(1_000, 13_801, every), Some(7_400));
+    assert_eq!(next_tick(0, u64::MAX, every), Some(every));
+}
+
+/// 0.39.0 : une échéance n'est laissée à un autre cœur que s'il a une
+/// interruption armée pour elle ou avant, et qu'il la prend à l'heure.
+#[test]
+fn a_core_covers_a_deadline_only_while_it_is_on_time() {
+    let covers = |armed, at, now| covers(armed, at, now, 5, 50);
+    assert!(covers(100, 100, 90));
+    assert!(covers(100, 95, 90), "la même, lue à un instant près");
+    assert!(!covers(101, 95, 90));
+    assert!(covers(100, 400, 150), "va la prendre");
+    assert!(!covers(100, 400, 151), "retenu");
+    assert!(!covers(u64::MAX, 400, 151), "rien d'armé");
+}
+
+/// 0.39.0 : un retard n'est imputé à l'hôte que si un cœur a été retenu
+/// pendant que l'échéance lui revenait ; sinon, elle est perdue.
+#[test]
+fn a_late_deadline_is_explained_only_by_a_core_held_back() {
+    let held = |last, served, pending| held(last, served, pending, 1_000, 50);
+    let later = 9_000;
+    assert!(!held((500, 501), 502, later), "servi, rien d'armé : perdue");
+    assert!(held((500, 501), 502, 1_000), "armée, pas encore prise");
+    assert!(!held((500, 501), 502, 1_051), "armée trop tard");
+    assert!(held((990, 2_000), 2_001, later), "prise trop tard");
+    assert!(held((994, 996), 502, later), "prise à temps, jamais servie");
+    assert!(
+        !held((994, 996), 997, later),
+        "prise à temps et servie sans elle"
+    );
+    assert!(
+        !held((1_051, 2_000), 502, later),
+        "armée trop tard et prise"
+    );
+}
+
+/// 0.39.0 : un cœur retenu entre l'interruption d'une échéance et son
+/// service prend d'abord le battement suivant ; l'échéance reste la sienne.
+#[test]
+fn a_second_interrupt_does_not_hide_the_unserved_first() {
+    let first = unserved((100, 101), 102, 1_000, 1_001);
+    assert_eq!(first, (1_000, 1_001), "la précédente était servie");
+    let second = unserved(first, 102, 5_000, 5_001);
+    assert_eq!(second, (1_000, 5_001));
+    assert!(held(second, 102, 9_000, 1_000, 50));
+    assert_eq!(unserved(second, 5_002, 9_000, 9_001), (9_000, 9_001));
 }

@@ -23,10 +23,10 @@ mod timing;
 mod version;
 
 use std::fs;
-use std::io;
+use std::io::{self, Write as _};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode};
+use std::process::{Command, ExitCode, Stdio};
 use std::time::{Duration, Instant};
 
 use build::{KernelImage, Package, Variant};
@@ -554,12 +554,43 @@ fn run_scenario(
         .and_then(|()| check_costs(scenario, &output, kvm_enabled(settings)))
         .and_then(|()| check_bench(scenario, &output, kvm_enabled(settings), host_is_virtual()))
         .and_then(|()| check_ipc_bench(scenario, &output, kvm_enabled(settings), host_is_virtual()))
-        .map(|()| {
+        .and_then(|()| scenario::time_limits(&output, host_is_virtual()))
+        .map(|limits_note| {
             let mut measures = measure_lines(&output);
             measures.extend(speedup_note);
+            measures.extend(limits_note);
+            measures.extend(scenario::coarse_note(&output));
             measures
         })
         .map_err(|reason| failure_report(&reason, end, &output, timeout))
+}
+
+/// Pourquoi les échéances fines ne peuvent pas exister ici
+/// (`scenario::no_fine_deadlines`) : QEMU est lancé sans machine utile, le
+/// temps qu'il dise ce que l'hôte n'offre pas. S'il ne se lance pas, rien
+/// n'est sauté : les scénarios échoueront d'eux-mêmes.
+fn no_fine_deadlines(settings: &QemuSettings) -> Option<&'static str> {
+    let kvm = kvm_enabled(settings);
+    let mut warnings = String::new();
+    if kvm {
+        let mut cmd = check::root_command("qemu-system-x86_64");
+        cmd.args(["-machine", "q35", "-accel", "kvm"]);
+        cmd.args(["-cpu", "host,+invtsc,+arat"]);
+        cmd.args(["-nodefaults", "-display", "none", "-S"]);
+        // `quit` est lu dès que la machine est construite.
+        cmd.args(["-monitor", "stdio"]);
+        cmd.stdin(Stdio::piped()).stdout(Stdio::null());
+        cmd.stderr(Stdio::piped());
+        if let Ok(mut child) = cmd.spawn() {
+            if let Some(mut stdin) = child.stdin.take() {
+                let _ = stdin.write_all(b"quit\n");
+            }
+            if let Ok(done) = child.wait_with_output() {
+                warnings = String::from_utf8_lossy(&done.stderr).into_owned();
+            }
+        }
+    }
+    scenario::no_fine_deadlines(kvm, &warnings)
 }
 
 /// `scenario` tel qu'il sera vérifié ici (`scenario::with_speedup`), et la
@@ -675,7 +706,7 @@ fn scenario_line(name: &str, result: &Result<Vec<String>, String>, elapsed: Dura
 /// Débuts des lignes de mesure qu'un scénario réussi montre sous sa ligne :
 /// coût des primitives, mesures d'`init`, décomposition du noyau,
 /// aller-retour des messages, tempête d'une ligne coincée (0.6.6).
-const MEASURE_PREFIXES: [&str; 13] = [
+const MEASURE_PREFIXES: [&str; 14] = [
     "ioports: 1 ms delay, best ",
     "spec: cost ",
     "bench: ",
@@ -691,6 +722,8 @@ const MEASURE_PREFIXES: [&str; 13] = [
     "speedup: ",
     // Passage à l'échelle du tas (0.33.2) : temps et appels au noyau.
     "heap-scale: ",
+    // Retard des échéances (0.39.0).
+    "deadline-lag: ",
     // Pages découpées du tas d'un pilote (relecture de f7c47dc) : le
     // surplus mesuré contre la limite écrite.
     "heap-tight: one thread",
@@ -727,6 +760,25 @@ fn test_scenarios(selected: &[Scenario], jobs: Option<usize>) -> ExitCode {
     let jobs = jobs
         .or(settings.jobs)
         .unwrap_or_else(|| parallel::host_default_jobs(u64::from(qemu::MEMORY_MIB)));
+    let mut skipped = 0;
+    let mut played = selected.to_vec();
+    if selected.iter().any(scenario::needs_fine_deadlines)
+        && let Some(why) = no_fine_deadlines(&settings)
+    {
+        played.retain(|s| !scenario::needs_fine_deadlines(s));
+        skipped = selected.len() - played.len();
+        for s in selected
+            .iter()
+            .filter(|s| scenario::needs_fine_deadlines(s))
+        {
+            println!("scénario {} ... sauté : {why}", s.name);
+        }
+    }
+    let selected = played.as_slice();
+    if selected.is_empty() {
+        println!("aucun scénario joué, {skipped} sauté(s)");
+        return ExitCode::SUCCESS;
+    }
     let beside = selected.iter().filter(|s| s.slow && !s.serial).count();
     println!("{}", jobs_line(selected.len(), jobs, beside));
     if kvm_enabled(&settings) && host_is_virtual() {
@@ -767,6 +819,9 @@ fn test_scenarios(selected: &[Scenario], jobs: Option<usize>) -> ExitCode {
             println!("{}", scenario_line(selected[index].name, &result, elapsed));
         },
     );
+    if skipped != 0 {
+        println!("{skipped} scénario(s) sauté(s), non éprouvés ici");
+    }
     if failed == 0 {
         ExitCode::SUCCESS
     } else {

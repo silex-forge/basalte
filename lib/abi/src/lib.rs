@@ -744,10 +744,14 @@ pub const STATS_VERSION: u64 = 1;
 /// Page de `stats_read` : un cœur (argument : son numéro). Mots : version,
 /// cœur, cœurs en service, battements au repos, dans un processus, dans le
 /// noyau, nanosecondes d'un battement, interruptions de périphérique
-/// reçues, appels `call` servis, passages directs.
+/// reçues, appels `call` servis, passages directs ; depuis 0.39.0,
+/// interruptions d'échéance prises (hors battements), échéances que ce cœur
+/// a trouvées passées de plus de 1 ms sans qu'aucun retard d'interruption
+/// l'explique (nul sans défaut du noyau), et 1 si le cœur sert les
+/// échéances fines, 0 s'il s'en tient au battement.
 pub const STATS_CPU: u64 = 0;
 /// Mots de la page [`STATS_CPU`].
-pub const STATS_CPU_WORDS: u64 = 10;
+pub const STATS_CPU_WORDS: u64 = 13;
 /// Page de `stats_read` : la mémoire, en pages (argument 0). Mots :
 /// version, total, libres, débitées aux processus, réservées par eux pour
 /// leurs enfants, processus. Une page est débitée dès que l'objet qui la

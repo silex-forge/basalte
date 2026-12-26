@@ -98,6 +98,25 @@ impl<T> SpinLock<T> {
         }
     }
 
+    /// [`SpinLock::lock`] sans attendre : `None` si le verrou est tenu. Pas
+    /// pour le verrou du noyau, dont la prise est suivie.
+    pub fn try_lock(&self) -> Option<SpinLockGuard<'_, T>> {
+        debug_assert!(!self.kernel);
+        let interrupts_were_enabled = interrupts_enabled();
+        disable_interrupts();
+        if self.flag.try_take() {
+            return Some(SpinLockGuard {
+                lock: self,
+                local: core::marker::PhantomData,
+                interrupts_were_enabled,
+            });
+        }
+        if interrupts_were_enabled {
+            enable_interrupts();
+        }
+        None
+    }
+
     /// La valeur, que le verrou soit tenu ou non, sans le prendre ni le
     /// rendre : pour le seul gestionnaire de panique, qui ne doit pas se
     /// bloquer sur un verrou tenu par le code qu'il a interrompu.

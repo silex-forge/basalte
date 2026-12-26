@@ -630,6 +630,14 @@ fn x2apic() -> bool {
 /// IPI physique. En xAPIC le mot bas lance l'envoi. Les interruptions
 /// sont masquées, donc aucun autre envoi ne s'intercale entre les mots.
 pub fn send(destination: u32, ipi: basalte_smp::Ipi) {
+    if !try_send(destination, ipi, 1_000_000) {
+        panic!("apic: ICR busy");
+    }
+}
+
+/// [`send`], sans panique : faux si l'envoi précédent (xAPIC) n'est pas
+/// parti après `tries` lectures. Rien n'est alors envoyé.
+pub fn try_send(destination: u32, ipi: basalte_smp::Ipi, tries: u32) -> bool {
     let x2 = x2apic();
     let command = ipi.icr(destination, x2).expect("apic: invalid IPI");
     // Les écritures x2APIC ne sont pas sérialisantes. La boîte aux
@@ -639,8 +647,9 @@ pub fn send(destination: u32, ipi: basalte_smp::Ipi) {
     if x2 {
         // SAFETY: APIC activé dans ce mode, ICR encodé ci-dessus.
         unsafe { cpu::wrmsr(reg::ICR.msr(), command) };
+        true
     } else {
-        for _ in 0..1_000_000 {
+        for _ in 0..tries {
             if read(reg::ICR) & (1 << 12) == 0 {
                 // SAFETY: moitié haute de l'ICR xAPIC, adresse alignée
                 // dans la page non cachable, jamais utilisée en x2APIC.
@@ -648,11 +657,11 @@ pub fn send(destination: u32, ipi: basalte_smp::Ipi) {
                     ((XAPIC_BASE + 0x310) as *mut u32).write_volatile((command >> 32) as u32)
                 };
                 write(reg::ICR, command as u32);
-                return;
+                return true;
             }
             core::hint::spin_loop();
         }
-        panic!("apic: ICR busy");
+        false
     }
 }
 

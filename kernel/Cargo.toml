@@ -144,6 +144,12 @@ selftest-no-tick = ["test-build"]
 # prive du processeur 9 ms sur 12, interruptions masquées, comme une
 # machine virtuelle sur un hôte chargé.
 selftest-tick-stolen = ["test-build"]
+# Scénario `timer-faults` : la minuterie « une fois » du cœur 1 reste muette
+# à son essai, celle du cœur 2 se perd une fois en service.
+selftest-timer-faults = ["test-build"]
+# Scénario `deadline-held` : retient un cœur 3 ms toutes les 100 ms pendant qu'il confie une échéance à
+# sa minuterie, comme le ferait un hôte (`dispatch::arm_next`, 0.39.0).
+selftest-held-arming = ["test-build"]
 # Scénarios à capture d'écran : après une panique, le noyau de test attend
 # un octet sur le port série (dix secondes au plus) avant d'arrêter QEMU,
 # le temps que l'hôte capture l'écran.

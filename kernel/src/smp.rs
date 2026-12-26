@@ -25,7 +25,6 @@ static READY: AtomicBool = AtomicBool::new(false);
 /// seulement : le cœur 0 a écrit sa ligne
 /// `smp: … cpus online`.
 static SAID_ONLINE: AtomicBool = AtomicBool::new(false);
-static TICK_COUNT: AtomicU32 = AtomicU32::new(0);
 static ROUND: AtomicU32 = AtomicU32::new(0);
 static REPLY: [AtomicU32; MAX_CPUS] = [const { AtomicU32::new(0) }; MAX_CPUS];
 static SAMPLE: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(0) }; MAX_CPUS];
@@ -468,7 +467,7 @@ fn measure(hz: u64, mut mask: u64) -> (u64, u64) {
     (mask, 1 + maximum / (hz / 1_000_000))
 }
 
-pub fn start(plan: Plan, hz: u64, count: u32) {
+pub fn start(plan: Plan, hz: u64) {
     let ids = plan.topology.ids();
     assert_eq!(apic::local_id(), ids[0]);
     for (slot, &id) in ids.iter().enumerate() {
@@ -477,7 +476,6 @@ pub fn start(plan: Plan, hz: u64, count: u32) {
     let mut skew = 0;
     if let Some(low) = plan.low {
         prepare(low, ids, plan.leaf);
-        TICK_COUNT.store(count, Ordering::Release);
         for &id in &ids[1..] {
             apic::send(id, Ipi::Init);
         }
@@ -527,12 +525,30 @@ pub fn start(plan: Plan, hz: u64, count: u32) {
     } else {
         println!("smp: {n} cpus online, tsc skew < {skew} us");
     }
+    timer::report(online());
     if cfg!(any(
         feature = "selftest-panic-other",
         feature = "selftest-stack-overflow-cpu",
         feature = "selftest-stack-overflow-ist"
     )) {
         SAID_ONLINE.store(true, Ordering::Release);
+    }
+}
+
+/// Relance la minuterie des cœurs qui ne battent plus
+/// ([`timer::silent`]) : leur gestionnaire la réarme. Appelé à chaque
+/// battement et à chaque réveil d'un autre cœur ; un cœur seulement retenu par l'hôte prend une
+/// interruption de plus.
+pub fn revive() {
+    let others = online() & !(1 << entry::current_cpu());
+    for (slot, id) in IDS.iter().enumerate() {
+        if others & (1 << slot) != 0 && timer::silent(slot) {
+            // Jamais fatal : occupé, l'envoi se refait au battement suivant.
+            let vector = Ipi::Fixed(basalte_trap::TIMER_VECTOR);
+            if apic::try_send(id.load(Ordering::Relaxed), vector, 1) {
+                timer::set_revived(slot);
+            }
+        }
     }
 }
 
@@ -555,12 +571,12 @@ pub fn check(hz: u64) {
     };
     trap::check_other_cores(
         || {
-            // Deux battements : le second n'est compté qu'une fois le
-            // gestionnaire du premier fini.
+            // Deux interruptions de la minuterie : la seconde n'est comptée
+            // qu'une fois le gestionnaire de la première fini.
             for _ in 0..2 {
-                let before = timer::ticks_of(slot);
+                let before = timer::interrupts_of(slot);
                 apic::send(id, Ipi::Fixed(basalte_trap::TIMER_VECTOR));
-                wait("a tick", &|| timer::ticks_of(slot) != before);
+                wait("a tick", &|| timer::interrupts_of(slot) != before);
             }
         },
         |vector| {
@@ -623,7 +639,6 @@ pub fn stop_on_nmi() {
 }
 
 extern "sysv64" fn secondary(slot: usize) -> ! {
-    let count = TICK_COUNT.load(Ordering::Acquire);
     trap::load_secondary(slot);
     entry::activate(slot);
     features::init(slot);
@@ -644,8 +659,11 @@ extern "sysv64" fn secondary(slot: usize) -> ! {
     if online() & (1 << slot) == 0 {
         halt();
     }
+    // Avant de vider la TLB : l'essai de la minuterie prend quelques
+    // millisecondes, pendant lesquelles nul n'attend encore ce cœur pour
+    // une invalidation.
+    timer::arm_secondary();
     takeover::flush_tlb();
-    timer::arm_secondary(count);
     ready_for_shootdowns(slot);
     // Scénario `panic-smp4-other` : la panique d'un autre cœur que le
     // cœur 0, pendant que celui-ci poursuit le démarrage.

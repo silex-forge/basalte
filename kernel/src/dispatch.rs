@@ -190,7 +190,10 @@ pub fn user_entry(frame: *mut TrapFrame) -> ! {
     }
     if interrupted {
         if f.vector == u64::from(TIMER_VECTOR) {
-            tick(f)
+            if timer::ticked() {
+                tick(f)
+            }
+            deadline(f)
         }
         // Invalidation demandée par un autre cœur, déjà servie : le fil
         // reprend sans prendre le verrou du noyau (le demandeur le tient).
@@ -397,11 +400,15 @@ fn tick(f: &mut TrapFrame) -> ! {
     let k = guard.as_mut().expect("entry: kernel not initialised");
     // Un pas du démontage à chaque battement, même si le fil courant
     // reprend : un fil qui calcule sans appel ne l'arrête pas.
-    k.serve_tick(cpu(), now_tick());
+    let now = cpu::rdtsc();
+    k.serve_tick(cpu(), wallclock::ns_at(now));
+    watch_lost(k, now);
+    crate::smp::revive();
     let t = here().lock().take().expect("entry: no current thread");
     charge(k, &t);
     if !k.thread_preempt_at_tick(cpu(), &t) {
         *here().lock() = Some(t);
+        arm_next(k, true);
         drop(guard);
         resume(f)
     }
@@ -409,11 +416,128 @@ fn tick(f: &mut TrapFrame) -> ! {
     run_next(guard)
 }
 
-/// Battement courant de la roue des échéances : celui qui contient
-/// l'instant monotone présent (une échéance du battement `n` est servie
-/// quand `n` ≤ ce battement, donc jamais en avance).
-fn now_tick() -> u64 {
-    wallclock::monotonic_ns() / basalte_sched::TICK_NS
+/// TSC avant lequel aucune interruption d'échéance ne prend la main au fil
+/// de chaque cœur ([`basalte_sched::event_rest`]).
+static REST_UNTIL: [AtomicU64; CPUS] = [const { AtomicU64::new(0) }; CPUS];
+
+/// Interruption d'échéance venue de l'anneau 3 (0.39.0) : pas un
+/// battement, donc ni tourniquet ni démontage. Les fils échus reprennent ;
+/// le fil courant ne cède qu'à plus urgent que lui, ou s'il doit finir.
+///
+/// Il n'a rien demandé : le temps du service n'est compté ni à lui ni au
+/// budget de son groupe, et il garde ensuite le processeur un temps borné
+/// ([`basalte_sched::event_rest`]). Une interruption partie trop tôt n'a
+/// rien servi : pas de repos, l'échéance est réarmée telle quelle.
+fn deadline(f: &mut TrapFrame) -> ! {
+    let start = cpu::rdtsc();
+    let mut guard = objects::KERNEL.lock();
+    let k = guard.as_mut().expect("entry: kernel not initialised");
+    charge(k, here().lock().as_ref().expect("entry: no current thread"));
+    let now = cpu::rdtsc();
+    k.serve_deadlines(cpu(), wallclock::ns_at(now));
+    watch_lost(k, now);
+    let now = cpu::rdtsc();
+    RUN_TSC[cpu()].store(now, Ordering::Relaxed);
+    if !timer::early() {
+        let took = basalte_sched::elapsed_ns(start, now, wallclock::tsc_hz());
+        REST_UNTIL[cpu()].store(
+            now + cycles(basalte_sched::event_rest(took)),
+            Ordering::Relaxed,
+        );
+    }
+    arm_next(k, true);
+    continue_current(guard, f)
+}
+
+/// Cycles du TSC en `ns` (au plus quelques battements), arrondis au-dessus.
+fn cycles(ns: u64) -> u64 {
+    (ns * wallclock::tsc_hz()).div_ceil(1_000_000_000)
+}
+
+/// Écart admis entre deux calculs de la même échéance, lus à deux instants :
+/// moins d'une case de l'étage fin.
+const SAME_EVENT_NS: u64 = basalte_sched::FINE_NS / 2;
+/// Retard au-delà duquel un cœur n'est plus tenu pour prêt à servir.
+const HELD_NS: u64 = 50_000;
+
+/// Confie la prochaine échéance à la minuterie de ce cœur, sauf si un autre
+/// a déjà une interruption armée pour elle ou avant, et la prend à l'heure
+/// ([`basalte_sched::covers`]) : il servira tout ce qui est dû, puis
+/// repassera ici. Le battement d'un autre ne compte pas (0.39.0,
+/// relecture) : un cœur que l'hôte retient n'emporte ainsi que ce qu'il
+/// avait armé. Sous le verrou du noyau, avant de rendre la main à un fil
+/// (`running`) ou de se reposer, après tout service d'échéances et toute
+/// nouvelle attente : sans échéance proche, rien n'est armé.
+///
+/// Filet : le battement de chaque cœur, fin ou non, sert toute échéance
+/// passée, quel que soit le cœur qui s'en chargeait (`serve_tick`).
+fn arm_next(k: &mut Kernel<KernelMachine>, running: bool) {
+    if !timer::fine(cpu()) {
+        return;
+    }
+    let Some(event) = k.next_event() else {
+        return;
+    };
+    // Un seul instant pour l'horloge et le TSC : lu deux fois, un cœur
+    // retenu entre les deux s'armerait en retard d'autant.
+    let now = cpu::rdtsc();
+    let clock = wallclock::ns_at(now);
+    #[cfg(feature = "selftest-held-arming")]
+    timer::held_by_host(0);
+    // Passée depuis le service qui vient d'avoir lieu (cœur suspendu entre
+    // les deux) : armée à son heure à elle, donc tout de suite, et reconnue
+    // en retard par les autres cœurs et par [`watch_lost`]. 0 : reste d'une
+    // foule, à servir maintenant.
+    let mut at = match event.checked_sub(clock) {
+        Some(left) => now + cycles(left),
+        None if event == 0 => now,
+        None => now - cycles((clock - event).min(1_000_000_000)),
+    };
+    if running {
+        at = at.max(REST_UNTIL[cpu()].load(Ordering::Relaxed));
+    }
+    let (slack, stale) = (cycles(SAME_EVENT_NS), cycles(HELD_NS));
+    let others = serving() & !(1 << cpu());
+    if !(0..CPUS).any(|c| {
+        others & (1 << c) != 0 && basalte_sched::covers(timer::event_of(c), at, now, slack, stale)
+    }) {
+        timer::arm_event(at);
+    }
+}
+
+/// Échéances trouvées passées de plus de [`LOST_NS`] sans qu'aucun retard
+/// d'interruption l'explique, par cœur qui les a trouvées (`stats_read`) :
+/// un défaut du noyau, que l'horloge seule ne distinguerait pas d'un hôte
+/// chargé.
+static LOST: [AtomicU64; CPUS] = [const { AtomicU64::new(0) }; CPUS];
+const LOST_NS: u64 = 1_000_000;
+
+/// Juge le service rendu à l'instant `now` par ce cœur :
+/// une échéance en retard s'explique si un cœur en service a été retenu
+/// pendant qu'elle lui revenait ([`basalte_sched::held`]). Sans objet si un
+/// cœur s'en tient au battement. Sous le verrou du noyau.
+fn watch_lost(k: &Kernel<KernelMachine>, now: u64) {
+    // Une seconde suffit à juger, et tient dans la conversion.
+    let late = k.overdue().min(1_000_000_000);
+    if late > LOST_NS {
+        let (due, margin) = (now.saturating_sub(cycles(late)), cycles(LOST_NS / 2));
+        let serving = serving();
+        let explained = (0..CPUS).filter(|c| serving & (1 << c) != 0).any(|c| {
+            !timer::fine(c)
+                || basalte_sched::held(
+                    timer::taken(c),
+                    timer::served(c),
+                    timer::pending(c),
+                    due,
+                    margin,
+                )
+        });
+        if !explained {
+            LOST[cpu()].fetch_add(1, Ordering::Relaxed);
+        }
+    }
+    // Après le jugement : ce cœur a pu être retenu avant de servir.
+    timer::set_served(now);
 }
 
 /// Temps de repos de chaque cœur, en cycles du TSC.
@@ -431,8 +555,9 @@ pub fn idle_ns(cpu: usize) -> u64 {
 /// Ce que tient le noyau pour `stats_read` sur le cœur `c` : battements
 /// au repos, dans un processus, dans le noyau (chacun compté par
 /// `timer::tick`), nanosecondes
-/// d'un battement, interruptions de périphérique reçues.
-fn cpu_counts(c: usize) -> [u64; 5] {
+/// d'un battement, interruptions de périphérique reçues, interruptions
+/// d'échéance, échéances perdues, échéances fines servies ou non.
+fn cpu_counts(c: usize) -> [u64; 8] {
     let [idle, user, kernel] = crate::timer::class_ticks_of(c);
     [
         idle,
@@ -440,6 +565,9 @@ fn cpu_counts(c: usize) -> [u64; 5] {
         kernel,
         basalte_sched::TICK_NS,
         trap::device_interrupts_of(c),
+        timer::events_of(c),
+        LOST[c].load(Ordering::Relaxed) + timer::armed_late_of(c),
+        u64::from(timer::fine(c)),
     ]
 }
 
@@ -519,9 +647,15 @@ fn run_next(mut guard: Guard) -> ! {
         let k = guard.as_mut().expect("entry: kernel not initialised");
         serve_interrupts(k);
         let more = if resting {
-            k.serve_idle(cpu(), now_tick())
+            let now = cpu::rdtsc();
+            let more = k.serve_idle(cpu(), wallclock::ns_at(now));
+            watch_lost(k, now);
+            more
         } else {
-            k.serve_tick(cpu(), now_tick())
+            let now = cpu::rdtsc();
+            let more = k.serve_tick(cpu(), wallclock::ns_at(now));
+            watch_lost(k, now);
+            more
         };
         if let Some(next) = k.thread_pick(cpu()) {
             break next;
@@ -533,12 +667,16 @@ fn run_next(mut guard: Guard) -> ! {
         // décision ne l'est qu'en moyenne : relecture du jalon 1.5,
         // processus, M1).
         if more || k.thread_queued(cpu()) {
+            // Le verrou n'est jamais rendu sans que la prochaine échéance
+            // soit tenue : l'hôte peut suspendre ce cœur ici.
+            arm_next(k, false);
             drop(guard);
             cpu::serve_pending_interrupts();
             guard = objects::KERNEL.lock();
             continue;
         }
         let forever = !k.deadlines_armed();
+        arm_next(k, false);
         // Au repos dès maintenant, sous le verrou : un fil rendu prêt par un
         // autre cœur vient ici, qui est réveillé ([`kick`]).
         let at_rest = IDLE.fetch_or(1 << cpu(), Ordering::AcqRel) | 1 << cpu();
@@ -554,6 +692,7 @@ fn run_next(mut guard: Guard) -> ! {
             trap::report_nmis();
         }
         idle();
+        crate::smp::revive();
         guard = objects::KERNEL.lock();
         IDLE.fetch_and(!(1 << cpu()), Ordering::AcqRel);
     };
@@ -591,6 +730,7 @@ fn switch_thread(mut guard: Guard, next: ThreadRef) -> ! {
         panic!("sched: a current thread was replaced");
     }
     RUN_TSC[cpu()].store(cpu::rdtsc(), Ordering::Relaxed);
+    arm_next(k, true);
     // L'état étendu du fil qui quitte ce cœur est rangé avant que le verrou
     // ne soit rendu : un autre cœur peut l'élire dès lors (0.16.0).
     context::park();
@@ -849,10 +989,13 @@ fn syscall(f: &mut TrapFrame) -> ! {
         // direct : seulement si le battement présent est déjà servi (sinon
         // `run_next` le servirait avant d'élire).
         Some(Syscall::Call) => {
-            match k
-                .set_present(cpu(), now_tick())
-                .sys_call(&caller, cpu(), t, f.rdi, message_in(f))
-            {
+            match k.set_present(cpu(), wallclock::monotonic_ns()).sys_call(
+                &caller,
+                cpu(),
+                t,
+                f.rdi,
+                message_in(f),
+            ) {
                 Ok(b) => {
                     trace_mark!(Service);
                     drop(current);
@@ -865,7 +1008,7 @@ fn syscall(f: &mut TrapFrame) -> ! {
             match if call == Syscall::Receive {
                 k.sys_receive(&caller, cpu(), t, f.rdi, f.rsi)
             } else {
-                k.set_present(cpu(), now_tick());
+                k.set_present(cpu(), wallclock::monotonic_ns());
                 k.sys_reply_receive(&caller, cpu(), t, f.rdi, message_in(f))
             } {
                 Ok(Received::Message { label, message }) => {

@@ -5261,7 +5261,7 @@ fn the_teardown_progresses_on_ticks_without_any_election() {
     while status(&mut k, &root, child).0 != PROCESS_DEAD {
         ticks += 1;
         assert!(ticks < 1000, "démontage arrêté sans élection");
-        k.serve_tick(0, ticks);
+        k.served_at_tick(0, ticks);
     }
     assert!(ticks > 1, "démontage d'un seul pas : test sans objet");
     for h in [child, m] {
@@ -6105,8 +6105,8 @@ fn serve_tick_reports_the_expired_threads_left_by_the_wake_bound() {
     let n = k.sys_notification_create(&root).unwrap();
     let count = WAKE_STEP as usize + 1;
     let (child, _) = waiting_child(&mut k, &root, n, count, 5 * basalte_sched::TICK_NS);
-    assert!(k.serve_tick(0, 5), "un échu reste : pas de repos");
-    assert!(!k.serve_tick(0, 5), "tout servi");
+    assert!(k.served_at_tick(0, 5), "un échu reste : pas de repos");
+    assert!(!k.served_at_tick(0, 5), "tout servi");
     while let Some(t) = k.thread_pick(0) {
         k.thread_finished(t);
     }
@@ -7272,17 +7272,24 @@ struct Actor {
     notifs: [u64; 2],
 }
 
-/// Fils de la roue du cœur 0, case par case : chaque fil y attend, liens
-/// cohérents, échéance encore à venir.
+/// Fils de la roue et de l'étage fin, case par case : chaque fil y attend,
+/// liens cohérents, échéance encore à venir.
 fn wheel_threads(k: &Kernel<TestMachine>) -> Vec<u64> {
-    let wheel = &k.wheel;
+    let (wheel, fine) = (&k.wheel, &k.fine);
     let mut found = Vec::new();
-    for head in wheel.heads() {
+    let heads = wheel.heads().map(|h| (h, false));
+    for (head, is_fine) in heads.chain(fine.heads().map(|h| (h, true))) {
         let (mut t, mut prev) = (head, 0);
         while t != 0 {
             assert_eq!(k.r(t + T_STATE), TS_WAITING, "fil de la roue en attente");
-            let deadline = k.r(t + T_DEADLINE);
-            assert!(deadline > wheel.now(), "échéance servie encore inscrite");
+            let (tick, due) = (k.r(t + T_DEADLINE), k.r(t + T_DUE));
+            if is_fine {
+                assert_eq!(tick, 0, "fil de l'étage fin dans la roue");
+                assert!(due > fine.now(), "échéance servie encore inscrite");
+            } else {
+                assert!(tick > wheel.now(), "échéance servie encore inscrite");
+                assert_ne!(due, 0, "fil de la roue sans échéance");
+            }
             assert_eq!(k.r(t + T_WHEEL_PREV), prev, "lien précédent de la roue");
             found.push(t);
             prev = t;
@@ -7340,7 +7347,7 @@ fn interleave_invariants(
             assert_eq!(k.r(t + T_WAIT_ON), n, "notification attendue");
             assert_eq!(k.r(t + T_WAIT_PREV), prev, "lien précédent de l'attente");
             live_waiter |= k.state(k.r(t + T_PROCESS)) < PROCESS_DYING;
-            if k.r(t + T_DEADLINE) != 0 {
+            if k.r(t + T_DUE) != 0 {
                 timed.push(t);
             }
             prev = t;
@@ -7483,7 +7490,7 @@ fn kill_crowd(
         }
         if pick & 16 == 0 {
             for _ in 0..64 {
-                if !k.serve_tick(0, tick) {
+                if !k.served_at_tick(0, tick) {
                     break;
                 }
             }
@@ -7594,7 +7601,7 @@ fn interleave(seed: u64, steps: usize, crowd: bool) -> Exercised {
             }
             19..=21 => {
                 tick += 1 + (pick % 3) as u64;
-                k.serve_tick(0, tick);
+                k.served_at_tick(0, tick);
             }
             22 => {
                 if let Some(t) = current.take() {
@@ -7724,7 +7731,7 @@ fn interleave(seed: u64, steps: usize, crowd: bool) -> Exercised {
     }
     for _ in 0..64 {
         tick += 1;
-        k.serve_tick(0, tick);
+        k.served_at_tick(0, tick);
         for &n in &notifs {
             k.sys_notify(&root, 0, n, 1).unwrap();
         }
@@ -7841,6 +7848,7 @@ fn interleave_seeds(seeds: &[u64], steps: usize, crowd: bool) -> Exercised {
 mod attach;
 mod audit;
 mod clock;
+mod deadlines;
 mod dma;
 mod fastpath;
 mod interrupts;

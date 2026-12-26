@@ -137,7 +137,7 @@ fn reply_receive_takes_no_direct_switch_when_bound_bits_wait() {
     k.sys_notify(&root, 0, n, 0b10).unwrap();
     // La réception ne bloquera pas (bits liés) : l'appelant servi entre en
     // file, aucun passage direct.
-    k.set_present(0, 0);
+    k.present_at_tick(0, 0);
     assert_eq!(
         k.sys_reply_receive(&root, 0, &server, ep, msg(info(0, 0), 2)),
         Ok(Received::Notification(0b10))
@@ -207,7 +207,7 @@ fn a_receiver_that_times_out_passes_kept_bits_to_the_next_one() {
     // (borne de sauts atteinte, par exemple) : le premier qui sort de
     // l'attente les repasse au suivant.
     k.w(n_obj + N_BITS, 0b100);
-    k.serve_tick(0, 1);
+    k.served_at_tick(0, 1);
     let woken: Vec<ThreadRef> = core::iter::from_fn(|| k.thread_pick(0)).collect();
     assert_eq!(woken.len(), 2);
     for t in woken {

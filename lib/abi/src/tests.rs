@@ -588,7 +588,7 @@ fn the_statistics_pages_are_versioned_and_bounded() {
     );
     assert_eq!((STATS_CPU, STATS_MEMORY, STATS_PROCESSES), (0, 1, 2));
     assert_eq!(STATS_VERSION, 1);
-    assert_eq!((STATS_CPU_WORDS, STATS_MEMORY_WORDS), (10, 6));
+    assert_eq!((STATS_CPU_WORDS, STATS_MEMORY_WORDS), (13, 6));
     assert_eq!(STATS_PROCESS_BYTES, 72);
     assert_eq!(STATS_PROCESSES_PER_READ, 3);
     const { assert!(STATS_PROCESS_BYTES * STATS_PROCESSES_PER_READ <= MESSAGE_MAX_BYTES) };

@@ -11,7 +11,7 @@ use basalte_abi::{
     THREAD_SPEC_VERSION, ThreadSpec,
 };
 use basalte_memobj::Kind;
-use basalte_sched::{Band, Links, WheelLinks};
+use basalte_sched::{Band, Fine, FineLinks, Links, WheelLinks};
 
 use crate::CPUS;
 use crate::layout::*;
@@ -423,29 +423,34 @@ impl<M: Machine> Kernel<M> {
         self.fast_path = on;
     }
 
-    /// Battement présent du cœur `cpu` (`now_tick` du répartiteur), posé à
+    /// Instant présent du cœur `cpu` (ns monotones), posé à
     /// l'entrée de `call` et de `reply_receive`, avant leur service ; rend
     /// le noyau pour enchaîner l'appel.
-    pub fn set_present(&mut self, cpu: usize, tick: u64) -> &mut Self {
-        self.present[cpu] = tick;
+    pub fn set_present(&mut self, cpu: usize, ns: u64) -> &mut Self {
+        self.present[cpu] = ns;
         self
     }
 
-    /// `serve_tick(cpu, present)` ne ferait rien : échéances et recharges
-    /// servies jusqu'au battement présent compris (une roue arrêtée à sa
-    /// borne est restée en deçà), et pas du démontage de ce battement
+    /// `serve_tick(cpu, present)` ne ferait rien : aucune échéance passée
+    /// dans l'étage fin (0.39.0), roue et recharges servies pour le
+    /// battement présent (arrêtées à leur borne, elles sont restées en
+    /// deçà), et pas du démontage de ce battement
     /// servi. C'est la condition pour que le passage direct soit
     /// l'élection même de `run_next`, qui sert ce battement avant d'élire
     /// (relecture du jalon 1.6, M1). Que la liste de travail du démontage
     /// soit vide ou non n'y entre pas : son pas est dû une fois par
     /// battement ([`Kernel::serve_tick`]), jamais à chaque élection
     /// (relecture de 0.6.2 à 0.6.9, I-1). L'horloge des budgets n'a
-    /// pas à être lue : `thread_tick` la pose avant d'avancer les roues,
+    /// pas à être lue : `serve_deadlines` la pose avant d'avancer les roues,
     /// elle n'est jamais en deçà d'elles.
     pub(crate) fn tick_quiet(&self, cpu: usize) -> bool {
-        let now = self.present[cpu];
-        debug_assert!(self.ticks >= self.wheel.now());
-        self.wheel.now() >= now && self.group_wheel.now() >= now && self.reap_tick >= now
+        let unit = self.present[cpu] / basalte_sched::FINE_NS;
+        let now = unit / basalte_sched::FINE_PER_TICK;
+        debug_assert!(self.ticks + basalte_sched::FINE_AHEAD >= self.wheel.now());
+        self.wheel.now() >= now + basalte_sched::FINE_AHEAD
+            && self.group_wheel.now() >= now
+            && self.reap_tick >= now
+            && self.fine.first().is_none_or(|due| due > unit)
     }
 
     /// Le fil `t`, sorti de son attente par un échange du fil courant du
@@ -589,7 +594,7 @@ impl<M: Machine> Kernel<M> {
     /// interruption de périphérique peut encore réveiller un fil : le cœur
     /// se repose pour de bon (ligne `kernel: idle` de l'archive `dist`).
     pub fn deadlines_armed(&self) -> bool {
-        !self.wheel.is_empty() || !self.group_wheel.is_empty()
+        !self.fine.is_empty() || !self.wheel.is_empty() || !self.group_wheel.is_empty()
     }
 
     /// Fils mis de côté à leur élection sur le cœur `cpu` (groupe épuisé
@@ -830,5 +835,18 @@ impl<M: Machine> WheelLinks for Kernel<M> {
     }
     fn set_deadline(&mut self, t: u64, tick: u64) {
         self.w(t + T_DEADLINE, tick);
+    }
+}
+
+/// Mots de l'étage fin : les liens de la roue, l'échéance en unités.
+impl<M: Machine> FineLinks for Kernel<M> {
+    fn due(&self, t: u64) -> u64 {
+        self.r(t + T_DUE)
+    }
+    fn set_due(&mut self, t: u64, unit: u64) {
+        self.w(t + T_DUE, unit);
+    }
+    fn fine(&mut self) -> &mut Fine {
+        &mut self.fine
     }
 }

@@ -1,0 +1,21 @@
+# Scénarios `deadline-lag` et `deadline-lag-smp4` (0.39.0, demande
+# B-BATTEMENT de l'assemblage) : `deadline-lag` mesure le retard de ses
+# échéances, au repos, puis tous les cœurs pris par `deadline-spin`.
+[system]
+reserve = 16M
+
+[deadline-spin]
+source = boot:deadline-spin
+caps = [receive]
+quota = 1M
+priority = app
+restart = never
+
+[deadline-lag]
+source = boot:deadline-lag
+after = [deadline-spin]
+caps = [endpoint:deadline-spin, stats]
+quota = 8M
+priority = service
+restart = never
+role = check

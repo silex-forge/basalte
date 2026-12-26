@@ -277,13 +277,13 @@ extern "sysv64" fn boot_continued(boot_info: u64, start_tsc: u64) -> ! {
     let tick_count = timer::tick_count(timer_hz, TICK_HZ);
     println!("apic: {mode}, timer {TICK_HZ} Hz");
     timer::check(timer::tick_count(timer_hz, CHECK_HZ), tsc_hz);
-    timer::arm(tick_count);
+    timer::arm(tick_count, tsc_hz);
     trap::check_device_interrupt();
     sync::check_interrupts_with_timer(tsc_hz);
     #[cfg(feature = "selftest-tick-wall")]
     selftest::tick_wall();
     apic::enable_write_combining();
-    smp::start(plan, tsc_hz, tick_count);
+    smp::start(plan, tsc_hz);
     smp::check(tsc_hz);
     #[cfg(feature = "bench")]
     bench::set_clock_waits(cpu::rdtsc() - clock_waits);

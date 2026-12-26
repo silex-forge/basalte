@@ -167,6 +167,18 @@ test = false
 bench = false
 
 [[bin]]
+name = "deadline-lag"
+path = "src/deadline_lag.rs"
+test = false
+bench = false
+
+[[bin]]
+name = "deadline-spin"
+path = "src/deadline_spin.rs"
+test = false
+bench = false
+
+[[bin]]
 name = "revoke-probe"
 path = "src/revoke_probe.rs"
 test = false
