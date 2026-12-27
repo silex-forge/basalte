@@ -20,7 +20,9 @@
 //! qui la nomment. Une attache les garde ; le pilote parti, elle retrouve ce
 //! domaine. Aucune autre fonction ne voit cette image, et une plage réservée
 //! qui la recouvre n'y change rien (0.42.1) : cette partie reste en lecture
-//! pour la carte, fermée aux autres. Qui tient la carte peut donc lire
+//! pour la carte, fermée aux autres. Image inconnue : la carte a ses plages
+//! réservées en écriture, et celles qui ne nomment qu'elle ne sont à personne
+//! d'autre (0.42.2). Qui tient la carte peut donc lire
 //! l'écran par elle, et un travail laissé dans la carte le peut encore après
 //! son pilote.
 //!
@@ -66,7 +68,7 @@ const MAX_DOMAINS: usize = 64;
 /// Identifiant du domaine commun ; ceux des domaines propres suivent.
 const COMMON_DID: u16 = 1;
 /// Celui de la carte graphique intégrée tant qu'aucun pilote ne l'attache,
-/// si elle a une image à garder ; sinon le premier des domaines propres.
+/// si elle a une image ou des plages réservées à elle seule ; sinon le premier des domaines propres.
 const INHERITED_DID: u16 = 2;
 /// Fautes relevées au plus par unité et par relevé.
 const FAULTS_PER_REPORT: usize = 8;
@@ -261,7 +263,7 @@ struct State {
     /// APIC du cœur 0, destination de chaque entrée.
     interrupt_table: u64,
     destination: u8,
-    /// Plage réservée simulée au nom de la carte graphique.
+    /// Plage réservée simulée au nom de la carte graphique et de sa voisine.
     #[cfg(feature = "selftest-display-overlap")]
     simulated: (u64, u64),
 }
@@ -390,15 +392,25 @@ pub fn init(acpi: &AcpiTables, arena: Option<(u64, u64)>, inherited: Option<[(u6
         );
     }
     state.inherited = vtd::image_ranges(inherited.unwrap_or_default(), 1 << width);
-    let ranges = reserved.clone().count();
-    let named = reserved.map(|r| (r.start, r.end));
+    // Une plage au nom de la seule carte graphique n'ouvre rien aux autres
+    // (0.42.2) : la carte l'a dans son domaine, même sans image connue.
+    let own = reserved.clone().any(|r| r.scopes.only(DISPLAY));
+    let named = reserved.map(|r| ((r.start, r.end), r.scopes.only(DISPLAY)));
     #[cfg(feature = "selftest-display-overlap")]
-    let named = named.chain([state.simulated]);
-    for range in named {
-        let closed = state
-            .map_reserved(t, common, levels, range)
-            .expect("iommu: common domain");
-        if closed {
+    let named = named.chain([(state.simulated, false)]);
+    let mut ranges = 0;
+    for (range, alone) in named {
+        if !alone {
+            state
+                .map_reserved(t, common, levels, range)
+                .expect("iommu: common domain");
+            ranges += 1;
+        }
+        if state
+            .inherited
+            .iter()
+            .any(|i| i.0 < range.1 && range.0 < i.1)
+        {
             println!(
                 "iommu: reserved range {:#x}-{:#x} overlaps the firmware image, kept read-only for 00:02.0 and closed to any other function",
                 range.0, range.1
@@ -421,7 +433,7 @@ pub fn init(acpi: &AcpiTables, arena: Option<(u64, u64)>, inherited: Option<[(u6
     state.root_table = root_table;
     state.common_contexts = contexts;
     state.common_root = common;
-    if state.inherited != [(0, 0); 2] {
+    if own || state.inherited != [(0, 0); 2] {
         state.inherit().expect("iommu: inherited domain");
         #[cfg(feature = "selftest-display-overlap")]
         state.measure_attach();
@@ -695,7 +707,7 @@ fn unmap_range(t: &mut impl Tables, root: u64, levels: u8, start: u64, end: u64)
 
 impl State {
     /// `selftest-display-overlap` : la mémoire volée simulée, sauf ses quatre
-    /// premières pages, est aussi une plage réservée au nom de la carte, et
+    /// premières pages, est aussi une plage réservée au nom des deux cartes, et
     /// l'image est élargie aux tranches de 2 Mio qui la portent.
     #[cfg(feature = "selftest-display-overlap")]
     fn simulate_overlap(&mut self, [(start, end), _]: [(u64, u64); 2]) -> [(u64, u64); 2] {
@@ -727,21 +739,18 @@ impl State {
 
     /// Ouvre une plage réservée dans la table `root`, en écriture, hors de
     /// l'image du micrologiciel : celle-ci n'est qu'en lecture, et à la seule
-    /// carte graphique, quoi que déclare la DMAR (0.42.1). Vrai si une partie
-    /// en est restée fermée.
+    /// carte graphique, quoi que déclare la DMAR (0.42.1).
     fn map_reserved(
         &self,
         t: &mut impl Tables,
         root: u64,
         levels: u8,
         range: (u64, u64),
-    ) -> Result<bool, Error> {
-        let mut opened = 0;
+    ) -> Result<(), Error> {
         for part in vtd::outside_image(range, self.inherited) {
             map_range(t, root, levels, part, true)?;
-            opened += part.1 - part.0;
         }
-        Ok(opened != range.1 - range.0)
+        Ok(())
     }
 
     /// Pose le domaine de la carte graphique intégrée ([`Self::inherited`]).
@@ -776,10 +785,9 @@ impl State {
         {
             self.map_reserved(t, root, self.levels, (r.start, r.end))?;
         }
+        // Au nom de toute carte attachée.
         #[cfg(feature = "selftest-display-overlap")]
-        if function == DISPLAY {
-            self.map_reserved(t, root, self.levels, self.simulated)?;
-        }
+        self.map_reserved(t, root, self.levels, self.simulated)?;
         Ok(())
     }
 

@@ -766,11 +766,13 @@ fn inherited(ecam: u64, config_h: u64, regs: &Page, pause: u64) {
     let third = memory_derive(ARENA, 1, 1, rights, CACHE_UNCACHED)
         .unwrap_or_else(|_| fail(b"(other window)"));
     check(memory_attach(third, other_h).is_ok(), b"(other attach)");
+    // Attachée, dans son propre domaine : pas davantage.
+    dma(&other, pause, at + 8 * PAGE, INTERNAL, 0);
     let to = memory_physical(third).unwrap_or_else(|_| fail(b"(window address)"));
     dma(&other, pause, INTERNAL, to, DMA_TO_MEMORY);
     let w = Page::map(third, WINDOW_VA, ACCESS_READ, b"(window map)");
     check(untouched(&w, 0), b"(image read by another card)");
-    say(b"edu: firmware image hidden from another card\n");
+    say(b"edu: firmware image hidden from another card, attached or not\n");
 }
 
 #[unsafe(no_mangle)]

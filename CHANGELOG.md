@@ -6,13 +6,35 @@
 > variables `SILEX_*` et l'archive `silex-<version>-esp.tar.gz`, devenues
 > `basalte-*`, `BASALTE_*` et `basalte-<version>-esp.tar.gz`.
 
+## 0.42.2 — 2026-12-27 · « Huit secondes, pas moins »
+
+**Sujet sensible (IOMMU) : à relire.** Corrections d'après les secondes
+relectures de la 0.42.1.
+
+- **Une plage réservée au nom de la seule carte graphique n'est plus ouverte aux
+  autres cartes**, même quand le noyau ne connaît pas l'image du micrologiciel.
+  Reste ouverte à une carte jamais attachée, comme avant : une plage qui en
+  nomme d'autres, et qui couvrirait une image inconnue du noyau.
+- **Écrit** : aucune attache ne permet à la carte graphique d'écrire dans la
+  mémoire volée que le noyau connaît ; les tampons d'un pilote viennent de
+  l'arène. Une carte que son micrologiciel fait écrire dans cette mémoire
+  (compression d'image, par exemple) se le voit refuser : soupçonné, jamais
+  observé. Au premier essai réel, chercher `iommu: blocked write by 00:02.0`.
+- `trial-deadline` : les battements du contrôle de la minuterie ne comptent
+  plus ; l'échéance pouvait tomber un dixième de seconde trop tôt. Le scénario
+  refuse désormais moins de 7,95 s pour 8.
+- Un cœur qui n'attend que sa propre minuterie ne dit plus `while waiting for a
+  core`.
+- `quiet-screen` : chaque caractère écrit par le chargeur doit être encore à
+  l'écran ; un seul point gris suffisait.
+
 ## 0.42.1 — 2026-12-27 · « Lire, et rien de plus »
 
 **Sujet sensible (IOMMU, arrêt de la machine) : corrections d'après deux
 relectures des 0.40.0 à 0.42.0, à relire.**
 
-- **L'image du micrologiciel n'est jamais ouverte en écriture, ni à une autre
-  carte.** Une plage réservée (RMRR) qui la recouvrait rendait l'écriture à la
+- **L'image du micrologiciel, quand le noyau la connaît, n'est ouverte ni en
+  écriture ni à une autre carte.** Une plage réservée (RMRR) qui la recouvrait rendait l'écriture à la
   carte graphique, et l'image à toute carte jamais attachée. Cette partie reste
   fermée, dans tous les domaines, et le journal le dit : `iommu: reserved range
   … overlaps the firmware image`.

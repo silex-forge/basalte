@@ -132,11 +132,11 @@ fn expected_rows(lines: &[&str], geometry: &Geometry) -> Vec<String> {
 }
 
 /// Vérifie que l'écran est resté celui du chargeur : ses cinq jalons entiers,
-/// aucun du noyau ; ailleurs, le texte du micrologiciel, en gris, et aucun
-/// point des couleurs du noyau. Une écriture effacée avant la capture, ou du
+/// aucun du noyau ; ailleurs, son texte `loader`, un tracé dans la case de
+/// chaque caractère, et aucun point des couleurs du noyau. Une écriture effacée avant la capture, ou du
 /// noir sur du noir, lui échappe : l'absence de projection la rend
 /// impossible (`screen::QUIET`), la capture ne la prouve pas.
-fn untouched(image: &Image) -> Result<(), String> {
+fn untouched(image: &Image, loader: &[&str]) -> Result<(), String> {
     let pixel = |x: usize, y: usize| image.rgb[y * image.width + x];
     let mut corner = (image.width, image.height);
     for (step, &(r, g, b)) in MARK_COLOURS.iter().enumerate() {
@@ -154,7 +154,8 @@ fn untouched(image: &Image) -> Result<(), String> {
             return Err(format!("écran : place {step} des jalons changée"));
         }
     }
-    let mut text = false;
+    // Premier point du texte, en haut et à gauche.
+    let mut origin = (image.width, image.height);
     for y in 0..image.height {
         for x in 0..image.width {
             let seen = pixel(x, y);
@@ -164,11 +165,47 @@ fn untouched(image: &Image) -> Result<(), String> {
             if seen == WHITE || seen == ALERT {
                 return Err(format!("écran : point du noyau en ({x}, {y})"));
             }
-            text = true;
+            origin = (origin.0.min(x), origin.1.min(y));
         }
     }
-    text.then_some(())
-        .ok_or_else(|| "écran : texte du chargeur effacé".to_string())
+    if loader.is_empty() || origin.1 == image.height {
+        return Err("écran : texte du chargeur effacé".to_string());
+    }
+    let (width, height) = FIRMWARE_CELL;
+    let left = origin.0 / width * width;
+    for (row, line) in loader.iter().enumerate() {
+        let top = origin.1 + row * height;
+        let kept = line.chars().enumerate().all(|(col, c)| {
+            let x = left + col * width;
+            c == ' '
+                || (top..(top + height).min(image.height))
+                    .any(|y| (x..(x + width).min(image.width)).any(|x| pixel(x, y) != BLACK))
+        });
+        if !kept {
+            return Err(format!("écran : texte du chargeur « {line} » entamé"));
+        }
+    }
+    Ok(())
+}
+
+/// Case d'un caractère de la console UEFI (police d'EDK II).
+const FIRMWARE_CELL: (usize, usize) = (8, 19);
+/// Première ligne du chargeur ; les suivantes commencent par [`LOADER_LINE`].
+const LOADER_FIRST: &str = "Démarrage de Silex";
+const LOADER_LINE: &str = "boot: ";
+
+/// Lignes que le chargeur a écrites à l'écran, d'après le port série.
+fn loader_lines(output: &str) -> Vec<&str> {
+    let Some(at) = output.find(LOADER_FIRST) else {
+        return Vec::new();
+    };
+    let mut lines = output[at..].lines();
+    let first = lines.next();
+    first
+        .into_iter()
+        .chain(lines.take_while(|l| l.starts_with(LOADER_LINE)))
+        .map(str::trim_end)
+        .collect()
 }
 
 /// Vérifie la capture `ppm` contre la sortie série `output`.
@@ -220,7 +257,7 @@ pub fn check_screen(ppm: &[u8], output: &str, check: &ScreenCheck) -> Result<(),
         row.trim_end().to_string()
     };
     if let ScreenKind::Untouched(_) = check.kind {
-        return untouched(&image);
+        return untouched(&image, &loader_lines(output));
     }
     for (row, wanted) in expected.iter().enumerate() {
         let seen = read_row(row);
@@ -445,7 +482,8 @@ mod tests {
             kind: ScreenKind::Untouched(SCREEN_HANDED),
             release: "",
         };
-        let output = serial(&BOOT);
+        const LOADER: [&str; 2] = ["Démarrage de Silex...", "boot: measuring the clock"];
+        let output = format!("\x1b[2J{}\n{}", LOADER.join("\n"), serial(&BOOT));
         let colour = |step: usize| {
             let (r, g, b) = MARK_COLOURS[step];
             u32::from_le_bytes([r, g, b, 0])
@@ -459,7 +497,12 @@ mod tests {
         // Ce qu'a laissé le chargeur : ses jalons, un texte gris.
         let loader = || {
             let mut shot = Shot::new(1280, 800);
-            shot.pixels[170 * 1280 + 320..][..40].fill(0x00A8_A8A8);
+            for (row, line) in LOADER.iter().enumerate() {
+                for (col, _) in line.chars().enumerate().filter(|c| c.1 != ' ') {
+                    let at = (165 + 19 * row) * 1280 + 320 + 8 * col;
+                    shot.pixels[at + 1..at + 7].fill(0x0098_9898);
+                }
+            }
             for step in 0..MARK_KERNEL_ENTERED {
                 paint(&mut shot, step, colour(step));
             }
@@ -470,8 +513,17 @@ mod tests {
         // Effacé, en tout ou en partie.
         assert!(judge(&Shot::new(1280, 800)).is_err());
         let mut shot = loader();
-        shot.pixels[170 * 1280 + 320..][..40].fill(0);
+        shot.pixels[..300 * 1280].fill(0);
         assert!(judge(&shot).unwrap_err().contains("texte"));
+        // Un seul point gris, puis une ligne, puis un caractère de moins.
+        shot.pixels[165 * 1280 + 321] = 0x0098_9898;
+        assert!(judge(&shot).unwrap_err().contains("texte"));
+        let mut shot = loader();
+        shot.pixels[180 * 1280..200 * 1280].fill(0);
+        assert!(judge(&shot).unwrap_err().contains("measuring"));
+        let mut shot = loader();
+        shot.pixels[165 * 1280 + 328..][..8].fill(0);
+        assert!(judge(&shot).unwrap_err().contains("Démarrage"));
         let mut shot = loader();
         paint(&mut shot, 2, 0);
         assert!(judge(&shot).unwrap_err().contains("place 2"));
@@ -486,7 +538,8 @@ mod tests {
         shot.pixels[400 * 1280 + 7] = 0x00FF_FFFF;
         assert!(judge(&shot).unwrap_err().contains("(7, 400)"));
         // La dernière ligne attendue manque au port série.
-        assert!(check_screen(&loader().ppm(), &serial(&BOOT[..3]), &check).is_err());
+        let short = output.replace(SCREEN_HANDED, "");
+        assert!(check_screen(&loader().ppm(), &short, &check).is_err());
     }
 
     /// 0.7.13 : écran jamais pris, tout ce que dit le journal y est, les

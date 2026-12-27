@@ -356,7 +356,7 @@ pub fn tick(from_user: bool) -> bool {
     #[cfg(feature = "selftest-timer-faults")]
     if slot == 3 && n == 200 && ticked {
         while cpu::rdtsc() - now < 50 * TICK_CYCLES.load(Ordering::Relaxed) {
-            crate::smp::poll();
+            crate::smp::poll_alone();
             core::hint::spin_loop();
         }
     }
@@ -569,7 +569,7 @@ fn one_shot_works(slot: usize) -> bool {
             if cpu::rdtsc().saturating_sub(start) > patience {
                 return false;
             }
-            crate::smp::poll();
+            crate::smp::poll_alone();
             cpu::serve_pending_interrupts();
             core::hint::spin_loop();
         }

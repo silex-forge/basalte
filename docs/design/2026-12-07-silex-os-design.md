@@ -1235,10 +1235,18 @@ numérotation est commune à tous les tableaux de ce type dans ce document.
   (ou entrées et sorties projetées, où des micrologiciels les rangent), jamais
   distribuées ; aucune autre fonction ne les voit ; la carte n'y écrit jamais.
   Une plage réservée qui les recouvre n'y change rien (0.42.1) : le noyau
-  n'ouvre que ce qui en dépasse, dans tous les domaines, et le dit. Une attache
+  n'ouvre que ce qui en dépasse, dans tous les domaines, et le dit. Image
+  inconnue ou refusée : la carte garde ses plages réservées, en écriture, et
+  celles qui ne nomment qu'elle ne sont à personne d'autre (0.42.2) ; une plage
+  qui nomme aussi d'autres cartes reste ouverte à toute carte jamais attachée.
+  Aucune attache ne permet donc d'écrire dans la mémoire volée connue : les
+  tampons et contextes d'un pilote viennent de l'arène ou de ses épingles.
+  Une attache
   les reprend dans le domaine du pilote ; à sa fin, la carte retrouve le sien,
   au lieu de tout perdre. Une écriture de la carte y est refusée et dite au
-  journal : si une vraie carte en fait, c'est là qu'on le verra.
+  journal : si une vraie carte en fait (compression d'image activée par le
+  micrologiciel : soupçonné, non observé), l'image peut se figer ; chercher
+  `iommu: blocked write by 00:02.0`.
   Coût (0.42.1) : les tables de l'image se font une fois, au démarrage ; le
   domaine du pilote désigne celles des tranches entières de 2 Mio (bit 52 de
   l'entrée, ignoré par l'unité : jamais modifiées ni rendues par lui) et ne

@@ -57,6 +57,13 @@ pub fn poll() {
     serve_shootdown();
 }
 
+/// Comme [`poll`], d'un cœur qui n'attend que lui-même (sa minuterie) :
+/// l'échéance d'essai ne nomme alors personne d'autre.
+pub fn poll_alone() {
+    crate::diagnostic::check_trial(false);
+    serve_shootdown();
+}
+
 // --- Invalidation de la TLB entre cœurs (0.16.0) ---------------------------
 //
 // Une projection retirée ou réduite (`Machine::invalidate`), un sceau

@@ -2614,15 +2614,17 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
         .expect("iommu-inherited-screen");
     let mut s = all[at].clone();
     s.name = "iommu-inherited-overlap";
-    s.purpose = "comme iommu-inherited-screen, une plage réservée au nom de la carte graphique recouvrant presque toute l'image, élargie à des tranches de 2 Mio que les domaines partagent : elle n'y écrit pas plus, et l'edu voisin, dans le domaine commun, ne l'y lit pas";
+    s.purpose = "comme iommu-inherited-screen, une plage réservée au nom des deux cartes recouvrant presque toute l'image, élargie à des tranches de 2 Mio que les domaines partagent : elle n'y écrit pas plus, et l'edu voisin ne l'y lit ni dans le domaine commun ni une fois attaché";
     s.kernel_features = &["selftest-display-overlap", "selftest-display-regions"];
     // Les pages qui bordent la mémoire volée sont ici dans l'image.
     s.expects
         .retain(|e| *e != contains("iommu: blocked read by 00:02.0"));
-    s.max_count = &[("iommu: blocked ", 4)];
+    s.max_count = &[("iommu: blocked ", 5)];
     let on = s.expects.iter().position(|e| *e == contains(IOMMU_ON));
+    let on = on.expect("ligne de l'IOMMU");
+    s.expects[on] = contains("translation on (4 levels), common domain: 1 reserved range");
     s.expects.insert(
-        on.expect("ligne de l'IOMMU"),
+        on,
         contains("overlaps the firmware image, kept read-only for 00:02.0"),
     );
     all.insert(at + 1, s);
@@ -2682,7 +2684,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
     s.wall = Some(WallCheck {
         from: TRIAL_ARMED_SHORT,
         to: TRIAL_REACHED.to_string(),
-        min: Duration::from_millis(7_500),
+        min: Duration::from_millis(7_950),
         max: Duration::from_secs(20),
     });
     let mut frozen = s.clone();
@@ -4568,7 +4570,7 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
                         "edu,addr=03.0,dma_mask=0xffffffffffffffff",
                     ],
                     machine: "kernel-irqchip=split",
-                    max_count: &[("iommu: blocked ", 6)],
+                    max_count: &[("iommu: blocked ", 7)],
                     ..driver_scenario(
                         "iommu-inherited-screen",
                         "l'image du micrologiciel sous l'IOMMU (0.40.0) : noyau compilé avec selftest-display-regions, edu à la place de la carte graphique intégrée, aucune plage réservée déclarée ; il lit la mémoire volée simulée avant toute attache, une fois attaché et une fois sa mémoire rendue, n'y écrit dans aucun de ces états, ne lit pas les pages qui la bordent, et l'edu voisin ne la lit pas",
@@ -4585,7 +4587,8 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
                             "iommu: blocked write by 00:02.0",
                             "edu: firmware image still read after its driver, not written",
                             "iommu: blocked read by 00:03.0",
-                            "edu: firmware image hidden from another card",
+                            "iommu: blocked read by 00:03.0",
+                            "edu: firmware image hidden from another card, attached or not",
                         ],
                     )
                 },

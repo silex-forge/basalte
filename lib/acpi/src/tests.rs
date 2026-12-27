@@ -1869,6 +1869,27 @@ fn too_many_units_are_noted_not_kept() {
     assert!(dmar.dropped);
 }
 
+/// 0.42.2 : une plage réservée à la seule carte graphique.
+#[test]
+fn a_range_for_one_function_alone_is_told_apart() {
+    const DISPLAY: u16 = 2 << 3;
+    let display = scope(1, 0, 2, 0);
+    let bridged = vec![1, 10, 0, 0, 0, 0, 2, 0, 0, 0];
+    for (scopes, alone) in [
+        (vec![], false),
+        (vec![display.clone()], true),
+        (vec![display.clone(), display.clone()], true),
+        (vec![display.clone(), scope(1, 0, 3, 0)], false),
+        (vec![display, bridged.clone()], false),
+        (vec![bridged], false),
+        (vec![scope(1, 0, 2, 1)], false),
+    ] {
+        let mut mem = with_dmar(38, &[drhd(1, 0x1000, &[]), rmrr(0x1000, 0x1FFF, &scopes)]);
+        let dmar = walk(&mut mem, RSDP_ADDR).unwrap().dmar.unwrap().unwrap();
+        assert_eq!(dmar.reserved()[0].scopes.only(DISPLAY), alone, "{scopes:?}");
+    }
+}
+
 /// 0.42.1 : la frontière des portées gardées par structure, unité ou plage.
 #[test]
 fn scopes_are_kept_up_to_sixteen_then_noted_as_dropped() {

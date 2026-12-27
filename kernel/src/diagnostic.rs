@@ -49,6 +49,9 @@ const TRIAL_SECONDS: u64 = if cfg!(feature = "selftest-trial-short") {
 /// nulle tant qu'elle ne l'est pas.
 static TRIAL_FROM: AtomicU64 = AtomicU64::new(0);
 static TRIAL_CYCLES: AtomicU64 = AtomicU64::new(0);
+/// Battements déjà comptés à l'armement (ceux du contrôle de la minuterie, à
+/// une autre fréquence) : hors du décompte.
+static TRIAL_TICKS_BEFORE: AtomicU64 = AtomicU64::new(0);
 /// La raison du redémarrage a été dite, ou essayée, par un cœur.
 static TRIAL_SAID: AtomicBool = AtomicBool::new(false);
 
@@ -57,6 +60,7 @@ static TRIAL_SAID: AtomicBool = AtomicBool::new(false);
 pub fn arm_trial(tsc_hz: u64) {
     if TRIAL {
         TRIAL_FROM.store(cpu::rdtsc(), Ordering::Relaxed);
+        TRIAL_TICKS_BEFORE.store(timer::ticks(), Ordering::Relaxed);
         TRIAL_CYCLES.store(TRIAL_SECONDS * tsc_hz, Ordering::Release);
         println!(
             "diagnostic: trial deadline {TRIAL_SECONDS} s, warm reboot then, whatever runs, or at once after a panic"
@@ -70,7 +74,7 @@ pub fn arm_trial(tsc_hz: u64) {
 }
 
 /// Redémarre si l'échéance d'essai est passée. Sans verrou ni attente.
-/// `waiting` : ce cœur attend un verrou ou un acquittement. Deux horloges,
+/// `waiting` : ce cœur attend un autre cœur (verrou, acquittement). Deux horloges,
 /// la première arrivée : le TSC, et les battements servis par ce cœur (tirés
 /// de l'APIC là où le TSC peut ralentir).
 #[inline]
@@ -79,7 +83,8 @@ pub fn check_trial(waiting: bool) {
         let cycles = TRIAL_CYCLES.load(Ordering::Acquire);
         if cycles != 0
             && (basalte_tsc::elapsed(TRIAL_FROM.load(Ordering::Relaxed), cpu::rdtsc(), cycles)
-                || timer::ticks() >= TRIAL_SECONDS * TICK_HZ)
+                || timer::ticks().saturating_sub(TRIAL_TICKS_BEFORE.load(Ordering::Relaxed))
+                    >= TRIAL_SECONDS * TICK_HZ)
         {
             trial_reboot(if waiting {
                 "trial deadline reached while waiting for a core"

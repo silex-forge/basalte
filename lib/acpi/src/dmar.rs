@@ -81,6 +81,12 @@ impl Scopes {
     pub fn covers(&self, function: u16) -> bool {
         self.list().iter().any(|s| s.function() == Some(function))
     }
+
+    /// Vrai si les portées ne désignent que la fonction `function`. Une
+    /// portée à travers un pont, que le noyau ne suit pas, est une autre.
+    pub fn only(&self, function: u16) -> bool {
+        !self.list().is_empty() && self.list().iter().all(|s| s.function() == Some(function))
+    }
 }
 
 /// Unité de remappage (DRHD, spécification 8.3).
