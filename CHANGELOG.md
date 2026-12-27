@@ -6,6 +6,30 @@
 > variables `SILEX_*` et l'archive `silex-<version>-esp.tar.gz`, devenues
 > `basalte-*`, `BASALTE_*` et `basalte-<version>-esp.tar.gz`.
 
+## 0.44.0 — 2026-12-27 · « De quoi écrire »
+
+**Sujet sensible (mémoire réservée, IOMMU, types de cache) : à relire avant
+publication.** Demandes 1 et 2 du pilote Intel. Essayé sur l'hôte avec les
+valeurs relevées, et sous QEMU avec des plages simulées ; jamais sur la carte.
+
+- **La mémoire volée des puces 8086:7d51 et 8086:7d55 se dérive** de la racine
+  des périphériques, sans la partie que la carte se réserve. Refusée, avec la
+  raison au journal, si la carte la dit fermée au processeur ou si cette partie
+  n'en est pas exactement le sommet.
+- **Leur table d'adresses aussi, si le DMA de la carte est traduit** : qui
+  l'écrit choisit ce que la carte lit et écrit en mémoire. Sans IOMMU, refusée.
+- **Mémoire volée et tampon d'écran d'une seule dérivation**, en écriture
+  combinée. Le noyau projetait l'écran avec un autre type de cache : il emploie
+  désormais le même.
+- **L'autotest arrêtait le démarrage** si le tampon d'écran touchait une page
+  prêtée : ces pages voisines ne sont plus tenues pour interdites.
+- Une mémoire volée qui partage une page avec la FACS ou une table ACPI est
+  refusée, comme l'OpRegion l'était.
+- La carte, elle, n'écrit toujours pas dans la mémoire volée.
+- Scénarios `display-over-screen` et `display-table` (151 en tout).
+  `quota-exhaust-iommu` demande maintenant l'IOMMU sans remappage des
+  interruptions : une version de QEMU l'activait d'elle-même.
+
 ## 0.43.0 — 2026-12-27 · « Confinée, vraiment ? »
 
 **Sujet sensible (IOMMU) : à relire avant publication.**

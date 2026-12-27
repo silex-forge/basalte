@@ -22,7 +22,7 @@ bureau, réseau) sont décrites dans le dépôt Silex, `docs/design/`. Le
 système démarré reste nommé Silex : menu de démarrage, dossier `\silex\`
 de la partition EFI, bannière du noyau sur le port série.
 
-**État : 0.43.0 — supervision, premiers pilotes, fils sur tous les cœurs, image partagée en lecture seule, DMA confiné par l'IOMMU, blocs DMA à la demande, heure murale réglable, interruptions remappées, pages épinglées, zones de l'affichage dérivables, mémoire partagée révocable, échéances à 10 µs.** Le noyau démarre sous UEFI,
+**État : 0.44.0 — supervision, premiers pilotes, fils sur tous les cœurs, image partagée en lecture seule, DMA confiné par l'IOMMU, blocs DMA à la demande, heure murale réglable, interruptions remappées, pages épinglées, zones de l'affichage dérivables, mémoire partagée révocable, échéances à 10 µs.** Le noyau démarre sous UEFI,
 isole les processus, borne leurs ressources et livre messages, capacités
 et interruptions. Le premier processus, `init`, lit un manifeste compilé,
 lance les services et les surveille. Un service peut tomber puis repartir
@@ -399,8 +399,12 @@ la limite demeure.
   8 Kio en mémoire réservée ou ACPI NVS, sans page partagée avec la FACS
   ou une table ACPI ; mémoire volée : sa taille, en mémoire réservée) et la
   rend dérivable de la racine des périphériques, exactement, comme
-  l'ECAM et le tampon d'écran en 0.7.12. Scénario `display-regions`
-  (fonction simulée, `selftest-display-regions`).
+  l'ECAM et le tampon d'écran en 0.7.12. Depuis 0.44.0, la mémoire volée des
+  puces 8086:7d51 et 8086:7d55 aussi, située par les registres de la carte,
+  sans la partie que celle-ci se réserve ; leur table d'adresses seulement si
+  le DMA de la carte est traduit. Scénarios `display-regions`,
+  `display-over-screen` et `display-table` (fonction simulée,
+  `selftest-display-regions`).
 - **Pages épinglées** (0.22.0, demande K3) : `memory_pin(arène,
   surface)` (appel 18) épingle une mémoire vive anonyme, qui peut venir
   d'un autre processus par une poignée de lecture seule (le compositeur
@@ -519,7 +523,7 @@ la limite demeure.
 - **Vérification automatique** : `cargo xtask check` enchaîne formatage,
   clippy, tests sur l'hôte, vérification du manuel, construction des
   crates de l'exécution comme dépendances de `std`, Miri et
-  149 scénarios QEMU qui démarrent réellement le noyau et lisent sa sortie
+  151 scénarios QEMU qui démarrent réellement le noyau et lisent sa sortie
   série ; quelques-uns capturent aussi l'écran et le relisent avec la
   police du noyau. Le chargeur Galet est épinglé par `galet.rev` (0.4.6).
 - **Tampon d'écran en mémoire réservée** (0.7.12) : sur du matériel
@@ -603,7 +607,7 @@ boot: mapping memory
 boot: memory map: 119 entries, 6 RAM ranges (limit 256)
 boot: measuring the clock
 boot: leaving the firmware, starting the kernel
-silex 0.43.0
+silex 0.44.0
 kernel: development (debug system calls present)
 start: handoff marks: 7 of 7 visible
 screen: 1280x800, 106 columns by 50 rows, kernel lines until a service maps it (buffer at 0x80000000)
@@ -853,11 +857,13 @@ les pilotes de Quartz et précède le 1.8 dans l'ordre de réalisation. Les ajou
   éteindrait l'écran du micrologiciel, et rien ne le rallumerait. C'est au
   superviseur de ne pas confier la carte à un second pilote sans cette remise à
   zéro, qu'aucun appel n'offre encore.
-- Pilote graphique qui écrit (demandes de Quartz, pas faites) : dériver la
-  table d'adresses et la mémoire volée des puces 8086:7d51 et 8086:7d55, que
-  le noyau sait situer depuis 0.40.0 mais ne donne pas encore ; dériver d'un
-  coup une plage qui recouvre le tampon d'écran, au même type de cache (non
-  essayé) ; rendre l'écran du micrologiciel avant de dessiner une panique.
+- Pilote graphique qui écrit : une panique ne rend pas l'écran du micrologiciel,
+  donc ne se voit pas quand le pilote affiche sa propre image (demande 3 de
+  Quartz, pas faite). La table d'adresses et la mémoire volée lues dans les
+  registres de la carte (0.44.0) ne sont essayées que sur l'hôte et avec des
+  plages simulées sous QEMU. La table s'atteint aussi par la seconde moitié du
+  premier BAR, que le noyau donne comme tout BAR : au gestionnaire de
+  périphériques de ne pas la prêter.
 - IOMMU (0.18.0) : Intel VT-d seulement (rien sur AMD-Vi), segment PCI 0,
   portées d'un seul pas (un périphérique derrière un pont n'est pas
   nommé) ; une fonction jamais attachée voit les plages réservées de toutes

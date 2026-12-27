@@ -284,6 +284,7 @@ extern "sysv64" fn boot_continued(boot_info: u64, start_tsc: u64) -> ! {
     #[cfg(feature = "selftest-tick-wall")]
     selftest::tick_wall();
     apic::enable_write_combining();
+    window::combine_screen();
     smp::start(plan, tsc_hz);
     smp::check(tsc_hz);
     #[cfg(feature = "bench")]
@@ -306,6 +307,7 @@ extern "sysv64" fn boot_continued(boot_info: u64, start_tsc: u64) -> ! {
         frames::arena().map(|a| (a.start, a.pages)),
         display.inherited,
     );
+    let display = display.without_open_table();
     objects::init(
         regions,
         &acpi,

@@ -473,14 +473,15 @@ pub fn init(
         let ecam = &ecam[..ecams];
         // Zones de la fonction d'affichage (0.23.0, K5) : l'OpRegion, en
         // mémoire réservée ou ACPI NVS, et la mémoire volée.
-        let mut holes = [(0, 0); MAX_ECAMS + 3];
+        let mut holes = [(0, 0); MAX_ECAMS + 4];
         holes[..ecams].copy_from_slice(ecam);
         if let ScreenSpan::Device { start, end } = screen {
             holes[ecams] = (start, end);
         }
         holes[ecams + 1] = display.opregion.unwrap_or((0, 0));
         holes[ecams + 2] = display.stolen.unwrap_or((0, 0));
-        let holes = &holes[..ecams + 3];
+        holes[ecams + 3] = display.table.unwrap_or((0, 0));
+        let holes = &holes[..ecams + 4];
         let nvs_holes = &[display.opregion.unwrap_or((0, 0))];
         let span = |r: &MemoryRegion| {
             (
@@ -536,7 +537,11 @@ pub fn init(
                     let (start, end) = span(r);
                     r.kind == MemoryKind::FirmwareReserved && start <= page && page < end
                 });
-                if reserved && !ecam.iter().any(|&(ws, we)| ws <= page && page < we) {
+                // Un tampon dans la mémoire volée a pour voisines des pages
+                // prêtées avec elle (0.44.0).
+                let lent = [display.table, display.stolen];
+                let mut given = ecam.iter().copied().chain(lent.into_iter().flatten());
+                if reserved && !given.any(|(s, e)| s <= page && page < e) {
                     probes.add(class, page, page.saturating_add(4096));
                 }
             }
@@ -549,6 +554,7 @@ pub fn init(
         for (class, range) in [
             ("OpRegion", display.opregion),
             ("stolen memory", display.stolen),
+            ("address table", display.table),
         ] {
             let Some((start, end)) = range else { continue };
             shown.add(class, start, end);
@@ -1240,6 +1246,10 @@ fn devices(k: &mut Kernel<KernelMachine>, root: &ProcessRef) {
             println!("devices: MCFG names no ECAM");
         }
         drop(windows);
+        expect(
+            crate::window::screen_combines(),
+            "kernel screen window not write-combining",
+        );
         let shown = DISPLAY.lock();
         for range in &shown.list[..shown.count] {
             for page in [range.start / 4096, (range.end - 1) / 4096] {
@@ -1247,6 +1257,28 @@ fn devices(k: &mut Kernel<KernelMachine>, root: &ProcessRef) {
                 expect(
                     h.is_ok_and(|h| k.sys_handle_close(root, h).is_ok()),
                     "display range not derivable from the device root",
+                );
+            }
+            // D'un seul tenant, au type de cache que le pilote emploie, le
+            // tampon d'écran compris s'il est dedans (0.44.0).
+            use basalte_abi::Rights;
+            let rights = u64::from((Rights::READ | Rights::WRITE | Rights::MAP).bits());
+            let cache = if range.class == "stolen memory" {
+                basalte_abi::CACHE_WRITE_COMBINING
+            } else {
+                basalte_abi::CACHE_UNCACHED
+            };
+            let (first, pages) = (range.start / 4096, (range.end - range.start) / 4096);
+            let whole = k.sys_memory_derive(root, device_root, first, pages, rights, cache);
+            let over_screen = whole.is_ok_and(|h| is_screen(k, root, h));
+            expect(
+                whole.is_ok_and(|h| k.sys_handle_close(root, h).is_ok()),
+                "display range not derivable in one piece",
+            );
+            if over_screen {
+                println!(
+                    "devices: display {} holds the screen, both derived write-combining",
+                    range.class
                 );
             }
             println!(

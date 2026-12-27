@@ -132,6 +132,13 @@ pub fn rdtsc() -> u64 {
     (u64::from(high) << 32) | u64::from(low)
 }
 
+/// Vide les tampons d'écriture combinée du cœur (`sfence`) : ce qui y est
+/// écrit atteint la mémoire avant toute écriture suivante.
+pub fn store_fence() {
+    // SAFETY: `sfence` n'a d'effet que sur l'ordre des écritures.
+    unsafe { asm!("sfence", options(nostack, preserves_flags)) };
+}
+
 /// Écrit en mémoire puis invalide toutes les lignes des caches du cœur
 /// (`wbinvd`). Lent (le temps de vider les caches) : réservé au démarrage.
 pub fn write_back_and_invalidate_caches() {

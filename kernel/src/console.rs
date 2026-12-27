@@ -106,6 +106,7 @@ impl Console {
         if self.drawing {
             let start = cpu::rdtsc();
             self.screen.write(bytes, &mut self.surface);
+            cpu::store_fence();
             self.draw_cycles += cpu::rdtsc() - start;
         } else {
             self.screen.write(bytes, &mut NoPixels);
@@ -130,6 +131,7 @@ impl Console {
     fn paint(&mut self) {
         let start = cpu::rdtsc();
         self.screen.repaint(&mut self.surface);
+        cpu::store_fence();
         self.draw_cycles += cpu::rdtsc() - start;
         self.drawing = true;
     }

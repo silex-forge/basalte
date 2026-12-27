@@ -15,7 +15,7 @@
     <p class="brand">
       <a href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><path class="logo-stone" d="M5 22 10 9.5 20 6.5 26.5 14.5 23.5 25.5 11.5 27.5Z"/><path class="logo-spark" d="M25 1.5l1.3 3.4 3.4 1.3-3.4 1.3L25 10.9l-1.3-3.4-3.4-1.3 3.4-1.3z"/></svg>Basalte</a>
       <span class="sub">Manuel</span>
-      <span class="version">0.43.0</span>
+      <span class="version">0.44.0</span>
     </p>
     <nav class="site-nav" aria-label="Pages du manuel">
       <ul>
@@ -295,7 +295,7 @@ archive : /chemin/du/dépôt/target/dist/basalte-&lt;version&gt;-esp.tar.gz</cod
         <p>L'étape <code>docs</code> peut aussi se lancer seule, après une modification du manuel : <code>cargo xtask docs</code> affiche <samp>manuel vérifié : &lt;n&gt; fichiers, version &lt;X.Y.Z&gt;</samp>, ou chaque problème sur sa ligne (<samp>docs/manual/&lt;page&gt; : …</samp>) puis <samp>erreur : &lt;n&gt; problème(s) dans le manuel</samp>, code 1.</p>
         <p>Les scénarios QEMU seuls se lancent par :</p>
 <pre><code><span class="prompt">$ </span>cargo xtask test
-149 scénarios, 32 à la fois au plus
+151 scénarios, 32 à la fois au plus
 79 variantes compilées (0,2 s)
 scénario boot ... ok (0,8 s)
 scénario panic ... ok (0,8 s)
@@ -518,7 +518,7 @@ role = check</code></pre>
         <ul>
           <li><strong>OpRegion :</strong> sa page jusqu'à la fin de ses 8 Kio ; dérivable si chaque page est hors carte, MMIO, mémoire réservée par le micrologiciel ou ACPI NVS (où elle se range d'ordinaire), et si aucune de ses pages ne porte la FACS (dont le vecteur de réveil deviendrait inscriptible) ni une table ACPI. Une table étendue rangée ailleurs n'est pas suivie.</li>
           <li><strong>Mémoire volée :</strong> sa taille à sa base, pas plus ; la base dans une région de la carte, chaque page en mémoire réservée par le micrologiciel (ou hors carte), sinon refusée.</li>
-          <li><strong>Journal :</strong> <samp>devices: display OpRegion &lt;début&gt;-&lt;fin&gt; derivable</samp>, <samp>devices: display stolen memory &lt;début&gt;-&lt;fin&gt; derivable</samp> (écrits par l'autotest, qui les dérive), ou <samp>… refused (inside a &lt;genre&gt; region)</samp>, <samp>… refused (not in reserved memory)</samp>, <samp>devices: display OpRegion refused (shares a page with the FACS or an ACPI table)</samp>, <samp>devices: display names no OpRegion</samp>, <samp>devices: no display function at 00:02.0</samp>.</li>
+          <li><strong>Journal :</strong> <samp>devices: display OpRegion &lt;début&gt;-&lt;fin&gt; derivable</samp>, <samp>devices: display stolen memory &lt;début&gt;-&lt;fin&gt; derivable</samp> (écrits par l'autotest, qui les dérive), ou <samp>… refused (inside a &lt;genre&gt; region)</samp>, <samp>… refused (not in reserved memory)</samp>, <samp>devices: display OpRegion refused (shares a page with the FACS or an ACPI table)</samp>, <samp>devices: display names no OpRegion</samp>, <samp>devices: no display function at 00:02.0</samp>. Depuis 0.44.0 : <samp>devices: display address table &lt;début&gt;-&lt;fin&gt; derivable</samp>, ou <samp>… refused (the card's DMA is not confined)</samp> si l'IOMMU ne traduit pas la carte ; <samp>devices: display stolen memory refused (closed to the processor)</samp> ou <samp>(reserved part unknown)</samp> quand les registres de la carte ne permettent pas de la prêter ; <samp>devices: display stolen memory holds the screen, both derived write-combining</samp>.</li>
           <li><strong>Coût :</strong> le noyau croit le micrologiciel et la fonction sur ces adresses ; ce qui partage les pages de l'OpRegion (d'autres variables ACPI NVS du micrologiciel, hors FACS et tables) devient inscriptible par le détenteur de la racine. Rien n'a été essayé sur matériel réel.</li>
         </ul>
         <h3 id="securite-pas-encore">Pas encore</h3>

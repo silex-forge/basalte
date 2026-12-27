@@ -986,14 +986,19 @@ fn stuck(r: Result<(), Stuck>) {
 /// noyau ne suit pas la portée, ce pourrait être une autre. `device` hors de
 /// l'ECAM du segment 0 : `InvalidArgument`.
 pub fn confined(device: u64) -> Result<bool, Error> {
+    let function = STATE.lock().function_of(device);
+    function.map(translated).ok_or(Error::InvalidArgument)
+}
+
+/// [`confined`], pour la fonction `function` du segment 0.
+pub fn translated(function: u16) -> bool {
     let mut state = STATE.lock();
-    let function = state.function_of(device).ok_or(Error::InvalidArgument)?;
-    Ok(state.unit_of(function).is_some()
+    state.unit_of(function).is_some()
         && state
             .units
             .iter()
             .flatten()
-            .all(|u| u.on && vtd::enabled(&mut Mapped { va: u.va })))
+            .all(|u| u.on && vtd::enabled(&mut Mapped { va: u.va }))
 }
 
 /// `memory_attach` : ouvre les `pages` pages à `base` à la fonction PCI

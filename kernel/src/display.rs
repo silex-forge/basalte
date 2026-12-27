@@ -9,8 +9,8 @@
 
 use basalte_acpi::{AcpiTables, PageWindow};
 use basalte_boot_info::display::{
-    DisplayRegisters, bar_readable, display_registers, image_span, opregion_span, shares_page,
-    stolen_in_bar, stolen_span,
+    DisplayRegisters, StolenLayout, bar_readable, display_registers, image_span, opregion_span,
+    shares_page, stolen_in_bar, stolen_span,
 };
 use basalte_boot_info::{FramebufferInfo, MemoryKind, MemoryRegion, ScreenSpan, screen_span};
 
@@ -23,14 +23,30 @@ const DISPLAY_FUNCTION: u64 = (FUNCTION as u64) << 12;
 /// La fonction 00:02.0 : bus, périphérique et fonction sur 16 bits.
 pub const FUNCTION: u16 = 2 << 3;
 
-/// Plages retenues : (OpRegion, mémoire volée), chacune `[début, fin)`.
+/// Plages retenues, chacune `[début, fin)`.
 #[derive(Clone, Copy, Default)]
 pub struct Spans {
     pub opregion: Option<(u64, u64)>,
     pub stolen: Option<(u64, u64)>,
+    /// Table d'adresses de la carte (0.44.0), à ne prêter que si son DMA est
+    /// traduit ([`Spans::without_open_table`]).
+    pub table: Option<(u64, u64)>,
     /// Ce que la carte lit en mémoire pour l'image du micrologiciel, ouvert
     /// à elle seule par l'IOMMU (0.40.0) ; `None` : pas de carte intégrée.
     pub inherited: Option<[(u64, u64); 2]>,
+}
+
+impl Spans {
+    /// Qui écrit la table d'adresses choisit ce que la carte lit et écrit en
+    /// mémoire : sans traduction en marche, ce serait toute la mémoire vive.
+    /// Appelée une fois l'IOMMU en service.
+    pub fn without_open_table(mut self) -> Self {
+        if self.table.is_some() && !crate::iommu::translated(FUNCTION) {
+            println!("devices: display address table refused (the card's DMA is not confined)");
+            self.table = None;
+        }
+        self
+    }
 }
 
 /// Lit les registres de la fonction d'affichage, juge ses plages et le
@@ -44,25 +60,11 @@ pub fn find(acpi: &AcpiTables, regions: &[MemoryRegion], framebuffer: &Framebuff
     match registers.opregion.map(|a| opregion_span(a, regions)) {
         None => println!("devices: display names no OpRegion"),
         Some(span) => {
-            spans.opregion = judged("OpRegion", span).filter(|&range| {
-                let shared = shares_firmware_page(acpi, range);
-                if shared {
-                    println!(
-                        "devices: display OpRegion refused (shares a page with the FACS or an ACPI table)"
-                    );
-                }
-                !shared
-            });
+            spans.opregion = lendable(acpi, "OpRegion", span);
         }
     }
-    match registers
-        .stolen
-        .map(|(b, size)| stolen_span(b, size, regions))
-    {
-        None => println!("devices: display names no stolen memory"),
-        Some(span) => spans.stolen = judged("stolen memory", span),
-    }
-    let in_bar = registers.bar.and_then(|bar| {
+    let in_bar = simulated_layout(framebuffer, regions).or_else(|| {
+        let bar = registers.bar?;
         if !bar_readable(bar, crate::objects::physical_width(), regions) {
             println!("devices: display registers at {bar:#x} refused (not where a device answers)");
             return None;
@@ -71,8 +73,24 @@ pub fn find(acpi: &AcpiTables, regions: &[MemoryRegion], framebuffer: &Framebuff
         if found.is_none() {
             println!("devices: display registers name no stolen memory");
         }
-        found.map(|(base, size)| (base, base.saturating_add(size)))
+        found
     });
+    let stolen = registers
+        .stolen
+        .filter(|_| in_bar.is_none())
+        .map(|(base, size)| stolen_span(base, size, regions));
+    match (stolen, in_bar) {
+        (Some(span), _) => spans.stolen = lendable(acpi, "stolen memory", span),
+        (None, Some(layout)) => match layout.lendable {
+            Ok(end) => {
+                let within = |start, end: u64| image_span(start, end - start, regions);
+                spans.table = lendable(acpi, "address table", within(layout.table, layout.data));
+                spans.stolen = lendable(acpi, "stolen memory", within(layout.data, end));
+            }
+            Err(why) => println!("devices: display stolen memory refused ({why})"),
+        },
+        (None, None) => println!("devices: display names no stolen memory"),
+    }
     let image = |(start, end): (u64, u64)| {
         judged(
             "firmware image",
@@ -88,9 +106,28 @@ pub fn find(acpi: &AcpiTables, regions: &[MemoryRegion], framebuffer: &Framebuff
         },
         _ => None,
     };
-    spans.inherited =
-        Some([spans.stolen.or(in_bar), screen].map(|r| r.and_then(image).unwrap_or_default()));
+    // La carte lit tout, partie réservée comprise, prêté ou non.
+    let read = match (in_bar, stolen) {
+        (Some(layout), _) => Some((layout.table, layout.end)),
+        (None, Some(ScreenSpan::Device { start, end })) => Some((start, end)),
+        _ => None,
+    };
+    spans.inherited = Some([read, screen].map(|r| r.and_then(image).unwrap_or_default()));
     spans
+}
+
+/// Plage jugée, retenue si aucune de ses pages ne porte la FACS ni une table
+/// ACPI ; le journal dit le refus.
+fn lendable(acpi: &AcpiTables, what: &str, span: ScreenSpan) -> Option<(u64, u64)> {
+    judged(what, span).filter(|&range| {
+        let shared = shares_firmware_page(acpi, range);
+        if shared {
+            println!(
+                "devices: display {what} refused (shares a page with the FACS or an ACPI table)"
+            );
+        }
+        !shared
+    })
 }
 
 /// Vrai si une page de `range` porte la FACS (son vecteur de réveil) ou
@@ -176,4 +213,27 @@ fn simulated(acpi: &AcpiTables, regions: &[MemoryRegion]) -> DisplayRegisters {
             .map(|r| (r.start, r.page_count * 4096)),
         bar: None,
     }
+}
+
+/// `selftest-display-regions`, quand le chargeur a rangé le tampon d'écran
+/// dans de la mémoire réservée avec de la place autour : une table de 4
+/// pages juste avant lui, puis la mémoire volée, qui commence par le tampon
+/// et se poursuit 8 pages après, dont 4 que la carte se réserve.
+fn simulated_layout(
+    framebuffer: &FramebufferInfo,
+    regions: &[MemoryRegion],
+) -> Option<StolenLayout> {
+    if !cfg!(feature = "selftest-display-regions") {
+        return None;
+    }
+    let ScreenSpan::Device { start, end } = screen_span(framebuffer, regions) else {
+        return None;
+    };
+    let around = image_span(start - 5 * 4096, end - start + 14 * 4096, regions);
+    matches!(around, ScreenSpan::Device { .. }).then_some(StolenLayout {
+        table: start - 4 * 4096,
+        data: start,
+        end: end + 8 * 4096,
+        lendable: Ok(end + 4 * 4096),
+    })
 }

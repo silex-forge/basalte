@@ -51,6 +51,11 @@ const STOLEN_IN_BAR: [u16; 2] = [0x7D51, 0x7D55];
 const BAR_CONTROL: u64 = 0x10_8040;
 const BAR_STOLEN: u64 = 0x10_80C0;
 const BAR_TABLE: u64 = 0x10_8100;
+/// Partie que la carte se réserve au sommet de la mémoire volée : posée (bit
+/// 0), taille (bits 8 à 7 : 1, 2, 4 ou 8 Mio), base (bits 63 à 20).
+const BAR_RESERVED: u64 = 0x10_82C0;
+/// Vaut 1 si le micrologiciel a ouvert la mémoire volée au processeur.
+const BAR_DIRECT_ACCESS: u64 = 0x13_8914;
 /// Bits 7 à 6 du contrôle : table de 8 Mio, la seule taille de ces puces.
 const TABLE_IS_8_MIB: u32 = 3 << 6;
 const TABLE_BYTES: u64 = 8 << 20;
@@ -69,11 +74,25 @@ pub struct DisplayRegisters {
     pub bar: Option<u64>,
 }
 
-/// Base et taille de ce que la carte lit en mémoire, d'après les registres
-/// de son premier BAR (`read` : 32 bits à ce décalage) : la table
-/// d'adresses, puis la mémoire volée qui la suit. `None` si un registre ne
-/// se lit pas, ou si l'ensemble n'a pas la forme attendue.
-pub fn stolen_in_bar(mut read: impl FnMut(u64) -> Option<u32>) -> Option<(u64, u64)> {
+/// Ce que la carte tient en mémoire, d'après les registres de son premier
+/// BAR : la table d'adresses, `[table, data)`, puis la mémoire volée,
+/// `[data, end)`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StolenLayout {
+    pub table: u64,
+    pub data: u64,
+    pub end: u64,
+    /// Fin de ce qu'un pilote peut tenir : le début de la partie que la carte
+    /// se réserve au sommet. L'erreur dit pourquoi le processeur ne doit
+    /// toucher ni la mémoire volée ni la table ; la carte les lit quand même.
+    pub lendable: Result<u64, &'static str>,
+}
+
+/// Lit [`StolenLayout`] (`read` : 32 bits à ce décalage du BAR). `None` si un
+/// registre qui situe la mémoire ne se lit pas, ou si l'ensemble n'a pas la
+/// forme attendue.
+pub fn stolen_in_bar(mut read: impl FnMut(u64) -> Option<u32>) -> Option<StolenLayout> {
+    let direct = read(BAR_DIRECT_ACCESS) == Some(1);
     let control = read(BAR_CONTROL)?;
     let field = (control >> 8) as u8;
     let known = matches!(field, 1..=4 | 0xF0..=0xFE);
@@ -82,11 +101,32 @@ pub fn stolen_in_bar(mut read: impl FnMut(u64) -> Option<u32>) -> Option<(u64, u
     }
     let mut wide = |at: u64| {
         let (low, high) = (read(at)?, read(at + 4)?);
-        Some((u64::from(high) << 32 | u64::from(low)) & STOLEN_MASK)
+        Some(u64::from(high) << 32 | u64::from(low))
     };
-    let (table, stolen) = (wide(BAR_TABLE)?, wide(BAR_STOLEN)?);
-    (table != 0 && table.checked_add(TABLE_BYTES) == Some(stolen))
-        .then_some((table, TABLE_BYTES + stolen_size(field)))
+    let (table, data) = (
+        wide(BAR_TABLE)? & STOLEN_MASK,
+        wide(BAR_STOLEN)? & STOLEN_MASK,
+    );
+    let end = data.checked_add(stolen_size(field))?;
+    if table == 0 || table.checked_add(TABLE_BYTES) != Some(data) {
+        return None;
+    }
+    // La partie réservée n'est crue que si elle est tout le sommet.
+    let kept = wide(BAR_RESERVED).filter(|r| r & 1 != 0).and_then(|r| {
+        let (start, size) = (r & STOLEN_MASK, (1 << 20) << (r >> 7 & 3));
+        (start > data && start.checked_add(size) == Some(end)).then_some(start)
+    });
+    let lendable = if direct {
+        kept.ok_or("reserved part unknown")
+    } else {
+        Err("closed to the processor")
+    };
+    Some(StolenLayout {
+        table,
+        data,
+        end,
+        lendable,
+    })
 }
 
 /// Ce que ces registres occupent au début du premier BAR, plus large.
@@ -331,14 +371,22 @@ mod tests {
             0x10_8040 => 0x0000_04C0,
             0x10_80C0 => 0x6080_0000,
             0x10_8100 => 0x6000_0000,
+            0x10_82C0 => 0x6840_0947,
+            0x13_8914 => 1,
             _ => 0,
         })
     }
 
     #[test]
     fn the_registers_of_the_bar_give_the_table_and_the_stolen_memory() {
-        let (base, size) = stolen_in_bar(bar_registers).unwrap();
-        assert_eq!((base, size), (0x6000_0000, (8 + 128) << 20));
+        let real = StolenLayout {
+            table: 0x6000_0000,
+            data: 0x6080_0000,
+            end: 0x6880_0000,
+            // 4 Mio réservés à la carte.
+            lendable: Ok(0x6840_0000),
+        };
+        assert_eq!(stolen_in_bar(bar_registers), Some(real));
         let with = |changed: u64, value: Option<u32>| {
             stolen_in_bar(|at| match at == changed {
                 true => value,
@@ -351,7 +399,38 @@ mod tests {
         for control in [0x00C0, 0x0480, 0x05C0, 0xFFC0, u32::MAX] {
             assert_eq!(with(0x10_8040, Some(control)), None, "{control:#x}");
         }
-        assert_eq!(with(0x10_8040, Some(0xF1C0)), Some((0x6000_0000, 16 << 20)));
+        // 8 Mio volés : la partie réservée relevée n'en est plus le sommet.
+        let small = with(0x10_8040, Some(0xF1C0)).unwrap();
+        assert_eq!((small.table, small.end), (0x6000_0000, 0x6100_0000));
+        assert_eq!(small.lendable, Err("reserved part unknown"));
+        // Un doute sur ce qui se prête n'ôte rien à ce que la carte lit.
+        for (at, value, why) in [
+            (0x13_8914, Some(0), "closed to the processor"),
+            (0x13_8914, Some(u32::MAX), "closed to the processor"),
+            (0x13_8914, None, "closed to the processor"),
+            (0x10_82C0, Some(0x6840_0946), "reserved part unknown"),
+            (0x10_82C0, Some(0x6840_08C7), "reserved part unknown"),
+            (0x10_82C0, Some(0x6830_0947), "reserved part unknown"),
+            (0x10_82C0, Some(u32::MAX), "reserved part unknown"),
+            (0x10_82C0, None, "reserved part unknown"),
+            (0x10_82C4, Some(1), "reserved part unknown"),
+            (0x10_82C4, None, "reserved part unknown"),
+        ] {
+            let lendable = Err(why);
+            assert_eq!(
+                with(at, value),
+                Some(StolenLayout { lendable, ..real }),
+                "{at:#x} {value:x?}"
+            );
+        }
+        for (reserved, start) in [
+            (0x6870_0001, 0x6870_0000),
+            (0x6860_0081, 0x6860_0000),
+            (0x6800_0181, 0x6800_0000),
+        ] {
+            let lent = with(0x10_82C0, Some(reserved)).unwrap().lendable;
+            assert_eq!(lent, Ok(start));
+        }
         for at in [0x10_8040, 0x10_80C0, 0x10_80C4, 0x10_8100, 0x10_8104] {
             assert_eq!(with(at, None), None, "illisible");
         }

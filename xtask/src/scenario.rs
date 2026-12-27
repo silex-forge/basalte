@@ -2544,8 +2544,9 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
     let mut s = all[at].clone();
     s.name = "quota-exhaust-iommu";
     s.purpose = "comme quota-exhaust avec une IOMMU : quota épuisé, le noyau trouve encore une table de contexte pour chacun des 256 bus";
-    // Sans remappage : `init` y vérifie des messages au format compatible.
-    s.devices = &["intel-iommu"];
+    // Sans remappage, dit exprès (selon sa version, QEMU le met de lui-même) :
+    // `init` y vérifie des messages au format compatible.
+    s.devices = &["intel-iommu,intremap=off"];
     let line = s.expects.iter().position(|e| *e == contains(COST_LINE));
     s.expects.insert(
         line.expect("cost line"),
@@ -2628,6 +2629,46 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
         contains("overlaps the firmware image, kept read-only for 00:02.0"),
     );
     all.insert(at + 1, s);
+    // 0.44.0 (demandes 1 et 2 du pilote Intel) : le tampon d'écran au début de
+    // la mémoire volée, la table d'adresses juste avant.
+    let at = all
+        .iter()
+        .position(|s| s.name == "display-regions")
+        .expect("display-regions");
+    let mut open = all[at].clone();
+    open.name = "display-over-screen";
+    open.purpose = "mémoire volée simulée qui commence par le tampon d'écran, table d'adresses juste avant : la première se dérive d'un seul tenant en écriture combinée, tampon compris, et la seconde est refusée sans IOMMU, car qui l'écrit choisit ce que la carte atteint";
+    open.boot_features = &["selftest-reserved-framebuffer"];
+    open.forbids.retain(|f| *f != "refused (");
+    open.forbids.push("devices: display address table 0x");
+    open.expects.insert(
+        1,
+        contains("devices: display address table refused (the card's DMA is not confined)"),
+    );
+    let last = open.expects.len() - 1;
+    open.expects.insert(
+        last,
+        contains("devices: display stolen memory holds the screen, both derived write-combining"),
+    );
+    // L'autotest dit l'écran avant la plage qui le contient.
+    open.expects.swap(last, last - 1);
+    let mut confined = open.clone();
+    confined.name = "display-table";
+    confined.purpose = "comme display-over-screen, la traduction de l'IOMMU en marche : la table d'adresses se dérive aussi, en mémoire sans cache";
+    // Comme quota-exhaust-iommu.
+    confined.devices = &["intel-iommu,intremap=off"];
+    confined.forbids.pop();
+    confined.forbids.push("refused (");
+    confined.expects.remove(1);
+    let last = confined.expects.len() - 1;
+    confined.expects.insert(
+        last,
+        Expect::AllOf(vec![
+            "devices: display address table 0x".to_string(),
+            " derivable".to_string(),
+        ]),
+    );
+    all.splice(at + 1..at + 1, [open, confined]);
     // 0.41.0 (D-ESSAI-CONSOLE) : le noyau d'essai qui ne peint pas, jusqu'au
     // repos puis dans une panique.
     for (base, name, purpose, features, last) in [
@@ -6543,6 +6584,8 @@ mod tests {
                 "screen-high",
                 "screen-reserved",
                 "display-regions",
+                "display-over-screen",
+                "display-table",
                 "screen-fault",
                 "tick-stolen",
                 "no-tick",
@@ -6904,7 +6947,9 @@ mod tests {
                 "bootimg-over-bootinfo" => &["selftest-bootimg-over-bootinfo"],
                 "bootimg-over-tables" => &["selftest-bootimg-over-tables"],
                 "screen-high" => &["selftest-high-framebuffer"],
-                "screen-reserved" => &["selftest-reserved-framebuffer"],
+                "screen-reserved" | "display-over-screen" | "display-table" => {
+                    &["selftest-reserved-framebuffer"]
+                }
                 _ => &[],
             };
             assert_eq!(s.boot_features, expected, "{}", s.name);

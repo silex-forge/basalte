@@ -14,6 +14,7 @@
 //! des adresses différentes : la redemander rend la même projection.
 
 use core::cell::UnsafeCell;
+use core::sync::atomic::{AtomicBool, Ordering};
 
 use basalte_arch::PAGE_SIZE;
 use basalte_paging::{PhysAddr, TableAccess, VirtAddr, translate};
@@ -46,6 +47,9 @@ const SCREEN_WRITE: u64 = if cfg!(feature = "selftest-screen-fault") {
     WRITABLE
 };
 const LARGE: u64 = 1 << 7;
+/// Bit PAT d'une page de 2 Mio, `PCD` et `PWT` nuls : entrée 4, écriture
+/// combinée une fois programmée (`apic::enable_write_combining`).
+const COMBINING: u64 = 1 << 12;
 const NO_EXECUTE: u64 = 1 << 63;
 const ADDRESS: u64 = 0x000F_FFFF_FFFF_F000;
 
@@ -65,6 +69,11 @@ impl Table {
 
     fn address(&self) -> u64 {
         self.0.get() as u64
+    }
+
+    fn get(&self, index: usize) -> u64 {
+        // SAFETY: comme `set`.
+        unsafe { (self.0.get() as *const u64).add(index).read_volatile() }
     }
 
     fn set(&self, index: usize, entry: u64) {
@@ -149,6 +158,35 @@ fn tables() -> PhysmapTables {
     unsafe { PhysmapTables::new() }
 }
 
+/// Vrai une fois l'entrée 4 de la PAT programmée : l'écran se projette alors
+/// en écriture combinée, comme chez les services qui le tiennent.
+static SCREEN_COMBINES: AtomicBool = AtomicBool::new(false);
+
+/// Passe la fenêtre de l'écran, si elle est ouverte, en écriture combinée
+/// (0.44.0) : le type que ses autres détenteurs emploient, deux types sur une
+/// même page n'étant pas permis. Appelée une fois, par le premier cœur, la
+/// PAT programmée et avant les autres cœurs ; sur ceux-ci, l'entrée 4 vaut
+/// jusqu'à leur propre programmation son type d'origine, sans danger.
+pub fn combine_screen() {
+    SCREEN_COMBINES.store(true, Ordering::Release);
+    for page in 0..ENTRIES {
+        let entry = SCREEN_DIRECTORY.get(page);
+        if entry & PRESENT != 0 {
+            SCREEN_DIRECTORY.set(page, entry | COMBINING);
+        }
+    }
+    takeover::flush_tlb();
+    cpu::write_back_and_invalidate_caches();
+}
+
+/// Vrai si aucune page de la fenêtre de l'écran n'a un autre type que
+/// l'écriture combinée.
+pub fn screen_combines() -> bool {
+    (0..ENTRIES)
+        .map(|page| SCREEN_DIRECTORY.get(page))
+        .all(|entry| entry & PRESENT == 0 || entry & COMBINING != 0)
+}
+
 /// Projette les `bytes` octets physiques à `phys` dans la fenêtre de
 /// l'écran, en pages de 2 Mio ; rend l'adresse virtuelle du premier.
 pub fn map_large(phys: u64, bytes: u64) -> Result<u64, WindowError> {
@@ -160,11 +198,21 @@ pub fn map_large(phys: u64, bytes: u64) -> Result<u64, WindowError> {
     if pages > ENTRIES {
         return Err(WindowError::Range);
     }
+    let cache = if SCREEN_COMBINES.load(Ordering::Acquire) {
+        COMBINING
+    } else {
+        0
+    };
     for page in 0..pages {
         // Une entrée déjà posée reçoit la même valeur.
         SCREEN_DIRECTORY.set(
             page,
-            (first + page as u64 * LARGE_PAGE) | PRESENT | SCREEN_WRITE | LARGE | NO_EXECUTE,
+            (first + page as u64 * LARGE_PAGE)
+                | PRESENT
+                | SCREEN_WRITE
+                | LARGE
+                | NO_EXECUTE
+                | cache,
         );
     }
     hook(&mut tables(), SCREEN_SLOT, &SCREEN_DIRECTORY)?;

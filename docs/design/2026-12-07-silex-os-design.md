@@ -1266,6 +1266,23 @@ numérotation est commune à tous les tableaux de ce type dans ce document.
   rendre l'image demanderait un pilote. Au superviseur de n'accorder la carte
   qu'à un pilote qui a droit à l'écran, et de la remettre à zéro avant un autre
   (dette : aucun appel ne l'offre).
+- **Table d'adresses et mémoire volée prêtées (0.44.0, demandes 1 et 2 du
+  pilote Intel)** : invariants. (1) Rien n'est prêté si la carte ne dit pas la
+  mémoire volée ouverte au processeur, ou si la partie qu'elle se réserve n'en
+  est pas exactement le sommet ; cette partie n'est jamais prêtée. (2) Qui
+  écrit la table choisit les adresses que la carte lit et écrit : elle n'est
+  prêtée que si le DMA de la carte est traduit (`iommu::translated`, la réponse
+  de `dma_confined`). Sans IOMMU, le pilote s'abstient. (3) Un seul type de
+  cache par page : le noyau projette l'écran en écriture combinée dès que la
+  PAT est programmée, comme les détenteurs du tampon ; il vide ses tampons
+  d'écriture après chaque dessin. (4) Les deux plages sont réservées d'un bout à
+  l'autre dans la carte mémoire, sans page de la FACS ni d'une table ACPI.
+  Le domaine de la carte ne change pas : elle lit toute l'image, partie
+  réservée comprise, et n'écrit nulle part dans la mémoire volée. Cela ne
+  contredit pas la demande, où c'est le processeur qui écrit ; un rendu vers la
+  mémoire volée serait refusé, et reste à faire depuis l'arène ou des épingles.
+  Non vérifié : si une vraie carte passe par l'IOMMU pour sa propre mémoire
+  volée ; sinon, elle y écrirait, sans sortir de cette mémoire.
 - **Zones réservées de l'affichage (0.23.0, demande K5)** : décision :
   au cas par cas, sur le modèle de l'ECAM et du tampon d'écran ; le noyau
   lit deux registres de la fonction 00:02.0 (classe 03h) et juge chaque
