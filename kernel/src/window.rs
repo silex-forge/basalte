@@ -50,6 +50,8 @@ const LARGE: u64 = 1 << 7;
 /// Bit PAT d'une page de 2 Mio, `PCD` et `PWT` nuls : entrée 4, écriture
 /// combinée une fois programmée (`apic::enable_write_combining`).
 const COMBINING: u64 = 1 << 12;
+const WRITE_THROUGH: u64 = 1 << 3;
+const CACHE_DISABLE: u64 = 1 << 4;
 const NO_EXECUTE: u64 = 1 << 63;
 const ADDRESS: u64 = 0x000F_FFFF_FFFF_F000;
 
@@ -179,12 +181,24 @@ pub fn combine_screen() {
     cpu::write_back_and_invalidate_caches();
 }
 
-/// Vrai si aucune page de la fenêtre de l'écran n'a un autre type que
-/// l'écriture combinée.
+/// Vrai si la fenêtre de l'écran est ouverte dans les tables actives, et
+/// toute en écriture combinée : chaque entrée désigne l'entrée 4 de la PAT
+/// (`PCD` et `PWT` nuls), que ce cœur a programmée à `WC`. Ce type l'emporte
+/// alors sur celui des MTRR (SDM vol. 3A, tableau 14-7). Faux si rien n'est
+/// projeté.
 pub fn screen_combines() -> bool {
-    (0..ENTRIES)
-        .map(|page| SCREEN_DIRECTORY.get(page))
-        .all(|entry| entry & PRESENT == 0 || entry & COMBINING != 0)
+    let first = SCREEN_DIRECTORY.get(0);
+    let reached = VirtAddr::new(LAST_ROOT_BASE + ((SCREEN_SLOT as u64) << 30))
+        .ok()
+        .and_then(|virt| translate(&mut tables(), takeover::active_root(), virt))
+        .is_some_and(|t| t.phys.as_u64() == first & ADDRESS & !(LARGE_PAGE - 1));
+    first & PRESENT != 0
+        && reached
+        && (0..ENTRIES)
+            .map(|page| SCREEN_DIRECTORY.get(page))
+            .filter(|entry| entry & PRESENT != 0)
+            .all(|entry| entry & (COMBINING | CACHE_DISABLE | WRITE_THROUGH) == COMBINING)
+        && crate::apic::write_combining_enabled()
 }
 
 /// Projette les `bytes` octets physiques à `phys` dans la fenêtre de

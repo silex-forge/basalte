@@ -1227,11 +1227,18 @@ numérotation est commune à tous les tableaux de ce type dans ce document.
   travers des ponts, AMD-Vi.
 - **Confinement dit à un service (0.43.0, demande 9 de Quartz)** : voir une
   unité dans la DMAR ne prouve pas que le noyau l'a mise en marche.
-  `dma_confined(page de configuration)` rend 1 si tout accès DMA de la fonction
-  est traduit, lu dans les registres à l'instant de l'appel. `READ` sur la page
-  suffit : la réponse ne donne aucun droit. Exigé de toutes les unités, pas de
-  celle qui nomme la fonction : le noyau ne suit pas les portées à travers un
-  pont. Une unité bloquée fait donc répondre 0 pour toute carte : du côté sûr.
+  `dma_confined(page de configuration)` rend 1 si les requêtes DMA de la
+  fonction sont traduites, lu dans les registres à l'instant de l'appel. `READ` sur la page
+  suffit : la réponse ne donne aucun droit. Une seule unité qui ne traduit pas
+  fait répondre 0 pour toute carte : le noyau ne suit pas toutes les portées.
+  Toujours 0 hors du bus 0 (0.44.1), même traduction en marche : derrière un
+  commutateur sans isolement (ACS), une carte écrit dans les registres d'une
+  autre sans qu'aucune unité ne le voie ; derrière un pont vers du PCI
+  classique, les cartes portent l'identité du pont. Le noyau ne lit ni l'un ni
+  l'autre. Non couverts, même pour une réponse 1 : les échanges directs entre
+  fonctions du bus 0 ; l'adresse des unités, que porte le pont hôte : si le
+  micrologiciel ne l'a pas verrouillée (non vérifié), qui tient la racine des
+  périphériques pourrait déplacer une unité. Il est déjà de confiance.
 - **Écran du micrologiciel (0.40.0, D-ESSAI-IOMMU)** : la carte graphique
   intégrée lit son image en mémoire vive, et un micrologiciel peut ne pas la
   déclarer en plage réservée. Le noyau lui donne donc, avant d'activer la
@@ -1240,13 +1247,14 @@ numérotation est commune à tous les tableaux de ce type dans ce document.
   lecture seule, plus les plages réservées qui la nomment. Invariants : ces
   plages sont décrites d'un bout à l'autre par la carte mémoire comme réservées
   (ou entrées et sorties projetées, où des micrologiciels les rangent), jamais
-  distribuées ; aucune autre fonction ne les voit ; la carte n'y écrit jamais.
+  distribuées ; aucune autre fonction ne les voit ; l'IOMMU n'autorise jamais
+  la carte à y écrire (réserve sur sa mémoire volée : point suivant).
   Une plage réservée qui les recouvre n'y change rien (0.42.1) : le noyau
   n'ouvre que ce qui en dépasse, dans tous les domaines, et le dit. Image
   inconnue ou refusée : la carte garde ses plages réservées, en écriture, et
   celles qui ne nomment qu'elle ne sont à personne d'autre (0.42.2) ; une plage
   qui nomme aussi d'autres cartes reste ouverte à toute carte jamais attachée.
-  Aucune attache ne permet donc d'écrire dans la mémoire volée connue : les
+  Aucune attache n'autorise donc à écrire dans la mémoire volée connue : les
   tampons et contextes d'un pilote viennent de l'arène ou de ses épingles.
   Une attache
   les reprend dans le domaine du pilote ; à sa fin, la carte retrouve le sien,
@@ -1273,16 +1281,33 @@ numérotation est commune à tous les tableaux de ce type dans ce document.
   écrit la table choisit les adresses que la carte lit et écrit : elle n'est
   prêtée que si le DMA de la carte est traduit (`iommu::translated`, la réponse
   de `dma_confined`). Sans IOMMU, le pilote s'abstient. (3) Un seul type de
-  cache par page : le noyau projette l'écran en écriture combinée dès que la
+  cache par page, à la charge de qui dérive : la racine des périphériques
+  laisse choisir le type, et le noyau n'impose rien sur la plage de l'écran (un
+  BAR entier, dérivé sans cache, peut la contenir). Pour sa part, le noyau projette l'écran en écriture combinée dès que la
   PAT est programmée, comme les détenteurs du tampon ; il vide ses tampons
   d'écriture après chaque dessin. (4) Les deux plages sont réservées d'un bout à
   l'autre dans la carte mémoire, sans page de la FACS ni d'une table ACPI.
   Le domaine de la carte ne change pas : elle lit toute l'image, partie
-  réservée comprise, et n'écrit nulle part dans la mémoire volée. Cela ne
-  contredit pas la demande, où c'est le processeur qui écrit ; un rendu vers la
-  mémoire volée serait refusé, et reste à faire depuis l'arène ou des épingles.
-  Non vérifié : si une vraie carte passe par l'IOMMU pour sa propre mémoire
-  volée ; sinon, elle y écrirait, sans sortir de cette mémoire.
+  réservée comprise, sans autorisation d'y écrire. Cela ne contredit pas la
+  demande, où c'est le processeur qui écrit ; un rendu se fait vers l'arène ou
+  des épingles. Prouvé, sous QEMU : une carte dont les requêtes passent par
+  l'IOMMU se voit refuser d'écrire dans cette image. Soupçonné, jamais essayé :
+  sur ces puces, une entrée de la table marquée « mémoire locale » désigne la
+  mémoire volée par un décalage, et la carte y accéderait sans passer par
+  l'IOMMU. Qui tient la table ferait alors écrire la carte dans l'image, la
+  table et la partie réservée, sans une ligne au journal ; pas en mémoire vive
+  ordinaire. À essayer sur la machine avant de compter sur ce refus.
+  Contenu : la mémoire volée n'a pas que des pixels. Des restes du
+  micrologiciel ou du pilote précédent peuvent s'y trouver, et le noyau n'efface
+  rien d'un titulaire à l'autre ; la prêter, c'est donner à lire tout cela. Sur
+  les puces dont la base se lit dans l'espace de configuration, toute la plage
+  est prêtée, partie réservée comprise, depuis 0.23.0.
+  La table garde de même son contenu à la mort du titulaire. Ses entrées ne
+  mènent plus à la mémoire du mort, dont le domaine est fermé, mais une entrée
+  ou un travail restés dans la carte retrouvent les adresses qu'attache le
+  suivant. Dette, avec la remise à zéro de la carte : le noyau ne rétablit pas
+  la table héritée ; il faudrait en garder 8 Mio de copie et arrêter la carte
+  avant de la réécrire, ce que seul un pilote sait faire.
 - **Zones réservées de l'affichage (0.23.0, demande K5)** : décision :
   au cas par cas, sur le modèle de l'ECAM et du tampon d'écran ; le noyau
   lit deux registres de la fonction 00:02.0 (classe 03h) et juge chaque

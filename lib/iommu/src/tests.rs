@@ -472,3 +472,28 @@ fn a_reserved_range_never_opens_the_image() {
         [(0x1000, 0x4000), (0x8000, 0x9000), (0xB000, 0xF000)]
     );
 }
+
+/// 0.44.1 (relectures) : une unité à l'arrêt, dès l'abord ou après une
+/// première réponse, et une fonction derrière un pont font répondre non.
+#[test]
+fn a_function_is_confined_only_on_the_root_bus_and_while_every_unit_translates() {
+    const DISPLAY: u16 = 2 << 3;
+    let mut units = [Unit::qemu(), Unit::qemu()];
+    let ask = |units: &mut [Unit; 2], function, served| {
+        confines(function, served, units.iter_mut().map(enabled))
+    };
+    let start = |unit: &mut Unit| {
+        let caps = Capabilities::read(unit);
+        enable(unit, caps, 0x8000).unwrap();
+    };
+    start(&mut units[0]);
+    assert!(!ask(&mut units, DISPLAY, true), "seconde unité à l'arrêt");
+    start(&mut units[1]);
+    assert!(ask(&mut units, DISPLAY, true));
+    assert!(!ask(&mut units, DISPLAY, false), "aucune unité ne la sert");
+    for behind_a_bridge in [0x0100, 0x0110, 0xFF00] {
+        assert!(!ask(&mut units, behind_a_bridge, true));
+    }
+    units[1].gsts &= !TRANSLATION;
+    assert!(!ask(&mut units, DISPLAY, true), "arrêtée depuis");
+}

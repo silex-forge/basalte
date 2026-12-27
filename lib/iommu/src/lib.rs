@@ -435,6 +435,17 @@ pub fn enable(regs: &mut impl Registers, caps: Capabilities, root: u64) -> Resul
     command(regs, TRANSLATION, true, "translation enable")
 }
 
+/// Vrai si les requêtes DMA de `function` (bus sur les 8 bits hauts) passent
+/// par une unité qui les traduit : `served`, une unité en marche la sert ;
+/// `translating`, l'état de chaque unité, relu. Seulement sur le bus 0 :
+/// ailleurs, la fonction est derrière un pont, et ni les échanges directs
+/// entre cartes d'un commutateur, qu'aucune unité ne voit, ni l'identité
+/// qu'un pont prête aux siennes ne sont connus du noyau. Toutes les unités,
+/// et pas la seule qui la sert : le noyau ne suit pas toutes les portées.
+pub fn confines(function: u16, served: bool, mut translating: impl Iterator<Item = bool>) -> bool {
+    function >> 8 == 0 && served && translating.all(|on| on)
+}
+
 /// Vrai si la traduction de l'unité est en marche.
 pub fn enabled(regs: &mut impl Registers) -> bool {
     regs.read32(reg::GSTS) & TRANSLATION != 0

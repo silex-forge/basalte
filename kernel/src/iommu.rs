@@ -979,12 +979,11 @@ fn stuck(r: Result<(), Stuck>) {
     }
 }
 
-/// `dma_confined` (0.43.0, demande 9 de Quartz) : tout accès DMA de la
-/// fonction dont `device` est la page de configuration est traduit. Lu dans
-/// les registres, pas dans ce que le noyau a voulu. Exigé de toutes les
-/// unités, pas de la seule qui nomme la fonction : derrière un pont, dont le
-/// noyau ne suit pas la portée, ce pourrait être une autre. `device` hors de
-/// l'ECAM du segment 0 : `InvalidArgument`.
+/// `dma_confined` (0.43.0, demande 9 de Quartz) : les requêtes DMA de la
+/// fonction dont `device` est la page de configuration sont traduites
+/// ([`vtd::confines`] : jamais oui hors du bus 0). Lu dans les registres, pas
+/// dans ce que le noyau a voulu ; la lecture s'arrête à la première unité qui
+/// ne traduit pas. `device` hors de l'ECAM du segment 0 : `InvalidArgument`.
 pub fn confined(device: u64) -> Result<bool, Error> {
     let function = STATE.lock().function_of(device);
     function.map(translated).ok_or(Error::InvalidArgument)
@@ -993,12 +992,13 @@ pub fn confined(device: u64) -> Result<bool, Error> {
 /// [`confined`], pour la fonction `function` du segment 0.
 pub fn translated(function: u16) -> bool {
     let mut state = STATE.lock();
-    state.unit_of(function).is_some()
-        && state
-            .units
-            .iter()
-            .flatten()
-            .all(|u| u.on && vtd::enabled(&mut Mapped { va: u.va }))
+    let served = state.unit_of(function).is_some();
+    let units = state.units.iter().flatten();
+    vtd::confines(
+        function,
+        served,
+        units.map(|u| u.on && vtd::enabled(&mut Mapped { va: u.va })),
+    )
 }
 
 /// `memory_attach` : ouvre les `pages` pages à `base` à la fonction PCI

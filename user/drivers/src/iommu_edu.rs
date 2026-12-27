@@ -791,6 +791,21 @@ extern "C" fn basalte_main(_: u64) -> ! {
         dma_confined(DEVICE_ROOT).is_err(),
         b"(dma_confined of the root)",
     );
+    // 0.44.1 : derrière un pont (bus 1), rien n'est promis, IOMMU ou pas.
+    let read = u64::from(Rights::READ.bits());
+    let behind = memory_derive(
+        DEVICE_ROOT,
+        (ecam >> 12) + (1 << 8),
+        1,
+        read,
+        CACHE_UNCACHED,
+    )
+    .unwrap_or_else(|_| fail(b"(ECAM page of bus 1)"));
+    check(
+        dma_confined(behind) == Ok(false),
+        b"(dma_confined behind a bridge)",
+    );
+    check(handle_close(behind).is_ok(), b"(ECAM close)");
     let rights = u64::from((Rights::READ | Rights::WRITE | Rights::MAP).bits());
     // À la place de la carte graphique intégrée (scénario
     // `iommu-inherited-screen`) : l'image du micrologiciel, et rien d'autre.

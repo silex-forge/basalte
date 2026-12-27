@@ -2648,7 +2648,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
     let last = open.expects.len() - 1;
     open.expects.insert(
         last,
-        contains("devices: display stolen memory holds the screen, both derived write-combining"),
+        contains("devices: display stolen memory holds the whole screen, both derived write-combining, as the kernel window"),
     );
     // L'autotest dit l'écran avant la plage qui le contient.
     open.expects.swap(last, last - 1);
@@ -2668,7 +2668,22 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
             " derivable".to_string(),
         ]),
     );
-    all.splice(at + 1..at + 1, [open, confined]);
+    // 0.44.1 (relecture) : les registres relevés sur la machine d'essai,
+    // décodés comme ceux d'une vraie carte.
+    let mut recorded = all[at].clone();
+    recorded.name = "display-recorded";
+    recorded.purpose = "registres de la carte graphique de la machine d'essai, tels que relevés, décodés de l'espace de configuration au premier BAR : table d'adresses et mémoire volée se dérivent à leur vraie place, sans les 4 Mio que la carte se réserve, et l'IOMMU laisse la carte lire l'ensemble";
+    recorded.kernel_features = &["selftest-display-registers"];
+    recorded.devices = confined.devices;
+    let last = recorded.expects.pop().expect("fin d'init");
+    recorded.expects.truncate(1);
+    recorded.expects.extend([
+        contains("iommu: display 00:02.0 keeps reading 0x60000000-0x68800000, the firmware image"),
+        contains("devices: display stolen memory 0x60800000-0x68400000 derivable"),
+        contains("devices: display address table 0x60000000-0x60800000 derivable"),
+        last,
+    ]);
+    all.splice(at + 1..at + 1, [open, confined, recorded]);
     // 0.41.0 (D-ESSAI-CONSOLE) : le noyau d'essai qui ne peint pas, jusqu'au
     // repos puis dans une panique.
     for (base, name, purpose, features, last) in [
@@ -6519,7 +6534,7 @@ mod tests {
     fn the_whole_suite_builds_each_distinct_variant_once() {
         let all = variants(&scenarios("1.2.3"));
         let count = |package| all.iter().filter(|v| v.package == package).count();
-        assert_eq!(count(Package::Kernel), 62);
+        assert_eq!(count(Package::Kernel), 63);
         assert_eq!(count(Package::Boot), 8);
     }
 
@@ -6586,6 +6601,7 @@ mod tests {
                 "display-regions",
                 "display-over-screen",
                 "display-table",
+                "display-recorded",
                 "screen-fault",
                 "tick-stolen",
                 "no-tick",

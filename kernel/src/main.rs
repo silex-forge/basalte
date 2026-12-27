@@ -295,6 +295,7 @@ extern "sysv64" fn boot_continued(boot_info: u64, start_tsc: u64) -> ! {
         panic!("selftest on cpu 0");
     }
     let map_complete = !boot_info.is_truncated() && !boot_info.unmapped_regions_reserved();
+    let regions = display::with_recorded(regions);
     // Sans carte mémoire complète, rien ne se juge : ni zone percée, ni
     // image du micrologiciel gardée.
     let display = if map_complete {

@@ -63,13 +63,17 @@ pub fn find(acpi: &AcpiTables, regions: &[MemoryRegion], framebuffer: &Framebuff
             spans.opregion = lendable(acpi, "OpRegion", span);
         }
     }
+    let read_register = |at| match recorded::ENABLED {
+        true => recorded::register(at),
+        false => TableWindow.read_register(at),
+    };
     let in_bar = simulated_layout(framebuffer, regions).or_else(|| {
         let bar = registers.bar?;
         if !bar_readable(bar, crate::objects::physical_width(), regions) {
             println!("devices: display registers at {bar:#x} refused (not where a device answers)");
             return None;
         }
-        let found = stolen_in_bar(|at| TableWindow.read_register(bar + at));
+        let found = stolen_in_bar(|at| read_register(bar + at));
         if found.is_none() {
             println!("devices: display registers name no stolen memory");
         }
@@ -174,6 +178,9 @@ fn kind_name(kind: MemoryKind) -> &'static str {
 /// `selftest-display-regions`, ceux d'une fonction simulée dont les
 /// plages sont dans la carte de la machine d'essai.
 fn registers(acpi: &AcpiTables, regions: &[MemoryRegion]) -> Option<DisplayRegisters> {
+    if recorded::ENABLED {
+        return display_registers(&recorded::config());
+    }
     if cfg!(feature = "selftest-display-regions") {
         return Some(simulated(acpi, regions));
     }
@@ -237,3 +244,53 @@ fn simulated_layout(
         lendable: Ok(end + 4 * 4096),
     })
 }
+
+/// `selftest-display-registers` (0.44.1) : la fonction d'affichage de la
+/// machine d'essai, telle que relevée le 27/12. Seules les lectures sont
+/// remplacées ; leur décodage, leur jugement et ce qui en est prêté sont ceux
+/// d'une vraie carte.
+mod recorded {
+    use super::{MemoryKind, MemoryRegion};
+
+    pub const ENABLED: bool = cfg!(feature = "selftest-display-registers");
+    const BAR: u64 = 0x5A_2800_0000;
+
+    /// Espace de configuration : 8086:7d55, classe 03h, mémoire en service ;
+    /// base et taille de la mémoire volée nulles, comme sur la machine.
+    pub fn config() -> [u8; 256] {
+        let mut config = [0; 256];
+        config[..8].copy_from_slice(&[0x86, 0x80, 0x55, 0x7D, 0x07, 0, 0, 0]);
+        config[0x0B] = 0x03;
+        config[0x10..0x18].copy_from_slice(&(BAR | 0b100).to_le_bytes());
+        config
+    }
+
+    /// Registre de 32 bits à l'adresse physique `at`.
+    pub fn register(at: u64) -> Option<u32> {
+        Some(match at.checked_sub(BAR)? {
+            0x10_8040 => 0x0000_04C0,
+            0x10_80C0 => 0x6080_0000,
+            0x10_8100 => 0x6000_0000,
+            0x10_82C0 => 0x6840_0947,
+            0x13_8914 => 1,
+            _ => 0,
+        })
+    }
+
+    /// `regions`, et la région réservée où cette machine range la mémoire
+    /// volée : un trou de la carte de QEMU, que rien ne lit ni n'écrit.
+    pub fn regions(regions: &'static [MemoryRegion]) -> &'static [MemoryRegion] {
+        if !ENABLED {
+            return regions;
+        }
+        let mut all = regions.to_vec();
+        all.push(MemoryRegion {
+            start: 0x5200_0000,
+            page_count: 0x1_6800,
+            kind: MemoryKind::FirmwareReserved,
+        });
+        all.sort_unstable_by_key(|r| r.start);
+        all.leak()
+    }
+}
+pub use recorded::regions as with_recorded;

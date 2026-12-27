@@ -316,10 +316,10 @@ impl<M: Machine> Kernel<M> {
         Ok(())
     }
 
-    /// `dma_confined(périphérique)` (6, 0.43.0) → 1 si tout accès DMA de la
+    /// `dma_confined(périphérique)` (6, 0.43.0) → 1 si les requêtes DMA de la
     /// fonction PCI dont `device` est la page de configuration (`READ` exigé ;
-    /// une mémoire de périphérique d'une page, `InvalidArgument` sinon) est
-    /// traduit par une IOMMU en marche, 0 sinon ([`Machine::dma_confined`]).
+    /// une mémoire de périphérique d'une page, `InvalidArgument` sinon) sont
+    /// traduites par une IOMMU en marche, 0 sinon ([`Machine::dma_confined`]).
     /// Ne change rien.
     pub fn sys_dma_confined(&mut self, caller: &ProcessRef, device: u64) -> Result<u64, Error> {
         let caller = self.live(caller)?;

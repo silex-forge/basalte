@@ -48,6 +48,9 @@ selftest-isa-level = ["test-build"]
 # Fonction d'affichage simulée dont l'OpRegion et la mémoire volée sont
 # dans la carte de la machine d'essai (0.23.0, scénario display-regions).
 selftest-display-regions = ["test-build"]
+# Registres de la carte graphique de la machine d'essai, tels que relevés :
+# leur décodage de bout en bout (0.44.1, scénario display-recorded).
+selftest-display-registers = ["test-build"]
 # Scénarios `panic-smp4` et `panic-smp4-other` : panique du cœur 0 une
 # fois les autres en service, ou du cœur 2 pendant que le cœur 0
 # poursuit le démarrage. Les autres cœurs doivent s'arrêter.

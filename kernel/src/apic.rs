@@ -575,9 +575,11 @@ pub fn enable_write_combining() {
     let pat = unsafe { cpu::rdmsr(IA32_PAT) };
     let wanted = pat_with(pat, WRITE_COMBINING_PAT_INDEX, PAT_WC);
     // SAFETY: `WC` (01H) est un type défini (tableau 14-10) : pas de `#GP`.
-    // Aucune projection n'emploie encore l'entrée 4 (aucune entrée du
-    // noyau ne porte le bit PAT d'une page de 4 Kio, ni le bit 12 d'une
-    // grande page) : aucun type ne change sous une page en service.
+    // Sur le premier cœur, aucune projection n'emploie encore l'entrée 4.
+    // Sur les autres, la fenêtre de l'écran l'emploie déjà (0.44.0,
+    // `window::combine_screen`) : elle y valait son type d'origine, WB. Ce
+    // cœur n'y a rien écrit, et les caches vidés ci-dessous ne gardent rien
+    // qu'il y aurait lu d'avance.
     unsafe { cpu::wrmsr(IA32_PAT, wanted) };
     cpu::write_back_and_invalidate_caches();
     takeover::flush_tlb();
@@ -586,6 +588,13 @@ pub fn enable_write_combining() {
     if read != wanted {
         panic!("pat: entry {WRITE_COMBINING_PAT_INDEX} not write-combining (IA32_PAT {read:#x})");
     }
+}
+
+/// Vrai si l'entrée 4 de la PAT du cœur courant est `WC`.
+pub fn write_combining_enabled() -> bool {
+    // SAFETY: comme dans [`enable_write_combining`].
+    let pat = unsafe { cpu::rdmsr(IA32_PAT) };
+    pat_with(pat, WRITE_COMBINING_PAT_INDEX, PAT_WC) == pat
 }
 
 /// Identifiant APIC du cœur courant (bits 31 à 24 du registre en xAPIC,

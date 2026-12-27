@@ -1246,10 +1246,13 @@ fn devices(k: &mut Kernel<KernelMachine>, root: &ProcessRef) {
             println!("devices: MCFG names no ECAM");
         }
         drop(windows);
+        // Tant que le noyau dessine, sa fenêtre existe (0.44.1).
+        let drawing = crate::console::drawing();
         expect(
-            crate::window::screen_combines(),
+            !drawing || crate::window::screen_combines(),
             "kernel screen window not write-combining",
         );
+        let screen = *FB_SPAN.lock();
         let shown = DISPLAY.lock();
         for range in &shown.list[..shown.count] {
             for page in [range.start / 4096, (range.end - 1) / 4096] {
@@ -1270,15 +1273,20 @@ fn devices(k: &mut Kernel<KernelMachine>, root: &ProcessRef) {
             };
             let (first, pages) = (range.start / 4096, (range.end - range.start) / 4096);
             let whole = k.sys_memory_derive(root, device_root, first, pages, rights, cache);
-            let over_screen = whole.is_ok_and(|h| is_screen(k, root, h));
             expect(
                 whole.is_ok_and(|h| k.sys_handle_close(root, h).is_ok()),
                 "display range not derivable in one piece",
             );
-            if over_screen {
+            // Tout le tampon posé pour `init`, pas une partie (0.44.1).
+            if screen.0 < screen.1 && range.start <= screen.0 && screen.1 <= range.end {
                 println!(
-                    "devices: display {} holds the screen, both derived write-combining",
-                    range.class
+                    "devices: display {} holds the whole screen, both derived write-combining{}",
+                    range.class,
+                    if drawing {
+                        ", as the kernel window"
+                    } else {
+                        ""
+                    }
                 );
             }
             println!(

@@ -6,6 +6,30 @@
 > variables `SILEX_*` et l'archive `silex-<version>-esp.tar.gz`, devenues
 > `basalte-*`, `BASALTE_*` et `basalte-<version>-esp.tar.gz`.
 
+## 0.44.1 — 2026-12-27 · « Ce qui est prouvé »
+
+**Sujet sensible (IOMMU, mémoire réservée) : corrections d'après deux relectures
+de la 0.43.0 et de la 0.44.0.**
+
+- **`dma_confined` répond 0 pour toute fonction hors du bus 0.** Il pouvait
+  répondre 1 derrière un commutateur ou un pont, où deux cartes peuvent s'écrire sans
+  passer par l'IOMMU, ou se confondre. L'attache (`memory_attach`) n'y change
+  pas.
+- **Promesses ramenées à ce qui est prouvé** : l'IOMMU n'autorise pas la carte
+  graphique à écrire dans sa mémoire volée, ce que QEMU vérifie ; qu'une vraie
+  carte passe par l'IOMMU pour cette mémoire n'est pas vérifié, et le contraire
+  est soupçonné. Vaut aussi pour les 0.42.1 et 0.42.2.
+- **Écrit** : la mémoire volée peut contenir autre chose que l'image ; rien n'est
+  effacé d'un titulaire à l'autre ; la table d'adresses garde son contenu après
+  son titulaire (dette) ; le type de cache est à la charge de qui dérive.
+- L'autotest exige que la mémoire volée contienne tout le tampon d'écran, et non
+  une de ses pages, et que la fenêtre du noyau existe et soit bien en écriture
+  combinée.
+- Scénario `display-recorded` (152 en tout) : les registres relevés sur la
+  machine d'essai, décodés de bout en bout. Essais de l'hôte seulement : une unité arrêtée
+  après une première réponse, une seconde unité à l'arrêt, une fonction derrière
+  un pont.
+
 ## 0.44.0 — 2026-12-27 · « De quoi écrire »
 
 **Sujet sensible (mémoire réservée, IOMMU, types de cache) : à relire avant
@@ -17,7 +41,9 @@ valeurs relevées, et sous QEMU avec des plages simulées ; jamais sur la carte.
   raison au journal, si la carte la dit fermée au processeur ou si cette partie
   n'en est pas exactement le sommet.
 - **Leur table d'adresses aussi, si le DMA de la carte est traduit** : qui
-  l'écrit choisit ce que la carte lit et écrit en mémoire. Sans IOMMU, refusée.
+  l'écrit choisit ce que la carte lit et écrit en mémoire. Sans IOMMU, refusée ;
+  mais le premier BAR y mène aussi, et le noyau le donne comme tout BAR : ce
+  refus n'est une barrière que si le gestionnaire ne prête pas ce BAR.
 - **Mémoire volée et tampon d'écran d'une seule dérivation**, en écriture
   combinée. Le noyau projetait l'écran avec un autre type de cache : il emploie
   désormais le même.
@@ -25,7 +51,8 @@ valeurs relevées, et sous QEMU avec des plages simulées ; jamais sur la carte.
   prêtée : ces pages voisines ne sont plus tenues pour interdites.
 - Une mémoire volée qui partage une page avec la FACS ou une table ACPI est
   refusée, comme l'OpRegion l'était.
-- La carte, elle, n'écrit toujours pas dans la mémoire volée.
+- L'IOMMU n'autorise toujours pas la carte à écrire dans la mémoire volée ; non
+  vérifié sur une vraie carte.
 - Scénarios `display-over-screen` et `display-table` (151 en tout).
   `quota-exhaust-iommu` demande maintenant l'IOMMU sans remappage des
   interruptions : une version de QEMU l'activait d'elle-même.
@@ -37,9 +64,9 @@ Demande 9 de Quartz (sa dette D7) : le gestionnaire de périphériques ne pouvai
 voir qu'une unité déclarée dans la DMAR, pas une traduction en marche.
 
 - **Appel `dma_confined(page de configuration)`** (numéro 6, droit `READ`) : 1 si
-  tout accès DMA de cette fonction PCI est traduit, 0 sinon. Lu dans les
-  registres de toutes les unités à chaque appel ; une seule arrêtée, et la
-  réponse est 0 pour toute carte. Aucun appel existant ne change.
+  les requêtes DMA de cette fonction PCI sont traduites, 0 sinon. Lu dans les
+  registres à chaque appel ; une seule unité arrêtée, et la réponse est 0 pour
+  toute carte. Aucun appel existant ne change.
 - `basalte_sys::dma_confined`. Scénarios `iommu` et `iommu-none` : la réponse,
   puis la carte qui la confirme.
 
