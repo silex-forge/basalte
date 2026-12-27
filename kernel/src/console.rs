@@ -138,7 +138,9 @@ impl Console {
     fn open_screen(&mut self, geometry: Geometry, surface: Surface) {
         self.attach_grid(geometry);
         self.surface = surface;
-        self.paint();
+        if surface.is_some() {
+            self.paint();
+        }
     }
 
     /// Dans la panique, une fois le message au journal : projette l'écran
@@ -437,6 +439,11 @@ fn open_screen(addr: u64, width: u32, height: u32, stride: u32, format: u32) {
         }
     }
     match opened {
+        Ok((geometry, _)) if screen::QUIET => println!(
+            "screen: {}x{}, never drawn by this trial kernel (buffer at {addr:#x})",
+            geometry.width(),
+            geometry.height()
+        ),
         Ok((geometry, _)) => println!(
             "screen: {}x{}, {} columns by {} rows, kernel lines until a service maps it (buffer at {addr:#x})",
             geometry.width(),

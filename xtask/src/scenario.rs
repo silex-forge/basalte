@@ -2600,6 +2600,45 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
     s.kernel_features = &["test-kpti-on"];
     s.forbids.push("cpu: kpti off");
     all.insert(at + 1, s);
+    // 0.41.0 (D-ESSAI-CONSOLE) : le noyau d'essai qui ne peint pas, jusqu'au
+    // repos puis dans une panique.
+    for (base, name, purpose, features, last) in [
+        (
+            "service-log",
+            "quiet-screen",
+            "noyau d'essai trial-quiet-screen : tout le démarrage et un service qui écrit au journal, sans que le noyau dessine une ligne ni un jalon à l'écran",
+            &["trial-quiet-screen"] as &'static [&'static str],
+            KERNEL_IDLE,
+        ),
+        (
+            "screen-panic",
+            "quiet-screen-panic",
+            "noyau d'essai trial-quiet-screen : une panique va au journal, l'écran n'en montre rien",
+            &[
+                "selftest-panic",
+                "selftest-panic-hold",
+                "trial-quiet-screen",
+            ],
+            PANIC_HOLD,
+        ),
+    ] {
+        let at = all.iter().position(|s| s.name == base).expect(base);
+        let mut s = all[at].clone();
+        s.name = name;
+        s.purpose = purpose;
+        s.kernel_features = features;
+        let banner = s.expects.iter().position(|e| *e == contains("screen: "));
+        let quiet = contains(", never drawn by this trial kernel (buffer at 0x");
+        match banner {
+            Some(at) => s.expects[at] = quiet,
+            None => s.expects.insert(2, quiet),
+        }
+        s.forbids.retain(|f| *f != TEST_KERNEL_LINE);
+        if let Some(screen) = &mut s.screen {
+            screen.kind = ScreenKind::Untouched(last);
+        }
+        all.insert(at + 1, s);
+    }
     // 0.25.0 : débordement de la pile du cœur 2, ou de sa pile de secours
     // des NMI, nommé par la panique ; les autres cœurs s'arrêtent.
     let other = all
@@ -6347,7 +6386,7 @@ mod tests {
     fn the_whole_suite_builds_each_distinct_variant_once() {
         let all = variants(&scenarios("1.2.3"));
         let count = |package| all.iter().filter(|v| v.package == package).count();
-        assert_eq!(count(Package::Kernel), 57);
+        assert_eq!(count(Package::Kernel), 58);
         assert_eq!(count(Package::Boot), 8);
     }
 
@@ -6403,6 +6442,7 @@ mod tests {
                 "spec-ibrs-hw",
                 "irq-storm",
                 "screen-panic",
+                "quiet-screen-panic",
                 "screen-panic-late",
                 "bad-pixel-format",
                 "no-framebuffer",
@@ -6482,6 +6522,7 @@ mod tests {
                 "shared-image",
                 "shared-image-smp4",
                 "service-log",
+                "quiet-screen",
                 "power-off",
                 "power-off-stuck",
                 "power-reboot",

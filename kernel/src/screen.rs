@@ -26,6 +26,10 @@ pub enum NoScreen {
     Window(WindowError),
 }
 
+/// Construction d'essai `trial-quiet-screen` (0.41.0) : le noyau ne projette
+/// jamais le tampon d'écran et n'y écrit aucun point, panique comprise.
+pub const QUIET: bool = cfg!(feature = "trial-quiet-screen");
+
 /// Tampon d'écran projeté : où écrire, et combien de points.
 #[derive(Clone, Copy)]
 pub struct Surface {
@@ -74,6 +78,9 @@ pub fn open(
     format: u32,
 ) -> Result<(Geometry, Surface), NoScreen> {
     let geometry = Geometry::new(addr, width, height, stride, format).map_err(NoScreen::Refused)?;
+    if QUIET {
+        return Ok((geometry, Surface::NONE));
+    }
     Ok((geometry, map(addr, &geometry)?))
 }
 
@@ -82,6 +89,9 @@ pub fn open(
 /// (blanc sur noir se lit dans tout format à 32 bits ; seule la teinte de
 /// l'alerte peut changer).
 pub fn describe_for_panic() -> Option<(u64, Geometry)> {
+    if QUIET {
+        return None;
+    }
     let (addr, width, height, stride, format) = bootraw::framebuffer()?;
     match Geometry::new(addr, width, height, stride, format) {
         Ok(geometry) => Some((addr, geometry)),

@@ -6,6 +6,20 @@
 > variables `SILEX_*` et l'archive `silex-<version>-esp.tar.gz`, devenues
 > `basalte-*`, `BASALTE_*` et `basalte-<version>-esp.tar.gz`.
 
+## 0.41.0 — 2026-12-27 · « Ne pas toucher à l'écran »
+
+Demande D-ESSAI-CONSOLE de l'assemblage : pendant un essai de la carte
+graphique en lecture seule, ce qui change à l'écran ne doit rien au noyau.
+
+- **Construction d'essai `trial-quiet-screen`** : le noyau ne projette jamais le
+  tampon d'écran et n'y écrit aucun point, ni ligne, ni jalon, ni panique. Le
+  journal, sa copie en mémoire et le port série reçoivent tout, et la ligne
+  `screen: … never drawn by this trial kernel` le dit. Un service peut toujours
+  projeter le tampon ; le chargeur a peint ses jalons avant.
+- Comme toute construction d'essai, elle porte la marque que `dist` refuse.
+- Scénarios `quiet-screen` et `quiet-screen-panic`, jugés sur une capture de
+  l'écran.
+
 ## 0.40.0 — 2026-12-27 · « L'écran reste allumé »
 
 **Sujet sensible (IOMMU) : à relire avant publication.**

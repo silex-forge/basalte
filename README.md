@@ -22,7 +22,7 @@ bureau, réseau) sont décrites dans le dépôt Silex, `docs/design/`. Le
 système démarré reste nommé Silex : menu de démarrage, dossier `\silex\`
 de la partition EFI, bannière du noyau sur le port série.
 
-**État : 0.40.0 — supervision, premiers pilotes, fils sur tous les cœurs, image partagée en lecture seule, DMA confiné par l'IOMMU, blocs DMA à la demande, heure murale réglable, interruptions remappées, pages épinglées, zones de l'affichage dérivables, mémoire partagée révocable, échéances à 10 µs.** Le noyau démarre sous UEFI,
+**État : 0.41.0 — supervision, premiers pilotes, fils sur tous les cœurs, image partagée en lecture seule, DMA confiné par l'IOMMU, blocs DMA à la demande, heure murale réglable, interruptions remappées, pages épinglées, zones de l'affichage dérivables, mémoire partagée révocable, échéances à 10 µs.** Le noyau démarre sous UEFI,
 isole les processus, borne leurs ressources et livre messages, capacités
 et interruptions. Le premier processus, `init`, lit un manifeste compilé,
 lance les services et les surveille. Un service peut tomber puis repartir
@@ -517,7 +517,7 @@ la limite demeure.
 - **Vérification automatique** : `cargo xtask check` enchaîne formatage,
   clippy, tests sur l'hôte, vérification du manuel, construction des
   crates de l'exécution comme dépendances de `std`, Miri et
-  141 scénarios QEMU qui démarrent réellement le noyau et lisent sa sortie
+  143 scénarios QEMU qui démarrent réellement le noyau et lisent sa sortie
   série ; quelques-uns capturent aussi l'écran et le relisent avec la
   police du noyau. Le chargeur Galet est épinglé par `galet.rev` (0.4.6).
 - **Tampon d'écran en mémoire réservée** (0.7.12) : sur du matériel
@@ -601,7 +601,7 @@ boot: mapping memory
 boot: memory map: 119 entries, 6 RAM ranges (limit 256)
 boot: measuring the clock
 boot: leaving the firmware, starting the kernel
-silex 0.40.0
+silex 0.41.0
 kernel: development (debug system calls present)
 start: handoff marks: 7 of 7 visible
 screen: 1280x800, 106 columns by 50 rows, kernel lines until a service maps it (buffer at 0x80000000)
@@ -833,6 +833,8 @@ les pilotes de Quartz et précède le 1.8 dans l'ordre de réalisation. Les ajou
   tourné sur une machine réelle.
   Le noyau dessine sa console de démarrage,
   puis cède l'écran à `init`. L'archive ne contient aucun pilote de clavier.
+- Construction d'essai `trial-quiet-screen` (0.41.0) : une panique n'y laisse
+  rien à l'écran, seulement au journal.
 - Écran du micrologiciel sous l'IOMMU (0.40.0) : carte graphique Intel
   intégrée en 00:02.0 seulement, essayé sous QEMU seulement.
 - IOMMU (0.18.0) : Intel VT-d seulement (rien sur AMD-Vi), segment PCI 0,

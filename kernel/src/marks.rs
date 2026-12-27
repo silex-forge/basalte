@@ -29,7 +29,7 @@ struct Target {
 /// l'écran décrit par le contrat (lu brut, validé comme pour la console)
 /// tient dans sa fenêtre.
 fn target(step: usize) -> Option<Target> {
-    if !bootraw::screen_is_mapped() {
+    if crate::screen::QUIET || !bootraw::screen_is_mapped() {
         return None;
     }
     let (addr, width, height, stride, format) = bootraw::framebuffer()?;

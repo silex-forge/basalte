@@ -5,6 +5,9 @@
 
 use std::path::Path;
 
+use basalte_boot_info::handoff::{
+    MARK_COLOURS, MARK_KERNEL_ENTERED, MARK_KERNEL_SCREEN, MARK_KERNEL_TRAPS, handoff_mark,
+};
 use basalte_screen::{CELL_HEIGHT, Console, Geometry, MAX_COLS, NoPixels, read_cell};
 
 use crate::scenario::KERNEL_BANNER;
@@ -33,6 +36,9 @@ pub enum ScreenKind {
     /// n'a pas été pris, le noyau y écrit aussi les lignes d'`init` et des
     /// services (0.7.13).
     Lines(&'static str),
+    /// Rien du noyau : ni une des lignes qu'il a dites, de la bannière à
+    /// celle-ci, là où il l'aurait dessinée, ni un de ses jalons (0.41.0).
+    Untouched(&'static str),
 }
 
 /// Capture et vérification de l'écran d'un scénario.
@@ -144,7 +150,7 @@ pub fn check_screen(ppm: &[u8], output: &str, check: &ScreenCheck) -> Result<(),
         .ok_or("écran : bannière du noyau absente de la sortie série")?;
     let last_text = match check.kind {
         ScreenKind::BootThenStatus(_) => SCREEN_HANDED,
-        ScreenKind::Panic(last) | ScreenKind::Lines(last) => last,
+        ScreenKind::Panic(last) | ScreenKind::Lines(last) | ScreenKind::Untouched(last) => last,
     };
     let last = lines[first..]
         .iter()
@@ -157,22 +163,48 @@ pub fn check_screen(ppm: &[u8], output: &str, check: &ScreenCheck) -> Result<(),
         expected[rows - 1] = status.to_string();
     }
     let alert_from = match check.kind {
-        ScreenKind::BootThenStatus(_) | ScreenKind::Lines(_) => expected.len(),
+        ScreenKind::BootThenStatus(_) | ScreenKind::Lines(_) | ScreenKind::Untouched(_) => {
+            expected.len()
+        }
         ScreenKind::Panic(_) => expected
             .iter()
             .position(|row| row.starts_with("panic:"))
             .ok_or("écran : aucune rangée attendue ne commence par « panic: »")?,
     };
     let pixel = |x: usize, y: usize| image.rgb[y * image.width + x];
-    for (row, wanted) in expected.iter().enumerate() {
-        let seen: String = (0..geometry.cols())
+    let read_row = |row: usize| -> String {
+        let row: String = (0..geometry.cols())
             .map(|col| {
                 read_cell(&geometry, row, col, |x, y| pixel(x, y) != BLACK)
                     .map_or('\u{fffd}', char::from)
             })
             .collect();
-        let seen = seen.trim_end();
-        if seen != wanted {
+        row.trim_end().to_string()
+    };
+    if let ScreenKind::Untouched(_) = check.kind {
+        let drawn = (0..expected.len()).find(|&row| {
+            let wanted = &expected[row];
+            !wanted.is_empty() && read_row(row) == *wanted
+        });
+        if let Some(row) = drawn {
+            return Err(format!(
+                "écran, rangée {row} : le noyau y a dessiné « {} »",
+                expected[row]
+            ));
+        }
+        for step in [MARK_KERNEL_ENTERED, MARK_KERNEL_TRAPS, MARK_KERNEL_SCREEN] {
+            if let Some(mark) = handoff_mark(image.width, image.height, step)
+                && let Some(&(r, g, b)) = MARK_COLOURS.get(step)
+                && pixel(mark.x + mark.side / 2, mark.y + mark.side / 2) == [r, g, b]
+            {
+                return Err(format!("écran : jalon {step} du noyau peint"));
+            }
+        }
+        return Ok(());
+    }
+    for (row, wanted) in expected.iter().enumerate() {
+        let seen = read_row(row);
+        if seen != *wanted {
             return Err(format!(
                 "écran, rangée {row} : « {seen} » au lieu de « {wanted} »"
             ));
@@ -383,6 +415,31 @@ mod tests {
         assert!(check_screen(&shot.ppm(), "loader\n", &check).is_err());
         let err = check_screen(&shot.ppm(), &serial(&BOOT[..3]), &check).unwrap_err();
         assert!(err.contains(SCREEN_HANDED), "{err}");
+    }
+
+    /// 0.41.0 : noyau d'essai qui ne peint pas.
+    #[test]
+    fn an_untouched_screen_shows_neither_a_line_nor_a_mark_of_the_kernel() {
+        let check = ScreenCheck {
+            after: "kernel: idle",
+            kind: ScreenKind::Untouched(SCREEN_HANDED),
+            release: "",
+        };
+        let output = serial(&BOOT);
+        // Ce qu'a laissé le chargeur : autre chose que les lignes du noyau.
+        let mut shot = Shot::new(1280, 800);
+        shot.draw(&["Galet 0.11.2"], &[]);
+        assert_eq!(check_screen(&shot.ppm(), &output, &check), Ok(()));
+        let mark = handoff_mark(1280, 800, MARK_KERNEL_ENTERED).unwrap();
+        let (r, g, b) = MARK_COLOURS[MARK_KERNEL_ENTERED];
+        let centre = (mark.y + mark.side / 2) * 1280 + mark.x + mark.side / 2;
+        shot.pixels[centre] = u32::from_le_bytes([r, g, b, 0]);
+        let err = check_screen(&shot.ppm(), &output, &check).unwrap_err();
+        assert!(err.contains("jalon"), "{err}");
+        let mut drawn = Shot::new(1280, 800);
+        drawn.draw(&["Galet 0.11.2", BOOT[1]], &[]);
+        let err = check_screen(&drawn.ppm(), &output, &check).unwrap_err();
+        assert!(err.contains(BOOT[1]), "{err}");
     }
 
     /// 0.7.13 : écran jamais pris, tout ce que dit le journal y est, les

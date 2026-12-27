@@ -19,6 +19,10 @@ bench = false
 # Noyau de test : impliquée par chaque fonctionnalité ci-dessous ; pose la
 # marque `BASALTE-TEST-BUILD` que `cargo xtask dist` refuse.
 test-build = []
+# Noyaux d'essai sur une vraie machine, jamais livrés.
+# Le noyau ne touche pas un point de l'écran, panique comprise : ce qu'on y
+# voit vient du micrologiciel ou d'un pilote (0.41.0, D-ESSAI-CONSOLE).
+trial-quiet-screen = ["test-build"]
 # Scénarios de démarrage des autres cœurs et de choix des frères SMT.
 selftest-no-low-memory = ["test-build"]
 # Scénario `irq-line-level` : toute ligne ISA est programmée sur niveau,
