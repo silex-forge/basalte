@@ -421,6 +421,7 @@ pub fn init(
     lines: [Option<basalte_apic::ioapic::Line>; basalte_acpi::ISA_LINES],
     map_complete: bool,
     framebuffer: FramebufferInfo,
+    display: crate::display::Spans,
 ) {
     let madt = &acpi.madt;
     let processors = madt.processors;
@@ -468,7 +469,6 @@ pub fn init(
         let ecam = &ecam[..ecams];
         // Zones de la fonction d'affichage (0.23.0, K5) : l'OpRegion, en
         // mémoire réservée ou ACPI NVS, et la mémoire volée.
-        let display = crate::display::find(acpi, regions);
         let mut holes = [(0, 0); MAX_ECAMS + 3];
         holes[..ecams].copy_from_slice(ecam);
         if let ScreenSpan::Device { start, end } = screen {

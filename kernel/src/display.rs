@@ -9,27 +9,33 @@
 
 use basalte_acpi::{AcpiTables, PageWindow};
 use basalte_boot_info::display::{
-    DisplayRegisters, display_registers, opregion_span, shares_page, stolen_span,
+    DisplayRegisters, display_registers, inherited_ranges, opregion_span, shares_page,
+    stolen_in_bar, stolen_span,
 };
-use basalte_boot_info::{MemoryKind, MemoryRegion, ScreenSpan};
+use basalte_boot_info::{FramebufferInfo, MemoryKind, MemoryRegion, ScreenSpan, screen_span};
 
 use crate::apic::TableWindow;
 use crate::println;
 
 /// Décalage de l'espace de configuration de la fonction 00:02.0 dans
 /// l'ECAM du bus 0.
-const DISPLAY_FUNCTION: u64 = 2 << 15;
+const DISPLAY_FUNCTION: u64 = (FUNCTION as u64) << 12;
+/// La fonction 00:02.0 : bus, périphérique et fonction sur 16 bits.
+pub const FUNCTION: u16 = 2 << 3;
 
 /// Plages retenues : (OpRegion, mémoire volée), chacune `[début, fin)`.
 #[derive(Clone, Copy, Default)]
 pub struct Spans {
     pub opregion: Option<(u64, u64)>,
     pub stolen: Option<(u64, u64)>,
+    /// Ce que la carte lit en mémoire pour l'image du micrologiciel, ouvert
+    /// à elle seule par l'IOMMU (0.40.0) ; `None` : pas de carte intégrée.
+    pub inherited: Option<[(u64, u64); 2]>,
 }
 
 /// Lit les registres de la fonction d'affichage, juge ses plages et le
 /// dit au journal.
-pub fn find(acpi: &AcpiTables, regions: &[MemoryRegion]) -> Spans {
+pub fn find(acpi: &AcpiTables, regions: &[MemoryRegion], framebuffer: &FramebufferInfo) -> Spans {
     let Some(registers) = registers(acpi, regions) else {
         println!("devices: no display function at 00:02.0");
         return Spans::default();
@@ -56,6 +62,20 @@ pub fn find(acpi: &AcpiTables, regions: &[MemoryRegion]) -> Spans {
         None => println!("devices: display names no stolen memory"),
         Some(span) => spans.stolen = judged("stolen memory", span),
     }
+    let in_bar = registers.bar.and_then(|bar| {
+        let read = |at: u64| TableWindow.read_register(bar + at);
+        let found = stolen_in_bar(read);
+        if found.is_none() {
+            println!("devices: display registers name no stolen memory");
+        }
+        let (base, size) = found?;
+        judged("stolen memory", stolen_span(base, size, regions))
+    });
+    spans.inherited = Some(inherited_ranges(
+        spans.stolen.or(in_bar),
+        screen_span(framebuffer, regions),
+        regions,
+    ));
     spans
 }
 
@@ -140,5 +160,6 @@ fn simulated(acpi: &AcpiTables, regions: &[MemoryRegion]) -> DisplayRegisters {
             .iter()
             .find(|r| r.kind == MemoryKind::FirmwareReserved && !in_ecam(r.start))
             .map(|r| (r.start, r.page_count * 4096)),
+        bar: None,
     }
 }

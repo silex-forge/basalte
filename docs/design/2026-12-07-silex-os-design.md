@@ -1226,6 +1226,17 @@ numérotation est commune à tous les tableaux de ce type dans ce document.
   dit au journal. Pas encore : segments PCI autres que 0, portées à
   travers des ponts, AMD-Vi ; une fonction jamais attachée voit encore
   toute l'arène.
+- **Écran du micrologiciel (0.40.0, D-ESSAI-IOMMU)** : la carte graphique
+  intégrée lit son image en mémoire vive, et un micrologiciel peut ne pas la
+  déclarer en plage réservée. Le noyau lui donne donc, avant d'activer la
+  traduction, un domaine à elle : la mémoire volée (table d'adresses comprise
+  sur les puces où elle se lit dans les registres) et le tampon d'écran, en
+  lecture seule, plus les plages réservées qui la nomment. Invariants : ces
+  plages sont entièrement en mémoire réservée, jamais distribuée ; aucune autre
+  fonction ne les voit ; une attache les reprend dans le domaine du pilote
+  (tables débitées à son compte) ; à sa fin, la carte retrouve ce domaine, au
+  lieu de tout perdre. Une écriture de la carte y est refusée et dite au
+  journal : si une vraie carte en fait, c'est là qu'on le verra.
 - **Zones réservées de l'affichage (0.23.0, demande K5)** : décision :
   au cas par cas, sur le modèle de l'ECAM et du tampon d'écran ; le noyau
   lit deux registres de la fonction 00:02.0 (classe 03h) et juge chaque

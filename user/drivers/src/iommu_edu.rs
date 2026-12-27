@@ -208,11 +208,11 @@ fn ecam() -> u64 {
     base
 }
 
-/// Page de configuration de `edu` sur le bus 0 : (poignée, projection,
-/// numéro).
-fn find(base: u64) -> (u64, Page, u64) {
+/// Page de configuration du premier `edu` du bus 0 à partir de `first` :
+/// (poignée, projection à `va`, numéro).
+fn find(base: u64, first: u64, va: u64) -> (u64, Page, u64) {
     let rights = u64::from((Rights::READ | Rights::WRITE | Rights::MAP).bits());
-    for slot in 0..32u64 {
+    for slot in first..32 {
         let h = memory_derive(
             DEVICE_ROOT,
             (base >> 12) + (slot << 3),
@@ -221,7 +221,7 @@ fn find(base: u64) -> (u64, Page, u64) {
             CACHE_UNCACHED,
         )
         .unwrap_or_else(|_| fail(b"(ECAM page)"));
-        let page = Page::map(h, CONFIG_VA, ACCESS_READ | ACCESS_WRITE, b"(ECAM map)");
+        let page = Page::map(h, va, ACCESS_READ | ACCESS_WRITE, b"(ECAM map)");
         let id = page.read32(0);
         if id as u16 == VENDOR_QEMU && (id >> 16) as u16 == DEVICE_EDU {
             return (h, page, slot);
@@ -620,19 +620,118 @@ fn say_directed(cpus: u64) {
     say(&line);
 }
 
-#[unsafe(no_mangle)]
-extern "C" fn basalte_main(_: u64) -> ! {
-    let pause = notification_create().unwrap_or_else(|_| fail(b"(notification)"));
-    let (config_h, config, slot) = find(ecam());
-    // Décodage de la mémoire et maîtrise du bus (commande PCI, bits 1 et 2).
+/// Décodage de la mémoire et maîtrise du bus (commande PCI, bits 1 et 2) ;
+/// rend les registres, projetés à `va`, et l'ancienne commande.
+fn start(config: &Page, va: u64) -> (Page, u16) {
     let command = config.read32(4) as u16;
     config.write16(4, command | 0x6);
     let bar = u64::from(config.read32(0x10) & 0xFFFF_FFF0);
     check(bar != 0, b"(BAR 0 not assigned)");
     let rights = u64::from((Rights::READ | Rights::WRITE | Rights::MAP).bits());
-    let bar_h = memory_derive(DEVICE_ROOT, bar >> 12, 1, rights, CACHE_UNCACHED)
+    let h = memory_derive(DEVICE_ROOT, bar >> 12, 1, rights, CACHE_UNCACHED)
         .unwrap_or_else(|_| fail(b"(BAR 0)"));
-    let regs = Page::map(bar_h, BAR_VA, ACCESS_READ | ACCESS_WRITE, b"(BAR 0 map)");
+    let regs = Page::map(h, va, ACCESS_READ | ACCESS_WRITE, b"(BAR 0 map)");
+    (regs, command)
+}
+
+/// Place de la carte graphique intégrée sur le bus 0.
+const DISPLAY_SLOT: u64 = 2;
+/// Pages d'essai de la mémoire volée simulée, et mémoire vive de la machine
+/// d'essai où la chercher.
+const IMAGE_PAGES: u64 = 16;
+const SEARCHED_PAGES: core::ops::Range<u64> = 0x1000..0x2_0000;
+
+/// Une page de la mémoire volée simulée (`selftest-display-regions`) :
+/// adresse et projection. C'est la seule plage de `IMAGE_PAGES` pages que la
+/// racine des périphériques donne dans la mémoire vive.
+fn image() -> (u64, Page) {
+    let rights = u64::from((Rights::READ | Rights::WRITE | Rights::MAP).bits());
+    for first in SEARCHED_PAGES.step_by(IMAGE_PAGES as usize) {
+        if let Ok(h) = memory_derive(DEVICE_ROOT, first, IMAGE_PAGES, rights, CACHE_UNCACHED) {
+            let page = Page::map(h, OUTSIDE_VA, ACCESS_READ | ACCESS_WRITE, b"(image map)");
+            return (first * PAGE, page);
+        }
+    }
+    fail(b"(no stolen memory)")
+}
+
+/// 0.40.0 (D-ESSAI-IOMMU) : la carte à la place de la carte graphique lit
+/// l'image du micrologiciel sans que personne l'attache, une fois attachée,
+/// et une fois son pilote parti ; elle n'y écrit pas, et la carte voisine ne
+/// la lit pas.
+fn inherited(ecam: u64, config_h: u64, regs: &Page, pause: u64) {
+    let (at, image) = image();
+    let rights = u64::from((Rights::READ | Rights::WRITE | Rights::MAP | Rights::DMA).bits());
+    let window =
+        || memory_derive(ARENA, 0, 1, rights, CACHE_UNCACHED).unwrap_or_else(|_| fail(b"(window)"));
+    // Le motif `n` écrit dans l'image, lu par la carte dans son tampon.
+    let read = |n: u64| {
+        for i in 0..BYTES / 8 {
+            image.write(8 * i, pattern(i) + n);
+        }
+        dma(regs, pause, at, INTERNAL, 0);
+    };
+    // Le tampon de la carte porte-t-il le motif `n` ? Copié dans `h`, qui
+    // lui est attachée.
+    let holds = |n: u64, h: u64| {
+        let to = memory_physical(h).unwrap_or_else(|_| fail(b"(window address)"));
+        dma(regs, pause, INTERNAL, to, DMA_TO_MEMORY);
+        let w = Page::map(h, WINDOW_VA, ACCESS_READ, b"(window map)");
+        let same = (0..BYTES / 8).all(|i| w.read(8 * i) == pattern(i) + n);
+        w.unmap();
+        same
+    };
+    // L'écriture d'abord, tampon de la carte encore à zéro : l'unité de QEMU
+    // ne signale pas un refus d'écriture sur une traduction déjà en cache.
+    for i in 0..BYTES / 8 {
+        image.write(0x400 + 8 * i, pattern(i));
+    }
+    dma(regs, pause, INTERNAL, at + 0x400, DMA_TO_MEMORY);
+    check(
+        (0..BYTES / 8).all(|i| image.read(0x400 + 8 * i) == pattern(i)),
+        b"(the image was written by DMA)",
+    );
+    read(1);
+    let first = window();
+    check(memory_attach(first, config_h).is_ok(), b"(memory_attach)");
+    check(holds(1, first), b"(image not read before any attach)");
+    say(b"edu: firmware image read before any attach, never written\n");
+    read(2);
+    check(holds(2, first), b"(image not read once attached)");
+    say(b"edu: firmware image still read once attached\n");
+    check(handle_close(first).is_ok(), b"(window close)");
+    read(3);
+    let second = window();
+    check(memory_attach(second, config_h).is_ok(), b"(memory_attach)");
+    check(holds(3, second), b"(image not read after its driver)");
+    say(b"edu: firmware image still read after its driver\n");
+    // La carte voisine : son tampon reste à zéro.
+    let (other_h, config, _) = find(ecam, DISPLAY_SLOT + 1, CONFIG_VA + PAGE);
+    let (other, _) = start(&config, BAR_VA + PAGE);
+    dma(&other, pause, at, INTERNAL, 0);
+    let third = memory_derive(ARENA, 1, 1, rights, CACHE_UNCACHED)
+        .unwrap_or_else(|_| fail(b"(other window)"));
+    check(memory_attach(third, other_h).is_ok(), b"(other attach)");
+    let to = memory_physical(third).unwrap_or_else(|_| fail(b"(window address)"));
+    dma(&other, pause, INTERNAL, to, DMA_TO_MEMORY);
+    let w = Page::map(third, WINDOW_VA, ACCESS_READ, b"(window map)");
+    check(untouched(&w, 0), b"(image read by another card)");
+    say(b"edu: firmware image hidden from another card\n");
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn basalte_main(_: u64) -> ! {
+    let pause = notification_create().unwrap_or_else(|_| fail(b"(notification)"));
+    let ecam = ecam();
+    let (config_h, config, slot) = find(ecam, 0, CONFIG_VA);
+    let (regs, command) = start(&config, BAR_VA);
+    let rights = u64::from((Rights::READ | Rights::WRITE | Rights::MAP).bits());
+    // À la place de la carte graphique intégrée (scénario
+    // `iommu-inherited-screen`) : l'image du micrologiciel, et rien d'autre.
+    if slot == DISPLAY_SLOT {
+        inherited(ecam, config_h, &regs, pause);
+        process_exit(0);
+    }
 
     // Deux pages voisines de l'arène : la première attachée à `edu`, la
     // seconde non ; une vue sans `DMA` de la première, gardée après sa fin.

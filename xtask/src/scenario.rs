@@ -4433,6 +4433,38 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
                 },
             ),
         ),
+        // 0.40.0 (D-ESSAI-IOMMU) : deux `edu`, dont un à la place de la
+        // carte graphique, sans plage réservée déclarée.
+        kernel_line_first(
+            IOMMU_ON,
+            kernel_line_first(
+                "iommu: display 00:02.0 keeps reading 0x",
+                Scenario {
+                    kernel_features: &["selftest-display-regions"],
+                    devices: &[
+                        "intel-iommu,intremap=on",
+                        "edu,addr=02.0,dma_mask=0xffffffffffffffff",
+                        "edu,addr=03.0,dma_mask=0xffffffffffffffff",
+                    ],
+                    machine: "kernel-irqchip=split",
+                    max_count: &[("iommu: blocked ", 2)],
+                    ..driver_scenario(
+                        "iommu-inherited-screen",
+                        "l'image du micrologiciel sous l'IOMMU (0.40.0) : noyau compilé avec selftest-display-regions, edu à la place de la carte graphique intégrée, aucune plage réservée déclarée ; il lit la mémoire volée simulée avant toute attache, une fois attaché et une fois sa mémoire rendue, n'y écrit jamais, et l'edu voisin ne la lit pas",
+                        KernelImage::IommuEdu,
+                        &[
+                            "iommu: blocked write by 00:02.0",
+                            "edu: firmware image read before any attach, never written",
+                            "edu: firmware image still read once attached",
+                            "iommu: domain of 00:02.0 released",
+                            "edu: firmware image still read after its driver",
+                            "iommu: blocked read by 00:03.0",
+                            "edu: firmware image hidden from another card",
+                        ],
+                    )
+                },
+            ),
+        ),
         kernel_line_first(
             IOMMU_NONE,
             Scenario {
@@ -6412,6 +6444,7 @@ mod tests {
                 "virtio-probe",
                 "iommu",
                 "iommu-smp4",
+                "iommu-inherited-screen",
                 "iommu-none",
                 "iommu-none-kpti",
                 "iommu-none-smp4",

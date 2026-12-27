@@ -33,6 +33,24 @@ const CONTROL_REGISTER: usize = 0x50;
 const STOLEN_REGISTER: usize = 0x5C;
 const STOLEN_REGISTER_64: usize = 0xC0;
 const STOLEN_MASK: u64 = !0xF_FFFF;
+/// Registre de commande PCI (bit 1 : la fonction répond en mémoire) et
+/// premier BAR (64 bits, bits bas : attributs).
+const COMMAND_REGISTER: usize = 0x04;
+const COMMAND_MEMORY: u8 = 1 << 1;
+const BAR_REGISTER: usize = 0x10;
+/// Puces dont la mémoire volée ne se lit plus dans l'espace de
+/// configuration (nul aux deux registres ci-dessus) mais dans les registres
+/// du premier BAR.
+const STOLEN_IN_BAR: [u16; 2] = [0x7D51, 0x7D55];
+/// Ces registres, 32 bits chacun : contrôle graphique (même octet de taille
+/// qu'en [`CONTROL_REGISTER`], et bits 7 à 6, taille de la table), base de
+/// la mémoire volée, base de la table d'adresses.
+const BAR_CONTROL: u64 = 0x10_8040;
+const BAR_STOLEN: u64 = 0x10_80C0;
+const BAR_TABLE: u64 = 0x10_8100;
+/// Bits 7 à 6 du contrôle : table de 8 Mio, la seule taille de ces puces.
+const TABLE_IS_8_MIB: u32 = 3 << 6;
+const TABLE_BYTES: u64 = 8 << 20;
 
 /// Ce que l'espace de configuration de la fonction d'affichage désigne.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -42,6 +60,52 @@ pub struct DisplayRegisters {
     /// Base et taille de la mémoire volée, si ni la base ni la taille ne
     /// sont nulles.
     pub stolen: Option<(u64, u64)>,
+    /// Premier BAR, si c'est là que se lit la mémoire volée
+    /// ([`stolen_in_bar`]).
+    pub bar: Option<u64>,
+}
+
+/// Base et taille de ce que la carte lit en mémoire, d'après les registres
+/// de son premier BAR (`read` : 32 bits à ce décalage) : la table
+/// d'adresses, puis la mémoire volée qui la suit. `None` si un registre ne
+/// se lit pas, ou si l'ensemble n'a pas la forme attendue.
+pub fn stolen_in_bar(mut read: impl FnMut(u64) -> Option<u32>) -> Option<(u64, u64)> {
+    let control = read(BAR_CONTROL)?;
+    let field = (control >> 8) as u8;
+    let known = matches!(field, 1..=4 | 0xF0..=0xFE);
+    if !known || control & TABLE_IS_8_MIB != TABLE_IS_8_MIB {
+        return None;
+    }
+    let mut wide = |at: u64| {
+        let (low, high) = (read(at)?, read(at + 4)?);
+        Some((u64::from(high) << 32 | u64::from(low)) & STOLEN_MASK)
+    };
+    let (table, stolen) = (wide(BAR_TABLE)?, wide(BAR_STOLEN)?);
+    (table != 0 && table.checked_add(TABLE_BYTES) == Some(stolen))
+        .then_some((table, TABLE_BYTES + stolen_size(field)))
+}
+
+/// Ce que la carte doit continuer de lire en mémoire pour que l'image du
+/// micrologiciel reste à l'écran : la mémoire volée `stolen`, déjà jugée, et
+/// le tampon d'écran `screen` s'il est en mémoire réservée hors d'elle. Un
+/// tampon hors de la carte mémoire est dans un BAR : la carte n'y fait pas
+/// de DMA. Plages vides : rien.
+pub fn inherited_ranges(
+    stolen: Option<(u64, u64)>,
+    screen: ScreenSpan,
+    regions: &[MemoryRegion],
+) -> [(u64, u64); 2] {
+    let stolen = stolen.unwrap_or((0, 0));
+    let screen = match screen {
+        ScreenSpan::Device { start, end } if !(stolen.0 <= start && end <= stolen.1) => {
+            match stolen_span(start, end - start, regions) {
+                ScreenSpan::Device { start, end } => (start, end),
+                _ => (0, 0),
+            }
+        }
+        _ => (0, 0),
+    };
+    [stolen, screen]
 }
 
 fn word<const N: usize>(config: &[u8; 256], at: usize) -> [u8; N] {
@@ -76,6 +140,10 @@ pub fn display_registers(config: &[u8; 256]) -> Option<DisplayRegisters> {
     Some(DisplayRegisters {
         opregion: (opregion != 0).then_some(opregion),
         stolen: (base != 0 && size != 0).then_some((base, size)),
+        bar: (STOLEN_IN_BAR.contains(&u16::from_le_bytes(word(config, 2)))
+            && config[COMMAND_REGISTER] & COMMAND_MEMORY != 0)
+            .then(|| u64::from_le_bytes(word(config, BAR_REGISTER)) & !0xF)
+            .filter(|&bar| bar != 0 && bar.is_multiple_of(4096)),
     })
 }
 
@@ -180,6 +248,7 @@ mod tests {
             Some(DisplayRegisters {
                 opregion: Some(0x7A6E_4018),
                 stolen: Some((0x7C00_0000, 64 << 20)),
+                bar: None,
             })
         );
         // Base de 32 bits nulle : celle de 64 bits.
@@ -203,6 +272,77 @@ mod tests {
         // Unités de 4 Mio au-delà de 0xF0.
         assert_eq!(with(0xF0), Some((0x7C00_0000, 4 << 20)));
         assert_eq!(with(0xFE), Some((0x7C00_0000, 60 << 20)));
+    }
+
+    #[test]
+    fn recent_chips_name_their_stolen_memory_in_their_first_bar() {
+        let mut c = config(V, 3, 0, 0, 0);
+        c[2..4].copy_from_slice(&0x7D55u16.to_le_bytes());
+        c[0x10..0x18].copy_from_slice(&0x5A_2800_0004u64.to_le_bytes());
+        assert_eq!(display_registers(&c).unwrap().bar, None, "mémoire coupée");
+        c[4] = 0x07;
+        let regs = display_registers(&c).unwrap();
+        assert_eq!((regs.bar, regs.stolen), (Some(0x5A_2800_0000), None));
+        c[2..4].copy_from_slice(&0x9A49u16.to_le_bytes());
+        assert_eq!(display_registers(&c).unwrap().bar, None, "autre puce");
+    }
+
+    /// Valeurs relevées sur la machine d'essai, le 27/12.
+    fn bar_registers(at: u64) -> Option<u32> {
+        Some(match at {
+            0x10_8040 => 0x0000_04C0,
+            0x10_80C0 => 0x6080_0000,
+            0x10_8100 => 0x6000_0000,
+            _ => 0,
+        })
+    }
+
+    #[test]
+    fn the_registers_of_the_bar_give_the_table_and_the_stolen_memory() {
+        let (base, size) = stolen_in_bar(bar_registers).unwrap();
+        assert_eq!((base, size), (0x6000_0000, (8 + 128) << 20));
+        let with = |changed: u64, value: Option<u32>| {
+            stolen_in_bar(|at| match at == changed {
+                true => value,
+                false => bar_registers(at),
+            })
+        };
+        assert_eq!(with(0x10_8100, Some(0)), None, "pas de table");
+        assert_eq!(with(0x10_80C0, Some(0x6090_0000)), None, "pas à la suite");
+        assert_eq!(with(0x10_80C4, Some(1)), None, "mot haut lu");
+        for control in [0x00C0, 0x0480, 0x05C0, 0xFFC0, u32::MAX] {
+            assert_eq!(with(0x10_8040, Some(control)), None, "{control:#x}");
+        }
+        assert_eq!(with(0x10_8040, Some(0xF1C0)), Some((0x6000_0000, 16 << 20)));
+        for at in [0x10_8040, 0x10_80C0, 0x10_80C4, 0x10_8100, 0x10_8104] {
+            assert_eq!(with(at, None), None, "illisible");
+        }
+    }
+
+    #[test]
+    fn the_firmware_image_is_what_the_card_reads_in_reserved_memory() {
+        let map = [
+            region(0x1000_0000, 0x1000, Usable),
+            region(0x6000_0000, 0x8800, FirmwareReserved),
+        ];
+        let screen = |start, end| ScreenSpan::Device { start, end };
+        let stolen = Some((0x6000_0000, 0x6880_0000));
+        // Le tampon dans la mémoire volée : une seule plage.
+        let image = screen(0x6080_0000, 0x6200_0000);
+        assert_eq!(
+            inherited_ranges(stolen, image, &map),
+            [(0x6000_0000, 0x6880_0000), (0, 0)]
+        );
+        // Mémoire volée inconnue : le tampon seul.
+        assert_eq!(
+            inherited_ranges(None, image, &map),
+            [(0, 0), (0x6080_0000, 0x6200_0000)]
+        );
+        // Tampon dans un BAR, ou refusé.
+        let bar = screen(0x5A_0000_0000, 0x5A_0100_0000);
+        assert_eq!(inherited_ranges(None, bar, &map), [(0, 0); 2]);
+        let refused = ScreenSpan::Touches(Usable);
+        assert_eq!(inherited_ranges(None, refused, &map), [(0, 0); 2]);
     }
 
     #[test]

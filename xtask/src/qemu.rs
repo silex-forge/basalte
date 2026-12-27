@@ -138,6 +138,13 @@ impl QemuCommand {
         } else {
             format!("q35,{}", self.machine)
         };
+        // 00:02.0, que la carte réseau prend d'ordinaire, est la place d'une
+        // carte graphique intégrée : rendue à qui la demande.
+        let network = if self.devices.iter().any(|d| d.contains("addr=02.0")) {
+            "e1000e,netdev=net0,romfile=,addr=05.0"
+        } else {
+            "e1000e,netdev=net0,romfile="
+        };
         let mut args = vec!["-machine".to_string(), machine];
         let model = if self.kvm { "host" } else { "max" };
         let mut cpu = format!("{model},la57=off");
@@ -171,7 +178,7 @@ impl QemuCommand {
             "-netdev".to_string(),
             "user,id=net0,restrict=on".to_string(),
             "-device".to_string(),
-            "e1000e,netdev=net0,romfile=".to_string(),
+            network.to_string(),
         ]);
         if !self.smp.is_empty() {
             args.extend(["-smp", self.smp].map(String::from));
@@ -274,6 +281,9 @@ mod tests {
             a.contains("-object memory-backend-ram,id=w,size=1M -device ivshmem-plain,memdev=w"),
             "{a}"
         );
+        // La carte réseau laisse 00:02.0 à qui le demande.
+        let a = cmd().devices(&["edu,addr=02.0"]).args().join(" ");
+        assert!(a.contains("e1000e,netdev=net0,romfile=,addr=05.0 "), "{a}");
         let a = cmd().machine("smbios-entry-point-type=64").args().join(" ");
         assert!(
             a.starts_with("-machine q35,smbios-entry-point-type=64 "),

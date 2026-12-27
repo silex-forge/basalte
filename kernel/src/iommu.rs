@@ -13,6 +13,13 @@
 //! refusé par l'unité, relevé par le cœur 0 avant chaque repos et écrit
 //! au journal ; le système continue.
 //!
+//! L'écran du micrologiciel (0.40.0) : la carte graphique intégrée lit son
+//! image en mémoire, et rien n'oblige le micrologiciel à déclarer cette
+//! mémoire en plage réservée. Elle a donc dès l'activation un domaine à
+//! elle, l'image du micrologiciel en lecture seule, plus les plages réservées
+//! qui la nomment. Une attache les garde ; le pilote parti, elle retrouve ce
+//! domaine. Aucune autre fonction ne voit cette image.
+//!
 //! Sans DMAR (ou DMAR refusée), rien ne change : le journal le dit, et
 //! `memory_attach` réussit sans effet. Les registres des unités sont
 //! retirés de la racine des périphériques dans tous les cas.
@@ -45,14 +52,18 @@ use basalte_iommu::{self as vtd, Capabilities, Fault, MapError, Registers, Stuck
 use basalte_paging::{PageFlags, PhysAddr, VirtAddr};
 use basalte_trap::{FIRST_FREE_VECTOR, LAST_MSI_VECTOR};
 
+use crate::display::FUNCTION as DISPLAY;
 use crate::layout::IOMMU_WINDOW;
 use crate::sync::SpinLock;
 use crate::{frames, println, vmm};
 
 /// Domaines propres au plus (fonctions confinées par `memory_attach`).
 const MAX_DOMAINS: usize = 64;
-/// Identifiant du domaine commun ; ceux des domaines propres suivent.
+/// Identifiant du domaine commun ; ceux de [`INHERITED_DID`] et des
+/// domaines propres suivent.
 const COMMON_DID: u16 = 1;
+/// Celui de la carte graphique intégrée tant qu'aucun pilote ne l'attache.
+const INHERITED_DID: u16 = 2;
 /// Fautes relevées au plus par unité et par relevé.
 const FAULTS_PER_REPORT: usize = 8;
 
@@ -235,6 +246,11 @@ struct State {
     /// confinée (0 : la commune).
     bus_contexts: [u64; 256],
     common_root: u64,
+    /// Ce que la carte graphique intégrée lit pour l'image du micrologiciel
+    /// (plages vides : rien), et la table de son domaine (0 : aucun, elle est
+    /// dans le domaine commun).
+    inherited: [(u64, u64); 2],
+    inherited_root: u64,
     domains: [Domain; MAX_DOMAINS],
     domain_count: usize,
     /// Table de remappage des interruptions (0 : aucune) et identifiant
@@ -252,6 +268,8 @@ static STATE: SpinLock<State> = SpinLock::new(State {
     common_contexts: 0,
     bus_contexts: [0; 256],
     common_root: 0,
+    inherited: [(0, 0); 2],
+    inherited_root: 0,
     domains: [Domain {
         function: 0,
         root: 0,
@@ -277,9 +295,11 @@ pub fn register_pages(acpi: &AcpiTables) -> impl Iterator<Item = (u64, u64)> + C
 }
 
 /// Lit la DMAR, construit le domaine commun et active la traduction, si
-/// chaque unité atteint l'arène DMA (`arena`, s'il y en a une) ; écrit au journal ce qui est fait
-/// ou pourquoi rien ne l'est.
-pub fn init(acpi: &AcpiTables, arena: Option<(u64, u64)>) {
+/// chaque unité atteint l'arène DMA (`arena`, s'il y en a une) ; écrit au
+/// journal ce qui est fait ou pourquoi rien ne l'est. `inherited` : ce que la
+/// carte graphique intégrée, s'il y en a une, lit pour l'image du
+/// micrologiciel.
+pub fn init(acpi: &AcpiTables, arena: Option<(u64, u64)>, inherited: Option<[(u64, u64); 2]>) {
     // La fenêtre ECAM du segment 0 sert `memory_attach` même sans IOMMU
     // (la page de configuration doit être celle d'une fonction).
     let ecam = acpi
@@ -374,6 +394,16 @@ pub fn init(acpi: &AcpiTables, arena: Option<(u64, u64)>) {
     state.root_table = root_table;
     state.common_contexts = contexts;
     state.common_root = common;
+    if let Some(mut ranges) = inherited {
+        // Au-delà de ce que l'unité adresse : non ouverte, et dite.
+        for r in ranges.iter_mut().filter(|r| too_wide(r.1)) {
+            *r = (0, 0);
+        }
+        state.inherited = ranges;
+        if ranges.iter().any(|r| r.0 < r.1) {
+            state.inherit().expect("iommu: inherited domain");
+        }
+    }
     let mut on = 0;
     for unit in state.units.iter_mut().flatten() {
         match vtd::enable(&mut Mapped { va: unit.va }, unit.caps, root_table) {
@@ -398,6 +428,15 @@ pub fn init(acpi: &AcpiTables, arena: Option<(u64, u64)>) {
                 "iommu: interrupts remapped, vectors {FIRST_FREE_VECTOR} to {LAST_MSI_VECTOR} only"
             ),
             Err(why) => println!("iommu: interrupts not remapped, {why}"),
+        }
+        let kept = STATE.lock().inherited;
+        for (start, end) in kept.into_iter().filter(|r| r.0 < r.1) {
+            println!(
+                "iommu: display 00:02.0 keeps reading {start:#x}-{end:#x}, the firmware image"
+            );
+        }
+        if inherited.is_some() && kept.iter().all(|r| r.0 >= r.1) {
+            println!("iommu: display 00:02.0 has no known image in memory, its screen may go dark");
         }
     }
 }
@@ -619,6 +658,57 @@ fn unmap_range(t: &mut impl Tables, root: u64, levels: u8, start: u64, end: u64)
 }
 
 impl State {
+    /// Pose le domaine de la carte graphique intégrée ([`Self::inherited`]).
+    fn inherit(&mut self) -> Result<(), Error> {
+        let k = &mut KernelTables;
+        let root = k.alloc_frame().ok_or(Error::OutOfMemory)?;
+        self.map_own(k, root, DISPLAY)?;
+        if !self.own_contexts(usize::from(DISPLAY >> 8)) {
+            return Err(Error::OutOfMemory);
+        }
+        self.inherited_root = root;
+        self.write_context(DISPLAY, self.idle_context(DISPLAY));
+        Ok(())
+    }
+
+    /// Ouvre dans `root` ce que `function` garde quel que soit son pilote :
+    /// l'image du micrologiciel en lecture seule pour la carte graphique
+    /// intégrée, puis les plages réservées qui la nomment.
+    fn map_own(&self, t: &mut impl Tables, root: u64, function: u16) -> Result<(), Error> {
+        if function == DISPLAY {
+            for range in self.inherited {
+                map_range(t, root, self.levels, range, false)?;
+            }
+        }
+        let dmar = self.dmar.as_ref().ok_or(Error::InvalidArgument)?;
+        for r in dmar
+            .reserved()
+            .iter()
+            .filter(|r| r.segment == 0 && r.scopes.covers(function))
+        {
+            map_range(t, root, self.levels, (r.start, r.end), true)?;
+        }
+        Ok(())
+    }
+
+    /// Contexte d'une fonction dont le pilote est parti : aucun, tout accès
+    /// lui est refusé ; pour la carte graphique intégrée, celui qui garde
+    /// l'image du micrologiciel.
+    fn idle_context(&self, function: u16) -> (u64, u64) {
+        if function == DISPLAY && self.inherited_root != 0 {
+            vtd::context_entry(self.inherited_root, self.levels, INHERITED_DID)
+        } else {
+            (0, 0)
+        }
+    }
+
+    /// Écrit le contexte de `function`, dont le bus a sa propre table. Les
+    /// caches de l'unité restent à invalider.
+    fn write_context(&self, function: u16, (low, high): (u64, u64)) {
+        let at = self.bus_contexts[usize::from(function >> 8)] + u64::from(function & 0xFF) * 16;
+        write_entry(&mut KernelTables, at, low, high);
+    }
+
     /// Fonction PCI dont `page` est l'espace de configuration.
     fn function_of(&self, page: u64) -> Option<u16> {
         let (start, end) = self.ecam;
@@ -651,7 +741,7 @@ impl State {
         }
         // Le plus petit identifiant libre : ceux des domaines rendus
         // resservent.
-        let did = (COMMON_DID + 1..)
+        let did = (INHERITED_DID + 1..)
             .find(|&did| {
                 !self.domains[..self.domain_count]
                     .iter()
@@ -669,26 +759,16 @@ impl State {
         let bus = usize::from(function >> 8);
         let levels = self.levels;
         let root = t.alloc_frame().ok_or(Error::OutOfMemory)?;
-        let dmar = self.dmar.as_ref().ok_or(Error::InvalidArgument)?;
-        for r in dmar
-            .reserved()
-            .iter()
-            .filter(|r| r.segment == 0 && r.scopes.covers(function))
-        {
-            if let Err(e) = map_range(t, root, levels, (r.start, r.end), true) {
-                // Jamais posée : aucune unité n'a lu ces tables.
-                t.taken -= vtd::free_tables(t, root, levels);
-                return Err(e);
-            }
+        if let Err(e) = self.map_own(t, root, function) {
+            // Jamais posée : aucune unité n'a lu ces tables.
+            t.taken -= vtd::free_tables(t, root, levels);
+            return Err(e);
         }
         if !self.own_contexts(bus) {
             t.taken -= vtd::free_tables(t, root, levels);
             return Err(Error::OutOfMemory);
         }
-        let k = &mut KernelTables;
-        let (low, high) = vtd::context_entry(root, levels, did);
-        let at = self.bus_contexts[bus] + u64::from(function & 0xFF) * 16;
-        write_entry(k, at, low, high);
+        self.write_context(function, vtd::context_entry(root, levels, did));
         if let Some(unit) = self.unit_of(function) {
             stuck(unit.invalidate(true));
         }
@@ -729,15 +809,14 @@ impl State {
 
     /// Fin du domaine d'indice `i` : le contexte de la fonction est
     /// retiré (elle ne revient pas au domaine commun, qui couvre les plages
-    /// réservées : tout accès lui est refusé jusqu'à sa prochaine attache),
+    /// réservées : tout accès lui est refusé jusqu'à sa prochaine attache,
+    /// [`Self::idle_context`]),
     /// caches de l'unité invalidés, puis toutes ses tables rendues. Rend
     /// leur nombre, à rembourser à son compte.
     fn release(&mut self, i: usize) -> u64 {
         let d = self.domains[i];
         let k = &mut KernelTables;
-        let bus = usize::from(d.function >> 8);
-        let at = self.bus_contexts[bus] + u64::from(d.function & 0xFF) * 16;
-        write_entry(k, at, 0, 0);
+        self.write_context(d.function, self.idle_context(d.function));
         if let Some(unit) = self.unit_of(d.function) {
             stuck(unit.invalidate(true));
         }

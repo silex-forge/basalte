@@ -293,13 +293,25 @@ extern "sysv64" fn boot_continued(boot_info: u64, start_tsc: u64) -> ! {
         panic!("selftest on cpu 0");
     }
     let map_complete = !boot_info.is_truncated() && !boot_info.unmapped_regions_reserved();
-    iommu::init(&acpi, frames::arena().map(|a| (a.start, a.pages)));
+    // Sans carte mémoire complète, rien ne se juge : ni zone percée, ni
+    // image du micrologiciel gardée.
+    let display = if map_complete {
+        display::find(&acpi, regions, &boot_info.framebuffer)
+    } else {
+        display::Spans::default()
+    };
+    iommu::init(
+        &acpi,
+        frames::arena().map(|a| (a.start, a.pages)),
+        display.inherited,
+    );
     objects::init(
         regions,
         &acpi,
         io.lines,
         map_complete,
         boot_info.framebuffer,
+        display,
     );
     objects::self_test();
     objects::seal_self_test();

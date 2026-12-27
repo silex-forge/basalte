@@ -6,6 +6,28 @@
 > variables `SILEX_*` et l'archive `silex-<version>-esp.tar.gz`, devenues
 > `basalte-*`, `BASALTE_*` et `basalte-<version>-esp.tar.gz`.
 
+## 0.40.0 — 2026-12-27 · « L'écran reste allumé »
+
+**Sujet sensible (IOMMU) : à relire avant publication.**
+Demande D-ESSAI-IOMMU de l'assemblage : sur la machine d'essai, aucune plage
+réservée n'est déclarée pour la carte graphique. En activant la traduction, le
+noyau lui aurait refusé la lecture de l'image du micrologiciel, et l'écran
+pouvait s'éteindre. Le refus a été reproduit sous QEMU avant la correction.
+
+- **La carte graphique intégrée (00:02.0) garde la lecture de son image** : la
+  mémoire que le micrologiciel lui a donnée, et le tampon d'écran s'il est
+  ailleurs en mémoire réservée. Lecture seule ; aucune autre carte ne la voit.
+  Un pilote qui l'attache la garde ; il part, elle reste.
+- Cette mémoire se lit dans les registres de la carte sur les puces 8086:7d51
+  et 8086:7d55, dont l'espace de configuration ne la donne plus. Elle n'y est
+  pas encore dérivable par un pilote.
+- Au journal : `iommu: display 00:02.0 keeps reading <début>-<fin>, the firmware
+  image`, ou `… has no known image in memory, its screen may go dark`.
+- Table DMAR : 16 portées par unité au lieu de 8, au-delà desquelles le noyau
+  renonce à l'IOMMU.
+- Scénario `iommu-inherited-screen`. Rien n'est prouvé sur une vraie carte
+  graphique.
+
 ## 0.39.0 — 2026-12-26 · « À l'heure dite »
 
 **Sujet sensible (ordonnanceur, minuterie) : relu avant publication, et

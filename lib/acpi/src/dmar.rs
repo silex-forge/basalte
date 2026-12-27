@@ -12,8 +12,9 @@ use crate::{AcpiError, HEADER_LENGTH, PhysicalMemory, read_array, u64_at};
 pub const MAX_UNITS: usize = 8;
 /// Plages réservées retenues.
 pub const MAX_RESERVED: usize = 8;
-/// Portées retenues par unité ou par plage.
-pub const MAX_SCOPES: usize = 8;
+/// Portées retenues par unité ou par plage (8 avant 0.40.0 : une machine de
+/// QEMU avec neuf périphériques perdait toute protection).
+pub const MAX_SCOPES: usize = 16;
 
 /// Champs fixes après l'en-tête : largeur d'adresse (1), drapeaux (1),
 /// réservé (10).

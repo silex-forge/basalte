@@ -86,6 +86,26 @@ impl TableWindow {
     }
 }
 
+impl TableWindow {
+    /// Lit le registre de 32 bits à l'adresse physique `at`, d'un seul accès
+    /// non cachable ; `None` s'il n'est pas aligné ou ne se projette pas.
+    pub fn read_register(&self, at: u64) -> Option<u32> {
+        if !at.is_multiple_of(4) {
+            return None;
+        }
+        let _window = WINDOW.lock();
+        let virt =
+            VirtAddr::new(ACPI_WINDOW).unwrap_or_else(|_| panic!("acpi: non-canonical window"));
+        vmm::map(virt, PhysAddr::new(at & !0xFFF), ACPI_WINDOW_FLAGS).ok()?;
+        // SAFETY: la page vient d'être projetée à `ACPI_WINDOW`, en lecture,
+        // et le reste jusqu'au retrait ci-dessous (`WINDOW` tenu) ; le mot
+        // est aligné et dans la page.
+        let value = unsafe { ((ACPI_WINDOW + (at & 0xFFF)) as *const u32).read_volatile() };
+        vmm::unmap(virt).unwrap_or_else(|e| panic!("acpi: cannot unmap the window: {e}"));
+        Some(value)
+    }
+}
+
 impl PageWindow for TableWindow {
     fn read_in_page(&mut self, page: u64, offset: usize, buf: &mut [u8]) -> bool {
         let Some(physmap_page) = page.checked_add(PHYS_OFFSET) else {
