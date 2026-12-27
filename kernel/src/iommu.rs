@@ -979,6 +979,23 @@ fn stuck(r: Result<(), Stuck>) {
     }
 }
 
+/// `dma_confined` (0.43.0, demande 9 de Quartz) : tout accès DMA de la
+/// fonction dont `device` est la page de configuration est traduit. Lu dans
+/// les registres, pas dans ce que le noyau a voulu. Exigé de toutes les
+/// unités, pas de la seule qui nomme la fonction : derrière un pont, dont le
+/// noyau ne suit pas la portée, ce pourrait être une autre. `device` hors de
+/// l'ECAM du segment 0 : `InvalidArgument`.
+pub fn confined(device: u64) -> Result<bool, Error> {
+    let mut state = STATE.lock();
+    let function = state.function_of(device).ok_or(Error::InvalidArgument)?;
+    Ok(state.unit_of(function).is_some()
+        && state
+            .units
+            .iter()
+            .flatten()
+            .all(|u| u.on && vtd::enabled(&mut Mapped { va: u.va })))
+}
+
 /// `memory_attach` : ouvre les `pages` pages à `base` à la fonction PCI
 /// dont `device` est l'espace de configuration, dans son domaine propre,
 /// en écriture si `writable` (une épingle de lecture seule, 0.22.0 : en

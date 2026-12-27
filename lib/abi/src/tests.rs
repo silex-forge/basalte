@@ -12,6 +12,7 @@ fn system_call_numbers_are_the_frozen_table() {
         (3, "handle_info"),
         (4, "object_destroy"),
         (5, "memory_revoke"),
+        (6, "dma_confined"),
         (10, "memory_create"),
         (11, "memory_derive"),
         (12, "memory_map"),
@@ -83,7 +84,7 @@ fn system_call_numbers_are_the_frozen_table() {
     assert_eq!(Syscall::from_number(u64::MAX), None);
     // Les appels de développement restent séparés.
     let development = Syscall::ALL.iter().filter(|c| c.development_only()).count();
-    assert_eq!((Syscall::ALL.len() - development, development), (58, 2));
+    assert_eq!((Syscall::ALL.len() - development, development), (59, 2));
 }
 
 #[test]

@@ -1225,6 +1225,13 @@ numérotation est commune à tous les tableaux de ce type dans ce document.
   le cœur 0, et le système continue. Sans unité, le comportement d'avant,
   dit au journal. Pas encore : segments PCI autres que 0, portées à
   travers des ponts, AMD-Vi.
+- **Confinement dit à un service (0.43.0, demande 9 de Quartz)** : voir une
+  unité dans la DMAR ne prouve pas que le noyau l'a mise en marche.
+  `dma_confined(page de configuration)` rend 1 si tout accès DMA de la fonction
+  est traduit, lu dans les registres à l'instant de l'appel. `READ` sur la page
+  suffit : la réponse ne donne aucun droit. Exigé de toutes les unités, pas de
+  celle qui nomme la fonction : le noyau ne suit pas les portées à travers un
+  pont. Une unité bloquée fait donc répondre 0 pour toute carte : du côté sûr.
 - **Écran du micrologiciel (0.40.0, D-ESSAI-IOMMU)** : la carte graphique
   intégrée lit son image en mémoire vive, et un micrologiciel peut ne pas la
   déclarer en plage réservée. Le noyau lui donne donc, avant d'activer la

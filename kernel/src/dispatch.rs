@@ -1058,6 +1058,7 @@ fn syscall(f: &mut TrapFrame) -> ! {
         }
         Some(Syscall::MemoryPhysical) => k.sys_memory_physical(&caller, f.rdi),
         Some(Syscall::MemoryAttach) => k.sys_memory_attach(&caller, f.rdi, f.rsi).map(|()| 0),
+        Some(Syscall::DmaConfined) => k.sys_dma_confined(&caller, f.rdi),
         Some(Syscall::MemoryCreateDma) => k.sys_memory_create_dma(&caller, f.rdi, f.rsi),
         // Par pas (0.36.0) : l'appel est refait tant qu'il reste des pages,
         // le verrou rendu entre deux.

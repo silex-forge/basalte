@@ -198,6 +198,12 @@ pub trait Machine: PhysMem + FrameSource + IndexClamp {
         budget: u64,
     ) -> (Result<u64, Error>, u64);
 
+    /// Vrai si tout accès DMA de la fonction PCI dont `device` est la page de
+    /// configuration est traduit par une IOMMU, d'après les registres des
+    /// unités au moment de l'appel ; `InvalidArgument` si ce n'est la page
+    /// d'aucune fonction.
+    fn dma_confined(&mut self, device: u64) -> Result<bool, Error>;
+
     /// Une mémoire attachée par [`Machine::dma_attach`] meurt : ses pages
     /// sortent du domaine de la fonction `id`, invalidations de l'IOMMU
     /// finies avant le retour (avant que les pages ne resservent). Rend

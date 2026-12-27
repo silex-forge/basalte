@@ -247,6 +247,10 @@ impl Machine for KernelMachine {
         crate::iommu::attach(device, base, pages, writable, owner, budget)
     }
 
+    fn dma_confined(&mut self, device: u64) -> Result<bool, basalte_abi::Error> {
+        crate::iommu::confined(device)
+    }
+
     fn dma_detach(&mut self, id: u64, base: u64, pages: u64) -> u64 {
         crate::iommu::detach(id, base, pages)
     }

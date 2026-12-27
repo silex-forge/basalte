@@ -731,6 +731,16 @@ pub fn memory_physical(h: u64) -> Result<u64, Error> {
     syscall(Syscall::MemoryPhysical, [h, 0, 0, 0, 0, 0]).result()
 }
 
+/// `dma_confined(périphérique)` (0.43.0) : vrai si tout accès DMA de la
+/// fonction PCI dont `device` est la page de configuration (droit `READ`) est
+/// traduit par une IOMMU en marche : elle n'atteint que ce qu'on lui attache
+/// et ce que le noyau lui garde.
+pub fn dma_confined(device: u64) -> Result<bool, Error> {
+    syscall(Syscall::DmaConfined, [device, 0, 0, 0, 0, 0])
+        .result()
+        .map(|told| told == 1)
+}
+
 /// `memory_attach(mémoire, périphérique)` (0.18.0) : ouvre la mémoire DMA
 /// `h` (droit `DMA`) à la seule fonction PCI dont `device` est la page de
 /// configuration (droit `WRITE`), dans son domaine de l'IOMMU ; sa fin

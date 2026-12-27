@@ -48,6 +48,8 @@ struct TestMachine {
     idle: u64,
     here: usize,
     kicks: Vec<(usize, u8)>,
+    /// Fonctions dont `dma_confined` dit le DMA traduit (0.43.0).
+    confined: std::vec::Vec<u64>,
     /// Refus que rend la prochaine `dma_attach` (0.18.0).
     attach_error: Option<Error>,
     /// Interruptions remappées par l'IOMMU (0.21.0).
@@ -307,6 +309,9 @@ impl Machine for TestMachine {
         }
         opened
     }
+    fn dma_confined(&mut self, device: u64) -> Result<bool, Error> {
+        Ok(self.confined.contains(&device))
+    }
     fn dma_detach(&mut self, id: u64, base: u64, pages: u64) -> u64 {
         self.events.push(Event::Detach(id, base, pages));
         self.close_pages(id, pages)
@@ -430,6 +435,7 @@ fn reference_machine(sim: SimMachine) -> TestMachine {
         idle: 0,
         here: 0,
         kicks: Vec::new(),
+        confined: std::vec::Vec::new(),
         attach_error: None,
         remapped: false,
         unroutable: None,

@@ -166,6 +166,7 @@ syscalls! {
     HandleInfo = 3, "handle_info", false;
     ObjectDestroy = 4, "object_destroy", false;
     MemoryRevoke = 5, "memory_revoke", false;
+    DmaConfined = 6, "dma_confined", false;
     MemoryCreate = 10, "memory_create", false;
     MemoryDerive = 11, "memory_derive", false;
     MemoryMap = 12, "memory_map", false;

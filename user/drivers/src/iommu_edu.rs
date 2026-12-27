@@ -32,11 +32,11 @@ use basalte_acpi::PhysicalMemory;
 use basalte_acpi::enumerate::CopyView;
 use basalte_sys::{
     ACCESS_READ, ACCESS_WRITE, CACHE_UNCACHED, DMA_BLOCK_PAGES_MAX, Error, INIT_SELF, Rights,
-    clock_now, debug_write, handle_close, handle_duplicate, handle_info, interrupt_ack,
-    interrupt_bind, interrupt_create, interrupt_msi_message, interrupt_trigger, memory_attach,
-    memory_create, memory_create_dma, memory_derive, memory_map, memory_physical, memory_pin,
-    memory_pin_page, memory_unmap, notification_create, process_exit, system_interrupt_counts,
-    system_interrupt_strays, wait,
+    clock_now, debug_write, dma_confined, handle_close, handle_duplicate, handle_info,
+    interrupt_ack, interrupt_bind, interrupt_create, interrupt_msi_message, interrupt_trigger,
+    memory_attach, memory_create, memory_create_dma, memory_derive, memory_map, memory_physical,
+    memory_pin, memory_pin_page, memory_unmap, notification_create, process_exit,
+    system_interrupt_counts, system_interrupt_strays, wait,
 };
 
 #[used]
@@ -781,6 +781,16 @@ extern "C" fn basalte_main(_: u64) -> ! {
     let ecam = ecam();
     let (config_h, config, slot) = find(ecam, 0, CONFIG_VA);
     let (regs, command) = start(&config, BAR_VA);
+    // 0.43.0 : ce que dit le noyau, que la suite met à l'épreuve.
+    match dma_confined(config_h) {
+        Ok(true) => say(b"edu: the kernel says its DMA is confined\n"),
+        Ok(false) => say(b"edu: the kernel says its DMA is not confined\n"),
+        Err(_) => fail(b"(dma_confined)"),
+    }
+    check(
+        dma_confined(DEVICE_ROOT).is_err(),
+        b"(dma_confined of the root)",
+    );
     let rights = u64::from((Rights::READ | Rights::WRITE | Rights::MAP).bits());
     // À la place de la carte graphique intégrée (scénario
     // `iommu-inherited-screen`) : l'image du micrologiciel, et rien d'autre.

@@ -316,6 +316,22 @@ impl<M: Machine> Kernel<M> {
         Ok(())
     }
 
+    /// `dma_confined(périphérique)` (6, 0.43.0) → 1 si tout accès DMA de la
+    /// fonction PCI dont `device` est la page de configuration (`READ` exigé ;
+    /// une mémoire de périphérique d'une page, `InvalidArgument` sinon) est
+    /// traduit par une IOMMU en marche, 0 sinon ([`Machine::dma_confined`]).
+    /// Ne change rien.
+    pub fn sys_dma_confined(&mut self, caller: &ProcessRef, device: u64) -> Result<u64, Error> {
+        let caller = self.live(caller)?;
+        let d = self.find_as(caller, device, ObjectType::Memory, Rights::READ)?;
+        let d = self.usable(d)?.object;
+        if self.mem_kind(d) != Kind::Device || self.r(d + M_PAGES) != 1 {
+            return Err(Error::InvalidArgument);
+        }
+        let device = self.r(d + M_BASE);
+        self.machine.dma_confined(device).map(u64::from)
+    }
+
     /// Débite à `owner` les `taken` tables de l'IOMMU prises pour lui ; la
     /// machine n'en prend jamais plus que la place de son compte.
     fn charge_tables(&mut self, owner: u64, taken: u64) {

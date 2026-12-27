@@ -356,3 +356,39 @@ fn a_closed_window_leaves_the_device_even_while_a_part_of_it_lives() {
     k.sys_handle_close(&root, view).unwrap();
     k.sys_memory_derive(&root, arena, 3, 1, READ, 0).unwrap();
 }
+
+/// 0.43.0 (demande 9 de Quartz) : ce que dit la machine, à qui peut lire la
+/// page de configuration de la fonction, et d'elle seule.
+#[test]
+fn confinement_is_told_to_whoever_reads_the_config_page_of_the_function() {
+    let mut k = kernel_with_arena(256);
+    let root = k.root();
+    let (window, device) = setup(&mut k);
+    assert_eq!(k.sys_dma_confined(&root, device), Ok(0));
+    k.machine.confined.push(CONFIG);
+    k.machine.events.clear();
+    let mut derive = |pages, rights| {
+        k.sys_memory_derive(&root, DEVICE_ROOT, CONFIG / PAGE, pages, rights, 0)
+            .unwrap()
+    };
+    let (read_only, blind, two) = (derive(1, READ), derive(1, WRITE), derive(2, READ));
+    let next = k
+        .sys_memory_derive(&root, DEVICE_ROOT, CONFIG / PAGE + 8, 1, READ, 0)
+        .unwrap();
+    let endpoint = k.sys_endpoint_create(&root).unwrap();
+    for (h, told) in [
+        (device, Ok(1)),
+        (read_only, Ok(1)),
+        (next, Ok(0)),
+        (blind, Err(Error::AccessDenied)),
+        (two, Err(Error::InvalidArgument)),
+        (window, Err(Error::InvalidArgument)),
+        (DEVICE_ROOT, Err(Error::AccessDenied)),
+        (endpoint, Err(Error::WrongType)),
+        (0xDEAD, Err(Error::InvalidHandle)),
+    ] {
+        assert_eq!(k.sys_dma_confined(&root, h), told, "{h:#x}");
+    }
+    // Rien n'a changé chez la machine.
+    assert_eq!(k.machine.events, []);
+}

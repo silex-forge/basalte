@@ -6,6 +6,19 @@
 > variables `SILEX_*` et l'archive `silex-<version>-esp.tar.gz`, devenues
 > `basalte-*`, `BASALTE_*` et `basalte-<version>-esp.tar.gz`.
 
+## 0.43.0 — 2026-12-27 · « Confinée, vraiment ? »
+
+**Sujet sensible (IOMMU) : à relire avant publication.**
+Demande 9 de Quartz (sa dette D7) : le gestionnaire de périphériques ne pouvait
+voir qu'une unité déclarée dans la DMAR, pas une traduction en marche.
+
+- **Appel `dma_confined(page de configuration)`** (numéro 6, droit `READ`) : 1 si
+  tout accès DMA de cette fonction PCI est traduit, 0 sinon. Lu dans les
+  registres de toutes les unités à chaque appel ; une seule arrêtée, et la
+  réponse est 0 pour toute carte. Aucun appel existant ne change.
+- `basalte_sys::dma_confined`. Scénarios `iommu` et `iommu-none` : la réponse,
+  puis la carte qui la confirme.
+
 ## 0.42.2 — 2026-12-27 · « Huit secondes, pas moins »
 
 **Sujet sensible (IOMMU) : à relire.** Corrections d'après les secondes

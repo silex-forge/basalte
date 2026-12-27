@@ -4523,6 +4523,7 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
                         "IOMMU Intel (VT-d) sous QEMU : le noyau lit la DMAR et active la traduction ; un pilote d'essai attache une page de l'arène au périphérique edu, qui y copie ; son écriture hors de la page est refusée et journalisée, il continue de copier, puis sa page fermée lui est retirée",
                         KernelImage::IommuEdu,
                         &[
+                            "edu: the kernel says its DMA is confined",
                             // 0.36.0 (audit, D-2).
                             "edu: never attached, its write into the arena blocked",
                             "edu: found at 00:",
@@ -4603,6 +4604,7 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
                     "sans IOMMU, rien ne change et le journal le dit : memory_attach réussit sans effet, l'écriture du périphérique edu hors de sa page arrive en mémoire",
                     KernelImage::IommuEdu,
                     &[
+                        "edu: the kernel says its DMA is not confined",
                         "edu: never attached, its write into the arena landed, DMA not confined",
                         "edu: found at 00:",
                         "edu: 64 bytes copied into its window and back",
