@@ -22,7 +22,7 @@ bureau, réseau) sont décrites dans le dépôt Silex, `docs/design/`. Le
 système démarré reste nommé Silex : menu de démarrage, dossier `\silex\`
 de la partition EFI, bannière du noyau sur le port série.
 
-**État : 0.42.0 — supervision, premiers pilotes, fils sur tous les cœurs, image partagée en lecture seule, DMA confiné par l'IOMMU, blocs DMA à la demande, heure murale réglable, interruptions remappées, pages épinglées, zones de l'affichage dérivables, mémoire partagée révocable, échéances à 10 µs.** Le noyau démarre sous UEFI,
+**État : 0.42.1 — supervision, premiers pilotes, fils sur tous les cœurs, image partagée en lecture seule, DMA confiné par l'IOMMU, blocs DMA à la demande, heure murale réglable, interruptions remappées, pages épinglées, zones de l'affichage dérivables, mémoire partagée révocable, échéances à 10 µs.** Le noyau démarre sous UEFI,
 isole les processus, borne leurs ressources et livre messages, capacités
 et interruptions. Le premier processus, `init`, lit un manifeste compilé,
 lance les services et les surveille. Un service peut tomber puis repartir
@@ -517,7 +517,7 @@ la limite demeure.
 - **Vérification automatique** : `cargo xtask check` enchaîne formatage,
   clippy, tests sur l'hôte, vérification du manuel, construction des
   crates de l'exécution comme dépendances de `std`, Miri et
-  147 scénarios QEMU qui démarrent réellement le noyau et lisent sa sortie
+  149 scénarios QEMU qui démarrent réellement le noyau et lisent sa sortie
   série ; quelques-uns capturent aussi l'écran et le relisent avec la
   police du noyau. Le chargeur Galet est épinglé par `galet.rev` (0.4.6).
 - **Tampon d'écran en mémoire réservée** (0.7.12) : sur du matériel
@@ -601,7 +601,7 @@ boot: mapping memory
 boot: memory map: 119 entries, 6 RAM ranges (limit 256)
 boot: measuring the clock
 boot: leaving the firmware, starting the kernel
-silex 0.42.0
+silex 0.42.1
 kernel: development (debug system calls present)
 start: handoff marks: 7 of 7 visible
 screen: 1280x800, 106 columns by 50 rows, kernel lines until a service maps it (buffer at 0x80000000)
@@ -836,13 +836,21 @@ les pilotes de Quartz et précède le 1.8 dans l'ordre de réalisation. Les ajou
 - Construction d'essai `trial-deadline` (0.42.0) : la machine redémarre à 240 s
   tant qu'un cœur bat ou attend un verrou. Restent un appui long : un blocage
   avant la minuterie, tous les cœurs figés à la fois hors d'une attente de
-  verrou (un seul cœur figé suffit sur une machine à un cœur), et une remise à
+  verrou (un seul suffit sur une machine à un cœur, ou pendant une panique, qui
+  arrête les autres), et une remise à
   zéro que la machine ignorerait. Une interruption non masquable tirée des
   compteurs du processeur couvrirait le deuxième cas : pas faite.
 - Construction d'essai `trial-quiet-screen` (0.41.0) : une panique n'y laisse
   rien à l'écran, seulement au journal.
 - Écran du micrologiciel sous l'IOMMU (0.40.0) : carte graphique Intel
   intégrée en 00:02.0 seulement, essayé sous QEMU seulement.
+- **Donner 00:02.0 à un pilote, c'est lui donner la lecture de l'écran**
+  (0.40.0), même sans capacité sur le tampon d'écran ; un travail laissé dans
+  la carte peut encore le lire après son pilote, et sa mémoire interne passe au
+  suivant. Le noyau ne remet pas la carte à zéro entre deux pilotes : cela
+  éteindrait l'écran du micrologiciel, et rien ne le rallumerait. C'est au
+  superviseur de ne pas confier la carte à un second pilote sans cette remise à
+  zéro, qu'aucun appel n'offre encore.
 - Pilote graphique qui écrit (demandes de Quartz, pas faites) : dériver la
   table d'adresses et la mémoire volée des puces 8086:7d51 et 8086:7d55, que
   le noyau sait situer depuis 0.40.0 mais ne donne pas encore ; dériver d'un
@@ -850,8 +858,9 @@ les pilotes de Quartz et précède le 1.8 dans l'ordre de réalisation. Les ajou
   essayé) ; rendre l'écran du micrologiciel avant de dessiner une panique.
 - IOMMU (0.18.0) : Intel VT-d seulement (rien sur AMD-Vi), segment PCI 0,
   portées d'un seul pas (un périphérique derrière un pont n'est pas
-  nommé) ; une fonction jamais attachée voit toute l'arène DMA (une
-  fonction dont le domaine est rendu, depuis 0.33.0, ne voit plus rien) ;
+  nommé) ; une fonction jamais attachée voit les plages réservées de toutes
+  les cartes, l'image du micrologiciel exceptée (une fonction dont le domaine
+  est rendu, depuis 0.33.0, ne voit plus rien, la carte graphique exceptée) ;
   un domaine appartient à un seul compte (`Busy` pour une mémoire payée
   par un autre) ; jamais essayé sur machine réelle.
 - Interruptions remappées (0.21.0) : source non vérifiée (un périphérique

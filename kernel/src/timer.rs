@@ -304,7 +304,7 @@ fn tick_due(slot: usize, now: u64) -> bool {
 /// fois » est réarmée au prochain battement, et la fin de l'interruption
 /// signalée. Vrai pour un battement.
 pub fn tick(from_user: bool) -> bool {
-    crate::diagnostic::check_trial();
+    crate::diagnostic::check_trial(false);
     let slot = crate::entry::current_cpu();
     let now = cpu::rdtsc();
     let due = NEXT_TICK[slot].load(Ordering::Relaxed);
@@ -364,8 +364,8 @@ pub fn tick(from_user: bool) -> bool {
     // autres l'attendent, interruptions masquées.
     #[cfg(feature = "selftest-trial-frozen")]
     if slot == 1 && n == 200 && ticked {
-        println!("trial: cpu 1 frozen, holding the kernel lock");
         let _held = crate::objects::KERNEL.lock();
+        println!("trial: cpu 1 frozen, holding the kernel lock");
         loop {
             core::hint::spin_loop();
         }
@@ -580,16 +580,20 @@ fn one_shot_works(slot: usize) -> bool {
     true
 }
 
+/// Le TSC garde sa fréquence, quoi que fasse le cœur.
+pub fn invariant_tsc() -> bool {
+    basalte_tsc::invariant_tsc_with_cpuid(|leaf| {
+        let r = cpu::cpuid(leaf);
+        [r.eax, r.ebx, r.ecx, r.edx]
+    })
+}
+
 /// Mode que permet le cœur courant.
 fn choose(slot: usize) -> u32 {
     if !basalte_apic::always_running(|leaf| cpu::cpuid(leaf).eax) {
         return NO_ARAT;
     }
-    let invariant = basalte_tsc::invariant_tsc_with_cpuid(|leaf| {
-        let r = cpu::cpuid(leaf);
-        [r.eax, r.ebx, r.ecx, r.edx]
-    });
-    if !invariant {
+    if !invariant_tsc() {
         NO_INVARIANT_TSC
     } else if one_shot_works(slot) {
         FINE

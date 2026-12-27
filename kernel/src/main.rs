@@ -474,6 +474,9 @@ fn panic(info: &PanicInfo) -> ! {
         }
         _ => diagnostic::after_silent_panic(),
     }
+    if cfg!(feature = "selftest-panic-nested") {
+        panic!("selftest: nested panic");
+    }
     match info.location() {
         Some(location) => console::panic_print(format_args!(
             "panic: {}\n  at {}:{}\n",

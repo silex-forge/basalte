@@ -38,6 +38,9 @@ const STOLEN_MASK: u64 = !0xF_FFFF;
 const COMMAND_REGISTER: usize = 0x04;
 const COMMAND_MEMORY: u8 = 1 << 1;
 const BAR_REGISTER: usize = 0x10;
+/// Bits 2 à 0 d'un BAR : `100`, mémoire, sur 64 bits.
+const BAR_KIND: u8 = 0b111;
+const BAR_IS_64_BITS: u8 = 0b100;
 /// Puces dont la mémoire volée ne se lit plus dans l'espace de
 /// configuration (nul aux deux registres ci-dessus) mais dans les registres
 /// du premier BAR.
@@ -60,8 +63,9 @@ pub struct DisplayRegisters {
     /// Base et taille de la mémoire volée, si ni la base ni la taille ne
     /// sont nulles.
     pub stolen: Option<(u64, u64)>,
-    /// Premier BAR, si c'est là que se lit la mémoire volée
-    /// ([`stolen_in_bar`]).
+    /// Premier BAR (mémoire, 64 bits), si c'est là que se lit la mémoire
+    /// volée ([`stolen_in_bar`], après [`bar_readable`]) : puce connue, et
+    /// base nulle dans l'espace de configuration.
     pub bar: Option<u64>,
 }
 
@@ -85,27 +89,50 @@ pub fn stolen_in_bar(mut read: impl FnMut(u64) -> Option<u32>) -> Option<(u64, u
         .then_some((table, TABLE_BYTES + stolen_size(field)))
 }
 
-/// Ce que la carte doit continuer de lire en mémoire pour que l'image du
-/// micrologiciel reste à l'écran : la mémoire volée `stolen`, déjà jugée, et
-/// le tampon d'écran `screen` s'il est en mémoire réservée hors d'elle. Un
-/// tampon hors de la carte mémoire est dans un BAR : la carte n'y fait pas
-/// de DMA. Plages vides : rien.
-pub fn inherited_ranges(
-    stolen: Option<(u64, u64)>,
-    screen: ScreenSpan,
-    regions: &[MemoryRegion],
-) -> [(u64, u64); 2] {
-    let stolen = stolen.unwrap_or((0, 0));
-    let screen = match screen {
-        ScreenSpan::Device { start, end } if !(stolen.0 <= start && end <= stolen.1) => {
-            match stolen_span(start, end - start, regions) {
-                ScreenSpan::Device { start, end } => (start, end),
-                _ => (0, 0),
-            }
+/// Ce que ces registres occupent au début du premier BAR, plus large.
+const BAR_REGISTERS: u64 = 2 << 20;
+
+/// Vrai si le noyau peut lire les registres du premier BAR à `bar` : ils
+/// tiennent dans les `width` bits d'adresse physique du processeur, et aucune
+/// page n'est dans une région de la carte mémoire autre que des entrées et
+/// sorties projetées.
+pub fn bar_readable(bar: u64, width: u32, regions: &[MemoryRegion]) -> bool {
+    bar.checked_add(BAR_REGISTERS).is_some_and(|end| {
+        end <= 1 << width
+            && matches!(
+                span_within(bar, end, regions, &[MemoryKind::Reserved]),
+                ScreenSpan::Device { .. }
+            )
+    })
+}
+
+/// Plage de l'image du micrologiciel à garder ouverte au DMA de la carte :
+/// jugée comme [`stolen_span`], et de plus couverte d'un bout à l'autre par
+/// la carte mémoire (`Invalid` sinon) : ce que nulle région ne décrit ne
+/// s'ouvre pas. Une région d'entrées et sorties projetées suffit : des
+/// micrologiciels y déclarent la mémoire volée, et la carte n'y fait que
+/// lire.
+pub fn image_span(base: u64, size: u64, regions: &[MemoryRegion]) -> ScreenSpan {
+    let span = stolen_span(base, size, regions);
+    if let ScreenSpan::Device { start, end } = span {
+        let mut at = start;
+        while at < end {
+            let next = regions
+                .iter()
+                .map(|r| {
+                    (
+                        r.start,
+                        r.start.saturating_add(r.page_count.saturating_mul(4096)),
+                    )
+                })
+                .find(|&(s, e)| s <= at && at < e);
+            let Some((_, region_end)) = next else {
+                return ScreenSpan::Invalid;
+            };
+            at = region_end;
         }
-        _ => (0, 0),
-    };
-    [stolen, screen]
+    }
+    span
 }
 
 fn word<const N: usize>(config: &[u8; 256], at: usize) -> [u8; N] {
@@ -140,7 +167,9 @@ pub fn display_registers(config: &[u8; 256]) -> Option<DisplayRegisters> {
     Some(DisplayRegisters {
         opregion: (opregion != 0).then_some(opregion),
         stolen: (base != 0 && size != 0).then_some((base, size)),
-        bar: (STOLEN_IN_BAR.contains(&u16::from_le_bytes(word(config, 2)))
+        bar: (base == 0
+            && config[BAR_REGISTER] & BAR_KIND == BAR_IS_64_BITS
+            && STOLEN_IN_BAR.contains(&u16::from_le_bytes(word(config, 2)))
             && config[COMMAND_REGISTER] & COMMAND_MEMORY != 0)
             .then(|| u64::from_le_bytes(word(config, BAR_REGISTER)) & !0xF)
             .filter(|&bar| bar != 0 && bar.is_multiple_of(4096)),
@@ -283,6 +312,15 @@ mod tests {
         c[4] = 0x07;
         let regs = display_registers(&c).unwrap();
         assert_eq!((regs.bar, regs.stolen), (Some(0x5A_2800_0000), None));
+        for kind in [0x00, 0x05, 0x06] {
+            c[0x10] = kind;
+            assert_eq!(display_registers(&c).unwrap().bar, None, "{kind:#x}");
+        }
+        c[0x10] = 0x0C;
+        assert_eq!(display_registers(&c).unwrap().bar, Some(0x5A_2800_0000));
+        c[0x5C..0x60].copy_from_slice(&0x7C00_0000u32.to_le_bytes());
+        assert_eq!(display_registers(&c).unwrap().bar, None, "base connue");
+        c[0x5C..0x60].fill(0);
         c[2..4].copy_from_slice(&0x9A49u16.to_le_bytes());
         assert_eq!(display_registers(&c).unwrap().bar, None, "autre puce");
     }
@@ -320,29 +358,50 @@ mod tests {
     }
 
     #[test]
-    fn the_firmware_image_is_what_the_card_reads_in_reserved_memory() {
+    fn the_firmware_image_is_described_from_end_to_end() {
+        const M: u64 = 1 << 20;
+        // Relevé sur la machine d'essai : une région les porte toutes deux.
+        let map = [region(0x5200_0000, 0x1_6800, FirmwareReserved)];
+        let whole = ScreenSpan::Device {
+            start: 0x6000_0000,
+            end: 0x6880_0000,
+        };
+        assert_eq!(image_span(0x6000_0000, 136 * M, &map), whole);
+        assert_eq!(image_span(0x6000_0000, 137 * M, &map), ScreenSpan::Invalid);
+        // Deux régions qui se suivent, dans le désordre ; puis un trou, au
+        // milieu ou au bout.
+        let first = region(0x6000_0000, 0x800, FirmwareReserved);
+        let second = region(0x6080_0000, 0x8000, Reserved);
+        assert_eq!(image_span(0x6000_0000, 136 * M, &[second, first]), whole);
+        assert_eq!(
+            image_span(0x6000_0000, 136 * M, &[first]),
+            ScreenSpan::Invalid
+        );
+        let late = region(0x6080_1000, 0x7FFF, FirmwareReserved);
+        assert_eq!(
+            image_span(0x6000_0000, 136 * M, &[first, late]),
+            ScreenSpan::Invalid
+        );
+        let free = region(0x6080_0000, 0x8000, Usable);
+        assert_eq!(
+            image_span(0x6000_0000, 136 * M, &[first, free]),
+            ScreenSpan::Touches(Usable)
+        );
+        // Un tampon d'écran dans un BAR n'est pas dans la carte mémoire.
+        assert_eq!(image_span(0x5A_0000_0000, M, &map), ScreenSpan::Invalid);
+    }
+
+    #[test]
+    fn registers_are_read_only_where_a_bar_can_be() {
         let map = [
-            region(0x1000_0000, 0x1000, Usable),
-            region(0x6000_0000, 0x8800, FirmwareReserved),
+            region(0x10_0000, 0x8_0000, Usable),
+            region(0xE000_0000, 0x1_0000, Reserved),
         ];
-        let screen = |start, end| ScreenSpan::Device { start, end };
-        let stolen = Some((0x6000_0000, 0x6880_0000));
-        // Le tampon dans la mémoire volée : une seule plage.
-        let image = screen(0x6080_0000, 0x6200_0000);
-        assert_eq!(
-            inherited_ranges(stolen, image, &map),
-            [(0x6000_0000, 0x6880_0000), (0, 0)]
-        );
-        // Mémoire volée inconnue : le tampon seul.
-        assert_eq!(
-            inherited_ranges(None, image, &map),
-            [(0, 0), (0x6080_0000, 0x6200_0000)]
-        );
-        // Tampon dans un BAR, ou refusé.
-        let bar = screen(0x5A_0000_0000, 0x5A_0100_0000);
-        assert_eq!(inherited_ranges(None, bar, &map), [(0, 0); 2]);
-        let refused = ScreenSpan::Touches(Usable);
-        assert_eq!(inherited_ranges(None, refused, &map), [(0, 0); 2]);
+        assert!(bar_readable(0x5A_2800_0000, 42, &map));
+        assert!(bar_readable(0xE000_0000, 42, &map));
+        assert!(!bar_readable(0x5A_2800_0000, 38, &map), "trop large");
+        assert!(!bar_readable(0x4000_0000, 42, &map), "mémoire vive");
+        assert!(!bar_readable(0xFFFF_FFFF_FFF0_0000, 52, &map), "déborde");
     }
 
     #[test]

@@ -18,7 +18,11 @@
 //! mémoire en plage réservée. Elle a donc dès l'activation un domaine à
 //! elle, l'image du micrologiciel en lecture seule, plus les plages réservées
 //! qui la nomment. Une attache les garde ; le pilote parti, elle retrouve ce
-//! domaine. Aucune autre fonction ne voit cette image.
+//! domaine. Aucune autre fonction ne voit cette image, et une plage réservée
+//! qui la recouvre n'y change rien (0.42.1) : cette partie reste en lecture
+//! pour la carte, fermée aux autres. Qui tient la carte peut donc lire
+//! l'écran par elle, et un travail laissé dans la carte le peut encore après
+//! son pilote.
 //!
 //! Sans DMAR (ou DMAR refusée), rien ne change : le journal le dit, et
 //! `memory_attach` réussit sans effet. Les registres des unités sont
@@ -36,8 +40,8 @@
 //! Limites : segment PCI 0 seul ; portées d'un seul pas (un chemin à
 //! travers des ponts n'est pas suivi) ; source d'une interruption non
 //! vérifiée (un périphérique peut lever le vecteur d'un autre, jamais un
-//! vecteur hors de la réserve) ; tables d'un domaine jamais rendues (une
-//! fonction garde son domaine, tables comprises, jusqu'à l'arrêt).
+//! vecteur hors de la réserve) ; carte graphique jamais remise à zéro entre
+//! deux pilotes (cela éteindrait l'écran que ce module garde allumé).
 
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
@@ -59,10 +63,10 @@ use crate::{frames, println, vmm};
 
 /// Domaines propres au plus (fonctions confinées par `memory_attach`).
 const MAX_DOMAINS: usize = 64;
-/// Identifiant du domaine commun ; ceux de [`INHERITED_DID`] et des
-/// domaines propres suivent.
+/// Identifiant du domaine commun ; ceux des domaines propres suivent.
 const COMMON_DID: u16 = 1;
-/// Celui de la carte graphique intégrée tant qu'aucun pilote ne l'attache.
+/// Celui de la carte graphique intégrée tant qu'aucun pilote ne l'attache,
+/// si elle a une image à garder ; sinon le premier des domaines propres.
 const INHERITED_DID: u16 = 2;
 /// Fautes relevées au plus par unité et par relevé.
 const FAULTS_PER_REPORT: usize = 8;
@@ -257,6 +261,9 @@ struct State {
     /// APIC du cœur 0, destination de chaque entrée.
     interrupt_table: u64,
     destination: u8,
+    /// Plage réservée simulée au nom de la carte graphique.
+    #[cfg(feature = "selftest-display-overlap")]
+    simulated: (u64, u64),
 }
 
 static STATE: SpinLock<State> = SpinLock::new(State {
@@ -281,6 +288,8 @@ static STATE: SpinLock<State> = SpinLock::new(State {
     domain_count: 0,
     interrupt_table: 0,
     destination: 0,
+    #[cfg(feature = "selftest-display-overlap")]
+    simulated: (0, 0),
 });
 
 /// Pages de registres des unités que la DMAR déclare, à retirer de la
@@ -363,6 +372,8 @@ pub fn init(acpi: &AcpiTables, arena: Option<(u64, u64)>, inherited: Option<[(u6
         .min()
         .unwrap_or(0)
         .min(12 + 9 * levels);
+    #[cfg(feature = "selftest-display-overlap")]
+    let inherited = inherited.map(|ranges| state.simulate_overlap(ranges));
     let reserved = dmar.reserved().iter().filter(|r| r.segment == 0);
     let too_wide = |end: u64| end > 1 << width;
     if arena.is_some_and(|(start, pages)| too_wide(start + pages * PAGE_SIZE))
@@ -373,10 +384,26 @@ pub fn init(acpi: &AcpiTables, arena: Option<(u64, u64)>, inherited: Option<[(u6
     let t = &mut KernelTables;
     let frame = |t: &mut KernelTables| t.alloc_frame().expect("iommu: no frame for a table");
     let common = frame(t);
-    let mut ranges = 0;
-    for r in reserved.clone() {
-        map_range(t, common, levels, (r.start, r.end), true).expect("iommu: common domain");
-        ranges += 1;
+    for (start, end) in inherited.into_iter().flatten().filter(|r| too_wide(r.1)) {
+        println!(
+            "iommu: display image {start:#x}-{end:#x} beyond the {width}-bit unit width, not kept, the screen may go dark"
+        );
+    }
+    state.inherited = vtd::image_ranges(inherited.unwrap_or_default(), 1 << width);
+    let ranges = reserved.clone().count();
+    let named = reserved.map(|r| (r.start, r.end));
+    #[cfg(feature = "selftest-display-overlap")]
+    let named = named.chain([state.simulated]);
+    for range in named {
+        let closed = state
+            .map_reserved(t, common, levels, range)
+            .expect("iommu: common domain");
+        if closed {
+            println!(
+                "iommu: reserved range {:#x}-{:#x} overlaps the firmware image, kept read-only for 00:02.0 and closed to any other function",
+                range.0, range.1
+            );
+        }
     }
     let contexts = frame(t);
     let (low, high) = vtd::context_entry(common, levels, COMMON_DID);
@@ -394,15 +421,10 @@ pub fn init(acpi: &AcpiTables, arena: Option<(u64, u64)>, inherited: Option<[(u6
     state.root_table = root_table;
     state.common_contexts = contexts;
     state.common_root = common;
-    if let Some(mut ranges) = inherited {
-        // Au-delà de ce que l'unité adresse : non ouverte, et dite.
-        for r in ranges.iter_mut().filter(|r| too_wide(r.1)) {
-            *r = (0, 0);
-        }
-        state.inherited = ranges;
-        if ranges.iter().any(|r| r.0 < r.1) {
-            state.inherit().expect("iommu: inherited domain");
-        }
+    if state.inherited != [(0, 0); 2] {
+        state.inherit().expect("iommu: inherited domain");
+        #[cfg(feature = "selftest-display-overlap")]
+        state.measure_attach();
     }
     let mut on = 0;
     for unit in state.units.iter_mut().flatten() {
@@ -429,14 +451,23 @@ pub fn init(acpi: &AcpiTables, arena: Option<(u64, u64)>, inherited: Option<[(u6
             ),
             Err(why) => println!("iommu: interrupts not remapped, {why}"),
         }
-        let kept = STATE.lock().inherited;
-        for (start, end) in kept.into_iter().filter(|r| r.0 < r.1) {
-            println!(
-                "iommu: display 00:02.0 keeps reading {start:#x}-{end:#x}, the firmware image"
-            );
-        }
-        if inherited.is_some() && kept.iter().all(|r| r.0 >= r.1) {
-            println!("iommu: display 00:02.0 has no known image in memory, its screen may go dark");
+        let (kept, translated) = {
+            let mut state = STATE.lock();
+            (state.inherited, state.unit_of(DISPLAY).is_some())
+        };
+        if inherited.is_some() && !translated {
+            println!("iommu: display 00:02.0 not translated, its DMA not confined");
+        } else if inherited.is_some() {
+            for (start, end) in kept.into_iter().filter(|r| r.0 < r.1) {
+                println!(
+                    "iommu: display 00:02.0 keeps reading {start:#x}-{end:#x}, the firmware image"
+                );
+            }
+            if kept == [(0, 0); 2] {
+                println!(
+                    "iommu: display 00:02.0 has no known image in memory, its screen may go dark"
+                );
+            }
         }
     }
 }
@@ -639,14 +670,19 @@ fn map_range(
     while page < end {
         if let Err(e) = vtd::map(t, root, levels, page, page, writable) {
             unmap_range(t, root, levels, start, page);
-            return Err(match e {
-                MapError::NoFrame => Error::OutOfMemory,
-                MapError::TooWide => Error::InvalidArgument,
-            });
+            return Err(refusal(e));
         }
         page += PAGE_SIZE;
     }
     Ok(())
+}
+
+fn refusal(e: MapError) -> Error {
+    match e {
+        MapError::NoFrame => Error::OutOfMemory,
+        MapError::TooWide => Error::InvalidArgument,
+        MapError::Shared => Error::Busy,
+    }
 }
 
 fn unmap_range(t: &mut impl Tables, root: u64, levels: u8, start: u64, end: u64) {
@@ -658,6 +694,56 @@ fn unmap_range(t: &mut impl Tables, root: u64, levels: u8, start: u64, end: u64)
 }
 
 impl State {
+    /// `selftest-display-overlap` : la mémoire volée simulée, sauf ses quatre
+    /// premières pages, est aussi une plage réservée au nom de la carte, et
+    /// l'image est élargie aux tranches de 2 Mio qui la portent.
+    #[cfg(feature = "selftest-display-overlap")]
+    fn simulate_overlap(&mut self, [(start, end), _]: [(u64, u64); 2]) -> [(u64, u64); 2] {
+        const CHUNK: u64 = 2 << 20;
+        self.simulated = (start + 4 * PAGE_SIZE, end);
+        [(start & !(CHUNK - 1), end.next_multiple_of(CHUNK)), (0, 0)]
+    }
+
+    /// `selftest-display-overlap` : ce que coûte la première attache d'une
+    /// carte graphique à 136 Mio d'image, page par page puis par tranches
+    /// reprises d'un domaine déjà fait.
+    #[cfg(feature = "selftest-display-overlap")]
+    fn measure_attach(&self) {
+        const IMAGE: (u64, u64) = (0x6000_0000, 0x6880_0000);
+        let t = &mut KernelTables;
+        let mut build = |built| {
+            let root = t.alloc_frame().expect("iommu: measure");
+            let start = crate::cpu::rdtsc();
+            vtd::map_image(t, root, self.levels, IMAGE, built).expect("iommu: measure");
+            (root, crate::cpu::rdtsc() - start)
+        };
+        let (built, paged) = build(None);
+        let (again, shared) = build(Some(built));
+        for root in [again, built] {
+            vtd::free_tables(t, root, self.levels);
+        }
+        println!("iommu: a 136 MiB image takes {paged} cycles by pages, {shared} by shared tables");
+    }
+
+    /// Ouvre une plage réservée dans la table `root`, en écriture, hors de
+    /// l'image du micrologiciel : celle-ci n'est qu'en lecture, et à la seule
+    /// carte graphique, quoi que déclare la DMAR (0.42.1). Vrai si une partie
+    /// en est restée fermée.
+    fn map_reserved(
+        &self,
+        t: &mut impl Tables,
+        root: u64,
+        levels: u8,
+        range: (u64, u64),
+    ) -> Result<bool, Error> {
+        let mut opened = 0;
+        for part in vtd::outside_image(range, self.inherited) {
+            map_range(t, root, levels, part, true)?;
+            opened += part.1 - part.0;
+        }
+        Ok(opened != range.1 - range.0)
+    }
+
     /// Pose le domaine de la carte graphique intégrée ([`Self::inherited`]).
     fn inherit(&mut self) -> Result<(), Error> {
         let k = &mut KernelTables;
@@ -673,11 +759,13 @@ impl State {
 
     /// Ouvre dans `root` ce que `function` garde quel que soit son pilote :
     /// l'image du micrologiciel en lecture seule pour la carte graphique
-    /// intégrée, puis les plages réservées qui la nomment.
+    /// intégrée, par les tables de son premier domaine s'il est fait, puis les
+    /// plages réservées qui la nomment, hors de l'image.
     fn map_own(&self, t: &mut impl Tables, root: u64, function: u16) -> Result<(), Error> {
         if function == DISPLAY {
             for range in self.inherited {
-                map_range(t, root, self.levels, range, false)?;
+                let built = (self.inherited_root != 0).then_some(self.inherited_root);
+                vtd::map_image(t, root, self.levels, range, built).map_err(refusal)?;
             }
         }
         let dmar = self.dmar.as_ref().ok_or(Error::InvalidArgument)?;
@@ -686,7 +774,11 @@ impl State {
             .iter()
             .filter(|r| r.segment == 0 && r.scopes.covers(function))
         {
-            map_range(t, root, self.levels, (r.start, r.end), true)?;
+            self.map_reserved(t, root, self.levels, (r.start, r.end))?;
+        }
+        #[cfg(feature = "selftest-display-overlap")]
+        if function == DISPLAY {
+            self.map_reserved(t, root, self.levels, self.simulated)?;
         }
         Ok(())
     }
@@ -741,7 +833,8 @@ impl State {
         }
         // Le plus petit identifiant libre : ceux des domaines rendus
         // resservent.
-        let did = (INHERITED_DID + 1..)
+        let first = INHERITED_DID + u16::from(self.inherited_root != 0);
+        let did = (first..)
             .find(|&did| {
                 !self.domains[..self.domain_count]
                     .iter()

@@ -5,9 +5,7 @@
 
 use std::path::Path;
 
-use basalte_boot_info::handoff::{
-    MARK_COLOURS, MARK_KERNEL_ENTERED, MARK_KERNEL_SCREEN, MARK_KERNEL_TRAPS, handoff_mark,
-};
+use basalte_boot_info::handoff::{MARK_COLOURS, MARK_KERNEL_ENTERED, handoff_mark};
 use basalte_screen::{CELL_HEIGHT, Console, Geometry, MAX_COLS, NoPixels, read_cell};
 
 use crate::scenario::KERNEL_BANNER;
@@ -36,8 +34,8 @@ pub enum ScreenKind {
     /// n'a pas été pris, le noyau y écrit aussi les lignes d'`init` et des
     /// services (0.7.13).
     Lines(&'static str),
-    /// Rien du noyau : ni une des lignes qu'il a dites, de la bannière à
-    /// celle-ci, là où il l'aurait dessinée, ni un de ses jalons (0.41.0).
+    /// L'écran du chargeur, tel quel, alors que le noyau a dit cette ligne
+    /// ([`untouched`], 0.42.1).
     Untouched(&'static str),
 }
 
@@ -133,6 +131,46 @@ fn expected_rows(lines: &[&str], geometry: &Geometry) -> Vec<String> {
         .collect()
 }
 
+/// Vérifie que l'écran est resté celui du chargeur : ses cinq jalons entiers,
+/// aucun du noyau ; ailleurs, le texte du micrologiciel, en gris, et aucun
+/// point des couleurs du noyau. Une écriture effacée avant la capture, ou du
+/// noir sur du noir, lui échappe : l'absence de projection la rend
+/// impossible (`screen::QUIET`), la capture ne la prouve pas.
+fn untouched(image: &Image) -> Result<(), String> {
+    let pixel = |x: usize, y: usize| image.rgb[y * image.width + x];
+    let mut corner = (image.width, image.height);
+    for (step, &(r, g, b)) in MARK_COLOURS.iter().enumerate() {
+        let mark = handoff_mark(image.width, image.height, step).ok_or("écran : trop petit")?;
+        // Au-dessus de sa rangée, le chargeur peint une seconde rangée.
+        corner = (corner.0.min(mark.x), mark.y.saturating_sub(mark.side));
+        let wanted = if step < MARK_KERNEL_ENTERED {
+            [r, g, b]
+        } else {
+            BLACK
+        };
+        let whole = (mark.y..mark.y + mark.side)
+            .all(|y| (mark.x..mark.x + mark.side).all(|x| pixel(x, y) == wanted));
+        if !whole {
+            return Err(format!("écran : place {step} des jalons changée"));
+        }
+    }
+    let mut text = false;
+    for y in 0..image.height {
+        for x in 0..image.width {
+            let seen = pixel(x, y);
+            if x >= corner.0 && y >= corner.1 || seen == BLACK {
+                continue;
+            }
+            if seen == WHITE || seen == ALERT {
+                return Err(format!("écran : point du noyau en ({x}, {y})"));
+            }
+            text = true;
+        }
+    }
+    text.then_some(())
+        .ok_or_else(|| "écran : texte du chargeur effacé".to_string())
+}
+
 /// Vérifie la capture `ppm` contre la sortie série `output`.
 pub fn check_screen(ppm: &[u8], output: &str, check: &ScreenCheck) -> Result<(), String> {
     let image = parse_ppm(ppm)?;
@@ -182,25 +220,7 @@ pub fn check_screen(ppm: &[u8], output: &str, check: &ScreenCheck) -> Result<(),
         row.trim_end().to_string()
     };
     if let ScreenKind::Untouched(_) = check.kind {
-        let drawn = (0..expected.len()).find(|&row| {
-            let wanted = &expected[row];
-            !wanted.is_empty() && read_row(row) == *wanted
-        });
-        if let Some(row) = drawn {
-            return Err(format!(
-                "écran, rangée {row} : le noyau y a dessiné « {} »",
-                expected[row]
-            ));
-        }
-        for step in [MARK_KERNEL_ENTERED, MARK_KERNEL_TRAPS, MARK_KERNEL_SCREEN] {
-            if let Some(mark) = handoff_mark(image.width, image.height, step)
-                && let Some(&(r, g, b)) = MARK_COLOURS.get(step)
-                && pixel(mark.x + mark.side / 2, mark.y + mark.side / 2) == [r, g, b]
-            {
-                return Err(format!("écran : jalon {step} du noyau peint"));
-            }
-        }
-        return Ok(());
+        return untouched(&image);
     }
     for (row, wanted) in expected.iter().enumerate() {
         let seen = read_row(row);
@@ -417,29 +437,56 @@ mod tests {
         assert!(err.contains(SCREEN_HANDED), "{err}");
     }
 
-    /// 0.41.0 : noyau d'essai qui ne peint pas.
+    /// 0.41.0, 0.42.1 : noyau d'essai qui ne peint pas.
     #[test]
-    fn an_untouched_screen_shows_neither_a_line_nor_a_mark_of_the_kernel() {
+    fn an_untouched_screen_is_the_one_the_loader_left() {
         let check = ScreenCheck {
             after: "kernel: idle",
             kind: ScreenKind::Untouched(SCREEN_HANDED),
             release: "",
         };
         let output = serial(&BOOT);
-        // Ce qu'a laissé le chargeur : autre chose que les lignes du noyau.
-        let mut shot = Shot::new(1280, 800);
-        shot.draw(&["Galet 0.11.2"], &[]);
-        assert_eq!(check_screen(&shot.ppm(), &output, &check), Ok(()));
-        let mark = handoff_mark(1280, 800, MARK_KERNEL_ENTERED).unwrap();
-        let (r, g, b) = MARK_COLOURS[MARK_KERNEL_ENTERED];
-        let centre = (mark.y + mark.side / 2) * 1280 + mark.x + mark.side / 2;
-        shot.pixels[centre] = u32::from_le_bytes([r, g, b, 0]);
-        let err = check_screen(&shot.ppm(), &output, &check).unwrap_err();
-        assert!(err.contains("jalon"), "{err}");
-        let mut drawn = Shot::new(1280, 800);
-        drawn.draw(&["Galet 0.11.2", BOOT[1]], &[]);
-        let err = check_screen(&drawn.ppm(), &output, &check).unwrap_err();
-        assert!(err.contains(BOOT[1]), "{err}");
+        let colour = |step: usize| {
+            let (r, g, b) = MARK_COLOURS[step];
+            u32::from_le_bytes([r, g, b, 0])
+        };
+        let paint = |shot: &mut Shot, step: usize, colour: u32| {
+            let mark = handoff_mark(1280, 800, step).unwrap();
+            for y in mark.y..mark.y + mark.side {
+                shot.pixels[y * 1280 + mark.x..][..mark.side].fill(colour);
+            }
+        };
+        // Ce qu'a laissé le chargeur : ses jalons, un texte gris.
+        let loader = || {
+            let mut shot = Shot::new(1280, 800);
+            shot.pixels[170 * 1280 + 320..][..40].fill(0x00A8_A8A8);
+            for step in 0..MARK_KERNEL_ENTERED {
+                paint(&mut shot, step, colour(step));
+            }
+            shot
+        };
+        let judge = |shot: &Shot| check_screen(&shot.ppm(), &output, &check);
+        assert_eq!(judge(&loader()), Ok(()));
+        // Effacé, en tout ou en partie.
+        assert!(judge(&Shot::new(1280, 800)).is_err());
+        let mut shot = loader();
+        shot.pixels[170 * 1280 + 320..][..40].fill(0);
+        assert!(judge(&shot).unwrap_err().contains("texte"));
+        let mut shot = loader();
+        paint(&mut shot, 2, 0);
+        assert!(judge(&shot).unwrap_err().contains("place 2"));
+        // Un jalon du noyau, une ligne, un seul point.
+        let mut shot = loader();
+        paint(&mut shot, MARK_KERNEL_ENTERED, colour(MARK_KERNEL_ENTERED));
+        assert!(judge(&shot).unwrap_err().contains("place 5"));
+        let mut shot = loader();
+        shot.draw(&["silex 1.2.3"], &[]);
+        assert!(judge(&shot).unwrap_err().contains("point du noyau"));
+        let mut shot = loader();
+        shot.pixels[400 * 1280 + 7] = 0x00FF_FFFF;
+        assert!(judge(&shot).unwrap_err().contains("(7, 400)"));
+        // La dernière ligne attendue manque au port série.
+        assert!(check_screen(&loader().ppm(), &serial(&BOOT[..3]), &check).is_err());
     }
 
     /// 0.7.13 : écran jamais pris, tout ce que dit le journal y est, les

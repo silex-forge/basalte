@@ -156,5 +156,13 @@ pub fn tsc_cycles(tsc_hz: u64, us: u64) -> u64 {
     u64::try_from(u128::from(tsc_hz) * u128::from(us) / 1_000_000).unwrap_or(u64::MAX)
 }
 
+/// Vrai si au moins `cycles` cycles séparent `from` de `now`, compteur
+/// rebouclé compris. Un `now` un peu avant `from` (compteur d'un autre cœur)
+/// n'est pas une attente finie. `cycles` : moins de 2^63.
+pub fn elapsed(from: u64, now: u64, cycles: u64) -> bool {
+    let since = now.wrapping_sub(from).cast_signed();
+    since >= 0 && since.cast_unsigned() >= cycles
+}
+
 #[cfg(test)]
 mod tests;

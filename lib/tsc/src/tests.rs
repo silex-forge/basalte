@@ -192,3 +192,14 @@ fn an_invariant_tsc_is_read_only_from_an_announced_leaf() {
     }));
     assert_eq!(read, [0x8000_0000]);
 }
+
+#[test]
+fn a_wait_ends_across_the_wrap_and_never_before_its_start() {
+    assert!(!elapsed(1000, 1099, 100));
+    assert!(elapsed(1000, 1100, 100));
+    // Un autre cœur, un peu en retard.
+    assert!(!elapsed(1000, 990, 100));
+    let from = u64::MAX - 10;
+    assert!(!elapsed(from, 20, 100));
+    assert!(elapsed(from, 89, 100));
+}

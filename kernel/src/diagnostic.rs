@@ -19,7 +19,9 @@
 //! chaque interruption de sa minuterie et à chaque tour d'attente d'un verrou
 //! ou d'une invalidation : un seul cœur qui bat, ou qui attend un cœur figé,
 //! suffit. Elle ne prend aucun verrou. Hors d'atteinte : un blocage avant la
-//! minuterie, ou tous les cœurs figés à la fois hors de ces attentes.
+//! minuterie, ou tous les cœurs figés à la fois hors de ces attentes, dont le
+//! cas le plus probable : une panique, qui arrête les autres cœurs, et dont
+//! le cœur se bloque avant de redémarrer.
 
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
@@ -43,8 +45,10 @@ const TRIAL_SECONDS: u64 = if cfg!(feature = "selftest-trial-short") {
 } else {
     240
 };
-/// Instant du TSC auquel redémarrer ; nul tant qu'elle n'est pas posée.
-static TRIAL_AT: AtomicU64 = AtomicU64::new(0);
+/// Instant du TSC auquel l'échéance a été posée, et sa durée en cycles :
+/// nulle tant qu'elle ne l'est pas.
+static TRIAL_FROM: AtomicU64 = AtomicU64::new(0);
+static TRIAL_CYCLES: AtomicU64 = AtomicU64::new(0);
 /// La raison du redémarrage a été dite, ou essayée, par un cœur.
 static TRIAL_SAID: AtomicBool = AtomicBool::new(false);
 
@@ -52,20 +56,36 @@ static TRIAL_SAID: AtomicBool = AtomicBool::new(false);
 /// ordinaire.
 pub fn arm_trial(tsc_hz: u64) {
     if TRIAL {
-        TRIAL_AT.store(cpu::rdtsc() + TRIAL_SECONDS * tsc_hz, Ordering::Relaxed);
+        TRIAL_FROM.store(cpu::rdtsc(), Ordering::Relaxed);
+        TRIAL_CYCLES.store(TRIAL_SECONDS * tsc_hz, Ordering::Release);
         println!(
             "diagnostic: trial deadline {TRIAL_SECONDS} s, warm reboot then, whatever runs, or at once after a panic"
         );
+        if !timer::invariant_tsc() {
+            println!(
+                "diagnostic: TSC not invariant, trial deadline also counted in ticks, late if every core freezes"
+            );
+        }
     }
 }
 
 /// Redémarre si l'échéance d'essai est passée. Sans verrou ni attente.
+/// `waiting` : ce cœur attend un verrou ou un acquittement. Deux horloges,
+/// la première arrivée : le TSC, et les battements servis par ce cœur (tirés
+/// de l'APIC là où le TSC peut ralentir).
 #[inline]
-pub fn check_trial() {
+pub fn check_trial(waiting: bool) {
     if TRIAL {
-        let at = TRIAL_AT.load(Ordering::Relaxed);
-        if at != 0 && cpu::rdtsc() >= at {
-            trial_reboot("trial deadline reached");
+        let cycles = TRIAL_CYCLES.load(Ordering::Acquire);
+        if cycles != 0
+            && (basalte_tsc::elapsed(TRIAL_FROM.load(Ordering::Relaxed), cpu::rdtsc(), cycles)
+                || timer::ticks() >= TRIAL_SECONDS * TICK_HZ)
+        {
+            trial_reboot(if waiting {
+                "trial deadline reached while waiting for a core"
+            } else {
+                "trial deadline reached"
+            });
         }
     }
 }
@@ -136,6 +156,11 @@ pub fn after_panic() {
 pub fn after_silent_panic() -> ! {
     if TRIAL || ENABLED.load(Ordering::Relaxed) || bootraw::is_diagnostic() {
         reset();
+        // Pas par `exit_qemu`, qui écrirait d'abord dans une console
+        // abandonnée.
+        if TRIAL {
+            power::triple_fault();
+        }
     }
     crate::exit::exit_qemu(crate::exit::ExitCode::Failure)
 }
@@ -154,6 +179,9 @@ fn warm_reboot() -> ! {
 /// à chaud par le port `0xCF9` d'abord, pour garder la mémoire vive, puis
 /// par le registre de la FADT ; revient si aucun n'a pris.
 fn reset() {
+    if cfg!(feature = "selftest-panic-nested") {
+        return;
+    }
     power::port_reset();
     power::acpi_reset();
 }

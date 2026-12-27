@@ -125,7 +125,12 @@ struct Page {
 
 impl Page {
     fn map(h: u64, va: u64, access: u64, why: &[u8]) -> Self {
-        if memory_map(u64::from(INIT_SELF), h, va, 0, 1, access).is_err() {
+        Self::map_at(h, va, 0, access, why)
+    }
+
+    /// La page `page` de la mémoire de `h`.
+    fn map_at(h: u64, va: u64, page: u64, access: u64, why: &[u8]) -> Self {
+        if memory_map(u64::from(INIT_SELF), h, va, page, 1, access).is_err() {
             fail(why);
         }
         Self { va }
@@ -641,26 +646,56 @@ const DISPLAY_SLOT: u64 = 2;
 const IMAGE_PAGES: u64 = 16;
 const SEARCHED_PAGES: core::ops::Range<u64> = 0x1000..0x2_0000;
 
-/// Une page de la mémoire volée simulée (`selftest-display-regions`) :
-/// adresse et projection. C'est la seule plage de `IMAGE_PAGES` pages que la
-/// racine des périphériques donne dans la mémoire vive.
-fn image() -> (u64, Page) {
+/// La mémoire volée simulée (`selftest-display-regions`) : adresse, nombre de
+/// pages, poignée de ses `IMAGE_PAGES` premières. C'est la seule plage de
+/// cette taille que la racine des périphériques donne dans la mémoire vive ;
+/// elle s'arrête à la première page que la racine refuse.
+fn image() -> (u64, u64, u64) {
     let rights = u64::from((Rights::READ | Rights::WRITE | Rights::MAP).bits());
-    for first in SEARCHED_PAGES.step_by(IMAGE_PAGES as usize) {
-        if let Ok(h) = memory_derive(DEVICE_ROOT, first, IMAGE_PAGES, rights, CACHE_UNCACHED) {
-            let page = Page::map(h, OUTSIDE_VA, ACCESS_READ | ACCESS_WRITE, b"(image map)");
-            return (first * PAGE, page);
-        }
-    }
-    fail(b"(no stolen memory)")
+    // Vrai si la racine donne les `count` pages à `first`.
+    let given = |first: u64, count: u64| {
+        memory_derive(DEVICE_ROOT, first, count, rights, CACHE_UNCACHED)
+            .is_ok_and(|h| handle_close(h).is_ok())
+    };
+    let Some(inside) = SEARCHED_PAGES
+        .step_by(IMAGE_PAGES as usize)
+        .find(|&page| given(page, IMAGE_PAGES))
+    else {
+        fail(b"(no stolen memory)")
+    };
+    let below = (1..inside).find(|n| !given(inside - n, 1)).unwrap_or(1);
+    let first = inside + 1 - below;
+    let above = (IMAGE_PAGES..).find(|n| !given(first + n, 1));
+    let h = memory_derive(DEVICE_ROOT, first, IMAGE_PAGES, rights, CACHE_UNCACHED)
+        .unwrap_or_else(|_| fail(b"(stolen memory)"));
+    (first * PAGE, above.unwrap_or(IMAGE_PAGES), h)
 }
 
 /// 0.40.0 (D-ESSAI-IOMMU) : la carte à la place de la carte graphique lit
 /// l'image du micrologiciel sans que personne l'attache, une fois attachée,
-/// et une fois son pilote parti ; elle n'y écrit pas, et la carte voisine ne
-/// la lit pas.
+/// et une fois son pilote parti ; elle n'y écrit dans aucun de ces états, et
+/// la carte voisine ne la lit pas.
 fn inherited(ecam: u64, config_h: u64, regs: &Page, pause: u64) {
-    let (at, image) = image();
+    let (at, pages, handle) = image();
+    let image = Page::map_at(
+        handle,
+        OUTSIDE_VA,
+        0,
+        ACCESS_READ | ACCESS_WRITE,
+        b"(image map)",
+    );
+    // La page que lira la carte voisine : le motif, jamais zéro.
+    let shown = Page::map_at(
+        handle,
+        OUTSIDE_VA + PAGE,
+        8,
+        ACCESS_READ | ACCESS_WRITE,
+        b"(image map)",
+    );
+    for i in 0..BYTES / 8 {
+        shown.write(8 * i, pattern(i));
+    }
+    shown.unmap();
     let rights = u64::from((Rights::READ | Rights::WRITE | Rights::MAP | Rights::DMA).bits());
     let window =
         || memory_derive(ARENA, 0, 1, rights, CACHE_UNCACHED).unwrap_or_else(|_| fail(b"(window)"));
@@ -681,34 +716,53 @@ fn inherited(ecam: u64, config_h: u64, regs: &Page, pause: u64) {
         w.unmap();
         same
     };
-    // L'écriture d'abord, tampon de la carte encore à zéro : l'unité de QEMU
-    // ne signale pas un refus d'écriture sur une traduction déjà en cache.
-    for i in 0..BYTES / 8 {
-        image.write(0x400 + 8 * i, pattern(i));
-    }
-    dma(regs, pause, INTERNAL, at + 0x400, DMA_TO_MEMORY);
-    check(
-        (0..BYTES / 8).all(|i| image.read(0x400 + 8 * i) == pattern(i)),
-        b"(the image was written by DMA)",
-    );
+    // Une écriture par état, chacune dans sa page, jamais lue avant : l'unité
+    // de QEMU ne signale pas un refus d'écriture sur une traduction déjà en
+    // cache. Le motif attendu n'est jamais celui du tampon de la carte.
+    let refuses = |page: u64, why: &[u8]| {
+        let kept = Page::map_at(
+            handle,
+            OUTSIDE_VA + PAGE,
+            page,
+            ACCESS_READ | ACCESS_WRITE,
+            why,
+        );
+        for i in 0..BYTES / 8 {
+            kept.write(8 * i, pattern(i) + 100 + page);
+        }
+        dma(regs, pause, INTERNAL, at + page * PAGE, DMA_TO_MEMORY);
+        check(
+            (0..BYTES / 8).all(|i| kept.read(8 * i) == pattern(i) + 100 + page),
+            why,
+        );
+        kept.unmap();
+    };
+    refuses(5, b"(the image was written by DMA before any attach)");
+    // Les pages qui bordent la mémoire volée : au noyau de dire s'il les
+    // refuse.
+    dma(regs, pause, at - PAGE, INTERNAL, 0);
+    dma(regs, pause, at + pages * PAGE, INTERNAL, 0);
+    say(b"edu: pages around the stolen memory tried\n");
     read(1);
     let first = window();
     check(memory_attach(first, config_h).is_ok(), b"(memory_attach)");
     check(holds(1, first), b"(image not read before any attach)");
-    say(b"edu: firmware image read before any attach, never written\n");
+    say(b"edu: firmware image read before any attach, not written\n");
+    refuses(6, b"(the image was written by DMA once attached)");
     read(2);
     check(holds(2, first), b"(image not read once attached)");
-    say(b"edu: firmware image still read once attached\n");
+    say(b"edu: firmware image still read once attached, not written\n");
     check(handle_close(first).is_ok(), b"(window close)");
+    refuses(7, b"(the image was written by DMA after its driver)");
     read(3);
     let second = window();
     check(memory_attach(second, config_h).is_ok(), b"(memory_attach)");
     check(holds(3, second), b"(image not read after its driver)");
-    say(b"edu: firmware image still read after its driver\n");
+    say(b"edu: firmware image still read after its driver, not written\n");
     // La carte voisine : son tampon reste à zéro.
     let (other_h, config, _) = find(ecam, DISPLAY_SLOT + 1, CONFIG_VA + PAGE);
     let (other, _) = start(&config, BAR_VA + PAGE);
-    dma(&other, pause, at, INTERNAL, 0);
+    dma(&other, pause, at + 8 * PAGE, INTERNAL, 0);
     let third = memory_derive(ARENA, 1, 1, rights, CACHE_UNCACHED)
         .unwrap_or_else(|_| fail(b"(other window)"));
     check(memory_attach(third, other_h).is_ok(), b"(other attach)");

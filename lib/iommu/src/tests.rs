@@ -372,3 +372,103 @@ fn registers_beyond_the_mapped_page_are_seen() {
     assert!(!unit(0x40, 0, 0x100).registers_fit(4096));
     assert!(!unit(0x3FF, 255, 0x3FF).registers_fit(4096));
 }
+
+/// Domaine de l'image `[start, end)`, page par page.
+fn built(t: &mut Sim, image: (u64, u64)) -> u64 {
+    let root = t.alloc_frame().unwrap();
+    map_image(t, root, 4, image, None).unwrap();
+    root
+}
+
+#[test]
+fn an_image_is_shared_by_whole_chunks_and_paged_at_its_edges() {
+    let mut t = sim(200);
+    // Trois pages, deux tranches entières, une page.
+    let image = (4 * CHUNK - 3 * PAGE, 6 * CHUNK + PAGE);
+    let owner = built(&mut t, image);
+    let before = t.machine.free_frames();
+    t.flushed.clear();
+    let root = t.alloc_frame().unwrap();
+    map_image(&mut t, root, 4, image, Some(owner)).unwrap();
+    // Trois tables intermédiaires (deux au-dessus, deux de bord), quatre
+    // pages de bord, deux tranches.
+    assert_eq!(t.flushed.len(), 4 + 4 + 2);
+    for page in [image.0, 4 * CHUNK, 5 * CHUNK + 7 * PAGE, image.1 - PAGE] {
+        assert_eq!(translate(&t, root, 4, page), Some(page), "{page:#x}");
+    }
+    for page in [image.0 - PAGE, image.1] {
+        assert_eq!(translate(&t, root, 4, page), None, "{page:#x}");
+    }
+    // Rien ne se change à travers une tranche reprise.
+    let inside = 4 * CHUNK + PAGE;
+    assert_eq!(
+        map(&mut t, root, 4, inside, 0x1000, true),
+        Err(MapError::Shared)
+    );
+    unmap(&mut t, root, 4, inside);
+    assert_eq!(translate(&t, owner, 4, inside), Some(inside));
+    // Rendre le domaine laisse l'autre entier.
+    free_tables(&mut t, root, 4);
+    assert_eq!(t.machine.free_frames(), before);
+    assert_eq!(translate(&t, owner, 4, inside), Some(inside));
+}
+
+/// 0.42.1 : ce que coûte la première attache de la carte graphique, sur les
+/// 136 Mio relevés sur une vraie machine.
+#[test]
+fn attaching_the_display_costs_tens_of_writes_not_tens_of_thousands() {
+    let mut t = sim(200);
+    let image = (0x6000_0000, 0x6880_0000);
+    let owner = built(&mut t, image);
+    let paged = t.flushed.len();
+    let free = t.machine.free_frames();
+    t.flushed.clear();
+    let root = t.alloc_frame().unwrap();
+    map_image(&mut t, root, 4, image, Some(owner)).unwrap();
+    assert_eq!((paged, t.flushed.len()), (34_816 + 70, 68 + 2));
+    // Racine et deux tables : tout ce que paie le compte du pilote.
+    assert_eq!(free - t.machine.free_frames(), 3);
+}
+
+#[test]
+fn an_image_beyond_the_unit_is_dropped_alone_and_touching_ranges_join() {
+    let limit = 1 << 39;
+    let (stolen, screen) = ((limit - PAGE, limit + PAGE), (limit - PAGE, limit));
+    assert_eq!(image_ranges([stolen, screen], limit), [(0, 0), screen]);
+    let (a, b) = ((0x4000, 0x8000), (0x5000, 0x6000));
+    assert_eq!(image_ranges([a, b], limit), [a, (0, 0)]);
+    assert_eq!(
+        image_ranges([a, (0x8000, 0x9000)], limit),
+        [(0x4000, 0x9000), (0, 0)]
+    );
+    let apart = [a, (0x9000, 0xA000)];
+    assert_eq!(image_ranges(apart, limit), apart);
+    assert_eq!(image_ranges([(0, 0), a], limit), [(0, 0), a]);
+}
+
+#[test]
+fn a_reserved_range_never_opens_the_image() {
+    let kept = |range, image| -> Vec<(u64, u64)> {
+        outside_image(range, image)
+            .into_iter()
+            .filter(|r| r.0 < r.1)
+            .collect()
+    };
+    let none = (0, 0);
+    let image = (0x4000, 0x8000);
+    let all = (0x1000, 0xF000);
+    assert_eq!(kept(all, [none, none]), [all]);
+    for order in [[image, none], [none, image]] {
+        assert_eq!(kept(all, order), [(0x1000, 0x4000), (0x8000, 0xF000)]);
+        assert_eq!(kept((0x5000, 0x6000), order), []);
+        assert_eq!(kept((0x1000, 0x5000), order), [(0x1000, 0x4000)]);
+        assert_eq!(kept((0x7000, 0x9000), order), [(0x8000, 0x9000)]);
+        assert_eq!(kept((0x9000, 0xA000), order), [(0x9000, 0xA000)]);
+        assert_eq!(kept((0x1000, 0x2000), order), [(0x1000, 0x2000)]);
+    }
+    let two = [(0x9000, 0xB000), image];
+    assert_eq!(
+        kept(all, two),
+        [(0x1000, 0x4000), (0x8000, 0x9000), (0xB000, 0xF000)]
+    );
+}

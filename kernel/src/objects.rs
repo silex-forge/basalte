@@ -835,7 +835,7 @@ fn install_kernel_log(k: &mut Kernel<KernelMachine>) {
 /// bits 7 à 0, 36 sans cette feuille, au plus 52 (SDM vol. 3A, 2.2.1 et
 /// 4.1.4). Une réduction par le chiffrement de la mémoire (TME) n'est pas
 /// déduite : une page au-delà ferait fauter son processus, pas le noyau.
-fn physical_width() -> u32 {
+pub fn physical_width() -> u32 {
     let width = if cpu::cpuid(0x8000_0000).eax >= 0x8000_0008 {
         cpu::cpuid(0x8000_0008).eax & 0xFF
     } else {

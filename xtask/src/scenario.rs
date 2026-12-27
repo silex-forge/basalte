@@ -549,7 +549,10 @@ pub fn verdict(
 pub const EXIT_RESET: i32 = EXIT_TRIPLE_FAULT;
 /// Lignes du noyau d'essai `trial-deadline` (0.42.0), échéance raccourcie.
 const TRIAL_ARMED_SHORT: &str = "diagnostic: trial deadline 8 s";
-const TRIAL_REACHED: &str = "diagnostic: trial deadline reached, warm reboot";
+const TRIAL_REACHED: &str = "diagnostic: trial deadline reached";
+/// Dite par un cœur qui attend, pas par sa minuterie (0.42.1).
+const TRIAL_REACHED_WAITING: &str =
+    "diagnostic: trial deadline reached while waiting for a core, warm reboot";
 /// Ligne du noyau en démarrage de diagnostic.
 pub const DIAGNOSTIC_ON: &str =
     "diagnostic: on, warm reboot 10 s after rest, at once after a panic";
@@ -2603,6 +2606,26 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
     s.kernel_features = &["test-kpti-on"];
     s.forbids.push("cpu: kpti off");
     all.insert(at + 1, s);
+    // 0.42.1 (relecture, G1 et G2) : la même image, qu'une plage réservée
+    // recouvre en partie.
+    let at = all
+        .iter()
+        .position(|s| s.name == "iommu-inherited-screen")
+        .expect("iommu-inherited-screen");
+    let mut s = all[at].clone();
+    s.name = "iommu-inherited-overlap";
+    s.purpose = "comme iommu-inherited-screen, une plage réservée au nom de la carte graphique recouvrant presque toute l'image, élargie à des tranches de 2 Mio que les domaines partagent : elle n'y écrit pas plus, et l'edu voisin, dans le domaine commun, ne l'y lit pas";
+    s.kernel_features = &["selftest-display-overlap", "selftest-display-regions"];
+    // Les pages qui bordent la mémoire volée sont ici dans l'image.
+    s.expects
+        .retain(|e| *e != contains("iommu: blocked read by 00:02.0"));
+    s.max_count = &[("iommu: blocked ", 4)];
+    let on = s.expects.iter().position(|e| *e == contains(IOMMU_ON));
+    s.expects.insert(
+        on.expect("ligne de l'IOMMU"),
+        contains("overlaps the firmware image, kept read-only for 00:02.0"),
+    );
+    all.insert(at + 1, s);
     // 0.41.0 (D-ESSAI-CONSOLE) : le noyau d'essai qui ne peint pas, jusqu'au
     // repos puis dans une panique.
     for (base, name, purpose, features, last) in [
@@ -2664,13 +2687,14 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
     });
     let mut frozen = s.clone();
     frozen.name = "trial-frozen";
-    frozen.purpose = "noyau d'essai trial-deadline : un cœur figé, interruptions masquées, tient le verrou du noyau et les autres l'attendent ; la machine redémarre à l'échéance";
+    frozen.purpose = "noyau d'essai trial-deadline : un cœur figé, interruptions masquées, tient le verrou du noyau et les autres l'attendent ; c'est l'un d'eux qui redémarre la machine à l'échéance";
     frozen.kernel_features = &[
         "selftest-trial-frozen",
         "selftest-trial-short",
         "trial-deadline",
     ];
     frozen.expects[1] = contains("trial: cpu 1 frozen, holding the kernel lock");
+    frozen.expects[2] = contains(TRIAL_REACHED_WAITING);
     frozen.smp = "4";
     let mut panic = named(&all, "diag-panic-early");
     panic.name = "trial-panic";
@@ -2679,14 +2703,24 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
     let mut end = named(&all, "diag-panic-early");
     end.name = "trial-end";
     end.purpose = "noyau d'essai trial-deadline : init fini, le noyau redémarre la machine au lieu de s'arrêter";
-    end.kernel_features = &["trial-deadline"];
+    // Les deux constructions d'essai réunies, comme sur la machine d'essai.
+    end.kernel_features = &["trial-deadline", "trial-quiet-screen"];
     end.expects = vec![
+        contains(", never drawn by this trial kernel (buffer at 0x"),
         contains("diagnostic: trial deadline 240 s"),
         contains("init: all checks passed"),
         contains("diagnostic: the kernel has nothing left to run, warm reboot"),
     ];
     end.forbids = vec!["FAILED", "panic:", DIAGNOSTIC_STUCK, TRIAL_REACHED];
-    all.extend([s, frozen, panic, end]);
+    // 0.42.1 (relecture, I4) : la troisième panique n'écrit plus rien, même
+    // si aucun redémarrage ne prend avant la triple faute.
+    let mut silent = panic.clone();
+    silent.name = "trial-panic-silent";
+    silent.purpose = "noyau d'essai trial-deadline : une panique qui en lève une autre à chaque fois, ni le port ni l'ACPI ne répondant : la troisième redémarre la machine par une triple faute, sans plus toucher à la console";
+    silent.kernel_features = &["selftest-panic", "selftest-panic-nested", "trial-deadline"];
+    silent.expects = vec![contains("panic: nested, screen given up")];
+    silent.forbids = vec!["nothing left to run", DIAGNOSTIC_STUCK];
+    all.extend([s, frozen, panic, silent, end]);
     // 0.25.0 : débordement de la pile du cœur 2, ou de sa pile de secours
     // des NMI, nommé par la panique ; les autres cœurs s'arrêtent.
     let other = all
@@ -4534,17 +4568,22 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
                         "edu,addr=03.0,dma_mask=0xffffffffffffffff",
                     ],
                     machine: "kernel-irqchip=split",
-                    max_count: &[("iommu: blocked ", 2)],
+                    max_count: &[("iommu: blocked ", 6)],
                     ..driver_scenario(
                         "iommu-inherited-screen",
-                        "l'image du micrologiciel sous l'IOMMU (0.40.0) : noyau compilé avec selftest-display-regions, edu à la place de la carte graphique intégrée, aucune plage réservée déclarée ; il lit la mémoire volée simulée avant toute attache, une fois attaché et une fois sa mémoire rendue, n'y écrit jamais, et l'edu voisin ne la lit pas",
+                        "l'image du micrologiciel sous l'IOMMU (0.40.0) : noyau compilé avec selftest-display-regions, edu à la place de la carte graphique intégrée, aucune plage réservée déclarée ; il lit la mémoire volée simulée avant toute attache, une fois attaché et une fois sa mémoire rendue, n'y écrit dans aucun de ces états, ne lit pas les pages qui la bordent, et l'edu voisin ne la lit pas",
                         KernelImage::IommuEdu,
                         &[
                             "iommu: blocked write by 00:02.0",
-                            "edu: firmware image read before any attach, never written",
-                            "edu: firmware image still read once attached",
+                            "iommu: blocked read by 00:02.0",
+                            "iommu: blocked read by 00:02.0",
+                            "edu: pages around the stolen memory tried",
+                            "edu: firmware image read before any attach, not written",
+                            "iommu: blocked write by 00:02.0",
+                            "edu: firmware image still read once attached, not written",
                             "iommu: domain of 00:02.0 released",
-                            "edu: firmware image still read after its driver",
+                            "iommu: blocked write by 00:02.0",
+                            "edu: firmware image still read after its driver, not written",
                             "iommu: blocked read by 00:03.0",
                             "edu: firmware image hidden from another card",
                         ],
@@ -6434,7 +6473,7 @@ mod tests {
     fn the_whole_suite_builds_each_distinct_variant_once() {
         let all = variants(&scenarios("1.2.3"));
         let count = |package| all.iter().filter(|v| v.package == package).count();
-        assert_eq!(count(Package::Kernel), 60);
+        assert_eq!(count(Package::Kernel), 62);
         assert_eq!(count(Package::Boot), 8);
     }
 
@@ -6533,6 +6572,7 @@ mod tests {
                 "iommu",
                 "iommu-smp4",
                 "iommu-inherited-screen",
+                "iommu-inherited-overlap",
                 "iommu-none",
                 "iommu-none-kpti",
                 "iommu-none-smp4",
@@ -6588,6 +6628,7 @@ mod tests {
                 "trial-deadline",
                 "trial-frozen",
                 "trial-panic",
+                "trial-panic-silent",
                 "trial-end",
                 "boot-smp4-kpti",
                 "no-trampoline",

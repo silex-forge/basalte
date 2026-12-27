@@ -1869,6 +1869,27 @@ fn too_many_units_are_noted_not_kept() {
     assert!(dmar.dropped);
 }
 
+/// 0.42.1 : la frontière des portées gardées par structure, unité ou plage.
+#[test]
+fn scopes_are_kept_up_to_sixteen_then_noted_as_dropped() {
+    for count in [8u8, 9, 16, 17] {
+        let list: Vec<Vec<u8>> = (0..count).map(|slot| scope(1, 0, slot, 0)).collect();
+        for entry in [drhd(0, 0x1000, &list), rmrr(0x1000, 0x1FFF, &list)] {
+            let mut mem = with_dmar(38, &[entry]);
+            let dmar = walk(&mut mem, RSDP_ADDR).unwrap().dmar.unwrap().unwrap();
+            let kept = dmar
+                .units()
+                .iter()
+                .map(|u| &u.scopes)
+                .chain(dmar.reserved().iter().map(|r| &r.scopes))
+                .map(|s| s.list().len())
+                .sum::<usize>();
+            assert_eq!(kept, usize::from(count.min(16)), "{count}");
+            assert_eq!(dmar.dropped, count > 16, "{count}");
+        }
+    }
+}
+
 #[test]
 fn a_malformed_dmar_is_an_error_kept_apart_from_the_walk() {
     let bad = |entries: &[Vec<u8>]| {

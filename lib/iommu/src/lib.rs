@@ -82,6 +82,9 @@ pub enum MapError {
     NoFrame,
     /// Adresse hors de ce que les niveaux du domaine couvrent.
     TooWide,
+    /// La page est dans une tranche reprise d'un autre domaine
+    /// ([`map_image`]) : elle ne se modifie pas d'ici.
+    Shared,
 }
 
 /// Ce que les registres `CAP` et `ECAP` disent de l'unité.
@@ -172,6 +175,11 @@ pub fn context_entry(domain: u64, levels: u8, did: u16) -> (u64, u64) {
 const READ_WRITE: u64 = 3;
 const READ: u64 = 1;
 const ADDRESS: u64 = 0x000F_FFFF_FFFF_F000;
+/// Bit 52, que l'unité ignore (spécification 9.8) : la table désignée est
+/// celle d'un autre domaine.
+const SHARED: u64 = 1 << 52;
+/// Ce que couvre une table du dernier niveau.
+const CHUNK: u64 = 512 * PAGE;
 
 /// Ouvre au périphérique la page `iova`, traduite vers `phys`, en lecture
 /// et, si `writable`, en écriture, dans la table de domaine `root` de
@@ -186,12 +194,29 @@ pub fn map(
     phys: u64,
     writable: bool,
 ) -> Result<(), MapError> {
+    let at = descend(t, root, levels, iova, 1)? + index(iova, 1) * 8;
+    let access = if writable { READ_WRITE } else { READ };
+    t.write(at, (phys & ADDRESS) | access);
+    t.flush(at);
+    Ok(())
+}
+
+/// Table de niveau `stop` qui couvre `iova` ; prend celles qui manquent.
+fn descend(
+    t: &mut impl Tables,
+    root: u64,
+    levels: u8,
+    iova: u64,
+    stop: u8,
+) -> Result<u64, MapError> {
     check_width(levels, iova)?;
     let mut table = root;
-    for level in (2..=levels).rev() {
+    for level in (stop + 1..=levels).rev() {
         let at = table + index(iova, level) * 8;
         let entry = t.read(at);
-        table = if entry & READ_WRITE != 0 {
+        table = if entry & SHARED != 0 {
+            return Err(MapError::Shared);
+        } else if entry & READ_WRITE != 0 {
             entry & ADDRESS
         } else {
             let next = t.alloc_frame().ok_or(MapError::NoFrame)?;
@@ -200,11 +225,67 @@ pub fn map(
             next
         };
     }
-    let at = table + index(iova, 1) * 8;
-    let access = if writable { READ_WRITE } else { READ };
-    t.write(at, (phys & ADDRESS) | access);
-    t.flush(at);
+    Ok(table)
+}
+
+/// Ouvre l'image `[start, end)` à l'identique et en lecture seule dans la
+/// table `root`. `built` : un domaine qui l'a déjà ; chaque tranche entière
+/// de 2 Mio reprend alors sa table au lieu d'en refaire les 512 entrées
+/// (0.42.1 : 68 écritures au lieu de 34 816 pour 136 Mio). Une table reprise
+/// n'est ni modifiée ni rendue par `root` ; `built` doit lui survivre.
+pub fn map_image(
+    t: &mut impl Tables,
+    root: u64,
+    levels: u8,
+    (start, end): (u64, u64),
+    built: Option<u64>,
+) -> Result<(), MapError> {
+    let mut page = start;
+    while page < end {
+        let whole = page.is_multiple_of(CHUNK) && end - page >= CHUNK;
+        if let Some(built) = built.filter(|_| whole) {
+            let leaf = descend(t, built, levels, page, 1)?;
+            let at = descend(t, root, levels, page, 2)? + index(page, 2) * 8;
+            if t.read(at) != 0 {
+                return Err(MapError::Shared);
+            }
+            t.write(at, leaf | READ | SHARED);
+            t.flush(at);
+            page += CHUNK;
+        } else {
+            map(t, root, levels, page, page, false)?;
+            page += PAGE;
+        }
+    }
     Ok(())
+}
+
+/// Plages de l'image à ouvrir : celles que l'unité adresse (fin à `limit` au
+/// plus), réunies si elles se touchent. Plages vides : rien.
+pub fn image_ranges(ranges: [(u64, u64); 2], limit: u64) -> [(u64, u64); 2] {
+    let [a, b] = ranges.map(|r| if r.0 < r.1 && r.1 <= limit { r } else { (0, 0) });
+    if a != (0, 0) && b != (0, 0) && a.0 <= b.1 && b.0 <= a.1 {
+        [(a.0.min(b.0), a.1.max(b.1)), (0, 0)]
+    } else {
+        [a, b]
+    }
+}
+
+/// Ce qui reste de `[start, end)` hors de l'image `image`
+/// ([`image_ranges`] : deux plages disjointes) : trois plages, vides ou non.
+/// Une plage réservée n'ouvre jamais l'image, ni en écriture ni à une autre
+/// carte.
+pub fn outside_image((start, end): (u64, u64), image: [(u64, u64); 2]) -> [(u64, u64); 3] {
+    let [mut a, mut b] = image;
+    if b.0 < a.0 {
+        (a, b) = (b, a);
+    }
+    [
+        (start, end.min(a.0)),
+        (start.max(a.1), end.min(b.0)),
+        (start.max(a.1).max(b.1), end),
+    ]
+    .map(|r| if r.0 < r.1 { r } else { (0, 0) })
 }
 
 /// Retire la page `iova` de la table de domaine `root` (rien si elle n'y
@@ -217,7 +298,7 @@ pub fn unmap(t: &mut impl Tables, root: u64, levels: u8, iova: u64) {
     let mut table = root;
     for level in (2..=levels).rev() {
         let entry = t.read(table + index(iova, level) * 8);
-        if entry & READ_WRITE == 0 {
+        if entry & READ_WRITE == 0 || entry & SHARED != 0 {
             return;
         }
         table = entry & ADDRESS;
@@ -228,7 +309,8 @@ pub fn unmap(t: &mut impl Tables, root: u64, levels: u8, iova: u64) {
 }
 
 /// Rend toutes les tables du domaine `root` de `levels` niveaux, racine
-/// comprise (0.33.0, audit B3) ; jamais une page ouverte au périphérique.
+/// comprise (0.33.0, audit B3) ; jamais une page ouverte au périphérique, ni
+/// une table reprise d'un autre domaine ([`map_image`]).
 /// Rend leur nombre. L'appelant a retiré le domaine de son contexte et
 /// invalidé l'unité avant : plus rien ne lit ces tables.
 pub fn free_tables(t: &mut impl Tables, root: u64, levels: u8) -> u64 {
@@ -236,7 +318,7 @@ pub fn free_tables(t: &mut impl Tables, root: u64, levels: u8) -> u64 {
     if levels > 1 {
         for i in 0..512 {
             let entry = t.read(root + i * 8);
-            if entry & READ_WRITE != 0 {
+            if entry & READ_WRITE != 0 && entry & SHARED == 0 {
                 freed += free_tables(t, entry & ADDRESS, levels - 1);
             }
         }

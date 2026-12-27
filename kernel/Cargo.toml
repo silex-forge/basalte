@@ -31,6 +31,13 @@ trial-deadline = ["test-build"]
 # figé, interruptions masquées, en tenant le verrou du noyau.
 selftest-trial-short = ["test-build", "trial-deadline"]
 selftest-trial-frozen = ["test-build"]
+# Scénario `trial-panic-silent` : chaque panique en lève une autre, et ni le
+# port ni l'ACPI ne redémarrent la machine.
+selftest-panic-nested = ["test-build", "selftest-panic"]
+# Scénario `iommu-inherited-overlap` : plage réservée simulée, au nom de
+# 00:02.0, qui recouvre la mémoire volée simulée ; image élargie à des
+# tranches entières de 2 Mio ; coût d'une attache mesuré.
+selftest-display-overlap = ["test-build", "selftest-display-regions"]
 # Scénarios de démarrage des autres cœurs et de choix des frères SMT.
 selftest-no-low-memory = ["test-build"]
 # Scénario `irq-line-level` : toute ligne ISA est programmée sur niveau,

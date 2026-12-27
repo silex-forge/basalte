@@ -6,6 +6,42 @@
 > variables `SILEX_*` et l'archive `silex-<version>-esp.tar.gz`, devenues
 > `basalte-*`, `BASALTE_*` et `basalte-<version>-esp.tar.gz`.
 
+## 0.42.1 — 2026-12-27 · « Lire, et rien de plus »
+
+**Sujet sensible (IOMMU, arrêt de la machine) : corrections d'après deux
+relectures des 0.40.0 à 0.42.0, à relire.**
+
+- **L'image du micrologiciel n'est jamais ouverte en écriture, ni à une autre
+  carte.** Une plage réservée (RMRR) qui la recouvrait rendait l'écriture à la
+  carte graphique, et l'image à toute carte jamais attachée. Cette partie reste
+  fermée, dans tous les domaines, et le journal le dit : `iommu: reserved range
+  … overlaps the firmware image`.
+- **Première attache de la carte graphique bien moins chère** : les tables de
+  l'image, faites une fois au démarrage, sont reprises par le domaine du pilote
+  au lieu d'être refaites, interruptions masquées, à chaque attache. Pour
+  136 Mio : 70 écritures au lieu de 34 886, 3 tables à sa charge au lieu de 71 ;
+  mesuré une fois sous KVM, à 3 GHz : 0,2 ms au lieu de 9.
+- **Rien ne s'ouvre qui ne soit décrit d'un bout à l'autre par la carte
+  mémoire** ; un trou, et la plage entière est refusée. Les registres du premier
+  BAR ne sont lus que s'il est en mémoire, sur 64 bits, dans les adresses du
+  processeur et hors de la mémoire vive.
+- Une plage trop haute pour l'unité est dite, et n'emporte plus le tampon
+  d'écran qu'elle contient ; l'annonce des plages gardées attend que l'unité de
+  la carte traduise ; sans image à garder, aucun identifiant de domaine n'est
+  réservé.
+- **`trial-deadline`** : compte aussi les battements, pour un TSC dont la
+  fréquence change ; supporte un TSC qui reboucle ; la troisième panique
+  redémarre sans repasser par la console ; `system_power` n'essaie le port
+  0xCF9 qu'une fois. Un cœur qui attend le dit : `trial deadline reached while
+  waiting for a core`.
+- **Écrit** : qui tient la carte graphique peut lire l'écran par elle, et un
+  travail laissé dans la carte le peut encore après son pilote.
+- Essais : écriture refusée dans chacun des trois états, bords de la mémoire
+  volée, plage réservée recouvrante (`iommu-inherited-overlap`), panique
+  silencieuse (`trial-panic-silent`), verrou réellement tenu (`trial-frozen`),
+  écran du chargeur intact et non plus seulement sans texte du noyau
+  (`quiet-screen`).
+
 ## 0.42.0 — 2026-12-27 · « Revenir toute seule »
 
 **Sujet sensible (arrêt de la machine) : à relire avant publication.**

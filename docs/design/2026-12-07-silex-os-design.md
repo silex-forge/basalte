@@ -1215,28 +1215,42 @@ numérotation est commune à tous les tableaux de ce type dans ce document.
   rien garantir contre un pilote compromis.
 - **Remappage DMA (0.18.0, demande W1 du pilote Wi-Fi)** : avec une unité
   Intel (VT-d) décrite par la DMAR, le noyau active la traduction au
-  démarrage. Toute fonction PCI voit d'abord un domaine commun : l'arène
-  DMA et les plages réservées (RMRR), à l'identique, rien d'autre de la
-  mémoire vive. L'appel `memory_attach(mémoire DMA, page de configuration)`
+  démarrage. Toute fonction PCI voit d'abord un domaine commun : les plages
+  réservées (RMRR), à l'identique, rien d'autre de la mémoire vive, l'arène
+  DMA non plus depuis 0.36.0. L'appel `memory_attach(mémoire DMA, page de configuration)`
   confine une fonction dans son propre domaine, où n'entrent que les
   mémoires qu'on lui attache (et ses plages réservées) ; la fin d'une
   mémoire la retire du domaine, TLB invalidé avant que ses pages ne
   resservent. Tout autre accès est refusé par l'unité, écrit au journal par
   le cœur 0, et le système continue. Sans unité, le comportement d'avant,
   dit au journal. Pas encore : segments PCI autres que 0, portées à
-  travers des ponts, AMD-Vi ; une fonction jamais attachée voit encore
-  toute l'arène.
+  travers des ponts, AMD-Vi.
 - **Écran du micrologiciel (0.40.0, D-ESSAI-IOMMU)** : la carte graphique
   intégrée lit son image en mémoire vive, et un micrologiciel peut ne pas la
   déclarer en plage réservée. Le noyau lui donne donc, avant d'activer la
   traduction, un domaine à elle : la mémoire volée (table d'adresses comprise
   sur les puces où elle se lit dans les registres) et le tampon d'écran, en
   lecture seule, plus les plages réservées qui la nomment. Invariants : ces
-  plages sont entièrement en mémoire réservée, jamais distribuée ; aucune autre
-  fonction ne les voit ; une attache les reprend dans le domaine du pilote
-  (tables débitées à son compte) ; à sa fin, la carte retrouve ce domaine, au
-  lieu de tout perdre. Une écriture de la carte y est refusée et dite au
+  plages sont décrites d'un bout à l'autre par la carte mémoire comme réservées
+  (ou entrées et sorties projetées, où des micrologiciels les rangent), jamais
+  distribuées ; aucune autre fonction ne les voit ; la carte n'y écrit jamais.
+  Une plage réservée qui les recouvre n'y change rien (0.42.1) : le noyau
+  n'ouvre que ce qui en dépasse, dans tous les domaines, et le dit. Une attache
+  les reprend dans le domaine du pilote ; à sa fin, la carte retrouve le sien,
+  au lieu de tout perdre. Une écriture de la carte y est refusée et dite au
   journal : si une vraie carte en fait, c'est là qu'on le verra.
+  Coût (0.42.1) : les tables de l'image se font une fois, au démarrage ; le
+  domaine du pilote désigne celles des tranches entières de 2 Mio (bit 52 de
+  l'entrée, ignoré par l'unité : jamais modifiées ni rendues par lui) et ne
+  refait que les bords. Sans cela, un pilote qui attache et ferme en boucle
+  imposait à chaque tour 34 816 entrées, interruptions masquées.
+  Autorisation : **tenir 00:02.0, c'est pouvoir lire l'écran**, donc une phrase
+  secrète montrée, sans capacité sur le tampon d'écran ; c'est inhérent à une
+  carte qui affiche. La lecture survit au pilote. Le noyau ne remet pas la
+  carte à zéro : l'écran s'éteindrait, ce que ce domaine existe pour éviter, et
+  rendre l'image demanderait un pilote. Au superviseur de n'accorder la carte
+  qu'à un pilote qui a droit à l'écran, et de la remettre à zéro avant un autre
+  (dette : aucun appel ne l'offre).
 - **Zones réservées de l'affichage (0.23.0, demande K5)** : décision :
   au cas par cas, sur le modèle de l'ECAM et du tampon d'écran ; le noyau
   lit deux registres de la fonction 00:02.0 (classe 03h) et juge chaque

@@ -236,8 +236,10 @@ pub fn reboot() -> ! {
             println!("power: reset by the ACPI reset register");
             acpi_reset();
         }
-        println!("power: reset by port 0xcf9");
-        port_reset();
+        if !crate::diagnostic::TRIAL {
+            println!("power: reset by port 0xcf9");
+            port_reset();
+        }
     }
     println!("power: reset by triple fault");
     triple_fault()

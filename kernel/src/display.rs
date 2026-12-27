@@ -9,7 +9,7 @@
 
 use basalte_acpi::{AcpiTables, PageWindow};
 use basalte_boot_info::display::{
-    DisplayRegisters, display_registers, inherited_ranges, opregion_span, shares_page,
+    DisplayRegisters, bar_readable, display_registers, image_span, opregion_span, shares_page,
     stolen_in_bar, stolen_span,
 };
 use basalte_boot_info::{FramebufferInfo, MemoryKind, MemoryRegion, ScreenSpan, screen_span};
@@ -63,19 +63,33 @@ pub fn find(acpi: &AcpiTables, regions: &[MemoryRegion], framebuffer: &Framebuff
         Some(span) => spans.stolen = judged("stolen memory", span),
     }
     let in_bar = registers.bar.and_then(|bar| {
-        let read = |at: u64| TableWindow.read_register(bar + at);
-        let found = stolen_in_bar(read);
+        if !bar_readable(bar, crate::objects::physical_width(), regions) {
+            println!("devices: display registers at {bar:#x} refused (not where a device answers)");
+            return None;
+        }
+        let found = stolen_in_bar(|at| TableWindow.read_register(bar + at));
         if found.is_none() {
             println!("devices: display registers name no stolen memory");
         }
-        let (base, size) = found?;
-        judged("stolen memory", stolen_span(base, size, regions))
+        found.map(|(base, size)| (base, base.saturating_add(size)))
     });
-    spans.inherited = Some(inherited_ranges(
-        spans.stolen.or(in_bar),
-        screen_span(framebuffer, regions),
-        regions,
-    ));
+    let image = |(start, end): (u64, u64)| {
+        judged(
+            "firmware image",
+            image_span(start, end.saturating_sub(start), regions),
+        )
+    };
+    // Un tampon d'écran hors de la carte mémoire est dans un BAR : la carte
+    // n'y fait pas de DMA.
+    let screen = match screen_span(framebuffer, regions) {
+        ScreenSpan::Device { start, end } => match stolen_span(start, end - start, regions) {
+            ScreenSpan::Device { start, end } => Some((start, end)),
+            _ => None,
+        },
+        _ => None,
+    };
+    spans.inherited =
+        Some([spans.stolen.or(in_bar), screen].map(|r| r.and_then(image).unwrap_or_default()));
     spans
 }
 
@@ -109,7 +123,7 @@ fn judged(what: &str, span: ScreenSpan) -> Option<(u64, u64)> {
             None
         }
         ScreenSpan::Invalid => {
-            println!("devices: display {what} refused (not in reserved memory)");
+            println!("devices: display {what} refused (not wholly in reserved memory)");
             None
         }
     }
