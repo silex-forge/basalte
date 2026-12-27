@@ -53,6 +53,7 @@ pub fn waited(ticks: u64) {
 /// qui attend ne retienne jamais le détenteur du verrou du noyau qui
 /// attend son acquittement.
 pub fn poll() {
+    crate::diagnostic::check_trial();
     serve_shootdown();
 }
 
@@ -136,7 +137,7 @@ fn shootdown(root: u64) {
             left &= left - 1;
             continue;
         }
-        serve_shootdown();
+        poll();
         spin_loop();
     }
 }

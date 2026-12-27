@@ -226,6 +226,12 @@ struct TablePointer {
 pub fn reboot() -> ! {
     println!("power: reboot requested");
     if cfg!(not(feature = "selftest-reboot-fallback")) {
+        // Construction d'essai : à chaud d'abord, pour garder le journal en
+        // mémoire ; rien ne dit qu'il survive au registre de l'ACPI.
+        if crate::diagnostic::TRIAL {
+            println!("power: reset by port 0xcf9");
+            port_reset();
+        }
         if ACPI_RESET.load(Ordering::Relaxed) & ACPI_RESET_KNOWN != 0 {
             println!("power: reset by the ACPI reset register");
             acpi_reset();
@@ -234,6 +240,11 @@ pub fn reboot() -> ! {
         port_reset();
     }
     println!("power: reset by triple fault");
+    triple_fault()
+}
+
+/// Réinitialise le processeur, donc la machine, par une triple faute.
+pub fn triple_fault() -> ! {
     let empty = TablePointer { limit: 0, base: 0 };
     // SAFETY: fin voulue du noyau. Avec une table des interruptions vide,
     // l'exception levée par `int3` ne trouve pas sa porte, ni la faute

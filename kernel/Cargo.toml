@@ -23,6 +23,14 @@ test-build = []
 # Le noyau ne touche pas un point de l'écran, panique comprise : ce qu'on y
 # voit vient du micrologiciel ou d'un pilote (0.41.0, D-ESSAI-CONSOLE).
 trial-quiet-screen = ["test-build"]
+# La machine redémarre d'elle-même 240 s après la mise en route de la
+# minuterie, quoi qu'il arrive, et aussitôt après une panique ou la fin
+# d'`init` (0.42.0, D-ESSAI-RETOUR).
+trial-deadline = ["test-build"]
+# Scénarios `trial-deadline` et `trial-frozen` : échéance de 8 s ; cœur 1
+# figé, interruptions masquées, en tenant le verrou du noyau.
+selftest-trial-short = ["test-build", "trial-deadline"]
+selftest-trial-frozen = ["test-build"]
 # Scénarios de démarrage des autres cœurs et de choix des frères SMT.
 selftest-no-low-memory = ["test-build"]
 # Scénario `irq-line-level` : toute ligne ISA est programmée sur niveau,

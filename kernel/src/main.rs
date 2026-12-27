@@ -278,6 +278,7 @@ extern "sysv64" fn boot_continued(boot_info: u64, start_tsc: u64) -> ! {
     println!("apic: {mode}, timer {TICK_HZ} Hz");
     timer::check(timer::tick_count(timer_hz, CHECK_HZ), tsc_hz);
     timer::arm(tick_count, tsc_hz);
+    diagnostic::arm_trial(tsc_hz);
     trap::check_device_interrupt();
     sync::check_interrupts_with_timer(tsc_hz);
     #[cfg(feature = "selftest-tick-wall")]

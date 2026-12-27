@@ -6,6 +6,30 @@
 > variables `SILEX_*` et l'archive `silex-<version>-esp.tar.gz`, devenues
 > `basalte-*`, `BASALTE_*` et `basalte-<version>-esp.tar.gz`.
 
+## 0.42.0 — 2026-12-27 · « Revenir toute seule »
+
+**Sujet sensible (arrêt de la machine) : à relire avant publication.**
+Demande D-ESSAI-RETOUR de l'assemblage : la machine d'essai n'a pas de chien
+de garde matériel qui morde ; un noyau figé la perdait jusqu'à un appui long.
+
+- **Construction d'essai `trial-deadline`** : 240 s après la mise en route de la
+  minuterie, la machine redémarre, quoi qu'il tourne. Rien ne repousse
+  l'échéance, et elle ne prend aucun verrou. Chaque cœur la regarde à chaque
+  interruption de sa minuterie et à chaque tour d'attente d'un verrou ou d'une
+  invalidation : un cœur figé qui tient le verrou du noyau n'arrête plus tout.
+- Une panique, même avant la minuterie, et la fin ou la mort d'`init`
+  redémarrent aussitôt, journal écrit.
+- Port 0xCF9 d'abord, à chaud, pour garder le journal en mémoire ; puis le
+  registre de l'ACPI, puis une triple faute. `system_power` suit le même ordre
+  dans cette construction.
+- Au journal : `diagnostic: trial deadline 240 s, …`, puis
+  `diagnostic: trial deadline reached, warm reboot`.
+- Hors d'atteinte : un blocage avant la minuterie, ou tous les cœurs figés à la
+  fois hors d'une attente. Aucun redémarrage n'a été essayé sur une vraie
+  machine.
+- Un noyau livré ne change pas : tout est retiré à la compilation.
+- Scénarios `trial-deadline`, `trial-frozen`, `trial-panic` et `trial-end`.
+
 ## 0.41.0 — 2026-12-27 · « Ne pas toucher à l'écran »
 
 Demande D-ESSAI-CONSOLE de l'assemblage : pendant un essai de la carte

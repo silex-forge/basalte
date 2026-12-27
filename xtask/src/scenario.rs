@@ -547,6 +547,9 @@ pub fn verdict(
 /// réinitialise : le même qu'après une triple faute, d'où la ligne que
 /// chaque scénario de diagnostic exige avant.
 pub const EXIT_RESET: i32 = EXIT_TRIPLE_FAULT;
+/// Lignes du noyau d'essai `trial-deadline` (0.42.0), échéance raccourcie.
+const TRIAL_ARMED_SHORT: &str = "diagnostic: trial deadline 8 s";
+const TRIAL_REACHED: &str = "diagnostic: trial deadline reached, warm reboot";
 /// Ligne du noyau en démarrage de diagnostic.
 pub const DIAGNOSTIC_ON: &str =
     "diagnostic: on, warm reboot 10 s after rest, at once after a panic";
@@ -2639,6 +2642,51 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
         }
         all.insert(at + 1, s);
     }
+    // 0.42.0 (D-ESSAI-RETOUR) : le noyau d'essai qui redémarre toujours.
+    let named = |all: &[Scenario], name: &str| {
+        let found = all.iter().find(|s| s.name == name);
+        found.expect("scénario de base").clone()
+    };
+    let mut s = named(&all, "diag-rest");
+    s.name = "trial-deadline";
+    s.purpose = "noyau d'essai trial-deadline (échéance ramenée à 8 s) : un système au repos, que rien n'arrête, redémarre à l'échéance, à l'horloge de l'hôte";
+    s.kernel_features = &["selftest-trial-short", "trial-deadline"];
+    s.expects = vec![
+        contains(TRIAL_ARMED_SHORT),
+        contains(KERNEL_IDLE),
+        contains(TRIAL_REACHED),
+    ];
+    s.wall = Some(WallCheck {
+        from: TRIAL_ARMED_SHORT,
+        to: TRIAL_REACHED.to_string(),
+        min: Duration::from_millis(7_500),
+        max: Duration::from_secs(20),
+    });
+    let mut frozen = s.clone();
+    frozen.name = "trial-frozen";
+    frozen.purpose = "noyau d'essai trial-deadline : un cœur figé, interruptions masquées, tient le verrou du noyau et les autres l'attendent ; la machine redémarre à l'échéance";
+    frozen.kernel_features = &[
+        "selftest-trial-frozen",
+        "selftest-trial-short",
+        "trial-deadline",
+    ];
+    frozen.expects[1] = contains("trial: cpu 1 frozen, holding the kernel lock");
+    frozen.smp = "4";
+    let mut panic = named(&all, "diag-panic-early");
+    panic.name = "trial-panic";
+    panic.purpose = "noyau d'essai trial-deadline : une panique, avant même la minuterie, redémarre la machine aussitôt";
+    panic.kernel_features = &["selftest-panic", "trial-deadline"];
+    let mut end = named(&all, "diag-panic-early");
+    end.name = "trial-end";
+    end.purpose = "noyau d'essai trial-deadline : init fini, le noyau redémarre la machine au lieu de s'arrêter";
+    end.kernel_features = &["trial-deadline"];
+    end.expects = vec![
+        contains("diagnostic: trial deadline 240 s"),
+        contains("init: all checks passed"),
+        contains("diagnostic: the kernel has nothing left to run, warm reboot"),
+    ];
+    end.forbids = vec!["FAILED", "panic:", DIAGNOSTIC_STUCK, TRIAL_REACHED];
+    all.extend([s, frozen, panic, end]);
     // 0.25.0 : débordement de la pile du cœur 2, ou de sa pile de secours
     // des NMI, nommé par la panique ; les autres cœurs s'arrêtent.
     let other = all
@@ -6386,7 +6434,7 @@ mod tests {
     fn the_whole_suite_builds_each_distinct_variant_once() {
         let all = variants(&scenarios("1.2.3"));
         let count = |package| all.iter().filter(|v| v.package == package).count();
-        assert_eq!(count(Package::Kernel), 58);
+        assert_eq!(count(Package::Kernel), 60);
         assert_eq!(count(Package::Boot), 8);
     }
 
@@ -6537,6 +6585,10 @@ mod tests {
                 "boot-smp8",
                 "adverse-start",
                 "no-nxe",
+                "trial-deadline",
+                "trial-frozen",
+                "trial-panic",
+                "trial-end",
                 "boot-smp4-kpti",
                 "no-trampoline",
             ]
@@ -7322,9 +7374,11 @@ mod tests {
         assert!(s.expects.contains(&contains(TICK_WALL_START)));
         assert!(s.expects.contains(&contains(&end)));
         assert!(s.expects.contains(&contains("init: all checks passed")));
-        // Aucun autre scénario n'est chronométré, sauf `diag-rest` (0.6.20).
+        // Aucun autre scénario n'est chronométré, sauf `diag-rest` (0.6.20) et
+        // les échéances d'essai (0.42.0).
+        let timed = ["tick-wall", "diag-rest", "trial-deadline", "trial-frozen"];
         for other in scenarios("1.2.3") {
-            if other.name != "tick-wall" && other.name != "diag-rest" {
+            if !timed.contains(&other.name) {
                 assert!(other.wall.is_none(), "{}", other.name);
                 assert!(check_wall(&other, "", &[]).is_ok());
             }

@@ -11,12 +11,21 @@
 //! puis le registre de réinitialisation de la FADT s'il est dans l'espace
 //! des ports. Aucun appel au micrologiciel. « Au mieux » : rien ne
 //! garantit que la mémoire survive, ni que la machine redémarre.
+//!
+//! **Échéance d'essai** (0.42.0, construction `trial-deadline`, jamais
+//! livrée) : la machine redémarre de même [`TRIAL_SECONDS`] après la mise en
+//! route de la minuterie, et aussitôt après une panique ou la fin d'`init`.
+//! Rien ne repousse l'échéance. Tout cœur la regarde ([`check_trial`]) à
+//! chaque interruption de sa minuterie et à chaque tour d'attente d'un verrou
+//! ou d'une invalidation : un seul cœur qui bat, ou qui attend un cœur figé,
+//! suffit. Elle ne prend aucun verrou. Hors d'atteinte : un blocage avant la
+//! minuterie, ou tous les cœurs figés à la fois hors de ces attentes.
 
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use basalte_apic::TICK_HZ;
 
-use crate::{bootraw, console, println, timer};
+use crate::{bootraw, console, cpu, power, println, timer};
 
 /// Secondes entre le repos et le redémarrage.
 pub const REST_SECONDS: u64 = 10;
@@ -25,6 +34,61 @@ pub const REST_SECONDS: u64 = 10;
 static ENABLED: AtomicBool = AtomicBool::new(false);
 /// Battement auquel redémarrer ; nul tant que le noyau ne s'est pas reposé.
 static REBOOT_AT: AtomicU64 = AtomicU64::new(0);
+
+/// Construction d'essai à échéance.
+pub const TRIAL: bool = cfg!(feature = "trial-deadline");
+/// Secondes entre la mise en route de la minuterie et le redémarrage.
+const TRIAL_SECONDS: u64 = if cfg!(feature = "selftest-trial-short") {
+    8
+} else {
+    240
+};
+/// Instant du TSC auquel redémarrer ; nul tant qu'elle n'est pas posée.
+static TRIAL_AT: AtomicU64 = AtomicU64::new(0);
+/// La raison du redémarrage a été dite, ou essayée, par un cœur.
+static TRIAL_SAID: AtomicBool = AtomicBool::new(false);
+
+/// La minuterie bat : pose l'échéance d'essai et le dit. Rien dans un noyau
+/// ordinaire.
+pub fn arm_trial(tsc_hz: u64) {
+    if TRIAL {
+        TRIAL_AT.store(cpu::rdtsc() + TRIAL_SECONDS * tsc_hz, Ordering::Relaxed);
+        println!(
+            "diagnostic: trial deadline {TRIAL_SECONDS} s, warm reboot then, whatever runs, or at once after a panic"
+        );
+    }
+}
+
+/// Redémarre si l'échéance d'essai est passée. Sans verrou ni attente.
+#[inline]
+pub fn check_trial() {
+    if TRIAL {
+        let at = TRIAL_AT.load(Ordering::Relaxed);
+        if at != 0 && cpu::rdtsc() >= at {
+            trial_reboot("trial deadline reached");
+        }
+    }
+}
+
+/// Tours laissés à la ligne d'un autre cœur (quelques millisecondes au
+/// moins), avant de redémarrer sans plus l'attendre.
+const TRIAL_LINE_SPINS: u32 = 5_000_000;
+
+/// Fin d'un essai : dit `why` si la console est libre, puis redémarre. Deux
+/// cœurs peuvent y être à la fois : chaque écriture demande la même chose.
+pub fn trial_reboot(why: &str) -> ! {
+    cpu::disable_interrupts();
+    if !TRIAL_SAID.swap(true, Ordering::Relaxed) {
+        console::try_print(format_args!("diagnostic: {why}, warm reboot\n"));
+    } else {
+        // Un autre cœur la dit : le temps qu'il finisse, borné.
+        for _ in 0..TRIAL_LINE_SPINS {
+            core::hint::spin_loop();
+        }
+    }
+    reset();
+    power::triple_fault()
+}
 
 /// Prend le mode du contrat validé ; le dit s'il est demandé.
 pub fn init(diagnostic: bool) {
@@ -60,7 +124,7 @@ pub fn on_tick(ticks: u64) {
 /// Après une panique écrite : en diagnostic, redémarre aussitôt. Une
 /// panique survenue avant la validation du contrat le lit brut.
 pub fn after_panic() {
-    if ENABLED.load(Ordering::Relaxed) || bootraw::is_diagnostic() {
+    if TRIAL || ENABLED.load(Ordering::Relaxed) || bootraw::is_diagnostic() {
         console::panic_print(format_args!("diagnostic: warm reboot after a panic\n"));
         warm_reboot();
     }
@@ -70,7 +134,7 @@ pub fn after_panic() {
 /// imbriquée) : en diagnostic, redémarre sans un mot — le journal
 /// préservé porte ce qui a pu être écrit ; sinon arrête la machine.
 pub fn after_silent_panic() -> ! {
-    if ENABLED.load(Ordering::Relaxed) || bootraw::is_diagnostic() {
+    if TRIAL || ENABLED.load(Ordering::Relaxed) || bootraw::is_diagnostic() {
         reset();
     }
     crate::exit::exit_qemu(crate::exit::ExitCode::Failure)
@@ -79,6 +143,9 @@ pub fn after_silent_panic() -> ! {
 /// Redémarre à chaud, au mieux ; ne revient pas.
 fn warm_reboot() -> ! {
     reset();
+    if TRIAL {
+        power::triple_fault();
+    }
     console::panic_print(format_args!("diagnostic: the machine did not reboot\n"));
     crate::exit::halt()
 }
@@ -87,6 +154,6 @@ fn warm_reboot() -> ! {
 /// à chaud par le port `0xCF9` d'abord, pour garder la mémoire vive, puis
 /// par le registre de la FADT ; revient si aucun n'a pris.
 fn reset() {
-    crate::power::port_reset();
-    crate::power::acpi_reset();
+    power::port_reset();
+    power::acpi_reset();
 }

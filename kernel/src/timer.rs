@@ -304,6 +304,7 @@ fn tick_due(slot: usize, now: u64) -> bool {
 /// fois » est réarmée au prochain battement, et la fin de l'interruption
 /// signalée. Vrai pour un battement.
 pub fn tick(from_user: bool) -> bool {
+    crate::diagnostic::check_trial();
     let slot = crate::entry::current_cpu();
     let now = cpu::rdtsc();
     let due = NEXT_TICK[slot].load(Ordering::Relaxed);
@@ -356,6 +357,16 @@ pub fn tick(from_user: bool) -> bool {
     if slot == 3 && n == 200 && ticked {
         while cpu::rdtsc() - now < 50 * TICK_CYCLES.load(Ordering::Relaxed) {
             crate::smp::poll();
+            core::hint::spin_loop();
+        }
+    }
+    // Noyau d'essai : ce cœur se fige en tenant le verrou du noyau ; les
+    // autres l'attendent, interruptions masquées.
+    #[cfg(feature = "selftest-trial-frozen")]
+    if slot == 1 && n == 200 && ticked {
+        println!("trial: cpu 1 frozen, holding the kernel lock");
+        let _held = crate::objects::KERNEL.lock();
+        loop {
             core::hint::spin_loop();
         }
     }
